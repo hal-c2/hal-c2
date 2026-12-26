@@ -1252,7 +1252,14 @@ defmodule HalC2.PluginsTurnHooksTest do
     third = thread_id |> await_statuses(~w(completed completed completed)) |> List.last()
 
     assert {:ok, %{"merged" => merged}} = Host.lineage("reader", thread_id)
-    assert merged == [%{"thread" => fork, "runId" => third["id"], "ordinal" => 3}]
+    took = %{"thread" => fork, "runId" => third["id"], "ordinal" => 3, "dropped" => false}
+    assert merged == [took]
+
+    rolled_back = Map.merge(third, %{"status" => "rolled_back"})
+    rewound = [{"run", third["id"], %{"s" => rolled_back}}]
+    {:ok, _} = HalC2.Streams.commit(thread_id, :thread, rewound)
+    assert {:ok, %{"merged" => merged}} = Host.lineage("reader", thread_id)
+    assert merged == [%{took | "dropped" => true}]
   end
 
   test "a plugin hears that a conversation was handed the thread's earlier one, and that others were not",
@@ -1376,6 +1383,36 @@ defmodule HalC2.PluginsTurnHooksTest do
 
     assert {:ok, %{"skipped" => %{"reason" => reason}}} = Extract.run(turn, %{}, %{})
     assert reason == "#{thread_id} was deleted."
+  end
+
+  # Regression (review of #4119): the plugin goes on with a conversation it hears was
+  # handed the thread's earlier one, so it still knew a run a rewind had dropped from it.
+  test "a turn rewound since it ended has no answer to read, and memory.extract skips it",
+       %{thread_id: thread_id} do
+    grant(%{"reader" => ["turns:observe"], "memory" => ["turns:observe"]})
+    alias HalC2Plugins.Memory.Nodes.Extract
+
+    {:ok, _} = send_message(thread_id, "m1", "one")
+    await_statuses(thread_id, ["completed"])
+    {:ok, _} = send_message(thread_id, "m2", "two")
+    [first, second] = await_statuses(thread_id, ["completed", "completed"])
+    rewound = [{"run", second["id"], %{"s" => Map.put(second, "status", "rolled_back")}}]
+    {:ok, _} = HalC2.Streams.commit(thread_id, :thread, rewound)
+
+    assert {:ok, answer} = Host.turn_answer("reader", thread_id, first["id"])
+    assert answer != ""
+
+    assert Host.turn_answer("reader", thread_id, second["id"]) ==
+             {:error, {:gone, "The turn was rewound."}}
+
+    # Whether the event carried its text or the node reads it, as the turn ended completed.
+    for text <- [%{}, %{"text" => "remember: the build uses mise"}] do
+      event = Map.merge(%{"runId" => second["id"], "status" => "completed"}, text)
+      turn = %{"event" => event, "thread" => %{"threadId" => thread_id}}
+
+      assert {:ok, %{"skipped" => %{"reason" => "The turn was rewound."}}} =
+               Extract.run(turn, %{}, %{})
+    end
   end
 
   test "a plugin reads an older turn's calls after they went cold" do

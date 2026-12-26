@@ -275,7 +275,7 @@ defmodule HalC2Plugins.Memory do
 
         event = Map.put(event, "merged", Enum.map(lineage["merged"], & &1["runId"]))
 
-        case merged(lineage, [event["runId"]]) do
+        case merged(taken(lineage, [event["runId"]])) do
           {:tainted, reason} -> {Map.put(event, "brought", reason), lineage}
           :clean -> {event, lineage}
         end
@@ -290,14 +290,16 @@ defmodule HalC2Plugins.Memory do
   # What a thread took in that the server does not know of: `:all` of it, for a
   # conversation the plugin did not follow, or what the forks brought that these runs
   # took. A fork has its source's turns up to where it was taken, so its own history
-  # shows what those called. Turns a rewind dropped are no longer in the conversation, but
-  # may have reached the threads it delegated or was merged back into before:
-  # `{:dropped, reason}` counts for those alone.
+  # shows what those called. Turns a rewind dropped are no longer in the conversation, nor
+  # is a fork merged back that one of them took, but they may have reached the threads it
+  # delegated or was merged back into before: `{:dropped, reason}` counts for those alone.
   defp judge(_thread_id, nil, _what), do: {:tainted, @untold}
 
   defp judge(thread_id, lineage, {:merged, runs}) do
-    with :clean <- merged(lineage, runs),
-         {:tainted, reason} <- from_history(thread_id, dropped: true),
+    {dropped, kept} = lineage |> taken(runs) |> Enum.split_with(&(&1["dropped"] == true))
+
+    with :clean <- merged(kept),
+         {:tainted, reason} <- rewound(thread_id, dropped),
          do: {:dropped, reason}
   end
 
@@ -308,12 +310,18 @@ defmodule HalC2Plugins.Memory do
          do: judge(thread_id, lineage, {:merged, Enum.map(lineage["merged"], & &1["runId"])})
   end
 
-  # What the forks merged back into a thread brought that `runs` of it took: all a fork
-  # ever took in, as neither its summary nor its history says when it was merged.
-  defp merged(lineage, runs) do
-    forks = for m <- lineage["merged"], m["runId"] in runs, do: {"merged", m["thread"], :all}
+  # What a rewind took out of a thread, `merges` its dropped turns took included.
+  defp rewound(thread_id, merges) do
+    with :clean <- from_history(thread_id, dropped: true), do: merged(merges)
+  end
 
-    case carried(forks) do
+  # The forks merged back into a thread that `runs` of it took.
+  defp taken(lineage, runs), do: Enum.filter(lineage["merged"], &(&1["runId"] in runs))
+
+  # What these forks merged back into a thread brought: all a fork ever took in, as
+  # neither its summary nor its history says when it was merged.
+  defp merged(merges) do
+    case carried(for(m <- merges, do: {"merged", m["thread"], :all})) do
       {:tainted, @forked} -> {:tainted, @merged}
       {:tainted, _reason} -> {:tainted, @unmerged}
       :clean -> :clean

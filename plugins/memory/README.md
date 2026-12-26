@@ -121,11 +121,15 @@ reads. Nothing of a turn is kept.
   first. They wait too for a fork the plugin cannot judge: deleted, moved to
   another machine, or running a turn the plugin did not hear start. Merge-backs
   taken while the plugin was off are judged at the thread's next turn.
-- Rewinding a thread takes outside content out of its own conversation, not out of
-  the threads it had reached. So a merged fork and a thread that delegated are
+- Rewinding a thread takes outside content out of its own conversation, a fork
+  merged back into a dropped turn included, not out of the threads it had reached.
+  The plugin finds that out when it judges the thread again, not as it is rewound.
+  So a merged fork and a thread that delegated are
   judged by the turns they dropped too, which the MC keeps
   (`Host.history/3`, `dropped: true`, which names their calls without what those
-  were asked or answered). A fork keeps the turns it copied.
+  were asked or answered). A fork keeps the turns it copied, and waits for a fork
+  merged into its source before it was taken, rewound by then or not. A flow
+  proposes nothing from a turn that was rewound.
 - A tool is judged by its name only. A shell command that downloads a page
   (`curl` in `Bash`) is not seen as outside content, and neither is what a
   file in the repository says.

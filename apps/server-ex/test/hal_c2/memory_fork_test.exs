@@ -665,6 +665,27 @@ defmodule HalC2.MemoryForkTest do
     assert waits("fork") =~ "the conversation it was forked from took in outside content"
   end
 
+  # Regression (review of #4119): the merge-back counted for the thread itself still.
+  test "a merge-back a rewind dropped counts for the threads it had reached, not its own" do
+    for new <- [false, [handed: true], true] do
+      {main, fork, child} = {"m-#{inspect(new)}", "f-#{inspect(new)}", "c-#{inspect(new)}"}
+      merged_target(main)
+      thread(child, main)
+      fork(main, fork, "r1")
+      ended(fork, 2, [call("WebFetch")])
+      merge_back(fork, main)
+      ended(main, 2)
+      received(main, "r2")
+      rewind(main, 2)
+      restart()
+
+      started(main, "r3", new)
+      assert saved?(main)
+      started(child, "c1")
+      assert waits(child) =~ "the thread that delegated it took in outside content"
+    end
+  end
+
   test "a turn dropped before a fork was taken reaches neither the fork nor what it is merged into" do
     merged_target("main")
     ended("main", 2, [call("WebFetch")])

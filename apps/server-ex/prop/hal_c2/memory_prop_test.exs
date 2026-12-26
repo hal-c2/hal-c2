@@ -147,7 +147,8 @@ defmodule HalC2.MemoryPropTest do
   # unshown: tainted threads whose taint no turn of theirs shows; missed: threads that may
   # have done what the plugin did not hear, tainted already or not; gone: threads deleted
   # since; busy: threads with a run under way the plugin did not hear; merged: the forks
-  # merged back into each thread, as {fork, run that took it}; knew: those the plugin knew
+  # merged back into each thread, as {fork, run that took it}; undone: the runs that took
+  # one a rewind dropped since; knew: those the plugin knew
   # of when each thread's turn started last; instance: the provider that turn ran on.
   def initial_state,
     do: %{
@@ -172,16 +173,25 @@ defmodule HalC2.MemoryPropTest do
       gone: MapSet.new(),
       busy: MapSet.new(),
       merged: %{},
+      undone: MapSet.new(),
       knew: %{},
       instance: %{}
     }
 
   defp thread, do: elements(@threads)
 
-  # A thread: mostly the one whose turn started last, or one it came from or went to.
-  defp nearby(%{started: []}), do: thread()
-
+  # A thread: mostly the one whose turn started last, or one it came from or went to; or
+  # one the plugin does not know that a rewind took a merge-back out of, to judge it.
   defp nearby(s) do
+    case for({t, [{_, run} | _]} <- s.merged, run in s.undone, s.threads[t] == nil, do: t) do
+      [] -> recent(s)
+      undone -> frequency([{1, elements(undone)}, {1, recent(s)}])
+    end
+  end
+
+  defp recent(%{started: []}), do: thread()
+
+  defp recent(s) do
     {latest, _run} = List.last(s.started)
     from = for {t, ^latest} <- Map.merge(@parents, @sources), do: t
     to = for t <- [@parents[latest], @sources[latest]], t != nil, do: t
@@ -190,6 +200,15 @@ defmodule HalC2.MemoryPropTest do
 
   defp outside, do: frequency([{3, false}, {1, true}])
   defp fork, do: frequency([{2, "f3"}, {1, "f1"}, {1, "f2"}])
+
+  # A fork to merge back unheard: mostly one that took outside content in.
+  defp merging(s) do
+    case Enum.filter(Map.keys(@sources), &(&1 in s.outside)) do
+      [] -> fork()
+      outside -> frequency([{3, elements(outside)}, {1, fork()}])
+    end
+  end
+
   defp conversation, do: frequency([{3, true}, {3, false}, {2, :handed_history}])
   defp instance, do: frequency([{5, "codex"}, {1, "claudeAgent"}])
   defp scope, do: elements(["user", @api])
@@ -207,7 +226,7 @@ defmodule HalC2.MemoryPropTest do
            {:call, __MODULE__, :start_turn,
             [@sources[fork], conversation(), outside(), "r#{s.seq}", fork, instance()]}
          end},
-        {3, {:call, __MODULE__, :unheard_merge, [fork(), "r#{s.seq}"]}},
+        {3, {:call, __MODULE__, :unheard_merge, [merging(s), "r#{s.seq}"]}},
         {1, {:call, __MODULE__, :delete_thread, [oneof([thread(), fork()])]}},
         {3, {:call, __MODULE__, :rewind, [rewound(s)]}},
         {3, {:call, __MODULE__, :run_unheard, [oneof([thread(), fork()]), boolean()]}},
@@ -221,7 +240,8 @@ defmodule HalC2.MemoryPropTest do
         {2, {:call, __MODULE__, :delete, [scope(), entity()]}},
         {1, {:call, __MODULE__, :forget, [scope()]}},
         # What a rewind dropped is read back once the plugin no longer knows the thread.
-        {if(s.dropped == MapSet.new(), do: 1, else: 5), {:call, __MODULE__, :restart, []}},
+        {if(MapSet.union(s.dropped, s.undone) == MapSet.new(), do: 1, else: 5),
+         {:call, __MODULE__, :restart, []}},
         {1, {:call, __MODULE__, :restart_unreadable, []}},
         {1, {:call, __MODULE__, :read_again, []}},
         {1, {:call, __MODULE__, :start_afresh, []}}
@@ -262,9 +282,10 @@ defmodule HalC2.MemoryPropTest do
     )
   end
 
-  # A thread to rewind: mostly one with a turn that brought outside content in.
+  # A thread to rewind: mostly one with a turn that brought outside content in, or that
+  # took a fork merged back.
   defp rewound(s) do
-    case MapSet.to_list(s.outside) do
+    case MapSet.to_list(s.outside) ++ Map.keys(s.merged) do
       [] -> thread()
       outside -> frequency([{4, elements(outside)}, {1, thread()}])
     end
@@ -326,7 +347,7 @@ defmodule HalC2.MemoryPropTest do
         (conversation == :handed_history or Map.get(s.instance, t, instance) != instance)
 
     merged = Map.get(s.merged, t, [])
-    unheard = for {f, r} = merge <- merged, r != run, merge not in Map.get(s.knew, t, []), do: f
+    unheard = Enum.reject(merged -- Map.get(s.knew, t, []), &(elem(&1, 1) == run))
 
     judged =
       cond do
@@ -381,7 +402,7 @@ defmodule HalC2.MemoryPropTest do
 
     s =
       case judge(judging(s, t), t, judged) do
-        nil when judged != nil -> leak(s, t)
+        nil when judged != nil -> leak(s, t, if(judged == :all, do: merged, else: judged))
         nil -> s
         shown when new? -> s |> passed(t, shown) |> pass_on(t)
         shown -> taint(s, t, shown)
@@ -396,9 +417,12 @@ defmodule HalC2.MemoryPropTest do
 
   defp step(s, :delete_thread, [t]), do: {%{s | gone: MapSet.put(s.gone, t)}, :ok}
 
-  # What the turns a rewind dropped brought in left the thread's conversation, not those of
-  # the threads it reached before.
+  # What the turns a rewind dropped brought in, forks merged back included, left the
+  # thread's conversation, not those of the threads it reached before.
   defp step(s, :rewind, [t]) do
+    took = for {_fork, run} <- Map.get(s.merged, t, []), into: s.undone, do: run
+    s = %{s | undone: took}
+
     if MapSet.member?(s.outside, t),
       do: {%{s | outside: MapSet.delete(s.outside, t), dropped: MapSet.put(s.dropped, t)}, :ok},
       else: {s, :ok}
@@ -438,9 +462,11 @@ defmodule HalC2.MemoryPropTest do
   end
 
   # A flow reads a run as an agent's write is kept: from a thread the plugin may trust,
-  # and only a run of the conversation it follows now.
+  # still there, and only a run of the conversation it follows now, not rewound since.
   defp step(s, :extract, [{t, run}, scope, entity, text, fed]) do
-    if fed == :ok and trusts?(s, t) and run in (s.runs[t] || []),
+    kept? = t not in s.gone and run not in s.undone
+
+    if fed == :ok and trusts?(s, t) and run in (s.runs[t] || []) and kept?,
       do: {%{s | candidates: s.candidates ++ [{scope, entity, @kept[text], true}]}, :ok},
       else: {s, :skip}
   end
@@ -521,7 +547,8 @@ defmodule HalC2.MemoryPropTest do
            dropped: s.dropped,
            gone: s.gone,
            busy: s.busy,
-           merged: s.merged
+           merged: s.merged,
+           undone: s.undone
        }, :ok}
 
   # Held or not, a proposal of memory set aside is no proposal here.
@@ -574,10 +601,13 @@ defmodule HalC2.MemoryPropTest do
     end
   end
 
-  # A thread judged clean whose dropped turns took outside content in: the threads it
-  # delegated may have it from them, though its own conversation does not.
-  defp leak(s, t) do
-    if MapSet.member?(s.dropped, t),
+  # A thread judged clean whose dropped turns took outside content in, by themselves or
+  # from the forks they took: the threads it delegated may have it from them, though its
+  # own conversation does not.
+  defp leak(s, t, merges) do
+    undone = for {fork, run} <- merges, run in s.undone, do: {:merged, fork}
+
+    if MapSet.member?(s.dropped, t) or reached?(judging(s, t), undone),
       do: pass_on(%{s | leaked: MapSet.put(s.leaked, t)}, t),
       else: s
   end
@@ -608,12 +638,14 @@ defmodule HalC2.MemoryPropTest do
     cond do
       MapSet.member?(s.outside, t) -> :shown
       reached?(s, source(t)) -> :unshown
-      true -> judge(s, t, for({fork, _run} <- Map.get(s.merged, t, []), do: fork))
+      true -> judge(s, t, Map.get(s.merged, t, []))
     end
   end
 
-  defp judge(s, _t, forks),
-    do: if(reached?(s, for(fork <- forks, do: {:merged, fork})), do: :shown)
+  defp judge(s, _t, merges) do
+    forks = for {fork, run} <- merges, run not in s.undone, do: {:merged, fork}
+    if reached?(s, forks), do: :shown
+  end
 
   # Whether outside content reached a thread through these: the source of a fork
   # (`:fork`), whose copied turns show what its own calls took in, a thread that
@@ -842,10 +874,21 @@ defmodule HalC2.MemoryPropTest do
     commit(t, [{"run", run, %{"s" => ended}}, {"turn-item", "i-" <> run, %{"s" => call}}])
   end
 
-  # The thread goes back to before the turns it ran, which its store keeps.
+  # The thread goes back to before the turns it ran, which its store keeps, those that took
+  # a fork merged back included.
   def rewind(t) do
-    {:ok, runs} = HalC2.Streams.read(t, &{:ok, HalC2.StreamState.list(&1, "run")})
-    dropped = for %{"id" => "before-" <> _} = run <- runs, do: %{run | "status" => "rolled_back"}
+    {:ok, {runs, transfers}} =
+      HalC2.Streams.read(t, fn stream ->
+        list = &HalC2.StreamState.list(stream, &1)
+        {:ok, {list.("run"), list.("context-transfer")}}
+      end)
+
+    took =
+      for %{"targetRunId" => run} <- transfers,
+          do: %{"id" => run, "ordinal" => System.unique_integer([:positive, :monotonic])}
+
+    before = for %{"id" => "before-" <> _} = run <- runs, do: run
+    dropped = Enum.map(before ++ took, &Map.put(&1, "status", "rolled_back"))
     commit(t, for(run <- dropped, do: {"run", run["id"], %{"s" => run}}))
   end
 
@@ -947,7 +990,11 @@ defmodule HalC2.MemoryPropTest do
   # As `memory.extract` reads a finished run, with the turn feed caught up or not; what it
   # read waits for `flow_save/1`.
   def extract({t, run}, scope, entity, text, fed) do
-    case GenServer.call(Memory, {:inspect_thread, t, run, fed}) do
+    with {:ok, info} <- GenServer.call(Memory, {:inspect_thread, t, run, fed}),
+         {:ok, _answer} <- Memory.turn_answer(t, run) do
+      {:ok, info}
+    end
+    |> case do
       {:ok, info} ->
         change = %{
           "entities" => [%{"name" => entity, "type" => "service", "observations" => [text]}]
@@ -958,6 +1005,9 @@ defmodule HalC2.MemoryPropTest do
         candidate = {scope, @titles[scope], input, by, info["mark"]}
         Process.put(:candidates, Process.get(:candidates) ++ [candidate])
         {:ok, info}
+
+      {:error, {:gone, message}} ->
+        {:skip, message}
 
       other ->
         other

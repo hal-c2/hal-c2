@@ -1730,7 +1730,8 @@ defmodule HalC2.Plugins.Host do
   that reads the turn itself rather than have the run keep its text among the
   outputs (`trigger.turn`'s `includeText`). Needs `turns:observe`. Like `history/3`,
   `{:error, {:gone, message}}` when there is no such thread or it was deleted, and
-  `{:error, {:away, message}}` while it is on another MC.
+  `{:error, {:away, message}}` while it is on another MC. A run a rewind dropped is gone
+  too: the user took what it answered out of the conversation.
   """
   def turn_answer(id, thread_id, run_id) do
     with :ok <- permit(id, "turns:observe") do
@@ -1739,9 +1740,16 @@ defmodule HalC2.Plugins.Host do
           nil -> {:error, {:gone, "There is no thread #{thread_id}."}}
           %{"deletedAt" => at} when at != nil -> {:error, {:gone, "#{thread_id} was deleted."}}
           %{"movedTo" => %{}} -> {:error, {:away, "#{thread_id} is on another machine."}}
-          _thread -> {:ok, HalC2.Flows.turn_answer(stream, run_id)}
+          _thread -> kept_answer(stream, run_id)
         end
       end)
+    end
+  end
+
+  defp kept_answer(stream, run_id) do
+    case HalC2.StreamState.get(stream, "run")[run_id] do
+      %{"status" => "rolled_back"} -> {:error, {:gone, "The turn was rewound."}}
+      _run -> {:ok, HalC2.Flows.turn_answer(stream, run_id)}
     end
   end
 
@@ -1800,7 +1808,8 @@ defmodule HalC2.Plugins.Host do
   `"relationship"` is `"subagent"` for a thread `"parent"` delegated and `"fork"` for one
   forked from it, `"at"` the ordinal of the run it was forked at; they are nil for any
   other. `"merged"` lists the forks merged back into it that its runs took, `%{"thread",
-  "runId", "ordinal"}`: the fork, and the run that was handed its work. `"imported"` says
+  "runId", "ordinal", "dropped"}`: the fork, the run that was handed its work, and
+  whether a rewind dropped that run since, and the work with it. `"imported"` says
   whether it goes on from a history no run of it has, which `history/3` leaves out. All
   are kept once the thread is deleted or moved away; `"here"` is false then, and for a
   thread this MC never had. `"running"` says whether a run of it is under way, which
@@ -1830,7 +1839,8 @@ defmodule HalC2.Plugins.Host do
             %{
               "thread" => transfer["sourceThreadId"],
               "runId" => run_id,
-              "ordinal" => runs[run_id]["ordinal"]
+              "ordinal" => runs[run_id]["ordinal"],
+              "dropped" => runs[run_id]["status"] == "rolled_back"
             }
           end
 
