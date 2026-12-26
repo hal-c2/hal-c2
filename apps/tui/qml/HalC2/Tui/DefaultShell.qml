@@ -41,8 +41,9 @@ ShellWindow {
     }
 
     // With no projects yet, the invitation to add one is a page in the
-    // conversation's place (until the add-project box opens).
-    readonly property bool inviting: Shell.state.addProject.invite && !Shell.state.addProject.open
+    // conversation's place, until the add-project box or a pane that needs no
+    // project (Spaces, files, an image) opens there.
+    readonly property bool inviting: Shell.state.addProject.invite && !Shell.state.addProject.open && !Shell.state.space.open && !Shell.state.files.open && Shell.state.imageViewer === null
 
     // A settings page (scheduled tasks, diagnostics, …) is open in the conversation's place.
     readonly property bool sectionOpen: Shell.state.settingsSection.open

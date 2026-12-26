@@ -148,7 +148,7 @@ defmodule HalC2.ProviderInstanceIds do
 
     with nil <- invalid(id, taken),
          next = put_instance(settings, id, instance(driver, label, input)),
-         :ok <- HalC2.Settings.validate(next),
+         :ok <- HalC2.Settings.validate(next, settings),
          {:ok, version} <- HalC2.Settings.put(next, version) do
       {:ok, %{"instanceId" => id, "version" => version}}
     else

@@ -16,7 +16,8 @@ defmodule HalC2.Orchestration do
   `HalC2.Claude.ThreadRuntime`), which streams the turn back into the same log.
   """
 
-  alias HalC2.Orchestration.{ContinuationRetry, Entities, IdleSessions, Recovery, Selection}
+  alias HalC2.Orchestration.{ContinuationRetry, Entities, Handoff, IdleSessions, LiveSession}
+  alias HalC2.Orchestration.{Recovery, Selection}
   alias HalC2.{Patch, StreamState}
   alias HalC2.Projection.{JS, PullRequests}
 
@@ -417,10 +418,15 @@ defmodule HalC2.Orchestration do
             else:
               HalC2.Flows.origin_fields(HalC2.Flows.run_origin(state, run, command["threadId"]))
 
+        # A run that started a fresh session has the thread go on from it
+        # (`Handoff.fresh_session/6`); one that did not has it still to start.
+        fresh = if run["freshSession"] != true, do: Map.take(message, ["freshSession"]), else: %{}
+
         command
         |> Map.delete("context")
         |> Map.merge(origin_fields)
         |> Map.merge(inherited)
+        |> Map.merge(fresh)
         |> Map.put("notification", %{
           "source" => %{"kind" => "system"},
           "outcome" => "updated",
@@ -2076,7 +2082,8 @@ defmodule HalC2.Orchestration do
   Stops an idle thread's provider processes and marks its sessions stopped; the
   next run starts them again and resumes the provider's thread. Refused while a
   run is active, and by a runtime that took a turn since. The background work the
-  stopped sessions left running ends with them (`end_left_work/1`).
+  stopped sessions left running ends with them (`end_left_work/1`), and what waited on
+  it is told (`Delegation.work_ended/1`).
   """
   def release_session(thread_id, reason \\ nil) do
     released =
@@ -2101,11 +2108,21 @@ defmodule HalC2.Orchestration do
                     })
                   )
 
-          {changes, :ok}
+          worked? =
+            Enum.any?(
+              StreamState.list(state, "turn-item"),
+              &(&1["status"] in ~w(pending running waiting))
+            )
+
+          {changes, {:ok, worked?}}
         end
       end)
 
-    with :ok <- released, :ok <- stop_session(thread_id), do: end_left_work(thread_id)
+    with {:ok, worked?} <- released, :ok <- stop_session(thread_id) do
+      end_left_work(thread_id)
+      if worked?, do: HalC2.Orchestration.Delegation.work_ended(thread_id)
+      :ok
+    end
   end
 
   # Settled means done with the thread: its live session stops, ending the background
@@ -2116,7 +2133,10 @@ defmodule HalC2.Orchestration do
 
     if runtime_pids(thread_id) != [],
       do: release_session(thread_id, "Thread settled."),
-      else: end_left_work(thread_id)
+      else:
+        if(end_left_work(thread_id),
+          do: HalC2.Orchestration.Delegation.work_ended(thread_id)
+        )
   end
 
   # A runtime ends its session's background work as it stops, but one that died
@@ -2132,7 +2152,7 @@ defmodule HalC2.Orchestration do
   # written to the thread, so its stream is up, and its provider threads are few and
   # in memory. Only the session's own work ending sweeps its native subagents' child
   # threads: a roster is no run's, and the sweep would end work a replacement
-  # session started there since.
+  # session started there since. Returns whether it ended any of the session's work.
   defp end_left_work(thread_id) do
     with false <- HalC2.Orchestration.Recovery.stopping?(),
          false <- session_running?(thread_id),
@@ -2144,12 +2164,11 @@ defmodule HalC2.Orchestration do
              {session ++ rosters, {session, rosters}}
            end) do
       HalC2.Orchestration.NativeSubagent.settle_children(thread_id, "interrupted")
+      true
+    else
+      _ -> false
     end
-
-    :ok
   end
-
-  @left "Cancelled because the provider's process stopped before the work completed."
 
   # The background items and provider subagents a stopped session left running, ended
   # as interrupted, when the row lists any (`listed?`), and apart from them every
@@ -2210,7 +2229,9 @@ defmodule HalC2.Orchestration do
               state,
               "turn-item",
               item["id"],
-              &Map.merge(&1, Map.merge(ended, %{"streaming" => false, "statusDetail" => @left}))
+              &(&1
+                |> Map.merge(Map.put(ended, "streaming", false))
+                |> HalC2.Orchestration.Recovery.cut_off())
             )
 
     subagents ++ items
@@ -3370,9 +3391,38 @@ defmodule HalC2.Orchestration do
         record_launch(thread_id, strategy, input, thread, command, titling)
       end)
 
-    with {:ok, created, first} <- recorded,
-         do: launch_message(thread_id, strategy, command, titling, created, first, opts)
+    with {:ok, created, first} <- recorded do
+      if created != :resumed, do: link_checked_out_pull_request(thread_id, strategy, input)
+      launch_message(thread_id, strategy, command, titling, created, first, opts)
+    end
   end
+
+  # A thread launched on the branch a pull request was just checked out onto for it
+  # (`git.preparePullRequestThread`) is linked to that pull request.
+  defp link_checked_out_pull_request(thread_id, %{"branch" => branch} = strategy, input)
+       when is_binary(branch) do
+    with cwd when is_binary(cwd) <- strategy["worktreePath"] || project_root(input["projectId"]),
+         url when is_binary(url) <-
+           HalC2.PullRequests.Checkout.started_for(cwd, branch, thread_id),
+         %{} = parsed <- HalC2.Projection.PullRequests.parse_change_request_url(url),
+         {:error, reason} <-
+           dispatch(%{
+             "type" => "thread.pull-request.link",
+             "commandId" => "pull-request-checkout:#{thread_id}",
+             "threadId" => thread_id,
+             "host" => parsed.host,
+             "authority" => parsed[:authority],
+             "repository" => parsed.repository,
+             "number" => parsed.number,
+             "url" => url,
+             "source" => "manual"
+           }) do
+      require Logger
+      Logger.warning("could not link #{url} to #{thread_id}: #{inspect(reason)}")
+    end
+  end
+
+  defp link_checked_out_pull_request(_thread_id, _strategy, _input), do: :ok
 
   defp record_launch(thread_id, strategy, input, thread, command, titling) do
     reuse? = input["reuseExistingThread"] == true
@@ -5511,6 +5561,21 @@ defmodule HalC2.Orchestration do
     results ++ [run | rest]
   end
 
+  # `queued` with `run`, which starts a fresh session, put where `ahead_first/3` puts one,
+  # but behind the fresh sessions the queue already has, so that they start as sent.
+  defp ahead_fresh(state, queued, run) do
+    messages = StreamState.get(state, "message")
+
+    {later, sooner} =
+      queued
+      |> Enum.reverse()
+      |> Enum.split_while(&(not sent_fresh?(messages[&1["userMessageId"]] || %{})))
+
+    if sooner == [],
+      do: ahead_first(state, queued, run),
+      else: Enum.reverse(sooner) ++ [run | Enum.reverse(later)]
+  end
+
   # An edit that names no attachments keeps the message's, which a text too long to send
   # whole is folded beside. The file the message's old text was folded into holds that
   # text, not the edit's, so it is not kept, and goes once the edit lands, unless the
@@ -5633,8 +5698,8 @@ defmodule HalC2.Orchestration do
 
   # A message's `with_context/2` fields and, for one the MC sends for the agent, what it
   # reports (`notification`, see `message_item/6`) and which delegated task it delivers
-  # (`HalC2.Orchestration.Delegation`). A scheduled task's prompt may ask for a fresh
-  # session (`freshSession`), which its run starts in when it leaves the queue.
+  # (`HalC2.Orchestration.Delegation`). One sent as a fresh session (`freshSession`), or a
+  # scheduled task's prompt that asks for one, has its run start it when it leaves the queue.
   defp with_message_fields(message, command) do
     message
     |> with_context(command)
@@ -6744,7 +6809,9 @@ defmodule HalC2.Orchestration do
                  %{} = fields <- thread_fields(type, command, thread, at),
                  %{} = unread <- unread_fields(type, state, thread, at),
                  %{} = recovery <- limit_recovery(state, command, thread, at),
-                 do: fields |> Map.merge(unread) |> Map.merge(recovery)
+                 fields = fields |> Map.merge(unread) |> Map.merge(recovery),
+                 nil <- detaches(state, thread, fields),
+                 do: fields
                ) do
           {:error, _} = error ->
             {[], error}
@@ -6782,6 +6849,30 @@ defmodule HalC2.Orchestration do
         end
     end
   end
+
+  # The refusal of a change of what the agent runs with that would end the work it still
+  # runs in the background, whoever asks for it (`Handoff.settings_busy/4`); nil for any
+  # other.
+  defp detaches(state, thread, fields) do
+    settings = ~w(modelSelection providerInstanceId runtimeMode worktreePath)
+
+    if Enum.any?(settings, &(is_map_key(fields, &1) and fields[&1] != thread[&1])) do
+      runs_as = &{message_instance(&1, %{}), launched(&1, run_cwd(&1), &1["modelSelection"])}
+      changed = Map.merge(thread, fields)
+
+      case Handoff.settings_busy(state, thread["id"], runs_as.(thread), runs_as.(changed)) do
+        nil -> nil
+        %{"message" => message} -> {:error, message}
+      end
+    end
+  end
+
+  # Where the thread's runs work.
+  defp run_cwd(thread),
+    do: thread["worktreePath"] || project_root(thread["projectId"]) || File.cwd!()
+
+  defp launched(thread, cwd, selection),
+    do: LiveSession.launched(cwd, thread["runtimeMode"], selection)
 
   # A settle asked for during a turn waits for it: a turn of the thread is going, and the
   # thread is neither gone, archived nor moving.
@@ -7797,6 +7888,9 @@ defmodule HalC2.Orchestration do
       reason = handoff_refusal(state, thread, command) ->
         {[], {:error, reason}}
 
+      reason = sent_fresh?(command) && Handoff.fresh_refusal(state) ->
+        {[], {:error, reason}}
+
       # A steer or restart aimed at a run that is not the active one is a
       # delivery no provider can make as asked.
       untargeted = untargeted_delivery(runs, command) ->
@@ -7819,7 +7913,8 @@ defmodule HalC2.Orchestration do
 
         # Steer a running turn that can take it,
         # else queue; a restart (or a steer that cannot be) interrupts and goes first.
-        # `/compact` and `/logout` run as turns of their own, and cannot be steered.
+        # `/compact`, `/logout` and a fresh session run as turns of their own, and cannot
+        # be steered.
         # Nothing goes into a turn the user is stopping: a message sent then waits.
         auto_steer =
           intent in [nil, "auto"] and mode != "queue_after_active" and
@@ -8062,16 +8157,28 @@ defmodule HalC2.Orchestration do
     end
   end
 
-  # Why `message` cannot be steered into the active run `run`, or nil: `/compact` and
-  # `/logout` sent by themselves run as turns of their own, neither steered with nor
-  # steered into. Pi is the exception for `/compact`: steering it compacts the
-  # running session in place (`HalC2.Pi.ThreadRuntime`), so it may be steered.
+  # Whether the user or an agent sent the message, a command or an entity, as a fresh
+  # session. A scheduled task's prompt that asks for one is the MC's own: it waits its turn
+  # in the queue, and goes on in the conversation when it cannot have one.
+  defp sent_fresh?(message),
+    do: message["freshSession"] == true and message["scheduledTaskId"] == nil
+
+  # Why `message` cannot be steered into the active run `run`, or nil: a fresh session
+  # starts with a turn, and `/compact` and `/logout` sent by themselves run as turns of
+  # their own, neither steered with nor steered into. Pi is the exception for `/compact`:
+  # steering it compacts the running session in place (`HalC2.Pi.ThreadRuntime`), so it
+  # may be steered.
   defp steer_refusal(state, run, message) do
     target = StreamState.get(state, "message")[run["userMessageId"]]
     instance = run["providerInstanceId"] || get_in(run, ["modelSelection", "instanceId"])
     pi? = is_binary(instance) and HalC2.Acp.driver(instance) == "pi"
 
+    fresh? = sent_fresh?(message)
+
     case {maintenance(message), target && maintenance(target)} do
+      _ when fresh? ->
+        "A fresh session starts with a turn of its own. Queue the message, or interrupt the active turn and start it now."
+
       {"/compact", _} when not pi? ->
         "Context compaction must run as a separate turn. Queue it or wait for the active turn to finish."
 
@@ -8089,17 +8196,17 @@ defmodule HalC2.Orchestration do
     end
   end
 
+  # How a run's conversation goes on: a message sent as a fresh session starts a new one
+  # (`HalC2.Orchestration.Handoff.fresh_session/6`).
+  defp handoff_plan(%{"freshSession" => true}), do: &HalC2.Orchestration.Handoff.fresh_session/6
+  defp handoff_plan(_command), do: &HalC2.Orchestration.Handoff.plan/6
+
   # Text a runtime runs as the provider's own command (`/compact` with or without
   # instructions, `/logout`) rather than sending it as a prompt. An ACP agent reads any
   # slash command only at the start of its prompt, and Pi a prompt template, so there
   # every such command is one. Claude takes history in a block ahead of a command
   # (`HalC2.Claude.ThreadRuntime`), Pi after its `/skill:`s (`HalC2.Pi.message/3`),
   # and Codex drives no slash commands but these.
-  # How a run's conversation goes on: a scheduled prompt that asks for a fresh session
-  # starts a new one (`HalC2.Orchestration.Handoff.fresh_session/6`).
-  defp handoff_plan(%{"freshSession" => true}), do: &HalC2.Orchestration.Handoff.fresh_session/6
-  defp handoff_plan(_command), do: &HalC2.Orchestration.Handoff.plan/6
-
   defp provider_command?(text, instance) do
     text = String.trim(text)
 
@@ -8384,9 +8491,15 @@ defmodule HalC2.Orchestration do
       })
       |> with_message_fields(command)
 
-    # A restart's message goes first (`ahead_first/3`); anything else, the agent's
-    # delegated results too, goes last, so the queue runs in request order.
-    order = if restart_of, do: ahead_first(state, queued, run), else: queued ++ [run]
+    # A restart's message goes first (`ahead_first/3`), and a fresh session ahead of what
+    # was queued before it, which runs in the new conversation (`ahead_fresh/3`); anything
+    # else, the agent's delegated results too, goes last, so the queue runs in request order.
+    order =
+      cond do
+        restart_of != nil -> ahead_first(state, queued, run)
+        sent_fresh?(command) -> ahead_fresh(state, queued, run)
+        true -> queued ++ [run]
+      end
 
     run = Map.put(run, "queuePosition", Enum.find_index(order, &(&1 == run)) + 1)
 
@@ -8491,13 +8604,14 @@ defmodule HalC2.Orchestration do
   # Claude Code's own sessions, so a run moved between them resumes the native
   # thread the other instance started instead of starting a new conversation: the
   # other instance's provider thread, whose native thread and plugin shape it carries.
-  defp carried(state, "claudeAgent", instance, cwd) do
+  # Not one from before a fresh session the thread started since.
+  defp carried(state, "claudeAgent", instance, cwd, ordinal) do
     home = HalC2.Claude.Provider.config_dir(instance, cwd)
 
     state
     |> StreamState.list("provider-thread")
     |> Enum.find_value(fn other ->
-      if other["nativeThreadRef"] != nil and
+      if other["nativeThreadRef"] != nil and not Handoff.before_fresh?(state, other, ordinal) and
            (other["driver"] || driver_for(other["providerInstanceId"] || "claudeAgent")) ==
              "claudeAgent" and
            (other["providerInstanceId"] || "claudeAgent") != instance and
@@ -8507,7 +8621,7 @@ defmodule HalC2.Orchestration do
     end)
   end
 
-  defp carried(_state, _driver, _instance, _cwd), do: nil
+  defp carried(_state, _driver, _instance, _cwd, _ordinal), do: nil
 
   # Points the relocated runs, their attempts and their provider turns at their new
   # provider threads; nodes and turn items stay as they were (`relocated/4`).
@@ -8562,7 +8676,8 @@ defmodule HalC2.Orchestration do
     driver = driver_for(instance)
     provider_thread_id = Entities.provider_thread_id(instance, thread_id)
     session_id = Entities.provider_session_id(instance, thread_id)
-    cwd = thread["worktreePath"] || project_root(thread["projectId"]) || File.cwd!()
+    cwd = run_cwd(thread)
+    launched = launched(thread, cwd, selection)
 
     message_id =
       (queued && queued["userMessageId"]) || command["messageId"] || Entities.new_id("message")
@@ -8592,8 +8707,8 @@ defmodule HalC2.Orchestration do
     provider_thread = if foreign, do: nil, else: provider_thread
 
     # A first run on an instance that shares another's Claude home continues that
-    # instance's conversation (see `carried/4`).
-    carried = if provider_thread == nil, do: carried(state, driver, instance, cwd)
+    # instance's conversation (see `carried/5`).
+    carried = if provider_thread == nil, do: carried(state, driver, instance, cwd, ordinal)
     scope_id = HalC2.Checkpoint.scope_id(thread_id)
 
     # One root checkpoint scope per thread; it follows the latest run.
@@ -8611,37 +8726,6 @@ defmodule HalC2.Orchestration do
           scope_id,
           HalC2.Checkpoint.scope(thread_id, ids.run, ids.root_node, provider_thread_id, cwd, at)
         )
-      end
-
-    # An imported thread has a provider thread (its native session) but no session yet.
-    fresh_session =
-      Entities.provider_session(session_id, cwd, selection["model"], at, driver, instance)
-
-    # A session made by an older server takes on what this one can do, and the
-    # instance that now runs it. One another instance had under the default id is that
-    # instance's (its model, its last error): the run taking the id over replaces it.
-    session_change =
-      cond do
-        foreign ->
-          upsert(state, "provider-session", session_id, fn _ -> fresh_session end)
-
-        StreamState.get(state, "provider-session")[session_id] ->
-          upsert(
-            state,
-            "provider-session",
-            session_id,
-            # A session stopped while idle is ready again.
-            &Map.merge(&1, %{
-              "capabilities" => fresh_session["capabilities"],
-              "status" => "ready",
-              "stopReason" => nil,
-              "cwd" => cwd,
-              "providerInstanceId" => instance
-            })
-          )
-
-        true ->
-          create("provider-session", session_id, fresh_session)
       end
 
     carried_ref = carried && carried["nativeThreadRef"]
@@ -8672,11 +8756,13 @@ defmodule HalC2.Orchestration do
 
     # A command sent with attachments is an ordinary message. A fork's first command
     # has the history it inherited to run on, which only the handoff settles: it is
-    # not quiet either (upstream #24172).
+    # not quiet either (upstream #24172). Nor is one sent as a fresh session, or one whose
+    # conversation is from before one: it opens a new conversation.
     quiet? =
       wake? or
         (provider_command?(provider_text, instance) and attachments == [] and
-           not pending_fork?(state) and
+           not sent_fresh?(command) and not pending_fork?(state) and
+           not Handoff.before_fresh?(state, provider_thread, ordinal) and
            (get_in(provider_thread, ["nativeThreadRef", "nativeId"]) != nil or
               (provider_thread == nil and not foreign)))
 
@@ -8700,7 +8786,8 @@ defmodule HalC2.Orchestration do
         else:
           handoff_plan(command).(state, planned_thread, ids, ordinal, at, %{
             text: provider_text,
-            attachments: attachments
+            attachments: attachments,
+            scheduled?: command["scheduledTaskId"] != nil
           })
 
     # A queued message for an instance that cannot be handed the conversation fails
@@ -8711,6 +8798,13 @@ defmodule HalC2.Orchestration do
       if unhanded,
         do: %{handoff | context: nil, new_conversation: false, refusal: unhanded, hold: false},
         else: handoff
+
+    # A wake is the provider's own turn, in the process that runs.
+    restart_busy =
+      unless wake? or handoff.refusal, do: Handoff.restart_busy(state, ids, launched)
+
+    handoff =
+      if restart_busy, do: %{handoff | refusal: restart_busy, hold: true}, else: handoff
 
     # Its earlier runs' native turns are in the native thread it no longer has
     # (`HalC2.Orchestration.Fork`), and what that thread's session could do is not
@@ -8751,6 +8845,52 @@ defmodule HalC2.Orchestration do
     untouched? =
       handoff.refusal != nil or provider_unavailable(thread["projectId"], instance) != nil
 
+    # The thread goes on from a run that starts a fresh session, which the run says: what
+    # clients draw the divide by, and later handoffs reach back to (`Handoff.fresh_session/6`).
+    fresh? = handoff[:fresh_session] == true and not untouched?
+
+    # What another instance's conversation leaves the run that goes on in it.
+    continued = if handoff.new_conversation, do: %{}, else: carried || %{}
+
+    # What the provider's process runs with from this run on. A refused run reaches no
+    # process, and a wake is a turn of the one that already runs.
+    runs_with = if(untouched? or wake?, do: %{}, else: %{"launched" => launched})
+
+    # An imported thread has a provider thread (its native session) but no session yet.
+    fresh_session =
+      session_id
+      |> Entities.provider_session(cwd, selection["model"], at, driver, instance)
+      |> Map.merge(runs_with)
+
+    # A session made by an older server takes on what this one can do, and the
+    # instance that now runs it. One another instance had under the default id is that
+    # instance's (its model, its last error): the run taking the id over replaces it.
+    session_change =
+      cond do
+        foreign ->
+          upsert(state, "provider-session", session_id, fn _ -> fresh_session end)
+
+        StreamState.get(state, "provider-session")[session_id] ->
+          upsert(
+            state,
+            "provider-session",
+            session_id,
+            # A session stopped while idle is ready again.
+            &(&1
+              |> Map.merge(%{
+                "capabilities" => fresh_session["capabilities"],
+                "status" => "ready",
+                "stopReason" => nil,
+                "cwd" => cwd,
+                "providerInstanceId" => instance
+              })
+              |> Map.merge(runs_with))
+          )
+
+        true ->
+          create("provider-session", session_id, fresh_session)
+      end
+
     taken_over =
       if foreign,
         do:
@@ -8760,7 +8900,7 @@ defmodule HalC2.Orchestration do
             "canSwitchModel" => nil,
             "nativeSinceRunOrdinal" => ordinal
           }
-          |> Map.merge(Map.take(carried || %{}, ["pluginShape"])),
+          |> Map.merge(Map.take(continued, ["pluginShape"])),
         else: %{}
 
     provider_changes =
@@ -8788,7 +8928,7 @@ defmodule HalC2.Orchestration do
                 |> Map.merge(if(quiet?, do: %{}, else: %{"lastRunOrdinal" => ordinal}))
                 |> Map.drop(if(foreign, do: ["carriedSession", "pluginShape"], else: []))
                 |> Map.merge(taken_over)
-                |> Map.merge(if(handoff.new_conversation, do: replaced, else: %{}))
+                |> Map.merge(if(handoff.new_conversation or fresh?, do: replaced, else: %{}))
                 |> marked.())
             )
           ]
@@ -8809,7 +8949,7 @@ defmodule HalC2.Orchestration do
                 instance
               )
               |> Map.merge(if(quiet?, do: %{"lastRunOrdinal" => 0}, else: %{}))
-              |> Map.merge(Map.take(carried || %{}, ["nativeThreadRef", "pluginShape"]))
+              |> Map.merge(Map.take(continued, ["nativeThreadRef", "pluginShape"]))
               |> marked.()
             )
           ]
@@ -8821,14 +8961,15 @@ defmodule HalC2.Orchestration do
     # finishes that provider's background work and leaves a switch away from it
     # standing (#1048).
     # What the user picked for this message is the thread's choice from now on, so the
-    # composer shows what ran: its model, on the same account too.
+    # composer shows what ran: its model, on the same account too. One refused for work
+    # still running in the background changes nothing: the thread stays where it is.
     picked? =
       if queued,
         do: queued["selectionPicked"] == true,
         else: is_map(command["modelSelection"])
 
     switch_change =
-      if not agent_message?(command) and unhanded == nil and
+      if not agent_message?(command) and unhanded == nil and not handoff.hold and
            (instance != message_instance(thread, %{}) or
               (picked? and not Selection.same_selection?(selection, thread["modelSelection"]))),
          do:
@@ -8844,11 +8985,16 @@ defmodule HalC2.Orchestration do
 
     # What the run sends, which the provider's conversation holds until it reports
     # its usage (`HalC2.Orchestration.Handoff.room/3`). A refused run sends nothing, and
-    # no handoff tells of it.
+    # no handoff tells of it, but for one refused for the work its own provider thread
+    # still runs: the conversation is the one the user goes on in, which takes that
+    # message with the next (`Handoff.delta/6`).
     sent_tokens =
-      if handoff.refusal,
-        do: %{"refused" => true},
-        else: %{"sentTokens" => handoff.sent_tokens}
+      cond do
+        restart_busy -> %{"sentTokens" => 0}
+        handoff.refusal -> %{"refused" => true}
+        fresh? -> %{"sentTokens" => handoff.sent_tokens, "freshSession" => true}
+        true -> %{"sentTokens" => handoff.sent_tokens}
+      end
 
     # Whatever run this is, it ends the wait to continue again (`ContinuationRetry`): a
     # rollback of it must not bring the wait back.
@@ -8999,14 +9145,22 @@ defmodule HalC2.Orchestration do
       # The decide supplied that native thread itself, carried from another
       # instance on a foreign takeover, and stored none on the provider
       # thread (`refresh_provider_thread/2`).
-      native_carried: foreign and carried_ref != nil,
+      native_carried: foreign and carried_ref != nil and not handoff.new_conversation,
       head:
         unless(handoff.new_conversation,
           do: get_in(planned_thread || %{}, ["nativeConversationHeadRef", "nativeId"])
         ),
       # The last run the provider thread saw before this one, which a run the provider
-      # never got the prompt of puts back (`HalC2.Claude.ThreadRuntime`).
-      seen_run_ordinal: (provider_thread || %{})["lastRunOrdinal"],
+      # never got the prompt of puts back (`HalC2.Claude.ThreadRuntime`): none for a run
+      # that opens a conversation, which may be open by then and holds nothing yet.
+      seen_run_ordinal:
+        if(
+          handoff.new_conversation or
+            (handoff.fork == nil and
+               get_in(planned_thread || %{}, ["nativeThreadRef", "nativeId"]) == nil),
+          do: 0,
+          else: (provider_thread || %{})["lastRunOrdinal"]
+        ),
       # And the handoff it found unconfirmed, which this run's own mark replaced.
       seen_mark: Map.take(provider_thread || %{}, ["unconfirmedRunId", "unconfirmedSince"]),
       # The provider's live session leaves the conversation it holds for a new one

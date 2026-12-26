@@ -55,6 +55,10 @@ environment instead, also set `GITLAB_HOST` to the server the token is for. With
 token goes to the only server GitLab CLI is signed in to, or to gitlab.com when it has no login. With
 several logins it is not used.
 
+A project named without its server is on the GitLab server you are signed in to. If you are signed in
+to several but not to gitlab.com, start the name with the one you mean, as in
+`git.example.com/group/project`.
+
 ### Bitbucket
 
 Set an access token in the server's environment:
@@ -153,6 +157,9 @@ GitLab calls these merge requests.
 at a time, with the approval last: if one is refused, HAL-C2 says what was posted, and sending the
 same review again posts only the rest.
 
+A merge or a viewed mark covers the commit you were shown. If someone pushed in the meantime,
+HAL-C2 says there are new commits and shows them, so look at them and try again.
+
 GitHub, GitLab, and Azure DevOps support auto-merge while checks are outstanding. GitHub also
 supports approving waiting fork workflows and opening a revert pull request for a merged change.
 Approving covers the commit you were shown: if the author pushes in the meantime, nothing more is
@@ -187,9 +194,6 @@ On GitHub these are GitHub's own viewed marks, so a review carries between HAL-C
 in either direction. Forgejo, GitLab, Bitbucket, and Azure DevOps expose no record HAL-C2 can read, so the
 server you are connected to keeps them instead: they follow you across the apps connected to that
 server, but the host's own site will not show them, and the count reads **viewed in HAL-C2**.
-
-The **Code** tab is a desktop surface. The mobile app reports a pull request's status but
-does not show its diff, so marks are made and read on desktop.
 
 ## Troubleshooting
 

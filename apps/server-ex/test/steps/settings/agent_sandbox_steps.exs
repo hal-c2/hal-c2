@@ -511,6 +511,16 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     Map.merge(context, %{session: session, reviewed: World.project(context, title)})
   end
 
+  step "the user's Cargo keeps a sign-in beside its programs", context do
+    # The interpreter of the fake Claude, found before the user's home is the scenario's.
+    context = Map.put(context, :python, python())
+    cargo = Path.join(Mc.Host.home(context), ".cargo")
+    File.mkdir_p!(Path.join(cargo, "bin"))
+    File.write!(Path.join(cargo, "bin/cargo"), "#!/bin/sh\n")
+    File.write!(Path.join(cargo, "credentials.toml"), "token = \"s3cret\"\n")
+    Map.put(context, :cargo, cargo)
+  end
+
   defp mise(context) do
     # The interpreter of the fake Claude, found before the user's home is the scenario's.
     context = Map.put(context, :python, python())
@@ -546,21 +556,36 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
   # A fake Claude in `dir` that says what it is started with: `REVIEWER` is the file that
   # ran, `SESSION_FOLDER` whether it can reach the folder the user's session keeps its
   # sockets in, whatever its variables name, and `MISE_FOLDERS` the same of the folders the
-  # user's mise keeps its configuration and trust records in. `NODE_SAYS` is what the `node`
-  # on its PATH prints.
+  # user's mise keeps its configuration and trust records in. `READS` lists what it can
+  # reach of a toolchain's program and sign-in, the MC's code and the system's logs, and
+  # `PERMISSION_MODE` is the mode it is started in. `NODE_SAYS` is what the `node` on its
+  # PATH prints.
   defp reviewer(context, dir) do
     File.mkdir_p!(dir)
     File.cp!(Path.expand("../../support/fake_claude.py", __DIR__), Path.join(dir, "fake.py"))
     claude = Path.join(dir, "claude")
     mise = Map.get(context, :mise, %{config: "/none", state: "/none"})
+    cargo = Map.get(context, :cargo, "/none")
 
     File.write!(claude, """
     #!/bin/sh
     if [ -e #{sh(context.session)} ]; then SESSION_FOLDER=reachable; else SESSION_FOLDER=hidden; fi
     if [ -e #{sh(mise.config)} ] || [ -e #{sh(mise.state)} ]; then MISE_FOLDERS=reachable; else MISE_FOLDERS=hidden; fi
     REVIEWER=$0
+    PERMISSION_MODE=
+    before=
+    for argument; do
+      if [ "$before" = --permission-mode ]; then PERMISSION_MODE=$argument; fi
+      before=$argument
+    done
+    READS=
+    reads() { if [ -e "$2" ]; then READS="$READS $1"; fi; }
+    reads programs #{sh(Path.join(cargo, "bin/cargo"))}
+    reads sign_in #{sh(Path.join(cargo, "credentials.toml"))}
+    reads mc_code #{sh(File.cwd!())}
+    reads logs /var/log
     NODE_SAYS=$(node --version 2>&1)
-    export SESSION_FOLDER MISE_FOLDERS REVIEWER NODE_SAYS
+    export SESSION_FOLDER MISE_FOLDERS REVIEWER READS PERMISSION_MODE NODE_SAYS
     exec #{sh(context[:python] || python())} -u #{sh(Path.join(dir, "fake.py"))} "$@"
     """)
 
@@ -645,6 +670,43 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     context
   end
 
+  step "the code under review has Claude settings that turn off bypassing permissions",
+       %{reviewed: %{root: root}} = context do
+    File.mkdir_p!(Path.join(root, ".claude"))
+
+    File.write!(
+      Path.join(root, ".claude/settings.json"),
+      ~s({"permissions": {"disableBypassPermissionsMode": "disable"}})
+    )
+
+    context
+  end
+
+  step "it runs without asking, as every sandboxed review does", %{review_env: env} = context do
+    assert "PERMISSION_MODE=bypassPermissions" in env
+    context
+  end
+
+  step "it can reach Cargo's programs, but not its sign-in", %{review_env: env} = context do
+    assert "programs" in reads(env)
+    refute "sign_in" in reads(env)
+    context
+  end
+
+  step "it cannot reach the MC's own code, nor the machine's other folders",
+       %{review_env: env} = context do
+    # Both are there for the MC to see.
+    assert File.exists?("/var/log")
+    refute "mc_code" in reads(env)
+    refute "logs" in reads(env)
+    context
+  end
+
+  defp reads(env) do
+    "READS=" <> names = Enum.find(env, &String.starts_with?(&1, "READS="))
+    String.split(names)
+  end
+
   step "it is the Claude the user's mise runs, not the one of the code under review",
        %{review_env: env} = context do
     assert "REVIEWER=#{context.users_claude}" in env
@@ -689,6 +751,50 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     context
     |> World.fake_providers()
     |> World.run_turns(@thread, "codex", ["hello"])
+  end
+
+  # --- files asked of HAL-C2 ----------------------------------------------------------
+
+  # The fake ACP agent as Grok, whose folder the sandbox lets it write its trace to.
+  step "a Grok thread in {string} asks HAL-C2 to read a file of its checkout",
+       %{args: [title]} = context do
+    home = Path.join([HalC2.Paths.data_dir(), "providers", "grok-sandboxed"])
+    File.mkdir_p!(home)
+    World.put_env("GROK_HOME", home)
+    World.put_env("FAKE_ACP_TRACE", Path.join(home, "trace.jsonl"))
+
+    World.put_app_env(:acp_commands, %{
+      "grok" => ["python3", "-u", Path.expand("../../support/fake_acp.py", __DIR__)]
+    })
+
+    path = Path.join(World.project(context, title).root, "asked.txt")
+    File.write!(path, "the file's text\n")
+    ask = "ask fs/read_text_file " <> JSON.encode!(%{"path" => path})
+    World.run_turns(context, @thread, "grok", [ask])
+  end
+
+  step "Grok was not offered files through HAL-C2", context do
+    assert [caps] =
+             for(
+               %{"method" => "initialize", "params" => params} <- heard_by_grok(),
+               do: params["clientCapabilities"]
+             )
+
+    assert caps["fs"] == %{"readTextFile" => false, "writeTextFile" => false}
+    context
+  end
+
+  step "HAL-C2 refused to read the file", context do
+    assert [%{"error" => %{"code" => -32601}}] =
+             for(%{"id" => "ask"} = answer <- heard_by_grok(), do: answer)
+
+    context
+  end
+
+  defp heard_by_grok do
+    for line <- File.stream!(System.get_env("FAKE_ACP_TRACE")),
+        %{"in" => heard} <- [JSON.decode!(line)],
+        do: heard
   end
 
   # The fake Codex under the durable shim, as on a Unix-like machine outside the tests:

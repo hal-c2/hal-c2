@@ -166,6 +166,7 @@ source-control/worktrees-and-setup-scripts.feature
 source-control/review-diffs.feature
 source-control/pull-request-threads.feature
 source-control/pull-request-review.feature
+source-control/pull-request-actions.feature:Merging a pull request that was pushed to*
 timeline/tool-calls.feature
 timeline/approvals-and-questions.feature
 providers/claude.feature:A Claude monitor shows as background work, not as a command
@@ -209,3 +210,4 @@ composer/prompt-links.feature:A prompt link cannot change how the thread runs*
 composer/prompt-links.feature:A prompt link asks before replacing*
 mobile/settings.feature:The list of settings is made for a finger
 threads/limited-threads.feature:A stopped limited thread's scheduled resume*
+source-control/repository-discovery-clone-publish.feature:A clone given an earlier clone's project opens that project

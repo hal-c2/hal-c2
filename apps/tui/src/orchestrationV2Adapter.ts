@@ -32,6 +32,7 @@ import { servedModelName } from "./modelNames.ts";
 import { thoughtPreview } from "./thoughtPreview.ts";
 
 import { callFailed, halC2ToolOf, type TurnItemRecord } from "./toolSummary.ts";
+import { DEFAULT_KEY_NAMES, keyed, type KeyNameOf } from "./keymap.ts";
 
 // The TUI still uses its compact legacy-shaped presentation model. Keep that
 // compatibility at the connection boundary while the server and shared client
@@ -424,8 +425,20 @@ const SUBAGENT_PLACEHOLDER = /^Child task ended with status\b/i;
 const NOTICE_RUN_WORKING = new Set(["preparing", "starting", "running", "waiting"]);
 
 /** Esc stops the thread's turn (composerState `interrupt`), the same `run.interrupt` the desktop's Stop sends. */
+/** A notice's actions as the timeline words them: the action whose key leads, and what it does. */
+export const NOTICE_HINTS = {
+  interrupt: { action: "composer.escape", does: "stops this turn" },
+  allowHost: { action: "composer.notice.allowHost", does: "allows it" },
+} as const;
+
+/** A notice's hint with the default key; the timeline names the key bound now. */
+export const noticeHint = (
+  { action, does }: (typeof NOTICE_HINTS)[keyof typeof NOTICE_HINTS],
+  keyName: KeyNameOf = DEFAULT_KEY_NAMES,
+): string => keyed(keyName(action), does)[0] ?? "";
+
 const NOTICE_ACTION_HINTS: Record<string, string> = {
-  interrupt: "Esc stops this turn",
+  interrupt: noticeHint(NOTICE_HINTS.interrupt),
 };
 
 type SystemNotice = Extract<OrchestrationV2TurnItem, { type: "system_notice" }>;
@@ -449,14 +462,14 @@ export function noticeActionHints(
     run && NOTICE_RUN_WORKING.has(run.status)
       ? (item.actions ?? []).flatMap((action) => NOTICE_ACTION_HINTS[action] ?? [])
       : [];
-  // ^X w allows the thread's latest refusal, so only that notice names the key.
+  // The allow key allows the thread's latest refusal, so only that notice names the key.
   // Only a notice that offers it scans for the latest: most notices never do.
   if (allowableHostOf(item) === null) return stop;
   const latest = projection.turnItems.findLast(
     (candidate): candidate is SystemNotice =>
       candidate.type === "system_notice" && allowableHostOf(candidate) !== null,
   );
-  return latest?.id === item.id ? [...stop, "^X w allows it"] : stop;
+  return latest?.id === item.id ? [...stop, noticeHint(NOTICE_HINTS.allowHost)] : stop;
 }
 
 function itemPayload(

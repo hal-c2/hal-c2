@@ -742,10 +742,9 @@ defmodule HalC2.Steps.Preview.Surfaces do
   end
 
   step "the MC no longer scans for listening ports", context do
-    pid = Process.whereis(HalC2.LocalServers)
     # The next scan tick, now rather than a few seconds from now.
-    send(pid, :scan)
-    state = :sys.get_state(pid)
+    :ok = HalC2.LocalServers.scan()
+    state = :sys.get_state(HalC2.LocalServers)
     assert state.watchers == %{}
     assert state.timer == nil and state.base == nil
     context
@@ -1324,9 +1323,7 @@ defmodule HalC2.Steps.Preview.Surfaces do
 
   # A scan now, and the requests it made counted by `served/0`.
   defp scan_now(context) do
-    pid = Process.whereis(HalC2.LocalServers)
-    send(pid, :scan)
-    :sys.get_state(pid)
+    :ok = HalC2.LocalServers.scan()
     context
   end
 

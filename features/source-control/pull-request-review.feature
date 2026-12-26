@@ -360,8 +360,7 @@ Feature: Reviewing a pull request
 
   # GitHub marks a file at whatever the pull request has by then, so the MC first compares the
   # file at the commit the user read with the file as it is now.
-  # Left for the desktop and the phone: they send no commit with a mark yet.
-  @mc @desktop @mobile @backlog-desktop @backlog-mobile
+  @mc @desktop @mobile
   Scenario: Files marked viewed from an older diff are marked on GitHub only where nothing changed
     Given the user read the diff of an open pull request on GitHub
     And its author has pushed a change to "src/cart.ts" since, and none to "src/tax.ts"
@@ -478,7 +477,7 @@ Feature: Reviewing a pull request
 
   # Upstream #14954: GitHub can store the first marks of a batch that fails, and the clients kept
   # showing those files unviewed; the marks are read again after the failure.
-  @mc @desktop @mobile @backlog-desktop @backlog-mobile
+  @mc @desktop @mobile
   Scenario: Files a failed batch did mark viewed on GitHub show as viewed
     Given the user marks "a.ts" and "b.ts" viewed together in GitHub pull request 42
     When GitHub stores the mark for "a.ts" and refuses "b.ts"
@@ -632,6 +631,30 @@ Feature: Reviewing a pull request
     Then "Looks good" appears in the review page's conversation
     When the user approves pull request 42 on the review page
     Then the user sees a "success" toast "Approved"
+
+  @desktop @mobile
+  Scenario: A review is of the commit the user read
+    Given the user opened pull request 42
+    And its author has pushed a commit since
+    When the user approves pull request 42 on the review page
+    Then the review is of the commit the user read
+
+  @desktop @mobile
+  Scenario: A review the host refuses keeps what the user wrote
+    Given GitHub refuses reviews of pull request 42
+    When the user opens pull request 42
+    And the user requests changes with "Round down instead" on the review page
+    Then the user sees an "error" toast "Could not submit the review"
+    And the review page still has "Round down instead" written and requesting changes chosen
+    When the user sends it again and GitHub takes it
+    Then "Round down instead" appears in the review page's conversation
+    And nothing is left written on the review page
+
+  @desktop @mobile
+  Scenario: Requesting changes is not offered where the host does not take it
+    Given the host of pull request 42 takes comments and approvals but no request for changes
+    When the user opens pull request 42
+    Then the review page offers to comment and to approve, and not to request changes
 
   @desktop @mobile @backlog-mobile
   Scenario: The review page refuses what cannot be sent
@@ -3126,6 +3149,25 @@ Feature: Reviewing a pull request
     When a client asks for the code of that merge request at the commit "0ddba11cafe"
     Then the user is told "is not one of this merge request's"
 
+  # hal-c2#3080: any commit older than the newest thousand was refused too.
+  @mc @priority-low
+  Scenario: An old commit of a long GitLab merge request still shows its code
+    Given a GitLab merge request has more commits than are listed, "abc1234def" among the older ones
+    When the user opens the code of that commit
+    Then only that commit's changes are shown
+
+  @mc @priority-low
+  Scenario Outline: A commit a long GitLab merge request does not list is refused unless it is its own
+    Given a GitLab merge request has more commits than are listed, and "0ddba11cafe" <where>
+    When a client asks for the code of that merge request at the commit "0ddba11cafe"
+    Then the user is told "<why>"
+
+    Examples:
+      | where                                 | why                                  |
+      | belongs to another merge request      | is not one of this merge request's   |
+      | is no commit of the project           | is not one of this merge request's   |
+      | is one GitLab fails to answer about   | 500 Internal Server Error            |
+
   # hal-c2#3081: GitHub answers for any commit of the repository.
   @mc @priority-low
   Scenario: A commit that is not one of the pull request's is refused
@@ -3203,6 +3245,29 @@ Feature: Reviewing a pull request
     When the user opens its code
     Then the withheld file is listed without its lines
     And the slice says it was cut short
+
+  # hal-c2#3084: a new, deleted, renamed or mode-changed file it withheld looked empty.
+  @mc @priority-low
+  Scenario Outline: A file an older GitLab withheld is told apart from an empty one
+    Given a GitLab merge request from before GitLab 18.4 has two <kind> files, one empty and one too large to show
+    When the user opens its code
+    Then the large file is said to be left out, with how many lines it changes
+    And nothing is said to be left out of the empty file
+
+    Examples:
+      | kind         |
+      | new          |
+      | deleted      |
+      | renamed      |
+      | mode-changed |
+
+  # hal-c2#3084
+  @mc @priority-low
+  Scenario: A file that may have been withheld marks its slice cut short
+    Given a GitLab merge request from before GitLab 18.4 adds a file with nothing to show
+    And GitLab cannot say how many lines its files change
+    When the user opens its code
+    Then the slice says it was cut short
 
   # hal-c2#3057 review: GitLab sends a binary file as git's notice, not as lines.
   @mc @priority-low
@@ -3343,6 +3408,15 @@ Feature: Reviewing a pull request
     Then that thread is among the findings handed over
     And its replies are not listed as findings of their own
 
+  # hal-c2#3060
+  @mc @priority-low
+  Scenario: The conversation of a GitLab merge request has its reactions
+    Given a GitLab merge request with 150 comments that people reacted to
+    When the user opens its conversation
+    Then each comment has its reactions, and the merge request its own
+    And the user's own reactions are marked as theirs
+    And GitLab was not asked about each comment
+
   @mc @priority-low
   Scenario Outline: A part of a GitLab conversation that cannot be read leaves the rest
     Given GitLab cannot answer the request for <part> of a merge request
@@ -3354,13 +3428,13 @@ Feature: Reviewing a pull request
       | part                | consequence                                  |
       | its discussions     | the conversation is marked as cut short      |
       | its commits         | no commits are listed                        |
+      | its reactions       | the comments are shown without reactions     |
 
-    # The MC reads a merge request's notes through its discussions, and no reactions yet.
+    # The MC reads a merge request's notes through its discussions.
     @backlog
     Examples: Parts the MC does not read on their own
       | part                | consequence                                  |
       | its notes           | the conversation is marked as cut short      |
-      | its reactions       | the comments are shown without reactions     |
 
   @mc @priority-high
   Scenario Outline: Words the user typed never travel on a command line

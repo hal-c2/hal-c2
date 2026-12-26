@@ -114,7 +114,7 @@ Rectangle {
     Text {
         visible: bar.sidebar.rows.length === 0
         flexShrink: 0
-        text: "No threads here. Press ^N."
+        text: Shell.state.keyHints.noThreads
         color: Theme.colors.dim
     }
 

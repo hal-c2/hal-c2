@@ -4342,6 +4342,24 @@
               "returnType": "int"
             },
             {
+              "name": "saveForm",
+              "parameters": [
+                {
+                  "name": "environment",
+                  "type": "string"
+                },
+                {
+                  "name": "id",
+                  "type": "string"
+                },
+                {
+                  "name": "settings",
+                  "type": "var"
+                }
+              ],
+              "returnType": "int"
+            },
+            {
               "name": "watch",
               "parameters": [
                 {
@@ -7154,6 +7172,18 @@
               "notify": "problemChanged"
             },
             {
+              "name": "verdict",
+              "type": "string",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "verdictChanged"
+            },
+            {
               "name": "threads",
               "type": "var",
               "kind": "value",
@@ -7166,7 +7196,21 @@
               "notify": "threadsChanged"
             }
           ],
-          "signals": [],
+          "signals": [
+            {
+              "name": "posted",
+              "parameters": [
+                {
+                  "name": "key",
+                  "type": "string"
+                },
+                {
+                  "name": "body",
+                  "type": "string"
+                }
+              ]
+            }
+          ],
           "methods": [
             {
               "name": "reload",

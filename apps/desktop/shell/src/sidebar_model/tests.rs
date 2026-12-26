@@ -850,6 +850,13 @@ fn windows_paths_fold() {
 }
 
 #[test]
+fn a_folder_ending_in_a_space_is_not_the_one_beside_it() {
+    assert_eq!(normalize_path("/work/notes "), "/work/notes ");
+    assert_eq!(normalize_path("/work/notes /"), "/work/notes ");
+    assert_eq!(normalize_path(" /work/notes"), "/work/notes");
+}
+
+#[test]
 fn a_deleted_thread_falls_back_to_its_projects_latest() {
     let threads = [
         thread_from_row("e", &row("gone")),

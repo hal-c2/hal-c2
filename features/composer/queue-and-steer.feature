@@ -217,6 +217,28 @@ Feature: Follow-ups while the agent is working
     When the user presses Escape again
     Then the running turn is interrupted
 
+  # #3823: Esc ends the edit and then the draft before it reaches the turn.
+  @tui
+  Scenario Outline: The turn is stopped while a queued message is edited
+    Given the user has typed "wait"
+    And the user is editing the queued message "fix typo"
+    When the user stops the turn with <way>
+    Then the running turn is interrupted
+    And the prompt is still editing the queued message "fix typo"
+    When the user presses "Esc"
+    Then the draft reads "wait"
+
+    Examples:
+      | way                |
+      | the palette        |
+      | the leader and "i" |
+
+  @tui
+  Scenario: The palette offers to stop the turn only while there is one
+    Then the palette offers "Stop the turn"
+    When the running turn ends
+    Then the palette does not offer "Stop the turn"
+
   @tui
   Scenario: Holding Escape to close a picker leaves the turn running
     When the user clicks "All projects"

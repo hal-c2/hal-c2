@@ -318,6 +318,21 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     delegate(context, caller, %{"mode" => "wait"})
   end
 
+  # Every call of `World.mcp/5` has the id 1.
+  step "the provider of {string} cancels that tool call", %{args: [caller]} = context do
+    %{authorization: auth} = HalC2.Mcp.server(World.thread_id(context, caller), "codex")
+
+    cancelled = %{
+      "jsonrpc" => "2.0",
+      "method" => "notifications/cancelled",
+      "params" => %{"requestId" => 1}
+    }
+
+    assert {202, _} = HalC2.Mcp.handle(auth, JSON.encode!(cancelled))
+    assert {:ok, %{"waitEnded" => true}} = Task.await(context.wait)
+    context
+  end
+
   step "the agent in {string} delegated a task and waited until it timed out",
        %{args: [caller]} = context do
     context = delegate(context, caller, %{"mode" => "wait", "timeoutMs" => 1})
@@ -1659,6 +1674,12 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
   step "the task is still running and the work state is {string}", %{args: [state]} = context do
     assert {:ok, %{"status" => "running", "workState" => ^state}} = status(context)
+    context
+  end
+
+  step "the subagent's provider session ends", context do
+    World.await_row(World.thread_id(context, "subagent"), &(&1["runningBackgroundTasks"] != []))
+    :ok = HalC2.Orchestration.release_session(World.thread_id(context, "subagent"))
     context
   end
 

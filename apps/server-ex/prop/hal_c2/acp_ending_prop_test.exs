@@ -5,7 +5,8 @@ defmodule HalC2.AcpEndingPropTest do
   the order, and whatever it wrote to its error output first:
 
   - a turn it ends in fails, naming its exit code, and no other turn does;
-  - the next turn starts the agent afresh and is answered;
+  - the next turn starts the agent afresh and is answered, on one prompt, whether the
+    thread's runtime had heard of the end by then or not (hal-c2#4039);
   - the failure ends as the output did, within 4,096 characters, and shows no part of
     the key in it, wherever the cut falls (hal-c2/hal-c2#3781).
   """
@@ -15,6 +16,7 @@ defmodule HalC2.AcpEndingPropTest do
   use PropCheck.StateM
 
   alias HalC2.{Orchestration, StreamState}
+  alias HalC2.Test.GoneAtSend
 
   @moduletag timeout: :infinity
   @tid "ending-thread"
@@ -60,6 +62,7 @@ defmodule HalC2.AcpEndingPropTest do
       {2, {:call, __MODULE__, :turn, [state.turns]}},
       {4, {:call, __MODULE__, :end_in_turn, [state.turns, said()]}},
       {2, {:call, __MODULE__, :end_idle, [said()]}},
+      {3, {:call, __MODULE__, :end_at_send, [state.turns, oneof([:taking, :writing])]}},
       {1, {:call, __MODULE__, :crash_runtime, []}}
     ])
   end
@@ -76,9 +79,13 @@ defmodule HalC2.AcpEndingPropTest do
   def precondition(state, {:call, _, :turn, [n]}), do: n == state.turns
   def precondition(state, {:call, _, :end_in_turn, [n, _]}), do: n == state.turns
   def precondition(state, {:call, _, :end_idle, _}), do: state.running
+
+  def precondition(state, {:call, _, :end_at_send, [n, _]}),
+    do: state.running and n == state.turns
+
   def precondition(_state, _call), do: true
 
-  def next_state(state, _result, {:call, _, :turn, _}),
+  def next_state(state, _result, {:call, _, command, _}) when command in [:turn, :end_at_send],
     do: %{state | turns: state.turns + 1, running: true}
 
   def next_state(state, _result, {:call, _, :end_in_turn, _}),
@@ -86,8 +93,9 @@ defmodule HalC2.AcpEndingPropTest do
 
   def next_state(state, _result, _call), do: %{state | running: false}
 
-  def postcondition(_state, {:call, _, :turn, _}, result),
-    do: result == {"completed", "model: acme/fast"}
+  def postcondition(_state, {:call, _, command, _}, result)
+      when command in [:turn, :end_at_send],
+      do: result == {"completed", "model: acme/fast", 1}
 
   def postcondition(_state, {:call, _, :end_in_turn, [_, said]}, {status, failure}) do
     status == "failed" and failure =~ "exited with code 3" and not (failure =~ ~r/[QXZ]/) and
@@ -110,6 +118,7 @@ defmodule HalC2.AcpEndingPropTest do
   # --- commands
 
   def turn(n) do
+    prompted = prompts()
     send_message(n, "which model")
     run = await(&ended_run(&1, n))
 
@@ -117,7 +126,22 @@ defmodule HalC2.AcpEndingPropTest do
      stream()
      |> StreamState.list("message")
      |> Enum.filter(&(&1["role"] == "assistant" and &1["runId"] == run["id"]))
-     |> Enum.map_join(&(&1["text"] || ""))}
+     |> Enum.map_join(&(&1["text"] || "")), prompts() - prompted}
+  end
+
+  # The idle agent ends as the runtime takes up the turn, or as the turn's prompt is
+  # written to it.
+  def end_at_send(n, at) do
+    [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, @tid)
+    %{conn: conn} = :sys.get_state(runtime)
+    finish = GoneAtSend.finish(agent_pid())
+
+    case at do
+      :taking -> GoneAtSend.before_call(runtime, conn, finish)
+      :writing -> GoneAtSend.at_write(conn, "session/prompt", finish)
+    end
+
+    turn(n)
   end
 
   # The agent has the prompt once it asks for the approval this turn waits on.
@@ -175,15 +199,20 @@ defmodule HalC2.AcpEndingPropTest do
     home = Process.get(:fake_dir)
     File.write!(Path.join(home, "acme.stderr"), text(said))
 
-    pid =
-      Path.join(home, "acme.log")
-      |> File.stream!()
-      |> Enum.map(&JSON.decode!/1)
-      |> Enum.filter(&(&1["event"] == "launch"))
-      |> List.last()
-      |> Map.fetch!("pid")
+    {_, 0} = System.cmd("kill", ["-USR1", "#{agent_pid()}"])
+  end
 
-    {_, 0} = System.cmd("kill", ["-USR1", "#{pid}"])
+  defp agent_pid,
+    do: agent_log() |> Enum.filter(&(&1["event"] == "launch")) |> List.last() |> Map.fetch!("pid")
+
+  # How many prompts the agent has been sent, by all its processes.
+  defp prompts, do: Enum.count(agent_log(), &(&1["method"] == "session/prompt"))
+
+  defp agent_log do
+    case File.read(Path.join(Process.get(:fake_dir), "acme.log")) do
+      {:ok, text} -> text |> String.split("\n", trim: true) |> Enum.map(&JSON.decode!/1)
+      {:error, :enoent} -> []
+    end
   end
 
   defp send_message(n, text) do

@@ -30,6 +30,11 @@ took part. Fork merge-back handoffs carry the child's eligible work, prepared wh
 Neither path reconstructs provider-native session state, tool state, approvals, or text a condensed
 transcript left out.
 
+A run that started a fresh session (`freshSession` on the run) bounds all of it: for every later
+run, "the whole thread" begins there, and a conversation from before it is not gone back to, on
+any provider. The rewind of that run is the one way back, so a new path that hands history over
+or resumes a conversation has to ask `Handoff.plan/6`, not the provider thread.
+
 "Took part" means the provider was seen to take the prompt, not that a prompt was sent. A run
 that hands history over marks its provider thread until the provider confirms that same run:
 it says it started the turn (Codex answering `turn/start`, Claude starting the prompt's
@@ -62,6 +67,15 @@ A conversation is never replaced while its background work runs. An unconfirmed 
 into it again: the runs after the one through which it was known to hold the thread
 (`unconfirmedSince`). A handoff with no room is refused as busy. A run refused before it
 reached a provider is in no later handoff.
+
+Nor is a Claude process that runs such work replaced, by a settings change or by a message that
+needs another one: both are refused with the words of a switch away from it. What the process was
+started with is recorded on its provider session (`launched`), because the thread's settings can
+move on while a turn runs. What makes Claude restart is in
+[`LiveSession.restarts?/3`](../../apps/server-ex/lib/hal_c2/orchestration/live_session.ex): a
+setting its process is started with and does not take live belongs there as well, or changing it
+ends the work. The agents over ACP, Pi and Muse are not refused there: their new process loads the
+same conversation, and OpenCode's background subagents go on in it.
 
 A wake, and `/compact` or `/logout`, hands nothing over and leaves the provider thread's place
 and mark alone. Text in front of a command would hide it from the provider, and a wake sends no
