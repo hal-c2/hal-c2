@@ -49,6 +49,8 @@ export interface StoreState {
   /** Whether busy threads fold into the Working section (a per-device setting, not synced to the MC; on by default). */
   readonly workingShelf: boolean;
   readonly selection: Selection | null;
+  /** A list update made this selection, the row before having left the list; not the user. */
+  readonly movedByList: boolean;
   readonly detail: OrchestrationThread | null;
   /** Pagination state for the selected thread's bounded server snapshot. */
   readonly threadPage: TuiThreadPage | null;
@@ -108,6 +110,8 @@ export interface Store {
   /** Select the Nth (1-based) visible thread, like the web's thread-jump 1–9. */
   readonly selectThreadByIndex: (index: number) => void;
   readonly select: (selection: Selection) => void;
+  /** Open a thread the MC just made, which the list may not hold yet. */
+  readonly openMade: (threadId: string) => void;
   readonly toggleProject: (id: string) => void;
   readonly loadMore: (id: string) => void;
   readonly toggleSection: (section: Exclude<SidebarSection, "active">) => void;
@@ -158,6 +162,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     snoozeOptions: DEFAULT_SNOOZE_OPTIONS,
     workingShelf: true,
     selection: null,
+    movedByList: false,
     detail: null,
     threadPage: null,
     status: "Connecting…",
@@ -238,17 +243,26 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
 
   const selectionFromRow = (row: Row): Selection => ({ kind: row.kind, id: row.id });
 
-  const applySelection = (selection: Selection | null) => {
+  const applySelection = (selection: Selection | null, movedByList = false) => {
     const threadId = selection?.kind === "thread" ? selection.id : null;
     subscribeDetail(threadId);
     // Seed from the warm cache so re-selecting a thread paints instantly; the
     // live value streams in immediately after (no refetch, no blank).
     const cached = threadId ? client.peekThread(threadId as never) : null;
-    set({ selection, detail: cached, threadPage: null });
+    set({ selection, movedByList, detail: cached, threadPage: null });
     syncVcs();
   };
 
-  const ensureValidSelection = (rows: Row[]) => {
+  // A thread just made stays open until the list has had it once: until then its
+  // absence says nothing, least of all that it was deleted.
+  let unlisted: string | null = null;
+
+  const ensureValidSelection = (rows: Row[], movedByList = false) => {
+    if (unlisted !== null) {
+      if (state.shell?.threads.some((thread) => thread.id === unlisted)) unlisted = null;
+      else if (state.selection?.kind === "thread" && state.selection.id === unlisted) return;
+      else unlisted = null;
+    }
     // Archiving the open thread keeps it open (unlisted) so it can be unarchived.
     if (
       state.selection?.kind === "thread" &&
@@ -271,6 +285,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
           : null;
       applySelection(
         fallbackProject ? { kind: "project", id: fallbackProject.id as string } : null,
+        movedByList,
       );
       return;
     }
@@ -278,7 +293,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       return;
     }
     const fallback = rows.find((row) => row.kind === "thread") ?? rows[0];
-    applySelection(fallback ? selectionFromRow(fallback) : null);
+    applySelection(fallback ? selectionFromRow(fallback) : null, movedByList);
   };
 
   return {
@@ -302,7 +317,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
           status: shellSummary(nextShell),
           statusKind: "info",
         };
-        ensureValidSelection(rowsNow());
+        ensureValidSelection(rowsNow(), true);
         emit();
       });
     },
@@ -345,6 +360,10 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
         if (!listed(state.filter) && listed("")) state = { ...state, filter: "" };
       }
       applySelection(selection);
+    },
+    openMade: (threadId) => {
+      unlisted = threadId;
+      applySelection({ kind: "thread", id: threadId });
     },
     toggleProject: (id) => {
       state = { ...state, projectScopeId: id };
