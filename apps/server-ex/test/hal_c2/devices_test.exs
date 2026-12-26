@@ -1074,7 +1074,9 @@ defmodule HalC2.DevicesTest do
 
     test "that is not there is answered with the hosts there are", %{auth: auth} do
       for name <- ~w(device_list device_open device_screenshot device_close) do
-        assert refusal(auth, name, %{"hostId" => "Studio", "deviceId" => "emulator-5554"}) ==
+        device = if name == "device_list", do: %{}, else: %{"deviceId" => "emulator-5554"}
+
+        assert refusal(auth, name, Map.put(device, "hostId", "Studio")) ==
                  "No device host is called Studio. The hosts are This machine (local), " <>
                    "Oliver's Mac (mini), EAS (eas-1), eas (eas-2)."
       end
