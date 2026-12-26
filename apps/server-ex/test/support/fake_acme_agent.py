@@ -277,8 +277,16 @@ def prompt(pid, sid, text):
                      "kind": "execute", "status": "completed", "rawInput": {"command": "npm run dev"}})
         shell = (pid, sid, False)
         return
+    # "wait", with a call for fake_hal_c2_call.py: makes it over this connection, as an agent
+    # that carries MCP over ACP does (control's "mcpOverAcp").
     if "wait" in text:
         held = (pid, sid)
+        if CONTROL.get("mcpOverAcp") and "HAL-C2 waits for" in text:
+            sys.dont_write_bytecode = True  # its own module leaves no __pycache__ in the tree
+            import fake_hal_c2_call
+            call, path = fake_hal_c2_call.asked(text)
+            asked["mcp-connect"] = ("connected", call, path)
+            send({"id": "mcp-connect", "method": "mcp/connect", "params": {"serverId": "hal-c2"}})
         return
     if "approve" in text or "edit file" in text:
         edit = "edit file" in text
@@ -439,6 +447,8 @@ def initialize_result():
         caps["providers"] = {}
     if CONTROL.get("logout", True):
         caps["auth"] = {"logout": {}}
+    if CONTROL.get("mcpOverAcp"):
+        caps["mcpCapabilities"] = {"acp": True}
     return {"protocolVersion": CONTROL.get("protocolVersion", 1), "agentInfo": {"name": NAME, "version": CONTROL.get("version", "1.2.3")},
             "authMethods": CONTROL.get("methods", []), "agentCapabilities": caps}
 
@@ -481,6 +491,30 @@ for line in sys.stdin:
                 send({"id": authenticating, "result": {}})
             else:
                 send({"id": authenticating, "error": {"code": -32000, "message": "declined"}})
+        elif kind == "connected":
+            connection = msg["result"]["connectionId"]
+            asked["mcp-call"] = ("called", pid, sid)
+            send({"id": "mcp-call", "method": "mcp/message", "params": {
+                "connectionId": connection, "method": "tools/call", "params": pid}})
+        elif kind == "called":
+            import fake_hal_c2_call
+            fake_hal_c2_call.heard(sid, {"failed": msg["error"]} if "error" in msg else {"answer": msg["result"]})
+            # control's "mcpGoesOn": it goes on with the connection, closes it, tries it once
+            # more, and ends its turn.
+            if CONTROL.get("mcpGoesOn"):
+                asked["mcp-on"] = ("went on", None, None)
+                send({"id": "mcp-on", "method": "mcp/message", "params": {
+                    "connectionId": connection, "method": "tools/list"}})
+        elif kind == "went on":
+            asked["mcp-off"] = ("closed", None, None)
+            send({"id": "mcp-off", "method": "mcp/disconnect", "params": {"connectionId": connection}})
+        elif kind == "closed":
+            asked["mcp-gone"] = ("gone", None, None)
+            send({"id": "mcp-gone", "method": "mcp/message", "params": {
+                "connectionId": connection, "method": "tools/list"}})
+        elif kind == "gone":
+            finish(*held, "done")
+            held = None
         elif kind == "permission":
             allowed = msg["result"]["outcome"].get("optionId") == "allow"
             finish(pid, sid, "allowed" if allowed else "denied")

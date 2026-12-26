@@ -318,9 +318,7 @@ defmodule HalC2.Steps.Orchestration.Projections do
 
   step "the latest run of {string} completed while a background command kept running",
        %{args: [thread]} = context do
-    context
-    |> World.numbered_run(thread, 1, "completed")
-    |> background_command(thread, "run-1")
+    left_in_background(context, thread)
   end
 
   step "run {int} of {string} is running and a background command from run {int} is still active",
@@ -339,15 +337,26 @@ defmodule HalC2.Steps.Orchestration.Projections do
   end
 
   step "the shell row of {string} lists that background task", %{args: [thread]} = context do
-    assert [%{"taskId" => "bg-1", "taskType" => "command_execution", "description" => d}] =
-             World.row(context, thread)["runningBackgroundTasks"]
+    row =
+      World.await_row(
+        World.thread_id(context, thread),
+        &match?([_ | _], &1["runningBackgroundTasks"])
+      )
 
-    assert d == "npm run watch"
+    assert [%{"taskType" => "command_execution", "description" => "npm run dev"} = task] =
+             row["runningBackgroundTasks"]
+
+    assert task["taskId"] == background_item(context, thread)["nativeItemRef"]["nativeId"]
     context
   end
 
   step "the shell row of {string} lists no background tasks", %{args: [thread]} = context do
-    assert World.entities(context, thread, "turn-item") |> Enum.any?(&(&1["id"] == "bg-1"))
+    # The command is still in the thread's history; only the row leaves it out.
+    assert World.entities(context, thread, "turn-item")
+           |> Enum.any?(&(&1["type"] == "command_execution"))
+
+    # The row follows the thread's stream a moment later.
+    HalC2.Streams.flush_shell(World.thread_id(context, thread))
     assert World.row(context, thread)["runningBackgroundTasks"] == []
     context
   end
@@ -356,6 +365,12 @@ defmodule HalC2.Steps.Orchestration.Projections do
   # and ends the turn with it running (`test/support/fake_codex.py`).
   step "run {int} of {string} started a background shell command",
        %{args: [1, thread]} = context do
+    left_in_background(context, thread)
+  end
+
+  defp left_in_background(context, thread) do
+    # Named before Codex starts, for "a later start of the provider ... failed".
+    World.put_env("FAKE_CODEX_REFUSE_START", Path.join(context.mc.home, "refuse-start"))
     context = context |> World.providers() |> Map.put(:thread, thread)
     context = World.dispatch_message(context, thread, "Start the dev server in the background")
     assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
@@ -369,6 +384,37 @@ defmodule HalC2.Steps.Orchestration.Projections do
   step "run {int} of {string} starts", %{args: [2, thread]} = context do
     context = World.running_turn(context, thread)
     assert %{"ordinal" => 2, "status" => "running"} = World.latest_run(context, thread)
+    context
+  end
+
+  # Codex refuses the next turn before it starts: the run fails, and what the first one
+  # left running is the provider's still.
+  step "a later start of the provider for {string} failed", %{args: [thread]} = context do
+    File.write!(System.fetch_env!("FAKE_CODEX_REFUSE_START"), "The model is not available.")
+    context = World.dispatch_message(context, thread, "Go on")
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    World.await_latest_run(context, thread, "failed")
+
+    assert %{"status" => "running"} = background_item(context, thread)
+    World.await_row(World.thread_id(context, thread), &match?([_], &1["runningBackgroundTasks"]))
+    context
+  end
+
+  step "the background command ends", context do
+    assert [%{"processId" => "4275"}] =
+             World.codex_requests(context, "thread/backgroundTerminals/terminate")
+
+    World.await_state(
+      context,
+      context.thread,
+      &(&1.entities["turn-item"]["turn-item:codex:cmd-bg"]["status"] not in ["running", "pending"])
+    )
+
+    World.await_row(
+      World.thread_id(context, context.thread),
+      &(&1["runningBackgroundTasks"] == [])
+    )
+
     context
   end
 
@@ -1455,6 +1501,77 @@ defmodule HalC2.Steps.Orchestration.Projections do
     id = World.thread_id(context, thread)
     {frames, client} = context |> World.client() |> Mc.sub(41, shape(id)) |> until_live([])
     context |> World.put_client(client) |> Map.merge(%{frames: frames, thread: thread})
+  end
+
+  # A real turn that wrote a file, with what its agent reported beside it: each body is one
+  # the socket leaves out or cuts.
+  @reported [
+    {"turn-item", "change-1",
+     %{"type" => "file_change", "fileName" => "a.txt", "diffStr" => "@@ -0,0 +1 @@\n+write a.txt"}},
+    {"turn-item", "output-1",
+     %{"type" => "command_execution", "input" => "mix test", "output" => "log\n"}},
+    {"turn-item", "result-1",
+     %{"type" => "dynamic_tool", "toolName" => "search", "output" => "every match"}},
+    {"context-handoff", "handoff-1",
+     %{
+       "status" => "consumed",
+       "summaryText" => "everything that was said",
+       "history" => [%{"role" => "user", "text" => "hi"}]
+     }}
+  ]
+
+  step ~r/^"(?<thread>[^"]+)" has a file change whose diff was not sent to subscribers$/,
+       %{args: [thread]} = context do
+    context =
+      context
+      |> World.providers()
+      |> World.finished_turns(thread, ["write a.txt"])
+
+    run_id = World.latest_run(context, thread)["id"]
+
+    context =
+      Enum.reduce(@reported, context, fn {kind, id, fields}, context ->
+        entity = Map.merge(%{"id" => id, "runId" => run_id, "status" => "completed"}, fields)
+        World.put_entity(context, thread, kind, id, %{"s" => entity})
+      end)
+
+    id = World.thread_id(context, thread)
+    {frames, client} = context |> World.client() |> Mc.sub(41, shape(id)) |> until_live([])
+    assert %{"fileName" => "a.txt"} = change = held(frames, "turn-item", "change-1")
+    refute Map.has_key?(change, "diffStr")
+    assert held(frames, "turn-item", "output-1")["output"] == nil
+    assert held(frames, "turn-item", "result-1")["output"] == nil
+    refute Map.has_key?(held(frames, "context-handoff", "handoff-1"), "history")
+
+    context |> World.put_client(client) |> Map.put(:thread, thread)
+  end
+
+  # As the clients show one: the diff of the turn that made it.
+  step "a client asks for that change's diff", context do
+    {result, context} =
+      World.call!(context, "orchestration.getTurnDiff", %{
+        "threadId" => World.thread_id(context, context.thread),
+        "fromTurnCount" => 0,
+        "toTurnCount" => 1
+      })
+
+    Map.put(context, :diff, result["diff"])
+  end
+
+  step "it receives the full diff", context do
+    assert context.diff =~ "+++ b/a.txt"
+    assert context.diff =~ "+write a.txt"
+    context
+  end
+
+  step "the stored command outputs, tool results and handoff transcripts are unchanged",
+       context do
+    entities = World.state(context, context.thread).entities
+
+    for {kind, id, fields} <- @reported,
+        do: assert(Map.take(entities[kind][id], Map.keys(fields)) == fields)
+
+    context
   end
 
   step ~r/^the item arrives without (?<what>.+)$/, %{args: [_what]} = context do
