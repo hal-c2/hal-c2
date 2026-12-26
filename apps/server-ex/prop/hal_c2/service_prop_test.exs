@@ -16,9 +16,10 @@ defmodule HalC2.ServicePropTest do
   systemd may throttle the unit's restarts, which an install or restart that starts it
   clears, and an install while it has no user manager changes nothing and names the
   command that runs the MC in a terminal instead. launchd has neither: an install while
-  nobody is logged in at the Mac fails at its last step, and the agent it wrote starts at
-  the next login. An agent launchd does not stop stops an install, a restart and an
-  uninstall there: it runs on and its plist is as it was.
+  nobody is logged in at the Mac fails at its last step. The agent it wrote starts at the
+  next login, unless one ran before it: then that one is put back. An agent launchd does
+  not stop stops an install, a restart and an uninstall there: it runs on and its plist is
+  as it was.
 
   Each home's `service.env` is the user's: no command changes it, and the MC of that home
   reads from it what they wrote, except what the service sets for itself, so no file moves
@@ -245,12 +246,14 @@ defmodule HalC2.ServicePropTest do
     end
   end
 
-  # The agent that ran was booted out before the new one failed to load, and what waited
-  # for a restart still does.
+  # The agent that ran was booted out before the new one failed to load. Its plist is put
+  # back, and launchd does not load that either. What waited for a restart still does.
   def next_state(state, _result, {:call, _, :install_logged_out, [home, lan, version]}) do
-    if refused(state, home, version, false),
-      do: state,
-      else: %{state | unit: %{home: home, lan: lan, version: version}, active: false}
+    cond do
+      refused(state, home, version, false) -> state
+      state.active -> %{state | active: false}
+      true -> %{state | unit: %{home: home, lan: lan, version: version}}
+    end
   end
 
   def next_state(state, _result, {:call, _, :t3_code, _}),
@@ -313,8 +316,14 @@ defmodule HalC2.ServicePropTest do
         {result, calls}
       ) do
     case refused(state, home, version, false) do
-      nil -> match?({:error, "`launchctl bootstrap " <> _}, result)
-      reason -> refusal?(reason, state, home, version, result) and calls == []
+      nil ->
+        match?({:error, "`launchctl bootstrap " <> _}, result) and
+          String.contains?(elem(result, 1), "running before did not start again") ==
+            state.active and
+          Enum.count(calls, &(&1 =~ " bootstrap ")) == if(state.active, do: 2, else: 1)
+
+      reason ->
+        refusal?(reason, state, home, version, result) and calls == []
     end
   end
 
