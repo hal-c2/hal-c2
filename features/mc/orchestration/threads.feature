@@ -21,6 +21,7 @@
 #   https://github.com/pingdotgg/t3code/pull/27990
 #   https://github.com/pingdotgg/t3code/pull/29853
 #   https://github.com/hal-c2/hal-c2/issues/612 (a turn still starting when its thread is deleted)
+#   https://github.com/hal-c2/hal-c2/issues/2416 (a turn running in an archived thread)
 Feature: Thread lifecycle in the orchestration engine
   A thread is the durable conversation for a project. The engine creates it,
   records its metadata, and moves it between active, archived and deleted, with
@@ -212,6 +213,17 @@ Feature: Thread lifecycle in the orchestration engine
     When a client unarchives "t1"
     And the user resumes the queue of "t1"
     Then the queued message starts
+
+  # The turn there is one of a message sent to the archived thread: a thread is not
+  # archived while its agent runs (thread-organization.feature "The engine refuses to
+  # archive a thread whose agent is running").
+  @mc
+  Scenario: The turn running in an archived thread finishes and its session then stops
+    Given thread "t1" was archived, then given a running turn and a message queued after it
+    When the agent of "t1" answers and its turn ends
+    Then the answer of "t1" is kept and its run is completed
+    And the provider session of the archived "t1" stops with the reason "Thread archived."
+    And the message queued in "t1" has not started
 
   @mc
   Scenario: Deleting a thread removes it from the shell

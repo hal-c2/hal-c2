@@ -2074,8 +2074,16 @@ defmodule HalC2.Orchestration do
   stopped since (none of its runtimes is left) needs nothing; one that took another
   turn first stays marked for that turn's end. A turn that starts before this runs
   releases it itself (`leave_marked/2`).
+
+  An archived thread's session stops at its turn's end too, as archiving an idle one
+  stops it: nothing starts there until the user brings the thread back.
   """
-  def release_marked(thread_id), do: release_mark(thread_id, &release_session/2)
+  def release_marked(thread_id) do
+    if (HalC2.Streams.get(thread_id, "thread", thread_id) || %{})["archivedAt"],
+      do: release_session(thread_id, "Thread archived.")
+
+    release_mark(thread_id, &release_session/2)
+  end
 
   # The mark stays until its session stopped: taken off first, a turn starting while
   # the release ran would find no mark and go on in the old session.

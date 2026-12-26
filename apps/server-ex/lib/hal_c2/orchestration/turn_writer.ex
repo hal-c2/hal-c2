@@ -1571,8 +1571,8 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     observe_finished(state, status)
 
-    # Either way, a session whose secrets changed during the turn stops now
-    # (`HalC2.Orchestration.release_marked/1`).
+    # Either way, a session whose secrets changed during the turn stops now, as an
+    # archived thread's does (`HalC2.Orchestration.release_marked/1`).
     HalC2.Streams.Tasks.start(fn ->
       if queue?,
         do: Orchestration.start_next(thread_id),
