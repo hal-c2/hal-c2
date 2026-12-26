@@ -633,6 +633,18 @@ defmodule HalC2.Acp.Antigravity do
 
   # --- the provider entry ---------------------------------------------------------
 
+  # The runtime can list two models under one name (upstream #26928): each later one reads
+  # with its id, so a picker tells them apart. The saved account keeps the names as reported.
+  defp told_apart(models) do
+    {models, _names} =
+      Enum.map_reduce(models, MapSet.new(), fn %{"name" => name} = model, names ->
+        shown = if name in names, do: "#{name} (#{model["slug"]})", else: name
+        {%{model | "name" => shown}, MapSet.put(names, name)}
+      end)
+
+    models
+  end
+
   @doc "The Antigravity parts of an instance's provider entry (`HalC2.Acp.entry/1`)."
   def entry_fields(entry, id) do
     config = config(id)
@@ -658,7 +670,7 @@ defmodule HalC2.Acp.Antigravity do
           # Disabled is not checked, but the runtime is either on this machine or it is not.
           "installed" => match?({:ok, _}, runtime),
           "status" => "disabled",
-          "models" => (account || %{})["models"] || [],
+          "models" => told_apart((account || %{})["models"] || []),
           "message" => "Antigravity is disabled in HAL-C2 settings."
         })
 
@@ -678,7 +690,7 @@ defmodule HalC2.Acp.Antigravity do
 
       account && not :persistent_term.get({HalC2.Acp, id, :unauthenticated}, false) ->
         entry
-        |> Map.merge(%{"status" => "ready", "models" => account["models"] || []})
+        |> Map.merge(%{"status" => "ready", "models" => told_apart(account["models"] || [])})
         |> Map.delete("message")
         |> Map.update!(
           "auth",

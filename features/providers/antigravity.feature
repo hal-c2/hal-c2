@@ -1003,7 +1003,6 @@ Feature: Antigravity
     And a publish that failed shows no page
 
   # Upstream #26876: Antigravity listed only Gemini models and had no thinking control.
-  @backlog
   Scenario: Antigravity lists the account's Claude and GPT models alongside Gemini
     Given the Google account can use "Claude Opus 5.5", "GPT-OSS" and "Gemini 3.8 Flash"
     When the Antigravity models are refreshed
@@ -1131,7 +1130,7 @@ Feature: Antigravity
       | refused it as outside the workspace  | failed                                           |
 
   # Upstream #26928: two Antigravity models listed under one name are labelled apart in the picker.
-  @backlog @priority-low
+  @priority-low
   Scenario: Antigravity models that share a name are told apart in the picker
     Given Antigravity lists "gemini-3.8-flash" and "gemini-3.8-flash-demo" both as "Gemini 3.8 Flash"
     When the user opens the model picker

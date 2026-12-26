@@ -1,7 +1,8 @@
 defmodule HalC2.Steps.Providers.AntigravityShows do
   @moduledoc """
   Steps for `features/providers/antigravity.feature` on what Antigravity is sent of a
-  message's files and what the thread shows of its edits and subagents, on the
+  message's files, what the thread shows of its edits and subagents, and which models the
+  picker offers, on the
   environment and the helpers of `HalC2.Steps.Providers.Antigravity`: Google's runtime is
   the scripted fake (`HalC2.Test.FakeAcp` with `googleAuth`).
   """
@@ -248,5 +249,64 @@ defmodule HalC2.Steps.Providers.AntigravityShows do
   defp change(state) do
     assert [change] = Enum.filter(Steps.turn_items(state), &(&1["type"] == "file_change"))
     change
+  end
+
+  # --- the models -----------------------------------------------------------------------------
+
+  step ~r/^the Google account can use "(?<one>[^"]+)", "(?<two>[^"]+)" and "(?<three>[^"]+)"$/,
+       %{args: names} = context do
+    context
+    |> Steps.signed_in()
+    |> lists(for name <- names, do: {name |> String.downcase() |> String.replace(" ", "-"), name})
+  end
+
+  step "the Antigravity models are refreshed", context do
+    refresh(context)
+  end
+
+  step "all three are offered in the model picker", context do
+    assert length(context.listed) == 3
+    {_providers, context} = await_offered(context, context.listed)
+    context
+  end
+
+  step ~r/^Antigravity lists "(?<one>[^"]+)" and "(?<two>[^"]+)" both as "(?<name>[^"]+)"$/,
+       %{args: [one, two, name]} = context do
+    context
+    |> Steps.signed_in()
+    |> lists([{one, name}, {two, name}])
+    |> refresh()
+    |> Map.put(:picker_instance, @instance)
+  end
+
+  step ~r/^the second reads "(?<shown>[^"]+)"$/, %{args: [shown]} = context do
+    [first, {second, _name}] = context.listed
+    {_providers, context} = await_offered(context, [first, {second, shown}])
+    context
+  end
+
+  # What the runtime lists the next time a session opens, as `{id, name}`.
+  defp lists(context, models) do
+    options = for {id, name} <- models, do: %{"value" => id, "name" => name}
+    current = hd(options)["value"]
+    [option] = @gemini
+    option = %{option | "options" => options, "currentValue" => current}
+
+    context
+    |> FakeAcp.configure(&Map.put(&1, "configOptions", [option]))
+    |> Map.put(:listed, models)
+  end
+
+  defp refresh(context) do
+    params = %{"instanceId" => @instance, "refreshModels" => true}
+    {_reply, context} = World.call!(context, "server.refreshProviders", params)
+    context
+  end
+
+  defp await_offered(context, models) do
+    FakeAcp.await_providers(context, fn providers ->
+      entry = FakeAcp.find(providers, @instance)
+      models == for(model <- entry["models"] || [], do: {model["slug"], model["name"]})
+    end)
   end
 end
