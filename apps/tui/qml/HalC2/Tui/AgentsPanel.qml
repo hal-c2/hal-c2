@@ -68,7 +68,7 @@ Rectangle {
         truncate: true
         text: panel.focused
             ? "Enter open · c interrupt · Esc"
-            : "^X a focus"
+            : Shell.state.keyHints.focusAgents
         color: Theme.colors.dim
     }
     Text {

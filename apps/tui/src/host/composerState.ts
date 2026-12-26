@@ -111,7 +111,7 @@ import {
 } from "../promptEditor.ts";
 import type { Selection } from "../sidebar.logic.ts";
 import type { Store } from "../store.ts";
-import { fitHint } from "../keymap.ts";
+import { fitHint, DEFAULT_KEY_NAMES, keyPair, type KeyNameOf } from "../keymap.ts";
 import { THEME, type Palette } from "../theme.ts";
 import { promptAfter } from "../rewind.ts";
 import { isWorking } from "../timeline.ts";
@@ -165,6 +165,8 @@ export interface ComposerOptions {
   readonly popover?: () => { readonly width: number; readonly maxRows: number };
   /** How the picker's hint spells the chord that runs `action` there (keymap.json included); null when none does. */
   readonly selectKey?: (action: string) => string | null;
+  /** The keys as they are bound now, for the text that names one. */
+  readonly keyName?: KeyNameOf;
   /** The agent's open question (not set aside), which the composer answers. */
   readonly question?: () => {
     readonly visibleOptions: number;
@@ -454,8 +456,16 @@ interface NewDraft {
   readonly draftId: string;
   readonly originKey: string;
   readonly projectId: string | null;
-  readonly modelSelection: ModelSelection | null;
-  readonly runtimeMode: RuntimeMode;
+  /** The user's picks on this draft. Unset follows the project the draft is in. */
+  readonly pickedModel?: ModelSelection;
+  readonly pickedRuntime?: RuntimeMode;
+  /** The model of the thread that was open: what a project with no default starts on. */
+  readonly carriedModel: ModelSelection | null;
+  /**
+   * The accounts of the project's machine, asked of a cluster member; null while
+   * the answer is out, unset where this machine's own list holds.
+   */
+  readonly providersThere?: ReadonlyArray<ServerProvider> | null | "unasked" | undefined;
   readonly interactionMode: ProviderInteractionMode;
   readonly workspaceMode: NewThreadWorkspaceMode;
   readonly branch: string | null;
@@ -653,6 +663,7 @@ export interface Composer {
     readonly threadId: string | null;
     /** The open thread has a turn running (a message can wait behind it). */
     readonly running: boolean;
+    readonly stoppable: boolean;
     /** A queued message is open for editing in the prompt. */
     readonly editingQueued: boolean;
     readonly interactionMode: ProviderInteractionMode;
@@ -705,6 +716,20 @@ type ThreadKey = OrchestrationThread["id"];
 export function createComposer(options: ComposerOptions): Composer {
   const { client, store, state } = options;
   const palette = options.palette ?? THEME;
+  const keyName = options.keyName ?? DEFAULT_KEY_NAMES;
+  const threadKeys = () => keyPair(keyName("thread.previous"), keyName("thread.next"));
+  const newThreadKey = () => {
+    const key = keyName("thread.new");
+    return key === null ? "" : ` (${key})`;
+  };
+  /** What leads the caption of a prompt without the keys: the key that brings them back. */
+  const promptKey = () => {
+    const key =
+      options.mode() === "terminal"
+        ? keyName("terminal.focus.toggle", "terminal")
+        : keyName("composer.focus", "global");
+    return key === null ? "" : `${key} prompt · `;
+  };
   const decode = options.decodeImage;
 
   const drafts = new Map<string, Draft>();
@@ -1121,12 +1146,58 @@ export function createComposer(options: ComposerOptions): Composer {
         : selection;
     return resolveModelSelection(modelOptions, listed) ?? listed;
   };
-  const newModel = (): ModelSelection | null =>
-    newDraft
-      ? runnable(
-          resolveModelSelection(modelOptions, newDraft.modelSelection) ?? newDraft.modelSelection,
-        )
-      : null;
+  /** Whether the draft's project's machine can run a picked model. */
+  const runsThere = (draft: NewDraft, selection: ModelSelection): boolean => {
+    if (!Array.isArray(draft.providersThere)) return true;
+    const account = (draft.providersThere as ReadonlyArray<ServerProvider>).find(
+      (provider) => provider.instanceId === selection.instanceId,
+    );
+    return (
+      !!account && providerReady(account) && fallbackModelSlug(account, selection.model) !== null
+    );
+  };
+  /**
+   * The draft's model: the user's pick, else what its project's MC says a new
+   * thread there gets, else as in the web client: the project's default (its own,
+   * else the environment's), then what the open thread's composer showed, then
+   * the model last sent with.
+   */
+  const newModel = (): ModelSelection | null => {
+    if (!newDraft) return null;
+    const picked = newDraft.pickedModel;
+    const selection =
+      (picked && runsThere(newDraft, picked) ? picked : null) ??
+      newThreadModel(newDraft.projectId, newProject()) ??
+      newDraft.carriedModel ??
+      [...lastUsedModels.values()].at(-1) ??
+      null;
+    return runnable(
+      selection ? (resolveModelSelection(modelOptions, selection) ?? selection) : null,
+    );
+  };
+  const draftRuntime = (draft: NewDraft): RuntimeMode =>
+    draft.pickedRuntime ?? newThreadRuntime(draft.projectId, newProject());
+  /** Only the newest question counts: an earlier one may be answered after it was asked again. */
+  let providerAsks = 0;
+  /** Asks a cluster member's project which accounts its machine has. */
+  const askProviders = (draftId: string, project: ReturnType<typeof projects>[number]) => {
+    if (!project.machineId) return;
+    const ask = ++providerAsks;
+    const answered = (there: NewDraft["providersThere"]) => {
+      if (ask !== providerAsks) return;
+      if (newDraft?.draftId !== draftId || newDraft.projectId !== project.id) return;
+      newDraft = { ...newDraft, providersThere: there };
+      publish();
+    };
+    void track(
+      client.getServerConfig(project.workspaceRoot).then(
+        (config) => answered(config.providers),
+        // The MC refuses an account a machine lacks, but not a model: the thread
+        // would be made and its run fail. A pick is not sent until this is known.
+        () => answered("unasked"),
+      ),
+    );
+  };
   // A page's ask runs where the user picked, else where the MC says; on the model a new
   // thread there would start on (openNewThread's order), with that project's defaults.
   const pageProjectId = (page: ComposerPage) =>
@@ -1148,9 +1219,13 @@ export function createComposer(options: ComposerOptions): Composer {
     );
   };
   /** The access new threads in a project start with: the owning MC's word, else the settings here. */
-  const newThreadRuntime = (projectId: string | null, project: ProjectRow | null | undefined) =>
+  const newThreadRuntime = (
+    projectId: string | null,
+    project: ProjectRow | null | undefined,
+    from: ServerSettings = settings,
+  ) =>
     project?.newThreadRuntimeMode ??
-    resolveProjectSettings(settings, projectId as never, project).settings.defaultRuntimeMode;
+    resolveProjectSettings(from, projectId as never, project).settings.defaultRuntimeMode;
   /**
    * The owning MC names whether containment is on, its tier, and why it cannot
    * be made. An MC that names nothing never sandboxes; an older one means `os`.
@@ -1279,7 +1354,7 @@ export function createComposer(options: ComposerOptions): Composer {
           ? threadInteraction(detail)
           : "default";
     const runtimeMode: RuntimeMode = newDraft
-      ? newDraft.runtimeMode
+      ? draftRuntime(newDraft)
       : page
         ? pageRuntime(page)
         : (detail?.runtimeMode ?? "full-access");
@@ -1293,8 +1368,12 @@ export function createComposer(options: ComposerOptions): Composer {
         : detail
           ? "Ask anything, @tag files/folders, $use skills, or / for commands"
           : store.getState().selection?.kind === "project"
-            ? "Enter to expand · Alt+↑/↓ to pick a thread"
-            : "Select a thread with Alt+↑/↓ or click";
+            ? threadKeys()
+              ? `Enter to expand · ${threadKeys()} to pick a thread`
+              : "Enter to expand, then pick a thread"
+            : threadKeys()
+              ? `Select a thread with ${threadKeys()} or click`
+              : "Click a thread to select it";
     const surfaceWidth = composerSurfaceWidth(options.chatWidth());
     const compact = surfaceWidth < COMPACT_SURFACE_WIDTH;
     // A page's agent asks its questions in its thread.
@@ -1431,7 +1510,7 @@ export function createComposer(options: ComposerOptions): Composer {
       caption: answering
         ? styled(chunk("pick an option above, then Enter to submit", { fg: palette.dim }))
         : styled(
-            chunk("^P prompt · ", { fg: palette.accent }),
+            chunk(promptKey(), { fg: palette.accent }),
             draft.text.length > 0
               ? chunk(draft.text, { fg: palette.text })
               : chunk(placeholder, { fg: palette.dim }),
@@ -1444,10 +1523,18 @@ export function createComposer(options: ComposerOptions): Composer {
       footer: {
         model: footerChip("model", modelButtonLabel(model), { muted: !model, dropdown: true }),
         effort: effortChip(),
-        access: footerChip("^O", runtimeModeLabel(runtimeMode), { dropdown: true }),
-        mode: footerChip("^B", interactionModeLabel(interactionMode), {
-          active: interactionMode === "plan",
-        }),
+        access: footerChip(
+          keyName("composer.runtimePicker.toggle"),
+          runtimeModeLabel(runtimeMode),
+          { dropdown: true },
+        ),
+        mode: footerChip(
+          keyName("composer.interactionMode.toggle"),
+          interactionModeLabel(interactionMode),
+          {
+            active: interactionMode === "plan",
+          },
+        ),
         compactModel: styled(
           chunk("model ", { fg: palette.dim }),
           chunk(clip(modelButtonLabel(model), Math.max(1, footerWidth - (showOptions ? 18 : 8))), {
@@ -1506,7 +1593,8 @@ export function createComposer(options: ComposerOptions): Composer {
       : undefined;
     if (!provider) return null;
     const name = providerName(provider);
-    const then = "then ^K → Refresh providers";
+    const palette = keyName("palette.open");
+    const then = `then ${palette === null ? "" : `${palette} → `}Refresh providers`;
     if (provider.enabled === false) {
       return `${name} is disabled: enable it in provider settings, ${then}.`;
     }
@@ -1518,12 +1606,12 @@ export function createComposer(options: ComposerOptions): Composer {
 
   /** ComposerFooter's Chip: a dim (accent when active) key hint, then the label. */
   const footerChip = (
-    keyHint: string,
+    keyHint: string | null,
     label: string,
     flags: { readonly active?: boolean; readonly muted?: boolean; readonly dropdown?: boolean },
   ): StyledText =>
     styled(
-      chunk(`${keyHint} `, { fg: flags.active ? palette.accent : palette.dim }),
+      keyHint !== null && chunk(`${keyHint} `, { fg: flags.active ? palette.accent : palette.dim }),
       chunk(`${label}${flags.dropdown ? " ▾" : ""}`, {
         fg: flags.active ? palette.accent : flags.muted ? palette.dim : palette.text,
       }),
@@ -2145,7 +2233,7 @@ export function createComposer(options: ComposerOptions): Composer {
     if (!newDraft && !page && !detail) return;
     if (toggles("runtime")) return;
     const runtimeMode = newDraft
-      ? newDraft.runtimeMode
+      ? draftRuntime(newDraft)
       : page
         ? pageRuntime(page)
         : (detail?.runtimeMode ?? "full-access");
@@ -2238,8 +2326,10 @@ export function createComposer(options: ComposerOptions): Composer {
         refsStatus: "loading",
         plainFolder: false,
         workspaceChosen: false,
+        providersThere: project.machineId ? null : undefined,
       };
       client.viewProject(projectId);
+      askProviders(draft.draftId, project);
       void loadRefs(draft.draftId, projectId, project.workspaceRoot);
     }
     store.setStatus(`Project → ${project.title}`, "success");
@@ -2380,8 +2470,13 @@ export function createComposer(options: ComposerOptions): Composer {
         ) ?? modelSelectionForOption(option))
       : modelSelectionForOption(option);
     const page = openPage();
-    if (newDraft) newDraft = { ...newDraft, modelSelection: selection };
-    else if (page) choosePage(page, { modelSelection: selection });
+    if (newDraft) {
+      if (!runsThere(newDraft, selection)) {
+        store.setStatus(`${newProject()?.title}'s machine cannot run ${option.label}.`, "warning");
+        return;
+      }
+      newDraft = { ...newDraft, pickedModel: selection };
+    } else if (page) choosePage(page, { modelSelection: selection });
     else {
       const detail = selectedDetail();
       if (!detail) return;
@@ -2400,7 +2495,7 @@ export function createComposer(options: ComposerOptions): Composer {
         );
       if (started && changes && (locked(current) || locked(selection))) {
         store.setStatus(
-          `Start a new thread (^N) to use ${option.label}: ${option.providerLabel} cannot change models once a conversation has started.`,
+          `Start a new thread${newThreadKey()} to use ${option.label}: ${option.providerLabel} cannot change models once a conversation has started.`,
           "warning",
         );
         return;
@@ -2438,7 +2533,7 @@ export function createComposer(options: ComposerOptions): Composer {
     const next = withModelSelectionOption(selection, id, value);
     keepOptions(next);
     const page = openPage();
-    if (newDraft) newDraft = { ...newDraft, modelSelection: next };
+    if (newDraft) newDraft = { ...newDraft, pickedModel: next };
     else if (page) choosePage(page, { modelSelection: next });
     else {
       const detail = selectedDetail();
@@ -2548,7 +2643,7 @@ export function createComposer(options: ComposerOptions): Composer {
     if (!RUNTIME_MODES.includes(mode)) return;
     const page = openPage();
     if (newDraft || page) {
-      if (newDraft) newDraft = { ...newDraft, runtimeMode: mode };
+      if (newDraft) newDraft = { ...newDraft, pickedRuntime: mode };
       else choosePage(page!, { runtimeMode: mode });
       store.setStatus(`Access → ${runtimeModeLabel(mode)}`, "success");
       publish();
@@ -2789,24 +2884,16 @@ export function createComposer(options: ComposerOptions): Composer {
       });
     const context = contextFor(savedMode ?? "local");
     const project = list[context.projectIndex] ?? null;
-    // What the project's MC says a new thread there gets, else as in the web client:
-    // the project's default (its own, else the environment's), then what the open
-    // thread's composer shows, then the model last sent with.
-    const carried = thread
+    const carriedModel = thread
       ? (modelOverrides.get(thread.id)?.selection ?? thread.modelSelection)
       : null;
-    const modelSelection =
-      newThreadModel(project?.id ?? null, project) ??
-      carried ??
-      [...lastUsedModels.values()].at(-1) ??
-      null;
     draftCount += 1;
     newDraft = {
       draftId: `draft-${draftCount}`,
       originKey: selectionKey(selection),
       projectId: project?.id ?? null,
-      modelSelection: resolveModelSelection(modelOptions, modelSelection) ?? modelSelection,
-      runtimeMode: newThreadRuntime(project?.id ?? null, project),
+      carriedModel,
+      ...(project?.machineId && { providersThere: null }),
       interactionMode: "default",
       workspaceMode: context.workspaceMode,
       branch: context.branch,
@@ -2825,6 +2912,7 @@ export function createComposer(options: ComposerOptions): Composer {
     options.onDraftChange?.();
     // Its branches and files are this project's machine's, whatever thread was open before.
     client.viewProject(project?.id ?? null);
+    if (project) askProviders(newDraft.draftId, project);
     if (project) void loadRefs(newDraft.draftId, project.id, project.workspaceRoot);
     if (project && savedMode === null) {
       const draftId = newDraft.draftId;
@@ -2870,6 +2958,20 @@ export function createComposer(options: ComposerOptions): Composer {
       return;
     }
     const project = newProject();
+    if (draft.pickedModel && draft.providersThere === null) {
+      store.setStatus(`Still asking ${project?.title}'s machine what it can run.`, "info");
+      return;
+    }
+    if (project && draft.pickedModel && draft.providersThere === "unasked") {
+      newDraft = { ...draft, providersThere: null };
+      askProviders(draft.draftId, project);
+      store.setStatus(
+        `Not sent: ${project.title}'s machine did not say what it can run. Asking it again.`,
+        "error",
+      );
+      publish();
+      return;
+    }
     const sent = draftFor(NEW_TARGET);
     const { text, images } = sent;
     const typed = text.trim();
@@ -2888,6 +2990,10 @@ export function createComposer(options: ComposerOptions): Composer {
       return;
     }
     if (!project || !modelSelection) return;
+    // Everything the request says is settled now: while the thread is placed, the
+    // user may open another draft or change a setting.
+    const atSubmit = settings;
+    const runtimeMode = draftRuntime(draft);
     newDraft = { ...draft, sending: true };
     // The user may have started another draft since: this one's answer leaves it alone.
     const stillShown = () => newDraft?.draftId === draft.draftId;
@@ -2909,6 +3015,8 @@ export function createComposer(options: ComposerOptions): Composer {
       placing
         .then((placed) => {
           const elsewhere = placed.id !== project.id;
+          // Placed in another checkout, the thread gets no more access than either allows.
+          const there = elsewhere ? newThreadRuntime(placed.id, placed, atSubmit) : runtimeMode;
           return client
             .createThread({
               projectId: placed.id,
@@ -2917,14 +3025,17 @@ export function createComposer(options: ComposerOptions): Composer {
               modelSelection,
               firstMessage: message,
               attachments: images.map((image) => image.upload),
-              runtimeMode: draft.runtimeMode,
+              runtimeMode:
+                RUNTIME_MODES.indexOf(there) < RUNTIME_MODES.indexOf(runtimeMode)
+                  ? there
+                  : runtimeMode,
               interactionMode: draft.interactionMode,
               // The branch this machine's checkout is on says nothing of another's;
               // a new worktree's base branch is the repository's on either.
               branch: elsewhere && !createWorktree ? null : draft.branch,
               worktreePath: createWorktree ? null : draft.worktreePath,
               createWorktree,
-              startFromOrigin: createWorktree && settings.newWorktreesStartFromOrigin,
+              startFromOrigin: createWorktree && atSubmit.newWorktreesStartFromOrigin,
             })
             .then((threadId) => ({ threadId, placed, elsewhere }));
         })
@@ -2989,7 +3100,9 @@ export function createComposer(options: ComposerOptions): Composer {
     )
       return;
     if (!detail || !key) {
-      store.setStatus("Select a thread (Alt+↑/↓ or click) to send a message.");
+      store.setStatus(
+        `Select a thread (${threadKeys() ? `${threadKeys()} or ` : ""}click) to send a message.`,
+      );
       return;
     }
     if (draft.editing && typed.length > 0) {
@@ -3043,7 +3156,8 @@ export function createComposer(options: ComposerOptions): Composer {
       ? providers.find((candidate) => candidate.instanceId === runsOn.instanceId)
       : undefined;
     if (account && !providerReady(account)) {
-      const reason = `${providerName(account)} cannot run a turn now. Pick a model (Ctrl+Shift+M) to send.`;
+      const picker = keyName("composer.modelPicker.toggle");
+      const reason = `${providerName(account)} cannot run a turn now. Pick a model${picker ? ` (${picker})` : ""} to send.`;
       sendFailures.set(key, reason);
       store.setStatus(`Not sent: ${reason}`, "error");
       publish();
@@ -3205,7 +3319,7 @@ export function createComposer(options: ComposerOptions): Composer {
       return;
     }
     const detail = selectedDetail();
-    if (!detail) return;
+    if (!detail || !isWorking(detail)) return;
     void track(client.interrupt(detail.id).catch(() => {}));
     if (detail.latestTurn) options.onInterrupt?.(detail.latestTurn.turnId);
     store.setStatus("Interrupt sent.", "success");
@@ -4397,6 +4511,7 @@ export function createComposer(options: ComposerOptions): Composer {
         workspaceMode: newDraft?.workspaceMode ?? null,
         threadId: detail?.id ?? null,
         running: !newDraft && !page && !!detail && isWorking(detail),
+        stoppable: page ? page.agentActive : !!detail && isWorking(detail),
         editingQueued: draftFor(target()).editing !== undefined,
         interactionMode: newDraft
           ? newDraft.interactionMode

@@ -262,6 +262,36 @@ describe("the panel beside a request selected on its row", () => {
   });
 });
 
+describe("the keys an approval names", () => {
+  it("are the ones bound now, on its row and in the panel", async () => {
+    const ctx = await running();
+    await call(ctx, "call-1", "npm test");
+    await ask(ctx, "r1", "npm test");
+    await ask(ctx, "r2", "rm -rf dist");
+    await frames(ctx);
+    expect(await snapshot(ctx)).toContain("^A Approve");
+
+    for (const [action, chord] of [
+      ["approval.approve", "Alt+Y"],
+      ["approval.reply", "Alt+N"],
+      ["approval.next", "Alt+J"],
+    ])
+      ctx.host!.dispatch("keymap.rebind", { action, chord });
+    await frames(ctx);
+    const row = await snapshot(ctx);
+    expect(row).toContain("Alt+Y Approve");
+    expect(row).toContain("Alt+N Deny with reply");
+    expect(row).not.toContain("^A Approve");
+    expect(row).toContain("Alt+J select it to answer");
+
+    ctx.host!.dispatch("approval.next");
+    await frames(ctx);
+    const { hint } = ctx.host!.state.get("approvals") as { hint: string };
+    expect(hint).toContain("Alt+Y Approve");
+    expect(hint).toContain("Alt+N Deny with reply");
+  });
+});
+
 describe("an answer the MC never settled", () => {
   async function answered() {
     const ctx = await running();

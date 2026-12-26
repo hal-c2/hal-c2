@@ -24,16 +24,27 @@ defmodule HalC2.CodeReviewWriteBudgetPropTest do
 
   The commands start a review of one of them in a worktree of its own, running it to
   its end or parking it as its first submodule update starts; let a parked review go
-  on; and restart the table of the attempts being held (`start/0`), as the plugin's
-  restart does, while no review is parked. After every step:
+  on; run one for a sandbox, whose checkout is of a repository of its own (`own` of
+  `prepare/8`), named the head of another pull request or a commit no one has; ask for one
+  at a head that is refused; and restart
+  the table of the attempts being held (`start/0`), as the plugin's restart does, while no
+  review is parked. After every step:
 
   - a review that ended has the outcome its own pull request decides, whatever other
     reviews fetched or checked out while it was parked: `:small` and `:history` get
     their checkout and `lib`; `:nested` fails its submodule update saying it wrote
     more than the checkout bound; `:huge` fails its fetch saying it wrote more than
     the fetch bound;
+  - a sandboxed review's repository has the objects of its own head and base and of the
+    head it was named, if the clone has that, and no other object, whichever pull requests
+    were fetched before; its index marks each submodule as not checked out, so git run in
+    the checkout stays out of its folder; and nothing of it is left once its checkout is removed, or could
+    not be made;
   - the clone holds no fetch's repository, and the attempt refs of exactly the reviews
-    still parked.
+    still parked;
+  - a refused head left the clone with the objects it had;
+  - the clone was made anew when a review began with it past its bound and none parked,
+    and never else.
   """
   use ExUnit.Case, async: false
   use PropCheck
@@ -44,6 +55,8 @@ defmodule HalC2.CodeReviewWriteBudgetPropTest do
   @checkout HalC2Plugins.CodeReview.Checkout
   @fetch_bytes 500_000
   @checkout_bytes 200_000
+  # Less than `:history` and the submodules of `:nested` come to.
+  @clone_bytes 350_000
   @prs [:small, :history, :nested, :huge]
   @numbers %{small: 1, history: 2, nested: 3, huge: 4}
   # A file of each pull request's deepest submodule, there once its checkout is whole.
@@ -105,6 +118,7 @@ defmodule HalC2.CodeReviewWriteBudgetPropTest do
             HalC2.Prop.put_env(:git_command, Path.join(fx, "git"))
             HalC2.Prop.put_env(:code_review_fetch_bytes, @fetch_bytes)
             HalC2.Prop.put_env(:code_review_checkout_bytes, @checkout_bytes)
+            HalC2.Prop.put_env(:code_review_clone_bytes, @clone_bytes)
             own_table()
 
             {history, state, result} =
@@ -136,6 +150,8 @@ defmodule HalC2.CodeReviewWriteBudgetPropTest do
     frequency(
       [
         {4, {:call, __MODULE__, :review, [m.next, elements(@prs), boolean()]}},
+        {3, {:call, __MODULE__, :sandboxed, [elements(@prs), elements([:unknown | @prs])]}},
+        {2, {:call, __MODULE__, :refused, [elements(@prs)]}},
         {1, {:call, __MODULE__, :restart, []}}
       ] ++ if(parked == [], do: [], else: [{4, {:call, __MODULE__, :let_go, [elements(parked)]}}])
     )
@@ -144,6 +160,8 @@ defmodule HalC2.CodeReviewWriteBudgetPropTest do
   def precondition(m, {:call, _, :review, [n, pr, park?]}),
     do: n == m.next and not (park? and pr == :huge)
 
+  def precondition(_m, {:call, _, :sandboxed, _}), do: true
+  def precondition(_m, {:call, _, :refused, _}), do: true
   def precondition(m, {:call, _, :let_go, [n]}), do: Map.has_key?(m.parked, n)
   def precondition(m, {:call, _, :restart, []}), do: m.parked == %{}
 
@@ -152,15 +170,28 @@ defmodule HalC2.CodeReviewWriteBudgetPropTest do
     if park?, do: %{m | parked: Map.put(m.parked, n, pr)}, else: m
   end
 
+  def next_state(m, _result, {:call, _, :sandboxed, _}), do: m
+  def next_state(m, _result, {:call, _, :refused, _}), do: m
+
   def next_state(m, _result, {:call, _, :let_go, [n]}),
     do: %{m | parked: Map.delete(m.parked, n)}
 
   def next_state(m, _result, {:call, _, :restart, []}), do: m
 
-  def postcondition(m, {:call, _, :review, [n, pr, park?]}, {outcome, left}) do
+  def postcondition(m, {:call, _, :review, [n, pr, park?]}, {{over?, anew?}, {outcome, left}}) do
     parked = if park?, do: Map.put(m.parked, n, pr), else: m.parked
     expected = if park?, do: :parked, else: expected(pr)
-    outcome == expected and left == clean(parked)
+    outcome == expected and left == clean(parked) and anew? == (over? and m.parked == %{})
+  end
+
+  def postcondition(m, {:call, _, :sandboxed, [pr, _]}, {{over?, anew?}, {outcome, left}}) do
+    expected = if pr == :huge, do: {:over, :fetch}, else: :only_its_own
+    outcome == expected and left == clean(m.parked) and anew? == (over? and m.parked == %{})
+  end
+
+  def postcondition(m, {:call, _, :refused, [pr]}, {{over?, anew?}, {outcome, left}}) do
+    expected = if pr == :huge, do: {:over, :fetch}, else: :refused
+    outcome == expected and left == clean(m.parked) and anew? == (over? and m.parked == %{})
   end
 
   def postcondition(m, {:call, _, :let_go, [n]}, {outcome, left}),
@@ -181,7 +212,26 @@ defmodule HalC2.CodeReviewWriteBudgetPropTest do
   # Commands.
 
   @doc false
-  def review(n, pr, park?) do
+  def review(n, pr, park?), do: begun(fn -> do_review(n, pr, park?) end)
+
+  @doc false
+  def sandboxed(pr, reviewed), do: begun(fn -> do_sandboxed(pr, reviewed) end)
+
+  @doc false
+  def refused(pr), do: begun(fn -> do_refused(pr) end)
+
+  # What `fun`, which begins a review, answers, with whether the clone was past its bound
+  # before it and whether it was made anew.
+  defp begun(fun) do
+    clone = Process.get(:case).clone
+    over? = HalC2.Git.tree_bytes(clone) > @clone_bytes
+    mark = Path.join(clone, "mark")
+    marked? = File.write(mark, "") == :ok
+    answer = fun.()
+    {{over?, marked? and not File.exists?(mark)}, answer}
+  end
+
+  defp do_review(n, pr, park?) do
     %{fx: fx, home: home, clone: clone} = Process.get(:case)
     name = "review-#{n}"
     path = Path.join([home, "checkouts", name])
@@ -209,6 +259,94 @@ defmodule HalC2.CodeReviewWriteBudgetPropTest do
       {finish(task, path), left()}
     end
   end
+
+  defp do_sandboxed(pr, reviewed) do
+    %{home: home, clone: clone} = Process.get(:case)
+    dir = Path.join([home, "checkouts", "sandboxed"])
+    path = Path.join(dir, "review")
+
+    # The head it was named, as the clone has it from a review of that pull request.
+    known =
+      case git(clone, ["rev-parse", "-q", "--verify", head_ref(reviewed)]) do
+        {sha, 0} -> [String.trim(sha)]
+        _ -> []
+      end
+
+    own = if known == [], do: [String.duplicate("1", 40), nil], else: known
+
+    prepared =
+      @checkout.prepare(clone, path, @remote, @numbers[pr], "main", :any, nil, own)
+
+    result =
+      with {:ok, %{"repository" => repository} = checkout} <- prepared do
+        # A clone made anew has it no more.
+        known = Enum.filter(known, &match?({_, 0}, git(clone, ["cat-file", "-e", &1])))
+        wanted = known ++ [checkout["headSha"], checkout["baseSha"]]
+        {objects, 0} = git(clone, ["rev-list", "--objects", "--no-object-names" | wanted])
+
+        {had, 0} =
+          git(repository, ~w[cat-file --batch-all-objects --batch-check=%(objectname)])
+
+        {at, 0} = System.cmd("git", ["rev-parse", "HEAD"], cd: path)
+
+        # `S`: git looks into no submodule's folder, which the agent can write.
+        {index, 0} = System.cmd("git", ~w(ls-files --stage -t), cd: path)
+        links = for line <- lines(index), line =~ " 160000 ", do: line
+
+        cond do
+          (pr in [:small, :history, :nested] and links == []) or
+              not Enum.all?(links, &String.starts_with?(&1, "S ")) ->
+            {:submodules, links}
+
+          String.trim(at) != checkout["headSha"] ->
+            {:at, at}
+
+          Enum.sort(lines(objects)) != Enum.sort(lines(had)) ->
+            {:objects, objects, had}
+
+          true ->
+            :only_its_own
+        end
+      end
+
+    :ok = @checkout.release()
+    if match?({:ok, _}, prepared), do: :ok = @checkout.remove(clone, path)
+
+    case File.ls(dir) do
+      {:ok, [_ | _] = files} -> {{:left, files, result}, left()}
+      _ -> {outcome(result), left()}
+    end
+  end
+
+  defp do_refused(pr) do
+    %{home: home, clone: clone} = Process.get(:case)
+    path = Path.join([home, "checkouts", "refused"])
+    had = objects(clone)
+    prepared = @checkout.prepare(clone, path, @remote, @numbers[pr], "main", nil)
+    :ok = @checkout.release()
+
+    # Fewer when the clone was made anew first, which `anew?` tells.
+    case {prepared, objects(clone) -- had} do
+      {{:error, {:head, sha, [sha | _]}}, []} -> {:refused, left()}
+      {_, []} -> {outcome(prepared), left()}
+      {_, new} -> {{:kept, new}, left()}
+    end
+  end
+
+  defp objects(clone) do
+    case git(clone, ~w[cat-file --batch-all-objects --batch-check=%(objectname)]) do
+      {out, 0} -> lines(out)
+      _ -> []
+    end
+  end
+
+  defp head_ref(:unknown), do: "refs/hal-c2/code-review/0/head"
+  defp head_ref(pr), do: "refs/hal-c2/code-review/#{@numbers[pr]}/head"
+
+  defp git(repository, args),
+    do: System.cmd("git", ["--git-dir", repository | args], stderr_to_stdout: true)
+
+  defp lines(out), do: String.split(out, "\n", trim: true)
 
   @doc false
   def let_go(n) do

@@ -191,6 +191,16 @@ defmodule HalC2.PullRequestsTest do
     assert PullRequests.host_kind("[github.com]:443") == "unknown"
   end
 
+  test "a web server's name keeps its port, and an IPv6 address its brackets with one" do
+    for {url, server} <- [
+          {"https://[2001:DB8::1]:8443/a/b", "[2001:db8::1]:8443"},
+          {"https://[2001:db8:0:0:0:0:0:1]/a/b", "2001:db8::1"},
+          {"https://GitHub.Acme.dev:8443/a/b", "github.acme.dev:8443"},
+          {"https://github.acme.dev:443/a/b", "github.acme.dev"}
+        ],
+        do: assert(PullRequests.web_server(url) == server, url)
+  end
+
   test "GitHub Enterprise hosts need an explicit gh host entry", %{dir: dir} do
     config = Path.join(dir, "gh-config")
     File.mkdir_p!(config)
@@ -213,6 +223,14 @@ defmodule HalC2.PullRequestsTest do
 
     assert %{kind: "github"} =
              PullRequests.parse_remote("git@github.example.com:acme/widgets.git")
+
+    # Its web address says the server's port; that of an SSH one is no web port.
+    for {remote, host} <- [
+          {"https://github.example.com:8443/acme/widgets.git", "github.example.com:8443"},
+          {"https://github.example.com:443/acme/widgets.git", "github.example.com"},
+          {"ssh://git@github.example.com:2222/acme/widgets.git", "github.example.com"}
+        ],
+        do: assert(%{kind: "github", host: ^host} = PullRequests.parse_remote(remote))
 
     assert %{kind: "unknown"} =
              PullRequests.parse_remote("git@github.attacker.example:acme/widgets.git")
