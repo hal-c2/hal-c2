@@ -3,12 +3,14 @@ defmodule HalC2.Attachments.GitHubMedia do
   Media a pull request body points at on GitHub (`github-media` assets). A private
   repository
   answers an unauthenticated request for one with 404, so the MC fetches it with
-  the host's `gh` credential and hands the bytes back; the token rides only on
+  its own sign-in to GitHub and hands the bytes back; the token rides only on
   requests to GitHub's own hosts and never reaches the client.
 
   `Application.get_env(:hal_c2, :github_media_origin)` points fetches at another origin
   (tests); the credential still follows the GitHub host the URL names.
   """
+
+  alias HalC2.SourceControl.HostTokens
 
   @credentialed ~w(github.com www.github.com raw.githubusercontent.com media.githubusercontent.com)
   @raw "raw.githubusercontent.com"
@@ -62,7 +64,11 @@ defmodule HalC2.Attachments.GitHubMedia do
     _ -> "github-media"
   end
 
-  @doc "Fetches the claims' `url` with the `gh` credential, streaming a successful body."
+  @doc """
+  Fetches the claims' `url` as the MC is signed in to github.com (the token saved in
+  Settings, else `gh`'s), streaming a successful body. Nothing is fetched while the saved
+  token cannot be read.
+  """
   def serve(%{"url" => url, "cwd" => cwd, "expiresAt" => expires}, headers) do
     remaining = div(expires - System.system_time(:millisecond), 1000)
 
@@ -72,13 +78,21 @@ defmodule HalC2.Attachments.GitHubMedia do
       {"x-content-type-options", "nosniff"}
     ]
 
+    case HostTokens.fetch("github", "github.com") do
+      {:ok, %{token: token}} -> serve(url, headers, base, fn -> token end)
+      {:error, _message} -> {:ok, 502, base, ""}
+      :none -> serve(url, headers, base, fn -> token(cwd) end)
+    end
+  end
+
+  defp serve(url, headers, base, token) do
     forwarded = for name <- ["range", "if-range"], value = headers[name], do: {name, value}
     max = Application.get_env(:hal_c2, :github_media_max_bytes, @max_response_bytes)
     caller = self()
     ref = make_ref()
 
     {pid, monitor} =
-      spawn_monitor(fn -> produce(caller, ref, url, forwarded, token(cwd), base, max) end)
+      spawn_monitor(fn -> produce(caller, ref, url, forwarded, token.(), base, max) end)
 
     receive do
       {^pid, ^ref, answer} ->

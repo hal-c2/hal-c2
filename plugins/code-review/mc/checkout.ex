@@ -1174,24 +1174,23 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # so a submodule fetch (or a redirect) to another origin is never answered with
   # the user's GitHub sign-in. An address with no HTTP(S) origin keeps the helper
   # unscoped, as `gh auth setup-git` would leave it.
-  defp credentials(_clone, %{"gh" => true}, url) do
-    case System.find_executable(Application.get_env(:hal_c2, :gh_command, "gh")) do
-      nil ->
-        {:ok, {[], []}}
+  #
+  # A token saved in Settings for the server is used instead of gh's, and none of gh's
+  # when it cannot be read.
+  defp credentials(clone, %{"gh" => true}, url) do
+    origin = origin(url)
 
-      gh ->
-        gh = String.replace(gh, "'", "'\\''")
-        helper = "!'#{gh}' auth git-credential"
+    case origin && HalC2.SourceControl.HostTokens.fetch("github", origin) do
+      {:ok, %{token: token}} ->
+        if String.starts_with?(origin, "https://"),
+          do: credentials(clone, %{"token" => token, "username" => "x-access-token"}, url),
+          else: {:error, "The token saved for #{origin} is not sent over plain http."}
 
-        origin = origin(url)
-        server = origin && String.replace(origin, ~r{\Ahttps?://}, "")
-        scope = if origin, do: "credential.#{origin}.helper=", else: "credential.helper="
+      {:error, message} ->
+        {:error, message}
 
-        # Git runs gh with this environment: a token in it for one server is not given to
-        # another, nor to whichever server an unscoped helper is asked about.
-        {:ok,
-         {["-c", "credential.helper=", "-c", scope <> helper],
-          HalC2.SourceControl.EnvTokens.env("gh", ~w(auth git-credential), host: server || :any)}}
+      _none ->
+        gh_credentials(url)
     end
   end
 
@@ -1230,6 +1229,27 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   end
 
   defp credentials(_clone, _remote, _url), do: {:ok, {["-c", "credential.helper="], []}}
+
+  defp gh_credentials(url) do
+    case System.find_executable(Application.get_env(:hal_c2, :gh_command, "gh")) do
+      nil ->
+        {:ok, {[], []}}
+
+      gh ->
+        gh = String.replace(gh, "'", "'\\''")
+        helper = "!'#{gh}' auth git-credential"
+
+        origin = origin(url)
+        server = origin && String.replace(origin, ~r{\Ahttps?://}, "")
+        scope = if origin, do: "credential.#{origin}.helper=", else: "credential.helper="
+
+        # Git runs gh with this environment: a token in it for one server is not given to
+        # another, nor to whichever server an unscoped helper is asked about.
+        {:ok,
+         {["-c", "credential.helper=", "-c", scope <> helper],
+          HalC2.SourceControl.EnvTokens.env("gh", ~w(auth git-credential), host: server || :any)}}
+    end
+  end
 
   # `scheme://host[:port]` of an HTTP(S) URL, or nil.
   defp origin(url) do

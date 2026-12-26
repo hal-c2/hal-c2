@@ -43,6 +43,12 @@ defmodule HalC2.SettingsPropTest do
   drops the project overrides it does not know: its write keeps those as they are, and
   still resets the ones it knows (`HalC2.Settings.KnownKeys`). A save that cannot be
   written, whichever of its files fails, changes neither the document nor a secret.
+  Clients save, change and remove the token of one source control host at a time
+  (`HalC2.SourceControl.HostTokens`), two of them at once too: no save touches another
+  host, a client that leaves the hosts out loses none, a saved token reads back and is in
+  neither settings.json nor what a client reads, its file goes with it, and a host whose
+  token is a reference that cannot be read is an error naming its secret provider, never a
+  host without a token.
   What an older version left is carried over as the MC starts
   (`HalC2.Settings.CarryOver`): the agent threads used is turned on once, and never over
   a choice, whether the MC is killed on the way, a save is refused or the store cannot be
@@ -106,6 +112,11 @@ defmodule HalC2.SettingsPropTest do
   @first_override "newWorktreesStartFromOrigin"
   @overrides ~w(defaultAutoPull threadTitleInstructions providerInstances)
   @folded %{"projectSettingsFolded" => false}
+  @hosts ~w(github.com git.example.com)
+  @host_token "ghp_"
+  @vault %{
+    "vault" => %{"kind" => "one_password", "label" => "Work", "config" => %{"account" => "work"}}
+  }
 
   setup do
     previous = :persistent_term.get({HalC2.Environment, :id}, nil)
@@ -312,7 +323,8 @@ defmodule HalC2.SettingsPropTest do
   # clients: how many are connected beside the watcher.
   # link and rules_link: settings.json and keybindings.json are links into a dotfiles folder.
   # ran: the agents threads ran on, and whether a sidebar row says so yet. kept: the
-  # agents threads used have been carried over.
+  # agents threads used have been carried over. tokens: the last token saved for each host,
+  # which counts while the document says the host has one.
   def initial_state,
     do: %{
       doc: %{},
@@ -334,7 +346,8 @@ defmodule HalC2.SettingsPropTest do
       rules_link: false,
       secret: "",
       ran: %{},
-      kept: false
+      kept: false,
+      tokens: %{}
     }
 
   def command(state) do
@@ -351,7 +364,9 @@ defmodule HalC2.SettingsPropTest do
         {2, {:call, __MODULE__, :drop, [resize(3, list(field()))]}},
         {2, {:call, __MODULE__, :update_raises, []}},
         {4, {:call, __MODULE__, :read, []}},
-        {5, {:call, __MODULE__, :model_change, [model_change()]}}
+        {5, {:call, __MODULE__, :model_change, [model_change()]}},
+        {5, {:call, __MODULE__, :save_host, [oneof(@hosts), host_token()]}},
+        {2, {:call, __MODULE__, :remove_host, [oneof(@hosts)]}}
       ] ++
         if state.parallel do
           []
@@ -368,6 +383,10 @@ defmodule HalC2.SettingsPropTest do
              {:call, __MODULE__, :put_secret_unwritable,
               [oneof([:settings, :secret]), secret_value()]}},
             {2, {:call, __MODULE__, :secret, []}},
+            {2,
+             {:call, __MODULE__, :save_host_unwritable,
+              [oneof([:settings, :token]), oneof(@hosts)]}},
+            {5, {:call, __MODULE__, :hosts, []}},
             {3, {:call, __MODULE__, :merge, [left_by_older()]}},
             {2, {:call, __MODULE__, :thread_ran, [oneof(["grok", "codex"]), boolean()]}},
             {5,
@@ -598,6 +617,9 @@ defmodule HalC2.SettingsPropTest do
 
   defp secret_value, do: oneof(["sk-1", "sk-2"])
 
+  # A token typed in, or read from a secret provider that never answers.
+  defp host_token, do: frequency([{3, oneof(["one", "two"])}, {1, :reference}])
+
   # What a client knows of the overrides: all it was built with, or `:all` for one that
   # edits the JSON as it is.
   defp knows, do: oneof([:all, let(more <- list(oneof(@overrides)), do: Enum.uniq(more))])
@@ -804,7 +826,10 @@ defmodule HalC2.SettingsPropTest do
              :add_labelled,
              :put_by_client,
              :put_secret,
-             :put_secret_unwritable
+             :put_secret_unwritable,
+             :save_host,
+             :save_host_unwritable,
+             :remove_host
            ],
       do: state.file in [state.seen, :missing] and not state.held
 
@@ -847,9 +872,33 @@ defmodule HalC2.SettingsPropTest do
     if refused?(change), do: state, else: accepted(state, preferred(state.doc, change))
   end
 
-  defp advance(state, _result, {:call, _, op, [doc]})
-       when op in [:put_retry, :put_queued_before_upgrade],
-       do: accepted(state, doc)
+  # A client that leaves the source control hosts out leaves them as they are.
+  defp advance(state, _result, {:call, _, :put_retry, [doc]}),
+    do: accepted(state, Map.merge(Map.take(state.doc, ["sourceControlHosts"]), doc))
+
+  defp advance(state, _result, {:call, _, :put_queued_before_upgrade, [doc]}),
+    do: accepted(state, doc)
+
+  defp advance(state, _result, {:call, _, :save_host, [host, :reference]}) do
+    doc = Map.put(state.doc, "secretProviders", @vault)
+    accepted(state, put_host(doc, host, %{"secret" => reference()}))
+  end
+
+  defp advance(state, _result, {:call, _, :save_host, [host, token]}) do
+    state = accepted(state, put_host(state.doc, host, %{"valueRedacted" => true}))
+    %{state | tokens: Map.put(state.tokens, host, @host_token <> token)}
+  end
+
+  defp advance(state, _result, {:call, _, :remove_host, [host]}) do
+    hosts = Map.delete(hosts_of(state.doc), host)
+
+    doc =
+      if hosts == %{},
+        do: Map.delete(state.doc, "sourceControlHosts"),
+        else: Map.put(state.doc, "sourceControlHosts", hosts)
+
+    accepted(state, doc)
+  end
 
   defp advance(state, _result, {:call, _, :add_instance, [id, name]}) do
     if Map.has_key?(instances(state.doc), id),
@@ -1409,6 +1458,15 @@ defmodule HalC2.SettingsPropTest do
     end)
   end
 
+  defp hosts_of(doc), do: doc["sourceControlHosts"] || %{}
+
+  defp put_host(doc, host, token) do
+    entry = %{"provider" => "github", "token" => token}
+    Map.put(doc, "sourceControlHosts", Map.put(hosts_of(doc), host, entry))
+  end
+
+  defp reference, do: %{"provider" => "vault", "reference" => "op://vault/item/field"}
+
   # Each setting by its path: the top-level ones, and those inside `nest`'s objects.
   defp leaves(doc) do
     for {key, value} <- doc, reduce: %{} do
@@ -1469,11 +1527,38 @@ defmodule HalC2.SettingsPropTest do
     do: result == {:ok, state.version + 2}
 
   def postcondition(state, {:call, _, op, _}, result)
-      when op in [:merge, :drop, :put_on_read, :put_by_client, :put_secret],
+      when op in [
+             :merge,
+             :drop,
+             :put_on_read,
+             :put_by_client,
+             :put_secret,
+             :save_host,
+             :remove_host
+           ],
       do: result == {:ok, state.version + 1}
 
-  def postcondition(_state, {:call, _, :put_secret_unwritable, _}, result),
-    do: match?({:error, %{"_tag" => "ServerSettingsError"}}, result)
+  def postcondition(_state, {:call, _, op, _}, result)
+      when op in [:put_secret_unwritable, :save_host_unwritable],
+      do: match?({:error, %{"_tag" => "ServerSettingsError"}}, result)
+
+  # Each host's token is the last one saved for it. One that cannot be read says which
+  # secret provider it is from, by its id once that provider is gone. A token's file is
+  # there only while the host has a saved one.
+  def postcondition(state, {:call, _, :hosts, _}, {read, shown?, files}) do
+    label = if state.doc["secretProviders"], do: "Work", else: "vault"
+    saved = for {host, %{"token" => %{"valueRedacted" => true}}} <- hosts_of(state.doc), do: host
+
+    not shown? and files -- saved == [] and
+      Enum.all?(@hosts, fn host ->
+        case {hosts_of(state.doc)[host]["token"], read[host]} do
+          {nil, read} -> read == :none
+          {%{"secret" => _}, {:error, message}} -> message =~ ~s("#{label}")
+          {%{"secret" => _}, _read} -> false
+          {_saved, read} -> read == {:ok, %{token: state.tokens[host], email: nil}}
+        end
+      end)
+  end
 
   # The password the document redacts is the last one saved.
   def postcondition(state, {:call, _, :secret, _}, result),
@@ -1755,7 +1840,10 @@ defmodule HalC2.SettingsPropTest do
       }
     }
 
-    write(Map.merge(doc, bad), version)
+    case write(Map.merge(doc, bad), version) do
+      {:error, %{"_tag" => "StaleSettings"}} -> put_invalid(doc)
+      other -> other
+    end
   end
 
   def merge(patch), do: Settings.update(&Map.merge(&1, patch))
@@ -1846,6 +1934,61 @@ defmodule HalC2.SettingsPropTest do
         {:provider, "opencode"},
         password(Settings.settings())
       )
+
+  # A client's save of one source control host's token, which names that host alone.
+  def save_host(host, :reference) do
+    entry = %{"provider" => "github", "token" => %{"secret" => reference()}}
+    write_host(host, entry, %{"secretProviders" => @vault})
+  end
+
+  def save_host(host, token) do
+    entry = %{"provider" => "github", "token" => %{"value" => @host_token <> token}}
+    write_host(host, entry, %{})
+  end
+
+  def remove_host(host), do: write_host(host, nil, %{})
+
+  defp write_host(host, entry, others) do
+    {base, version} = Settings.get()
+    settings = base |> Map.merge(others) |> Map.put("sourceControlHosts", %{host => entry})
+
+    case write(settings, version) do
+      {:ok, %{"version" => version}} -> {:ok, version}
+      {:error, %{"_tag" => "StaleSettings"}} -> write_host(host, entry, others)
+      {:error, %{"_tag" => "ServerSettingsError"}} = refused -> refused
+    end
+  end
+
+  # The same when settings.json, or the token, cannot be written.
+  def save_host_unwritable(which, host) do
+    tmp = if which == :settings, do: tmp_beside("settings.json"), else: token_path(host) <> ".tmp"
+    File.mkdir_p!(tmp)
+    save_host(host, "refused")
+  after
+    File.rm_rf!(tmp_beside("settings.json"))
+    File.rm_rf!(token_path(host) <> ".tmp")
+  end
+
+  defp token_path(host) do
+    name = "host-token-#{Base.url_encode64(:crypto.hash(:sha256, host), padding: false)}.bin"
+    Path.join([HalC2.Paths.data_dir(), "secrets", name])
+  end
+
+  # What the MC would use for each host, whether a token is in settings.json or in what a
+  # client reads, and the hosts whose token has a file.
+  def hosts do
+    {:ok, read} = HalC2.Rpc.handle("hal-c2.readSettings", %{})
+
+    file =
+      case File.read(Path.join(HalC2.Paths.config_dir(), "settings.json")) do
+        {:ok, text} -> text
+        _ -> ""
+      end
+
+    {Map.new(@hosts, &{&1, HalC2.SourceControl.HostTokens.fetch("github", &1)}),
+     file <> inspect(read, limit: :infinity, printable_limit: :infinity) =~ @host_token,
+     Enum.filter(@hosts, &File.exists?(token_path(&1)))}
+  end
 
   # A thread that ran on `agent`, whose sidebar row says so, or is not stored yet.
   def thread_ran(agent, row?) do

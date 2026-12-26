@@ -45,14 +45,17 @@ defmodule HalC2.Rpc do
   end
 
   def handle("hal-c2.writeSettings", %{"settings" => %{} = settings, "version" => version}) do
-    stored = HalC2.Settings.settings()
+    {stored, held} = HalC2.Settings.get()
 
     settings =
       settings
       |> HalC2.Settings.KnownKeys.written(stored)
       |> HalC2.Claude.IdleCompaction.written(stored)
 
-    with :ok <- HalC2.Settings.validate(settings),
+    # A client that read an older version is told to read again, never that its settings
+    # are wrong: they may only be so over what another client saved since.
+    with :ok <- if(version == held, do: :ok, else: {:error, :stale}),
+         :ok <- HalC2.Settings.validate(settings, stored),
          {:ok, version} <- HalC2.Settings.put(settings, version) do
       {:ok, %{"version" => version}}
     else
@@ -758,7 +761,9 @@ defmodule HalC2.Rpc do
       # URL is where the plugin's adoption would send the sealed key.
       "usageLimitSources" => settings["usageLimitSources"],
       # Where credentials are read from, and with which account.
-      "secretProviders" => settings["secretProviders"] || %{}
+      "secretProviders" => settings["secretProviders"] || %{},
+      # Whom the MC is to a source control host.
+      "sourceControlHosts" => settings["sourceControlHosts"] || %{}
     }
   end
 

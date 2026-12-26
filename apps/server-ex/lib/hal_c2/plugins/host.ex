@@ -332,7 +332,8 @@ defmodule HalC2.Plugins.Host do
          :ok <- driver(instance),
          :ok <- not_users(HalC2.Settings.settings(), id, instance_id),
          put = &put_instance(&1, id, instance_id, instance),
-         :ok <- valid(HalC2.Settings.validate(put.(HalC2.Settings.settings()))),
+         stored = HalC2.Settings.settings(),
+         :ok <- valid(HalC2.Settings.validate(put.(stored), stored)),
          :ok <- saved(HalC2.Settings.update(put)),
          # An instance of the user's that came in before the save is kept by it.
          :ok <- not_users(HalC2.Settings.settings(), id, instance_id) do

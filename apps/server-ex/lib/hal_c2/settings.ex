@@ -24,7 +24,8 @@ defmodule HalC2.Settings do
   `HalC2.ProviderSecrets.seal/2` moves them to the secret store on every write, so
   nothing a client reads carries one. So do an MCP connector's sensitive env and
   header values (`HalC2.Mcp.Connectors.seal/2`) and a legacy usage-limit hub's
-  management key (`HalC2.UsageLimitSources.seal_keys/2`).
+  management key (`HalC2.UsageLimitSources.seal_keys/2`), and the tokens saved for source
+  control hosts (`HalC2.SourceControl.HostTokens.seal/2`).
 
   The settings that belong to the person rather than the machine
   (`HalC2.Settings.Shared`) follow them across their cluster. Each carries a stamp in
@@ -43,6 +44,7 @@ defmodule HalC2.Settings do
   @providers_burst_ms 200
 
   alias HalC2.Settings.Shared
+  alias HalC2.SourceControl.HostTokens
 
   require Logger
 
@@ -404,9 +406,11 @@ defmodule HalC2.Settings do
   manifest (`HalC2.Plugins.ProviderSettings`). A key no manifest declares is kept as
   written, so settings from another version never fail to save. Snooze options it
   changes have to be ones clients read, at least one and no more than eight
-  (`HalC2.Settings.SnoozeOptions`).
+  (`HalC2.Settings.SnoozeOptions`). What a write changes is told from `stored`, the
+  settings it was made over: a caller that read them earlier passes those, or another
+  client's save since could have this one refused where `put/2` would say it is stale.
   """
-  def validate(settings) do
+  def validate(settings, stored \\ settings()) do
     invalid =
       for {id, %{"environment" => variables}} when is_list(variables) <-
             Enum.sort(settings["providerInstances"] || %{}),
@@ -417,12 +421,13 @@ defmodule HalC2.Settings do
 
     case invalid do
       [] ->
-        with :ok <- validate_instance_ids(settings),
-             :ok <- validate_provider_settings(settings),
-             :ok <- validate_secret_providers(settings),
-             :ok <- validate_allowed_hosts(settings),
-             :ok <- validate_snooze_options(settings),
-             do: validate_temporary_files_folder(settings)
+        with :ok <- validate_instance_ids(settings, stored),
+             :ok <- validate_provider_settings(settings, stored),
+             :ok <- validate_secret_providers(settings, stored),
+             :ok <- validate_source_control_hosts(settings, stored),
+             :ok <- validate_allowed_hosts(settings, stored),
+             :ok <- validate_snooze_options(settings, stored),
+             do: validate_temporary_files_folder(settings, stored)
 
       [{id, name} | _] ->
         {:error,
@@ -442,8 +447,8 @@ defmodule HalC2.Settings do
   # An instance id a write adds has to be one an add would accept
   # (`HalC2.ProviderInstanceIds.invalid/1`); one the MC already holds is the user's to
   # fix, not held against other changes.
-  defp validate_instance_ids(settings) do
-    held = map(settings()["providerInstances"])
+  defp validate_instance_ids(settings, stored) do
+    held = map(stored["providerInstances"])
 
     settings["providerInstances"]
     |> map()
@@ -466,10 +471,8 @@ defmodule HalC2.Settings do
 
   # The secret providers a write adds or edits, and the references it adds
   # (`HalC2.SecretProviders.validate/2`).
-  defp validate_secret_providers(settings) do
-    current = settings()
-
-    case HalC2.SecretProviders.validate(HalC2.SecretProviders.store(settings, current), current) do
+  defp validate_secret_providers(settings, stored) do
+    case HalC2.SecretProviders.validate(HalC2.SecretProviders.store(settings, stored), stored) do
       :ok ->
         :ok
 
@@ -484,14 +487,27 @@ defmodule HalC2.Settings do
     end
   end
 
+  # The source control hosts a write changes (`HalC2.SourceControl.HostTokens.validate/2`).
+  defp validate_source_control_hosts(settings, stored) do
+    with {:error, message} <- HostTokens.validate(settings, stored) do
+      {:error,
+       %{
+         "_tag" => "ServerSettingsError",
+         "settingsPath" => path(),
+         "operation" => "normalize",
+         "message" => message
+       }}
+    end
+  end
+
   # Each instance's `config`, and each driver's legacy `providers` entry,
   # against the fields that driver's plugin declares. An instance whose
   # driver nobody serves declares nothing and is kept as written. Only the
   # values a write changes are checked: one the MC already holds (saved
   # before its driver declared a pattern, say) is the user's to fix, not
   # held against other changes, as with allowed hosts.
-  defp validate_provider_settings(settings) do
-    held = Map.new(provider_configs(settings()))
+  defp validate_provider_settings(settings, stored) do
+    held = Map.new(provider_configs(stored))
 
     Enum.find_value(provider_configs(settings), :ok, fn {{_kind, id, driver} = at, config} ->
       unchanged = Map.get(held, at, %{})
@@ -540,8 +556,8 @@ defmodule HalC2.Settings do
 
   # An agent sandbox's allowed host that names no host is refused when it is written;
   # one the MC already holds is left for the user to fix, not held against other changes.
-  defp validate_allowed_hosts(settings) do
-    held = MapSet.new(allowed_hosts(settings()))
+  defp validate_allowed_hosts(settings, stored) do
+    held = MapSet.new(allowed_hosts(stored))
 
     settings
     |> allowed_hosts()
@@ -574,11 +590,11 @@ defmodule HalC2.Settings do
 
   # Snooze options every client reads are kept to their shape and cap when they change;
   # a list the MC already holds is left for the user to fix.
-  defp validate_snooze_options(settings) do
+  defp validate_snooze_options(settings, stored) do
     options = settings["snoozeOptions"]
     message = HalC2.Settings.SnoozeOptions.invalid(options)
 
-    if message == nil or options == settings()["snoozeOptions"] do
+    if message == nil or options == stored["snoozeOptions"] do
       :ok
     else
       {:error,
@@ -593,9 +609,9 @@ defmodule HalC2.Settings do
 
   # Only a folder being chosen is tried: a disk that is away now must not refuse every
   # other change to settings. `HalC2.Scratch` falls back for as long as it stays away.
-  defp validate_temporary_files_folder(settings) do
+  defp validate_temporary_files_folder(settings, stored) do
     folder = temporary_files_folder(settings)
-    held = temporary_files_folder(settings())
+    held = temporary_files_folder(stored)
 
     cond do
       folder in [nil, "", held] -> :ok
@@ -869,6 +885,7 @@ defmodule HalC2.Settings do
     {settings, password_changed, password_pending} =
       HalC2.ProviderSecrets.seal_server_passwords(settings, settings)
 
+    {settings, hosts_changed, host_pending} = HostTokens.seal(settings, settings)
     {sealed, connector_secrets} = HalC2.Mcp.Connectors.seal(settings, settings)
     # A value with nowhere to be sealed is dropped from the document without a secret
     # changing: the file must still be rewritten without it.
@@ -886,9 +903,11 @@ defmodule HalC2.Settings do
     write? =
       not held and
         (records_changed or keys_changed or secrets_changed or password_changed or
-           connectors_changed)
+           hosts_changed or connectors_changed)
 
-    pending = key_pending |> Map.merge(secret_pending) |> Map.merge(password_pending)
+    pending =
+      Enum.reduce([secret_pending, password_pending, host_pending], key_pending, &Map.merge/2)
+
     replaced = HalC2.Mcp.Connectors.store(connector_secrets)
 
     try do
@@ -1597,6 +1616,7 @@ defmodule HalC2.Settings do
     {settings, password_changed, password_pending} =
       HalC2.ProviderSecrets.seal_server_passwords(settings, state.settings)
 
+    {settings, hosts_changed, host_pending} = HostTokens.seal(settings, state.settings)
     {sealed, connector_secrets} = HalC2.Mcp.Connectors.seal(settings, state.settings)
 
     connectors_changed =
@@ -1606,15 +1626,17 @@ defmodule HalC2.Settings do
 
     # The secrets go in first, so the document never names one that is not
     # there, and every one of them — a connector's, a provider variable's, a
-    # server password, a management key — comes back out if the document
-    # cannot be written: the save is refused and what the old document
-    # redacts must still read back.
+    # server password, a source control host's token, a management key — comes
+    # back out if the document cannot be written: the save is refused and what
+    # the old document redacts must still read back.
     replaced = HalC2.Mcp.Connectors.store(connector_secrets)
-    pending = key_pending |> Map.merge(secret_pending) |> Map.merge(password_pending)
+
+    pending =
+      Enum.reduce([secret_pending, password_pending, host_pending], key_pending, &Map.merge/2)
 
     write? =
       how != :adopt or records_changed or locations_changed or keys_changed or
-        secrets_changed or password_changed or connectors_changed
+        secrets_changed or password_changed or hosts_changed or connectors_changed
 
     shared = local_shared(shared || state.shared, settings, Shared.document_keys(), state)
     file = {state.path, settings, {:only_over, state.stamp}}

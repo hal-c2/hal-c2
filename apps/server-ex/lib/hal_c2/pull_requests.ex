@@ -2858,12 +2858,16 @@ defmodule HalC2.PullRequests do
       if on_host? and project.kind == "github", do: HalC2.GitHub.token(project.root, project.host)
 
     pin = &HalC2.GitHub.pinned(project.host, token, &1)
+    unreadable = on_host? and project.kind == "github" and unreadable(project.host)
 
-    case on_host? && pin.(fn -> account(project) end) do
+    case on_host? && !unreadable && pin.(fn -> account(project) end) do
       {:ok, ^expected} ->
         # Its reads are kept apart by the token they ran with (`keyed/1`).
         account = token && {{expected, :crypto.hash(:sha256, token)}, web_authority(project)}
         {:ok, Map.merge(project, %{pin: pin, account: account})}
+
+      _ when is_binary(unreadable) ->
+        refuse("routeIdentity", unreadable)
 
       _ ->
         refuse(
@@ -2874,6 +2878,13 @@ defmodule HalC2.PullRequests do
   end
 
   defp verified(project, _ref), do: {:ok, project}
+
+  # Why the token saved for a GitHub host cannot be used, or nil.
+  defp unreadable(host) do
+    with {:error, message} <- HalC2.SourceControl.HostTokens.fetch("github", host),
+         do: message,
+         else: (_ -> nil)
+  end
 
   # Whether `host`, as a reference names it, is the server of `project`. A Forgejo
   # reference keeps its server's web port, which a project's host does not, so the

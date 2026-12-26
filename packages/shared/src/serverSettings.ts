@@ -251,6 +251,28 @@ function translateLegacyProjectOverridePatch(
   } as ServerSettingsPatch;
 }
 
+/** The hosts as a client reads them after `patch`: a new token shows only as saved. */
+function patchedSourceControlHosts(
+  current: ServerSettings["sourceControlHosts"],
+  patch: NonNullable<ServerSettingsPatch["sourceControlHosts"]>,
+): ServerSettings["sourceControlHosts"] {
+  const hosts = { ...current };
+  for (const [host, change] of Object.entries(patch)) {
+    if (change === null) {
+      delete hosts[host];
+      continue;
+    }
+    const email = change.email === undefined ? hosts[host]?.email : change.email;
+    const token = change.token === undefined ? hosts[host]?.token : change.token;
+    hosts[host] = {
+      provider: change.provider,
+      ...(email ? { email } : {}),
+      ...(token ? { token: "value" in token ? { valueRedacted: true as const } : token } : {}),
+    };
+  }
+  return hosts;
+}
+
 export function applyServerSettingsPatch(
   current: ServerSettings,
   rawPatch: ServerSettingsPatch,
@@ -265,6 +287,8 @@ export function applyServerSettingsPatch(
     worktreeCleanup: worktreeCleanupPatch,
     // Merged per entry below; its `null` removals must not reach deepMerge.
     usagePriceOverrides: usagePriceOverridesPatch,
+    // A new token must not come out of here, and `null` removes.
+    sourceControlHosts: sourceControlHostsPatch,
     // Entry replacement: deepMerge would keep keys the client meant to clear.
     projectSettingsOverrides: projectSettingsOverridesPatch,
     // Already translated into `projectSettingsOverrides` above; the legacy
@@ -374,6 +398,14 @@ export function applyServerSettingsPatch(
           usagePriceOverrides: mergeSettingsEntries(
             current.usagePriceOverrides,
             usagePriceOverridesPatch,
+          ),
+        }
+      : {}),
+    ...(sourceControlHostsPatch !== undefined
+      ? {
+          sourceControlHosts: patchedSourceControlHosts(
+            current.sourceControlHosts,
+            sourceControlHostsPatch,
           ),
         }
       : {}),

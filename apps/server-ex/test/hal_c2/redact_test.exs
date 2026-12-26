@@ -88,4 +88,47 @@ defmodule HalC2.RedactTest do
     assert redacted.request_path == "/api/assets/[REDACTED]"
     refute inspect(redacted, limit: :infinity) =~ "s3cret"
   end
+
+  # A crash report prints a process's state, which holds the request it was making or the
+  # environment of the command it was running.
+  test "a credential header or variable as a pair is redacted, other pairs kept" do
+    state = %{
+      request:
+        {~c"https://api.bitbucket.org/2.0/user",
+         [{~c"authorization", ~c"Bearer s3cret"}, {~c"accept", ~c"application/json"}]},
+      headers: [{"Authorization", "Basic s3cret"}, {"accept", "application/json"}],
+      env: [
+        {"GH_TOKEN", "s3cret"},
+        {"GH_ENTERPRISE_TOKEN", "s3cret"},
+        {"HAL_C2_GIT_TOKEN", "s3cret"},
+        {"GH_HOST", "github.com"}
+      ],
+      result: {"state", "running"}
+    }
+
+    redacted = Redact.term(state)
+    refute inspect(redacted, limit: :infinity, charlists: :as_lists) =~ "s3cret"
+    assert {_url, [{~c"authorization", "[REDACTED]"}, accept]} = redacted.request
+    assert accept == {~c"accept", ~c"application/json"}
+    assert {"accept", "application/json"} in redacted.headers
+    assert {"GH_HOST", "github.com"} in redacted.env
+    assert redacted.result == {"state", "running"}
+  end
+
+  test "a token saved for a source control host is redacted, the host kept" do
+    hosts = %{
+      "github.com" => %{"provider" => "github", "token" => %{"value" => "s3cret"}},
+      "ghe.example.com" => %{"provider" => "github", "token" => "s3cret"},
+      "bitbucket.org" => %{"provider" => "bitbucket", "token" => %{"valueRedacted" => true}}
+    }
+
+    event = %{level: :error, msg: {:report, %{"sourceControlHosts" => hosts}}, meta: %{}}
+    redacted = Redact.log_filter(event, nil)
+    refute inspect(redacted, limit: :infinity) =~ "s3cret"
+
+    assert %{"sourceControlHosts" => shown} = Redact.term(%{"sourceControlHosts" => hosts})
+    assert shown["github.com"] == %{"provider" => "github", "token" => %{"value" => "[REDACTED]"}}
+    assert shown["ghe.example.com"] == %{"provider" => "github", "token" => "[REDACTED]"}
+    assert shown["bitbucket.org"] == hosts["bitbucket.org"]
+  end
 end

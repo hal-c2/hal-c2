@@ -1347,7 +1347,14 @@ export function makeV3Session(input: {
         const patched = applyServerSettingsPatch(settings, request.patch);
         const next = mutation === undefined ? patched : withProviderInstance(patched, mutation);
         yield* mcCall("hal-c2.writeSettings", {
-          settings: Object.assign(unknownSettings(current.settings), yield* encodeSettings(next)),
+          settings: Object.assign(
+            unknownSettings(current.settings),
+            yield* encodeSettings(next),
+            // The MC applies these itself: `next` says only that a token is saved.
+            request.patch.sourceControlHosts === undefined
+              ? {}
+              : { sourceControlHosts: request.patch.sourceControlHosts },
+          ),
           version: current.version,
         });
         return next;
