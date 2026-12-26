@@ -287,11 +287,10 @@ defmodule HalC2.Test.Mc do
       {Enum.filter(skipped, shape), client}
     end
 
-    # The ping ends after the subscribe was taken, so its scan is queued; the scan
-    # asked for now is done when the call returns, its change sent before the pong.
+    # The ping ends after the subscribe was taken; the scan asked for now looks after
+    # that, and its change was sent when the call returns, before the pong.
     {early, client} = sync.(client)
-    :erpc.call(mc, Kernel, :send, [HalC2.LocalServers, :scan])
-    :erpc.call(mc, :sys, :get_state, [HalC2.LocalServers])
+    :ok = :erpc.call(mc, HalC2.LocalServers, :scan, [])
     {late, client} = sync.(client)
     {List.last([first | early ++ late]), client}
   end

@@ -6,7 +6,7 @@ defmodule HalC2.Steps.Preview.Remote do
 
   The second MC is a `:peer` VM running the whole app (`context.peer`); both
   run on this machine, so the second MC's "machine" is told apart by the
-  `lsof` it runs, which lists only its own dev server.
+  `ss` or `lsof` it runs, which lists only its own dev server.
   """
   use Cucumber.StepDefinition
   import HalC2.Test.Shell, only: [sh: 1]
@@ -95,7 +95,7 @@ defmodule HalC2.Steps.Preview.Remote do
 
   # --- local servers -------------------------------------------------------------------------
 
-  # A server on each "machine"; the second MC's `lsof` lists only its own, held by that
+  # A server on each "machine"; the second MC's `ss` or `lsof` lists only its own, held by that
   # MC's own process: a process id nothing runs under has no owner to tell, and its server
   # is not suggested.
   step "a dev server is running on the second MC's machine", context do
@@ -103,14 +103,16 @@ defmodule HalC2.Steps.Preview.Remote do
     here = serve_html()
     pid = :erpc.call(context.peer, System, :pid, [])
     dir = Mc.tmp_dir(context.mc, "peer-bin")
-    lsof = Path.join(dir, "lsof")
 
-    File.write!(
-      lsof,
-      "#!/bin/sh\nprintf 'p%s\\ncvite\\nn127.0.0.1:%s\\n' #{sh(pid)} #{sh(dev)}\n"
-    )
+    for {program, script} <- [
+          {"ss",
+           "printf 'LISTEN 0 511 127.0.0.1:%s 0.0.0.0:* users:((\"vite\",pid=%s,fd=18))\\n' #{sh(dev)} #{sh(pid)}"},
+          {"lsof", "printf 'p%s\\ncvite\\nn127.0.0.1:%s\\n' #{sh(pid)} #{sh(dev)}"}
+        ] do
+      File.write!(Path.join(dir, program), "#!/bin/sh\n#{script}\n")
+      File.chmod!(Path.join(dir, program), 0o755)
+    end
 
-    File.chmod!(lsof, 0o755)
     path = :erpc.call(context.peer, System, :get_env, ["PATH"])
     :ok = :erpc.call(context.peer, System, :put_env, ["PATH", dir <> ":" <> path])
     Map.merge(context, %{dev_port: dev, dev_pid: String.to_integer(pid), first_port: here})
