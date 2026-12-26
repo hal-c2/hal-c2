@@ -81,6 +81,13 @@ defmodule HalC2.ClaudeSessionPropTest do
   runs on a new process, which ends the background work the old one ran. The
   project's trust can also become unreadable for a while (#1965): a live process then
   keeps the trust it launched with, and one that starts meanwhile starts untrusted.
+
+  A turn's usage (`turnTokenUsage`, `HalC2.Claude.TurnUsage`) adds what every result in
+  it reports: each part a steer cut short, the turn of its own a resumed process ran
+  first, and the last. It is counted once, across an MC that goes down in the turn too,
+  and is complete only once the turn completed with all of it counted: partial while the
+  turn runs, when Claude's process dies or the user stops it before the last result, and
+  when an MC from before the parts were counted (v14) left the turn running.
   """
 
   use ExUnit.Case, async: false
@@ -437,6 +444,22 @@ defmodule HalC2.ClaudeSessionPropTest do
     end
   end
 
+  # Checked by the model on every run, however PropEr draws the steers and the ending.
+  for how <- [:result, :exit, :stop, :current, :older] do
+    test "a steered turn counts every part's usage once (#{how})" do
+      parts = [{100, 2000, 300, 40, 10}, {7, 5000, 60, 20, 5}, {3, 9000, 1, 600, 200}]
+
+      walk([
+        :hello,
+        {:steered, [:n, "claude-opus-4-6", true, parts, unquote(how)]},
+        :which_mode,
+        {:let_go, []},
+        {:steered, [:n, "claude-opus-4-6", true, parts, unquote(how)]},
+        :hello
+      ])
+    end
+  end
+
   # The upgrade found on #1736, checked by the model on every run: a prompt an older
   # MC left unstarted may have been answered, however often it is adopted since.
   test "a prompt an older MC left keeps room for an answer" do
@@ -628,6 +651,7 @@ defmodule HalC2.ClaudeSessionPropTest do
        {:call, __MODULE__, :held_turn,
         [n, oneof(@models), oneof([:unset, false, true]), oneof(@held_texts)]}},
       {2, {:call, __MODULE__, :let_go, []}},
+      {2, {:call, __MODULE__, :steered, [n, model(state), fast(state), parts(), ending()]}},
       {2, {:call, __MODULE__, :lose, [oneof([:messages, :file, :head])]}}
       | cut_off(state)
     ])
@@ -646,6 +670,16 @@ defmodule HalC2.ClaudeSessionPropTest do
         {2, {:call, __MODULE__, :release, [held.n]}},
         {1, {:call, __MODULE__, :adopt, [oneof([:current, :older])]}}
       ])
+
+  # The tokens each part of a steered turn reports: input, cache reads and writes, output
+  # and thinking.
+  defp parts do
+    count = integer(0, 5000)
+    part = {integer(1, 5000), count, count, count, count}
+    let(more <- oneof([[part], [part, part]]), do: [part | more])
+  end
+
+  defp ending, do: oneof([:result, :exit, :stop, :current, :older])
 
   # What cuts off background work while it runs is drawn often then, rare as it is.
   # Force stop runs a turn on the selection the process up runs, so it reuses it.
@@ -704,6 +738,14 @@ defmodule HalC2.ClaudeSessionPropTest do
     do:
       state.session and state.background and reused?(state, model, fast) and
         state.missed == [] and not state.marked
+
+  # A steered turn's own text starts it: no refused message, handoff or `/compact`. What a
+  # stop does to earlier background work is not modelled.
+  def precondition(%{held: nil} = state, {:call, _, :steered, [_n, model, fast, _parts, how]}),
+    do:
+      not (how == :stop and state.background) and state.missed == [] and not state.marked and
+        not state.lost and
+        not refused?(state, model, fast) and not unstartable?(state, model, fast)
 
   def precondition(%{held: nil} = state, {:call, _, :lose, [_]}),
     do: state.launch != nil and not state.session and not state.lost and not state.marked
@@ -786,6 +828,13 @@ defmodule HalC2.ClaudeSessionPropTest do
 
   def next_state(state, _result, {:call, _, :force_stop, [_n, _model, _fast]}),
     do: %{state | n: state.n + 1, session: false, background: false}
+
+  # A turn whose process exits ends the work the process ran.
+  def next_state(state, _result, {:call, _, :steered, [_n, model, fast, _parts, how]}) do
+    state = ran(%{state | n: state.n + 1}, model, fast, :hello)
+
+    if how == :exit, do: %{state | session: false, background: false}, else: state
+  end
 
   def next_state(state, _result, {:call, _, :lose, [_]}), do: %{state | lost: true}
 
@@ -975,6 +1024,8 @@ defmodule HalC2.ClaudeSessionPropTest do
                  else: "tools: none"
                )) and
           seen.compactions == if(text == :compact, do: 1, else: 0) and
+          (text == :compact or usage?(state, model, fast, seen)) and
+          seen.usage["hasSubagents"] == (text == :background) and
           sent?(state, text, seen.sent)
     end
   end
@@ -1002,6 +1053,26 @@ defmodule HalC2.ClaudeSessionPropTest do
 
   def postcondition(_state, {:call, _, :force_stop, _}, seen),
     do: seen.status == "interrupted" and interrupted?(seen.ended)
+
+  def postcondition(state, {:call, _, :steered, [_n, model, fast, parts, how]}, seen) do
+    # A process that resumes the session first reports in a turn of its own.
+    own = if reused?(state, model, fast) or fresh?(state), do: [], else: [{1000, 0, 0, 50, 0}]
+
+    status = %{result: "completed", current: "completed", older: "completed"}
+    status = Map.get(status, how, if(how == :stop, do: "interrupted", else: "failed"))
+    # Claude died before it reported the last part; an older MC did not count the parts
+    # that ended before it went down, all but the last two.
+    counted =
+      case how do
+        :exit -> own ++ Enum.drop(parts, -1)
+        :older -> Enum.take(parts, -2)
+        _ -> own ++ parts
+      end
+
+    seen.status == status and Enum.all?(seen.running, &(&1 == "partial")) and
+      seen.usage["usageStatus"] == if(how in [:result, :current], do: "complete", else: "partial") and
+      seen.usage["hasSubagents"] == false and counts(seen.usage) == total(counted)
+  end
 
   def postcondition(_state, {:call, _, :lose, [_]}, _seen), do: true
 
@@ -1035,6 +1106,26 @@ defmodule HalC2.ClaudeSessionPropTest do
 
   def postcondition(_state, {:call, _, :adopt, [_]}, seen),
     do: seen == %{adopted: :ok, held: true}
+
+  @counts ~w(inputTokens cachedInputTokens cacheCreationTokens outputTokens reasoningTokens)
+  defp counts(usage), do: Enum.map(@counts, &(usage[&1] || 0))
+
+  # What the parts a turn's results reported add up to, as `counts/1` lists it.
+  defp total(parts) do
+    Enum.reduce(parts, [0, 0, 0, 0, 0], fn {uncached, read, written, output, thinking}, sums ->
+      [uncached + read + written, read, written, output, min(output, thinking)]
+      |> Enum.zip_with(sums, &+/2)
+    end)
+  end
+
+  # A turn that completed without a steer counts its one result, or with it that of the
+  # turn of its own a resumed process ran first.
+  defp usage?(state, model, fast, seen) do
+    results = if reused?(state, model, fast) or fresh?(state), do: 1, else: 2
+
+    seen.usage["usageStatus"] == "complete" and
+      counts(seen.usage) == [1000 * results, 0, 0, 50 * results, 0]
+  end
 
   defp interrupted?(statuses), do: statuses != [] and Enum.all?(statuses, &(&1 == "interrupted"))
 
@@ -1126,12 +1217,92 @@ defmodule HalC2.ClaudeSessionPropTest do
       background: background?(),
       reply: reply(state, run),
       never_started: run["turnNeverStarted"] == true,
+      usage: usage(state, run),
       compactions: Enum.count(items(state, run), &(&1["type"] == "compaction")),
       sent: sent,
       starts: for(%{"argv" => argv} <- new, do: argv),
       handed: Enum.any?(sent, &(&1 =~ "<conversation_history>")),
       native: native
     }
+  end
+
+  # A turn steered between each two of `parts`, each part reporting its tokens, that ends
+  # as `how` says: on Claude's last result, on the exit of its process or the user's
+  # stop before it, or on the last result after an MC adopted the turn in its second
+  # part (`adopt/1`). `running` is its usage's status after each steer.
+  def steered(n, model, fast, [first | steers], how) do
+    runs = ended_runs()
+    traced = length(trace())
+    dispatch(n, model, fast, "wait for me, " <> spending(first))
+    %{"id" => id} = await(&Enum.find(started(&1), fn run -> run["id"] not in runs end), "no run")
+
+    # A process that resumes the session has reported its own turn before a steer.
+    if Enum.any?(Enum.drop(trace(), traced), &resumed(&1["argv"] || [])),
+      do: await(&usage(&1, %{"id" => id}), "the process's own turn went uncounted")
+
+    # The last steer is answered at once, unless the turn ends another way.
+    last = length(steers)
+
+    running =
+      for {part, i} <- Enum.with_index(steers, 1) do
+        before = usage(current(@tid), %{"id" => id})
+        open = if i < last or how in [:exit, :stop], do: "and keep going, ", else: ""
+
+        # An MC adopts the turn before its last steer.
+        if i == last and how in [:current, :older], do: adopt(how)
+        steer("m#{n}-#{i}", id, open <> spending(part))
+
+        if open != "" do
+          usage = fn state -> usage(state, %{"id" => id}) end
+
+          await(&if(usage.(&1) != before, do: usage.(&1)), "the part went uncounted")[
+            "usageStatus"
+          ]
+        else
+          "partial"
+        end
+      end
+
+    case how do
+      :exit -> kill_claude()
+      :stop -> :ok = ThreadRuntime.interrupt(@tid, nil)
+      _ -> :ok
+    end
+
+    run = await_run(runs, System.monotonic_time(:millisecond) + @wait_ms)
+    %{status: run["status"], usage: usage(current(@tid), run), running: running}
+  end
+
+  defp started(state),
+    do: Enum.filter(StreamState.list(state, "run"), &(&1["status"] == "running"))
+
+  defp spending({uncached, read, written, output, thinking}),
+    do:
+      "spending #{uncached} in, #{read} read, #{written} written, #{output} out, " <>
+        "#{thinking} thinking"
+
+  defp steer(message, run, text) do
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "message.dispatch",
+        "threadId" => @tid,
+        "messageId" => message,
+        "text" => text,
+        "attachments" => [],
+        "dispatchMode" => %{"type" => "steer_active", "targetRunId" => run}
+      })
+  end
+
+  # The usage the run's provider turn records.
+  defp usage(state, run) do
+    attempts =
+      for %{"id" => id} = attempt <- StreamState.list(state, "run-attempt"),
+          attempt["runId"] == run["id"],
+          do: id
+
+    state
+    |> StreamState.list("provider-turn")
+    |> Enum.find_value(&(&1["runAttemptId"] in attempts and &1["turnTokenUsage"]))
   end
 
   # The messages Claude read since `read` lines of its input log.
@@ -1160,7 +1331,7 @@ defmodule HalC2.ClaudeSessionPropTest do
         "type" => "message.dispatch",
         "threadId" => @tid,
         "messageId" => "m#{n}",
-        "text" => @texts[text],
+        "text" => @texts[text] || text,
         "attachments" => [],
         "modelSelection" => %{
           "instanceId" => "claudeAgent",
@@ -1288,7 +1459,7 @@ defmodule HalC2.ClaudeSessionPropTest do
   defp saved_by(:older, survivor),
     do:
       update_in(survivor.snapshot.state, fn state ->
-        %{state | v: 12, turn: Map.delete(state.turn, :answered)}
+        %{state | v: 12, turn: Map.drop(state.turn, [:answered, :spent])}
       end)
 
   # The user stops the turn whose message is held.
@@ -1322,9 +1493,13 @@ defmodule HalC2.ClaudeSessionPropTest do
   # running: how the subagents it ran ended.
   def exit_between_turns do
     running = running_subagents()
+    kill_claude()
+    %{ended: settled(running)}
+  end
+
+  defp kill_claude do
     [pid | _] = for %{"argv" => _, "pid" => pid} <- Enum.reverse(trace()), do: pid
     {_, 0} = System.cmd("kill", ["-9", to_string(pid)])
-    %{ended: settled(running)}
   end
 
   # Claude's runtime dies without its terminate/2 (killed) while the background work

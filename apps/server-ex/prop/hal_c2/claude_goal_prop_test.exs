@@ -7,12 +7,16 @@ defmodule HalC2.ClaudeGoalPropTest do
   own, clears the goal, or sends `/goal pause` or `/goal resume`; a background
   subagent finishes, which Claude answers in a turn of its own; and Claude goes down
   before saving the prompt it was sent, or the MC cannot confirm the history it handed
-  over reached Claude, so the next turn starts a new conversation.
+  over reached Claude, so the next turn starts a new conversation. A goal may also have
+  delegated a task, which is still working as its turn ends: other turns come meanwhile,
+  and the task completes, fails, is cancelled on its own or ends with the user's Stop.
 
   The promise: the thread shows the goal Claude has, active until a turn Claude worked
   in ends normally with no background subagent left running, then complete
   (Upstream #15592, #16598); a pause or resume is refused and never reaches Claude
-  (Upstream #25426); a goal lost with the conversation it lived in is shown as none;
+  (Upstream #25426); a goal is held, unchecked, while a delegated task is still to wake
+  its thread, and goes on in one turn once the task ends, with a result or without,
+  unless the user stopped it (Upstream #30646); a goal lost with the conversation it lived in is shown as none;
   and every run ends.
   """
 
@@ -21,6 +25,7 @@ defmodule HalC2.ClaudeGoalPropTest do
   use PropCheck.StateM
 
   alias HalC2.{Orchestration, StreamState}
+  alias HalC2.Orchestration.Delegation
 
   @moduletag timeout: :infinity
 
@@ -61,6 +66,9 @@ defmodule HalC2.ClaudeGoalPropTest do
     {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
     prompts = Path.join(home, "prompts.log")
     Process.put(:prompts, prompts)
+    gate = Path.join(home, "gate")
+    File.mkdir_p!(gate)
+    Process.put(:gate, Path.join(gate, "goal-turn"))
     # Where the fake keeps its transcripts, and where the MC looks for them.
     System.put_env("CLAUDE_CONFIG_DIR", Path.join(home, "claude"))
 
@@ -68,6 +76,7 @@ defmodule HalC2.ClaudeGoalPropTest do
       "env",
       "FAKE_SESSIONS=1",
       "FAKE_CLAUDE_PROMPT_LOG=#{prompts}",
+      "FAKE_CLAUDE_GATE=#{gate}",
       "python3",
       "-u",
       @fake_claude
@@ -78,6 +87,9 @@ defmodule HalC2.ClaudeGoalPropTest do
       HalC2.Streams,
       HalC2.Shell,
       HalC2.Orchestration.TurnWatch,
+      Supervisor.child_spec({Registry, keys: :duplicate, name: Delegation.Waits},
+        id: Delegation.Waits
+      ),
       {Registry, keys: :unique, name: HalC2.Claude.Registry},
       Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Codex.Registry},
         id: :codex_registry
@@ -118,6 +130,7 @@ defmodule HalC2.ClaudeGoalPropTest do
   # the background", which a new conversation's history would repeat to the fake.
   # lost: the next turn starts a new conversation, as Claude went down before saving the
   # prompt it was sent or the MC does not know the history it handed over reached Claude.
+  # task: the delegated task still working. held: whether the goal is held for one.
   def initial_state,
     do: %{
       n: 1,
@@ -127,7 +140,9 @@ defmodule HalC2.ClaudeGoalPropTest do
       goal: nil,
       background: [],
       said_background: false,
-      lost: false
+      lost: false,
+      task: nil,
+      held: false
     }
 
   # After a loss the next turn is an ordinary one: the fake reads a new conversation's
@@ -147,7 +162,22 @@ defmodule HalC2.ClaudeGoalPropTest do
           do: [],
           else: [{3, {:call, __MODULE__, :subagent_finishes, [hd(state.background)]}}]
         ) ++
-        if(state.turns > 0 and state.background == [] and not state.said_background,
+        if(state.background == [] and state.task == nil,
+          do: [{3, {:call, __MODULE__, :set_goal, [n, :for_a_task]}}],
+          else: []
+        ) ++
+        if(state.task,
+          do: [
+            {3,
+             {:call, __MODULE__, :task_ends,
+              [state.task, oneof([:completed, :failed, :cancelled, :stopped])]}}
+          ],
+          else: []
+        ) ++
+        if(delegating?(state), do: [{2, {:call, __MODULE__, :look_at_goal, [n]}}], else: []) ++
+        if(
+          state.turns > 0 and state.background == [] and not state.said_background and
+            state.task == nil,
           do: [
             {1, {:call, __MODULE__, :lose_session, []}},
             {1, {:call, __MODULE__, :replace_conversation, []}}
@@ -158,13 +188,22 @@ defmodule HalC2.ClaudeGoalPropTest do
   end
 
   def precondition(state, {:call, _, :subagent_finishes, [agent]}),
-    do: agent in state.background and not state.lost
+    do: agent in state.background and not state.lost and not delegating?(state)
+
+  def precondition(state, {:call, _, :set_goal, [_n, :for_a_task]}),
+    do: state.background == [] and state.task == nil and not state.lost
+
+  def precondition(state, {:call, _, :task_ends, [task, _how]}),
+    do: state.task == task and not state.lost
+
+  def precondition(state, {:call, _, :look_at_goal, [_n]}),
+    do: delegating?(state) and not state.lost
 
   def precondition(state, {:call, _, name, []})
       when name in [:lose_session, :replace_conversation],
       do:
         state.turns > 0 and state.background == [] and not state.said_background and
-          not state.lost
+          state.task == nil and not state.lost
 
   def precondition(%{lost: true}, {:call, _, name, _}), do: name == :user_turn
   def precondition(_state, _call), do: true
@@ -174,12 +213,17 @@ defmodule HalC2.ClaudeGoalPropTest do
 
     case how do
       :in_the_turn ->
-        ended(%{state | goal: {"objective #{n}", "active", 1}})
+        ended(%{state | goal: {"objective #{n}", "active", 1}, held: false})
+
+      :for_a_task ->
+        goal = {"objective #{n} with a delegated task", "active", 0}
+        %{state | goal: goal, task: "task-#{n}", held: true}
 
       :in_the_background ->
         %{
           state
           | goal: {"objective #{n} in the background", "active", 0},
+            held: false,
             background: state.background ++ ["agent-#{state.fake_turns}"],
             said_background: true
         }
@@ -193,7 +237,24 @@ defmodule HalC2.ClaudeGoalPropTest do
     do: message_sent(state, "completed")
 
   def next_state(state, _result, {:call, _, :clear_goal, [_n]}),
-    do: %{message_sent(state, "completed") | goal: nil}
+    do: %{message_sent(state, "completed") | goal: nil, held: false}
+
+  # Claude Code answers itself: the goal, and what it waits for, stay as they are.
+  def next_state(state, _result, {:call, _, :look_at_goal, [_n]}),
+    do: message_sent(state, "completed")
+
+  # The user's Stop leaves the goal for them to go on with.
+  def next_state(state, _result, {:call, _, :task_ends, [_task, :stopped]}),
+    do: %{state | task: nil, held: false}
+
+  # With no result to give, the task's end starts a turn only for a goal it held.
+  def next_state(%{held: false} = state, _result, {:call, _, :task_ends, [_task, :cancelled]}),
+    do: %{state | task: nil}
+
+  def next_state(state, _result, {:call, _, :task_ends, [_task, _how]}) do
+    state = %{state | task: nil, turns: state.turns + 1, fake_turns: state.fake_turns + 1}
+    ended(%{state | runs: state.runs ++ ["completed"]})
+  end
 
   # Refused before Claude sees it: the fake's turn count stays.
   def next_state(state, _result, {:call, _, :pause_or_resume, [_n, _word]}),
@@ -210,7 +271,7 @@ defmodule HalC2.ClaudeGoalPropTest do
 
   # A turn after a loss starts a new conversation, which holds no goal.
   defp message_sent(state, status) do
-    state = if state.lost, do: %{state | goal: nil, lost: false}, else: state
+    state = if state.lost, do: %{state | goal: nil, lost: false, held: false}, else: state
 
     %{
       state
@@ -221,10 +282,20 @@ defmodule HalC2.ClaudeGoalPropTest do
     }
   end
 
+  # Whether the goal is one Claude delegated for, whose turns end through the Stop hooks.
+  defp delegating?(%{goal: {objective, "active", _}}), do: objective =~ "with a delegated task"
+  defp delegating?(_state), do: false
+
   # A turn Claude worked in ended normally: the goal's check passed unless background
-  # work deferred it.
-  defp ended(%{goal: {objective, "active", checks}, background: []} = state),
-    do: %{state | goal: {objective, "complete", checks}}
+  # work deferred it. A goal that delegated is checked twice, unmet first, unless the task
+  # is still working.
+  defp ended(%{goal: {objective, "active", checks}, background: []} = state) do
+    cond do
+      not delegating?(state) -> %{state | goal: {objective, "complete", checks}}
+      state.task -> %{state | held: true}
+      true -> %{state | goal: {objective, "complete", checks + 1}, held: false}
+    end
+  end
 
   defp ended(state), do: state
 
@@ -232,7 +303,7 @@ defmodule HalC2.ClaudeGoalPropTest do
     next = next_state(state, seen, call)
 
     seen.statuses == next.runs and seen.goal == (next.goal && Tuple.to_list(next.goal)) and
-      length(seen.prompts) == next.turns and
+      length(seen.prompts) == next.turns and seen.held == next.held and
       not Enum.any?(seen.prompts, &(&1 in ["/goal pause", "/goal resume"])) and
       seen.runtime == nil and
       not (match?([_, "complete", _], seen.goal) and next.background != [])
@@ -253,6 +324,78 @@ defmodule HalC2.ClaudeGoalPropTest do
   def set_goal(n, :in_the_background) do
     runs = run_count()
     send_message(n, "/goal objective #{n} in the background")
+    settled(runs + 1)
+  end
+
+  # Claude delegates a task, which is still working when the goal's turn ends.
+  def set_goal(n, :for_a_task) do
+    runs = run_count()
+    objective = "objective #{n} with a delegated task"
+    File.rm(Process.get(:gate))
+    send_message(n, "/goal " <> objective)
+    await(fn -> goal_now() == [objective, "active", 0] end)
+    run = Enum.max_by(StreamState.list(current(), "run"), & &1["ordinal"])
+
+    commit_task("task-#{n}", %{
+      "id" => "task-#{n}",
+      "origin" => "app_owned",
+      "childThreadId" => "child-#{n}",
+      "completionWake" => "always",
+      "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil},
+      "status" => "running",
+      "runId" => run["id"],
+      "startedAt" => "2026-09-23T10:00:00.000Z"
+    })
+
+    {:ok, _} =
+      HalC2.Streams.commit(@tid, :thread, [
+        {"node", "task-#{n}",
+         %{"s" => %{"id" => "task-#{n}", "kind" => "subagent", "status" => "running"}}}
+      ])
+
+    File.touch!(Process.get(:gate))
+    settled(runs + 1)
+  end
+
+  def look_at_goal(n) do
+    runs = run_count()
+    send_message(n, "/goal")
+    settled(runs + 1)
+  end
+
+  # The task ends and the thread is asked for what it is owed, as
+  # `HalC2.Orchestration.OwedResults` does.
+  def task_ends(task, :stopped) do
+    # The answer is that no turn runs; what the thread delegated is stopped all the same.
+    {:error, "no running turn"} =
+      Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => @tid,
+        "stopDelegated" => true
+      })
+
+    await(fn ->
+      entity = StreamState.get(current(), "subagent")[task]
+      entity["status"] == "cancelled" and entity["stopRequestedAt"] == nil
+    end)
+
+    Delegation.flush_pending(@tid)
+    settled(run_count())
+  end
+
+  def task_ends(task, :cancelled) do
+    runs = run_count()
+    held = if held?(), do: 1, else: 0
+    delivery = %{"state" => "disposed", "observedByRunId" => nil}
+    commit_task(task, %{"status" => "cancelled", "completionDelivery" => delivery})
+    Delegation.flush_pending(@tid)
+    settled(runs + held)
+  end
+
+  def task_ends(task, status) do
+    runs = run_count()
+    commit_task(task, %{"status" => to_string(status), "result" => "What it found"})
+    Delegation.flush_pending(@tid)
     settled(runs + 1)
   end
 
@@ -375,6 +518,7 @@ defmodule HalC2.ClaudeGoalPropTest do
         |> Enum.sort_by(& &1["ordinal"])
         |> Enum.map(& &1["status"]),
       goal: goal_now(),
+      held: held?(),
       runtime: if(pid = runtime_pid(), do: :sys.get_state(pid).turn),
       prompts: prompts()
     }
@@ -385,6 +529,13 @@ defmodule HalC2.ClaudeGoalPropTest do
       nil -> nil
       goal -> [goal["objective"], goal["status"], goal["checks"]]
     end
+  end
+
+  defp held?,
+    do: Enum.any?(StreamState.list(current(), "provider-thread"), & &1["goalHeldAfter"])
+
+  defp commit_task(id, fields) do
+    {:ok, _} = HalC2.Streams.commit(@tid, :thread, [{"subagent", id, %{"s" => fields}}])
   end
 
   defp answered_halfway? do

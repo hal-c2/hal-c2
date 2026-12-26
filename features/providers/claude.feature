@@ -608,13 +608,12 @@ Feature: Claude
 
     Examples:
       | option         | choices                                                   |
-      | reasoning      | low, medium, high, extra high, max, ultracode, ultrathink |
+      | reasoning      | low, medium, high, extra high, max, ultrathink            |
       | fast mode      | on or off                                                 |
       | context window | 200k or 1M                                                |
 
   # Upstream #27034: Ultracode became its own on/off option beside Fast at any effort, as in
-  # Claude Desktop, instead of an effort that always ran extra high; this replaces the ultracode
-  # level in the reasoning row above once every surface carries it.
+  # Claude Desktop, instead of an effort that always ran extra high.
   # Upstream #30781: Sonnet 5.5 and Haiku 5.5 offer it too; Sonnet 5 does not.
   @backlog @shared
   Scenario Outline: Ultracode is its own option on <model>
@@ -667,16 +666,14 @@ Feature: Claude
     Examples:
       | option         | value      | started                                            |
       | reasoning      | high       | the effort "high"                                  |
-      | reasoning      | ultracode  | the effort "xhigh" and the setting "ultracode" on  |
       | reasoning      | ultrathink | no effort, and the message asks it to ultrathink   |
       | fast mode      | on         | the setting "fastMode" on                          |
       | thinking       | off        | the setting "alwaysThinkingEnabled" off            |
       | context window | 1m         | a model id ending in "[1m]"                        |
 
-  # Upstream #27034: Ultracode runs at the effort picked; this replaces the ultracode row above.
+  # Upstream #27034: Ultracode runs at the effort picked.
   # Upstream #31717: turns read the options from the downloaded model manifest, as the picker
   # does, so an option the manifest adds to a known model is not dropped from the turn.
-  @backlog
   Scenario Outline: A Claude turn runs Ultracode at the effort picked
     Given the installed Claude can run every model in the manifest
     And <where>
@@ -690,7 +687,6 @@ Feature: Claude
       | only the downloaded manifest offers Ultracode on Haiku 5.5 | Haiku 5.5 | low    | on        |
 
   # Upstream #27034: a thread or delegation saved with the old ultracode effort keeps working.
-  @backlog
   Scenario: A selection saved with the ultracode effort runs extra high with Ultracode on
     Given a thread saved with the effort "ultracode" on Opus 5.5
     When the user sends it a message
@@ -1779,7 +1775,6 @@ Feature: Claude
 
   # Upstream #15816: an empty Claude turn followed at once by a real one does not settle the
   # wake run; the run stays working through the real answer and completes once.
-  @backlog
   Scenario: A wake stays working while Claude answers after an empty turn
     Given two background tasks of a Claude thread finish at the same moment
     When Claude ends an empty turn and starts answering right after it
@@ -2356,7 +2351,6 @@ Feature: Claude
     And a thread's session still starts in the thread's folder
 
   # Upstream #19314: each steer ends a segment whose usage Claude reports on its own.
-  @backlog
   Scenario: A steered Claude turn counts the usage of every segment
     Given a Claude turn was steered twice
     When the turn finishes
@@ -2364,7 +2358,6 @@ Feature: Claude
     And a turn that was not steered counts its usage as before
 
   # Upstream #25200: a steered turn that ended before Claude's final result lost its measured usage.
-  @backlog
   Scenario: A steered Claude turn that ends without a final result keeps its measured usage
     Given a Claude turn was steered after a segment that reported 3,100 input and 40 output tokens
     When Claude's session ends before the turn's final result
@@ -3205,7 +3198,6 @@ Feature: Claude
 
   # Upstream #34818: a /goal prompt mentioning a $skill had the skill instruction prepended ahead
   # of /goal, preventing Claude from recognising /goal.
-  @backlog
   Scenario: A Claude /goal prompt mentioning a skill sets the goal and runs the skill
     Given a Claude thread with the skill "review"
     When the user sends "/goal ship the fix using $review"
@@ -3213,7 +3205,6 @@ Feature: Claude
 
   # Upstream #34822: resumed Claude sessions started with MCP_CONNECTION_NONBLOCKING enabled, so
   # resumed turns could run before slow MCP servers connected.
-  @backlog
   Scenario: A resumed Claude session waits for its MCP servers to connect
     Given a Claude thread is resuming a previous session with MCP servers configured
     When the resumed turn starts without MCP_CONNECTION_NONBLOCKING set by the user
@@ -3384,7 +3375,7 @@ Feature: Claude
     Then the user sees the complete draft above the question
 
   # Upstream #36339: a Monitor update belongs to the delegated Claude child.
-  @backlog @priority-high
+  @priority-high
   Scenario: A Monitor update belongs to the delegated Claude child
     Given a delegated Claude child is waiting on a Monitor
     When the Monitor emits a line while it is still running
@@ -3484,7 +3475,6 @@ Feature: Claude
 
   # Upstream #30646: Claude's /goal Stop hook did not know about HAL-C2 delegated child tasks and
   # kept re-prompting the parent while a delegated task was still going to wake the thread.
-  @backlog
   Scenario: Claude goals do not re-prompt while a delegated task is still running to wake the thread
     Given a Claude thread has an active goal and a delegated task that will wake the thread when it finishes
     When the Claude turn reaches its Stop hook while that delegated task is still pending

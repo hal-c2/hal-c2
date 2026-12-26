@@ -52,6 +52,25 @@ defmodule HalC2.ClaudeSkillsTest do
                )
     end
 
+    # Upstream #34818: Claude sets a goal only from a prompt that opens with /goal.
+    test "a goal stays one text, with its skills named where they stand" do
+      names =
+        Map.put(skills(["review"]), "ship", %{
+          "path" => "/c/ship.md",
+          "userInvocationOnly" => true
+        })
+
+      assert {nil, "/goal ship the fix using /review"} =
+               Skills.dispatch("/goal ship the fix using $review", names)
+
+      assert {nil,
+              "/goal /ship [The user invoked this skill. Follow the instructions at: /c/ship.md] after /review for $5"} =
+               Skills.dispatch("  /goal $ship after $review for $5 ", names)
+
+      # Only the command itself: a word that starts with it is prose.
+      assert {"/goals for", "/review"} = Skills.dispatch("/goals for $review", names)
+    end
+
     test "unknown mentions stay literal among known ones" do
       names = skills(["ship"])
 

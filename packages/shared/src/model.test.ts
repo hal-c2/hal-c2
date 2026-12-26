@@ -11,6 +11,7 @@ import {
   formatModelSlugName,
   getModelSelectionBooleanOptionValue,
   getModelSelectionStringOptionValue,
+  getProviderOptionCurrentLabel,
   getProviderOptionDescriptors,
   readCustomModelEntries,
   toCustomModelSetting,
@@ -132,6 +133,35 @@ describe("descriptor helpers", () => {
         currentValue: "200k",
       },
     ]);
+  });
+
+  it("reads an effort saved as ultracode as extra high with Ultracode on", () => {
+    const caps = createModelCapabilities({
+      optionDescriptors: [
+        {
+          id: "effort",
+          label: "Reasoning",
+          type: "select",
+          options: [
+            { id: "high", label: "High", isDefault: true },
+            { id: "xhigh", label: "Extra High" },
+          ],
+        },
+        { id: "ultracode", label: "Ultracode", type: "boolean" },
+      ],
+    });
+    const saved = [{ id: "effort", value: "ultracode" }];
+    const descriptors = getProviderOptionDescriptors({ caps, selections: saved });
+    expect(descriptors.map(getProviderOptionCurrentLabel)).toEqual(["Extra High", "On"]);
+    expect(buildExplicitProviderOptionSelectionsFromDescriptors(descriptors, saved)).toEqual([
+      { id: "effort", value: "xhigh" },
+      { id: "ultracode", value: true },
+    ]);
+
+    const off = [...saved, { id: "ultracode", value: false }];
+    expect(
+      getProviderOptionDescriptors({ caps, selections: off }).map(getProviderOptionCurrentLabel),
+    ).toEqual(["Extra High", "Off"]);
   });
 
   it("builds wire-format option selections from descriptors", () => {

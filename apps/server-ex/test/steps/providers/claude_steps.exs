@@ -615,9 +615,10 @@ defmodule HalC2.Steps.Providers.Claude do
     assert ~w(low medium high max ultrathink) ==
              choices(listed_model(context, "claude-sonnet-4-6"), "effort")
 
-    assert ~w(low medium high xhigh max ultracode ultrathink) ==
+    assert ~w(low medium high xhigh max ultrathink) ==
              choices(listed_model(context, "opus"), "effort")
 
+    assert descriptor(listed_model(context, "opus"), "ultracode")
     assert descriptor(listed_model(context, "opus"), "fastMode")
     # The CLI's `opus` alias resolves to Opus 5.5, whose 1M window is fixed.
     refute descriptor(listed_model(context, "opus"), "contextWindow")
@@ -777,10 +778,10 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
-  step ~r/^Claude is started with the effort "(?<effort>[^"]+)" and the setting "(?<key>[^"]+)" on$/,
-       %{args: [effort, key]} = context do
+  step ~r/^Claude is started with the effort "(?<effort>[^"]+)" and the setting "(?<key>[^"]+)" (?<value>on|off)$/,
+       %{args: [effort, key, value]} = context do
     assert ["--effort", effort] in pairs(context.argv)
-    assert settings(context)[key] == true
+    assert settings(context)[key] == (value == "on")
     context
   end
 

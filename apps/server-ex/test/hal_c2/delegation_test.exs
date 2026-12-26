@@ -241,6 +241,161 @@ defmodule HalC2.Orchestration.DelegationTest do
     |> Map.has_key?("message:delegate-result:" <> id)
   end
 
+  # The Claude side of it is `prop/hal_c2/claude_goal_prop_test.exs`.
+  describe "a Claude goal held for a delegated task" do
+    # The run that delegated has ended early, its goal held for the task.
+    setup do
+      delegate("running")
+
+      commit_goal([
+        thread("p", %{
+          "runtimeMode" => "full-access",
+          "interactionMode" => "default",
+          "modelSelection" => %{"instanceId" => "claudeAgent", "model" => "claude-opus-4-6"},
+          "activeProviderThreadId" => "pt"
+        }),
+        run("pr", 1, "completed", %{"completedAt" => @at}),
+        {"provider-thread", "pt",
+         %{
+           "s" => %{
+             "id" => "pt",
+             "providerInstanceId" => "claudeAgent",
+             "goal" => %{"objective" => "ship it", "status" => "active", "checks" => 0},
+             "goalHeldAfter" => "pr"
+           }
+         }}
+      ])
+    end
+
+    test "waits for the task's result, which goes on with it" do
+      refute Delegation.goal_waits?(state("p"))
+      end_child("completed")
+      Delegation.report("c", "cr", "completed")
+      assert woken?()
+      assert goal_messages() == []
+    end
+
+    test "goes on once when the task ends with no result to come" do
+      no_result()
+      assert Delegation.goal_waits?(state("p"))
+      assert Delegation.owes?(state("p"))
+
+      Delegation.flush_pending("p")
+      assert [%{"text" => text, "createdBy" => "system"}] = goal_messages()
+      assert text =~ "Go on with the goal"
+      refute Delegation.goal_waits?(state("p"))
+      refute Delegation.owes?(state("p"))
+
+      # Whatever comes of that turn.
+      %{"id" => run_id} = Enum.find(runs(), &(&1["ordinal"] == 2))
+      commit_goal([run(run_id, 2, "failed", %{"completedAt" => @at})])
+      Delegation.flush_pending("p")
+      assert [_only] = goal_messages()
+    end
+
+    test "is not lost to a turn in between, such as one that asked for its state" do
+      for {status, ordinal} <- [{"completed", 2}, {"failed", 3}],
+          do: commit_goal([run("look-#{ordinal}", ordinal, status, %{"completedAt" => @at})])
+
+      no_result()
+      assert Delegation.goal_waits?(state("p"))
+      commit_goal([run("look-4", 4, "running")])
+      refute Delegation.goal_waits?(state("p"))
+    end
+
+    test "is not gone on with once the user stopped the thread" do
+      Delegation.stop_wakes("p", nil, stop: true)
+      no_result()
+      refute Delegation.goal_waits?(state("p"))
+      Delegation.flush_pending("p")
+      assert goal_messages() == []
+    end
+
+    test "is not gone on with when met, when the thread is archived or on another provider" do
+      no_result()
+
+      for {kind, id, fields, back} <- [
+            {"provider-thread", "pt", %{"goal" => %{"status" => "complete"}},
+             %{"goal" => %{"status" => "active"}}},
+            {"provider-thread", "pt", %{"goal" => nil}, %{"goal" => %{"status" => "active"}}},
+            {"thread", "p", %{"archivedAt" => @at}, %{"archivedAt" => nil}},
+            {"thread", "p", %{"modelSelection" => %{"instanceId" => "codex"}},
+             %{"modelSelection" => %{"instanceId" => "claudeAgent"}}}
+          ] do
+        commit_goal([{kind, id, %{"s" => fields}}])
+        refute Delegation.goal_waits?(state("p"))
+        commit_goal([{kind, id, %{"s" => back}}])
+        assert Delegation.goal_waits?(state("p"))
+      end
+    end
+
+    test "goes on without a result whose wake the user took out of the queue" do
+      end_child("completed")
+      commit_goal([run("busy", 2, "running")])
+      Delegation.report("c", "cr", "completed")
+      assert %{"id" => wake} = Enum.find(runs(), &(&1["status"] == "queued"))
+      commit_goal([run("busy", 2, "completed", %{"completedAt" => @at})])
+      refute Delegation.goal_waits?(state("p"))
+
+      commit_goal([{"run", wake, %{"s" => %{"status" => "cancelled"}}}])
+      assert Delegation.goal_waits?(state("p"))
+    end
+
+    test "hears from a child deleted before it reported how its last run ended" do
+      end_child("completed")
+      child_leaves(%{"deletedAt" => @at})
+      assert task()["status"] == "completed"
+      assert woken?()
+      assert goal_messages() == []
+    end
+
+    for {how, left} <- [
+          {"was deleted", %{"deletedAt" => @at}},
+          {"moved to another machine", %{"movedTo" => %{"label" => "desktop"}}}
+        ] do
+      test "goes on without a task whose thread #{how} before it ran" do
+        {:ok, _} = HalC2.Streams.commit("c", :thread, [{"run", "cr", HalC2.Patch.delete()}])
+        assert Delegation.wake_due?("p")
+        child_leaves(unquote(Macro.escape(left)))
+
+        assert task()["status"] == "failed"
+        assert Delegation.goal_waits?(state("p"))
+        Delegation.flush_pending("p")
+        assert [_one] = goal_messages()
+      end
+    end
+
+    defp child_leaves(fields) do
+      {:ok, _} = HalC2.Streams.commit("c", :thread, [{"thread", "c", %{"s" => fields}}])
+      Delegation.child_gone("c")
+    end
+
+    defp runs, do: StreamState.list(state("p"), "run")
+
+    defp no_result do
+      delivery = Map.put(task()["completionDelivery"], "state", "disposed")
+
+      commit_goal([
+        {"subagent", "task",
+         %{"s" => %{"status" => "cancelled", "completionDelivery" => delivery}}}
+      ])
+    end
+
+    defp goal_messages do
+      Enum.filter(
+        StreamState.list(state("p"), "message"),
+        &String.starts_with?(&1["id"], "message:goal-resume:")
+      )
+    end
+
+    defp state(id), do: HalC2.Streams.state(id)
+
+    defp commit_goal(changes) do
+      {:ok, _} = HalC2.Streams.commit("p", :thread, changes)
+      :ok
+    end
+  end
+
   # What a Codex goal pauses for (`HalC2.Codex.ThreadRuntime`).
   describe "a result still to wake its caller" do
     test "is due while the task runs or its result waits to be sent, not once the caller has it" do

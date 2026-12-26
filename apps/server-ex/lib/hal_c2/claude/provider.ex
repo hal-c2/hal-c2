@@ -1311,9 +1311,9 @@ defmodule HalC2.Claude.Provider do
 
   # The levels Claude Code reports make the effort select. The manifest profile adds
   # what the CLI does not list: its other options (thinking, context window) and the
-  # efforts it knows how to run otherwise (ultracode as xhigh, ultrathink in the
-  # prompt). Fast mode is offered when the CLI says the model has it; the context
-  # window is not when the row's id already names one.
+  # efforts it knows how to run otherwise (ultrathink in the prompt). Fast mode is
+  # offered when the CLI says the model has it; the context window is not when the
+  # row's id already names one.
   defp cli_capabilities(row, profile, opts) do
     known = get_in(profile, ["capabilities", "optionDescriptors"]) || []
     effort_map = get_in(profile, ["adapter", "claudeCode", "effortMap"]) || %{}
@@ -1352,6 +1352,8 @@ defmodule HalC2.Claude.Provider do
     others =
       for %{"id" => id} = descriptor <- known,
           id not in ["effort", "fastMode"],
+          # Ultracode needs the effort it was made for.
+          id != "ultracode" or option?((effort_desc || %{})["options"] || [], "xhigh"),
           not (id == "contextWindow" and (suffixed?(row["value"]) or claude_5?(resolved_id(row)))),
           do: descriptor
 
@@ -1498,6 +1500,13 @@ defmodule HalC2.Claude.Provider do
 
       %{"slug" => slug, "capabilities" => capabilities, "adapter" => adapter} ->
         descriptors = (capabilities || %{})["optionDescriptors"] || []
+
+        options =
+          options
+          |> Enum.map(fn {id, value} -> %{"id" => id, "value" => value} end)
+          |> saved_options(descriptors)
+          |> Map.new(&{&1["id"], &1["value"]})
+
         effort = choice(descriptors, "effort", options)
 
         suffix =
@@ -1509,7 +1518,7 @@ defmodule HalC2.Claude.Provider do
         settings = %{
           "fastMode" => toggle(descriptors, "fastMode", options),
           "alwaysThinkingEnabled" => toggle(descriptors, "thinking", options),
-          "ultracode" => if(effort == "ultracode", do: true)
+          "ultracode" => toggle(descriptors, "ultracode", options)
         }
 
         injected = (descriptor(descriptors, "effort") || %{})["promptInjectedValues"] || []
@@ -1943,7 +1952,68 @@ defmodule HalC2.Claude.Provider do
 
   defp find(_model), do: nil
 
-  defp profile(model), do: catalog()["profiles"][model["profile"]] || %{}
+  defp profile(model) do
+    case catalog()["profiles"][model["profile"]] do
+      %{"capabilities" => %{"optionDescriptors" => [_ | _] = descriptors} = capabilities} =
+          profile ->
+        descriptors = ultracode_toggle(descriptors)
+        %{profile | "capabilities" => %{capabilities | "optionDescriptors" => descriptors}}
+
+      profile ->
+        profile || %{}
+    end
+  end
+
+  # The manifest names Ultracode as an effort level, which servers before this one read.
+  # Claude Code takes it as a setting of its own beside the effort (the Agent SDK's
+  # `Settings.ultracode`), so it is offered as a switch (upstream #27034).
+  defp ultracode_toggle(descriptors) do
+    Enum.flat_map(descriptors, fn
+      %{"id" => "effort", "options" => options} = effort ->
+        case Enum.split_with(options, &(&1["id"] == "ultracode")) do
+          {[], _} ->
+            [effort]
+
+          # Ultracode ran at extra high, which a model with it therefore takes.
+          {_level, levels} ->
+            xhigh = %{"id" => "xhigh", "label" => @effort_labels["xhigh"]}
+            levels = if option?(levels, "xhigh"), do: levels, else: levels ++ [xhigh]
+
+            [
+              %{effort | "options" => levels},
+              %{"id" => "ultracode", "label" => "Ultracode", "type" => "boolean"}
+            ]
+        end
+
+      descriptor ->
+        [descriptor]
+    end)
+  end
+
+  @doc """
+  The option selections `options` as a model with `descriptors` reads them: an effort
+  saved as "ultracode", from before Ultracode was a switch, is extra high with Ultracode
+  on (upstream #27034). Anything else is as it was.
+  """
+  @spec saved_options([map], [map] | nil) :: [map]
+  def saved_options(options, descriptors) do
+    legacy = %{"id" => "effort", "value" => "ultracode"}
+
+    if Enum.any?(options, &match?(^legacy, Map.take(&1, ["id", "value"]))) and
+         match?(%{"type" => "boolean"}, descriptor(descriptors || [], "ultracode")) do
+      Enum.map(options, fn option ->
+        if Map.take(option, ["id", "value"]) == legacy,
+          do: %{option | "value" => "xhigh"},
+          else: option
+      end) ++
+        if(option?(options, "ultracode"),
+          do: [],
+          else: [%{"id" => "ultracode", "value" => true}]
+        )
+    else
+      options
+    end
+  end
 
   defp descriptor(descriptors, id), do: Enum.find(descriptors, &(&1["id"] == id))
 

@@ -131,7 +131,11 @@ defmodule HalC2.DelegationProofTest do
       "HalC2.Orchestration.Delegation.open_tasks/1" =>
         "reads which of the caller's tasks have not ended, so the periodic check settles only those (the model's sweep, which acts only on a task not ended); changes nothing",
       "HalC2.Orchestration.Delegation.wake_due?/1" =>
-        "reads whether a task's result is still to wake the caller, for a Codex goal that pauses until it does; changes nothing",
+        "reads whether a task's result is still to wake the caller, for a Codex or Claude goal that waits until it does; changes nothing",
+      "HalC2.Orchestration.Delegation.goal_waits?/1" =>
+        "reads whether a Claude goal waited for a task whose result is not coming, for flush_pending/1 to start the turn that goes on with it, in a message of its own; it holds only while no task or delivery is left, so it changes none; prop/hal_c2/claude_goal_prop_test.exs runs it",
+      "HalC2.Orchestration.Delegation.child_gone/1" =>
+        "ends the task of a child that was deleted or left this MC, as end_lost/2 does; the model has one MC and its children stay",
       "HalC2.Orchestration.Delegation.owed_work?/1" =>
         "reads whether a background task holds its delegated task, as the model's owed work does; changes nothing",
       "HalC2.Orchestration.Delegation.unqueue_stopped/1" =>

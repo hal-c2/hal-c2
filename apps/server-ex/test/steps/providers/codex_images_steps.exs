@@ -37,7 +37,8 @@ defmodule HalC2.Steps.Providers.CodexImages do
   end
 
   # A scenario that set `:turn_thread` waits on its own thread, whose queued run a steer
-  # cancelled; the generated-images scenarios wait on Codex's one run.
+  # cancelled unless it names how its runs end (`:turn_runs`); the generated-images
+  # scenarios wait on Codex's one run.
   step "the turn finishes", context do
     case context[:turn_thread] do
       nil ->
@@ -45,7 +46,7 @@ defmodule HalC2.Steps.Providers.CodexImages do
         World.await_idle(context, @thread)
 
       title ->
-        World.await_runs(context, title, ["completed", "cancelled"])
+        World.await_runs(context, title, context[:turn_runs] || ["completed", "cancelled"])
         World.await_idle(context, title)
     end
 
