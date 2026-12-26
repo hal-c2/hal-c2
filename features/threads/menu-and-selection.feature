@@ -41,7 +41,7 @@ Feature: Thread menu and selecting several threads
     When the user long-presses "Tidy logs"
     Then the menu for "Tidy logs" opens
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: The thread menu offers its actions in a fixed order
     When the user opens the menu for "Tidy logs"
     Then the actions read, in order: new thread on "chore/logs", pin, settle, snooze, rename, regenerate title, mark unread, auto-settle behavior, filter by "shop", copy, project settings, create page from thread, archive, delete
@@ -64,7 +64,7 @@ Feature: Thread menu and selecting several threads
       | branch    | "chore/logs"                |
       | thread id | the id of "Tidy logs"       |
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario Outline: Copying details of a thread confirms what was copied
     When the user copies the <detail> of "Tidy logs"
     Then the clipboard holds <value>
@@ -129,13 +129,13 @@ Feature: Thread menu and selecting several threads
     When the user opens the menu for "Tidy logs"
     Then copying the path is unavailable
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Copying a path that is missing explains why
     Given "Tidy logs" has no workspace path
     When the user copies the path of "Tidy logs"
     Then the user is told "Path unavailable — This thread does not have a workspace path to copy."
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: A failed copy is reported
     Given the clipboard cannot be written
     When the user copies the path of "Tidy logs"
@@ -152,7 +152,7 @@ Feature: Thread menu and selecting several threads
       | is linked to a pull request | the pull request address |
       | has no pull request         | the thread id            |
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Filtering the list from a thread's project
     When the user filters by the project of "Tidy logs"
     Then only threads from "shop" are listed

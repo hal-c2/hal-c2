@@ -33,6 +33,13 @@ mod streaming;
 mod tablet;
 mod terminal;
 pub mod thread;
+mod thread_archive;
+mod thread_list_rows;
+mod thread_menu_list;
+mod thread_menu_touch;
+mod thread_pin;
+mod thread_snooze;
+mod thread_titles;
 mod timeline;
 mod worktree;
 
@@ -80,6 +87,12 @@ pub fn register(steps: &mut Steps) {
     composer_drafts::register(steps);
     composer_models::register(steps);
     question::register(steps);
+    thread_archive::register(steps);
+    thread_list_rows::register(steps);
+    thread_menu_list::register(steps);
+    thread_pin::register(steps);
+    thread_snooze::register(steps);
+    thread_titles::register(steps);
 }
 
 /// The scenario a World runs (a World part main.rs sets): a step two

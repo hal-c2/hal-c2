@@ -8,6 +8,8 @@ Loader {
 
     // The section to show; ShellWindow.settingsSection by default layouts.
     property string section: ""
+    // A finger may be on the page.
+    property bool touch: false
     readonly property string brick: Pages.brickFor(section)
     // The loaded page's corner radius, for layouts that round the centre.
     property real radius: 0
@@ -74,7 +76,11 @@ Loader {
         Shell.dispatch("settings.back");
         event.accepted = true;
     }
-    onLoaded: item.radius = Qt.binding(() => host.radius)
+    onLoaded: {
+        item.radius = Qt.binding(() => host.radius);
+        if (brick === "ArchivedThreads")
+            item.touch = Qt.binding(() => host.touch);
+    }
 
     Component { id: generalSettings; GeneralSettings {} }
     Component { id: snoozeOptionsSettings; SnoozeOptionsSettings {} }

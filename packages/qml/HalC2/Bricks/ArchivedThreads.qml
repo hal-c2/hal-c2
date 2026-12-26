@@ -13,6 +13,9 @@ Rectangle {
 
     objectName: "archivedThreads"
 
+    // Under a finger its buttons are a finger high.
+    property bool touch: false
+
     readonly property var model: Shell.state.archivedThreads ?? null
     readonly property var groups: model ? model.groups : []
     readonly property color foreground: Theme.palette.color("ink", "#e4e4e7")
@@ -148,6 +151,7 @@ Rectangle {
 
                                         ShellButton {
                                             objectName: "unarchive"
+                                            implicitHeight: page.touch ? 44 : Theme.control.md
                                             enabled: !row.modelData.busy
                                             text: qsTr("Unarchive")
                                             onClicked: page.act("unarchive", row.modelData)
@@ -155,6 +159,7 @@ Rectangle {
 
                                         ShellButton {
                                             objectName: "delete"
+                                            implicitHeight: page.touch ? 44 : Theme.control.md
                                             subtle: true
                                             // Permanent, so it reads as destructive.
                                             tint: Theme.palette.color("errorForeground", "#ef4444")

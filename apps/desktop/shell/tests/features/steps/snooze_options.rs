@@ -113,7 +113,7 @@ fn ids_of(options: &[&str]) -> Vec<String> {
     options.iter().map(|id| format!("snooze:{id}")).collect()
 }
 
-fn the_choice(world: &mut World) -> Outcome<SnoozeOption> {
+pub fn the_choice(world: &mut World) -> Outcome<SnoozeOption> {
     match scene(world).choice.clone() {
         Some(choice) => Ok(choice),
         None => fail!("the scenario added no snooze option"),

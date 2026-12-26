@@ -190,7 +190,7 @@ fn await_word(world: &mut World, wanted: impl Fn(&str) -> bool, what: &str) -> O
 }
 
 /// The titles of the threads the list shows now.
-fn listed_threads(world: &World) -> Vec<String> {
+pub(super) fn listed_threads(world: &World) -> Vec<String> {
     let titles = std::cell::RefCell::new(Vec::new());
     world.find_where(|engine, item| {
         if engine
@@ -391,7 +391,7 @@ fn settings_rows(world: &World) -> Vec<(String, ObjectId)> {
 }
 
 /// The user opens archived threads: home's More, then Settings' sections.
-fn open_archive(world: &mut World) -> Outcome {
+pub(super) fn open_archive(world: &mut World) -> Outcome {
     if world.state("connection")["phase"] != "connected" {
         pair_with_environment(world, true)?;
     }
@@ -435,7 +435,7 @@ fn await_shown(world: &mut World, said: &str, what: &str) -> Outcome {
 }
 
 /// Back until home shows, as the user would.
-fn back_home(world: &mut World) -> Outcome {
+pub(super) fn back_home(world: &mut World) -> Outcome {
     for _ in 0..3 {
         if world.find("homeScreen").is_some() {
             break;

@@ -74,7 +74,7 @@ Feature: Snoozing threads
     When the user points at "Refactor cart" in the thread list
     Then the user can snooze it from there
 
-  @desktop @mobile @backlog-mobile @priority-high
+  @desktop @mobile @priority-high
   Scenario Outline: Snoozing with a preset
     When the user snoozes "Refactor cart" <preset>
     Then "Refactor cart" wakes <when>
@@ -102,7 +102,7 @@ Feature: Snoozing threads
     Then "In 1 hour" reads 18:30
     And "This evening" is not offered
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: On Sunday "next week" and "tomorrow" are the same choice
     Given the local time is Sunday 10:00
     When the user opens the snooze choices
@@ -175,7 +175,7 @@ Feature: Snoozing threads
     And the user asks to edit the snooze options
     Then the snooze options in settings are shown
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario Outline: Snoozing until a custom time
     When the user snoozes "Refactor cart" for a custom <amount>
     Then "Refactor cart" wakes <when>
@@ -186,7 +186,7 @@ Feature: Snoozing threads
       | 2 days               | 48 hours after confirming  |
       | date of Friday 08:30 | Friday at 08:30 local time |
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario Outline: A custom snooze time must be in the future and exist
     When the user tries to snooze "Refactor cart" until <time>
     Then the snooze is refused
@@ -215,7 +215,7 @@ Feature: Snoozing threads
     When the user looks at the snoozed thread
     Then its wake label reads "1m"
 
-  @desktop @mobile @tui @backlog-mobile
+  @desktop @mobile @tui
   Scenario Outline: A thread that is waiting on the user cannot be snoozed
     Given "Refactor cart" <state>
     When the user tries to snooze "Refactor cart"
@@ -249,7 +249,7 @@ Feature: Snoozing threads
       | the user answers the question           |
       | the user wakes the thread               |
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: A thread with a running agent can be snoozed
     Given the agent is working in "Refactor cart"
     When the user snoozes "Refactor cart" until tomorrow
@@ -333,7 +333,7 @@ Feature: Snoozing threads
   # Upstream #22202: a completed run no longer ends a snooze, so a thread that wakes itself
   # for background work stays shelved until its wake time.
   # Replaces the scenario above once desktop and mobile carry it.
-  @backlog-mobile @mc @desktop @mobile @priority-high
+  @mc @desktop @mobile @priority-high
   Scenario Outline: A snoozed thread wakes early only when it needs the user
     Given "Refactor cart" is snoozed until tomorrow
     When <event>
@@ -384,7 +384,7 @@ Feature: Snoozing threads
     When the user dismisses its woke marker
     Then "Refactor cart" is no longer marked as woke
 
-  @desktop @mobile @backlog-mobile @priority-high
+  @desktop @mobile @priority-high
   Scenario: Opening a woken thread clears its woke marker
     Given "Refactor cart" woke from a snooze
     When the user opens "Refactor cart"
@@ -441,14 +441,14 @@ Feature: Snoozing threads
     Then two threads are snoozed
     And the user is told "Failed to snooze 1 thread"
 
-  @desktop @mobile @backlog-mobile @priority-high
+  @desktop @mobile @priority-high
   Scenario: A failed snooze is reported
     Given the environment rejects the snooze
     When the user snoozes "Refactor cart" for 1 hour
     Then "Refactor cart" stays active
     And the user is told "Failed to snooze thread"
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Snoozing the open thread moves on to the next thread
     Given the user is viewing "Refactor cart"
     When the user snoozes "Refactor cart" until tomorrow
