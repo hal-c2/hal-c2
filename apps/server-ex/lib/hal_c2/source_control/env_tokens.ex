@@ -145,11 +145,11 @@ defmodule HalC2.SourceControl.EnvTokens do
   # An SSH address does not say which port the server's web address has: glab's
   # configuration does, when it has one server on that host.
   defp web_server(host, servers) do
-    on_host = Enum.filter(servers, &(&1 |> key() |> String.replace(~r/:\d+\z/, "") == host))
+    on_host = Enum.filter(servers, &(&1 |> host_key() |> String.replace(~r/:\d+\z/, "") == host))
 
     if Enum.any?(on_host, &same?(&1, host)),
       do: host,
-      else: only(Enum.uniq_by(on_host, &key/1)) || host
+      else: only(Enum.uniq_by(on_host, &host_key/1)) || host
   end
 
   @doc """
