@@ -836,6 +836,35 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     Map.put(context, :run_count, current(context, name)["runCount"])
   end
 
+  step "task {string} runs once and was running when the MC stopped",
+       %{args: [name]} = context do
+    once = %{"type" => "once", "runAt" => iso(DateTime.add(now(context), @hour, :millisecond))}
+    context = in_flow(context, name, %{"schedule" => once})
+    Map.put(context, :run_count, current(context, name)["runCount"])
+  end
+
+  step "task {string} is left switched {word}", %{args: [name, state]} = context do
+    context = if state == "off", do: set_enabled(context, name, false), else: context
+    assert current(context, name)["enabled"] == (state == "on")
+    context
+  end
+
+  # The cut-off run's own message never reached the thread, so the one there is this run's.
+  step "task {string} runs once more and shows that run's result", %{args: [name]} = context do
+    assert {:ok, %{"task" => task}} = context.reply
+    assert %{"lastRunStatus" => "succeeded", "lastRunError" => nil, "nextRunAt" => nil} = task
+    assert task["lastRunAt"] == iso(context.now)
+    assert task["runCount"] == context.run_count + 2
+
+    tick()
+    assert :sys.get_state(ScheduledTasks).runs == %{}
+    assert current(context, name) == task
+
+    messages = World.entities(context, "t-#{name}", "message")
+    assert [_] = Enum.filter(messages, &(&1["scheduledTaskId"] == context.tasks[name]))
+    context
+  end
+
   # Stopped for three hours, so a next run aimed from the stop is long past.
   step "the MC starts and checks its schedule", context do
     later = DateTime.add(now(context), 3 * @hour, :millisecond)
@@ -2127,8 +2156,8 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
 
   # A bound task that became due and whose run its flow has taken, the flow's
   # message held up in the thread.
-  defp in_flow(context, name) do
-    context = bound(context, name)
+  defp in_flow(context, name, fields \\ %{}) do
+    context = bound(context, name, fields)
     stream = HalC2.Streams.ensure(World.thread_id(context, "t-#{name}"))
     test = self()
 
