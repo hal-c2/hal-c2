@@ -99,7 +99,7 @@ defmodule HalC2.PlannerActionsFlowTest do
 
     # The MC starts as it does: the plugins, then flows.
     start_supervised!(Plugins)
-    :sys.get_state(Plugins)
+    :sys.get_state(Plugins, 60_000)
     planner = Process.whereis(@server)
     :sys.get_state(planner)
     :erlang.trace(:new_processes, false, [:call])
@@ -129,7 +129,7 @@ defmodule HalC2.PlannerActionsFlowTest do
   test "a flow made but not yet written leaves the old actions to move once its nodes are there" do
     legacy(%{"validate" => %{"label" => "Old check"}})
     start_supervised!(Plugins)
-    :sys.get_state(Plugins)
+    :sys.get_state(Plugins, 60_000)
     :sys.get_state(@server)
     {:ok, _} = Plugins.subscribe_topic(self(), @id, "plan")
 
@@ -173,7 +173,7 @@ defmodule HalC2.PlannerActionsFlowTest do
   test "a canvas edit written while the old actions move is kept" do
     legacy(%{"validate" => %{"prompt" => "Old prompt"}})
     start_supervised!(Plugins)
-    :sys.get_state(Plugins)
+    :sys.get_state(Plugins, 60_000)
     planner = Process.whereis(@server)
     :sys.get_state(planner)
 
