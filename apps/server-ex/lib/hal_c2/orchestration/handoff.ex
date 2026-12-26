@@ -885,8 +885,8 @@ defmodule HalC2.Orchestration.Handoff do
   # and back) gets only the turns other provider threads ran since it last ran
   # (`delta_since_target_last_seen`). Its own failed runs after that are ones the
   # provider refused before reading them, whose start handed `lastRunOrdinal` back
-  # (Claude's `unsent/2`, Upstream #16287), so they go along too, as do its own that were
-  # interrupted before their message reached it (`unread?/2`).
+  # (Claude's `unsent/2`, Upstream #16287), so they go along too, as do its own that
+  # ended before their message reached it (`unread?/2`).
   defp delta(state, provider_thread, run_id, ordinal, at, to \\ nil) do
     own = provider_thread["id"]
     unseen = unseen(state, provider_thread, ordinal)
@@ -934,7 +934,7 @@ defmodule HalC2.Orchestration.Handoff do
           (&1["providerThreadId"] not in [nil, own] or
              (&1["providerThreadId"] == own and
                 (&1["status"] == "failed" or unread?(state, &1))) or
-             lost?(provider_thread, &1)) and not unread_wake?(state, &1))
+             lost?(provider_thread, &1)) and not told_elsewhere?(state, &1))
     )
   end
 
@@ -1543,12 +1543,14 @@ defmodule HalC2.Orchestration.Handoff do
         (run["startedAt"] || run["sentTokens"]) != nil
 
   # Whether run `run` surely ended before its agent got its message (hal-c2#4060): its end
-  # recorded so (`unsent`, `TurnWriter`), or it was interrupted without the start that its
-  # runtime records before it sends the prompt, as an MC from before the field left it.
+  # recorded so (`unsent`, `TurnWriter`), or it failed or was interrupted without the start
+  # that its runtime records before it sends the prompt, as an MC from before the field
+  # left it.
   defp unread?(_state, %{"unsent" => true}), do: true
 
-  defp unread?(state, %{"status" => "interrupted", "startedAt" => nil} = run),
-    do: ContinuationRetry.records_first?(ran_by(state, run))
+  defp unread?(state, %{"status" => status, "startedAt" => nil} = run)
+       when status in ["interrupted", "failed"],
+       do: ContinuationRetry.records_first?(ran_by(state, run))
 
   defp unread?(_state, _run), do: false
 
@@ -1558,17 +1560,39 @@ defmodule HalC2.Orchestration.Handoff do
     provider_thread["driver"] || run["driver"] || run["providerInstanceId"]
   end
 
-  # Whether an unread run brought news of delegated tasks, or was the provider's own wake.
-  # That news is sent again (`Delegation.unheard/2`), and the provider knows of its wake.
-  defp unread_wake?(state, run) do
+  # Whether an unread run's message gets to the agent some other way. It was asked again
+  # (`asked_again/3`), the provider knows of its own wake, or it brought news of delegated
+  # tasks that is owed again: all that an interrupted run brought
+  # (`Delegation.unheard/2`), but of one that failed only what the run says
+  # (`Delegation.returned/3`).
+  defp told_elsewhere?(state, run) do
     unread?(state, run) and
-      case StreamState.fetch(state, "message", run["userMessageId"]) do
-        %{"delegatedCompletion" => %{}} -> true
-        %{"providerWake" => true} -> true
-        %{"id" => "message:delegate-held:" <> _} -> true
-        _ -> false
-      end
+      (asked_again?(state, run) or
+         case StreamState.fetch(state, "message", run["userMessageId"]) do
+           %{"providerWake" => true} -> true
+           %{"delegatedCompletion" => %{}} -> news_owed?(run)
+           %{"id" => "message:delegate-held:" <> _} -> news_owed?(run)
+           _ -> false
+         end)
   end
+
+  defp news_owed?(run), do: run["status"] == "interrupted" or run["newsOwed"] == true
+
+  # One that was refused itself asked nobody.
+  defp asked_again?(state, %{"askedAgainByRunId" => again}),
+    do: StreamState.fetch(state, "run", again)["refused"] != true
+
+  defp asked_again?(_state, _run), do: false
+
+  @doc """
+  The changes that record that run `by` asks again what run `run_id` was asked, which its
+  agent never got (`HalC2.Orchestration.ContinuationRetry`), so that nobody is handed the
+  first one's message besides. None without a `run_id`.
+  """
+  def asked_again(_state, nil, _by), do: []
+
+  def asked_again(state, run_id, by),
+    do: [Orchestration.upsert(state, "run", run_id, &Map.put(&1, "askedAgainByRunId", by))]
 
   # What the next agent is told of a run whose message nobody read, nil for any other: who
   # stopped it, so that the message does not read as a fresh order beside the new one. An
@@ -1587,6 +1611,9 @@ defmodule HalC2.Orchestration.Handoff do
       request != nil and Map.get(request, "stopDelegated", request["stoppedBy"] != "agent") ->
         "the user stopped this run, and its agent never got this message: " <>
           "it is not a request to act on now"
+
+      run["status"] == "failed" ->
+        "failed before it began: its agent never got this message"
 
       true ->
         "interrupted before it began: its agent never got this message"
@@ -2038,7 +2065,7 @@ defmodule HalC2.Orchestration.Handoff do
       |> StreamState.list("run")
       |> Enum.filter(
         &(&1["ordinal"] < ordinal and &1["ordinal"] > after_ordinal and
-            &1["refused"] != true and keep?.(&1) and not unread_wake?(state, &1))
+            &1["refused"] != true and keep?.(&1) and not told_elsewhere?(state, &1))
       )
       |> Enum.sort_by(& &1["ordinal"])
 

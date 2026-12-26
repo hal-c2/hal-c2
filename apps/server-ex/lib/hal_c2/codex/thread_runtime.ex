@@ -1561,25 +1561,31 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   # Marks a turn that failed with Codex not asked to start it yet, so that a restart's
-  # continuation may be tried again (`HalC2.Orchestration.ContinuationRetry`). Not one
-  # that would only fail the same way: a Codex that does not work with this release, a
-  # managed policy that forbids the access mode, or a request Codex calls invalid.
-  defp unsent({:error, {:broken_version, _message}, _state} = result), do: result
-
-  defp unsent({:error, {_step, %{"message" => @managed_policy <> _}}, _state} = result),
-    do: result
-
+  # continuation may be tried again (`HalC2.Orchestration.ContinuationRetry`) and the next
+  # run is handed its message. One that would only fail the same way is not tried again: a
+  # Codex that does not work with this release, a managed policy that forbids the access
+  # mode, or a request Codex calls invalid.
   defp unsent({:error, reason, %{turn: %{} = turn} = state}) when not is_map_key(turn, :asked) do
-    refusal = with {_step, refusal} <- reason, do: refusal
     state = %{state | turn: Map.put(turn, :unsent, true)}
-    {:error, reason, ContinuationRetry.refused(state, refusal)}
+
+    state =
+      case reason do
+        {:broken_version, _message} -> ContinuationRetry.refused(state)
+        {_step, %{"message" => @managed_policy <> _}} -> ContinuationRetry.refused(state)
+        {_step, refusal} -> ContinuationRetry.refused(state, refusal)
+        refusal -> ContinuationRetry.refused(state, refusal)
+      end
+
+    {:error, reason, state}
   end
 
   defp unsent(result), do: result
 
-  # A turn whose failure is no longer an unsent one's for `ContinuationRetry`: a goal's, whose
+  # A turn whose failure is no longer an unsent one's (`unsent/1`): a goal's, whose
   # commands change what Codex keeps, and any turn on its way to Codex (`sending/1`).
-  defp asked(%{turn: %{} = turn} = state), do: %{state | turn: Map.put(turn, :asked, true)}
+  defp asked(%{turn: %{} = turn} = state),
+    do: %{state | turn: turn |> Map.delete(:unsent) |> Map.put(:asked, true)}
+
   defp asked(state), do: state
 
   # From here on Codex may have the turn's prompt, whatever it answers, so the turn never
@@ -4428,13 +4434,15 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp held?(state), do: match?(%{turn: %{}, leftover: %{hold: _}}, state)
 
-  # The held run is the runtime's from here, so its crash ends the run (TurnWatch).
+  # The held run is the runtime's from here, so its crash ends the run (TurnWatch). Codex
+  # has not been asked for its turn, whatever ends it meanwhile.
   defp hold_for_leftover(state) do
     TurnWatch.claim(state.thread_id, state.turn.ids.run)
     hold = make_ref()
     deadline = Application.get_env(:hal_c2, :codex_interrupt_deadline_ms, 10_000)
     Process.send_after(self(), {:leftover_deadline, hold}, deadline)
-    %{state | leftover: Map.put(state.leftover, :hold, hold)}
+    turn = Map.put(state.turn, :unsent, true)
+    %{state | turn: turn, leftover: Map.put(state.leftover, :hold, hold)}
   end
 
   defp leftover_ended(%{leftover: %{provider_turn: id}} = state, status) do

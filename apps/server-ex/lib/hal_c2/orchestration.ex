@@ -2568,15 +2568,15 @@ defmodule HalC2.Orchestration do
 
     cond do
       failure = provider_unavailable(Map.get(turn, :project_id), turn.ids.instance) ->
-        HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", failure)
+        not_asked(thread_id, turn, failure)
 
       # A bare `/compact` with nothing to compact, or a goal command the provider
       # cannot run (`new_run/5`), never reaches the provider.
       refusal = Map.get(turn, :command_refusal) ->
-        HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", refusal)
+        not_asked(thread_id, turn, refusal)
 
       refusal = Map.get(turn, :refusal) ->
-        HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", refusal)
+        not_asked(thread_id, turn, refusal)
 
       # A bare `/logout` to a provider the MC signs in signs it out here, never
       # reaching the agent.
@@ -2585,7 +2585,7 @@ defmodule HalC2.Orchestration do
 
       # Its session would start on a login that is going away or not there yet.
       HalC2.ProviderAuth.changing?(turn.ids.instance) ->
-        HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", %{
+        not_asked(thread_id, turn, %{
           "class" => "provider_error",
           "code" => "provider_sign_in_changing",
           "message" => "This provider's sign-in is changing. Try again after it finishes.",
@@ -2594,17 +2594,16 @@ defmodule HalC2.Orchestration do
 
       # An image whose file is gone would reach the provider as nothing.
       HalC2.Attachments.unreadable?(Map.get(turn, :attachments)) ->
-        HalC2.Orchestration.TurnWriter.abandon(
+        not_asked(
           thread_id,
-          turn.ids.run,
-          "failed",
+          turn,
           HalC2.Orchestration.TurnWriter.start_failure(nil, {:refused, :attachment_unreadable})
         )
 
       # A sandboxed thread whose driver cannot run there, or whose sandbox is gone.
       reason =
           Map.get(turn, :sandbox) && HalC2.OpenShell.Review.refusal(thread_id, turn.ids.driver) ->
-        HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", %{
+        not_asked(thread_id, turn, %{
           "class" => "provider_error",
           "code" => "sandbox_unavailable",
           "message" => reason,
@@ -2622,7 +2621,7 @@ defmodule HalC2.Orchestration do
           # The project runs its agents in a sandbox this machine cannot make: the turn
           # fails rather than run the agent bare.
           {:error, reason} ->
-            HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", %{
+            not_asked(thread_id, turn, %{
               "class" => "provider_error",
               "code" => "sandbox_unavailable",
               "message" => reason,
@@ -2630,6 +2629,14 @@ defmodule HalC2.Orchestration do
             })
         end
     end
+  end
+
+  # Fails a turn before its provider's runtime was asked for it, which the run keeps: its
+  # message goes along with the next (`HalC2.Orchestration.Handoff`).
+  defp not_asked(thread_id, turn, failure) do
+    HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", failure,
+      unsent: true
+    )
   end
 
   # A start whose failure the store could not record either (locked, full) is tried
@@ -2854,10 +2861,9 @@ defmodule HalC2.Orchestration do
             )
 
           {:error, why} ->
-            HalC2.Orchestration.TurnWriter.abandon(
+            not_asked(
               thread_id,
-              turn.ids.run,
-              "failed",
+              turn,
               HalC2.Orchestration.TurnWriter.start_failure(
                 HalC2.ThreadMove.provider_name(turn.ids.instance),
                 why
@@ -2868,7 +2874,7 @@ defmodule HalC2.Orchestration do
       # The agent must not start in a folder that is not there; the next message tries
       # to make it again.
       {:error, why} ->
-        HalC2.Orchestration.TurnWriter.abandon(thread_id, turn.ids.run, "failed", why)
+        not_asked(thread_id, turn, why)
     end
   catch
     kind, reason ->
@@ -8999,6 +9005,9 @@ defmodule HalC2.Orchestration do
            (get_in(provider_thread, ["nativeThreadRef", "nativeId"]) != nil or
               (provider_thread == nil and not foreign)))
 
+    asked_again =
+      Handoff.asked_again(state, command["restartContinuationRetryOfRunId"], ids.run)
+
     # A quiet run still starts the runtime its provider shares with others.
     left_busy = if quiet?, do: HalC2.Orchestration.Handoff.left_busy(state, ids)
 
@@ -9017,11 +9026,18 @@ defmodule HalC2.Orchestration do
           changes: HalC2.Orchestration.Handoff.goes_on(state, provider_thread)
         },
         else:
-          handoff_plan(command).(state, planned_thread, ids, ordinal, at, %{
-            text: provider_text,
-            attachments: attachments,
-            scheduled?: command["scheduledTaskId"] != nil
-          })
+          handoff_plan(command).(
+            StreamState.with_changes(state, asked_again),
+            planned_thread,
+            ids,
+            ordinal,
+            at,
+            %{
+              text: provider_text,
+              attachments: attachments,
+              scheduled?: command["scheduledTaskId"] != nil
+            }
+          )
 
     # A queued message for an instance that cannot be handed the conversation fails
     # as it starts, and the thread stays where it is (`handoff_refusal/3`).
@@ -9235,7 +9251,8 @@ defmodule HalC2.Orchestration do
     retry_change = upsert(state, "thread", thread_id, &Map.delete(&1, "continuationRetry"))
 
     changes =
-      (legacy_changes ++ provider_changes ++ [scope_change, switch_change, retry_change])
+      (legacy_changes ++
+         provider_changes ++ asked_again ++ [scope_change, switch_change, retry_change])
       |> Enum.reject(&is_nil/1)
       |> Kernel.++(renumbered)
       |> Kernel.++(
