@@ -269,6 +269,8 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview.untake/1" => @stop,
       "HalC2.Plugins.Host.pull_request_trust/2" => @trust,
       "HalC2.Plugins.Host.pull_request_account/2" => @trust,
+      "HalC2.Plugins.Host.pull_request_roles/2" =>
+        "whose comments the prompt of a run already claimed quotes; changes no claim",
       "HalC2Plugins.CodeReview handle_call :trusted" => @reads,
       "HalC2Plugins.CodeReview handle_call {:trusted_at, _, _, _, _}" =>
         "whether a running review's suppliers were read at the head its checkout fetched; a read before any claim that only refuses a checkout, which fails as a failed checkout does, and the model's pull request is trusted",

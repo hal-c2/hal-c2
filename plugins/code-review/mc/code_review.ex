@@ -4554,7 +4554,9 @@ defmodule HalC2Plugins.CodeReview do
     existing =
       case Host.pull_requests(@id, "activity", ref) do
         {:ok, activity} ->
-          existing_comments(settings, review, sandboxed, activity["reviewThreads"] || [])
+          threads = activity["reviewThreads"] || []
+          threads = if sandboxed, do: threads, else: with_roles(settings, review, ref, threads)
+          existing_comments(settings, review, sandboxed, threads)
 
         _ ->
           []
@@ -4567,18 +4569,55 @@ defmodule HalC2Plugins.CodeReview do
     }
   end
 
+  # `threads` with the role of each member or collaborator who wrote in one that may be
+  # quoted: the host's word for their standing does not say whether they can write. Those
+  # of the newest threads come first, as the host reads only so many
+  # (`Host.pull_request_roles/2`); one whose role it did not give is not quoted.
+  defp with_roles(settings, review, ref, threads) do
+    viewer = viewer(review["trust"] || %{})
+    settings = on_host(settings, get_in(review, ["trust", "host"]))
+
+    asked =
+      for thread <- Enum.reverse(threads),
+          [first | _] = comments <- [thread["comments"]],
+          own <- [own_thread?(first, viewer)],
+          own or (not thread["isResolved"] and trusted?(settings, first["author"], viewer)),
+          %{"author" => %{"id" => id} = author} when is_binary(id) <- comments,
+          trusted?(settings, author, viewer) and not writer?(settings, author, viewer),
+          uniq: true,
+          do: Map.take(author, ~w(login id isUser association))
+
+    with [_ | _] <- asked,
+         {:ok, roles} <- Host.pull_request_roles(@id, Map.put(ref, "actors", asked)) do
+      for thread <- threads do
+        comments =
+          for comment <- thread["comments"] || [] do
+            case roles[get_in(comment, ["author", "id"])] do
+              nil -> comment
+              role -> put_in(comment, ["author", "role"], role)
+            end
+          end
+
+        Map.put(thread, "comments", comments)
+      end
+    else
+      _ -> threads
+    end
+  end
+
   @doc false
   # The review threads the prompt quotes, each with its id (for `resolveReviewThread`,
   # once the agent can resolve its own: see `setThreadResolution` in github.ex) and every
   # comment in it, oldest first, not only the first. A review that is not sandboxed runs
   # on this machine, so the thread is quoted only when it is this plugin's own
-  # (`own_thread?/2`) or its first comment is by an author the watch trusts
-  # (`trusted?/3`, as `untrusted/2` judges the pull request's author): anyone can
-  # comment on a trusted pull request. A sandboxed review quotes them all.
+  # (`own_thread?/2`) or its first comment is by someone who can write to the repository
+  # (`writer?/3`, as `written?/2` judges those behind the commit): anyone can comment on
+  # a trusted pull request, and a member may only read. A sandboxed review quotes them
+  # all.
   #
-  # Trust is checked again on every comment, not only the thread's first: a stranger's
-  # reply to a trusted or own thread is replaced, never carried into an unsandboxed
-  # agent's prompt (`thread_block/5`). Nor is a finding of a sandboxed review
+  # That is checked again on every comment, not only the thread's first: the reply of
+  # someone who cannot write to a writer's or an own thread is replaced, never carried
+  # into an unsandboxed agent's prompt (`thread_block/5`). Nor is a finding of a sandboxed review
   # (`boxed?/2`), whoever's HAL-C2 posted it: its agent read what strangers wrote. A
   # sandboxed agent, with no credentials and no reach beyond its model, sees every
   # comment as written.
@@ -4600,7 +4639,7 @@ defmodule HalC2Plugins.CodeReview do
           # generator instead, which only filters on pattern match, not truthiness.
           own <- [own_thread?(first, viewer)],
           not thread["isResolved"] or own,
-          sandboxed or own or trusted?(settings, first["author"], viewer),
+          sandboxed or own or writer?(settings, first["author"], viewer),
           do: thread_block(thread, own, settings, sandboxed, viewer)
 
     shown = budget_take(rendered, @comments_budget)
@@ -4612,7 +4651,7 @@ defmodule HalC2Plugins.CodeReview do
 
   # One thread, rendered as its header (id, path, line, whether it is outdated, resolved
   # or this plugin's own) followed by every comment as "author: body". A comment whose
-  # author the watch does not trust is replaced in an unsandboxed review, except the
+  # author cannot write to the repository is replaced in an unsandboxed review, except the
   # first comment of the plugin's own thread, which `own_thread?/2` has already judged
   # by its marker or login: a thread's own first comment is never dropped by this check,
   # but a reply to it from someone else still is.
@@ -4639,7 +4678,7 @@ defmodule HalC2Plugins.CodeReview do
         own = index == 0 and own
 
         cond do
-          not (sandboxed or own or trusted?(settings, comment["author"], viewer)) ->
+          not (sandboxed or own or writer?(settings, comment["author"], viewer)) ->
             "(a comment from an untrusted author, not shown)"
 
           not sandboxed and boxed?(comment["body"] || "", own) ->

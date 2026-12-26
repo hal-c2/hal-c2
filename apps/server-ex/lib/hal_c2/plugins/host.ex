@@ -1003,6 +1003,14 @@ defmodule HalC2.Plugins.Host do
   end
 
   @doc """
+  What each of `ref`'s `actors`, authors of comments on the pull request, can do in its
+  repository, by account id (`HalC2.PullRequests.roles/1`). Needs `pullRequests:read`.
+  """
+  def pull_request_roles(id, ref) do
+    with :ok <- permit(id, "pullRequests:read"), do: HalC2.PullRequests.roles(ref)
+  end
+
+  @doc """
   The account holding `ref`'s `login` on its project's host now, with its immutable
   id (`HalC2.PullRequests.login_account/1`), for a plugin that trusts accounts by
   the logins its settings name. Needs `pullRequests:read`.

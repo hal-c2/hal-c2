@@ -1362,6 +1362,23 @@ defmodule HalC2.PullRequests do
   end
 
   @doc """
+  What each of `ref`'s `actors`, authors of comments as `activity/1` names them, can do
+  in the repository (`GitHub.roles/2`), for a plugin deciding whose words to pass on. Not
+  a client method: only `HalC2.Plugins.Host` calls it.
+  """
+  def roles(ref) do
+    read(
+      ref,
+      "roles",
+      fn
+        %{kind: "forgejo"}, ctx -> Forgejo.roles(ctx, ref["actors"])
+        _project, ctx -> GitHub.roles(ctx, ref["actors"])
+      end,
+      ["github", "forgejo"]
+    )
+  end
+
+  @doc """
   The account holding `ref`'s `login` on its project's host now (`GitHub.account/2`),
   for a plugin binding a trusted login to that account. Not a client method: only
   `HalC2.Plugins.Host` calls it.

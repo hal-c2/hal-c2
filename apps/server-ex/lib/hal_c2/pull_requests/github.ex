@@ -3380,7 +3380,7 @@ defmodule HalC2.PullRequests.GitHub do
   defp with_role(%{"isUser" => true, "id" => own} = actor, ctx) do
     case rest(ctx, "collaborators/#{encode(actor["login"])}/permission") do
       {:ok, %{"user" => %{"node_id" => ^own}} = answer} when is_binary(own) ->
-        %{actor | "role" => collaborator_role(answer)}
+        Map.put(actor, "role", collaborator_role(answer))
 
       _ ->
         actor
@@ -3388,6 +3388,27 @@ defmodule HalC2.PullRequests.GitHub do
   end
 
   defp with_role(actor, _ctx), do: actor
+
+  @doc """
+  What `actors` can do in the repository, as `{:ok, %{id => role}}`: people who said
+  something on the pull request, as `activity/1` names a comment's author. Only a member's
+  or collaborator's is read, as `trust/2` reads its author's, and of the first ten alone:
+  each is a request of its own. One not read, or that GitHub would not say, is left out.
+  """
+  def roles(ctx, actors) do
+    asked =
+      actors
+      |> Enum.filter(&(&1["association"] in ~w(MEMBER COLLABORATOR)))
+      |> Enum.take(@committer_roles)
+
+    {:ok,
+     for(
+       actor <- asked,
+       %{"id" => id, "role" => role} when is_binary(role) <- [with_role(actor, ctx)],
+       into: %{},
+       do: {id, role}
+     )}
+  end
 
   @doc """
   The account holding `login` on the pull request's host now, as
