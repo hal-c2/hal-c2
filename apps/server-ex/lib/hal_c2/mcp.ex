@@ -62,6 +62,9 @@ defmodule HalC2.Mcp do
   @sessions __MODULE__.Sessions
   @heir __MODULE__.Heir
   @capabilities %{"tools" => %{"listChanged" => false}}
+  # The header of a client that has HAL-C2's tools on two servers (`Codex.ThreadRuntime`):
+  # Codex puts a server's instructions beside its tools, so one of the two brings none.
+  @no_instructions "x-hal-c2-no-instructions"
   @liveness_ms 24 * 60 * 60 * 1_000
   @access ~w(approval-required auto-accept-edits full-access)
 
@@ -496,7 +499,7 @@ defmodule HalC2.Mcp do
 
     headers =
       Map.new(
-        ~w(mcp-session-id mcp-protocol-version mcp-method mcp-name),
+        ~w(mcp-session-id mcp-protocol-version mcp-method mcp-name #{@no_instructions}),
         &{&1, conn |> Plug.Conn.get_req_header(&1) |> List.first()}
       )
 
@@ -743,6 +746,11 @@ defmodule HalC2.Mcp do
       {:done, failed_request(request, method, caller, kind, reason, __STACKTRACE__)}
   end
 
+  defp instructed(_caller, %{@no_instructions => "1"}, result), do: result
+
+  defp instructed(caller, _headers, result),
+    do: Map.put(result, "instructions", instructions_for(caller))
+
   # A request of MCP 2026-07-28 (`HalC2.Mcp.Protocol`), which opens no session. Its
   # client keeps no list: a plugin's tools come and go unannounced.
   defp stateless(request, method, caller, headers) do
@@ -757,13 +765,15 @@ defmodule HalC2.Mcp do
       :ok when method == "server/discover" ->
         {:done,
          {200, %{},
-          result(request["id"], %{
-            "supportedVersions" => Protocol.versions(),
-            "capabilities" => @capabilities,
-            "instructions" => instructions_for(caller),
-            "ttlMs" => 0,
-            "cacheScope" => "private"
-          })}}
+          result(
+            request["id"],
+            instructed(caller, headers, %{
+              "supportedVersions" => Protocol.versions(),
+              "capabilities" => @capabilities,
+              "ttlMs" => 0,
+              "cacheScope" => "private"
+            })
+          )}}
 
       :ok when method == "tools/list" ->
         {:done, {200, %{}, reply}} = answer(request, method, caller, headers)
@@ -867,13 +877,15 @@ defmodule HalC2.Mcp do
 
         {:done,
          {200, %{"mcp-session-id" => session_id},
-          result(id, %{
-            "protocolVersion" =>
-              Protocol.initialized(get_in(request, ["params", "protocolVersion"])),
-            "capabilities" => @capabilities,
-            "serverInfo" => Protocol.server_info(),
-            "instructions" => instructions_for(caller)
-          })}}
+          result(
+            id,
+            instructed(caller, headers, %{
+              "protocolVersion" =>
+                Protocol.initialized(get_in(request, ["params", "protocolVersion"])),
+              "capabilities" => @capabilities,
+              "serverInfo" => Protocol.server_info()
+            })
+          )}}
 
       "ping" ->
         {:done, {200, %{}, result(id, %{})}}

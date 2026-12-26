@@ -16,6 +16,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
   @reads "answers from the plugin's state; changes no claim"
   @user "the user's own ask, which means to review or forget again (and ends a pause); the model's reviews start on their own"
   @pause "the pause after three failed runs holds the queue back as the usage limit's does, which the model has"
+  @hold "reviews waiting for a key a sandbox can use let their queued claims go and refuse takes as the usage limit's pause does, and start again at any time as the model's resume does"
   @shown "what the page and the threads show; no part of a claim"
   @stop "the user's Stop, which reaches the machine that took the review as well; the model's reviews are never stopped"
   @look "the parts of a look the model leaves out: which pull requests, their sizes and comments; it has one pull request, automatically reviewed"
@@ -172,6 +173,11 @@ defmodule HalC2.CodeReviewClaimsProofTest do
         "the user's ask to end this machine's pause now, which the model's resume does at any time; no cluster claim goes through it",
       "HalC2Plugins.CodeReview handle_cast {:account_changed, _}" =>
         "another account signed in to the instance reviews run on ends this machine's pause, as the model's resume does at any time; no cluster claim goes through it",
+      "HalC2Plugins.CodeReview handle_cast :providers_changed" => @hold,
+      "HalC2Plugins.CodeReview handle_cast {:rechecked, _, _}" => @hold,
+      "HalC2Plugins.CodeReview handle_cast {:rechecked, _, nil}" => @hold,
+      "HalC2Plugins.CodeReview state :hold" => @hold,
+      "HalC2.Plugins.Host.sandbox_refusal/2" => @hold,
       "HalC2Plugins.CodeReview handle_call {:dismiss, _, _, _}" => @user,
       "HalC2Plugins.CodeReview handle_call {:approve, _, _, _}" => @trust,
       "HalC2Plugins.CodeReview handle_call {:unapprove, _}" => @trust,
