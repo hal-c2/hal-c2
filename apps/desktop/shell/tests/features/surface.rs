@@ -96,6 +96,12 @@ pub fn space_page(_world: &mut World) -> crate::harness::Outcome<Option<crate::b
     Ok(None)
 }
 
+/// The pull request's review on the surface's own screen; the desktop's steps
+/// show the panel as a brick instead.
+pub fn review_panel(_world: &mut World) -> crate::harness::Outcome<Option<crate::brick::Brick>> {
+    Ok(None)
+}
+
 /// The Scheduled Tasks page on screen, for what it tells the user: the
 /// desktop shows the brick on its own; the phone's surface.rs finds it in
 /// its Settings.
