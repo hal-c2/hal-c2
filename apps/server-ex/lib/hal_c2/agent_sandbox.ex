@@ -191,6 +191,32 @@ defmodule HalC2.AgentSandbox do
     with {:ok, driver} <- driver(tier), :ok <- driver.check(), do: {:ok, driver}
   end
 
+  # A review's agent works for whoever wrote the pull request, and the Seatbelt profile does
+  # not hold such an agent: tried on a Mac, a program under it signals the user's others,
+  # opens apps, controls launchd's jobs and writes to the shared temp folder. Stricter rules
+  # held all of that, but a Mac also lacks what ends a review's detached programs (`/proc`,
+  # see `HalC2.Subprocess.Orphans`) and what measures its storage (GNU `du`, see
+  # `HalC2.ReviewSandbox.Storage`).
+  @no_seatbelt_review "HAL-C2's own sandbox does not hold a review on macOS yet. " <>
+                        "Choose OpenShell under Settings › Code review › Review sandbox, " <>
+                        "or review on a Linux machine."
+
+  @doc """
+  Whether this machine can make `tier` for a review of code nobody here vouched for
+  (`review_spec/1`), as `machine/1` answers for a project's own agents.
+  """
+  @spec review_machine(String.t()) :: {:ok, module} | {:error, String.t()}
+  def review_machine(tier) do
+    with {:ok, driver} <- review_driver(tier), :ok <- driver.check(), do: {:ok, driver}
+  end
+
+  defp review_driver(tier) do
+    case driver(tier) do
+      {:ok, HalC2.AgentSandbox.Seatbelt} -> {:error, @no_seatbelt_review}
+      answer -> answer
+    end
+  end
+
   @typedoc "Whether this machine can make one tier: its driver, or why it cannot."
   @type machine_answer :: {:ok, module} | {:error, String.t()}
 
@@ -262,24 +288,29 @@ defmodule HalC2.AgentSandbox do
   @doc """
   A hardened containment spec for an untrusted code-review thread:
   - Model inference is abstracted through CLIProxyAPI via `HalC2.ReviewSandbox.Gateway`
-    on the MC loopback port (`mc_port`), which is bridged into OS sandboxes (bubblewrap,
-    Seatbelt) and KVM microVMs alike. Egress allows ONLY loopback `mc_port` (plus any
-    explicit `extra_hosts`); no direct upstream model hosts and no git forges.
+    on the MC loopback port (`mc_port`), which is bridged into bubblewrap and KVM microVMs
+    alike; a Mac's Seatbelt is refused (`review_machine/1`). Egress allows ONLY loopback
+    `mc_port` (plus any explicit `extra_hosts`); no direct upstream model hosts and no git
+    forges.
   - No host provider credential directories (`~/.claude`, `~/.codex`, `~/.gemini`,
     `~/.config/opencode`, etc.) are mounted; only an ephemeral per-review `review_home`
     directory is writable.
   - No SSH agent socket, no `known_hosts`, no `GIT_SSH_COMMAND`.
-  - Shared bare git clone / worktree git dirs are mounted READ-ONLY so `git diff` /
-    `git show` / `git status` work while untrusted PR code cannot mutate shared refs,
-    objects, config, or hooks.
-  - Excludes `.gitconfig`, `.config/git`, `<data_dir>/providers`, and `Attachments.dir()`.
+  - The repository the checkout is a worktree of (`:clone`) is mounted READ-ONLY, so
+    `git diff` / `git show` / `git status` work while untrusted PR code cannot mutate its
+    refs, objects, config, or hooks. The agent can read all of it: the caller gives one
+    with nothing but the pull request's history (`HalC2Plugins.CodeReview.Checkout`).
+  - Of the machine it shows only programs: the system's (`Paths.system_for_review/0`), the
+    toolchains' (`Paths.readable_for_review/0`) and what the launch itself runs
+    (`Paths.for_launch/3`). Not the tools' sign-ins, the user's git settings, other drives,
+    nor anything of the MC's: its code, `<data_dir>/providers` or `Attachments.dir()`.
   """
   @spec review_spec(map) :: {:ok, spec} | {:error, String.t()}
   def review_spec(%{provider: provider, workspace: workspace} = args) do
     tier = tier(Map.get(args, :tier, "os"))
     mc_port = HalC2.Web.port()
 
-    with {:ok, driver} <- driver(tier),
+    with {:ok, driver} <- review_driver(tier),
          :ok <- workspace_allowed(workspace),
          :ok <- driver.check(),
          hosts = review_hosts(provider, [mc_port], Map.get(args, :extra_hosts, [])),

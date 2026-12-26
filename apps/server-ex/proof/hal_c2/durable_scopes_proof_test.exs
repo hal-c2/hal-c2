@@ -112,6 +112,7 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Durable.enabled?/0" => @outside,
       "HalC2.Subprocess.Durable.deaf?/1" => @durable_io,
       "HalC2.Subprocess.Durable.flushed/2" => @durable_io,
+      "HalC2.Subprocess.Durable.folders/1" => @durable_io,
       "HalC2.Subprocess.Durable.lapsed/2" => @durable_io,
       "HalC2.Subprocess.Durable.launch/3" => @durable_io,
       "HalC2.Subprocess.Durable.leaving/2" => @durable_io,

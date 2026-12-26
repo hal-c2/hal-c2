@@ -36,6 +36,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, NativeSubagent}
+  alias HalC2.Acp.Antigravity.ClientFiles
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
   alias HalC2.Acp.Form
   alias HalC2.Acp.Kimi
@@ -850,6 +851,17 @@ defmodule HalC2.Acp.ThreadRuntime do
     {:noreply, permission(conn, id, params, state)}
   end
 
+  # The code under review could have its agent ask for a sign-in page, which would show
+  # on every client as the provider's own: a sandboxed review is advertised none
+  # (`launch/4`) and refused all.
+  def handle_info(
+        {:json_rpc, conn, {:request, id, "elicitation/create", params}},
+        %{review: true} = state
+      ) do
+    Connection.respond(conn, id, HalC2.Acp.UrlAuth.unadvertised(params))
+    {:noreply, state}
+  end
+
   # Answered off this process: the user may take minutes to open the page.
   def handle_info(
         {:json_rpc, conn, {:request, id, "elicitation/create", %{"mode" => "url"} = params}},
@@ -913,21 +925,19 @@ defmodule HalC2.Acp.ThreadRuntime do
   # The agent reads text files of the thread's workspace (and the files attached to
   # its messages) through HAL-C2. A turn waiting on an approval still answers.
   # Antigravity's reads and writes answer with its own messages
-  # (`HalC2.Acp.Antigravity.ClientFiles`).
+  # (`HalC2.Acp.Antigravity.ClientFiles`). An agent in a sandbox reads and writes for
+  # itself (`contained?/1`), and is refused before its path is looked at.
   def handle_info(
         {:json_rpc, conn, {:request, id, "fs/read_text_file", params}},
         %{turn: turn} = state
       )
       when turn != nil do
-    attachments = not (Map.get(turn, :review_sandbox, false) or Map.get(turn, :sandbox, false))
-
     reply =
-      if Antigravity.antigravity?(state.agent),
-        do:
-          HalC2.Acp.Antigravity.ClientFiles.read(turn.cwd, params || %{},
-            attachments: attachments
-          ),
-        else: read_text_file(turn.cwd, params || %{}, attachments: attachments)
+      cond do
+        contained?(turn) -> unsupported("fs/read_text_file")
+        Antigravity.antigravity?(state.agent) -> ClientFiles.read(turn.cwd, params || %{})
+        true -> read_text_file(turn.cwd, params || %{})
+      end
 
     Connection.respond(conn, id, reply)
     {:noreply, state}
@@ -1027,23 +1037,13 @@ defmodule HalC2.Acp.ThreadRuntime do
         %{turn: turn} = state
       )
       when turn != nil do
-    if Antigravity.antigravity?(state.agent) do
-      Connection.respond(
-        conn,
-        id,
-        HalC2.Acp.Antigravity.ClientFiles.write(turn.cwd, params || %{})
-      )
+    reply =
+      if Antigravity.antigravity?(state.agent) and not contained?(turn),
+        do: ClientFiles.write(turn.cwd, params || %{}),
+        else: unsupported("fs/write_text_file")
 
-      {:noreply, state}
-    else
-      Connection.respond(
-        conn,
-        id,
-        {:error, %{"code" => -32601, "message" => "fs/write_text_file is not supported"}}
-      )
-
-      {:noreply, state}
-    end
+    Connection.respond(conn, id, reply)
+    {:noreply, state}
   end
 
   # No client terminal is ever created, so every terminal an agent names is unknown.
@@ -1983,7 +1983,10 @@ defmodule HalC2.Acp.ThreadRuntime do
     state = %{state | conn: nil, session_id: nil, server: nil, temp_dir: nil}
     trusted = turn_trusted(context, false)
 
-    with {:ok, command, env} <- HalC2.Acp.command(instance, mode, trusted: trusted),
+    review? = Map.get(context, :review_sandbox) == true
+
+    with {:ok, command, env} <-
+           HalC2.Acp.command(instance, mode, trusted: trusted, review: review?),
          # The way back to HAL-C2's tools from the agent's terminal
          # (`HalC2.Mcp.AcpServers`): the MCP address, its credential and the
          # command to run one call with.
@@ -1994,7 +1997,7 @@ defmodule HalC2.Acp.ThreadRuntime do
          env = HalC2.ProjectEnvironment.for_turn(context, env, command),
          env = project_config_off(instance, trusted, env),
          :ok = project_config_notice(instance, trusted, context),
-         env = opencode_permissions(instance, mcp, mode, env),
+         env = opencode_permissions(instance, mcp, mode, env, review?),
          # In an agent sandbox no other copy takes over.
          cli = if(Map.get(context, :contain) == nil, do: HalC2.Acp.starting(instance, agent)),
          {:started, {:ok, conn}, _cli} <-
@@ -2027,17 +2030,22 @@ defmodule HalC2.Acp.ThreadRuntime do
               "protocolVersion" => 1,
               "clientCapabilities" =>
                 %{
+                  # A sign-in page the agent asks for shows on the provider
+                  # (`HalC2.Acp.UrlAuth`).
+                  "elicitation" => %{"url" => %{}},
                   # Antigravity edits workspace files through HAL-C2 in chat
-                  # sessions; no agent gets a terminal.
+                  # sessions, an agent in a sandbox does so itself, and no agent
+                  # gets a terminal.
                   "fs" => %{
-                    "readTextFile" => true,
-                    "writeTextFile" => Antigravity.antigravity?(instance)
+                    "readTextFile" => not contained?(context),
+                    "writeTextFile" =>
+                      Antigravity.antigravity?(instance) and not contained?(context)
                   },
-                  "terminal" => false,
-                  # A sign-in page the agent asks for shows on the provider (`HalC2.Acp.UrlAuth`).
-                  "elicitation" => %{"url" => %{}}
+                  "terminal" => false
                 }
-                |> Map.merge(own_capabilities(instance)),
+                |> Map.merge(own_capabilities(instance))
+                # A sandboxed review's agent asks the user for nothing.
+                |> Map.drop(if(review?, do: ["elicitation"], else: [])),
               "clientInfo" => %{"name" => "hal-c2", "version" => "0.1.0"}
             }), cli},
          :ok = HalC2.ProviderCli.worked(cli),
@@ -2063,7 +2071,8 @@ defmodule HalC2.Acp.ThreadRuntime do
              ),
            capabilities: init["agentCapabilities"] || %{}
        }
-       |> Map.put(:plan_prefixes, HalC2.Acp.GrokPlan.prefixes(env))}
+       |> Map.put(:plan_prefixes, HalC2.Acp.GrokPlan.prefixes(env))
+       |> Map.put(:review, review?)}
     else
       # An OpenCode 1 taken for a 2 (its program was put back since) starts again, with
       # its server.
@@ -2113,13 +2122,13 @@ defmodule HalC2.Acp.ThreadRuntime do
   # value the finished launch environment carries, which may come from the instance's
   # variables or the project's environment, and only then from the MC's own, the order
   # they apply in (`HalC2.ProjectEnvironment`).
-  defp opencode_permissions(instance, mcp, mode, env) do
+  defp opencode_permissions(instance, mcp, mode, env, review?) do
     workers_only = HalC2.Mcp.workers_only?(mcp)
     full_access = mode == "full-access"
 
     if HalC2.Acp.driver(instance) == "opencode" and (workers_only or full_access) do
       config =
-        case JSON.decode(opencode_config(env) || "") do
+        case JSON.decode(opencode_config(env, review?) || "") do
           {:ok, %{} = config} -> config
           _ -> %{}
         end
@@ -2152,8 +2161,9 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # The launch's `OPENCODE_CONFIG_CONTENT`: in the final environment the launch
   # variables follow the project's, so the last entry is the one that applies;
-  # with none, the MC's own variable is the one the agent would inherit.
-  defp opencode_config(env) do
+  # with none, the MC's own variable is the one the agent would inherit. A sandboxed
+  # review inherits none (`HalC2.AgentSandbox.env/2`): it may hold the user's keys.
+  defp opencode_config(env, review?) do
     env
     |> Enum.reverse()
     |> Enum.find_value(fn
@@ -2161,6 +2171,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       _ -> nil
     end)
     |> case do
+      nil when review? -> nil
       nil -> System.get_env("OPENCODE_CONFIG_CONTENT")
       value -> value
     end
@@ -4321,9 +4332,14 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # Kimi's records are read from where they reach before a turn's prompt is sent: the
   # turn's subagents' work comes after. While one still runs, they read on from there.
+  # A sandboxed Kimi's records are inside its sandbox, and the session id it names could
+  # lead to files of the user's, so none are read.
   defp watch_wire(%{kimi: false} = state), do: state
 
-  defp watch_wire(state) do
+  defp watch_wire(state),
+    do: if(contained?(state.turn), do: state, else: watch_records(state))
+
+  defp watch_records(state) do
     running = Enum.any?(state.subagents, fn {_, e} -> not e.done end)
 
     case state.wire do
@@ -5276,17 +5292,28 @@ defmodule HalC2.Acp.ThreadRuntime do
   # Larger files are not text an agent should take whole.
   @max_read_bytes 10 * 1024 * 1024
 
-  # ACP's `fs/read_text_file`: an absolute path that stays, once symlinks resolve,
-  # in the workspace or among the uploads, from `line` (1-based) for `limit` lines.
+  # Whether the turn's agent runs in a sandbox. HAL-C2 is outside it and reads as the
+  # user: a path checked here can be swapped for a link before it is opened, and would
+  # then lead anywhere the user can read. The sandbox shows the agent its own files.
+  defp contained?(turn) do
+    Map.get(turn, :contain) != nil or Map.get(turn, :sandbox, false) or
+      Map.get(turn, :review_sandbox, false)
+  end
+
+  defp unsupported(method),
+    do: {:error, %{"code" => -32601, "message" => "#{method} is not supported"}}
+
   defp turn_trusted(context, fallback) do
     if Map.get(context, :review_sandbox, false) or Map.get(context, :sandbox, false),
       do: false,
       else: HalC2.Projects.trusted?(context[:project_id], fallback)
   end
 
-  defp read_text_file(cwd, %{"path" => path} = params, opts) when is_binary(path) do
+  # ACP's `fs/read_text_file`: an absolute path that stays, once symlinks resolve,
+  # in the workspace or among the uploads, from `line` (1-based) for `limit` lines.
+  defp read_text_file(cwd, %{"path" => path} = params) when is_binary(path) do
     if Path.type(path) == :absolute,
-      do: read_absolute(cwd, path, params, opts),
+      do: read_absolute(cwd, path, params),
       else:
         {:error,
          %{
@@ -5295,14 +5322,11 @@ defmodule HalC2.Acp.ThreadRuntime do
          }}
   end
 
-  defp read_text_file(_cwd, _params, _opts),
+  defp read_text_file(_cwd, _params),
     do: {:error, %{"code" => -32602, "message" => "fs/read_text_file needs a path"}}
 
-  defp read_absolute(cwd, path, params, opts) do
-    roots =
-      if Keyword.get(opts, :attachments, true),
-        do: [cwd, HalC2.Attachments.dir()],
-        else: [cwd]
+  defp read_absolute(cwd, path, params) do
+    roots = [cwd, HalC2.Attachments.dir()]
 
     with {:ok, real} <- HalC2.Paths.real(path),
          true <- Enum.any?(roots, &inside?(real, &1)),
