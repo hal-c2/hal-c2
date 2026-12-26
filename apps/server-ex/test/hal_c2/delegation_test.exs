@@ -3980,6 +3980,17 @@ defmodule HalC2.Orchestration.DelegationTest do
       assert message["text"] =~ long
       refute message["text"] =~ "truncated"
     end
+
+    test "is cut before a joined emoji, not through it" do
+      delegate("completed")
+      # The 8192nd byte falls inside the emoji.
+      answered("answer", "cr", String.duplicate("x", 8_186) <> "👩‍💻 done")
+
+      Delegation.finished("c", "cr", "completed")
+
+      detail = result_message("p")["notification"]["detail"]
+      assert detail =~ ~r/\Ax{8186}\n\n\[result truncated/
+    end
   end
 
   describe "a task whose result quotes the envelope's closing tag" do

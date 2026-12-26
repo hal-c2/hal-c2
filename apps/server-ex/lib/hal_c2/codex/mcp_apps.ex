@@ -124,11 +124,11 @@ defmodule HalC2.Codex.McpApps do
     end
   end
 
-  # `text` in pieces of at most `bytes`, each whole UTF-8.
+  # `text` in pieces of at most `bytes`, none of which ends inside a character.
   defp parts(text, bytes) when byte_size(text) <= bytes, do: [text]
 
   defp parts(text, bytes) do
-    part = HalC2.McpApps.cut(text, bytes)
+    part = HalC2.TextCut.bytes(text, bytes)
     [part | parts(binary_part(text, byte_size(part), byte_size(text) - byte_size(part)), bytes)]
   end
 
