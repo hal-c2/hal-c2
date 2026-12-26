@@ -1645,6 +1645,9 @@ defmodule HalC2.Plugins.Host do
   (`HalC2.Orchestration.NativeSubagent.observe/2`), but its child thread keeps them,
   so the turn's `"items"` do not have them.
 
+  A Claude web search or fetch has no output here, only what was asked for; the plugin
+  that hears the turn as it runs does get the result.
+
   `"provider"` is the driver the turn ran on (`"claudeAgent"`, `"codex"`, ...), kept
   with the thread, so it is known after the instance the turn ran on is deleted and
   `providers/0` no longer lists it.
