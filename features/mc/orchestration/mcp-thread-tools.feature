@@ -575,15 +575,15 @@ Feature: Agents working with threads through MCP tools
 
   @mc
   Scenario Outline: Metadata updates that cannot be made
-    When the agent of "caller" updates "t2" with <input>
+    When the agent of "caller" updates "<thread>" with <input>
     Then it fails with code "invalid_request" and "<message>"
 
     Examples:
-      | input                                    | message                                          |
-      | action "rename" and no title             | rename requires title.                           |
-      | action "regenerate_title" and no message | The thread has no message to take a title from.  |
-      | action "link_pull_request" and no PR     | link_pull_request requires pullRequest.          |
-      | action "shout"                           | Unknown action shout.                            |
+      | thread | input                                    | message                                         |
+      | t2     | action "rename" and no title             | rename requires title.                          |
+      | t2     | action "regenerate_title" and no message | The thread has no message to take a title from. |
+      | caller | action "link_pull_request" and no PR     | link_pull_request requires pullRequest.         |
+      | t2     | action "shout"                           | Unknown action shout.                           |
 
   @mc
   Scenario Outline: Configuring the caller's model

@@ -90,6 +90,8 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
     {context, arguments, expected} =
       case filter do
         "with status " <> _ ->
+          # The list reads the shell's rows, which follow the thread's stream.
+          World.await_row(caller_id, &(&1["activityRunStatus"] == "running"))
           {context, %{"statuses" => ["running"]}, [caller_id]}
 
         "whose title contains " <> _ ->
