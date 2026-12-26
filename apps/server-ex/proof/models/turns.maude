@@ -80,7 +80,7 @@ mod TURNS is
   op timer : Tm -> Item [ctor] .
   op stopper : Bool -> Item [ctor] .
 
-  --- thread.archive, accepted, about to call release_session/2 from its caller, and
+  --- thread.archive, accepted, about to call release_session/3 from its caller, and
   --- that call's release of the runtime under way: nothing orders it against
   --- IdleSessions' own release.
   ops archiving releasing : -> Item [ctor] .
@@ -388,7 +388,7 @@ mod TURNS is
     => { timer(ready) abandon(R, failed, rt(none) run(R, running, H, G) C) }
     if not claimed?(R, C) .
 
-  --- release_idle/0: release_session/2 of a runtime's thread with no active run, which
+  --- release_idle/0: release_session/3 of a runtime's thread with no active run, which
   --- marks its sessions stopped, then asks its runtimes to release themselves.
   crl [release-session] :
     { timer(ready) rt(X) C } => { timer(busy) stopper(true) rt(X) C }
@@ -400,7 +400,7 @@ mod TURNS is
   rl [release-idle] : stopper(true) timer(busy) rt(none) => timer(ready) rt(none) .
   rl [keep-turn] : stopper(true) timer(busy) rt(turn(R, I)) => timer(ready) rt(turn(R, I)) .
 
-  --- thread.archive's release_session/2: with no run active it asks the runtime to
+  --- thread.archive's release_session/3: with no run active it asks the runtime to
   --- release itself, whether or not IdleSessions is asking too; with one active it
   --- releases nothing. The release then goes as IdleSessions' does: a runtime already
   --- gone answers gone, one that took a turn keeps it, and a start that lost its

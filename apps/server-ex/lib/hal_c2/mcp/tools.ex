@@ -1664,22 +1664,20 @@ defmodule HalC2.Mcp.Tools do
           "creationSource" => "mcp"
         }
 
-        command = if fresh?, do: Map.put(command, "freshSession", true), else: command
-        send = fn -> orchestration(Orchestration.dispatch_once(command)) end
+        # The MC decides whether the turn takes it, as that turn is when it arrives.
+        command =
+          cond do
+            fresh? ->
+              Map.put(command, "freshSession", true)
 
-        # A send that starts a finished subagent's turn, now or behind one the user
-        # started, is a follow-up task of its own.
-        {sent, task_id} =
-          if active == nil or mode["type"] == "queue_after_active",
-            do:
-              HalC2.Orchestration.Delegation.follow_up(
-                sender,
-                row["id"],
-                message_id,
-                args["message"],
-                send
-              ),
-            else: {send.(), nil}
+            mode["type"] == "steer_active" and args["mode"] in [nil, "auto"] ->
+              Map.put(command, "deliveryIntent", "auto")
+
+            true ->
+              command
+          end
+
+        {sent, task_id} = send_message(command, active)
 
         with {:ok, _} <- sent do
           run = message_run(row["id"], message_id)
@@ -1691,11 +1689,71 @@ defmodule HalC2.Mcp.Tools do
              "messageId" => message_id,
              "runId" => run && run["id"],
              "status" => (run && run["status"]) || "queued",
-             "delivery" => mode["type"]
+             "delivery" => delivery(row["id"], mode, message_id, run)
            }
            |> Map.merge(waiting(row["id"], run))
            |> then(&if(task_id, do: Map.put(&1, "taskId", task_id), else: &1))}
         end
+    end
+  end
+
+  # A message the child's running turn takes is part of the work that turn does. One that
+  # starts a finished subagent's turn, now or behind one the user started, is a follow-up
+  # task of its own, which must be recorded before that turn can end: so an automatic
+  # send is asked to join the turn, and sent as one that waits when it does not.
+  defp send_message(%{"deliveryIntent" => "auto"} = command, _active) do
+    case Orchestration.dispatch_once(Map.put(command, "joinOnly", true)) do
+      {:error, %{"code" => "not_joined"}} ->
+        command
+        |> Map.delete("deliveryIntent")
+        |> Map.put("dispatchMode", %{"type" => "queue_after_active"})
+        |> follow_up()
+
+      # A send made again names the task the first one was recorded as.
+      {:ok, _} = sent ->
+        follow_up(command, fn -> sent end)
+
+      refused ->
+        {orchestration(refused), nil}
+    end
+  end
+
+  defp send_message(%{"dispatchMode" => %{"type" => type}} = command, active)
+       when active == nil or type == "queue_after_active",
+       do: follow_up(command)
+
+  defp send_message(command, _active),
+    do: {orchestration(Orchestration.dispatch_once(command)), nil}
+
+  defp follow_up(command),
+    do: follow_up(command, fn -> orchestration(Orchestration.dispatch_once(command)) end)
+
+  defp follow_up(command, send) do
+    HalC2.Orchestration.Delegation.follow_up(
+      command["senderThreadId"],
+      command["threadId"],
+      command["messageId"],
+      command["text"],
+      send
+    )
+  end
+
+  # How the message went out, as the thread has it: the turn it was meant for may have
+  # ended, and another begun, before the send was decided.
+  defp delivery(_thread_id, %{"type" => "queue_after_active" = asked}, _message_id, _run),
+    do: asked
+
+  defp delivery(_thread_id, %{"type" => asked}, _message_id, nil), do: asked
+
+  defp delivery(thread_id, mode, message_id, run) do
+    target = StreamState.get(stream(thread_id), "run")[mode["targetRunId"]] || %{}
+
+    cond do
+      run["userMessageId"] != message_id or run["steersRunId"] != nil -> "steer_active"
+      # It interrupted the turn it was meant for.
+      target["steeredByRunId"] == run["id"] -> mode["type"]
+      run["status"] == "queued" -> "queue_after_active"
+      true -> "start_immediately"
     end
   end
 

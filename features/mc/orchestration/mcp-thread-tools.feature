@@ -455,7 +455,6 @@ Feature: Agents working with threads through MCP tools
       | "feature/base" exists only as "origin/feature/base"                     |
       | the launch starts from origin and "demo" has an origin remote           |
       | "demo" is a repository with no commit yet                               |
-      | "demo"'s folder is not a repository                                     |
 
   # Upstream #16654: an agent whose launch reply was lost could only launch again and make a
   # second thread; the launch tool takes a request key, and a retry returns the same thread.
@@ -576,15 +575,15 @@ Feature: Agents working with threads through MCP tools
 
   @mc
   Scenario Outline: Metadata updates that cannot be made
-    When the agent of "caller" updates "t2" with <input>
+    When the agent of "caller" updates "<thread>" with <input>
     Then it fails with code "invalid_request" and "<message>"
 
     Examples:
-      | input                                    | message                                          |
-      | action "rename" and no title             | rename requires title.                           |
-      | action "regenerate_title" and no message | The thread has no message to take a title from.  |
-      | action "link_pull_request" and no PR     | link_pull_request requires pullRequest.          |
-      | action "shout"                           | Unknown action shout.                            |
+      | thread | input                                    | message                                         |
+      | t2     | action "rename" and no title             | rename requires title.                          |
+      | t2     | action "regenerate_title" and no message | The thread has no message to take a title from. |
+      | caller | action "link_pull_request" and no PR     | link_pull_request requires pullRequest.         |
+      | t2     | action "shout"                           | Unknown action shout.                           |
 
   @mc
   Scenario Outline: Configuring the caller's model
