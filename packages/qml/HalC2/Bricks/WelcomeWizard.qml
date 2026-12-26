@@ -798,7 +798,7 @@ Item {
             }
             // Pi's column is there only for a user of Pi.
             ProviderIcon {
-                objectName: metaRoot.item.pi ? "onboardingProjectPi" : ""
+                objectName: "onboardingProjectPi"
                 visible: metaRoot.icons && !!wizard.importState.pi
                 opacity: metaRoot.item.pi ? 1 : 0
                 driverKind: "pi"

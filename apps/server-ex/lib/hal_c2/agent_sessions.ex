@@ -163,15 +163,16 @@ defmodule HalC2.AgentSessions do
   end
 
   # `{driver, instance, home}` of every enabled account of every agent, the default one
-  # first: accounts that share a home are that home's first enabled account. A disabled
-  # account's home is never read. Pi's home is the folder it keeps its sessions in.
+  # first: accounts that share a home, by whatever links, are that home's first enabled
+  # account. A disabled account's home is never read. Pi's home is the folder it keeps
+  # its sessions in.
   defp homes do
     for driver <- ["claudeAgent", "codex", "pi"],
         {instance, home} <-
           [driver | HalC2.Settings.instances_of(driver)]
           |> Enum.filter(&account_enabled?(driver, &1))
           |> Enum.map(&{&1, Path.expand(agent_home(driver, &1))})
-          |> Enum.uniq_by(&elem(&1, 1)),
+          |> Enum.uniq_by(fn {_instance, home} -> real_path(home) end),
         do: {driver, instance, home}
   end
 
@@ -1188,13 +1189,16 @@ defmodule HalC2.AgentSessions do
   # `owned` with the Pi sessions among `transcripts` that those were forked from: a
   # thread rewound here goes on in a fork, and the file it left is still its own.
   defp with_rewound(owned, transcripts) do
-    parents =
+    forks =
       for %{source: "pi", parent: parent, path: path} when parent != nil <- transcripts,
-          session_key("pi", path, nil) in owned,
-          into: owned,
-          do: session_key("pi", parent, nil)
+          do: {session_key("pi", path, nil), session_key("pi", parent, nil)}
 
-    if parents == owned, do: owned, else: with_rewound(parents, transcripts)
+    with_parents(owned, forks)
+  end
+
+  defp with_parents(owned, forks) do
+    parents = for {fork, parent} <- forks, fork in owned, into: owned, do: parent
+    if parents == owned, do: owned, else: with_parents(parents, forks)
   end
 
   # The names the user saved for Codex conversations in every Codex account,
@@ -1521,7 +1525,7 @@ defmodule HalC2.AgentSessions do
 
     max =
       if compressed?(path),
-        do: min(config(:agent_sessions_max_unpacked_bytes, @max_unpacked_bytes), left),
+        do: min(max_unpacked_bytes(), left),
         else: :infinity
 
     limits = %{max_unpacked: max, unpacked: unpacked}
@@ -1604,15 +1608,15 @@ defmodule HalC2.AgentSessions do
       rollout == nil or MapSet.member?(chain.visited, id) ->
         {:broken, read}
 
-      (offset > rollout.size and not compressed?(rollout.path)) or offset > max_import_bytes() or
-          offset > chain.left - read ->
+      # The offset counts a compressed rollout's bytes as they were before.
+      offset > if(compressed?(rollout.path), do: max_unpacked_bytes(), else: rollout.size) or
+        offset > max_import_bytes() or offset > chain.left - read ->
         {:broken, read}
 
       true ->
         initial = %{parse_initial("codex", rollout.path) | history: history}
         read = read + offset
         chain = %{chain | visited: MapSet.put(chain.visited, id)}
-        # The offset counts a compressed rollout's bytes as they were before.
         unpacked = :counters.new(1, [])
         limits = %{max_bytes: offset, unpacked: unpacked}
         fold = &fold_transcript("codex", &1, initial, limits)
@@ -1690,15 +1694,30 @@ defmodule HalC2.AgentSessions do
       else: throw({:transcript_limit, :history})
   end
 
-  # `acc` holding only what its thread keeps, the first prompt and the latest messages,
-  # with the history budget charged for those alone.
+  # `acc` holding only what its thread would keep if the session ended here, with the
+  # history budget charged for that alone.
   defp window(acc) do
-    messages = Enum.take(acc.messages, @max_messages)
-    held = if acc.first_user in messages, do: messages, else: [acc.first_user | messages]
+    {latest, held} = acc.messages |> Enum.reverse() |> kept(acc.first_user)
     bytes = for %{text: text} <- held, reduce: 0, do: (sum -> sum + byte_size(text))
+    messages = Enum.reverse(latest)
     %{acc | messages: messages, count: length(messages), history: max_history_bytes() - bytes}
   end
 
+  # What a thread keeps of `messages`, oldest first: `{latest, held}`, the latest ones,
+  # and each message in its history once, the `first` prompt ahead of them unless it is
+  # among them. The latest are one fewer when that prompt is not the oldest of them.
+  defp kept(messages, first) do
+    case Enum.take(messages, -@max_messages) do
+      [^first | _] = latest ->
+        {latest, latest}
+
+      latest ->
+        latest = Enum.take(latest, 1 - @max_messages)
+        {latest, if(first in latest, do: latest, else: [first | latest])}
+    end
+  end
+
+  defp max_unpacked_bytes, do: config(:agent_sessions_max_unpacked_bytes, @max_unpacked_bytes)
   defp max_history_bytes, do: config(:agent_sessions_max_history_bytes, @max_history_bytes)
 
   defp parse_initial(source, path) do
@@ -1758,13 +1777,8 @@ defmodule HalC2.AgentSessions do
       acc.messages
       |> Enum.reverse()
       |> Enum.reject(&(typed_only and &1.codex_response_user))
-      |> Enum.map(&Map.delete(&1, :codex_response_user))
 
-    first_user =
-      case if(typed_only, do: acc.first_prompt, else: acc.first_user) do
-        nil -> nil
-        message -> Map.delete(message, :codex_response_user)
-      end
+    first_user = if typed_only, do: acc.first_prompt, else: acc.first_user
 
     cond do
       messages == [] ->
@@ -1777,17 +1791,8 @@ defmodule HalC2.AgentSessions do
         nil
 
       true ->
-        # `held` counts a first prompt that is among the latest messages too once.
-        {kept, held} =
-          case Enum.take(messages, -@max_messages) do
-            [^first_user | _] = kept ->
-              {kept, length(kept)}
-
-            kept ->
-              latest = Enum.take(kept, 1 - @max_messages)
-              {[first_user | latest], length(latest) + if(first_user in latest, do: 0, else: 1)}
-          end
-
+        {latest, held} = kept(messages, first_user)
+        kept = if hd(latest) == first_user, do: latest, else: [first_user | latest]
         visible = if typed_only, do: acc.visible - acc.response_users, else: acc.visible
 
         derived =
@@ -1811,8 +1816,8 @@ defmodule HalC2.AgentSessions do
           # session by that path when the thread resumes it.
           worktree: transcript[:worktree] && Path.expand(transcript.cwd),
           branch: transcript[:worktree] && worktree_branch(transcript[:worktree]),
-          messages: kept,
-          omitted: visible - held
+          messages: Enum.map(kept, &Map.take(&1, [:role, :text, :created_at])),
+          omitted: visible - length(held)
         }
     end
   end
@@ -1946,6 +1951,8 @@ defmodule HalC2.AgentSessions do
   # and for Codex the first one typed (an event rather than a response item).
   defp add_message(acc, role, text, timestamp, fallback, codex_response_user \\ false) do
     message = %{
+      # Tells it from another message that says the same at the same time.
+      ref: make_ref(),
       role: role,
       # A copy: a part of its line would keep all of that line in memory.
       text: :binary.copy(text),

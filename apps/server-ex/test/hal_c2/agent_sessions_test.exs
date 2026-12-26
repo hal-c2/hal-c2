@@ -805,6 +805,15 @@ defmodule HalC2.AgentSessionsTest do
       assert sorted_texts(thread("import:codex:#{session}")) ==
                for(k <- 0..2, text <- ["Prompt #{k}", "Reply #{k}"], do: text)
     end
+
+    test "past the limit is no history for a rewound session", %{tmp_dir: dir, app: app} do
+      {session, [_newest | older], [_ | kept]} = rewound_codex(dir, app)
+      for path <- older, do: compress(path)
+      limit(:agent_sessions_max_unpacked_bytes, Enum.min(kept) - 1)
+      project("p1", app)
+      assert {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
+      assert sorted_texts(thread("import:codex:#{session}")) == ["Prompt 2", "Reply 2"]
+    end
   end
 
   describe "a Pi session" do
@@ -832,6 +841,32 @@ defmodule HalC2.AgentSessionsTest do
 
       assert {:ok, %{"importedCount" => 4, "createdCount" => 0}} =
                AgentSessions.import_project(%{"projectId" => "p1"})
+    end
+
+    test "is imported once when a second account's folder is a link to the first's", %{
+      app: app,
+      sessions: sessions
+    } do
+      pi_session(sessions, "one", app, [pi("a", nil, "user", "One")])
+      linked = sessions <> "-linked"
+      File.ln_s!(sessions, linked)
+
+      HalC2.Settings.update(
+        &Map.put(&1, "providerInstances", %{
+          "pi_work" => %{
+            "driver" => "pi",
+            "enabled" => true,
+            "environment" => [%{"name" => "PI_CODING_AGENT_SESSION_DIR", "value" => linked}]
+          }
+        })
+      )
+
+      assert HalC2.PortableSessions.pi_sessions("pi_work") == linked
+      on_exit(fn -> HalC2.Acp.forget("pi_work") end)
+      assert_scanned_threads(app, 3)
+      import_all(app, 3)
+      assert imported?("import:pi:one")
+      refute imported?("import:pi_work:one")
     end
 
     test "is resumed by its file and takes its name and model from Pi", %{
@@ -935,8 +970,8 @@ defmodule HalC2.AgentSessionsTest do
           )
       ])
 
-      # Room for the first prompt and the latest 200 messages, no more.
-      limit(:agent_sessions_max_history_bytes, 201 * 100)
+      # Room for the 200 messages the thread keeps, no more.
+      limit(:agent_sessions_max_history_bytes, 200 * 100)
       import_all(app, 2)
       state = thread("import:claudeAgent:#{@claude_session}")
       assert sorted_texts(state) == for(n <- [1 | Enum.to_list(502..700)], do: text.(n))
@@ -972,11 +1007,16 @@ defmodule HalC2.AgentSessionsTest do
     end
 
     test "counts messages that are all alike", %{tmp_dir: dir, app: app} do
-      path = Path.join([dir, "codex", "sessions", "2026", "09", "24", "rollout-alike.jsonl"])
-      meta = %{"type" => "session_meta", "payload" => %{"id" => "alike", "cwd" => app}}
-      jsonl(path, [meta, typed("go"), typed("go")])
-      import_all(app, 3)
+      # In "many" the first prompt is not among the latest messages, all like it.
+      for {name, count} <- [{"alike", 2}, {"many", 202}] do
+        path = Path.join([dir, "codex", "sessions", "2026", "09", "24", "rollout-#{name}.jsonl"])
+        meta = %{"type" => "session_meta", "payload" => %{"id" => name, "cwd" => app}}
+        jsonl(path, [meta | List.duplicate(typed("go"), count)])
+      end
+
+      import_all(app, 4)
       assert notice(thread("import:codex:alike")) == nil
+      assert notice(thread("import:codex:many")) =~ "2 older messages were left out"
     end
   end
 

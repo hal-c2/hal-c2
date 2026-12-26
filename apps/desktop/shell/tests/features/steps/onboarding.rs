@@ -1341,7 +1341,7 @@ pub fn register(steps: &mut Steps) {
     steps.step("the wizard lists projects", |world, _, _| {
         reach_import(world)
     });
-    steps.step("only Pi's repository carries Pi's icon", |world, _, _| {
+    steps.step("only Pi's repository is shown as Pi's", |world, _, _| {
         let marked = |w: &World| -> Vec<String> {
             import_state(w)["scans"][0]["repositories"]
                 .as_array()
@@ -1359,15 +1359,17 @@ pub fn register(steps: &mut Steps) {
         let brick = window(world)?;
         world.wait_for_with(
             |w| {
-                let nth = |n| {
-                    brick
+                // Every row holds the icon's place, Pi's first and then Codex's.
+                let shown = |n| {
+                    let icon = brick
                         .find_visible_nth(w, "onboardingProjectPi", n)
                         .ok()
-                        .flatten()
+                        .flatten()?;
+                    Some(brick.read(w, icon, "opacity").to_number() == 1.0)
                 };
-                nth(0).is_some() && nth(1).is_none()
+                [shown(0), shown(1), shown(2)] == [Some(true), Some(false), None]
             },
-            |w| format!("one Pi icon; the wizard is {}", show(&onboarding(w))),
+            |w| format!("Pi's icon on its row alone; the wizard is {}", show(&onboarding(w))),
         )
     });
     steps.step(

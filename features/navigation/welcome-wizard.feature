@@ -525,7 +525,7 @@ Feature: Welcome wizard
     Scenario: A project Pi worked in is shown as Pi's
       Given Pi and Codex each used a git repository
       When the wizard lists projects
-      Then only Pi's repository carries Pi's icon
+      Then only Pi's repository is shown as Pi's
       And the wizard says it imports from Claude Code, Codex and Pi
 
     @mc

@@ -123,8 +123,8 @@ defmodule HalC2.AgentSessionsImportPropTest do
   end
 
   # The model: each transcript written, by number, with its agent, whether it is
-  # compressed with no plain file beside it (`packed`), its kind, its prompts
-  # (`messages`), whether an import took it (`imported`), how many prompts its thread
+  # compressed with no plain file beside it (`packed`), its kind, its prompts in order
+  # (`prompts`), whether an import took it (`imported`), the prompts its thread
   # holds (`held`), whether the thread is certified for the file as it is now, and
   # whether an import remembers its header for the file as it is now (`remembered`).
   def initial_state, do: %{transcripts: %{}}
@@ -155,7 +155,7 @@ defmodule HalC2.AgentSessionsImportPropTest do
             {1,
              let(
                n <- elements(numbers),
-               do: {:call, __MODULE__, :continue, [n, m.transcripts[n].messages]}
+               do: {:call, __MODULE__, :continue, [n, length(m.transcripts[n].prompts)]}
              )},
             {1, {:call, __MODULE__, :compress, [elements(numbers)]}},
             {1, {:call, __MODULE__, :uncertify, [elements(numbers)]}},
@@ -176,7 +176,9 @@ defmodule HalC2.AgentSessionsImportPropTest do
   def precondition(m, {:call, _, :compress, [n]}),
     do: match?(%{agent: :codex, packed: false}, m.transcripts[n])
 
-  def precondition(m, {:call, _, :continue, [n, k]}), do: m.transcripts[n][:messages] == k
+  def precondition(m, {:call, _, :continue, [n, k]}),
+    do: match?(%{prompts: prompts} when length(prompts) == k, m.transcripts[n])
+
   def precondition(m, {:call, _, :uncertify, [n]}), do: m.transcripts[n][:imported] == true
 
   # Nothing writes to a compressed transcript.
@@ -205,20 +207,20 @@ defmodule HalC2.AgentSessionsImportPropTest do
         agent: agent,
         packed: false,
         kind: kind,
-        messages:
+        prompts:
           cond do
-            kind == :empty -> 0
-            base == :chain -> 3
-            base == :branch -> 2
-            true -> 1
+            kind == :empty -> []
+            base == :chain -> ["Old #{n}.0", "Old #{n}.1", "Task #{n}"]
+            base == :branch -> ["Task #{n}", "Kept #{n}"]
+            true -> ["Task #{n}"]
           end,
         imported: false,
-        held: 0,
+        held: [],
         certified: false,
         remembered: false
       })
 
-  def next_state(m, _result, {:call, _, :continue, [n, _]}),
+  def next_state(m, _result, {:call, _, :continue, [n, k]}),
     do:
       update_in(
         m,
@@ -226,7 +228,7 @@ defmodule HalC2.AgentSessionsImportPropTest do
         &%{
           &1
           | kind: if(&1.kind == :empty, do: :ok, else: &1.kind),
-            messages: &1.messages + 1,
+            prompts: &1.prompts ++ ["M#{n}.#{k}"],
             packed: false,
             certified: false,
             remembered: false
@@ -288,9 +290,9 @@ defmodule HalC2.AgentSessionsImportPropTest do
         t =
           cond do
             t.kind != :ok or t.certified or n in [changed, dropped] -> t
-            not t.imported -> %{t | imported: true, held: t.messages, certified: true}
+            not t.imported -> %{t | imported: true, held: t.prompts, certified: true}
             not checks -> t
-            t.held == t.messages -> %{t | certified: true}
+            t.held == t.prompts -> %{t | certified: true}
             true -> t
           end
 
@@ -316,7 +318,7 @@ defmodule HalC2.AgentSessionsImportPropTest do
   # certified thread after the import.
   defp expected(m, changed, dropped \\ nil, checks \\ true) do
     after_import = take(m, changed, dropped, checks).transcripts
-    threads = after_import |> Map.values() |> Enum.filter(& &1.imported)
+    threads = Map.filter(after_import, fn {_n, t} -> t.imported end)
 
     seen =
       after_import
@@ -330,9 +332,8 @@ defmodule HalC2.AgentSessionsImportPropTest do
       "createdCount" =>
         Enum.count(seen, fn {n, t} -> t.imported and not m.transcripts[n].imported end),
       "skippedCount" => Enum.count(seen, fn {_n, t} -> not t.certified end),
-      "threads" => length(threads),
-      "certified" => Enum.count(threads, & &1.certified),
-      "messages" => threads |> Enum.map(& &1.held) |> Enum.sum()
+      "certified" => Enum.count(threads, fn {_n, t} -> t.certified end),
+      "threads" => Map.new(threads, fn {n, t} -> {n, t.held} end)
     }
   end
 
@@ -582,26 +583,24 @@ defmodule HalC2.AgentSessionsImportPropTest do
   end
 
   # The project's imported threads, read from their streams rather than the sidebar,
-  # whose rows trail the writes: how many there are, how many are certified for their
-  # transcript as it is on disk, and how many messages they hold, each once.
+  # whose rows trail the writes: the messages each holds, in order, by transcript, and
+  # how many are certified for their transcript as it is on disk.
   defp threads do
     for {agent, n, path} <- files(),
         {id, provider_thread_id} = ids(agent, n),
         state = HalC2.Streams.state(id),
         state |> HalC2.StreamState.get("thread") |> Map.has_key?(id),
-        reduce: %{"threads" => 0, "certified" => 0, "messages" => 0} do
+        reduce: %{"threads" => %{}, "certified" => 0} do
       acc ->
-        messages = HalC2.StreamState.list(state, "message")
+        messages = state |> HalC2.StreamState.list("message") |> Enum.sort_by(& &1["id"])
         record = HalC2.StreamState.fetch(state, "provider-thread", provider_thread_id)
         info = File.stat!(path, time: :posix)
         on_disk = "#{info.size}:#{info.mtime}:#{info.inode}:#{info.major_device}"
-        unique = length(Enum.uniq_by(messages, & &1["text"])) == length(messages)
 
         %{
-          "threads" => acc["threads"] + 1,
+          "threads" => Map.put(acc["threads"], n, Enum.map(messages, & &1["text"])),
           "certified" =>
-            acc["certified"] + if(record["importedTranscript"] == on_disk, do: 1, else: 0),
-          "messages" => acc["messages"] + if(unique, do: length(messages), else: -1_000)
+            acc["certified"] + if(record["importedTranscript"] == on_disk, do: 1, else: 0)
         }
     end
   end
