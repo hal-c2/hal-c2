@@ -16,6 +16,7 @@ import {
   type ServerSettings,
   type UsageLimitSourceSnapshots,
   type ThreadEnvMode,
+  type ThreadId,
   type VcsRef,
 } from "@hal-c2/contracts";
 import { selectionStaleRefusal, type SelectionStale } from "@hal-c2/client-runtime/operations";
@@ -457,6 +458,14 @@ export interface Draft {
   };
 }
 
+/** A pull request checked out for a thread that is not started yet (`thread.new`'s `checkout`). */
+export interface DraftCheckout {
+  /** The id the checkout was made for: the MC links the pull request to the thread with it. */
+  readonly threadId: ThreadId;
+  readonly branch: string;
+  readonly worktreePath: string | null;
+}
+
 interface NewDraft {
   readonly draftId: string;
   readonly originKey: string;
@@ -488,6 +497,8 @@ interface NewDraft {
    * starts here, not on whichever machine has the most room.
    */
   readonly tied: boolean;
+  /** What the draft was opened on; its thread keeps the branch, listed or not. */
+  readonly checkout?: DraftCheckout | undefined;
   /** Sent: its thread is being made, which takes as long as its worktree does. */
   readonly sending?: boolean;
 }
@@ -2331,6 +2342,7 @@ export function createComposer(options: ComposerOptions): Composer {
         refsStatus: "loading",
         plainFolder: false,
         workspaceChosen: false,
+        checkout: undefined,
         providersThere: project.machineId ? null : undefined,
       };
       client.viewProject(projectId);
@@ -2835,11 +2847,15 @@ export function createComposer(options: ComposerOptions): Composer {
             ...newDraft,
             refs: result.refs,
             refsStatus: result.refs.length > 0 ? "ready" : "empty",
-            branch: resolveInitialBranch(
-              result.refs,
-              newDraft.branch,
-              newDraft.workspaceMode === "new-worktree" && settings.newWorktreesStartFromOrigin,
-            ),
+            branch:
+              newDraft.checkout && newDraft.branch === newDraft.checkout.branch
+                ? newDraft.branch
+                : resolveInitialBranch(
+                    result.refs,
+                    newDraft.branch,
+                    newDraft.workspaceMode === "new-worktree" &&
+                      settings.newWorktreesStartFromOrigin,
+                  ),
           };
           publish();
         },
@@ -2851,14 +2867,35 @@ export function createComposer(options: ComposerOptions): Composer {
       ),
     );
 
+  /** The workspace of a draft opened on a checked out pull request. */
+  const onCheckout = (checkout: DraftCheckout) => ({
+    checkout,
+    workspaceMode: "current" as const,
+    branch: checkout.branch,
+    worktreePath: checkout.worktreePath,
+    contextWorktreePath: checkout.worktreePath,
+    workspaceChosen: true,
+    tied: true,
+  });
+
   /**
    * A draft starts in the payload's project, else the selected project or
    * thread's, else the thread list's scope, inheriting the selected thread's
-   * workspace (port of ChatView's `openNewThread`).
+   * workspace (port of ChatView's `openNewThread`). The payload's `checkout` is where it
+   * works instead; a draft already open moves there with what is typed in it.
    */
   const openNewThread = (payload: unknown) => {
+    const checkout = field(payload, "checkout") as DraftCheckout | undefined;
     // One that is already sent goes on being made behind the fresh one.
-    if (newDraft && !newDraft.sending) return;
+    if (newDraft && !newDraft.sending) {
+      if (!checkout) return;
+      const key = field(payload, "projectKey");
+      const projectId = typeof key === "string" ? idFromKey(key) : null;
+      if (projectId !== null) setDraftProject(projectId);
+      if (newDraft.projectId === projectId) newDraft = { ...newDraft, ...onCheckout(checkout) };
+      publish();
+      return;
+    }
     const current = store.getState();
     const selection = current.selection;
     const detail = selection?.kind === "thread" ? selectedDetail() : null;
@@ -2907,6 +2944,7 @@ export function createComposer(options: ComposerOptions): Composer {
       refs: [],
       refsStatus: project ? "loading" : "empty",
       tied: false,
+      ...(checkout && onCheckout(checkout)),
     };
     drafts.delete(NEW_TARGET);
     if (unsent) drafts.set(NEW_TARGET, unsent);
@@ -3024,6 +3062,7 @@ export function createComposer(options: ComposerOptions): Composer {
           const there = elsewhere ? newThreadRuntime(placed.id, placed, atSubmit) : runtimeMode;
           return client
             .createThread({
+              threadId: draft.checkout?.threadId,
               projectId: placed.id,
               projectCwd: placed.workspaceRoot,
               title: typed.length > 0 ? truncate(typed) : "Image attachment",

@@ -216,6 +216,8 @@ const toNullableTrimmed = (value: string | null) => {
 };
 
 export interface TuiCreateThreadInput {
+  /** The id a pull request was checked out for, so the MC links it to the thread; else a new one. */
+  readonly threadId?: ThreadId | undefined;
   readonly projectId: ProjectId;
   readonly projectCwd: string;
   readonly title: string;
@@ -1236,7 +1238,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     createThread: (input) =>
       runtime.runPromise(
         Effect.gen(function* () {
-          const threadId = ThreadIdSchema.make(yield* randomUuid);
+          const threadId = input.threadId ?? ThreadIdSchema.make(yield* randomUuid);
           const messageId = MessageIdSchema.make(yield* randomUuid);
           const createdAt = yield* DateTime.now.pipe(Effect.map(DateTime.formatIso));
           const worktreeToken = input.createWorktree ? yield* randomUuid : null;

@@ -328,6 +328,7 @@ step(
     expect(select(ctx).options.map((option) => option.label)).toEqual([
       "Check out here",
       "Check out in a worktree",
+      "Start a thread on it",
     ]);
     const rows = (await objectRows(ctx, "selectOverlay")).join("\n");
     expect(rows).toContain("#42 Add tax to the cart · feature/tax → main");
