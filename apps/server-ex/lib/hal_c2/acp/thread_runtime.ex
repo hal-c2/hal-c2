@@ -42,6 +42,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Acp.GrokWork
   alias HalC2.Acp.Kimi
   alias HalC2.Acp.OpenCode
+  alias HalC2.Projection.BackgroundWork
 
   @state_version 26
   @registry HalC2.Acp.Registry
@@ -4208,11 +4209,11 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp grok_title(%{"title" => title} = call) when title in [nil, ""] or is_binary(title) do
     if String.downcase(String.trim(title || "")) in ["", "tool", "tool call", "terminal"] do
       input = if is_map(call["rawInput"]), do: call["rawInput"], else: %{}
+      # Only a command's result is known to be a map: others are any JSON, or an MCP result.
+      output = if is_map(call["rawOutput"]), do: call["rawOutput"], else: %{}
       description = non_empty(input["description"], nil)
       variant = input["variant"] |> to_string() |> String.downcase()
-
-      command =
-        non_empty(input["command"], nil) || non_empty(get_in(call, ["rawOutput", "command"]), nil)
+      command = non_empty(input["command"], nil) || non_empty(output["command"], nil)
 
       name =
         cond do
@@ -4998,7 +4999,7 @@ defmodule HalC2.Acp.ThreadRuntime do
           if info[:monitor] && item["type"] == "dynamic_tool" do
             input = if is_map(item["input"]), do: item["input"], else: %{}
             input = if info.persistent, do: Map.put(input, "persistent", true), else: input
-            Map.merge(item, %{"toolName" => "Monitor", "input" => input})
+            Map.merge(item, %{"toolName" => monitor_name(item["toolName"]), "input" => input})
           else
             item
           end
@@ -5151,7 +5152,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     with id when is_binary(id) <- item,
          entity when entity != nil <-
            HalC2.StreamState.fetch(HalC2.Streams.state(state.thread_id), "turn-item", id) do
-      HalC2.Projection.BackgroundWork.describe(entity)
+      BackgroundWork.describe(entity)
     else
       {:named, command} -> command
       nil -> nil
@@ -5492,12 +5493,15 @@ defmodule HalC2.Acp.ThreadRuntime do
          |> then(&if(native[:cwd], do: Map.put(&1, "cwd", native.cwd), else: &1))}
 
       GrokWork.monitor?(call) and grok?(state) ->
-        {:tool, %{"toolName" => "Monitor", "input" => call["rawInput"] || %{}}}
+        {:tool, %{"toolName" => monitor_name(call["title"]), "input" => call["rawInput"] || %{}}}
 
       true ->
         tool_kind(call)
     end
   end
+
+  # A monitor keeps a name that says what it watches (`grok_title/1`).
+  defp monitor_name(name), do: if(BackgroundWork.monitor_name?(name), do: name, else: "Monitor")
 
   defp antigravity_turn?(%{agent: agent}) when not is_nil(agent),
     do: Antigravity.antigravity?(agent)

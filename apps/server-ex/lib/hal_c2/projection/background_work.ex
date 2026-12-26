@@ -203,12 +203,20 @@ defmodule HalC2.Projection.BackgroundWork do
     end
   end
 
-  # One that runs for the life of its session watches too, whatever its tool is called.
-  defp monitor?(item) do
+  @doc """
+  Whether a turn item is a monitor. One that runs for the life of its session watches
+  too, whatever its tool is called.
+  """
+  def monitor?(item) do
     get(item, "type") == "dynamic_tool" and
-      (get(item, "toolName") == "Monitor" or
+      (monitor_name?(get(item, "toolName")) or
          match?(%{"persistent" => true}, get(item, "input")))
   end
+
+  @doc "Whether a tool's name is a monitor's: `Monitor`, or `Monitor: <what it watches>`."
+  def monitor_name?("Monitor"), do: true
+  def monitor_name?("Monitor: " <> _), do: true
+  def monitor_name?(_name), do: false
 
   @doc "What a turn item is about, on one line, as its task's description says it; or nil."
   def describe(item) do

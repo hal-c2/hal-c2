@@ -612,7 +612,7 @@ defmodule HalC2.Steps.Providers.GrokCorners do
   # --- MCP tools ---------------------------------------------------------------------
 
   # As Grok sends one: `use_tool`, then what it calls, then its result alone.
-  defp mcp_call(id, server, tool, input, output) do
+  defp mcp_call(id, server, tool, input, output, result \\ %{}) do
     input = %{"tool_name" => "#{server}__#{tool}", "tool_input" => input}
     call = %{"sessionUpdate" => "tool_call_update", "toolCallId" => id}
     named = %{"x.ai/tool" => %{"version" => 1, "name" => "use_tool", "kind" => "use_tool"}}
@@ -640,6 +640,7 @@ defmodule HalC2.Steps.Providers.GrokCorners do
           "output" => output
         }
       })
+      |> Map.merge(result)
     ]
   end
 
@@ -650,10 +651,16 @@ defmodule HalC2.Steps.Providers.GrokCorners do
     Map.put(
       context,
       :mcp_calls,
+      # A result that says "Tool" for a name leaves the call the one it has.
       mcp_call("m-1", "hal-c2", "html_render", %{"path" => "a.html"}, %{"OkayOutput" => page}) ++
-        mcp_call("m-2", "pencil", "browser__open", %{"action" => "load-page"}, %{
-          "Error" => "Page not found"
-        })
+        mcp_call(
+          "m-2",
+          "pencil",
+          "browser__open",
+          %{"action" => "load-page"},
+          %{"Error" => "Page not found"},
+          %{"title" => "Tool"}
+        )
     )
   end
 

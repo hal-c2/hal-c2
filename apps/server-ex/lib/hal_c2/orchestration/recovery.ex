@@ -42,6 +42,7 @@ defmodule HalC2.Orchestration.Recovery do
 
   alias HalC2.Orchestration.Entities
   alias HalC2.{Patch, StreamState}
+  alias HalC2.Projection.BackgroundWork
   alias HalC2.Subprocess.Durable
 
   @active_runs ~w(preparing queued starting running waiting)
@@ -613,8 +614,7 @@ defmodule HalC2.Orchestration.Recovery do
       case item do
         %{"type" => "subagent"} -> "subagent"
         %{"type" => "command_execution"} -> "command"
-        %{"toolName" => "Monitor"} -> "monitor"
-        _ -> "tool"
+        _ -> if BackgroundWork.monitor?(item), do: "monitor", else: "tool"
       end
 
     described = if is_map(item["input"]), do: item["input"]["description"]

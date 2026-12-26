@@ -183,13 +183,20 @@ defmodule HalC2.Projection.BackgroundWorkTest do
         provider_threads: [],
         turn_items: [
           monitor.("tail", %{"persistent" => true, "description" => "Watch the log"}),
-          monitor.("finite", %{"command" => "make"})
+          monitor.("finite", %{"command" => "make"}),
+          # Grok's keep what they watch in their name.
+          Map.put(
+            monitor.("named", %{"description" => "watch the build"}),
+            "toolName",
+            "Monitor: watch the build"
+          )
         ]
       )
 
     assert tasks == [
              %{"taskId" => "tail", "taskType" => "monitor", "description" => "Watch the log"},
-             %{"taskId" => "finite", "taskType" => "monitor", "description" => "Monitor"}
+             %{"taskId" => "finite", "taskType" => "monitor", "description" => "Monitor"},
+             %{"taskId" => "named", "taskType" => "monitor", "description" => "watch the build"}
            ]
 
     assert BackgroundWork.holding(tasks) == []

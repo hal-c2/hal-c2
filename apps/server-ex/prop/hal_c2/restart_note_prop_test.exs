@@ -513,7 +513,7 @@ defmodule HalC2.RestartNotePropTest do
         :monitor ->
           %{
             "type" => "dynamic_tool",
-            "toolName" => "Monitor",
+            "toolName" => "Monitor: Watch the dev log",
             "input" => %{"description" => "Watch the dev log"}
           }
 
