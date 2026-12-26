@@ -2184,6 +2184,7 @@ defmodule HalC2.Test.Mc.World do
     env =
       env
       |> Map.put_new("FAKE_CODEX_LOG", Path.join(context.mc.home, "codex-requests.log"))
+      |> Map.put_new("FAKE_CODEX_INPUT_LOG", Path.join(context.mc.home, "codex-inputs.jsonl"))
       |> Map.put_new("FAKE_CODEX_REJECT_STEER", Path.join(context.mc.home, "reject-steer"))
       |> Map.put_new("FAKE_CODEX_HOLD_STEER", Path.join(context.mc.home, "hold-steer"))
       |> Map.put_new("FAKE_CODEX_KEEP_TURN", Path.join(context.mc.home, "keep-turn"))

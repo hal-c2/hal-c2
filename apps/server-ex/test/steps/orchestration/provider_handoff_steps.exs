@@ -1030,9 +1030,9 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     items = World.entities(context, context.thread, "turn-item")
     refute Enum.any?(items, &(&1["runId"] == run["id"] and &1["type"] == "error"))
 
-    prompt = prompt(context)
-    assert_earlier(prompt)
-    assert String.ends_with?(prompt, @history_end <> "\n\ncarry on")
+    [%{"text" => message} | _] = List.last(World.provider_inputs(context))
+    assert_earlier(message)
+    assert String.ends_with?(message, @history_end <> "\n\ncarry on")
     Map.put(context, :turn_thread, context.thread)
   end
 
@@ -1344,7 +1344,7 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
       30_000
     )
 
-    prompt = hd(List.last(World.codex_requests(context, "turn/start"))["input"])["text"]
+    prompt = prompt(context)
     assert transcript(prompt) =~ "User: repeat one\n\nAssistant: repeat one"
     goal = HalC2.Codex.Goals.first_prompt(objective)
     assert String.ends_with?(prompt, @history_end <> "\n\n" <> goal)
@@ -1495,7 +1495,7 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
 
   step "it receives the user's message and the image", context do
     [%{"type" => "text", "text" => text}, %{"type" => "image", "url" => url}] =
-      List.last(World.codex_requests(context, "turn/start"))["input"]
+      List.last(World.provider_inputs(context, ".whole"))
 
     assert text =~ @history_end <> "\n\nLook at this"
     assert String.starts_with?(url, "data:image/png;base64,")
@@ -1760,8 +1760,8 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
       refute Enum.any?(handoffs, &(&1["targetRunId"] == id))
     end
 
-    for request <- World.codex_requests(context, "turn/start"),
-        do: refute(hd(request["input"])["text"] =~ "<conversation_history>")
+    for prompt <- World.provider_prompts(context, "codex"),
+        do: refute(prompt =~ "<conversation_history>")
 
     context
   end
@@ -1806,7 +1806,7 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     first = context |> finished(context.thread) |> hd()
     assert %{"status" => "completed", "providerInstanceId" => ^instance} = run
     assert run["providerThreadId"] == first["providerThreadId"]
-    assert hd(List.last(World.codex_requests(context, "turn/start"))["input"])["text"] == text
+    assert List.last(World.provider_prompts(context, "codex")) == text
     assert Enum.count(World.codex_methods(context), &(&1 == "thread/start")) == 1
     context
   end
@@ -3041,7 +3041,8 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     )
   end
 
-  # What the latest run's provider was sent.
+  # What the latest run's provider was sent, with a conversation given to Codex as its
+  # thread's own history ahead of the message, as the agent sees it.
   defp prompt(context) do
     case World.latest_run(context, context.thread)["providerInstanceId"] do
       "claude" <> _ ->
@@ -3062,7 +3063,7 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
         end
 
       _codex ->
-        hd(List.last(World.codex_requests(context, "turn/start"))["input"])["text"]
+        hd(List.last(World.provider_inputs(context, ".whole")))["text"]
     end
   end
 
