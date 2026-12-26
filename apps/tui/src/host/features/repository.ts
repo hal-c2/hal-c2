@@ -810,7 +810,8 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
 
   // --- providers and publishing ------------------------------------------------
 
-  const discover = () => client.discoverSourceControl();
+  // What the checkout's own machine has installed and is signed in to: it publishes from there.
+  const discover = () => client.discoverSourceControl(cwd() ?? undefined);
 
   const showProviders = () => {
     void kit.track(

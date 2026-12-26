@@ -6,6 +6,14 @@ import { errorText, plural } from "./shared.ts";
 /** Matches asked for at once; the page says when there are more. */
 const SEARCH_LIMIT = 200;
 
+/** The workspace a content search covers. */
+export interface SearchWorkspace {
+  readonly cwd: string;
+  readonly label: string;
+  /** The machine whose files they are; this one without a cluster. */
+  readonly machineId?: string | undefined;
+}
+
 /**
  * Search project contents: the text typed is looked for across the workspace's
  * files (`projects.searchContents`), and the matching lines are listed under
@@ -15,7 +23,7 @@ export function projectSearchSection(
   host: SectionHost,
   options: {
     /** The workspace to search: the open thread's, else the scoped or only project's. */
-    readonly workspace: () => { readonly cwd: string; readonly label: string } | null;
+    readonly workspace: () => SearchWorkspace | null;
     /** Open a file of the workspace at a line; false when it cannot be shown. */
     readonly openFile: (cwd: string, path: string, line: number) => boolean;
   },
@@ -23,6 +31,7 @@ export function projectSearchSection(
   const { client } = host;
   let query = "";
   let cwd: string | null = null;
+  let machineId: string | undefined;
   let label = "";
   let result: ProjectSearchContentsResult | null = null;
   let error: string | null = null;
@@ -43,14 +52,18 @@ export function projectSearchSection(
     host.refresh();
     void host.track(
       client
-        .mcCall<ProjectSearchContentsResult>("projects.searchContents", {
-          cwd,
-          query,
-          limit: SEARCH_LIMIT,
-          caseSensitive: false,
-          wholeWord: false,
-          useRegex: false,
-        })
+        .mcCall<ProjectSearchContentsResult>(
+          "projects.searchContents",
+          {
+            cwd,
+            query,
+            limit: SEARCH_LIMIT,
+            caseSensitive: false,
+            wholeWord: false,
+            useRegex: false,
+          },
+          machineId,
+        )
         .then(
           (found) => {
             if (asked !== generation) return;
@@ -141,12 +154,13 @@ export function projectSearchSection(
     open: () => {
       const workspace = options.workspace();
       // A search belongs to its project: another one starts empty.
-      if (workspace?.cwd !== cwd) {
+      if (workspace?.cwd !== cwd || workspace?.machineId !== machineId) {
         query = "";
         result = null;
         error = null;
       }
       cwd = workspace?.cwd ?? null;
+      machineId = workspace?.machineId;
       label = workspace?.label ?? "";
       if (cwd !== null && query === "") ask();
     },

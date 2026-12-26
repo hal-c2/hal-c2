@@ -1168,13 +1168,18 @@ export function createHost(options: HostOptions): Host {
     },
     searchWorkspace: () => {
       const workspace = selectedWorkspace();
-      if (workspace) return { cwd: workspace.cwd, label: workspace.title };
       const current = store.getState();
       const projects = current.shell?.projects ?? [];
+      if (workspace) {
+        const { machineId } = projects.find((entry) => entry.id === workspace.projectId) ?? {};
+        return { cwd: workspace.cwd, label: workspace.title, machineId };
+      }
       const project =
         projects.find((candidate) => candidate.id === current.projectScopeId) ??
         (projects.length === 1 ? projects[0] : undefined);
-      return project ? { cwd: project.workspaceRoot, label: project.title } : null;
+      return project
+        ? { cwd: project.workspaceRoot, label: project.title, machineId: project.machineId }
+        : null;
     },
     // The file viewer shows the open thread's workspace.
     openFile: (cwd, path, line) => {

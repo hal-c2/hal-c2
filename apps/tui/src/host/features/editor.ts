@@ -87,7 +87,8 @@ export function createEditorFeature(kit: FeatureKit, options: EditorOptions): Fe
 
   /**
    * Edits the workspace's file; one it does not have is taken from the first of
-   * `checkouts` that does, and saved back there. A checkout's file goes by its full path
+   * `checkouts` that does, and saved back there. A file that is there but cannot be read
+   * is not looked for elsewhere: why is shown. A checkout's file goes by its full path
    * in the workspace, whose machine has it: another one can list a project at that folder.
    */
   const edit = (cited: string, line: number | null, checkouts: ReadonlyArray<string> = []) => {
@@ -128,7 +129,8 @@ export function createEditorFeature(kit: FeatureKit, options: EditorOptions): Fe
             kit.status(`No changes to ${path}.`, "info");
             return;
           }
-          const onDisk = await client.readFile(cwd, path);
+          // Unreadable by now counts as changed: the edit is kept for the user to place.
+          const onDisk = await client.readFile(cwd, path).catch(() => null);
           if (onDisk?.contents !== original) {
             resolveConflict(cwd, path, edited);
             return;

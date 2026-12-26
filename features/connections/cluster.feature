@@ -553,6 +553,32 @@ Feature: Clustering one person's machines
     And the user opens the thread "Beta" from the terminal's list
     Then the terminal reads that thread from "studio" and not from this machine
 
+  # A project's id, and the path of its checkout, are its machine's own, and machines set up from
+  # one copy of the data share them: this machine would act on a project of its own.
+  @tui
+  Scenario: A project on another machine is renamed and removed there from the terminal
+    Given this machine has the project "site" and "studio" of its cluster the project "shop", both with the id "p1"
+    When the user renames "shop" to "Atlas" in the terminal
+    Then "studio" has the project "Atlas" and this machine still has "site"
+    When the user removes "Atlas" in the terminal
+    Then "studio" has no projects and this machine still has "site"
+
+  @tui
+  Scenario: A pull request of a project on another machine is read and closed there from the terminal
+    Given this machine has the project "site" and "studio" of its cluster the project "shop", both with the id "p1"
+    And the pull request 42 of "shop" is open
+    When the user closes the pull request 42 of "shop" in the terminal
+    Then "studio" is asked to list, read and close it as its project "p1"
+    And this machine is asked about no pull request
+
+  @tui
+  Scenario: The terminal says when a project's machine left the cluster before it was asked
+    Given this machine has the project "site" and "studio" of its cluster the project "shop", both with the id "p1"
+    And the user is asked in the terminal whether to remove "shop"
+    When "studio" leaves the cluster and the user confirms
+    Then the terminal says "studio" cannot be reached
+    And this machine still has "site"
+
   # The terminal follows each connected machine with a client of its own, so the rows of a
   # machine it has not reached since it started are missing, and those of one that went
   # offline since are listed as if it were there. The MC's sidebar carries both (shell.ex).
