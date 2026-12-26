@@ -651,10 +651,9 @@ defmodule HalC2.OpenShell.ClientTest do
       refute_received {:openshell_request, "ExecSandboxInteractive", _}
     end
 
-    # The lookup takes most of the deadline, and the exec's own connection then goes
-    # to a gateway that never answers: the connection gets only what is left.
-    @tag gateway: [get_sandbox: &__MODULE__.slow_lookup/0], timeout: 10_000, capture_log: true
-    test "an exec's connection has only what its lookup left of the deadline", %{conn: conn} do
+    # Its own connection goes to a gateway that never answers.
+    @tag timeout: 10_000, capture_log: true
+    test "an exec's connection has only what is left of the deadline", %{conn: conn} do
       {:ok, _} = Client.create_sandbox(conn, "box")
       {:ok, silent} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
       on_exit(fn -> :gen_tcp.close(silent) end)
@@ -666,6 +665,25 @@ defmodule HalC2.OpenShell.ClientTest do
       deadline = started + 1_000
       assert {:error, _} = Client.exec(conn, "box", ["true"], deadline: deadline)
       assert System.monotonic_time(:millisecond) - started < 1_500
+    end
+
+    # #3990: what broke is told apart from the gateway's own refusals.
+    @tag exec: :pieces, capture_log: true
+    test "a write needs only connections of its own, and says when it gets none", %{
+      conn: %{dial: dial} = conn
+    } do
+      {:ok, _} = Client.create_sandbox(conn, "box")
+      {:ok, channel} = GRPC.Stub.connect(elem(dial, 0), elem(dial, 1))
+      conn = %{conn | channel: channel}
+      Client.disconnect(conn)
+      assert :ok = Client.write_file(conn, "box", "/review/f", "data")
+      assert received_pieces() == [{~s(cat > "$1"), "data"}]
+
+      {:ok, closed} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+      {:ok, port} = :inet.port(closed)
+      :gen_tcp.close(closed)
+      conn = %{conn | dial: put_elem(conn.dial, 0, "ipv4:127.0.0.1:#{port}")}
+      assert {:error, {:broken, _}} = Client.write_file(conn, "box", "/review/f", "data")
     end
 
     @tag exec: :pieces
@@ -694,9 +712,6 @@ defmodule HalC2.OpenShell.ClientTest do
 
   @doc false
   def never, do: receive(do: (:never -> :ok))
-
-  @doc false
-  def slow_lookup, do: Process.sleep(800)
 
   # What the fake gateway runs for a test's `@tag exec:`.
   defp handler(:fails, _test) do

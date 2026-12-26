@@ -82,6 +82,7 @@ defmodule HalC2.Test.FakeOpenShell do
         ]
       )
 
+    Agent.update(store, &Map.put(&1, :server, server))
     {:ok, {_ip, port}} = ThousandIsland.listener_info(server)
 
     %{
@@ -276,7 +277,11 @@ defmodule HalC2.Test.FakeOpenShell do
   @doc """
   How the next pieces of a file put in a sandbox (`Client.write_file/5`) are answered,
   one entry each: `:ok`, or `{status, message}`, a gRPC error answered once the piece
-  was written, as a gateway that lost the command's relay (#3924). `[]` heals it.
+  was written, as a gateway that lost the command's relay (#3924), or a connection
+  broken once the piece was written (#3990): `:closed`, the piece's own; `:down`, every
+  one the gateway has; `:refused`, the piece's own, and no new one is taken from then on;
+  `:ended`, no more than its stream, with no word of how its command ended. `[]` heals
+  it, but for `:refused`.
   """
   def answer_pieces(%{store: store}, answers),
     do: Agent.update(store, &Map.put(&1, :pieces, answers))
@@ -1001,10 +1006,39 @@ defmodule HalC2.Test.FakeOpenShell do
           conn = Process.get(:fake_io).conn
 
           case answer do
-            :ok -> conn
-            {status, message} -> error(conn, status, message)
+            :ok ->
+              conn
+
+            :ended ->
+              conn |> put_resp_header("content-type", "application/grpc") |> send_chunked(200)
+
+            broken when is_atom(broken) ->
+              hang_up(broken, conn, config)
+
+            {status, message} ->
+              error(conn, status, message)
           end
       end
+    end
+
+    # A connection's socket goes with the process that holds it, and this one with its own.
+    defp hang_up(answer, %{adapter: {_, %{transport: %{connection_pid: pid}}}}, config) do
+      server = Agent.get(config.store, & &1.server)
+
+      case answer do
+        :closed ->
+          :ok
+
+        :refused ->
+          :ok = ThousandIsland.suspend(server)
+
+        :down ->
+          {:ok, pids} = ThousandIsland.connection_pids(server)
+          for other <- pids, other != pid, do: Process.exit(other, :kill)
+      end
+
+      Process.exit(pid, :kill)
+      Process.sleep(:infinity)
     end
 
     # How the exec of `command` ends: `FakeOpenShell.answer_pieces/2` for a file's piece.
