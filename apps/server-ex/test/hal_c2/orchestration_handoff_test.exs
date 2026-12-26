@@ -1055,6 +1055,7 @@ defmodule HalC2.Orchestration.HandoffTest do
 
     assert plan.new_conversation
     assert plan.context == nil
+    refute plan.handed_history
     assert plan.changes == []
   end
 
@@ -1135,6 +1136,48 @@ defmodule HalC2.Orchestration.HandoffTest do
         "2026-10-01T10:09:00Z",
         %{text: "next", attachments: []}
       )
+    end
+
+    # The memory plugin goes on distrusting a conversation that took in outside content
+    # (`"handedHistory"`, `HalC2.Plugins.Kinds`).
+    test "a plan says whether its conversation is handed the thread's earlier one" do
+      other = [{1, "po", "completed", "one", %{}}]
+      own = provider_thread(%{"firstRunOrdinal" => 2, "lastRunOrdinal" => 2})
+      lost = provider_thread(%{"firstRunOrdinal" => 1, "nativeThreadRef" => nil})
+      mine = {1, "pt", "completed", "one", %{}}
+
+      # Another provider's first run in the thread, and one whose conversation is lost.
+      assert %{handed_history: true, context: "" <> _} = plan_run(state(runs(other)), 2)
+      assert %{handed_history: true} = plan_run(state(runs([mine]) ++ [lost]), 2)
+
+      # Its own conversation goes on, with what another provider's run added to it or not.
+      going_on = other ++ [{2, "pt", "completed", "two", %{}}]
+      assert %{handed_history: false} = plan_run(state(runs(going_on) ++ [own]), 3)
+
+      delta = going_on ++ [{3, "po", "completed", "three", %{}}]
+      assert %{handed_history: false, context: text} = plan_run(state(runs(delta) ++ [own]), 4)
+      assert text =~ "User: three"
+
+      # A thread's first run has nothing before it.
+      assert %{handed_history: false} = plan_run(state([{"thread", %{"id" => "t"}}]), 1)
+
+      # A fork goes on with its source, also when the source's turns left no text to copy.
+      silent = {"run", %{"id" => "run-1", "ordinal" => 1, "status" => "completed"}}
+
+      forked =
+        {"context-transfer",
+         %{
+           "id" => "transfer",
+           "type" => "fork",
+           "status" => "pending",
+           "sourceThreadId" => "source",
+           "sourcePoint" => %{"runId" => "run-1"}
+         }}
+
+      assert %{handed_history: true, fork: nil, context: nil} =
+               plan_run(state([silent, forked]), 2)
+
+      assert %{handed_history: false} = plan_run(state([silent]), 2)
     end
 
     # A wake's turn is the provider thread's own: it answered it itself.
@@ -1503,6 +1546,7 @@ defmodule HalC2.Orchestration.HandoffTest do
 
       plan = plan_run(state, 2)
       assert times(plan, ["Fix the cart", "Fixed the total", "User: one"]) == [1, 1, 1]
+      assert plan.handed_history
 
       assert plan.context =~
                ~r/<imported_history>.*Fix the cart.*Fixed the total.*<\/imported_history>.*User: one/s
@@ -2338,6 +2382,38 @@ defmodule HalC2.Orchestration.HandoffTest do
       assert %{carried: true, fallback: fallback} = plan.fork
       assert fallback =~ ~r/Fix the cart.*Fixed the total.*User: one/s
       assert times(plan, ["Fix the cart"]) == [0]
+    end
+
+    # The memory plugin judges the earlier turns of a conversation handed them again.
+    test "says whether the new conversation of a carried session is handed any history" do
+      session = %{"driver" => "claudeAgent", "path" => "/s.jsonl"}
+
+      carried =
+        provider_thread(%{
+          "firstRunOrdinal" => 1,
+          "nativeThreadRef" => nil,
+          "lastRunOrdinal" => 2,
+          "carriedSession" => session
+        })
+
+      moved = %{"id" => "t", "arrived" => %{"from" => "/old", "to" => "/new"}}
+      one = {1, "pt", "completed", "one", @began}
+      clear = {2, "pt", "completed", "/clear", Map.put(@began, "driver", "claudeAgent")}
+
+      opened = fn thread, runs ->
+        plan = plan_run(state([{"thread", thread} | runs(runs)] ++ [carried]), 3)
+        assert plan.fork.carried
+        turn = Map.merge(plan, %{text: "next", native_thread_id: nil})
+        Handoff.not_carried(turn)
+      end
+
+      assert %{handed_history: true, text: text} = opened.(moved, [one])
+      assert text =~ "User: one"
+
+      # Only the note about the move is left once the conversation was cleared.
+      assert %{handed_history: false, text: text} = opened.(moved, [one, clear])
+      assert text =~ "/old"
+      refute text =~ "User: one"
     end
 
     test "is nothing to a thread that was never migrated" do

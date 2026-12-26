@@ -54,7 +54,7 @@ defmodule HalC2.RestartNotePropTest do
   @session "provider-session:claudeAgent:t1"
   @kinds [:command, :subagent, :monitor, :persistent, :delegated]
   @plan_fields Enum.sort(
-                 ~w(changes context fallback fork hold new_conversation refusal sent_tokens unconfirmed_since)a
+                 ~w(changes context fallback fork handed_history hold new_conversation refusal sent_tokens unconfirmed_since)a
                )
 
   property "a restart's note about ended background work reaches the next turn once",
@@ -334,10 +334,15 @@ defmodule HalC2.RestartNotePropTest do
       }
 
       handoff = if how == :fresh, do: &Handoff.fresh_session/6, else: &Handoff.plan/6
-      plan = handoff.(state, provider_thread, ids, n, at(n, 0), %{text: "", attachments: []})
+      # Only a scheduled task's fresh session hears a note: one a user asks for starts bare.
+      sent = %{text: "", attachments: [], scheduled?: how == :fresh}
+      plan = handoff.(state, provider_thread, ids, n, at(n, 0), sent)
 
       # The run reads every field of either plan (`hold` once went missing from one).
-      unless Enum.sort(Map.keys(plan)) == @plan_fields,
+      # Only a fresh session's says it is one.
+      fields = Map.keys(if how == :fresh, do: Map.delete(plan, :fresh_session), else: plan)
+
+      unless Enum.sort(fields) == @plan_fields,
         do: raise("#{how} plan fields: #{inspect(Enum.sort(Map.keys(plan)))}")
 
       {plan.changes, plan.context}

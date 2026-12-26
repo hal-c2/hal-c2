@@ -613,7 +613,7 @@ defmodule HalC2.MemoryServerTest do
       )
 
     case heard(event) do
-      {:judge, ^thread_id} -> GenServer.call(Memory, {:judged, thread_id, judged})
+      {:judge, ^thread_id, _what} -> GenServer.call(Memory, {:judged, thread_id, judged})
       reply -> reply
     end
   end
@@ -774,7 +774,7 @@ defmodule HalC2.MemoryServerTest do
 
     case heard(event) do
       :ok -> :ok
-      {:judge, ^thread_id} -> GenServer.call(Memory, {:judged, thread_id, judged})
+      {:judge, ^thread_id, _what} -> GenServer.call(Memory, {:judged, thread_id, judged})
     end
   end
 

@@ -87,15 +87,20 @@ defmodule HalC2.Orchestration.Handoff do
   turn's):
   `%{fork: %{thread: native_id, turn: native_turn_id} | nil, context: text | nil,
   changes: [...], fallback: text | nil, new_conversation: boolean, refusal: failure | nil,
-  hold: boolean, sent_tokens: integer, unconfirmed_since: run_ordinal}`, where `changes` settle the
+  hold: boolean, sent_tokens: integer, unconfirmed_since: run_ordinal,
+  handed_history: boolean}`, where `changes` settle the
   transfers the run consumes and `unconfirmed_since` is the run through which the
-  conversation holds the thread should the handoff not reach it. A Pi or OpenCode
+  conversation holds the thread should the handoff not reach it. `handed_history` says
+  whether `context` has the thread's earlier conversation, whole or as much of it as
+  fits, for a conversation that holds none of it or may lack it, and is true of every
+  fork that starts from the transcript. A Pi or OpenCode
   fork also names the entry to cut the copy `before` (nil keeps all of it), and a native
   fork the `shape` plugins gave the conversation it continues, when they gave one. A
-  carried session's fork has `carried: true` and the `fallback` context for a new
-  session. The plan's own `fallback` is what `opened/2` needs to hand a run that was to
-  resume `provider_thread` the whole thread when the provider starts a new conversation
-  instead (`fresh_start/2`); it reads the history only then.
+  carried session's fork has `carried: true`, the `fallback` context for a new session
+  and whether that is `handed_history` (`not_carried/1`). The plan's own `fallback` is
+  what `opened/2` needs to hand a run that was to resume `provider_thread` the whole
+  thread when the provider starts a new conversation instead (`fresh_start/2`); it reads
+  the history only then.
 
   A provider thread resumes its conversation unless the history it was last handed may
   not have reached it (`unconfirmedRunId`, cleared by `HalC2.Orchestration.TurnWriter`
@@ -159,8 +164,10 @@ defmodule HalC2.Orchestration.Handoff do
           {history, imported} = whole_thread(state, ordinal, @max_chars)
           fallback = wrap(history, "", moved, imported, restart)
 
-          {Map.put(carried, :fallback, fallback),
-           fork_changes ++ [consumed(state, provider_thread)]}
+          {Map.merge(carried, %{
+             fallback: fallback,
+             handed_history: history not in [nil, ""] or imported != nil
+           }), fork_changes ++ [consumed(state, provider_thread)]}
       end
 
     owed = if native_fork?(fork), do: owed(state, forked, ids, ordinal, clears)
@@ -299,6 +306,10 @@ defmodule HalC2.Orchestration.Handoff do
       # The refusal is that of `left_busy/2`: a queued run holds the queue for it.
       hold: hold,
       sent_tokens: tokens(context) + room.message,
+      # A fork not made natively goes on with its source, however little of it is text.
+      handed_history:
+        legacy != nil or (forked != nil and fork == nil) or
+          (conversation in [:new, :replace, :given, :resend] and history not in [nil, ""]),
       changes:
         Enum.reject(
           stale_changes ++
@@ -371,6 +382,7 @@ defmodule HalC2.Orchestration.Handoff do
         refusal: refusal,
         hold: hold,
         sent_tokens: room.message,
+        handed_history: false,
         changes: stale_changes ++ moved_changes ++ restart_changes
       }
     end
@@ -2876,7 +2888,8 @@ defmodule HalC2.Orchestration.Handoff do
   `fallback`). A runtime marks its state `fresh_start: true` when it starts one, and
   `fresh_start/2` takes the mark off as the turn goes on, and puts it on the turn
   (`fresh_start: true`), which starts a new conversation however it was planned
-  (`HalC2.Orchestration.TurnWriter.new_conversation?/1`).
+  (`HalC2.Orchestration.TurnWriter.new_conversation?/1`), with `handed_history: true`
+  when it was handed any of the thread.
   """
   def fresh_start(state, turn) do
     case Map.pop(state, :fresh_start, false) do
@@ -2904,10 +2917,26 @@ defmodule HalC2.Orchestration.Handoff do
         parts -> Enum.join(parts, "\n\n")
       end
 
-    ahead(%{turn | text: fresh.text, fresh: nil} |> Map.delete(:history), ahead)
+    %{turn | text: fresh.text, fresh: nil}
+    |> Map.delete(:history)
+    |> Map.put(:handed_history, history not in [nil, ""] or imported != nil)
+    |> ahead(ahead)
   end
 
   defp afresh(turn), do: turn
+
+  @doc """
+  The turn of a carried session (`carried: true`) its provider could not open, as it
+  starts a new conversation handed the fork's `fallback` instead. The fork's
+  `handed_history` says whether that holds any of the thread's history: it may be the note
+  about a move or restart alone. A turn planned before an upgrade of the MC in place does
+  not say, and counts as handed it.
+  """
+  def not_carried(%{fork: %{carried: true} = fork} = turn) do
+    fallback = fork[:fallback]
+    handed? = Map.get(fork, :handed_history, fallback != nil)
+    %{turn | fork: nil} |> Map.put(:handed_history, handed?) |> ahead(fallback)
+  end
 
   # The new conversation holds only what this run hands it, which may be lost before
   # the provider confirms the run, so the run marks its provider thread as any

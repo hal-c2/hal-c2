@@ -1100,7 +1100,9 @@ defmodule HalC2.Orchestration.TurnWriter do
         "instanceId" => Entities.instance(turn.ids),
         "provider" => Entities.driver(turn.ids),
         "model" => Map.get(turn, :model),
-        "newConversation" => new_conversation?(turn)
+        "newConversation" => new_conversation?(turn),
+        # A turn planned before an upgrade of the MC in place does not say.
+        "handedHistory" => Map.get(turn, :handed_history, new_conversation?(turn))
       })
     end
   end

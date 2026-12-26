@@ -2345,7 +2345,7 @@ defmodule HalC2.Codex.ThreadRuntime do
   # A session carried from another machine that this Codex cannot open (a newer
   # Codex wrote it, say) starts a new thread with the handoff instead, and the user
   # is told.
-  defp open_thread(state, %{fork: %{carried: true} = fork} = turn) do
+  defp open_thread(state, %{fork: %{carried: true}} = turn) do
     case ensure_native_thread(state, turn) do
       {:ok, state} ->
         {:ok, state, turn}
@@ -2355,7 +2355,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         if ended?(reason) do
           {:error, reason, state}
         else
-          turn = HalC2.Orchestration.Handoff.ahead(%{turn | fork: nil}, fork[:fallback])
+          turn = HalC2.Orchestration.Handoff.not_carried(turn)
 
           with {:ok, state} <- ensure_native_thread(state, turn) do
             not_carried(state, turn, rpc_message(reason))

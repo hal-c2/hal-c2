@@ -12,7 +12,9 @@ defmodule HalC2Plugins.Memory do
   The plugin hears every turn (`observe/2`). A thread whose turn called a tool that
   brings outside content into the conversation (`Guard.external?/1`) may still read,
   but what it writes waits as a proposal the user approves or rejects on the Memory
-  page, until its agent starts a new conversation. So does what a thread writes when
+  page, until its agent starts a new conversation that is handed nothing of the old one.
+  A thread it delegated to, a fork that carries that conversation on, and a thread a
+  fork is merged back into wait with it. So does what a thread writes when
   the plugin cannot tell: it did not follow the thread's turn from its start, or it
   missed turn events. Secrets are redacted before anything is kept.
 
@@ -37,6 +39,21 @@ defmodule HalC2Plugins.Memory do
   @topic "memory"
   # Why a thread waits for what a thread that delegated it took in.
   @delegated "the thread that delegated it took in outside content"
+  # Why a fork waits for what its source carried that the turns it copied do not show.
+  @forked "the conversation it was forked from took in outside content"
+  @source_gone "the conversation it was forked from is no longer here to judge"
+  @untold "the memory plugin cannot tell what reached the conversation it was forked from"
+  @missed "the memory plugin missed some of what agents did"
+  # Why a thread waits for what the forks merged back into it handed over.
+  @merged "a fork merged back into it took in outside content"
+  @unmerged "the memory plugin cannot judge a fork merged back into it"
+  @imported "the memory plugin cannot read the history it was imported with"
+  # The taints neither a turn of the thread's own nor its merge-backs show.
+  @unshown [@delegated, @forked, @source_gone, @untold, @missed]
+  # What stays known of a thread whichever conversation it is in and however often it is
+  # judged: what its earlier conversations took in (`put_passed/3`), what turns dropped by
+  # a rewind did (`judge/3`), and whether events of it may have been missed.
+  @lasting ~w(passed dropped missed)
   # How long a project's memory key is trusted before its remote is read again.
   @project_ttl_ms 10 * 60_000
 
@@ -211,7 +228,8 @@ defmodule HalC2Plugins.Memory do
   # --- turns ----------------------------------------------------------------------------
 
   # What of a turn event the server looks at.
-  @heard ~w(type threadId runId provider model newConversation tool itemType dropped waiting)
+  @heard ~w(type threadId runId provider model instanceId newConversation handedHistory
+            tool itemType dropped waiting)
 
   # Runs in the plugin's feed, one event at a time; each call into the server is
   # synchronous, so `Host.await_feed/2` waiting on the feed has waited for the server too.
@@ -219,9 +237,11 @@ defmodule HalC2Plugins.Memory do
   # (`dropped/2`, and `follow/2` for a feed that went down or was replaced).
   @impl HalC2.Plugins.Extension
   def observe(event, _context) do
-    case GenServer.call(__MODULE__, {:heard, event |> Map.take(@heard) |> delegated_by()}) do
-      {:judge, thread_id} ->
-        GenServer.call(__MODULE__, {:judged, thread_id, from_history(thread_id)})
+    {event, lineage} = event |> Map.take(@heard) |> lineage()
+
+    case GenServer.call(__MODULE__, {:heard, event}) do
+      {:judge, thread_id, what} ->
+        GenServer.call(__MODULE__, {:judged, thread_id, judge(thread_id, lineage, what)})
 
       :ok ->
         :ok
@@ -229,16 +249,145 @@ defmodule HalC2Plugins.Memory do
   end
 
   # A turn's start names the thread that delegated its thread, if one did: what that
-  # thread took in reaches this one through what it asked.
-  defp delegated_by(%{"type" => "turn.started", "threadId" => thread_id} = event)
+  # thread took in reaches this one through what it asked. It names a fork's source too,
+  # the runs that took a fork merged back (`"merged"`), and why the forks this run takes
+  # count as outside content (`"brought"`). A conversation handed the thread's earlier one
+  # goes on with it, though its provider starts a new one.
+  defp lineage(%{"type" => "turn.started", "threadId" => thread_id} = event)
        when is_binary(thread_id) do
-    case Host.delegated_by(@id, thread_id) do
-      {:ok, parent} when is_binary(parent) -> Map.put(event, "parent", parent)
-      _ -> event
+    event =
+      if event["handedHistory"] == true, do: Map.put(event, "newConversation", false), else: event
+
+    case Host.lineage(@id, thread_id) do
+      {:ok, lineage} ->
+        event =
+          case lineage do
+            %{"relationship" => "subagent", "parent" => parent} ->
+              Map.put(event, "parent", parent)
+
+            %{"relationship" => "fork", "parent" => source} ->
+              Map.put(event, "fork", source)
+
+            _ ->
+              event
+          end
+
+        event = Map.put(event, "merged", Enum.map(lineage["merged"], & &1["runId"]))
+
+        case merged(lineage, [event["runId"]]) do
+          {:tainted, reason} -> {Map.put(event, "brought", reason), lineage}
+          :clean -> {event, lineage}
+        end
+
+      {:error, _} ->
+        {event, nil}
     end
   end
 
-  defp delegated_by(event), do: event
+  defp lineage(event), do: {event, nil}
+
+  # What a thread took in that the server does not know of: `:all` of it, for a
+  # conversation the plugin did not follow, or what the forks brought that these runs
+  # took. A fork has its source's turns up to where it was taken, so its own history
+  # shows what those called. Turns a rewind dropped are no longer in the conversation, but
+  # may have reached the threads it delegated or was merged back into before:
+  # `{:dropped, reason}` counts for those alone.
+  defp judge(_thread_id, nil, _what), do: {:tainted, @untold}
+
+  defp judge(thread_id, lineage, {:merged, runs}) do
+    with :clean <- merged(lineage, runs),
+         {:tainted, reason} <- from_history(thread_id, dropped: true),
+         do: {:dropped, reason}
+  end
+
+  defp judge(thread_id, lineage, :all) do
+    with :clean <- from_history(thread_id),
+         :clean <- if(lineage["imported"], do: {:tainted, @imported}, else: :clean),
+         :clean <- carried(source(lineage, :all)),
+         do: judge(thread_id, lineage, {:merged, Enum.map(lineage["merged"], & &1["runId"])})
+  end
+
+  # What the forks merged back into a thread brought that `runs` of it took: all a fork
+  # ever took in, as neither its summary nor its history says when it was merged.
+  defp merged(lineage, runs) do
+    forks = for m <- lineage["merged"], m["runId"] in runs, do: {"merged", m["thread"], :all}
+
+    case carried(forks) do
+      {:tainted, @forked} -> {:tainted, @merged}
+      {:tainted, _reason} -> {:tainted, @unmerged}
+      :clean -> :clean
+    end
+  end
+
+  # What a thread carries that its own turns do not show, from the threads whose
+  # conversations reached it: each is `{how, thread, upto}`, the source of a fork taken at
+  # run `upto`, a fork merged back, or a thread that delegated. Each leads on to those
+  # that reached it in turn, a source's merge-backs only up to `upto`. A source the
+  # plugin knows to be tainted by a call of its own is left to the turns the fork copied,
+  # which tell one taken before the call from one taken after it.
+  @reached_limit 64
+  defp carried(reached, seen \\ %{})
+  defp carried([], _seen), do: :clean
+
+  defp carried(_reached, seen) when map_size(seen) == @reached_limit,
+    do: {:tainted, @untold}
+
+  defp carried([{how, thread_id, upto} | reached], seen) do
+    # A run's ordinal sorts before `:all`.
+    if Map.get(seen, {how, thread_id}, -1) >= upto do
+      carried(reached, seen)
+    else
+      seen = Map.put(seen, {how, thread_id}, upto)
+
+      with {:ok, lineage} <- Host.lineage(@id, thread_id),
+           :unknown <- took_in(how, thread_id, lineage) do
+        forks =
+          for m <- lineage["merged"],
+              (m["ordinal"] || 0) <= upto,
+              do: {"merged", m["thread"], :all}
+
+        carried(source(lineage, upto) ++ delegator(lineage) ++ forks ++ reached, seen)
+      else
+        {:error, _} -> {:tainted, @untold}
+        :clean -> carried(reached, seen)
+        tainted -> tainted
+      end
+    end
+  end
+
+  defp source(%{"relationship" => "fork", "parent" => source, "at" => at}, upto),
+    do: [{"fork", source, min(at || :all, upto)}]
+
+  defp source(_lineage, _upto), do: []
+
+  defp delegator(%{"relationship" => "subagent", "parent" => parent}),
+    do: [{"subagent", parent, :all}]
+
+  defp delegator(_lineage), do: []
+
+  defp took_in("fork", _thread_id, %{"here" => false}), do: {:tainted, @source_gone}
+
+  defp took_in("fork", thread_id, _lineage),
+    do: GenServer.call(__MODULE__, {:took_in, thread_id, "fork"})
+
+  # What a fork did on another machine, or is doing now, may be anything.
+  defp took_in("merged", _thread_id, %{"here" => here, "running" => running})
+       when not here or running,
+       do: {:tainted, @untold}
+
+  # A thread the plugin does not follow is judged by its history, which has only ended
+  # turns: one it is running may have called anything. Those it dropped by a rewind since
+  # count too: nothing says whether it had them when it reached the other.
+  defp took_in(_how, thread_id, lineage) do
+    with :unknown <- GenServer.call(__MODULE__, {:took_in, thread_id, "subagent"}) do
+      cond do
+        not lineage["here"] or lineage["running"] -> {:tainted, @untold}
+        lineage["imported"] or from_history(thread_id) != :clean -> {:tainted, @forked}
+        from_history(thread_id, dropped: true) != :clean -> {:tainted, @forked}
+        true -> :unknown
+      end
+    end
+  end
 
   # How many ended turns a history page holds, and how many pages back the plugin reads.
   @history_page 50
@@ -249,17 +398,18 @@ defmodule HalC2Plugins.Memory do
   # every turn the thread ran counts, and a thread with more than the plugin reads is
   # judged to have taken in outside content. A provider's subagent's calls are its own
   # thread's, out of reach here, so a turn one worked in counts as outside content too.
-  defp from_history(thread_id, before \\ nil, pages \\ @history_pages)
+  # `dropped: true` judges the turns a rewind dropped instead (`Host.history/3`).
+  defp from_history(thread_id, which \\ [], pages \\ @history_pages)
 
-  defp from_history(_thread_id, _before, 0),
+  defp from_history(_thread_id, _which, 0),
     do: {:tainted, "it ran more turns than the memory plugin reads back"}
 
-  defp from_history(thread_id, before, pages) do
-    case Host.history(@id, thread_id, before: before, limit: @history_page) do
+  defp from_history(thread_id, which, pages) do
+    case Host.history(@id, thread_id, [limit: @history_page] ++ which) do
       {:ok, turns} ->
         case Enum.find_value(turns, &outside/1) do
           nil when length(turns) < @history_page -> :clean
-          nil -> from_history(thread_id, hd(turns)["runId"], pages - 1)
+          nil -> from_history(thread_id, older(which, hd(turns)), pages - 1)
           reason -> {:tainted, reason}
         end
 
@@ -267,6 +417,8 @@ defmodule HalC2Plugins.Memory do
         {:tainted, "its earlier turns could not be read"}
     end
   end
+
+  defp older(which, turn), do: Keyword.put(which, :before, turn["runId"])
 
   defp outside(turn) do
     tool = (turn["items"] || []) |> Enum.map(&called/1) |> Enum.find(&Guard.external?/1)
@@ -736,23 +888,35 @@ defmodule HalC2Plugins.Memory do
   def handle_call({:judged, thread_id, judged}, _from, state) do
     thread = state.threads[thread_id] || %{}
     earlier? = thread["history"] == "judging"
-    state = put_thread(state, thread_id, Map.drop(thread, ["status", "history"]))
+    thread = Map.drop(thread, ["status", "history"])
 
     case judged do
-      {:tainted, _reason} when earlier? ->
-        state = update_in(state.threads[thread_id], &Map.put(&1, "passed", @delegated))
+      {:tainted, reason} when earlier? ->
+        state = put_thread(state, thread_id, put_passed(thread, thread["passed"], reason))
         {:reply, :ok, pass_on(state, thread_id)}
 
       {:tainted, reason} ->
-        {:reply, :ok, taint(state, thread_id, reason)}
+        {:reply, :ok, state |> put_thread(thread_id, thread) |> taint(thread_id, reason)}
+
+      {:dropped, reason} ->
+        state = put_thread(state, thread_id, Map.put(thread, "dropped", reason))
+        {:reply, :ok, pass_on(state, thread_id)}
 
       :clean ->
-        {:reply, :ok, state}
+        {:reply, :ok, put_thread(state, thread_id, thread)}
     end
   end
 
-  # A turn event, from the feed that delivers it. `{:judge, thread_id}` asks the feed to
-  # read the thread's earlier turns (`from_history/1`) and answer `{:judged, ...}`.
+  # What the plugin knows of a thread that reached another (`carried/2`), `:unknown` when
+  # that does not settle it. The feed asks, which may be a new one the server has not
+  # heard yet.
+  def handle_call({:took_in, thread_id, how}, {feed, _tag}, state) do
+    state = follow(state, feed)
+    {:reply, known(state, thread_id, how), state}
+  end
+
+  # A turn event, from the feed that delivers it. `{:judge, thread_id, what}` asks the
+  # feed to read what the thread took in before (`judge/3`) and answer `{:judged, ...}`.
   def handle_call({:heard, event}, {feed, _tag}, state) do
     state = state |> follow(feed) |> dropped(event)
     {reply, state} = heard(event, state)
@@ -826,52 +990,74 @@ defmodule HalC2Plugins.Memory do
 
   defp unforgotten(_graph, _key, _mark), do: :ok
 
-  @missed "the memory plugin missed some of what agents did"
-
   defp heard(%{"type" => "turn.started", "threadId" => thread_id} = event, state)
        when is_binary(thread_id) do
-    by = %{"provider" => event["provider"], "model" => event["model"]}
-    by = if is_binary(event["parent"]), do: Map.put(by, "parent", event["parent"]), else: by
+    merged = event["merged"] || []
+
+    by =
+      event
+      |> Map.take(["parent", "fork"])
+      |> Map.merge(%{"provider" => event["provider"], "model" => event["model"]})
+      |> Map.merge(%{"instance" => event["instanceId"], "merged" => merged})
+
     known = state.threads[thread_id]
+    was = known || %{}
     # A start that may have been sent before events the feed missed is followed by
     # events the plugin never heard, of this thread too. A thread delegated by one that
     # took in outside content was asked to work on it, whichever conversation it is in.
     unsure = if state.unsure > 0, do: @missed
-    inherited = (known || %{})["inherited"] || inherited(state, by["parent"])
+    inherited = was["inherited"] || inherited(state, by["parent"])
     by = if inherited, do: Map.put(by, "inherited", inherited), else: by
-    taint = unsure || inherited
+    by = if unsure, do: Map.put(by, "missed", true), else: by
+    # A conversation handed the thread's earlier ones holds what those took in. So may
+    # one another provider goes on with: the thread left it for the one followed since.
+    again? =
+      event["newConversation"] != true and
+        (event["handedHistory"] == true or other_provider?(was, by))
+
+    taint = unsure || inherited || event["brought"] || if(again?, do: was["passed"])
+    # The merge-backs the thread took in turns the plugin did not hear, or that an older
+    # version of it kept nothing of, nor of turns a rewind dropped.
+    unheard = (merged -- (was["merged"] || [])) -- [event["runId"]]
+    unheard? = unheard != [] or not is_map_key(was, "merged")
 
     cond do
-      # Its earlier conversation, unknown to the plugin, may have reached the threads it
-      # delegated: they wait until it is judged.
-      event["newConversation"] == true and unjudged?(known) ->
-        kept = if unsure, do: (known || %{})["taint"]
+      event["newConversation"] == true ->
+        kept = if unsure, do: was["taint"]
 
         thread =
-          by
+          was
+          |> Map.take(@lasting)
+          |> Map.merge(by)
           |> Map.put("taint", kept)
-          |> Map.put("history", "judging")
-          |> put_passed(known)
+          |> put_passed(was["passed"], was["taint"])
           |> put_run(event, [])
 
-        {{:judge, thread_id}, state |> put_thread(thread_id, thread) |> taint(thread_id, taint)}
+        # Its earlier conversation, as far as the plugin does not know it, may have
+        # reached the threads it delegated: they wait until it is judged.
+        what =
+          cond do
+            unjudged?(known) or was["fork"] != by["fork"] -> :all
+            unheard? -> {:merged, unheard}
+            true -> nil
+          end
 
-      event["newConversation"] == true ->
-        kept = if unsure, do: known["taint"]
-        thread = by |> Map.put("taint", kept) |> put_passed(known) |> put_run(event, [])
-        {:ok, state |> put_thread(thread_id, thread) |> taint(thread_id, taint)}
+        thread = if what, do: Map.put(thread, "history", "judging"), else: thread
+        state = state |> put_thread(thread_id, thread) |> taint(thread_id, taint)
+        {if(what, do: {:judge, thread_id, what}, else: :ok), state}
 
-      known != nil and known["status"] != "judging" ->
-        thread =
-          known |> Map.merge(by) |> Map.delete("status") |> put_run(event, known["runs"] || [])
+      # A fork followed without its source being known (by an older version of the plugin,
+      # or from a call heard before its start) is judged by it once.
+      known == nil or was["status"] == "judging" or was["fork"] != by["fork"] or again? ->
+        was = if was["status"] == "judging", do: Map.take(was, @lasting), else: was
+        judging(state, thread_id, was, by, event, taint, :all)
 
-        {:ok, state |> put_thread(thread_id, thread) |> taint(thread_id, taint)}
+      unheard? ->
+        judging(state, thread_id, was, by, event, taint, {:merged, unheard})
 
       true ->
-        thread =
-          by |> Map.put("status", "judging") |> Map.put("taint", nil) |> put_run(event, [])
-
-        {{:judge, thread_id}, state |> put_thread(thread_id, thread) |> taint(thread_id, taint)}
+        thread = was |> Map.merge(by) |> Map.delete("status") |> put_run(event, was["runs"] || [])
+        {:ok, state |> put_thread(thread_id, thread) |> taint(thread_id, taint)}
     end
   end
 
@@ -885,6 +1071,24 @@ defmodule HalC2Plugins.Memory do
   end
 
   defp heard(_event, state), do: {:ok, state}
+
+  # The conversation a thread goes on in, waiting until what of it the plugin does not
+  # know is judged.
+  defp judging(state, thread_id, was, by, event, taint, what) do
+    thread =
+      was
+      |> Map.merge(by)
+      |> Map.delete("history")
+      |> Map.put("status", "judging")
+      |> Map.put_new("taint", nil)
+      |> put_run(event, was["runs"] || [])
+
+    {{:judge, thread_id, what}, state |> put_thread(thread_id, thread) |> taint(thread_id, taint)}
+  end
+
+  # An older version of the plugin kept the provider alone.
+  defp other_provider?(was, by),
+    do: Enum.any?(["instance", "provider"], &(was[&1] != nil and by[&1] not in [nil, was[&1]]))
 
   # The tool an item called. A provider's own web search or fetch (Codex's `webSearch`,
   # an ACP `fetch`) may come without a name; its item says what it is.
@@ -924,20 +1128,42 @@ defmodule HalC2Plugins.Memory do
     end
   end
 
-  # What a thread delegated by `parent` starts with: tainted if its parent is, or was
-  # judged to have taken in outside content before a new conversation the plugin
-  # followed only from its start.
+  # What a thread delegated by `parent` starts with: tainted if its parent is, or was in
+  # a conversation before the one it is in now, or by turns it dropped since.
   defp inherited(state, parent) when is_binary(parent) do
     parent = state.threads[parent] || %{}
-    if is_binary(parent["taint"]) or is_binary(parent["passed"]), do: @delegated
+    if Enum.any?(~w(taint passed dropped), &is_binary(parent[&1])), do: @delegated
   end
 
   defp inherited(_state, _parent), do: nil
 
-  # What a thread's earlier conversation passed to the threads it delegated stays, its
-  # later new conversations notwithstanding.
-  defp put_passed(thread, %{"passed" => passed}), do: Map.put(thread, "passed", passed)
-  defp put_passed(thread, _known), do: thread
+  # What the thread's earlier conversations took in, its new one notwithstanding: it
+  # reached the threads they delegated, and is back once a conversation is handed them.
+  # One that no turn shows is kept before `reason`, one that a turn does.
+  defp put_passed(thread, passed, reason) do
+    passed = if passed in @unshown, do: passed, else: reason || passed
+    if passed, do: Map.put(thread, "passed", passed), else: thread
+  end
+
+  # What the server knows of a thread that reached another: as a fork's source, only
+  # what the turns the fork copied do not show. Events missed of a thread that was tainted
+  # by a call already are not the reason it gives, but may be from before that call.
+  defp known(state, thread_id, "fork") do
+    thread = state.threads[thread_id] || %{}
+
+    if is_binary(thread["inherited"]) or thread["missed"] == true or
+         thread["taint"] in @unshown or thread["passed"] in @unshown,
+       do: {:tainted, @forked},
+       else: :unknown
+  end
+
+  defp known(state, thread_id, _how) do
+    cond do
+      inherited(state, thread_id) -> {:tainted, @forked}
+      unfollowed_parent?(state, %{"parent" => thread_id}) -> :unknown
+      true -> :clean
+    end
+  end
 
   # Whether what a thread took in before its new conversation is unknown to the plugin.
   defp unjudged?(nil), do: true
@@ -946,7 +1172,8 @@ defmodule HalC2Plugins.Memory do
   defp unjudged?(_thread), do: false
 
   # Whether a thread was delegated, directly or further up, by one the plugin does not
-  # follow (it was off or restarted since, or has not judged it yet): what that thread
+  # follow (it was off or restarted since, or has not judged it yet, or an older version
+  # of it did, which kept no `"merged"`): what that thread
   # took in is unknown, so its children's writes wait until it is judged.
   defp unfollowed_parent?(state, thread, depth \\ 32)
   defp unfollowed_parent?(_state, _thread, 0), do: true
@@ -956,6 +1183,7 @@ defmodule HalC2Plugins.Memory do
       nil -> true
       %{"status" => status} when status in ["judging", "unfollowed"] -> true
       %{"history" => "judging"} -> true
+      thread when not is_map_key(thread, "merged") -> true
       thread -> unfollowed_parent?(state, thread, depth - 1)
     end
   end
@@ -1003,10 +1231,12 @@ defmodule HalC2Plugins.Memory do
 
   defp feed_lost(state), do: state
 
-  # Every thread the plugin follows may have done what it did not hear.
+  # Every thread the plugin follows may have done what it did not hear, one tainted for
+  # another reason too, which that reason would hide.
   defp missed(state) do
     threads =
       Map.new(state.threads, fn {id, thread} ->
+        thread = Map.put(thread, "missed", true)
         {id, Map.update(thread, "taint", @missed, &(&1 || @missed))}
       end)
 

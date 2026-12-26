@@ -96,13 +96,35 @@ reads. Nothing of a turn is kept.
   them (a provider's own search that names no tool by its item's kind), any MCP
   server's tool other than HAL-C2's, and HAL-C2's browser and device tools
   (`preview_*`, `device_*`). The thread writes straight to memory again once
-  its agent starts a new conversation.
+  its agent starts a new conversation that is handed nothing of the earlier ones.
+- A new conversation the MC hands the thread's earlier one, whole or cut to fit,
+  goes on with what that took in: after a switch to another provider, a lost
+  provider session, or a fork its provider cannot make. The start of a turn says
+  so (`"handedHistory"`, `HalC2.Plugins.Kinds`). So does one gone back to on a
+  provider the thread had left.
 - A thread another thread delegated (`delegate_task`, or a provider's own
   subagent, as the thread's lineage records it) starts as tainted as the thread
   that delegated it, and becomes tainted when that thread does, for as long as
   the plugin knows it, whichever conversation it is in. The plugin asks the MC
-  for the thread's lineage when its turn starts (`Host.delegated_by/2`). A fork
-  is not delegated: it starts from its source's history, not on its behalf.
+  for the thread's lineage when its turn starts (`Host.lineage/2`).
+- A fork goes on with its source's conversation. It is judged once, at its first
+  turn the plugin hears, by what it carries over: the turns it
+  copied, which tell a fork taken before the outside content came in from one
+  taken after, then what reached its source that no turn shows (from the thread
+  that delegated it, through missed events, or from the source it was itself
+  forked from). A source that was deleted or moved to another machine by then
+  cannot be asked, so its fork's writes wait. What reaches the source later does
+  not reach the fork.
+- A fork merged back hands its work to the turn that takes it, so from that turn
+  the thread's writes wait if the fork ever took in outside content, after the
+  merge included: neither the merged work nor the fork's turns say which came
+  first. They wait too for a fork the plugin cannot judge: deleted, moved to
+  another machine, or running a turn the plugin did not hear start. Merge-backs
+  taken while the plugin was off are judged at the thread's next turn.
+- Rewinding a thread takes outside content out of its own conversation, not out of
+  the threads it had reached. So a merged fork and a thread that delegated are
+  judged by the turns they dropped too, which the MC keeps
+  (`Host.history/3`, `dropped: true`). A fork keeps the turns it copied.
 - A tool is judged by its name only. A shell command that downloads a page
   (`curl` in `Bash`) is not seen as outside content, and neither is what a
   file in the repository says.
@@ -110,10 +132,13 @@ reads. Nothing of a turn is kept.
   restarted) is judged by its ended turns as the MC keeps them, read back 50 at a
   time up to 500. A turn a provider's subagent worked in counts as outside
   content, since the subagent's calls are out of the plugin's sight. If the
-  history cannot be read or runs longer, the thread's writes wait for review.
+  history cannot be read, runs longer, or was imported, the thread's writes wait
+  for review.
 - When the feed drops turn events, every thread the plugin follows is treated as
   having taken in outside content, and so is each conversation that starts while
-  events sent before the drop may still be arriving. The same holds when the feed
+  events sent before the drop may still be arriving. A fork taken later from any of
+  them waits too, though the source had called an outside tool already: what was
+  missed may be from before the call. The same holds when the feed
   process goes away or is replaced: what it would have delivered is unknown.
 - Which thread wrote a fact is known for certain: the MCP server binds each
   tool call to its thread. Its title is kept with the fact, redacted like the

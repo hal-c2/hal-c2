@@ -1630,6 +1630,8 @@ defmodule HalC2.Plugins.Host do
     end)
   end
 
+  @ended ~w(completed interrupted failed cancelled)
+
   @doc """
   The turns `thread_id` ran, oldest first, the newest `limit` (50 when left out) of
   those that ended: `%{"runId", "ordinal", "status", "provider", "instanceId", "model",
@@ -1659,9 +1661,16 @@ defmodule HalC2.Plugins.Host do
   all: a plugin reads a thread's whole history forwards a page at a time, each page
   after the last turn of the one before. A run the thread does not have cuts nothing
   off.
+
+  `dropped: true` reads, instead of those turns, the ones a rewind dropped from this
+  thread's conversation (`"status"` `"rolled_back"`), which the MC keeps: what they
+  brought in may have reached another thread before, by a fork merged back or by
+  delegating. A fork has its source's dropped turns too, but leaves out those dropped
+  before it was taken, which its own conversation never had.
   """
   def history(id, thread_id, opts \\ []) do
     limit = Keyword.get(opts, :limit, 50)
+    ran? = if opts[:dropped], do: &dropped?/1, else: &(&1["status"] in @ended)
 
     cut =
       if Keyword.has_key?(opts, :after),
@@ -1674,7 +1683,7 @@ defmodule HalC2.Plugins.Host do
           nil -> {:error, {:gone, "There is no thread #{thread_id}."}}
           %{"deletedAt" => at} when at != nil -> {:error, {:gone, "#{thread_id} was deleted."}}
           %{"movedTo" => %{}} -> {:error, {:away, "#{thread_id} is on another machine."}}
-          _thread -> {:ok, turns(stream, limit, cut)}
+          _thread -> {:ok, turns(stream, limit, cut, ran?)}
         end
       end)
     end
@@ -1739,18 +1748,68 @@ defmodule HalC2.Plugins.Host do
   The thread that delegated `thread_id` (`delegate_task`, or a provider's own subagent),
   from its stream: `{:ok, parent id}`, or `{:ok, nil}` for a thread no thread delegated
   or one this MC does not have. Needs `turns:observe`.
+
+  `lineage/2` says this and more. This one stays for the memory plugin's versions up to
+  the one that reads `lineage/2`: an upgrade of the MC in place loads this module while
+  that version still runs, and a copy in the plugins folder may be such a version.
   """
   def delegated_by(id, thread_id) do
+    with {:ok, lineage} <- lineage(id, thread_id),
+         do: {:ok, if(lineage["relationship"] == "subagent", do: lineage["parent"])}
+  end
+
+  @doc """
+  Where `thread_id`'s conversation came from, from its stream: `{:ok, %{"parent",
+  "relationship", "at", "merged", "imported", "here", "running"}}`.
+
+  `"relationship"` is `"subagent"` for a thread `"parent"` delegated and `"fork"` for one
+  forked from it, `"at"` the ordinal of the run it was forked at; they are nil for any
+  other. `"merged"` lists the forks merged back into it that its runs took, `%{"thread",
+  "runId", "ordinal"}`: the fork, and the run that was handed its work. `"imported"` says
+  whether it goes on from a history no run of it has, which `history/3` leaves out. All
+  are kept once the thread is deleted or moved away; `"here"` is false then, and for a
+  thread this MC never had. `"running"` says whether a run of it is under way, which
+  `history/3` leaves out too. Needs `turns:observe`.
+  """
+  def lineage(id, thread_id) do
     with :ok <- permit(id, "turns:observe") do
       HalC2.Streams.read(thread_id, fn stream ->
-        case HalC2.StreamState.get(stream, "thread")[thread_id] do
-          %{"lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => parent}}
-          when is_binary(parent) ->
-            {:ok, parent}
+        thread = HalC2.StreamState.get(stream, "thread")[thread_id]
+        runs = HalC2.StreamState.get(stream, "run")
 
-          _thread ->
-            {:ok, nil}
-        end
+        {parent, relationship} =
+          case thread do
+            %{"lineage" => %{"relationshipToParent" => relationship, "parentThreadId" => parent}}
+            when relationship in ["subagent", "fork"] and is_binary(parent) ->
+              {parent, relationship}
+
+            _thread ->
+              {nil, nil}
+          end
+
+        merged =
+          for %{"type" => "merge_back", "status" => "consumed"} = transfer <-
+                HalC2.StreamState.list(stream, "context-transfer") do
+            run_id = transfer["targetRunId"]
+
+            %{
+              "thread" => transfer["sourceThreadId"],
+              "runId" => run_id,
+              "ordinal" => runs[run_id]["ordinal"]
+            }
+          end
+
+        {:ok,
+         %{
+           "parent" => parent,
+           "relationship" => relationship,
+           "at" => if(relationship == "fork", do: runs[thread["forkedFrom"]["runId"]]["ordinal"]),
+           "merged" => merged,
+           "imported" => thread["historyOrigin"] == "v1_import",
+           "here" =>
+             thread != nil and thread["deletedAt"] == nil and not is_map(thread["movedTo"]),
+           "running" => runs |> Map.values() |> Enum.any?(&HalC2.Orchestration.run_under_way?/1)
+         }}
       end)
     end
   end
@@ -1813,9 +1872,10 @@ defmodule HalC2.Plugins.Host do
     :exit, _ -> false
   end
 
-  @ended ~w(completed interrupted failed cancelled)
+  # `HalC2.Orchestration.Fork` marks the copied run of a turn its source had dropped.
+  defp dropped?(run), do: run["status"] == "rolled_back" and run["droppedBeforeFork"] != true
 
-  defp turns(stream, limit, cut) do
+  defp turns(stream, limit, cut, ran?) do
     alias HalC2.StreamState
 
     attempts = StreamState.get(stream, "run-attempt")
@@ -1837,7 +1897,7 @@ defmodule HalC2.Plugins.Host do
     selected =
       runs
       |> Map.values()
-      |> Enum.filter(&(&1["status"] in @ended and cutoff.(&1)))
+      |> Enum.filter(&(ran?.(&1) and cutoff.(&1)))
       |> Enum.sort_by(& &1["ordinal"])
       |> Enum.take(if(elem(cut, 0) == :after, do: limit, else: -limit))
 

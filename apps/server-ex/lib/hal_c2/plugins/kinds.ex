@@ -124,7 +124,7 @@ defmodule HalC2.Plugins.ProviderAdapter do
       there, and answers `{:ok, native_id}`. The thread's next run there gets
       `fork: %{thread: native_id, carried: true, fallback: context}` and branches a
       new session from the copy; when it cannot open it, it starts a new one with
-      `HalC2.Orchestration.Handoff.ahead(turn, fallback)`.
+      `HalC2.Orchestration.Handoff.not_carried(turn)`.
 
   A turn that names a `native_thread_id` the provider no longer has, and so goes on
   in a new native conversation, is handed the whole thread first
@@ -519,7 +519,9 @@ defmodule HalC2.Plugins.Extension do
       same name wins. Asked as each session starts, so it answers promptly.
     * `observe(event, context)`: with `turns:observe`, what agents do in every
       thread, as it happens (`HalC2.Plugins.observe/1`): `turn.started` (`"threadId",
-      "runId", "projectId", "instanceId", "provider", "model", "newConversation"`),
+      "runId", "projectId", "instanceId", "provider", "model", "newConversation"`,
+      and `"handedHistory"`, whether the conversation was handed the thread's earlier
+      one as text: a transcript or its imported history, however much of it fit),
       `turn.item` (a tool call or message that ended, or a subagent the provider
       started, as it starts, with `"itemType"` `subagent`: `"threadId", "runId", "provider"`
       (the run's, which a subagent's late call keeps after its thread went on in another),
