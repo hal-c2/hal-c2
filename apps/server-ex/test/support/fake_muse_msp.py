@@ -10,6 +10,7 @@
 #   versionExit  `muse --version`'s exit status (default 0)
 #   models    model/list's models (default one Meta model, fake/one)
 #   modelListExit  exit instead of answering model/list
+#   modelListHeld  model/list is answered once this is gone again
 #   refuseStart {message, data, code}: turn/start is refused with that JSON-RPC error
 #   refuseModels  model ids Muse will not run: session/start opens on fake/one instead,
 #             and session/setModel refuses them
@@ -45,7 +46,7 @@
 #
 # Turns run one after another: a turn/start that comes while one runs is queued behind it, and
 # interrupted there it ends without having started.
-import json, os, queue, signal, sys, threading, uuid
+import json, os, queue, signal, sys, threading, time, uuid
 
 import fake_death  # dies mid-turn when a step asks it to
 
@@ -401,6 +402,8 @@ def handle(msg):
     elif method == "model/list" and config().get("modelListExit"):
         os._exit(1)
     elif method == "model/list":
+        while config().get("modelListHeld"):
+            time.sleep(0.02)
         models = config().get("models", [{"modelId": "fake/one", "providerId": "meta",
                                           "displayLabel": "Fake One", "isDefault": True}])
         reply({"models": models, "providerId": "meta", "source": "fake"})

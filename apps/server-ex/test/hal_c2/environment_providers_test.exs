@@ -167,4 +167,161 @@ defmodule HalC2.EnvironmentProvidersTest do
       end
     end
   end
+
+  # Upstream #33426: a model the provider added since its list was read was refused.
+  describe "a target's model that its provider does not list" do
+    setup %{tmp_dir: dir} do
+      on_exit(fn -> HalC2.Acp.drop("muse") end)
+      binary = Path.join(dir, "muse")
+
+      File.write!(binary, """
+      #!/bin/sh
+      export FAKE_DIR=#{sh(dir)}
+      exec python3 -u #{sh(Path.expand("../support/fake_muse_msp.py", __DIR__))} "$@"
+      """)
+
+      File.chmod!(binary, 0o755)
+      muse(dir, ["one"])
+
+      {:ok, _} =
+        HalC2.Settings.update(
+          &Map.put(&1, "providers", %{"muse" => %{"enabled" => true, "binaryPath" => binary}})
+        )
+
+      HalC2.Acp.reload("muse")
+      assert offered() == ["one"]
+      %{reads: reads(dir)}
+    end
+
+    test "is found by one more read, however many targets name it", %{tmp_dir: dir, reads: reads} do
+      muse(dir, ["one", "two", "three"])
+
+      targets = [
+        target("one"),
+        target("two"),
+        nil,
+        %{"driverKind" => "muse", "model" => "three"},
+        %{"model" => "two"}
+      ]
+
+      assert targets |> for_targets() |> models() == ["one", "two", "three"]
+      assert reads(dir) == reads + 1
+
+      # Listed now, so naming it again reads nothing.
+      for_targets(targets)
+      assert reads(dir) == reads + 1
+    end
+
+    test "is not looked for when none is named", %{tmp_dir: dir, reads: reads} do
+      muse(dir, ["one", "two"])
+      assert [target("one"), nil, target(nil)] |> for_targets() |> models() == ["one"]
+      assert reads(dir) == reads
+    end
+
+    test "is refused in the same words when the read finds it neither", %{
+      tmp_dir: dir,
+      reads: reads
+    } do
+      providers = for_targets([target("nine"), target("ten")])
+      assert reads(dir) == reads + 1
+
+      assert {:error, "model_unavailable",
+              "Model nine is not advertised by provider muse. Advertised models: one."} =
+               HalC2.Orchestration.Delegation.model_advertised(
+                 Enum.find(providers, &(&1["instanceId"] == "muse"))["models"],
+                 "muse",
+                 "nine"
+               )
+    end
+
+    test "leaves a provider whose read fails ready, with the models it had", %{tmp_dir: dir} do
+      muse(dir, ["one", "two"], %{"modelListExit" => true})
+      assert [target("two")] |> for_targets() |> models() == ["one"]
+      assert status("muse") == "ready"
+    end
+
+    test "is read for by calls at once together", %{tmp_dir: dir, reads: reads} do
+      muse(dir, ["one", "two"], %{"modelListHeld" => true})
+      first = Task.async(fn -> for_targets([target("two")]) end)
+      reader = await_reader()
+      second = Task.async(fn -> for_targets([target("two")]) end)
+      await_monitors(reader, 2)
+      muse(dir, ["one", "two"])
+
+      for call <- [first, second],
+          do: assert(call |> Task.await(:infinity) |> models() == ["one", "two"])
+
+      assert reads(dir) == reads + 1
+    end
+
+    test "holds the call up no longer than the limit, and the read goes on", %{tmp_dir: dir} do
+      Application.put_env(:hal_c2, :model_reread_ms, 1)
+      on_exit(fn -> Application.delete_env(:hal_c2, :model_reread_ms) end)
+      muse(dir, ["one", "two"], %{"modelListHeld" => true})
+
+      assert [target("two")] |> for_targets() |> models() == ["one"]
+
+      ref = Process.monitor(reader())
+      muse(dir, ["one", "two"])
+      assert_receive {:DOWN, ^ref, _, _, _}, HalC2.Test.Wait.ms()
+      assert offered() == ["one", "two"]
+      # Nothing of the read reaches the caller afterwards.
+      assert Process.info(self(), :messages) == {:messages, []}
+    end
+
+    test "is not looked for in a provider that is off", %{tmp_dir: dir, reads: reads} do
+      {:ok, _} = HalC2.Settings.update(&put_in(&1, ["providers", "muse", "enabled"], false))
+      for_targets([target("two"), %{"driverKind" => "muse", "model" => "two"}])
+      assert reads(dir) == reads
+    end
+
+    defp target(model), do: %{"providerInstanceId" => "muse", "model" => model}
+    defp for_targets(targets), do: HalC2.Environment.providers_for_targets(nil, targets, "muse")
+
+    defp models(providers) do
+      for model <- Enum.find(providers, &(&1["instanceId"] == "muse"))["models"],
+          do: model["slug"]
+    end
+
+    defp offered, do: models(HalC2.Environment.providers())
+
+    defp muse(dir, models, extra \\ %{}) do
+      models =
+        for id <- models,
+            do: %{"modelId" => id, "providerId" => "meta", "displayLabel" => id}
+
+      # Replaced in one step: a fake that waits reads it again and again.
+      path = Path.join(dir, "config.json")
+      File.write!(path <> ".new", JSON.encode!(Map.put(extra, "models", models)))
+      File.rename!(path <> ".new", path)
+    end
+
+    defp reads(dir) do
+      dir
+      |> Path.join("log.jsonl")
+      |> File.read!()
+      |> String.split("model/list")
+      |> length()
+      |> Kernel.-(1)
+    end
+
+    defp reader, do: :persistent_term.get({HalC2.Environment, :model_read, "muse"}, nil)
+
+    defp await_reader do
+      pid = reader()
+      if pid && Process.alive?(pid), do: pid, else: again(&await_reader/0)
+    end
+
+    defp await_monitors(pid, count) do
+      case Process.info(pid, :monitored_by) do
+        {_, by} when length(by) < count -> again(fn -> await_monitors(pid, count) end)
+        _ -> :ok
+      end
+    end
+
+    defp again(fun) do
+      Process.sleep(5)
+      fun.()
+    end
+  end
 end

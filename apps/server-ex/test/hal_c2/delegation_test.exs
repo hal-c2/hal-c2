@@ -793,6 +793,31 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  # Upstream #20310: the task of a follow-up whose end never reached the caller.
+  test "a Stop ends a task left running after its subagent finished, once, and wakes nobody" do
+    delegate("completed", %{"followUpMessageId" => "told-1"})
+    before = child_run("cr")
+
+    assert :ok = Delegation.stop_delegated("p")
+    assert :ok = Delegation.stop_delegated("p")
+
+    HalC2.Test.Mc.World.await_stream("p", fn state ->
+      task = StreamState.get(state, "subagent")["task"]
+
+      task["completionDelivery"]["state"] == "disposed" and
+        not is_map_key(task, "stopRequestedAt")
+    end)
+
+    assert %{"status" => "cancelled"} = task()
+    assert child_run("cr") == before
+    refute woken?()
+
+    # The end of its run, told late, brings nothing back.
+    Delegation.finished("c", "cr", "completed")
+    assert %{"status" => "cancelled"} = task()
+    refute woken?()
+  end
+
   describe "a task whose child's program could not be reattached" do
     test "is interrupted when its caller's program was reattached and nothing continues the child" do
       delegate("running")
@@ -2075,6 +2100,62 @@ defmodule HalC2.Orchestration.DelegationTest do
         |> Enum.find(&(&1["id"] != "task"))
 
       assert %{"status" => "failed", "completionDelivery" => %{"state" => "disposed"}} = failed
+    end
+  end
+
+  # Muse Code offers approval-required and full access only.
+  describe "a request on a provider that lacks the access mode" do
+    setup %{tmp_dir: dir} do
+      HalC2.Test.Env.put_app(:home, dir)
+      start_supervised!(HalC2.Settings)
+      {:ok, _} = HalC2.Settings.update(&Map.put(&1, "providers", %{"muse" => muse(dir)}))
+      delegate("running")
+      :ok
+    end
+
+    test "steps down to the broadest it offers that is no broader than the caller's" do
+      parent_mode("auto-accept-edits")
+      Delegation.request(on_muse(%{}))
+      assert [%{"childThreadId" => child}] = others()
+      assert HalC2.Mcp.Tools.thread(child)["runtimeMode"] == "approval-required"
+    end
+
+    test "is refused, leaving no task, when it asks for that mode" do
+      assert {:error, message} = Delegation.request(on_muse(%{"runtimeMode" => "auto"}))
+      assert message =~ "approval-required, full-access"
+      assert others() == []
+    end
+
+    # Never run: the child's turn is not what is tested, and fails on it.
+    defp muse(dir) do
+      binary = Path.join(dir, "muse")
+      File.write!(binary, "#!/bin/sh\nexit 1\n")
+      File.chmod!(binary, 0o755)
+      %{"enabled" => true, "binaryPath" => binary}
+    end
+
+    defp on_muse(extra) do
+      Map.merge(
+        %{
+          "parentThreadId" => "p",
+          "parentRunId" => "pr",
+          "task" => "x",
+          "modelSelection" => %{"instanceId" => "muse", "model" => "fake/one"}
+        },
+        extra
+      )
+    end
+
+    defp parent_mode(mode) do
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [{"thread", "p", %{"s" => %{"runtimeMode" => mode}}}])
+    end
+
+    defp others do
+      "p"
+      |> HalC2.Streams.state()
+      |> StreamState.list("subagent")
+      |> Enum.reject(&(&1["id"] == "task"))
     end
   end
 

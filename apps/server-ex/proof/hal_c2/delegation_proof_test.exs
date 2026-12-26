@@ -124,6 +124,8 @@ defmodule HalC2.DelegationProofTest do
         "reads whether a thread has a task that has not ended or a result it was not given, for its sidebar row; changes nothing",
       "HalC2.Orchestration.Delegation.owed_tasks/1" =>
         "reads those tasks and results, for a move of the thread to refuse (thread_move.maude); changes nothing",
+      "HalC2.Orchestration.Delegation.reports_to/1" =>
+        "reads which thread here a subagent reports to, for a move of the subagent to refuse (thread_move.maude); changes nothing",
       "HalC2.Orchestration.Delegation.end_lost/2" =>
         "ends a task whose child left this MC or was deleted, or that is marked to stop, before the thread moves (`end_lost/1`) or once it arrived; the model has one MC and its children stay",
       "HalC2.Orchestration.Delegation.stale_notices/1" =>
