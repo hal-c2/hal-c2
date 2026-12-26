@@ -364,7 +364,7 @@ fn composer_target(world: &World) -> String {
         .unwrap_or_default()
 }
 
-fn type_into(world: &mut World, typed: &str) -> Outcome {
+pub fn type_into(world: &mut World, typed: &str) -> Outcome {
     let target = composer_target(world);
     world.dispatch(
         "composer.text.set",
@@ -746,6 +746,14 @@ fn register_tasks(steps: &mut Steps) {
             Ok(())
         },
     );
+}
+
+/// Looks at thread B, then at thread A again.
+pub fn switch_away_and_back(world: &mut World) -> Outcome {
+    let thread_b = thread_b(world)?;
+    stream::look(world, &thread_b, true)?;
+    let thread_a = thread_key(world);
+    stream::look(world, &thread_a, true)
 }
 
 pub fn register(steps: &mut Steps) {
@@ -1869,12 +1877,7 @@ pub fn register(steps: &mut Steps) {
     );
     steps.step(
         "the user switch(?:es|ed) to thread B and back to thread A",
-        |world, _, _| {
-            let thread_b = thread_b(world)?;
-            stream::look(world, &thread_b, true)?;
-            let thread_a = thread_key(world);
-            stream::look(world, &thread_a, true)
-        },
+        |world, _, _| switch_away_and_back(world),
     );
     steps.step(&format!("thread A's draft reads {Q}"), |world, c, _| {
         let shown = world.state("composer");
@@ -1900,8 +1903,7 @@ pub fn register(steps: &mut Steps) {
         type_into(world, &c[0])
     });
     steps.step("the user tries to send it", |world, _, _| {
-        let draft = open_draft(world);
-        submit(world, &draft)
+        submit_draft(world)
     });
     steps.step(
         "the user is told the message was not sent because they are not connected",
@@ -2000,10 +2002,7 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step("the user sends it before the MC answers", |world, _, _| {
-        world.mc.hold("answers");
-        let draft = open_draft(world);
-        submit(world, &draft)?;
-        world.sync()
+        send_before_answers(world)
     });
     steps.step(
         &format!("the user types {Q} while it is sending"),
@@ -2036,19 +2035,7 @@ pub fn register(steps: &mut Steps) {
         "the thread (no longer )?says the message is sending",
         |world, c, _| {
             // An optional group that did not match captures nothing.
-            let sending = c[0].is_empty();
-            fn busy(world: &World) -> bool {
-                world.state("composer")["isSendBusy"] == json!(true)
-            }
-            world.wait_for_with(
-                move |w| busy(w) == sending,
-                |w| {
-                    format!(
-                        "the composer's send is {}busy",
-                        if busy(w) { "" } else { "not " }
-                    )
-                },
-            )
+            expect_send_busy(world, c[0].is_empty())
         },
     );
     steps.step("the user sees why the send failed", |world, _, _| {
@@ -2062,6 +2049,35 @@ pub fn register(steps: &mut Steps) {
         );
         Ok(())
     });
+}
+
+/// Sends the open composer's draft.
+pub fn submit_draft(world: &mut World) -> Outcome {
+    let draft = open_draft(world);
+    submit(world, &draft)
+}
+
+/// Sends the draft while the MC holds its answers.
+pub fn send_before_answers(world: &mut World) -> Outcome {
+    world.mc.hold("answers");
+    submit_draft(world)?;
+    world.sync()
+}
+
+/// Waits until the composer's send is busy, or no longer is.
+pub fn expect_send_busy(world: &mut World, sending: bool) -> Outcome {
+    fn busy(world: &World) -> bool {
+        world.state("composer")["isSendBusy"] == json!(true)
+    }
+    world.wait_for_with(
+        move |w| busy(w) == sending,
+        |w| {
+            format!(
+                "the composer's send is {}busy",
+                if busy(w) { "" } else { "not " }
+            )
+        },
+    )
 }
 
 /// Picks `label` in the agent's pending question, as the question panel

@@ -108,7 +108,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
   # the Claude icon), and aggregator catalogs added a vendor ("NVIDIA: Nemotron 3 Super").
   # The TUI's model control reads the short name and its picker the full one, but it has no tooltips.
   # So this is not for a terminal (#1343, #2532).
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario Outline: The model button shows the name the user would say
     When the user chooses the <provider> model "<full>"
     Then the model button reads "<short>"
@@ -136,7 +136,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
   # here said "5.5", which upstream never did.
 
   # Upstream #24205
-  @shared @backlog-mobile @priority-low
+  @shared @priority-low
   Scenario: A short name the model manifest gives wins over the worked-out one
     Given the model manifest names "Claude Opus 5.5" "Opus" for short
     When the user chooses "Claude Opus 5.5"
@@ -303,7 +303,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     When new threads default to "gpt-5.5"
     Then the project's sidebar row says a new thread there runs "gpt-5.5" in full access
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Favourite models are listed first and can be unfavourited
     When the user marks "claude-opus" as a favourite
     Then "claude-opus" is listed among the favourites
@@ -311,21 +311,21 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     Then it is no longer listed among the favourites
 
   # Upstream #14961: the model picker offers every saved custom model, not just the first 32
-  @shared @backlog-mobile
+  @shared
   Scenario: Every saved custom model is offered
     Given the user has saved 40 custom models for Codex
     When the user opens the model picker
     Then all 40 custom models are offered
     And a thread set to the 40th custom model shows that model as chosen
 
-  @desktop @mobile @backlog-mobile @priority-high
+  @desktop @mobile @priority-high
   Scenario: A started thread can move to another provider
     Given the thread has already run a turn on Codex
     When the user chooses the model "claude-opus"
     Then the next turn moves the thread to Claude before it runs on "claude-opus"
 
   # Upstream #20886: a model picked earlier in a draft kept overriding a change made elsewhere.
-  @shared @mobile @backlog-mobile
+  @shared @mobile
   Scenario: A draft follows a model change made on another client
     Given the user picked "gpt-5" in the draft of a thread on this client
     And then changed the thread to "claude-opus" on another client
@@ -335,7 +335,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
 
   # What the composer shows is what runs: a pick is made against what the thread ran then
   # (its selection revision), and the newest deliberate choice wins.
-  @shared @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: A send picked against a selection that moved elsewhere is refused
     Given a thread runs on "gpt-5" here
     And the user picked "gpt-5-codex" for its next turn
@@ -345,7 +345,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     And the user is told "This thread moved to Opus on Claude elsewhere. Check it and send again."
     And the composer shows "claude-opus" once the change arrives
 
-  @shared @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: A send with no pick keeps a change made on another client
     Given a thread runs on "gpt-5" here
     And another client has moved the thread to "claude-opus", which this client has not heard yet
@@ -354,7 +354,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
 
   # An MC that keeps no selection revision takes a message's model into the thread only on a
   # steer or a provider switch, so the client makes the pick the thread's before it sends.
-  @shared @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: A pick reaches the thread on an MC that keeps no selection revision
     Given a thread runs on "gpt-5" on an MC that keeps no selection revision
     And the user picked "gpt-5-codex" for its next turn
@@ -363,7 +363,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     And the composer shows "gpt-5-codex", the thread's own now
     But a change made on another client after it replaces the pick
 
-  @shared @backlog-mobile
+  @shared
   Scenario: The user's own access change keeps their unsent pick
     Given a thread runs on "gpt-5" here
     And the user picked "gpt-5-codex" for its next turn
@@ -374,7 +374,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
   # An MC that keeps a selection revision names, in its reply, the one an own change moved
   # the thread to; a reply naming none moved nothing. Each thread is judged by its own MC, so
   # what one machine of a cluster answers says nothing about another's threads.
-  @shared @backlog-mobile
+  @shared
   Scenario: In a cluster, each machine's answers decide only its own threads' picks
     Given one thread is on an MC that keeps no selection revision and another on one that does
     And the user changed the first thread's access to Supervised
@@ -383,7 +383,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     Then the composer still shows "gpt-5-codex"
     But a change made on another client to the second thread replaces the pick
 
-  @shared @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: A thread whose account is off keeps it rather than move to another
     Given a thread runs on "gpt-5" on the account "Codex Personal"
     And "Codex Personal" is turned off and the account "Codex Work" is ready
@@ -393,7 +393,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
 
   # The desktop and phone take the model of the thread they show into a new thread unless the
   # project sets one of its own, so the open thread's model wins over the project row's (#1525).
-  @shared @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: A new thread on another machine shows that machine's defaults
     Given this machine starts new threads on "gpt-5" with full access
     And the project's machine starts new threads there on "claude-opus" with Supervised access
@@ -407,7 +407,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     Then "gpt-5" is chosen
     But a model set for the project takes precedence
 
-  @desktop @tui @mobile @backlog-mobile @priority-high
+  @desktop @tui @mobile @priority-high
   Scenario: New threads start with the default permissions
     Given the default permissions for new threads are Supervised
     When the user starts a new thread
@@ -437,7 +437,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
 
   # Upstream #21404: the phone could inherit new-worktree mode for a plain folder and then
   # refuse to start on a branch that cannot exist. The TUI half is #1345.
-  @shared @backlog-mobile
+  @shared
   Scenario: A project that is not a Git repository starts its thread in its folder
     Given the project is a plain folder with no Git repository
     And the last thread was started in a new worktree, or a saved draft asked for one
@@ -925,7 +925,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
 
   # Upstream #28076: "Legacy models" became a "Show more" row at the end of the list. Replaces
   # "A provider's older models are folded away until asked for".
-  @shared @backlog-mobile @priority-low
+  @shared @priority-low
   Scenario: A provider's older models are shown in place from the end of the list
     Given Codex lists two current models and three it calls legacy
     When the user chooses "Show more" at the end of Codex's models
@@ -1091,7 +1091,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     Then "sonnet" was offered with low effort and "opus" is back at high effort
 
   # Upstream #21406: an existing thread on the phone hid accounts it could move to.
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: An existing thread offers every account its conversation can continue on
     Given the thread runs on one Codex account and a second Codex account can continue its conversation
     When the user opens the thread's model picker
@@ -1118,7 +1118,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     Then it reads "High Fast" with the reasoning icon, and Fast off still shows the icon
 
   # Upstream #23957: a fallback to another instance of the same provider dropped the picked effort.
-  @shared @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: A composer that falls back to another account keeps the effort picked for the model
     Given new threads default to Claude Opus at extra high effort on the account "Claude Personal"
     And "Claude Personal" is turned off and the account "Claude Team" is ready
@@ -1127,7 +1127,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     And the first turn is sent at extra high effort
 
   # Upstream #23957: options belong to the model they were picked with.
-  @shared @backlog-mobile
+  @shared
   Scenario Outline: A fallback account takes no options that were not picked for what it shows
     Given new threads default to Claude Opus at extra high effort on the account "Claude Personal"
     And "Claude Personal" is turned off and <fallback> is ready
@@ -1142,7 +1142,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
   # Upstream #27859: a thread saved under a model alias such as "5.4" lost its effort when the
   # composer fell back to another account. A started thread no longer falls back (see "A thread
   # whose account is off keeps it"); the alias still resolves to its model, effort and all.
-  @shared @backlog-mobile
+  @shared
   Scenario: A thread saved under a model alias keeps its effort
     Given a thread saved on the account "Codex Personal" with the model "5.4" at high effort
     When the user opens the thread
@@ -1151,7 +1151,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
 
   # Upstream #29789: picking a custom model whose name matched a built-in Codex alias stored the
   # built-in model, and its effort was saved under the built-in model too.
-  @shared @backlog-mobile @priority-high
+  @shared @priority-high
   Scenario: A custom model named like a Codex alias stays the model the user picked
     Given the Codex account "Codex Proxy" has the custom model "gpt-5-codex"
     When the user picks "gpt-5-codex" on "Codex Proxy" at high effort and sends a message
@@ -1203,7 +1203,7 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
 
   # Upstream #16546: a thread saved without model options took the project's or Settings'
   # options when reopened, and sent them on an untouched follow-up.
-  @shared @backlog-mobile
+  @shared
   Scenario: A thread saved without model options keeps the model's defaults
     Given "t1" uses "gpt-6" with no options of its own, and Settings default to high effort
     When the user reopens "t1" and sends a follow-up without touching the picker

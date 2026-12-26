@@ -191,10 +191,10 @@ Item {
             verify(warning.visible);
             verify(warning.text.indexOf("its reviews fail") >= 0);
 
-            // Reviewing trusted pull requests here leaves only the untrusted ones failing.
+            // Reviewing trusted pull requests here leaves only those that need a sandbox failing.
             loader.item.set("reviewTrustedOnThisMachine", true);
             verify(warning.visible);
-            verify(warning.text.indexOf("does not trust fail") >= 0);
+            verify(warning.text.indexOf("that need one fail") >= 0);
 
             loader.item.set("provider", "codex");
             verify(!warning.visible);
@@ -213,7 +213,7 @@ Item {
             verify(!find("codeReviewSandboxAgent").visible);
 
             loader.item.set("reviewTrustedOnThisMachine", true);
-            verify(warning.text.indexOf("does not trust run in a sandbox") >= 0);
+            verify(warning.text.indexOf("that need a sandbox fail with") >= 0);
 
             loader.item.set("provider", "opencode");
             verify(!warning.visible);
