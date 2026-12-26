@@ -500,6 +500,14 @@ for line in sys.stdin:
         # FAKE_CODEX_SKILLS_HANG never answers; FAKE_CODEX_SKILLS is the JSON skill list.
         if os.environ.get("FAKE_CODEX_SKILLS_HANG"):
             continue
+        # FAKE_CODEX_SKILLS_HOLD names a folder: each scan leaves a file in "scans" there,
+        # and is answered once a file "answer" is in it.
+        hold = os.environ.get("FAKE_CODEX_SKILLS_HOLD")
+        if hold:
+            os.makedirs(os.path.join(hold, "scans"), exist_ok=True)
+            open(os.path.join(hold, "scans", str(os.getpid())), "w").close()
+            while not os.path.exists(os.path.join(hold, "answer")):
+                time.sleep(0.02)
         skills = json.loads(os.environ.get("FAKE_CODEX_SKILLS") or "null") or [
             {"name": "tidy", "path": "/skills/tidy/SKILL.md", "enabled": True, "description": "Tidy up"}]
         send({"id": mid, "result": {"data": [{"cwd": cwds, "skills": skills} for cwds in params.get("cwds", [])]}})

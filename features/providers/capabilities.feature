@@ -272,7 +272,6 @@ Feature: Provider capabilities
     And the client is not sent the skills of "web"
 
   # Upstream #24899
-  @backlog @mc
   Scenario: Two composers asking for one folder share its scan
     Given a skill scan of folder "api" is still running
     When another client asks for the skills of "api"

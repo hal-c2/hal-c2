@@ -166,6 +166,80 @@ defmodule HalC2.Environment do
     :ok
   end
 
+  # One provider's skills for the folder `cwd` (`HalC2.SkillScans`).
+  defp scan_workspace(id, cwd) do
+    cond do
+      HalC2.Acp.driver(id) == "cursor" ->
+        case HalC2.Acp.CursorSkills.refresh_workspace(id, cwd) do
+          :ok ->
+            :ok
+
+          {:error, detail} ->
+            {:error, refresh_error(id, detail)}
+        end
+
+      HalC2.Acp.driver(id) == "antigravity" ->
+        case HalC2.Acp.Antigravity.refresh_workspace(id, cwd) do
+          :ok ->
+            :ok
+
+          {:error, detail} ->
+            {:error,
+             %{
+               "_tag" => "ProviderSetupError",
+               "instanceId" => id,
+               "operation" => "refresh",
+               "detail" => "Could not read Antigravity workspace skills.",
+               "message" => "Could not read Antigravity workspace skills.",
+               "cause" => detail
+             }}
+        end
+
+      id in HalC2.Claude.Provider.instances() ->
+        HalC2.Claude.Provider.refresh_workspace(id, cwd)
+
+      HalC2.Acp.driver(id) == "pi" ->
+        case HalC2.Pi.refresh_workspace(id, cwd) do
+          :ok ->
+            :ok
+
+          {:error, detail} ->
+            {:error, refresh_error(id, detail)}
+        end
+
+      HalC2.Acp.driver(id) == "opencode" ->
+        case HalC2.Acp.OpenCodeWorkspace.refresh(id, cwd) do
+          :ok ->
+            :ok
+
+          {:error, detail} ->
+            {:error, refresh_error(id, detail)}
+        end
+
+      HalC2.Settings.known_instance?(id, "codex") ->
+        case HalC2.Codex.Provider.refresh_workspace(id, cwd) do
+          :ok ->
+            :ok
+
+          {:error, detail} ->
+            {:error, refresh_error(id, detail)}
+        end
+
+      true ->
+        :ok
+    end
+  end
+
+  defp refresh_error(id, detail) do
+    %{
+      "_tag" => "ProviderSetupError",
+      "instanceId" => id,
+      "operation" => "refresh",
+      "detail" => detail,
+      "message" => detail
+    }
+  end
+
   defp refresh(input) do
     case input do
       # Antigravity's and Claude's skills come from the workspace's folders
@@ -174,93 +248,9 @@ defmodule HalC2.Environment do
       # Pi's from a Pi session there (`HalC2.Pi.refresh_workspace/2`), and OpenCode's
       # from one of its own (`HalC2.Acp.OpenCodeWorkspace.refresh/2`).
       %{"cwd" => cwd, "instanceId" => id} when is_binary(cwd) and is_binary(id) ->
-        cond do
-          HalC2.Acp.driver(id) == "cursor" ->
-            case HalC2.Acp.CursorSkills.refresh_workspace(id, cwd) do
-              :ok ->
-                :ok
-
-              {:error, detail} ->
-                {:error,
-                 %{
-                   "_tag" => "ProviderSetupError",
-                   "instanceId" => id,
-                   "operation" => "refresh",
-                   "detail" => detail,
-                   "message" => detail
-                 }}
-            end
-
-          HalC2.Acp.driver(id) == "antigravity" ->
-            case HalC2.Acp.Antigravity.refresh_workspace(id, cwd) do
-              :ok ->
-                :ok
-
-              {:error, detail} ->
-                {:error,
-                 %{
-                   "_tag" => "ProviderSetupError",
-                   "instanceId" => id,
-                   "operation" => "refresh",
-                   "detail" => "Could not read Antigravity workspace skills.",
-                   "message" => "Could not read Antigravity workspace skills.",
-                   "cause" => detail
-                 }}
-            end
-
-          id in HalC2.Claude.Provider.instances() ->
-            HalC2.Claude.Provider.refresh_workspace(id, cwd)
-
-          HalC2.Acp.driver(id) == "pi" ->
-            case HalC2.Pi.refresh_workspace(id, cwd) do
-              :ok ->
-                :ok
-
-              {:error, detail} ->
-                {:error,
-                 %{
-                   "_tag" => "ProviderSetupError",
-                   "instanceId" => id,
-                   "operation" => "refresh",
-                   "detail" => detail,
-                   "message" => detail
-                 }}
-            end
-
-          HalC2.Acp.driver(id) == "opencode" ->
-            case HalC2.Acp.OpenCodeWorkspace.refresh(id, cwd) do
-              :ok ->
-                :ok
-
-              {:error, detail} ->
-                {:error,
-                 %{
-                   "_tag" => "ProviderSetupError",
-                   "instanceId" => id,
-                   "operation" => "refresh",
-                   "detail" => detail,
-                   "message" => detail
-                 }}
-            end
-
-          HalC2.Settings.known_instance?(id, "codex") ->
-            case HalC2.Codex.Provider.refresh_workspace(id, cwd) do
-              :ok ->
-                :ok
-
-              {:error, detail} ->
-                {:error,
-                 %{
-                   "_tag" => "ProviderSetupError",
-                   "instanceId" => id,
-                   "operation" => "refresh",
-                   "detail" => detail,
-                   "message" => detail
-                 }}
-            end
-
-          true ->
-            :ok
+        case HalC2.SkillScans.run({id, cwd}, fn -> scan_workspace(id, cwd) end) do
+          {:stopped, detail} -> {:error, refresh_error(id, detail)}
+          result -> result
         end
 
       %{"cwd" => cwd} when is_binary(cwd) ->

@@ -8,6 +8,7 @@ defmodule HalC2.Steps.Providers.Capabilities do
   import ExUnit.Assertions
 
   alias HalC2.StreamState
+  alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
   @thread "Work"
@@ -524,4 +525,62 @@ defmodule HalC2.Steps.Providers.Capabilities do
     assert message =~ "the account service is down"
     context
   end
+
+  # The first client's scan is held in the fake Codex until the second has asked.
+  step "a skill scan of folder {string} is still running", %{args: [folder]} = context do
+    context = context |> World.fake_providers() |> World.create_project(folder)
+    Mc.ensure(HalC2.SkillScans)
+    hold = Path.join(context.mc.home, "skill-scan")
+    File.mkdir_p!(hold)
+    World.put_env("FAKE_CODEX_SKILLS_HOLD", hold)
+    input = %{"instanceId" => "codex", "cwd" => World.project(context, folder).root}
+
+    first =
+      context.mc
+      |> Mc.connect()
+      |> Mc.rpc(context.mc.environment, 1, "server.refreshProviders", input)
+
+    HalC2.Test.StateWait.until(HalC2.SkillScans, &(map_size(&1) == 1), 10_000)
+    Map.merge(context, %{scan_input: input, scan_hold: hold, first_composer: first})
+  end
+
+  step "another client asks for the skills of {string}", context do
+    second =
+      context.mc
+      |> Mc.connect()
+      |> Mc.rpc(context.mc.environment, 2, "server.refreshProviders", context.scan_input)
+
+    # It has joined once the server holds two callers of the one scan.
+    HalC2.Test.StateWait.until(
+      HalC2.SkillScans,
+      &match?([%{waiters: [_, _]}], Map.values(&1)),
+      10_000
+    )
+
+    Map.put(context, :second_composer, second)
+  end
+
+  step "it receives the result of the running scan, not an empty list", context do
+    # The client that started the scan goes before it has answered.
+    Mint.HTTP.close(context.first_composer.conn)
+    File.write!(Path.join(context.scan_hold, "answer"), "")
+
+    {frame, client} = Mc.await(context.second_composer, Mc.reply?(2))
+    assert %{"t" => "rpc.result", "result" => %{"providers" => providers}} = frame
+    codex = Enum.find(providers, &(&1["instanceId"] == "codex"))
+
+    assert [snapshot] =
+             Enum.filter(codex["workspaceSnapshots"], &(&1["cwd"] == context.scan_input["cwd"]))
+
+    assert Enum.map(snapshot["skills"], & &1["name"]) == ["tidy"]
+    Map.put(context, :second_composer, client)
+  end
+
+  step "the scan finishes even if the client that started it disconnects", context do
+    assert [_one] = scans(context.scan_hold)
+    assert :sys.get_state(HalC2.SkillScans) == %{}
+    context
+  end
+
+  defp scans(hold), do: Path.wildcard(Path.join(hold, "scans/*"))
 end
