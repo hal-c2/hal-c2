@@ -8,7 +8,8 @@ defmodule HalC2.OpencodeSteerPropTest do
   or failing it, as the steer lands (so OpenCode answers the steer in a loop of its own);
   steer the running turn, with a message whose own loop answers, fails, or keeps working
   until the next steer joins, ends or fails it; interrupt it; rename the thread; send a
-  message and stop it while its session opens, which never reaches OpenCode (#1737);
+  message and stop it while its session opens, which never reaches OpenCode (#1737) and
+  goes along ahead of the next message (hal-c2#4060, `HalC2.HandoffDeltaPropTest`);
   send a message whose turn ignores the stop, so the stop is marked unanswered with the
   turn still running, and finish that turn later on its own, which still ends it
   interrupted and shows its late answer (upstream #34840); stop such a turn just before
@@ -787,7 +788,7 @@ defmodule HalC2.OpencodeSteerPropTest do
         for(
           m <- state |> StreamState.list("message") |> Enum.sort_by(& &1["createdAt"]),
           m["role"] == "assistant" and String.starts_with?(m["text"] || "", ["steered:", "late:"]),
-          do: String.trim_trailing(m["text"])
+          do: m["text"] |> String.trim_trailing() |> own_answer()
         ),
       title: session_title(state),
       turns: native_turns(state),
@@ -810,7 +811,7 @@ defmodule HalC2.OpencodeSteerPropTest do
           %{"info" => %{"id" => id, "role" => "user"}, "parts" => [%{"text" => text} | _]} <-
             session |> File.read!() |> JSON.decode!(),
           into: %{},
-          do: {id, text}
+          do: {id, own_text(text)}
 
     named =
       for turn <- StreamState.list(state, "provider-turn"),
@@ -823,6 +824,14 @@ defmodule HalC2.OpencodeSteerPropTest do
         (named[run["rootNodeId"]] || "") =~ ~r/^wait #{msg}\b/,
         do: msg
   end
+
+  # What the user wrote of a prompt: a message OpenCode was never prompted with goes along
+  # ahead of the next one (hal-c2#4060, `HalC2.Orchestration.Handoff.prompt/2`).
+  defp own_text(prompt), do: prompt |> String.split("\n\n") |> List.last()
+
+  # A late answer repeats the whole prompt.
+  defp own_answer("late: " <> prompt), do: "late: " <> own_text(prompt)
+  defp own_answer(answer), do: answer
 
   # The title the fake OpenCode keeps for the thread's session, nil before it has one.
   defp session_title(state) do

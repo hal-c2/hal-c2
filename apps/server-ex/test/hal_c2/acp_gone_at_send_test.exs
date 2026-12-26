@@ -92,9 +92,14 @@ defmodule HalC2.Acp.GoneAtSendTest do
     {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => thread})
     release.(conn)
 
-    assert [_, %{"status" => "interrupted"}] = Acp.await_runs(thread, 2)
+    assert [_, %{"status" => "interrupted", "unsent" => true}] = Acp.await_runs(thread, 2)
     assert [_] = prompts(ctx, "acme")
     assert [_] = prompted(ctx, "acme")
+
+    # The next run brings the message nobody read (hal-c2#4060).
+    Acp.follow_up(ctx, "Work", "which model")
+    assert [_, _, %{"status" => "completed"}] = Acp.await_runs(thread, 3)
+    assert words(List.last(prompts(ctx, "acme"))) =~ "User: never sent"
   end
 
   test "a stop pressed as an agent started for the turn ends stops it", %{ctx: ctx} do
@@ -118,8 +123,9 @@ defmodule HalC2.Acp.GoneAtSendTest do
     Task.await(stopping, 10_000)
 
     # The agent had the prompt, so no other gets it.
-    assert [%{"status" => status}] = Acp.await_runs(thread, 1)
+    assert [%{"status" => status} = run] = Acp.await_runs(thread, 1)
     assert status in ~w(interrupted failed)
+    refute run["unsent"]
     assert [_] = prompts(ctx, "acme")
   end
 
