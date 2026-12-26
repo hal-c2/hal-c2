@@ -6,6 +6,12 @@ defmodule HalC2.ProviderHandoffProofTest do
   # No run here is a `/clear` or is rewound: where a rewind past a `/clear` leaves each
   # provider's place is decided inside the stream, from what it recorded, and
   # prop/hal_c2/handoff_legacy_prop_test.exs checks it.
+  # Codex may take a handoff in a call of its own ahead of the message. That is one prompt
+  # here: whatever fails between the two, the conversation is left as one whose prompt was
+  # lost, and a `/goal` that opened a conversation for a lost one carries none of the
+  # thread. prop/hal_c2/codex_history_prop_test.exs checks both. Two Claude accounts on one
+  # home share a conversation, not only a runtime; plan/6 decides that inside the stream,
+  # and prop/hal_c2/handoff_delta_prop_test.exs checks it.
   #
   # Each part of the design is a switch in the model, and turning one off finds the
   # flaw it closes (the searches take about a second each):

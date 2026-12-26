@@ -4718,7 +4718,8 @@ defmodule HalC2.Codex.ThreadRuntime do
               "nativeThreadRef" => Entities.provider_ref(state.native_thread_id),
               "updatedAt" => at
             })
-            |> took(turn))
+            |> took(turn)
+            |> Map.merge(owed_thread(state, ids)))
         ),
         Orchestration.upsert(
           stream,
@@ -4739,6 +4740,14 @@ defmodule HalC2.Codex.ThreadRuntime do
         {:ended, %{state | turn: nil}}
     end
   end
+
+  # A run that opened a native thread for one Codex lost handed it nothing. The mark any
+  # handoff leaves until it is known to have arrived (`Handoff.plan/6`) has the next run
+  # hand over the whole thread, also when this runtime is no longer there to say so.
+  defp owed_thread(%{fresh_start: true}, ids),
+    do: %{"unconfirmedRunId" => ids.run, "unconfirmedSince" => 0}
+
+  defp owed_thread(_state, _ids), do: %{}
 
   defp goal_command_done(state, turn, reply) do
     case goal_run_started(state, turn) do

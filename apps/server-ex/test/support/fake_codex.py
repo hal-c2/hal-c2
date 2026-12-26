@@ -157,6 +157,11 @@ send_lock = threading.Lock()
 # The turns turn/interrupt stopped, which an "answer from gate" turn no longer answers.
 interrupted_turns = set()
 
+def report_usage(ctx, tokens):
+    usage = {"last": {"totalTokens": tokens, "inputTokens": tokens}, "modelContextWindow": 200000}
+    send({"method": "thread/tokenUsage/updated", "params": {**ctx, "tokenUsage": usage}})
+
+
 def refusal(name):
     """The text of the file the variable `name` names, or None while it is unset or absent."""
     path = os.environ.get(name)
@@ -623,6 +628,9 @@ for line in sys.stdin:
         send({"id": mid, "result": {"turn": {"id": turn_id, "status": "inProgress"}}})
         ctx = {"threadId": thread_id, "turnId": turn_id}
         send({"method": "turn/started", "params": {**ctx, "turn": {"id": turn_id, "status": "inProgress"}}})
+        # With FAKE_CODEX_REPORT_USAGE set, every turn reports that many tokens in the context.
+        if os.environ.get("FAKE_CODEX_REPORT_USAGE"):
+            report_usage(ctx, int(os.environ["FAKE_CODEX_REPORT_USAGE"]))
         # "overloaded" ends the turn failed as Codex does when its servers are overloaded,
         # and so do the MC's retries of it (turns with no input). A retry of a turn that
         # was not "overloaded" waits as "wait" does; one carrying a steer plays that.
@@ -758,7 +766,7 @@ for line in sys.stdin:
         # "... report usage N" reports N tokens in the context, as Codex does on the thread.
         reported = re.search(r"report usage (\d+)", text)
         if reported:
-            send({"method": "thread/tokenUsage/updated", "params": {**ctx, "tokenUsage": {"last": {"totalTokens": int(reported.group(1)), "inputTokens": int(reported.group(1))}, "modelContextWindow": 200000}}})
+            report_usage(ctx, int(reported.group(1)))
         # "edit NAME" reports a change to NAME (a fileChange item) before the usual answer.
         if text.startswith("edit "):
             name = text.split()[1]

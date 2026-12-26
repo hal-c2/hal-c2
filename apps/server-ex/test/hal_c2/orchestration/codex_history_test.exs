@@ -179,6 +179,27 @@ defmodule HalC2.Orchestration.CodexHistoryTest do
     assert held(context, id) == [:history, "two"]
   end
 
+  test "one Codex lost before a command that sends it nothing is still owed the whole thread",
+       context do
+    id = thread(context, @codex, [])
+    assert run(id, "one") == "completed"
+    stop_supervised!(HalC2.Codex.Supervisor)
+    start_supervised!({DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one})
+    for rollout <- rollouts(context, "*"), do: File.rm!(rollout)
+
+    assert run(id, "/goal") == "completed"
+    # Codex's runtime goes as another agent takes over.
+    assert run(id, "repeat elsewhere", @claude) == "completed"
+    assert run(id, "two", @codex) == "completed"
+
+    assert [%{"items" => [%{"content" => [%{"text" => given}]}]}] =
+             asked(context, "thread/inject_items")
+
+    assert given =~ "User: one\n"
+    assert given =~ "User: repeat elsewhere\n"
+    assert held(context, id) == [:history, "two"]
+  end
+
   describe "a fork" do
     test "of another agent's thread has the source's conversation as history", context do
       source = thread(context, @claude, [])
