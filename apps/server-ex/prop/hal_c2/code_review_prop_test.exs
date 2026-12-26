@@ -1730,7 +1730,11 @@ defmodule HalC2.CodeReviewPropTest do
   defp step(m, {:call, _, :codex, [on]}), do: {%{m | codex: on}, :ok}
 
   # A key lets the held reviews go. One taken away shows when a run next asks for it.
-  defp step(m, {:call, _, :key, [true]}), do: {pump(%{m | key: true, holding: false}), nil}
+  defp step(m, {:call, _, :key, [true]}) do
+    m = %{m | key: true, holding: false}
+    {if(m.enabled, do: pump(m), else: m), nil}
+  end
+
   defp step(m, {:call, _, :key, [false]}), do: {%{m | key: false}, nil}
 
   defp step(m, {:call, _, :gate, [:closed]}), do: {%{m | gate: :closed}, :ok}
