@@ -93,6 +93,44 @@ defmodule HalC2.UpgradeTest do
     refute reason =~ "allowDowngrade"
   end
 
+  # Whatever the bundle would do, refused before any of it is copied and, from a bundle
+  # on this machine, before a member is asked.
+  test "a version that cannot open this MC's store is not installed", %{tmp_dir: dir} do
+    root = Path.join(dir, "release")
+    release_fixture(root, "1.2.0")
+    File.write!(Path.join([root, "releases", "start_erl.data"]), "16.0 1.2.0\n")
+    System.put_env("RELEASE_ROOT", root)
+    :persistent_term.put({Upgrade, :version}, "1.2.0")
+
+    on_exit(fn ->
+      System.delete_env("RELEASE_ROOT")
+      :persistent_term.erase({Upgrade, :version})
+    end)
+
+    start_supervised!({HalC2.Store, path: HalC2.Store.home_path()})
+    start_supervised!(Upgrade)
+    :ok = HalC2.Store.put_meta("schema_version", "2")
+
+    for {version, says} <- [{"1.3.0", %{"storeSchema" => 1}}, {"1.3.1", %{}}] do
+      manifest = @manifest |> Map.merge(says) |> Map.put("version", version)
+      archive = tarball(dir, version, manifest)
+
+      assert {:error, %{"reason" => reason}} = Upgrade.update_from(archive, version)
+      assert reason =~ "store schema version 2"
+      assert reason =~ "#{version} reads up to version 1"
+      assert {:error, %{"reason" => ^reason}} = Upgrade.update(%{"targetVersion" => version})
+      refute File.exists?(Path.join([root, "releases", version]))
+      assert File.read!(Path.join([root, "releases", "start_erl.data"])) == "16.0 1.2.0\n"
+    end
+
+    # One that reads it is refused for another reason, or not at all.
+    archive =
+      tarball(dir, "1.3.2", Map.merge(@manifest, %{"version" => "1.3.2", "storeSchema" => 2}))
+
+    assert {:error, %{"reason" => reason}} = Upgrade.update_from(archive, "1.3.2")
+    refute reason =~ "store schema"
+  end
+
   test "an MC run from a checkout does not install versions" do
     start_supervised!(Upgrade)
 
@@ -536,7 +574,8 @@ defmodule HalC2.UpgradeTest do
     bundle = Path.join(dir, "bundle")
 
     running =
-      Map.put(@manifest, "version", "1.0.0") |> put_in(["applications", "hal_c2"], "1.0.0")
+      Map.merge(@manifest, %{"version" => "1.0.0", "storeSchema" => 2})
+      |> put_in(["applications", "hal_c2"], "1.0.0")
 
     # Built elsewhere: none of its runtime, platform or dependencies is taken.
     target =
@@ -640,7 +679,10 @@ defmodule HalC2.UpgradeTest do
              "erts" => "17.0.5",
              "platform" => "darwin-arm64",
              "applications" => %{"hal_c2" => "2.0.0", "kernel" => "11.0.3", "exqlite" => "0.41.0"}
-           } = JSON.decode!(File.read!(Path.join(new_rel, "upgrade.json")))
+           } = manifest = JSON.decode!(File.read!(Path.join(new_rel, "upgrade.json")))
+
+    # The bundle names no store schema, so the running code's says nothing about it.
+    refute Map.has_key?(manifest, "storeSchema")
   end
 
   test "the installed MC's record is found under a named root, and named when absent",
