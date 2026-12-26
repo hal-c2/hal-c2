@@ -3383,18 +3383,21 @@ defmodule HalC2.Orchestration do
     with cwd when is_binary(cwd) <- strategy["worktreePath"] || project_root(input["projectId"]),
          url when is_binary(url) <-
            HalC2.PullRequests.Checkout.started_for(cwd, branch, thread_id),
-         %{} = parsed <- HalC2.Projection.PullRequests.parse_change_request_url(url) do
-      dispatch(%{
-        "type" => "thread.pull-request.link",
-        "commandId" => "pull-request-checkout:#{thread_id}",
-        "threadId" => thread_id,
-        "host" => parsed.host,
-        "authority" => parsed[:authority],
-        "repository" => parsed.repository,
-        "number" => parsed.number,
-        "url" => url,
-        "source" => "manual"
-      })
+         %{} = parsed <- HalC2.Projection.PullRequests.parse_change_request_url(url),
+         {:error, reason} <-
+           dispatch(%{
+             "type" => "thread.pull-request.link",
+             "commandId" => "pull-request-checkout:#{thread_id}",
+             "threadId" => thread_id,
+             "host" => parsed.host,
+             "authority" => parsed[:authority],
+             "repository" => parsed.repository,
+             "number" => parsed.number,
+             "url" => url,
+             "source" => "manual"
+           }) do
+      require Logger
+      Logger.warning("could not link #{url} to #{thread_id}: #{inspect(reason)}")
     end
   end
 
