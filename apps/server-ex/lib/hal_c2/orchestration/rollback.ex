@@ -353,7 +353,7 @@ defmodule HalC2.Orchestration.Rollback do
   defp undo(_plan, nil), do: ""
 
   defp undo(plan, %{ref: ref}) do
-    case HalC2.Checkpoint.restore(plan.cwd, ref) do
+    case HalC2.Checkpoint.restore_over(plan.cwd, ref, plan.checkpoint["ref"]) do
       :ok ->
         HalC2.Checkpoint.delete_ref(plan.cwd, ref)
         ""

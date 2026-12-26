@@ -88,6 +88,11 @@ defmodule HalC2.CheckpointPropTest do
   # restore is refused then and changes nothing. One to a checkpoint taken with the
   # repository there never is, as a failed rewind puts back the user's files so, whatever
   # HEAD and the index have at its path.
+  #
+  # A bare repository is plain files to git, so a clean would take it too: one new since the
+  # first checkpoint, one that a `.gitignore` of the second hides until that is gone, and
+  # what was committed since in one the first has. One that only the first has makes way
+  # again when the second is put back over it.
   @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
   property "restoring a checkpoint never removes a repository inside the workspace",
     numtests: HalC2.Prop.numtests(25) do
@@ -96,7 +101,7 @@ defmodule HalC2.CheckpointPropTest do
                snapshot(),
                snapshot(),
                oneof(["vendor/lib" | @nests]),
-               oneof([:born, :unborn, :ignored, :bare]),
+               oneof([:born, :unborn, :ignored, :bare, :bare_hidden, :bare_since, :bare_first]),
                boolean(),
                boolean()
              ] do
@@ -1142,8 +1147,11 @@ defmodule HalC2.CheckpointPropTest do
       git!(dir, ~w(add README.md))
       git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
 
-      write_snapshot(dir, first)
       way = Enum.find(@paths, &(nest == &1 or String.starts_with?(nest, &1 <> "/")))
+      in_first = kind in [:bare_since, :bare_first]
+      first = if in_first, do: Map.delete(first, way), else: first
+      write_snapshot(dir, first)
+      if in_first, do: nest!(dir, nest, :bare)
       in_the_way = Map.has_key?(first, way)
 
       if in_the_way and linked do
@@ -1159,10 +1167,7 @@ defmodule HalC2.CheckpointPropTest do
 
       :ok = Checkpoint.capture(dir, "refs/hal-c2/test/nested-first")
 
-      if way, do: File.rm(Path.join(dir, way))
-      second = Map.delete(second, way)
-      write_snapshot(dir, second)
-      own = nest!(dir, nest, kind)
+      {second, own} = nested_second(dir, second, nest, way, kind)
       :ok = Checkpoint.capture(dir, "refs/hal-c2/test/nested-second")
 
       restored = Checkpoint.restore(dir, "refs/hal-c2/test/nested-first")
@@ -1172,15 +1177,37 @@ defmodule HalC2.CheckpointPropTest do
           do: match?({:error, _}, restored) and around(dir, nest) == second,
           else: restored == :ok and around(dir, nest) == first
 
-      # Git cleans a bare repository away as plain files, which the second checkpoint has.
-      first_kept = own.() or (kind == :bare and not in_the_way)
-      :ok = Checkpoint.restore(dir, "refs/hal-c2/test/nested-second")
+      first_kept = if kind == :bare_first, do: not own.(), else: own.()
+
+      :ok =
+        Checkpoint.restore_over(
+          dir,
+          "refs/hal-c2/test/nested-second",
+          "refs/hal-c2/test/nested-first"
+        )
+
       second_back = around(dir, nest) == second
 
       first_back and first_kept and second_back and own.()
     after
       File.rm_rf!(dir)
     end
+  end
+
+  # The second workspace: its files, and whether the repository at `nest` is as it was then
+  # (`:bare_first`: gone).
+  defp nested_second(dir, second, nest, _way, :bare_first) do
+    File.rm_rf!(Path.join(dir, nest |> Path.split() |> hd()))
+    write_snapshot(dir, second)
+    {second, fn -> not File.exists?(Path.join([dir, nest, "HEAD"])) end}
+  end
+
+  defp nested_second(dir, second, nest, way, kind) do
+    if way && kind != :bare_since, do: File.rm(Path.join(dir, way))
+    second = Map.delete(second, way)
+    write_snapshot(dir, second)
+    if kind == :bare_hidden, do: File.write!(Path.join(dir, ".gitignore"), "/#{nest}/\n")
+    {second, nest!(dir, nest, kind)}
   end
 
   # The workspace's files, less those of the repository at `nest` in it.
@@ -1194,9 +1221,10 @@ defmodule HalC2.CheckpointPropTest do
   defp nest!(dir, name, kind) do
     nest = Path.join(dir, name)
     File.mkdir_p!(nest)
-    git!(nest, ~w(init -q -b main) ++ if(kind == :bare, do: ["--bare"], else: []))
+    bare = kind not in [:born, :unborn, :ignored]
+    git!(nest, ~w(init -q -b main) ++ if(bare, do: ["--bare"], else: []))
     if kind == :ignored, do: File.write!(Path.join(dir, ".git/info/exclude"), "/#{name}/\n")
-    file = if kind == :bare, do: "description", else: "lib.txt"
+    file = if bare, do: "description", else: "lib.txt"
     File.write!(Path.join(nest, file), "lib\n")
 
     if kind in [:born, :ignored] do
@@ -1204,8 +1232,24 @@ defmodule HalC2.CheckpointPropTest do
       git!(nest, ~w(-c user.name=t -c user.email=t@t commit -q -m own))
     end
 
-    head = Path.join(nest, if(kind == :bare, do: "HEAD", else: ".git/HEAD"))
-    fn -> File.exists?(head) and File.read(Path.join(nest, file)) == {:ok, "lib\n"} end
+    head = Path.join(nest, if(bare, do: "HEAD", else: ".git/HEAD"))
+    commits = if bare, do: [bare_commit!(nest, kind)], else: []
+
+    fn ->
+      File.exists?(head) and File.read(Path.join(nest, file)) == {:ok, "lib\n"} and
+        Enum.all?(commits, &File.exists?/1)
+    end
+  end
+
+  # A commit in the bare repository at `nest`; the file it is in.
+  defp bare_commit!(nest, message) do
+    # Git knows the empty tree without storing it.
+    tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    identity = ~w(--git-dir=. -c user.name=t -c user.email=t@t)
+    id = String.trim(git!(nest, identity ++ ["commit-tree", "-m", "#{message}", tree]))
+    git!(nest, ["--git-dir=.", "update-ref", "HEAD", id])
+    {folder, name} = String.split_at(id, 2)
+    Path.join([nest, "objects", folder, name])
   end
 
   # The same law with a populated git submodule at `vendor/lib` (upstream #30829):

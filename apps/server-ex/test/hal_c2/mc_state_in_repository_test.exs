@@ -807,6 +807,13 @@ defmodule HalC2.McStateInRepositoryTest do
 
       on_exit(fn -> File.rm_rf!(outside) end)
       plain = other_home!(outside, "mc-home")
+
+      {around, status} =
+        System.cmd("git", ~w(rev-parse --show-toplevel), cd: outside, stderr_to_stdout: true)
+
+      assert status != 0,
+             "this test needs a TMPDIR outside every repository: #{outside} is in #{around}"
+
       refute Workspace.mc_protected?(plain)
       refute Workspace.mc_protected?(Path.join(plain, "settings.json"))
       refute Workspace.mc_protected_check([plain]).(plain)

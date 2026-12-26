@@ -1403,7 +1403,7 @@ defmodule HalC2.ThreadArchive do
          {:ok, %{"worktree" => %{"path" => path}}} <-
            HalC2.Vcs.create_worktree(%{"cwd" => root, "refName" => branch}) do
       if ref = last_checkpoint(archive) do
-        Checkpoint.restore(path, ref)
+        Checkpoint.restore_over(path, ref, "HEAD")
         {path, left_out_notes(meta, path, Checkpoint.left_out(path, ref))}
       else
         {path, []}

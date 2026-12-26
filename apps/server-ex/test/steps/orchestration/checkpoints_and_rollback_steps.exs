@@ -2491,6 +2491,18 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     context
   end
 
+  step "a bare git repository was made in the worktree of {string} after run 2",
+       %{args: [thread]} = context do
+    cwd = cwd(context, thread)
+    World.git!(cwd, ~w(clone -q --bare . store.git))
+    Map.put(context, :bare, files(Path.join(cwd, "store.git")))
+  end
+
+  step "the bare repository is as it was", context do
+    assert files(Path.join(cwd(context, context.run_title), "store.git")) == context.bare
+    context
+  end
+
   # --- files that cannot be saved first ---------------------------------------------------
 
   # More untracked repositories with no commit than a capture looks through, so git

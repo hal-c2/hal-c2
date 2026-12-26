@@ -33,6 +33,8 @@ defmodule HalC2.Checkpoint do
   # capture fails instead of spending unbounded work on probing.
   @recovery_max_candidates 64
   @recovery_timeout_ms 5_000
+  # The private index of a git that is to read none: git takes a missing one as empty.
+  @no_index "hal-c2-no-index"
   # The names of a workspace's untracked or tracked files; cut short they would read
   # as files that are not there.
   @listing_max_bytes 512 * 1024 * 1024
@@ -479,16 +481,25 @@ defmodule HalC2.Checkpoint do
   git runs past a checkout's limit is (an error naming the git).
 
   What the checkpoint left out, and what one taken now would leave out, stays as it is
-  (`HalC2.Checkpoint.LeftOut`); `restore_keeping/2` says what that was.
+  (`HalC2.Checkpoint.LeftOut`); `restore_keeping/2` says what that was. So does a git
+  repository the checkpoint does not have; one in the way of its files refuses the restore.
   """
   def restore(cwd, ref), do: with({:ok, _kept} <- restore_keeping(cwd, ref), do: :ok)
 
+  @doc """
+  `restore/2` in a checkout whose files were just written from the commit `over` (a rewind
+  undone, a new worktree): a git folder with no file but those of `over` is one that write
+  made, and gives way as other files do.
+  """
+  def restore_over(cwd, ref, over),
+    do: with({:ok, _kept} <- restore_keeping(cwd, ref, [], over), do: :ok)
+
   @doc "`restore/2`, answering `{:ok, entries}`: what it left as it was (`HalC2.Checkpoint.LeftOut`)."
-  def restore_keeping(cwd, ref), do: restore_keeping(cwd, ref, [])
+  def restore_keeping(cwd, ref), do: restore_keeping(cwd, ref, [], nil)
 
   # `left` is what the checkpoint of the repository around this one says was left out here.
-  defp restore_keeping(cwd, ref, left) do
-    with {:ok, restored} <- bounded(:worktree, fn -> restore_ref(cwd, ref, left) end),
+  defp restore_keeping(cwd, ref, left, over) do
+    with {:ok, restored} <- bounded(:worktree, fn -> restore_ref(cwd, ref, left, over) end),
          do: restored
   end
 
@@ -500,7 +511,7 @@ defmodule HalC2.Checkpoint do
   def restorable(cwd, ref) do
     checked = fn ->
       ref = resolved(cwd, ref)
-      with {:ok, commit, _, _} <- start(cwd, ref), do: nothing_lost(cwd, commit, ref, cwd)
+      with {:ok, commit, _, _} <- start(cwd, ref), do: nothing_lost(cwd, commit, ref, nil, cwd)
     end
 
     with {:ok, found} <- bounded(:worktree, checked), do: found
@@ -525,7 +536,7 @@ defmodule HalC2.Checkpoint do
          do: {:ok, out |> String.trim_trailing("\n") |> String.split("\n#{between}\n")}
   end
 
-  defp restore_ref(cwd, ref, left) do
+  defp restore_ref(cwd, ref, left, over) do
     ref = resolved(cwd, ref)
 
     with {:ok, commit, real, objects} <- start(cwd, ref) do
@@ -541,7 +552,7 @@ defmodule HalC2.Checkpoint do
           fn ->
             with :ok <- copy_index(real, index) do
               opts = [env: [{"GIT_INDEX_FILE", index}], stop_children: {__MODULE__, index}]
-              restore_through(cwd, commit, ref, left ++ left_out_of(cwd, commit), opts)
+              restore_through(cwd, commit, ref, left ++ left_out_of(cwd, commit), over, opts)
             end
           end,
           guard
@@ -554,14 +565,18 @@ defmodule HalC2.Checkpoint do
   # the user's sparse and skip-worktree flags, so a sparse checkout's exclusions
   # stay out of the worktree; a repository with no commit or index yet starts
   # from an empty one. Each populated submodule the capture took (its own `ref`)
-  # is put back the same way. `left` is what the checkpoint left out.
-  defp restore_through(cwd, commit, ref, left, opts) do
-    with :ok <- nothing_lost(cwd, commit, ref, cwd),
+  # is put back the same way. `left` is what the checkpoint left out, `over` what
+  # `restore_over/3` says.
+  defp restore_through(cwd, commit, ref, left, over, opts) do
+    with :ok <- nothing_lost(cwd, commit, ref, over, cwd),
          {:ok, top, prefix} <- place(cwd),
          {:ok, untracked} <- untracked(cwd, opts, with_head(cwd)),
          left_now = LeftOut.present(left, top),
          found = LeftOut.find(top, prefix, untracked),
-         {:ok, kept} <- kept(cwd, commit, left_now, found, opts),
+         written = written(cwd, over),
+         # Found before the restore too, which may take away the files that tell one.
+         stay = left_now ++ git_folders(top, prefix, untracked, written),
+         {:ok, kept} <- kept(cwd, commit, stay, found, opts),
          {:ok, tracked} <-
            git(
              cwd,
@@ -572,10 +587,10 @@ defmodule HalC2.Checkpoint do
          # An empty index and checkpoint have nothing for the pathspec to match.
          {:ok, _} <-
            if(tracked == "", do: {:ok, ""}, else: restore_tracked(cwd, commit, kept, opts)),
-         {:ok, below} <- restore_submodules(cwd, commit, ref, left),
+         {:ok, below} <- restore_submodules(cwd, commit, ref, left, over),
          # Restoring away the last tracked file can remove a nested workspace directory.
          :ok <- File.mkdir_p(cwd),
-         :ok <- clean(cwd, top, prefix, left_now, opts),
+         :ok <- clean(cwd, top, prefix, stay, written, opts),
          # Cleaning an emptied workspace can take the folder itself with it.
          :ok <- File.mkdir_p(cwd) do
       {:ok, Enum.uniq_by(left_now ++ found ++ below, &elem(&1, 1)) |> Enum.sort_by(&elem(&1, 1))}
@@ -585,7 +600,7 @@ defmodule HalC2.Checkpoint do
   # The pathspecs keeping git from the files a restore must not touch (`LeftOut`). Of
   # those the checkpoint or the user's repository tracks: the ones in the way of an
   # untracked file or cache no checkpoint would hold (`found`), the untracked ones in such
-  # a cache, and the ones the checkpoint left out (`left`) that were tracked since.
+  # a cache, and the ones tracked since in what the checkpoint left out or lacks (`left`).
   defp kept(_cwd, _commit, [], [], _opts), do: {:ok, []}
 
   defp kept(cwd, commit, left, found, opts) do
@@ -644,13 +659,13 @@ defmodule HalC2.Checkpoint do
   # submodule restored with it (`restore_submodules/3`): all of it is asked before the first
   # file is written, as a submodule refused later would leave half a restore. The error
   # names a repository from `workspace`.
-  defp nothing_lost(cwd, commit, ref, workspace) do
+  defp nothing_lost(cwd, commit, ref, over, workspace) do
     with :ok <- mc_kept(cwd, commit),
-         :ok <- repositories_kept(cwd, commit, workspace),
+         :ok <- repositories_kept(cwd, commit, written(cwd, over), workspace),
          {:ok, subs} <- recorded_submodules(cwd, [commit]) do
       Enum.find_value(subs, :ok, fn {_name, sub} ->
         found = existing(sub, ref)
-        kept = if found, do: nothing_lost(sub, found, ref, workspace), else: :ok
+        kept = if found, do: nothing_lost(sub, found, ref, over, workspace), else: :ok
         if kept != :ok, do: kept
       end)
     end
@@ -659,17 +674,26 @@ defmodule HalC2.Checkpoint do
   # A checkpoint with a file or link where a folder with a git repository in it now is: git
   # would remove the folder, ignored or not, to write that. `git ls-files --killed` misses a
   # repository the index links to and one deeper in the folder, so each file is looked at.
-  defp repositories_kept(cwd, commit, workspace) do
+  defp repositories_kept(cwd, commit, written, workspace) do
     with {:ok, out} <- whole(cwd, ["ls-tree", "-r", "-z", commit, "--", "."]) do
+      until = System.monotonic_time(:millisecond) + look_timeout_ms()
+      written? = &written.(String.replace_prefix(&1, cwd <> "/", ""))
+
       Enum.find_value(files_listed(out), :ok, fn name ->
         path = cwd <> "/" <> name
-        found = repository_at(path)
 
-        if found != :none and not through_link?(cwd, name),
-          do: in_the_way(found, Path.relative_to(path, workspace), workspace)
+        with true <- kind(path) not in [:other, :none] and not through_link?(cwd, name),
+             found when found != :none <- repository_at(path, written?, until),
+             do: in_the_way(found, Path.relative_to(path, workspace), workspace),
+             else: (_nothing -> nil)
       end)
     end
   end
+
+  # How long a look through the folders in a restore's way may take: a git's limit, which
+  # does not end it.
+  defp look_timeout_ms,
+    do: Application.get_env(:hal_c2, :checkpoint_look_timeout_ms, HalC2.Vcs.worktree_timeout())
 
   defp in_the_way({:ok, repository}, name, workspace) do
     repository = repository |> Path.relative_to(workspace) |> String.replace_invalid()
@@ -681,6 +705,15 @@ defmodule HalC2.Checkpoint do
         "workspace and try again, or rewind the conversation without restoring files."}}
   end
 
+  defp in_the_way({:error, :timeout}, name, _workspace) do
+    name = String.replace_invalid(name)
+
+    {:error,
+     "looking for git repositories in #{name} took longer than #{look_timeout_ms()} ms. Move " <>
+       "#{name} out of the workspace and try again, or rewind the conversation without " <>
+       "restoring files."}
+  end
+
   defp in_the_way({:error, reason}, name, _workspace),
     do:
       {:error,
@@ -688,27 +721,61 @@ defmodule HalC2.Checkpoint do
          to_string(:file.format_error(reason))}
 
   # The first repository in the folder at `path`, itself included: one with a `.git`, or a
-  # git folder of another name (a bare repository, a `--separate-git-dir`). `:none` too for
-  # a file, a link or nothing. `:raw` spares the MC's one file server a question a file.
-  defp repository_at(path) do
-    with {:ok, info} when elem(info, 2) == :directory <-
-           :file.read_link_info(path, [:raw, time: :posix]),
+  # git folder that is not just `written?`. `:none` too for a file, a link or nothing, and
+  # an error for a folder that cannot be read, or once it is `until`: each file is asked, as
+  # one folder may hold millions.
+  defp repository_at(path, written?, until) do
+    with true <- System.monotonic_time(:millisecond) < until || {:error, :timeout},
+         :folder <- kind(path),
+         false <- there?(path <> "/.git") or (git_folder?(path) and not written?.(path)),
          {:ok, names} <- :file.list_dir_all(path) do
-      names = Enum.map(names, &IO.chardata_to_string/1)
-
-      if ".git" in names or Enum.all?(~w(HEAD objects refs), &(&1 in names)) do
-        {:ok, path}
-      else
-        Enum.find_value(names, :none, fn name ->
-          found = repository_at(path <> "/" <> name)
-          if found != :none, do: found
-        end)
-      end
+      Enum.find_value(names, :none, fn name ->
+        found = repository_at(path <> "/" <> IO.chardata_to_string(name), written?, until)
+        if found != :none, do: found
+      end)
     else
-      {:ok, _no_folder} -> :none
+      true -> {:ok, path}
+      {:error, _} = error -> error
+      _no_folder -> :none
+    end
+  end
+
+  # Whether the folder at `path` is a git folder by another name than `.git`: a bare
+  # repository, a `--separate-git-dir`. To git around it those are files like any other.
+  defp git_folder?(path), do: Enum.all?(~w(HEAD objects refs), &there?(path <> "/" <> &1))
+
+  defp there?(path), do: kind(path) in [:folder, :other]
+
+  # What is at `path`: `:folder`, `:other`, `:none`, or why that cannot be told. `:raw`
+  # spares the MC's one file server a question a file.
+  defp kind(path) do
+    case :file.read_link_info(path, [:raw, time: :posix]) do
+      {:ok, info} when elem(info, 2) == :directory -> :folder
+      {:ok, _info} -> :other
       {:error, gone} when gone in [:enoent, :enotdir] -> :none
       error -> error
     end
+  end
+
+  # The git folders inside the workspace that hold one of `files`, which git does not
+  # track: a clean would remove those, and with them commits nothing else may have. (One
+  # git tracks every file of is in the user's index or HEAD, whatever a restore removes.)
+  defp git_folders(top, prefix, files, written) do
+    for folder <- files |> Enum.flat_map(&LeftOut.above/1) |> Enum.uniq(),
+        String.starts_with?(folder, prefix),
+        git_folder?(top <> "/" <> folder),
+        not written.(String.replace_prefix(folder, prefix, "")),
+        do: {:repository, folder}
+  end
+
+  # A function telling whether the folder of a name in `cwd` has no file but those of the
+  # commit `over` (`restore_over/3`). By name is enough: a commit made there since is a new
+  # file. Not when there is no `over`, or git cannot say.
+  defp written(cwd, over) do
+    commit = over && existing(cwd, over)
+    args = ~w(ls-files --others --with-tree=#{commit} --)
+    opts = [env: [{"GIT_INDEX_FILE", @no_index}]]
+    fn name -> commit != nil and git(cwd, args ++ [":(literal)" <> name], opts) == {:ok, ""} end
   end
 
   # Whether a folder above `name` is a link now: git takes that away, not what it leads to.
@@ -786,11 +853,11 @@ defmodule HalC2.Checkpoint do
   # guard (`restore/2`), so a turn in the workspace around it waits until that guard
   # has stopped the git a killed caller left writing the submodule's files.
   # Answers what was left as it was in them.
-  defp restore_submodules(cwd, commit, ref, left) do
+  defp restore_submodules(cwd, commit, ref, left, over) do
     with {:ok, subs} <- recorded_submodules(cwd, [commit]) do
       Enum.reduce_while(subs, {:ok, []}, fn {name, sub}, {:ok, kept} ->
         with found when found != nil <- existing(sub, ref),
-             {:ok, below} <- restore_keeping(sub, found, LeftOut.under(left, name)) do
+             {:ok, below} <- restore_keeping(sub, found, LeftOut.under(left, name), over) do
           {:cont, {:ok, kept ++ LeftOut.inside(below, name)}}
         else
           nil -> {:cont, {:ok, kept}}
@@ -965,12 +1032,12 @@ defmodule HalC2.Checkpoint do
   # `.gitignore` files each hiding the next) the restore fails instead of
   # reporting success with files left behind.
   #
-  # Each pass looks again for what no checkpoint would hold (`LeftOut`): what a
-  # `.gitignore` hid from the restore until now is as lost once deleted.
+  # Each pass looks again for what no checkpoint would hold (`LeftOut`) and for git folders:
+  # what a `.gitignore` hid from the restore until now is as lost once deleted.
   @clean_passes 4
 
-  defp clean(cwd, top, prefix, left, opts) do
-    look = fn -> left_behind(cwd, top, prefix, left, opts) end
+  defp clean(cwd, top, prefix, left, written, opts) do
+    look = fn -> left_behind(cwd, top, prefix, left, written, opts) end
     with {:ok, kept, _behind} <- look.(), do: clean_passes(cwd, kept, look, opts, 1)
   end
 
@@ -986,17 +1053,18 @@ defmodule HalC2.Checkpoint do
     end
   end
 
-  # What a clean must keep (the checkpoint's `left`, and what one taken now would leave
-  # out), and what is there besides that it could still remove, asked
+  # What a clean must keep (`left`, what a checkpoint taken now would leave out, and the
+  # git folders), and what is there besides that it could still remove, asked
   # of the index rather than clean's own words: its dry run also reports the
   # nested repositories it deliberately skips and, for an emptied workspace
   # folder inside a repository, the folder itself, in prose no locale
   # guarantees. A nested repository is listed as the folder holding its
   # `.git`; clean without a second `-f` never touches one, so it is not
   # left behind.
-  defp left_behind(cwd, top, prefix, left, opts) do
+  defp left_behind(cwd, top, prefix, left, written, opts) do
     with {:ok, files} <- untracked(cwd, opts) do
-      kept = left ++ LeftOut.find(top, prefix, files)
+      folders = git_folders(top, prefix, files, written)
+      kept = Enum.uniq(left ++ LeftOut.find(top, prefix, files) ++ folders)
       kept? = LeftOut.matcher(kept)
       {:ok, kept, Enum.reject(files, &(kept?.(&1) or nested_repo?(top, &1)))}
     end

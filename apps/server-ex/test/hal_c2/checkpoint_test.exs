@@ -854,21 +854,154 @@ defmodule HalC2.CheckpointTest do
         :ok = Checkpoint.capture(dir, "refs/hal-c2/snapshot")
         before = everything(dir)
 
-        # A bare repository is plain files to git, which the snapshot has.
-        unless @kind == :bare do
-          assert :ok = Checkpoint.restore(dir, "refs/hal-c2/target")
-          assert File.read!(Path.join(dir, "a.txt")) == "one\n"
-          assert File.dir?(nest)
-        end
+        assert :ok = Checkpoint.restore(dir, "refs/hal-c2/target")
+        assert File.read!(Path.join(dir, "a.txt")) == "one\n"
+        assert File.dir?(nest)
 
-        assert :ok = Checkpoint.restore(dir, "refs/hal-c2/snapshot")
+        assert :ok =
+                 Checkpoint.restore_over(dir, "refs/hal-c2/snapshot", "refs/hal-c2/target")
+
         assert everything(dir) == before
       end
     end
   end
 
+  # A bare repository or a `--separate-git-dir` is untracked files to the git around it, and
+  # a clean removed them, with commits nothing else had.
+  describe "a git folder of another name than .git" do
+    for {title, workspace, path, how} <- [
+          {"the checkpoint does not have", ".", "store.git", :new},
+          {"the checkpoint does not have, deep in a new folder", ".", "new/in/store.git", :new},
+          {"the checkpoint does not have, in a workspace that is a folder of the repository",
+           "packages/app", "store.git", :new},
+          {"the checkpoint does not have, named like a pattern", ".", "s[to]*re", :new},
+          {"git ignores", ".", "store.git", :ignored},
+          {"a .gitignore of the undone run hid", ".", "store.git", :hidden},
+          {"was staged since", ".", "store.git", :staged},
+          {"the checkpoint has an older state of", ".", "store.git", :older}
+        ],
+        kind <- [:bare, :separate] do
+      @workspace workspace
+      @path path
+      @how how
+      @kind kind
+      test "is kept by a restore, one #{title}: #{kind}", %{dir: dir} do
+        cwd = Path.expand(@workspace, dir)
+        write!(cwd, "kept.txt", "kept\n")
+        if @how == :older, do: nest(cwd, @path, @kind)
+        :ok = Checkpoint.capture(cwd, "refs/hal-c2/cp")
+        nest = if @how == :older, do: Path.join(cwd, @path), else: nest(cwd, @path, @kind)
+        if @how == :ignored, do: write!(dir, ".git/info/exclude", "/#{@path}/\n")
+        if @how == :hidden, do: write!(dir, ".gitignore", "/#{@path}/\n")
+        if @how == :staged, do: git!(cwd, ["add", @path])
+        later = later(nest)
+        before = everything(nest)
+        write!(cwd, "kept.txt", "later\n")
+        write!(cwd, "loose/HEAD", "an ordinary file\n")
+        write!(cwd, "loose/objects/file", "an ordinary file\n")
+
+        assert :ok = Checkpoint.restore(cwd, "refs/hal-c2/cp")
+        assert File.read!(Path.join(cwd, "kept.txt")) == "kept\n"
+        refute File.exists?(Path.join(cwd, "loose"))
+        refute File.exists?(Path.join(dir, ".gitignore"))
+        assert git!(nest, ["--git-dir=.", "cat-file", "-t", later]) == "commit\n"
+        # Its refs are files of the checkpoint, when that has them.
+        unless @how == :older, do: assert(everything(nest) == before)
+      end
+    end
+
+    test "is kept in a submodule", %{dir: dir} do
+      sub = submodule(dir, "vendor/lib")
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
+      nest = nest(sub, "store.git", :bare)
+      before = everything(nest)
+      write!(sub, "loose.txt", "loose\n")
+
+      assert :ok = Checkpoint.restore(dir, "refs/hal-c2/cp")
+      assert everything(nest) == before
+      refute File.exists?(Path.join(sub, "loose.txt"))
+    end
+  end
+
+  # The target holds a bare repository as plain files, a fixture say. Where the user has
+  # something else now, the rewind writes it, and a failed rewind has to take it away again.
+  describe "a restore over a git folder another one just wrote" do
+    for {title, users} <- [
+          {"a file at its path", "lib/nest.git"},
+          {"a file at a folder above it", "lib"},
+          {"nothing there", nil}
+        ],
+        entry <- if(users, do: [:file, :link], else: [:file]) do
+      @users users
+      @entry entry
+      test "puts back #{title}, a #{entry}", %{dir: dir} do
+        {_nest, before} = written_over(dir, @users, @entry)
+        assert :ok = Checkpoint.restore_over(dir, "refs/hal-c2/snapshot", "refs/hal-c2/target")
+        assert everything(dir) == before
+      end
+    end
+
+    # Only what that restore wrote gives way.
+    for {title, change} <- [
+          {"a commit was made in it since", :commit},
+          {"a repository was made in it since", :repository}
+        ] do
+      @change change
+      test "is refused when #{title}", %{dir: dir} do
+        {nest, _before} = written_over(dir, "lib", :file)
+        if @change == :commit, do: later(nest), else: nest(nest, "own", :own)
+        now = everything(dir)
+
+        assert {:error, {_, message}} =
+                 Checkpoint.restore_over(dir, "refs/hal-c2/snapshot", "refs/hal-c2/target")
+
+        assert message =~ "delete the git repository in lib/nest.git, "
+        assert everything(dir) == now
+      end
+    end
+
+    test "is refused when that commit cannot be read", %{dir: dir} do
+      written_over(dir, "lib", :file)
+      now = everything(dir)
+
+      assert {:error, _} =
+               Checkpoint.restore_over(dir, "refs/hal-c2/snapshot", "refs/hal-c2/gone")
+
+      assert everything(dir) == now
+    end
+  end
+
+  # `target` has a bare repository's files where `snapshot` has the user's `entry` (at
+  # `path`, or none), and was just restored. Answers it and what the snapshot has.
+  defp written_over(dir, path, entry) do
+    nest = nest(dir, "lib/nest.git", :bare)
+    # Git tells no repository without `refs`, and a checkpoint has no empty folder: a clone's
+    # refs are all in one file beside it.
+    later(nest)
+    :ok = Checkpoint.capture(dir, "refs/hal-c2/target")
+    File.rm_rf!(Path.join(dir, "lib"))
+    if path, do: in_the_way(dir, path, entry)
+    before = everything(dir)
+    :ok = Checkpoint.capture(dir, "refs/hal-c2/snapshot")
+    :ok = Checkpoint.restore(dir, "refs/hal-c2/target")
+    assert File.exists?(Path.join(nest, "HEAD"))
+    {nest, before}
+  end
+
+  # A commit in the git folder `nest` that no other one has.
+  defp later(nest) do
+    identity = ~w(--git-dir=. -c user.name=t -c user.email=t@t)
+    commit = git!(nest, identity ++ ~w(commit-tree HEAD^{tree} -p HEAD -m later))
+    git!(nest, ["--git-dir=.", "update-ref", "HEAD", String.trim(commit)])
+    String.trim(commit)
+  end
+
   defp in_the_way(dir, path, :file), do: write!(dir, path, "a file\n")
-  defp in_the_way(dir, path, :link), do: File.ln_s!("packages", Path.join(dir, path))
+
+  defp in_the_way(dir, path, :link) do
+    File.mkdir_p!(Path.dirname(Path.join(dir, path)))
+    File.ln_s!("packages", Path.join(dir, path))
+  end
 
   # A repository at `path` below `dir`, with a commit of its own.
   defp nest(dir, path, :bare) do
@@ -876,6 +1009,18 @@ defmodule HalC2.CheckpointTest do
     on_exit(fn -> File.rm_rf!(dir <> "-source") end)
     nest = Path.join(dir, path)
     git!(dir, ["clone", "-q", "--bare", source, nest])
+    nest
+  end
+
+  # The git folder of a repository whose files are elsewhere.
+  defp nest(dir, path, :separate) do
+    work = dir <> "-work"
+    on_exit(fn -> File.rm_rf!(work) end)
+    nest = Path.join(dir, path)
+    File.mkdir_p!(Path.dirname(nest))
+    git!(dir, ["init", "-q", "-b", "main", "--separate-git-dir", nest, work])
+    write!(work, "own.txt", "own\n")
+    commit!(work, "own.txt")
     nest
   end
 

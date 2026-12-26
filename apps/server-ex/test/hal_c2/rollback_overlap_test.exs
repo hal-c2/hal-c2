@@ -250,6 +250,65 @@ defmodule HalC2.RollbackOverlapTest do
     end
   end
 
+  # A folder walk ends by itself only once it has seen every file, however many: past a git's
+  # limit the restore is refused, before anything is written.
+  test "a look for repositories that takes too long refuses the restore",
+       %{context: context, worktree: worktree} do
+    File.write!(Path.join(worktree, "way"), "a file\n")
+    context = rewindable(context, "t1", worktree)
+    File.rm!(Path.join(worktree, "way"))
+    File.mkdir_p!(Path.join(worktree, "way/many"))
+    File.write!(Path.join(worktree, "way/many/file.txt"), "the user's\n")
+    no_time_to_look()
+
+    assert {:error, message} = rewind(context, "t1")
+    assert message =~ "looking for git repositories in way took longer than 0 ms"
+    assert message =~ "Move way out of the workspace and try again"
+    assert File.read!(Path.join(worktree, "way/many/file.txt")) == "the user's\n"
+    assert File.exists?(Path.join(worktree, "run-2.txt"))
+  end
+
+  # Git takes the link away and nothing behind it, however much that is.
+  test "a folder a link leads to is not looked through",
+       %{context: context, worktree: worktree} do
+    File.mkdir_p!(Path.join(worktree, "src"))
+    File.write!(Path.join(worktree, "src/way"), "a file\n")
+    context = rewindable(context, "t1", worktree)
+    File.rm_rf!(Path.join(worktree, "src"))
+    elsewhere = Path.join(context.mc.home, "elsewhere")
+    File.mkdir_p!(Path.join(elsewhere, "way/many"))
+    File.ln_s!(elsewhere, Path.join(worktree, "src"))
+    no_time_to_look()
+
+    assert {:ok, _} = rewind(context, "t1")
+    assert File.read!(Path.join(worktree, "src/way")) == "a file\n"
+    assert File.dir?(Path.join(elsewhere, "way/many"))
+  end
+
+  # The checkpoint has a bare repository as plain files, a fixture. The restore writes it, and
+  # the undo took it for a repository to protect: the user's files stayed away.
+  test "a rewind the provider fails puts back a file where the checkpoint has a bare repository",
+       %{context: context, worktree: worktree, root: root} do
+    # Codex refuses to rewind a thread of its older versions.
+    before = Application.fetch_env!(:hal_c2, :codex_command)
+    refusing = ~w(env FAKE_CODEX_LEGACY=1 FAKE_CODEX_NO_ROLLBACK=1) ++ before
+    Application.put_env(:hal_c2, :codex_command, refusing)
+    on_exit(fn -> Application.put_env(:hal_c2, :codex_command, before) end)
+    bare = Path.join(worktree, "fixtures/bare.git")
+    git(root, ["clone", "-q", "--bare", root, bare])
+    # A ref in a file of its own, so that the checkpoint has the folder `refs`.
+    git(bare, ~w(--git-dir=. update-ref refs/heads/own HEAD))
+    context = rewindable(context, "t1", worktree)
+    File.rm_rf!(Path.join(worktree, "fixtures"))
+    File.write!(Path.join(worktree, "fixtures"), "the user's\n")
+
+    assert {:error, message} = rewind(context, "t1")
+    assert message =~ "legacy history"
+    refute message =~ "Your files may not all be back"
+    assert File.read!(Path.join(worktree, "fixtures")) == "the user's\n"
+    assert File.exists?(Path.join(worktree, "run-2.txt"))
+  end
+
   # Which files the checkpoint has is what a restore asks to keep the repositories inside the
   # checkout (`HalC2.Checkpoint.restorable/2`): with no answer, nothing is restored.
   test "is not restored when git cannot list the checkpoint's files",
@@ -452,6 +511,12 @@ defmodule HalC2.RollbackOverlapTest do
   defp stream(context, name) do
     [{pid, _}] = Registry.lookup(HalC2.Streams.Registry, World.thread_id(context, name))
     pid
+  end
+
+  # Past its time a look for repositories refuses the first folder it is to go through.
+  defp no_time_to_look do
+    Application.put_env(:hal_c2, :checkpoint_look_timeout_ms, 0)
+    on_exit(fn -> Application.delete_env(:hal_c2, :checkpoint_look_timeout_ms) end)
   end
 
   # Every git of the MC runs `script` first.
