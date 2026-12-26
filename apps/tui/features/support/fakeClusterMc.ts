@@ -66,6 +66,13 @@ export interface FakeClusterMc {
   holdShell(): void;
   holdThread(threadId: string): void;
   release(): void;
+  /** The writes (RPCs other than `cluster.status`) the client sent, by method. */
+  readonly writes: string[];
+  /**
+   * Hold every write's answer until `release()`, as an MC whose database write is slow:
+   * it still answers pings, which it does beside the write (event-store.feature).
+   */
+  holdWrites(): void;
   /** Close every socket; the client may connect again. */
   drop(): void;
   until(check: () => boolean, what: string): Promise<void>;
@@ -153,6 +160,8 @@ export function startFakeClusterMc(members: ReadonlyArray<FakeMember>): FakeClus
   let minted = 0;
   let pings = 0;
   let holdShell = false;
+  let holdWrites = false;
+  const writes: string[] = [];
   const heldThreads = new Set<string>();
   const held: Array<() => void> = [];
   const waiters = new Set<() => void>();
@@ -257,6 +266,10 @@ export function startFakeClusterMc(members: ReadonlyArray<FakeMember>): FakeClus
         if (frame.t === "rpc") {
           if (frame.method === "cluster.status") {
             send(ws, { t: "rpc.result", id: frame.id, result: clusterStatus() });
+          } else if (holdWrites) {
+            writes.push(String(frame.method));
+            held.push(() => send(ws, { t: "rpc.result", id: frame.id, result: { sequence: 101 } }));
+            changed();
           } else {
             send(ws, { t: "rpc.error", id: frame.id, error: "unsupported" });
           }
@@ -311,7 +324,12 @@ export function startFakeClusterMc(members: ReadonlyArray<FakeMember>): FakeClus
     holdThread: (threadId) => {
       heldThreads.add(threadId);
     },
+    writes,
+    holdWrites: () => {
+      holdWrites = true;
+    },
     release: () => {
+      holdWrites = false;
       holdShell = false;
       heldThreads.clear();
       for (const answer of held.splice(0)) answer();

@@ -2111,8 +2111,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   #   (`HalC2.Mcp.workers_only?/1`);
   # - in Full access, work outside the project (`external_directory`) is allowed. A
   #   subagent is asked about it by its own agent's rules, which do not inherit the
-  #   thread's mode (upstream #35401), and OpenCode 1 never forwards a subagent's ask
-  #   over ACP, so it would be refused (`HalC2.Acp.OpenCode.Asks`). A new mode starts a
+  #   thread's mode (upstream #35401), and allowing it here spares the ask. What a
+  #   subagent still asks about there is granted, by `allowed?/4` or, as OpenCode 1
+  #   never forwards it over ACP, by `HalC2.Acp.OpenCode.Asks`. A new mode starts a
   #   new process (`ensure_session/2`), so the rule ends with Full access. A rule of
   #   the user's own other than "ask", for it or for every permission ("*"), is kept.
   # The user's own `OPENCODE_CONFIG_CONTENT` is kept: the rules are merged into the
@@ -5669,12 +5670,13 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
-  # An OpenCode with a server (1.x) is to have its subagents' permission asks refused:
-  # nothing else would answer them (`HalC2.Acp.OpenCode.Asks`). The thread's own session
-  # is known by now, so none of the main agent's is.
-  defp answer_children(%{server: server, conn: conn, session_id: session} = state)
+  # An OpenCode with a server (1.x) is to have its subagents' permission asks answered:
+  # nothing else would (`HalC2.Acp.OpenCode.Asks`). The thread's own session is known by
+  # now, so none of the main agent's is. The mode is the one `launch/4` started this
+  # connection in, not the thread's or a turn's, and an adopted connection keeps it.
+  defp answer_children(%{server: server, conn: conn, session_id: session, mode: mode} = state)
        when server != nil and conn != nil and session != nil do
-    OpenCode.Asks.watch(server, conn, session)
+    OpenCode.Asks.watch(server, conn, session, mode)
     state
   end
 

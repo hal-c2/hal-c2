@@ -4,7 +4,7 @@ defmodule HalC2.Acp.OpenCode do
   stdio, for what ACP has no call for (`OpenCodeAdapterV2`): forking a session at a user message, which
   is how a thread rewinds and how a forked thread starts, reading the session's
   messages, whose ids name those cut points, titling the session with the thread's
-  name, and refusing what a subagent asks permission for (`HalC2.Acp.OpenCode.Asks`).
+  name, and answering what a subagent asks permission for (`HalC2.Acp.OpenCode.Asks`).
   The server listens on loopback and takes the `opencode` user with a password made for
   the process.
 
@@ -235,14 +235,23 @@ defmodule HalC2.Acp.OpenCode do
   an ask that no longer waits.
   """
   @spec refuse(server, String.t(), String.t(), String.t()) :: :ok | :gone | {:error, String.t()}
-  def refuse(server, folder, id, message) do
+  def refuse(server, folder, id, message),
+    do: reply(server, folder, id, %{"reply" => "reject", "message" => message}, "refuse")
+
+  @doc """
+  Grants the ask `id` of a session in `folder` this one time: OpenCode asks again the next
+  time. `:gone` for an ask that no longer waits.
+  """
+  @spec grant(server, String.t(), String.t()) :: :ok | :gone | {:error, String.t()}
+  def grant(server, folder, id), do: reply(server, folder, id, %{"reply" => "once"}, "grant")
+
+  defp reply(server, folder, id, body, verb) do
     path = "/permission/#{encode(id)}/reply"
-    body = %{"reply" => "reject", "message" => message}
 
     case request(server, :post, path, body, [within(folder)]) do
       {:ok, 200, _} -> :ok
       {:ok, 404, _} -> :gone
-      other -> {:error, failure("refuse the permission request", other)}
+      other -> {:error, failure("#{verb} the permission request", other)}
     end
   end
 

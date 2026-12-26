@@ -106,6 +106,27 @@ defmodule HalC2.Paths do
   end
 
   @doc """
+  `File.mkdir_p/1` for only the folders that are missing: it makes every parent and
+  takes "already exists" for success, but a Windows drive root or share refuses to be
+  made with "access denied" (upstream #18265).
+  """
+  # Callers name a project's workspace root, which passed `HalC2.Projects.mutate/2`'s checks.
+  # sobelow_skip ["Traversal.FileModule"]
+  def mkdir_missing(dir) do
+    parent = Path.dirname(dir)
+
+    if File.dir?(dir) or parent == dir do
+      :ok
+    else
+      with :ok <- mkdir_missing(parent),
+           {:error, reason} <- File.mkdir(dir) do
+        # Another process can have made it meanwhile.
+        if File.dir?(dir), do: :ok, else: {:error, reason}
+      end
+    end
+  end
+
+  @doc """
   Creates an empty file at `path`, readable by its owner alone, unless one is there.
   A file that is there is left as it is, never truncated, so of two writers that both
   find `path` missing, the second does not erase what the first appended.
