@@ -4342,6 +4342,24 @@
               "returnType": "int"
             },
             {
+              "name": "saveForm",
+              "parameters": [
+                {
+                  "name": "environment",
+                  "type": "string"
+                },
+                {
+                  "name": "id",
+                  "type": "string"
+                },
+                {
+                  "name": "settings",
+                  "type": "var"
+                }
+              ],
+              "returnType": "int"
+            },
+            {
               "name": "watch",
               "parameters": [
                 {

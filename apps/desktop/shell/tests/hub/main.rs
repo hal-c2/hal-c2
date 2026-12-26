@@ -83,6 +83,7 @@ mod plan;
 mod plan_save_parity_prop;
 mod plugin;
 mod plugin_part;
+mod plugin_reach;
 mod project_actions;
 mod project_clone;
 mod project_favicon_parity_prop;
