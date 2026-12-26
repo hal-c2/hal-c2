@@ -73,12 +73,12 @@ Feature: Projects settings panel
     When the user changes how projects are grouped
     Then the panel still shows "shop"
 
-  @desktop @mobile @tui @backlog-mobile
+  @desktop @mobile @tui
   Scenario: Renaming a project renames every checkout
     When the user renames "shop" to "Shop web" in settings
     Then "Shop web" is shown for the checkouts on "laptop" and "server"
 
-  @desktop @mobile @tui @backlog-mobile @priority-low
+  @desktop @mobile @tui @priority-low
   Scenario: A project name cannot be empty
     When the user clears the name of "shop" in settings
     Then the user is told the project title cannot be empty
@@ -94,19 +94,19 @@ Feature: Projects settings panel
     When the user finishes the name and presses Enter
     Then the finished name is saved
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Renaming with a disconnected checkout asks the user to reconnect
     Given "server" is disconnected
     When the user renames "shop" to "Shop web" in settings
     Then the user is told to connect "server" and try again
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: A rename that fails on one environment names that environment
     Given renaming fails on "server"
     When the user renames "shop" to "Shop web" in settings
     Then the user is told the rename failed on "server"
 
-  @desktop @mobile @backlog-mobile @priority-low
+  @desktop @mobile @priority-low
   Scenario: The icon of a project is chosen and reset from the panel
     When the user chooses the emoji "🛒" as the icon of "shop" in settings
     Then "shop" shows "🛒" on every checkout
@@ -120,7 +120,7 @@ Feature: Projects settings panel
     When the user resets its name and its icon in settings
     Then it is called "No project" again and shows its own icon
 
-  @desktop @mobile @backlog-mobile @priority-low
+  @desktop @mobile @priority-low
   Scenario: The panel lists every checkout with where it lives
     When the user manages "shop" in settings
     Then the checkouts on "laptop" and "server" are listed with their folders
@@ -137,19 +137,19 @@ Feature: Projects settings panel
     And a grouping that cannot be saved is reported and the saved choice stays shown
 
   # Upstream #21409: the phone lists projects and checkouts and can now remove them too.
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Removing one checkout keeps the others
     When the user removes the "server" checkout of "shop" and confirms
     Then "shop" is listed only on "laptop"
 
-  @desktop @mobile @tui @backlog-mobile
+  @desktop @mobile @tui
   Scenario: Removing a project everywhere removes every checkout
     When the user removes "shop" everywhere and confirms
     Then "shop" is no longer listed on "laptop" or "server"
     And no files are deleted on either machine
 
   # Upstream #21409
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: The removal confirmation names what will be cleared
     Given the "laptop" checkout of "shop" has 3 threads
     When the user asks to remove the "laptop" checkout of "shop"

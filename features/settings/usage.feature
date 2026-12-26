@@ -362,7 +362,7 @@ Feature: Usage and limits
 
   Rule: Reading usage
 
-    @shared @backlog-mobile
+    @shared
     Scenario Outline: The user reads usage over a window
       When the user views <metric> for the past <window>
       Then the numbers cover that window
@@ -373,7 +373,7 @@ Feature: Usage and limits
         | tokens | 7 days  |
         | cost   | 90 days |
 
-    @shared @backlog-mobile
+    @shared
     Scenario: Usage from several environments arrives as each finishes scanning
       Given "laptop" is still scanning and "server" has finished
       When the user views usage for all environments
@@ -386,19 +386,19 @@ Feature: Usage and limits
       When the user views usage for the cost metric
       Then "Reading session history…" is the only thing shown, with no empty breakdown headings
 
-    @shared @backlog-mobile
+    @shared
     Scenario: An environment that cannot report usage is named
       Given "server" is offline
       When the user views usage for all environments
       Then the user is told some environments could not report usage
 
-    @shared @backlog-mobile
+    @shared
     Scenario: Usage remembers the view the user last chose
       Given the user switched usage to tokens
       When the user opens usage again
       Then it shows tokens
 
-    @shared @backlog-mobile @priority-low
+    @shared @priority-low
     Scenario: An environment on an older server is left out of the totals
       Given "server" runs an older server version
       When the user views usage for all environments
@@ -441,7 +441,7 @@ Feature: Usage and limits
       When the user views cost for the past 7 days
       Then no share of usage left out is given
 
-    @shared @backlog-mobile
+    @shared
     Scenario: Usage that could not be read can be read again
       Given the MC cannot read usage
       When the user views cost for the past 7 days
@@ -450,14 +450,14 @@ Feature: Usage and limits
       And the user refreshes usage
       Then the usage of this environment is shown
 
-    @shared @backlog-mobile
+    @shared
     Scenario: Refreshing usage fetches prices and reads it again
       Given the user views cost for the past 7 days
       When the user refreshes usage
       Then the MC is asked for the latest model prices
       And usage is read again
 
-    @shared @backlog-mobile
+    @shared
     Scenario: Usage of one environment leaves the others out
       Given "laptop" is still scanning and "server" has finished
       When the user views usage for "server"
@@ -623,7 +623,7 @@ Feature: Usage and limits
         | with no reset credits left           | No reset credit left.                  |
         | whose credit another device redeemed | That credit was already redeemed.      |
 
-    @shared @backlog-mobile
+    @shared
     Scenario: Limits are pooled per provider with one share per account
       Given two Codex accounts
       When the user views limits
@@ -683,20 +683,20 @@ Feature: Usage and limits
       When the user views limits for all environments
       Then the Claude limit names the Max plan
 
-    @shared @backlog-mobile
+    @shared
     Scenario: Opening limits checks them at most every five minutes
       Given limits were checked two minutes ago
       When the user opens limits
       Then the limits are not checked again
 
-    @shared @backlog-mobile
+    @shared
     Scenario: Refreshing limits checks them even within five minutes
       Given limits were checked two minutes ago
       When the user opens limits
       And the user refreshes usage
       Then the limits are checked again
 
-    @shared @backlog-mobile
+    @shared
     Scenario: A provider whose limits could not be read is named
       Given Codex could not read its limits
       When the user views limits
@@ -726,7 +726,7 @@ Feature: Usage and limits
       When the user views cost for the past 30 days
       Then the usage page offers the past 30 days, chosen
 
-    @shared @backlog-mobile
+    @shared
     Scenario: Without limits to show the page says so
       Given no provider reports limits
       When the user views limits
@@ -741,7 +741,7 @@ Feature: Usage and limits
       When the user switches "server" back on
       Then limits show the Codex limits of both again
 
-    @shared @backlog-mobile
+    @shared
     Scenario: Leaving usage stops following limits
       Given the user views limits
       When the user leaves usage
@@ -750,7 +750,7 @@ Feature: Usage and limits
     # Grok, Cursor and OpenCode Go limits, and the /usage-limits composer command, are in
     # providers/usage-limits.feature.
 
-    @shared @backlog-mobile
+    @shared
     Scenario: A banked reset credit is spent once the user confirms
       Given Codex has a reset credit banked
       When the user views limits
@@ -762,13 +762,13 @@ Feature: Usage and limits
 
     # The confirmation is UsagePage.qml's own dialog (tst_UsagePage.qml); no feature runner
     # drives it yet.
-    @shared @backlog-desktop @backlog-mobile
+    @shared @backlog-desktop
     Scenario: The user backs out of spending a reset credit
       Given Codex has a reset credit banked
       When the user starts to use the reset credit but cancels
       Then the credit is still banked
 
-    @shared @backlog-mobile
+    @shared
     Scenario Outline: A reset credit that cannot be used says why
       Given Codex has a reset credit banked
       And <situation>

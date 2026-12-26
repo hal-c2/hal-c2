@@ -21,6 +21,9 @@ Dialog {
         });
     }
 
+    // Buttons sized for a finger.
+    property bool touch: false
+
     objectName: "confirmDialog"
     parent: Overlay.overlay
     modal: true
@@ -30,6 +33,13 @@ Dialog {
     width: Math.min(440, (parent?.width ?? 472) / scale - 32)
     padding: Theme.space.lg
     closePolicy: Popup.CloseOnEscape
+
+    // A popup closes itself on Escape only; a phone's Back says no to this one.
+    Shortcut {
+        sequences: ["Back"]
+        enabled: dialog.opened
+        onActivated: dialog.reject()
+    }
     title: question?.title ?? ""
     onQuestionChanged: question !== null ? open() : close()
     onRejected: answer(false)
@@ -69,11 +79,13 @@ Dialog {
                 Item { Layout.fillWidth: true }
                 ShellButton {
                     objectName: "confirmCancel"
+                    implicitHeight: dialog.touch ? 44 : Theme.control.md
                     text: qsTr("Cancel")
                     onClicked: dialog.reject()
                 }
                 ShellButton {
                     objectName: "confirmAccept"
+                    implicitHeight: dialog.touch ? 44 : Theme.control.md
                     text: dialog.question?.confirmLabel ?? qsTr("Confirm")
                     // A destructive answer is the solid error fill, not a red label.
                     primary: dialog.question?.destructive !== true

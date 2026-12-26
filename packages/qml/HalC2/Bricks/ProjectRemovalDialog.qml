@@ -13,6 +13,16 @@ Dialog {
 
     readonly property var removal: Shell.state.projectRemoval ?? null
 
+    // Buttons sized for a finger.
+    property bool touch: false
+
+    // A popup closes itself on Escape only; a phone's Back says no to this one.
+    Shortcut {
+        sequences: ["Back"]
+        enabled: dialog.opened
+        onActivated: dialog.reject()
+    }
+
     objectName: "projectRemovalDialog"
     parent: Overlay.overlay
     modal: true
@@ -104,11 +114,13 @@ Dialog {
                 Item { Layout.fillWidth: true }
                 ShellButton {
                     objectName: "projectRemovalCancel"
+                    implicitHeight: dialog.touch ? 44 : Theme.control.md
                     text: qsTr("Cancel")
                     onClicked: dialog.reject()
                 }
                 ShellButton {
                     objectName: "projectRemovalConfirm"
+                    implicitHeight: dialog.touch ? 44 : Theme.control.md
                     text: dialog.checkout ? qsTr("Remove checkout") : qsTr("Remove project")
                     tint: Theme.palette.color("errorForeground", "#ef4444")
                     onClicked: Shell.dispatch("project.remove.confirm")

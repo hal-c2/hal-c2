@@ -748,6 +748,27 @@ fn register_tasks(steps: &mut Steps) {
     );
 }
 
+/// "the user is told …", which a surface with its own screens for some
+/// features falls back to for the rest.
+pub(crate) fn user_told(world: &mut World, told: String) -> Outcome {
+    // A question's hints are on its card above the composer.
+    if !composer_brick_shown(world) && !listed(world, "questions").is_empty() {
+        composer_brick(world)?;
+    }
+    let problem = condition_problem(world);
+    let shown = told.clone();
+    world.wait_for_with(
+        move |w| tells(w, &told) || problem == told,
+        move |w| {
+            format!(
+                "\"{shown}\"; the turn is {}, the toasts are {}",
+                show(&turn(w)),
+                show(&w.state("toasts"))
+            )
+        },
+    )
+}
+
 pub fn register(steps: &mut Steps) {
     claude::register(steps);
     questions::register(steps);
@@ -876,23 +897,7 @@ pub fn register(steps: &mut Steps) {
     // Shared with other domains' messages: why the pending approval cannot
     // be answered, a toast, or what a settings page shows instead.
     steps.step(&format!("the user is told {Q}"), |world, c, _| {
-        // A question's hints are on its card above the composer.
-        if !composer_brick_shown(world) && !listed(world, "questions").is_empty() {
-            composer_brick(world)?;
-        }
-        let told = c[0].clone();
-        let problem = condition_problem(world);
-        let shown = told.clone();
-        world.wait_for_with(
-            move |w| tells(w, &told) || problem == told,
-            move |w| {
-                format!(
-                    "\"{shown}\"; the turn is {}, the toasts are {}",
-                    show(&turn(w)),
-                    show(&w.state("toasts"))
-                )
-            },
-        )
+        user_told(world, c[0].clone())
     });
     steps.step("the user approved a pending request", |world, _, _| {
         approval(world, "command", "npm test", vec![], "live").map(drop)

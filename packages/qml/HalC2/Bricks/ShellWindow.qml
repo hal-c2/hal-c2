@@ -40,6 +40,11 @@ Window {
     // The shell's menus (`menu`) as a popup where they were asked for. A
     // layout that draws them itself (the phone's sheet) turns it off.
     property bool contextMenus: true
+    // Whether the questions the window asks are answered by finger.
+    property bool touchDialogs: false
+    // Whether one of those questions is up, which answers the system's back
+    // itself: a window that takes back too steps aside.
+    readonly property bool asking: confirmDialog.opened || removalDialog.opened
     // The side panel's tab bodies, shared by the panel (RightPanel) and the
     // stage (CentreHost, ThreadArea) so a tab moving between them keeps its
     // page, stream and scroll.
@@ -170,11 +175,17 @@ Window {
         surfaceId: root.contextMenus ? "shell" : ""
     }
 
-    ProjectRemovalDialog {}
+    ProjectRemovalDialog {
+        id: removalDialog
+        touch: root.touchDialogs
+    }
 
     ProjectRenameDialog {}
 
-    ConfirmDialog {}
+    ConfirmDialog {
+        id: confirmDialog
+        touch: root.touchDialogs
+    }
 
     CustomSnoozeDialog {}
 
