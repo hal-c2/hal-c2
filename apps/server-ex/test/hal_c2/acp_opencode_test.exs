@@ -205,7 +205,7 @@ defmodule HalC2.Acp.OpenCodeTest do
   describe "whether a program has a server" do
     # A command no other test uses: what is known of one is kept for the MC.
     defp command, do: ["/opencode-#{System.unique_integer([:positive])}", "acp"]
-    defp died, do: {:shutdown, {:exited, 1, "Unrecognized flag: --port"}}
+    defp died(said \\ "Unrecognized flag: --port"), do: {:shutdown, {:exited, 1, said}}
 
     test "is asked until its version says" do
       command = command()
@@ -255,6 +255,40 @@ defmodule HalC2.Acp.OpenCodeTest do
       refute OpenCode.refused?(died())
     end
 
+    test "is not told by a death of its configuration" do
+      command = command()
+      OpenCode.serve(command, [])
+      refute OpenCode.refused?(died("Error: Configuration is invalid at /w/opencode.json"))
+      OpenCode.serve(command, [])
+
+      refute OpenCode.refused?(
+               died("Error: Config file at /w/opencode.json is not valid JSON(C)")
+             )
+
+      assert OpenCode.serves?(command) == nil
+    end
+
+    test "is not told by a database another OpenCode holds, which is tried again thrice" do
+      command = command()
+      locked = died("Error: Unexpected error\n\ndatabase is locked")
+
+      for again <- 0..2 do
+        OpenCode.serve(command, [])
+        assert HalC2.Acp.failover("opencode", nil, locked, again) == :again
+      end
+
+      OpenCode.serve(command, [])
+      assert HalC2.Acp.failover("opencode", nil, locked, 3) == :none
+      # The words are gone with that start: a later death is not put down to being asked.
+      refute OpenCode.refused?(died())
+      assert OpenCode.serves?(command) == nil
+
+      assert OpenCode.locked?(died("SQLITE_BUSY: database is busy"))
+      # An answer that says so came from an OpenCode that runs.
+      refute OpenCode.locked?(%{"code" => -32_603, "message" => "database is locked"})
+      refute OpenCode.locked?({:timeout, "initialize"})
+    end
+
     test "without one, a session cannot be deleted through it" do
       command = command()
       OpenCode.learn(command, "2.4.5")
@@ -267,6 +301,97 @@ defmodule HalC2.Acp.OpenCodeTest do
       OpenCode.learn(one, "2.4.5")
       assert OpenCode.serves?(two) == nil
       assert {_, _, %{url: _}} = OpenCode.serve(two, [])
+    end
+  end
+
+  test "text it keeps from the user is told by an audience of one" do
+    said = fn annotations ->
+      %{"content" => %{"type" => "text", "text" => "x", "annotations" => annotations}}
+    end
+
+    assert OpenCode.hidden?(said.(%{"audience" => ["assistant"]}))
+    assert OpenCode.hidden?(said.(%{"audience" => ["user"]}))
+
+    for shown <- [nil, %{}, %{"audience" => nil}, %{"audience" => ["user", "assistant"]}],
+        do: refute(OpenCode.hidden?(said.(shown)))
+
+    # A tool call's content is a list.
+    refute OpenCode.hidden?(%{"content" => [%{"type" => "content"}]})
+    refute OpenCode.hidden?(%{"sessionUpdate" => "plan"})
+  end
+
+  describe "a turn's token usage" do
+    @usage %{"inputTokens" => 10, "outputTokens" => 3, "cachedReadTokens" => 5}
+
+    test "is complete only for a turn OpenCode 2 counted to its end" do
+      status = &OpenCode.turn_usage(@usage, &1, &2)["usageStatus"]
+
+      assert status.(2, "completed") == "complete"
+      assert status.(2, "interrupted") == "partial"
+      assert status.(2, "failed") == "partial"
+      assert status.(1, "completed") == "partial"
+      # A runtime an upgrade carried does not know the version.
+      assert status.(nil, "completed") == "partial"
+    end
+
+    test "counts the cache as input and the reasoning as output" do
+      usage = Map.merge(@usage, %{"cachedWriteTokens" => 2, "thoughtTokens" => 4})
+
+      assert OpenCode.turn_usage(usage, 2, "completed") == %{
+               "usageScope" => "main_agent",
+               "usageStatus" => "complete",
+               "inputTokens" => 17,
+               "cachedInputTokens" => 5,
+               "cacheCreationTokens" => 2,
+               "outputTokens" => 7,
+               "reasoningTokens" => 4
+             }
+    end
+
+    test "is unavailable when the reply has none that can be read" do
+      for usage <- [nil, %{}, %{"inputTokens" => 1}, %{@usage | "outputTokens" => -1}, "10"] do
+        assert OpenCode.turn_usage(usage, 2, "completed") ==
+                 %{"usageScope" => "main_agent", "usageStatus" => "unavailable"}
+      end
+    end
+  end
+
+  describe "a turn" do
+    defp turn(fields), do: Map.merge(%{ids: %{driver: "opencode"}, text: "hi"}, fields)
+    defp file(path), do: %{type: "file", name: "notes.txt", path: path}
+
+    test "needs text or a file the MC still has" do
+      refused = {:error, "OpenCode turns require text or at least one valid attachment"}
+
+      assert OpenCode.check_turn(turn(%{})) == :ok
+      assert OpenCode.check_turn(turn(%{text: " \n"})) == refused
+      assert OpenCode.check_turn(turn(%{text: nil})) == refused
+      assert OpenCode.check_turn(turn(%{text: "", attachments: [file(nil)]})) == refused
+      assert OpenCode.check_turn(turn(%{text: "", attachments: [file("/w/notes.txt")]})) == :ok
+
+      # What the MC says for a message of files and no words is not the user's text.
+      wordless = HalC2.ComposerContext.for_provider("", nil, [%{"type" => "file"}])
+      assert OpenCode.check_turn(turn(%{text: wordless, attachments: [file(nil)]})) == refused
+
+      assert OpenCode.check_turn(turn(%{text: wordless, attachments: [file("/w/notes.txt")]})) ==
+               :ok
+    end
+
+    test "needs a model named by its provider, or none" do
+      for model <- [nil, "", "default", "anthropic/sonnet", "openrouter/meta/llama"],
+          do: assert(OpenCode.check_turn(turn(%{model: model})) == :ok)
+
+      for model <- ["sonnet", "/sonnet", "anthropic/"] do
+        assert OpenCode.check_turn(turn(%{model: model})) ==
+                 {:error, "OpenCode model '#{model}' must use provider/model format"}
+      end
+    end
+
+    test "of another agent is not checked" do
+      for driver <- ["cursor", "grok", "antigravity"] do
+        turn = turn(%{ids: %{driver: driver}, text: "", model: "sonnet"})
+        assert OpenCode.check_turn(turn) == :ok
+      end
     end
   end
 end

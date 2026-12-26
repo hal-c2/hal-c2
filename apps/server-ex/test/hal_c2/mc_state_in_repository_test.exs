@@ -633,6 +633,119 @@ defmodule HalC2.McStateInRepositoryTest do
       assert status_paths(repo) == ["docs/", "many/", "tools/"]
     end
 
+    # Listing the untracked files again to find it would take each refresh as long.
+    test "is left out of the statuses after one that was too long, without another listing", %{
+      repo: repo,
+      tmp_dir: dir
+    } do
+      start_supervised!(HalC2.Vcs.UntrackedFailures)
+      for n <- 1..30, do: write!(repo, "many/#{String.duplicate("n", 200)}#{n}", "n\n")
+      limit!(5_000)
+      log = git_log!(dir)
+
+      assert status_paths(repo) == ["docs/", "many/"]
+      assert [_status, _markers] = listings(log)
+      assert status_paths(repo) == ["docs/", "many/"]
+      assert [_status, _markers] = listings(log)
+    end
+
+    # Looking for its marker takes as long as the listing that ran past the limit.
+    @tag timeout: 60_000
+    test "is left out of a status whose untracked files take too long to list", %{
+      repo: repo,
+      tmp_dir: dir
+    } do
+      File.rm_rf!(Path.join(repo, "tools"))
+      other_home!(repo, "mc-other")
+      git_log!(dir, "exec sleep 120")
+      put_env(:vcs_status_limits, timeout: 3_000)
+      assert status_paths(repo) == ["docs/"]
+    end
+
+    # The time-out finds no markers, and the folder around the home shows without them.
+    @tag timeout: 60_000
+    test "found with one failed listing is left out after the retry takes too long", %{
+      repo: repo,
+      tmp_dir: dir
+    } do
+      start_supervised!(HalC2.Vcs.UntrackedFailures)
+      for n <- 1..30, do: write!(repo, "many/#{String.duplicate("n", 200)}#{n}", "n\n")
+      put_env(:vcs_clock, fn -> 0 end)
+      limit!(5_000)
+      assert status_paths(repo) == ["docs/", "many/"]
+
+      put_env(:vcs_clock, fn -> 60_000 end)
+      put_env(:vcs_status_limits, max_bytes: 5_000, timeout: 3_000)
+      log = git_log!(dir, "exec sleep 120")
+      assert status_paths(repo) == ["docs/", "many/"]
+      assert [_status] = listings(log)
+    end
+
+    # Git tracks nothing in it, whatever became of the files beside it.
+    test "is in no diff of the tracked files, which lists no untracked ones", %{
+      repo: repo,
+      tmp_dir: dir
+    } do
+      project!(repo)
+      names = ~w(edited staged gone unstaged moved)
+      for name <- names, do: write!(repo, "tools/#{name}", name)
+      git!(repo, ["add" | Enum.map(names, &"tools/#{&1}")])
+      git!(repo, ~w(commit -q -m tools))
+      git!(repo, ~w(checkout -q -b topic))
+      write!(repo, "tools/branch", "branch")
+      git!(repo, ~w(add tools/branch))
+      git!(repo, ~w(commit -q -m branch))
+
+      write!(repo, "tools/edited", "again")
+      write!(repo, "tools/staged", "again")
+      write!(repo, "tools/added", "added")
+      git!(repo, ~w(add tools/staged tools/added))
+      git!(repo, ~w(rm -q tools/gone))
+      git!(repo, ~w(rm -q --cached tools/unstaged))
+      git!(repo, ~w(mv tools/moved tools/renamed))
+      log = git_log!(dir)
+
+      assert {:ok, %{"sources" => [dirty, branch]} = preview} =
+               Review.diff_preview(%{"cwd" => repo, "trackedOnly" => true})
+
+      assert Enum.map(dirty["files"], & &1["path"]) ==
+               for(name <- ~w(added edited gone renamed staged unstaged), do: "tools/" <> name)
+
+      assert Enum.map(branch["files"], & &1["path"]) == ["tools/branch"]
+      hidden!(preview)
+      assert listings(log) == []
+
+      # The complete read lists them once, and none of them for a file it is asked for.
+      assert {:ok, %{"sources" => [dirty, _]} = preview} = Review.diff_preview(%{"cwd" => repo})
+      assert "docs/access-token" in Enum.map(dirty["files"], & &1["path"])
+      hidden!(preview)
+      assert [_listing] = listings(log)
+
+      file = %{"path" => "tools/mc-home/access-token", "sourceKind" => "working-tree"}
+
+      assert {:ok, %{"sources" => [%{"files" => [], "diff" => ""}, _]}} =
+               Review.diff_preview(%{"cwd" => repo, "file" => file})
+
+      # Opening one file looks for markers in the folders it is in, and lists nothing else.
+      assert [_listing, one] = listings(log)
+      assert [_, asked] = String.split(one, " -- ")
+
+      assert asked |> String.split(" ") |> Enum.reject(&(&1 =~ "exclude")) == [
+               ":(top,literal)tools/mc-home/access-token",
+               ":(top,literal)tools/.hal-c2-mc",
+               ":(top,literal)tools/mc-home/.hal-c2-mc"
+             ]
+    end
+
+    # Its files staged by hand are git's from then on, and show as they did.
+    test "with a file git was given shows it in a diff of the tracked files", %{repo: repo} do
+      project!(repo)
+      git!(repo, ~w(add -f tools/mc-home/settings.json))
+      input = %{"cwd" => repo, "trackedOnly" => true}
+      assert {:ok, %{"sources" => [dirty, _]}} = Review.diff_preview(input)
+      assert Enum.map(dirty["files"], & &1["path"]) == ["tools/mc-home/settings.json"]
+    end
+
     test "counts from a folder of the repository, beside it or not", %{repo: repo} do
       hidden!(status!(Path.join(repo, "docs")))
       write!(repo, "tools/mine.txt", "mine\n")
@@ -1034,6 +1147,35 @@ defmodule HalC2.McStateInRepositoryTest do
       assert status_paths(outer) == ["mid"]
     end
 
+    # Its untracked files can take as long to list as the repository's around it.
+    test "is left out of a diff of the tracked files, which lists none of its untracked ones", %{
+      repo: repo,
+      sub: sub,
+      tmp_dir: dir
+    } do
+      project!(repo)
+      git!(sub, ~w(add -f mc-home/settings.json))
+      git!(sub, ~w(commit -q -m settings))
+      git!(repo, ~w(add src/sub))
+      git!(repo, ~w(commit -q -m settings))
+      write!(sub, "mc-home/settings.json", "changed\n")
+      log = git_log!(dir)
+      input = %{"cwd" => repo, "trackedOnly" => true}
+      paths = fn sources -> Enum.map(hd(sources)["files"], & &1["path"]) end
+
+      assert {:ok, %{"sources" => sources}} = Review.diff_preview(input)
+      assert paths.(sources) == []
+      write!(sub, "lib.txt", "changed\n")
+      assert {:ok, %{"sources" => sources}} = Review.diff_preview(input)
+      assert paths.(sources) == ["src/sub"]
+
+      # With this MC's directory elsewhere there is nothing of it to tell apart.
+      put_env(:home, Path.join(dir, "own"))
+      assert {:ok, %{"sources" => sources}} = Review.diff_preview(input)
+      assert paths.(sources) == ["src/sub"]
+      assert listings(log) == []
+    end
+
     test "shows with the user's own changes, or another commit", %{repo: repo, sub: sub} do
       write!(sub, "new.txt", "new\n")
       assert status_paths(repo) == ["src/sub"]
@@ -1169,6 +1311,29 @@ defmodule HalC2.McStateInRepositoryTest do
     assert File.read!(Path.join(worktree, "mc-home/access-token")) == @secret
   end
 
+  # Logs every git the MC runs; those that list all untracked files do `listing` first.
+  defp git_log!(dir, listing \\ ":") do
+    script = Path.join(dir, "logged-git")
+
+    File.write!(script, """
+    #!/bin/sh
+    echo "$*" >> "$0.log"
+    case " $* " in *" --untracked-files=all "*|*" --others "*) #{listing};; esac
+    exec #{System.find_executable("git")} "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    put_env(:git_command, script)
+    script <> ".log"
+  end
+
+  defp listings(log) do
+    log
+    |> File.read!()
+    |> String.split("\n", trim: true)
+    |> Enum.filter(&(&1 =~ ~r/ --others | --untracked-files=all /))
+  end
+
   # A home as another MC keeps it, marked as that MC marks it.
   defp other_home!(repo, name) do
     other = Path.join(repo, name)
@@ -1275,11 +1440,7 @@ defmodule HalC2.McStateInRepositoryTest do
     refute text =~ @secret
   end
 
-  defp put_env(key, value) do
-    previous = Application.get_env(:hal_c2, key)
-    Application.put_env(:hal_c2, key, value)
-    on_exit(fn -> Application.put_env(:hal_c2, key, previous) end)
-  end
+  defp put_env(key, value), do: HalC2.Test.Mc.World.put_app_env(key, value)
 
   defp write!(root, name, text) do
     path = Path.join(root, name)

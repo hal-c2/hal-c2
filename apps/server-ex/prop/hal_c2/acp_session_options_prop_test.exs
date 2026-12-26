@@ -27,7 +27,8 @@ defmodule HalC2.AcpSessionOptionsPropTest do
       let(
         {id, category, current, listed} <-
           {oneof(["model", "mode", "thinking", "agent", "o1", "o2", "o3", ""]),
-           oneof([nil, "mode", "model", "thought_level"]), value(), choices()},
+           oneof([nil, "mode", "model", "thought_level", "collaboration_mode"]), value(),
+           choices()},
         do:
           %{"id" => id, "type" => "select", "currentValue" => current, "options" => listed}
           |> then(&if(category, do: Map.put(&1, "category", category), else: &1))
@@ -60,8 +61,15 @@ defmodule HalC2.AcpSessionOptionsPropTest do
         not Enum.any?(offered, fn option ->
           source = Enum.find(config, &(&1["id"] == option["id"]))
 
-          source["category"] in ["mode", "collaboration_mode"] and
-            Enum.any?(option["options"] || [], &(&1["id"] == "plan"))
+          source["category"] == "collaboration_mode" or
+            (source["category"] == "mode" and
+               Enum.any?(option["options"] || [], &(&1["id"] == "plan")))
+        end) and
+        Enum.all?(offered, fn option ->
+          source = Enum.find(config, &(&1["id"] == option["id"]))
+
+          option["role"] == "reasoning" ==
+            (source["category"] == "thought_level" and source["type"] == "select")
         end)
     end
   end

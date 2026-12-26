@@ -1537,17 +1537,20 @@ defmodule HalC2.Workspace do
   with `mc_protected?/1`, `all` is that project: what surrounds it is the MC's.
 
   Other MCs' directories take one git to find, the listing of untracked files a status
-  makes. What compares nothing but commits and stored trees asks `own_scope/1`.
+  makes, which can take as long as git may run in a large checkout. A caller that has the
+  untracked files gives them as `untracked` (`HalC2.Workspace.OtherHomes.in_repository/3`);
+  one that asks git for tracked files alone, or for no working tree, asks `own_scope/1`.
   """
-  def git_scope(cwd), do: scope(cwd, &other_homes/1)
+  def git_scope(cwd, untracked \\ nil), do: scope(cwd, &other_homes(&1, untracked))
 
   @doc """
-  `git_scope/1` with this MC's directories alone, for a diff between what git already
-  has. Git tracks nothing in another MC's directory, so one side of such a diff has files
-  there only if they were the project's before the folder was marked: that they went is
-  the user's to see.
+  `git_scope/1` with this MC's directories alone, which lists nothing: for a diff of what
+  git tracks. A folder counts as another MC's only while neither the index nor HEAD has a
+  file in it, so a diff of the working tree or the index against HEAD names none there. One
+  between other commits does only if the files were the project's before the folder was
+  marked: that they went is the user's to see.
   """
-  def own_scope(cwd), do: scope(cwd, fn _cwd -> [] end)
+  def own_scope(cwd), do: git_scope(cwd, [])
 
   @doc """
   The other MCs' directories `git_scope/1` leaves alone around `cwd`, from the
@@ -1564,6 +1567,15 @@ defmodule HalC2.Workspace do
     else
       _ -> []
     end
+  end
+
+  @doc """
+  The markers among the untracked files around `cwd`, for `other_homes/2` to take later:
+  `HalC2.Workspace.OtherHomes.markers/2`.
+  """
+  def other_markers(cwd, opts) do
+    top = repository_top(real(cwd))
+    if top, do: OtherHomes.markers(top, opts), else: []
   end
 
   # What is held of another MC's directory `home`: all of it, or what is beside the

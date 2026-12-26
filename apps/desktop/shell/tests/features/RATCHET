@@ -3226,6 +3226,7 @@ source-control/pull-request-threads.feature: A pull request can be pasted as its
 source-control/pull-request-threads.feature: A pull request can be pasted as its host's link or checkout command [tea pr checkout 7, 7]
 source-control/pull-request-threads.feature: A pull request from another repository on a host a project reads
 source-control/pull-request-threads.feature: A pull request link that cannot be read shows the address
+source-control/pull-request-threads.feature: A pull request link whose address escapes its repository's name belongs to that project
 source-control/pull-request-threads.feature: A pull request number can be copied or opened where it lives [Azure DevOps, Open on Azure DevOps]
 source-control/pull-request-threads.feature: A pull request number can be copied or opened where it lives [Bitbucket, Open on Bitbucket]
 source-control/pull-request-threads.feature: A pull request number can be copied or opened where it lives [Forgejo, Open on Forgejo]

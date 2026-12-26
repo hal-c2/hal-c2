@@ -172,7 +172,6 @@ Feature: Provider setup, updates and sign-in
     Then no update command is offered for Codex
 
   # Upstream #19157: a provider launcher mise owns in a native install location gets mise's update, not the native updater.
-  @backlog
   Scenario: A mise launcher in a native install location is updated through mise
     Given Claude's launcher sits in its native install location but is owned by mise
     When an update for Claude is available
@@ -189,7 +188,6 @@ Feature: Provider setup, updates and sign-in
 
   # Upstream #21524: mise is checked first; a provider mise installs as "latest" updates with mise's upgrade,
   # however it is reached, and a pinned one stays manual. Narrows the scenario above to pinned wrappers.
-  @backlog
   Scenario Outline: A provider mise installed is updated through mise when mise tracks its latest version
     Given Claude was installed by mise <how> and is reached through <path>
     When the user opens Claude's update details
@@ -204,7 +202,7 @@ Feature: Provider setup, updates and sign-in
 
   # Upstream #28278: OpenCode's own upgrade asked "Install anyways?" and waited forever, or failed,
   # for installs it could not identify, so the update spun until it timed out.
-  @backlog @plugin-opencode
+  @plugin-opencode
   Scenario Outline: OpenCode's own upgrade is offered only where OpenCode's installer put it
     Given OpenCode's executable is <location>
     When the user opens OpenCode's update details
@@ -216,7 +214,7 @@ Feature: Provider setup, updates and sign-in
       | a launcher script no installer claims         | no update command is offered for OpenCode            |
       | a distribution package the MC cannot identify | no update command is offered for OpenCode            |
 
-  @backlog @mc
+  @mc
   Scenario: A provider's own updater targets the home that instance uses
     Given Codex was installed by its own installer
     And this Codex instance uses its own provider home
@@ -677,7 +675,7 @@ Feature: Provider setup, updates and sign-in
 
   # Upstream #33448: checking a provider's status made mise download tools, and a failed
   # "--version" still published a version.
-  @backlog
+  @mc
   Scenario: Checking a provider's status installs nothing and reports no version it could not read
     Given the provider's CLI is run through mise
     When the MC checks the provider's status
