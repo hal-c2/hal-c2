@@ -1312,12 +1312,18 @@ defmodule HalC2.ThreadArchive do
     root = project["workspaceRoot"]
     specs = for ref <- checkpoints["refs"], do: "+#{ref}:#{ref}"
 
-    on_disk(checkpoints["bundle"], fn bundle ->
-      case HalC2.Git.ok(root, ["fetch", "--no-tags", "-q", bundle | specs]) do
-        {:ok, _} -> {[], true}
-        {:error, _} -> {[checkpoints_note(meta, project, :failed)], false}
-      end
-    end)
+    fetched =
+      on_disk(checkpoints["bundle"], fn bundle ->
+        HalC2.Git.ok(root, ["fetch", "--no-tags", "-q", bundle | specs])
+      end)
+
+    # A fetch that failed may have placed some of them.
+    :ok = Checkpoint.OldSecrets.look_again()
+
+    case fetched do
+      {:ok, _} -> {[], true}
+      {:error, _} -> {[checkpoints_note(meta, project, :failed)], false}
+    end
   end
 
   defp place_checkpoints(%{"thread" => meta}, project, false),
