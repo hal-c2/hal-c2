@@ -1760,9 +1760,10 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp rewind(state, plan, _fresh), do: rewind(state, plan)
 
   # Paginated threads (current Codex) cut history before a turn; legacy threads
-  # only take a count of turns to drop.
+  # only take a count of turns to drop, which are the user's messages to them.
   defp rewind(state, plan) do
     thread = state.native_thread_id
+    messages = Map.get(plan, :drop_messages, plan.drop)
 
     revert =
       if plan.first_dropped,
@@ -1787,10 +1788,14 @@ defmodule HalC2.Codex.ThreadRuntime do
             {:error,
              %{"message" => "this Codex only drops turns by count, which is not safe to repeat"}}
 
+          # Turns none of the user's messages opened are not ones Codex can count.
+          messages == 0 ->
+            {:ok, %{"thread" => %{"id" => thread}}}
+
           true ->
             Connection.call(state.conn, "thread/rollback", %{
               "threadId" => thread,
-              "numTurns" => plan.drop
+              "numTurns" => messages
             })
         end
     end
