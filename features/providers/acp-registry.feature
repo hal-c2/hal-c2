@@ -1488,7 +1488,6 @@ Feature: ACP registry agents
     When "acme" writes a workspace file in a folder that does not exist yet
     Then the folder and the file are created
 
-  @backlog
   Scenario Outline: What an agent may do through the client follows the thread's mode
     Given the thread's mode <mode>
     When "acme" asks to <request>
@@ -1512,7 +1511,6 @@ Feature: ACP registry agents
     When "acme" asks to edit a file through that link
     Then the request is denied
 
-  @backlog
   Scenario Outline: An approval for a file lasts as long as the user chose
     Given the user approved an edit of a file by "acme" <choice>
     When "acme" asks to edit that file again <later>
@@ -1719,7 +1717,6 @@ Feature: ACP registry agents
       | full access       | the call is approved without asking     |
       | approval required | the user is asked to approve the call   |
 
-  @backlog
   Scenario Outline: The kind of approval follows what the agent wants to do
     When "acme" asks permission for a tool it describes as <described>
     Then the user is asked to approve <kind>
@@ -1731,14 +1728,13 @@ Feature: ACP registry agents
       | editing, deleting or moving    | a file change  |
       | something it does not name     | a command      |
 
-  @backlog
   Scenario: Approving a tool the agent did not describe does not let it run commands through the client
     Given the user approved a tool "acme" did not describe
     When "acme" asks the client to run a command in a terminal
     Then the command is not covered by that approval
   # Upstream #26647: Devin asks permission by tool call id alone; the request now takes the
   # command it already announced, so the prompt names the command and approving it grants the terminal.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: An approval asked by tool call alone shows the command it announced
     Given the thread runs "acme" with approval required
     And "acme" announced it will run "python3 build.py"
@@ -1755,7 +1751,6 @@ Feature: ACP registry agents
     Then the command is not covered by that approval
 
 
-  @backlog
   Scenario Outline: A client request the thread's mode stops tells the agent what to do next
     When "acme" asks the client to <operation> and the thread's mode <stops>
     Then "acme" is answered "<answer>"
@@ -2070,7 +2065,6 @@ Feature: ACP registry agents
       | write     | Could not write text file '/w/locked.txt'. |
 
   # AcpClientPolicy.ts: what an approval the user gave covers at the client boundary.
-  @backlog
   Scenario Outline: An approved command lets the agent run client terminals for as long as the user chose
     Given the thread asks before acting
     And the user approved a command of "acme" <choice>
@@ -2083,7 +2077,6 @@ Feature: ACP registry agents
       | for this turn    | in the next turn | refused until the user approves one |
       | for this session | in the next turn | run                                 |
 
-  @backlog
   Scenario: An approval that named no files covers every file for its scope
     Given the thread asks before acting
     And the user approved a file change for which "acme" named no files
@@ -2091,7 +2084,6 @@ Feature: ACP registry agents
     Then the write is carried out without asking again
     But the approval does not let "acme" run commands through the client
 
-  @backlog
   Scenario: An approval for a folder covers the files below it and nothing beside it
     Given the thread asks before acting
     And the user approved a change by "acme" to the folder "/w/src"
@@ -2546,7 +2538,6 @@ Feature: ACP registry agents
     When "acme" sends updates for a session it started by itself
     Then the thread does not show them
 
-  @backlog
   Scenario: An approval says what it is for
     When "acme" asks permission for a tool
     Then the approval names the tool's command when it has one, and its title otherwise
