@@ -1,0 +1,246 @@
+defmodule HalC2.ProviderInstancesTest do
+  # Instances whose settings cannot run, and what the older per-provider settings give one
+  # (`HalC2.Settings.config_problem/2`, `HalC2.Environment.providers/0`), and the secrets
+  # of an instance whose variables repeat a name (`HalC2.ProviderSecrets`).
+  use ExUnit.Case, async: false
+  import HalC2.Test.Shell, only: [sh: 1]
+
+  alias HalC2.{Environment, ModelRefresh, ProviderSecrets, Redact, Settings}
+  alias HalC2.Codex.Provider
+
+  @moduletag :tmp_dir
+  @fake_codex Path.expand("../support/fake_codex.py", __DIR__)
+  @fake_claude Path.expand("../support/fake_claude.py", __DIR__)
+
+  setup %{tmp_dir: dir} do
+    Application.put_env(:hal_c2, :home, dir)
+    Application.put_env(:hal_c2, :codex_command, ["python3", @fake_codex])
+    Application.put_env(:hal_c2, :claude_command, ["python3", @fake_claude])
+    HalC2.Test.Mc.World.reset_provider_caches()
+
+    on_exit(fn ->
+      Application.delete_env(:hal_c2, :codex_command)
+      Application.delete_env(:hal_c2, :claude_command)
+      HalC2.Test.Mc.World.reset_provider_caches()
+    end)
+
+    start_supervised!(Settings)
+    :ok
+  end
+
+  defp put(settings), do: {:ok, _} = Settings.update(&Map.merge(&1, settings))
+  defp instance(id, entry), do: put(%{"providerInstances" => %{id => entry}})
+  defp listed(id), do: Enum.find(Environment.providers(), &(&1["instanceId"] == id))
+
+  describe "an instance's configuration" do
+    test "says which setting is wrong, not its value" do
+      instance("work", %{"driver" => "codex", "config" => %{"binaryPath" => 424_242}})
+      reason = Settings.config_problem("work")
+      assert reason =~ ~s(the setting "Binary path")
+      refute reason =~ "424242"
+
+      assert %{
+               "availability" => "unavailable",
+               "status" => "error",
+               "message" => ^reason,
+               "unavailableReason" => ^reason
+             } = listed("work")
+
+      assert Settings.config_problem("codex") == nil
+      assert %{"availability" => "available"} = listed("codex")
+    end
+
+    test "is fine with a setting left empty, and with one this version does not know" do
+      config = %{"binaryPath" => " ", "homePath" => nil, "fromLater" => %{"a" => [1]}}
+      instance("work", %{"driver" => "codex", "config" => config})
+      assert Settings.config_problem("work") == nil
+
+      # Nor is one of a driver this version does not have.
+      instance("later", %{"driver" => "later", "config" => %{"binaryPath" => 1}})
+      assert Settings.config_problem("later") == nil
+      assert Settings.settings()["providerInstances"]["later"]["config"] == %{"binaryPath" => 1}
+    end
+
+    test "of a built-in instance is also what the older settings of its driver say" do
+      put(%{"providers" => %{"codex" => %{"binaryPath" => 1}}})
+      assert Settings.config_problem("codex") =~ "Binary path"
+
+      # The entry's own value stands in for it.
+      instance("codex", %{"driver" => "codex", "config" => %{"binaryPath" => "/bin/codex"}})
+      assert Settings.config_problem("codex") == nil
+    end
+
+    test "that is not a set of settings leaves every other instance listed" do
+      drivers = ~w(codex claudeAgent grok cursor opencode antigravity pi)
+
+      put(%{
+        "providerInstances" =>
+          Map.new(drivers, &{"#{&1}-bad", %{"driver" => &1, "config" => "oops"}})
+      })
+
+      for driver <- drivers do
+        assert %{"availability" => "unavailable", "unavailableReason" => reason} =
+                 listed("#{driver}-bad")
+
+        assert reason =~ "not a set of settings"
+      end
+
+      assert %{"availability" => "available"} = listed("codex")
+      assert %{"availability" => "available"} = listed("claudeAgent")
+    end
+
+    test "that is not a set of settings is refused when a client saves it, kept when it was there" do
+      bad = %{"driver" => "codex", "config" => "oops"}
+
+      assert {:error, %{"providerInstanceId" => "work", "message" => message}} =
+               Settings.validate(%{"providerInstances" => %{"work" => bad}})
+
+      assert message =~ "not a set of settings"
+
+      instance("work", bad)
+      others = %{"work" => bad, "home" => %{"driver" => "codex"}}
+      assert Settings.validate(%{"providerInstances" => others}) == :ok
+    end
+
+    test "that is wrong is said of a disabled instance without turning it on" do
+      instance("work", %{"driver" => "codex", "enabled" => false, "config" => "oops"})
+
+      assert %{"enabled" => false, "status" => "disabled", "availability" => "unavailable"} =
+               listed("work")
+    end
+  end
+
+  test "a built-in instance's own switch wins over the older one of its driver" do
+    put(%{"providers" => %{"codex" => %{"enabled" => false}}})
+    refute Settings.instance_enabled?("codex", "codex")
+
+    instance("codex", %{"driver" => "codex"})
+    refute Settings.instance_enabled?("codex", "codex")
+
+    instance("codex", %{"driver" => "codex", "enabled" => true})
+    assert Settings.instance_enabled?("codex", "codex")
+    assert %{"enabled" => true} = listed("codex")
+  end
+
+  test "a reason that quotes one of the instance's secrets is shown without it" do
+    instance("work", %{
+      "driver" => "codex",
+      "environment" => [
+        %{"name" => "WORK_KEY", "value" => "plain-looking words", "sensitive" => true},
+        %{"name" => "REGION", "value" => "north", "sensitive" => false}
+      ]
+    })
+
+    Provider.record_check("work", %{
+      "installed" => true,
+      "message" => "refused plain-looking words in north"
+    })
+
+    assert %{"status" => "error", "message" => message} = listed("work")
+    assert message =~ "refused"
+    assert message =~ "north"
+    refute message =~ "plain-looking"
+  end
+
+  test "secret values are taken out of a text whole, a longer one before one it holds" do
+    text = Redact.values("said abc-long and abc", ["abc", "", " ", "abc-long"])
+    refute text =~ "abc"
+    refute text =~ "-long"
+    assert text =~ "said "
+    assert Redact.values("nothing here", [""]) == "nothing here"
+  end
+
+  describe "a Codex instance whose settings change" do
+    setup %{tmp_dir: dir} do
+      codex = fn version ->
+        path = Path.join(dir, "codex-#{version}")
+
+        File.write!(path, """
+        #!/bin/sh
+        if [ "$1" = "--version" ]; then echo "codex-cli #{version}"; exit 0; fi
+        exec python3 -u #{sh(@fake_codex)} "$@"
+        """)
+
+        File.chmod!(path, 0o755)
+        %{"driver" => "codex", "config" => %{"binaryPath" => path}}
+      end
+
+      %{codex: codex}
+    end
+
+    test "is outdated until it is checked again", %{codex: codex} do
+      assert Enum.sort(Provider.outdated()) == ["codex"]
+      Provider.load()
+      assert Provider.outdated() == []
+
+      instance("work", codex.("1.0.0"))
+      assert Provider.outdated() == ["work"]
+      Provider.load(["work"])
+      assert Provider.outdated() == []
+
+      # A name does not change what runs; a variable does.
+      instance("work", Map.put(codex.("1.0.0"), "displayName", "Work"))
+      assert Provider.outdated() == []
+      environment = [%{"name" => "REGION", "value" => "north"}]
+      instance("work", Map.put(codex.("1.0.0"), "environment", environment))
+      assert Provider.outdated() == ["work"]
+
+      # Off, nothing runs it, unless a project turned it on.
+      off = Map.put(codex.("2.0.0"), "enabled", false)
+      instance("work", off)
+      assert Provider.outdated() == []
+      on = %{"p" => %{"providerInstances" => %{"work" => %{"enabled" => true}}}}
+      put(%{"projectSettingsOverrides" => on})
+      assert Provider.outdated() == ["work"]
+    end
+
+    test "is checked once the settings are applied, and clients are told", %{codex: codex} do
+      Provider.load()
+      start_supervised!({ModelRefresh, interval: 900_000, retry: 60_000})
+      :ok = Settings.watch(self())
+      instance("work", codex.("1.0.0"))
+      assert_receive {:hal_c2_providers_changed, _}, 30_000
+      assert Provider.check_state("work") == :ok
+      assert %{"status" => "ready", "version" => "1.0.0"} = listed("work")
+    end
+  end
+
+  describe "a variable that is there twice" do
+    @secret %{"name" => "FOO", "value" => "secret-value", "sensitive" => true}
+    @empty %{"name" => "FOO", "value" => "", "sensitive" => true}
+
+    defp rows(rows) do
+      instance("codex", %{"driver" => "codex", "environment" => rows})
+      Settings.settings()["providerInstances"]["codex"]["environment"]
+    end
+
+    test "keeps the secret one row has, wherever the empty one is" do
+      for order <- [&Function.identity/1, &Enum.reverse/1] do
+        [kept] = rows([@secret])
+        assert %{"value" => "", "valueRedacted" => true} = kept
+        shown = rows(order.([kept, @empty]))
+        assert ProviderSecrets.value("codex", "FOO") == "secret-value"
+        assert Settings.instance_env("codex")["FOO"] == "secret-value"
+
+        # Saved again as the client was shown it.
+        rows(shown)
+        assert ProviderSecrets.value("codex", "FOO") == "secret-value"
+
+        rows([@empty])
+        assert ProviderSecrets.value("codex", "FOO") == ""
+      end
+    end
+
+    test "with a new value in one row takes it" do
+      [kept] = rows([@secret])
+      rows([kept, %{@secret | "value" => "newer"}])
+      assert Settings.instance_env("codex")["FOO"] == "newer"
+    end
+
+    test "forgets the secret once no row keeps it" do
+      [_] = rows([@secret])
+      rows([@empty, @empty])
+      assert ProviderSecrets.value("codex", "FOO") == ""
+    end
+  end
+end

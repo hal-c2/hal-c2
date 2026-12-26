@@ -76,7 +76,7 @@ defmodule HalC2.Claude.IdleCompaction do
   @doc "The choice for Claude instance `instance`: its own, else the global one."
   def mode(settings, instance) do
     own =
-      get_in(settings, ["providerInstances", instance, "config", "idleCompaction"]) ||
+      HalC2.Settings.instance_config(settings, instance)["idleCompaction"] ||
         get_in(settings, ["providers", instance, "idleCompaction"])
 
     if own in @modes, do: own, else: global(settings)

@@ -1,0 +1,140 @@
+defmodule HalC2.CodexLastCheckTest do
+  # What a restarted MC says of a Codex it has not checked yet (`HalC2.Codex.LastCheck`).
+  use ExUnit.Case, async: false
+
+  alias HalC2.Codex.LastCheck
+  alias HalC2.Codex.Provider
+  alias HalC2.Settings
+  alias HalC2.Test.Mc.World
+
+  @moduletag :tmp_dir
+  @unchecked "Codex provider status has not been checked in this session yet."
+
+  setup %{tmp_dir: dir} do
+    previous = Application.get_env(:hal_c2, :home)
+    Application.put_env(:hal_c2, :home, dir)
+    World.reset_provider_caches()
+
+    on_exit(fn ->
+      World.reset_provider_caches()
+
+      if previous == nil,
+        do: Application.delete_env(:hal_c2, :home),
+        else: Application.put_env(:hal_c2, :home, previous)
+    end)
+
+    start_supervised!(Settings)
+    World.put_app_env(:codex_version_retry_ms, 0)
+
+    codex = Path.join(dir, "codex")
+    says(codex, "echo 'codex-cli 0.142.0'")
+    save("codex-work", %{"driver" => "codex", "config" => %{"binaryPath" => codex}})
+    {:ok, codex: codex}
+  end
+
+  defp says(codex, script) do
+    File.write!(codex, "#!/bin/sh\n#{script}\n")
+    File.chmod!(codex, 0o755)
+    World.reset_provider_caches()
+  end
+
+  defp save(id, instance) do
+    {settings, version} = Settings.get()
+    instances = Map.put(settings["providerInstances"] || %{}, id, instance)
+    {:ok, _} = Settings.put(Map.put(settings, "providerInstances", instances), version)
+  end
+
+  defp passed(id, version \\ "0.142.0"),
+    do: LastCheck.keep(id, LastCheck.runs_with(id), version)
+
+  defp files(dir), do: Path.wildcard(Path.join(dir, "**/codex-checks/*"))
+
+  test "a kept check stands for an instance nobody has checked yet" do
+    passed("codex-work")
+    entry = Provider.entry("codex-work")
+    assert %{"status" => "ready", "version" => "0.142.0", "message" => message} = entry
+    assert message =~ "has not been checked in this session yet"
+    assert entry["checkedAt"] == LastCheck.read("codex-work")["checkedAt"]
+    # It is not a check of this session: what waits for one still does.
+    assert Provider.check_state("codex-work") == :pending
+  end
+
+  test "a check of this session wins over a kept one" do
+    passed("codex-work")
+    Provider.record_check("codex-work", :ok)
+    refute Provider.entry("codex-work")["message"]
+  end
+
+  test "a CLI that changed since is not taken for the one that passed", %{codex: codex} do
+    passed("codex-work")
+    says(codex, "echo 'codex-cli 0.143.0'")
+
+    assert %{"status" => "warning", "version" => "0.143.0", "message" => @unchecked} =
+             Provider.entry("codex-work")
+  end
+
+  test "a CLI that does not say its version yet is listed with the last one", %{codex: codex} do
+    passed("codex-work")
+    says(codex, "exit 1")
+    assert %{"status" => "ready", "version" => "0.142.0"} = Provider.entry("codex-work")
+  end
+
+  test "settings the check did not run with are not covered by it", %{codex: codex} do
+    passed("codex-work")
+
+    save("codex-work", %{
+      "driver" => "codex",
+      "config" => %{"binaryPath" => codex, "homePath" => "/elsewhere"}
+    })
+
+    assert LastCheck.read("codex-work") == nil
+    assert Provider.entry("codex-work")["message"] == @unchecked
+  end
+
+  test "a failed check forgets the one that passed; one that only warned keeps it" do
+    passed("codex-work")
+    Provider.record_check("codex-work", %{"warning" => "Its models are slow to list."})
+    assert LastCheck.read("codex-work")
+    Provider.record_check("codex-work", %{"message" => "Signed out", "installed" => true})
+    assert LastCheck.read("codex-work") == nil
+  end
+
+  test "the file is the user's alone and names no variable, path or account",
+       %{codex: codex, tmp_dir: dir} do
+    save("codex-work", %{
+      "driver" => "codex",
+      "displayName" => "someone@example.com",
+      "config" => %{"binaryPath" => codex},
+      "environment" => [
+        %{"name" => "OPENAI_API_KEY", "value" => "sk-not-in-the-file", "sensitive" => true},
+        %{"name" => "PLAIN", "value" => "plain-not-in-the-file"}
+      ]
+    })
+
+    passed("codex-work")
+    assert [file] = files(dir)
+    assert Bitwise.band(File.stat!(file).mode, 0o777) == 0o600
+    saved = file |> File.read!() |> JSON.decode!()
+    assert saved |> Map.keys() |> Enum.sort() == ["checkedAt", "runsWith", "version"]
+    assert is_integer(saved["runsWith"])
+  end
+
+  test "a file that is damaged is not read", %{tmp_dir: dir} do
+    passed("codex-work")
+    assert [file] = files(dir)
+    for text <- ["", "{", "[]", ~s({"runsWith":1})], do: damaged(file, text)
+  end
+
+  defp damaged(file, text) do
+    File.write!(file, text)
+    assert LastCheck.read("codex-work") == nil
+  end
+
+  test "checks of instances that are gone are cleared", %{tmp_dir: dir} do
+    passed("codex-work")
+    passed("codex-gone")
+    LastCheck.forget_others(["codex", "codex-work"])
+    assert [_] = files(dir)
+    assert LastCheck.read("codex-work")
+  end
+end

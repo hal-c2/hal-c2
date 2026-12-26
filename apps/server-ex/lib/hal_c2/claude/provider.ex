@@ -240,19 +240,33 @@ defmodule HalC2.Claude.Provider do
             Map.put(entry, "auth", Map.merge(%{"status" => "authenticated"}, fields))
 
           :unknown ->
-            if auth_unverified?(id, path) do
-              entry
-              |> Map.merge(%{
-                "status" => "warning",
-                "auth" => %{"status" => "unknown"},
-                "message" =>
+            if auth_unverified?(id, path),
+              do:
+                unverified(
+                  entry,
                   "Could not verify Claude authentication status from initialization result."
-              })
-            else
-              entry
-            end
+                ),
+              else: entry
+
+          :timed_out ->
+            # An account that `initialize` reported is signed in whatever this check says.
+            if cached_capabilities(id, path)["account"] in [nil, ""],
+              do:
+                unverified(
+                  entry,
+                  "Could not verify Claude authentication status. Timed out while running command."
+                ),
+              else: entry
         end
     end
+  end
+
+  defp unverified(entry, message) do
+    Map.merge(entry, %{
+      "status" => "warning",
+      "auth" => %{"status" => "unknown"},
+      "message" => message
+    })
   end
 
   defp join_message(nil, hint), do: hint
@@ -502,6 +516,9 @@ defmodule HalC2.Claude.Provider do
 
           :unreadable ->
             if older?(version, @auth_status_floor), do: {:authenticated, %{}}, else: :unknown
+
+          :timed_out ->
+            :timed_out
         end
     end
   end
@@ -552,7 +569,7 @@ defmodule HalC2.Claude.Provider do
   end
 
   # `claude auth status` for `id`, as last read (at most once in five minutes
-  # per executable and environment): `:signed_in`, `:signed_out`, or
+  # per executable and environment): `:signed_in`, `:signed_out`, `:timed_out`, or
   # `:unreadable` when the CLI has no such command or its answer is not the
   # JSON it prints. The read runs in the background — a provider check never
   # waits on spawning Claude — so until the first read lands the sign-in is
@@ -691,7 +708,6 @@ defmodule HalC2.Claude.Provider do
 
   # `path` is the instance's claude (`executable/1`), started as its sessions start it:
   # through Omarchy's dispatcher where there is one, which picks the account.
-  # sobelow_skip ["CI.System"]
   defp run_auth_status(id, path) do
     home =
       case home_path(id) do
@@ -708,40 +724,29 @@ defmodule HalC2.Claude.Provider do
         %{cli: path, id: nil}
       )
 
-    # A spawn that cannot run at all (the binary went away in an update since
-    # `path` was resolved) raises in the task; caught there, because as a
-    # linked exit it would kill the caller before it lands its read — and
-    # strand the key's in-flight token for good.
-    task =
-      Task.async(fn ->
-        try do
-          {:ok,
-           System.cmd(exe, ["auth", "status"],
-             env: HalC2.Subprocess.Env.overlay(env),
-             stderr_to_stdout: true
-           )}
-        rescue
-          _ -> :error
-        catch
-          _, _ -> :error
-        end
-      end)
-
-    timeout = Application.get_env(:hal_c2, :claude_health_timeout_ms, @health_timeout)
-
-    case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
-      {:ok, {:ok, {output, _status}}} ->
+    case run_check(exe, ["auth", "status"], env) do
+      {:ok, %{stdout: output}} ->
         case JSON.decode(String.trim(output)) do
           {:ok, %{"loggedIn" => true}} -> :signed_in
           {:ok, %{"loggedIn" => false}} -> :signed_out
           _ -> :unreadable
         end
 
-      _ ->
+      {:error, {:timed_out, _message}} ->
+        :timed_out
+
+      {:error, _reason} ->
         :unreadable
     end
   rescue
     _ -> :unreadable
+  end
+
+  # A health check's run of the CLI. One still running at the deadline is ended, by
+  # force when it ignores SIGTERM (`HalC2.Command.run/3`), so none is left behind.
+  defp run_check(exe, args, env) do
+    timeout = Application.get_env(:hal_c2, :claude_health_timeout_ms, @health_timeout)
+    HalC2.Command.run(exe, args, env: env, timeout: timeout)
   end
 
   # The program instance `id` starts to run the claude at `path`: its dispatcher, though
@@ -829,44 +834,32 @@ defmodule HalC2.Claude.Provider do
   end
 
   defp probe_version(path) do
-    task = Task.async(fn -> run_version(path) end)
-    timeout = Application.get_env(:hal_c2, :claude_health_timeout_ms, @health_timeout)
+    case run_check(path, ["--version"], []) do
+      {:ok, %{code: 0} = ran} ->
+        {:ok, version_token(ran.stdout <> ran.stderr) || "unknown"}
 
-    case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
-      {:ok, {:ok, version}} ->
-        {:ok, version}
+      # A program that cannot be executed at all (a launcher whose interpreter
+      # is gone) fails before it can say anything: an empty failure is the OS's.
+      {:ok, %{stdout: "", stderr: ""}} ->
+        not_run(path)
 
-      {:ok, {:exit, output}} ->
-        {:error, "Claude Agent CLI is installed but failed to run.", version_token(output)}
+      {:ok, ran} ->
+        {:error, "Claude Agent CLI is installed but failed to run.",
+         version_token(ran.stdout <> ran.stderr)}
 
-      {:ok, {:spawn, :enoent}} ->
-        if System.find_executable(path) do
-          {:error, "Failed to execute Claude Agent CLI health check.", nil}
-        else
-          {:error, "Claude Agent CLI (`claude`) was not found on PATH.", nil}
-        end
-
-      {:ok, {:spawn, _reason}} ->
-        {:error, "Failed to execute Claude Agent CLI health check.", nil}
-
-      _ ->
+      {:error, {:timed_out, _message}} ->
         {:error,
          "Claude Agent CLI is installed but failed to run. Timed out while running command.", nil}
+
+      {:error, _reason} ->
+        not_run(path)
     end
   end
 
-  defp run_version(path) do
-    env = HalC2.Subprocess.Env.overlay()
-
-    case System.cmd(path, ["--version"], stderr_to_stdout: true, env: env) do
-      {output, 0} -> {:ok, version_token(output) || "unknown"}
-      # A program that cannot be executed at all (a launcher whose interpreter
-      # is gone) fails before it can say anything: an empty failure is the OS's.
-      {"", _status} -> {:spawn, :enoent}
-      {output, _status} -> {:exit, output}
-    end
-  rescue
-    error in ErlangError -> {:spawn, error.original}
+  defp not_run(path) do
+    if System.find_executable(path),
+      do: {:error, "Failed to execute Claude Agent CLI health check.", nil},
+      else: {:error, "Claude Agent CLI (`claude`) was not found on PATH.", nil}
   end
 
   defp version_token(output) do
@@ -1744,7 +1737,7 @@ defmodule HalC2.Claude.Provider do
     settings = HalC2.Settings.settings()
 
     added =
-      get_in(settings, ["providerInstances", instance, "config", "customModels"]) ||
+      HalC2.Settings.instance_config(settings, instance)["customModels"] ||
         get_in(settings, ["providers", "claudeAgent", "customModels"])
 
     slugs =

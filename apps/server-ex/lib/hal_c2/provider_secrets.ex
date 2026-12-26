@@ -9,7 +9,8 @@ defmodule HalC2.ProviderSecrets do
   `%{"value" => "", "valueRedacted" => true}` in its place; a client that sends a
   redacted entry back means "keep what is stored". A redacted entry whose name has
   nothing stored (a renamed variable) is saved empty and unredacted, never as a secret
-  that is not there. A variable made plain, emptied or dropped forgets its secret.
+  that is not there. A variable made plain, emptied or dropped forgets its secret, but
+  not while another row of the same name keeps it.
   `value/2` reads one back for the agent's environment.
 
   An external OpenCode server's `serverPassword` (in `providers.opencode` or an
@@ -141,8 +142,15 @@ defmodule HalC2.ProviderSecrets do
   An instance's variables as `{name, value}` pairs, sealed ones read back. One that
   reads from a secret provider has the value `HalC2.SecretResolver` holds, and is left
   out while none is: a process given it keeps the value it inherits, not an empty one.
+  An empty row does not blank a variable another row of its name sets.
   """
   def environment(instance, entry) do
+    pairs = pairs(instance, entry)
+    set = for {name, value} when value != "" <- pairs, into: MapSet.new(), do: name
+    Enum.reject(pairs, fn {name, value} -> value == "" and name in set end)
+  end
+
+  defp pairs(instance, entry) do
     for %{"name" => name} = variable <- List.wrap(entry["environment"]), is_binary(name) do
       cond do
         HalC2.SecretProviders.reference?(variable["secret"]) ->
@@ -248,15 +256,41 @@ defmodule HalC2.ProviderSecrets do
 
   defp seal_instance(id, %{"environment" => environment} = instance, current, acc)
        when is_list(environment) do
+    previous = previous(current, id)
+
+    kept =
+      for %{"name" => name} = variable <- environment,
+          keeps_secret?(variable, previous),
+          into: MapSet.new(),
+          do: name
+
     {environment, acc} =
       Enum.map_reduce(environment, acc, fn variable, acc ->
-        seal_variable(id, variable, previous(current, id), acc)
+        {sealed, next} = seal_variable(id, variable, previous, acc)
+
+        # Another row of its name keeps the secret: this one does not forget it.
+        if is_map(variable) and variable["name"] in kept and
+             not keeps_secret?(variable, previous),
+           do: {sealed, acc},
+           else: {sealed, next}
       end)
 
     {{id, Map.put(instance, "environment", environment)}, acc}
   end
 
   defp seal_instance(id, instance, _current, acc), do: {{id, instance}, acc}
+
+  # Whether a row, saved, leaves a secret stored under its name.
+  defp keeps_secret?(%{"name" => name, "sensitive" => true} = variable, previous)
+       when is_binary(name) and not is_map_key(variable, "secret") do
+    held = if variable["valueRedacted"] == true, do: previous[name], else: variable
+    held != nil and set?(held)
+  end
+
+  defp keeps_secret?(_variable, _previous), do: false
+
+  defp set?(variable),
+    do: variable["valueRedacted"] == true or variable["value"] not in [nil, ""]
 
   # One that reads from a secret provider holds only the reference: a value stored
   # for it earlier is forgotten.
@@ -321,12 +355,14 @@ defmodule HalC2.ProviderSecrets do
 
   defp redacted(variable), do: variable |> Map.put("value", "") |> Map.put("valueRedacted", true)
 
-  # The stored instance's variables by name, the last of a name winning.
+  # The stored instance's variables by name, the last one set of a name winning.
   defp previous(current, id) do
-    for %{"name" => name} = variable <-
-          List.wrap(get_in(current, ["providerInstances", id, "environment"])),
-        into: %{},
-        do: {name, variable}
+    rows =
+      for %{"name" => _} = variable <-
+            List.wrap(get_in(current, ["providerInstances", id, "environment"])),
+          do: variable
+
+    rows |> Enum.sort_by(&set?/1) |> Map.new(&{&1["name"], &1})
   rescue
     _ -> %{}
   end

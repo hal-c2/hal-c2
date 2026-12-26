@@ -78,16 +78,22 @@ defmodule HalC2.Acp do
   # `{driver, instance settings}`; a built-in agent's id is its own default instance.
   defp instance(id) do
     case (HalC2.Settings.settings()["providerInstances"] || %{})[id] do
-      %{"driver" => driver} = entry when driver == @registry ->
-        {driver, entry}
+      # Not a set of settings (`HalC2.Settings.config_problem/2`): it has none.
+      %{"driver" => driver, "config" => config} = entry when not is_map(config) ->
+        instance(id, driver, Map.delete(entry, "config"))
 
       %{"driver" => driver} = entry ->
-        if Map.has_key?(@agents, driver), do: {driver, entry}, else: builtin(id)
+        instance(id, driver, entry)
 
       _ ->
         builtin(id)
     end
   end
+
+  defp instance(_id, @registry, entry), do: {@registry, entry}
+
+  defp instance(id, driver, entry),
+    do: if(Map.has_key?(@agents, driver), do: {driver, entry}, else: builtin(id))
 
   defp builtin(id), do: if(Map.has_key?(@agents, id), do: {id, %{}})
 
@@ -3312,7 +3318,7 @@ defmodule HalC2.Acp do
         else: Enum.find_value(models, &(is_map(&1["capabilities"]) && &1["capabilities"]))
 
     custom =
-      for entry <- get_in(instance, ["config", "customModels"]) || [],
+      for entry <- List.wrap(get_in(instance, ["config", "customModels"])),
           {slug, name, capabilities} = custom_model(entry),
           is_binary(slug) and slug != "" and not MapSet.member?(known, slug),
           uniq: true,

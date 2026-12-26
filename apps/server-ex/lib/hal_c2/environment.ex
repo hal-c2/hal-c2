@@ -469,6 +469,7 @@ defmodule HalC2.Environment do
     settings = HalC2.Settings.settings() || %{}
 
     (HalC2.Plugins.providers() || builtin_providers())
+    |> with_invalid(settings)
     |> Enum.map(
       &(&1
         |> with_identity(settings)
@@ -477,9 +478,76 @@ defmodule HalC2.Environment do
         |> HalC2.ProviderUsageLimits.put()
         |> with_binary()
         |> with_secrets(settings)
+        |> with_problem(settings)
+        |> without_secrets(settings)
         |> with_route())
     )
   end
+
+  # A configured instance its driver leaves out, as one not installed here is, is still
+  # listed when what is wrong is its configuration: the user has to see it to fix it.
+  defp with_invalid(entries, settings) do
+    listed = MapSet.new(entries, & &1["instanceId"])
+
+    invalid =
+      for {id, %{"driver" => driver} = instance} <-
+            Enum.sort(settings["providerInstances"] || %{}),
+          not MapSet.member?(listed, id),
+          reason = HalC2.Settings.config_problem(settings, id),
+          do:
+            id
+            |> HalC2.Plugins.unavailable(driver, instance, reason)
+            |> Map.put("enabled", HalC2.Settings.switch(settings, id) != false)
+
+    entries ++ invalid
+  end
+
+  # An instance whose configuration is invalid runs nothing until it is corrected
+  # (`HalC2.Settings.config_problem/2`), whatever its last check found.
+  defp with_problem(%{"instanceId" => id} = entry, settings) do
+    case HalC2.Settings.config_problem(settings, id) do
+      nil ->
+        entry
+
+      reason ->
+        entry
+        |> Map.merge(%{"availability" => "unavailable", "unavailableReason" => reason})
+        |> then(
+          &if(entry["enabled"] == false,
+            do: &1,
+            else: Map.merge(&1, %{"status" => "error", "message" => reason})
+          )
+        )
+    end
+  end
+
+  defp with_problem(entry, _settings), do: entry
+
+  # Why an instance does not work often quotes what its CLI or its plugin said, which
+  # can hold a key the instance gave it.
+  defp without_secrets(%{"instanceId" => id} = entry, settings) do
+    if entry["status"] == "error" or entry["availability"] == "unavailable" do
+      instance = (settings["providerInstances"] || %{})[id] || %{}
+
+      secret =
+        for %{"name" => name} = variable <- List.wrap(instance["environment"]),
+            variable["sensitive"] == true or variable["secret"] != nil,
+            do: name
+
+      values =
+        for {name, value} <- HalC2.ProviderSecrets.environment(id, instance),
+            name in secret,
+            do: value
+
+      for {key, text} when is_binary(text) <- Map.take(entry, ~w(message unavailableReason)),
+          reduce: entry,
+          do: (entry -> Map.put(entry, key, HalC2.Redact.values(text, values)))
+    else
+      entry
+    end
+  end
+
+  defp without_secrets(entry, _settings), do: entry
 
   # Which installed copy of its CLI an instance runs, and why any ahead of it does not.
   # Without one that works, the reason of each is what the entry says.
@@ -617,7 +685,7 @@ defmodule HalC2.Environment do
     custom =
       if driver in ["codex", "claudeAgent"],
         do:
-          get_in(settings, ["providerInstances", id, "config", "customModels"]) ||
+          HalC2.Settings.instance_config(settings, id)["customModels"] ||
             get_in(settings, ["providers", driver, "customModels"]),
         else: HalC2.Acp.setting(id, "customModels")
 

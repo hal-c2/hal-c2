@@ -7,7 +7,8 @@ defmodule HalC2.ProviderUpdatesPropTest do
 
   The promise: one update of an instance at a time and one per installer, the next queued
   and started when the one before it ends, however it ends. An update always ends, and its
-  state says how: `succeeded` at the latest version, `unchanged` behind it, `failed` when
+  state says how: `succeeded` at the latest version, `unchanged` behind it or when the new
+  Codex does not answer its check, `failed` when
   the installer fails or the update's process dies. A client that goes away changes
   nothing, not even how an update that dies later ends. A refresh drops a `failed` or
   `unchanged` that a provider now at its latest version contradicts, and no other state:
@@ -163,12 +164,14 @@ defmodule HalC2.ProviderUpdatesPropTest do
   defp exe(instance), do: Path.join([prefix(instance), "bin", elem(cli(instance), 0)])
   defp version_file(instance), do: exe(instance) <> ".version"
   defp held(instance), do: exe(instance) <> ".held"
+  defp mute(instance), do: exe(instance) <> ".mute"
   defp current?(instance), do: File.read!(version_file(instance)) == @latest
 
   # A global npm install of the instance's CLI, and the npm beside it: it starts a program
   # of its own, says it is `up`, waits to be told how to end (its CLI's `gate`, as a killed
   # one may still be ending while the next runs) and ends so. `pids` lists both. The one
   # read of the CLI's version that finds `held` says it `asked` and answers what it is told.
+  # Codex's app-server lists a model, unless the CLI is `mute`.
   defp install(instance) do
     {name, package, format} = cli(instance)
     prefix = prefix(instance)
@@ -179,6 +182,17 @@ defmodule HalC2.ProviderUpdatesPropTest do
 
     File.write!(real, """
     #!/bin/sh
+    if [ #{name} = codex ] && [ "$1" != --version ] && [ ! -e '#{mute(instance)}' ]; then
+      while read -r line; do
+        id=${line#*'"id":'}; id=${id%%[,\}]*}
+        case "$line" in
+          *'"initialize"'*) echo '{"id":'"$id"',"result":{"userAgent":"fake"}}' ;;
+          *'"model/list"'*) echo '{"id":'"$id"',"result":{"data":[{"id":"m","model":"m"}]}}' ;;
+          *'"id":'*) echo '{"id":'"$id"',"error":{"code":-32601,"message":"not here"}}' ;;
+        esac
+      done
+      exit 0
+    fi
     [ "$1" = --version ] || exit 1
     if rm '#{held(instance)}' 2>/dev/null
     then echo asked > '#{prefix}/asked'; read v < '#{prefix}/answer'
@@ -221,7 +235,8 @@ defmodule HalC2.ProviderUpdatesPropTest do
 
   # running: the instances whose installer runs. queued: the one waiting for the shared
   # installer. left: those whose client went away. ended: how each one's last update ended.
-  # current: whether each is at the latest version. waiters: a start's driver and the
+  # current: whether each is at the latest version. mute: the Codex CLIs that do not
+  # answer their check. waiters: a start's driver and the
   # instance whose update it waits for.
   def initial_state do
     %{
@@ -231,6 +246,7 @@ defmodule HalC2.ProviderUpdatesPropTest do
       left: [],
       ended: %{},
       current: Map.new(@instances, &{&1, false}),
+      mute: [],
       waiters: %{}
     }
   end
@@ -244,6 +260,7 @@ defmodule HalC2.ProviderUpdatesPropTest do
         {5, {:call, __MODULE__, :update, [state.next, elements(@instances)]}},
         {4, {:call, __MODULE__, :await, [state.next, elements(["codex", "claudeAgent"])]}},
         {2, {:call, __MODULE__, :outside, [elements(@instances), boolean()]}},
+        {1, {:call, __MODULE__, :mute, [elements(["codex", "work"]), boolean()]}},
         {2, {:call, __MODULE__, :refresh, []}}
       ] ++
         if(state.running == [],
@@ -316,6 +333,7 @@ defmodule HalC2.ProviderUpdatesPropTest do
     status =
       cond do
         how == :fails -> "failed"
+        instance in state.mute -> "unchanged"
         state.current[instance] -> "succeeded"
         true -> "unchanged"
       end
@@ -330,6 +348,11 @@ defmodule HalC2.ProviderUpdatesPropTest do
 
   def next_state(state, _, {:call, _, :outside, [instance, current]}),
     do: put_in(state.current[instance], current)
+
+  def next_state(state, _, {:call, _, :mute, [instance, mute?]}) do
+    muted = List.delete(state.mute, instance)
+    %{state | mute: if(mute?, do: [instance | muted], else: muted)}
+  end
 
   def next_state(state, _, {:call, _, :refresh, []}) do
     stale? = fn {instance, status} -> status != "succeeded" and state.current[instance] end
@@ -502,6 +525,12 @@ defmodule HalC2.ProviderUpdatesPropTest do
 
   def outside(instance, current) do
     File.write!(version_file(instance), if(current, do: @latest, else: "0.1.0"))
+    {:ok, shown()}
+  end
+
+  # Its CLI stops answering its app-server's calls, or answers again.
+  def mute(instance, mute?) do
+    if mute?, do: File.write!(mute(instance), ""), else: File.rm(mute(instance))
     {:ok, shown()}
   end
 

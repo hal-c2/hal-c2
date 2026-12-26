@@ -160,6 +160,58 @@ defmodule HalC2.PluginsHostProvidersTest do
              HalC2.Plugins.providers() |> Enum.find(&(&1["instanceId"] == "acme"))
   end
 
+  test "a provider plugin that does not start is listed with why, until it starts" do
+    {:ok, _} =
+      HalC2.Settings.update(
+        &put_in(&1, ["providerInstances", "acme-work"], %{
+          "driver" => "acme",
+          "displayName" => "Acme at work"
+        })
+      )
+
+    entries = fn ->
+      for %{"driver" => "acme"} = entry <- HalC2.Plugins.providers(),
+          into: %{},
+          do: {entry["instanceId"], entry}
+    end
+
+    before = Map.delete(listed(), "acme-work")
+    acme_provider(~s|raise "no licence"|)
+    HalC2.Plugins.handle("rescan", %{})
+    :ok = HalC2.Settings.watch(self())
+    HalC2.Plugins.handle("enable", %{"id" => "acme", "acceptPermissions" => []})
+
+    # Nothing about it is in the settings a client could have been told of.
+    assert_receive {:hal_c2_providers_changed, _}, 5_000
+
+    for {_id, entry} <- entries.() do
+      assert %{"availability" => "unavailable", "enabled" => true} = entry
+      assert entry["unavailableReason"] =~ "could not start"
+      assert entry["unavailableReason"] =~ "no licence"
+    end
+
+    assert Map.keys(entries.()) == ["acme", "acme-work"]
+    assert Map.take(listed(), Map.keys(before)) == before
+
+    acme_provider()
+    HalC2.Plugins.handle("rescan", %{})
+    HalC2.Plugins.handle("restart", %{"id" => "acme"})
+    assert %{"acme" => %{"availability" => "available"}} = entries.()
+  end
+
+  test "a provider plugin that cannot say its providers leaves the others listed" do
+    before = listed()
+    acme_provider("{:ok, settings}", ~s|def providers(_settings), do: raise "list broke"|)
+    HalC2.Plugins.handle("rescan", %{})
+    HalC2.Plugins.handle("enable", %{"id" => "acme", "acceptPermissions" => []})
+
+    assert %{"availability" => "unavailable", "unavailableReason" => reason} =
+             HalC2.Plugins.providers() |> Enum.find(&(&1["instanceId"] == "acme"))
+
+    assert reason =~ "list broke"
+    assert Map.take(listed(), Map.keys(before)) == before
+  end
+
   test "an instance's environment and settings are not shown" do
     entries = listed()
     encoded = JSON.encode!(entries)
@@ -201,8 +253,8 @@ defmodule HalC2.PluginsHostProvidersTest do
 
   # A provider plugin of the user's own (not a bundled one), as a file in the
   # plugins directory. Its process holds a start the test armed through
-  # `:persistent_term`, once, until the test releases it.
-  defp acme_provider do
+  # `:persistent_term`, once, until the test releases it, and then starts as `init` says.
+  defp acme_provider(init \\ "{:ok, settings}", more \\ "") do
     File.mkdir_p!(plugins_dir())
 
     File.write!(Path.join(plugins_dir(), "acme.ex"), """
@@ -229,11 +281,12 @@ defmodule HalC2.PluginsHostProvidersTest do
       def start_link(settings), do: GenServer.start_link(__MODULE__, settings)
 
       def start_turn(_thread_id, _turn), do: :ok
+      #{more}
 
       def init(settings) do
         case :persistent_term.get(:hal_c2_plugins_host_providers_test_hold, nil) do
           nil ->
-            {:ok, settings}
+            #{init}
 
           test ->
             :persistent_term.erase(:hal_c2_plugins_host_providers_test_hold)

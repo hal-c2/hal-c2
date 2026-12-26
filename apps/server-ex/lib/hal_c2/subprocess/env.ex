@@ -17,8 +17,9 @@ defmodule HalC2.Subprocess.Env do
   commit would land there. They go with a release or without one; every other `GIT_*`
   setting stays.
 
-  `ELIXIR_ERL_OPTIONS` is not here: the MC drops its own flags from it when it
-  starts distribution (`HalC2.Cluster.Distribution`) and keeps the user's.
+  The release also adds flags of its own to the user's `ELIXIR_ERL_OPTIONS`
+  (`rel/env.sh.eex`), which every `elixir` a child runs would boot with: those go
+  (`without_boot_flags/1`) and the user's stay.
   """
 
   # Exported by the launcher on every boot, whatever the user had: the release's own.
@@ -64,14 +65,35 @@ defmodule HalC2.Subprocess.Env do
   def clean(env, root) do
     env = Map.drop(env, @repository_vars)
 
-    for {name, value} <- env, keep?(name, value, root), into: %{} do
-      if String.upcase(name) == "PATH",
-        do:
-          {name,
-           value |> String.split(sep()) |> Enum.reject(&inside?(&1, root)) |> Enum.join(sep())},
-        else: {name, value}
+    for {name, value} <- env,
+        keep?(name, value, root),
+        value = own(String.upcase(name), value, root),
+        into: %{},
+        do: {name, value}
+  end
+
+  @doc """
+  `options`, an `ELIXIR_ERL_OPTIONS`, without the flags the MC's release boots with
+  (`rel/env.sh.eex`), or nil when it holds no others. The same flag with another value
+  than the release gives is the user's.
+  """
+  @spec without_boot_flags(String.t()) :: String.t() | nil
+  def without_boot_flags(options) do
+    ours =
+      ~r/(?<!\S)(-proto_dist inet_tls|-ssl_dist_optfile \S+|-setcookie hal_c2|-shutdown_time 120000|\+zhft 5000)(?!\S)/
+
+    case Regex.replace(ours, options, "") do
+      ^options -> options
+      rest -> with "" <- String.trim(rest), do: nil
     end
   end
+
+  # What of `value` is the user's own, nil when nothing is.
+  defp own("PATH", value, root),
+    do: value |> String.split(sep()) |> Enum.reject(&inside?(&1, root)) |> Enum.join(sep())
+
+  defp own("ELIXIR_ERL_OPTIONS", value, _root), do: without_boot_flags(value)
+  defp own(_name, value, _root), do: value
 
   @doc """
   `clean/2` as changes on top of the MC's environment, for the spawn APIs that add
