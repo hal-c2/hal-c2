@@ -10,10 +10,13 @@ defmodule HalC2.McpReachPropTest do
     `hal_c2_thread_read` reads;
   - a plugin's thread, or a worker of one, is changed only from its own project;
   - a deleted thread is reached by nobody;
-  - a pull request tool acts on the caller's own thread only.
+  - a pull request tool acts on the caller's own thread only;
+  - a running agent schedules tasks in any project (a plugin's sandboxed one in its own),
+    never posting into its thread from another; it lists, changes and deletes the tasks of
+    its project and those it made, and changes none elsewhere with modes broader than its own.
 
-  A call the rules allow lands on the thread it names, once, and nowhere else; one they
-  refuse changes no thread at all.
+  A call the rules allow lands on the thread or task it names, once, and nowhere else;
+  one they refuse changes nothing at all.
 
   No provider runs: a run is only its record, and a message is sent to queue behind one.
   """
@@ -34,10 +37,14 @@ defmodule HalC2.McpReachPropTest do
   # Narrowest first. An agent outside any thread has one of `@ceilings`.
   @modes ~w(approval-required auto-accept-edits auto full-access)
   @ceilings HalC2.Mcp.access_ceilings()
+  # The scheduled tasks there may be, by title.
+  @tasks ~w(one two)
+  # Who schedules: few enough that one meets its own tasks again.
+  @agents ~w(a-1 a-worker b-1)
   @url "https://github.com/acme/app/pull/7"
 
   property "an agent's tools reach what the rules say and nothing else",
-    numtests: HalC2.Prop.numtests(150),
+    numtests: HalC2.Prop.numtests(300),
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
@@ -49,9 +56,11 @@ defmodule HalC2.McpReachPropTest do
               {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
               HalC2.Streams,
               HalC2.Shell,
+              HalC2.ScheduledTasks,
               HalC2.Mcp
             ])
 
+            for id <- ~w(p-a p-b), do: project(id)
             for id <- @threads, do: create(id)
             {history, state, result} = run_commands(__MODULE__, cmds)
             HalC2.Prop.stop_services()
@@ -69,26 +78,67 @@ defmodule HalC2.McpReachPropTest do
   # --- the model -------------------------------------------------------------------
 
   # thread => whether a run of it is going, its modes, the plugin it was started by
-  # (nil, `:plugin`, or `:sandboxed`), and whether it was deleted.
+  # (nil, `:plugin`, or `:sandboxed`), and whether it was deleted. `:tasks` holds each
+  # scheduled task by title: its project, its maker, the thread it posts into, the modes
+  # its maker had, and its prompt.
   def initial_state,
     do:
       Map.new(@threads, fn id ->
         {id, %{running: true, runtime: "auto", plan: false, plugin: nil, deleted: false}}
       end)
+      |> Map.put(:tasks, %{})
 
-  def command(_state) do
-    frequency([
-      {3, {:call, __MODULE__, :run, [thread(), boolean()]}},
-      {4, {:call, __MODULE__, :modes, [thread(), oneof(@modes), weighted(3)]}},
-      {2, {:call, __MODULE__, :plugin, [thread(), oneof([nil, :plugin, :sandboxed])]}},
-      {1, {:call, __MODULE__, :delete, [thread()]}},
-      {10, {:call, __MODULE__, :send, [caller(), thread()]}},
-      {8, {:call, __MODULE__, :rename, [thread(), thread()]}},
-      {4, {:call, __MODULE__, :look, [caller(), thread()]}},
-      {4, {:call, __MODULE__, :configuration, [thread(), thread()]}},
-      {4, {:call, __MODULE__, :link, [thread(), thread()]}}
-    ])
+  def command(state) do
+    frequency(
+      away(state) ++
+        [
+          {3, {:call, __MODULE__, :run, [thread(), boolean()]}},
+          {4, {:call, __MODULE__, :modes, [thread(), oneof(@modes), weighted(3)]}},
+          {4, {:call, __MODULE__, :plugin, [thread(), oneof([nil, :plugin, :sandboxed])]}},
+          {1, {:call, __MODULE__, :delete, [thread()]}},
+          {10, {:call, __MODULE__, :send, [caller(), thread()]}},
+          {8, {:call, __MODULE__, :rename, [thread(), thread()]}},
+          {4, {:call, __MODULE__, :look, [caller(), thread()]}},
+          {4, {:call, __MODULE__, :configuration, [thread(), thread()]}},
+          {4, {:call, __MODULE__, :link, [thread(), thread()]}},
+          {6,
+           {:call, __MODULE__, :schedule, [agent(), task(), project(), oneof([nil, false, true])]}},
+          {4, {:call, __MODULE__, :tasks, [agent()]}},
+          {6, {:call, __MODULE__, :reprompt, [agent(), task(), oneof(~w(go again))]}},
+          {2, {:call, __MODULE__, :unschedule, [agent(), task()]}}
+        ]
+    )
   end
+
+  # What is rare enough by chance that its rule would go untested: an agent whose modes
+  # change after it made a task in another project, and then edits it; and a sandboxed
+  # agent that schedules one there or reads a thread's configuration.
+  defp away(state) do
+    edits =
+      for {task, %{maker: who, project: project}} <- state.tasks,
+          project != @projects[who],
+          call <- [
+            {:call, __MODULE__, :modes, [who, oneof(@modes), weighted(3)]},
+            {:call, __MODULE__, :reprompt, [who, task, oneof(~w(go again))]}
+          ],
+          do: {25, call}
+
+    kept =
+      for who <- @agents,
+          mark(state, who) == :sandboxed,
+          call <- [
+            {:call, __MODULE__, :schedule, [who, task(), project(), nil]},
+            {:call, __MODULE__, :configuration, [who, thread()]}
+          ],
+          do: {25, call}
+
+    edits ++ kept
+  end
+
+  defp task, do: oneof(@tasks)
+  defp project, do: oneof(~w(p-a p-b))
+
+  defp agent, do: oneof(@agents)
 
   defp thread, do: oneof(@threads)
   defp weighted(n), do: frequency([{n, false}, {1, true}])
@@ -100,6 +150,9 @@ defmodule HalC2.McpReachPropTest do
   def precondition(state, {:call, _, name, [who, target]})
       when name in [:send, :rename, :look, :configuration, :link],
       do: caller?(state, who) and (name != :send or queues?(state, who, target))
+
+  def precondition(state, {:call, _, :schedule, [who, task | _]}),
+    do: caller?(state, who) and state.tasks[task] == nil
 
   def precondition(state, {:call, _, _, [id | _]}), do: not state[id].deleted
 
@@ -120,7 +173,44 @@ defmodule HalC2.McpReachPropTest do
     do: put_in(state[id].plugin, plugin)
 
   def next_state(state, _result, {:call, _, :delete, [id]}), do: put_in(state[id].deleted, true)
+
+  def next_state(state, _result, {:call, _, :schedule, [who, task, project, bind]}) do
+    made = %{
+      project: project,
+      maker: who,
+      thread: if(project == @projects[who] and bind != false, do: who),
+      runtime: state[who].runtime,
+      plan: state[who].plan,
+      prompt: "go"
+    }
+
+    if schedules?(state, who, project, bind), do: put_in(state.tasks[task], made), else: state
+  end
+
+  def next_state(state, _result, {:call, _, :reprompt, [who, task, prompt]}),
+    do: if(edits?(state, who, task), do: put_in(state.tasks[task].prompt, prompt), else: state)
+
+  def next_state(state, _result, {:call, _, :unschedule, [who, task]}) do
+    if state[who].running and manages?(state, who, task),
+      do: %{state | tasks: Map.delete(state.tasks, task)},
+      else: state
+  end
+
   def next_state(state, _result, _call), do: state
+
+  def postcondition(state, {:call, _, :schedule, [who, _, project, bind]} = call, result),
+    do: result == {schedules?(state, who, project, bind), next_state(state, nil, call).tasks}
+
+  def postcondition(state, {:call, _, :reprompt, [who, task, _]} = call, result),
+    do: result == {edits?(state, who, task), next_state(state, nil, call).tasks}
+
+  def postcondition(state, {:call, _, :unschedule, [who, task]} = call, result) do
+    deletes? = state[who].running and manages?(state, who, task)
+    result == {deletes?, next_state(state, nil, call).tasks}
+  end
+
+  def postcondition(state, {:call, _, :tasks, [who]}, listed),
+    do: listed == Enum.filter(@tasks, &manages?(state, who, &1))
 
   def postcondition(state, {:call, _, name, [who, target]}, {answer, changed})
       when name in [:send, :rename],
@@ -171,19 +261,40 @@ defmodule HalC2.McpReachPropTest do
 
   defp mark(state, id), do: state[id].plugin || (@parents[id] && mark(state, @parents[id]))
 
+  defp schedules?(state, who, project, bind) do
+    state[who].running and
+      (project == @projects[who] or (mark(state, who) != :sandboxed and bind != true))
+  end
+
+  defp manages?(state, who, task) do
+    case state.tasks[task] do
+      nil -> false
+      %{project: project, maker: maker} -> project == @projects[who] or maker == who
+    end
+  end
+
+  defp edits?(state, who, task) do
+    state[who].running and manages?(state, who, task) and
+      (state.tasks[task].project == @projects[who] or within?(state[who], state.tasks[task]))
+  end
+
   # Whether the caller runs, in modes no narrower than the thread's.
   defp may?(state, {:outside, _, access}, target), do: rank(state[target].runtime) <= rank(access)
 
-  defp may?(state, id, target) do
-    %{running: running?, runtime: runtime, plan: plan?} = state[id]
+  defp may?(state, id, target), do: state[id].running and within?(state[id], state[target])
 
-    running? and rank(state[target].runtime) <= rank(runtime) and
-      (state[target].plan or not plan?)
-  end
+  defp within?(caller, target),
+    do: rank(target.runtime) <= rank(caller.runtime) and (target.plan or not caller.plan)
 
   defp rank(mode), do: Enum.find_index(@modes, &(&1 == mode))
 
   # --- the real thing ----------------------------------------------------------------
+
+  defp project(id) do
+    row = %{"id" => id, "title" => id, "workspaceRoot" => nil, "deletedAt" => nil}
+    {:ok, _} = HalC2.Streams.commit(id, :project, [{"project", id, %{"s" => row}}])
+    :ok = HalC2.Streams.flush_shell(id)
+  end
 
   defp create(id) do
     lineage =
@@ -248,6 +359,61 @@ defmodule HalC2.McpReachPropTest do
   def link(who, target) do
     commit(target, "thread", target, %{"pullRequests" => []})
     call(who, "link_pull_request", target, %{"url" => @url})
+  end
+
+  def schedule(who, task, project, bind) do
+    args = %{
+      "title" => task,
+      "prompt" => "go",
+      "projectId" => project,
+      "enabled" => false,
+      "schedule" => %{"type" => "interval", "everyMs" => 3_600_000}
+    }
+
+    args = if bind == nil, do: args, else: Map.put(args, "bindToCurrentThread", bind)
+    manage(who, "schedule_task", args)
+  end
+
+  def reprompt(who, task, prompt) do
+    args = %{"scheduledTaskId" => task_id(task), "prompt" => prompt}
+    manage(who, "update_scheduled_task", args)
+  end
+
+  def unschedule(who, task),
+    do: manage(who, "delete_scheduled_task", %{"scheduledTaskId" => task_id(task)})
+
+  # The titles of the tasks the tool lists, in the order of `@tasks`.
+  def tasks(who) do
+    {:ok, %{"tasks" => tasks}} = Tools.call("list_scheduled_tasks", %{}, auth(who))
+    tasks |> Enum.map(& &1["title"]) |> Enum.sort()
+  end
+
+  # Whether the tool did it, and every task there is then.
+  defp manage(who, tool, args) do
+    answer = Tools.call(tool, args, auth(who))
+
+    tasks =
+      for task <- saved_tasks(), into: %{} do
+        {task["title"],
+         %{
+           project: task["projectId"],
+           maker: task["createdByThreadId"],
+           thread: task["threadId"],
+           runtime: task["runtimeMode"],
+           plan: task["interactionMode"] == "plan",
+           prompt: task["prompt"]
+         }}
+      end
+
+    {match?({:ok, _}, answer), tasks}
+  end
+
+  defp task_id(title),
+    do: Enum.find_value(saved_tasks(), "none", &(&1["title"] == title && &1["id"]))
+
+  defp saved_tasks do
+    {:ok, %{"tasks" => tasks}} = HalC2.ScheduledTasks.list()
+    tasks
   end
 
   # Whether the tool did it, and what changed of which threads.
