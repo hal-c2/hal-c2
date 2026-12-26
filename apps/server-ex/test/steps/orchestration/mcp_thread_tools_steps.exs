@@ -1454,6 +1454,26 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
     context
   end
 
+  step "updating {string} with action {string} is refused, as an agent links for its own thread only",
+       %{args: [thread, action]} = context do
+    held =
+      if action == "unlink_pull_request",
+        do: Map.put(pull_request(), "projectId", World.project(context, "demo").id)
+
+    context = World.patch_thread(context, thread, %{"linkedPullRequest" => held})
+
+    assert {:error, "capability_denied", message} =
+             World.mcp_tool(context, "caller", "hal_c2_thread_update", %{
+               "threadId" => World.thread_id(context, thread),
+               "action" => action,
+               "pullRequest" => pull_request()
+             })
+
+    assert message =~ "its own thread only"
+    assert World.thread(context, thread)["linkedPullRequest"] == held
+    context
+  end
+
   step ~r/^the agent of "(?<caller>[^"]+)" configures model "(?<model>[^"]+)" on (?<instance>its own instance|"claudeAgent")$/,
        %{args: [caller, model, instance]} = context do
     instance = if instance == "its own instance", do: "codex", else: "claudeAgent"
@@ -2332,24 +2352,57 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
     context
   end
 
-  step "listing its own project, sending to or interrupting {string} is still refused",
-       %{args: [elsewhere]} = context do
+  step "sending to and interrupting {string} work", %{args: [elsewhere]} = context do
     id = World.thread_id(context, elsewhere)
 
-    assert {:ok, %{"threads" => threads}} =
-             World.mcp_tool(context, "caller", "hal_c2_thread_list")
-
-    refute id in Enum.map(threads, & &1["threadId"])
-
-    assert {:error, "thread_not_found", _} =
+    assert {:ok, %{"runId" => run}} =
              World.mcp_tool(context, "caller", "hal_c2_thread_send", %{
                "threadId" => id,
-               "message" => "say hi"
+               "message" => "wait for it"
              })
 
-    assert {:error, "thread_not_found", _} =
+    assert %{"id" => ^run} = World.await_latest_run(context, elsewhere, "running")
+
+    assert {:ok, _} =
              World.mcp_tool(context, "caller", "hal_c2_thread_interrupt", %{"threadId" => id})
 
+    assert %{"id" => ^run} = World.await_latest_run(context, elsewhere, "interrupted")
+    context
+  end
+
+  step "listing its own project does not show {string}", %{args: [elsewhere]} = context do
+    assert {:ok, %{"threads" => [_ | _] = threads}} =
+             World.mcp_tool(context, "caller", "hal_c2_thread_list")
+
+    refute World.thread_id(context, elsewhere) in Enum.map(threads, & &1["threadId"])
+    context
+  end
+
+  step "thread {string} of another project was started by a plugin and has a message",
+       %{args: [elsewhere]} = context do
+    context
+    |> elsewhere_with_a_message(elsewhere)
+    |> World.patch_thread(elsewhere, %{
+      "plugin" => %{"id" => "code-review", "kind" => "review", "listed" => true}
+    })
+  end
+
+  step "sending to or interrupting {string} is refused as a plugin's work",
+       %{args: [elsewhere]} = context do
+    id = World.thread_id(context, elsewhere)
+    before = length(World.runs(context, elsewhere))
+
+    for {tool, args} <- [
+          {"hal_c2_thread_send", %{"message" => "say hi"}},
+          {"hal_c2_thread_interrupt", %{}}
+        ] do
+      assert {:error, "capability_denied", message} =
+               World.mcp_tool(context, "caller", tool, Map.put(args, "threadId", id))
+
+      assert message =~ "is a plugin's work in another project"
+    end
+
+    assert length(World.runs(context, elsewhere)) == before
     context
   end
 

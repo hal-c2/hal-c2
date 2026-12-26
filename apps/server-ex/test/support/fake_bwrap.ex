@@ -34,14 +34,17 @@ defmodule HalC2.Test.FakeBwrap do
 
   @doc "Makes the stand-in in `dir`; returns the `:bwrap_paths` of a machine that has it."
   def programs(dir) do
-    # What follows the folder: the bridge to the proxy, which it leaves out.
+    # What follows the folder: the bridge to the proxy, which it leaves out, or with no
+    # network the program itself.
     bwrap = Path.join(dir, "bwrap")
 
     File.write!(bwrap, """
     #!/bin/sh
     while [ $# -gt 0 ]; do
       if [ "$1" = --chdir ]; then
-        shift 6
+        shift 2
+        [ "$1" = -- ] && shift
+        [ "$1" = /bin/sh ] && [ "$2" = -c ] && shift 4
         FAKE_CONTAINED=1 exec "$@"
       fi
       shift

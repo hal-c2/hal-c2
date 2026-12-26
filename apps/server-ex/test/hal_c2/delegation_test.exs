@@ -1534,6 +1534,7 @@ defmodule HalC2.Orchestration.DelegationTest do
                 "source" => "agent",
                 "linkedAt" => @at,
                 "heard" => @heard,
+                "notifyPassing" => true,
                 "snapshot" => %{"headSha" => "abc123", "checksState" => "pending"}
               }
             ]
@@ -1555,7 +1556,9 @@ defmodule HalC2.Orchestration.DelegationTest do
       assert Delegation.reconcile("p") == 1
 
       assert links("c") == []
-      assert [%{"number" => 7, "source" => "agent", "heard" => @heard}] = links("p")
+
+      assert [%{"number" => 7, "source" => "agent", "heard" => @heard, "notifyPassing" => true}] =
+               links("p")
     end
 
     # Found by prop/hal_c2/delegation_prop_test.exs: with every run rolled back no

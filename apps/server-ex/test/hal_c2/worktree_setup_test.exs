@@ -295,6 +295,45 @@ defmodule HalC2.WorktreeSetupTest do
              state |> StreamState.list("message") |> Enum.filter(&(&1["role"] == "user"))
   end
 
+  test "a launch while the setup server is down fails its run rather than leave it waiting",
+       %{repo: repo} do
+    project(repo, [])
+    thread_id = "thread-down"
+    :ok = stop_supervised(HalC2.WorktreeSetup)
+
+    # The thread is recorded by then, so the launch is answered with it.
+    assert {:ok, %{"threadId" => ^thread_id}} =
+             Orchestration.launch_thread(launch_input(thread_id, "list the files", %{}))
+
+    assert_setup_lost(thread_id)
+  end
+
+  test "a crash of the setup server fails the runs it was preparing",
+       %{repo: repo, tmp_dir: dir} do
+    hanging_fetches(repo, dir, 1)
+    project(repo, [])
+    thread_id = launch("list the files", %{"startFromOrigin" => true})
+    HalC2.Test.Fifo.read!(Path.join(dir, "started"))
+    assert [%{"status" => "preparing"}] = StreamState.list(current(thread_id), "run")
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      assert catch_exit(GenServer.call(HalC2.WorktreeSetup, :no_such_call))
+    end)
+
+    assert_setup_lost(thread_id)
+  end
+
+  defp assert_setup_lost(thread_id) do
+    state = current(thread_id)
+    assert [%{"id" => run_id, "status" => "failed"}] = StreamState.list(state, "run")
+    items = StreamState.get(state, "turn-item")
+
+    assert %{"status" => "failed"} = items["turn-item:workspace-preparation:#{run_id}"]
+
+    assert %{"failure" => %{"message" => "The worktree setup stopped" <> _}} =
+             items["turn-item:workspace-preparation-failure:#{run_id}"]
+  end
+
   test "a branch named hal-c2 does not stop a new worktree", %{repo: repo} do
     {_, 0} = System.cmd("git", ~w(branch hal-c2), cd: repo)
     project(repo, [])

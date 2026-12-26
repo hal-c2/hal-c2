@@ -338,9 +338,29 @@ Feature: Agents managing queues, projects, worktrees and pull requests through M
     And the answer groups the unlinked pull requests by repository and state with their count
     And the work log of "caller" says 2 pull requests were unlinked
 
+  # A parent gets the pull requests its worker linked when the worker's task ends.
+  @mc
+  Scenario Outline: A pull request tool acts for the agent's own thread only
+    When the agent of "caller" <calls> for thread "t2"
+    Then the tool fails with code "capability_denied" saying an agent acts on its own thread's pull requests only
+    And the same call naming "caller" itself works
+
+    Examples:
+      | calls                                |
+      | links pull request 12                |
+      | links pull requests 12 and 13        |
+      | unlinks pull request 12              |
+      | unlinks its merged pull requests     |
+      | lists the linked pull requests       |
+      | watches pull request 12              |
+      | stops watching pull request 12       |
+      | lists the pull requests it watches   |
+
   # Upstream #30375: the pull request tools looked the thread up on their own and gave no hint for
   # a bare id, as #22452 gave the thread tools.
-  @mc @priority-low
+  # Dropped: a pull request tool acts on the calling agent's own thread only (#2477), so another
+  # thread's id is refused whether it is bare or full, and there is no thread to suggest.
+  @dropped @mc @priority-low
   Scenario Outline: A pull request tool given a bare thread id suggests the full id
     Given thread "mcp:4f1c" exists
     When the agent of "caller" <calls> for thread "4f1c"

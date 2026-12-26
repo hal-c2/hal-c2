@@ -661,6 +661,20 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
     context
   end
 
+  step "the worktree setup crashes", context do
+    ExUnit.CaptureLog.capture_log(fn -> GenServer.stop(HalC2.WorktreeSetup, :crash) end)
+    context
+  end
+
+  step "the run is failed because the worktree setup stopped", context do
+    assert [%{"status" => "failed"} = run] = World.runs(context, "new")
+
+    assert %{"status" => "failed", "output" => "The worktree setup stopped" <> _} =
+             preparation_item(context, run)
+
+    context
+  end
+
   # --- how preparation stands --------------------------------------------------------
 
   # The MC's own setup reports the worktree phase at once, so the item is read as the

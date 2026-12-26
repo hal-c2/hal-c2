@@ -643,15 +643,16 @@ Feature: Writing to an agent from a phone
     When the composer is widened
     Then the whole hint is shown again
 
-  # Upstream #20812: focusing the phone's composer always turned it into a tall card.
+  # Upstream #20812: focusing the phone's composer always turned it into a tall card. Upstream's
+  # answer is a one-row composer; here it is a card whose prompt rests at two lines (#1261).
   @backlog @mobile @priority-high
-  Scenario: The composer stays one row until the draft wraps
+  Scenario: The composer grows with the draft and shrinks back
     Given the user is typing a one-word reply in "Fix checkout"
-    Then the composer is one row with the model picker in it
-    When the draft no longer fits on one row
-    Then the draft sits above the composer's controls, showing two to four lines before it scrolls
-    When the user deletes back to a draft that fits
-    Then the composer is one row again
+    Then the draft sits above the composer's controls with room for two lines
+    When the draft no longer fits on two lines
+    Then the composer grows with it up to two fifths of the window's height, then scrolls
+    When the user deletes back to a one-word reply
+    Then the draft has room for two lines again
 
   # Upstream #27682: Android rounded a one-line draft's width down, so a draft a fraction wider
   # than the one-row slot switched the composer between one row and two over and over.
@@ -990,13 +991,14 @@ Feature: Writing to an agent from a phone
     When the user picks the model "Opus" with the 1M context window and fast mode on
     Then the next message is sent to "Opus" with the 1M context window and fast mode on
 
-  # Upstream #17879: a project can turn a provider off apart from its environment.
+  # Upstream #17879: a project can turn a provider off apart from its environment. The MC refuses
+  # the message and the phone shows its reason (#1261).
   @backlog @mobile @priority-high
   Scenario: Sending with a model the project turned off keeps the message
     Given the thread's project turned off the provider of its selected model
     When the user sends "add a test"
     Then "add a test" is back in the composer
-    And the user is pointed to the project's provider settings rather than to setting the provider up
+    And the reason above it says the provider is turned off for this project and to turn it on in the project's provider settings
 
   @mobile @priority-high @backlog-mobile
   Scenario: A message written with no connection is sent once the connection returns
@@ -1079,19 +1081,22 @@ Feature: Writing to an agent from a phone
     When the user opens the queued messages
     Then the user is told no messages are waiting in this queue
 
+  # The older phone app's sheet applied nothing until it was saved. Here each choice applies as it
+  # is made, with nothing to save or cancel (#1261).
   @backlog @mobile @priority-high
-  Scenario: A model choice made in the model sheet applies only when saved
+  Scenario: A model picked in the model control applies at once
     Given the composer is using "Sonnet"
-    When the user picks "Opus" with high reasoning in the model sheet
-    And the user cancels the sheet
-    Then the composer is still using "Sonnet"
+    When the user picks "Opus" in the model control
+    Then the composer uses "Opus"
+    And closing the model control keeps "Opus"
 
+  # As the scenario above, for the model's own options (#1261).
   @backlog @mobile @priority-high
-  Scenario: Saving the model sheet applies the model and its options together
-    Given the composer is using "Sonnet"
-    When the user picks "Opus" with high reasoning in the model sheet
-    And the user saves the sheet
+  Scenario: An option picked in the model control applies at once
+    Given the composer is using "Opus"
+    When the user picks high reasoning in the model control
     Then the composer uses "Opus" with high reasoning
+    And closing the model control keeps high reasoning
 
   @backlog @mobile @priority-low
   Scenario: Models the provider has retired are hidden until asked for

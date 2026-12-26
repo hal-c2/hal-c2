@@ -308,6 +308,7 @@ defmodule HalC2.PullRequests.ForgejoSummariesTest do
 
       summary = summarize(base)
       assert summary["checksState"] == "passing"
+      assert summary["checksPassed"] == 1
       refute Map.has_key?(summary, "failedChecks")
     end
 
@@ -333,7 +334,11 @@ defmodule HalC2.PullRequests.ForgejoSummariesTest do
 
     test "a protection that requires no checks counts every status", %{tmp_dir: tmp} do
       {base, _log} = protected(tmp, [], [{"ci / build", "success"}, {"lint", "failure"}])
-      assert %{"checksState" => "failing"} = summarize(base)
+      assert %{"checksState" => "failing"} = failing = summarize(base)
+      refute Map.has_key?(failing, "checksPassed")
+
+      {base, _log} = protected(tmp, [], [{"ci / build", "success"}, {"lint", "success"}])
+      assert %{"checksState" => "passing", "checksPassed" => 2} = summarize(base)
     end
   end
 
