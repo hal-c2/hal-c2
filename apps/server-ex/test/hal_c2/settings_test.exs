@@ -1150,24 +1150,28 @@ defmodule HalC2.SettingsTest do
       assert [] = secret_files()
     end
 
-    test "that cannot be deleted fails the save that clears it", %{path: path} do
+    test "that cannot be deleted does not fail the save that clears it", %{path: path} do
       provider(Acme)
       assert {:ok, 1} = save(phrase("one"))
       File.chmod!(secrets(), 0o500)
       on_exit(fn -> File.chmod(secrets(), 0o700) end)
-      document = File.read!(path)
 
-      for config <- [phrase(""), %{"region" => "eu"}] do
-        assert {:error, %{"message" => message}} = save(config)
-        assert message =~ "remove the stored secret"
-        refute message =~ "one"
-        assert {_, 1} = Settings.get()
-        assert File.read!(path) == document
-        assert phrase() == "one"
-      end
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          for {config, version} <- [{phrase(""), 2}, {%{"region" => "eu"}, 3}] do
+            assert {:ok, ^version} = save(config)
+            assert JSON.decode!(File.read!(path))["providerInstances"]["work"]["config"] == config
+            assert phrase() == nil
+          end
+        end)
+
+      # The log says which file is left, and not what was in it.
+      [file] = secret_files()
+      assert log =~ Path.basename(file)
+      refute log =~ "one"
 
       File.chmod!(secrets(), 0o700)
-      assert {:ok, 2} = save(phrase(""))
+      assert {:ok, 4} = save(phrase(""))
       assert [] = secret_files()
     end
 
@@ -1179,12 +1183,13 @@ defmodule HalC2.SettingsTest do
       File.rm!(file)
       File.mkdir!(file)
 
-      for value <- ["two", ""] do
-        assert {:error, %{"message" => message}} = save(phrase(value))
-        refute message =~ "two"
-      end
-
+      assert {:error, %{"message" => message}} = save(phrase("two"))
+      refute message =~ "two"
       assert {_, 1} = Settings.get()
+
+      # Clearing it needs nothing back.
+      assert {:ok, 2} = save(phrase(""))
+      assert phrase() == nil
     end
 
     test "left behind by a cleared field is no change to save again", %{path: path} do
@@ -1288,6 +1293,21 @@ defmodule HalC2.SettingsTest do
       assert [] = secret_files()
     end
 
+    # The file then says only the mark, which a restart could not read.
+    test "is written again when the mark is typed over text that is no secret", %{path: path} do
+      unsealable("one")
+      sealable()
+      provider(PlainAcme)
+      File.write!(path, path |> File.read!() |> String.replace("one", @marker))
+      send(Settings, :check)
+      :sys.get_state(Settings)
+      assert saved() == phrase("one")
+
+      :ok = stop_supervised(Settings)
+      start_supervised!(Settings)
+      assert saved() == phrase("one")
+    end
+
     # The file's own text is newer than what the client read.
     test "typed in the file is kept when the mark comes back", %{path: path} do
       unsealable("one")
@@ -1311,6 +1331,269 @@ defmodule HalC2.SettingsTest do
       assert {:ok, _} = write_back(settings, version)
       assert saved() == %{"phrase" => @marker, "region" => "us"}
       assert phrase() == "one"
+    end
+  end
+
+  describe "a secret kept aside while a save replaces it" do
+    @marker "••••••"
+    @hidden "TOKEN"
+
+    setup do
+      Application.put_env(:hal_c2, :settings_check_ms, nil)
+      Application.put_env(:hal_c2, :seal_retry_ms, {60_000, 240_000})
+      Application.put_env(:hal_c2, :bundled_plugins, [__MODULE__.Acme])
+
+      on_exit(fn ->
+        File.chmod(secrets(), 0o700)
+
+        for key <- [:settings_check_ms, :seal_retry_ms, :bundled_plugins, :host_tokens_hook],
+            do: Application.delete_env(:hal_c2, key)
+      end)
+    end
+
+    # The instance "work" with a secret setting and a secret variable, nil for none.
+    defp keep(phrase, token, more \\ %{}) do
+      settings = Map.merge(Settings.settings(), instances(phrase, token)) |> Map.merge(more)
+      Settings.put(settings, elem(Settings.get(), 1))
+    end
+
+    defp instances(phrase, token) do
+      variable = %{"name" => @hidden, "sensitive" => true}
+
+      environment =
+        case token do
+          nil -> []
+          @marker -> [Map.merge(variable, %{"value" => "", "valueRedacted" => true})]
+          text -> [Map.put(variable, "value", text)]
+        end
+
+      config = if phrase, do: %{"phrase" => phrase}, else: %{}
+      entry = %{"driver" => "acme", "config" => config, "environment" => environment}
+      %{"providerInstances" => %{"work" => entry}}
+    end
+
+    defp kept, do: {phrase(), Settings.instance_env("work")[@hidden]}
+
+    # Left in the file, it would name what a save that never got to the file stored.
+    test "is not what a mark typed where nothing was stored stands for", %{path: path} do
+      {:ok, _} = keep(nil, nil)
+      typed = Map.merge(Settings.settings(), instances(@marker, @marker))
+      File.write!(path, JSON.encode!(typed))
+      send(Settings, :check)
+      :sys.get_state(Settings)
+
+      refute File.read!(path) =~ @marker
+      refute File.read!(path) =~ "valueRedacted"
+      assert {nil, ""} = kept()
+    end
+
+    # Every file a provider secret can be in, whole or on its way.
+    defp provider_files,
+      do: Path.wildcard(Path.join(secrets(), "provider-*")) |> Enum.sort()
+
+    defp restart do
+      :ok = stop_supervised(Settings)
+      start_supervised!(Settings)
+    end
+
+    # Runs in the save, between its secrets and its document.
+    defp before_document(fun) do
+      Application.put_env(:hal_c2, :host_tokens_hook, {__MODULE__, :before_document, [fun]})
+    end
+
+    def before_document(fun, :stored), do: fun.()
+    def before_document(_fun, _stage), do: :ok
+
+    # From here on nothing in the secret folder can be made, moved or deleted.
+    defp shut do
+      for file <- provider_files(), do: File.mkdir_p!(file <> ".tmp")
+      File.chmod!(secrets(), 0o500)
+    end
+
+    defp open do
+      File.chmod!(secrets(), 0o700)
+      for dir <- Path.wildcard(Path.join(secrets(), "*.tmp")), do: File.rmdir!(dir)
+    end
+
+    # The store breaks after the new secrets are in, so the save is refused and what they
+    # replaced cannot be put back either.
+    for by <- [:retry, :restart] do
+      test "comes back by a #{by} when a refused save could not put it back", %{path: path} do
+        assert {:ok, 1} = keep("one", "first")
+        document = File.read!(path)
+
+        before_document(fn ->
+          shut()
+          raise "no space left"
+        end)
+
+        log =
+          ExUnit.CaptureLog.capture_log(fn ->
+            assert {:error, %{"message" => "no space left"}} = keep("two", "second")
+          end)
+
+        refute log =~ ~r/one|two|first|second/
+        Application.delete_env(:hal_c2, :host_tokens_hook)
+        assert {_, 1} = Settings.get()
+        assert File.read!(path) == document
+        open()
+
+        if unquote(by) == :retry,
+          do: send(Settings, :seal_provider_settings) && :sys.get_state(Settings),
+          else: restart()
+
+        assert kept() == {"one", "first"}
+        assert [_, _] = provider_files()
+      end
+    end
+
+    test "is not put back over the one a finished save stored", %{path: path} do
+      assert {:ok, 1} = keep("one", "first")
+      document = File.read!(path)
+      # The mark is the same, so nothing in the document's text tells the two saves apart.
+      assert {:ok, 2} = keep("two", "second")
+      assert File.read!(path) == document
+      restart()
+      assert kept() == {"two", "second"}
+      assert [_, _] = provider_files()
+    end
+
+    for by <- [:setting, :variable] do
+      test "that cannot be deleted (#{by}) keeps no save from going through", %{path: path} do
+        assert {:ok, 1} = keep("one", "first")
+        shut()
+        {phrase, token} = if unquote(by) == :setting, do: {"", @marker}, else: {@marker, nil}
+        assert {:ok, 2} = keep(phrase, token)
+
+        left = if unquote(by) == :setting, do: {nil, "first"}, else: {"one", nil}
+        assert kept() == left
+
+        # Nor does one of other settings, or a start.
+        assert {:ok, 3} = keep(phrase, token, %{"enableAssistantStreaming" => false})
+        restart()
+        assert Settings.settings()["enableAssistantStreaming"] == false
+        assert kept() == left
+
+        # The mark stands for nothing there: a client that writes it gets an empty one,
+        # and so does the file.
+        assert {:ok, _} = keep(@marker, @marker)
+        assert kept() |> Tuple.to_list() |> Enum.reject(&(&1 in [nil, ""])) |> length() == 1
+        assert {:ok, _} = keep(phrase, token)
+        File.write!(path, JSON.encode!(instances(@marker, @marker)))
+        send(Settings, :check)
+        :sys.get_state(Settings)
+        assert kept() |> Tuple.to_list() |> Enum.reject(&(&1 in [nil, ""])) |> length() == 1
+
+        # It goes once it can.
+        open()
+        send(Settings, :seal_provider_settings)
+        refute Map.has_key?(:sys.get_state(Settings), :seal_retry)
+        assert [_] = provider_files()
+      end
+    end
+
+    test "that a start could not delete goes once it can, a variable's too", %{path: path} do
+      assert {:ok, 1} = keep("one", "first")
+      :ok = stop_supervised(Settings)
+      File.write!(path, JSON.encode!(instances("", nil)))
+      shut()
+      start_supervised!(Settings)
+      assert {_timer, _wait} = :sys.get_state(Settings)[:seal_retry]
+
+      open()
+      send(Settings, :seal_provider_settings)
+      refute Map.has_key?(:sys.get_state(Settings), :seal_retry)
+      assert [] = provider_files()
+    end
+
+    test "is left alone while settings.json cannot be read, and read again after", %{path: path} do
+      assert {:ok, 1} = keep("one", "first")
+      document = File.read!(path)
+      :ok = stop_supervised(Settings)
+      File.write!(path, "{" <> document)
+      start_supervised!(Settings)
+      send(Settings, :seal_provider_settings)
+      :sys.get_state(Settings)
+      assert [_, _] = provider_files()
+
+      File.write!(path, document)
+      send(Settings, :check)
+      :sys.get_state(Settings)
+      assert kept() == {"one", "first"}
+    end
+
+    # An editor's save can be half done, so what a missing document named is not known.
+    test "is left alone while there is no settings.json at a start", %{path: path} do
+      assert {:ok, 1} = keep("one", "first")
+      document = File.read!(path)
+      :ok = stop_supervised(Settings)
+      File.rm!(path)
+      start_supervised!(Settings)
+      for message <- [:check, :check, :seal_provider_settings], do: send(Settings, message)
+      :sys.get_state(Settings)
+      assert [_, _] = provider_files()
+
+      File.write!(path, document)
+      send(Settings, :check)
+      :sys.get_state(Settings)
+      assert kept() == {"one", "first"}
+    end
+
+    # A release upgrade puts new code under the state an earlier release made.
+    test "is kept and swept by a process from before there were asides" do
+      :sys.replace_state(Settings, &Map.drop(&1, [:missing, :seal_retry]))
+      assert {:ok, 1} = keep("one", "first")
+      :sys.replace_state(Settings, &Map.drop(&1, [:missing, :seal_retry]))
+      shut()
+      assert {:ok, 2} = keep("", nil)
+      :sys.replace_state(Settings, &Map.delete(&1, :missing))
+      open()
+      send(Settings, :seal_provider_settings)
+      refute Map.has_key?(:sys.get_state(Settings), :seal_retry)
+      assert [] = provider_files()
+    end
+
+    test "that was never there leaves no mark, whatever describes the setting", %{path: path} do
+      for plugins <- [[], [__MODULE__.Acme]] do
+        Application.put_env(:hal_c2, :bundled_plugins, plugins)
+        :ok = stop_supervised(Settings)
+        File.write!(path, JSON.encode!(instances(@marker, @marker)))
+        start_supervised!(Settings)
+        assert_unmarked()
+
+        assert {:ok, _} = keep(@marker, @marker)
+        assert_unmarked()
+      end
+    end
+
+    defp assert_unmarked do
+      work = Settings.settings()["providerInstances"]["work"]
+      assert work["config"] == %{}
+      assert [%{"name" => @hidden, "value" => ""} = variable] = work["environment"]
+      refute Map.has_key?(variable, "valueRedacted")
+    end
+
+    test "is the only kind of file swept", %{path: path} do
+      # What the store is full of: another module's files, asides and this one's own.
+      names =
+        ~w(usage-limit-source-aHVi.bin host-token-of.bin host-token-of.bin.1.aside
+           mcp-connector-a.bin my-provider-env-a.bin note.txt)
+
+      others = for name <- names, do: Path.join(secrets(), name)
+      assert {:ok, 1} = keep("one", "first")
+      for file <- others, do: File.write!(file, "theirs")
+      assert {:ok, 2} = keep("", nil)
+      assert [] = provider_files()
+      for file <- others, do: assert(File.read!(file) == "theirs")
+
+      # A start's too. There a host token no settings name goes by `HostTokens.sweep/1`.
+      others = Enum.reject(others, &(&1 =~ "host-token"))
+      assert {:ok, 3} = keep("one", "first")
+      :ok = stop_supervised(Settings)
+      File.write!(path, JSON.encode!(instances("", nil)))
+      start_supervised!(Settings)
+      assert [] = provider_files()
+      for file <- others, do: assert(File.read!(file) == "theirs")
     end
   end
 end

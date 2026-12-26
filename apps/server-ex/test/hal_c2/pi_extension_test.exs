@@ -1,6 +1,8 @@
 defmodule HalC2.PiExtensionTest do
   use ExUnit.Case, async: false
 
+  alias HalC2.Test.{Dispatcher, Env}
+
   @moduletag :tmp_dir
 
   test "the Pi extension carries the same orchestration instructions every provider gets", %{
@@ -79,10 +81,11 @@ defmodule HalC2.PiExtensionTest do
   end
 
   # `--no-approve` arrived in Pi 0.79.0; HAL-C2's floor (0.80.5) is above it.
-  test "an untrusted launch below the Pi floor is refused naming the floor, a trusted one is not" do
-    id = "pi-floor-test"
-    key = {HalC2.Acp, id, :version}
-    on_exit(fn -> :persistent_term.erase(key) end)
+  test "an untrusted launch below the Pi floor is refused naming the floor, a trusted one is not",
+       %{tmp_dir: dir} do
+    id = "pi"
+    key = {HalC2.Acp, id, :pi_checked}
+    installed([pi = pi(dir, "bin/pi", "", Path.join(dir, "ran"))])
 
     assert {:ok, _argv, _env} = HalC2.Pi.launch(id, trusted: false)
 
@@ -92,7 +95,7 @@ defmodule HalC2.PiExtensionTest do
           {"0.80.5", false},
           {"1.7.0", false}
         ] do
-      :persistent_term.put(key, version)
+      HalC2.PersistentTerm.put(key, {HalC2.ProviderCli.identity(pi), version})
 
       assert {:ok, _, _} = HalC2.Pi.launch(id, trusted: true)
 
@@ -104,5 +107,83 @@ defmodule HalC2.PiExtensionTest do
         assert "--no-approve" in argv
       end
     end
+  end
+
+  # The version is that of the program the check ran, so it says nothing of another one.
+  test "the Pi floor is that of the program being started", %{tmp_dir: dir} do
+    Env.put_app(:home, dir)
+    start_supervised!(HalC2.Settings)
+    HalC2.Settings.update(fn _ -> %{"providers" => %{"pi" => %{"enabled" => true}}} end)
+    ran = Path.join(dir, "ran")
+    untrusted = fn -> HalC2.Pi.launch("pi", trusted: false) end
+    refused = {:error, "Pi 0.79.0 is unsupported. Update to Pi 0.80.5 or newer."}
+
+    old = pi(dir, "old/pi", "0.79.0", ran)
+    installed([old])
+    assert :ok = HalC2.Acp.load(["pi"])
+    checks = File.read!(ran)
+    assert untrusted.() == refused
+
+    # Another copy comes ahead of it, whose version nothing has read yet.
+    new = pi(dir, "new/pi", "0.80.5", ran)
+    installed([new, old])
+    assert {:ok, [^new | _], _env} = untrusted.()
+
+    # Read, it is allowed, which says nothing for the old one either.
+    assert :ok = HalC2.Acp.load(["pi"])
+    assert {:ok, [^new | _], _env} = untrusted.()
+
+    # A file put in its place is another program too.
+    pi(dir, "new/next", "0.79.0", ran)
+    File.rename!(Path.join(dir, "new/next"), new)
+    assert {:ok, [^new | _], _env} = untrusted.()
+    assert :ok = HalC2.Acp.load(["pi"])
+    before = File.read!(ran)
+    assert before != checks
+    assert untrusted.() == refused
+
+    # Asking never runs it.
+    for _ <- 1..3, do: untrusted.()
+    assert File.read!(ran) == before
+
+    # An instance with a PATH of its own runs, and is checked by, the one found there.
+    installed([new])
+    instance = %{"driver" => "pi", "enabled" => true}
+    path = [%{"name" => "PATH", "value" => Dispatcher.path([Path.dirname(old)])}]
+
+    HalC2.Settings.update(fn _ ->
+      %{"providerInstances" => %{"own" => Map.put(instance, "environment", path)}}
+    end)
+
+    on_exit(fn -> HalC2.Acp.forget("own") end)
+    pi(dir, "new/pi", "0.80.5", ran)
+    assert :ok = HalC2.Acp.load(["own"])
+    assert HalC2.Pi.launch("own", trusted: false) == refused
+  end
+
+  # The copies of Pi there are, in the order they are found, and none of mise's.
+  defp installed(files) do
+    Env.put_app(:provider_cli_mise, "/nonexistent/mise")
+    Env.put_system("PATH", Dispatcher.path(Enum.map(files, &Path.dirname/1)))
+    HalC2.ProviderCli.forget()
+
+    on_exit(fn ->
+      HalC2.Acp.forget("pi")
+      HalC2.ProviderCli.forget()
+    end)
+  end
+
+  # A Pi that only says its version, and notes in `ran` that it was asked by a launch.
+  defp pi(dir, name, version, ran) do
+    path = Path.join(dir, name)
+    File.mkdir_p!(Path.dirname(path))
+
+    File.write!(
+      path,
+      "#!/bin/sh\necho x >> '#{ran}'\n[ \"$1\" = --version ] && echo #{version}\n"
+    )
+
+    File.chmod!(path, 0o755)
+    path
   end
 end

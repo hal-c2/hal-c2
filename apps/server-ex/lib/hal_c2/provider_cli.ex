@@ -57,12 +57,15 @@ defmodule HalC2.ProviderCli do
 
   @doc """
   `command`, what `instance` runs, with the copy that runs in place of a bare CLI name. A
-  `binaryPath`, any other program and a CLI found nowhere are left as they are.
+  `binaryPath`, any other program and a CLI found nowhere are left as they are. A caller
+  that already read `settings` gives them, so one start goes by one read.
   """
-  @spec command(String.t(), [String.t()]) :: [String.t()]
-  def command(instance, [exe | args] = command) do
+  @spec command(String.t(), [String.t()], map) :: [String.t()]
+  def command(instance, command, settings \\ Settings.settings())
+
+  def command(instance, [exe | args] = command, settings) do
     with true <- is_binary(exe) and Path.basename(exe) == exe,
-         false <- binary_path?(instance) or own_path(instance) != nil,
+         false <- own_program?(instance, settings),
          %{run: run} <- choose(name(exe)) do
       [run | args]
     else
@@ -70,15 +73,15 @@ defmodule HalC2.ProviderCli do
     end
   end
 
-  def command(_instance, command), do: command
+  def command(_instance, command, _settings), do: command
 
   @doc """
   The CLI `path`, the program of `instance`, runs: for an Omarchy dispatcher the one behind
   it, which an instance's own `PATH` names when it sets one, else `path`.
   """
-  @spec target(String.t(), String.t()) :: String.t()
-  def target(instance, path) do
-    own = own_path(instance)
+  @spec target(String.t(), String.t(), map) :: String.t()
+  def target(instance, path, settings \\ Settings.settings()) do
+    own = own_path(instance, settings)
 
     cond do
       not dispatcher?(path) -> path
@@ -86,6 +89,16 @@ defmodule HalC2.ProviderCli do
       choice = choose(name(path)) -> choice.cli
       true -> path
     end
+  end
+
+  @doc """
+  The CLI that ends up running when `instance` starts `program` by `settings`: looked for on
+  the instance's own `PATH` when it sets one, past a dispatcher. Nil when there is none.
+  """
+  @spec find(String.t(), String.t(), map) :: String.t() | nil
+  def find(instance, program, settings) do
+    found = found(program, own_path(instance, settings))
+    found && target(instance, found, settings)
   end
 
   # What a dispatcher finds on `path`.
@@ -103,7 +116,9 @@ defmodule HalC2.ProviderCli do
   """
   @spec status(String.t(), [String.t()]) :: {:ok, map} | {:error, String.t()} | nil
   def status(instance, argv) do
-    case not binary_path?(instance) && chosen(argv) do
+    settings = Settings.settings()
+
+    case not binary_path?(instance, settings) && chosen(argv) do
       %{state: :broken} = choice ->
         {:error, "No installed #{name(choice.cli)} works. #{reasons(choice.skipped)}."}
 
@@ -111,8 +126,7 @@ defmodule HalC2.ProviderCli do
         {:ok, binary(cli, choice.skipped ++ passed_by(choice))}
 
       _ ->
-        found = found(List.first(argv), own_path(instance))
-        cli = found && target(instance, found)
+        cli = find(instance, List.first(argv), settings)
         # A dispatcher with no CLI behind it is none.
         if cli != nil and not dispatcher?(cli), do: {:ok, binary(cli, [])}
     end
@@ -125,10 +139,12 @@ defmodule HalC2.ProviderCli do
   """
   @spec starting(String.t(), [String.t()]) :: start | nil
   def starting(instance, argv) do
+    settings = Settings.settings()
+
     with exe when is_binary(exe) <- program(argv),
          true <- Path.type(exe) == :absolute and name(exe) in @names,
-         false <- binary_path?(instance) or own_path(instance) != nil,
-         cli = target(instance, exe),
+         false <- own_program?(instance, settings),
+         cli = target(instance, exe, settings),
          {_dispatcher, clis} = candidates(name(exe)),
          true <- cli in clis do
       %{cli: cli, id: identity(cli)}
@@ -611,18 +627,22 @@ defmodule HalC2.ProviderCli do
 
   defp name(path), do: Regex.replace(~r/\.(exe|cmd|bat)$/i, Path.basename(path), "")
 
-  defp binary_path?(instance), do: Settings.instance_setting(instance, "binaryPath") != nil
-  defp own_path(instance), do: Settings.instance_env(instance)["PATH"]
+  defp binary_path?(instance, settings),
+    do: Settings.instance_setting(instance, "binaryPath", settings) != nil
+
+  defp own_path(instance, settings), do: Settings.instance_env(instance, settings)["PATH"]
+
+  # Whether the user names what `instance` runs, or where to look for it.
+  defp own_program?(instance, settings),
+    do: binary_path?(instance, settings) or own_path(instance, settings) != nil
 
   # `env/3` is given a program's variables and not whose they are. An instance's PATH goes
   # over the project's (`HalC2.ProjectEnvironment.merge/3`), so it arrives as it was set.
-  defp own_paths,
-    do:
-      for(
-        {id, _} <- Settings.settings()["providerInstances"] || %{},
-        path = own_path(id),
-        do: path
-      )
+  defp own_paths do
+    settings = Settings.settings()
+
+    for {id, _} <- settings["providerInstances"] || %{}, path = own_path(id, settings), do: path
+  end
 
   # Where a project's own mise or npm settings do not reach the CLI.
   defp at_home do

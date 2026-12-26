@@ -385,7 +385,7 @@ defmodule HalC2.Acp do
     |> Enum.find("", &(is_binary(&1) and String.trim(&1) != ""))
     |> String.trim()
     |> case do
-      "" -> hd(HalC2.ProviderCli.command(id, [default]))
+      "" -> hd(HalC2.ProviderCli.command(id, [default], settings))
       "~" -> HalC2.Paths.user_home()
       "~/" <> rest -> Path.join(HalC2.Paths.user_home(), rest)
       path -> path
@@ -1836,9 +1836,10 @@ defmodule HalC2.Acp do
   # missing, unusable, slow or broken, each say so. The check is given ten
   # seconds: a healthy CLI that starts slowly is not unavailable.
   defp check_version(id, "pi", entry) do
-    bin = HalC2.ProviderCli.target(id, binary(id, "pi", entry, "pi"))
+    settings = HalC2.Settings.settings()
+    bin = binary(id, "pi", entry, "pi", settings)
 
-    case System.find_executable(bin) do
+    case HalC2.ProviderCli.find(id, bin, settings) do
       nil ->
         if File.exists?(bin),
           do: {:error, "Failed to execute Pi CLI health check."},
@@ -1847,6 +1848,9 @@ defmodule HalC2.Acp do
              "Pi CLI (`pi`) is not installed or not on PATH. Install with `npm install -g @earendil-works/pi-coding-agent`."}
 
       path ->
+        # Taken before it runs: one replaced meanwhile is another program.
+        checked = HalC2.ProviderCli.identity(path)
+
         task =
           Task.async(fn ->
             try do
@@ -1862,7 +1866,7 @@ defmodule HalC2.Acp do
 
         case Task.yield(task, 10_000) || Task.shutdown(task) do
           {:ok, {:ok, {output, 0}}} ->
-            pi_version(id, output)
+            pi_version(id, output, checked)
 
           {:ok, {:ok, {_output, _status}}} ->
             {:error, "Pi CLI is installed but failed to run."}
@@ -1954,14 +1958,20 @@ defmodule HalC2.Acp do
   defp check_version(_id, _driver, _entry), do: :ok
 
   @doc """
-  `:ok`, or `{:error, message}` when the last Pi version HAL-C2 read for `id` is below
-  the floor. `HalC2.Pi.launch/2` asks before passing `--no-approve` (Pi 0.79.0 added it;
-  the floor is newer), so an older Pi fails closed naming the floor instead of with Pi's
-  own flag error. No version read yet is `:ok`: the health check owns that case.
+  `:ok`, or `{:error, message}` when `program`, which `id` is about to start by `settings`,
+  is a Pi whose version HAL-C2 read and is below the floor. `HalC2.Pi.launch/2` asks before
+  passing `--no-approve` (Pi 0.79.0 added it; the floor is newer), so an older Pi fails
+  closed naming the floor instead of with Pi's own flag error. A program whose version was
+  not read, such as one put in place since the last check, is `:ok`: the health check owns
+  that case.
   """
-  def pi_floor(id) do
-    case :persistent_term.get({__MODULE__, id, :version}, nil) do
-      version when is_binary(version) -> pi_floor_error(version)
+  @spec pi_floor(String.t(), String.t(), map) :: :ok | {:error, String.t()}
+  def pi_floor(id, program, settings) do
+    with {checked, version} <- :persistent_term.get({__MODULE__, id, :pi_checked}, nil),
+         path when path != nil <- HalC2.ProviderCli.find(id, program, settings),
+         ^checked <- HalC2.ProviderCli.identity(path) do
+      pi_floor_error(version)
+    else
       _ -> :ok
     end
   end
@@ -1972,10 +1982,11 @@ defmodule HalC2.Acp do
       else: :ok
   end
 
-  defp pi_version(id, output) do
+  defp pi_version(id, output, checked) do
     case Regex.run(~r/\d+\.\d+\.\d+/, output) do
       [version] ->
         stage(id, :version, version)
+        stage(id, :pi_checked, {checked, version})
         pi_floor_error(version)
 
       nil ->
@@ -2877,6 +2888,7 @@ defmodule HalC2.Acp do
           :config,
           :commands,
           :skills,
+          :pi_checked,
           :pi_signed_out,
           :muse_signed_out,
           :models_saved

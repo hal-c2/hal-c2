@@ -237,7 +237,6 @@ Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/project_fa
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/project_file.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/project_file.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/project_file.ex | file
-Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/provider_secrets.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/provider_usage_limits/acp.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/runtime_record.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/scheduled_tasks.ex | path

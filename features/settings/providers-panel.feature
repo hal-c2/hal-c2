@@ -743,6 +743,29 @@ Feature: Providers settings panel
       And the user saves the page as it is
       Then its value is stored as a secret
 
+    # Deleting the old value is the MC's own cleaning up: it tries again by itself.
+    @mc @priority-high
+    Scenario: An old secret that cannot be deleted does not keep settings from being saved
+      Given a provider offers a setting that is entered like a password
+      And the user has saved a value for it
+      And nothing in the MC's secret store can be deleted
+      When the user clears the secret setting
+      Then the provider no longer gets the old value
+      When the user turns the provider off
+      Then the provider is saved as turned off
+      When the MC can delete from its secret store again
+      Then nothing of the old value is left in the secret store
+
+    @mc @priority-high
+    Scenario: A stored secret survives a save that fails
+      Given a provider offers a setting that is entered like a password
+      And the user has saved a value for it
+      And the MC's disk turns read-only during the next save
+      When the user tries to replace the stored secret
+      Then the user is told the secret setting could not be saved
+      When the MC's disk can be written again
+      Then the provider still gets the value saved before
+
     # Upstream #20446: a saved secret field can be cleared from the form.
     @backlog @desktop
     Scenario: A saved secret setting can be cleared

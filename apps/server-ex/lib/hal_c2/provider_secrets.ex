@@ -9,8 +9,7 @@ defmodule HalC2.ProviderSecrets do
   `%{"value" => "", "valueRedacted" => true}` in its place; a client that sends a
   redacted entry back means "keep what is stored". A redacted entry whose name has
   nothing stored (a renamed variable) is saved empty and unredacted, never as a secret
-  that is not there. A variable made plain, emptied or dropped forgets its secret.
-  `value/2` reads one back for the agent's environment.
+  that is not there. `value/2` reads one back for the agent's environment.
 
   A provider's own setting that holds a secret (in `providers.<driver>` or an instance's
   `config`), such as Antigravity's `apiKey`, is sealed the same way by `seal_settings/2`,
@@ -23,178 +22,253 @@ defmodule HalC2.ProviderSecrets do
   it was one, and not sealed yet because the store cannot be written. `client_view/1`
   shows the marker for it all the same, and a write that sends that marker back keeps the
   text it stands for.
+
+  The files and the document change together (`with_stored/3`). A secret a save replaces is
+  first moved aside in its own folder, under a name that says which document it belongs to,
+  so putting it back is a rename: it needs no free space, and a crash loses nothing. One the
+  settings no longer name is no secret of theirs, whatever its file does: a marker is only
+  kept where the settings held one, and `sweep/2` deletes the file, now or later.
   """
 
   alias HalC2.Plugins.ProviderSettings
 
+  require Logger
+
   @marker "••••••"
 
+  # What this module names its own files (`path/2`, `setting_path/2`).
+  @own ~w(provider-env- provider-setting- server-password-)
+
+  # A secret moved aside: its file's name, when, and the `stamp/1` of the document it is of.
+  @aside ~r/\A(.+\.bin)\.\d+-([^.]+)\.aside\z/
+
   @doc """
-  The settings to store for `next`, given the stored `current`, whether a secret
-  changed (which the stored document alone cannot show), and the secret-file
-  changes that sealing calls for (`%{path => value | nil}`, nil forgets). Sealing
-  itself writes no secret: `store/1` applies the changes, so a save the settings
-  document then refuses can put every secret back (`with_stored/2`).
+  The settings to store for `next`, given the stored `current`, whether what is stored must
+  be written for it, and the secrets to write (`%{path => value}`). Sealing itself writes
+  none: `with_stored/3` does, so a save the settings document then refuses can put every
+  secret back.
   """
   def seal(next, current) do
-    instances = next["providerInstances"]
+    case next["providerInstances"] do
+      %{} = instances ->
+        {sealed, {changed, pending}} =
+          Enum.map_reduce(instances, {false, %{}}, fn {id, instance}, acc ->
+            seal_instance(id, instance, current, acc)
+          end)
 
-    {sealed, {changed, kept, pending}} =
-      if is_map(instances) do
-        Enum.map_reduce(instances, {false, MapSet.new(), %{}}, fn {id, instance}, acc ->
-          seal_instance(id, instance, current, acc)
-        end)
-      else
-        {[], {false, MapSet.new(), %{}}}
-      end
+        {Map.put(next, "providerInstances", Map.new(sealed)), changed, pending}
 
-    # Secrets of variables that are gone, or no longer sensitive.
-    {changed, pending} =
-      for {id, %{} = instance} <- current["providerInstances"] || %{},
-          %{"name" => name, "sensitive" => true} <- List.wrap(instance["environment"]),
-          is_binary(name),
-          not MapSet.member?(kept, {id, name}),
-          reduce: {changed, pending} do
-        {changed, pending} ->
-          {pending, existed} = pend_remove(pending, path(id, name))
-          {existed or changed, pending}
-      end
-
-    settings =
-      if is_map(instances), do: Map.put(next, "providerInstances", Map.new(sealed)), else: next
-
-    {settings, changed, pending}
-  end
-
-  @doc """
-  Applies pending secret-file changes (from `seal/2`, `seal_settings/2`,
-  `HalC2.UsageLimitSources.seal_keys/2` or
-  `HalC2.SourceControl.HostTokens.seal/2`) and returns what they replaced,
-  for `undo/1`. A change that fails undoes the ones before it and raises, and so
-  does a secret that cannot be read: nothing could put it back.
-  """
-  # Every pending path comes from `path/2`, `setting_path/2`,
-  # `HalC2.UsageLimitSources`' `key_path/1` or `HalC2.SourceControl.HostTokens`'
-  # `path/2`: a fixed name with base64 parts under the data directory's secrets.
-  # sobelow_skip ["Traversal.FileModule"]
-  def store(pending) do
-    Enum.reduce(pending, %{}, fn {path, value}, replaced ->
-      try do
-        old = held!(path)
-
-        if old == value do
-          replaced
-        else
-          apply_file(path, value)
-          Map.put(replaced, path, old)
-        end
-      rescue
-        error ->
-          undo(replaced)
-          reraise error, __STACKTRACE__
-      end
-    end)
-  end
-
-  # The secret held at `path`, nil when there is none, as where its folder is not one.
-  # sobelow_skip ["Traversal.FileModule"]
-  defp held!(path) do
-    case File.read(path) do
-      {:ok, held} ->
-        held
-
-      {:error, reason} when reason in [:enoent, :enotdir] ->
-        nil
-
-      {:error, reason} ->
-        raise File.Error, reason: reason, action: "read the stored secret", path: path
+      _ ->
+        {next, false, %{}}
     end
   end
 
   @doc """
-  Puts back what `store/1` replaced, as far as the files allow: one that
-  cannot be put back is left, so a broken store fails the save instead of
-  looping.
+  Writes the secrets in `pending` (from `seal/2`, `seal_settings/2`,
+  `HalC2.UsageLimitSources.seal_keys/2` or `HalC2.SourceControl.HostTokens.seal/1`), runs
+  `fun`, which writes the settings to `document`, and puts every secret back if either
+  fails: the save is all-or-nothing for secrets. One that cannot be put back stays aside,
+  where it is still read, until `sweep/2` or the next save can. The asides of a save that
+  went through are left for `sweep/2`, once its settings are what readers get.
   """
-  def undo(replaced) do
-    for {path, value} <- replaced do
-      try do
-        apply_file(path, value)
-      rescue
-        _ -> :error
-      end
+  def with_stored(pending, document, fun) do
+    for {path, reason} <- recover(document), not blank?(path) do
+      # The file still has a refused save's value, which only the document as it is tells.
+      raise File.Error, reason: reason, action: "put back the stored secret", path: path
     end
 
-    :ok
+    pending
+    |> Enum.reject(fn {path, value} -> read(path) == value end)
+    |> replacing(stamp(document), fun)
   end
 
-  @doc """
-  Stores `pending`, runs `fun`, and puts every secret back if it raises: the
-  settings save is all-or-nothing for secrets.
-  """
-  def with_stored(pending, fun) do
-    replaced = store(pending)
+  defp replacing([], _stamp, fun), do: fun.()
+
+  defp replacing([{path, value} | rest], stamp, fun) do
+    aside = move_aside(path, stamp)
 
     try do
-      fun.()
-    rescue
-      exception ->
-        undo(replaced)
-        reraise exception, __STACKTRACE__
+      write_file(path, value)
+      replacing(rest, stamp, fun)
+    catch
+      kind, reason ->
+        if aside, do: file_back(path, aside), else: remove(path)
+        :erlang.raise(kind, reason, __STACKTRACE__)
     end
   end
 
   @doc """
-  Splits `pending` into the secrets to write and those to forget, for a start: it goes on
-  without the second (`forget/1`), where a save fails.
+  Puts back what a save that did not go through left aside, and deletes what `settings`,
+  read from `document` or just written, do not name. False while something is left to do,
+  which is logged by name. A nil `document` is the one a save has just written: what is
+  still aside is then older.
   """
-  def split_forgotten(pending), do: Map.split_with(pending, fn {_path, value} -> value != nil end)
+  # Only names this module makes: the folder has other modules' files too.
+  def sweep(settings, document) do
+    named = named(settings)
+    unfinished = for {path, _reason} <- recover(document), do: aside(path)
 
-  @doc "Forgets the secrets at `pending`'s paths; `:ok`, or the last error where one stays."
-  def forget(pending) do
-    Enum.reduce(pending, :ok, fn {path, nil}, result ->
-      try do
-        apply_file(path, nil)
-        result
-      rescue
-        error -> {:error, Exception.message(error)}
-      end
-    end)
+    left =
+      for name <- names(),
+          name =~ @aside or (String.starts_with?(name, @own) and name not in named),
+          path = Path.join(dir(), name),
+          path not in unfinished,
+          remove(path) != :ok,
+          do: path
+
+    unfinished ++ left == []
   end
 
-  # A secret that stays when it should have gone would be read back by a later marker.
+  # Puts back every secret whose file is gone, or was written by a save that did not get to
+  # its document: that is then still the one the secret was moved aside for. Returns the
+  # path and reason of each that failed.
+  defp recover(document) do
+    stamp = stamp(document)
+
+    for name <- names(),
+        [_, file, made_for] <- [Regex.run(@aside, name)],
+        path = Path.join(dir(), file),
+        # Of several, only the last can be of a save that did not go through.
+        aside(path) == Path.join(dir(), name),
+        blank?(path) or made_for == stamp,
+        {:error, reason} <- [file_back(path, aside(path))],
+        do: {path, reason}
+  end
+
+  # Tells a document from the one a save writes over it, which is always another file: the
+  # text can be the same, as one password's marker is another's.
+  # `document` is the MC's own settings file.
   # sobelow_skip ["Traversal.FileModule"]
-  defp apply_file(path, nil) do
-    case File.rm(path) do
+  defp stamp(nil), do: nil
+
+  defp stamp(document) do
+    case File.stat(document, time: :posix) do
+      {:ok, %{inode: inode, mtime: mtime, size: size}} ->
+        Enum.map_join([inode, mtime, size], "-", &Integer.to_string(&1, 36))
+
+      _ ->
+        "none"
+    end
+  end
+
+  # Where the secret at `path` now is, nil when there is none. One that could not be put
+  # back earlier takes the place of the file it belongs in.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp move_aside(path, stamp) do
+    if from = if(blank?(path), do: aside(path), else: path) do
+      to = "#{path}.#{System.os_time(:microsecond)}-#{stamp}.aside"
+
+      # A folder in its place could not be deleted later.
+      move = fn -> if File.dir?(from), do: {:error, :eisdir}, else: File.rename(from, to) end
+
+      with {:error, reason} <- op(:move_aside, path, move),
+           do: raise(File.Error, reason: reason, action: "replace the stored secret", path: path)
+
+      to
+    end
+  end
+
+  # Without the file of the save that failed, the one aside is what is read.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp file_back(path, aside) do
+    with {:error, reason} <- op(:put_back, path, fn -> File.rename(aside, path) end) do
+      Logger.error("#{Path.basename(path)}, a secret, not put back: #{why(reason)}")
+      remove(path)
+      {:error, reason}
+    end
+  end
+
+  # One that cannot be deleted is emptied, which its folder has no say in.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp remove(path) do
+    case op(:delete, path, fn -> File.rm(path) end) do
       {:error, reason} when reason not in [:enoent, :enotdir] ->
-        raise File.Error, reason: reason, action: "remove the stored secret", path: path
+        Logger.error("#{Path.basename(path)}, an unused secret, not deleted: #{why(reason)}")
+        op(:empty, path, fn -> File.write(path, "") end)
+        {:error, reason}
 
       _ ->
         :ok
     end
   end
 
-  defp apply_file(path, value), do: write_file(path, value)
+  defp why(reason), do: :file.format_error(reason)
 
-  # Queues forgetting the secret at `path`; whether one is held there now.
-  defp pend_remove(pending, path), do: {Map.put(pending, path, nil), stored?(path)}
+  # The last secret moved aside from `path`, nil when there is none.
+  defp aside(path) do
+    file = Path.basename(path)
+    asides = for name <- names(), [_, ^file, _] <- [Regex.run(@aside, name)], do: name
+    last = asides != [] && Path.join(dir(), Enum.max(asides))
+    if last && not blank?(last), do: last
+  end
 
-  # Whether a secret is held at `path`. A folder that cannot be looked in may hold it.
   # sobelow_skip ["Traversal.FileModule"]
-  defp stored?(path) do
-    case File.stat(path) do
-      {:ok, _} -> true
-      {:error, reason} -> reason not in [:enoent, :enotdir]
+  defp names do
+    case File.ls(dir()) do
+      {:ok, names} -> names
+      _ -> []
     end
   end
+
+  # The secret of `path`, nil when there is none. Looked for again last: between the two, a
+  # save may have written it and its aside may be gone.
+  defp held(path) do
+    aside = if blank?(path), do: aside(path)
+    (aside && read(aside)) || read(path)
+  end
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp read(path) do
+    case op(:read, path, fn -> File.read(path) end) do
+      {:ok, value} when value != "" -> value
+      _ -> nil
+    end
+  end
+
+  # Whether `path` holds nothing. A folder that cannot be looked in may hold something.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp blank?(path) do
+    case File.stat(path) do
+      {:ok, stat} -> stat.type == :regular and stat.size == 0
+      {:error, reason} -> reason in [:enoent, :enotdir]
+    end
+  end
+
+  defp stored?(path), do: not blank?(path) or aside(path) != nil
+
+  # Tests make a step fail, or stop there: `{module, function, args}`, called with the step
+  # and its file, which goes on when it answers `:ok`.
+  defp op(step, path, fun) do
+    case Application.get_env(:hal_c2, :provider_secrets_hook) do
+      {m, f, a} -> with :ok <- apply(m, f, a ++ [step, path]), do: fun.()
+      nil -> fun.()
+    end
+  end
+
+  # The files of the secrets `settings` name.
+  defp named(settings) do
+    variables =
+      for {id, %{} = instance} <- map(settings["providerInstances"]),
+          %{"name" => name, "sensitive" => true, "valueRedacted" => true} <-
+            List.wrap(instance["environment"]),
+          is_binary(name),
+          do: path(id, name)
+
+    fields = for {scope, key} <- markers(settings), do: setting_path(scope, key)
+    Enum.map(variables ++ fields, &Path.basename/1)
+  end
+
+  # The `{scope, key}` of every provider setting `settings` have a marker for.
+  defp markers(settings),
+    do:
+      for(
+        {scope, _driver, config} <- configs(settings),
+        {key, @marker} <- config,
+        do: {scope, key}
+      )
 
   @doc "A sealed variable's value, or \"\"."
-  def value(instance, name) do
-    case File.read(path(instance, name)) do
-      {:ok, value} -> value
-      _ -> ""
-    end
-  end
+  def value(instance, name), do: held(path(instance, name)) || ""
 
   @doc """
   An instance's variables as `{name, value}` pairs, sealed ones read back. One that
@@ -219,43 +293,41 @@ defmodule HalC2.ProviderSecrets do
 
   @doc """
   Moves the provider settings in `next` that hold a secret in plain text into the secret
-  store and forgets those `next` clears or drops. Returns the settings to store, the
-  `{scope, key}` of each secret that changed, and the pending secret-file changes, as
-  `seal/2` does. A marker over a value `current` holds in plain text stands for that value
-  (`client_view/1`), which is sealed unless its provider now says it is no secret.
+  store. Returns the settings to store, the `{scope, key}` of each setting that is not what
+  `next` or `current` has, and the secrets to write, as `seal/2` does. A marker over a value `current`
+  holds in plain text stands for that value (`client_view/1`), which is sealed unless its
+  provider now says it is no secret. One where `current` has none stands for nothing.
   """
   def seal_settings(next, current) do
     {next, kept} = put_back(next, current)
-    fields = Enum.uniq(secret_settings(next) ++ Enum.reject(kept, &plain?(next, &1)))
+    # No secret, but the text the marker is written over must be written again.
+    {text, kept} = Enum.split_with(kept, &plain?(next, &1))
+    fields = Enum.uniq(secret_settings(next) ++ markers(next) ++ kept)
+    held = markers(current)
+    gone = held -- markers(next)
 
-    {settings, changed, pending} =
-      Enum.reduce(fields, {next, [], %{}}, fn {scope, key} = field,
-                                              {settings, changed, pending} ->
-        at = setting_keys(scope) ++ [key]
-        path = setting_path(scope, key)
+    Enum.reduce(fields, {next, text ++ gone, %{}}, fn {scope, key} = field,
+                                                      {settings, changed, pending} ->
+      at = setting_keys(scope) ++ [key]
+      path = setting_path(scope, key)
 
-        case get_in(settings, at) do
-          @marker ->
-            # Nothing stored under this scope: no secret to keep.
-            if stored?(path),
-              do: {settings, changed, pending},
-              else: {drop_in(settings, at), changed, pending}
+      case get_in(settings, at) do
+        @marker ->
+          cond do
+            # Written without it, or a restart would read an old file no longer named, or
+            # that of a save that did not get to its document.
+            field not in held -> {drop_in(settings, at), [field | changed], pending}
+            stored?(path) -> {settings, changed, pending}
+            true -> {drop_in(settings, at), changed, pending}
+          end
 
-          value when is_binary(value) and value != "" ->
-            {put_in(settings, at, @marker), [field | changed], Map.put(pending, path, value)}
+        value when is_binary(value) and value != "" ->
+          {put_in(settings, at, @marker), [field | changed], Map.put(pending, path, value)}
 
-          _ ->
-            {changed, pending} = forget_setting(field, changed, pending)
-            {settings, changed, pending}
-        end
-      end)
-
-    {changed, pending} =
-      for field <- secret_settings(current) -- fields, reduce: {changed, pending} do
-        {changed, pending} -> forget_setting(field, changed, pending)
+        _ ->
+          {settings, changed, pending}
       end
-
-    {settings, changed, pending}
+    end)
   end
 
   @doc """
@@ -322,44 +394,31 @@ defmodule HalC2.ProviderSecrets do
     end)
   end
 
-  defp forget_setting({scope, key} = field, changed, pending) do
-    {pending, existed} = pend_remove(pending, setting_path(scope, key))
-    {if(existed, do: [field | changed], else: changed), pending}
-  end
-
   @doc """
   What the provider setting `key`, held as `value`, stands for: the stored secret for the
   marker, a secret provider's value for a reference to one, the text itself otherwise, and
   nil when blank or not text. `scope` is `{:provider, driver}` or `{:instance, id}`.
   """
-  # The file is a fixed name with base64 parts under the data directory's secrets.
-  # sobelow_skip ["Traversal.FileModule"]
-  def setting(scope, key, @marker) do
-    case File.read(setting_path(scope, key)) do
-      {:ok, value} -> unless String.trim(value) == "", do: value
-      _ -> nil
-    end
-  end
+  def setting(scope, key, @marker), do: filled(held(setting_path(scope, key)))
 
   def setting(_scope, _key, %{} = reference) do
     if HalC2.SecretProviders.reference?(reference), do: HalC2.SecretResolver.value(reference)
   end
 
-  def setting(_scope, _key, value) when is_binary(value) do
-    if String.trim(value) == "", do: nil, else: value
-  end
+  def setting(_scope, _key, value), do: filled(value)
 
-  def setting(_scope, _key, _value), do: nil
+  defp filled(value) when is_binary(value), do: if(String.trim(value) != "", do: value)
+  defp filled(_value), do: nil
 
   # The `{scope, key}` of every provider setting that is a secret: those its provider
-  # declares, set or not, and any other the document holds that is sealed or named as one.
+  # declares, set or not, and any other the document holds that is named as one.
   # One stored already stays one while nothing describes it: its new value is as secret.
   defp secret_settings(settings) do
     for {scope, driver, config} <- configs(settings),
         described = HalC2.Plugins.instance_settings(driver),
         keys = Enum.map(described, & &1["key"]),
         key <- Enum.uniq(keys ++ Map.keys(config)),
-        ProviderSettings.secret?(described, key) or sealed?(scope, key, config[key]) or
+        ProviderSettings.secret?(described, key) or
           (key not in keys and stored?(setting_path(scope, key))),
         do: {scope, key}
   end
@@ -376,9 +435,6 @@ defmodule HalC2.ProviderSecrets do
 
     drivers ++ instances
   end
-
-  defp sealed?(scope, key, @marker), do: stored?(setting_path(scope, key))
-  defp sealed?(_scope, _key, _value), do: false
 
   defp setting_keys({:provider, driver}), do: ["providers", driver]
   defp setting_keys({:instance, id}), do: ["providerInstances", id, "config"]
@@ -403,62 +459,46 @@ defmodule HalC2.ProviderSecrets do
 
   defp seal_instance(id, instance, _current, acc), do: {{id, instance}, acc}
 
-  # One that reads from a secret provider holds only the reference: a value stored
-  # for it earlier is forgotten.
+  # One that reads from a secret provider holds only the reference.
   defp seal_variable(id, %{"name" => name, "secret" => %{} = ref} = variable, _previous, acc)
        when is_binary(name) do
-    if HalC2.SecretProviders.reference?(ref) do
-      {changed, kept, pending} = acc
-      {pending, existed} = pend_remove(pending, path(id, name))
-
-      variable = variable |> unset() |> Map.put("sensitive", true)
-      {variable, {existed or changed, MapSet.put(kept, {id, name}), pending}}
-    else
-      seal_variable(id, Map.delete(variable, "secret"), nil, acc)
-    end
+    if HalC2.SecretProviders.reference?(ref),
+      do: {variable |> unset() |> Map.put("sensitive", true), acc},
+      else: seal_variable(id, Map.delete(variable, "secret"), nil, acc)
   end
 
   defp seal_variable(
          id,
          %{"name" => name, "sensitive" => true} = variable,
          previous,
-         {changed, kept, pending}
+         {_changed, pending} = acc
        )
        when is_binary(name) do
-    kept = MapSet.put(kept, {id, name})
-    value = if is_binary(variable["value"]), do: variable["value"], else: ""
+    path = path(id, name)
 
-    cond do
-      # Kept as stored, unless an older write left the value in plain text.
-      variable["valueRedacted"] == true ->
-        case previous[name] do
-          %{"valueRedacted" => true} ->
-            {Map.put(variable, "value", ""), {changed, kept, pending}}
+    # Kept as stored, unless an older write left the value in plain text.
+    case {variable["valueRedacted"] == true, variable["value"], previous[name]} do
+      {true, _, %{"valueRedacted" => true}} ->
+        {if(stored?(path), do: redacted(variable), else: unset(variable)), acc}
 
-          %{"value" => inline} when is_binary(inline) and inline != "" ->
-            {redacted(variable), {true, kept, Map.put(pending, path(id, name), inline)}}
+      {true, _, %{"value" => inline}} when is_binary(inline) and inline != "" ->
+        {redacted(variable), {true, Map.put(pending, path, inline)}}
 
-          # Nothing is stored under this name (a renamed row, say): no secret to keep,
-          # so the entry says so rather than claiming one.
-          _ ->
-            {pending, existed} = pend_remove(pending, path(id, name))
-            {unset(variable), {existed or changed, kept, pending}}
-        end
+      # Nothing is stored under this name (a renamed row, say): no secret to keep, so the
+      # entry says so, on disk too (`seal_settings/2`).
+      {true, _, _} ->
+        {unset(variable), {true, pending}}
 
-      value != "" ->
-        {redacted(variable), {true, kept, Map.put(pending, path(id, name), value)}}
+      {false, value, _} when is_binary(value) and value != "" ->
+        {redacted(variable), {true, Map.put(pending, path, value)}}
 
-      true ->
-        {pending, existed} = pend_remove(pending, path(id, name))
-        {unset(variable), {existed or changed, kept, pending}}
+      _ ->
+        {unset(variable), acc}
     end
   end
 
-  defp seal_variable(id, %{"name" => name} = variable, _previous, {changed, kept, pending})
-       when is_binary(name) do
-    {pending, existed} = pend_remove(pending, path(id, name))
-    {Map.delete(variable, "valueRedacted"), {existed or changed, kept, pending}}
-  end
+  defp seal_variable(_id, %{"name" => name} = variable, _previous, acc) when is_binary(name),
+    do: {Map.delete(variable, "valueRedacted"), acc}
 
   defp seal_variable(_id, variable, _previous, acc), do: {variable, acc}
 
@@ -486,7 +526,9 @@ defmodule HalC2.ProviderSecrets do
     try do
       File.write!(tmp, value)
       File.chmod!(tmp, 0o600)
-      File.rename!(tmp, path)
+
+      with {:error, reason} <- op(:write, path, fn -> File.rename(tmp, path) end),
+           do: raise(File.Error, reason: reason, action: "store the secret", path: path)
     after
       # Gone once moved into place; a secret that could not be stored leaves no copy.
       File.rm(tmp)
@@ -509,16 +551,14 @@ defmodule HalC2.ProviderSecrets do
         do: "server-password-#{name}.bin",
         else: "provider-setting-#{name}.#{encode.(key)}.bin"
 
-    Path.join([HalC2.Paths.data_dir(), "secrets", file])
+    Path.join(dir(), file)
   end
 
   defp path(id, name) do
     encode = &Base.url_encode64(&1, padding: false)
 
-    Path.join([
-      HalC2.Paths.data_dir(),
-      "secrets",
-      "provider-env-#{encode.(id)}-#{encode.(name)}.bin"
-    ])
+    Path.join(dir(), "provider-env-#{encode.(id)}-#{encode.(name)}.bin")
   end
+
+  defp dir, do: Path.join(HalC2.Paths.data_dir(), "secrets")
 end
