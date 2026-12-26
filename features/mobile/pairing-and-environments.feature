@@ -477,7 +477,7 @@ Feature: Pairing a phone with environments
     Then "My MacBook" is still listed
 
   @mobile
-  Scenario: Back answers the question to forget an environment with no
+  Scenario: Pressing Back on the question to forget an environment keeps it
     Given the phone is paired with "My MacBook"
     When the user starts to remove "My MacBook" but presses Back
     Then "My MacBook" is still listed

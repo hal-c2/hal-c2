@@ -760,8 +760,8 @@ Feature: Usage and limits
       And the credit is spent on the Codex instance
       And limits show 0 reset credits banked for Codex
 
-    # The confirmation is UsagePage.qml's own dialog (tst_UsagePage.qml); no feature runner
-    # drives it yet.
+    # The confirmation is UsagePage.qml's own dialog (tst_UsagePage.qml); the desktop's
+    # feature runner doesn't drive it yet.
     @shared @backlog-desktop
     Scenario: The user backs out of spending a reset credit
       Given Codex has a reset credit banked

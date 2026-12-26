@@ -468,7 +468,6 @@ mobile/pairing-and-environments.feature: An environment kept beside itself is ke
 mobile/pairing-and-environments.feature: An environment running an incompatible version is explained
 mobile/pairing-and-environments.feature: An environment the phone cannot connect to can still be removed
 mobile/pairing-and-environments.feature: An unreachable address reports that the environment cannot be reached
-mobile/pairing-and-environments.feature: Back answers the question to forget an environment with no
 mobile/pairing-and-environments.feature: Backing out of pairing with another environment keeps the current one
 mobile/pairing-and-environments.feature: Cancelling removal keeps the environment
 mobile/pairing-and-environments.feature: Denied camera access explains how to recover
@@ -478,6 +477,7 @@ mobile/pairing-and-environments.feature: Leaving the scanner turns the camera of
 mobile/pairing-and-environments.feature: Pairing a paired phone with another environment lists both
 mobile/pairing-and-environments.feature: Pairing with an environment that is already paired updates it instead of duplicating it
 mobile/pairing-and-environments.feature: Pasting a pairing link adds the environment
+mobile/pairing-and-environments.feature: Pressing Back on the question to forget an environment keeps it
 mobile/pairing-and-environments.feature: Removing an environment that is also kept beside itself signs the phone out
 mobile/pairing-and-environments.feature: Removing the copy kept beside itself in the connection settings keeps the environment
 mobile/pairing-and-environments.feature: Removing the first of two environments keeps the other
