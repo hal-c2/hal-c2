@@ -2507,9 +2507,9 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   @doc """
-  Ends the open task of the child `child_id`, which was deleted, or moved to another
-  machine: as its last run did (`settle_if_quiet/1`), or lost with no run to say so. Its
-  caller would wait for it, and hold its goal (`wake_due?/1`), for good.
+  Ends the open task of the deleted child `child_id`: as its last run did
+  (`settle_if_quiet/1`), or lost with no run to say so. Its caller would wait for it, and
+  hold its goal (`wake_due?/1`), for good.
   """
   def child_gone(child_id) do
     settle_if_quiet(child_id)

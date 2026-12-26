@@ -666,8 +666,6 @@ defmodule HalC2.ThreadMove do
     Streams.flush_shell(id)
     # A page that asked this thread to work cannot follow it there.
     if forwarded, do: HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(id) end)
-    # Nor does its result reach a caller that still waits for it here.
-    if forwarded, do: HalC2.Streams.Tasks.start(fn -> Orchestration.Delegation.child_gone(id) end)
   end
 
   defp letting_go_lock(id), do: {{__MODULE__, :letting_go, id}, self()}

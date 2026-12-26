@@ -343,30 +343,26 @@ defmodule HalC2.Orchestration.DelegationTest do
 
     test "hears from a child deleted before it reported how its last run ended" do
       end_child("completed")
-      child_leaves(%{"deletedAt" => @at})
+      delete_child()
       assert task()["status"] == "completed"
       assert woken?()
       assert goal_messages() == []
     end
 
-    for {how, left} <- [
-          {"was deleted", %{"deletedAt" => @at}},
-          {"moved to another machine", %{"movedTo" => %{"label" => "desktop"}}}
-        ] do
-      test "goes on without a task whose thread #{how} before it ran" do
-        {:ok, _} = HalC2.Streams.commit("c", :thread, [{"run", "cr", HalC2.Patch.delete()}])
-        assert Delegation.wake_due?("p")
-        child_leaves(unquote(Macro.escape(left)))
+    test "goes on without a task whose thread was deleted before it ran" do
+      {:ok, _} = HalC2.Streams.commit("c", :thread, [{"run", "cr", HalC2.Patch.delete()}])
+      assert Delegation.wake_due?("p")
+      delete_child()
 
-        assert task()["status"] == "failed"
-        assert Delegation.goal_waits?(state("p"))
-        Delegation.flush_pending("p")
-        assert [_one] = goal_messages()
-      end
+      assert task()["status"] == "failed"
+      assert Delegation.goal_waits?(state("p"))
+      Delegation.flush_pending("p")
+      assert [_one] = goal_messages()
     end
 
-    defp child_leaves(fields) do
-      {:ok, _} = HalC2.Streams.commit("c", :thread, [{"thread", "c", %{"s" => fields}}])
+    defp delete_child do
+      deleted = %{"s" => %{"deletedAt" => @at}}
+      {:ok, _} = HalC2.Streams.commit("c", :thread, [{"thread", "c", deleted}])
       Delegation.child_gone("c")
     end
 
