@@ -330,7 +330,7 @@ Feature: Adding projects
 
     # Upstream #29843: a new named project's starter files are written with LF endings, and a git that
     # refuses LF files (core.safecrlf with CRLF conversion) failed the project and removed its folder.
-    @backlog @mc
+    @mc
     Scenario: A new named project is created when git refuses files with LF line endings
       Given the user's git refuses to stage files whose LF endings it would convert
       When the user creates the new project "fresh" by name
@@ -357,7 +357,7 @@ Feature: Adding projects
 
     # Upstream #28219: creating a project on a machine without Git said only that the folder
     # could not be created.
-    @backlog @mc
+    @mc
     Scenario: Creating a project on a machine without Git says Git is missing
       Given Git is not installed on the MC's machine
       When the user creates a new project "shop"

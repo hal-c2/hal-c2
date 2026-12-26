@@ -128,6 +128,7 @@ Feature: RPC parity with the TypeScript server
       | projects.readFile                        | projects          | rpc                                                                       |
       | projects.writeFile                       | projects          | rpc                                                                       |
       | projects.mutate                          | projects          | rpc                                                                       |
+      | projects.createNew                       | projects          | rpc                                                                       |
       | shell.openInEditor                       | shell             | rpc                                                                       |
       | filesystem.browse                        | filesystem        | rpc                                                                       |
       | files.localPath                          | files             | rpc                                                                       |

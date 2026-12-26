@@ -218,6 +218,25 @@ export class ProjectMutationError extends Schema.TaggedError<ProjectMutationErro
   },
 ) {}
 
+/** A project started from just a name, in a new folder the MC makes. */
+export const ProjectCreateNewInput = Schema.Struct({
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+});
+export type ProjectCreateNewInput = typeof ProjectCreateNewInput.Type;
+
+export const ProjectCreateNewResult = Schema.Struct({
+  projectId: ProjectId,
+  workspaceRoot: FolderPath,
+  /** Why the first commit failed. The project and its files exist either way. */
+  commitError: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type ProjectCreateNewResult = typeof ProjectCreateNewResult.Type;
+
+export class ProjectCreateNewError extends Schema.TaggedError<ProjectCreateNewError>()(
+  "ProjectCreateNewError",
+  { message: Schema.String },
+) {}
+
 export const ProjectEntryKind = Schema.Literals(["file", "directory"]);
 export type ProjectEntryKind = typeof ProjectEntryKind.Type;
 
