@@ -220,7 +220,7 @@ Feature: Unread and status in the thread list
 
   # Pinning, snoozing, waking and renaming also move the thread's update time; the age
   # does not follow it, as on the web, which counts from messages and run activity.
-  @desktop @mobile @backlog-mobile @tui @backlog-tui @priority-low
+  @desktop @mobile @backlog-mobile @tui @priority-low
   Scenario: Pinning a thread does not change its age
     Given the last message in "Build search" was 3 hours ago
     When the environment records that "Build search" was pinned just now
