@@ -897,8 +897,9 @@ defmodule HalC2.Orchestration do
   # Which kinds of a link's news wake its thread (`HalC2.PullRequests.Wakes.events/0`);
   # nil is every kind, [] none; `drop` takes kinds out of what the link has, read in
   # this write, so two calls dropping different kinds both hold. News of a newly enabled kind already in the snapshot is
-  # heard without telling (`Wakes.resubscribe/2`); news of a kind already subscribed to
-  # stays to be told.
+  # heard without telling (`Wakes.resubscribe/3`); news of a kind already subscribed to
+  # stays to be told. `notifyPassing` wakes for checks that pass at all
+  # (`Wakes.passing?/1`), and goes with `drop` only when the checks do.
   def dispatch(%{"type" => "thread.pull-request-link.notify", "threadId" => thread_id} = command) do
     alias HalC2.PullRequests.Wakes
 
@@ -919,8 +920,13 @@ defmodule HalC2.Orchestration do
           true ->
             changed =
               if Map.has_key?(command, "drop"),
-                do: Wakes.resubscribe(link, Wakes.subscribed(link) -- (drop || Wakes.events())),
-                else: Wakes.resubscribe(link, notify)
+                do:
+                  Wakes.resubscribe(
+                    link,
+                    Wakes.subscribed(link) -- (drop || Wakes.events()),
+                    Wakes.passing?(link)
+                  ),
+                else: Wakes.resubscribe(link, notify, command["notifyPassing"] == true)
 
             fields =
               links
@@ -6341,7 +6347,7 @@ defmodule HalC2.Orchestration do
         |> new_link(command["url"], source, at)
         |> Map.merge(
           if(command["automatic"] == true,
-            do: Map.take(command, ~w(heard snapshot stack notify pushedAt)),
+            do: Map.take(command, ~w(heard snapshot stack notify notifyPassing pushedAt)),
             else: %{}
           )
         )
@@ -6412,7 +6418,9 @@ defmodule HalC2.Orchestration do
         |> Enum.map(fn link ->
           if link == existing,
             do:
-              link |> Map.put("source", "stack-dismissed") |> Map.drop(~w(heard notify pushedAt)),
+              link
+              |> Map.put("source", "stack-dismissed")
+              |> Map.drop(~w(heard notify notifyPassing pushedAt)),
             else: link
         end)
         |> then(&Map.put(pull_request_fields(thread, &1), "updatedAt", at))

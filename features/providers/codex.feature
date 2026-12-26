@@ -1649,6 +1649,17 @@ Feature: Codex
     When one of its subagents starts another turn
     Then that subagent's turn is interrupted at once
 
+  # Hal-c2#531: a subagent shares its thread's MCP credential; Codex names the thread that
+  # started the calling one in each MCP call, which tells the subagent's calls from its own.
+  @mc
+  Scenario: A Codex subagent cannot delegate a task
+    Given a Codex turn with two subagents at work
+    When one of the subagents calls delegate_task
+    Then the call is refused because a native subagent can't own HAL-C2 workers
+    And no worker was started for the thread
+    When Codex calls delegate_task itself
+    Then a worker was started for the thread
+
   # packages/effect-codex-app-server: the wire contract with the Codex app-server.
   @mc
   Scenario: A request from Codex that HAL-C2 does not know is refused, not left hanging

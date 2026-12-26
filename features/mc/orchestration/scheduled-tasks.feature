@@ -461,10 +461,22 @@ Feature: Scheduled tasks
     And "Nightly" is kept
 
   @mc
-  Scenario: Agents see and change only their project's tasks
+  Scenario: Agents see and change only their project's tasks and those they made
     Given a task belongs to another project
     When the agent of "caller" lists, updates, deletes or runs it
     Then it is not listed and every change is refused
+
+  @mc
+  Scenario: An agent schedules work in another project
+    When the agent of "caller" schedules a task in project "api" without saying where its runs go
+    Then each run starts a new thread in "api"
+    And the agent of "caller" lists, updates, runs and deletes that task
+
+  @mc
+  Scenario: A task in another project cannot post into the agent's thread
+    When the agent of "caller" schedules a task in project "api" bound to its own thread
+    Then it is refused saying to leave bindToCurrentThread out
+    And no task is saved
 
   @mc
   Scenario: A time that only differs in padding keeps the pending run
@@ -551,8 +563,7 @@ Feature: Scheduled tasks
     Then the cancelled queue wrapper does not mark the scheduled task as failed
   # Upstream #34950: the schedule_task tool schema told agents bindToCurrentThread always
   # defaults to true, even when scheduling into another project where omitted starts a new thread.
-  # Blocked on #3221: HAL-C2's schedule_task cannot schedule into another project.
-  @backlog @blocked @mc
+  @mc
   Scenario: The schedule_task tool description states the conditional bindToCurrentThread default
     When an agent inspects the schema of "schedule_task"
     Then the description of "bindToCurrentThread" explains that omitting it binds to the current thread only for the thread's own project and otherwise starts a new thread per run

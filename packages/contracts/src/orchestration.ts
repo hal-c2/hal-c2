@@ -311,6 +311,8 @@ export const ThreadPullRequestSnapshot = Schema.Struct({
   changedFiles: Schema.optional(NonNegativeInt),
   reviewDecision: Schema.optional(Schema.NullOr(PullRequestReviewDecision)),
   checksState: Schema.optional(Schema.NullOr(PullRequestChecksState)),
+  // How many checks passed, once checksState is passing and the read saw them all.
+  checksPassed: Schema.optional(NonNegativeInt),
   // The checks that failed, newest run of each, so a wake can name them with
   // their links instead of sending the agent to ask the host. Absent when
   // none failed or the host's cheap read does not name them.
@@ -418,6 +420,13 @@ export const ThreadPullRequestLink = Schema.Struct({
       checksState: Schema.optional(Schema.NullOr(PullRequestChecksState)),
       mergeability: Schema.optional(Schema.NullOr(PullRequestMergeability)),
       checksFailed: Schema.optional(Schema.Boolean),
+      // The head, and how many checks, the thread was last told pass.
+      checksPassed: Schema.optional(
+        Schema.Struct({
+          head: Schema.NullOr(Schema.String),
+          count: Schema.NullOr(NonNegativeInt),
+        }),
+      ),
       activityAt: Schema.optional(Schema.NullOr(IsoDateTime)),
       reviewActivityAt: Schema.optional(Schema.NullOr(IsoDateTime)),
       commentActivityAt: Schema.optional(Schema.NullOr(IsoDateTime)),
@@ -432,6 +441,8 @@ export const ThreadPullRequestLink = Schema.Struct({
   // The kinds of news that wake the thread (subscribe_pull_request); absent is every
   // kind, empty none.
   notify: Schema.optional(Schema.Array(ThreadPullRequestNotifyEvent)),
+  // Whether checks that pass wake the thread each time, not only after failing.
+  notifyPassing: Schema.optional(Schema.Boolean),
   // When the agent last pushed, until a read of the host that began after it lands: the
   // snapshot may show the commit before.
   pushedAt: Schema.optional(IsoDateTime),
@@ -1252,6 +1263,7 @@ const ThreadPullRequestLinkNotifyCommand = Schema.Struct({
   threadId: ThreadId,
   ...ThreadPullRequestKey.fields,
   notify: Schema.NullOr(Schema.Array(ThreadPullRequestNotifyEvent)),
+  notifyPassing: Schema.optional(Schema.Boolean),
 });
 
 const InternalOrchestrationCommand = Schema.Union([

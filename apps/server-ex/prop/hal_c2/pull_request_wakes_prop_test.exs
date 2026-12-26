@@ -62,6 +62,10 @@ defmodule HalC2.PullRequestWakesPropTest do
     stamp never wakes it, and an edit after it does, even mid-subscription-change.
     Generated syncs carry the stamp or not, and may carry an edit of the newest
     comment instead of a post, so unstamped-to-stamped sequences are exercised;
+  - checks that pass wake only a link that asked for it (`notifyPassing`, which goes with
+    the checks) or one whose checks were heard failing; one that asked is told once for
+    a head, again as more of its checks pass or they failed meanwhile, and at once for
+    checks that passed before it asked, unless it was told of those;
   - a watch the host kept refusing (the link's `refused`, when the sync ended it) is
     news once per ending to a link subscribed to anything, whatever kinds, after the
     rest, while a link subscribed to nothing hears it untold; that holds for a pull
@@ -140,7 +144,8 @@ defmodule HalC2.PullRequestWakesPropTest do
   # links: `[{number, %{snapshot, told, notify}}]` in the order they were linked,
   # `snapshot` what the host said last (nil before the first sync), `told` what the
   # thread heard of it (nil before its baseline) and `notify` the kinds of news it is
-  # subscribed to (nil for every kind). A snapshot is %{state, checks, merge, review,
+  # subscribed to (nil for every kind), `passing` whether it asked to hear of checks that
+  # pass, and `told.passed` the head and how many checks it was last told pass. A snapshot is %{state, checks, merge, review,
   # comment, own_review, own_comment, rem}, `review` and `comment` numbering the newest
   # trusted one of each kind by someone else, `own_review` and `own_comment` the
   # newest of each by the signed-in account, and `rem` the newest removal from the
@@ -214,7 +219,7 @@ defmodule HalC2.PullRequestWakesPropTest do
               {1, {:call, __MODULE__, :unlink, [oneof(linked)]}},
               {3, relink_call(state, linked)},
               {16, sync_call(state, linked)},
-              {2, {:call, __MODULE__, :notify, [oneof(linked), notify()]}}
+              {3, {:call, __MODULE__, :notify, [oneof(linked), notify(), boolean()]}}
             ]
         end
     )
@@ -233,11 +238,13 @@ defmodule HalC2.PullRequestWakesPropTest do
   # else and by the signed-in account, and the newest removal from the merge queue:
   # at most one of them new, the rest as last time.
   defp sync_call(state, linked) do
-    let [n, s, checks, merge, head, missing, stamped, posted, refused, read] <- [
+    let [n, s, checks, passed, merge, head, missing, stamped, posted, refused, read] <- [
           oneof(linked),
           frequency([{6, "open"}, {1, "merged"}, {1, "closed"}]),
           # No checks often enough that a head long without them is told and then heard.
           frequency([{3, nil}, {1, "pending"}, {1, "failing"}, {1, "passing"}]),
+          # How many checks passed, which a host may leave out.
+          oneof([nil, 1, 2]),
           oneof(["mergeable", "conflicting", "unknown"]),
           # The head commit, which a push changes; a host may leave it out.
           oneof([nil, "h1", "h2"]),
@@ -281,6 +288,7 @@ defmodule HalC2.PullRequestWakesPropTest do
          %{
            state: s,
            checks: checks,
+           passed: if(checks == "passing", do: passed),
            merge: merge,
            head: head,
            no_checks: if(missing and s == "open" and checks == nil, do: head),
@@ -333,7 +341,7 @@ defmodule HalC2.PullRequestWakesPropTest do
 
   def precondition(state, {:call, _, :unlink, [n]}), do: n in linked(state)
   def precondition(state, {:call, _, :refuse, [n, _]}), do: n in unread(state)
-  def precondition(state, {:call, _, :notify, [n, _]}), do: n in linked(state)
+  def precondition(state, {:call, _, :notify, [n, _, _]}), do: n in linked(state)
 
   # A sync is of a link that is there, and its activity is never older than the last,
   # with at most one of them new.
@@ -405,11 +413,15 @@ defmodule HalC2.PullRequestWakesPropTest do
   def next_state(state, _result, {:call, _, :stop, _}),
     do: %{state | stopped: state.stopped or waits(state) not in [[], :unknown]}
 
-  def next_state(state, _result, {:call, _, :notify, [n, notify]}) do
+  def next_state(state, _result, {:call, _, :notify, [n, notify, passing?]}) do
     links =
       Enum.map(state.links, fn
-        {^n, link} -> {n, resubscribe(state, link, notify)}
-        other -> other
+        {^n, link} ->
+          asked = %{link | passing: passing? and "checks" in events(notify)}
+          {n, resubscribe(state, asked, notify)}
+
+        other ->
+          other
       end)
 
     %{state | links: links}
@@ -487,7 +499,8 @@ defmodule HalC2.PullRequestWakesPropTest do
     end
   end
 
-  defp new_link, do: %{snapshot: nil, told: nil, notify: nil, refused: nil, pushed: false}
+  defp new_link,
+    do: %{snapshot: nil, told: nil, notify: nil, passing: false, refused: nil, pushed: false}
 
   # The pull requests the thread's row waits on, in link order.
   defp waits(%{latest: :unknown, busy: false}), do: :unknown
@@ -556,7 +569,11 @@ defmodule HalC2.PullRequestWakesPropTest do
   defp resubscribe(_state, link, notify), do: %{link | notify: notify}
 
   defp hear_enabled(state, %{told: told, snapshot: snapshot} = link, notify, enabled) do
-    {heard, pending} = Enum.split_with(news(state, told, snapshot), &(event(&1) in enabled))
+    # A link that asks for checks that pass is told of those of now.
+    {heard, pending} =
+      state
+      |> news(link)
+      |> Enum.split_with(&(event(&1) in enabled and &1 != :checks_passed))
 
     kept =
       pending
@@ -596,8 +613,8 @@ defmodule HalC2.PullRequestWakesPropTest do
   # The news a check can tell of: a link heard before comment edits were
   # stamped, read against its first stamped snapshot, is re-baselined for
   # comments by that read, so an edit from before the stamp is no news.
-  defp told_news(state, told, snapshot) do
-    news = news(state, told, snapshot)
+  defp told_news(state, %{told: told, snapshot: snapshot} = link) do
+    news = news(state, link)
 
     if told.stamped or not snapshot.stamped,
       do: news,
@@ -610,8 +627,8 @@ defmodule HalC2.PullRequestWakesPropTest do
   # What `told` keeps of each kind of news.
   defp fields(news) when news in [:merged, :closed], do: [:state]
 
-  defp fields(news) when news in [:checks_failing, :checks_passing, :no_checks],
-    do: [:checks, :failed, :no_checks]
+  defp fields(news) when news in [:checks_failing, :checks_passing, :checks_passed, :no_checks],
+    do: [:checks, :failed, :no_checks, :passed]
 
   defp fields(:conflicting), do: [:merge, :conflict_head]
   defp fields(:left_merge_queue), do: [:rem]
@@ -639,7 +656,15 @@ defmodule HalC2.PullRequestWakesPropTest do
   defp baseline_from(told),
     do:
       Map.merge(
-        %{failed: false, review: 0, comment: 0, rem: 0, stamped: false, no_checks: nil},
+        %{
+          failed: false,
+          passed: nil,
+          review: 0,
+          comment: 0,
+          rem: 0,
+          stamped: false,
+          no_checks: nil
+        },
         Map.take(told || %{}, [:refused])
       )
 
@@ -657,12 +682,18 @@ defmodule HalC2.PullRequestWakesPropTest do
       link
     else
       %{told: told, snapshot: snapshot} = link
-      news = told_news(state, told, snapshot)
+      news = told_news(state, link)
 
       case subscribed(link, news) do
-        [] -> hear_refusal(state, %{link | told: advance(told, snapshot, news)})
-        _ when state.busy -> link
-        _ -> hear_refusal(state, %{link | told: advance(told, snapshot, news)})
+        [] ->
+          hear_refusal(state, %{link | told: advance(told, snapshot, news)})
+
+        _ when state.busy ->
+          link
+
+        woken_for ->
+          heard = told |> advance(snapshot, news) |> told_passed(snapshot, woken_for)
+          hear_refusal(state, %{link | told: heard})
       end
     end
   end
@@ -699,6 +730,7 @@ defmodule HalC2.PullRequestWakesPropTest do
       merge: merge,
       conflict_head: conflict_head,
       failed: failed,
+      passed: told.passed,
       review: Enum.max([told.review, snapshot.review, snapshot.own_review]),
       comment:
         Enum.max([
@@ -713,6 +745,16 @@ defmodule HalC2.PullRequestWakesPropTest do
     }
   end
 
+  # The checks the thread is told pass, not ones it heard of while muted.
+  defp told_passed(told, snapshot, news) do
+    if :checks_passing in news or :checks_passed in news,
+      do: %{told | passed: {snapshot.head || passed_head(told), snapshot.passed || 0}},
+      else: told
+  end
+
+  defp passed_head(%{passed: {head, _}}), do: head
+  defp passed_head(_told), do: nil
+
   # A watch the host refused is told once per ending, to a link subscribed to anything.
   defp refused(link),
     do: if(refused?(link) and events(link.notify) != [], do: [:refused], else: [])
@@ -722,7 +764,7 @@ defmodule HalC2.PullRequestWakesPropTest do
   # What is worth telling, in the order the message tells it. Activity is told as it is
   # numbered past what was heard of its kind, someone else's oldest first, then the
   # agent's own, only when no run was going.
-  defp news(state, told, snapshot) do
+  defp news(state, %{told: told, snapshot: snapshot} = link) do
     open? = snapshot.state == "open"
 
     activity = fn pairs, keep? ->
@@ -749,7 +791,10 @@ defmodule HalC2.PullRequestWakesPropTest do
         snapshot.state == "merged" and told.state != "merged" and :merged,
         snapshot.state == "closed" and told.state != "closed" and :closed,
         open? and snapshot.checks == "failing" and told.checks != "failing" and :checks_failing,
-        open? and snapshot.checks == "passing" and told.failed and :checks_passing,
+        open? and snapshot.checks == "passing" and told.failed and not link.passing and
+          :checks_passing,
+        open? and snapshot.checks == "passing" and link.passing and
+          (told.failed or more_passed?(told.passed, snapshot)) and :checks_passed,
         open? and snapshot.merge == "conflicting" and
           (told.merge != "conflicting" or new_head?(told, snapshot)) and :conflicting,
         open? and snapshot.rem > told.rem and :left_merge_queue,
@@ -759,6 +804,15 @@ defmodule HalC2.PullRequestWakesPropTest do
       & &1
     ) ++ others ++ own
   end
+
+  # Whether the checks that pass are others than those told of: on a head pushed since,
+  # which a read that names none says nothing of, or more of them.
+  defp more_passed?(nil, _snapshot), do: true
+
+  defp more_passed?({head, count}, snapshot),
+    do:
+      (head != nil and snapshot.head != nil and head != snapshot.head) or
+        (snapshot.passed || 0) > count
 
   # The news of a kind the link is subscribed to.
   # A conflict on a head pushed since the one heard conflicting.
@@ -773,6 +827,7 @@ defmodule HalC2.PullRequestWakesPropTest do
   defp event(:closed), do: "closed"
   defp event(:checks_failing), do: "checks"
   defp event(:checks_passing), do: "checks"
+  defp event(:checks_passed), do: "checks"
   defp event(:conflicting), do: "conflicts"
   defp event(:left_merge_queue), do: "merge_queue"
   defp event(:no_checks), do: "checks"
@@ -790,7 +845,7 @@ defmodule HalC2.PullRequestWakesPropTest do
   # A link's first snapshot is a baseline, no news.
   defp snapshot_news(state, %{told: told, snapshot: snapshot} = link)
        when snapshot != nil and is_map(told) and is_map_key(told, :state),
-       do: subscribed(link, told_news(state, told, snapshot))
+       do: subscribed(link, told_news(state, link))
 
   defp snapshot_news(_state, _link), do: []
 
@@ -832,7 +887,7 @@ defmodule HalC2.PullRequestWakesPropTest do
   defp promised?(state, {:call, _, :archive, []}, {result, wakes, _, _}),
     do: wakes == [] and result == if(state.busy, do: {:error, @still_running}, else: :ok)
 
-  defp promised?(_state, {:call, _, :notify, [n, _]}, {result, wakes, _, shown}),
+  defp promised?(_state, {:call, _, :notify, [n, _, _]}, {result, wakes, _, shown}),
     do: wakes == [] and (result == :ok or n not in shown)
 
   defp promised?(_state, _call, {_result, wakes, _, _}), do: wakes == []
@@ -855,6 +910,7 @@ defmodule HalC2.PullRequestWakesPropTest do
 
   defp label(:checks_failing), do: "checks failing"
   defp label(:checks_passing), do: "checks pass"
+  defp label(:checks_passed), do: "checks passed"
   defp label(:conflicting), do: "merge conflict"
   defp label(:merged), do: "merged"
   defp label(:closed), do: "closed"
@@ -906,7 +962,7 @@ defmodule HalC2.PullRequestWakesPropTest do
   # The MC refuses a link the thread no longer shows; a wake starts a run, so a thread
   # delegated after one has handed its links over, which the model does not follow
   # (a sync or an unlink of such a link changes nothing).
-  def notify(n, events) do
+  def notify(n, events, passing?) do
     observe(fn ->
       command = %{
         "commandId" => "cmd-#{System.unique_integer([:positive])}",
@@ -915,7 +971,8 @@ defmodule HalC2.PullRequestWakesPropTest do
         "host" => "github.com",
         "repository" => "acme/app",
         "number" => n,
-        "notify" => events
+        "notify" => events,
+        "notifyPassing" => passing?
       }
 
       case HalC2.Orchestration.dispatch(command) do
@@ -985,6 +1042,7 @@ defmodule HalC2.PullRequestWakesPropTest do
             "mergedAt" => if(snapshot.state == "merged", do: at(0)),
             "closedAt" => if(snapshot.state in ["merged", "closed"], do: at(0)),
             "checksState" => snapshot.checks,
+            "checksPassed" => snapshot.passed,
             "mergeability" => snapshot.merge,
             "headSha" => snapshot.head,
             "noChecks" => snapshot.no_checks,
