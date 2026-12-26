@@ -1,10 +1,14 @@
 defmodule HalC2.AuthRevokeProofTest do
   # Revoking a client while its tickets are being issued and its sockets are opening, with
-  # messages in any order. prop/hal_c2/auth_prop_test.exs runs the code on sequences of
+  # messages in any order, while a save elsewhere may hold the database, Auth may crash and
+  # the MC may stop. prop/hal_c2/auth_prop_test.exs runs the code on sequences of
   # calls; this explores every interleaving of the Auth process and the callers' and
   # sockets' steps for two sessions, three tickets and two sockets.
   @outside "a store write or read that no socket or ticket race depends on"
   @socket_traffic "the socket's other messages, which neither read nor change its session's scopes"
+
+  @revoke ~w(revokeStart revokeRows revokeRowsOut revokeTicket revokeTicketsDone revokeClose
+             revokeDone shutMark stillHeld shutTicket shutTicketsDone shutClose shutDone)
 
   use HalC2.Proof,
     model: "auth_revoke.maude",
@@ -20,12 +24,13 @@ defmodule HalC2.AuthRevokeProofTest do
       "HalC2.Auth.take_ticket/2" => "take",
       "HalC2.Auth.connected/2" => "connect",
       "HalC2.Auth.session_scopes/1" => ~w(readFull readNone),
-      "HalC2.Auth.revoke_client/1" =>
-        ~w(revokeStart revokeRows revokeRowsNone revokeTicket revokeTicketsDone revokeClose revokeDone),
+      "HalC2.Auth.revoke_client/1" => @revoke,
       "HalC2.Auth.revoke_session/2" => "revokeRows",
+      # What a session is refused by while its revoke waits.
+      "HalC2.Auth.refused?/1" => ~w(issueWithdraw readNone registerGone),
+      "HalC2.Auth handle_info :work_off" => ~w(retry callerTold),
       "HalC2.Auth handle_cast {:connected, _, _, _}" => ~w(registerLive registerGone),
-      "HalC2.Auth handle_call {:revoke_client, _}" =>
-        ~w(revokeStart revokeRows revokeRowsNone revokeTicket revokeTicketsDone revokeClose revokeDone),
+      "HalC2.Auth handle_call {:revoke_client, _} = _" => @revoke,
       "HalC2.Web.Socket handle_info {:hal_c2_session_revoked, _}" => "socketCloses",
       # The socket's own re-read of a session revoked outside the MC (the auth CLI).
       "HalC2.Web.Socket handle_info :recheck_session" => ~w(readFull readNone)
@@ -65,6 +70,7 @@ defmodule HalC2.AuthRevokeProofTest do
       "HalC2.Web.Socket handle_info :flush" => @socket_traffic,
       "HalC2.Web.Socket handle_info {:release_progress, _, _}" => @socket_traffic,
       "HalC2.Web.Socket handle_info {:DOWN, _, :process, _, _}" => @socket_traffic,
+      "HalC2.Auth.describe/1" => "words an answer for whoever reads it; reads no state",
       "HalC2.Auth.create_pairing_token/2" => @outside,
       "HalC2.Auth.mint_pairing_link/2" => @outside,
       "HalC2.Auth.issue_session/3" => @outside,
@@ -90,9 +96,9 @@ defmodule HalC2.AuthRevokeProofTest do
       "HalC2.Auth.revoke_pairing_link/1" => @outside,
       "HalC2.Auth.clients/0" => @outside,
       "HalC2.Auth.renew/1" =>
-        "extends a session's row only while it exists, in the Auth process; a revoke deletes the row first or after, so a revoked session is never renewed",
-      "HalC2.Auth handle_call {:renew, _}" =>
-        "extends a session's row only while it exists, in the Auth process; a revoke deletes the row first or after, so a revoked session is never renewed",
+        "extends a session's row only while it exists, in the Auth process; a revoke deletes the row first or after, and refuses the renewal while it waits, so a revoked session is never renewed",
+      "HalC2.Auth handle_call {:renew, _} = _" =>
+        "extends a session's row only while it exists, in the Auth process; a revoke deletes the row first or after, and refuses the renewal while it waits, so a revoked session is never renewed",
       "HalC2.Auth.revoke_other_clients/1" =>
         "the same revoke as revoke_client/1, for every other session",
       "HalC2.Auth.prune/0" => @outside,
@@ -102,32 +108,39 @@ defmodule HalC2.AuthRevokeProofTest do
       "HalC2.Auth.ensure_schema/1" => @outside,
       "HalC2.Auth.now/0" => @outside,
       "HalC2.Auth.session_method/1" => @outside,
-      "HalC2.Auth handle_call {:exchange, _, _}" => @outside,
+      "HalC2.Auth handle_call {:exchange, _, _} = _" => @outside,
       "HalC2.Auth handle_call {:create_link, _}" => @outside,
       "HalC2.Auth handle_call {:create_link, _, _}" => @outside,
       "HalC2.Auth handle_call :create_cluster_invite" => @outside,
       "HalC2.Auth handle_call {:cluster_invite, _}" => @outside,
       "HalC2.Auth handle_call {:grant_known, _}" => @outside,
-      "HalC2.Auth handle_call {:consume_cluster_invite, _, _, _}" => @outside,
+      "HalC2.Auth handle_call {:consume_cluster_invite, _, _, _} = _" => @outside,
       "HalC2.Auth handle_call :prune" => @outside,
       "HalC2.Auth handle_call :links" => @outside,
-      "HalC2.Auth handle_call {:revoke_link, _}" => @outside,
+      "HalC2.Auth handle_call {:revoke_link, _} = _" => @outside,
       "HalC2.Auth handle_call :clients" => @outside,
-      "HalC2.Auth handle_call {:revoke_others, _}" => "as revoke_client/1",
+      "HalC2.Auth handle_call {:revoke_others, _} = _" => "as revoke_client/1",
       "HalC2.Auth handle_call {:subscribe, _, _}" => @outside,
       "HalC2.Auth handle_cast {:unsubscribe, _, _}" => @outside,
       "HalC2.Auth handle_info :prune" => @outside,
       "HalC2.Auth handle_info :save_connections" =>
-        "notes when a session connected on its row if that still exists; the socket was registered, or closed, when it connected",
+        "the timer of a server upgraded in place, which only starts the queue's own",
       "HalC2.Auth handle_info {:DOWN, _, :process, _, _}" => @outside,
       "HalC2.Auth handle_info {:\"ETS-TRANSFER\", _, _, _}" => @outside
     },
-    environment: %{},
+    environment: %{
+      "saveStarts" => "another writer takes the database's write lock",
+      "saveEnds" => "that writer lets go of it",
+      "crashWaiting" => "Auth crashes with a revoke in its queue",
+      "crashShutting" => "Auth crashes while it shuts a session out",
+      "stop" => "the MC stops and starts"
+    },
     scenarios: %{
       "mc/platform/auth-and-scopes.feature" => [
         "A session buys a single-use socket ticket",
         "A ticket request without a valid session is refused",
-        "Revoking a client closes the sockets it has open"
+        "Revoking a client closes the sockets it has open",
+        "A client revoked during a long save is shut out before the revoke is saved"
       ]
     }
 
@@ -149,5 +162,17 @@ defmodule HalC2.AuthRevokeProofTest do
 
   test "@live only holds sockets of existing sessions between messages", %{proof: proof} do
     refute_reachable(proof, "initial", "badLiveGone", [])
+  end
+
+  test "a session stays refused once its revoke is heard, saved or not", %{proof: proof} do
+    refute_reachable(proof, "initial", "badBack", [])
+  end
+
+  test "a revoke answered as done outlives a stop of the MC", %{proof: proof} do
+    refute_reachable(proof, "initial", "badDone", [])
+  end
+
+  test "a revoke answered as not saved may be lost to a stop of the MC", %{proof: proof} do
+    assert_reachable(proof, "initial", "undone")
   end
 end
