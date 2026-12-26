@@ -1508,6 +1508,12 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
   end
 
   step "the background command keeps running", context do
+    if context[:antigravity_command],
+      do: HalC2.Steps.Providers.AntigravityRest.command_kept(context),
+      else: codex_command_kept(context)
+  end
+
+  defp codex_command_kept(context) do
     pid = context[:codex_pid] || elem(context.live, 1)
     refute_received {:DOWN, _, :process, ^pid, _}
     assert Process.alive?(pid)

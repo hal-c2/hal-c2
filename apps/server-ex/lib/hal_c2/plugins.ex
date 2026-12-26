@@ -1040,6 +1040,20 @@ defmodule HalC2.Plugins do
   end
 
   @doc """
+  The capabilities the provider plugin serving `driver` declares, a bundled one's too;
+  nil when no plugin serves it. With no plugin host running, the bundled manifests answer.
+  """
+  def capabilities(driver) do
+    provider =
+      case List.keyfind(rows() || [], driver, 0) do
+        {_, %{provider: provider}} -> provider
+        nil -> bundled_provider(driver)
+      end
+
+    provider && (provider[:capabilities] || [])
+  end
+
+  @doc """
   The instance settings the provider plugin serving `driver` declares in its
   manifest (`HalC2.Plugins.ProviderSettings`), as clients are shown them.
   With no plugin host running, the bundled manifests answer, so a settings
@@ -1060,13 +1074,13 @@ defmodule HalC2.Plugins do
         nil -> nil
       end
 
-    from_row || bundled_fields(driver) || []
+    from_row || (bundled_provider(driver) || %{})[:instance_settings] || []
   end
 
-  defp bundled_fields(driver) do
+  defp bundled_provider(driver) do
     Enum.find_value(HalC2.Plugins.Bundled.modules(), fn module ->
       provider = module.manifest()[:provider] || %{}
-      if to_string(provider[:driver] || "") == driver, do: provider[:instance_settings]
+      if to_string(provider[:driver] || "") == driver, do: provider
     end)
   rescue
     _ -> nil

@@ -32,6 +32,11 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
 
   A check that fails keeps the last good windows, but not the ones read for a Codex
   workspace the saved login has left since (upstream #17711).
+
+  A failed check of a Claude shows the account of the last good one, as last known, while
+  the config folder, sign-in variables and organization it was read under stand. Under any
+  others that account and its windows are gone and the failure shows (#1372). An account a
+  version that recorded none of these left is kept.
   """
 
   use ExUnit.Case, async: false
@@ -275,7 +280,9 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   # banked: Claude's resets left on the account, offered: those the last check of
   # claudeAgent found; unanswered: the resets asked for whose answer never came, and
   # whether the account counted them; read_for: the Codex instances whose windows are
-  # known to be of the workspace their login was for.
+  # known to be of the workspace their login was for; accounts: the setup each Claude
+  # instance's account was read under (:same, or :unknown to an older version), nil without
+  # one; failed: how its last check failed, `:kept` or `{:lost, setup}`.
   def initial_state do
     %{
       windows: Map.new(@instances, fn instance -> {instance, @baseline[@driver[instance]]} end),
@@ -286,6 +293,8 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
       offered: Map.keys(@banked),
       unanswered: %{},
       read_for: MapSet.new(@codex),
+      accounts: Map.new(@claude, &{&1, :same}),
+      failed: %{},
       # The last account signed in to @other since the service started, as plugins
       # compare the next one with (`HalC2.Plugins.provider_account/1`).
       signed_in: nil
@@ -313,6 +322,10 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
         [oneof(@instances), oneof(@claude), oneof(~w(five_hour seven_day)), integer(0, 100)]}},
       {1, {:call, __MODULE__, :unsupported_probe, []}},
       {3, {:call, __MODULE__, :failing_probe, [oneof(@codex), boolean()]}},
+      {4,
+       {:call, __MODULE__, :failing_claude_probe,
+        [oneof(@claude), oneof([:same, :same, :home, :key, :organization])]}},
+      {4, {:call, __MODULE__, :shown, []}},
       {3, {:call, __MODULE__, :consume, [oneof(@codex), boolean(), integer(1, 3)]}},
       {4,
        {:call, __MODULE__, :use_claude_reset,
@@ -432,10 +445,31 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
     end
   end
 
+  def next_state(state, _result, {:call, _, :failing_claude_probe, [instance, setup]}) do
+    cond do
+      state.accounts[instance] in [setup, :unknown] ->
+        put_in(state.failed[instance], :kept)
+
+      state.failed[instance] == {:lost, setup} ->
+        state
+
+      true ->
+        state = if instance == "claudeAgent", do: %{state | offered: []}, else: state
+
+        state
+        |> put_in([:windows, instance], %{})
+        |> put_in([:accounts, instance], nil)
+        |> put_in([:failed, instance], {:lost, setup})
+        |> Map.update!(:names, &Map.delete(&1, instance))
+    end
+  end
+
   def next_state(state, _result, {:call, _, :code_change_old, []}),
     do: %{
       state
       | names: %{"claudeAgent" => "Fable 1"},
+        accounts: Map.new(state.accounts, fn {id, setup} -> {id, setup && :unknown} end),
+        failed: %{},
         pending: MapSet.intersection(state.pending, MapSet.new(["codex"]))
     }
 
@@ -453,6 +487,19 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   def next_state(state, _result, _call), do: state
 
   def postcondition(state, {:call, _, :read, _}, view), do: view == state.windows
+
+  def postcondition(state, {:call, _, :shown, _}, shown) do
+    shown ==
+      Map.new(@claude, fn instance ->
+        failure =
+          case state.failed[instance] do
+            {:lost, _setup} -> :lost
+            other -> other
+          end
+
+        {instance, {state.accounts[instance] != nil, failure}}
+      end)
+  end
 
   # The attempt lands in its own instance's log once, as the pending key or as a new one,
   # and everyone who asked hears the same.
@@ -546,9 +593,14 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
     |> Map.update!(:frozen, &MapSet.delete(&1, instance))
     |> then(fn state ->
       # A probe names its overage bucket again: the fake always sees Fable 1.
-      if instance in @claude,
-        do: put_in(state.names[instance], "Fable 1"),
-        else: state
+      if instance in @claude do
+        state
+        |> put_in([:names, instance], "Fable 1")
+        |> put_in([:accounts, instance], :same)
+        |> Map.update!(:failed, &Map.delete(&1, instance))
+      else
+        state
+      end
     end)
   end
 
@@ -718,6 +770,52 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
     result
   end
 
+  # A check Claude ends before it says who is signed in, under a setup changed in one way.
+  def failing_claude_probe(instance, setup) do
+    login = System.fetch_env!("CLAUDE_CONFIG_DIR")
+    account = Path.join(login, ".claude.json")
+    saved = File.read!(account)
+
+    case setup do
+      :same -> :ok
+      :home -> System.put_env("CLAUDE_CONFIG_DIR", login <> "-other")
+      :key -> System.put_env("ANTHROPIC_API_KEY", "sk-ant-other")
+      :organization -> File.write!(account, ~s({"oauthAccount": {"organizationUuid": "other"}}))
+    end
+
+    System.put_env("FAKE_CLAUDE_EXIT_AT_START", "no account")
+    result = Limits.refresh([instance])
+    settle()
+    System.delete_env("FAKE_CLAUDE_EXIT_AT_START")
+    System.delete_env("ANTHROPIC_API_KEY")
+    System.put_env("CLAUDE_CONFIG_DIR", login)
+    File.write!(account, saved)
+    result
+  end
+
+  # Whether each Claude shows an account, and what it says of its last check.
+  def shown do
+    settle()
+
+    Map.new(@claude, fn instance ->
+      entry =
+        Limits.put(%{
+          "instanceId" => instance,
+          "status" => "ready",
+          "auth" => %{"status" => "authenticated"}
+        })
+
+      failure =
+        case entry["message"] do
+          nil -> nil
+          "Claude's last status check failed." <> _ -> :kept
+          "Claude Agent CLI failed" <> _ -> :lost
+        end
+
+      {instance, {entry["auth"]["email"] == "me@example.com", failure}}
+    end)
+  end
+
   defp sign_in_to(workspace) do
     path = Path.join(System.fetch_env!("CODEX_HOME"), "auth.json")
     File.write!(path, JSON.encode!(%{"tokens" => %{"account_id" => workspace}}))
@@ -820,6 +918,8 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
     pid = Process.whereis(Limits)
 
     :sys.replace_state(pid, fn state ->
+      # Nor did it record what a Claude account was read under, or that a check failed.
+      for key <- [:checked, :failed], do: :ets.match_delete(Limits, {{key, :_}, :_})
       {keys, state} = state |> Map.delete(:redeemed) |> Map.pop(:redeem_keys)
       state |> Map.put(:claude_names, "Fable 1") |> Map.put(:redeem_key, keys[{"codex", nil}])
     end)

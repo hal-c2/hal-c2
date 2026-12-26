@@ -97,8 +97,6 @@ Traversal.FileModule: Directory Traversal in `File.cp` | lib/hal_c2/space/image_
 Traversal.FileModule: Directory Traversal in `File.cp` | lib/hal_c2/space/image_generation.ex | target
 Traversal.FileModule: Directory Traversal in `File.ln_s!` | lib/hal_c2/upgrade/dev.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.ln_s!` | lib/hal_c2/upgrade/dev.ex | resolve
-Traversal.FileModule: Directory Traversal in `File.ln_s` | lib/hal_c2/acp/antigravity.ex | link
-Traversal.FileModule: Directory Traversal in `File.ln_s` | lib/hal_c2/acp/antigravity.ex | target
 Traversal.FileModule: Directory Traversal in `File.mkdir!` | lib/hal_c2/migration.ex | to
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/acp/antigravity.ex | profile
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/acp/antigravity/auth.ex | cwd
@@ -144,7 +142,6 @@ Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/upgrad
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/upgrade/source.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/upgrade/source.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/upgrade/source.ex | dir
-Traversal.FileModule: Directory Traversal in `File.mkdir_p` | lib/hal_c2/acp/antigravity.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p` | lib/hal_c2/acp/antigravity.ex | dir
 Traversal.FileModule: Directory Traversal in `File.mkdir_p` | lib/hal_c2/acp/antigravity/session_files.ex | dir
 Traversal.FileModule: Directory Traversal in `File.mkdir_p` | lib/hal_c2/acp/antigravity/session_files.ex | temp_dir

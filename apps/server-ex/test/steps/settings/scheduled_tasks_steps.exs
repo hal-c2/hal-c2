@@ -296,7 +296,9 @@ defmodule HalC2.Steps.Settings.ScheduledTasks do
   end
 
   step ~r/^(?<minutes>\d+) minutes pass$/, %{args: [minutes]} = context do
-    pass(context, String.to_integer(minutes))
+    if context[:antigravity_silent],
+      do: HalC2.Steps.Providers.AntigravityRest.silence_passes(context),
+      else: pass(context, String.to_integer(minutes))
   end
 
   step ~r/^Saturday (?<time>\d\d:\d\d) passes$/, %{args: [time]} = context do

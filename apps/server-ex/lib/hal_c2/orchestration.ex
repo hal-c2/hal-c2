@@ -2699,12 +2699,9 @@ defmodule HalC2.Orchestration do
       |> StreamState.list("context-transfer")
       |> Enum.any?(&(&1["type"] == "fork" and &1["status"] == "pending"))
 
-  # A bare `/compact` on a provider plugin that does not declare `compact`; the
-  # bundled providers declare theirs (`HalC2.Plugins.Bundled`).
-  defp compact_unsupported(command, driver) do
-    provider = HalC2.Plugins.declared(driver)
-    HalC2.Orchestration.Compact.unsupported(command, provider && (provider[:capabilities] || []))
-  end
+  # A bare `/compact` on a provider plugin that does not declare `compact`.
+  defp compact_unsupported(command, driver),
+    do: HalC2.Orchestration.Compact.unsupported(command, HalC2.Plugins.capabilities(driver))
 
   # The instance a bare `/logout` signs out: the one the thread last ran on, whatever
   # was picked since (upstream's `ProviderTurnStartService`), else the run's own.

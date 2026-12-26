@@ -433,7 +433,10 @@ defmodule HalC2.Acp.Antigravity do
   end
 
   # The agent resolves its user skill folders under its profile, so they link
-  # back to the user's own `~/.gemini`.
+  # back to the user's own `~/.gemini`. Only to a folder that is there: the agent does
+  # not start on a link to nothing, so one whose folder has gone is taken away. A folder
+  # made later is linked at the next start. The profile is HAL-C2's own folder.
+  # sobelow_skip ["Traversal.FileModule"]
   defp link_user_skills(profile) do
     home = System.get_env("HOME") || System.user_home() || "/nonexistent"
 
@@ -441,10 +444,13 @@ defmodule HalC2.Acp.Antigravity do
       link = Path.join([profile | rel])
       target = Path.join([home, ".gemini" | rel])
 
-      case File.lstat(link) do
-        {:error, _} ->
+      case {File.dir?(target), File.lstat(link)} do
+        {true, {:error, _}} ->
           File.mkdir_p(Path.dirname(link))
           File.ln_s(target, link)
+
+        {false, {:ok, %File.Stat{type: :symlink}}} ->
+          if File.read_link(link) == {:ok, target}, do: File.rm(link)
 
         _ ->
           :ok
@@ -646,6 +652,10 @@ defmodule HalC2.Acp.Antigravity do
 
   @doc "How long a stopped turn's process is given to confirm before it is stopped."
   def cancel_timeout, do: Application.get_env(:hal_c2, :antigravity_cancel_timeout_ms, 15_000)
+
+  @doc "How long a turn may send nothing while it waits on nothing, in milliseconds."
+  def silence_timeout,
+    do: Application.get_env(:hal_c2, :antigravity_silence_timeout_ms, 15 * 60_000)
 
   @doc "The model HAL-C2 ships as Antigravity's default (the manifest's chat default)."
   def preferred_model do

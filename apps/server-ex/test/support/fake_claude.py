@@ -147,6 +147,34 @@ def abort_compaction():
               "compact_error": "API Error: Request was aborted.", "session_id": session, "uuid": str(uuid.uuid4())})
         compacting = False
 
+plugin_servers = []
+told = []
+
+def gateway_models():
+    config = os.environ["CLAUDE_CONFIG_DIR"]
+    with open(os.path.join(config, "settings.json")) as f:
+        env = json.load(f)["env"]
+    if str(env.get("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY")) != "1" or not env.get("ANTHROPIC_BASE_URL"):
+        return []
+    cache = os.path.join(config, "cache", "gateway-models.json")
+    def discover():
+        fifo = os.environ.get("FAKE_CLAUDE_GATEWAY_FIFO")
+        said = open(fifo, "w") if fifo else None
+        time.sleep(0.2)  # the gateway's answer; a stop before it loses the models
+        os.makedirs(os.path.dirname(cache), exist_ok=True)
+        with open(cache + ".new", "w") as f:
+            f.write(os.environ["FAKE_CLAUDE_GATEWAY_MODELS"])
+        os.replace(cache + ".new", cache)
+        if said:
+            said.write("saved")
+            said.flush()
+            told.append(said)  # kept open until the process ends
+    threading.Thread(target=discover, daemon=True).start()
+    if os.path.exists(cache):
+        with open(cache) as f:
+            return json.load(f)
+    return []
+
 foreground_agent = None  # the subagent a "run a foreground survey" turn waits on
 background_asked = os.environ.get("FAKE_CLAUDE_BACKGROUND_LOG")  # see "background_tasks" below
 held = []  # `next` steers a compacting turn holds until its next tool boundary
@@ -496,6 +524,12 @@ for line in sys.stdin:
                 if named:
                     row["resolvedModel"] = named + ("[1m]" if row["value"] == "default" else "")
                     row["displayName"] = os.environ.get("ANTHROPIC_DEFAULT_" + alias + "_MODEL_NAME", named)
+        # FAKE_CLAUDE_GATEWAY_MODELS: the rows (as FAKE_CLAUDE_MODELS's) of what the gateway
+        # named in the settings file's env serves. With discovery on there, a start lists the
+        # ones an earlier start saved and asks again behind its answer, as Claude Code does.
+        # FAKE_CLAUDE_GATEWAY_FIFO is told "saved" once it has them, and ends with the process.
+        if sub == "initialize" and os.environ.get("FAKE_CLAUDE_GATEWAY_MODELS"):
+            reply["models"] = reply.get("models", []) + gateway_models()
         # FAKE_CLAUDE_NO_ACCOUNT: an initialize that reports no sign-in.
         if sub == "initialize" and os.environ.get("FAKE_CLAUDE_NO_ACCOUNT"):
             reply.pop("account", None)
@@ -1188,6 +1222,15 @@ for line in sys.stdin:
         if pending_elicit:
             send(base)
             continue
+    # "start plugin server COMMAND": COMMAND runs as a plugin's stdio MCP server until this
+    # process ends, which stops the server and nothing the server started, as Claude Code does.
+    # The turn answers once the server has printed a line.
+    if text.startswith("start plugin server "):
+        server = subprocess.Popen(text.split()[3:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        server.stdout.readline()
+        plugin_servers.append(server)
+        send({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session})
+        continue
     if text in ("which tools", "run env") or text.startswith("run git "):
         if text == "which tools":
             answer = "tools: " + (", ".join(sorted(mcp_servers)) or "none")
@@ -1383,5 +1426,8 @@ for line in sys.stdin:
 # Its stdin closed, the process says so in its trace and, with FAKE_CLAUDE_EXIT_DELAY
 # (seconds), lingers that long before it exits, as one finishing its work does.
 trace({"eof": os.getpid()})
+for server in plugin_servers:
+    server.terminate()
+    server.wait()
 if os.environ.get("FAKE_CLAUDE_EXIT_DELAY"):
     time.sleep(float(os.environ["FAKE_CLAUDE_EXIT_DELAY"]))
