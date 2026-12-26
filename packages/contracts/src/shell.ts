@@ -832,7 +832,12 @@ export const ShellAction = Schema.Union([
     y: Schema.Number,
     panels: Schema.optional(Schema.Array(Schema.String)),
   }),
-  Schema.Struct({ type: Schema.Literal("workspace.rename"), title: Schema.String }),
+  /** Rename the thread the title's editor was opened on; without a key, the thread shown. */
+  Schema.Struct({
+    type: Schema.Literal("workspace.rename"),
+    threadKey: Schema.optional(Schema.String),
+    title: Schema.String,
+  }),
   /** The thread list asks the header to start editing that thread's title. */
   Schema.Struct({ type: Schema.Literal("workspace.rename.begin"), threadKey: Schema.String }),
   /** A native shell changed a draft's checkout; the page keeps its draft in step. */

@@ -296,6 +296,11 @@ fn settled_more(world: &World) -> String {
     }
 }
 
+/// The fewest active rows the list held while the shell reconnected.
+pub fn fewest_listed(world: &mut World) -> usize {
+    scene(world).fewest.get()
+}
+
 /// Waits until the shell has noticed the lost connection, keeping count of
 /// the fewest active rows the list held meanwhile.
 fn wait_until_lost(world: &mut World, fewest: &Rc<Cell<usize>>) -> Outcome {
@@ -769,7 +774,7 @@ pub fn register(steps: &mut Steps) {
                 wait_for_section(world, title, "active")?;
             }
             let active = active_count(world);
-            let fewest = scene(world).fewest.get();
+            let fewest = fewest_listed(world);
             expect!(
                 active == 3 && fewest >= 1,
                 "the list holds {active} threads and held as few as {fewest}"
