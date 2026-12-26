@@ -658,7 +658,8 @@ defmodule HalC2.OpenShell.Client do
 
   Each exec has a connection of its own, closed when it ends: a write still
   waiting on a command that stopped reading is queued on its connection, and must
-  not hold up, or outlive, anything else on the gateway.
+  not hold up, or outlive, anything else on the gateway. The check goes over it too,
+  so an exec needs nothing of a `conn` whose own connection broke (#3990).
   """
   def exec(%__MODULE__{dial: dial} = conn, name, command, opts \\ []) do
     start = %Pb.ExecSandboxRequest{
@@ -675,16 +676,24 @@ defmodule HalC2.OpenShell.Client do
         end
     }
 
-    opts = within(opts)
+    dial = fn ->
+      with {:ok, channel} <- dial(within(opts, dial)) do
+        conn = %{conn | channel: channel}
 
-    with {:ok, _sandbox} <- get_sandbox(conn, name, opts) do
-      dial = within(opts, dial)
-      Exec.start(fn -> dial(dial) end, start, Keyword.get(opts, :owner, self()))
+        with {:error, _} = error <- get_sandbox(conn, name, within(opts)) do
+          disconnect(conn)
+          error
+        else
+          {:ok, _sandbox} -> {:ok, channel}
+        end
+      end
     end
+
+    Exec.start(dial, start, Keyword.get(opts, :owner, self()))
   end
 
-  # An exec started for a caller with a `:deadline` checks the sandbox, and then
-  # opens its connection, each within what is left of it by then. The connection's
+  # An exec started for a caller with a `:deadline` opens its connection, and then
+  # checks the sandbox, each within what is left of it by then. The connection's
   # TLS handshake has the same bound: gRPC's `:connect_timeout` alone stops waiting
   # but leaves a handshake that never ends to be shut down, seconds later.
   defp within(opts) do
@@ -737,13 +746,27 @@ defmodule HalC2.OpenShell.Client do
   past it, `{:error, :timeout}`, and no further piece starts. A command that fails
   is `{:error, {:upload_failed, code, stderr}}`, OpenShell's refusal of its input
   among them (code 74 with no stderr), and a file that cannot be read
-  `{:error, {:read, reason}}`. However it returns, no command of it is left running.
+  `{:error, {:read, reason}}`. The gateway's own refusal is its `%{status, message}`;
+  a connection to it that could not be made, or ended with no word from it, is
+  `{:error, {:broken, reason}}`. However it returns, no command of it is left running.
   """
   def write_file(%__MODULE__{} = conn, name, path, source, opts \\ []) do
     deadline = now() + Keyword.get(opts, :upload_timeout, 600_000)
     opts = Keyword.put(opts, :deadline, deadline)
-    pieces(source, fn piece, index -> put_piece(conn, name, path, piece, index, opts) end)
+
+    pieces(source, fn piece, index ->
+      with {:error, reason} <- put_piece(conn, name, path, piece, index, opts),
+           do: {:error, broken(reason)}
+    end)
   end
+
+  # What `write_file/5` says of a piece's error. The gateway answers with a gRPC
+  # status, and grpc gives a call its connection dropped one too (`:unavailable`);
+  # whatever else ended the piece is its connection's end.
+  defp broken(reason) when reason in [:timeout, :not_owned], do: reason
+  defp broken({:upload_failed, _code, _stderr} = reason), do: reason
+  defp broken(%{status: _} = reason), do: reason
+  defp broken(reason), do: {:broken, reason}
 
   # Hands `fun` each piece of `source` with its index, until one is not `:ok`; an
   # empty source is one empty piece, so the file is still made. A `{:file, path}` is
