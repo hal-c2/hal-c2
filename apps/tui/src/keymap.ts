@@ -839,8 +839,12 @@ export function keyNameOf(
   layers: () => Record<string, KeymapLayer>,
   overrides?: Record<string, unknown>,
 ): KeyNameOf {
-  return (action, mode = "compose", chordOnly = false) => {
-    const current = layers();
+  const named = (
+    current: Record<string, KeymapLayer>,
+    action: string,
+    mode: string,
+    chordOnly: boolean,
+  ): string | null => {
     const direct = effectiveChord(current, overrides, mode, action);
     if (direct !== null) return chordHint(direct);
     const entry = LEADER_ACTIONS.find((candidate) => candidate.action === action);
@@ -850,6 +854,24 @@ export function keyNameOf(
     if (leader === null || then === null) return null;
     // The letter after the leader is typed as it is, not as a chord's capital.
     return `${chordHint(leader)} ${then.length === 1 ? then : chordHint(then)}`;
+  };
+  // A redraw asks for dozens of names, and naming one merges whole layers: each
+  // is worked out once, until a rebind publishes other layers.
+  let known: Record<string, KeymapLayer> | null = null;
+  const names = new Map<string, string | null>();
+  return (action, mode = "compose", chordOnly = false) => {
+    const current = layers();
+    if (current !== known) {
+      known = current;
+      names.clear();
+    }
+    const asked = `${mode} ${action} ${chordOnly}`;
+    let name = names.get(asked);
+    if (name === undefined) {
+      name = named(current, action, mode, chordOnly);
+      names.set(asked, name);
+    }
+    return name;
   };
 }
 
