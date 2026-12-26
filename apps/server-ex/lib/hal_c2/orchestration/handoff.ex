@@ -560,6 +560,9 @@ defmodule HalC2.Orchestration.Handoff do
   thread's work still runs in the background of, or nil: `wanted` is what the run starts
   it with (`HalC2.Orchestration.LiveSession`). A session another instance left under the
   provider thread's id is not the run's own (`HalC2.Orchestration`, `relocated/4`).
+
+  A process started under another trust than the project now has is not kept for its
+  work: the next turn replaces it whatever is picked, so nothing is refused then.
   """
   @spec restart_busy(StreamState.t(), map, LiveSession.launched()) :: map | nil
   def restart_busy(state, ids, wanted) do
@@ -571,8 +574,24 @@ defmodule HalC2.Orchestration.Handoff do
     if provider_thread != nil and
          (provider_thread["providerInstanceId"] || Entities.driver(ids)) == instance and
          LiveSession.restarts?(instance, session["launched"], wanted) and
-         background?(state, provider_thread, ids.run),
+         background?(state, provider_thread, ids.run) and
+         not retrusted?(state, ids.thread, session),
        do: left_busy_refusal()
+  end
+
+  # Whether the project's trust is no longer the one the session's process started under.
+  # Trust that cannot be read changes nothing, as in the runtime (`HalC2.Projects.trusted?/2`).
+  # A process that started before the MC recorded its trust counts as changed: its runtime
+  # knows, and refuses the turn itself when the trust is the same.
+  defp retrusted?(state, thread_id, session) do
+    thread = StreamState.get(state, "thread")[thread_id] || %{}
+
+    trust =
+      if get_in(thread, ["plugin", "sandboxed"]) == true,
+        do: false,
+        else: HalC2.Projects.trust(thread["projectId"])
+
+    trust != :unknown and trust != session["launchedTrusted"]
   end
 
   @doc """

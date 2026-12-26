@@ -1061,11 +1061,29 @@ defmodule HalC2.Orchestration.TurnWriter do
           "thread",
           ids.thread,
           &Map.put(&1, "activeProviderThreadId", ids.provider_thread)
-        )
+        ),
+        launched_trusted(stream, state)
       ] ++ Orchestration.run_taken(stream, ids.run)
     end)
     |> tap(&if(&1 == :ok, do: observe_started(state)))
   end
+
+  # The trust the process that takes the turn started under, where its runtime keeps it
+  # (Claude's), for `HalC2.Orchestration.Handoff.restart_busy/3`.
+  defp launched_trusted(stream, %{launch: %{trusted: trusted}, turn: %{ids: ids}}) do
+    id = session_id(stream, ids)
+
+    if StreamState.get(stream, "provider-session")[id],
+      do:
+        Orchestration.upsert(
+          stream,
+          "provider-session",
+          id,
+          &Map.put(&1, "launchedTrusted", trusted)
+        )
+  end
+
+  defp launched_trusted(_stream, _state), do: nil
 
   @doc """
   Tells plugins that hear turns (`HalC2.Plugins.observe/1`) that `state`'s turn has

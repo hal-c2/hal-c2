@@ -2929,16 +2929,17 @@ defmodule HalC2.Orchestration.HandoffTest do
     @here %{"cwd" => "/work", "runtimeMode" => "full-access", "modelSelection" => %{}}
     @there %{@here | "cwd" => "/other"}
 
-    defp busy(instance, work, launched \\ @here) do
+    defp busy(instance, work, launched \\ @here, trusted \\ true, thread \\ %{}) do
       provider_thread = HalC2.Orchestration.Entities.provider_thread_id(instance, "t")
 
       state([
-        {"thread", %{"id" => "t"}},
+        {"thread", Map.put(thread, "id", "t")},
         {"provider-session",
          %{
            "id" => HalC2.Orchestration.Entities.provider_session_id(instance, "t"),
            "providerInstanceId" => instance,
-           "launched" => launched
+           "launched" => launched,
+           "launchedTrusted" => trusted
          }},
         {"provider-thread",
          %{
@@ -3034,6 +3035,39 @@ defmodule HalC2.Orchestration.HandoffTest do
     test "goes through when the session never said what it runs with" do
       busy = busy("claudeAgent", @command, nil)
       assert change(busy, {"claudeAgent", @here}, {"claudeAgent", @there}) == nil
+    end
+
+    # A thread in no project is trusted, and a sandboxed one never is.
+    test "goes through once the trust the process started under is not the project's" do
+      move = &change(&1, {"claudeAgent", @here}, {"claudeAgent", @there})
+      refusal = Handoff.left_busy_refusal()
+      sandboxed = %{"plugin" => %{"sandboxed" => true}}
+
+      for {thread, now} <- [{%{}, true}, {sandboxed, false}] do
+        run = &busy("claudeAgent", @command, @here, &1, thread)
+        assert move.(run.(now)) == refusal
+        assert move.(run.(not now)) == nil
+        # Only the runtime knows what a process started under before it was recorded.
+        assert move.(run.(nil)) == nil
+      end
+    end
+
+    test "is refused while the project's trust cannot be read" do
+      stored = Application.fetch_env(:hal_c2, :trust_store)
+      Application.put_env(:hal_c2, :trust_store, :no_such_store)
+
+      on_exit(fn ->
+        case stored do
+          {:ok, store} -> Application.put_env(:hal_c2, :trust_store, store)
+          :error -> Application.delete_env(:hal_c2, :trust_store)
+        end
+      end)
+
+      for trusted <- [true, false] do
+        busy = busy("claudeAgent", @command, @here, trusted, %{"projectId" => "shop"})
+        move = change(busy, {"claudeAgent", @here}, {"claudeAgent", @there})
+        assert move == Handoff.left_busy_refusal()
+      end
     end
 
     test "to an agent in a process of its own leaves the work running" do
