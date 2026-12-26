@@ -48,6 +48,7 @@ defmodule HalC2.ProjectClones do
   # warning of a changed host key is longer than the message.
   @error_lines 10
   @kept_lines 40
+  @longest_line 65_536
   # git never prompts: without a terminal a prompt would wait forever. An empty
   # GIT_ASKPASS also keeps git off SSH_ASKPASS and core.askPass.
   @git_env [
@@ -753,7 +754,7 @@ defmodule HalC2.ProjectClones do
 
         send(server, {:clone_git, self(), id, git, group})
         Exile.Process.close_stdin(git)
-        follow(server, id, {git, group}, reader(git), [], nil)
+        follow(server, id, {git, group}, reader(git), {[], ""}, nil)
 
       {:error, reason} ->
         {:error, "git could not be started: #{inspect(reason)}"}
@@ -820,30 +821,31 @@ defmodule HalC2.ProjectClones do
 
   defp outcome({:ok, 0}, _said), do: :ok
 
-  defp outcome(_status, said) do
+  defp outcome(_status, {said, rest}) do
+    said = kept(rest, said)
     words = said |> Enum.take(@error_lines) |> Enum.reverse() |> Enum.join("\n")
     failed = if HttpsInstead.refused_key?(said), do: :refused_key, else: :error
     {failed, words |> String.trim() |> fallback()}
   end
 
-  # git's progress lines go to the server; the rest are kept as its last words.
-  defp said(server, id, data, said) do
-    data
-    |> String.split(~r/[\r\n]+/, trim: true)
-    |> Enum.reduce(said, fn line, said ->
-      case progress(line) do
-        nil ->
-          send(server, {:clone_progress, id, %{}})
+  # git's progress lines go to the server; the rest are kept as its last words. A line can
+  # come in pieces: `rest` is the one still without its end.
+  defp said(server, id, data, {said, rest}) do
+    [rest | lines] = (rest <> data) |> String.split(~r/[\r\n]+/) |> Enum.reverse()
+    # An endless line is not collected.
+    {lines, rest} =
+      if byte_size(rest) > @longest_line, do: {[rest | lines], ""}, else: {lines, rest}
 
-          if String.starts_with?(line, "Cloning into"),
-            do: said,
-            else: Enum.take([line | said], @kept_lines)
+    if lines == [], do: send(server, {:clone_progress, id, %{}})
+    lines = Enum.reverse(lines)
+    for line <- lines, do: send(server, {:clone_progress, id, progress(line) || %{}})
+    {Enum.reduce(lines, said, &kept/2), rest}
+  end
 
-        fields ->
-          send(server, {:clone_progress, id, fields})
-          said
-      end
-    end)
+  defp kept(line, said) do
+    if line == "" or progress(line) != nil or String.starts_with?(line, "Cloning into"),
+      do: said,
+      else: Enum.take([line | said], @kept_lines)
   end
 
   defp fallback(""), do: "git clone failed."

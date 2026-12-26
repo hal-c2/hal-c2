@@ -461,6 +461,26 @@ defmodule HalC2.ProjectClonesTest do
       end
     end
 
+    test "speaks in pieces of a line too, which are one line of its error",
+         %{origin: origin, dir: dir} do
+      env(:clone_stall_after, 50)
+      {:ok, []} = HalC2.ProjectClones.subscribe(self())
+      gate = gated_clone(origin, "shop", origin, Path.join(dir, "shop"))
+      assert_receive {:hal_c2_project_clones, _, [%{"stalled" => true}]}, 10_000
+      env(:clone_stall_after, 60_000)
+
+      # The first piece was read once the clone is no longer stalled.
+      CloneGate.say(gate, "git@example.com: Permission den")
+      assert_receive {:hal_c2_project_clones, _, [%{"stalled" => false}]}, 10_000
+      CloneGate.say(gate, "ied (publickey).")
+      CloneGate.release(gate, "no")
+
+      assert_receive {:hal_c2_project_clones, _, [%{"phase" => "failed", "error" => error}]},
+                     10_000
+
+      assert error =~ "git@example.com: Permission denied (publickey).fatal: no"
+    end
+
     test "is not stalled by a timer git has since overtaken, nor once it is over",
          %{origin: origin, dir: dir} do
       gated_clone(origin, "shop", origin, Path.join(dir, "shop"))
