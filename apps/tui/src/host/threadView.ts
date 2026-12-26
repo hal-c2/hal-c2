@@ -296,6 +296,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   let diffRequest = 0;
   let alerts: ReadonlyArray<ThreadAlert> = [];
   let alertSeq = 0;
+  const announcedTurns = new Set<string>();
   let viewedThreadId: string | null = null;
   const mutedStore = options.mutedThreads ?? memoryMutedThreads();
   /** Threads that raise no alert on this device. */
@@ -1692,7 +1693,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     if (next.shell && prev?.shell !== next.shell) {
       alerts = nextThreadAlerts(
         alerts,
-        threadTransitions(prev?.shell?.threads ?? null, next.shell.threads).filter(
+        threadTransitions(prev?.shell?.threads ?? null, next.shell.threads, announcedTurns).filter(
           (transition) => !muted.has(transition.thread.id),
         ),
         selectedThreadId,

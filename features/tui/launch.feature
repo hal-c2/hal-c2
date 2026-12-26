@@ -366,9 +366,7 @@ Feature: Launching and leaving the terminal client
     When the user checks relay status from the terminal client
     Then the client says the relay is missing and offers to install it
 
-  # The TUI's Access management page does this (connections/pairing.feature); no step drives
-  # this scenario yet.
-  @backlog @tui @priority-high
+  @tui @priority-high
   Scenario: The user reviews and revokes other clients' access
     Given other clients are paired with this environment
     When the user opens access management from the terminal client

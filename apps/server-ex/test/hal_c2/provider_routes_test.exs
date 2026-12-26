@@ -30,6 +30,8 @@ defmodule HalC2.ProviderRoutesTest do
 
     saved_sys_codex_args = System.get_env("HAL_C2_CODEX_LAUNCH_ARGS")
     System.delete_env("HAL_C2_CODEX_LAUNCH_ARGS")
+    # The checks here record the fake Codex's models, which outlive this file's processes.
+    saved_codex_models = CodexProvider.listed_models("codex")
 
     Application.put_env(:hal_c2, :home, tmp)
     Application.put_env(:hal_c2, :settings_check_ms, nil)
@@ -45,6 +47,8 @@ defmodule HalC2.ProviderRoutesTest do
     sync_plugins()
 
     on_exit(fn ->
+      CodexProvider.record_models("codex", saved_codex_models)
+
       if saved_sys_codex_args != nil,
         do: System.put_env("HAL_C2_CODEX_LAUNCH_ARGS", saved_sys_codex_args),
         else: System.delete_env("HAL_C2_CODEX_LAUNCH_ARGS")
