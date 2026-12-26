@@ -1963,6 +1963,35 @@ Feature: Viewing and editing files
       And the user's own files of the same names are listed, shown and committed
       And a checkpoint of "shop" holds none of the MC's state files, and restoring it leaves them as they are
 
+    # hal-c2#3833: the checkpoints an MC from before hal-c2#3163 made held those files.
+    @mc @priority-high
+    Scenario: Checkpoints an older version made lose the MC's own state files
+      Given the MC keeps its state in a folder of the repository of "shop"
+      And an older version saved the files of a turn in "shop"
+      When the updated MC looks through old checkpoints
+      Then git finds none of the MC's state files from the checkpoints of "shop"
+
+    @mc @priority-high
+    Scenario: A checkpoint that lost the MC's own state files still restores the user's
+      Given the MC keeps its state in a folder of the repository of "shop"
+      And an older version saved the files of a turn in "shop"
+      When the updated MC looks through old checkpoints
+      Then restoring the turn brings back the user's own files of the same names
+
+    @mc @priority-high
+    Scenario: The user is told once that old checkpoints held the access token
+      Given the MC keeps its state in a folder of the repository of "shop"
+      And an older version saved the files of a turn in "shop"
+      When the updated MC looks through old checkpoints
+      Then the thread says once that old checkpoints of "shop" held the access token, and how to replace it
+
+    @mc
+    Scenario: Checkpoints an older version made without the MC's state files stay as they are
+      Given an older version saved the files of a turn in "shop"
+      When the updated MC looks through old checkpoints
+      Then the turn in "shop" keeps the checkpoint it had
+      And the thread says nothing of old checkpoints
+
     # hal-c2#3834: an MC run with a scratch home inside a project. Another MC knows it by the
     # marker each MC leaves in its folders when it starts.
     @mc @priority-high

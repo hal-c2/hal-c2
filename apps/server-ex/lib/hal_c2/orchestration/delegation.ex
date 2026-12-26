@@ -222,20 +222,22 @@ defmodule HalC2.Orchestration.Delegation do
       first = Enum.max_by(mine, &(&1["startedAt"] || ""))
       selection = thread["modelSelection"] || %{"instanceId" => first["providerInstanceId"]}
 
-      record(
-        caller,
-        run,
-        task_id,
-        child_id,
-        selection,
-        first["title"],
-        text,
-        "always",
-        first["workspace"],
-        %{"followUpMessageId" => message_id}
-      )
+      recorded =
+        record(
+          caller,
+          run,
+          task_id,
+          child_id,
+          selection,
+          first["title"],
+          text,
+          "always",
+          first["workspace"],
+          %{"followUpMessageId" => message_id}
+        )
 
-      task_id
+      # A caller on its way to another machine hears of no task started here.
+      if not match?({:error, _}, recorded), do: task_id
     else
       # A retry of the same send (one `clientRequestId`) finds its task again.
       :open -> if Enum.any?(mine, &(&1["id"] == task_id)), do: task_id
@@ -1487,10 +1489,10 @@ defmodule HalC2.Orchestration.Delegation do
         %{}
       )
 
-    if claimed == :exists do
-      {:existing, task_id}
-    else
-      launch(thread, spec, task_id, child_id, title, workspace)
+    case claimed do
+      :exists -> {:existing, task_id}
+      {:error, _} = refused -> refused
+      :ok -> launch(thread, spec, task_id, child_id, title, workspace)
     end
   end
 
@@ -1939,11 +1941,20 @@ defmodule HalC2.Orchestration.Delegation do
     HalC2.Streams.transact(thread["id"], :thread, fn state ->
       # The claim is the transaction: a repeated request (a deterministic task id
       # from a clientRequestId) that races the first finds the task recorded here
-      # and starts no second child.
-      if StreamState.get(state, "subagent")[task_id] do
-        {[], :exists}
-      else
-        record_changes(state, thread, run, task, node, item_id, at)
+      # and starts no second child. So is the refusal of a caller that is moving to
+      # another machine, or has: the task's result would not reach it there (hal-c2#3758).
+      caller = StreamState.get(state, "thread")[thread["id"]] || %{}
+
+      cond do
+        StreamState.get(state, "subagent")[task_id] ->
+          {[], :exists}
+
+        moving = caller["moving"] || caller["movedTo"] ->
+          {[],
+           {:error, "#{caller["title"]} is moving to #{moving["label"]}, or has moved there."}}
+
+        true ->
+          record_changes(state, thread, run, task, node, item_id, at)
       end
     end)
   end
@@ -2325,14 +2336,69 @@ defmodule HalC2.Orchestration.Delegation do
   or a result it has not been given: its sidebar row says so (`owedResults`), so what
   looks for callers to tell (`HalC2.Orchestration.OwedResults`, Recovery) opens no other.
   """
-  def owes?(state) do
-    Enum.any?(
-      StreamState.list(state, "subagent"),
+  def owes?(state), do: owed_tasks(state) != {[], []}
+
+  @doc """
+  The tasks the thread whose stream is `state` delegated that have not ended, and those
+  that ended and whose result it has not been given, oldest first: `{open, untold}`.
+  Both are read from the caller's own stream, where a task's end, and whether its caller
+  was told, are one commit (`settle/8`). `HalC2.ThreadMove` keeps such a thread here.
+  """
+  def owed_tasks(state) do
+    state
+    |> StreamState.list("subagent")
+    |> Enum.filter(
       &(&1["origin"] == "app_owned" and
           (&1["status"] not in @terminal or
              get_in(&1, ["completionDelivery", "state"]) == "pending"))
     )
+    |> Enum.sort_by(&(&1["startedAt"] || ""))
+    |> Enum.split_with(&(&1["status"] not in @terminal))
   end
+
+  @doc """
+  Ends the open tasks of `parent_id` that nothing else will, for a move of the thread
+  (`HalC2.ThreadMove`): one marked to stop, whose cancel may not have come to it yet, is
+  cancelled, and one whose child was deleted, or moved to another machine, failed.
+
+  With `arrived?` the thread has just come from another machine. A task still open then
+  was started by a HAL-C2 that let its caller leave, so one whose child is not on this
+  machine failed too, and the thread is told (`flush_pending/1`): it waits for the result.
+  """
+  def end_lost(parent_id, arrived? \\ false) do
+    {open, _untold} = owed_tasks(stream(parent_id))
+
+    for task <- open do
+      cond do
+        lost?(task["childThreadId"], arrived?) ->
+          why = "The subagent's thread is not on this machine any more, so its result is lost."
+          delivery = if arrived?, do: "pending", else: "disposed"
+          settle(parent_id, task, "failed", why, delivery, :once)
+
+        is_binary(task["stopRequestedAt"]) ->
+          cancel(parent_id, task["id"])
+
+        true ->
+          :ok
+      end
+    end
+
+    :ok
+  end
+
+  # Unless the caller has just arrived, a child with no thread yet is being launched.
+  # A deleted child's last run still reports the task as it ends; its queue never starts.
+  defp lost?(child_id, arrived?) when is_binary(child_id) do
+    child = stream(child_id)
+
+    case StreamState.get(child, "thread")[child_id] do
+      nil -> arrived?
+      %{"movedTo" => %{}} -> true
+      thread -> thread["deletedAt"] != nil and running_run(child_id) == nil
+    end
+  end
+
+  defp lost?(_none, _arrived?), do: true
 
   @doc """
   Wakes `parent_id` once for each run whose tasks ended while that run's wake
