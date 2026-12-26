@@ -17,7 +17,6 @@ import { buildRows, nextSidebarRefreshAt, SIDEBAR_SETTLED_SECTION_ID } from "../
 import {
   chordHint,
   effectiveChord,
-  KEYBINDING_GROUPS,
   KEYMAP_LAYERS,
   KEYMAP_PARITY,
   type KeyBindingGroup,
