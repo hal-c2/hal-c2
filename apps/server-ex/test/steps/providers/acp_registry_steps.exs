@@ -6623,6 +6623,66 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     ctx
   end
 
+  step "the thread runs {string} in full access", %{args: [_]} = context do
+    context |> acme() |> Map.put(:mode, "full-access")
+  end
+
+  step "the thread runs {string} in approval required", %{args: [_]} = context do
+    context |> acme() |> Map.put(:mode, "approval-required")
+  end
+
+  @tool_call "Allow the docs MCP server to run tool \"search\"?"
+
+  # As Codex asks over ACP: nothing to fill in, and marked as the approval it is.
+  step "{string} asks through a form whether it may call a tool of an MCP server",
+       %{args: [_]} = context do
+    params =
+      form(%{}, %{
+        "message" => @tool_call,
+        "_meta" => %{"codex_approval_kind" => "mcp_tool_call"}
+      })
+
+    ask = "ask elicitation/create #{JSON.encode!(params)}"
+    context |> Map.put(:asked, ask) |> run_on_acme(ask, mode: context.mode)
+  end
+
+  step "the call is approved without asking", context do
+    ctx = form_answers(context)
+    assert ctx.answers == [%{"action" => "accept", "content" => %{}}]
+    assert HalC2.StreamState.list(Acp.stream(thread(ctx)), "runtime-request") == []
+    ctx
+  end
+
+  step "the user is asked to approve the call", context do
+    ctx = decide_call(context, "accept")
+    assert ctx.answers == [%{"action" => "accept", "content" => %{}}]
+
+    ctx = ctx |> Acp.follow_up("Acme", ctx.asked) |> decide_call("decline")
+    assert List.last(ctx.answers) == %{"action" => "decline"}
+    ctx
+  end
+
+  # Decides the call the user is asked about, which is an approval like any other.
+  defp decide_call(ctx, decision) do
+    request =
+      Acp.await_stream(thread(ctx), fn state ->
+        Enum.find(HalC2.StreamState.list(state, "runtime-request"), &(&1["status"] == "pending"))
+      end)
+
+    assert request["kind"] == "permission"
+
+    assert %{"type" => "approval_request", "prompt" => @tool_call, "status" => "waiting"} =
+             form_item(ctx, request)
+
+    ctx = Map.put(ctx, :request, request)
+    ctx = respond_form(ctx, %{"type" => "runtime-request.respond", "decision" => decision})
+
+    decided = HalC2.StreamState.get(Acp.stream(thread(ctx)), "runtime-request")[request["id"]]
+    assert %{"status" => "resolved", "decision" => ^decision} = decided
+    assert %{"status" => "completed"} = form_item(ctx, request)
+    ctx
+  end
+
   step "the MC advertised only URL requests to an ACP agent", context do
     acme(context)
   end

@@ -570,6 +570,133 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
     end
   end
 
+  describe "an approval asked as a form" do
+    @mark %{"codex_approval_kind" => "mcp_tool_call"}
+
+    defp ask_form(fields), do: "ask elicitation/create " <> JSON.encode!(form(fields))
+
+    defp form(fields) do
+      Map.merge(
+        %{
+          "mode" => "form",
+          "message" => "Allow the docs server to run tool search?",
+          "requestedSchema" => %{"type" => "object", "properties" => %{}}
+        },
+        fields
+      )
+    end
+
+    # What the agent got back for its forms, in order.
+    defp form_answers(dir) do
+      for line <- File.stream!(Path.join(dir, "registry.log")),
+          %{"event" => "response", "id" => "ask-" <> _} = answer <- [JSON.decode!(line)],
+          do: answer["result"]
+    end
+
+    defp decide(thread_id, answer) do
+      request = await_request(thread_id)
+
+      {:ok, _} =
+        Orchestration.dispatch(
+          Map.merge(
+            %{
+              "type" => "runtime-request.respond",
+              "threadId" => thread_id,
+              "requestId" => request["id"]
+            },
+            answer
+          )
+        )
+
+      request
+    end
+
+    test "is decided as any other, and remembered for the session", %{work: work, dir: dir} do
+      thread_id = registry_thread(work, dir, "acme", "approval-required")
+      marked = ask_form(%{"_meta" => @mark})
+
+      other =
+        ask_form(%{"_meta" => @mark, "message" => "Allow the docs server to run tool drop?"})
+
+      for {text, decision, runs} <- [
+            {marked, "decline", 1},
+            {marked, "cancel", 2},
+            {marked, "acceptForSession", 3},
+            # Allowed by the answer before it, which covers this tool alone.
+            {marked, nil, 4},
+            {other, "accept", 5}
+          ] do
+        {:ok, _} = send_message(thread_id, "m#{runs}", text)
+        if decision, do: decide(thread_id, %{"decision" => decision})
+        await_statuses(thread_id, List.duplicate("completed", runs))
+      end
+
+      accept = %{"action" => "accept", "content" => %{}}
+
+      assert form_answers(dir) == [
+               %{"action" => "decline"},
+               %{"action" => "cancel"},
+               Map.put(accept, "_meta", %{"persist" => "session"}),
+               accept,
+               accept
+             ]
+
+      requests = thread_id |> current() |> StreamState.list("runtime-request")
+      assert length(requests) == 4
+      assert Enum.all?(requests, &(&1["kind"] == "permission"))
+    end
+
+    test "is a question in full access without the mark, or with something to fill in",
+         %{work: work, dir: dir} do
+      thread_id = registry_thread(work, dir, "acme", "full-access")
+
+      schema = %{
+        "type" => "object",
+        "properties" => %{"go" => %{"type" => "boolean", "title" => "Go ahead"}}
+      }
+
+      for {fields, runs} <- [
+            {%{"requestedSchema" => schema}, 1},
+            {%{"requestedSchema" => schema, "_meta" => @mark}, 2}
+          ] do
+        {:ok, _} = send_message(thread_id, "m#{runs}", ask_form(fields))
+        request = decide(thread_id, %{"answers" => %{"go" => "No"}})
+        assert request["kind"] == "user_input"
+        await_statuses(thread_id, List.duplicate("completed", runs))
+      end
+
+      # Worded as an approval and nothing more, it is no question the user could answer.
+      {:ok, _} = send_message(thread_id, "m3", ask_form(%{}))
+      await_statuses(thread_id, List.duplicate("completed", 3))
+
+      no = %{"action" => "accept", "content" => %{"go" => false}}
+      assert form_answers(dir) == [no, no, %{"action" => "decline"}]
+    end
+
+    test "ends with the turn the user stops, as a question does", %{work: work, dir: dir} do
+      thread_id = registry_thread(work, dir, "acme", "approval-required")
+      field = %{"properties" => %{"name" => %{"type" => "string"}}}
+
+      for {fields, answer, runs} <- [
+            {%{"_meta" => @mark}, %{"decision" => "accept"}, 1},
+            {%{"requestedSchema" => field}, %{"answers" => %{"name" => "Ada"}}, 2}
+          ] do
+        {:ok, _} = send_message(thread_id, "m#{runs}", ask_form(fields))
+        %{"id" => request} = await_request(thread_id)
+        {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => thread_id})
+        await_statuses(thread_id, List.duplicate("interrupted", runs))
+
+        assert StreamState.get(current(thread_id), "runtime-request")[request]["status"] ==
+                 "cancelled"
+
+        # Too late: the agent has its one answer.
+        late = %{"type" => "runtime-request.respond", "threadId" => thread_id}
+        Orchestration.dispatch(late |> Map.put("requestId", request) |> Map.merge(answer))
+        assert form_answers(dir) == List.duplicate(%{"action" => "cancel"}, runs)
+      end
+    end
+  end
+
   # A thread on a registry instance of `agent`, run by the fake Acme agent.
   defp registry_thread(work, dir, agent, mode) do
     fake = Path.expand("../support/fake_acme_agent.py", __DIR__)

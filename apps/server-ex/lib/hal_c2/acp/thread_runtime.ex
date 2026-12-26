@@ -290,7 +290,8 @@ defmodule HalC2.Acp.ThreadRuntime do
        agent_cancelled: false,
        # Updates `session/load` replays are history, not this turn.
        replaying: false,
-       # Open prompts: request id -> {:permission, rpc id, options, {kind, prompt}}
+       # Open prompts: request id -> {:permission, rpc id, options, {kind, prompt}} with
+       # {:form, params} for the options of an approval asked as a form (`approve_form/5`),
        # or {:question, rpc id, params} ({rpc id, options} before v4), or
        # {:form, rpc id, params, the ids it is shown with}.
        requests: %{},
@@ -676,12 +677,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       {{:permission, rpc_id, options, tool}, requests} ->
         decision = response["decision"] || "decline"
 
-        outcome =
-          if Antigravity.antigravity?(state.agent),
-            do: antigravity_outcome(options, decision),
-            else: outcome(options, decision)
-
-        Connection.respond(state.conn, rpc_id, {:ok, %{"outcome" => outcome}})
+        Connection.respond(state.conn, rpc_id, {:ok, decided(state, options, decision)})
         state = %{state | requests: requests} |> remember_allowed(tool, decision)
         {:reply, :ok, resolve_request(state, request_id, decision)}
 
@@ -5694,24 +5690,45 @@ defmodule HalC2.Acp.ThreadRuntime do
       announced_ask(state, call) ||
         {request_kind(HalC2.Acp.driver(state.agent), call), permission_prompt(call)}
 
-    if allowed?(state, kind, call, prompt) do
-      outcome =
-        if Antigravity.antigravity?(state.agent),
-          do: antigravity_outcome(options, "accept"),
-          else: outcome(options, "accept")
+    # An Antigravity approval offers only the choices Antigravity gives.
+    choices =
+      if Antigravity.antigravity?(state.agent),
+        do: HalC2.Acp.Antigravity.Protocol.approval_options(params)
 
-      Connection.respond(conn, id, {:ok, %{"outcome" => outcome}})
+    approval(
+      state,
+      {conn, id, options},
+      call,
+      {kind, prompt},
+      &open_request(&1, "#{id}", kind, prompt, choices)
+    )
+  end
+
+  # Goes ahead with a tool the thread's mode or the user's earlier answer allows, and asks
+  # about any other with `open`.
+  defp approval(state, {conn, id, options}, call, {kind, prompt} = tool, open) do
+    if allowed?(state, kind, call, prompt) do
+      Connection.respond(conn, id, {:ok, decided(state, options, "accept")})
       state
     else
-      # An Antigravity approval offers only the choices Antigravity gives.
-      choices =
-        if Antigravity.antigravity?(state.agent),
-          do: HalC2.Acp.Antigravity.Protocol.approval_options(params)
-
-      {state, request_id} = open_request(flush(state), "#{id}", kind, prompt, choices)
-      request = {:permission, id, options, {kind, prompt}}
+      {state, request_id} = state |> flush() |> open.()
+      request = {:permission, id, options, tool}
       %{state | requests: Map.put(state.requests, request_id, request)}
     end
+  end
+
+  # What the agent is told of a `ProviderApprovalDecision`: one of the options it gave, or
+  # for a form that asks for approval, what became of the form.
+  defp decided(_state, {:form, params}, decision),
+    do: HalC2.Codex.Elicitation.response(params, decision)
+
+  defp decided(state, options, decision) do
+    outcome =
+      if Antigravity.antigravity?(state.agent),
+        do: antigravity_outcome(options, decision),
+        else: outcome(options, decision)
+
+    %{"outcome" => outcome}
   end
 
   # Devin asks by tool call id alone (upstream #26647): what is asked is then what the
@@ -5906,8 +5923,8 @@ defmodule HalC2.Acp.ThreadRuntime do
           {:antigravity_question, rpc_id, _params} ->
             {rpc_id, %{"outcome" => %{"outcome" => "cancelled"}}}
 
-          {:permission, rpc_id, _options, _tool} ->
-            {rpc_id, %{"outcome" => %{"outcome" => "cancelled"}}}
+          {:permission, rpc_id, options, _tool} ->
+            {rpc_id, decided(state, options, "cancel")}
 
           {rpc_id, _options} ->
             {rpc_id, %{"outcome" => %{"outcome" => "cancelled"}}}
@@ -5924,7 +5941,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # An agent's questions for the user. OpenCode 2 also asks between HAL-C2's turns, in a
   # turn its own background work woke it for; nothing marks where that one starts, so the
   # question is shown with the thread's last turn. A stopped turn asks nothing more, and a
-  # form no question can show is declined.
+  # form no question can show is declined. A form may also ask for approval.
   defp ask_form(conn, id, params, state) do
     ids =
       cond do
@@ -5933,16 +5950,22 @@ defmodule HalC2.Acp.ThreadRuntime do
         true -> nil
       end
 
-    case ids && {:questions, Form.questions(params)} do
-      nil ->
+    approval = Form.approval(id, params)
+    questions = if approval == nil, do: Form.questions(params)
+
+    cond do
+      ids == nil or (approval != nil and state.turn == nil) ->
         Connection.respond(conn, id, {:ok, %{"action" => "cancel"}})
         state
 
-      {:questions, nil} ->
+      approval != nil ->
+        approve_form(conn, id, params, approval, state)
+
+      questions == nil ->
         Connection.respond(conn, id, {:ok, %{"action" => "decline"}})
         state
 
-      {:questions, questions} ->
+      true ->
         state = if state.turn, do: state |> flush() |> went_on(), else: state
 
         # OpenCode's tool call that asks says nothing the question does not.
@@ -5957,6 +5980,19 @@ defmodule HalC2.Acp.ThreadRuntime do
         request = {:form, id, params, ids}
         %{state | requests: Map.put(state.requests, request_id, request)}
     end
+  end
+
+  # An approval like any other (`permission/4`), answered as the form it came in.
+  defp approve_form(conn, id, params, {prompt, message}, state) do
+    native = "form:#{state.turn.ids.run}:#{id}"
+
+    approval(
+      state,
+      {conn, id, {:form, params}},
+      %{},
+      {"permission", message},
+      &open_request(&1, native, "permission", prompt)
+    )
   end
 
   # An OpenCode with a server (1.x) is to have its subagents' permission asks answered:

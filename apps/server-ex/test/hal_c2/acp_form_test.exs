@@ -365,4 +365,29 @@ defmodule HalC2.Acp.FormTest do
            ] =
              Form.questions(params)
   end
+
+  test "only a marked form with nothing to fill in asks for approval" do
+    mark = %{"codex_approval_kind" => "mcp_tool_call"}
+    ask = Map.put(form(%{}), "message", " Run the tool? ")
+
+    assert Form.approval(1, Map.put(ask, "_meta", mark)) == {"Run the tool?", "Run the tool?"}
+    assert {"Run the tool?", _} = Form.approval("mcp_tool_call_approval_7", ask)
+
+    for {id, params} <- [
+          {1, ask},
+          {"ask-mcp_tool_call_approval_7", ask},
+          {1, Map.put(ask, "_meta", %{"codex_approval_kind" => "tool_suggestion"})},
+          {1, Map.put(ask, "_meta", "mcp_tool_call")},
+          {1, Map.put(form(%{"q0" => typed()}), "_meta", mark)},
+          {1, Map.merge(ask, %{"_meta" => mark, "requestedSchema" => %{"properties" => "odd"}})},
+          {1, Map.merge(ask, %{"_meta" => mark, "requestedSchema" => %{"required" => ["q0"]}})}
+        ],
+        do: assert(Form.approval(id, params) == nil, inspect({id, params}))
+
+    # The text is cut for the event log; what tells two approvals apart is not.
+    long = String.duplicate("a", 3_000)
+    assert {shown, ^long} = Form.approval(1, %{"message" => long, "_meta" => mark})
+    assert String.length(shown) == 2_000
+    assert {"Use a tool" <> _, _} = Form.approval(1, %{"_meta" => mark})
+  end
 end

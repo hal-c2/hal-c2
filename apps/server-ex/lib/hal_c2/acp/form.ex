@@ -51,6 +51,32 @@ defmodule HalC2.Acp.Form do
     end
   end
 
+  @doc """
+  What a form asks to approve, as `{prompt, message}`: the text to show, and the agent's own
+  in full to tell one approval from another. `nil` for a form that is a question.
+
+  Agents built on Codex ask through a form whether they may call a tool of an MCP server,
+  and mark it as such; the wording alone never makes a form an approval. A marked form that
+  has something to fill in is a question too, as no access mode answers for the user.
+  """
+  @spec approval(term, map) :: {String.t(), String.t()} | nil
+  def approval(rpc_id, params) do
+    marked =
+      match?(%{"_meta" => %{"codex_approval_kind" => "mcp_tool_call"}}, params) or
+        (is_binary(rpc_id) and String.starts_with?(rpc_id, "mcp_tool_call_approval_"))
+
+    empty =
+      case params["requestedSchema"] do
+        %{} = schema -> schema["properties"] in [nil, %{}] and schema["required"] in [nil, []]
+        _ -> true
+      end
+
+    if marked and empty do
+      message = text(params["message"], "Use a tool of an MCP server", :infinity)
+      {text(message, message, @text), message}
+    end
+  end
+
   # The forms with a `__other` field put the question in the title and its heading in the
   # description.
   defp headed(%{pair: "__other", spec: %{"title" => <<_, _::binary>> = question} = spec}),
@@ -330,6 +356,7 @@ defmodule HalC2.Acp.Form do
   defp text(text, fallback, most) when is_binary(text) do
     case String.trim(text) do
       "" -> fallback
+      text when most == :infinity -> text
       text -> text |> String.slice(0, most) |> String.trim()
     end
   end

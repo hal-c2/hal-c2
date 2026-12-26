@@ -1714,7 +1714,6 @@ Feature: ACP registry agents
     Then "acme" is told the request was declined
     And the turn carries on
 
-  @backlog
   Scenario Outline: An agent asking to approve a tool of an MCP server follows the thread's mode
     Given the thread runs "acme" in <mode>
     When "acme" asks through a form whether it may call a tool of an MCP server
