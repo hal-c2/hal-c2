@@ -1046,7 +1046,7 @@ defmodule HalC2.Steps.Parity.Shapes do
           )
 
         {:ok, {_, port}} = ThousandIsland.listener_info(server)
-        send(HalC2.LocalServers, :scan)
+        :ok = HalC2.LocalServers.scan()
         listed = &Enum.any?(&1["list"]["servers"], fn s -> s["port"] == port end)
         await(context, t, id, listed, 8_000)
 

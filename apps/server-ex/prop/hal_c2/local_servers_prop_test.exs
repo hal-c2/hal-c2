@@ -3,7 +3,8 @@ defmodule HalC2.LocalServersPropTest do
   A state machine over `HalC2.LocalServers` and `HalC2.LocalServers.Stop`: clients
   subscribing under refs with preview addresses of their own, letting go of one ref, going
   down; processes of threads, terminals, agents, other MCs and nobody starting, ending and
-  taking ports; scans; and stops, during which a port or a process id may go to another
+  taking ports; scans, one of which may be held while the rest goes on, and then finish,
+  fail, crash or be killed; and stops, during which a port or a process id may go to another
   process at any look at the machine (`HalC2.Test.FakeHost`). Each address answers with a
   page.
 
@@ -16,7 +17,9 @@ defmodule HalC2.LocalServersPropTest do
   - after a scan a client is told exactly the addresses of the refs it holds, but for one
     on a port whose holder is not listed, and exactly the listeners there are: a thread's
     under that thread while its terminal is open, another MC's under none, and no agent's
-    own or one whose owner cannot be told;
+    own or one whose owner cannot be told; so also after one that was held, for clients
+    that came or left meanwhile too;
+  - a scan that failed leaves what was found before, unless another was due right after it;
   - nothing was asked of a port that a thread, an agent or another MC holds, or one whose
     holder cannot be told.
 
@@ -54,12 +57,14 @@ defmodule HalC2.LocalServersPropTest do
         HalC2.Prop.explain(
           fn ->
             FakeHost.start()
+            Application.put_env(:hal_c2, :local_servers_listeners, &listeners/0)
             Application.put_env(:hal_c2, :local_servers_probe, &asked/1)
             # One that ignores being asked is killed at once.
             Application.put_env(:hal_c2, :local_servers_stop_ms, 0)
             HalC2.Prop.start_services([LocalServers])
             for client <- @clients, do: spawn_client(client)
             {history, state, result} = run_commands(__MODULE__, cmds)
+            if pid = Process.delete(:held), do: Process.exit(pid, :kill)
             for client <- @clients, do: Process.exit(pid(client), :kill)
             HalC2.Prop.stop_services()
             FakeHost.stop()
@@ -80,27 +85,38 @@ defmodule HalC2.LocalServersPropTest do
 
   # subs: client => %{ref => urls}; scanned: whether no change since the last scan;
   # told: client => the addresses it may have been told since that scan (a ref let go
-  # of keeps its addresses in the last list until the next scan). What runs on the machine
-  # is not in it: `FakeHost` is that model, and says what each process is.
-  def initial_state, do: %{subs: %{}, scanned: true, told: %{}}
+  # of keeps its addresses in the last list until the next scan); held: whether a scan
+  # waits to list the ports; again: whether another was asked for meanwhile. What runs on the machine is not in it: `FakeHost` is that
+  # model, and says what each process is.
+  def initial_state, do: %{subs: %{}, scanned: true, told: %{}, held: false, again: false}
 
-  def command(_s) do
-    frequency([
-      {4,
-       {:call, __MODULE__, :subscribe,
-        [oneof(@clients), oneof(@refs), resize(3, list(oneof(@urls)))]}},
-      {2, {:call, __MODULE__, :unsubscribe, [oneof(@clients), oneof(@refs)]}},
-      {1, {:call, __MODULE__, :down, [oneof(@clients)]}},
-      {5, {:call, __MODULE__, :scan, []}},
-      {8, {:call, __MODULE__, :start, [kind(), oneof(@ports), relation(), options()]}},
-      {2, {:call, __MODULE__, :finish, [nat()]}},
-      {1, {:call, __MODULE__, :close_terminal, [oneof(@threads)]}},
-      {1, {:call, __MODULE__, :mc_listens, [oneof([:mc, :above])]}},
-      {2, {:call, __MODULE__, :replace, [oneof(@ports), kind()]}},
-      {8,
-       {:call, __MODULE__, :stop,
-        [oneof(@ports), oneof([:its | @threads]), oneof([:listed, :holder]), race()]}}
-    ])
+  def command(s) do
+    slow =
+      cond do
+        s.held -> [{8, {:call, __MODULE__, :release, [oneof([:finish, :fail, :crash, :kill])]}}]
+        s.subs != %{} -> [{4, {:call, __MODULE__, :hold, []}}]
+        true -> []
+      end
+
+    frequency(
+      slow ++
+        [
+          {4,
+           {:call, __MODULE__, :subscribe,
+            [oneof(@clients), oneof(@refs), resize(3, list(oneof(@urls)))]}},
+          {2, {:call, __MODULE__, :unsubscribe, [oneof(@clients), oneof(@refs)]}},
+          {1, {:call, __MODULE__, :down, [oneof(@clients)]}},
+          {5, {:call, __MODULE__, :scan, []}},
+          {8, {:call, __MODULE__, :start, [kind(), oneof(@ports), relation(), options()]}},
+          {2, {:call, __MODULE__, :finish, [nat()]}},
+          {1, {:call, __MODULE__, :close_terminal, [oneof(@threads)]}},
+          {1, {:call, __MODULE__, :mc_listens, [oneof([:mc, :above])]}},
+          {2, {:call, __MODULE__, :replace, [oneof(@ports), kind()]}},
+          {8,
+           {:call, __MODULE__, :stop,
+            [oneof(@ports), oneof([:its | @threads]), oneof([:listed, :holder]), race()]}}
+        ]
+    )
   end
 
   defp kind do
@@ -131,6 +147,8 @@ defmodule HalC2.LocalServersPropTest do
     ])
   end
 
+  def precondition(s, {:call, _, :hold, []}), do: s.subs != %{} and not s.held
+  def precondition(s, {:call, _, :release, [_]}), do: s.held
   def precondition(_s, _call), do: true
 
   def next_state(s, _res, {:call, _, :subscribe, [client, ref, urls]}) do
@@ -138,7 +156,8 @@ defmodule HalC2.LocalServersPropTest do
       s
       | subs: Map.update(s.subs, client, %{ref => urls}, &Map.put(&1, ref, urls)),
         told: Map.update(s.told, client, urls, &Enum.uniq(&1 ++ urls)),
-        scanned: false
+        scanned: false,
+        again: s.held
     }
   end
 
@@ -152,18 +171,32 @@ defmodule HalC2.LocalServersPropTest do
 
   def next_state(s, _res, {:call, _, :down, [client]}), do: gone(s, client)
 
-  def next_state(s, _res, {:call, _, :scan, []}),
-    do: %{
-      s
-      | scanned: true,
-        told: Map.new(s.subs, fn {client, _} -> {client, own(s, client)} end)
-    }
+  # Asked for during another, it runs after that one.
+  def next_state(%{held: true} = s, _res, {:call, _, :scan, []}),
+    do: %{s | again: s.subs != %{}}
+
+  def next_state(s, _res, {:call, _, :scan, []}), do: scanned(s)
+  def next_state(s, _res, {:call, _, :hold, []}), do: %{s | held: true}
+
+  def next_state(s, _res, {:call, _, :release, [:finish]}),
+    do: scanned(%{s | held: false, again: false})
+
+  def next_state(s, _res, {:call, _, :release, [_]}),
+    do: %{s | held: false, again: false, scanned: false}
 
   # The rest changes the machine, or may have.
   def next_state(s, _res, {:call, _, _, _}), do: %{s | scanned: false}
 
-  defp gone(s, client),
-    do: %{s | subs: Map.delete(s.subs, client), told: Map.delete(s.told, client), scanned: false}
+  defp scanned(s) do
+    told = Map.new(s.subs, fn {client, _} -> {client, own(s, client)} end)
+    %{s | scanned: true, told: told}
+  end
+
+  defp gone(s, client) do
+    subs = Map.delete(s.subs, client)
+    again = s.again and subs != %{}
+    %{s | subs: subs, told: Map.delete(s.told, client), scanned: false, again: again}
+  end
 
   def postcondition(before, {:call, _, :subscribe, [client, _, _]} = call, {:ok, list}) do
     next = next_state(before, nil, call)
@@ -175,6 +208,19 @@ defmodule HalC2.LocalServersPropTest do
     do:
       safe?(stop) and (stop.race != nil or right?(stop)) and
         state_ok?(next_state(before, nil, call))
+
+  def postcondition(before, {:call, _, :release, [how]} = call, scan) do
+    next = next_state(before, nil, call)
+
+    cond do
+      before.again and not scan.again -> false
+      how == :finish -> state_ok?(next)
+      # Another was due, and that one finished.
+      scan.again -> state_ok?(scanned(next))
+      before.subs == %{} -> scan.after == nil and state_ok?(next)
+      true -> scan.after == scan.before and state_ok?(next)
+    end
+  end
 
   def postcondition(before, {:call, _, _, _} = call, _result),
     do: state_ok?(next_state(before, nil, call))
@@ -369,10 +415,48 @@ defmodule HalC2.LocalServersPropTest do
     :ok
   end
 
-  def scan do
-    send(LocalServers, :scan)
-    :sys.get_state(LocalServers)
+  def scan, do: if(Process.get(:held), do: LocalServers.rescan(), else: LocalServers.scan())
+
+  # Starts a scan that stays at listing the ports until `release/1`.
+  def hold do
+    Application.put_env(:hal_c2, :local_servers_prop_hold, self())
+    LocalServers.rescan()
+
+    receive do
+      {:listing, pid} -> Process.put(:held, pid)
+    after
+      5_000 -> raise "no scan started"
+    end
+
     :ok
+  end
+
+  # How the held scan ends. Returns whether another was due after it, and what was found
+  # before and after.
+  def release(how) do
+    %{again: again, base: before} = :sys.get_state(LocalServers)
+    pid = Process.delete(:held)
+    if how == :kill, do: Process.exit(pid, :kill), else: send(pid, {:go, how})
+    settle()
+    %{again: again, before: before, after: :sys.get_state(LocalServers).base}
+  end
+
+  # The machine's ports, once a held scan may list them.
+  defp listeners do
+    holder = Application.get_env(:hal_c2, :local_servers_prop_hold)
+
+    if holder do
+      Application.delete_env(:hal_c2, :local_servers_prop_hold)
+      send(holder, {:listing, self()})
+
+      receive do
+        {:go, :finish} -> FakeHost.listeners()
+        {:go, :fail} -> {:error, "the listing failed"}
+        {:go, :crash} -> exit(:crashed)
+      end
+    else
+      FakeHost.listeners()
+    end
   end
 
   def start(kind, port, relation, options) do
@@ -541,13 +625,13 @@ defmodule HalC2.LocalServersPropTest do
     answer
   end
 
-  # Waits for the scan that a subscription or a stop has the service do at once: until the
-  # next is seconds off.
+  # Waits for the scan that a subscription or a stop has the service do at once: until none
+  # runs and the next is seconds off. A held one is not waited for.
   defp settle do
-    timer = :sys.get_state(LocalServers).timer
-    left = timer && Process.read_timer(timer)
+    %{scan: scan, timer: timer} = :sys.get_state(LocalServers)
+    due? = timer != nil and Process.read_timer(timer) in [false, 0]
 
-    if timer && left in [false, 0] do
+    if (scan != nil or due?) and Process.get(:held) == nil do
       :erlang.yield()
       settle()
     end
