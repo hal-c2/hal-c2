@@ -58,6 +58,7 @@ mod keybindings_regression_parity;
 mod late_store;
 mod layout;
 mod layout_prop;
+mod leftovers;
 mod limit_recovery;
 mod limit_recovery_prop;
 mod lineage;
@@ -83,6 +84,7 @@ mod plan;
 mod plan_save_parity_prop;
 mod plugin;
 mod plugin_part;
+mod plugin_reach;
 mod project_actions;
 mod project_clone;
 mod project_favicon_parity_prop;
@@ -163,6 +165,12 @@ pub struct Hub {
     pub mc: Rc<FakeMc>,
 }
 
+impl Drop for Hub {
+    fn drop(&mut self) {
+        self.mc.gone();
+    }
+}
+
 impl Default for Hub {
     fn default() -> Hub {
         Hub::new()
@@ -222,6 +230,16 @@ impl Hub {
             test_window,
             mc,
         }
+    }
+
+    /// Ends the shell as a finished test does, and checks nothing of it
+    /// stays. Every controller's state holds the MC client, so while one is
+    /// kept, so is the client, and the settings' watcher thread with it.
+    pub fn ends(self) {
+        let (engine, mc) = (self.engine.downgrade(), Rc::downgrade(&self.mc));
+        drop(self);
+        assert!(engine.upgrade().is_none(), "the engine is kept");
+        assert_eq!(mc.strong_count(), 0, "the MC client is kept");
     }
 
     /// Gives every `Window` made from here on a platform window of its own,

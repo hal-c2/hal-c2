@@ -820,6 +820,42 @@ step("the diff shows only {string}", async (ctx: ToolWorld, path: string) => {
   }
 });
 
+// The MC lists only the first files of a turn that changed very many, with the totals of all.
+step(
+  "a turn changed {int} files and the client was sent {int} of them",
+  async (ctx: ToolWorld, changed: number, sent: number) => {
+    await startRun(ctx);
+    await addItem(ctx, "assistant_message", { text: "Vendored." });
+    const files = Array.from({ length: sent }, (_, n) => ({
+      path: `${n % 2 === 0 ? "lib" : "src"}/f${n}.ts`,
+      kind: "modified",
+      additions: 2,
+      deletions: 1,
+    }));
+    await addItem(ctx, "checkpoint", {
+      checkpointId: "checkpoint",
+      scopeId: "scope-1",
+      files,
+      filesTotal: { count: changed, additions: 2 * changed, deletions: changed },
+    });
+    await settleRun(ctx, "completed", 60);
+  },
+);
+
+step(
+  "the changed files' heading counts all {int} files and their lines",
+  (ctx: ToolWorld, count: number) => {
+    expect(linesOf(lastOf(ctx, "files"))[0]).toContain(
+      `changed files (${count})  +${2 * count} -${count}`,
+    );
+  },
+);
+
+step("the list ends with {string}", async (ctx: ToolWorld, last: string) => {
+  expect(linesOf(lastOf(ctx, "files")).at(-1)!.trim()).toBe(last);
+  expect(await snapshot(ctx)).toContain(last);
+});
+
 // --- a command's output --------------------------------------------------------------------
 
 interface CommandWorld extends TurnWorld {

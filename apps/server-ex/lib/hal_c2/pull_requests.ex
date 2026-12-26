@@ -42,6 +42,8 @@ defmodule HalC2.PullRequests do
 
   alias HalC2.SourceControl.ChangeRequests
   alias HalC2.SourceControl.Cli
+  alias HalC2.SourceControl.EnvTokens
+  alias HalC2.SourceControl.HostTokens
 
   @default_limit 99
 
@@ -1533,10 +1535,7 @@ defmodule HalC2.PullRequests do
         azure_summaries(on_azure, azure, opts),
         gitlab_summaries(on_gitlab, gitlab)
       ],
-      github_summaries(
-        rest,
-        all |> Enum.filter(&(&1.kind == "github")) |> Enum.group_by(& &1.host)
-      ),
+      github_summaries(rest, Enum.filter(all, &(&1.kind == "github"))),
       &Map.merge/2
     )
   end
@@ -1665,10 +1664,15 @@ defmodule HalC2.PullRequests do
       Enum.find(on_host, &same?(&1.repository, repository)) || List.first(on_host)
   end
 
-  defp github_summaries(refs, checkouts) do
+  defp github_summaries(refs, projects) do
+    checkouts =
+      for host <- refs |> Enum.map(&(&1["host"] || "")) |> Enum.uniq(), into: %{} do
+        {host, for(p <- projects, on_host?(p, host), do: on_server(p, host))}
+      end
+
     refs
     |> Enum.group_by(fn ref ->
-      on_host = checkouts[String.downcase(ref["host"] || "")] || []
+      on_host = checkouts[ref["host"] || ""]
       Enum.find(on_host, &(&1.id == ref["projectId"])) || List.first(on_host)
     end)
     |> Task.async_stream(fn {project, refs} -> github_batch(project, refs) end,
@@ -2292,12 +2296,12 @@ defmodule HalC2.PullRequests do
   def routing_identity(%{"host" => host}) do
     host = host |> String.trim() |> String.downcase()
 
-    case Enum.find(projects(), &(&1.kind == "github" and &1.host == host)) do
+    case Enum.find(projects(), &(&1.kind == "github" and on_host?(&1, host))) do
       nil ->
         unavailable("provider-unsupported", nil)
 
       project ->
-        case identity(project) do
+        case project |> on_server(host) |> identity() do
           {:ok, %{"id" => id, "login" => login}} ->
             {:ok, %{"accountId" => id, "viewer" => login, "host" => host, "provider" => "github"}}
 
@@ -2537,7 +2541,7 @@ defmodule HalC2.PullRequests do
   def resolve_ssh_alias(%{kind: "unknown", host: host} = remote) do
     case ssh_hostname(host) do
       nil -> remote
-      hostname -> %{remote | host: hostname, kind: kind(hostname)}
+      hostname -> %{remote | host: hostname, kind: kind(hostname, hostname)}
     end
   end
 
@@ -2670,7 +2674,10 @@ defmodule HalC2.PullRequests do
     end
   end
 
-  @doc "A git remote URL's host, repository path and host kind, or nil."
+  @doc """
+  A git remote URL's host, repository path and host kind, or nil. A GitHub host has its
+  web server's port (`web_server/1`), which says whose token it is.
+  """
   def parse_remote(url) do
     url = String.trim(url)
 
@@ -2702,7 +2709,8 @@ defmodule HalC2.PullRequests do
 
     if host && repository != "" do
       host = String.downcase(host)
-      kind = kind(host)
+      server = web_server(url) || host
+      kind = kind(host, server)
 
       # Azure DevOps clone URLs carry no `.git` suffix, so one is part of the name
       # (upstream #36576).
@@ -2713,24 +2721,50 @@ defmodule HalC2.PullRequests do
 
       # GitHub names a repository `owner/name`; anything else is not addressable there.
       if kind != "github" or Regex.match?(~r/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/, repository),
-        do: %{host: host, repository: repository, kind: kind}
+        do: %{
+          host: if(kind == "github", do: server, else: host),
+          repository: repository,
+          kind: kind
+        }
     end
   end
 
-  @doc "The kind of host `host` is (`\"github\"`, `\"forgejo\"`, …), its port aside."
-  def host_kind(host) when is_binary(host),
-    do: host |> String.trim() |> String.downcase() |> String.split(":") |> hd() |> kind()
+  @doc """
+  The server of an `http(s)` address, `host` or `host:port` for a port of its own; nil for
+  any other address: the port of an SSH remote is not the web server's.
+  """
+  @spec web_server(String.t()) :: String.t() | nil
+  def web_server(url) do
+    with {:ok, %URI{scheme: scheme, host: host, port: port}}
+         when scheme in ~w(http https) and is_binary(host) and host != "" <-
+           url |> String.trim() |> String.replace(" ", "%20") |> URI.new() do
+      host = String.downcase(host)
+      if port in [nil, 443, URI.default_port(scheme)], do: host, else: "#{host}:#{port}"
+    else
+      _ -> nil
+    end
+  end
+
+  @doc """
+  The kind of host `host` is (`"github"`, `"forgejo"`, …). Its port counts only for a
+  GitHub server a token is saved for.
+  """
+  def host_kind(host) when is_binary(host) do
+    server = EnvTokens.host_key(host)
+    kind(bare(server), server)
+  end
 
   def host_kind(_host), do: nil
 
-  defp kind(host) do
+  # The kind of the host named `host`, whose web server is `server`.
+  defp kind(host, server) do
     labels = String.split(host, ".")
 
     cond do
       host == "codeberg.org" or "forgejo" in labels or "gitea" in labels ->
         "forgejo"
 
-      host == "github.com" or ("github" in labels and github_enterprise?(host)) ->
+      host == "github.com" or ("github" in labels and github_enterprise?(host, server)) ->
         "github"
 
       host == "gitlab.com" or "gitlab" in labels ->
@@ -2743,7 +2777,7 @@ defmodule HalC2.PullRequests do
         "bitbucket"
 
       # An Enterprise server need not have "github" in its name.
-      github_enterprise?(host) ->
+      github_enterprise?(host, server) ->
         "github"
 
       true ->
@@ -2751,12 +2785,16 @@ defmodule HalC2.PullRequests do
     end
   end
 
-  # `gh auth login --hostname` writes an entry for an Enterprise host. Only those
-  # explicitly configured hosts may receive gh's enterprise credentials; a hostname
-  # merely containing "github" is not a trust boundary.
+  # An Enterprise host is one the user signed in to: with a token saved in Settings for
+  # that very server, or with `gh auth login --hostname`, which writes an entry for it.
+  # Only those may receive gh's enterprise credentials; a hostname merely containing
+  # "github" is not a trust boundary.
+  defp github_enterprise?(host, server),
+    do: server in HostTokens.hosts("github") or gh_host?(host)
+
   # The path read is fixed: `gh`'s own hosts file under its config directory.
   # sobelow_skip ["Traversal.FileModule"]
-  defp github_enterprise?(host) do
+  defp gh_host?(host) do
     path = Path.join(HalC2.GitHub.config_dir(), "hosts.yml")
 
     stamp =
@@ -2804,7 +2842,7 @@ defmodule HalC2.PullRequests do
     project =
       cond do
         own && same?(own.repository, repository) && (host == nil or on_host?(own, host)) ->
-          {:ok, own}
+          {:ok, on_server(own, host)}
 
         host == nil and own == nil ->
           unavailable("provider-unsupported", nil)
@@ -2820,7 +2858,7 @@ defmodule HalC2.PullRequests do
 
           case Enum.find(on_host, &same?(&1.repository, repository)) || List.first(on_host) do
             nil -> unavailable("provider-unsupported", nil)
-            route -> {:ok, %{route | repository: repository}}
+            route -> {:ok, %{on_server(route, host) | repository: repository}}
           end
       end
 
@@ -2858,12 +2896,16 @@ defmodule HalC2.PullRequests do
       if on_host? and project.kind == "github", do: HalC2.GitHub.token(project.root, project.host)
 
     pin = &HalC2.GitHub.pinned(project.host, token, &1)
+    unreadable = on_host? and project.kind == "github" and unreadable(project.host)
 
-    case on_host? && pin.(fn -> account(project) end) do
+    case on_host? && !unreadable && pin.(fn -> account(project) end) do
       {:ok, ^expected} ->
         # Its reads are kept apart by the token they ran with (`keyed/1`).
         account = token && {{expected, :crypto.hash(:sha256, token)}, web_authority(project)}
         {:ok, Map.merge(project, %{pin: pin, account: account})}
+
+      _ when is_binary(unreadable) ->
+        refuse("routeIdentity", unreadable)
 
       _ ->
         refuse(
@@ -2875,26 +2917,34 @@ defmodule HalC2.PullRequests do
 
   defp verified(project, _ref), do: {:ok, project}
 
-  # Whether `host`, as a reference names it, is the server of `project`. A Forgejo
-  # reference keeps its server's web port, which a project's host does not, so the
+  # Why the token saved for a GitHub host cannot be used, or nil.
+  defp unreadable(host) do
+    with {:error, message} <- HostTokens.fetch("github", host),
+         do: message,
+         else: (_ -> nil)
+  end
+
+  # Whether `host`, as a reference names it, is the server of `project`. A reference
+  # keeps its server's web port, which only a GitHub project's host has, so the
   # host must be an HTTP(S) remote's own authority, port or none alike: two servers
   # on one hostname stay apart. An SSH remote does not say the web port, so there the
   # hostname decides, as `forgejo_route/2` reads summaries.
   defp on_host?(project, host) do
-    [hostname | _] = String.split(host, ":", parts: 2)
-    hostname == project.host and web_authority(project) in [nil, host]
+    server = EnvTokens.host_key(host)
+    bare(server) == bare(project.host) and web_authority(project) in [nil, server]
   end
 
-  defp web_authority(project) do
-    with url when is_binary(url) <- Map.get(project, :remote_url),
-         {:ok, %URI{scheme: scheme, host: host, port: port}}
-         when scheme in ~w(http https) and is_binary(host) <- URI.new(url) do
-      host = String.downcase(host)
-      if port && port != URI.default_port(scheme), do: "#{host}:#{port}", else: host
-    else
-      _ -> nil
-    end
-  end
+  # `project`, asked on the server a reference it is on names (`on_host?/2`): that is the
+  # one the token is for, and one with an SSH remote does not say its web port.
+  defp on_server(%{kind: "github"} = project, host) when is_binary(host),
+    do: %{project | host: EnvTokens.host_key(host)}
+
+  defp on_server(project, _host), do: project
+
+  defp web_authority(project),
+    do: with(url when is_binary(url) <- Map.get(project, :remote_url), do: web_server(url))
+
+  defp bare(server), do: server |> String.split(":", parts: 2) |> hd()
 
   defp account(%{kind: "forgejo"} = project), do: Forgejo.signed_in(ctx(project, nil))
 
@@ -3075,7 +3125,7 @@ defmodule HalC2.PullRequests do
 
     cond do
       project && host in [nil, ""] -> project.kind
-      project && host |> String.split(":") |> hd() == project.host -> project.kind
+      project && bare(host) == bare(project.host) -> project.kind
       host not in [nil, ""] -> host_kind(host)
       true -> nil
     end

@@ -447,11 +447,8 @@ defmodule HalC2.WebSocketTerminalPropTest do
     away
   end
 
-  # The client's socket: the one connection to the endpoint.
-  defp socket do
-    {:ok, [pid]} = ThousandIsland.connection_pids(Process.get({__MODULE__, :web}))
-    pid
-  end
+  # The client's socket: the one WebSocket on the endpoint.
+  defp socket, do: WsClient.server_socket(Process.get({__MODULE__, :web}))
 
   def output(token), do: output_line(token <> "\r\n")
 

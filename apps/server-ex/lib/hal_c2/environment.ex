@@ -44,6 +44,9 @@ defmodule HalC2.Environment do
         # (`HalC2.PullRequests.Sync`, `HalC2.PullRequests.Discovery`), and settle on their own
         # (`HalC2.Orchestration.Settlement`). Stack actions are not served.
         "threadPullRequests" => true,
+        # A message can start a fresh session in its thread
+        # (`HalC2.Orchestration.Handoff.fresh_session/6`).
+        "threadFreshSessions" => true,
         # Stacks merge and rebase as a whole (`HalC2.PullRequests.GitHubStack`).
         "pullRequestStackActions" => true,
         "threadPullRequestLinking" => true,
@@ -87,7 +90,10 @@ defmodule HalC2.Environment do
         # Settings keep secret providers and read credentials from them
         # (`HalC2.SecretProviders`, `HalC2.SecretResolver`).
         "secretProviderSettings" => true,
-        "secretReferences" => true
+        "secretReferences" => true,
+        # Tokens of source control hosts are kept out of `settings.json`
+        # (`HalC2.SourceControl.HostTokens`).
+        "sourceControlHostTokens" => true
       }
     }
 
@@ -169,6 +175,11 @@ defmodule HalC2.Environment do
   # One provider's skills for the folder `cwd` (`HalC2.SkillScans`).
   defp scan_workspace(id, cwd) do
     cond do
+      # A client asks for this by itself as the thread is opened, and Pi and OpenCode
+      # run what the folder's configuration names.
+      HalC2.Projects.sandboxed_review?(cwd) ->
+        :ok
+
       HalC2.Acp.driver(id) == "cursor" ->
         case HalC2.Acp.CursorSkills.refresh_workspace(id, cwd) do
           :ok ->

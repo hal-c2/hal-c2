@@ -1289,7 +1289,7 @@ impl Palette {
     /// A path that is not absolute is under the folder of the project the
     /// window shows; without one there is nowhere for it to be.
     fn relative_without_project(&self, engine: &Engine) -> bool {
-        let query = self.query.trim();
+        let query = self.query.trim_start();
         self.mode == Mode::Browse
             && !query.is_empty()
             && !query.starts_with('/')
@@ -1317,14 +1317,13 @@ impl Palette {
             return String::new();
         }
         let verb = &self.browse_options.submit;
-        let query = self.query.trim();
+        let query = self.query.trim_start();
         let mut missing = false;
         if !self.folder_highlighted() && self.browse_query == query {
             missing = if query.ends_with('/') {
                 !self.error.is_empty()
             } else {
-                let leaf = name_of(query);
-                !self.browse_entries.iter().any(|f| text(f, "name") == leaf)
+                self.named_folder(query).is_none()
             };
         }
         if missing {
@@ -2321,7 +2320,7 @@ impl Palette {
     }
 
     fn search_folders(&mut self, engine: &Engine, generation: u64) {
-        let query = self.query.trim().to_owned();
+        let query = self.query.trim_start().to_owned();
         if query.is_empty() || self.browse_environment.is_empty() {
             self.entries.clear();
             self.browse_parent.clear();
@@ -2412,7 +2411,7 @@ impl Palette {
     /// The resolved path: a whole folder is the browsed parent; a named one
     /// is the folder of that name when it exists; anything else, as typed.
     fn browsed_path(&self) -> String {
-        let query = self.query.trim();
+        let query = self.query.trim_start();
         if query.is_empty() {
             return String::new();
         }
@@ -2427,11 +2426,16 @@ impl Palette {
                 self.browse_parent.clone()
             };
         }
-        let leaf = name_of(query);
-        self.browse_entries
-            .iter()
-            .find(|f| text(f, "name") == leaf)
+        self.named_folder(query)
             .map_or_else(|| query.to_owned(), |f| text(f, "fullPath").to_owned())
+    }
+
+    /// The listed folder `query` names: exactly, else without stray spaces
+    /// after it.
+    fn named_folder(&self, query: &str) -> Option<&Json> {
+        let leaf = name_of(query);
+        let named = |name: &str| self.browse_entries.iter().find(|f| text(f, "name") == name);
+        named(leaf).or_else(|| named(leaf.trim_end()))
     }
 
     // -- What PaletteModel shows ---------------------------------------------
