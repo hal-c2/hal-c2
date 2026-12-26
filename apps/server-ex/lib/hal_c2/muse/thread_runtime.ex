@@ -551,6 +551,16 @@ defmodule HalC2.Muse.ThreadRuntime do
     {:noreply, stop_wake(%{state | wakes: wakes}, wake)}
   end
 
+  # Muse went on with no turn of its own after its last child ended (`child_item/2`). A
+  # child that ended later has its own message; the end of a run reports by itself.
+  def handle_info({:child_ended, key}, state) do
+    if state.turn == nil and state.wakes == [] and
+         match?([%{key: ^key} | _], state.children.ended),
+       do: Orchestration.Delegation.work_ended(state.thread_id)
+
+    {:noreply, state}
+  end
+
   def handle_info(:flush, state),
     do: {:noreply, Durable.flushed(state, flush(%{state | flush_timer: nil}, :timer))}
 
@@ -603,7 +613,16 @@ defmodule HalC2.Muse.ThreadRuntime do
   # v7 keeps the subagents and workflows that outlive their turn. A workflow the running
   # turn shows as a tool call stays one (`item/2`).
   defp migrate(%{v: 6} = state) do
-    shown = for {id, %{sub: sub}} <- state[:subs] || %{}, do: {state.muse[id], sub}
+    # The prompt shown stays the child's: its latest item may no longer name it.
+    shown =
+      for {id, %{sub: sub} = entry} <- state[:subs] || %{} do
+        item = state.muse[id]
+
+        {if(entry[:prompt] in [nil, ""],
+           do: item,
+           else: Map.put(item, "objective", entry.prompt)
+         ), sub}
+      end
 
     children =
       Enum.reduce(shown, Children.new(), fn {item, sub}, children ->
@@ -1457,7 +1476,17 @@ defmodule HalC2.Muse.ThreadRuntime do
       if state.turn != nil and owns?(state, item["turnId"]),
         do: %{run: state.turn.ids.run, turn: item["turnId"] || state.native}
 
-    changed(state, Children.hear(state.children, item, owner))
+    {_, changes} = heard = Children.hear(state.children, item, owner)
+
+    # Between turns that may be the last thing a delegated task of this thread waited on.
+    # Muse often goes on with a turn of its own then, whose run answers, and gives no
+    # sign of it before: the caller is told once that has had the time to start.
+    for {:ended, key, _, _} <- changes, state.turn == nil and state.wakes == [] do
+      wait = Application.get_env(:hal_c2, :muse_follow_up_ms, 3_000)
+      Process.send_after(self(), {:child_ended, key}, wait)
+    end
+
+    changed(state, heard)
   end
 
   defp turn_over(state, turns, status),
@@ -1486,9 +1515,10 @@ defmodule HalC2.Muse.ThreadRuntime do
       else: state
   end
 
-  # Its turn item goes after the text before it.
+  # Its turn item goes after the text before it. No item of the turn's own shows it, so
+  # a retry the turn was in is told here that Muse went on.
   defp child_change({:started, key, task}, state) do
-    state = flush(state)
+    state = state |> went_on() |> flush()
     %{state | subs: Map.put(state.subs, key, NativeSubagent.start(state.turn.ids, key, task))}
   end
 
@@ -1895,8 +1925,9 @@ defmodule HalC2.Muse.ThreadRuntime do
   # A provider retry is one item per turn, running until the turn goes on or ends.
   defp retry(state, params) do
     native = "terminal-failure:#{state.turn.ids.provider_turn}"
-    # Muse counts the first request as an attempt, the entry only the retries.
-    attempt = max(1, params["attempt"] || 1)
+    # Muse counts the first request as an attempt, the entry only the retries. An older
+    # Muse named the attempt to come instead of the one that failed.
+    attempt = max(1, params["attempt"] || (params["nextAttempt"] || 2) - 1)
 
     fields = %{
       "title" => "Provider retry",

@@ -372,6 +372,45 @@ defmodule HalC2.MuseOwnTurnsTest do
       assert [_, _] = results(state(@parent))
     end
 
+    # Its run ended with the subagent still running, and nothing follows the subagent.
+    test "whose subagent ends after its run tells its caller", context do
+      HalC2.Test.Env.put_app(:muse_follow_up_ms, 0)
+      start_child(context, going_on())
+      send_message("m1", "start the tests")
+      await(&match?([%{"status" => "running"}], subagents(&1)))
+      await_runs(["completed"])
+      assert [] = results(state(@parent))
+
+      signal(context, "CONT")
+      state = await(@parent, &match?([_], results(&1)))
+      assert [%{"text" => text}] = results(state)
+      assert text =~ "Started."
+      assert [%{"id" => "task", "status" => "completed"}] = tasks(state)
+    end
+
+    test "whose subagent Muse goes on after answers with that turn alone", context do
+      # Longer than the test: only the turn of Muse's own reports.
+      HalC2.Test.Env.put_app(:muse_follow_up_ms, 600_000)
+      start_child(context, going_on())
+      send_message("m1", "start the tests")
+      await_runs(["completed"])
+      signal(context, "CONT")
+      await(&match?([%{"status" => "completed"}], subagents(&1)))
+      assert [] = results(state(@parent))
+
+      # The time for that turn to start runs out once it has.
+      heard("turn/started", %{"turnId" => "own-1"})
+      await_runs(["completed", "running"])
+      %{children: %{ended: [%{key: child}]}} = :sys.get_state(runtime())
+      send(runtime(), {:child_ended, child})
+      assert %{turn: %{}} = :sys.get_state(runtime())
+      assert [] = results(state(@parent))
+
+      heard("turn/completed", %{"turnId" => "own-1", "terminal" => "completed"})
+      state = await(@parent, &match?([_], results(&1)))
+      assert [%{"id" => "task", "status" => "completed"}] = tasks(state)
+    end
+
     test "is cancelled by its caller at a turn Muse started by itself", context do
       own = [%{"text" => "Reading the results."}, %{"waitInterrupt" => true}]
 
@@ -471,7 +510,12 @@ defmodule HalC2.MuseOwnTurnsTest do
       left = asked("approval-2", %{"agentId" => "sub-1"})
       heard("approval/requested", left)
       heard("approval/updated", %{left | "currentRequirementId" => "req-2"})
-      assert [_, %{"requirementId" => "req-1"} | _] = received(context, "approval/decide")
+
+      assert [
+               %{"approvalId" => "approval-1"},
+               %{"approvalId" => "approval-2", "requirementId" => "req-1"},
+               %{"approvalId" => "approval-2", "requirementId" => "req-2"}
+             ] = received(context, "approval/decide")
     end
 
     test "keeps running as a later turn stops, which takes its own requests", context do
@@ -500,14 +544,7 @@ defmodule HalC2.MuseOwnTurnsTest do
 
   # A thread whose first turn is over and left a subagent running, which answers on SIGCONT.
   defp left_running(context, mode \\ "full-access") do
-    answer = %{"as" => "look", "status" => "completed", "result" => %{"text" => "All 12 passed."}}
-
-    steps = [
-      %{"item" => Map.put(@started, "as", "look")},
-      %{"text" => "Started."},
-      %{"after" => [[%{"item" => answer}]]}
-    ]
-
+    steps = going_on()
     wait = %{"match" => "wait", "steps" => [%{"text" => "Waiting."}, %{"waitInterrupt" => true}]}
     start_thread(context, steps, %{"turns" => [wait]})
 
@@ -521,6 +558,17 @@ defmodule HalC2.MuseOwnTurnsTest do
     send_message("m1", "start the tests")
     state = await_runs(["completed"])
     assert [%{"status" => "running"}] = subagents(state)
+  end
+
+  # A turn that starts a subagent and is over before the subagent answers, on SIGCONT.
+  defp going_on do
+    answer = %{"as" => "look", "status" => "completed", "result" => %{"text" => "All 12 passed."}}
+
+    [
+      %{"item" => Map.put(@started, "as", "look")},
+      %{"text" => "Started."},
+      %{"after" => [[%{"item" => answer}]]}
+    ]
   end
 
   defp asked(id, origin) do

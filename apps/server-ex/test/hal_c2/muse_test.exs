@@ -220,9 +220,24 @@ defmodule HalC2.MuseTest do
     start_streams(dir)
     {:ok, state} = ThreadRuntime.code_change(6, v6(subagent_item(%{"revision" => 2})), nil)
     assert state.subs == %{}
-    {:noreply, _state} = item_event(state, "item/updated", %{"revision" => 3})
-    stream = HalC2.Streams.Server.state(HalC2.Streams.ensure("thread-1"))
-    assert [_] = StreamState.list(stream, "subagent")
+    shown = fn -> "thread-1" |> HalC2.Streams.state() |> StreamState.list("subagent") end
+    ended = shown.()
+
+    late = %{"revision" => 3, "status" => "inProgress", "result" => nil}
+    {:noreply, _state} = item_event(state, "item/updated", late)
+    assert [_] = ended
+    assert shown.() == ended
+  end
+
+  @tag :tmp_dir
+  test "a subagent a v6 runtime had running keeps the task it was given", %{tmp_dir: dir} do
+    start_streams(dir)
+    unnamed = %{"status" => "inProgress", "objective" => nil}
+    {:ok, state} = ThreadRuntime.code_change(6, v6(subagent_item(unnamed)), nil)
+    said = Map.merge(unnamed, %{"revision" => 2, "fallbackText" => "Reading"})
+    {:noreply, _state} = item_event(state, "item/updated", said)
+    stream = HalC2.Streams.state("thread-1")
+    assert [%{"prompt" => "Review the diff"}] = StreamState.list(stream, "subagent")
   end
 
   # The two together: a subagent migrated to `:tool` by the hot update, whose
@@ -429,6 +444,25 @@ defmodule HalC2.MuseTest do
 
       assert {%{"attempt" => 1, "maxAttempts" => 2}, %{"message" => "The stream broke off."}} =
                shown_retry()
+    end
+
+    test "an older Muse names the attempt to come of" do
+      retried(runtime_state(), "turn/retryScheduled", %{"nextAttempt" => 3, "maxAttempts" => 4})
+      assert {%{"attempt" => 2, "maxAttempts" => 3}, _} = shown_retry()
+    end
+
+    # Its window would otherwise stop the healthy turn when it closes.
+    test "is over once Muse starts a subagent or a workflow" do
+      for {kind, id} <- [{"subagent", "sa"}, {"workflow", "wf"}], reduce: runtime_state() do
+        state ->
+          state = retried(state, "turn/modelRetryScheduled", %{"attempt" => 1})
+          assert %{turn: %{retry_window: %{}}} = state
+          item = %{"itemId" => id, "kind" => kind, "status" => "inProgress"}
+          {:noreply, state} = item_event(state, "item/started", item)
+          refute Map.has_key?(state.turn, :retry_window)
+          assert %{"title" => "Provider recovered", "status" => "completed"} = List.last(errors())
+          state
+      end
     end
 
     test "of a turn that is not the run's is not the run's" do

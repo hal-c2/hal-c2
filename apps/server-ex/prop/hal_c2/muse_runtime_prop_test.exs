@@ -41,7 +41,8 @@ defmodule HalC2.MuseRuntimePropTest do
   goes or the user stops the idle thread; a turn that ends any other way ends its own.
   What Muse says of one is handed to the runtime as from `muse serve`, at any point: that
   it goes on, under its item's id or its session's, what it answered, an item said again,
-  and approvals, also of one that ended and said more than once. A request is open until
+  and approvals, also of one that ended and said more than once. One that ends between
+  turns, with none to follow, is reported to whoever waits on the thread. A request is open until
   the user answers or its subagent ends, and Muse gets one answer to it at most. Only a turn
   Muse reported that late usage for carries it; whether the report lands depends on the
   process living on to the next turn, so the model names where it may.
@@ -234,9 +235,13 @@ defmodule HalC2.MuseRuntimePropTest do
             create()
             :ok = HalC2.Streams.subscribe(@tid, self(), nil)
             Application.put_env(:hal_c2, :muse_interrupt_timeout_ms, 3_600_000)
+            Application.put_env(:hal_c2, :muse_follow_up_ms, 0)
+            Application.put_env(:hal_c2, :delegation_hook, {__MODULE__, :reported, [self()]})
             {history, state, result} = run_commands(__MODULE__, cmds)
             HalC2.Prop.stop_services()
             Application.delete_env(:hal_c2, :muse_interrupt_timeout_ms)
+            Application.delete_env(:hal_c2, :muse_follow_up_ms)
+            Application.delete_env(:hal_c2, :delegation_hook)
             Application.delete_env(:hal_c2, :wake_hook)
             Application.delete_env(:hal_c2, :wake_pause)
             HalC2.Test.Machines.refuse_changes(nil)
@@ -814,8 +819,53 @@ defmodule HalC2.MuseRuntimePropTest do
         _ -> {"item/updated", %{}}
       end
 
+    running = fn ->
+      for(s <- StreamState.list(current(), "subagent"), s["status"] == "running", do: s["id"])
+    end
+
+    before = running.()
+    idle? = active_runs() == []
+    forget_reports()
     heard(method, %{"item" => Map.merge(item, fields)})
-    reply({:ok, %{}}, [])
+    if(idle? and running.() != before, do: await_report(), else: :ok) |> reply_to_child()
+  end
+
+  defp reply_to_child(:ok), do: reply({:ok, %{}}, [])
+  defp reply_to_child(:unreported), do: reply({:error, :unreported}, [])
+
+  # Asked whether the thread's task is over (`Delegation.settle_if_quiet/1`).
+  def reported(test, :settling, @tid), do: Kernel.send(test, :reported)
+  def reported(_test, _stage, _id), do: :ok
+
+  defp await_report do
+    receive do
+      :reported -> :ok
+    after
+      @wait_ms -> :unreported
+    end
+  end
+
+  # Those of the runs that ended before, which report in tasks of their own.
+  defp forget_reports do
+    for task <- Task.Supervisor.children(HalC2.Streams.Tasks) do
+      ref = Process.monitor(task)
+
+      receive do
+        {:DOWN, ^ref, _, _, _} -> :ok
+      after
+        @wait_ms -> Process.demonitor(ref, [:flush])
+      end
+    end
+
+    drop_reports()
+  end
+
+  defp drop_reports do
+    receive do
+      :reported -> drop_reports()
+    after
+      0 -> :ok
+    end
   end
 
   def child_asks(msg, id) do
