@@ -317,6 +317,16 @@ Feature: Moving a thread and its agent to another machine
       Then the user is told Codex's session on "laptop" could not be read
       And a new agent session starts with the trimmed account of the conversation
 
+    # Its first file alone would bring back the turns the user took out.
+    @mc
+    Scenario: A session Codex split over several files when it was rewound stays behind, saying so
+      Given "Alpha" runs on an agent whose provider can carry its session
+      And Codex on "laptop" has rewound the session of "Alpha" into a second file
+      When "Alpha" moves to "desktop"
+      And the user sends a message in "Alpha"
+      Then the user is told Codex's session was rewound on "laptop"
+      And a new agent session starts with the trimmed account of the conversation
+
     @mc
     Scenario: An agent whose session cannot be carried gets the conversation handed over
       Given "Alpha" runs on an agent whose provider cannot carry its session
