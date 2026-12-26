@@ -3,7 +3,8 @@ defmodule HalC2.AcpSignInPropTest do
   What is remembered of registry agents' sign-ins (`HalC2.Acp.SignIn`), over three
   instances, two of one agent. An instance reads as signed in exactly when the last thing
   that happened to its record is a sign-in that began under the settings it has now.
-  Settings change and change back between a sign-in's start and its end; an instance is
+  Settings change and change back between a sign-in's start and its end, and which method
+  its threads sign in with changes nothing, as the agent keeps one login; an instance is
   pointed at another agent, removed and added again; an agent is found signed out, a
   sign-out takes the login of all who share it, a record is damaged, and the MC restarts.
 
@@ -19,8 +20,9 @@ defmodule HalC2.AcpSignInPropTest do
 
   @moduletag timeout: :infinity
   @ids ~w(one two three)
-  # An instance's settings: its agent, override, distribution and one variable.
-  @unset %{agent: "acme", command: nil, distribution: nil, variable: nil}
+  # An instance's settings: its agent, override, distribution, one variable and the method
+  # its threads sign in with.
+  @unset %{agent: "acme", command: nil, distribution: nil, variable: nil, method: nil}
 
   property "an instance is signed in only by a sign-in made with what it is set to",
     numtests: HalC2.Prop.numtests(100),
@@ -89,6 +91,7 @@ defmodule HalC2.AcpSignInPropTest do
       {:command, elements([nil, "/opt/acme"])},
       {:distribution, elements([nil, "binary"])},
       {:variable, elements([nil, "1", "2"])},
+      {:method, elements([nil, "key", "browser"])},
       {:agent, elements(["acme", "beta"])}
     ])
   end
@@ -112,7 +115,7 @@ defmodule HalC2.AcpSignInPropTest do
   end
 
   def next_state(state, _result, {:call, _, :begin, [id]}),
-    do: put_in(state.began[id], state.set[id])
+    do: put_in(state.began[id], made_with(state.set[id]))
 
   def next_state(state, _result, {:call, _, :finish, [id]}) do
     {began, state} = pop_in(state.began[id])
@@ -150,7 +153,10 @@ defmodule HalC2.AcpSignInPropTest do
   defp dropped(state, id),
     do: state |> forgotten([id]) |> Map.update!(:kept, &Map.delete(&1, id))
 
-  defp runs(state, id), do: {state.version, state.set[id]}
+  defp runs(state, id), do: {state.version, made_with(state.set[id])}
+
+  # What a sign-in is made with, of an instance's settings.
+  defp made_with(set), do: set && Map.delete(set, :method)
 
   defp kept(state, id) do
     runs = runs(state, id)
@@ -164,7 +170,8 @@ defmodule HalC2.AcpSignInPropTest do
   def postcondition(state, {:call, _, op, args} = call, {result, signed_in}) do
     next = next_state(state, nil, call)
 
-    signed_in == Map.new(@ids, &{&1, next.set[&1] != nil and next.made[&1] == next.set[&1]}) and
+    signed_in ==
+      Map.new(@ids, &{&1, next.set[&1] != nil and next.made[&1] == made_with(next.set[&1])}) and
       answered?(state, op, args, result)
   end
 
@@ -297,7 +304,8 @@ defmodule HalC2.AcpSignInPropTest do
           for {key, value} <- [
                 {"agentId", set.agent},
                 {"commandPath", set.command},
-                {"distribution", set.distribution}
+                {"distribution", set.distribution},
+                {"authMethodId", set.method}
               ],
               value != nil,
               into: %{},

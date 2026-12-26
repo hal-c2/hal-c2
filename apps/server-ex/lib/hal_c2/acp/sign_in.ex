@@ -9,9 +9,10 @@ defmodule HalC2.Acp.SignIn do
   The record holds that a sign-in was confirmed and a digest of what it was made with
   (`made_with/1`): the agent, the command that runs it, the instance's variables and the
   folders an agent may keep its login in. An instance those no longer describe is not
-  signed in; one set back to what it was is again. The digest is keyed, as a short
-  variable's plain hash could be guessed back. A record that is missing, damaged, or
-  another version's reads as not signed in.
+  signed in; one set back to what it was is again. The method its threads sign in with
+  has no part in it: the agent keeps one login, whichever method made it. The digest is
+  keyed, as a short variable's plain hash could be guessed back. A record that is missing,
+  damaged, or another version's reads as not signed in.
 
   `methods/2` keeps an agent's sign-in methods for as long as the MC runs, so opening
   sign-in again does not start the agent to ask the same version once more.
@@ -52,7 +53,7 @@ defmodule HalC2.Acp.SignIn do
     parts = {
       @purpose,
       id,
-      for(key <- ~w(agentId commandPath distribution authMethodId), do: set(config[key])),
+      for(key <- ~w(agentId commandPath distribution), do: set(config[key])),
       Enum.sort(env),
       for(name <- @folders, do: env[name] || System.get_env(name))
     }

@@ -114,6 +114,12 @@ defmodule HalC2.AcpSignInTest do
     assert SignIn.confirmed?("work")
   end
 
+  test "the method an instance's threads sign in with has no part in its sign-in" do
+    signed_in("work")
+    update("work", &put_in(&1, ["config", "authMethodId"], "acme-key"))
+    assert SignIn.confirmed?("work")
+  end
+
   test "a setting a client saves empty is one that is not set" do
     signed_in("work")
     update("work", &put_in(&1, ["config", "commandPath"], ""))
