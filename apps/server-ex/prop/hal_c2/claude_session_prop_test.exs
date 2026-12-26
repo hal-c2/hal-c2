@@ -461,6 +461,12 @@ defmodule HalC2.ClaudeSessionPropTest do
     end
   end
 
+  # A thread's first process is still starting when its run does.
+  test "steers sent at once wait for a thread's first process" do
+    parts = [{718, 1453, 250, 3331, 3382}, {2419, 304, 2526, 1043, 4290}]
+    walk([{:steered, [:n, "claude-haiku-4-5", false, parts, :quick]}])
+  end
+
   # The upgrade found on #1736, checked by the model on every run: a prompt an older
   # MC left unstarted may have been answered, however often it is adopted since.
   test "a prompt an older MC left keeps room for an answer" do
@@ -1235,13 +1241,22 @@ defmodule HalC2.ClaudeSessionPropTest do
   # `:quick`, all sent before Claude reads the first.
   def steered(n, model, fast, [first | steers], how) do
     runs = ended_runs()
-    traced = length(trace())
+    {session, native} = {session(), native(current(@tid))}
     dispatch(n, model, fast, "wait for me, " <> spending(first))
     %{"id" => id} = await(&Enum.find(started(&1), fn run -> run["id"] not in runs end), "no run")
 
-    # A process that resumes the session has reported its own turn before a steer.
-    if Enum.any?(Enum.drop(trace(), traced), &resumed(&1["argv"] || [])),
-      do: await(&usage(&1, %{"id" => id}), "the process's own turn went uncounted")
+    # The run starts before a new process has: a steer waits until that process has taken
+    # its prompt, in a new session, or until one that resumes the session has reported its
+    # own turn.
+    if session == nil or session() != session do
+      await(
+        &(usage(&1, %{"id" => id}) || if(native(&1) != native, do: native(&1))),
+        "Claude never took the prompt"
+      )
+
+      %{"argv" => argv} = Enum.find(Enum.reverse(trace()), & &1["argv"])
+      if resumed(argv), do: await(&usage(&1, %{"id" => id}), "its own turn went uncounted")
+    end
 
     # The last steer is answered at once, unless the turn ends another way.
     last = length(steers)
