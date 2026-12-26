@@ -33,10 +33,12 @@ defmodule HalC2.Test.TmpDir do
     :ok
   end
 
-  # A directory this run made itself: one already there, or a link to one, is never
-  # taken over. Under the user's runtime directory when it leaves room, else /tmp.
-  # Only this user's, as a run's scratch can hold copies of real data.
-  defp create! do
+  @doc """
+  A new directory this run made itself: one already there, or a link to one, is never
+  taken over. Under the user's runtime directory when it leaves room, else /tmp.
+  Only this user's, as a run's scratch can hold copies of real data.
+  """
+  def create! do
     name = "hal-c2-test-#{System.pid()}-#{System.unique_integer([:positive])}"
     runtime = System.get_env("XDG_RUNTIME_DIR", "")
     in_runtime = Path.join(runtime, name)

@@ -400,11 +400,35 @@ defmodule HalC2.ProviderUpdatesTest do
            } = HalC2.ProviderUpdates.advisory("claudeAgent", path, "2.1.0")
   end
 
+  # Upstream #14170: `claude update` said it worked and left the Claude a launcher starts.
+  test "a launcher where Claude's own installer puts a link is updated by hand",
+       %{tmp_dir: dir} do
+    launcher = Path.join(dir, "home/.local/bin/claude")
+    elsewhere = install(dir, "tools/claude/run", "other/.local/bin/claude")
+    File.mkdir_p!(Path.dirname(launcher))
+    File.write!(launcher, "#!/bin/sh\nexec /opt/claude-code/bin/claude \"$@\"\n")
+
+    for path <- [launcher, elsewhere] do
+      assert %{"canUpdate" => false, "updateCommand" => nil, "status" => "behind_latest"} =
+               HalC2.ProviderUpdates.advisory("claudeAgent", path, "2.1.0")
+    end
+
+    # A data folder of the user's choosing (XDG_DATA_HOME) is still the installer's own,
+    # and so is the program it puts there on Windows.
+    native = install(dir, "xdg/claude/versions/2.1.0", "xdg-home/.local/bin/claude")
+
+    for path <- [native, "C:\\Users\\me\\.local\\bin\\claude.exe"] do
+      assert %{"canUpdate" => true, "updateCommand" => command} =
+               HalC2.ProviderUpdates.advisory("claudeAgent", path, "2.1.0")
+
+      assert command =~ "update"
+    end
+  end
+
   test "a native Claude install is compared with its release channel, not npm",
        %{tmp_dir: dir} do
     # The channel is read from the instance's Claude settings; none here, so latest.
-    System.put_env("CLAUDE_CONFIG_DIR", Path.join(dir, "claude-config"))
-    on_exit(fn -> System.delete_env("CLAUDE_CONFIG_DIR") end)
+    HalC2.Test.Env.put_system("CLAUDE_CONFIG_DIR", Path.join(dir, "claude-config"))
     path = install(dir, ".local/share/claude/versions/2.1.0/claude", ".local/bin/claude")
 
     # npm is at 9.9.9 (setup), but the channel still offers the installed one.
