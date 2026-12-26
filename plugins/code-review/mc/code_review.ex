@@ -6602,9 +6602,11 @@ defmodule HalC2Plugins.CodeReview do
 
   # The facts of who stands behind the commit a run checked out, as the run began with
   # them (`checkout`) or as a look read them while it fetched; nil when neither is of
-  # that commit.
-  defp read_at(review, %{"reviewedSha" => sha} = checkout),
+  # that commit, or the claim names none.
+  defp read_at(review, %{"reviewedSha" => sha} = checkout) when is_binary(sha),
     do: Enum.find([review["trust"], checkout["trust"]], &(is_map(&1) and &1["headSha"] == sha))
+
+  defp read_at(_review, _checkout), do: nil
 
   defp with_reason(base, settings, host, actor) do
     case trusted_login_reason(settings, host, actor) do
