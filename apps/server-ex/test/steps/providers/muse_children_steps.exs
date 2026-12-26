@@ -415,7 +415,7 @@ defmodule HalC2.Steps.Providers.MuseChildren do
     context
   end
 
-  # --- the fake and what the thread shows ---
+  # --- the fake and what the thread shows, for `muse_endings_steps.exs` too ---
 
   # A thread whose turn went as `steps` and ended, with `cues` still to come.
   defp delegated(context, steps, cues) do
@@ -423,25 +423,25 @@ defmodule HalC2.Steps.Providers.MuseChildren do
   end
 
   # A thread at a turn of `steps`.
-  defp start(context, steps),
+  def start(context, steps),
     do: context |> thread() |> configure(steps, []) |> FakeAcp.send_message("work on it")
 
-  defp thread(context) do
+  def thread(context, config \\ %{}) do
     Mc.ensure(HalC2.Mcp)
 
     context
-    |> FakeAcp.install_muse(%{}, enabled: true)
+    |> FakeAcp.install_muse(config, enabled: true)
     |> FakeAcp.thread("Work", context[:mode] || "full-access")
   end
 
-  defp configure(context, steps, cues) do
+  def configure(context, steps, cues) do
     steps = if cues == [], do: steps, else: [%{"after" => cues} | steps]
     turn = %{"match" => "work on it", "steps" => steps ++ [%{"text" => "On it."}]}
     FakeAcp.configure(context, &Map.put(&1, "turns", [turn | &1["turns"]]))
   end
 
   # Sends `text` and waits for its run to complete.
-  defp turn(context, text) do
+  def turn(context, text) do
     count = length(StreamState.list(state(context), "run"))
     FakeAcp.send_message(context, text)
     FakeAcp.await_runs(context, count + 1)
@@ -449,16 +449,16 @@ defmodule HalC2.Steps.Providers.MuseChildren do
     context
   end
 
-  defp restart(context) do
+  def restart(context) do
     context = %{context | mc: Mc.restart(context.mc), clients: %{}}
     FakeAcp.services()
     context
   end
 
   # What the Muse that serves the thread waits for is over.
-  defp go_on(context), do: signal(context, "CONT")
+  def go_on(context), do: signal(context, "CONT")
 
-  defp signal(context, name) do
+  def signal(context, name) do
     cwd = World.project(context).root
 
     %{"pid" => pid} =
@@ -475,12 +475,12 @@ defmodule HalC2.Steps.Providers.MuseChildren do
   defp heard_all(context), do: turn(context, "anything else?")
 
   defp stream(thread_id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(thread_id))
-  defp state(context), do: stream(World.thread_id(context, context.thread))
+  def state(context), do: stream(World.thread_id(context, context.thread))
 
-  defp subagents(context),
+  def subagents(context),
     do: context |> state() |> StreamState.list("subagent") |> Enum.sort_by(& &1["startedAt"])
 
-  defp items(context, type),
+  def items(context, type),
     do: for(%{"type" => ^type} = item <- StreamState.list(state(context), "turn-item"), do: item)
 
   # The workflow's agents, as its own thread lists them.
@@ -500,18 +500,18 @@ defmodule HalC2.Steps.Providers.MuseChildren do
     |> Enum.map(&{&1["role"], &1["text"]})
   end
 
-  defp requests(context), do: StreamState.list(state(context), "runtime-request")
+  def requests(context), do: StreamState.list(state(context), "runtime-request")
   defp request(context, id), do: StreamState.fetch(state(context), "runtime-request", id)
-  defp received(context, method), do: for(m <- FakeAcp.received(context, method), do: m["params"])
-  defp tools(context), do: for(%{"tool" => tool} <- FakeAcp.log(context), do: tool)
+  def received(context, method), do: for(m <- FakeAcp.received(context, method), do: m["params"])
+  def tools(context), do: for(%{"tool" => tool} <- FakeAcp.log(context), do: tool)
 
-  defp await_subagent(context, fun) do
+  def await_subagent(context, fun) do
     World.await_stream(World.thread_id(context, context.thread), fn state ->
       state |> StreamState.list("subagent") |> Enum.find(fun)
     end)
   end
 
-  defp await_background(context, fun) do
+  def await_background(context, fun) do
     World.await_row(
       World.thread_id(context, context.thread),
       &fun.(&1["runningBackgroundTasks"])

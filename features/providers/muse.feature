@@ -124,7 +124,6 @@ Feature: Muse Code
 
   # Upstream #32154: Muse resumed a session whose history view was unavailable and still took the
   # turn, whose events never arrived, so the thread ran forever.
-  @backlog
   Scenario: A resumed Muse Code session whose history is unavailable is replaced by a fresh one
     Given a Muse Code thread with history
     And Muse Code resumes its session reporting that the session's history is unavailable
@@ -320,7 +319,6 @@ Feature: Muse Code
 
   # Signed in, Muse's own default lets an AI reviewer decide approvals, so the
   # mode names Muse's profile on every start and resume.
-  @backlog
   Scenario Outline: A signed-in Muse Code leaves supervised approvals to the user
     Given the user is signed in to Muse Code
     And a Muse Code thread in supervised <how>
@@ -510,7 +508,6 @@ Feature: Muse Code
     When Muse Code starts a turn on its own to report the workflow's result
     Then the report runs in the thread as a continuation and is not interrupted
 
-  @backlog
   Scenario: A Muse Code thread saved with a permission mode Muse lacks runs supervised
     Given a Muse Code thread saved with auto-accept edits
     When the user sends a message to it
@@ -524,7 +521,6 @@ Feature: Muse Code
     And a plain rate limit still fails the turn
 
   # Upstream #19195: a Muse host that died between turns stranded the thread.
-  @backlog
   Scenario: A Muse Code host that died between turns is started again
     Given a Muse Code thread finished a turn
     And its Muse Code host has since exited
@@ -542,14 +538,12 @@ Feature: Muse Code
 
   # Upstream #29910: the thread's error banner showed the failure unredacted and uncut, while the
   # timeline redacted it.
-  @backlog
   Scenario: A failed Muse Code turn shows the same redacted error in the banner as in the timeline
     Given a Muse Code turn fails with "Provider rejected this turn: api_key=abc123"
     Then the timeline and the thread's error banner both show "api_key=[REDACTED]"
     And a failure longer than 4,096 characters is cut the same way in both
 
   # Upstream #28454: a /compact Muse declined showed "Provider turn failed." and the next message failed too.
-  @backlog
   Scenario: A /compact Muse Code declines says why and leaves the thread usable
     Given Muse Code is running background work for the thread
     When the user sends "/compact" and Muse Code declines it as busy
@@ -558,7 +552,6 @@ Feature: Muse Code
     And the user's next message starts a turn
 
   # Upstream #33151: Muse's model retries showed nothing, then stayed pinned as warnings after it recovered.
-  @backlog
   Scenario Outline: A Muse Code model retry is shown like other providers' retries
     Given a Muse Code model request failed with HTTP 429 and Muse Code retries it
     When <ending>
@@ -566,7 +559,7 @@ Feature: Muse Code
 
     Examples:
       | ending                           | title                       |
-      | Muse Code is waiting to retry    | Retrying provider (2/9)     |
+      | Muse Code is waiting to retry    | Provider retry (2/9)        |
       | the model answers                | Provider recovered          |
       | the user stops the turn          | Provider retry stopped      |
   # Upstream #34927: when Muse's launcher exits nonzero with "installed binary is missing", the

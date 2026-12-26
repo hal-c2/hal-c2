@@ -3,7 +3,7 @@
 # `config.json` (read on every command, so a step can change it between turns) and
 # gets `log.jsonl`: one `start` line (argv, cwd, pid, selected environment), then
 # every message received (`recv`). Sessions are JSON files under FAKE_DIR/sessions:
-# `{"history": [user texts], "approvalMode", "modelId"}`.
+# `{"history": [user texts], "approvalMode", "modelId", "permissionProfile"}`.
 #
 # config.json:
 #   version   `muse --version` (default "1.4.7")
@@ -15,11 +15,17 @@
 #   refuseModels  model ids Muse will not run: session/start opens on fake/one instead,
 #             and session/setModel refuses them
 #   overloaded  {method: n}: the first n calls of method are refused as overloaded (-32001)
-#   turns     [{"match": substring, "steps": [...]}], first match wins
+#   turns     [{"match": substring, "steps": [...]}], first match wins (a conversation
+#             handed over with the message is not looked at)
 #   context   {"usedTokens", "windowTokens"}: every turn says so as it starts (session/contextUsage).
 #             Without it the MC keeps room for an answer it knows nothing of per turn, and
 #             leaves the session for a new one after a few
 #   refuseDecide  n: the first n answers to a child's request (`childAsk`) are refused
+#   refuseCompact  message: session/compact is refused with it
+#   noView    "session/start" or "session/resume": says the session's history is unavailable,
+#             and nothing is told of a turn in that session
+#   signedIn  Muse's own reviewer approves what the session would ask, unless its
+#             permissionProfile (session/start, session/resume) is ":ask-me"
 #   mismatch  "session/start", "session/resume" or "turn/start": answered under another id
 #
 # Turn steps: {"text": s}, {"shell": command} and {"edit": path} (asked first unless
@@ -38,7 +44,8 @@
 # turn/steer, which it takes in as a userMessage item echoing the steer's commandId and
 # answers with "steered: <text>"; with "queueSteers" a steer stays queued, never taken in,
 # and the wait goes on; SIGUSR1 ends the turn failed, "Something went wrong."), {"fail": error} (the turn ends
-# failed with that `error`, e.g. a quota refusal: {"message", "quota": {"limitKind", "resetsAtMs"}}). With "interruptFails" turn/interrupt
+# failed with that `error`, e.g. a quota refusal: {"message", "quota": {"limitKind", "resetsAtMs"}}),
+# {"retry": {"attempt", "maxAttempts", ...}} (turn/modelRetryScheduled). With "interruptFails" turn/interrupt
 # answers an error, with "interruptHangs" it is never answered, and with "interruptIgnored" it is
 # answered and the turn goes on. {"ownTurn": {"id", "steps": [...], "held"}} (a turn Muse starts
 # by itself once this one has completed, with no user text in the history, under an id of its own
@@ -91,6 +98,8 @@ def send(msg):
 
 
 def notify(method, params):
+    if state["unseen"] and state["unseen"] == params.get("sessionId"):
+        return
     send({"method": method, "params": params})
 
 
@@ -127,7 +136,7 @@ log({"start": {
 }})
 
 state = {"session": None, "turn": None, "late": [], "overloaded": {}, "waiting": [], "held": [],
-         "items": {}, "asks": {}, "after": [], "refused": 0}
+         "items": {}, "asks": {}, "after": [], "refused": 0, "unseen": None}
 # Held while a turn starts or ends, so its turn/completed is out before the next one starts.
 TURNS = threading.Lock()
 # What the running turn waits on, by its id: decisions, answers, interrupts and steers.
@@ -285,6 +294,20 @@ def interrupt(sid, turn):
             inbox[turn].put(("interrupt",))
 
 
+# Muse's own reviewer decides, not the user.
+def unviewed(method):
+    # What the reply to `method` says of a history it cannot show (`noView`, of every session
+    # or in the session's own file).
+    if config().get("noView") != method and not load_session(state["session"]).get("noView"):
+        return {}
+    state["unseen"] = state["session"]
+    return {"history": {"items": None, "noneReason": "projectionUnavailable"}}
+
+
+def reviewed(sid):
+    return bool(config().get("signedIn")) and load_session(sid).get("permissionProfile") != ":ask-me"
+
+
 def run_turn(sid, turn, text, steps):
     history = load_session(sid)["history"]
     if text is not None:
@@ -296,7 +319,8 @@ def run_turn(sid, turn, text, steps):
     if config().get("context"):
         notify("session/contextUsage", dict(config()["context"], sessionId=sid))
     if steps is None:
-        steps = next((t["steps"] for t in config().get("turns", []) if t["match"] in text), None)
+        asked = text.split("</conversation_history>")[-1]
+        steps = next((t["steps"] for t in config().get("turns", []) if t["match"] in asked), None)
     if steps is None:
         steps = [{"text": "Reply to %s after [%s]" % (text, " | ".join(history))}]
     terminal = "completed"
@@ -311,7 +335,7 @@ def run_turn(sid, turn, text, steps):
         if "text" in step:
             say(sid, turn, step["text"])
         elif "shell" in step:
-            allow = allows()
+            allow = allows() or reviewed(sid)
             approved = allow or ask(sid, turn, {"kind": "shell", "command": step["shell"]}, [
                 {"choiceId": "once", "decision": "approved", "scope": "once"},
                 {"choiceId": "session", "decision": "approvedForSession", "scope": "session"},
@@ -408,6 +432,10 @@ def run_turn(sid, turn, text, steps):
             notify("session/tokenUsage", {"sessionId": sid, "turnId": turn, "usage": step["usage"]})
         elif "ownTurn" in step:
             own.append(step["ownTurn"])
+        elif "retry" in step:
+            notify("turn/modelRetryScheduled", dict(
+                {"sessionId": sid, "turnId": turn, "nextAttempt": step["retry"]["attempt"] + 1,
+                 "retryDelayMs": 2000, "sourceRange": {"first": {"id": "event-1"}}}, **step["retry"]))
         elif "waitInterrupt" in step:
             event = wait(("interrupt", "steer", "fail", "go"))
             while event[0] == "steer" and event[3]:
@@ -487,14 +515,18 @@ def handle(msg):
         state["session"] = sid
         model = params.get("modelId")
         model = "fake/one" if not model or model in config().get("refuseModels", []) else model
-        save_session(sid, {"history": [], "approvalMode": params.get("approvalMode"), "modelId": model})
-        reply({"session": {"sessionId": answered(sid), "modelId": model}})
+        save_session(sid, {"history": [], "approvalMode": params.get("approvalMode"), "modelId": model,
+                           "permissionProfile": params.get("permissionProfile")})
+        reply(dict(unviewed(method), session={"sessionId": answered(sid), "modelId": model}))
     elif method == "session/resume":
         session = load_session(params["sessionId"])
         if session is None:
             return error(-32004, "session not found", {"kind": "sessionNotFound"})
         state["session"] = params["sessionId"]
-        reply({"session": {"sessionId": answered(params["sessionId"]), "modelId": session.get("modelId")}})
+        if params.get("permissionProfile"):
+            save_session(state["session"], dict(session, permissionProfile=params["permissionProfile"]))
+        reply(dict(unviewed(method), session={"sessionId": answered(params["sessionId"]),
+                                              "modelId": session.get("modelId")}))
     elif method == "session/setApprovalMode":
         session = load_session(sid)
         session["approvalMode"] = params["mode"]
@@ -556,6 +588,8 @@ def handle(msg):
     elif method == "userInput/answer":
         reply({})
         put(("answer", params))
+    elif method == "session/compact" and config().get("refuseCompact"):
+        error(-32013, config()["refuseCompact"], {"kind": "sessionBusy"})
     elif method == "session/compact":
         reply({"status": "accepted"})
         compact(sid, params["commandId"])

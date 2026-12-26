@@ -12,10 +12,12 @@ defmodule HalC2.MuseRuntimePropTest do
   a stop then quotes back to the user (hal-c2#3340), as does Muse failing the turn or
   `muse serve` exiting under it (hal-c2#3469); have Muse fail the waiting turn; approve or
   decline the command;
-  answer the question; switch the running turn's access, which on full access answers its
+  answer the question; have Muse retry a waiting turn's model request, which the timeline
+  says until the turn ends; switch the running turn's access, which on full access answers its
   open command prompt; interrupt the
   turn; crash the runtime mid-turn; have `muse serve` exit under it, idle or mid-turn;
-  release the idle thread's session as IdleSessions does; trust or distrust the
+  release the idle thread's session as IdleSessions does; have Muse lose the history of
+  the released session, whose next turn runs in a new one; trust or distrust the
   idle thread's project, which the next turn's `muse serve` starts under (with or
   without `--trust-workspace`) while the session goes on; send a message whose turn
   Muse reports its context usage for only as the next turn starts; have the store
@@ -270,7 +272,8 @@ defmodule HalC2.MuseRuntimePropTest do
   # said: [{id, msg}] the approvals that host's subagents asked for; asks: those open;
   # decided: [{id, choice}] the answers Muse got to them, ever;
   # late: the messages whose turns Muse reports usage for as the next turn starts;
-  # the turn's held: the steers Muse accepted and keeps queued, never taken in;
+  # the turn's held: the steers Muse accepted and keeps queued, never taken in; retried:
+  # whether Muse said it retries the turn's model request;
   # notices: [{msg, texts}] the steers each stopped or failed run quoted as never read;
   # trusted: the project's workspace trust; host_trusted: the trust the `muse serve`
   # the last turn ran on started under (nil before any turn).
@@ -328,6 +331,7 @@ defmodule HalC2.MuseRuntimePropTest do
       {1, {:call, __MODULE__, :release, []}},
       {1, {:call, __MODULE__, :set_trust, [boolean()]}},
       {1, {:call, __MODULE__, :host_exit, []}}
+      | if(state.history == [], do: [], else: [{2, {:call, __MODULE__, :lose_history, []}}])
     ]
 
     busy =
@@ -345,6 +349,7 @@ defmodule HalC2.MuseRuntimePropTest do
 
             [
               {3, {:call, __MODULE__, :steer, [msg]}},
+              {3, {:call, __MODULE__, :retry, []}},
               # A failure with steers Muse keeps queued must quote them, so a turn is
               # often given one and then often fails.
               {if(held == [], do: 6, else: 2), {:call, __MODULE__, :queue_steer, [msg]}},
@@ -427,8 +432,12 @@ defmodule HalC2.MuseRuntimePropTest do
       (turn == nil or turn.kind in [:wait, :delegate, :hold, :finish, :shell]) and
         ends? == (match?(%{kind: :shell}, turn) and mode == "full-access")
 
-  def precondition(%{turn: turn}, {:call, _, fun, _}) when fun in [:steer, :queue_steer, :fail],
-    do: match?(%{kind: k} when k in [:wait, :delegate, :hold, :finish], turn)
+  def precondition(state, {:call, _, :lose_history, _}),
+    do: state.turn == nil and state.history != []
+
+  def precondition(%{turn: turn}, {:call, _, fun, _})
+      when fun in [:steer, :queue_steer, :fail, :retry],
+      do: match?(%{kind: k} when k in [:wait, :delegate, :hold, :finish], turn)
 
   def precondition(%{turn: turn}, {:call, _, :approve, [last?]}),
     do:
@@ -582,7 +591,14 @@ defmodule HalC2.MuseRuntimePropTest do
   def next_state(state, _result, {:call, _, :crash, _}),
     do: state |> end_turn("failed") |> lose("interrupted")
 
+  def next_state(state, _result, {:call, _, :retry, _}),
+    do: %{state | turn: Map.put(state.turn, :retried, true)}
+
   def next_state(state, _result, {:call, _, :release, _}), do: lose(state, "interrupted")
+
+  def next_state(state, _result, {:call, _, :lose_history, _}),
+    do: lose(%{state | history: []}, "interrupted")
+
   def next_state(state, _result, {:call, _, :stop_idle, _}), do: lose(state, "cancelled")
 
   def next_state(state, _result, {:call, _, :set_trust, [trusted]}),
@@ -700,7 +716,8 @@ defmodule HalC2.MuseRuntimePropTest do
       limited: model.quota,
       host_trusted: model.host_trusted,
       notices: model.notices,
-      died: model.died
+      died: model.died,
+      retrying: for(%{msg: msg, retried: true} <- [model.turn], do: msg)
     }
 
     reply == :ok and projection == expected and counted -- model.late == []
@@ -1043,6 +1060,22 @@ defmodule HalC2.MuseRuntimePropTest do
     reply({:ok, %{}}, ending)
   end
 
+  # Muse is about to send the turn's request to its model again.
+  def retry do
+    [{runtime, _}] = Registry.lookup(HalC2.Muse.Registry, @tid)
+    count = Process.get(:retries, 0) + 1
+    Process.put(:retries, count)
+
+    heard("turn/modelRetryScheduled", %{
+      "turnId" => :sys.get_state(runtime).native,
+      "attempt" => count,
+      "maxAttempts" => 10,
+      "httpStatus" => 529
+    })
+
+    reply({:ok, %{}}, [])
+  end
+
   # The store refuses the turn's next write, a todo list Muse sends, and Muse answers
   # the stop the runtime sends for it but goes on with the turn. Returns once the
   # runtime drives the turn dry and the store takes writes again; Muse refuses the
@@ -1167,6 +1200,18 @@ defmodule HalC2.MuseRuntimePropTest do
       :busy ->
         reply({:error, :busy}, [])
     end
+  end
+
+  # The session has a history Muse will not show the host that resumes it.
+  def lose_history do
+    reply = release()
+
+    for path <- Path.wildcard(Path.join([Process.get(:fake_dir), "sessions", "*.json"])) do
+      session = path |> File.read!() |> JSON.decode!()
+      File.write!(path, JSON.encode!(Map.put(session, "noView", true)))
+    end
+
+    reply
   end
 
   # --- the real side ----------------------------------------------------------------
@@ -1317,6 +1362,15 @@ defmodule HalC2.MuseRuntimePropTest do
       died:
         for(
           {msg, %{"failure" => "Muse Code was terminated by SIGKILL. " <> _}} <- runs,
+          do: msg
+        ),
+      # The runs whose entry reads that Muse is retrying.
+      retrying:
+        for(
+          {msg, run} <- runs,
+          %{"type" => "error", "status" => "running"} = item <-
+            StreamState.list(state, "turn-item"),
+          item["runId"] == run["id"],
           do: msg
         ),
       # What each run's notice of steers Muse never read quotes.

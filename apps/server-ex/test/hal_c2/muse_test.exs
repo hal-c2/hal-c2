@@ -82,6 +82,11 @@ defmodule HalC2.MuseTest do
   test "full access allows all; everything else prompts" do
     assert Muse.approval_mode("full-access") == "allowAll"
     assert Muse.approval_mode("approval-required") == "promptUnmatched"
+    assert Muse.permission_profile("full-access") == ":unrestricted"
+
+    # Never Muse's own reviewer.
+    for mode <- ~w(approval-required auto-accept-edits),
+        do: assert(Muse.permission_profile(mode) == ":ask-me")
   end
 
   test "the host never inherits META_API_KEY and never updates itself" do
@@ -389,6 +394,66 @@ defmodule HalC2.MuseTest do
     assert [%{"title" => "Muse Code never read your steer", "message" => message}] = notices
     assert message =~ ~s("use the staging database")
     refute message =~ "read this one"
+  end
+
+  describe "a retry" do
+    @describetag :tmp_dir
+
+    setup %{tmp_dir: dir}, do: start_streams(dir) && :ok
+
+    # Muse counts the first request as an attempt too.
+    test "of a request to the model counts the retries, and says what failed" do
+      failed = %{"attempt" => 2, "maxAttempts" => 10, "retryDelayMs" => 1500.4}
+      by_status = Map.merge(failed, %{"httpStatus" => 529, "errorKind" => "overloaded"})
+      state = retried(runtime_state(), "turn/modelRetryScheduled", by_status)
+
+      assert {%{"attempt" => 2, "maxAttempts" => 9, "retryDelayMs" => 1500},
+              %{"message" => "Model request failed (HTTP 529).", "code" => "overloaded"}} =
+               shown_retry()
+
+      by_kind = Map.merge(failed, %{"attempt" => 3, "errorKind" => "network"})
+      state = retried(state, "turn/modelRetryScheduled", by_kind)
+
+      assert {%{"attempt" => 3}, %{"message" => "Model request failed (network)."}} =
+               shown_retry()
+
+      retried(state, "turn/modelRetryScheduled", %{"attempt" => 4})
+
+      assert {%{"attempt" => 4, "maxAttempts" => 4}, %{"message" => "Model request failed."}} =
+               shown_retry()
+    end
+
+    test "of the turn says why" do
+      params = %{"attempt" => 1, "maxAttempts" => 3, "reason" => "The stream broke off."}
+      retried(runtime_state(), "turn/retryScheduled", params)
+
+      assert {%{"attempt" => 1, "maxAttempts" => 2}, %{"message" => "The stream broke off."}} =
+               shown_retry()
+    end
+
+    test "of a turn that is not the run's is not the run's" do
+      params = %{"turnId" => "turn-0", "attempt" => 1, "maxAttempts" => 3}
+      {:noreply, _} = notify(runtime_state(), "turn/modelRetryScheduled", params)
+      assert errors() == []
+    end
+
+    defp retried(state, method, params) do
+      {:noreply, state} = notify(state, method, Map.put(params, "turnId", "turn-1"))
+      state
+    end
+
+    defp shown_retry do
+      assert [%{"title" => "Provider retry", "status" => "running"} = item] = errors()
+      {item["retry"], item["failure"]}
+    end
+
+    defp errors do
+      "thread-1"
+      |> HalC2.Streams.ensure()
+      |> HalC2.Streams.Server.state()
+      |> StreamState.list("turn-item")
+      |> Enum.filter(&(&1["type"] == "error"))
+    end
   end
 
   # hal-c2#1684: a turn Muse starts by itself becomes a run of its own only when no run

@@ -50,6 +50,8 @@ defmodule HalC2.Muse.ThreadRuntime do
   # Muse's own bookkeeping, not part of the conversation shown.
   @skipped_items ~w(userMessage reminderChild)
   @child_kinds Children.kinds()
+  # Why a session/resume came without the session's history: Muse can stream none of it.
+  @no_view "projectionUnavailable"
   # Approvals already answered, kept to know a repeat of one by.
   @answered_kept 128
   # Muse caps a question's free-text answer.
@@ -886,9 +888,22 @@ defmodule HalC2.Muse.ThreadRuntime do
        do: set_mode(state, turn)
 
   defp open_session(state, %{native_thread_id: id} = turn) when is_binary(id) do
-    params = Map.merge(%{"sessionId" => id, "excludeItems" => true}, config(state, turn))
+    # A session keeps the approver it last had, Muse's own reviewer say.
+    params =
+      Map.merge(
+        %{
+          "sessionId" => id,
+          "excludeItems" => true,
+          "permissionProfile" => Muse.permission_profile(turn.runtime_mode)
+        },
+        config(state, turn)
+      )
 
     case command(state, "session/resume", params) do
+      # Muse has the session and cannot say what goes on in it: its turns would never end.
+      {:ok, %{"session" => %{"sessionId" => ^id}, "history" => %{"noneReason" => @no_view}}} ->
+        replace_session(state, turn)
+
       {:ok, %{"session" => %{"sessionId" => ^id} = session}} ->
         set_mode(%{state | session: id, model: session["modelId"]}, turn)
 
@@ -897,8 +912,7 @@ defmodule HalC2.Muse.ThreadRuntime do
         {:error, "Muse resumed another session", close_host(state)}
 
       {:error, %{"data" => %{"kind" => kind}}} when kind in ["sessionNotFound", "notFound"] ->
-        with {:ok, state} <- start_session(state, turn),
-             do: {:ok, Map.put(state, :fresh_start, true)}
+        replace_session(state, turn)
 
       {:error, reason} ->
         {:error, reason, state}
@@ -906,6 +920,12 @@ defmodule HalC2.Muse.ThreadRuntime do
   end
 
   defp open_session(state, turn), do: start_session(state, turn)
+
+  # The thread's session is lost: a new one is handed the thread.
+  defp replace_session(state, turn) do
+    with {:ok, state} <- start_session(state, turn),
+         do: {:ok, Map.put(state, :fresh_start, true)}
+  end
 
   # A turn that started afresh (`Handoff.fresh_start/2`) but never reached Muse leaves
   # the new session as empty as it found it: the next turn hands it the thread.
@@ -930,13 +950,18 @@ defmodule HalC2.Muse.ThreadRuntime do
           "sessionId" => id,
           "workspaceRoot" => turn.cwd,
           "providerId" => "meta",
-          "approvalMode" => Muse.approval_mode(turn.runtime_mode)
+          "approvalMode" => Muse.approval_mode(turn.runtime_mode),
+          "permissionProfile" => Muse.permission_profile(turn.runtime_mode)
         },
         config(state, turn)
       )
       |> then(&if(model?(turn.model), do: Map.put(&1, "modelId", turn.model), else: &1))
 
     case command(%{state | session: id}, "session/start", params) do
+      {:ok, %{"session" => %{"sessionId" => ^id}, "history" => %{"noneReason" => @no_view}}} ->
+        {:error, "Muse Code cannot show what goes on in the session it started",
+         close_host(state)}
+
       {:ok, %{"session" => %{"sessionId" => ^id} = session}} ->
         {:ok, %{state | session: id, model: session["modelId"]}}
 
@@ -1083,7 +1108,7 @@ defmodule HalC2.Muse.ThreadRuntime do
         end_turn(%{state | compact: false}, "failed", r["reason"] || "Nothing to compact.")
 
       {:ok, other} ->
-        failure = "Muse could not compact: #{inspect(other)}"
+        failure = other["reason"] || "Muse could not compact (#{inspect(other["status"])})."
         end_turn(%{state | compact: false}, "failed", failure)
 
       {:error, reason} ->
@@ -1333,7 +1358,9 @@ defmodule HalC2.Muse.ThreadRuntime do
     state |> flush() |> write_todo("todos:#{state.turn.ids.run}", steps)
   end
 
-  defp notification("turn/retryScheduled", params, state) do
+  # Muse retries a request to its model, or the turn.
+  defp notification(method, params, state)
+       when method in ["turn/modelRetryScheduled", "turn/retryScheduled"] do
     if owns?(state, params["turnId"]), do: retry(state, params), else: state
   end
 
@@ -1868,19 +1895,20 @@ defmodule HalC2.Muse.ThreadRuntime do
   # A provider retry is one item per turn, running until the turn goes on or ends.
   defp retry(state, params) do
     native = "terminal-failure:#{state.turn.ids.provider_turn}"
-    attempt = max(1, params["nextAttempt"] || 1)
+    # Muse counts the first request as an attempt, the entry only the retries.
+    attempt = max(1, params["attempt"] || 1)
 
     fields = %{
       "title" => "Provider retry",
       "failure" => %{
         "class" => "provider_error",
-        "message" => params["reason"] || "Muse is retrying the request.",
-        "code" => nil,
+        "message" => params["reason"] || retried(params),
+        "code" => params["errorKind"],
         "retryable" => true
       },
       "retry" => %{
         "attempt" => attempt,
-        "maxAttempts" => max(attempt, params["maxAttempts"] || attempt),
+        "maxAttempts" => max(attempt, (params["maxAttempts"] || 1) - 1),
         "retryDelayMs" => max(0, round(params["retryDelayMs"] || 0))
       }
     }
@@ -1888,6 +1916,12 @@ defmodule HalC2.Muse.ThreadRuntime do
     state = state |> flush() |> ensure_item(native, :error, fields)
     state |> update_item(native, Map.put(fields, "status", "running")) |> retrying(native)
   end
+
+  defp retried(%{"httpStatus" => status}) when is_integer(status),
+    do: "Model request failed (HTTP #{status})."
+
+  defp retried(%{"errorKind" => kind}) when is_binary(kind), do: "Model request failed (#{kind})."
+  defp retried(_params), do: "Model request failed."
 
   # --- approvals and questions -------------------------------------------------------
 
