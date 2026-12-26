@@ -1189,8 +1189,20 @@ terminal/io.feature: The user types into a terminal from the phone
 terminal/reconnect.feature: The phone reattaches to a terminal after losing its connection
 terminal/sessions.feature: The user opens a thread's terminal on the phone
 terminal/tabs.feature: The user switches between a thread's terminals on the phone
+threads/archive-delete.feature: A worktree that cannot be removed is reported
 threads/archive-delete.feature: An open archive follows changes from another device
+threads/archive-delete.feature: An unarchived thread leaves the archived threads at once
+threads/archive-delete.feature: Archiving and unarchiving from the desktop and phone
+threads/archive-delete.feature: Archiving asks first when the user wants confirmation
+threads/archive-delete.feature: Archiving the open thread opens a new thread in its project
+threads/archive-delete.feature: Archiving waits for delegated work
+threads/archive-delete.feature: Archiving waits for the agent on the desktop and phone
 threads/archive-delete.feature: Deleting an archived thread elsewhere removes it from the open archive
+threads/archive-delete.feature: Deleting from the desktop and phone asks when the user wants confirmation
+threads/archive-delete.feature: Deleting the last thread in a worktree offers to remove the worktree
+threads/archive-delete.feature: Deleting the open thread opens the latest thread left in its project
+threads/archive-delete.feature: Deleting the open thread opens the next thread in the project
+threads/archive-delete.feature: The worktree is removed without asking when the user chose automatic cleanup
 threads/creating.feature: A failed thread creation is reported
 threads/creating.feature: A new thread cannot be created while the environment is offline
 threads/creating.feature: A new thread from another thread takes that thread's model and mode
@@ -1200,6 +1212,22 @@ threads/creating.feature: A new thread uses the project default model when the p
 threads/creating.feature: A thread whose start fails gets its prompt back without touching a newer draft
 threads/creating.feature: Starting a thread from another thread's branch
 threads/limited-threads.feature: A stopped limited thread's scheduled resume can be cancelled
+threads/menu-and-selection.feature: A failed copy is reported
+threads/menu-and-selection.feature: Copying a path that is missing explains why
+threads/menu-and-selection.feature: Copying details of a thread confirms what was copied [branch, "chore/logs", Branch copied]
+threads/menu-and-selection.feature: Copying details of a thread confirms what was copied [path, the thread's workspace path, Path copied]
+threads/menu-and-selection.feature: Copying details of a thread confirms what was copied [thread id, the id of "Tidy logs", Thread ID copied]
+threads/menu-and-selection.feature: Filtering the list from a thread's project
+threads/menu-and-selection.feature: The thread menu offers its actions in a fixed order
+threads/pinning-and-order.feature: Activity does not reorder threads
+threads/pinning-and-order.feature: Pinning a thread
+threads/pinning-and-order.feature: Pinning and snoozing keep an active thread's position for later
+threads/pinning-and-order.feature: Undoing a thread change [archived]
+threads/pinning-and-order.feature: Undoing a thread change [settled]
+threads/pinning-and-order.feature: Undoing a thread change [snoozed]
+threads/pinning-and-order.feature: Undoing a thread change [unpinned]
+threads/pinning-and-order.feature: Unpinning a thread
+threads/pinning-and-order.feature: Unpinning asks first when the user wants confirmation
 threads/settle.feature: A thread whose pull request merges leaves the phone's active list on its own
 threads/settle.feature: A thread's auto-settle can be turned off and back on
 threads/settle.feature: An offline environment keeps its auto-settle rules
@@ -1211,17 +1239,55 @@ threads/settle.feature: Settling a pinned thread removes the pin
 threads/settle.feature: Settling a snoozed thread ends the snooze
 threads/settle.feature: Settling a thread with auto-settle off still works
 threads/settle.feature: Settling dismisses questions the agent is waiting on
+threads/sidebar-list.feature: A settled thread's age counts from when it settled
+threads/sidebar-list.feature: A thread row's time keeps clear of a long title at large text
+threads/sidebar-list.feature: A thread's status has a spoken name
 threads/sidebar-list.feature: Settled threads a plugin started stay out of the settled section
+threads/sidebar-list.feature: Settled threads are listed by when they settled
+threads/sidebar-list.feature: The list catches up after a reconnect
+threads/sidebar-list.feature: The list starts over when its MC restarted
 threads/sidebar-list.feature: The user can list settled plugin threads in the settled section
+threads/sidebar-list.feature: Threads on an offline environment are still listed
+threads/sidebar-list.feature: Threads started by other agents are not listed
 threads/sidebar-list.feature: Very long settled shelves are shown a page at a time
+threads/snooze.feature: A custom snooze time must be in the future and exist [Tuesday 09:00]
+threads/snooze.feature: A custom snooze time must be in the future and exist [a time skipped by a daylight saving change]
+threads/snooze.feature: A custom snooze time must be in the future and exist [an unreadable date]
+threads/snooze.feature: A failed snooze is reported
+threads/snooze.feature: A snoozed thread wakes early only when it needs the user [a run that started after the snooze fails]
+threads/snooze.feature: A snoozed thread wakes early only when it needs the user [the agent asks for an approval]
+threads/snooze.feature: A snoozed thread wakes early only when it needs the user [the agent asks the user a question]
+threads/snooze.feature: A thread that is waiting on the user cannot be snoozed [has a turn queued that has not started]
+threads/snooze.feature: A thread that is waiting on the user cannot be snoozed [is waiting for an answer to a question]
+threads/snooze.feature: A thread that is waiting on the user cannot be snoozed [is waiting for an approval]
+threads/snooze.feature: A thread with a running agent can be snoozed
 threads/snooze.feature: No more than eight snooze options can be added
+threads/snooze.feature: On Sunday "next week" and "tomorrow" are the same choice
+threads/snooze.feature: Opening a woken thread clears its woke marker
 threads/snooze.feature: Snooze options are named for when they wake [Sunday 10:00, Monday at 18:00, the choice reads "Tomorrow"]
 threads/snooze.feature: Snooze options are named for when they wake [Wednesday 10:00, In 8 hours, only one choice wakes the thread at 18:00]
 threads/snooze.feature: Snooze options are named for when they wake [Wednesday 19:00, Today at 18:00, the choice is not offered]
+threads/snooze.feature: Snoozing the open thread moves on to the next thread
+threads/snooze.feature: Snoozing until a custom time [2 days, 48 hours after confirming]
+threads/snooze.feature: Snoozing until a custom time [45 minutes, Wednesday at 10:45]
+threads/snooze.feature: Snoozing until a custom time [date of Friday 08:30, Friday at 08:30 local time]
+threads/snooze.feature: Snoozing with a preset [for 1 hour, Wednesday at 11:00]
+threads/snooze.feature: Snoozing with a preset [for 3 hours, Wednesday at 13:00]
+threads/snooze.feature: Snoozing with a preset [next week, Monday at 09:00]
+threads/snooze.feature: Snoozing with a preset [this evening, Wednesday at 18:00]
+threads/snooze.feature: Snoozing with a preset [tomorrow, Thursday at 09:00]
 threads/snooze.feature: The last snooze option cannot be removed
 threads/snooze.feature: The user chooses their own snooze options
+threads/titles.feature: A rename that the environment rejects keeps the old title
+threads/titles.feature: A thread title cannot be empty
+threads/titles.feature: Renaming a thread from the desktop and phone
+threads/titles.feature: The title cannot be regenerated on an environment that needs an update
+threads/titles.feature: The title cannot be regenerated twice at once
 threads/unread-and-status.feature: A question the agent does not wait on still shows the thread waiting for an answer
 threads/unread-and-status.feature: A turn waiting only on another thread reads Waiting
+threads/unread-and-status.feature: A working thread shows how long it has been working
+threads/unread-and-status.feature: Marking a thread unread from its menu
+threads/unread-and-status.feature: The most urgent state wins
 timeline/approvals-and-questions.feature: A provider's warning is shown with the option it applies to
 timeline/approvals-and-questions.feature: A question stays answerable after its turn ends
 timeline/approvals-and-questions.feature: A question with nothing the user could answer is not shown

@@ -76,7 +76,11 @@ Loader {
         Shell.dispatch("settings.back");
         event.accepted = true;
     }
-    onLoaded: item.radius = Qt.binding(() => host.radius)
+    onLoaded: {
+        item.radius = Qt.binding(() => host.radius);
+        if (brick === "ArchivedThreads")
+            item.touch = Qt.binding(() => host.touch);
+    }
 
     Component { id: generalSettings; GeneralSettings {} }
     Component { id: snoozeOptionsSettings; SnoozeOptionsSettings {} }
@@ -100,6 +104,6 @@ Loader {
     Component { id: notificationsSettings; NotificationsSettings {} }
     Component { id: pairingSettings; PairingSettings {} }
     Component { id: maintenanceSettings; MaintenanceSettings {} }
-    Component { id: archivedThreads; ArchivedThreads { touch: host.touch } }
+    Component { id: archivedThreads; ArchivedThreads {} }
     Component { id: clusterSettings; ClusterSettings {} }
 }
