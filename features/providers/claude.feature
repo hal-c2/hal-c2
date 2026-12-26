@@ -316,7 +316,6 @@ Feature: Claude
 
   # Upstream #30511: Claude behind a gateway listed the gateway's models in Claude Code, but the
   # picker offered only the manifest's, and the probe stopped Claude before it saved the gateway's list.
-  @backlog
   Scenario: Claude behind a gateway offers the gateway's models
     Given Claude Code runs through a gateway with model discovery on, set in Claude's settings
     And Claude Code has never fetched the gateway's models

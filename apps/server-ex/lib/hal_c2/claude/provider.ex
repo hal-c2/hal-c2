@@ -41,6 +41,22 @@ defmodule HalC2.Claude.Provider do
                       CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD CLAUDE_CODE_USE_FOUNDRY
                       CLAUDE_CODE_USE_MANTLE
                     )
+  # Gateway model discovery, by Claude Code's gateway protocol reference
+  # (code.claude.com/docs/en/llm-gateway-protocol#model-discovery): off unless enabled,
+  # and not run with another provider selected.
+  @other_provider_keys ~w(
+    CLAUDE_CODE_USE_ANTHROPIC_AWS CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD
+    CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_MANTLE
+    CLAUDE_CODE_USE_VERTEX
+  )
+  @discovery_keys @other_provider_keys ++
+                    ~w(
+                      ANTHROPIC_BASE_URL CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY
+                      CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS
+                    )
+  @discovery_ms 3_000
+  # However long the user lets a gateway take, a check's process does not outlive this.
+  @max_discovery_ms 30_000
   @last_known "Claude's last status check failed. Its account and commands are the last ones known."
   # How long an `initialize` read (account, commands, models) stands before the
   # next check reads it again; a refresh by hand always reads afresh.
@@ -55,6 +71,9 @@ defmodule HalC2.Claude.Provider do
     "xhigh" => "Extra High",
     "max" => "Max"
   }
+
+  # Sent to Claude Code as no effort at all, so it picks (upstream #30511).
+  @no_effort %{"id" => "default", "label" => "Default", "isDefault" => true}
 
   # The names Claude Code expands to models of its own, and the variable that says what
   # each one runs (upstream #34938).
@@ -298,12 +317,13 @@ defmodule HalC2.Claude.Provider do
   Only the keys that decide how Claude authenticates are read.
   """
   @spec effective_env(String.t()) :: %{optional(String.t()) => String.t()}
-  def effective_env(instance \\ "claudeAgent") do
-    system = Map.take(System.get_env(), @auth_env_keys)
+  def effective_env(instance \\ "claudeAgent"), do: effective_env(instance, @auth_env_keys)
 
-    system
-    |> Map.merge(settings_env(instance))
-    |> Map.merge(Map.take(HalC2.Settings.instance_env(instance), @auth_env_keys))
+  defp effective_env(instance, keys) do
+    System.get_env()
+    |> Map.take(keys)
+    |> Map.merge(settings_env(instance, keys))
+    |> Map.merge(Map.take(HalC2.Settings.instance_env(instance), keys))
   end
 
   @doc """
@@ -498,7 +518,7 @@ defmodule HalC2.Claude.Provider do
   # The `env` object of the instance's Claude settings file, keyed as written.
   # Only that fixed file under the instance's config directory is read.
   # sobelow_skip ["Traversal.FileModule"]
-  defp settings_env(instance, keys \\ @auth_env_keys) do
+  defp settings_env(instance, keys) do
     path = Path.join(config_dir(instance), "settings.json")
 
     with {:ok, text} <- File.read(path),
@@ -1150,7 +1170,9 @@ defmodule HalC2.Claude.Provider do
             @probe_timeout -> :error
           end
 
-        stop(session)
+        if match?({:ok, _, _}, result),
+          do: stop_after(session, discovery_ms(id)),
+          else: stop(session)
 
         case result do
           :next -> read_capabilities(id)
@@ -1172,6 +1194,37 @@ defmodule HalC2.Claude.Provider do
   catch
     :exit, _ -> :ok
   end
+
+  # Claude Code asks its gateway for models once it has started and saves the answer for
+  # its next start, so a check stopped as it answers never has them (upstream #30511).
+  # The reader does not wait: the session outlives it, for as long as the question may take.
+  defp stop_after(session, 0), do: stop(session)
+
+  defp stop_after(session, ms) do
+    Process.unlink(session)
+    {:ok, _timer} = :timer.apply_after(ms, GenServer, :stop, [session])
+    :ok
+  end
+
+  # How long instance `id`'s Claude Code may take to ask its gateway for models: 0 when
+  # it asks none. The timeout takes plain digits; any other value is the default.
+  defp discovery_ms(id) do
+    env = effective_env(id, @discovery_keys)
+    url = text(env["ANTHROPIC_BASE_URL"])
+
+    if on?(env["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"]) and url != nil and
+         URI.parse(String.trim(url)).host != "api.anthropic.com" and
+         not Enum.any?(@other_provider_keys, &on?(env[&1])) do
+      timeout = env["CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS"] || ""
+      ms = if timeout =~ ~r/\A\d{1,9}\z/, do: String.to_integer(timeout), else: 0
+      if ms > 0, do: min(ms, @max_discovery_ms), else: @discovery_ms
+    else
+      0
+    end
+  end
+
+  defp on?(value),
+    do: String.downcase(String.trim(value || "")) not in ["", "0", "false"]
 
   # What Claude Code listed for instance `id`, or nil when it has not said.
   defp reported(id) do
@@ -1274,19 +1327,56 @@ defmodule HalC2.Claude.Provider do
         manifest_models(version(path))
 
       reported ->
-        custom? = custom_endpoint?(id)
+        endpoint = endpoint(id)
+        from_cli = for model <- cli_models(reported, endpoint), do: Map.delete(model, "adapter")
 
-        from_cli =
-          for model <- cli_models(reported, custom_endpoint?: custom?),
-              do: Map.delete(model, "adapter")
+        others =
+          cond do
+            served != [] -> served
+            endpoint[:custom_endpoint?] -> manifest_models(version(path))
+            true -> []
+          end
 
-        cond do
-          served != [] -> merge_models(from_cli, served)
-          custom? -> merge_models(from_cli, manifest_models(version(path)))
-          true -> from_cli
-        end
+        if endpoint[:gateway?],
+          do: name_default(from_cli, others),
+          else: merge_models(from_cli, others)
     end
   end
+
+  # What `cli_models/2` is told of where instance `id`'s models come from.
+  defp endpoint(id),
+    do: [custom_endpoint?: custom_endpoint?(id), gateway?: discovery_ms(id) > 0]
+
+  # The merged list without the CLI's `default` row, which behind a gateway points at a
+  # model the list has, or at one only the row names: that model is the default, and a
+  # thread saved on `default` finds it. A row that names none leaves the manifest's.
+  defp name_default(from_cli, others) do
+    {pointer, named} = Enum.split_with(from_cli, &(&1["slug"] == "default"))
+    models = merge_models(named, others)
+
+    case pointer do
+      [%{"aliases" => [target | _]} = row] ->
+        covers? = &(bare(target) in names(&1))
+        only = Map.merge(row, %{"slug" => target, "name" => target, "aliases" => []})
+        models = if Enum.any?(models, covers?), do: models, else: [only | models]
+        default = Enum.find(models, covers?)
+
+        for model <- models do
+          if model == default,
+            do: %{model | "isDefault" => true, "aliases" => model["aliases"] ++ ["default"]},
+            else: %{model | "isDefault" => false}
+        end
+
+      _ ->
+        models
+    end
+  end
+
+  # The names a model goes by, to compare: in lower case, without a suffix such as `[1m]`.
+  defp names(model),
+    do: for(name <- [model["slug"] | model["aliases"] || []], is_binary(name), do: bare(name))
+
+  defp bare(name), do: name |> String.downcase() |> unsuffixed()
 
   defp served_models(id) do
     for %{"slug" => slug} = model <-
@@ -1304,25 +1394,11 @@ defmodule HalC2.Claude.Provider do
   end
 
   defp merge_models(from_cli, others) do
-    covered =
-      for model <- from_cli,
-          key <- [model["slug"] | model["aliases"] || []],
-          is_binary(key),
-          into: MapSet.new() do
-        key |> String.downcase() |> String.replace(~r/\[[^\]]*\]$/, "")
-      end
-
+    covered = MapSet.new(Enum.flat_map(from_cli, &names/1))
     has_default? = Enum.any?(from_cli, &(&1["isDefault"] == true))
 
     extra =
-      for model <- others,
-          keys =
-            for(
-              k <- [model["slug"] | model["aliases"] || []],
-              is_binary(k),
-              do: k |> String.downcase() |> String.replace(~r/\[[^\]]*\]$/, "")
-            ),
-          not Enum.any?(keys, &MapSet.member?(covered, &1)) do
+      for model <- others, not Enum.any?(names(model), &MapSet.member?(covered, &1)) do
         if has_default?, do: Map.put(model, "isDefault", false), else: model
       end
 
@@ -1408,15 +1484,20 @@ defmodule HalC2.Claude.Provider do
   # what the CLI does not list: its other options (thinking, context window) and the
   # efforts it knows how to run otherwise (ultracode as xhigh, ultrathink in the
   # prompt). Fast mode is offered when the CLI says the model has it; the context
-  # window is not when the row's id already names one.
+  # window is not when the row's id already names one. A gateway's own model (one the
+  # manifest does not know) takes only an effort, and none unless one is picked.
   defp cli_capabilities(row, profile, opts) do
     known = get_in(profile, ["capabilities", "optionDescriptors"]) || []
     effort_map = get_in(profile, ["adapter", "claudeCode", "effortMap"]) || %{}
     custom_endpoint? = Keyword.get(opts, :custom_endpoint?, false)
     levels = for level <- List.wrap(row["supportedEffortLevels"]), is_binary(level), do: level
+    gateways_own? = Keyword.get(opts, :gateway?, false) and profile == %{}
 
     effort_desc =
       cond do
+        levels != [] and gateways_own? ->
+          Map.update!(effort(levels, nil, %{}), "options", &[@no_effort | &1])
+
         levels != [] ->
           effort(levels, descriptor(known, "effort"), effort_map)
 
@@ -1433,6 +1514,9 @@ defmodule HalC2.Claude.Provider do
 
     fast =
       cond do
+        gateways_own? ->
+          nil
+
         row["supportsFastMode"] == true ->
           descriptor(known, "fastMode") ||
             %{"id" => "fastMode", "label" => "Fast Mode", "type" => "boolean"}
@@ -1611,7 +1695,10 @@ defmodule HalC2.Claude.Provider do
 
         %{
           model: launch_name(slug, adapter, suffix),
-          effort: Map.get(adapter["effortMap"] || %{}, effort, effort),
+          effort:
+            if(effort != @no_effort["id"],
+              do: Map.get(adapter["effortMap"] || %{}, effort, effort)
+            ),
           settings: Map.reject(settings, fn {_, value} -> value == nil end),
           prompt_effort: if(effort in injected, do: effort),
           context_window:
@@ -1933,7 +2020,7 @@ defmodule HalC2.Claude.Provider do
     name = String.downcase(model)
 
     Enum.find(
-      cli_models(reported(instance) || [], custom_endpoint?: custom_endpoint?(instance)),
+      cli_models(reported(instance) || [], endpoint(instance)),
       fn row ->
         Enum.any?([row["slug"] | row["aliases"]], &(String.downcase(&1) == name))
       end

@@ -676,11 +676,17 @@ defmodule HalC2.TextGeneration do
         &if(option(selection, "fastMode") == true, do: Map.put(&1, "fastMode", true), else: &1)
       )
 
-    # An effort the model has no option for is left out.
+    # An effort the model has no option for is left out, and so is a gateway model's
+    # "default", which asks for none.
     model = selection["model"] || @default_models["claudeAgent"]
     instance = selection["instanceId"] || "claudeAgent"
     effort = option(selection, "effort")
-    effort = if HalC2.Claude.Provider.offers_option?(model, "effort", instance), do: effort
+
+    effort =
+      if effort != "default" and
+           HalC2.Claude.Provider.offers_option?(model, "effort", instance),
+         do: effort
+
     settings = Map.merge(settings, HalC2.Claude.Provider.alias_settings(model, instance))
 
     args =

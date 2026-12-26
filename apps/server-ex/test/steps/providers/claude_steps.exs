@@ -1182,6 +1182,116 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # Claude Code asks the gateway once it has answered, and lists what it was told from its
+  # next start on; the FIFO reads "saved" once it has the answer.
+  step "Claude Code runs through a gateway with model discovery on, set in Claude's settings",
+       context do
+    context = World.fake_providers(context)
+    config = Mc.tmp_dir(context.mc, "claude-gateway")
+    fifo = Path.join(config, "gateway")
+    {_, 0} = System.cmd("mkfifo", [fifo])
+
+    File.write!(
+      Path.join(config, "settings.json"),
+      JSON.encode!(%{
+        "env" => %{
+          "ANTHROPIC_BASE_URL" => "https://gateway.test",
+          "ANTHROPIC_AUTH_TOKEN" => "[REDACTED]",
+          "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY" => "1"
+        }
+      })
+    )
+
+    effort = &%{"supportsEffort" => true, "supportedEffortLevels" => &1}
+
+    own = [
+      Map.merge(effort.(~w(low medium high)), %{
+        "value" => "default",
+        "displayName" => "Default (recommended)",
+        "resolvedModel" => "claude-relay-1",
+        "supportsFastMode" => true
+      })
+    ]
+
+    gateway = [
+      Map.merge(effort.(~w(low medium high)), %{
+        "value" => "claude-relay-1",
+        "displayName" => "Relay 1",
+        "supportsFastMode" => true
+      }),
+      Map.merge(effort.(~w(low max)), %{"value" => "claude-relay-2", "displayName" => "Relay 2"})
+    ]
+
+    World.put_os_env("CLAUDE_CONFIG_DIR", config)
+    World.put_os_env("FAKE_CLAUDE_MODELS", JSON.encode!(own))
+    World.put_os_env("FAKE_CLAUDE_GATEWAY_MODELS", JSON.encode!(gateway))
+    World.put_os_env("FAKE_CLAUDE_GATEWAY_FIFO", fifo)
+    World.reset_provider_caches()
+    Map.put(context, :gateway, %{config: config, fifo: fifo, rows: gateway})
+  end
+
+  step "Claude Code has never fetched the gateway's models", context do
+    refute File.exists?(Path.join(context.gateway.config, "cache"))
+    context
+  end
+
+  step "the MC checks Claude and then checks it again", %{gateway: gateway} = context do
+    seconds = to_string(div(HalC2.Test.Wait.ms(), 1000))
+    saved = Task.async(fn -> System.cmd("timeout", [seconds, "head", "-c5", gateway.fifo]) end)
+
+    first = refreshed_claude_models()
+    refute Enum.any?(first, &(&1["name"] in ["Relay 1", "Relay 2"]))
+    assert {"saved", 0} = Task.await(saved, :infinity)
+
+    # The second check asks the gateway again; nothing reads what that one is told.
+    World.put_os_env("FAKE_CLAUDE_GATEWAY_FIFO", nil)
+    Map.put(context, :claude_models, refreshed_claude_models())
+  end
+
+  step "the gateway's models the manifest does not know are offered as ordinary models",
+       context do
+    for %{"value" => slug, "displayName" => name} <- context.gateway.rows do
+      assert [%{"slug" => ^slug, "isCustom" => false, "isLegacy" => false}] =
+               Enum.filter(context.claude_models, &(&1["name"] == name))
+    end
+
+    context
+  end
+
+  step "each offers the effort levels Claude Code reports for it, with {string} first and no fast mode",
+       %{args: [first]} = context do
+    for %{"value" => slug, "supportedEffortLevels" => levels} <- context.gateway.rows do
+      model = Enum.find(context.claude_models, &(&1["slug"] == slug))
+      # Effort is all it offers, so no fast mode either.
+      assert [%{"id" => "effort", "options" => [default | rest]}] =
+               model["capabilities"]["optionDescriptors"]
+
+      assert %{"label" => ^first, "isDefault" => true} = default
+      assert Enum.map(rest, & &1["id"]) == levels
+      refute Enum.any?(rest, & &1["isDefault"])
+    end
+
+    context
+  end
+
+  step "Claude Code's {string} pointer is not offered as a model", %{args: [pointer]} = context do
+    refute Enum.any?(context.claude_models, &(&1["slug"] == pointer))
+    # What it points at is the default instead.
+    assert [%{"slug" => "claude-relay-1"}] = Enum.filter(context.claude_models, & &1["isDefault"])
+    context
+  end
+
+  # As Settings' refresh of the providers asks.
+  defp refreshed_claude_models do
+    {:ok, %{"providers" => providers}} =
+      HalC2.Environment.refresh_providers(%{
+        "instanceId" => "claudeAgent",
+        "refreshModels" => true
+      })
+
+    claude(providers)["models"]
+  end
+
   step "the MC's own environment sets neither", context do
     World.put_os_env("ANTHROPIC_BASE_URL", nil)
     World.put_os_env("ANTHROPIC_AUTH_TOKEN", nil)

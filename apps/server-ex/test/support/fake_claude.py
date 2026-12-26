@@ -147,6 +147,33 @@ def abort_compaction():
               "compact_error": "API Error: Request was aborted.", "session_id": session, "uuid": str(uuid.uuid4())})
         compacting = False
 
+told = []
+
+def gateway_models():
+    config = os.environ["CLAUDE_CONFIG_DIR"]
+    with open(os.path.join(config, "settings.json")) as f:
+        env = json.load(f)["env"]
+    if str(env.get("CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY")) != "1" or not env.get("ANTHROPIC_BASE_URL"):
+        return []
+    cache = os.path.join(config, "cache", "gateway-models.json")
+    def discover():
+        fifo = os.environ.get("FAKE_CLAUDE_GATEWAY_FIFO")
+        said = open(fifo, "w") if fifo else None
+        time.sleep(0.2)  # the gateway's answer; a stop before it loses the models
+        os.makedirs(os.path.dirname(cache), exist_ok=True)
+        with open(cache + ".new", "w") as f:
+            f.write(os.environ["FAKE_CLAUDE_GATEWAY_MODELS"])
+        os.replace(cache + ".new", cache)
+        if said:
+            said.write("saved")
+            said.flush()
+            told.append(said)  # kept open until the process ends
+    threading.Thread(target=discover, daemon=True).start()
+    if os.path.exists(cache):
+        with open(cache) as f:
+            return json.load(f)
+    return []
+
 held = []  # `next` steers a compacting turn holds until its next tool boundary
 
 # Claude takes a held steer in at the next tool boundary, in the same turn. A turn the
@@ -455,6 +482,12 @@ for line in sys.stdin:
                 if named:
                     row["resolvedModel"] = named + ("[1m]" if row["value"] == "default" else "")
                     row["displayName"] = os.environ.get("ANTHROPIC_DEFAULT_" + alias + "_MODEL_NAME", named)
+        # FAKE_CLAUDE_GATEWAY_MODELS: the rows (as FAKE_CLAUDE_MODELS's) of what the gateway
+        # named in the settings file's env serves. With discovery on there, a start lists the
+        # ones an earlier start saved and asks again behind its answer, as Claude Code does.
+        # FAKE_CLAUDE_GATEWAY_FIFO is told "saved" once it has them, and ends with the process.
+        if sub == "initialize" and os.environ.get("FAKE_CLAUDE_GATEWAY_MODELS"):
+            reply["models"] = reply.get("models", []) + gateway_models()
         # FAKE_CLAUDE_NO_ACCOUNT: an initialize that reports no sign-in.
         if sub == "initialize" and os.environ.get("FAKE_CLAUDE_NO_ACCOUNT"):
             reply.pop("account", None)
