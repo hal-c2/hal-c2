@@ -715,7 +715,7 @@ defmodule HalC2.Codex.ThreadRuntime do
   # (`give_history/2`): Codex cuts its history at a turn, and that came before one, so it
   # would stay. The provider thread leaves this native thread, and the next run hands a
   # new one what is left of the thread (`HalC2.Orchestration.Handoff`).
-  def handle_call({:rollback, %{leaves: true} = plan}, _from, state) do
+  def handle_call({:rollback, plan}, _from, state) when plan.leaves do
     state = end_background(state, "interrupted")
     {:reply, {:ok, rewound(nil, plan)}, left(state)}
   end

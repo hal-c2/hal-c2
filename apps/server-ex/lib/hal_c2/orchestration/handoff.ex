@@ -770,9 +770,11 @@ defmodule HalC2.Orchestration.Handoff do
   # own (`holds_none?/4`). The thread as if they had one between them, and that one, whose
   # place (and mark) is that of the instance whose run was sent there last: each run was
   # handed what the conversation lacked by then, whoever ran it. nil when no other shares
-  # it.
+  # it, as on every other provider, where each instance's conversations are its own.
   defp together(state, provider_thread, ids) do
-    native = get_in(provider_thread || %{}, ["nativeThreadRef", "nativeId"])
+    native =
+      if Orchestration.Entities.driver(ids) == "claudeAgent",
+        do: get_in(provider_thread || %{}, ["nativeThreadRef", "nativeId"])
 
     others =
       for other <- StreamState.list(state, "provider-thread"),
