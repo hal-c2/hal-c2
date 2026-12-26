@@ -293,9 +293,9 @@ pub struct ProjectClone {
     /// A lookup or a start on its way, which Enter does not repeat.
     busy: bool,
     lookup: u64,
-    /// A project whose clone started and whose row has not reached the shell
-    /// yet; its draft opens when the row does.
-    started: Option<(String, String)>,
+    /// The projects, with their environments, of started clones whose rows
+    /// have not reached the shell; each one's draft opens when its row does.
+    started: Vec<(String, String)>,
     /// The `projectClones` subscription of each online environment.
     subscriptions: HashMap<String, SubId>,
     /// Toasts by environment, then project id.
@@ -310,7 +310,7 @@ impl Controller for ProjectClone {
             active: false,
             busy: false,
             lookup: 0,
-            started: None,
+            started: Vec::new(),
             subscriptions: HashMap::new(),
             toasts: HashMap::new(),
         }
@@ -335,14 +335,16 @@ impl ProjectClone {
             return;
         }
         self.follow(engine);
-        if let Some((environment_id, project_id)) = &self.started
-            && store::with(engine, |s| {
-                s.project(&format!("{environment_id}:{project_id}"))
-            })
-            .is_some()
-        {
-            let (environment_id, project_id) = (environment_id.clone(), project_id.clone());
-            self.started = None;
+        let (listed, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.started)
+            .into_iter()
+            .partition(|(environment_id, project_id)| {
+                store::with(engine, |s| {
+                    s.project(&format!("{environment_id}:{project_id}"))
+                        .is_some()
+                })
+            });
+        self.started = waiting;
+        for (environment_id, project_id) in listed {
             open_project(engine, &environment_id, &project_id);
         }
     }
@@ -924,18 +926,27 @@ pub fn start(engine: &Engine, chosen: &Chosen, input: &str) {
         }),
         Box::new(move |engine, result| {
             controller::with::<ProjectClone, _>(engine, |c, _| c.busy = false);
-            if let Err(error) = result {
-                // The palette stays for another destination.
-                toast_error(engine, "Clone failed", &error.message);
-                return;
-            }
+            let answer = match result {
+                Ok(answer) => answer,
+                Err(error) => {
+                    // The palette stays for another destination.
+                    toast_error(engine, "Clone failed", &error.message);
+                    return;
+                }
+            };
+            // The MC may give the clone to a project it already has, such as
+            // a failed clone's; an older MC names none.
+            let created = answer["projectId"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .map_or(created, str::to_owned);
             // The clone goes on in the background, in its toast.
             palette::finish(engine);
             if store::with(engine, |s| s.project(&format!("{environment}:{created}"))).is_some() {
                 open_project(engine, &environment, &created);
             } else {
                 controller::with::<ProjectClone, _>(engine, |c, _| {
-                    c.started = Some((environment, created));
+                    c.started.push((environment, created));
                 });
             }
         }),

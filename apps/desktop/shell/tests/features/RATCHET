@@ -719,6 +719,7 @@ desktop/user-shell.feature: The released app finds every file its built-in layou
 desktop/user-shell.feature: The released app starts its built-in layout without compiling it
 desktop/user-shell.feature: Trying a shipped layout leaves the user's own alone and is undone from the keyboard
 files/adding-projects.feature: A clone on another machine of the cluster shows its progress too
+files/adding-projects.feature: A clone that finishes shows the repository's icon without a restart
 files/adding-projects.feature: A failed or cancelled clone offers to remove the project it created
 files/adding-projects.feature: A finished clone offers to open its project
 files/adding-projects.feature: A folder the environment refuses to add says why
@@ -3291,6 +3292,7 @@ source-control/refs-and-branches.feature: Switching to a local branch
 source-control/refs-and-branches.feature: The current and default branches come first
 source-control/refs-and-branches.feature: The thread list shows each thread's branch
 source-control/refs-and-branches.feature: The thread's branch follows the checkout
+source-control/repository-discovery-clone-publish.feature: A clone given an earlier clone's project opens that project
 source-control/repository-discovery-clone-publish.feature: A host that is not ready is explained before publishing
 source-control/repository-discovery-clone-publish.feature: Publishing walks through provider, repository and summary
 source-control/repository-discovery-clone-publish.feature: Starting to publish from the git actions

@@ -116,6 +116,7 @@ connections/connection-health.feature: What the environment answers decides whet
 connections/connection-health.feature: What the environment answers decides whether the client keeps trying [the environment rejects the authentication request, stops retrying, The environment rejected the authentication request.]
 connections/connection-health.feature: What the environment answers decides whether the client keeps trying [the environment says the credential is invalid, stops retrying, The environment credential is invalid.]
 files/adding-projects.feature: A clone on another machine of the cluster shows its progress too
+files/adding-projects.feature: A clone that finishes shows the repository's icon without a restart
 files/adding-projects.feature: A failed or cancelled clone offers to remove the project it created
 files/adding-projects.feature: A finished clone offers to open its project
 files/adding-projects.feature: A folder the environment refuses to add says why
@@ -863,6 +864,7 @@ source-control/push-pull-and-default-branch.feature: A tracked branch honours it
 source-control/push-pull-and-default-branch.feature: Create PR publishes to a separate push address
 source-control/push-pull-and-default-branch.feature: Push and create PR checks the configured destination
 source-control/push-pull-and-default-branch.feature: The default-branch confirmation on the terminal client and phone
+source-control/repository-discovery-clone-publish.feature: A clone given an earlier clone's project opens that project
 source-control/review-diffs.feature: Choosing what to compare against
 source-control/review-diffs.feature: Commenting on lines adds review context to the composer
 source-control/review-diffs.feature: Switching between stacked and split views on the desktop and phone

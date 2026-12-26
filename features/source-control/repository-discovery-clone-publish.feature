@@ -836,6 +836,12 @@ Feature: Finding hosting tools, cloning and publishing repositories
     Then the clone runs for the project the failed clone left
     And no second project is added for that folder
 
+  @desktop @mobile
+  Scenario: A clone given an earlier clone's project opens that project
+    Given a failed clone left the project "earlier" with an empty folder
+    When the user clones into that folder again
+    Then the project "earlier" opens
+
   @mc
   Scenario: Cloning into a folder waits while something an earlier clone started still works there
     Given the clone of "acme/shop" into "~/code/shop" failed and left the folder empty

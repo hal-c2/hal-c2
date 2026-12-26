@@ -1267,6 +1267,12 @@ Feature: Adding projects
       When a clone of "shop" finishes into an empty folder
       Then the project's icon is the repository's favicon, not a letter
 
+    @desktop @mobile
+    Scenario: A clone that finishes shows the repository's icon without a restart
+      Given a clone of "acme/shop" is running into an empty folder
+      When the clone finishes with a favicon in the repository
+      Then the project shows the repository's favicon
+
     # Upstream #36228: Add to another machine capped ignored files at 200 alphabetically with no
     # search, making ignored files sorting later unreachable.
     @backlog @mc @desktop
