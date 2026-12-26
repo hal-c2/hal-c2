@@ -1066,7 +1066,7 @@ defmodule HalC2.PullRequests.Wakes do
   defp describe_forgejo(link, changes) do
     %{"host" => host, "repository" => repository, "number" => number} = Links.normalize(link)
     pull = "repos/#{repository}/pulls/#{number}"
-    api = "https://#{host}/api/v1"
+    api = "https://#{HalC2.RepositoryKey.url_host(host)}/api/v1"
 
     lines =
       Enum.map(changes, fn
@@ -1115,7 +1115,11 @@ defmodule HalC2.PullRequests.Wakes do
   # MC's own reads are (`HalC2.SourceControl.Cli`), so a self-managed one is not
   # confused with gitlab.com. `glab api` names the project in its path.
   defp describe_gitlab(link, changes, host, repository, number) do
-    glab = if host == "gitlab.com", do: "glab", else: "GITLAB_HOST=#{host} glab"
+    glab =
+      if host == "gitlab.com",
+        do: "glab",
+        else: "GITLAB_HOST=#{HalC2.RepositoryKey.url_host(host)} glab"
+
     mr = "projects/#{URI.encode(repository, &URI.char_unreserved?/1)}/merge_requests/#{number}"
 
     lines =

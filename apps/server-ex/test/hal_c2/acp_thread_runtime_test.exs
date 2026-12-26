@@ -74,7 +74,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
     %{work: work, dir: dir, config_log: config_log, trace: trace}
   end
 
-  for {instance, model} <- [{"grok", "grok-4"}, {"opencode", "gpt-5.4"}] do
+  for {instance, model} <- [{"grok", "grok-4"}, {"opencode", "fake/one"}] do
     test "a #{instance} prompt error with a string `data` fails the turn with its message",
          %{work: work, dir: dir} do
       thread_id = create_thread(work, unquote(instance), unquote(model))
@@ -111,7 +111,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
        %{work: work} do
     for {instance, model, label} <- [
           {"grok", "grok-4", "Grok"},
-          {"opencode", "gpt-5.4", "OpenCode"}
+          {"opencode", "fake/one", "OpenCode"}
         ] do
       thread_id = create_thread(work, instance, model)
       {:ok, _} = send_message(thread_id, "m1", "wait for me, stray output")
@@ -128,7 +128,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
   # start, and its error replaced the crash's (main check 50702864003).
   test "a message queued behind a turn whose runtime crashes runs on a new runtime",
        %{work: work} do
-    thread_id = create_thread(work, "opencode", "gpt-5.4")
+    thread_id = create_thread(work, "opencode", "fake/one")
     {:ok, _} = send_message(thread_id, "m1", "wait for me")
     await_statuses(thread_id, ["running"])
     {:ok, _} = send_message(thread_id, "m2", "say done")
@@ -250,7 +250,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
     })
 
     assert HalC2.Acp.driver("opencode_work") == "opencode"
-    thread_id = create_thread(work, "opencode_work", "gpt-5.4")
+    thread_id = create_thread(work, "opencode_work", "fake/one")
     {:ok, _} = send_message(thread_id, "m1", "wait for me")
     [%{"id" => run_id}] = await_statuses(thread_id, ["running"])
     await_waiting_file(thread_id, trace <> ".waiting")
@@ -270,7 +270,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
     config = JSON.encode!(%{"provider" => %{"own" => %{"options" => %{"apiKey" => "secret"}}}})
     Env.put_system("OPENCODE_CONFIG_CONTENT", config)
 
-    thread_id = create_thread(work, "opencode", "gpt-5.4")
+    thread_id = create_thread(work, "opencode", "fake/one")
     {:ok, _} = send_message(thread_id, "m1", "wait for me")
     await_waiting_file(thread_id, trace <> ".waiting")
     assert %{"provider" => %{"own" => _}} = session_config(thread_id, dir, config_log)
@@ -288,7 +288,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
   # OpenCode's own capabilities name one, over what every agent is offered.
   test "an OpenCode in a sandboxed review is not offered to ask the user",
        %{work: work, dir: dir, trace: trace} do
-    thread_id = create_thread(work, "opencode", "gpt-5.4")
+    thread_id = create_thread(work, "opencode", "fake/one")
     {:ok, _} = send_message(thread_id, "m1", "wait for me")
     await_waiting_file(thread_id, trace <> ".waiting")
     assert %{"elicitation" => %{"form" => _, "url" => _}} = last_capabilities(dir)
@@ -324,7 +324,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
       }
     })
 
-    thread_id = create_thread(work, "opencode", "gpt-5.4")
+    thread_id = create_thread(work, "opencode", "fake/one")
     {:ok, _} = send_message(thread_id, "m1", "say done")
     await_statuses(thread_id, ["completed"])
 
@@ -350,7 +350,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
       "projectSettingsOverrides" => %{"project-1" => %{"projectEnvironment" => "dotenv"}}
     })
 
-    thread_id = create_thread(work, "opencode", "gpt-5.4")
+    thread_id = create_thread(work, "opencode", "fake/one")
     {:ok, _} = send_message(thread_id, "m1", "say done")
     await_statuses(thread_id, ["completed"])
 
@@ -369,7 +369,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
   # config OpenCode starts with; no other mode does, and a rule of the user's own holds.
   describe "work outside the project in the config OpenCode starts with" do
     test "is allowed in Full access", %{work: work, dir: dir, config_log: config_log} do
-      thread_id = create_thread(work, "opencode", "gpt-5.4")
+      thread_id = create_thread(work, "opencode", "fake/one")
       {:ok, _} = send_message(thread_id, "m1", "say done")
       await_statuses(thread_id, ["completed"])
 
@@ -380,7 +380,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
 
     test "is left to OpenCode in approval required",
          %{work: work, dir: dir, config_log: config_log} do
-      thread_id = create_thread(work, "opencode", "gpt-5.4", "approval-required")
+      thread_id = create_thread(work, "opencode", "fake/one", "approval-required")
       {:ok, _} = send_message(thread_id, "m1", "say done")
       await_statuses(thread_id, ["completed"])
 
@@ -410,7 +410,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
           }
         })
 
-        thread_id = create_thread(work, "opencode", "gpt-5.4")
+        thread_id = create_thread(work, "opencode", "fake/one")
         {:ok, _} = send_message(thread_id, "m1", "say done")
         await_statuses(thread_id, ["completed"])
 
@@ -427,7 +427,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
       "FAKE_ACP_HANG_LOAD" => "1"
     })
 
-    thread_id = create_thread(work, "opencode", "gpt-5.4")
+    thread_id = create_thread(work, "opencode", "fake/one")
     {:ok, _} = send_message(thread_id, "m1", "say done")
     await_statuses(thread_id, ["completed"])
 

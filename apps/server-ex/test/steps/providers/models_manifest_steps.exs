@@ -462,4 +462,96 @@ defmodule HalC2.Steps.Providers.ModelsManifest do
 
     context
   end
+
+  # --- the manifest's default and families (Codex) -------------------------------------
+
+  # "model-a" and "model-b" stand for two of Codex's models; the first is one other
+  # names point at (`HalC2.Codex.Provider`'s aliases).
+  @model_a "gpt-5.4"
+  @model_b "gpt-6-astra"
+  @dated @model_b <> "-2026-09-01"
+
+  step "a provider reports {string} as its default", %{args: ["model-a"]} = context do
+    codex_lists(context, [{@model_a, %{"isDefault" => true}}, {@model_b, %{}}])
+  end
+
+  step "the manifest names {string} as that provider's default", %{args: ["model-b"]} = context do
+    codex_default(context, @model_b)
+  end
+
+  step "the manifest names a default that the provider does not list", context do
+    codex_default(context, "gpt-9-unlisted")
+  end
+
+  step "the MC has read the provider's model list", context do
+    read_codex(context)
+  end
+
+  step "{string} stays the default", %{args: ["model-a"]} = context do
+    assert codex_defaults(context) == [@model_a]
+    context
+  end
+
+  step "the names that pointed at {string} as the default now point at {string}",
+       %{args: ["model-a", "model-b"]} = context do
+    assert by_slug(context, @model_a)["aliases"] == []
+    assert by_slug(context, @model_b)["aliases"] == ["5.4", "gpt-5-codex"]
+    context
+  end
+
+  step "the manifest lists {string} as a current Codex model", %{args: [slug]} = context do
+    context = World.fake_providers(context)
+    assert slug in ModelManifest.current()["currentModels"]["codex"]
+    context
+  end
+
+  # Codex offers an upgrade from it, which alone would list it as legacy.
+  step "Codex reports a dated variant of {string}", %{args: [@model_b]} = context do
+    codex_lists(context, [{@dated, %{"upgrade" => "gpt-9"}}, {@model_a, %{"upgrade" => "gpt-9"}}])
+  end
+
+  step "the variant is not labelled legacy", context do
+    assert by_slug(context, @dated)["isLegacy"] == false
+    # The manifest says nothing of this one, so Codex's offer stands.
+    assert by_slug(context, @model_a)["isLegacy"] == true
+    context
+  end
+
+  defp codex_lists(context, models) do
+    context = World.fake_providers(context)
+
+    listed =
+      for {slug, more} <- models,
+          do: Map.merge(%{"id" => slug, "model" => slug, "displayName" => slug}, more)
+
+    World.put_os_env("FAKE_CODEX_MODELS", JSON.encode!(listed))
+    Map.put(context, :manifest_codex, true)
+  end
+
+  defp codex_default(context, slug) do
+    manifest =
+      ModelManifest.bundled()
+      |> Map.put("updatedAt", "2099-01-01T00:00:00Z")
+      |> put_in(["providers", "codex"], %{
+        "defaults" => %{"chat" => slug},
+        "profiles" => %{},
+        "models" => [%{"slug" => slug, "name" => slug, "status" => "current"}]
+      })
+
+    context = context |> publish(JSON.encode!(manifest)) |> refresh()
+    assert ModelManifest.catalog("codex")["defaults"]["chat"] == slug
+    context
+  end
+
+  defp read_codex(context) do
+    HalC2.Codex.Provider.load()
+    {providers, context} = World.provider_list(context)
+    codex = Enum.find(providers, &(&1["instanceId"] == "codex"))
+    Map.put(context, :models, codex["models"])
+  end
+
+  defp by_slug(context, slug), do: Enum.find(context.models, &(&1["slug"] == slug))
+
+  defp codex_defaults(context),
+    do: for(%{"isDefault" => true, "slug" => slug} <- context.models, do: slug)
 end

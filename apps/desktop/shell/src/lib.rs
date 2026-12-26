@@ -47,6 +47,7 @@ pub mod platform_window;
 pub mod preview_automation;
 pub mod qml;
 pub mod qr;
+pub mod repository_key;
 pub mod runtime;
 pub mod saved_environments;
 pub mod schedule;

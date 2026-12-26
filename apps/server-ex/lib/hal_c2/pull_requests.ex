@@ -40,6 +40,7 @@ defmodule HalC2.PullRequests do
     ViewedMarks
   }
 
+  alias HalC2.RepositoryKey
   alias HalC2.SourceControl.ChangeRequests
   alias HalC2.SourceControl.Cli
   alias HalC2.SourceControl.EnvTokens
@@ -1542,7 +1543,7 @@ defmodule HalC2.PullRequests do
 
   # Bitbucket Cloud is read over its REST API, so no checkout is needed.
   defp bitbucket_ref?(ref) do
-    host = (ref["host"] || "") |> String.downcase() |> String.split(":") |> hd()
+    host = bare_host(ref)
     host == "bitbucket.org" or String.ends_with?(host, ".bitbucket.org")
   end
 
@@ -1632,7 +1633,7 @@ defmodule HalC2.PullRequests do
     end)
   end
 
-  defp bare_host(ref), do: (ref["host"] || "") |> String.downcase() |> String.split(":") |> hd()
+  defp bare_host(ref), do: RepositoryKey.host_name(ref["host"] || "")
 
   defp forgejo_summaries(refs, projects) do
     refs
@@ -1656,7 +1657,7 @@ defmodule HalC2.PullRequests do
   # ref's server, else one of the same repository there, else any there. A link's host
   # keeps the server's port; a project's does not.
   defp forgejo_route(ref, projects) do
-    host = (ref["host"] || "") |> String.downcase() |> String.split(":") |> hd()
+    host = bare_host(ref)
     on_host = Enum.filter(projects, &(&1.host == host))
     repository = ref["repository"] || ""
 
@@ -2364,7 +2365,7 @@ defmodule HalC2.PullRequests do
         host =
           ref["host"] && ref["host"] |> String.trim() |> String.downcase() |> azure_host()
 
-        if HalC2.RepositoryKey.path(repository) == selector && host in [nil, canonical["host"]],
+        if RepositoryKey.path(repository) == selector && host in [nil, canonical["host"]],
           do: canonical
 
       true ->
@@ -2676,7 +2677,8 @@ defmodule HalC2.PullRequests do
 
   @doc """
   A git remote URL's host, repository path and host kind, or nil. A GitHub host has its
-  web server's port (`web_server/1`), which says whose token it is.
+  web server's port (`web_server/1`), which says whose token it is. An IPv6 host has no
+  brackets: `HalC2.RepositoryKey.url_host/1` puts them back for an address.
   """
   def parse_remote(url) do
     url = String.trim(url)
@@ -2693,6 +2695,11 @@ defmodule HalC2.PullRequests do
               {nil, ""}
           end
 
+        # An IPv6 host goes in brackets there.
+        match =
+            Regex.run(~r/^(?:[A-Za-z0-9._-]+@)?(\[(?:[0-9a-f.]*:){2,}[0-9a-f.]*\]):(.+)$/i, url) ->
+          {Enum.at(match, 1), Enum.at(match, 2)}
+
         match = Regex.run(~r/^[A-Za-z0-9._-]+@([^:\/]+):(.+)$/, url) ->
           {Enum.at(match, 1), Enum.at(match, 2)}
 
@@ -2708,7 +2715,7 @@ defmodule HalC2.PullRequests do
     repository = String.trim(path, "/")
 
     if host && repository != "" do
-      host = String.downcase(host)
+      host = RepositoryKey.host_name(host)
       server = web_server(url) || host
       kind = kind(host, server)
 
@@ -2738,8 +2745,11 @@ defmodule HalC2.PullRequests do
     with {:ok, %URI{scheme: scheme, host: host, port: port}}
          when scheme in ~w(http https) and is_binary(host) and host != "" <-
            url |> String.trim() |> String.replace(" ", "%20") |> URI.new() do
-      host = String.downcase(host)
-      if port in [nil, 443, URI.default_port(scheme)], do: host, else: "#{host}:#{port}"
+      host = RepositoryKey.host_name(host)
+
+      if port in [nil, 443, URI.default_port(scheme)],
+        do: host,
+        else: "#{RepositoryKey.url_host(host)}:#{port}"
     else
       _ -> nil
     end
@@ -2750,8 +2760,8 @@ defmodule HalC2.PullRequests do
   GitHub server a token is saved for.
   """
   def host_kind(host) when is_binary(host) do
-    server = EnvTokens.host_key(host)
-    kind(bare(server), server)
+    server = server(host)
+    kind(RepositoryKey.host_name(server), server)
   end
 
   def host_kind(_host), do: nil
@@ -2930,21 +2940,26 @@ defmodule HalC2.PullRequests do
   # on one hostname stay apart. An SSH remote does not say the web port, so there the
   # hostname decides, as `forgejo_route/2` reads summaries.
   defp on_host?(project, host) do
-    server = EnvTokens.host_key(host)
-    bare(server) == bare(project.host) and web_authority(project) in [nil, server]
+    RepositoryKey.host_name(host) == RepositoryKey.host_name(project.host) and
+      web_authority(project) in [nil, server(host)]
   end
 
   # `project`, asked on the server a reference it is on names (`on_host?/2`): that is the
   # one the token is for, and one with an SSH remote does not say its web port.
   defp on_server(%{kind: "github"} = project, host) when is_binary(host),
-    do: %{project | host: EnvTokens.host_key(host)}
+    do: %{project | host: server(host)}
 
   defp on_server(project, _host), do: project
 
   defp web_authority(project),
     do: with(url when is_binary(url) <- Map.get(project, :remote_url), do: web_server(url))
 
-  defp bare(server), do: server |> String.split(":", parts: 2) |> hd()
+  # A host a reference names, `host` or `host:port`, as `web_server/1` writes it.
+  defp server(host) do
+    host = String.trim(host)
+    address = if host =~ "://", do: host, else: "https://" <> RepositoryKey.url_host(host)
+    web_server(address) || EnvTokens.host_key(host)
+  end
 
   defp account(%{kind: "forgejo"} = project), do: Forgejo.signed_in(ctx(project, nil))
 
@@ -3124,10 +3139,17 @@ defmodule HalC2.PullRequests do
     host = if is_binary(ref["host"]), do: ref["host"] |> String.trim() |> String.downcase()
 
     cond do
-      project && host in [nil, ""] -> project.kind
-      project && bare(host) == bare(project.host) -> project.kind
-      host not in [nil, ""] -> host_kind(host)
-      true -> nil
+      project && host in [nil, ""] ->
+        project.kind
+
+      project && RepositoryKey.host_name(host) == RepositoryKey.host_name(project.host) ->
+        project.kind
+
+      host not in [nil, ""] ->
+        host_kind(host)
+
+      true ->
+        nil
     end
   end
 

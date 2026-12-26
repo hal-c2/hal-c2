@@ -56,6 +56,21 @@ defmodule HalC2.Vcs.SubmodulesTest do
     for name <- ~w(ui ui/icons zeta), do: assert(filled?(worktree, name), name)
   end
 
+  # Put there from a thread's checkpoint: git would stop at it, and must not write over it.
+  test "files in a submodule's place are kept, and the others filled, when one cannot be cloned",
+       %{shop: shop, dir: dir} do
+    add(dir, "shop", ~w(icons lost ui zeta))
+    File.rename!(Path.join(dir, "lost"), Path.join(dir, "gone"))
+    worktree = worktree(shop)
+    File.write!(Path.join(worktree, "icons/README.md"), "mine\n")
+
+    assert {:error, detail} = Vcs.init_submodules(shop, worktree)
+    assert detail =~ "lost"
+    assert File.ls!(Path.join(worktree, "icons")) == ["README.md"]
+    assert File.read!(Path.join(worktree, "icons/README.md")) == "mine\n"
+    for name <- ~w(ui ui/icons zeta), do: assert(filled?(worktree, name), name)
+  end
+
   test "submodules one level deep stay so when one fails", %{shop: shop, dir: dir} do
     add(dir, "shop", ~w(lost ui))
     File.rename!(Path.join(dir, "lost"), Path.join(dir, "gone"))
