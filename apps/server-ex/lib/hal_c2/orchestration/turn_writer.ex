@@ -856,17 +856,17 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   @doc """
   Closes this turn's items that are still running (their node too) with `status`, and
-  tells plugins that hear turns how each ended. Items of a kind in `unconfirmed` are
-  ones a completed turn does not show finished (a provider that reports each one's end
-  never reported it): they end `"cancelled"` with a completed turn, and as any other
-  item with a failed or interrupted one.
+  tells plugins that hear turns how each ended. A web search or fetch still open was
+  never reported to finish, which a completed turn does not show either: it ends
+  `"cancelled"` with a completed turn, whatever the provider, and as any other item
+  with a failed or interrupted one.
   """
-  def close_open_items(state, status, unconfirmed \\ []) do
+  def close_open_items(state, status) do
     {status, _} = retry_ending(state, status, nil)
     at = Entities.now()
 
     ending = fn item ->
-      if status == "completed" and item.kind in unconfirmed, do: "cancelled", else: status
+      if status == "completed" and item.kind == :web, do: "cancelled", else: status
     end
 
     closed =

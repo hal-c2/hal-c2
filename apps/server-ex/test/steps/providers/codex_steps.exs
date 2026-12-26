@@ -5030,35 +5030,6 @@ Red"} <- StreamState.get(state, "message")[message],
     error
   end
 
-  # --- a search that never finishes ---------------------------------------------------------
-
-  # The turn's endings are the shared steps the compaction's are ("the turn completes"
-  # too), through `:codex_held`.
-  step "Codex started a web search but never reported its outcome", context do
-    context = start_waiting(context)
-
-    notify_item(context, "started", %{
-      "type" => "webSearch",
-      "id" => "web-unfinished",
-      "action" => %{"type" => "search", "queries" => ["hal c2"]}
-    })
-
-    await_item(context, &(&1["type"] == "web_search" and &1["status"] == "running"))
-    Map.put(context, :codex_held, @thread)
-  end
-
-  step ~r/^the search ends (?<status>cancelled|failed|interrupted)$/,
-       %{args: [status]} = context do
-    item = await_item(context, &(&1["type"] == "web_search"))
-    assert item["status"] == status
-    assert item["patterns"] == ["hal c2"]
-    assert is_binary(item["completedAt"])
-
-    node = StreamState.get(World.stream(context, @thread), "node")[item["nodeId"]]
-    assert node["status"] == status
-    context
-  end
-
   # Narrowed to this outline's labels: other providers have their own
   # "it reads ..." steps (OpenCode's to-do numbering).
   step ~r/^it reads "(?<label>Stopped|Failed)"$/, %{args: [label]} = context do
