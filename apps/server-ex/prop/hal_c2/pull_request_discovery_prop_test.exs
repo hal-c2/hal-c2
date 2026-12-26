@@ -1294,10 +1294,17 @@ defmodule HalC2.PullRequestDiscoveryPropTest do
     git = git_log |> File.read!() |> String.split("\n", trim: true)
 
     %{
-      # What discovery knows of each project's remote, and what git says of it.
+      # What discovery knows of each project's remote, and what git says of it. The address
+      # is what it keeps, read as a remote by each sweep: whose server it is can change.
       remotes:
         for {project, root} <- [{"p1", root(home)}, {"p2", configured_root(home)}], into: %{} do
-          known = with {_mark, answer} <- kept[{:remote, root}], do: answer
+          known =
+            case kept[{:remote, root}] do
+              {_mark, {:ok, url}} -> {:ok, HalC2.PullRequests.parse_remote(url)}
+              {_mark, :ask} -> :ask
+              nil -> nil
+            end
+
           {project, {known, Discovery.remote(root)}}
         end,
       settled: MapSet.new(for t <- @threads, thread(t)["settledOverride"] == "settled", do: t),
