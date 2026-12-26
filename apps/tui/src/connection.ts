@@ -240,8 +240,11 @@ export function buildThreadReplyTurn(input: {
   readonly modelSelection?: ModelSelection;
   readonly selectionBase?: number;
   readonly context?: OrchestrationMessageContext;
-  /** "queue" waits for the running turn, as the desktop's "Queue after this turn" does. */
-  readonly dispatchMode?: "queue";
+  /**
+   * "queue" waits for the running turn, as the desktop's "Queue after this turn" does;
+   * "steer" joins it whatever the MC's follow-up setting says.
+   */
+  readonly dispatchMode?: "queue" | "steer";
 }) {
   return {
     threadId: input.thread.id,
@@ -684,8 +687,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     context?: OrchestrationMessageContext,
     /** The thread's selectionRevision the pick was made against (refused as selection-stale once moved past). */
     selectionBase?: number,
-    /** "queue": wait behind the running turn instead of the MC's own choice. */
-    dispatchMode?: "queue",
+    /** Wait behind the running turn, or join it, instead of the MC's own choice. */
+    dispatchMode?: "queue" | "steer",
   ) => Promise<number | undefined>;
   /** Register a local workspace as a project and return its generated id. */
   readonly createProject: (workspaceRoot: string) => Promise<ProjectId>;

@@ -161,6 +161,11 @@ export interface ThreadView {
   } | null;
   /** A review comment for the open question's answer; false with no question open. */
   readonly addAnswerContext: (record: KnownComposerContextRecord) => boolean;
+  /**
+   * Declines every approval the open thread still waits on, for a message that redirects the
+   * agent: resolves once the MC took them all, rejects when it refused one. Null with none.
+   */
+  readonly declineApprovals: () => Promise<void> | null;
 }
 
 interface QuestionState {
@@ -1120,6 +1125,25 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         store.setStatus(`${failed}: ${errorText(error)}`, "error");
       },
     );
+  };
+
+  const declineApprovals = (): Promise<void> | null => {
+    const threadId = detail?.id;
+    const waiting = approvals.filter(
+      (approval) => !approval.notResumable && !answeringApprovals.has(approval.requestId),
+    );
+    if (threadId === undefined || waiting.length === 0) return null;
+    for (const { requestId } of waiting) answeringApprovals.set(requestId, threadId);
+    publishTimeline();
+    return Promise.all(
+      waiting.map(({ requestId }) =>
+        client.approve(threadId as never, requestId as never, "decline").catch((error: unknown) => {
+          answeringApprovals.delete(requestId);
+          publishTimeline();
+          throw new Error(`The approval could not be declined: ${errorText(error)}`);
+        }),
+      ),
+    ).then(() => undefined);
   };
 
   /** A button on an approval's row answers that request, whichever is selected. */
@@ -2234,6 +2258,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       await codeColours.settled();
     },
     addAnswerContext,
+    declineApprovals,
     question: () => {
       const current = activeQuestion()?.questions[question.questionIndex];
       return current && !question.deferred

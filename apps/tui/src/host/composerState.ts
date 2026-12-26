@@ -174,6 +174,11 @@ export interface ComposerOptions {
     /** Enter would answer the question shown; the button is dim otherwise. */
     readonly ready: boolean;
   } | null;
+  /**
+   * Declines the approvals the open thread waits on, before a message that redirects the
+   * agent; null when none waits. Rejects when one could not be declined: nothing is sent then.
+   */
+  readonly declineApprovals?: () => Promise<void> | null;
   /** Attachment chips carry an 8×3 preview (the terminal draws inline images). */
   readonly inlineImages?: boolean;
   readonly palette?: Palette;
@@ -3179,6 +3184,9 @@ export function createComposer(options: ComposerOptions): Composer {
     // replies moved the thread to. One refused meanwhile goes as it was, for the MC to
     // refuse the message too; one made meanwhile is saved after it (`sending`).
     sending = { threadId: detail.id, pick };
+    // A message sent while approvals wait redirects the agent: they are declined first, and it
+    // steers the turn that waited on them. "Queue message" leaves them to be answered.
+    const declined = dispatchMode === "queue" ? null : (options.declineApprovals?.() ?? null);
     let sent = pick;
     // The send is an own change too: a pick saved after it stands on the revision it made.
     let sendChange: OwnSelectionChange | null = null;
@@ -3188,7 +3196,8 @@ export function createComposer(options: ComposerOptions): Composer {
       else savePick(detail.id);
     };
     void track(
-      ownChangesSettled(detail.id)
+      (declined ?? Promise.resolve())
+        .then(() => ownChangesSettled(detail.id))
         .then(() => {
           sent = sending?.pick;
           if (noRevisions && sent) return client.setThreadModel(detail.id, sent.selection);
@@ -3210,7 +3219,7 @@ export function createComposer(options: ComposerOptions): Composer {
             sent?.selection,
             contexts.length > 0 ? { version: 1 as const, records: [...contexts] } : undefined,
             base,
-            dispatchMode,
+            declined ? "steer" : dispatchMode,
           );
         })
         .then(
