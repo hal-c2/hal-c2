@@ -24,5 +24,16 @@ defmodule HalC2.RuntimeConfigTest do
     assert read(:prod)[:home] == {:mc, "/scratch/mc"}
   end
 
+  test "the handoff cap is a whole number of tokens, or the MC's own" do
+    name = "HAL_C2_CONTEXT_HANDOFF_TOKEN_CAP"
+    HalC2.Test.Env.delete_system(name)
+    refute Keyword.has_key?(read(:test), :handoff_token_cap)
+
+    for {value, tokens} <- [{"500", 500}, {"", nil}, {"16k", nil}, {"lots", nil}] do
+      System.put_env(name, value)
+      assert read(:test)[:handoff_token_cap] == tokens
+    end
+  end
+
   defp read(env), do: Config.Reader.read!(@runtime, env: env, target: :host)[:hal_c2] || []
 end
