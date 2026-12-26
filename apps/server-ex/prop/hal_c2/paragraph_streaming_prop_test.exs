@@ -4,9 +4,9 @@ defmodule HalC2.ParagraphStreamingPropTest do
   "paragraph" `responseStreamingMode`) against what it promises: what the thread shows
   of a reply is always a start of what the agent wrote, in whole lines; while the turn
   runs, a section title (an ATX heading, or a bold-only line that does not continue a
-  paragraph, outside a code fence) is never the last line it shows, and what ends in a
-  finished paragraph or code block is shown whole once the throttle allows; and once the
-  turn ends, however it ends, the thread shows all of it.
+  paragraph, outside a code fence) is never the last line it shows, and once the
+  throttle allows it shows every finished paragraph and code block; and once the turn
+  ends, however it ends, the thread shows all of it.
 
   The agent writes whole Markdown blocks, each in two deltas cut anywhere, with a
   timed flush after each; `tick` lets the 400 ms throttle pass before one.
@@ -65,15 +65,15 @@ defmodule HalC2.ParagraphStreamingPropTest do
 
   # written: all the agent wrote; titles: where each title line it wrote starts;
   # para: the last line is paragraph text (a bold line under one continues it, so the
-  # next bold line does too); fence: inside an open code fence; settled: it ends in a
-  # finished paragraph or code block; ended: the turn is over.
+  # next bold line does too); fence: inside an open code fence; settled: where the
+  # last finished paragraph or code block ends; ended: the turn is over.
   def initial_state do
     %{
       written: "",
       titles: MapSet.new(),
       para: false,
       fence: false,
-      settled: false,
+      settled: 0,
       ended: false
     }
   end
@@ -101,11 +101,17 @@ defmodule HalC2.ParagraphStreamingPropTest do
     title? =
       not state.fence and (kind == :heading or (kind == :bold and not state.para))
 
+    end_at = byte_size(state.written)
+    written = state.written <> @blocks[kind]
+    after_settled? = state.para or (end_at > 0 and state.settled == end_at)
+
+    settles? =
+      kind == :fence_close or (kind == :blank and not state.fence and after_settled?)
+
     %{
       state
-      | written: state.written <> @blocks[kind],
-        titles:
-          if(title?, do: MapSet.put(state.titles, byte_size(state.written)), else: state.titles),
+      | written: written,
+        titles: if(title?, do: MapSet.put(state.titles, end_at), else: state.titles),
         para:
           not state.fence and (kind in [:para, :item, :inline] or (kind == :bold and not title?)),
         fence:
@@ -114,9 +120,7 @@ defmodule HalC2.ParagraphStreamingPropTest do
             :fence_close -> false
             _ -> state.fence
           end,
-        settled:
-          kind == :fence_close or
-            (kind == :blank and not state.fence and (state.para or state.settled))
+        settled: if(settles?, do: byte_size(written), else: state.settled)
     }
   end
 
@@ -133,7 +137,7 @@ defmodule HalC2.ParagraphStreamingPropTest do
       else
         (shown == "" or String.ends_with?(shown, "\n")) and
           not MapSet.member?(after_call.titles, last_line_start(shown)) and
-          (not ticked?(call) or not after_call.settled or shown == after_call.written)
+          (not ticked?(call) or byte_size(shown) >= after_call.settled)
       end
   end
 

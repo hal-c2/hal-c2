@@ -534,6 +534,9 @@ defmodule HalC2.ClaudeSubagentPropTest do
   def postcondition(_state, {:call, _, :resume_done, [_a]}, seen),
     do: seen == %{subagents: 1, same_thread: true, status: "running"}
 
+  def postcondition(_state, {:call, _, :replay_start, [_a]}, {before, now}),
+    do: now == before
+
   def postcondition(state, {:call, _, :check, []}, seen),
     do: known(seen, state) == expected(state)
 
@@ -675,8 +678,11 @@ defmodule HalC2.ClaudeSubagentPropTest do
   end
 
   # Claude sends the agent's first start again, whatever the agent did since: nothing
-  # changes, a finished one above all.
+  # changes, a finished one above all. The subagent before it, and now.
   def replay_start(a) do
+    sync()
+    before = subagents(a)
+
     says([
       %{
         "type" => "system",
@@ -688,6 +694,9 @@ defmodule HalC2.ClaudeSubagentPropTest do
         "task_type" => "local_agent"
       }
     ])
+
+    sync()
+    {before, subagents(a)}
   end
 
   # Claude says the resumed agent's task completed.
