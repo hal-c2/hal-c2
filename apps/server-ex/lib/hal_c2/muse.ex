@@ -159,7 +159,9 @@ defmodule HalC2.Muse do
   defp project_env(turn, env, argv) do
     turn
     |> HalC2.ProjectEnvironment.for_turn(env, argv)
-    |> Enum.reject(fn {key, _} -> String.upcase(key) == "META_API_KEY" end)
+    |> Enum.reject(fn {key, _} ->
+      String.upcase(HalC2.AgentSandbox.Carried.plain(key)) == "META_API_KEY"
+    end)
   end
 
   defp handshake(conn, read_only) do

@@ -148,6 +148,31 @@ defmodule HalC2.Git.Contained do
   end
 
   @doc """
+  `{:ok, argv, env}` that runs `argv`, a program the project's own files tell what to do, in
+  `cwd` as the project's agent would: it writes the agent's folders and reaches what the
+  agent may reach. It reads `files` too, and of the MC's variables gets what an agent gets.
+  """
+  @spec program(place, String.t(), [String.t()], [{String.t(), String.t()}], [String.t()]) ::
+          {:ok, [String.t()], [{String.t(), String.t()}]} | {:error, String.t()}
+  def program(place, cwd, argv, env, files) do
+    with {:ok, spec} <-
+           AgentSandbox.git_spec(%{
+             dir: Paths.real(cwd),
+             writable: place.area,
+             readable: files,
+             hosts: place.hosts
+           }) do
+      own = for {"HAL_C2_" <> _ = name, _} <- System.get_env(), do: {name, ""}
+
+      argv
+      |> AgentSandbox.launch(
+        HalC2.Subprocess.Env.overlay(env ++ own),
+        Map.put(spec, :programs, argv)
+      )
+    end
+  end
+
+  @doc """
   Runs `fun.(folder, env)` for the host CLI `exe`, asked something about the repository of
   `cwd`. `gh`, `glab` and `az` run git in their folder, so in a contained project they get
   an empty one instead, and in `env` a repository with the same refs and remotes whose

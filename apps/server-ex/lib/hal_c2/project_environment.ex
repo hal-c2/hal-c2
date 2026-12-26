@@ -19,6 +19,13 @@ defmodule HalC2.ProjectEnvironment do
   `.envrc` that is not `direnv allow`ed or a mise config that is not `mise trust`ed
   is reported, never bypassed.
 
+  In a project whose agent runs in the sandbox (`HalC2.AgentSandbox`), that agent may
+  write all of these files, so what they say holds only in the sandbox. The managers run
+  in one, with what the project's agent may reach, and a dotenv file is read in one
+  (`HalC2.Git.Contained.program/5`). The variables themselves pass through what the MC
+  starts outside it under names nothing reads (`HalC2.AgentSandbox.Carried`), and one that
+  moves a provider's sign-in out of the project's folders is left out with a notice.
+
   Every session also gets its thread's temp folder (`HalC2.Scratch`), whether or not
   the project's environment is on.
 
@@ -33,6 +40,8 @@ defmodule HalC2.ProjectEnvironment do
   logged or sent to a client; the log names the loader and how many variables it set.
   """
 
+  alias HalC2.AgentSandbox.Paths
+  alias HalC2.Git.Contained
   alias HalC2.{Orchestration, StreamState}
   alias HalC2.Orchestration.Entities
 
@@ -56,8 +65,9 @@ defmodule HalC2.ProjectEnvironment do
   @doc """
   `env`, the launch environment an adapter built for a session of `context` (a turn:
   `:cwd`, `:project_id`, the thread as `:thread_id` or in `:ids`, which also shows a
-  notice on its run), with the project environment and the thread's temp folder under it. `command` is the launch command, whose `env -u` names stay
-  unset. A failure to load is a notice on the run and a log line, never an error.
+  notice on its run, and the sandbox it runs in as `:contain`), with the project
+  environment and the thread's temp folder under it. `command` is the launch command,
+  whose `env -u` names stay unset. A failure to load is a notice on the run and a log line, never an error.
   """
   @spec for_turn(map, env, [String.t()]) :: env
   def for_turn(context, env, command \\ []) do
@@ -66,38 +76,58 @@ defmodule HalC2.ProjectEnvironment do
 
     sandboxed = Map.get(context, :sandbox, false) or Map.get(context, :review_sandbox, false)
 
-    loaded =
+    {loaded, warnings} =
       if not sandboxed and is_binary(project) and is_binary(cwd) do
         settings = HalC2.Settings.for_project(project)
 
         trust = if source(settings) == "auto", do: HalC2.Projects.trust(project), else: true
 
-        {loaded, warnings} =
-          case trust do
-            true ->
-              load(settings, cwd)
+        case trust do
+          true ->
+            load(settings, cwd)
 
-            false ->
-              {[],
-               [
-                 "The project is not trusted, so mise and direnv were not run. Trust it under Settings › Project to load its environment."
-               ]}
+          false ->
+            {[],
+             [
+               "The project is not trusted, so mise and direnv were not run. Trust it under Settings › Project to load its environment."
+             ]}
 
-            :unknown ->
-              {[],
-               [
-                 "The project's trust could not be read, so mise and direnv were not run. The next turn tries again."
-               ]}
-          end
-
-        if warnings != [], do: notice(context, warnings)
-        loaded
+          :unknown ->
+            {[],
+             [
+               "The project's trust could not be read, so mise and direnv were not run. The next turn tries again."
+             ]}
+        end
       else
-        []
+        {[], []}
       end
 
-    merge(env, overlay(temp_folder(context), loaded), unset_by(command))
+    {env, refused} = under(context, env, loaded, unset_by(command))
+    # One notice: a run shows no second of a kind.
+    if warnings ++ refused != [], do: notice(context, warnings ++ refused)
+    env
   end
+
+  # The launch environment, and what to say about the variables left out of it.
+  defp under(%{contain: %{} = spec} = context, env, loaded, unset) do
+    {carried, refused} =
+      loaded
+      |> Enum.reject(fn {name, _} -> List.keymember?(env, name, 0) end)
+      |> then(&merge([], &1, unset))
+      |> HalC2.AgentSandbox.carry(spec)
+
+    warnings =
+      for name <- refused,
+          do:
+            "The project sets #{name} to a folder its sandboxed agent cannot see, so the agent " <>
+              "does not get it. To use that folder, set it for the provider under " <>
+              "Settings › Providers."
+
+    {merge(env, temp_folder(context), unset) ++ carried, warnings}
+  end
+
+  defp under(context, env, loaded, unset),
+    do: {merge(env, overlay(temp_folder(context), loaded), unset), []}
 
   defp temp_folder(%{ids: %{thread: id}}) when is_binary(id), do: HalC2.Scratch.thread_env(id)
   defp temp_folder(%{thread_id: id}) when is_binary(id), do: HalC2.Scratch.thread_env(id)
@@ -156,14 +186,16 @@ defmodule HalC2.ProjectEnvironment do
   defp real(cwd), do: HalC2.Paths.canonical(cwd) || Path.expand(cwd)
 
   defp load_now(settings, cwd) do
+    deadline = System.monotonic_time(:millisecond) + timeout()
+
     case source(settings) do
       "auto" ->
-        deadline = System.monotonic_time(:millisecond) + timeout()
-        {vars, _} = loaded = add({[], []}, mise(cwd, deadline))
-        add(loaded, direnv(cwd, vars, deadline))
+        place = place(settings, cwd)
+        {vars, _} = loaded = add({[], []}, mise(cwd, place, deadline))
+        add(loaded, direnv(cwd, vars, place, deadline))
 
       "dotenv" ->
-        case dotenv(cwd, file(settings)) do
+        case dotenv(cwd, file(settings), place(settings, cwd), deadline) do
           {:ok, env} -> {env, []}
           {:partial, env, warning} -> {env, [warning]}
           {:error, warning} -> {[], [warning]}
@@ -171,6 +203,18 @@ defmodule HalC2.ProjectEnvironment do
 
       _off ->
         {[], []}
+    end
+  end
+
+  # Where the project's own configuration runs: nil on the machine, a
+  # `t:HalC2.Git.Contained.place/0` in the sandbox, or why it cannot run.
+  defp place(settings, cwd) do
+    with nil <- Contained.place(cwd),
+         tier when tier != "off" <- HalC2.AgentSandbox.tier(settings["agentSandbox"]) do
+      {:ok, %{area: [Paths.real(cwd)], hosts: List.wrap(settings["agentSandboxAllowedHosts"])}}
+    else
+      "off" -> nil
+      place -> place
     end
   end
 
@@ -259,10 +303,10 @@ defmodule HalC2.ProjectEnvironment do
 
   # --- mise --------------------------------------------------------------------------
 
-  defp mise(cwd, deadline) do
+  defp mise(cwd, place, deadline) do
     with config when is_binary(config) <- applies(cwd, @mise_files),
          path when is_binary(path) <- executable("mise") do
-      case run([path, "env", "--json"], cwd, [], deadline) do
+      case run([path, "env", "--json"], cwd, [], {place, &mise_files/1}, deadline) do
         {:ok, out} ->
           decoded("mise", out, cwd)
 
@@ -276,17 +320,26 @@ defmodule HalC2.ProjectEnvironment do
                "mise could not load the environment of #{cwd}. Run `mise env` there to see why."}
 
         {:error, reason} ->
-          {:error, "mise #{reason}, so the project environment was not loaded."}
+          {:error, "mise #{said(reason)}, so the project environment was not loaded."}
       end
     else
       _ -> :skip
     end
   end
 
+  # What mise reads outside the project: its record of trusted configs, and those of the
+  # folders above. Its own settings and tools the sandbox shows already.
+  defp mise_files(cwd) do
+    state = System.get_env("MISE_STATE_DIR") || Path.join(xdg("STATE", ".local/state"), "mise")
+
+    for(name <- ~w(trusted-configs ignored-configs), do: Path.join(state, name)) ++
+      for(dir <- above(cwd), name <- @mise_files, do: Path.join(dir, name))
+  end
+
   # --- direnv ------------------------------------------------------------------------
 
   # `base` is mise's variables, which direnv's diff and PATH build on.
-  defp direnv(cwd, base, deadline) do
+  defp direnv(cwd, base, place, deadline) do
     with envrc when is_binary(envrc) <- applies(cwd, [".envrc"]),
          path when is_binary(path) <- executable("direnv") do
       argv =
@@ -300,7 +353,10 @@ defmodule HalC2.ProjectEnvironment do
         end
 
       # mise's variables reach direnv only as far as they could reach a launch.
-      case run(argv, cwd, merge([{"DIRENV_LOG_FORMAT", ""}], base), deadline) do
+      env = [{"DIRENV_LOG_FORMAT", ""}]
+      env = if place, do: env ++ hidden(merge(env, base) -- env), else: merge(env, base)
+
+      case run(argv, cwd, env, {place, &direnv_files/1}, deadline) do
         {:ok, out} ->
           decoded("direnv", out, cwd)
 
@@ -314,12 +370,27 @@ defmodule HalC2.ProjectEnvironment do
                "direnv could not load the environment of #{cwd}. Run `direnv export json` there to see why."}
 
         {:error, reason} ->
-          {:error, "direnv #{reason}, so the project environment was not loaded."}
+          {:error, "direnv #{said(reason)}, so the project environment was not loaded."}
       end
     else
       _ -> :skip
     end
   end
+
+  defp hidden(vars), do: HalC2.AgentSandbox.Carried.hide(vars)
+
+  # What direnv reads outside the project: the files the user allowed, its settings, and
+  # the `.envrc` it takes from a folder above.
+  defp direnv_files(cwd) do
+    [
+      Path.join(xdg("DATA", ".local/share"), "direnv"),
+      Path.join(xdg("CONFIG", ".config"), "direnv")
+    ] ++
+      List.wrap(applies(cwd, [".envrc"]))
+  end
+
+  defp xdg(kind, default),
+    do: System.get_env("XDG_#{kind}_HOME") || Path.join(HalC2.Paths.user_home(), default)
 
   # direnv writes nothing when there is nothing to change. A `null` is a variable
   # direnv unsets, which a launch cannot express over the MC's environment: it is left.
@@ -350,19 +421,14 @@ defmodule HalC2.ProjectEnvironment do
 
   # The nearest of `names` in `cwd` or a directory above it.
   defp applies(cwd, names) do
-    cwd
-    |> Path.expand()
-    |> Stream.iterate(&Path.dirname/1)
-    |> Enum.reduce_while(nil, fn dir, _ ->
-      found =
-        Enum.find_value(names, &if(File.regular?(Path.join(dir, &1)), do: Path.join(dir, &1)))
-
-      cond do
-        found -> {:halt, found}
-        Path.dirname(dir) == dir -> {:halt, nil}
-        true -> {:cont, nil}
-      end
+    Enum.find_value(above(cwd), fn dir ->
+      Enum.find_value(names, &if(File.regular?(Path.join(dir, &1)), do: Path.join(dir, &1)))
     end)
+  end
+
+  # `cwd` and every folder above it.
+  defp above(cwd) do
+    cwd |> Path.expand() |> Path.split() |> Enum.scan(&Path.join(&2, &1)) |> Enum.reverse()
   end
 
   # `:project_environment_commands` stands in for a manager (tests).
@@ -375,11 +441,17 @@ defmodule HalC2.ProjectEnvironment do
 
   defp timeout, do: Application.get_env(:hal_c2, :project_environment_timeout_ms, @timeout_ms)
 
-  # Runs `argv` until `deadline` (monotonic ms); one started after it is not run.
-  defp run(argv, cwd, env, deadline) do
+  defp said({:sandbox, reason}),
+    do: "could not run in the sandbox (#{String.trim_trailing(reason, ".")})"
+
+  defp said(reason), do: reason
+
+  # Runs `argv` until `deadline` (monotonic ms); one started after it is not run. At a
+  # `place` it runs in the sandbox, which shows the files that `reads` says it reads.
+  defp run(argv, cwd, env, {place, reads}, deadline) do
     case deadline - System.monotonic_time(:millisecond) do
       left when left > 0 ->
-        case HalC2.Git.within(left, fn -> collect(argv, cwd, env) end) do
+        case HalC2.Git.within(left, fn -> collect(argv, cwd, env, place, reads) end) do
           {:ok, {:ok, 0, out, _err}} -> {:ok, out}
           {:ok, {:ok, status, _out, err}} -> {:failed, status, err}
           {:ok, {:error, reason}} -> {:error, reason}
@@ -392,14 +464,30 @@ defmodule HalC2.ProjectEnvironment do
     end
   end
 
+  # The sandbox's way out to the network closes with the process that asked for it, which
+  # is the one `within/2` runs this in.
+  defp collect(argv, cwd, env, nil, _reads),
+    do: collect(argv, cwd, HalC2.Subprocess.Env.overlay(env))
+
+  defp collect(_argv, _cwd, _env, {:error, reason}, _reads), do: {:error, {:sandbox, reason}}
+
+  defp collect(argv, cwd, env, {:ok, place}, reads) do
+    # The agent's own folders the sandbox shows already, and a link in one could name any file.
+    outside =
+      for path <- reads.(Paths.real(cwd)),
+          File.exists?(path),
+          not Enum.any?(place.area, &HalC2.AgentSandbox.within?(path, &1)),
+          do: path
+
+    case Contained.program(place, cwd, argv, env, outside) do
+      {:ok, argv, env} -> collect(argv, cwd, env)
+      {:error, reason} -> {:error, {:sandbox, reason}}
+    end
+  end
+
   defp collect(argv, cwd, env) do
     argv
-    |> Exile.stream(
-      cd: cwd,
-      env: HalC2.Subprocess.Env.overlay(env),
-      stderr: :consume,
-      ignore_epipe: true
-    )
+    |> Exile.stream(cd: cwd, env: env, stderr: :consume, ignore_epipe: true)
     |> Enum.reduce_while({[], 0, [], nil}, fn
       {:stdout, data}, {out, size, err, status} ->
         size = size + byte_size(data)
@@ -432,28 +520,41 @@ defmodule HalC2.ProjectEnvironment do
 
   # --- dotenv ------------------------------------------------------------------------
 
-  defp dotenv(cwd, file) do
+  defp dotenv(cwd, file, place, deadline) do
     path = Path.expand(file, cwd)
 
     # A name inside the checkout is the checkout's own file: a symlink there
     # must not turn it into a read of some other file's KEY=value lines. An
     # absolute name outside the checkout is the settings author's explicit
     # choice and stands.
-    contained? =
-      if Path.type(file) == :absolute and
-           not HalC2.Workspace.within?(Path.expand(cwd), path),
-         do: true,
-         else: HalC2.Workspace.within?(HalC2.Workspace.real(cwd), HalC2.Workspace.real(path))
+    cond do
+      Path.type(file) == :absolute and not HalC2.Workspace.within?(Path.expand(cwd), path) ->
+        read_dotenv(cwd, file, read(path, cwd, nil, deadline))
 
-    if not contained? do
-      {:error, "#{file} in #{cwd} resolves outside the checkout, so it was not loaded."}
-    else
-      read_dotenv(cwd, file, path)
+      not HalC2.Workspace.within?(HalC2.Workspace.real(cwd), HalC2.Workspace.real(path)) ->
+        {:error, "#{file} in #{cwd} resolves outside the checkout, so it was not loaded."}
+
+      true ->
+        read_dotenv(cwd, file, read(path, cwd, place, deadline))
     end
   end
 
-  defp read_dotenv(cwd, file, path) do
-    case File.read(path) do
+  # A sandboxed agent can swap the file for a link after the check above, so its file is
+  # read where only the agent's own files are.
+  defp read(path, _cwd, nil, _deadline), do: File.read(path)
+
+  defp read(path, cwd, place, deadline) do
+    with {:ok, _} <- File.stat(path) do
+      case run(["cat", "--", path], cwd, [], {place, fn _ -> [] end}, deadline) do
+        {:ok, text} -> {:ok, text}
+        {:failed, _status, _err} -> {:error, :eacces}
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  defp read_dotenv(cwd, file, text) do
+    case text do
       {:ok, text} ->
         {env, bad} = parse_dotenv(text)
         Logger.info("project environment: #{file} set #{length(env)} variables for #{cwd}")
@@ -467,8 +568,11 @@ defmodule HalC2.ProjectEnvironment do
       {:error, :enoent} ->
         {:error, "#{file} was not found in #{cwd}, so no project environment was loaded."}
 
-      {:error, reason} ->
+      {:error, reason} when is_atom(reason) ->
         {:error, "#{file} in #{cwd} could not be read (#{:file.format_error(reason)})."}
+
+      {:error, reason} ->
+        {:error, "Reading #{file} #{said(reason)}, so no project environment was loaded."}
     end
   end
 
