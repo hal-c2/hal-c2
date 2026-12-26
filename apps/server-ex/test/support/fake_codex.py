@@ -20,6 +20,7 @@ sys.dont_write_bytecode = True  # its own modules leave no __pycache__ in the tr
 import fake_codex_goals as goals  # thread/goal/*: Codex's own goal
 import fake_codex_chatgpt  # the ChatGPT sign-in, while FAKE_CODEX_CHATGPT is set
 import fake_codex_launch  # what the launch arguments set, and a thread opened under them
+import fake_codex_history  # a thread's true history, while FAKE_CODEX_IN_PLACE is set
 import fake_codex_images  # images and partial answers, which it describes
 import fake_codex_mcp_apps  # MCP Apps: tool calls that return a ui:// app, and the app's requests
 import fake_codex_models  # the model catalog Codex refreshes, and its config/read
@@ -107,6 +108,8 @@ def steer_item_id():
 
 # The turn takes a steer in: Codex records it as a userMessage item.
 def took_in(ctx, steer_input):
+    if fake_codex_history.IN_PLACE:
+        rollout_append(fake_codex_history.message("user", steer_input[0]["text"]))
     item = {"type": "userMessage", "id": f"user-steer-{uuid.uuid4().hex}", "content": steer_input}
     send({"method": "item/started", "params": {**ctx, "item": item}})
     send({"method": "item/completed", "params": {**ctx, "item": item}})
@@ -356,6 +359,8 @@ def rollout_history():
         return []
     with open(rollout) as f:
         records = [json.loads(line) for line in f if line.strip()]
+    if fake_codex_history.IN_PLACE:
+        return fake_codex_history.said(records)
     return [r["payload"]["content"][0]["text"] for r in records
             if r.get("type") == "response_item" and r["payload"].get("role") == "user"]
 
@@ -439,6 +444,18 @@ for line in sys.stdin:
             f.write(json.dumps({"method": "error-response", "params": {"id": mid, "error": msg["error"]}}) + "\n")
     if mid is None:
         continue
+    # FAKE_CODEX_EXIT_AT names a JSON file {"method", "times", "says"}: while it has times
+    # left, the app-server takes one off, prints "says" to stderr and exits with code 3 as
+    # that request arrives.
+    if os.path.exists(os.environ.get("FAKE_CODEX_EXIT_AT", "")):
+        with open(os.environ["FAKE_CODEX_EXIT_AT"]) as f:
+            exit_at = json.load(f)
+        if exit_at["method"] == method and exit_at["times"] > 0:
+            with open(os.environ["FAKE_CODEX_EXIT_AT"], "w") as f:
+                json.dump(dict(exit_at, times=exit_at["times"] - 1), f)
+            sys.stderr.write(exit_at.get("says", "") + "\n")
+            sys.stderr.flush()
+            os._exit(3)
     # FAKE_CODEX_REQUEST_LOG collects the method of every request, one per line.
     if method and os.environ.get("FAKE_CODEX_REQUEST_LOG"):
         with open(os.environ["FAKE_CODEX_REQUEST_LOG"], "a") as f:
@@ -583,12 +600,14 @@ for line in sys.stdin:
         text = re.sub(r"\A(?:<(\w+)>\n.*?\n</\1>\n\n)+", "", prompt, flags=re.S)
         # A delegated subagent's task follows the MC's worker preamble.
         text = re.sub(r"\AYou are a HAL-C2 worker delegated by .*?\nTask:\n", "", text, flags=re.S)
-        rollout_append({"type": "turn_context", "payload": {"cwd": params.get("cwd"), "model": params.get("model")}})
+        if not fake_codex_history.IN_PLACE:
+            rollout_append({"type": "turn_context", "payload": {"cwd": params.get("cwd"), "model": params.get("model")}})
         # As Codex does, the turn works in the cwd it names: a thread handed off to a
         # worktree mid-session continues there.
         if params.get("cwd") and os.path.isdir(params["cwd"]):
             os.chdir(params["cwd"])
-        rollout_append({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": prompt}]}})
+        if not fake_codex_history.IN_PLACE:
+            rollout_append(fake_codex_history.message("user", prompt))
         if "exit before starting" in text:
             sys.exit(1)
         if "refuse to start without a reason" in text:
@@ -602,6 +621,11 @@ for line in sys.stdin:
         if refused is not None:
             send({"id": mid, "error": {"code": REFUSE_CODE, "message": refused}})
             continue
+        # Only a turn that starts is part of the thread, and one with no input says nothing.
+        if fake_codex_history.IN_PLACE:
+            rollout_append({"type": "turn_context", "payload": {"cwd": params.get("cwd"), "model": params.get("model"), "turn_id": turn_id}})
+            if params["input"]:
+                rollout_append(fake_codex_history.message("user", prompt))
         # With FAKE_CODEX_HOLD_TURN_START set, the turn is not started (and its
         # result not sent) until the test creates the gate file "turn-start".
         if os.environ.get("FAKE_CODEX_HOLD_TURN_START"):
@@ -1053,6 +1077,10 @@ for line in sys.stdin:
     elif method == "thread/fork":
         thread_id = f"forked-{params['threadId']}-at-{params.get('lastTurnId')}"
         send({"id": mid, "result": {"thread": {"id": thread_id}}})
+    elif method == "thread/inject_items" and os.path.exists(os.environ.get("FAKE_CODEX_REJECT_INJECT_FILE", "/nonexistent")):
+        # The file FAKE_CODEX_REJECT_INJECT_FILE names has the next injection refused, once.
+        os.remove(os.environ["FAKE_CODEX_REJECT_INJECT_FILE"])
+        send({"id": mid, "error": {"code": -32600, "message": "thread not loaded"}})
     elif method == "thread/revert" and os.environ.get("FAKE_CODEX_NO_REVERT"):
         # FAKE_CODEX_NO_REVERT: an app-server without thread/revert. It cannot
         # deserialize the method into its request type, so it answers -32600
@@ -1064,6 +1092,10 @@ for line in sys.stdin:
         send({"id": mid, "error": {"code": -32600, "message": "thread/revert is not supported for threads with legacy history"}})
     elif method == "thread/rollback" and os.environ.get("FAKE_CODEX_NO_ROLLBACK"):
         send({"id": mid, "error": {"code": -32601, "message": method}})
+    elif method == "thread/rollback" and paginated:
+        send({"id": mid, "error": {"code": -32600, "message": "paginated threads do not support thread/rollback"}})
+    elif (paginated or method != "thread/revert") and (held := fake_codex_history.answer(mid, method, params, rollout, thread_id)):
+        send(held)
     elif method == "thread/revert" and paginated and page_size and int(params["beforeTurnId"].rsplit("-", 1)[1]) <= turns - page_size:
         send({"id": mid, "error": {"code": -32600, "message": f"{params['beforeTurnId']} is not on the latest history page"}})
     elif method == "thread/revert" and paginated:
@@ -1077,8 +1109,6 @@ for line in sys.stdin:
                 gate.readline()
         thread_id = f"native-thread-1-before-{params['beforeTurnId']}"
         send({"id": mid, "result": {"thread": {"id": thread_id, "turns": []}}})
-    elif method == "thread/rollback" and paginated:
-        send({"id": mid, "error": {"code": -32600, "message": "paginated threads do not support thread/rollback"}})
     elif method == "thread/rollback":
         # The returned id says how many turns were dropped.
         thread_id = f"native-thread-1-dropped-{params['numTurns']}"
@@ -1162,10 +1192,6 @@ for line in sys.stdin:
     elif method == "thread/backgroundTerminals/list":
         stays = [{"processId": "4275"}] if os.path.exists("terminal-stays") else []
         send({"id": mid, "result": {"data": stays, "nextCursor": None}})
-    elif method == "thread/inject_items" and os.path.exists(os.environ.get("FAKE_CODEX_REJECT_INJECT_FILE", "/nonexistent")):
-        # The file FAKE_CODEX_REJECT_INJECT_FILE names has the next injection refused, once.
-        os.remove(os.environ["FAKE_CODEX_REJECT_INJECT_FILE"])
-        send({"id": mid, "error": {"code": -32600, "message": "thread not loaded"}})
     elif method == "thread/inject_items":
         send({"id": mid, "result": {}})
     elif method == "turn/interrupt" and os.path.exists("interrupt-unanswered"):

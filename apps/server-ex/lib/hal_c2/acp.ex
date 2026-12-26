@@ -140,9 +140,15 @@ defmodule HalC2.Acp do
   The command and environment that start an instance's agent for a thread's
   runtime mode: the binary set in its settings, or a registry agent's install;
   `:acp_commands` overrides it (tests). `trusted: false` adds Cursor's
-  project-settings deferral flag.
+  project-settings deferral flag. `review: true`, for an agent reading a pull request
+  in a review sandbox, leaves out what the instance and any plugin route set for it,
+  variables and arguments, and its stored key: the sandbox gives it a gateway and a
+  token of its own (`HalC2.ReviewSandbox.proxy_env/4`).
   """
   def command(instance, runtime_mode \\ nil, opts \\ []) do
+    review? = opts[:review] == true
+    own_env = if review?, do: [], else: instance_env(instance)
+    routed = if review?, do: & &1, else: &apply_route_args(instance, &1)
     override = Application.get_env(:hal_c2, :acp_commands, %{})[instance]
 
     case override || instance(instance) do
@@ -152,11 +158,11 @@ defmodule HalC2.Acp do
             do: command ++ ["--workspace-untrusted"],
             else: command
 
-        {:ok, command, instance_env(instance)}
+        {:ok, command, own_env}
 
       {@registry, entry} ->
         with {:ok, [exe | rest], env} <- HalC2.Acp.Catalog.command(entry["config"] || %{}),
-             do: {:ok, [exe | apply_route_args(instance, rest)], env ++ instance_env(instance)}
+             do: {:ok, [exe | routed.(rest)], env ++ own_env}
 
       {"cursor", _entry} ->
         migrate_cursor_credentials(instance)
@@ -166,33 +172,34 @@ defmodule HalC2.Acp do
           ["--mode", runtime_mode || "approval-required"] ++
             if(opts[:trusted] == false, do: ["--workspace-untrusted"], else: [])
 
-        command = [node_command(), cursor_script() | apply_route_args(instance, cursor_args)]
+        command = [node_command(), cursor_script() | routed.(cursor_args)]
 
         {:ok, command,
          [
            {"HAL_C2_CURSOR_CREDENTIALS", credentials},
-           {"HAL_C2_CURSOR_PLATFORM", cursor_platform()} | instance_env(instance)
+           {"HAL_C2_CURSOR_PLATFORM", cursor_platform()} | own_env
          ]}
 
       {"pi", entry} ->
-        {:ok,
-         [binary(instance, "pi", entry, "pi") | apply_route_args(instance, ["--mode", "rpc"])],
-         instance_env(instance)}
+        {:ok, [binary(instance, "pi", entry, "pi") | routed.(["--mode", "rpc"])], own_env}
 
       {"muse", _entry} ->
-        HalC2.Muse.launch(instance, runtime_mode: runtime_mode, trusted: opts[:trusted])
+        HalC2.Muse.launch(instance,
+          runtime_mode: runtime_mode,
+          trusted: opts[:trusted],
+          review: review?
+        )
 
       {"antigravity", _entry} ->
         with {:ok, command, env} <-
-               HalC2.Acp.Antigravity.command(instance, instance_env(instance)) do
-          {:ok, append_route_args(instance, command), env}
+               HalC2.Acp.Antigravity.command(instance, own_env, review: review?) do
+          {:ok, if(review?, do: command, else: append_route_args(instance, command)), env}
         end
 
       {driver, entry} ->
         binary = binary(instance, driver, entry, @agents[driver].binary)
 
-        {:ok, [binary | apply_route_args(instance, args(driver, runtime_mode))],
-         spawn_env(driver, instance)}
+        {:ok, [binary | routed.(args(driver, runtime_mode))], spawn_env(driver, own_env)}
 
       nil ->
         {:error, "unknown ACP agent #{instance}"}
@@ -203,18 +210,15 @@ defmodule HalC2.Acp do
   # (`read/3` sets `:acp_probe`) also turns its own updater off, so checking
   # Grok never starts an update nobody asked for. Sessions and text
   # generation keep the caller's environment.
-  defp spawn_env("grok", instance) do
-    env =
-      instance
-      |> instance_env()
-      |> put_env("GROK_OAUTH2_REFERRER", "hal-c2")
+  defp spawn_env("grok", env) do
+    env = put_env(env, "GROK_OAUTH2_REFERRER", "hal-c2")
 
     if Process.get(:acp_probe),
       do: put_env(env, "GROK_DISABLE_AUTOUPDATER", "1"),
       else: env
   end
 
-  defp spawn_env(_driver, instance), do: instance_env(instance)
+  defp spawn_env(_driver, env), do: env
 
   defp put_env(env, name, value),
     do: Enum.reject(env, fn {key, _} -> key == name end) ++ [{name, value}]

@@ -132,6 +132,68 @@ defmodule HalC2.Steps.Files.AddingProjects do
     create(context, path, %{"createWorkspaceRootIfMissing" => true})
   end
 
+  step "the repositories {string} and {string} side by side", %{args: paths} = context do
+    repositories =
+      for path <- paths, into: %{} do
+        root = Host.path(context, path)
+        File.mkdir_p!(root)
+        World.git!(root, ~w(init -q -b main))
+        World.git!(root, ~w(config user.email hal-c2@example.com))
+        World.git!(root, ~w(config user.name HAL-C2))
+        World.commit!(root, %{"README.md" => "# #{inspect(path)}\n"}, "init")
+        {path, files_in(root)}
+      end
+
+    Map.put(context, :repositories, repositories)
+  end
+
+  step "the project's folder is exactly {string}", %{args: [path]} = context do
+    root = Host.path(context, path)
+    assert {:ok, %{"id" => id, "workspaceRoot" => ^root}} = context.reply
+    World.await_row(id, &(&1["workspaceRoot"] == root))
+    assert Enum.map(projects(), & &1["workspaceRoot"]) == [root]
+    context
+  end
+
+  step "the agent writes {string} in a thread of that project", %{args: [file]} = context do
+    context
+    |> World.create_thread("Notes")
+    |> World.run_turn("Notes", "write #{file}")
+  end
+
+  step "the changes of {string} are {string}", %{args: [path, file]} = context do
+    root = Host.path(context, path)
+    {review, context} = World.call!(context, "review.getDiffPreview", %{"cwd" => root})
+    assert [%{"kind" => "working-tree", "files" => files} | _] = review["sources"]
+    assert Enum.map(files, & &1["path"]) == [file]
+
+    Mc.ensure({Registry, keys: :unique, name: HalC2.Vcs.Registry})
+    Mc.ensure({DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one})
+    context = World.watch_vcs(context, root)
+    assert Enum.map(context.vcs.local["workingTree"]["files"], & &1["path"]) == [file]
+    context
+  end
+
+  step "the user commits the changes of {string}", %{args: [path]} = context do
+    {events, context} =
+      World.git_action(context, Host.path(context, path), "commit", %{"commitMessage" => "Today"})
+
+    assert List.last(events)["kind"] == "action_finished"
+    context
+  end
+
+  step "the last commit of {string} holds {string}", %{args: [path, file]} = context do
+    root = Host.path(context, path)
+    assert World.git!(root, ~w(log -1 --format=%s)) == "Today"
+    assert World.git!(root, ~w(show --name-only --format= HEAD)) == file
+    context
+  end
+
+  step "{string} is as it was", %{args: [path]} = context do
+    assert files_in(Host.path(context, path)) == Map.fetch!(context.repositories, path)
+    context
+  end
+
   step "the MC answers that {string} does not exist on this machine",
        %{args: [path]} = context do
     assert {:error, error, _} = context.reply
@@ -340,6 +402,67 @@ defmodule HalC2.Steps.Files.AddingProjects do
     assert icon == {200, context.favicon}
     # Nor was a letter set for it.
     refute World.await_row(context.clone.id, & &1)["icon"]
+    context
+  end
+
+  step "the user starts a new worktree draft while a repository is cloning", context do
+    context = gates(context)
+    bare = CloneGate.repo(Mc.tmp_dir(context.mc, "repos"), %{"README.md" => "cart"})
+    World.git!(bare, ~w(branch -m main staging))
+    World.git!(bare, ~w(symbolic-ref HEAD refs/heads/staging))
+    git_env(gate_config(context, %{}))
+    url = CloneGate.transport_url(context.gate_port, "fetch-cart", bare)
+    context = start_clone(context, url, "/home/sam/cart")
+    assert {:ok, _} = context.reply
+    context = Map.put(context, :gate, CloneGate.await("fetch-cart"))
+    # A draft is opened from the project's row in the sidebar.
+    World.await_row(context.clone.id, & &1["workspaceRoot"])
+
+    for spec <- [
+          {Registry, keys: :unique, name: HalC2.Vcs.Registry},
+          {DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one}
+        ],
+        do: Mc.ensure(Supervisor.child_spec(spec, id: elem(spec, 1)[:name]))
+
+    # The draft follows the folder's git status, which has no base to offer yet.
+    %{"local" => local} = HalC2.Vcs.Watch.subscribe(context.clone.dest, self())
+    refute local["refName"] == "staging"
+    context
+  end
+
+  step "the clone finishes with staging as its default branch and the user sends", context do
+    CloneGate.release(context.gate, "ok")
+    dest = context.clone.dest
+
+    # The status the draft follows names the base; the user picks nothing again.
+    assert_receive {:hal_c2_vcs, ^dest, %{"local" => %{"refName" => base}}}
+                   when base == "staging",
+                   10_000
+
+    id = "thread-draft-cart"
+
+    {reply, context} =
+      call(context, "orchestration.launchThread", %{
+        "commandId" => "launch-#{id}",
+        "threadId" => id,
+        "projectId" => context.clone.id,
+        "title" => "Draft",
+        "initialMessage" => %{"text" => "Add a cart", "attachments" => []},
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+        "runtimeMode" => "approval-required",
+        "interactionMode" => "default",
+        "workspaceStrategy" => %{"type" => "worktree", "baseRef" => base}
+      })
+
+    assert {:ok, _} = reply
+    Map.put(context, :draft_thread, id)
+  end
+
+  step "the worktree starts from staging without asking for a base again", context do
+    thread = World.await_row(context.draft_thread, & &1["worktreePath"])
+    worktree = thread["worktreePath"]
+    staging = World.git!(context.clone.dest, ~w(rev-parse refs/heads/staging))
+    assert World.git!(worktree, ~w(rev-parse HEAD)) == staging
     context
   end
 
@@ -1092,6 +1215,14 @@ defmodule HalC2.Steps.Files.AddingProjects do
       _ ->
         context
     end
+  end
+
+  # Every file under `root` with its contents, its repository's own included.
+  defp files_in(root) do
+    for path <- Path.wildcard(Path.join(root, "**"), match_dot: true),
+        File.regular?(path),
+        into: %{},
+        do: {Path.relative_to(path, root), File.read!(path)}
   end
 
   defp projects do

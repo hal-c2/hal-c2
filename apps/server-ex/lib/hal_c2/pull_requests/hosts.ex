@@ -116,14 +116,14 @@ defmodule HalC2.PullRequests.Hosts do
       bitbucket_server_unreachable?(host) ->
         {:error, {:missing, "This host cannot be browsed here yet."}}
 
-      not bitbucket_configured?() ->
+      not SourceControl.bitbucket_configured?(host) ->
         {:error,
          {:missing,
           "Set HAL_C2_BITBUCKET_EMAIL and HAL_C2_BITBUCKET_API_TOKEN, or HAL_C2_BITBUCKET_ACCESS_TOKEN."}}
 
       true ->
-        case SourceControl.bitbucket_get("/user") do
-          %{} = user ->
+        case SourceControl.bitbucket_request("/user", host: host) do
+          {:ok, user} ->
             account = user["username"] || user["nickname"]
 
             if is_binary(account) and String.trim(account) != "",
@@ -132,8 +132,8 @@ defmodule HalC2.PullRequests.Hosts do
                 {:error,
                  {:failed, "Bitbucket returned no account name for the configured credentials."}}
 
-          nil ->
-            {:error, {:failed, "Bitbucket could not be read."}}
+          {:error, {_reason, detail}} ->
+            {:error, {:failed, detail}}
         end
     end
   end
@@ -739,7 +739,7 @@ defmodule HalC2.PullRequests.Hosts do
       bitbucket_server_unreachable?(project.host) ->
         {:error, {:missing, "This host cannot be browsed here yet."}}
 
-      not bitbucket_configured?() ->
+      not SourceControl.bitbucket_configured?(project.host) ->
         {:error, {:missing, "Bitbucket credentials are not configured."}}
 
       true ->
@@ -749,7 +749,10 @@ defmodule HalC2.PullRequests.Hosts do
 
             results =
               Enum.map(states, fn state ->
-                fetch = fn page -> bitbucket_page(workspace, slug, state, opts.query, page) end
+                fetch = fn page ->
+                  bitbucket_page(project.host, workspace, slug, state, opts.query, page)
+                end
+
                 collect(fetch, &bitbucket_item/1, 50, opts[:before])
               end)
 
@@ -773,7 +776,7 @@ defmodule HalC2.PullRequests.Hosts do
     end
   end
 
-  defp bitbucket_page(workspace, slug, state, query, page) do
+  defp bitbucket_page(host, workspace, slug, state, query, page) do
     params =
       [
         {"state", state},
@@ -795,7 +798,7 @@ defmodule HalC2.PullRequests.Hosts do
         URI.encode_query(params)
 
     # Pages are counted here: the `next` address an answer gives is never followed.
-    case SourceControl.bitbucket_request(path) do
+    case SourceControl.bitbucket_request(path, host: host) do
       {:ok, %{"values" => rows}} when is_list(rows) -> {:ok, rows}
       {:error, {_reason, detail}} -> {:error, {:failed, detail}}
       _ -> {:error, {:failed, "Bitbucket could not be read."}}
@@ -920,12 +923,6 @@ defmodule HalC2.PullRequests.Hosts do
   # only bitbucket.org itself, or a configured API address, is ever asked.
   defp bitbucket_server_unreachable?(host),
     do: host != "bitbucket.org" and blank?(System.get_env("HAL_C2_BITBUCKET_API_BASE_URL"))
-
-  defp bitbucket_configured? do
-    not blank?(System.get_env("HAL_C2_BITBUCKET_ACCESS_TOKEN")) or
-      (not blank?(System.get_env("HAL_C2_BITBUCKET_EMAIL")) and
-         not blank?(System.get_env("HAL_C2_BITBUCKET_API_TOKEN")))
-  end
 
   # --- shared ---------------------------------------------------------------------
 

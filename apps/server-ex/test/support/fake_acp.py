@@ -324,6 +324,10 @@ for line in sys.stdin:
         if len(titling["answers"]) == 2:
             answer_title()
         continue
+    if method is None and mid == "ask":
+        # The client's answer to the request a prompt asked for; the trace has it.
+        send({"id": pending[0], "result": {"stopReason": "end_turn"}})
+        continue
     if method is None and mid == "perm-text":
         # Text generation's answer says what became of the tool it asked for.
         pid, sid = pending
@@ -370,7 +374,7 @@ for line in sys.stdin:
     if method == "initialize":
         if os.environ.get("FAKE_ACP_LOG"):
             with open(os.environ["FAKE_ACP_LOG"], "a") as f:
-                f.write(json.dumps({"method": "env", "params": {k: v for k, v in os.environ.items() if k.startswith("HAL_C2_ACP_MCP_")}}) + "\n")
+                f.write(json.dumps({"method": "env", "params": {k: v for k, v in os.environ.items() if k.startswith("HAL_C2_ACP_MCP_")}, "capabilities": params.get("clientCapabilities")}) + "\n")
         send({"id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "Fake", "version": VERSION},
               "authMethods": [{"id": "browser", "name": "Browser login"},
                               {"id": "cli", "name": "CLI login", "type": "terminal", "args": ["login"]}],
@@ -495,7 +499,12 @@ for line in sys.stdin:
                             break
                         time.sleep(0.1)
             continue
-        if "Return JSON with keys title and needsRefinement." in text and os.environ.get("FAKE_TEXT_LOG"):
+        request = re.fullmatch(r"ask (\S+) (\{.*\})", text)
+        if request:
+            # "ask <method> <params>": one request to the client, whose answer ends the turn.
+            pending = (mid, sid)
+            send({"id": "ask", "method": request.group(1), "params": dict(json.loads(request.group(2)), sessionId=sid)})
+        elif "Return JSON with keys title and needsRefinement." in text and os.environ.get("FAKE_TEXT_LOG"):
             # A title writer that tries a command and a file read first.
             titling = {"pid": mid, "sid": sid, "text": text, "answers": {}, "images": prompt_images}
             send({"id": "tg-perm", "method": "session/request_permission", "params": {"sessionId": sid,

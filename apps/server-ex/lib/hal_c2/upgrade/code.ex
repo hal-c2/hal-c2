@@ -59,7 +59,9 @@ defmodule HalC2.Upgrade.Code do
 
       manifest =
         running
-        |> Map.merge(Map.take(target, ~w(version code dependencies packages config)))
+        # The code decides which stores open, so what the running one says goes with it.
+        |> Map.delete("storeSchema")
+        |> Map.merge(Map.take(target, ~w(version code dependencies packages config storeSchema)))
         |> Map.update!(
           "applications",
           &Map.merge(&1, Map.take(target["applications"], target["code"]))

@@ -340,7 +340,7 @@ defmodule HalC2.ThreadCommand do
     with true <- File.dir?(folder),
          {:ok, common} <-
            HalC2.Git.ok(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
-         common = String.trim(common),
+         common = HalC2.Git.path(common),
          true <- Path.basename(common) == ".git" do
       Path.dirname(common)
     else

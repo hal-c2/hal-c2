@@ -29,6 +29,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
     File.write!(wrapper, """
     #!/bin/sh
     printf '%s %s\n' "$$" "$OPENCODE_CONFIG_CONTENT" >> #{sh(config_log)}
+    export FAKE_ACP_LOG=#{sh(Path.join(dir, "opencode-acp.log"))}
     FAKE_ACP_TRACE=#{sh(trace)} exec python3 -u #{sh(@fake_acp)} "$@"
     """)
 
@@ -261,6 +262,45 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
              })
 
     await_message(thread_id, "steered: use the new API")
+  end
+
+  # The sandbox blanks the MC's own variables, except those the launch sets itself.
+  test "an OpenCode in a sandboxed review is not given the config the MC was started with",
+       %{work: work, dir: dir, config_log: config_log, trace: trace} do
+    config = JSON.encode!(%{"provider" => %{"own" => %{"options" => %{"apiKey" => "secret"}}}})
+    Env.put_system("OPENCODE_CONFIG_CONTENT", config)
+
+    thread_id = create_thread(work, "opencode", "gpt-5.4")
+    {:ok, _} = send_message(thread_id, "m1", "wait for me")
+    await_waiting_file(thread_id, trace <> ".waiting")
+    assert %{"provider" => %{"own" => _}} = session_config(thread_id, dir, config_log)
+
+    [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, thread_id)
+    review = Map.put(:sys.get_state(runtime).turn, :review_sandbox, true)
+    GenServer.stop(runtime)
+    HalC2.Acp.ThreadRuntime.start_turn(thread_id, review)
+
+    assert session_config(thread_id, dir, config_log) == %{
+             "permission" => %{"external_directory" => "allow"}
+           }
+  end
+
+  # OpenCode's own capabilities name one, over what every agent is offered.
+  test "an OpenCode in a sandboxed review is not offered to ask the user",
+       %{work: work, dir: dir, trace: trace} do
+    thread_id = create_thread(work, "opencode", "gpt-5.4")
+    {:ok, _} = send_message(thread_id, "m1", "wait for me")
+    await_waiting_file(thread_id, trace <> ".waiting")
+    assert %{"elicitation" => %{"form" => _, "url" => _}} = last_capabilities(dir)
+
+    [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, thread_id)
+    review = Map.put(:sys.get_state(runtime).turn, :review_sandbox, true)
+    GenServer.stop(runtime)
+    HalC2.Acp.ThreadRuntime.start_turn(thread_id, review)
+
+    capabilities = last_capabilities(dir)
+    assert %{"opencode/child-session-updates" => true} = capabilities["_meta"]
+    refute Map.has_key?(capabilities, "elicitation")
   end
 
   test "an OpenCode config from the instance keeps its settings when its task tool is denied",
@@ -590,6 +630,16 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
   end
 
   # The config the thread's own OpenCode process (its connection's pid) started with.
+  # What HAL-C2 offered the last OpenCode it started.
+  defp last_capabilities(dir) do
+    Path.join(dir, "opencode-acp.log")
+    |> File.stream!()
+    |> Stream.map(&JSON.decode!/1)
+    |> Enum.filter(&(&1["method"] == "env"))
+    |> List.last()
+    |> Map.fetch!("capabilities")
+  end
+
   defp session_config(thread_id, _dir, config_log) do
     [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, thread_id)
     pid = HalC2.JsonRpc.Connection.os_pid(:sys.get_state(runtime).conn)

@@ -268,7 +268,7 @@ Feature: When source control goes wrong
       | "fatal: cannot lock ref"                            | Git could not update a local reference. Another Git operation or a stale lock may be blocking the fetch; check the repository on the server, then retry. |
 
   # Legacy: apps/server/src/vcs/GitVcsDriverCore.ts (STATUS_UPSTREAM_REFRESH_ENV, fetchRemote)
-  @mc @backlog @priority-high
+  @mc @priority-high
   Scenario: A background fetch never stops to ask for a password
     Given the remote of "shop" needs a password that git has not stored
     When the MC fetches the remote in the background

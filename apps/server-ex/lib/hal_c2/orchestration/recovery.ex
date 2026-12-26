@@ -669,6 +669,12 @@ defmodule HalC2.Orchestration.Recovery do
     do: match?(@cut_off <> _, item["statusDetail"]) or item["statusDetail"] == @orphaned
 
   @doc """
+  Marks `item` as ended because the provider process that ran it stopped (`cut_off?/1`).
+  A provider runtime writes it with the end, so whoever reads the end knows its cause.
+  """
+  def cut_off(item), do: Map.put(item, "statusDetail", @orphaned)
+
+  @doc """
   Whether the MC itself is stopping. A provider runtime that ends then leaves the
   background work it ran marked as it is, so the next boot ends it here and can ask
   the thread to continue; ended by the runtime it would look like work the user stopped.

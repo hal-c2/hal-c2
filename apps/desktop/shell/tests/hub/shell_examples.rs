@@ -317,7 +317,8 @@ impl Example {
 
 /// `config`'s files copied to a directory named by what they hold, kept
 /// for the rest of the run: the same files, whichever test installs them,
-/// are the same directory.
+/// are the same directory. The files the shell reads from the config dir
+/// itself are left out: a test's own theme.json is no other shell to compile.
 fn kept_copy(config: &Path) -> PathBuf {
     use std::hash::{Hash, Hasher};
     use std::sync::Mutex;
@@ -325,13 +326,11 @@ fn kept_copy(config: &Path) -> PathBuf {
 
     let mut files: Vec<(std::ffi::OsString, Vec<u8>)> = std::fs::read_dir(config)
         .unwrap()
-        .map(|entry| {
-            let path = entry.unwrap().path();
-            (
-                path.file_name().unwrap().to_owned(),
-                std::fs::read(&path).unwrap(),
-            )
+        .map(|entry| entry.unwrap())
+        .filter(|entry| {
+            entry.file_name() != "preferences.json" && entry.file_name() != "theme.json"
         })
+        .map(|entry| (entry.file_name(), std::fs::read(entry.path()).unwrap()))
         .collect();
     files.sort();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();

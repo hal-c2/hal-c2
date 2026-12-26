@@ -17,6 +17,12 @@ defmodule HalC2.Test.Parting do
   def from_stream(mc, stream),
     do: part(mc, stream, &watched_from?(&1.subscribers, mc))
 
+  def from_browser_hosts(mc) do
+    part(mc, HalC2.PreviewAutomation, fn %{clients: clients} ->
+      Enum.any?(clients, fn {_id, client} -> node(client.pid) == mc end)
+    end)
+  end
+
   defp watched_from?(watchers, mc), do: Enum.any?(Map.keys(watchers), &(node(&1) == mc))
 
   defp part(mc, process, watched?) do

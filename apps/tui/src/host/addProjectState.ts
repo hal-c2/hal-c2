@@ -11,6 +11,7 @@ import {
   getCloneDirectoryName,
   getDefaultCloneUrl,
   normalizePastedCloneUrl,
+  refusedFolderOwner,
   resolveAddProjectPath,
   sortAddProjectProviderSources,
   type AddProjectRemoteSource,
@@ -210,8 +211,8 @@ export function createAddProjectController(options: AddProjectControllerOptions)
   /** The typed folder: the listed folder it names, or the text itself. */
   const resolvedPath = () =>
     hasTrailingPathSeparator(query)
-      ? (browse.result?.parentPath ?? query.trim())
-      : (filtered().exactEntry?.fullPath ?? query.trim());
+      ? (browse.result?.parentPath ?? query)
+      : (filtered().exactEntry?.fullPath ?? query);
 
   const invite = () => store.getState().shell !== null && projects().length === 0;
 
@@ -477,12 +478,13 @@ export function createAddProjectController(options: AddProjectControllerOptions)
       store.setStatus(resolution.error, "warning");
       return;
     }
+    const openExisting = (projectId: string) => {
+      const opened = activate(projectId);
+      if (opened) store.setStatus("Project already added. What should we build?", "info");
+      return opened;
+    };
     const existing = findProjectByPath(projects(), resolution.path);
-    if (existing) {
-      activate(existing.id);
-      store.setStatus("Project already added. What should we build?", "info");
-      return;
-    }
+    if (existing && openExisting(existing.id)) return;
     store.setStatus("Adding project…", "busy");
     busy(
       client.createProject(resolution.path).then(
@@ -492,7 +494,11 @@ export function createAddProjectController(options: AddProjectControllerOptions)
           close();
           store.setStatus("Project added. Waiting for it to appear…", "busy");
         },
-        (error: unknown) => store.setStatus(`add project failed: ${errorText(error)}`, "error"),
+        (error: unknown) => {
+          const owner = refusedFolderOwner(error);
+          if (owner !== null && openExisting(owner)) return;
+          store.setStatus(`add project failed: ${errorText(error)}`, "error");
+        },
       ),
     );
   };
