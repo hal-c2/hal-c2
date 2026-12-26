@@ -190,7 +190,7 @@ fn await_word(world: &mut World, wanted: impl Fn(&str) -> bool, what: &str) -> O
 }
 
 /// The titles of the threads the list shows now.
-fn listed_threads(world: &World) -> Vec<String> {
+pub(super) fn listed_threads(world: &World) -> Vec<String> {
     let titles = std::cell::RefCell::new(Vec::new());
     world.find_where(|engine, item| {
         if engine

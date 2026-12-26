@@ -8,8 +8,8 @@ use ljos::prelude::ObjectId;
 use serde_json::Value as Json;
 
 use crate::harness::{Outcome, show, text};
-use crate::phone::pairing::{pair_with_environment, thread_list};
 use crate::phone::home::back_home;
+use crate::phone::pairing::{pair_with_environment, thread_list};
 use crate::phone::thread::{data_of, shown_thread};
 use crate::phone::{PHONE, PhoneWorld};
 use crate::world::World;
@@ -62,7 +62,7 @@ pub(super) fn ready(world: &mut World) -> Outcome {
 }
 
 /// The thread list, stepping back to it from a thread.
-fn to_list(world: &mut World) -> Outcome {
+pub(super) fn to_list(world: &mut World) -> Outcome {
     ready(world)?;
     if world.find("homeScreen").is_none() && world.find("threadSidebar").is_none() {
         back_home(world)?;
@@ -139,7 +139,11 @@ fn middle(world: &World, item: ObjectId) -> Outcome<(f64, f64)> {
     match engine.invoke_by_name(
         item,
         "mapToItem",
-        &[Value::Null, Value::from(half("width")), Value::from(half("height"))],
+        &[
+            Value::Null,
+            Value::from(half("width")),
+            Value::from(half("height")),
+        ],
     ) {
         Ok(Value::Point(point)) => Ok((point.x, point.y)),
         other => fail!("no point for {}: {other:?}", name_of(engine, item)),
@@ -172,9 +176,8 @@ fn drag_up(world: &mut World, item: ObjectId, by: f64) -> Outcome {
 /// the sheet to go.
 pub(super) fn pick(world: &mut World, id: &str) -> Outcome {
     let in_reach = |world: &World| {
-        entry(world, id).filter(|item| {
-            middle(world, *item).is_ok_and(|(_, y)| y > 32.0 && y < PHONE.1 - 16.0)
-        })
+        entry(world, id)
+            .filter(|item| middle(world, *item).is_ok_and(|(_, y)| y > 32.0 && y < PHONE.1 - 16.0))
     };
     for _ in 0..12 {
         if in_reach(world).is_some() {

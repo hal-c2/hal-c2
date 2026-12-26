@@ -36,12 +36,12 @@ Feature: Thread titles
     Then the thread is listed as "Fix OAuth login"
     And every connected client shows the new title
 
-  @desktop @mobile @backlog-mobile @priority-high
+  @desktop @mobile @priority-high
   Scenario: Renaming a thread from the desktop and phone
     When the user renames "Fix login" to "Fix OAuth login"
     Then the thread is listed as "Fix OAuth login"
 
-  @desktop @mobile @tui @backlog-mobile
+  @desktop @mobile @tui
   Scenario: A thread title cannot be empty
     When the user renames "Fix login" to an empty title
     Then the title stays "Fix login"
@@ -53,7 +53,7 @@ Feature: Thread titles
     Then the title stays "Fix login"
     And nothing is sent to the environment
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: A rename that the environment rejects keeps the old title
     Given the environment rejects the rename
     When the user renames "Fix login" to "Fix OAuth login"
@@ -160,7 +160,7 @@ Feature: Thread titles
     When the user asks for a new title
     Then the thread gets a title describing rate limiting
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: The title cannot be regenerated twice at once
     Given a new title is already being generated for "Fix login"
     When the user opens the thread menu
@@ -173,7 +173,7 @@ Feature: Thread titles
     Then the row of "Fix login" shows that its title is being regenerated
     And it shows the new title once the regeneration ends
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: The title cannot be regenerated on an environment that needs an update
     Given the environment does not support title regeneration
     When the user opens the thread menu

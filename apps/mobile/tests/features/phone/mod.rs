@@ -32,6 +32,8 @@ mod tablet;
 mod terminal;
 pub mod thread;
 mod thread_archive;
+mod thread_list_rows;
+mod thread_menu_list;
 mod thread_menu_touch;
 mod thread_pin;
 mod thread_snooze;
@@ -82,6 +84,8 @@ pub fn register(steps: &mut Steps) {
     composer_phone::register(steps);
     question::register(steps);
     thread_archive::register(steps);
+    thread_list_rows::register(steps);
+    thread_menu_list::register(steps);
     thread_pin::register(steps);
     thread_snooze::register(steps);
     thread_titles::register(steps);

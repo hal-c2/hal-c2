@@ -232,10 +232,13 @@ pub fn register(steps: &mut Steps) {
             toast_action(world, "Undo")
         },
     );
-    steps.surface_step(&format!("{Q} is back where it was before"), |world, c, _| {
-        let was = world.part::<Pins>().was.clone();
-        placed(world, &c[0], &was)
-    });
+    steps.surface_step(
+        &format!("{Q} is back where it was before"),
+        |world, c, _| {
+            let was = world.part::<Pins>().was.clone();
+            placed(world, &c[0], &was)
+        },
+    );
 
     // The order of the active threads.
     steps.surface_step(&format!("the agent finishes work in {Q}"), |world, c, _| {
@@ -245,9 +248,8 @@ pub fn register(steps: &mut Steps) {
         world.part::<Pins>().order = active_on_screen(world);
         let key = key_of(world, &c[0])?;
         let now = world.now();
-        let iso = |ago: i64| {
-            (now - Duration::seconds(ago)).to_rfc3339_opts(SecondsFormat::Millis, true)
-        };
+        let iso =
+            |ago: i64| (now - Duration::seconds(ago)).to_rfc3339_opts(SecondsFormat::Millis, true);
         update_row(world, id_in(&key), |row| {
             for (field, value) in [
                 ("latestRunId", json!("r1")),
@@ -282,14 +284,22 @@ pub fn register(steps: &mut Steps) {
             let title = c[0].clone();
             world.wait_until(
                 |world| active_on_screen(world).get(1) == Some(&title),
-                |world| format!("{title} second; the rows read {:?}", active_on_screen(world)),
+                |world| {
+                    format!(
+                        "{title} second; the rows read {:?}",
+                        active_on_screen(world)
+                    )
+                },
             )
         },
     );
-    steps.surface_step(&format!("the user pins and then unpins {Q}"), |world, c, _| {
-        choose(world, &c[0], "pin")?;
-        placed(world, &c[0], "pinned")?;
-        choose(world, &c[0], "unpin")?;
-        placed(world, &c[0], "active")
-    });
+    steps.surface_step(
+        &format!("the user pins and then unpins {Q}"),
+        |world, c, _| {
+            choose(world, &c[0], "pin")?;
+            placed(world, &c[0], "pinned")?;
+            choose(world, &c[0], "unpin")?;
+            placed(world, &c[0], "active")
+        },
+    );
 }

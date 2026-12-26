@@ -69,10 +69,13 @@ pub fn register(steps: &mut Steps) {
             world.sync()
         },
     );
-    steps.surface_step("the thread is listed as \"(Fix OAuth login)\"", |world, c, _| {
-        sent(world, "thread.metadata.update", |_| true)?;
-        listed_as(world, &c[0])
-    });
+    steps.surface_step(
+        "the thread is listed as \"(Fix OAuth login)\"",
+        |world, c, _| {
+            sent(world, "thread.metadata.update", |_| true)?;
+            listed_as(world, &c[0])
+        },
+    );
     steps.surface_step("the title stays \"(Fix login)\"", |world, c, _| {
         world.sync()?;
         listed_as(world, &c[0])?;

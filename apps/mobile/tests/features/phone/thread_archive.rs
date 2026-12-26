@@ -4,12 +4,12 @@
 //! menu's own verbs are thread_pin.rs'.
 
 use crate::harness::{Q, Steps};
+use crate::phone::PhoneWorld;
 use crate::phone::home::{back_home, open_archive};
 use crate::phone::thread::{data_of, shown_thread};
 use crate::phone::thread_menu_touch::{
     entry, finger, open_menu, pick, row, row_now, screen, sent, toast,
 };
-use crate::phone::PhoneWorld;
 use crate::steps::archived_threads::HOLD;
 use crate::world::World;
 use crate::{expect, fail};
@@ -81,8 +81,7 @@ pub fn register(steps: &mut Steps) {
             sent(world, "thread.unarchive", |_| true)?;
             world.wait_until(
                 |world| {
-                    world.find("archivedThreads").is_some()
-                        && archived_row(world, &c[0]).is_none()
+                    world.find("archivedThreads").is_some() && archived_row(world, &c[0]).is_none()
                 },
                 |world| format!("{} off the archive: {}", c[0], screen(world)),
             )
@@ -115,8 +114,7 @@ pub fn register(steps: &mut Steps) {
             sent(world, "thread.archive", |_| true)?;
             toast(world, "Failed to archive thread")?;
             expect!(
-                row_now(world, "Old spike").is_some()
-                    || shown_thread(world) == "Old spike",
+                row_now(world, "Old spike").is_some() || shown_thread(world) == "Old spike",
                 "the thread is gone: {}",
                 screen(world)
             );
@@ -170,9 +168,10 @@ pub fn register(steps: &mut Steps) {
             accept(world) // and its worktree
         },
     );
-    steps.surface_step("the user is told \"(Failed to delete worktree)\"", |world, c, _| {
-        toast(world, &c[0])
-    });
+    steps.surface_step(
+        "the user is told \"(Failed to delete worktree)\"",
+        |world, c, _| toast(world, &c[0]),
+    );
     steps.surface_step("\"(Newer work|Old spike)\" opens", |world, c, _| {
         world.wait_until(
             |world| shown_thread(world) == c[0],

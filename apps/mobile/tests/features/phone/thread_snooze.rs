@@ -4,15 +4,17 @@
 
 use chrono::{DateTime, Datelike, Duration, NaiveTime, SecondsFormat, TimeZone, Utc};
 use hal_c2_shell::controllers::sidebar::{set_time_zone, snooze_presets};
+use hal_c2_shell::sidebar_model::snooze_options;
 use hal_c2_shell::time_zone::Zone;
 use serde_json::json;
 
 use crate::harness::{Outcome, Q, Steps, text};
 use crate::phone::PhoneWorld;
-use crate::phone::thread::shown_thread;
+use crate::phone::thread::{data_of, shown_thread};
 use crate::phone::thread_menu_touch::{
     entry, finger, open_menu, pick, retype, row, row_says, screen, sent, toast, toast_action,
 };
+use crate::steps::snooze_options::the_choice;
 use crate::steps::thread_menu::{key_of, route_thread, update_row};
 use crate::world::World;
 use crate::{expect, fail};
@@ -81,7 +83,12 @@ fn ask_custom(world: &mut World, title: &str) -> Outcome {
     pick(world, "snooze:custom")?;
     world.wait_until(
         |world| world.find("customSnoozeAccept").is_some(),
-        |world| format!("the custom snooze dialog; the screen says: {}", screen(world)),
+        |world| {
+            format!(
+                "the custom snooze dialog; the screen says: {}",
+                screen(world)
+            )
+        },
     )
 }
 
@@ -113,9 +120,14 @@ fn choose_duration(world: &mut World, amount: &str, unit: &str) -> Outcome {
 }
 
 pub fn register(steps: &mut Steps) {
-    // Opening the thread is touching its row.
+    // Opening the thread is touching its row, which still says it woke.
     steps.surface_step("the user opens \"(Refactor cart)\"", |world, c, _| {
         crate::phone::thread_menu_touch::ready(world)?;
+        row(world, &c[0])?;
+        world.wait_until(
+            |world| world.find("wokeDismiss").is_some(),
+            |world| format!("the woke marker; the screen says: {}", screen(world)),
+        )?;
         crate::phone::thread::open_thread(world, &c[0])
     });
     steps.surface_step(
@@ -190,6 +202,59 @@ pub fn register(steps: &mut Steps) {
             let waking = presets
                 .iter()
                 .filter(|preset| entry(world, &format!("snooze:{}", preset.id)).is_some())
+                .filter(|preset| {
+                    DateTime::parse_from_rfc3339(&preset.snoozed_until)
+                        .is_ok_and(|at| at.timestamp_millis() == wake)
+                })
+                .count();
+            expect!(waking == 1, "{waking} choices wake then: {}", screen(world));
+            Ok(())
+        },
+    );
+
+    // The user's own options, named in the sheet for when they wake.
+    steps.surface_step(&format!("the choice reads {Q}"), |world, c, _| {
+        let choice = snooze_options::id(&the_choice(world)?);
+        let Some(item) = entry(world, &format!("snooze:{choice}")) else {
+            fail!("{choice} is not offered: {}", screen(world));
+        };
+        let label = text(&data_of(world, item, "modelData")["label"]);
+        expect!(
+            label.starts_with(&format!("{} (", c[0])),
+            "the sheet shows {choice} as \"{label}\""
+        );
+        Ok(())
+    });
+    steps.surface_step("the choice is not offered", |world, _, _| {
+        let choice = snooze_options::id(&the_choice(world)?);
+        expect!(
+            entry(world, "snooze:custom").is_some()
+                && entry(world, &format!("snooze:{choice}")).is_none(),
+            "the sheet says: {}",
+            screen(world)
+        );
+        Ok(())
+    });
+    steps.surface_step(
+        "only one choice wakes the thread at (\\d+):(\\d+)",
+        |world, c, _| {
+            let time =
+                NaiveTime::from_hms_opt(c[0].parse().unwrap_or(99), c[1].parse().unwrap_or(99), 0)
+                    .unwrap_or_default();
+            let wake = Utc
+                .from_utc_datetime(&world.now().date_naive().and_time(time))
+                .timestamp_millis();
+            let presets = snooze_presets(world.engine());
+            expect!(
+                entry(world, "snooze:custom").is_some()
+                    && presets
+                        .iter()
+                        .all(|preset| entry(world, &format!("snooze:{}", preset.id)).is_some()),
+                "the sheet does not show every choice: {}",
+                screen(world)
+            );
+            let waking = presets
+                .iter()
                 .filter(|preset| {
                     DateTime::parse_from_rfc3339(&preset.snoozed_until)
                         .is_ok_and(|at| at.timestamp_millis() == wake)
@@ -369,9 +434,10 @@ pub fn register(steps: &mut Steps) {
         expect!(label.is_empty(), "the row says {label}");
         Ok(())
     });
-    steps.surface_step("the user is told \"(Failed to snooze thread)\"", |world, c, _| {
-        toast(world, &c[0])
-    });
+    steps.surface_step(
+        "the user is told \"(Failed to snooze thread)\"",
+        |world, c, _| toast(world, &c[0]),
+    );
     steps.surface_step("the next thread in the list opens", |world, _, _| {
         let snoozed = subject(world);
         world.wait_until(

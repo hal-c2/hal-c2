@@ -119,7 +119,7 @@ Feature: Unread and status in the thread list
       | has hit a usage limit                  | Limited          |
       | finished work the user has not seen    | Done             |
 
-  @desktop @mobile @backlog-mobile @priority-high
+  @desktop @mobile @priority-high
   Scenario: The most urgent state wins
     Given "Build search" has an agent working and is waiting for an approval
     When the user looks at the thread list
@@ -182,7 +182,7 @@ Feature: Unread and status in the thread list
       | is waiting for an approval             | Needs approval | Approval needed |
       | is waiting for an answer to a question | Needs answer   | Input needed    |
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: A working thread shows how long it has been working
     Given the agent has been working in "Build search" for 3 minutes
     When the user looks at the thread
@@ -298,7 +298,7 @@ Feature: Unread and status in the thread list
     When a client marks "Build search" unread
     Then "Build search" is unread on every device
 
-  @desktop @mobile @backlog-mobile @priority-high
+  @desktop @mobile @priority-high
   Scenario: Marking a thread unread from its menu
     Given "Build search" is read
     When the user marks "Build search" unread

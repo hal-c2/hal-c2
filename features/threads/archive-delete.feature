@@ -49,7 +49,7 @@ Feature: Archiving and deleting threads
     Then "Old spike" is back in the thread list
     And the status line reads "Unarchived."
 
-  @desktop @mobile @backlog-mobile @priority-high
+  @desktop @mobile @priority-high
   Scenario: Archiving and unarchiving from the desktop and phone
     When the user archives "Old spike"
     And the user restores "Old spike" from the archived threads
@@ -61,7 +61,7 @@ Feature: Archiving and deleting threads
     When the user opens the thread's menu
     Then archiving is unavailable
 
-  @desktop @mobile @backlog-mobile @priority-high
+  @desktop @mobile @priority-high
   Scenario: Archiving waits for the agent on the desktop and phone
     Given the agent is working in "Old spike"
     When the user opens the thread menu
@@ -102,13 +102,13 @@ Feature: Archiving and deleting threads
     When a client asks for the archived threads
     Then "Old spike" is in the answer
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Archiving asks first when the user wants confirmation
     Given the user asked to confirm before archiving
     When the user archives "Old spike"
     Then the user is asked "Archive thread 'Old spike'?"
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Archiving the open thread opens a new thread in its project
     Given the user is viewing "Old spike"
     And "Newer work" is the top remaining thread in "shop"
@@ -149,7 +149,7 @@ Feature: Archiving and deleting threads
     When the user cancels
     Then "Old spike" is still in the thread list
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Deleting from the desktop and phone asks when the user wants confirmation
     Given the user asked to confirm before deleting
     When the user deletes "Old spike"
@@ -168,7 +168,7 @@ Feature: Archiving and deleting threads
     Then the agent session is stopped
     And "Old spike" is deleted
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Deleting the last thread in a worktree offers to remove the worktree
     Given "Old spike" is the only thread using its worktree
     When the user deletes "Old spike"
@@ -182,7 +182,7 @@ Feature: Archiving and deleting threads
     When the user deletes "Old spike"
     Then the user is not offered to delete the worktree
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: The worktree is removed without asking when the user chose automatic cleanup
     Given "Old spike" is the only thread using its worktree
     And the user chose to always remove orphaned worktrees
@@ -197,7 +197,7 @@ Feature: Archiving and deleting threads
     When the user deletes "Old spike"
     Then the worktree is removed once its subagents are no longer working
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: A worktree that cannot be removed is reported
     Given the worktree of "Old spike" cannot be removed
     When the user deletes "Old spike" and its worktree
@@ -219,7 +219,7 @@ Feature: Archiving and deleting threads
     Then "Old spike" is deleted
     And the user is told "Thread deleted, but navigation failed"
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Deleting the open thread opens the next thread in the project
     Given the user is viewing "Old spike"
     And "Newer work" is the top remaining thread in "shop"
@@ -240,7 +240,7 @@ Feature: Archiving and deleting threads
       | snoozed |
       | settled |
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Deleting the open thread opens the latest thread left in its project
     Given "Newer work" is the top remaining thread in "shop"
     And "Oldest" is an older thread in "shop"
@@ -307,7 +307,7 @@ Feature: Archiving and deleting threads
     Then the confirmation names "Old spike"
     And while the delete is under way the row takes no other action
 
-  @desktop @mobile @backlog-mobile @priority-high
+  @desktop @mobile @priority-high
   Scenario: An unarchived thread leaves the archived threads at once
     Given "Old spike" is archived
     When the user restores "Old spike" before the environment lists the archived threads again
@@ -366,7 +366,7 @@ Feature: Archiving and deleting threads
 
   # Upstream #26078: archive refuses a thread with running delegated tasks.
   # Backlog on the phone, which has no way to archive a thread yet (#3574).
-  @mc @shared @backlog-mobile @priority-high
+  @mc @shared @priority-high
   Scenario: Archiving waits for delegated work
     Given an idle thread has a running task delegated through the MC
     When the user tries to archive the thread
