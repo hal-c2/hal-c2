@@ -1173,29 +1173,34 @@ defmodule HalC2.Acp.Antigravity do
   end
 
   defp yaml_fields(yaml) do
-    lines =
-      yaml
-      |> String.split("\n")
-      |> Enum.map(&String.trim/1)
-      |> Enum.reject(&(&1 == ""))
-
-    Enum.reduce_while(lines, {:ok, %{}}, fn line, {:ok, fields} ->
-      case String.split(line, ":", parts: 2) do
-        [key, value] ->
-          key = String.trim(key)
-
-          case yaml_value(String.trim(value)) do
-            {:ok, parsed} ->
-              {:cont, {:ok, Map.put(fields, key, parsed)}}
-
-            :error ->
-              if key in ["name", "description"], do: {:halt, :error}, else: {:cont, {:ok, fields}}
-          end
-
-        _ ->
-          {:halt, :error}
-      end
+    yaml
+    |> String.split("\n")
+    |> HalC2.YamlBlocks.collect()
+    |> Enum.reduce_while({:ok, %{}}, fn
+      {0, key, text}, {:ok, fields} -> {:cont, {:ok, Map.put(fields, key, text)}}
+      {_nested, _key, _text}, read -> {:cont, read}
+      line, {:ok, fields} -> yaml_field(String.trim(line), fields)
     end)
+  end
+
+  defp yaml_field("", fields), do: {:cont, {:ok, fields}}
+
+  defp yaml_field(line, fields) do
+    case String.split(line, ":", parts: 2) do
+      [key, value] ->
+        key = String.trim(key)
+
+        case yaml_value(String.trim(value)) do
+          {:ok, parsed} ->
+            {:cont, {:ok, Map.put(fields, key, parsed)}}
+
+          :error ->
+            if key in ["name", "description"], do: {:halt, :error}, else: {:cont, {:ok, fields}}
+        end
+
+      _ ->
+        {:halt, :error}
+    end
   end
 
   # A quoted scalar keeps its inner spaces; a plain one that YAML would read
