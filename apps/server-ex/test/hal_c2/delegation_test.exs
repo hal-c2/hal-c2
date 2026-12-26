@@ -706,6 +706,40 @@ defmodule HalC2.Orchestration.DelegationTest do
       refute woken?()
     end
 
+    # hal-c2#4184: the user undid the turn, so what it left running was no work of the task's
+    # any more: the task had ended before the MC stopped, cancelled, and no stop cut it short.
+    for stops <- [[:clean], [:killed], [:killed, :clean]], told <- [true, false] do
+      @tag stops: stops, told: told
+      test "ends once as cancelled when the child's only turn was rolled back, its command left running (#{inspect(stops)}, #{if told, do: "told", else: "the end lost"})",
+           %{stops: stops, told: told} do
+        delegate("completed")
+        commit_p([run("pr", 1, "completed", %{"completedAt" => @at})])
+        commit_c([left_running("cr")])
+        Delegation.finished("c", "cr", "completed")
+        assert task()["status"] == "running"
+
+        commit_c([{"run", "cr", %{"s" => %{"status" => "rolled_back"}}}])
+        # The rewind's own report, which the caller hears of as it asked, or the MC stopped
+        # before it.
+        if told, do: Delegation.report("c", nil, "rolled_back")
+        for id <- ["p", "c"], do: :ok = HalC2.Streams.flush_shell(id)
+
+        for how <- stops do
+          if how == :clean, do: :ok = Recovery.shut_down()
+          Recovery.run()
+        end
+
+        Recovery.continue()
+
+        delivery = if told, do: "delivered", else: "disposed"
+
+        assert %{"status" => "cancelled", "completionDelivery" => %{"state" => ^delivery}} =
+                 task()
+
+        assert length(messages("message:delegate-result:")) == if(told, do: 1, else: 0)
+      end
+    end
+
     # Review of hal-c2#3718: only the child the stop cut short has the boot look at this
     # caller, whose row shows no work; its other child had ended before the stop.
     test "wakes its caller for the child cut short, not for one that had ended before the stop" do
@@ -799,6 +833,19 @@ defmodule HalC2.Orchestration.DelegationTest do
         "ordinal" => 1,
         "type" => "subagent",
         "prompt" => "List the modules in lib",
+        "status" => "running"
+      }
+
+      {"turn-item", item["id"], %{"s" => item}}
+    end
+
+    defp left_running(run_id) do
+      item = %{
+        "id" => "turn-item:command",
+        "runId" => run_id,
+        "ordinal" => 1,
+        "type" => "command_execution",
+        "input" => "mix test",
         "status" => "running"
       }
 

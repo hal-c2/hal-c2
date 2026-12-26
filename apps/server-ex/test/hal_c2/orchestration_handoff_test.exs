@@ -1215,23 +1215,56 @@ defmodule HalC2.Orchestration.HandoffTest do
     # hal-c2#4060. Every runtime but Claude's leaves the place at the run that never went.
     @unsent %{"unsent" => true, "startedAt" => "2026-10-01T10:02:00Z"}
 
-    test "a run interrupted before its agent got its message goes along with the next, once" do
-      interrupted = [
-        {1, "pt", "completed", "one", %{}},
-        {2, "pt", "interrupted", "never read", @unsent}
-      ]
+    for status <- ~w(interrupted failed) do
+      test "a run #{status} before its agent got its message goes along with the next, once" do
+        ended = [
+          {1, "pt", "completed", "one", %{}},
+          {2, "pt", unquote(status), "never read", @unsent}
+        ]
 
-      state = state(runs(interrupted) ++ [provider_thread(%{"lastRunOrdinal" => 2})])
-      plan = plan_run(state, 3)
-      assert plan.context =~ "User: never read"
-      refute plan.context =~ "User: one"
-      refute plan.new_conversation
-      assert plan.unconfirmed_since == 1
+        state = state(runs(ended) ++ [provider_thread(%{"lastRunOrdinal" => 2})])
+        plan = plan_run(state, 3)
+        assert plan.context =~ "User: never read"
+        refute plan.context =~ "User: one"
+        refute plan.new_conversation
+        assert plan.unconfirmed_since == 1
 
-      # Run 3 took it along: run 4 on the same agent is not told again.
-      told = interrupted ++ [{3, "pt", "completed", "three", %{}}]
-      after_it = state(runs(told) ++ [provider_thread(%{"lastRunOrdinal" => 3})])
-      assert plan_run(after_it, 4).context == nil
+        # Run 3 took it along: run 4 on the same agent is not told again.
+        told = ended ++ [{3, "pt", "completed", "three", %{}}]
+        after_it = state(runs(told) ++ [provider_thread(%{"lastRunOrdinal" => 3})])
+        assert plan_run(after_it, 4).context == nil
+      end
+    end
+
+    # hal-c2#4185: what a failed run was asked may reach the agent some other way.
+    test "a failed run's message that is asked or told again is not handed over besides" do
+      again = Map.put(@unsent, "askedAgainByRunId", "run-3")
+      news = %{"delegatedCompletion" => %{"taskIds" => ["task"]}}
+
+      for {extra, message, third, told?} <- [
+            {again, %{}, %{}, false},
+            # The run that asked again was refused, so it asked nobody.
+            {again, %{}, %{"refused" => true}, true},
+            {@unsent, news, %{}, true},
+            {Map.put(@unsent, "newsOwed", true), news, %{}, false},
+            {@unsent, %{"providerWake" => true}, %{}, false}
+          ] do
+        rows =
+          for {kind, entity} <-
+                runs([
+                  {1, "pt", "completed", "one", %{}},
+                  {2, "pt", "failed", "never read", Map.put(extra, "userMessageId", "user-2")},
+                  {3, "pt", "failed", "three", Map.merge(@unsent, third)}
+                ]) do
+            if kind == "message" and entity["runId"] == "run-2",
+              do: {kind, Map.merge(entity, message)},
+              else: {kind, entity}
+          end
+
+        state = state(rows ++ [provider_thread(%{"lastRunOrdinal" => 3})])
+        context = plan_run(state, 4).context || ""
+        assert {extra, message, context =~ "never read"} == {extra, message, told?}
+      end
     end
 
     test "several runs in a row that never reached their agent all go along" do
@@ -1239,7 +1272,7 @@ defmodule HalC2.Orchestration.HandoffTest do
         state(
           runs([
             {1, "pt", "completed", "one", %{}},
-            {2, "pt", "interrupted", "first unread", @unsent},
+            {2, "pt", "failed", "first unread", @unsent},
             {3, "pt", "interrupted", "second unread", @unsent}
           ]) ++
             [
@@ -1278,13 +1311,14 @@ defmodule HalC2.Orchestration.HandoffTest do
       assert times(plan, ["run 3.", "never read", "run 5."]) == [1, 1, 1]
     end
 
-    test "a run interrupted once its agent had read it is not said again" do
-      for extra <- [%{"startedAt" => "2026-10-01T10:02:00Z"}, %{"sentTokens" => 10}] do
+    test "a run that ended once its agent had read it is not said again" do
+      for status <- ~w(interrupted failed),
+          extra <- [%{"startedAt" => "2026-10-01T10:02:00Z"}, %{"sentTokens" => 10}] do
         state =
           state(
             runs([
               {1, "pt", "completed", "one", %{}},
-              {2, "pt", "interrupted", "read", extra}
+              {2, "pt", status, "read", extra}
             ]) ++ [provider_thread(%{"lastRunOrdinal" => 2, "driver" => "codex"})]
           )
 
@@ -1295,21 +1329,22 @@ defmodule HalC2.Orchestration.HandoffTest do
     # What an MC before the field recorded: the runtimes that write a run's start before
     # they send its prompt prove it with a run that has none. Codex writes it after.
     test "an earlier MC's run without a start went nowhere, but for a Codex one" do
-      for {driver, told?} <- [{"claudeAgent", true}, {"pi", true}, {"codex", false}] do
+      for status <- ~w(interrupted failed),
+          {driver, told?} <- [{"claudeAgent", true}, {"pi", true}, {"codex", false}] do
         state =
           state(
             runs([
               {1, "pt", "completed", "one", %{}},
-              {2, "pt", "interrupted", "maybe read", %{"startedAt" => nil}}
+              {2, "pt", status, "maybe read", %{"startedAt" => nil}}
             ]) ++ [provider_thread(%{"lastRunOrdinal" => 2, "driver" => driver})]
           )
 
         context = plan_run(state, 3).context || ""
-        assert {driver, context =~ "maybe read"} == {driver, told?}
+        assert {status, driver, context =~ "maybe read"} == {status, driver, told?}
       end
     end
 
-    test "a message its agent never got is handed over saying who stopped it" do
+    test "a message its agent never got is handed over saying how its run ended" do
       request = fn stop? ->
         {"turn-item",
          %{
@@ -1322,16 +1357,17 @@ defmodule HalC2.Orchestration.HandoffTest do
 
       steered = Map.put(@unsent, "steeredByRunId", "run-3")
 
-      for {extra, items, said} <- [
-            {@unsent, [request.(true)], "the user stopped this run"},
-            {steered, [request.(false)], "the next message"},
-            {@unsent, [request.(false)], "interrupted before"}
+      for {status, extra, items, said} <- [
+            {"interrupted", @unsent, [request.(true)], "the user stopped this run"},
+            {"interrupted", steered, [request.(false)], "the next message"},
+            {"interrupted", @unsent, [request.(false)], "interrupted before"},
+            {"failed", @unsent, [], "failed before"}
           ] do
         state =
           state(
             runs([
               {1, "pt", "completed", "one", %{}},
-              {2, "pt", "interrupted", "never read", extra}
+              {2, "pt", status, "never read", extra}
             ]) ++ items ++ [provider_thread(%{"lastRunOrdinal" => 2})]
           )
 

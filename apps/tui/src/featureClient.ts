@@ -146,9 +146,13 @@ export interface TuiFeatureClient {
   readonly labelCandidates: (ref: PullRequestRef) => Promise<PullRequestLabelCandidateList>;
   /** Put labels on, or take them off (`pullRequests.setLabels`). */
   readonly setLabels: (input: PullRequestLabelChangeInput) => Promise<void>;
-  /** Create the repository on a provider and make it the remote (`sourceControl.publishRepository`). */
+  /**
+   * Create the repository on a provider and make it the remote (`sourceControl.publishRepository`).
+   * `projectId` says whose machine `cwd` is on: two can have the same path.
+   */
   readonly publishRepository: (
     input: SourceControlPublishRepositoryInput,
+    projectId: string | null,
   ) => Promise<SourceControlPublishRepositoryResult>;
   /**
    * The checkout's changes since `baseRef` as one unified diff, whitespace-only

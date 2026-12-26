@@ -107,3 +107,7 @@ config :hal_c2, checkpoint_turn_start_timeout_ms: 60_000
 
 # An OpenCode 2 fake that lists no models is asked again at once.
 config :hal_c2, opencode_catalog_pause_ms: 10
+
+# A check of a registry agent does not wait for commands its fake announces late; a test
+# of that wait sets its own.
+config :hal_c2, acp_check_limits: %{commands_ms: 0}

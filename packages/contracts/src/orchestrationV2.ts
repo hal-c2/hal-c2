@@ -1231,6 +1231,8 @@ const OrchestrationV2TurnItemBaseFields = {
   title: Schema.NullOr(Schema.String),
   /** The provider's own name for the tool the item ran, where that names it (Claude's). */
   providerToolName: Schema.optional(Schema.String),
+  /** Whether the agent marked this command or monitor as work it waits on. */
+  awaited: Schema.optional(Schema.Boolean),
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
   updatedAt: Schema.DateTimeUtc,

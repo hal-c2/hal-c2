@@ -40,7 +40,8 @@ defmodule HalC2.PiLateSteerTest do
           %{"match" => "compact after", "compactAfter" => 600, "steps" => [%{"text" => "Done."}]},
           %{"match" => "work", "steps" => [%{"text" => "Working on it."}, %{"waitAbort" => true}]}
         ],
-        "rejectWhileCompacting" => true
+        "rejectWhileCompacting" => true,
+        "rejectPrompts" => ["no model for this"]
       })
     )
 
@@ -345,6 +346,53 @@ defmodule HalC2.PiLateSteerTest do
     log = Path.join(dir, "log.jsonl") |> File.read!() |> HalC2.Test.Jsonl.decode()
     refute Enum.any?(log, &match?(%{"recv" => %{"message" => "please work" <> _}}, &1))
   end
+
+  # hal-c2#4185: the turn fails, and Pi still never took its message.
+  for {how, text} <- [
+        {"Pi rejects", "no model for this"},
+        {"Pi ends before it takes", "please work"},
+        {"Pi could not start for", "please work"}
+      ] do
+    test "a message #{how} goes along with the next one, once", %{work: work, dir: dir} do
+      thread_id = create_thread(work)
+      first = if unquote(how) =~ "ends", do: "compact after this", else: "say done"
+      {:ok, _} = dispatch(thread_id, "m1", first, %{"type" => "queue_after_active"})
+      await(thread_id, &(ended(&1) == ["completed"]))
+      [{runtime, _}] = Registry.lookup(HalC2.Pi.Registry, thread_id)
+      pi = Path.join([dir, "bin", "pi"])
+
+      if unquote(how) =~ "start" do
+        :ok = GenServer.call(runtime, :release)
+        File.rename!(pi, pi <> "-gone")
+      end
+
+      {:ok, _} = dispatch(thread_id, "m2", unquote(text), %{"type" => "queue_after_active"})
+
+      if unquote(how) =~ "ends" do
+        await(thread_id, &(ended(&1) == ["completed", "running"]))
+        assert %{prompt_held: :unsent, conn: conn} = :sys.get_state(runtime)
+        Process.exit(conn, :kill)
+      end
+
+      state = await(thread_id, &(ended(&1) == ["completed", "failed"]))
+      assert [nil, true] = Enum.map(StreamState.list(state, "run"), & &1["unsent"])
+      if unquote(how) =~ "start", do: File.rename!(pi <> "-gone", pi)
+
+      for {id, n} <- [{"m3", 3}, {"m4", 4}] do
+        {:ok, _} = dispatch(thread_id, id, "say done", %{"type" => "queue_after_active"})
+        await(thread_id, &(length(ended(&1)) == n and List.last(ended(&1)) == "completed"))
+      end
+
+      taken = for %{"accepted" => prompt} <- log(dir), do: prompt
+      assert [_first, told, _after] = taken
+      assert [_, _] = String.split(told, "User: " <> unquote(text))
+      refute List.last(taken) =~ unquote(text)
+    end
+  end
+
+  defp ended(state), do: Enum.map(StreamState.list(state, "run"), & &1["status"])
+
+  defp log(dir), do: Path.join(dir, "log.jsonl") |> File.read!() |> HalC2.Test.Jsonl.decode()
 
   # Pi outlives its runtime, as across an MC restart, and its watcher looks once a second,
   # so it does not outlive the test by long.

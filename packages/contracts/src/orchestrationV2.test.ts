@@ -87,7 +87,7 @@ const decodeOrchestrationV2SubscribeThreadInput = Schema.decodeUnknownSync(
 );
 
 describe("orchestration V2 contracts", () => {
-  it("carries command failure metadata through runtime and JSON schemas without output text", () => {
+  it("carries command failure metadata and the awaited mark through runtime and JSON schemas without output text", () => {
     const base = {
       id: "command-item",
       type: "command_execution",
@@ -109,6 +109,7 @@ describe("orchestration V2 contracts", () => {
       {},
       { outputIndicatesFailure: true },
       { outputIndicatesFailure: false },
+      { awaited: true },
     ]) {
       const runtime = decodeOrchestrationV2TurnItem({ ...base, ...metadata, updatedAt: now });
       const json = decodeOrchestrationV2TurnItemJson({

@@ -159,6 +159,19 @@ def providers():
 def save_providers(value):
     json.dump(value, open(PROVIDERS_FILE, "w"))
 
+# "keepHistory": DIR/NAME.history.json holds every new session until it is deleted, and
+# session/list lists them.
+HISTORY_FILE = os.path.join(DIR, NAME + ".history.json")
+
+def history():
+    try:
+        return json.load(open(HISTORY_FILE))
+    except FileNotFoundError:
+        return []
+
+def save_history(value):
+    json.dump(value, open(HISTORY_FILE, "w"))
+
 sessions = 0
 # With `loseSessions`, a launch that finds DIR/NAME.lost (which it removes) has lost
 # every session an earlier launch made, and no later launch finds them either.
@@ -597,7 +610,13 @@ for line in sys.stdin:
                                "availableModes": [mode_entry(m) for m in legacy_modes]}
         if method == "session/new":
             result["sessionId"] = sid
+            if CONTROL.get("keepHistory"):
+                save_history(history() + [{"sessionId": sid, "cwd": os.getcwd(), "title": sid}])
         send({"id": mid, "result": result})
+        # "announceCommands": a new session's commands follow it, that many seconds later.
+        if method == "session/new" and CONTROL.get("announceCommands") is not None:
+            time.sleep(CONTROL["announceCommands"])
+            update(sid, {"sessionUpdate": "available_commands_update", "availableCommands": CONTROL.get("commands", [])})
     elif method == "session/set_mode" and legacy_modes:
         legacy_mode = params["modeId"]
         send({"id": mid, "result": {}})
@@ -648,13 +667,15 @@ for line in sys.stdin:
             held = None
     elif method == "session/list":
         # `sessions`, `pageSize` at a time; the cursor is where the next page starts.
-        listed = CONTROL.get("sessions", [])
+        listed = CONTROL.get("sessions", []) + history()
         start = int(params.get("cursor") or 0)
         size = CONTROL.get("pageSize", len(listed) or 1)
         more = start + size < len(listed)
         send({"id": mid, "result": {"nextCursor": str(start + size) if more else None,
                                     "sessions": listed[start:start + size]}})
     elif method == "session/delete":
+        if CONTROL.get("keepHistory"):
+            save_history([s for s in history() if s["sessionId"] != params.get("sessionId")])
         send({"id": mid, "result": {}})
     elif method == "providers/list":
         send({"id": mid, "result": {"providers": providers()}})
