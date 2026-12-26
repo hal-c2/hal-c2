@@ -890,6 +890,14 @@ defmodule HalC2.CodeReviewFlowTest do
       },
       %{"args" => ["api user"], "stdout" => %{"id" => 7, "login" => "monalisa"}},
       %{
+        "args" => ["collaborators/octocat/permission"],
+        "stdout" => %{
+          "permission" => "write",
+          "role_name" => "write",
+          "user" => %{"node_id" => author["id"]}
+        }
+      },
+      %{
         "args" => ["api graphql"],
         "stdin" => ["PullRequestTrust"],
         "stdout" => %{
