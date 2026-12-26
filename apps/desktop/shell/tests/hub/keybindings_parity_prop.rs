@@ -352,13 +352,15 @@ const RULE_KEYS: [&str; 10] = [
     "mod+d",
     "mod+k+j",
 ];
-const RULE_WHENS: [&str; 7] = [
+const RULE_WHENS: [&str; 9] = [
     "",
     "terminalFocus",
     "!terminalFocus",
     "composerFocus && turnRunning",
     "composerFocus&&turnRunning",
     "modelPickerOpen",
+    "filesFocus",
+    "!filesFocus && editableFocus",
     "(",
 ];
 const MENU_KEYS: [(&str, &str); 5] = [
@@ -368,36 +370,65 @@ const MENU_KEYS: [(&str, &str); 5] = [
     ("mod++", "view.zoomIn"),
     ("mod+-", "view.zoomOut"),
 ];
-const FOCUSES: [Focus; 5] = [
+/// As the window names them ([`FOCUSES`]).
+const PLACES: [&str; 7] = [
+    "chrome",
+    "composer",
+    "editable",
+    "terminal",
+    "preview",
+    "files",
+    "filesEditable",
+];
+const FOCUSES: [Focus; 7] = [
     Focus {
         terminal: false,
         composer: false,
         editable: false,
         preview: false,
+        files: false,
     },
     Focus {
         terminal: false,
         composer: true,
         editable: true,
         preview: false,
+        files: false,
     },
     Focus {
         terminal: false,
         composer: false,
         editable: true,
         preview: false,
+        files: false,
     },
     Focus {
         terminal: true,
         composer: false,
         editable: false,
         preview: false,
+        files: false,
     },
     Focus {
         terminal: false,
         composer: false,
         editable: false,
         preview: true,
+        files: false,
+    },
+    Focus {
+        terminal: false,
+        composer: false,
+        editable: false,
+        preview: false,
+        files: true,
+    },
+    Focus {
+        terminal: false,
+        composer: false,
+        editable: true,
+        preview: false,
+        files: true,
     },
 ];
 const CYCLING: [&str; 3] = [
@@ -541,6 +572,7 @@ impl Model {
             ("composerFocus", focus.composer),
             ("editableFocus", focus.editable),
             ("previewFocus", focus.preview),
+            ("filesFocus", focus.files),
             ("isDesktop", true),
         ]
         .into_iter()
@@ -868,26 +900,21 @@ impl World {
                 || (command.starts_with("script.") && command.ends_with(".run"))
         };
         // Held down, a key that steps through states (the appearance, the
-        // effort) in the chrome or the composer must not spin through them.
+        // effort) in any place must not spin through them.
         let cycles = |text: &str| {
-            CYCLING.contains(&model.resolved(&bound, text, FOCUSES[0]).as_str())
-                || CYCLING.contains(&model.resolved(&bound, text, FOCUSES[1]).as_str())
+            FOCUSES
+                .iter()
+                .any(|focus| CYCLING.contains(&model.resolved(&bound, text, *focus).as_str()))
         };
         let all = model.all(&bound);
         let shortcuts: Vec<Json> = all
             .iter()
             .map(|text| {
-                let is_native =
-                    |focus: usize| native(&model.resolved(&bound, text, FOCUSES[focus]));
-                json!({
-                    "sequence": text,
-                    "autoRepeat": !cycles(text),
-                    "chrome": is_native(0),
-                    "composer": is_native(1),
-                    "editable": is_native(2),
-                    "terminal": is_native(3),
-                    "preview": is_native(4),
-                })
+                let mut row = json!({"sequence": text, "autoRepeat": !cycles(text)});
+                for (place, focus) in PLACES.iter().zip(FOCUSES) {
+                    row[*place] = json!(native(&model.resolved(&bound, text, focus)));
+                }
+                row
             })
             .collect();
         assert_eq!(self.keymap.shortcuts(), shortcuts, "shortcuts");
@@ -1179,6 +1206,7 @@ impl MenuModel {
         [
             ("previewOpen", self.preview),
             ("previewFocus", focus.preview),
+            ("filesFocus", focus.files),
             ("modelPickerOpen", false),
             ("composerDraft", self.draft),
             ("terminalFocus", focus.terminal),
@@ -1354,20 +1382,11 @@ impl MenuWorld {
         let bound = effective(&model.rules, false);
         let mut expected = serde_json::Map::new();
         for row in Commands::of(engine).rows() {
-            let [chrome, composer, editable, terminal, preview] =
-                FOCUSES.map(|focus| model.key(&bound, &row.command, focus));
-            expected.insert(
-                row.command.clone(),
-                json!({
-                    "title": row.title,
-                    "enabled": row.enabled,
-                    "chrome": chrome,
-                    "composer": composer,
-                    "editable": editable,
-                    "terminal": terminal,
-                    "preview": preview,
-                }),
-            );
+            let mut entry = json!({"title": row.title, "enabled": row.enabled});
+            for (place, focus) in PLACES.iter().zip(FOCUSES) {
+                entry[*place] = json!(model.key(&bound, &row.command, focus));
+            }
+            expected.insert(row.command.clone(), entry);
         }
         let menu = self.keymap.menu();
         assert_eq!(menu, Json::Object(expected), "the menu bar's commands");

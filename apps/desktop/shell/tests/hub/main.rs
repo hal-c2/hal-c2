@@ -128,6 +128,8 @@ mod source_control;
 mod terminals;
 mod theme;
 mod theme_prop;
+mod thread_find;
+mod thread_find_prop;
 mod threads;
 mod timeline_brick;
 mod toasts;

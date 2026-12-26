@@ -24,7 +24,10 @@ defmodule HalC2.TokenEconomizerPropTest do
     the level's; an edit that failed does not make a failing check look old;
   - what the judge is shown of an edit through the shell: whatever writes the file,
     behind whatever wrapper, inside whatever list, group or nested shell, the file is
-    counted and what was written into it is never shown; a secret quoted or escaped
+    counted and what was written into it is never shown; so is a write of files the
+    command does not name (an unpacked archive, a synced tree, a merge), as its program,
+    while a command that only lists or tests them counts for nothing; a script a program
+    runs in a language of its own is never shown; a secret quoted or escaped
     into a command's words, however, is never shown; nor one a credential flag carries,
     at the end of a group of short flags or attached, or a `NAME=value` holds, bare or
     in a quoted argument, while the arguments after it still tell two commands apart.
@@ -627,6 +630,26 @@ defmodule HalC2.TokenEconomizerPropTest do
     end
   end
 
+  property "files an archive, a sync or git writes are counted as its program, and a look at them as nothing",
+    numtests: HalC2.Prop.numtests(300) do
+    forall {cmd, expected} <- tree_edit() do
+      (ShellEdits.targets(cmd) == expected)
+      |> when_fail(
+        IO.puts("Command: #{inspect(cmd)}\nTargets: #{inspect(ShellEdits.targets(cmd))}")
+      )
+    end
+  end
+
+  property "a script a program runs in its own language is never shown, however run",
+    numtests: HalC2.Prop.numtests(300) do
+    forall {cmd, hides} <- own_language() do
+      shown = digest(cmd)
+
+      (not String.contains?(shown, "SECRET") and ShellEdits.hides_check?(cmd) == hides)
+      |> when_fail(IO.puts("Command: #{inspect(cmd)}\nShown: #{shown}\nHides: #{not hides}"))
+    end
+  end
+
   property "a `#` hides a command substitution after it exactly when the lexer reads a comment",
     numtests: HalC2.Prop.numtests(500) do
     forall prefix <- comment_prefix() do
@@ -666,24 +689,80 @@ defmodule HalC2.TokenEconomizerPropTest do
   # continued).
   defp shell_edit do
     let {{writer, nestable}, wrapper, path, carrier} <-
-          {elements(writers()),
-           elements([
-             "",
-             "sudo ",
-             "sudo -u me ",
-             "env X=1 ",
-             "command ",
-             "timeout 10 ",
-             "nice -n 5 ",
-             "X=1 ",
-             "mise exec -- ",
-             "uv run "
-           ]), elements(["a.py", "./src/a.py", "\"src/a.py\"", "'a.py'", "src/a'.py'"]),
-           elements(
-             ~w(alone and_before semi_after subshell braces pipe_from continued nested eval)a
-           )} do
+          {elements(writers()), wrapper(),
+           elements(["a.py", "./src/a.py", "\"src/a.py\"", "'a.py'", "src/a'.py'"]), carrier()} do
       run = String.replace(wrapper <> writer, "@P", path)
       carry(carrier, run, nestable and not String.contains?(path, "'"))
+    end
+  end
+
+  defp wrapper do
+    elements([
+      "",
+      "sudo ",
+      "sudo -u me ",
+      "env X=1 ",
+      "command ",
+      "timeout 10 ",
+      "nice -n 5 ",
+      "X=1 ",
+      "mise exec -- ",
+      "uv run ",
+      "setsid ",
+      "systemd-run --user --scope -p MemoryMax=3G "
+    ])
+  end
+
+  defp carrier,
+    do: elements(~w(alone and_before semi_after subshell braces pipe_from continued nested eval)a)
+
+  # A command that writes files it does not name, or only looks at them, and what it counts
+  # as.
+  defp tree_edit do
+    let {{run, expected}, wrapper, carrier} <-
+          {elements([
+             {"tar xzf b.tgz", ["(tar)"]},
+             {"tar -C src -xf b.tar", ["(tar)"]},
+             {"tar --extract --file=b.tar", ["(tar)"]},
+             {"tar tzf b.tgz", []},
+             {"tar czf b.tgz src", []},
+             {"unzip -o b.zip -d src", ["(unzip)"]},
+             {"unzip -l b.zip", []},
+             {"rsync -a --delete b/ src/", ["(rsync)"]},
+             {"rsync -an b/ src/", []},
+             {"git merge topic", ["(git)"]},
+             {"git -C x rebase main", ["(git)"]},
+             {"git cherry-pick abc123", ["(git)"]},
+             {"git stash pop", ["(git)"]},
+             {"git reset --hard HEAD~1", ["(git)"]},
+             {"git stash list", []},
+             {"git reset HEAD~1", []},
+             {"git log -p", []}
+           ]), wrapper(), carrier()} do
+      {carry(carrier, wrapper <> run, true), expected}
+    end
+  end
+
+  # A program that takes a script in a language of its own, with SECRET in it, and whether
+  # that script may run a check.
+  defp own_language do
+    let {{run, hides}, wrapper, carrier} <-
+          {elements([
+             {"sed -n s/x/SECRET/w\\ out.txt a", false},
+             {"sed -n 's/x/SECRET/w out.txt' a", false},
+             {"sed 's/x/SECRET/e' a", true},
+             {"awk '{ print \"SECRET\" }' a", false},
+             {"awk '{ system(\"SECRET\") }' a", true},
+             {"vim -c %s/x/SECRET/ -c wq a", true},
+             {"emacs --batch --eval \"(SECRET)\" a", true},
+             {"ssh -p 22 host \"cd x && echo SECRET > a\"", true},
+             {"docker exec app sh -c \"SECRET; pytest\"", true},
+             {"su me -c \"SECRET; pytest\"", true},
+             {"flock lock -c \"SECRET; pytest\"", true},
+             {"watch \"echo SECRET > a; pytest\"", true},
+             {"make --eval=\"all:;SECRET\" all", true}
+           ]), wrapper(), elements(~w(alone and_before semi_after subshell braces pipe_from)a)} do
+      {carry(carrier, wrapper <> run, false), hides}
     end
   end
 
@@ -707,7 +786,15 @@ defmodule HalC2.TokenEconomizerPropTest do
       {"printf 'SECRET\n' > @P", false},
       {"printf $'SECRET\\n' > @P", false},
       {"cat > @P <<'EOF'\nSECRET\nEOF", false},
-      {"cat <<-EOF > @P\n\tSECRET\n\tEOF", false}
+      {"cat <<-EOF > @P\n\tSECRET\n\tEOF", false},
+      {"find . -name x -fprintf @P SECRET", true},
+      # What these write is not in their words.
+      {"curl -fsSL -o @P https://x.example.com/new.py", true},
+      {"curl -fsSLO https://x.example.com/src/a.py", true},
+      {"wget -qO @P https://x.example.com/new.py", true},
+      {"ln -sf new.py @P", true},
+      {"cp -f new.py @P", true},
+      {"rsync -a new.py @P", true}
     ]
   end
 

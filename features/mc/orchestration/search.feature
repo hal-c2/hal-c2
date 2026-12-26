@@ -195,7 +195,7 @@ Feature: Searching threads by what was said
     But a word from the text around the quote, which the message never showed, does not find it
 
   # Upstream #36832: message search finds smart apostrophes when scanning.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-mobile @backlog-tui
   Scenario: Scanning messages matches straight and curly apostrophes alike
     Given a message reads "部署 John’s service"
     When the user searches messages for "部署 John's" without a full-text index
