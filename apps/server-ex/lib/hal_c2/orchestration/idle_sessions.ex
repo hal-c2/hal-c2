@@ -4,9 +4,7 @@ defmodule HalC2.Orchestration.IdleSessions do
   idle: after 30 minutes without a turn,
   or up to 4 hours while the provider still has background tasks running. The
   session is marked stopped and the next run starts it again, resuming the
-  provider's thread (`HalC2.Orchestration.release_session/1`). The Codex conversation of
-  a finished delegated task the user never took up is archived with it, so it does not
-  pile up among Codex's recent ones (`HalC2.Orchestration.Delegation.laid_aside?/1`).
+  provider's thread (`HalC2.Orchestration.release_session/1`).
 
   A check runs every few minutes over the threads that have a live process. The same
   check ends a started run that no process drives any more (its provider's session
@@ -22,6 +20,10 @@ defmodule HalC2.Orchestration.IdleSessions do
   (`HalC2.Orchestration.release_instances/2`), stopped by the turn's end or by the
   next turn's start, whichever comes first. A mark names the thread's runtimes as
   they were; it carries no secret.
+
+  As it unloads the Codex session of a delegated task that finished and that the user
+  never took up, it has Codex archive the conversation, so these do not pile up among
+  Codex's recent ones (`HalC2.Orchestration.Delegation.laid_aside?/1`).
   """
 
   use GenServer
