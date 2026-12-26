@@ -62,7 +62,7 @@ defmodule HalC2.TurnsProofTest do
       # release_session/2 of each thread whose live session runs on the instances named.
       "HalC2.Orchestration.release_instances/2" => ~w(release-session release-idle keep-turn),
       # release_session/2 at a turn's end of a thread release_instances/2 found mid-turn,
-      # unless its session stopped since.
+      # unless its session stopped since, or of an archived thread.
       "HalC2.Orchestration.release_marked/1" => ~w(release-session release-idle keep-turn),
       # cancel_queued/1, an interrupt of each active run, then release_session/2 once none is
       # left and the queue is empty.
@@ -226,7 +226,7 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWriter.open_question/3" => @items,
       "HalC2.Orchestration.TurnWriter.open_async_question/3" => @items,
       "HalC2.Orchestration.TurnWriter.resolve_request/4" => @items,
-      "HalC2.Orchestration.TurnWriter.close_open_items/3" => @items,
+      "HalC2.Orchestration.TurnWriter.close_open_items/2" => @items,
       "HalC2.Orchestration.TurnWriter.retrying/2" =>
         "arms the retry budget's timer, whose expiry is {:retry_deadline, _}; no run changes",
       "HalC2.Orchestration.TurnWriter.rearm_retry/1" =>

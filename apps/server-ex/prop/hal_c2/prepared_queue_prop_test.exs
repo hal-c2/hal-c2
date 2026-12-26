@@ -220,7 +220,8 @@ defmodule HalC2.PreparedQueuePropTest do
     end
   end
 
-  # The stop's result says the agent never started, and the preparation item shows it.
+  # The stop's result says the agent never started, the preparation item shows it, and the
+  # run says its agent never got the message.
   defp interrupted_before_start?(msg) do
     run_id = run_id(msg)
     items = StreamState.get(stream(), "turn-item")
@@ -232,7 +233,8 @@ defmodule HalC2.PreparedQueuePropTest do
       match?(
         %{"status" => "interrupted", "title" => "Workspace preparation interrupted"},
         items["turn-item:workspace-preparation:#{run_id}"]
-      )
+      ) and
+      match?(%{"unsent" => true}, HalC2.Streams.get(@thread, "run", run_id))
   end
 
   defp preparing?(%{first: first, runs: runs}), do: runs[first][:status] == "preparing"

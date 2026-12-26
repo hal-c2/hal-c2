@@ -2217,6 +2217,10 @@ defmodule HalC2.Steps.Providers.Antigravity do
         World.await_runs(context, title, ["completed"])
         context
 
+      # A turn whose scenario brought its own way to end it.
+      context[:end_turn] ->
+        context.end_turn.(context)
+
       true ->
         antigravity_turn_completes(context)
     end

@@ -467,6 +467,12 @@ Feature: Cursor
     Then the retry removes only the restriction that blocked it
     And the thread gets its title
 
+  Scenario: Cursor text generation that fails for another reason keeps its sandbox
+    Given Cursor is picked for text generation
+    And generating a title fails because the host "api.sandbox.example.test" cannot be reached
+    When the MC generates the title
+    Then Cursor ran once, in its sandbox, and the title fails
+
   @priority-low
   Scenario: Cursor keeps its metadata out of the workspace
     Given a Cursor thread in a project folder

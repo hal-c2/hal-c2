@@ -8,6 +8,9 @@ answers, the original request, and relevant activity such as command outcomes. S
 keep their full text, order, and user or assistant role, including partial work from failed or
 interrupted turns. Your new request stays separate and is never shortened to make history fit.
 
+If you stop a turn before the agent got your message, HAL-C2 passes that message on with your next
+one, whichever agent or account you send it to, and says that you stopped it.
+
 Codex receives historical messages directly when its installed version supports that operation.
 Other providers receive the same selection as attributed conversation context. A handoff does not
 copy the outgoing provider's reasoning, tool-call state, or attachments.

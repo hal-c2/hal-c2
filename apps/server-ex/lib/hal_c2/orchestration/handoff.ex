@@ -42,7 +42,7 @@ defmodule HalC2.Orchestration.Handoff do
   """
 
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{Entities, LiveSession}
+  alias HalC2.Orchestration.{ContinuationRetry, Entities, LiveSession}
   alias HalC2.StreamState
 
   @native_forks ~w(codex claudeAgent pi opencode)
@@ -100,14 +100,14 @@ defmodule HalC2.Orchestration.Handoff do
 
   A provider thread resumes its conversation unless the history it was last handed may
   not have reached it (`unconfirmedRunId`, cleared by `HalC2.Orchestration.TurnWriter`
-  once the provider answers that run) or the conversation has no room for a handoff
-  it is to take, with the message and the reserve (`room/3`); without one the provider
-  makes room itself. Then the run starts a `new_conversation` with as much of the
-  thread as fits, unless background work runs in the conversation: what an
-  unconfirmed handoff may not have brought is then sent into it again (the runs
-  since `unconfirmed_since`, which the caller keeps with the mark), and a handoff
-  without room is refused. A message whose text is too big for even a new
-  conversation, in a window the provider reported, is refused too. A refused run
+  once the provider answers that run) or the conversation has no room for a handoff it is
+  to take, with the message and the reserve (`room/3`); without one, or with only
+  messages of its own that never reached it, the provider makes room itself. Then the run
+  starts a `new_conversation` with as much of the thread as fits, unless background work
+  runs in the conversation: what an unconfirmed handoff may not have brought is then sent
+  into it again (the runs since `unconfirmed_since`, which the caller keeps with the
+  mark), and a handoff without room is refused. A message whose text is too big for even
+  a new conversation, in a window the provider reported, is refused too. A refused run
   changes nothing, and the caller fails it with `refusal`.
   """
   def plan(state, provider_thread, ids, ordinal, at, message) do
@@ -177,6 +177,13 @@ defmodule HalC2.Orchestration.Handoff do
           {text, changes} = delta(state, owed, run_id, ordinal, at, ids.provider_thread)
           {:fork, text, changes}
 
+        # A session carried from another machine lacks what its own agent never got, and
+        # what others ran since. One that does not open is handed the whole thread besides
+        # (its fallback), which then says that twice.
+        is_map_key(fork || %{}, :carried) ->
+          {text, changes} = delta(sent, shared, run_id, ordinal, at)
+          {:fork, text, changes}
+
         fork != nil ->
           {:fork, nil, []}
 
@@ -206,11 +213,21 @@ defmodule HalC2.Orchestration.Handoff do
           context = wrap(text, merged, moved, nil, restart)
 
           # With nothing to hand over the provider makes room in its conversation
-          # itself, as it compacts.
+          # itself, as it compacts. So it does for messages of its own that never
+          # reached it: to it they are part of this one, too big only for an empty one.
           cond do
-            context == nil or fits?(room, context) -> {:resume, text, changes}
-            background?(state, provider_thread, run_id) -> {:full, nil, []}
-            true -> {:replace, nil, []}
+            context == nil or fits?(room, context) ->
+              {:resume, text, changes}
+
+            wrap(nil, merged, moved, nil, restart) == nil and fits?(%{room | held: 0}, context) and
+                own_unread?(sent, shared, ordinal) ->
+              {:resume, text, changes}
+
+            background?(state, provider_thread, run_id) ->
+              {:full, nil, []}
+
+            true ->
+              {:replace, nil, []}
           end
       end
 
@@ -425,7 +442,7 @@ defmodule HalC2.Orchestration.Handoff do
         is_map(provider_thread["carriedSession"])
 
     fresh > 0 and conversation? and
-      case conversation(provider_thread, StreamState.list(state, "run")) do
+      case conversation(state, provider_thread) do
         {[latest | _], _began} -> latest["ordinal"] < fresh
         {[], began} when began > 0 -> began < fresh
         {[], _began} -> (provider_thread["firstRunOrdinal"] || 0) < fresh
@@ -513,6 +530,7 @@ defmodule HalC2.Orchestration.Handoff do
           is_integer(run["sentTokens"]),
           # A run that ended before its turn began sent nothing, taken back since or not.
           run["startedAt"] != nil or run["status"] not in ["rolled_back" | @finished],
+          not unread?(state, run),
           (ordinal = run["ordinal"] || 0) > from,
           reduce: 0,
           do: (sum -> sum + run["sentTokens"] + reserve * unanswered(run, turns[ordinal]))
@@ -867,20 +885,11 @@ defmodule HalC2.Orchestration.Handoff do
   # and back) gets only the turns other provider threads ran since it last ran
   # (`delta_since_target_last_seen`). Its own failed runs after that are ones the
   # provider refused before reading them, whose start handed `lastRunOrdinal` back
-  # (Claude's `unsent/2`, Upstream #16287), so they go along too.
+  # (Claude's `unsent/2`, Upstream #16287), so they go along too, as do its own that were
+  # interrupted before their message reached it (`unread?/2`).
   defp delta(state, provider_thread, run_id, ordinal, at, to \\ nil) do
     own = provider_thread["id"]
-    runs = StreamState.list(state, "run")
-    seen = max(seen(state, provider_thread, ordinal), fresh_from(state, ordinal) - 1)
-
-    unseen =
-      runs
-      |> Enum.filter(
-        &(&1["ordinal"] > seen and &1["ordinal"] < ordinal and finished?(&1) and
-            (&1["providerThreadId"] not in [nil, own] or
-               (&1["providerThreadId"] == own and &1["status"] == "failed") or
-               lost?(provider_thread, &1)))
-      )
+    unseen = unseen(state, provider_thread, ordinal)
 
     case Enum.min_max_by(unseen, & &1["ordinal"], fn -> nil end) do
       nil ->
@@ -911,6 +920,30 @@ defmodule HalC2.Orchestration.Handoff do
 
         {text, [handoff]}
     end
+  end
+
+  # The runs `delta/6` hands over.
+  defp unseen(state, provider_thread, ordinal) do
+    own = provider_thread["id"]
+    seen = max(seen(state, provider_thread, ordinal), fresh_from(state, ordinal) - 1)
+
+    state
+    |> StreamState.list("run")
+    |> Enum.filter(
+      &(&1["ordinal"] > seen and &1["ordinal"] < ordinal and finished?(&1) and
+          (&1["providerThreadId"] not in [nil, own] or
+             (&1["providerThreadId"] == own and
+                (&1["status"] == "failed" or unread?(state, &1))) or
+             lost?(provider_thread, &1)) and not unread_wake?(state, &1))
+    )
+  end
+
+  # Whether all that `delta/6` hands over is messages sent to this conversation that never
+  # reached it.
+  defp own_unread?(state, provider_thread, ordinal) do
+    state
+    |> unseen(provider_thread, ordinal)
+    |> Enum.all?(&(&1["providerThreadId"] == provider_thread["id"] and unread?(state, &1)))
   end
 
   # Instances on one Claude home share a conversation, each with a provider thread of its
@@ -969,18 +1002,34 @@ defmodule HalC2.Orchestration.Handoff do
   # thread. A runtime that records the start only once the provider answers (Codex) may
   # have sent it after all; then the history goes in twice, which costs less than a new
   # conversation.
-  defp unsent_mark(state, %{"unconfirmedRunId" => run_id} = provider_thread) do
-    case StreamState.get(state, "run")[run_id] do
-      %{"status" => status, "startedAt" => nil} when status in @finished ->
-        since = provider_thread["unconfirmedSince"] || 0
+  #
+  # A run whose message its agent never got (`unread?/2`) moved the place without the
+  # conversation too, whether or not it handed anything over.
+  defp unsent_mark(state, %{"unconfirmedRunId" => run_id} = provider_thread)
+       when run_id != nil do
+    run = StreamState.get(state, "run")[run_id] || %{}
 
-        provider_thread
-        |> Map.drop(["unconfirmedRunId", "unconfirmedSince"])
-        |> Map.update("lastRunOrdinal", since, &min(&1 || since, since))
+    if (run["status"] in @finished and match?(%{"startedAt" => nil}, run)) or unread?(state, run) do
+      since = provider_thread["unconfirmedSince"] || 0
 
-      _ ->
-        provider_thread
+      provider_thread
+      |> Map.drop(["unconfirmedRunId", "unconfirmedSince"])
+      |> Map.update("lastRunOrdinal", since, &min(&1 || since, since))
+    else
+      provider_thread
     end
+  end
+
+  defp unsent_mark(state, %{"lastRunOrdinal" => place} = provider_thread)
+       when is_integer(place) and place > 0 do
+    own =
+      for run <- StreamState.list(state, "run"),
+          run["ordinal"] == place and run["providerThreadId"] == provider_thread["id"],
+          do: run
+
+    if own != [] and Enum.all?(own, &unread?(state, &1)),
+      do: unsent_mark(state, %{provider_thread | "lastRunOrdinal" => place - 1}),
+      else: provider_thread
   end
 
   defp unsent_mark(_state, provider_thread), do: provider_thread
@@ -1044,7 +1093,7 @@ defmodule HalC2.Orchestration.Handoff do
     |> StreamState.list("run")
     |> Enum.any?(
       &(&1["providerThreadId"] == provider_thread["id"] and &1["id"] != run_id and
-          &1["startedAt"] != nil and &1["ordinal"] <= last)
+          &1["startedAt"] != nil and &1["ordinal"] <= last and not unread?(state, &1))
     )
   end
 
@@ -1057,7 +1106,7 @@ defmodule HalC2.Orchestration.Handoff do
     mark = if marked?, do: "unconfirmedSince", else: "lastRunOrdinal"
 
     if Map.get(provider_thread, mark) in [nil, 0] do
-      {sent, _began} = conversation(provider_thread, StreamState.list(state, "run"))
+      {sent, _began} = conversation(state, provider_thread)
       attempts = StreamState.get(state, "run-attempt")
 
       kept =
@@ -1198,15 +1247,17 @@ defmodule HalC2.Orchestration.Handoff do
   defp seen(state, provider_thread, ordinal),
     do:
       provider_thread["lastRunOrdinal"] ||
-        last_own_run(StreamState.list(state, "run"), provider_thread, ordinal)
+        last_own_run(state, provider_thread, ordinal)
 
-  defp last_own_run(runs, provider_thread, ordinal) do
+  defp last_own_run(state, provider_thread, ordinal) do
     recorded? = is_map_key(provider_thread, "lastRunOrdinal")
 
-    runs
+    state
+    |> StreamState.list("run")
     |> Enum.filter(
       &(&1["providerThreadId"] == provider_thread["id"] and &1["ordinal"] < ordinal and
-          (not recorded? or (&1["startedAt"] != nil and &1["sentTokens"] != 0)))
+          (not recorded? or (&1["startedAt"] != nil and &1["sentTokens"] != 0)) and
+          not unread?(state, &1))
     )
     |> Enum.map(& &1["ordinal"])
     |> Enum.max(fn -> 0 end)
@@ -1253,7 +1304,7 @@ defmodule HalC2.Orchestration.Handoff do
     if run && (none? or fork_held(state, run)) do
       placed(state, provider_thread, [])
     else
-      {_sent, began} = conversation(provider_thread, StreamState.list(state, "run"))
+      {_sent, began} = conversation(state, provider_thread)
       Map.put(provider_thread, :lost_before, began)
     end
   end
@@ -1261,8 +1312,7 @@ defmodule HalC2.Orchestration.Handoff do
   defp held(state, provider_thread, clears), do: placed(state, provider_thread, clears)
 
   defp placed(state, provider_thread, clears) do
-    runs = StreamState.list(state, "run")
-    {sent, began} = conversation(provider_thread, runs)
+    {sent, began} = conversation(state, provider_thread)
     base = base(state, provider_thread, clears)
 
     {field, last} =
@@ -1271,7 +1321,7 @@ defmodule HalC2.Orchestration.Handoff do
         else:
           {"lastRunOrdinal",
            provider_thread["lastRunOrdinal"] ||
-             max(last_own_run(runs, provider_thread, :all), base || 0)}
+             max(last_own_run(state, provider_thread, :all), base || 0)}
 
     own = for clear <- clears, clear in sent, do: clear["ordinal"]
     provider_thread = Map.put(provider_thread, :lost_before, Enum.max([began | own]))
@@ -1393,7 +1443,7 @@ defmodule HalC2.Orchestration.Handoff do
   end
 
   defp held_by(state, provider_thread, ordinal, clears) do
-    {sent, began} = conversation(provider_thread, StreamState.list(state, "run"))
+    {sent, began} = conversation(state, provider_thread)
     sent = for run <- sent, run["startedAt"] != nil, run["ordinal"] <= ordinal, do: run
     lost = for clear <- clears, clear in sent, do: clear["ordinal"]
     base = base(state, provider_thread, clears) || 0
@@ -1441,11 +1491,14 @@ defmodule HalC2.Orchestration.Handoff do
   # first of them; one of another provider's only from the thread. A run sent nothing (a
   # wake, a command) says nothing of what it holds; one that never started did not move
   # it, but may be where the thread says it stands.
-  defp conversation(provider_thread, runs) do
+  defp conversation(state, provider_thread) do
+    runs = StreamState.list(state, "run")
+    sent? = &(sent?(&1) and not unread?(state, &1))
+
     # A rewind goes back in the conversation the last run it drops was sent to.
     own_rewinds =
       for {at, dropped} <- runs |> Enum.filter(&rewound?/1) |> Enum.group_by(& &1["completedAt"]),
-          latest = dropped |> Enum.filter(&sent?/1) |> Enum.max_by(& &1["ordinal"], fn -> nil end),
+          latest = dropped |> Enum.filter(sent?) |> Enum.max_by(& &1["ordinal"], fn -> nil end),
           latest["providerThreadId"] == provider_thread["id"],
           do: {at, first_began(dropped, provider_thread)}
 
@@ -1468,7 +1521,7 @@ defmodule HalC2.Orchestration.Handoff do
 
     sent =
       kept
-      |> Enum.filter(&(&1["ordinal"] >= began and &1["sentTokens"] != 0 and sent?(&1)))
+      |> Enum.filter(&(&1["ordinal"] >= began and &1["sentTokens"] != 0 and sent?.(&1)))
       |> Enum.sort_by(& &1["ordinal"], :desc)
 
     {sent, began}
@@ -1488,6 +1541,57 @@ defmodule HalC2.Orchestration.Handoff do
     do:
       (run["status"] == "rolled_back" or finished?(run)) and run["refused"] != true and
         (run["startedAt"] || run["sentTokens"]) != nil
+
+  # Whether run `run` surely ended before its agent got its message (hal-c2#4060): its end
+  # recorded so (`unsent`, `TurnWriter`), or it was interrupted without the start that its
+  # runtime records before it sends the prompt, as an MC from before the field left it.
+  defp unread?(_state, %{"unsent" => true}), do: true
+
+  defp unread?(state, %{"status" => "interrupted", "startedAt" => nil} = run),
+    do: ContinuationRetry.records_first?(ran_by(state, run))
+
+  defp unread?(_state, _run), do: false
+
+  # What ran run `run`: its driver, or for one a fork copied the account's id.
+  defp ran_by(state, run) do
+    provider_thread = StreamState.get(state, "provider-thread")[run["providerThreadId"]] || %{}
+    provider_thread["driver"] || run["driver"] || run["providerInstanceId"]
+  end
+
+  # Whether an unread run brought news of delegated tasks, or was the provider's own wake.
+  # That news is sent again (`Delegation.unheard/2`), and the provider knows of its wake.
+  defp unread_wake?(state, run) do
+    unread?(state, run) and
+      case StreamState.fetch(state, "message", run["userMessageId"]) do
+        %{"delegatedCompletion" => %{}} -> true
+        %{"providerWake" => true} -> true
+        %{"id" => "message:delegate-held:" <> _} -> true
+        _ -> false
+      end
+  end
+
+  # What the next agent is told of a run whose message nobody read, nil for any other: who
+  # stopped it, so that the message does not read as a fresh order beside the new one. An
+  # MC before the request recorded whose it was named only an agent's (`stoppedBy`).
+  defp unread(state, run) do
+    request =
+      StreamState.get(state, "turn-item")["turn-item:run:#{run["id"]}:signal:interrupt-request"]
+
+    cond do
+      not unread?(state, run) ->
+        nil
+
+      run["steeredByRunId"] != nil ->
+        "cut off for the next message, and its agent never got this one"
+
+      request != nil and Map.get(request, "stopDelegated", request["stoppedBy"] != "agent") ->
+        "the user stopped this run, and its agent never got this message: " <>
+          "it is not a request to act on now"
+
+      true ->
+        "interrupted before it began: its agent never got this message"
+    end
+  end
 
   defp rewound?(run), do: run["status"] == "rolled_back" and run["completedAt"] != nil
 
@@ -1934,7 +2038,7 @@ defmodule HalC2.Orchestration.Handoff do
       |> StreamState.list("run")
       |> Enum.filter(
         &(&1["ordinal"] < ordinal and &1["ordinal"] > after_ordinal and
-            &1["refused"] != true and keep?.(&1))
+            &1["refused"] != true and keep?.(&1) and not unread_wake?(state, &1))
       )
       |> Enum.sort_by(& &1["ordinal"])
 
@@ -1971,7 +2075,7 @@ defmodule HalC2.Orchestration.Handoff do
       %{
         ordinal: run["ordinal"],
         provider: run["providerInstanceId"],
-        status: run["status"],
+        status: unread(state, run) || run["status"],
         entries: entries,
         files: files |> Enum.flat_map(&elem(&1, 1)) |> changed(folders)
       }
@@ -2007,11 +2111,8 @@ defmodule HalC2.Orchestration.Handoff do
   # still holds what came before. A fork has no provider thread of its copied runs, which
   # say themselves what ran them (`Fork`); forks made before they did have only the
   # account's id, which for one of the user's own says nothing.
-  defp cleared?(state, %{"status" => "completed"} = run) do
-    provider_thread = StreamState.get(state, "provider-thread")[run["providerThreadId"]] || %{}
-
-    (provider_thread["driver"] || run["driver"] || run["providerInstanceId"]) == "claudeAgent"
-  end
+  defp cleared?(state, %{"status" => "completed"} = run),
+    do: ran_by(state, run) == "claudeAgent"
 
   defp cleared?(_state, _run), do: false
 

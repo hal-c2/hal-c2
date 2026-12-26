@@ -2958,6 +2958,33 @@ defmodule HalC2.OrchestrationTest do
       assert Registry.lookup(HalC2.Codex.Registry, thread_id) == []
     end
 
+    # A thread is not archived while its agent runs, but a message sent to an archived
+    # one still starts a turn.
+    test "a turn ending in an archived thread stops its session, which the next turn starts again" do
+      thread_id = launch("hello")
+      _ = await_run(thread_id, "completed")
+
+      {:ok, _} = Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => thread_id})
+      {:ok, _} = send_message(thread_id, "m2", "hello again")
+
+      state =
+        await_state(thread_id, fn state ->
+          match?([_, %{"status" => "completed"}], runs(state)) and
+            match?([%{"status" => "stopped"}], StreamState.list(state, "provider-session"))
+        end)
+
+      assert [%{"stopReason" => "Thread archived."}] = StreamState.list(state, "provider-session")
+
+      {:ok, _} = Orchestration.dispatch(%{"type" => "thread.unarchive", "threadId" => thread_id})
+      {:ok, _} = send_message(thread_id, "m3", "and again")
+      state = await_statuses(thread_id, ["completed", "completed", "completed"])
+
+      assert [%{"status" => status, "stopReason" => nil}] =
+               StreamState.list(state, "provider-session")
+
+      assert status != "stopped"
+    end
+
     test "queued runs can be reordered, edited, and cancelled" do
       thread_id = launch("wait for it")
       _ = await_run(thread_id, "running")

@@ -61,18 +61,11 @@ defmodule HalC2.Steps.Providers.CodexChatGpt do
     context |> chatgpt() |> connect()
   end
 
-  # The address as the user pasted it, spaces and all. A browser's carries the
-  # sign-in's state; one without it is this sign-in's.
+  # The address as the user pasted it, spaces and all. `[its own]` stands for the state
+  # this sign-in's link carries, which is new each time.
   step ~r/^the user pastes the callback address "(?<url>[^"]*)"(?: with spaces)?$/,
        %{args: [url]} = context do
-    {reply, context} =
-      World.call(context, "provider.auth.complete", %{
-        "instanceId" => @instance,
-        "flowId" => context.flow.id,
-        "callbackUrl" => url
-      })
-
-    Map.put(context, :reply, reply)
+    paste(context, String.replace(url, "[its own]", context.flow.state))
   end
 
   step "the sign-in finishes", context do
@@ -86,9 +79,21 @@ defmodule HalC2.Steps.Providers.CodexChatGpt do
     assert {:error, "This address is not the ChatGPT sign-in callback.",
             %{"operation" => "complete"}} = context.reply
 
-    # The sign-in still waits for its own callback, and nothing was signed in.
-    assert %{"phase" => "waiting"} = current_auth()
-    refute File.exists?(Path.join(ChatGpt.home(@instance), "auth.json"))
+    assert_still_waiting(context)
+  end
+
+  step "the user is asked to copy the whole address instead", context do
+    assert {:error, detail, %{"operation" => "complete"}} = context.reply
+    assert detail =~ "Copy the whole address"
+    context = assert_still_waiting(context)
+
+    # The same sign-in takes the whole address after that.
+    context =
+      paste(context, "localhost:1455/auth/callback?code=abc&state=#{context.flow.state}")
+
+    assert {:ok, _} = context.reply
+    context = await_auth(context, "succeeded")
+    assert_signed_in(context, @email)
     context
   end
 
@@ -375,6 +380,24 @@ defmodule HalC2.Steps.Providers.CodexChatGpt do
     assert {:ok, %{redirect_uri: redirect, state: state}} = ChatGpt.authorization(url)
     assert redirect == "http://localhost:1455/auth/callback"
     Map.put(context, :flow, %{id: flow_id, state: state})
+  end
+
+  defp paste(context, url) do
+    {reply, context} =
+      World.call(context, "provider.auth.complete", %{
+        "instanceId" => @instance,
+        "flowId" => context.flow.id,
+        "callbackUrl" => url
+      })
+
+    Map.put(context, :reply, reply)
+  end
+
+  # The sign-in still waits for its own callback, and nothing was signed in.
+  defp assert_still_waiting(context) do
+    assert %{"phase" => "waiting"} = current_auth()
+    refute File.exists?(Path.join(ChatGpt.home(@instance), "auth.json"))
+    context
   end
 
   defp approve(context) do

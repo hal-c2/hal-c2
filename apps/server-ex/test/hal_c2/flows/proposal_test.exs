@@ -64,13 +64,51 @@ defmodule HalC2.Flows.ProposalTest do
     end
   end
 
+  # An effect that answers with text built from what it was given, and a count. It fails,
+  # raises or throws with that text in its words, as its settings say.
+  defmodule Post do
+    @moduledoc false
+    @behaviour HalC2.Flows.NodeType
+    import HalC2.Flows.NodeType
+
+    @impl true
+    def spec do
+      spec(%{
+        "type" => "test.post",
+        "label" => "Post",
+        "description" => "Posts what it got.",
+        "category" => "effect",
+        "role" => "step",
+        "inputs" => [input("value", "Value", "any")],
+        "outputs" => [output("url", "Address", "text"), output("count", "Count", "number")],
+        "config" => [setting("how", "How", "string")]
+      })
+    end
+
+    @impl true
+    def own_outputs, do: ["count"]
+
+    @impl true
+    def run(inputs, config, _ctx) do
+      said = "https://example.test/" <> inputs["value"]["body"]
+      send(Application.get_env(:hal_c2, :flow_test_probe), {:posted, said})
+
+      case config["how"] do
+        "fail" -> {:error, "Could not post #{said}"}
+        "raise" -> raise said
+        "throw" -> throw(said)
+        _ -> {:ok, %{"url" => said, "count" => 1}}
+      end
+    end
+  end
+
   setup %{tmp_dir: dir} do
     Application.put_env(:hal_c2, :home, dir)
 
     Application.put_env(
       :hal_c2,
       :flow_node_types,
-      HalC2.Test.FlowNodes.modules() ++ [Probe, Witness]
+      HalC2.Test.FlowNodes.modules() ++ [Probe, Witness, Post]
     )
 
     Application.put_env(:hal_c2, :flow_test_probe, self())
@@ -438,6 +476,138 @@ defmodule HalC2.Flows.ProposalTest do
     end
   end
 
+  # Issue #3129: what a node made of the trigger's values holds them as much as they do,
+  # so it is not stored either, wherever it would show.
+  describe "what a node builds from a trigger's values the flow does not keep" do
+    @secret "the launch is in May"
+
+    setup do
+      {:ok, %{"id" => flow_id}} = Flows.create("Builds")
+      {:ok, _} = Flows.set_keep_trigger_values(flow_id, false)
+      %{flow_id: flow_id, trigger: at(flow_id, "trigger.manual", %{}, 0)}
+    end
+
+    defp at(flow_id, type, config, y) do
+      {:ok, node} =
+        Flows.add_node(%{
+          "flowId" => flow_id,
+          "type" => type,
+          "position" => %{"x" => 0, "y" => y},
+          "config" => config
+        })
+
+      node["id"]
+    end
+
+    defp fire(flow_id) do
+      inputs = %{"body" => @secret}
+      {:ok, %{"runId" => run_id}} = Flows.run_now(%{"flowId" => flow_id, "inputs" => inputs})
+      run_id
+    end
+
+    defp holds_secret?(text), do: String.contains?(text, @secret)
+
+    defp all_stored(flow_id, run_id) do
+      JSON.encode!([
+        State.outputs(flow_id, run_id),
+        State.checkpoint(flow_id, run_id),
+        StreamState.get(Streams.state(Flows.stream_id(flow_id)), "flowRun")[run_id]
+      ])
+    end
+
+    test "an effect's text is lost to a restart, its count is not, and it runs once", ctx do
+      %{flow_id: flow_id, trigger: trigger} = ctx
+      post = at(flow_id, "test.post", %{}, 1)
+      proposal = at(flow_id, "proposal", %{"text" => "Go on?"}, 2)
+      url = at(flow_id, "test.probe", %{}, 3)
+      wire(flow_id, trigger, "event", post, "value")
+      wire(flow_id, post, "count", proposal, "value")
+      wire(flow_id, post, "url", url, "value")
+      probe = at(flow_id, "test.probe", %{}, 4)
+      wire(flow_id, proposal, "approved", probe, "value")
+
+      # Both probes are placed below the proposal, so wait their turn behind it.
+      run_id = fire(flow_id)
+      await(flow_id, run_id, &Run.proposal_waits?/1)
+      refute holds_secret?(all_stored(flow_id, run_id)), "the run stored the value"
+      assert State.output(flow_id, run_id, post, "count")["value"] == 1
+
+      :ok = stop_supervised(Flows.Supervisor)
+      assert {:ok, _} = Run.decide(flow_id, run_id, proposal, "approved")
+      start_supervised!(Flows.Supervisor)
+
+      run = ended(flow_id, run_id)
+      assert run["status"] == "failed"
+      assert run["nodes"][url]["error"] =~ "does not keep its trigger's values"
+      assert run["nodes"][probe]["status"] == "completed"
+      assert_received {:probed, 1}
+      assert_received {:posted, _}
+      refute_received {:posted, _}
+      refute_received {:probed, _}
+      refute holds_secret?(all_stored(flow_id, run_id)), "the run stored the value"
+    end
+
+    for how <- ~w(fail raise throw) do
+      test "a node's own words as it ends in a #{how} are not stored", ctx do
+        %{flow_id: flow_id, trigger: trigger} = ctx
+        post = at(flow_id, "test.post", %{"how" => unquote(how)}, 1)
+        wire(flow_id, trigger, "event", post, "value")
+
+        {run, log} =
+          ExUnit.CaptureLog.with_log(fn ->
+            run_id = fire(flow_id)
+            ended(flow_id, run_id)
+          end)
+
+        assert run["status"] == "failed"
+        refute holds_secret?(all_stored(flow_id, run["id"])), "the run stored the value"
+        refute holds_secret?(log), "the log shows the value"
+        assert run["nodes"][post]["error"] =~ "a value this flow does not keep"
+      end
+    end
+
+    test "a proposal shows its text while it waits, and not once it is decided", ctx do
+      %{flow_id: flow_id, trigger: trigger} = ctx
+      proposal = at(flow_id, "proposal", %{"text" => "Announce {{body}}?"}, 1)
+      wire(flow_id, trigger, "event", proposal, "value")
+
+      run_id = fire(flow_id)
+      run = await(flow_id, run_id, &Run.proposal_waits?/1)
+      assert run["nodes"][proposal]["proposal"] == "Announce #{@secret}?"
+      checkpoint = JSON.encode!(State.checkpoint(flow_id, run_id))
+      refute holds_secret?(checkpoint), "the checkpoint holds the value"
+
+      assert {:ok, _} = decide(%{flow: flow_id, proposal: proposal}, run_id, "approved")
+      assert ended(flow_id, run_id)["status"] == "completed"
+      refute holds_secret?(all_stored(flow_id, run_id)), "the run stored the value"
+    end
+
+    test "a run that crashes says neither on its receipt nor in the log what it held", ctx do
+      %{flow_id: flow_id, trigger: trigger} = ctx
+      proposal = at(flow_id, "proposal", %{"text" => "Go on?"}, 1)
+      wire(flow_id, trigger, "event", proposal, "value")
+      run_id = fire(flow_id)
+      await(flow_id, run_id, &Run.proposal_waits?/1)
+
+      run = Run.crashed(flow_id, run_id, {%RuntimeError{message: @secret}, []})
+      assert run["status"] == "failed"
+      refute holds_secret?(JSON.encode!(run)), "the receipt holds the value"
+
+      # A Live that crashes logs its state and the message it was on.
+      trigger = %{node_id: trigger, key: "manual:1", summary: "By hand", payload: @secret}
+
+      status =
+        Flows.Live.format_status(%{
+          state: %{queue: [%{run_id: run_id, payload: @secret}]},
+          message: {:fire, trigger, true}
+        })
+
+      refute holds_secret?(inspect(status)), "a crash's log shows the value"
+      exit = {:timeout, {GenServer, :call, [self(), {:fire, trigger, false}, 5_000]}}
+      refute holds_secret?(Flows.Live.exit_text(exit)), "the error shows the value"
+    end
+  end
+
   # A tool answer that answered with the trigger's value, before its run waited, has
   # nothing to answer with once a restart took the value it did not keep: it fails as
   # any node that reads a lost value does, rather than the run answering empty. Its
@@ -461,11 +631,11 @@ defmodule HalC2.Flows.ProposalTest do
 
     trigger = add.("trigger.manual", %{}, 0)
     answer = add.("tool.answer", %{}, 1)
+    # Reads nothing of the trigger's, so what it says is kept.
     template = add.("text.template", %{"template" => "Fix it"}, 2)
     proposal = add.("proposal", %{"text" => "Fix it?"}, 3)
     probe = add.("test.probe", %{}, 4)
     wire(flow_id, trigger, "event", answer, "value")
-    wire(flow_id, trigger, "event", template, "variables")
     wire(flow_id, template, "text", proposal, "value")
     wire(flow_id, proposal, "approved", probe, "value")
 

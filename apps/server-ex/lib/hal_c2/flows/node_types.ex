@@ -54,6 +54,19 @@ defmodule HalC2.Flows.NodeTypes do
     module != nil and function_exported?(module, :branches?, 0) and module.branches?()
   end
 
+  @doc """
+  The output ports of `type` that cannot carry what the node read
+  (`c:HalC2.Flows.NodeType.own_outputs/0`): none for a type that does not say, or one a
+  plugin's sandbox runs, whose code is not here to say it.
+  """
+  def own_outputs(type) do
+    module = module(type) || plugin_module(type)
+
+    if module != nil and function_exported?(module, :own_outputs, 0),
+      do: module.own_outputs(),
+      else: []
+  end
+
   defp plugin_module(type) when is_binary(type) do
     case HalC2.Plugins.node_type(type) do
       %{module: module} when is_atom(module) and not is_nil(module) -> module
@@ -111,6 +124,19 @@ defmodule HalC2.Flows.NodeTypes do
     if module && function_exported?(module, :reread, 2),
       do: module.reread(ref, config),
       else: {:error, "A #{type} trigger cannot read its values again."}
+  end
+
+  @doc """
+  What a node of `type` answered for `inputs`, worked out again
+  (`c:HalC2.Flows.NodeType.recompute/2`), or `{:error, why}` for a type that cannot, a
+  plugin's among them.
+  """
+  def recompute(type, inputs, config) do
+    module = module(type)
+
+    if module && function_exported?(module, :recompute, 2),
+      do: module.recompute(inputs, config),
+      else: {:error, "A #{type} node cannot work out its outputs again."}
   end
 
   @doc """
