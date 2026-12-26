@@ -3066,9 +3066,10 @@ defmodule HalC2.Acp do
   The session options (ACP `configOptions`) a registry instance offers with each of
   its models, as option descriptors: at most #{@max_options}, each with at most
   #{@max_choices} choices, grouped choices in one list, duplicate choices and empty
-  ones that are not the default dropped. The model option is the model picker's and
-  a mode option offering `plan` or `architect` is the plan toggle's
-  (`HalC2.Acp.ThreadRuntime`), so neither is offered here.
+  ones that are not the default dropped. The model option is the model picker's; a
+  `collaboration_mode` option, and a mode option offering `plan` or `architect`, are
+  the plan toggle's (`HalC2.Acp.ThreadRuntime`), so none is offered here. The
+  `thought_level` option is marked as the model's reasoning control.
   """
   def session_options(id) when is_binary(id),
     do: id |> then(&:persistent_term.get({__MODULE__, &1, :config}, [])) |> session_options()
@@ -3118,8 +3119,9 @@ defmodule HalC2.Acp do
     do:
       "Invalid value #{Jason.encode!(value)} for session config option #{Jason.encode!(id)}: expected #{expected}"
 
-  defp plan_option?(%{"category" => category} = option)
-       when category in ["mode", "collaboration_mode"] do
+  defp plan_option?(%{"category" => "collaboration_mode"}), do: true
+
+  defp plan_option?(%{"category" => "mode"} = option) do
     option
     |> choices()
     |> Enum.any?(&(&1["value"] in ["plan", "architect"]))
@@ -3178,6 +3180,12 @@ defmodule HalC2.Acp do
         |> then(
           &if(is_binary(current) and Enum.any?(choices, fn c -> c["id"] == current end),
             do: Map.put(&1, "currentValue", current),
+            else: &1
+          )
+        )
+        |> then(
+          &if(option["category"] == "thought_level",
+            do: Map.put(&1, "role", "reasoning"),
             else: &1
           )
         )

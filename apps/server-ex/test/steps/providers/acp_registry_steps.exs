@@ -5824,6 +5824,81 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     |> tap(fn _ -> assert Acp.check("acme")["status"] == "ready" end)
   end
 
+  step "an ACP agent's session offers its own thinking levels, a mode and an on or off option",
+       context do
+    with_session_options(
+      context,
+      [
+        select_option("thinking", "Thinking depth", ["low", "high"], %{
+          "category" => "thought_level"
+        }),
+        %{"id" => "web", "name" => "Web search", "type" => "boolean", "currentValue" => true},
+        select_option("model", "Model", ["a", "b"], %{"category" => "model"}),
+        select_option("collab", "Collaboration", ["pair", "solo"], %{
+          "category" => "collaboration_mode"
+        })
+      ],
+      %{"legacyModes" => ["ask", "code"]}
+    )
+  end
+
+  step "the MC lists the agent's models", context do
+    models = Acp.provider("acme")["models"]
+    assert models != []
+    Map.put(context, :listed_models, models)
+  end
+
+  step "each model offers the agent's options under the agent's own ids and names", context do
+    for model <- context.listed_models do
+      offered = get_in(model, ["capabilities", "optionDescriptors"]) || []
+
+      assert Enum.map(offered, &{&1["id"], &1["label"]}) ==
+               [{"thinking", "Thinking depth"}, {"web", "Web search"}, {"mode", "Mode"}]
+    end
+
+    context
+  end
+
+  step "the thinking levels are marked as the model's effort", context do
+    offered = model_options()
+    assert %{"role" => "reasoning", "options" => levels} = descriptor(offered, "thinking")
+    assert Enum.map(levels, & &1["id"]) == ["low", "high"]
+    assert Enum.filter(offered, & &1["role"]) == [descriptor(offered, "thinking")]
+    context
+  end
+
+  step "the on or off option is a switch", context do
+    assert %{"type" => "boolean", "currentValue" => true} = descriptor(model_options(), "web")
+    context
+  end
+
+  step "the agent's session modes are one Mode option, unless the agent already offers them as an option",
+       context do
+    assert [%{"id" => "mode", "options" => modes}] =
+             Enum.filter(model_options(), &(&1["label"] == "Mode"))
+
+    assert Enum.map(modes, & &1["id"]) == ["ask", "code"]
+
+    # The same modes offered as an option of the agent's own are not offered twice.
+    own = select_option("agent_mode", "Agent mode", ["ask", "code"])
+    Acp.control(context, "acme", %{"sessionOptions" => [own]})
+    assert Acp.check("acme")["status"] == "ready"
+    assert Enum.map(model_options(), & &1["id"]) == ["agent_mode"]
+    context
+  end
+
+  step "the model and collaboration-mode options are left to the model and plan controls",
+       context do
+    ids =
+      Enum.flat_map(context.listed_models, fn model ->
+        Enum.map(model["capabilities"]["optionDescriptors"], & &1["id"])
+      end)
+
+    refute "model" in ids
+    refute "collab" in ids
+    context
+  end
+
   step "the session starts", context do
     ctx = run_on_acme(context, "hello")
     Acp.await_runs(thread(ctx), 1)

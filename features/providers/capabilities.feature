@@ -204,10 +204,7 @@ Feature: Provider capabilities
     And it does not fail as though the agent's output ended unanswered
 
   # Upstream #28409 (acpProviderOptionDescriptors): an ACP agent's own session options are its
-  # models' options, and the one in the thought_level category is the effort. The MC publishes only
-  # an ACP session's model list, so an agent's thinking levels, modes and switches never reach the
-  # composer.
-  @backlog
+  # models' options, and the one in the thought_level category is the effort.
   Scenario: An ACP agent's own session options are offered with its models
     Given an ACP agent's session offers its own thinking levels, a mode and an on or off option
     When the MC lists the agent's models
