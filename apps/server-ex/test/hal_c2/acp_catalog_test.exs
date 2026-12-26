@@ -539,9 +539,11 @@ defmodule HalC2.Acp.CatalogTest do
   end
 
   # The calls of `functions` made while `fun` runs, as `{pid, {module, name, args}}`, by
-  # this process or any other.
+  # this process or any other. A module nobody has used yet has nothing to trace, so each
+  # is loaded first.
   defp calls(fun, functions) do
     tracer = self()
+    functions |> Enum.map(&elem(&1, 0)) |> Code.ensure_all_loaded!()
     for mfa <- functions, do: :erlang.trace_pattern(mfa, true, [:local])
     :erlang.trace(:all, true, [:call, {:tracer, tracer}])
 
