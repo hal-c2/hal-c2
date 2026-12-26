@@ -16,6 +16,7 @@ defmodule HalC2.AcpEndingPropTest do
   use PropCheck
   use PropCheck.StateM
 
+  alias HalC2.JsonRpc.Connection
   alias HalC2.{Orchestration, StreamState}
   alias HalC2.Test.GoneAtSend
 
@@ -136,7 +137,7 @@ defmodule HalC2.AcpEndingPropTest do
   # written to it.
   def end_at_send(n, at) do
     {runtime, conn} = agent()
-    finish = GoneAtSend.finish(os_pid(conn))
+    finish = GoneAtSend.finish(Connection.os_pid(conn))
 
     case at do
       :taking -> GoneAtSend.before_call(runtime, conn, finish)
@@ -206,7 +207,7 @@ defmodule HalC2.AcpEndingPropTest do
     File.write!(Path.join(home, "acme.stderr"), text(said))
 
     {_runtime, conn} = agent()
-    {_, 0} = System.cmd("kill", ["-USR1", "#{os_pid(conn)}"])
+    {_, 0} = System.cmd("kill", ["-USR1", "#{Connection.os_pid(conn)}"])
   end
 
   # The thread's runtime and its connection to the agent it runs. The agent's log names
@@ -216,8 +217,6 @@ defmodule HalC2.AcpEndingPropTest do
     %{conn: conn} = :sys.get_state(runtime)
     {runtime, conn}
   end
-
-  defp os_pid(conn), do: HalC2.Subprocess.os_pid(:sys.get_state(conn).sub)
 
   # How many prompts the agent has been sent, by all its processes.
   defp prompts, do: Enum.count(agent_log(), &(&1["method"] == "session/prompt"))
