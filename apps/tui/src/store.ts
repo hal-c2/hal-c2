@@ -49,6 +49,8 @@ export interface StoreState {
   /** Whether busy threads fold into the Working section (a per-device setting, not synced to the MC; on by default). */
   readonly workingShelf: boolean;
   readonly selection: Selection | null;
+  /** A list update made this selection, the row before having left the list; not the user. */
+  readonly movedByList: boolean;
   readonly detail: OrchestrationThread | null;
   /** Pagination state for the selected thread's bounded server snapshot. */
   readonly threadPage: TuiThreadPage | null;
@@ -160,6 +162,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
     snoozeOptions: DEFAULT_SNOOZE_OPTIONS,
     workingShelf: true,
     selection: null,
+    movedByList: false,
     detail: null,
     threadPage: null,
     status: "Connecting…",
@@ -240,13 +243,13 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
 
   const selectionFromRow = (row: Row): Selection => ({ kind: row.kind, id: row.id });
 
-  const applySelection = (selection: Selection | null) => {
+  const applySelection = (selection: Selection | null, movedByList = false) => {
     const threadId = selection?.kind === "thread" ? selection.id : null;
     subscribeDetail(threadId);
     // Seed from the warm cache so re-selecting a thread paints instantly; the
     // live value streams in immediately after (no refetch, no blank).
     const cached = threadId ? client.peekThread(threadId as never) : null;
-    set({ selection, detail: cached, threadPage: null });
+    set({ selection, movedByList, detail: cached, threadPage: null });
     syncVcs();
   };
 
@@ -254,7 +257,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
   // absence says nothing, least of all that it was deleted.
   let unlisted: string | null = null;
 
-  const ensureValidSelection = (rows: Row[]) => {
+  const ensureValidSelection = (rows: Row[], movedByList = false) => {
     if (unlisted !== null) {
       if (state.shell?.threads.some((thread) => thread.id === unlisted)) unlisted = null;
       else if (state.selection?.kind === "thread" && state.selection.id === unlisted) return;
@@ -282,6 +285,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
           : null;
       applySelection(
         fallbackProject ? { kind: "project", id: fallbackProject.id as string } : null,
+        movedByList,
       );
       return;
     }
@@ -289,7 +293,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       return;
     }
     const fallback = rows.find((row) => row.kind === "thread") ?? rows[0];
-    applySelection(fallback ? selectionFromRow(fallback) : null);
+    applySelection(fallback ? selectionFromRow(fallback) : null, movedByList);
   };
 
   return {
@@ -313,7 +317,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
           status: shellSummary(nextShell),
           statusKind: "info",
         };
-        ensureValidSelection(rowsNow());
+        ensureValidSelection(rowsNow(), true);
         emit();
       });
     },

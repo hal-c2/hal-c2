@@ -3965,7 +3965,12 @@ export function createComposer(options: ComposerOptions): Composer {
   const sync = () => {
     const current = store.getState();
     const key = selectionKey(current.selection);
-    if (newDraft && newDraft.originKey !== key) closeNewThread();
+    // The user went elsewhere: the draft closes. When the row it was opened from only
+    // left the list (a project's first thread arrived), it stays.
+    if (newDraft && newDraft.originKey !== key) {
+      if (current.movedByList) newDraft = { ...newDraft, originKey: key };
+      else closeNewThread();
+    }
     // A draft's project was removed: the draft goes with it.
     if (
       newDraft?.projectId &&

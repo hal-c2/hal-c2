@@ -7,6 +7,7 @@ import {
   typeIntoPrompt,
   type ComposerWorld,
 } from "../../features/support/steps/composer.steps.ts";
+import { shell } from "../../features/support/fakeClient.ts";
 import { findObject, pressKey, settle } from "../../features/support/world.ts";
 import { mergeDrafts } from "./composerState.ts";
 
@@ -121,6 +122,21 @@ describe("first messages that fail while another is being sent", () => {
     await settle(ctx);
     expect(promptText(ctx)).toContain("Build the cart");
     expect(promptText(ctx)).toContain("Then the tests");
+  });
+});
+
+describe("a draft opened from a project without threads", () => {
+  it("keeps what was typed when the project's first thread arrives from elsewhere", async () => {
+    const ctx = { tags: [], cleanups: [] } as unknown as ComposerWorld;
+    worlds.push(ctx);
+    await openOnThread(ctx, undefined, { shellSnapshot: shell([]) });
+    await pressKey(ctx, "Ctrl+N");
+    await settle(ctx);
+    await typeIntoPrompt(ctx, "Build the cart");
+    ctx.fake!.emitShell(shell());
+    await settle(ctx);
+    expect((ctx.host!.state.get("page") as { kind: string }).kind).toBe("draft");
+    expect(promptText(ctx)).toBe("Build the cart");
   });
 });
 

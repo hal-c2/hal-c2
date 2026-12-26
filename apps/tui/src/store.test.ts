@@ -89,6 +89,21 @@ describe("createStore", () => {
     expect(store.getState().selection).toEqual({ kind: "thread", id: "t1" });
   });
 
+  it("says whether a list update or the user moved the selection", () => {
+    const f = fakeClient();
+    const store = createStore(f.client);
+    store.start();
+    f.pushShell(shell([{ id: "p1", title: "P1" }], []));
+    expect(store.getState().selection).toEqual({ kind: "project", id: "p1" });
+    f.pushShell(oneProjectTwoThreads);
+    expect(store.getState()).toMatchObject({
+      selection: { kind: "thread" },
+      movedByList: true,
+    });
+    store.select({ kind: "thread", id: "t2" });
+    expect(store.getState().movedByList).toBe(false);
+  });
+
   it("tracks older-page availability from the selected thread subscription", () => {
     const f = fakeClient();
     const store = createStore(f.client);
