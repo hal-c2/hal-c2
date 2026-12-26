@@ -2460,6 +2460,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # review inherits none (`HalC2.AgentSandbox.env/2`): it may hold the user's keys.
   defp opencode_config(env, review?) do
     env
+    |> HalC2.AgentSandbox.Carried.reveal()
     |> Enum.reverse()
     |> Enum.find_value(fn
       {"OPENCODE_CONFIG_CONTENT", value} -> value

@@ -1,20 +1,24 @@
-import type {
-  ProjectId,
-  PullRequestAction,
-  PullRequestDetail,
-  PullRequestLabelChangeInput,
-  PullRequestReviewerCandidate,
-  PullRequestReviewerRequestInput,
-  PullRequestListEntry,
-  PullRequestMergeMethod,
-  PullRequestUpdateMethod,
-  SourceControlProviderKind,
+import * as NodeCrypto from "node:crypto";
+
+import {
   ThreadId,
+  type ProjectId,
+  type PullRequestAction,
+  type PullRequestDetail,
+  type PullRequestLabelChangeInput,
+  type PullRequestReviewerCandidate,
+  type PullRequestReviewerRequestInput,
+  type PullRequestListEntry,
+  type PullRequestMergeMethod,
+  type PullRequestUpdateMethod,
+  type SourceControlProviderKind,
 } from "@hal-c2/contracts";
 import * as Option from "effect/Option";
 
-import { errorText, type Feature, type FeatureKit } from "./kit.ts";
+import { errorText, type Feature, type FeatureKit, type FeatureWorkspace } from "./kit.ts";
 import { sigil } from "../../linkNames.ts";
+import type { DraftCheckout } from "../composerState.ts";
+import { projectKey } from "../sidebarState.ts";
 import { hasReviewThreads, reviewThreadsMenu } from "./reviewThreads.ts";
 
 const NEW = "__new__";
@@ -237,9 +241,43 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
 
   // --- pull requests -----------------------------------------------------------
 
+  /**
+   * Checks the pull request out for a thread that does not exist yet, then opens the draft
+   * that starts it: the MC links the two when the thread is launched with that id.
+   */
+  const startThreadOn = (workspace: FeatureWorkspace, projectId: string, reference: string) => {
+    const threadId = ThreadId.make(NodeCrypto.randomUUID());
+    kit.status("Checking out the pull request…", "busy");
+    void kit.track(
+      client
+        .preparePullRequest(
+          { cwd: workspace.cwd, reference, mode: "worktree", threadId },
+          projectId,
+        )
+        .then(
+          (prepared) => {
+            kit.dispatch("thread.new", {
+              projectKey: projectKey(projectId),
+              checkout: {
+                threadId,
+                branch: prepared.branch,
+                worktreePath: prepared.worktreePath,
+              } satisfies DraftCheckout,
+            });
+            kit.status(
+              `${sigil(prepared.pullRequest.url)}${prepared.pullRequest.number} is on ${prepared.branch}${prepared.isOnPullRequestHead ? "." : " (behind the pull request: local changes kept)."} Send a message to start the thread.`,
+              "success",
+            );
+          },
+          (error: unknown) => kit.status(`Checkout failed: ${errorText(error)}`, "error"),
+        ),
+    );
+  };
+
   const checkOutPullRequest = () => {
     const workspace = kit.workspace();
     if (!workspace) return;
+    const { projectId } = workspace;
     kit.ask({
       label: "pull request",
       placeholder: "A URL, #42, or a gh pr checkout line",
@@ -247,7 +285,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
         if (reference === "") return;
         kit.status("Resolving the pull request…", "busy");
         void kit.track(
-          client.resolvePullRequest(workspace.cwd, reference).then(
+          client.resolvePullRequest(workspace.cwd, reference, projectId).then(
             (pullRequest) => {
               kit.status(
                 `${sigil(pullRequest.url)}${pullRequest.number} ${pullRequest.title}`,
@@ -267,19 +305,36 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
                     description: "Leave this checkout as it is.",
                     value: "worktree",
                   },
+                  ...(projectId === null
+                    ? []
+                    : [
+                        {
+                          label: "Start a thread on it",
+                          description: "In a worktree of its own, linked to the pull request.",
+                          value: "thread",
+                        },
+                      ]),
                 ],
-                onChoose: (mode) =>
+                onChoose: (mode) => {
+                  if (mode === "thread" && projectId !== null) {
+                    startThreadOn(workspace, projectId, reference);
+                    return;
+                  }
                   void report(
-                    client.preparePullRequest({
-                      cwd: workspace.cwd,
-                      reference,
-                      mode: mode as "local" | "worktree",
-                      threadId: workspace.threadId as ThreadId,
-                    }),
+                    client.preparePullRequest(
+                      {
+                        cwd: workspace.cwd,
+                        reference,
+                        mode: mode as "local" | "worktree",
+                        threadId: workspace.threadId as ThreadId,
+                      },
+                      projectId,
+                    ),
                     (prepared) =>
                       `${sigil(prepared.pullRequest.url)}${prepared.pullRequest.number} is on ${prepared.branch}${prepared.worktreePath ? ` in ${prepared.worktreePath}` : ""}${prepared.isOnPullRequestHead ? "." : " (behind the pull request: local changes kept)."}`,
                     "Checkout failed",
-                  ),
+                  );
+                },
               });
             },
             (error: unknown) =>

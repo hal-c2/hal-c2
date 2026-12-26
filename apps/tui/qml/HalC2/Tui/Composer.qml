@@ -19,7 +19,7 @@ Item {
     readonly property var model: Shell.state.composer
     readonly property var question: Shell.state.userInput
     readonly property bool showEditor: model.inputFocused && !model.answering
-    readonly property bool showAnswer: model.inputFocused && model.answering
+    readonly property bool showAnswer: model.inputFocused && model.answering && question.typedAnswer !== false
     property alias input: promptInput
     property alias answer: answerInput
     property alias footer: footerView

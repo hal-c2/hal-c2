@@ -85,6 +85,8 @@ export interface ThreadViewOptions {
   /** The host's mode switch; "compose" resolves through `composeMode`. */
   readonly setMode: (mode: TuiMode) => void;
   readonly nowMs: () => number;
+  /** Now by the clock of the open thread's MC, which stamped its work (default: `nowMs`). */
+  readonly mcNowMs?: () => number;
   /** How this device writes times (default: the locale's). */
   readonly timestampFormat?: () => TimestampFormat;
   /** The MC's own environment id, once its config has said. */
@@ -162,6 +164,11 @@ export interface ThreadView {
   } | null;
   /** A review comment for the open question's answer; false with no question open. */
   readonly addAnswerContext: (record: KnownComposerContextRecord) => boolean;
+  /**
+   * Declines every approval the open thread still waits on, for a message that redirects the
+   * agent: resolves once the MC took them all, rejects when it refused one. Null with none.
+   */
+  readonly declineApprovals: () => Promise<void> | null;
 }
 
 interface QuestionState {
@@ -490,7 +497,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       threadEffort,
       parent: parentThread(),
       paneWidth,
-      nowMs: options.nowMs(),
+      nowMs: (options.mcNowMs ?? options.nowMs)(),
       timestampFormat: options.timestampFormat?.() ?? "locale",
       palette,
       emptyHint: projectHint
@@ -1027,6 +1034,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       count: total,
       countText: total > 1 ? `(${question.questionIndex + 1} of ${total})` : "",
       multiSelect: current.multiSelect,
+      // The answer field is there only for a question that takes a typed answer.
+      typedAnswer: current.allowCustomAnswer !== false,
       windowStart: start,
       options: current.options
         .slice(start, start + USER_INPUT_OPTION_WINDOW)
@@ -1141,6 +1150,29 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     );
   };
 
+  const declineApprovals = (): Promise<void> | null => {
+    const threadId = detail?.id;
+    const waiting = approvals.filter(
+      (approval) => !approval.notResumable && !answeringApprovals.has(approval.requestId),
+    );
+    if (threadId === undefined || waiting.length === 0) return null;
+    for (const { requestId } of waiting) answeringApprovals.set(requestId, threadId);
+    publishTimeline();
+    // Every answer is awaited, also after one failed: a retry leaves out the ones on their way.
+    return Promise.allSettled(
+      waiting.map(({ requestId }) =>
+        client.approve(threadId as never, requestId as never, "decline").catch((error: unknown) => {
+          answeringApprovals.delete(requestId);
+          publishTimeline();
+          throw new Error(`The approval could not be declined: ${errorText(error)}`);
+        }),
+      ),
+    ).then((answers) => {
+      const refused = answers.find((answer) => answer.status === "rejected");
+      if (refused) throw refused.reason;
+    });
+  };
+
   /** A button on an approval's row answers that request, whichever is selected. */
   const selectApproval = (payload: unknown) => {
     const requestId = (payload as { requestId?: unknown } | null | undefined)?.requestId;
@@ -1250,6 +1282,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const addAnswerContext = (record: KnownComposerContextRecord): boolean => {
     const current = commentedQuestion();
     if (!current || record.kind !== "review-comment") return false;
+    // Its options are all it takes: the comment goes to the thread's own draft.
+    if (current.allowCustomAnswer === false) return false;
     const held = question.comments[current.id] ?? [];
     setQuestion({ comments: { ...question.comments, [current.id]: [...held, record] } });
     return true;
@@ -1310,7 +1344,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     if (!detail || !pending || !current) return;
     const answer = answerOf(current);
     if (answer === null) {
-      store.setStatus("Pick an option or type an answer first.", "info");
+      store.setStatus(
+        current.allowCustomAnswer === false
+          ? "Pick an option first."
+          : "Pick an option or type an answer first.",
+        "info",
+      );
       return;
     }
     // Only picks are stored; typed text stays in `typed`, so erasing it leaves nothing.
@@ -1930,6 +1969,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         const text = field(payload, "text");
         const customAnswer = typeof text === "string" ? text : "";
         const current = activeQuestion()?.questions[question.questionIndex];
+        if (current?.allowCustomAnswer === false) return false;
         const typed = current ? { ...question.typed, [current.id]: customAnswer } : question.typed;
         let selections = question.selections;
         // Typing an answer of one's own lets go of the picks, as on the desktop.
@@ -2288,6 +2328,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       await codeColours.settled();
     },
     addAnswerContext,
+    declineApprovals,
     question: () => {
       const current = activeQuestion()?.questions[question.questionIndex];
       return current && !question.deferred

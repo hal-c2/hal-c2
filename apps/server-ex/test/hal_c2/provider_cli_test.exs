@@ -1,6 +1,7 @@
 defmodule HalC2.ProviderCliTest do
   use ExUnit.Case, async: false
 
+  alias HalC2.AgentSandbox.Carried
   alias HalC2.ProviderCli
   alias HalC2.Test.{Dispatcher, Env}
 
@@ -171,6 +172,13 @@ defmodule HalC2.ProviderCliTest do
     assert ProviderCli.env(["env", "-u", "B", dispatcher], env) ==
              ProviderCli.env([dispatcher], env)
 
+    # A project's PATH on its way into the sandbox finds it too, under the name it travels by.
+    carried = Carried.hide([{"PATH", "/project:#{one}:#{two}"}])
+
+    assert ProviderCli.env([dispatcher], carried ++ env) ==
+             Carried.hide([{"PATH", "/project:#{two}:#{one}"}]) ++
+               ProviderCli.env([dispatcher], env)
+
     assert ProviderCli.env([second], env) == env
     assert ProviderCli.env(["git", "status"], env) == env
   end
@@ -313,6 +321,30 @@ defmodule HalC2.ProviderCliTest do
 
   defp runs, do: "grok" |> ProviderCli.command(["grok", "agent"]) |> hd()
   defp died(said), do: {:shutdown, {:exited, 1, if(said == "", do: "", else: "Error: #{said}")}}
+
+  # A save between the caller's reading of the settings and this one must not mix the two.
+  test "what an instance runs is told by the settings given, not by those saved since",
+       %{tmp_dir: dir} do
+    Env.put_app(:home, dir)
+    start_supervised!(HalC2.Settings)
+    first = cli(dir, "one/grok", "exit 0")
+    own = cli(dir, "own/grok", "exit 0")
+
+    entry = &%{"providerInstances" => %{"work" => Map.put(&1, "driver", "grok")}}
+    path = [%{"name" => "PATH", "value" => Path.dirname(own)}]
+
+    all = [
+      {entry.(%{}), first},
+      {entry.(%{"config" => %{"binaryPath" => own}}), own},
+      {Map.put(entry.(%{}), "providers", %{"grok" => %{"binaryPath" => own}}), own},
+      {entry.(%{"environment" => path}), "grok"}
+    ]
+
+    for {saved, _} <- all, {given, runs} <- all do
+      HalC2.Settings.update(fn _ -> saved end)
+      assert {given, HalC2.Acp.binary_path("work", given)} == {given, runs}
+    end
+  end
 
   defp cli(dir, name, body) do
     path = Path.join(dir, name)

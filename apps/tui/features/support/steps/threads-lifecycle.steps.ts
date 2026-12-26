@@ -86,7 +86,7 @@ step("a connected environment with the idle thread {string}", (ctx: World, title
 
 // "the local time is Wednesday 10:00" is threads-snooze-options.steps.ts' (any day and time).
 
-// The other two states of the outline are threads.steps.ts' thread states.
+// The outline's other states are threads.steps.ts' thread states.
 step("{string} has a turn queued that has not started", (ctx: World, title: string) => {
   change(ctx, () => {
     const thread = threadNamed(ctx, title);
@@ -113,39 +113,58 @@ step("snoozing is unavailable", async (ctx: World) => {
   expect(callsTo(ctx, "snoozeThread")).toEqual([]);
 });
 
+/** Seconds before the scenario's clock, as the MC's rows carry times. */
+export const ago = (ctx: World, seconds: number) =>
+  DateTime.makeUnsafe(new Date(ctx.nowMs! - seconds * 1000));
+
+/** The MC's row (HalC2.Projection.Shell) of thread `title`, through the TUI's own adapter. */
+export function rowFromMc(ctx: World, title: string, fields: Partial<Record<string, unknown>>) {
+  const thread = threadNamed(ctx, title);
+  return presentTuiThreadShell({
+    id: thread.id,
+    projectId: thread.projectId,
+    title: thread.title,
+    providerInstanceId: "codex",
+    runtimeMode: "full-access",
+    pullRequests: [],
+    activeProviderThreadId: "provider-thread-1",
+    latestRunId: "run-1",
+    latestRunRequestedAt: ago(ctx, 60),
+    latestRunStartedAt: ago(ctx, 59),
+    latestRunCompletedAt: null,
+    activeRunId: "run-1",
+    activityRunStatus: "running",
+    status: "running",
+    pendingRuntimeRequest: null,
+    latestUserMessageAt: ago(ctx, 60),
+    hasActionableProposedPlan: false,
+    createdAt: ago(ctx, 3600),
+    updatedAt: ago(ctx, 20),
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    ...fields,
+  } as unknown as OrchestrationV2ThreadShell);
+}
+
 // Steering a queued message cancels the queued run and hands the message to the running
 // one, so the MC's row keeps that run as its latest, under a message sent after it
-// started (HalC2.Projection.Shell). The row goes through the TUI's own adapter.
+// started.
 function steeredRow(ctx: World, completedSecondsAgo: number | null): void {
-  const ago = (seconds: number) => DateTime.makeUnsafe(new Date(ctx.nowMs! - seconds * 1000));
-  const status = completedSecondsAgo === null ? "running" : "completed";
   change(ctx, () => {
-    const thread = threadNamed(ctx, "Refactor cart");
-    const row = presentTuiThreadShell({
-      id: thread.id,
-      projectId: thread.projectId,
-      title: thread.title,
-      providerInstanceId: "codex",
-      runtimeMode: "full-access",
-      pullRequests: [],
-      activeProviderThreadId: "provider-thread-1",
-      latestRunId: "run-1",
-      latestRunRequestedAt: ago(60),
-      latestRunStartedAt: ago(59),
-      latestRunCompletedAt: completedSecondsAgo === null ? null : ago(completedSecondsAgo),
-      activeRunId: completedSecondsAgo === null ? "run-1" : null,
-      activityRunStatus: completedSecondsAgo === null ? status : null,
-      status,
-      pendingRuntimeRequest: null,
-      latestUserMessageAt: ago(20),
-      hasActionableProposedPlan: false,
-      createdAt: ago(3600),
-      updatedAt: ago(completedSecondsAgo ?? 20),
-      archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
-    } as unknown as OrchestrationV2ThreadShell);
-    Object.assign(thread, {
+    const row = rowFromMc(ctx, "Refactor cart", {
+      latestUserMessageAt: ago(ctx, 20),
+      ...(completedSecondsAgo === null
+        ? {}
+        : {
+            latestRunCompletedAt: ago(ctx, completedSecondsAgo),
+            activeRunId: null,
+            activityRunStatus: null,
+            status: "completed",
+            updatedAt: ago(ctx, completedSecondsAgo),
+          }),
+    });
+    Object.assign(threadNamed(ctx, "Refactor cart"), {
       latestTurn: row.latestTurn,
       latestUserMessageAt: row.latestUserMessageAt,
       session: row.session,
