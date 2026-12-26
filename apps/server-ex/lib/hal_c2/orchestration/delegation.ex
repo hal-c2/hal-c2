@@ -3975,15 +3975,21 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   @doc """
-  Whether `path` can be worked in as a checkout of the project at `root`, else why not
-  in words: an absolute folder that is `root` or shares its git directory, so a symlink
-  or a trailing slash reads as the folder it names.
+  Whether a thread of the project can be made to work in `path`, else why not in words.
+  `path` is absolute, and either a thread of the project on this MC already works there
+  (a clone a plugin made, or a worktree that is gone and made again before the turn) or
+  it is a checkout of the project at `root`: `root` itself or a folder sharing its git
+  directory, so a symlink or a trailing slash reads as the folder it names.
   """
-  @spec check_checkout(term, String.t()) :: :ok | {:error, String.t()}
-  def check_checkout(path, root) do
+  @spec check_checkout(term, String.t(), String.t()) :: :ok | {:error, String.t()}
+  def check_checkout(path, project_id, root) do
     cond do
       not is_binary(path) or Path.type(path) != :absolute ->
         {:error, "worktreePath must be an absolute path."}
+
+      # The rows this MC holds, before any git command.
+      worked_in?(project_id, path) ->
+        :ok
 
       not File.dir?(path) or not same_repository?(path, root) ->
         {:error, "#{path} is not a checkout of this project."}
@@ -3993,6 +3999,16 @@ defmodule HalC2.Orchestration.Delegation do
     end
   end
 
+  defp worked_in?(project_id, path) do
+    path = Path.expand(path)
+
+    HalC2.Shell.query(mc: :local, kind: "thread", where: %{"projectId" => project_id})
+    |> Enum.any?(fn {_key, {_kind, row}} ->
+      row["deletedAt"] == nil and is_binary(row["worktreePath"]) and
+        Path.expand(row["worktreePath"]) == path
+    end)
+  end
+
   # A project that is no repository still has its own folder.
   defp same_repository?(path, root) do
     Path.expand(path) == Path.expand(root) or
@@ -4000,7 +4016,7 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   defp existing_worktree(thread, root, %{"worktreePath" => path} = asked) do
-    checked = check_checkout(path, root)
+    checked = check_checkout(path, thread["projectId"], root)
 
     cond do
       checked != :ok ->

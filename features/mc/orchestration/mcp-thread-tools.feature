@@ -367,6 +367,25 @@ Feature: Agents working with threads through MCP tools
     And no thread is made
     But a launch into "demo"'s own folder or a detached worktree of it is accepted, by a symlink or with a trailing slash
 
+  # A plugin's thread works in a clone of its own, and a new thread or a plan's
+  # implementation starts in the workspace of the thread it came from.
+  @mc
+  Scenario: A launch into a folder a thread of the project works in is accepted
+    Given a thread of "demo" works in a clone outside its repository
+    When a client launches a thread of "demo" into the clone as an existing worktree
+    And the agent of "caller" launches a thread in "demo" into the clone as an existing worktree
+    And a client implements that thread's plan in a new thread in the clone
+    Then all three threads work in the clone
+    But the folder of another project's thread is refused to "demo"
+    And so is the folder only a deleted thread of "demo" worked in
+
+  # The launch's first run starts before the new thread's sidebar row is published.
+  @mc
+  Scenario: A launch into a thread's worktree that is gone makes it again
+    Given a thread of "demo" works in a worktree whose folder is gone
+    When a client launches a thread of "demo" into that worktree with a message
+    Then the gone folder is a worktree again and the new thread's run completes there
+
   # hal-c2#511: the launch made a thread with no worktree and said nothing.
   @mc
   Scenario: A launch in a new worktree without a message is refused

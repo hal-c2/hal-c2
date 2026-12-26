@@ -664,14 +664,15 @@ defmodule HalC2.Mcp.Tools.Threads do
     end)
   end
 
-  # A new worktree's strategy as the launch runs it: from the project's default branch
-  # when it names no base (never the caller's branch, Upstream #31819), and fetched first
-  # as the project's new-worktree setting says when it does not say (Upstream #30226).
   # An existing worktree is held to delegation's check, as a client's launch is.
   defp checkout(project, %{"type" => "existing_worktree"} = strategy) do
     path = strategy["worktreePath"]
 
-    case HalC2.Orchestration.Delegation.check_checkout(path, project["workspaceRoot"]) do
+    case HalC2.Orchestration.Delegation.check_checkout(
+           path,
+           project["id"],
+           project["workspaceRoot"]
+         ) do
       :ok -> :ok
       {:error, message} -> {:error, "invalid_request", message}
     end
@@ -688,6 +689,9 @@ defmodule HalC2.Mcp.Tools.Threads do
 
   defp prepared_by_message(_strategy, _message?), do: :ok
 
+  # A new worktree's strategy as the launch runs it: from the project's default branch
+  # when it names no base (never the caller's branch, Upstream #31819), and fetched first
+  # as the project's new-worktree setting says when it does not say (Upstream #30226).
   defp worktree_strategy(project, %{"type" => "worktree"} = strategy) do
     base =
       if strategy["baseRef"] in [nil, ""],

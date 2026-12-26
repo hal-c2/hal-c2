@@ -1967,6 +1967,138 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
     context
   end
 
+  step "a thread of {string} works in a clone outside its repository",
+       %{args: [project]} = context do
+    clone = HalC2.Test.Mc.tmp_dir(context.mc, "clone")
+    World.git!(clone, ~w(init -q))
+    World.commit!(clone, %{"own.txt" => "a clone of its own\n"}, "own")
+
+    context
+    |> World.named_thread("cloned", project)
+    |> World.patch_thread("cloned", %{"worktreePath" => clone, "branch" => "main"})
+    |> Map.merge(%{clone: clone, launch_project: World.project(context, project)})
+  end
+
+  step "a client launches a thread of {string} into the clone as an existing worktree", context do
+    {id, context} = client_existing_launch(context, context.clone, "th-clone-client")
+    Map.put(context, :client_thread, id)
+  end
+
+  step "the agent of {string} launches a thread in {string} into the clone as an existing worktree",
+       %{args: [caller, _project]} = context do
+    assert {:ok, %{"threadId" => id}} = existing_launch(context, caller, context.clone)
+    Map.put(context, :agent_thread, id)
+  end
+
+  step "a client implements that thread's plan in a new thread in the clone", context do
+    source = World.thread_id(context, "cloned")
+    at = World.iso_from_now(0)
+
+    context =
+      World.put_entity(context, "cloned", "plan", "plan-1", %{
+        "s" => %{
+          "id" => "plan-1",
+          "threadId" => source,
+          "runId" => nil,
+          "nodeId" => nil,
+          "kind" => "proposed_plan",
+          "status" => "active",
+          "markdown" => "# Plan",
+          "createdAt" => at,
+          "updatedAt" => at
+        }
+      })
+
+    {id, context} =
+      client_existing_launch(context, context.clone, "th-clone-plan", %{
+        "initialMessage" => %{
+          "messageId" => "m-plan",
+          "text" => "Implement it",
+          "attachments" => [],
+          "sourcePlanRef" => %{"threadId" => source, "planId" => "plan-1"}
+        }
+      })
+
+    World.await_stream(
+      source,
+      &(HalC2.StreamState.get(&1, "plan")["plan-1"]["status"] ==
+          "completed")
+    )
+
+    Map.put(context, :plan_thread, id)
+  end
+
+  step "all three threads work in the clone", context do
+    for id <- [context.client_thread, context.agent_thread, context.plan_thread] do
+      assert World.await_row(id, & &1)["worktreePath"] == context.clone
+    end
+
+    context
+  end
+
+  step "the folder of another project's thread is refused to {string}", context do
+    dir = HalC2.Test.Mc.tmp_dir(context.mc, "theirs")
+
+    context =
+      context
+      |> World.create_project("theirs")
+      |> World.named_thread("their-thread", "theirs")
+      |> World.patch_thread("their-thread", %{"worktreePath" => dir})
+
+    refused_both_ways(context, dir, "th-theirs")
+  end
+
+  step "so is the folder only a deleted thread of {string} worked in",
+       %{args: [project]} = context do
+    dir = HalC2.Test.Mc.tmp_dir(context.mc, "deleted")
+
+    context =
+      context
+      |> World.named_thread("gone", project)
+      |> World.patch_thread("gone", %{"worktreePath" => dir, "deletedAt" => World.iso_from_now(0)})
+
+    refused_both_ways(context, dir, "th-deleted")
+  end
+
+  step "a thread of {string} works in a worktree whose folder is gone",
+       %{args: [project]} = context do
+    root = World.project(context, project).root
+    path = Path.join(HalC2.Test.Mc.tmp_dir(context.mc, "gone"), "feature-gone")
+    World.git!(root, ["worktree", "add", "-q", "-b", "feature/gone", path])
+
+    context =
+      context
+      |> World.named_thread("holder", project)
+      |> World.patch_thread("holder", %{"worktreePath" => path, "branch" => "feature/gone"})
+
+    File.rm_rf!(path)
+    Map.merge(context, %{gone: path, launch_project: World.project(context, project)})
+  end
+
+  step "a client launches a thread of {string} into that worktree with a message", context do
+    {id, context} =
+      client_existing_launch(context, context.gone, "th-again", %{
+        "workspaceStrategy" => %{
+          "type" => "existing_worktree",
+          "worktreePath" => context.gone,
+          "branch" => "feature/gone"
+        },
+        "initialMessage" => %{
+          "messageId" => "m-again",
+          "text" => "say again",
+          "attachments" => []
+        }
+      })
+
+    put_in(context, [:threads, "again"], id)
+  end
+
+  step "the gone folder is a worktree again and the new thread's run completes there", context do
+    World.await_runs(context, "again", ["completed"])
+    assert File.exists?(Path.join(context.gone, ".git"))
+    context
+  end
+
   step "the agent of {string} launches a thread in {string} in a new worktree without a message",
        %{args: [caller, project]} = context do
     context = Map.put(context, :threads_before, project_thread_ids(context))
@@ -1984,6 +2116,48 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
   step "the launch is refused saying a new worktree needs a message", context do
     assert {:error, "invalid_request", message} = context.mcp_result
     assert message =~ "new worktree" and message =~ "`message`"
+    context
+  end
+
+  defp client_existing_launch(context, path, id, extra \\ %{}) do
+    input =
+      Map.merge(
+        %{
+          "commandId" => "cmd-#{id}",
+          "threadId" => id,
+          "projectId" => context.launch_project.id,
+          "title" => "Existing",
+          "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+          "runtimeMode" => "full-access",
+          "interactionMode" => "default",
+          "workspaceStrategy" => %{"type" => "existing_worktree", "worktreePath" => path}
+        },
+        extra
+      )
+
+    {reply, context} = World.call(context, "orchestration.launchThread", input)
+    assert {:ok, %{"threadId" => ^id}} = reply
+    {id, context}
+  end
+
+  defp refused_both_ways(context, path, id) do
+    refusal = "#{path} is not a checkout of this project."
+
+    assert {:error, "invalid_request", ^refusal} = existing_launch(context, "caller", path)
+
+    {reply, context} =
+      World.call(context, "orchestration.launchThread", %{
+        "commandId" => "cmd-#{id}",
+        "threadId" => id,
+        "projectId" => context.launch_project.id,
+        "title" => "Refused",
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+        "runtimeMode" => "full-access",
+        "interactionMode" => "default",
+        "workspaceStrategy" => %{"type" => "existing_worktree", "worktreePath" => path}
+      })
+
+    assert inspect(reply) =~ refusal
     context
   end
 
