@@ -10,9 +10,10 @@ defmodule HalC2.Test.GoneAtSendTest do
   defmodule Healthy do
     use GenServer
 
-    def init(nil), do: {:ok, nil}
-    def handle_call(_call, _from, nil), do: {:reply, :answered, nil}
-    def handle_info(_message, nil), do: {:noreply, nil}
+    def init(state), do: {:ok, state}
+    def handle_call(_call, _from, state), do: {:reply, :answered, state}
+    def handle_cast(_message, state), do: {:noreply, state}
+    def handle_info(_message, state), do: {:noreply, state}
   end
 
   # hal-c2#4156: the message went on to a healthy program, and the test passed.
@@ -55,15 +56,41 @@ defmodule HalC2.Test.GoneAtSendTest do
       assert GenServer.call(runtime, :next, @soon_ms) == :answered
     end
 
+    test "when its helper cannot be let go on" do
+      {proc, cat} = helper()
+      {:ok, conn} = GenServer.start_link(Healthy, %{sub: %{proc: proc}})
+      GoneAtSend.held_until_written(conn, "cancel")
+
+      # The shell speaks once it has reaped `cat`: until then the pid still takes a signal.
+      GoneAtSend.finish(cat).()
+      assert {:ok, "reaped\n"} = Exile.Process.read(proc)
+
+      GenServer.cast(conn, {:notify, "cancel", %{}})
+      assert_failed(cat, "the helper was not let go on")
+      assert GenServer.call(conn, :next, @soon_ms) == :answered
+    end
+
     test "when the test ends it itself", %{os_pid: os_pid, finish: finish} do
       assert_raise RuntimeError, ~r/^#{os_pid} was not signalled: /, finish
     end
   end
 
-  defp assert_failed(os_pid) do
+  defp assert_failed(os_pid, failed \\ "the program was not ended at the send") do
     assert_receive {:EXIT, _, {%RuntimeError{message: message}, _}}, @soon_ms
-    assert message =~ "the program was not ended at the send"
+    assert message =~ failed
     assert message =~ "#{os_pid} was not signalled"
+  end
+
+  # Stands for a durable program's helper, with the `cat` its input goes through.
+  defp helper do
+    script = ~s(sh -c 'echo $$; exec cat'; echo reaped; read line)
+    {:ok, proc} = Exile.Process.start_link(["/bin/sh", "-c", script])
+    {:ok, pid} = Exile.Process.read(proc)
+
+    # What comes back came through `cat`, so the inner shell has become it.
+    :ok = Exile.Process.write(proc, "up\n")
+    {:ok, "up\n"} = Exile.Process.read(proc)
+    {proc, pid |> String.trim() |> String.to_integer()}
   end
 
   # The pid of a program that has exited and been reaped.
