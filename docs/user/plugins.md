@@ -152,8 +152,8 @@ What a running plugin adds reaches every app connected to that machine:
   click, the command palette or **Ctrl+Alt+]** and **Ctrl+Alt+[** (**⌘⌥]** and
   **⌘⌥[** on macOS; **Ctrl+PgDn** and **Ctrl+PgUp** in the terminal client, where
   **Esc** also goes back to the threads). A plugin on several machines has one
-  tab, or one per version when they run different versions, each named with its
-  machines. On a phone the tabs sit above every screen but Settings; swipe them
+  tab when they run the same version with the same page. Otherwise each different
+  page has its own tab, named with its machines. On a phone the tabs sit above every screen but Settings; swipe them
   sideways when they do not fit, and **Back** from a page returns to the threads.
   The terminal client draws a page written with plain QtQuick types; a
   page that needs the desktop's own components says so in its tab.

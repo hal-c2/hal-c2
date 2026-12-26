@@ -4,10 +4,16 @@
 // terminal; one that needs what the terminal does not have (Ljós or HalC2.Bricks types)
 // fails to build and its tab says why, as any part that fails does.
 //
-// A page a plugin adds is a tab beside the threads (`Shell.state.pluginTabs`). The same
-// version of a plugin on several environments is one tab whose page reaches each of them;
-// versions side by side are a tab each, named after its environment. A page is built the
+// A page a plugin adds is a tab beside the threads (`Shell.state.pluginTabs`). Environments
+// that served the same page for the same version are one tab whose page reaches each of them;
+// any others are a tab each, named after its environments (pluginTabs.ts). A page is built the
 // first time its tab is shown and kept, hidden, while another tab is, so it keeps its state.
+//
+// A part acts only on the environments that serve it now. Each one's files are fetched from it
+// every time it sends its plugins (pluginSources.ts), and `contextFor` looks at the call at who
+// is left, whatever the part kept or changed; what an environment that left had still to say is
+// not given to it. This is not a sandbox: a part's script runs in this process beside the
+// shell's own, so it can also use `Shell` or another part's objects, which reach what they do.
 //
 // The threads belong to the MC the terminal is connected to, so what a plugin does to them is
 // read from that MC's plugins only: a thread it started is marked in the thread list with its
@@ -18,11 +24,19 @@
 // parts sit below the threads. All three follow the plugins list: a plugin that is updated has
 // its parts built again, one that stops running takes them away, and its threads go back to
 // being ordinary (the ones it kept out of the list included).
-import type { PluginEntry, PluginPage, ThreadPluginMark } from "@hal-c2/contracts";
-import type { PropertyMap } from "opentui-qml";
+import type { PluginEntry, ThreadPluginMark } from "@hal-c2/contracts";
+import { createStore, type PropertyMap } from "opentui-qml";
 
 import type { TuiClient } from "../connection.ts";
 import { createPlannerThreads } from "./plannerThreads.ts";
+import {
+  createPluginSources,
+  digestOf,
+  type PluginFile,
+  type Served,
+  type WireFile,
+} from "./pluginSources.ts";
+import { groupPages, type PageRow, type PageTab } from "./pluginTabs.ts";
 import { createReviewThreads } from "./reviewThreads.ts";
 import { environmentOf, type Machine, type MachineList } from "./sections/shared.ts";
 
@@ -47,7 +61,7 @@ export interface MountedPart {
 
 /** One tab a plugin page adds, as `Shell.state.pluginTabs.tabs` lists it. */
 export interface TuiPluginTab {
-  /** `<plugin>/<page>@<version>`: a new version is a new tab. */
+  /** Its page, and so its state, lasts as long as the key; a new version is a new tab. */
   readonly key: string;
   readonly title: string;
   /** The environments its page reaches (ids). */
@@ -92,30 +106,36 @@ export interface TuiPluginExtrasState {
 export const NO_PLUGIN_EXTRAS: TuiPluginExtrasState = { header: null, sections: [] };
 
 /** One part of a plugin that is not a page: a thread's header or a slot's section. */
-interface Extra {
+interface Extra extends PluginFile {
   /** What it was built for; a different key is a different part. */
   readonly key: string;
   readonly slot: "header" | "sections";
-  readonly plugin: PluginEntry;
-  readonly machine: Machine;
-  readonly path: string;
   readonly properties: Readonly<Record<string, unknown>>;
 }
 
-interface Tab {
-  readonly key: string;
-  readonly plugin: PluginEntry;
-  readonly page: PluginPage;
-  readonly machines: Machine[];
-  title: string;
+/** Which machines a part may act on: only the ones that serve it. */
+interface Reach {
+  /**
+   * These serve it now. Those that no longer do are cut off at once: the watches the part had
+   * on them end, and what they still answer is not given to it.
+   */
+  readonly set: (machines: ReadonlyArray<Machine>) => void;
+  /** Tell the part which environments it has now. */
+  readonly announce: () => void;
 }
 
 interface Built {
-  /** The package revision it was built from: a new one builds it again. */
-  readonly revision: string | null;
+  /** What it was built from: a part is built again from anything else. */
+  readonly digest: string;
   readonly part: MountedPart | null;
   readonly error: string | null;
-  readonly unwatch: () => void;
+  readonly reach: Reach;
+}
+
+/** A machine a part reaches, until it stops serving it. */
+interface Member {
+  readonly machine: Machine;
+  gone: boolean;
 }
 
 interface Topic {
@@ -156,15 +176,19 @@ export function createPluginParts(options: PluginPartsOptions) {
   const follows = new Map<string, () => void>();
   let stopFollowingMachines: (() => void) | null = null;
   const lists = new Map<string, ReadonlyArray<PluginEntry>>();
-  /** Fetched sources by `<machine>|<plugin>|<revision>|<path>`: the text, or why not. */
-  const sources = new Map<string, { readonly text: string } | { readonly error: string }>();
-  const fetching = new Set<string>();
+  const sources = createPluginSources({
+    fetch: ({ machine, plugin, path }) =>
+      track(
+        client.mcCall<WireFile>("plugins.file", { id: plugin.id, path }, environmentOf(machine)),
+      ),
+    changed: () => retab(),
+  });
   const built = new Map<string, Built>();
   const topics = new Map<string, Topic>();
   let watchSeq = 0;
-  let tabs: Tab[] = [];
+  let tabs: PageTab[] = [];
   let selected = "";
-  /** The environment of the selected tab, which it follows to a new version. */
+  /** The environment of the selected tab, which it follows to a new version or page. */
   let selectedOn = "";
   /** The open thread, when a plugin started it: what its header is built for. */
   let headerThread: PluginHeaderThread | null = null;
@@ -174,43 +198,34 @@ export function createPluginParts(options: PluginPartsOptions) {
   /** Follows the code-review plugin's `threads` while this MC runs it. */
   let reviews: ReturnType<typeof createReviewThreads> | null = null;
   let reviewsOn = "";
-  const extras = new Map<
-    string,
-    { readonly extra: Extra; readonly part: MountedPart | null; readonly unwatch: () => void }
-  >();
+  const extras = new Map<string, Built & { readonly extra: Extra }>();
 
-  const sourceKey = (machine: Machine, plugin: PluginEntry, path: string) =>
-    `${machine.id}|${plugin.id}|${plugin.revision ?? plugin.version ?? ""}|${path}`;
+  const pageFile = ({ machine, plugin, page }: Omit<PageRow, "served">): PluginFile => ({
+    machine,
+    plugin,
+    path: page.qml,
+  });
 
-  const tabsNow = (): Tab[] => {
-    const byKey = new Map<string, Tab>();
-    for (const machine of machines) {
-      for (const plugin of lists.get(machine.id) ?? []) {
-        if (plugin.status !== "running") continue;
-        for (const page of plugin.contributes?.pages ?? []) {
-          const key = `${plugin.id}/${page.id}@${plugin.version ?? ""}`;
-          const tab = byKey.get(key) ?? { key, plugin, page, machines: [], title: page.title };
-          tab.machines.push(machine);
-          byKey.set(key, tab);
-        }
-      }
-    }
-    const all = [...byKey.values()];
-    for (const tab of all) {
-      const versions = all.filter(
-        (other) => other.plugin.id === tab.plugin.id && other.page.id === tab.page.id,
-      );
-      if (versions.length > 1) tab.title = `${tab.page.title} · ${tab.machines[0]!.label}`;
-    }
-    return all;
-  };
+  /** Every page a machine's running plugins add. */
+  const pageRows = (): PageRow[] =>
+    machines.flatMap((machine) =>
+      (lists.get(machine.id) ?? [])
+        .filter((plugin) => plugin.status === "running")
+        .flatMap((plugin) =>
+          (plugin.contributes?.pages ?? []).map((page) => ({
+            machine,
+            plugin,
+            page,
+            served: sources.of(pageFile({ machine, plugin, page })),
+          })),
+        ),
+    );
 
-  const errorOf = (tab: Tab): string | null => {
+  const errorOf = (tab: PageTab): string | null => {
     const made = built.get(tab.key);
     if (made?.error) return made.error;
-    const fetched = sources.get(sourceKey(tab.machines[0]!, tab.plugin, tab.page.qml));
-    return fetched && "error" in fetched
-      ? `The page of ${tab.plugin.name} could not be fetched: ${fetched.error}`
+    return tab.served && "error" in tab.served
+      ? `The page of ${tab.plugin.name} could not be fetched: ${tab.served.error}`
       : null;
   };
 
@@ -228,14 +243,15 @@ export function createPluginParts(options: PluginPartsOptions) {
 
   // --- Topics: one subscription per environment, plugin and topic, shared by its parts ---
 
+  const nextWatch = () => (watchSeq += 1);
   const watch = (
     machine: Machine,
     pluginId: string,
     topic: string,
     onValue: (value: unknown) => void,
+    handle = nextWatch(),
   ): number => {
     const key = `${machine.id}|${pluginId}|${topic}`;
-    const handle = (watchSeq += 1);
     let shared = topics.get(key);
     if (shared) {
       shared.watchers.set(handle, onValue);
@@ -268,128 +284,149 @@ export function createPluginParts(options: PluginPartsOptions) {
     }
   };
 
-  /** The `plugin` a part is given (PluginContext on the desktop). */
-  const contextFor = (tab: { readonly plugin: PluginEntry; readonly machines: Machine[] }) => {
-    const handles = new Set<number>();
-    const machineOf = (environment?: string) =>
-      tab.machines.find((machine) => machine.id === environment) ?? tab.machines[0]!;
+  /**
+   * The `plugin` a part is given (PluginContext on the desktop), and the machines it reaches.
+   * Nothing the part does to that object, or keeps of it, changes what it reaches.
+   */
+  const contextFor = (plugin: PluginEntry, machines: ReadonlyArray<Machine>) => {
+    let members: ReadonlyArray<Member> = machines.map((machine) => ({ machine, gone: false }));
+    const watches = new Map<number, Member>();
+    const live = createStore({ environments: machines.map((machine) => machine.id) });
+    /** The machine asked for, the first when none is; none when that one does not serve this. */
+    const memberOf = (environment?: string): Member | undefined =>
+      environment ? members.find((member) => member.machine.id === environment) : members[0];
+    const refusal = (environment?: string) =>
+      `${plugin.id}${environment ? ` on ${environment}` : ""} cannot be reached: ` +
+      "this code is not what that machine serves for it";
     const context = {
-      id: tab.plugin.id,
-      version: tab.plugin.version,
-      environments: tab.machines.map((machine) => machine.id),
+      id: plugin.id,
+      version: plugin.version,
+      get environments() {
+        return [...live.environments];
+      },
       call: (
         method: string,
         input: unknown,
         done?: (result: unknown, error: string | null) => void,
         environment?: string,
       ) => {
+        const member = memberOf(environment);
+        const answer = (result: unknown, error: string | null) =>
+          !member || member.gone
+            ? done?.(null, refusal(member?.machine.id ?? environment))
+            : done?.(result, error);
         void track(
-          client.mcCall(
-            "plugins.call",
-            { id: tab.plugin.id, method, input: input ?? {} },
-            environmentOf(machineOf(environment)),
-          ),
+          member
+            ? client.mcCall(
+                "plugins.call",
+                { id: plugin.id, method, input: input ?? {} },
+                environmentOf(member.machine),
+              )
+            : Promise.resolve(null),
         ).then(
-          (result) => done?.(result, null),
-          (error) => done?.(null, message(error)),
+          (result) => answer(result, null),
+          (error) => answer(null, message(error)),
         );
       },
-      watch: (topic: string, onValue: (value: unknown) => void, environment?: string) => {
-        const handle = watch(machineOf(environment), tab.plugin.id, topic, onValue);
-        handles.add(handle);
-        return handle;
+      watch: (topic: string, onValue: (value: unknown) => void, environment?: string): number => {
+        const member = memberOf(environment);
+        if (!member) return -1;
+        // Known before the first value, which may come at once and throw in the part.
+        const handle = nextWatch();
+        watches.set(handle, member);
+        return watch(member.machine, plugin.id, topic, onValue, handle);
       },
       unwatch: (handle: number) => {
-        handles.delete(handle);
-        unwatch(handle);
+        if (watches.delete(handle)) unwatch(handle);
       },
       openThread: (threadId: string) => options.openThread(threadId),
     };
-    return {
-      context,
-      unwatchAll: () => {
-        for (const handle of handles) unwatch(handle);
-        handles.clear();
+    const reach: Reach = {
+      set: (next) => {
+        const before = members;
+        members = next.map(
+          (machine) =>
+            before.find((member) => member.machine.id === machine.id) ?? { machine, gone: false },
+        );
+        for (const member of before) member.gone = !members.includes(member);
+        for (const [handle, member] of watches) {
+          if (!member.gone) continue;
+          watches.delete(handle);
+          unwatch(handle);
+        }
+      },
+      announce: () => {
+        const environments = members.map((member) => member.machine.id);
+        if (JSON.stringify(live.environments) === JSON.stringify(environments)) return;
+        live.environments = environments;
       },
     };
+    return { context, reach };
   };
 
   // --- Building pages ---------------------------------------------------------------------
 
-  const drop = (key: string) => {
-    const made = built.get(key);
-    if (!made) return;
-    built.delete(key);
-    made.unwatch();
+  /** Destroy a part; whatever it kept of its `plugin` reaches nothing from here on. */
+  const letGo = (made: Built) => {
+    made.reach.set([]);
     made.part?.destroy();
+  };
+
+  /**
+   * Build `file` as a part under `place` from what its machines served. A part that fails to
+   * build is kept with its error, so the same bytes are not tried again.
+   */
+  const mount = (
+    into: PartPort,
+    place: string,
+    file: PluginFile,
+    served: Extract<Served, { readonly text: string }>,
+    machines: ReadonlyArray<Machine>,
+    properties: Readonly<Record<string, unknown>> = {},
+  ): Built => {
+    const { machine, plugin, path } = file;
+    const { context, reach } = contextFor(plugin, machines);
+    const name = `${machine.id}/${plugin.id}@${plugin.version ?? ""}/${path}`;
+    try {
+      const part = into.mount(place, name, served.text, { plugin: context, ...properties });
+      return { digest: served.digest, part, error: null, reach };
+    } catch (error) {
+      reach.set([]);
+      const failed = `${plugin.name} failed: ${message(error)}`;
+      return { digest: served.digest, part: null, error: failed, reach };
+    }
   };
 
   /** Build the selected tab's page once its source is here; show it, hide the others. */
   const build = () => {
     const tab = tabs.find((known) => known.key === selected);
-    if (tab && port) {
-      const fetched = sources.get(sourceKey(tab.machines[0]!, tab.plugin, tab.page.qml));
-      const revision = tab.plugin.revision ?? null;
-      const made = built.get(tab.key);
-      if (made && made.revision !== revision) drop(tab.key);
-      if (!built.has(tab.key) && fetched && "text" in fetched) {
-        const { context, unwatchAll } = contextFor(tab);
-        try {
-          const part = port.mount(
-            PAGES_PLACE,
-            `${tab.machines[0]!.id}/${tab.plugin.id}@${tab.plugin.version ?? ""}/${tab.page.qml}`,
-            fetched.text,
-            { plugin: context },
-          );
-          built.set(tab.key, { revision, part, error: null, unwatch: unwatchAll });
-        } catch (error) {
-          unwatchAll();
-          built.set(tab.key, {
-            revision,
-            part: null,
-            error: `${tab.plugin.name} failed: ${message(error)}`,
-            unwatch: () => {},
-          });
-        }
-      }
+    if (tab && port && !built.has(tab.key) && tab.served && "text" in tab.served) {
+      const file = pageFile({ ...tab, machine: tab.machines[0]! });
+      built.set(tab.key, mount(port, PAGES_PLACE, file, tab.served, tab.machines));
     }
     for (const [key, made] of built) made.part?.show(key === selected);
   };
 
-  /** Fetch a part's source from `machine`, once per revision; what is built from it follows. */
-  const ensureSource = (machine: Machine, plugin: PluginEntry, path: string) => {
-    const key = sourceKey(machine, plugin, path);
-    if (sources.has(key) || fetching.has(key)) return;
-    fetching.add(key);
-    void track(
-      client.mcCall<{ content: string; encoding?: string }>(
-        "plugins.file",
-        { id: plugin.id, path },
-        environmentOf(machine),
-      ),
-    )
-      .then(
-        (file) => {
-          sources.set(key, {
-            text:
-              file.encoding === "base64"
-                ? Buffer.from(file.content, "base64").toString("utf8")
-                : file.content,
-          });
-        },
-        (error) => sources.set(key, { error: message(error) }),
-      )
-      .finally(() => {
-        fetching.delete(key);
-        build();
-        syncExtras();
-        publish();
-      });
-  };
-
-  /** Fetch each tab's page from the first environment that runs it, once per revision. */
-  const fetchPages = () => {
-    for (const tab of tabs) ensureSource(tab.machines[0]!, tab.plugin, tab.page.qml);
+  /**
+   * Hold every built page to the machines its tab has now, before anything new is shown: the
+   * ones that left are cut off, and a page whose tab is gone or shows other bytes is destroyed.
+   */
+  const holdPages = () => {
+    const stale = new Set<string>();
+    for (const [key, made] of built) {
+      const tab = tabs.find((known) => known.key === key);
+      const same = tab && digestOf(tab.served) === made.digest;
+      if (!same) stale.add(key);
+      made.reach.set(same ? tab.machines : []);
+    }
+    for (const [key, made] of [...built]) {
+      if (!stale.has(key)) {
+        made.reach.announce();
+        continue;
+      }
+      built.delete(key);
+      letGo(made);
+    }
   };
 
   // --- Marks, headers and sections: what a plugin adds to the threads -----------------------
@@ -408,8 +445,6 @@ export function createPluginParts(options: PluginPartsOptions) {
   const kindOf = (mark: ThreadPluginMark) =>
     running(mark.id)?.contributes?.threadKinds?.find((kind) => kind.kind === mark.kind) ?? null;
 
-  /** What the extras are built from (what a failed build was told), by key. */
-  const buildFailures = new Map<string, string>();
   let sectionsSignature = "";
   let extrasPublished = "";
   let marksSignature = "";
@@ -460,18 +495,18 @@ export function createPluginParts(options: PluginPartsOptions) {
     const made = extras.get(key);
     if (!made) return;
     extras.delete(key);
-    made.unwatch();
-    made.part?.destroy();
+    letGo(made);
   };
 
   /**
    * Make what is built match what the plugins ask for now: a header for the open thread, the
    * `sidebar.sections` parts in order. What no longer applies (a plugin updated, stopped or
-   * removed, another thread opened) is destroyed, so nothing of it stays on screen.
+   * removed, other bytes served, another thread opened) is destroyed, so nothing of it stays
+   * on screen.
    */
   const syncExtras = () => {
     const wanted = wantedExtras();
-    const keys = new Set(wanted.map((extra) => extra.key));
+    for (const extra of wanted) sources.ensure(extra);
     // Sections keep the order the plugins gave: any change to the set builds them again.
     const signature = wanted
       .filter((extra) => extra.slot === "sections")
@@ -480,46 +515,36 @@ export function createPluginParts(options: PluginPartsOptions) {
     const rebuildSections = signature !== sectionsSignature;
     sectionsSignature = signature;
     for (const [key, made] of [...extras]) {
-      if (!keys.has(key) || (rebuildSections && made.extra.slot === "sections")) dropExtra(key);
+      const extra = wanted.find((known) => known.key === key);
+      const same = extra && digestOf(sources.of(extra)) === made.digest;
+      if (!same || (rebuildSections && made.extra.slot === "sections")) dropExtra(key);
     }
-    for (const key of buildFailures.keys()) if (!keys.has(key)) buildFailures.delete(key);
-    const problems = new Map(buildFailures);
-    for (const extra of wanted) {
-      if (extras.has(extra.key) || buildFailures.has(extra.key)) continue;
-      const fetched = sources.get(sourceKey(extra.machine, extra.plugin, extra.path));
-      if (!fetched) {
-        ensureSource(extra.machine, extra.plugin, extra.path);
+    const problems = new Map<string, string>();
+    for (const [at, extra] of wanted.entries()) {
+      const served = sources.of(extra);
+      if (!served) {
         // A section waits for the ones before it, which keeps them in order.
         if (extra.slot === "sections") break;
         continue;
       }
-      if ("error" in fetched) {
+      if ("error" in served) {
         problems.set(
           extra.key,
-          `The ${extra.slot === "header" ? "header" : "section"} of ${extra.plugin.name} could not be fetched: ${fetched.error}`,
+          `The ${extra.slot === "header" ? "header" : "section"} of ${extra.plugin.name} could not be fetched: ${served.error}`,
         );
         continue;
       }
       if (!port) break;
-      const { context, unwatchAll } = contextFor({
-        plugin: extra.plugin,
-        machines: [extra.machine],
-      });
-      try {
-        const part = port.mount(
-          extra.slot === "header" ? HEADER_PLACE : SECTIONS_PLACE,
-          `${extra.machine.id}/${extra.plugin.id}@${extra.plugin.version ?? ""}/${extra.path}`,
-          fetched.text,
-          { plugin: context, ...extra.properties },
-        );
-        part.show(true);
-        extras.set(extra.key, { extra, part, unwatch: unwatchAll });
-      } catch (error) {
-        unwatchAll();
-        const failed = `${extra.plugin.name} failed: ${message(error)}`;
-        buildFailures.set(extra.key, failed);
-        problems.set(extra.key, failed);
+      if (!extras.has(extra.key)) {
+        // Sections are built below the ones there are, so those after this one follow again.
+        if (extra.slot === "sections") for (const { key } of wanted.slice(at)) dropExtra(key);
+        const place = extra.slot === "header" ? HEADER_PLACE : SECTIONS_PLACE;
+        const made = mount(port, place, extra, served, [extra.machine], extra.properties);
+        extras.set(extra.key, { ...made, extra });
+        made.part?.show(true);
       }
+      const { error } = extras.get(extra.key)!;
+      if (error) problems.set(extra.key, error);
     }
     const header = wanted.find((extra) => extra.slot === "header");
     const next: TuiPluginExtrasState = {
@@ -616,23 +641,39 @@ export function createPluginParts(options: PluginPartsOptions) {
     options.selected();
   };
 
-  /** A machine's list changed: retab. */
+  /** A machine sent its list, because it changed or because the machine is back: retab. */
   const relist = (machineId: string, plugins: ReadonlyArray<PluginEntry>) => {
     lists.set(machineId, plugins);
-    // A page that could not be fetched is asked for again once its environment answers.
-    for (const [key, fetched] of sources) {
-      if (key.startsWith(`${machineId}|`) && "error" in fetched) sources.delete(key);
-    }
+    sources.listed(machineId);
     retab();
   };
 
-  /** The machines or their lists changed: retab, follow the selected tab, drop what went away. */
+  /** Let go of the files no tab, header or section is made from. */
+  const pruneSources = () => {
+    const at = home();
+    const parts = (at?.plugins ?? []).flatMap((plugin) =>
+      plugin.status !== "running"
+        ? []
+        : [
+            // Every kind's header, so opening the next thread does not wait for its file.
+            ...(plugin.contributes?.threadKinds ?? []).flatMap((kind) => kind.header ?? []),
+            ...(plugin.contributes?.slots ?? []).map((slot) => slot.qml),
+          ].map((path) => ({ machine: at!.machine, plugin, path })),
+    );
+    sources.keep([...pageRows().map(pageFile), ...parts]);
+  };
+
+  /**
+   * The machines, their lists or what they serve changed: retab, follow the selected tab, drop
+   * what went away.
+   */
   const retab = () => {
     const before = tabs.find((tab) => tab.key === selected);
-    tabs = tabsNow();
-    for (const key of built.keys()) if (!tabs.some((tab) => tab.key === key)) drop(key);
-    if (selected !== "" && !tabs.some((tab) => tab.key === selected)) {
-      // A version's tab follows its environment to the version it runs now.
+    tabs = groupPages(pageRows(), tabs, selected);
+    holdPages();
+    const kept = tabs.find((tab) => tab.key === selected);
+    if (selected !== "" && !kept) {
+      // The tab follows its environment to the version or page it has now.
       const follow = tabs.find(
         (tab) =>
           tab.plugin.id === before?.plugin.id &&
@@ -642,21 +683,25 @@ export function createPluginParts(options: PluginPartsOptions) {
       const previousOn = selectedOn;
       select(follow?.key ?? "");
       if (follow) selectedOn = previousOn;
+    } else if (kept && !kept.machines.some((machine) => machine.id === selectedOn)) {
+      selectedOn = kept.machines[0]!.id;
     }
-    fetchPages();
+    for (const row of pageRows()) sources.ensure(pageFile(row));
     build();
     syncPlanner();
     syncReviews();
     syncExtras();
+    pruneSources();
     announceMarks();
     publish();
   };
 
   /**
    * Follow every machine's plugins (this one and the members of its cluster): a machine that
-   * came is followed, one that went is let go and its tabs with it.
+   * came is followed, one that went or is offline is let go and its tabs with it.
    */
-  const followMachines = (next: ReadonlyArray<Machine>) => {
+  const followMachines = (known: ReadonlyArray<Machine>) => {
+    const next = known.filter((machine) => machine.online);
     machines = next;
     for (const [id, stop] of follows) {
       if (next.some((machine) => machine.id === id)) continue;
@@ -784,7 +829,9 @@ export function createPluginParts(options: PluginPartsOptions) {
       stopFollowingMachines?.();
       for (const stop of follows.values()) stop();
       follows.clear();
-      for (const key of built.keys()) drop(key);
+      sources.keep([]);
+      for (const made of built.values()) letGo(made);
+      built.clear();
       for (const key of [...extras.keys()]) dropExtra(key);
       planner?.dispose();
       planner = null;

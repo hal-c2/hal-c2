@@ -90,6 +90,15 @@ Feature: What plugins add to the clients
       Then there is a "Reviews" tab for each environment, named after it
       And each tab's page runs on its own environment only
 
+    # #1803: a machine that reported another's version had its page shown, and acting, for both.
+    @tui
+    Scenario: A machine cannot supply the plugin page of another machine
+      Given a second environment reports the version of "code-review" the first one runs, with a "Reviews" page of its own
+      When the shell is shown
+      Then there is a "Reviews" tab for each environment, named after it
+      And each tab shows the page its own environment served
+      And the second environment's page is refused when it asks the first environment for something
+
     @desktop @mobile @tui
     Scenario: A version's tab stays put when the other version goes away
       Given a second environment runs another version of "code-review"
