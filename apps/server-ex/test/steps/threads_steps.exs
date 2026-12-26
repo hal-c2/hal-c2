@@ -5280,8 +5280,12 @@ defmodule HalC2.Steps.Threads do
     context
   end
 
+  # Git keeps its record of each worktree in a folder there. A project outside git would be
+  # refused before its setup (`HalC2.WorktreeSetup.check_launch/2`).
   step "the worktree cannot be created", context do
-    File.rm_rf!(Path.join(World.project(context).root, ".git"))
+    path = Path.join(World.project(context).root, ".git/worktrees")
+    refute File.exists?(path)
+    File.write!(path, "")
     context
   end
 
