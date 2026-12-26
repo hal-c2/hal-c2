@@ -93,78 +93,7 @@ defmodule HalC2.OpenShellReviewPropTest do
       trap_exit do
         HalC2.Prop.explain(
           fn ->
-            home = HalC2.Prop.scratch_home("openshell-review")
-            level = Logger.level()
-            Logger.configure(level: :none)
-            key = System.get_env("OPENAI_API_KEY")
-            System.put_env("OPENAI_API_KEY", "sk-prop-key")
-
-            Application.put_env(:hal_c2, :openshell_broker,
-              host: "127.0.0.1",
-              bind: "127.0.0.1",
-              ips: ["127.0.0.1"]
-            )
-
-            Application.put_env(:hal_c2, :service_user_home, Path.join(home, "user"))
-            Application.put_env(:hal_c2, :service_platform, {:unix, :linux})
-            Application.put_env(:hal_c2, :openshell_setup_backoff, 0)
-
-            roots = Path.join(home, "sandboxes")
-            sink = spawn(fn -> discard() end)
-
-            gateway =
-              FakeOpenShell.start(OpenShell.pki_dir(),
-                notify: self(),
-                exec: fn command, io, start ->
-                  root = Path.join(roots, start.sandbox)
-                  File.mkdir_p!(root)
-                  checkout_hold(command)
-
-                  FakeSandbox.exec(root, sink, fn ->
-                    :persistent_term.get({__MODULE__, :sandbox}, [])
-                  end).(command, io, start)
-                end
-              )
-
-            FakeOpenShell.install!(gateway)
-
-            Process.put(:review_prop, %{
-              gateway: gateway,
-              repo: repo!(home),
-              roots: roots,
-              left: [],
-              others: [],
-              deleted: [],
-              swept: []
-            })
-
-            HalC2.Prop.start_services([
-              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-              HalC2.Settings,
-              Review
-            ])
-
-            settle()
-
-            {history, state, result} =
-              try do
-                run_commands(__MODULE__, cmds)
-              after
-                HalC2.Prop.stop_services()
-                Supervisor.stop(gateway.server)
-                Process.exit(sink, :kill)
-                Application.delete_env(:hal_c2, :openshell_broker)
-                Application.delete_env(:hal_c2, :service_user_home)
-                Application.delete_env(:hal_c2, :service_platform)
-                Application.delete_env(:hal_c2, :openshell_setup_backoff)
-
-                if key,
-                  do: System.put_env("OPENAI_API_KEY", key),
-                  else: System.delete_env("OPENAI_API_KEY")
-
-                Logger.configure(level: level)
-                File.rm_rf!(home)
-              end
+            {history, state, result} = run_case(cmds)
 
             (result == :ok)
             |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
@@ -173,6 +102,118 @@ defmodule HalC2.OpenShellReviewPropTest do
           fn -> %{cmds: cmds} end
         )
       end
+    end
+  end
+
+  # From main check run 51933032815: the retry of a create whose answer was lost deletes
+  # the thread's sandbox first, and that notice passed for the refused close's deletion.
+  # The wait between tries keeps that deletion under way for a step that looks too early.
+  test "a sandbox made at the second try goes when its close is refused at first" do
+    replay(
+      [
+        {:open, ["T3", "other", ["CreateSandbox", :dropped]]},
+        {:close_refused, ["T3", "other", 3]}
+      ],
+      50
+    )
+  end
+
+  # A refused close asks a stalled gateway for the provider at each try; the notices left
+  # of it passed for the deletion the reconcile then makes.
+  test "a provider a stalled gateway was asked for more than once goes at the next reconcile" do
+    replay([
+      {:open, ["T1", "other", []]},
+      {:stall, [true]},
+      {:close_refused, ["T1", "other", 3]},
+      {:stall, [false]},
+      {:reconcile, []}
+    ])
+  end
+
+  defp replay(steps, backoff \\ 0) do
+    Process.flag(:trap_exit, true)
+
+    cmds =
+      for {{name, args}, i} <- Enum.with_index(steps, 1),
+          do: {:set, {:var, i}, {:call, __MODULE__, name, args}}
+
+    {history, state, result} = run_case(cmds, backoff)
+    assert result == :ok, HalC2.Prop.report(cmds, history, state, result)
+  end
+
+  # Runs `cmds` on a home, a gateway and a review process of their own, a call to the
+  # gateway tried again after `backoff` ms at first.
+  defp run_case(cmds, backoff \\ 0) do
+    home = HalC2.Prop.scratch_home("openshell-review")
+    level = Logger.level()
+    Logger.configure(level: :none)
+    key = System.get_env("OPENAI_API_KEY")
+    System.put_env("OPENAI_API_KEY", "sk-prop-key")
+
+    Application.put_env(:hal_c2, :openshell_broker,
+      host: "127.0.0.1",
+      bind: "127.0.0.1",
+      ips: ["127.0.0.1"]
+    )
+
+    Application.put_env(:hal_c2, :service_user_home, Path.join(home, "user"))
+    Application.put_env(:hal_c2, :service_platform, {:unix, :linux})
+    Application.put_env(:hal_c2, :openshell_setup_backoff, backoff)
+
+    roots = Path.join(home, "sandboxes")
+    sink = spawn(fn -> discard() end)
+
+    gateway =
+      FakeOpenShell.start(OpenShell.pki_dir(),
+        notify: self(),
+        exec: fn command, io, start ->
+          root = Path.join(roots, start.sandbox)
+          File.mkdir_p!(root)
+          checkout_hold(command)
+
+          FakeSandbox.exec(root, sink, fn ->
+            :persistent_term.get({__MODULE__, :sandbox}, [])
+          end).(command, io, start)
+        end
+      )
+
+    FakeOpenShell.install!(gateway)
+
+    Process.put(:review_prop, %{
+      gateway: gateway,
+      repo: repo!(home),
+      roots: roots,
+      left: [],
+      others: [],
+      deleted: [],
+      swept: []
+    })
+
+    HalC2.Prop.start_services([
+      {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+      HalC2.Settings,
+      Review
+    ])
+
+    settle()
+
+    try do
+      run_commands(__MODULE__, cmds)
+    after
+      HalC2.Prop.stop_services()
+      Supervisor.stop(gateway.server)
+      Process.exit(sink, :kill)
+      Application.delete_env(:hal_c2, :openshell_broker)
+      Application.delete_env(:hal_c2, :service_user_home)
+      Application.delete_env(:hal_c2, :service_platform)
+      Application.delete_env(:hal_c2, :openshell_setup_backoff)
+
+      if key,
+        do: System.put_env("OPENAI_API_KEY", key),
+        else: System.delete_env("OPENAI_API_KEY")
+
+      Logger.configure(level: level)
+      File.rm_rf!(home)
     end
   end
 
@@ -524,14 +565,14 @@ defmodule HalC2.OpenShellReviewPropTest do
   def close(t, reason, owner), do: ending(t, fn -> Review.close(t, reason, owner) end)
 
   # A close whose sandbox the gateway refuses to delete `times` over, as while an earlier
-  # operation on it is under way. Its provider goes at the first try, so the sandbox's own
-  # deletion is waited on too.
+  # operation on it is under way. Its provider is asked for at the first try, so the end
+  # of the deletion is waited on too.
   def close_refused(t, owner, times) do
     FakeOpenShell.refuse_delete(Process.get(:review_prop).gateway, times)
 
     observe(fn ->
       name = Review.binding(t).sandbox
-      {Review.close(t, "stopped", owner), [name, {:sandbox, name}]}
+      {Review.close(t, "stopped", owner), [name, :deletions]}
     end)
   end
 
@@ -541,7 +582,7 @@ defmodule HalC2.OpenShellReviewPropTest do
     %{gateway: g} = Process.get(:review_prop)
     review = Process.whereis(Review)
     name = Review.binding(t).sandbox
-    settle()
+    drop_notices()
     FakeOpenShell.refuse_delete(g, 1)
     # Past the wait for its end below.
     Application.put_env(:hal_c2, :openshell_setup_backoff, 10 * @wait)
@@ -893,12 +934,10 @@ defmodule HalC2.OpenShellReviewPropTest do
 
   # What deleting all of this home's sandboxes and providers on the gateway waits on:
   # each provider, and each sandbox whose provider already went (`{:sandbox, name}`),
-  # as no provider deletion follows it. Notices of sandboxes deleted before are
-  # dropped, as a left one's name is used again.
+  # as no provider deletion follows it.
   defp mine do
     settle()
     ctx = Process.get(:review_prop)
-    Process.put(:review_prop, %{ctx | swept: []})
     providers = providers()
     bare = Map.keys(FakeOpenShell.sandboxes(ctx.gateway)) -- (ctx.others ++ providers)
     providers ++ for(name <- bare, do: {:sandbox, name})
@@ -922,6 +961,7 @@ defmodule HalC2.OpenShellReviewPropTest do
   # What `fun` returned, the deletions it started (awaited), and what the review
   # process and the gateway hold after.
   defp observe(fun) do
+    drop_notices()
     {result, deleting} = fun.()
     %{gateway: g, left: left, others: others} = Process.get(:review_prop)
 
@@ -945,9 +985,22 @@ defmodule HalC2.OpenShellReviewPropTest do
     ctx.left
   end
 
-  # A sandbox without a provider is gone once its deletion is told. Only a name
-  # `mine/0` gave is waited on so: it drops the notices of sandboxes deleted before,
-  # which a step without it could take for its own.
+  # Drops the deletions told before a step: names are used again, and an open tried
+  # again, or a deletion asked for more than once, tells of more than a step waits on.
+  # The step would take one for its own and look at the gateway too early.
+  defp drop_notices do
+    settle()
+    Process.put(:review_prop, %{Process.get(:review_prop) | deleted: [], swept: []})
+  end
+
+  # Every deletion the review process has under way ended, whatever it asked for. Waited
+  # on after a notice of the deletion, by when its task is there to find.
+  defp deleted?(:deletions) do
+    refs = for task <- FakeOpenShell.tasks_of(Process.whereis(Review)), do: Process.monitor(task)
+    Enum.all?(refs, &ended?/1)
+  end
+
+  # A sandbox without a provider is gone once its deletion is told.
   defp deleted?({:sandbox, name}) do
     ctx = Process.get(:review_prop)
 
