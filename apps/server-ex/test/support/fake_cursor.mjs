@@ -322,14 +322,11 @@ const makeAgent = (options, resumed) => {
           // wrapped around it (they name tools such as hal_c2_thread_wait).
           message = /<user_request>\n([\s\S]*?)\n<\/user_request>/.exec(message)?.[1] ?? message;
           if (
-            control.sandboxBlocksTextGen === true &&
+            control.textGenFailsSandboxed !== undefined &&
             options.local?.sandboxOptions?.enabled === true &&
             (mode === "text-generation" || mode === "text-generation-unsandboxed")
           ) {
-            return {
-              status: "error",
-              error: { message: "Operation blocked by the sandbox policy" },
-            };
+            return { status: "error", error: { message: control.textGenFailsSandboxed } };
           }
           if (message.includes("run it sandboxed")) {
             // The SDK retries a sandbox-stopped command outside the sandbox

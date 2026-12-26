@@ -2217,6 +2217,10 @@ defmodule HalC2.Steps.Providers.Antigravity do
         World.await_runs(context, title, ["completed"])
         context
 
+      # A turn whose scenario brought its own way to end it.
+      context[:end_turn] ->
+        context.end_turn.(context)
+
       true ->
         antigravity_turn_completes(context)
     end
@@ -2516,6 +2520,21 @@ defmodule HalC2.Steps.Providers.Antigravity do
   step "Antigravity is started for a chat thread", context do
     context = run_turn(context, "hello caps")
     FakeAcp.await_run(context, "completed")
+    context
+  end
+
+  step "a thread starts an Antigravity session", context do
+    context = run_turn(context, "hello caps")
+    FakeAcp.await_run(context, "completed")
+    context
+  end
+
+  step "Antigravity is told the clients can answer forms", context do
+    assert Enum.any?(
+             initialize_caps(context),
+             &(&1["elicitation"] == %{"url" => %{}, "form" => %{}})
+           )
+
     context
   end
 

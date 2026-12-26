@@ -1059,8 +1059,31 @@ defmodule HalC2.Steps.Platform.Upgrades do
 
   step "a client connected before an in-place update", context do
     {:push, _hello, state} = HalC2.Web.Socket.init([])
-    # The shape socket state had before scopes were kept on it.
-    Map.put(context, :old_state, state |> Map.delete(:scopes) |> Map.put(:v, 1))
+
+    # The shape of version 1, before scopes were kept on it, without what any later version
+    # added. It follows a thread, a terminal and an MC's config, and offers its browser,
+    # each held as version 1 held it.
+    old =
+      state
+      |> Map.take(~w(session subs by_stream by_terminal buffers flush_scheduled)a)
+      |> Map.merge(%{
+        v: 1,
+        item_types: %{},
+        subs: %{
+          1 => {:stream, node(), "thread-1"},
+          2 => {:terminal, node(), {"thread-1", "term-1"}},
+          3 => {:config, node()},
+          4 => {:preview_automation, node(), "desk-1"}
+        },
+        by_stream: %{"thread-1" => 1},
+        by_terminal: %{
+          {"thread-1", "term-1"} => 2,
+          {:settings, node()} => [3],
+          {:preview_automation, node(), "desk-1"} => 4
+        }
+      })
+
+    Map.merge(context, %{old_state: old, current_state: state})
   end
 
   step "a client connected to a newer version of the MC", context do
@@ -1085,19 +1108,22 @@ defmodule HalC2.Steps.Platform.Upgrades do
     assert {:push, {:text, pong}, state} = context.handled
     assert JSON.decode!(IO.iodata_to_binary(pong)) == %{"t" => "pong"}
 
-    assert %{
-             v: 14,
-             following: %{},
-             scopes: :all,
-             monitors: %{},
-             shell: %{},
-             terminals: %{},
-             lost: %{},
-             terminal_windows: %{},
-             unreached: %{},
-             by_stream: %{},
-             by_terminal: %{}
-           } = state
+    # The shape a socket opened now has, what the versions since added being empty.
+    assert Enum.sort(Map.keys(state)) == Enum.sort(Map.keys(context.current_state))
+
+    held = ~w(subs by_stream by_terminal opened_at)a
+    assert Map.drop(state, held) == Map.drop(context.current_state, held)
+
+    # What it followed before, as the new version holds it.
+    browser = {:preview_automation, node(), %{"clientId" => "desk-1"}}
+    assert state.subs == %{context.old_state.subs | 4 => browser}
+    assert state.by_stream == %{{node(), "thread-1"} => {1, nil}}
+
+    assert state.by_terminal == %{
+             {"thread-1", "term-1"} => %{2 => nil},
+             {:settings, node()} => %{3 => nil},
+             {:preview_automation, node(), "desk-1"} => %{4 => nil}
+           }
 
     context
   end

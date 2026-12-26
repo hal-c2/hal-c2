@@ -159,7 +159,7 @@ defmodule HalC2.PullRequests.GitHubSummariesTest do
 
   # What a summary says of its checks when the head's rollup is `state` over `runs`, each
   # `{status, conclusion}`.
-  defp checks_read(dir, state, runs) do
+  defp checks_summary(dir, state, runs) do
     host = "ghes-running-#{System.unique_integer([:positive])}.test"
 
     contexts =
@@ -193,6 +193,12 @@ defmodule HalC2.PullRequests.GitHubSummariesTest do
     %{{"acme/app", 12} => summary} =
       GitHub.summaries(%{cwd: dir, host: host}, [{"acme/app", 12}])
 
+    summary
+  end
+
+  # Its `checksState` and `checksRunning`.
+  defp checks_read(dir, state, runs) do
+    summary = checks_summary(dir, state, runs)
     {summary["checksState"], summary["checksRunning"]}
   end
 
@@ -208,6 +214,18 @@ defmodule HalC2.PullRequests.GitHubSummariesTest do
 
     assert checks_read(dir, "PENDING", [held, {"COMPLETED", "SUCCESS"}]) == {"pending", false}
     assert checks_read(dir, "PENDING", [held, {"QUEUED", nil}]) == {"pending", nil}
+  end
+
+  test "the summary counts the checks that passed, once they all did", %{dir: dir} do
+    ok = {"COMPLETED", "SUCCESS"}
+    passed = fn state, runs -> dir |> checks_summary(state, runs) |> Map.get("checksPassed") end
+
+    # A skipped job passes nothing.
+    assert passed.("SUCCESS", [ok, ok, {"COMPLETED", "SKIPPED"}]) == 2
+    assert passed.("PENDING", [ok, {"IN_PROGRESS", nil}]) == nil
+    assert passed.("FAILURE", [ok, {"COMPLETED", "FAILURE"}]) == nil
+    # A read stops at a hundred checks, so from there on the count is not known.
+    assert passed.("SUCCESS", List.duplicate(ok, 100)) == nil
   end
 
   test "a host with no merge queue in its schema is read again without the queue fields",

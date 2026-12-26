@@ -110,8 +110,8 @@ defmodule HalC2.DelegationProofTest do
         "reading the child's answer in full resolves its delivery, as resolve_delivery/1 does; no part of how the task ends",
       "HalC2.Orchestration.Delegation.stop_tasks/1" =>
         "the disposal stop_wakes does, for every run of the thread; the model has the cancel of what it returns",
-      "HalC2.Orchestration.Delegation.stop_wakes/3" =>
-        "stopping the caller's turn disposes its tasks' deliveries and cancels a queued wake, and the user's Stop on a wake those of the cohort it woke for; disposal is in the model through cancel, and a suppressed wake can only wake less",
+      "HalC2.Orchestration.Delegation.stop_wakes/2" =>
+        "the user's Stop of the caller's turn disposes its tasks' deliveries and cancels a queued wake, and on a wake those of the cohort it woke for; disposal is in the model through cancel, and a suppressed wake can only wake less. No other interrupt changes a task or a delivery, which prop/hal_c2/delegation_wakes_prop_test.exs runs in sequence",
       "HalC2.Orchestration.Delegation.accept_delivery/1" =>
         "the provider reads the message that woke the parent; the model ends at the message",
       "HalC2.Orchestration.Delegation.request_opened/2" =>
@@ -120,6 +120,8 @@ defmodule HalC2.DelegationProofTest do
         "tells the caller its child is left with only a held queue, in a message of its own, and changes no task or delivery; an idle caller starts a run on it, which the model lacks as it lacks the held queue: its child has none (nor one a usage limit's reset resumes, of which this tells nothing), and a task ending in that run is acknowledged and delivered at its end, as in the caller's first turn",
       "HalC2.Orchestration.Delegation.returned/3" =>
         "a result whose message started no turn, the caller's provider being off, is owed again: to the model a caller that refused it, as a moving one does (told); prop/hal_c2/delegation_prop_test.exs runs it in sequence",
+      "HalC2.Orchestration.Delegation.unheard/2" =>
+        "as returned/3, for a message whose run was interrupted before the caller's agent got it; prop/hal_c2/delegation_wakes_prop_test.exs runs it in sequence",
       "HalC2.Orchestration.Delegation.owes?/1" =>
         "reads whether a thread has a task that has not ended or a result it was not given, for its sidebar row; changes nothing",
       "HalC2.Orchestration.Delegation.owed_tasks/1" =>
@@ -130,6 +132,8 @@ defmodule HalC2.DelegationProofTest do
         "ends a task whose child left this MC or was deleted, or that is marked to stop, before the thread moves (`end_lost/1`) or once it arrived; the model has one MC and its children stay",
       "HalC2.Orchestration.Delegation.stale_notices/1" =>
         "reads which queued notices of a child's question or approval were answered or closed, or outlived the child's task, before they ran, for the queue to drop as it starts; as request_opened/2's notice, changes no task or delivery; the model lacks the question",
+      "HalC2.Orchestration.Delegation.laid_aside?/1" =>
+        "reads whether a child's tasks completed, their results are read and the user never took the child up, for its idle Codex conversation to be archived; changes nothing",
       "HalC2.Orchestration.Delegation.open_tasks/1" =>
         "reads which of the caller's tasks have not ended, so the periodic check settles only those (the model's sweep, which acts only on a task not ended); changes nothing",
       "HalC2.Orchestration.Delegation.wake_due?/1" =>
@@ -175,6 +179,8 @@ defmodule HalC2.DelegationProofTest do
         "reads whether a continuation waits to be sent again, which the model's owes has; changes nothing",
       "HalC2.Orchestration.ContinuationRetry.due?/2" =>
         "reads whether the wait still stands as the retry commits; the model's retry decides and sends in one step",
+      "HalC2.Orchestration.ContinuationRetry.records_first?/1" =>
+        "reads which runtimes record a turn's start before they send its prompt; changes nothing",
       "HalC2.Orchestration.ContinuationRetry.announced/2" =>
         "words the failure the thread shows while it waits; no part of how the task ends",
       "HalC2.Orchestration.ContinuationRetry.refused/1" =>

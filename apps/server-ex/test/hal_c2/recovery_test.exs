@@ -60,6 +60,29 @@ defmodule HalC2.Orchestration.RecoveryTest do
     assert Recovery.settle("t1") == {0, nil}
   end
 
+  # hal-c2#4060: no provider was asked anything for a run still waiting for its workspace.
+  # One that was running may have been read.
+  test "a run cut off before its agent was asked says so, and a running one does not" do
+    for {id, status} <- [{"waiting", "preparing"}, {"working", "running"}] do
+      {:ok, _} =
+        HalC2.Streams.commit(id, :thread, [
+          {"thread", id, %{"s" => %{"id" => id, "title" => id}}},
+          {"run", "r1", %{"s" => %{"id" => "r1", "ordinal" => 1, "status" => status}}}
+        ])
+
+      :ok = HalC2.Streams.flush_shell(id)
+    end
+
+    assert Enum.sort(Recovery.run()) == ["waiting", "working"]
+
+    assert [{"interrupted", true}, {"interrupted", nil}] =
+             for(
+               id <- ["waiting", "working"],
+               run = StreamState.get(HalC2.Streams.state(id), "run")["r1"],
+               do: {run["status"], run["unsent"]}
+             )
+  end
+
   # The boot ends a cut-off run, so its `completedAt` counts the time the MC was down.
   test "a cut-off run keeps when it was last seen working" do
     {:ok, _} =

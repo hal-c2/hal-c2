@@ -1159,21 +1159,58 @@ defmodule HalC2.Steps.Orchestration.McpQueueProjectAndPullRequestTools do
     context
   end
 
-  step ~r/^the agent of "(?<caller>[^"]+)" (?<calls>links pull request 12|unlinks pull request 12|lists the linked pull requests|watches pull request 12) for thread "(?<id>[^"]+)"$/,
-       %{args: [caller, calls, id]} = context do
-    url = pull_request(12)["url"]
+  @own_thread_calls %{
+    "links pull request 12" => {"link_pull_request", %{"url" => "@12"}},
+    "links pull requests 12 and 13" => {"link_pull_requests", %{"urls" => ["@12", "@13"]}},
+    "unlinks pull request 12" => {"unlink_pull_request", %{"url" => "@12"}},
+    "unlinks its merged pull requests" => {"unlink_pull_requests", %{"states" => ["merged"]}},
+    "lists the linked pull requests" => {"list_thread_pull_requests", %{}},
+    "watches pull request 12" => {"subscribe_pull_request", %{"url" => "@12"}},
+    "stops watching pull request 12" => {"unsubscribe_pull_request", %{"url" => "@12"}},
+    "lists the pull requests it watches" => {"list_pull_request_subscriptions", %{}}
+  }
 
-    {name, args} =
-      case calls do
-        "links pull request 12" -> {"link_pull_request", %{"url" => url}}
-        "unlinks pull request 12" -> {"unlink_pull_request", %{"url" => url}}
-        "lists the linked pull requests" -> {"list_thread_pull_requests", %{}}
-        "watches pull request 12" -> {"subscribe_pull_request", %{"url" => url}}
-      end
+  step ~r/^the agent of "(?<caller>[^"]+)" (?<calls>(?:links|unlinks|lists|watches|stops watching) .+) for thread "(?<thread>[^"]+)"$/,
+       %{args: [caller, calls, thread]} = context do
+    {name, args} = Map.fetch!(@own_thread_calls, calls)
 
-    context = tool(context, caller, name, Map.put(args, "threadId", id))
+    args =
+      Map.new(args, fn {key, value} ->
+        {key, with(["@" <> _ | _] <- List.wrap(value), do: urls(value), else: (_ -> value))}
+      end)
+
+    merged = %{"snapshot" => %{snapshot("b12", "main") | "state" => "merged"}}
+    context = World.patch_thread(context, thread, %{"pullRequests" => [link(12, merged)]})
+    before = links(context, thread)
+    named = Map.put(args, "threadId", World.thread_id(context, thread))
+    context = tool(context, caller, name, named)
     # The call reached neither the thread it named nor the caller's own.
+    assert links(context, thread) == before
     assert links(context, caller) == []
+    Map.put(context, :own_call, {caller, name, args})
+  end
+
+  defp urls("@" <> number), do: number |> String.to_integer() |> pull_request() |> Map.get("url")
+  defp urls(list), do: Enum.map(list, &urls/1)
+
+  step "the tool fails with code {string} saying an agent acts on its own thread's pull requests only",
+       %{args: [code]} = context do
+    assert {:error, ^code, message} = context.mcp_result
+    assert message =~ "the pull requests of its own thread only"
+    context
+  end
+
+  step "the same call naming {string} itself works", %{args: [thread]} = context do
+    {^thread, name, args} = context.own_call
+
+    assert {:ok, _} =
+             World.mcp_tool(
+               context,
+               thread,
+               name,
+               Map.put(args, "threadId", World.thread_id(context, thread))
+             )
+
     context
   end
 

@@ -1104,8 +1104,15 @@ defmodule HalC2.ScheduledTasks do
     |> then(
       &if(flow["triggerError"], do: Map.put(&1, "triggerError", flow["triggerError"]), else: &1)
     )
+    |> put_maker(config)
     |> webhook_view()
   end
+
+  # The thread whose agent made the task (`schedule_task`), which manages it from any project.
+  defp put_maker(map, %{"createdByThreadId" => id}) when is_binary(id),
+    do: Map.put(map, "createdByThreadId", id)
+
+  defp put_maker(map, _source), do: map
 
   # Whether a webhook task's signature has its secret, which is write-only. The
   # URL is not in the view: its token authorizes runs, and the view reaches
@@ -1254,6 +1261,7 @@ defmodule HalC2.ScheduledTasks do
       "createdBy" => input["createdBy"] || existing["createdBy"] || "user",
       "creationSource" => input["creationSource"] || existing["creationSource"] || "web"
     }
+    |> put_maker(input)
   end
 
   # What a save of a saved task sends its sending node: only the fields it

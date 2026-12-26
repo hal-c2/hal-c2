@@ -24,6 +24,9 @@ defmodule HalC2.Flows.Nodes.Template do
   def run(inputs, config, _ctx),
     do: {:ok, %{"text" => render(config["template"] || "", inputs["variables"])}}
 
+  @impl true
+  def recompute(inputs, config), do: run(inputs, config, %{})
+
   @doc "Fills `template` from `variables`."
   def render(template, variables) when is_binary(template) do
     vars =
@@ -114,6 +117,10 @@ defmodule HalC2.Flows.Nodes.AgentRun do
   end
 
   defp bad, do: {:error, "The report fields are a list of names."}
+
+  # The thread's id; its turn's text and report hold what the prompt gave the agent.
+  @impl true
+  def own_outputs, do: ["thread"]
 
   @impl true
   def run(inputs, config, ctx) do
@@ -740,7 +747,8 @@ defmodule HalC2.Flows.Nodes.AgentSend do
   a schedule trigger (`HalC2.ScheduledTasks`), and such a node's config also
   carries the task's launch settings (`modelSelection`, `workspaceStrategy`,
   `runtimeMode`, `interactionMode`, `createdBy`, `creationSource`), which the
-  scheduled tasks form edits and the node inspector leaves alone, and a
+  scheduled tasks form edits and the node inspector leaves alone, the thread whose
+  agent made it (`createdByThreadId`, which may manage it from another project), and a
   `scheduledTask` marker, which is what makes the flow a scheduled task. The
   prompt is its `prompt` input when that is fed, else the one its event carries (a
   webhook delivery's, filled in from the request), else its config's.
@@ -803,6 +811,10 @@ defmodule HalC2.Flows.Nodes.AgentSend do
   def validate(_config), do: :ok
 
   defp blank?(value), do: not (is_binary(value) and String.trim(value) != "")
+
+  # The thread its settings name or it started, never one it was given.
+  @impl true
+  def own_outputs, do: ["thread"]
 
   @impl true
   def run(inputs, config, ctx) do

@@ -153,8 +153,8 @@ them.
 
 Worktrees can be removed after a chosen number of inactive days, after merging, or when they
 have no commits beyond the default branch. Only HAL-C2-managed worktrees are eligible. Active
-sessions, shared worktrees, uncommitted changes, repositories cloned inside the worktree, and
-ignored files other than `node_modules` prevent removal. Branches and thread history stay; starting another turn recreates the checkout.
+sessions, shared worktrees, uncommitted changes, repositories cloned inside the worktree,
+folders that cannot be read, and ignored files other than `node_modules` prevent removal. Branches and thread history stay; starting another turn recreates the checkout.
 Merge cleanup requires the commits to be included in the remote default branch, or a squash-merged
 pull request whose last commit is the worktree's current one.
 
@@ -224,7 +224,9 @@ A contained agent:
 
 - writes only to the thread's checkout (its worktree, for a worktree thread, and the repository's
   git folder), its provider's own folders and a temporary folder. Your home folder is hidden apart
-  from the tools on your `PATH`.
+  from the tools on your `PATH`, your git settings and mise's settings in `~/.config/mise`. The agent
+  can read a token written under `[env]` there, so keep tokens somewhere else. A
+  [code review's sandbox](code-review.md#reviews-in-a-sandbox) shows neither of those settings.
 - reaches only its provider's own hosts, GitHub, GitLab, Bitbucket and Codeberg over HTTPS and SSH,
   and the hosts you add under **Allowed hosts**. Name a host as `example.com`, its subdomains as
   `*.example.com` (which does not include `example.com` itself), or a port other than HTTPS as
@@ -239,6 +241,24 @@ and your `known_hosts` is read but never changed. A forge whose key differs from
 is refused, and one you have not connected to before is accepted for that session. Without an SSH
 agent, or in the microVM tier, use HTTPS remotes. A provider's own sandbox still runs inside this
 one.
+
+A contained agent can write the repository's git settings and hooks, so the git HAL-C2 itself runs in
+the project, for commits, checkouts, diffs and worktrees, is contained too, in either tier. That
+needs the OS sandbox on the machine. In such a project:
+
+- Commits, checkouts and merges run the repository's hooks in the sandbox, with the project's allowed
+  hosts.
+- Fetches, pulls and pushes use your own sign-ins, but leave out what the repository's settings say
+  about them, such as `core.sshCommand` or `credential.helper`, and do not run its `pre-push` hook.
+  Put what you need in your own git config instead. HAL-C2 does not push to a folder on the same
+  machine.
+- Commits are signed with SSH keys only. GPG's agent is out of reach, so a commit that must be signed
+  with GPG fails.
+- Files in Git LFS that need a sign-in stay pointers after a checkout. Run `git lfs pull` in a
+  terminal to get them.
+
+This covers what HAL-C2 runs. Git you run yourself in that checkout, or HAL-C2 runs after you turn the
+sandbox off, trusts what the agent left there.
 
 The OS sandbox needs Linux with `bubblewrap` and `socat` installed and unprivileged user namespaces
 allowed. macOS has a sandbox profile that has not been tested yet, so

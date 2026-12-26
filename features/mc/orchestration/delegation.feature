@@ -343,10 +343,15 @@ Feature: Delegating tasks to subagents
     Then "lead" has a delegated task
 
   @mc
-  Scenario: A delegation without a task prompt is refused, not started empty
-    When the agent in "parent" delegates with its prompt under another name
+  Scenario Outline: A delegation without a task prompt is refused, not started empty
+    When the agent in "parent" delegates with <task>
     Then the tool fails with code "invalid_task"
     And "parent" has no subagent task
+
+    Examples:
+      | task                |
+      | a title and no task |
+      | a blank task        |
 
   @mc
   Scenario: Waiting for a task returns its result when it finishes
@@ -968,7 +973,7 @@ Feature: Delegating tasks to subagents
       | names the provider kind "codex" but none is healthy        | provider_unavailable | No available V2 provider instance for driver codex. |
       | names an instance that is not registered                   | provider_unavailable | Provider instance ghost is not registered.      |
       | names an instance of a different kind than the kind given  | invalid_request      | Provider instance claude uses driver claudeAgent, not codex. |
-      | names a model the provider does not advertise              | model_unavailable    | Model nope is not advertised by provider codex. Advertised models: gpt-5.5. |
+      | names a model the provider does not advertise              | model_unavailable    | Model nope is not advertised by provider codex. Advertised models: gpt-6-luna, gpt-5.5. |
 
   @mc
   Scenario Outline: A task's model options are checked against the model
@@ -1273,32 +1278,50 @@ Feature: Delegating tasks to subagents
   @mc
   Scenario: Stopping the caller's turn stops its tasks from waking it later
     Given the agent in "parent" delegated tasks "one" and "two" without waiting
-    When the user interrupts the turn of "parent"
-    And "one" and "two" finish afterwards
+    When the user presses Stop on "parent"
     Then "parent" is not woken for either
     And a wake already queued for that turn is cancelled
 
+  # Only the user's Stop gives up what a task still owes. A turn cut off by an agent, by
+  # another message or by an interrupt that is not the user's Stop used to lose it (hal-c2#3173).
+  @mc @priority-high
+  Scenario Outline: A turn cut off by anything but the user's Stop still hears of its tasks
+    Given the agent in "parent" delegated tasks "one" and "two" without waiting
+    When the turn of "parent" is cut off by <what>
+    Then "parent" is woken once for "one"
+    And once "two" finishes, "parent" is woken once for "two"
+
+    Examples:
+      | what                                         |
+      | an agent with hal_c2_thread_interrupt        |
+      | the user's message sent to go in at once     |
+      | a client's interrupt that leaves tasks going |
+
   # Upstream #15331: stopping a wake turn left the tasks it delegated able to wake the caller again;
-  # both sets are stopped now.
+  # both sets are stopped now. Stop also ends the work it delegated (#1213).
   @mc
   Scenario: Stopping a wake turn also keeps the tasks it delegated from waking the caller
     Given "parent" was woken to hear that task "one" finished
     And during that wake it delegated task "two" without waiting
-    When the user interrupts the turn of "parent"
-    And "two" finishes afterwards
-    Then "parent" is not woken for "two"
-    And the results of "one" and "two" can still be read
+    When the user presses Stop on "parent"
+    Then the subagent of "two" is stopped
+    And the task "two" is cancelled
+    And "parent" is not woken for "two"
+    And the result of "one" can still be read, and that "two" was cancelled
 
   # Upstream #20310: Stop on the parent cancels a follow-up task left running after its
-  # subagent finished, when the subagent has no run, request or background work left.
-  @mc @backlog
+  # subagent finished, when the subagent has no run, request or background work left. Upstream kept
+  # a task whose subagent still worked; here Stop ends every task the thread delegated (#1213).
+  @mc
   Scenario: Stopping the caller ends a task left running after its subagent finished
     Given the agent in "parent" sent a follow-up to the task "one"
     And the subagent of "one" has finished with nothing running, queued or waiting
     But "one" still shows as running on "parent"
-    When the user stops "parent"
+    And the agent in "parent" also delegated task "two", whose subagent is still working
+    When the user presses Stop on "parent"
     Then the task "one" is cancelled
-    And a task whose subagent is still working keeps running
+    And the subagent of "two" is stopped
+    And the task "two" is cancelled
 
   # Upstream #23886: the Stop button stopped the thread but left subagents delegated in
   # earlier turns running, with their completions muted, so the parent never heard back.

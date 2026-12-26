@@ -338,10 +338,18 @@ defmodule HalC2.Steps.Providers.ModelsManifest do
   step "{string} was released {word} days ago in the model manifest",
        %{args: [slug, days]} = context do
     ago = %{"six" => 6, "eight" => 8}[days] || flunk("no such age: #{days}")
-    World.put_app_env(:model_manifest_now_ms, @now)
     released = DateTime.from_unix!(@now - ago * @day, :millisecond) |> DateTime.to_iso8601()
+    publish_model(context, slug, %{"releasedAt" => released})
+  end
 
-    model = %{"slug" => slug, "name" => "GPT-6", "status" => "current", "releasedAt" => released}
+  step "{string} has no release date in the model manifest", %{args: [slug]} = context do
+    publish_model(context, slug, %{})
+  end
+
+  # The manifest lists `slug` among Claude's current models, with `fields`.
+  defp publish_model(context, slug, fields) do
+    World.put_app_env(:model_manifest_now_ms, @now)
+    model = Map.merge(%{"slug" => slug, "name" => "GPT-6", "status" => "current"}, fields)
     manifest = newer()
 
     manifest =

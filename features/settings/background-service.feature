@@ -56,7 +56,7 @@ Feature: Background activity and the background service
     Then the user is told which launcher ran, which version the update needs, and how to install it
 
   # Upstream #25924: pause service restart when disk is full.
-  @backlog @mc
+  @mc
   Scenario: A service waits for space before restarting
     Given the MC home or database filesystem has less than 64 MiB free
     When the service starts or its MC exits
@@ -420,7 +420,7 @@ Feature: Background activity and the background service
       When the system kills that agent process for using too much memory
       Then the service and the MC keep running
 
-    @backlog @mc
+    @mc
     Scenario: The service finds provider tools on the installer's search path
       Given a provider tool that is on the user's PATH at install time
       When the user installs the background service
@@ -521,7 +521,7 @@ Feature: Background activity and the background service
         | names no HAL-C2 home                      | the service is removed                                                    |
         | has a status that cannot be read          | the service is removed                                                    |
 
-    @backlog @mc
+    @mc
     Scenario: A repair that fails does not leave the service stopped
       Given the background service is running
       When the user repairs it and the repair fails
@@ -554,7 +554,7 @@ Feature: Background activity and the background service
 
     # Upstream #14361: a restart or update run from inside the service stopped its own caller
     # before starting the service again; it now hands the work to the service manager.
-    @backlog @mc
+    @mc
     Scenario: Restarting the service from a terminal inside HAL-C2 brings it back
       Given the MC runs under its service
       When the user restarts the service from a terminal in one of its threads
@@ -663,7 +663,7 @@ Feature: Background activity and the background service
 
     # Upstream #29923: on a Linux host with no login session, such as a container or a remote
     # workspace, installing the service stopped at once.
-    @backlog @mc
+    @mc
     Scenario: The service installs on a Linux host without a login session
       Given a Linux host whose user has no login session but a running user service manager
       When the user installs the background service

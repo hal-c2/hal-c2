@@ -641,8 +641,8 @@ defmodule HalC2.Orchestration do
   # when nothing on the thread itself is left to stop, and ends its pull request watches
   # until its next run (`watches_stopped/3`). A cancelled task's stop of its child names
   # the runs that are the task's (`stopDelegatedBy`): only what those delegated stops
-  # (hal-c2#4022). Any other interrupt (an agent's
-  # `hal_c2_thread_interrupt`, a scheduled prompt's clean-up, a move) leaves them working.
+  # (hal-c2#4022). It alone gives up what delegated tasks still owe the thread. Any other
+  # interrupt (`Delegation` lists them) leaves them working, and their results still wake it.
   def dispatch(%{"type" => "run.interrupt", "threadId" => thread_id} = command) do
     with :ok <- interrupt_policy(thread_id, command["runId"]) do
       {limited?, retry_run, before_start, target, target_active?, only_watched?} =
@@ -669,13 +669,10 @@ defmodule HalC2.Orchestration do
           )
         end
 
-      # Stopping a turn also stops its delegated tasks from waking it later.
-      HalC2.Orchestration.Delegation.stop_wakes(thread_id, command["runId"],
-        stop: command["stopDelegated"] == true
-      )
-
-      if command["stopDelegated"] == true,
-        do: HalC2.Orchestration.Delegation.stop_delegated(thread_id, command["stopDelegatedBy"])
+      if command["stopDelegated"] == true do
+        HalC2.Orchestration.Delegation.stop_wakes(thread_id, command["runId"])
+        HalC2.Orchestration.Delegation.stop_delegated(thread_id, command["stopDelegatedBy"])
+      end
 
       active? =
         thread_id
@@ -740,7 +737,7 @@ defmodule HalC2.Orchestration do
   # ignore, and the run ends interrupted, "Force stopped by user". The next message
   # starts a fresh session. The kill comes before the end, so nothing queued can start
   # on the session being killed (upstream #31038). The user's alone: HAL-C2's agent
-  # tools never offer it.
+  # tools never offer it, so it is the user's Stop, whoever asked the run to stop before.
   def dispatch(
         %{"type" => "run.force-stop", "threadId" => thread_id, "runId" => run_id} = command
       ) do
@@ -749,7 +746,7 @@ defmodule HalC2.Orchestration do
     stop =
       command
       |> Map.take(["threadId", "runId"])
-      |> Map.merge(%{"type" => "run.interrupt", "forcedAt" => at})
+      |> Map.merge(%{"type" => "run.interrupt", "forcedAt" => at, "stopDelegated" => true})
 
     marked =
       HalC2.Streams.transact(thread_id, :thread, fn state ->
@@ -776,12 +773,15 @@ defmodule HalC2.Orchestration do
       kill_runtimes(thread_id)
       if plugin_runtime, do: kill_process(plugin_runtime)
       HalC2.Subprocess.kill_thread(thread_id, programs)
+      # Before the run ends: its end delivers what is still owed.
+      HalC2.Orchestration.Delegation.stop_wakes(thread_id, run_id)
+
       # Its runtime went with what it kept running from earlier turns: background
       # subagents and commands end with the run (`lost`), as a release ends them.
       :ok =
         HalC2.Orchestration.TurnWriter.abandon(thread_id, run_id, "interrupted", nil, lost: true)
 
-      HalC2.Orchestration.Delegation.stop_wakes(thread_id, run_id, stop: false)
+      HalC2.Orchestration.Delegation.stop_delegated(thread_id)
       HalC2.Orchestration.Delegation.child_stopped(thread_id)
       {:ok, %{"sequence" => sequence(thread_id)}}
     end
@@ -897,8 +897,9 @@ defmodule HalC2.Orchestration do
   # Which kinds of a link's news wake its thread (`HalC2.PullRequests.Wakes.events/0`);
   # nil is every kind, [] none; `drop` takes kinds out of what the link has, read in
   # this write, so two calls dropping different kinds both hold. News of a newly enabled kind already in the snapshot is
-  # heard without telling (`Wakes.resubscribe/2`); news of a kind already subscribed to
-  # stays to be told.
+  # heard without telling (`Wakes.resubscribe/3`); news of a kind already subscribed to
+  # stays to be told. `notifyPassing` wakes for checks that pass at all
+  # (`Wakes.passing?/1`), and goes with `drop` only when the checks do.
   def dispatch(%{"type" => "thread.pull-request-link.notify", "threadId" => thread_id} = command) do
     alias HalC2.PullRequests.Wakes
 
@@ -919,8 +920,13 @@ defmodule HalC2.Orchestration do
           true ->
             changed =
               if Map.has_key?(command, "drop"),
-                do: Wakes.resubscribe(link, Wakes.subscribed(link) -- (drop || Wakes.events())),
-                else: Wakes.resubscribe(link, notify)
+                do:
+                  Wakes.resubscribe(
+                    link,
+                    Wakes.subscribed(link) -- (drop || Wakes.events()),
+                    Wakes.passing?(link)
+                  ),
+                else: Wakes.resubscribe(link, notify, command["notifyPassing"] == true)
 
             fields =
               links
@@ -2078,8 +2084,16 @@ defmodule HalC2.Orchestration do
   stopped since (none of its runtimes is left) needs nothing; one that took another
   turn first stays marked for that turn's end. A turn that starts before this runs
   releases it itself (`leave_marked/2`).
+
+  An archived thread's session stops at its turn's end too, as archiving an idle one
+  stops it: nothing starts there until the user brings the thread back.
   """
-  def release_marked(thread_id), do: release_mark(thread_id, &release_session/2)
+  def release_marked(thread_id) do
+    if (HalC2.Streams.get(thread_id, "thread", thread_id) || %{})["archivedAt"],
+      do: release_session(thread_id, "Thread archived.")
+
+    release_mark(thread_id, &release_session/2)
+  end
 
   # The mark stays until its session stopped: taken off first, a turn starting while
   # the release ran would find no mark and go on in the old session.
@@ -2782,13 +2796,15 @@ defmodule HalC2.Orchestration do
   defp goal_refusal(_command, _driver), do: nil
 
   # Why a turn for `instance` cannot start, as the run's failure, or nil: the instance
-  # is turned off in settings, or a turn queued while its provider's plugin was there
-  # comes up after the plugin was turned off or removed (`:none` when it was the last
-  # one), and no other runtime stands in for it. `begin_turn_now/2` fails the run on
-  # it, and `new_run/5` leaves the provider thread alone for such a run.
+  # is turned off in settings, its configuration is invalid, or a turn queued while its
+  # provider's plugin was there comes up after the plugin was turned off or removed
+  # (`:none` when it was the last one), and no other runtime stands in for it.
+  # `begin_turn_now/2` fails the run on it, and `new_run/5` leaves the provider thread
+  # alone for such a run.
   defp provider_unavailable(project_id, instance) do
     cond do
       reason = HalC2.Settings.provider_off(project_id, instance) -> off(reason)
+      reason = HalC2.Settings.config_problem(instance) -> off("#{instance}: #{reason}")
       provider_gone?(instance) -> off(unavailable(instance))
       true -> nil
     end
@@ -4312,7 +4328,7 @@ defmodule HalC2.Orchestration do
             state,
             "run",
             run_id,
-            &Map.merge(&1, %{"status" => "interrupted", "completedAt" => at})
+            &Map.merge(&1, %{"status" => "interrupted", "completedAt" => at, "unsent" => true})
           )
 
         item =
@@ -5104,13 +5120,17 @@ defmodule HalC2.Orchestration do
   end
 
   def decide_dispatch(state, thread_id, command) do
+    began = System.os_time(:millisecond)
+
     case decide_message(state, thread_id, command) do
       {[], {:ok, :sent}} = sent ->
         sent
 
       {changes, {:ok, decided} = result} ->
         saved = if steered?(command, decided), do: steered_selection(state, thread_id, command)
-        {Enum.reject([woken(state, thread_id, command) | changes] ++ [saved], &is_nil/1), result}
+
+        {Enum.reject([woken(state, thread_id, command, began) | changes] ++ [saved], &is_nil/1),
+         result}
 
       refused ->
         refused
@@ -5264,7 +5284,7 @@ defmodule HalC2.Orchestration do
   # A message brings a settled or snoozed thread back to the active list: it is neither settled nor held active by hand any more.
   # A message wakes the thread. One from the user also drops a settle its agent asked
   # for during its turn (`requested_settle/5`): the user wants more work.
-  defp woken(state, thread_id, command) do
+  defp woken(state, thread_id, command, began) do
     thread = StreamState.get(state, "thread")[thread_id]
 
     unsettled =
@@ -5294,7 +5314,7 @@ defmodule HalC2.Orchestration do
     # until the user opens the thread (a /compact or /logout starts no conversation).
     watermark =
       if thread["lastVisitedAt"] == nil and maintenance(command) == nil,
-        do: %{"lastVisitedAt" => JS.iso(System.os_time(:millisecond) - 1)},
+        do: %{"lastVisitedAt" => JS.iso(began - 1)},
         else: %{}
 
     upsert(
@@ -5325,7 +5345,8 @@ defmodule HalC2.Orchestration do
 
   defp shell_version(_type), do: %{}
 
-  # A stop for a run that already ended (a client still showing it) holds nothing.
+  # A stop for a run that already ended (a client still showing it) holds nothing, and
+  # only the user's Stop holds a delegated result (hal-c2#3173).
   defp stop_request(state, command) do
     requested = interrupt_request(state, command)
     stopped = stop_target(state, command["runId"])
@@ -5333,7 +5354,13 @@ defmodule HalC2.Orchestration do
     held =
       if command["holdQueue"] != false and requested != [] and
            (stopped || %{})["status"] in @active_statuses,
-         do: for(run <- queued_runs(state), do: hold(state, run)),
+         do:
+           for(
+             run <- queued_runs(state),
+             command["stopDelegated"] == true or
+               not delegated_result?(StreamState.fetch(state, "message", run["userMessageId"])),
+             do: hold(state, run)
+           ),
          else: []
 
     Enum.reject(requested ++ held, &is_nil/1)
@@ -5449,18 +5476,20 @@ defmodule HalC2.Orchestration do
 
   # The active run is being stopped by a Stop that holds the queue (`stop_request/2`):
   # what the agent or the MC queues meanwhile waits in the hold with the rest
-  # (upstream #17885), rather than starting as the stopped turn ends.
-  defp stop_holding?(state, runs) do
+  # (upstream #17885), rather than starting as the stopped turn ends. A delegated result
+  # waits only for the user's Stop; a stop an earlier MC recorded does not say whose it is.
+  defp stop_holding?(state, runs, message) do
     items = StreamState.get(state, "turn-item")
 
     Enum.any?(runs, fn run ->
-      run["status"] in @active_statuses and
-        match?(
-          %{"holdQueue" => true},
-          items["turn-item:run:#{run["id"]}:signal:interrupt-request"]
-        )
+      request = items["turn-item:run:#{run["id"]}:signal:interrupt-request"]
+
+      run["status"] in @active_statuses and match?(%{"holdQueue" => true}, request) and
+        not (delegated_result?(message) and request["stopDelegated"] == false)
     end)
   end
+
+  defp delegated_result?(message), do: match?(%{"delegatedCompletion" => %{}}, message)
 
   @doc """
   Gives up the resume `thread_id` would have at its usage limit's reset, as stopping it
@@ -5537,7 +5566,9 @@ defmodule HalC2.Orchestration do
       run != nil and run["status"] != "queued" and
         (command["holdQueue"] != false or run["status"] in @active_statuses)
 
-    if stoppable? && StreamState.get(state, "turn-item")[item_id] == nil do
+    requested = stoppable? && StreamState.get(state, "turn-item")[item_id]
+
+    if stoppable? && requested == nil do
       at = Entities.now()
 
       ids = %{
@@ -5564,8 +5595,10 @@ defmodule HalC2.Orchestration do
               # An agent's stop (`hal_c2_thread_interrupt`, `task_cancel`, a page
               # agent's stop) names itself, so the outcome does not credit the user.
               "stoppedBy" => if(command["requestedBy"] == "agent", do: "agent", else: "user"),
-              # Whether the stop holds the queue (`stop_holding?/2`).
-              "holdQueue" => command["holdQueue"] != false
+              # Whether the stop holds the queue (`stop_holding?/3`), and whether it is
+              # the user's, which gives up delegated results.
+              "holdQueue" => command["holdQueue"] != false,
+              "stopDelegated" => command["stopDelegated"] == true
             }
             |> then(
               &if(command["forcedAt"], do: Map.put(&1, "forcedAt", command["forcedAt"]), else: &1)
@@ -5574,7 +5607,18 @@ defmodule HalC2.Orchestration do
         )
       ]
     else
-      []
+      # The user's Stop of a run something else already interrupted is still their Stop.
+      if requested && command["stopDelegated"] == true && requested["stopDelegated"] != true &&
+           run["status"] in @active_statuses,
+         do: [
+           upsert(state, "turn-item", item_id, fn request ->
+             Map.merge(request, %{
+               "stopDelegated" => true,
+               "holdQueue" => request["holdQueue"] == true or command["holdQueue"] != false
+             })
+           end)
+         ],
+         else: []
     end
   end
 
@@ -6341,7 +6385,7 @@ defmodule HalC2.Orchestration do
         |> new_link(command["url"], source, at)
         |> Map.merge(
           if(command["automatic"] == true,
-            do: Map.take(command, ~w(heard snapshot stack notify pushedAt)),
+            do: Map.take(command, ~w(heard snapshot stack notify notifyPassing pushedAt)),
             else: %{}
           )
         )
@@ -6412,7 +6456,9 @@ defmodule HalC2.Orchestration do
         |> Enum.map(fn link ->
           if link == existing,
             do:
-              link |> Map.put("source", "stack-dismissed") |> Map.drop(~w(heard notify pushedAt)),
+              link
+              |> Map.put("source", "stack-dismissed")
+              |> Map.drop(~w(heard notify notifyPassing pushedAt)),
             else: link
         end)
         |> then(&Map.put(pull_request_fields(thread, &1), "updatedAt", at))
@@ -8559,7 +8605,7 @@ defmodule HalC2.Orchestration do
         restart_of != nil -> false
         queued_by_user?(command) -> Enum.any?(queued, &(&1["queueHeld"] == true))
         sent_by_user?(command) -> false
-        true -> stop_holding?(state, runs)
+        true -> stop_holding?(state, runs, command)
       end
 
     run =

@@ -59,6 +59,7 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins.git_host/1" => @reads,
       "HalC2.Plugins.provider/1" => @reads,
       "HalC2.Plugins.providers/0" => @reads,
+      "HalC2.Plugins.unavailable/4" => @reads,
       "HalC2.Plugins.running?/2" => @reads,
       "HalC2.Plugins.starting?/0" => @reads,
       "HalC2.Plugins.installed/0" => @reads,
@@ -137,6 +138,8 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins handle_cast {:denied, _, _}" => @consent,
       "HalC2.Plugins handle_cast {:provider_account, _}" =>
         "hands provider.account to the running plugins' handlers, each in a task; starts and stops nothing",
+      "HalC2.Plugins handle_info {:hal_c2_providers_changed, _}" =>
+        "hands providers.changed to the running plugins' handlers, each in a task; starts and stops nothing",
       "HalC2.Plugins handle_cast {:provider_models, _}" =>
         "hands provider.models to the running plugins' handlers, each in a task; starts and stops nothing",
       "HalC2.Plugins handle_cast :sync_provider_routes" =>

@@ -86,7 +86,7 @@ defmodule HalC2.OpenShell.ServiceTest do
       Storage.service_state(log, "no-logind", true)
       assert {:error, "[linger-unavailable] " <> _} = Service.install(@state)
       refute File.exists?(Service.unit_path(:systemd))
-      assert Storage.service_calls(log) == []
+      assert ["loginctl enable-linger" <> _] = Storage.service_calls(log)
     end
 
     test "install writes the unit, enables and restarts it; uninstall takes it away", %{log: log} do
