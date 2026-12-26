@@ -7188,6 +7188,94 @@ defmodule HalC2.CodeReviewTest do
     end
   end
 
+  # #4046: the agent's sign-in on this machine does not reach a sandbox, so with no key
+  # there every queued review would fail alike.
+  describe "a review agent with no key a sandbox can use" do
+    setup context do
+      sandboxed = sandboxed!(context)
+      System.delete_env("OPENAI_API_KEY")
+      rules!(context, head: 1)
+      save_settings(%{"activation" => "automatic", "reviewTrustedOnThisMachine" => false})
+      refresh()
+      sandboxed
+    end
+
+    test "holds its queued reviews with one notice, and they start once it has a key" do
+      queue_copy("acme/api#2")
+      # Three failed runs in a row pause the queue; a hold counts none, however often
+      # the queue is looked at.
+      for _ <- 1..4, do: look_on()
+
+      assert %{"status" => "queued", "error" => nil} = review()
+      assert %{"status" => "queued"} = review("acme/api#2")
+      assert :sys.get_state(@server).failures == 0
+      snapshot = GenServer.call(@server, :snapshot)
+      assert snapshot["pausedUntil"] == nil
+      assert [_, _] = String.split(snapshot["problem"], "A review sandbox needs OPENAI_API_KEY")
+      refute_received {:openshell_request, "CreateSandbox", _}
+
+      drop("acme/api#2")
+      put_key()
+      await_review(&(&1["verdict"] == "approve"))
+      assert GenServer.call(@server, :snapshot)["problem"] == nil
+    end
+
+    test "says so at once to a review the user starts, and holds the others" do
+      queue_copy("acme/api#2")
+      assert %{"status" => "queued"} = review()
+      {:ok, _} = call("start", %{"repository" => "acme/api", "number" => 1})
+      settle()
+      assert %{"status" => "failed", "error" => error} = review()
+      assert error =~ "A review sandbox needs OPENAI_API_KEY for Codex"
+      assert %{"status" => "queued"} = review("acme/api#2")
+
+      {:ok, _} = call("retry", %{"key" => @key})
+      settle()
+      assert %{"status" => "failed", "error" => ^error} = review()
+      assert :sys.get_state(@server).failures == 0
+      refute_received {:openshell_request, "CreateSandbox", _}
+    end
+
+    test "gives its queued reviews to another review agent that has one" do
+      assert %{"status" => "queued"} = review()
+      save_settings(%{"provider" => "claudeAgent", "model" => "claude-haiku-4-5"})
+      assert_receive {:sandbox_exec, ["claude" | _], _}, Wait.ms()
+      await_review(&(&1["verdict"] == "approve"))
+      assert GenServer.call(@server, :snapshot)["problem"] == nil
+    end
+
+    test "still reviews on this machine what needs no sandbox" do
+      queue_copy("acme/api#2", %{"sandbox" => true})
+      save_settings(%{"activation" => "automatic", "reviewTrustedOnThisMachine" => true})
+      assert %{"status" => "running", "threadId" => thread_id} = review()
+      assert is_binary(thread_id)
+      assert %{"status" => "queued"} = review("acme/api#2")
+      assert GenServer.call(@server, :snapshot)["problem"] =~ "needs OPENAI_API_KEY"
+    end
+
+    # The server's state from the version before has no hold.
+    test "holds them after an update in place" do
+      :sys.replace_state(@server, &Map.delete(&1, :hold))
+      # Its next look asks for the key, holds and says so again.
+      for _ <- 1..2, do: look_on()
+      assert %{"status" => "queued", "error" => nil} = review()
+      assert GenServer.call(@server, :snapshot)["problem"] =~ "needs OPENAI_API_KEY"
+
+      put_key()
+      await_review(&(&1["verdict"] == "approve"))
+    end
+
+    test "holds them over a restart, and starts them when it has a key by then" do
+      restart_plugin()
+      settle()
+      assert %{"status" => "queued"} = review()
+      assert GenServer.call(@server, :snapshot)["problem"] =~ "needs OPENAI_API_KEY"
+
+      restart_plugin(&put_key/0)
+      await_review(&(&1["verdict"] == "approve"))
+    end
+  end
+
   # From the property: an untrusted pull request on an MC with no OpenShell kept the
   # checkout of its failed run until the next run of it.
   test "an untrusted pull request whose sandbox cannot open fails and keeps no checkout",
@@ -8343,6 +8431,44 @@ defmodule HalC2.CodeReviewTest do
     end
   end
 
+  # Another queued review like the one of @key, asked for after it. GitHub does not list
+  # it, so drop/1 it before a run of it would read it there.
+  defp queue_copy(key, fields \\ %{}) do
+    [_, number] = String.split(key, "#")
+    copy = %{"key" => key, "number" => String.to_integer(number), "status" => "queued"}
+
+    :sys.replace_state(@server, fn state ->
+      review = Map.merge(state.reviews[@key], copy)
+      put_in(state.reviews[key], Map.merge(review, fields))
+    end)
+  end
+
+  defp drop(key),
+    do: :sys.replace_state(@server, &%{&1 | reviews: Map.delete(&1.reviews, key)})
+
+  # Has the plugin's server look at its queue, as any change of its settings does.
+  defp look_on,
+    do: save_settings(%{"activation" => "automatic", "reviewTrustedOnThisMachine" => false})
+
+  # Gives Codex a key in its provider's environment, as Settings › Providers does.
+  defp put_key do
+    key = %{"name" => "OPENAI_API_KEY", "value" => "sk-test-openai", "sensitive" => true}
+    codex = %{"driver" => "codex", "enabled" => true, "environment" => [key]}
+
+    HalC2.Settings.update(
+      &Map.update(&1, "providerInstances", %{"codex" => codex}, fn instances ->
+        Map.put(instances, "codex", codex)
+      end)
+    )
+  end
+
+  # Ends the plugin's server, as an MC restart does, with `away` done before it is back.
+  defp restart_plugin(away \\ fn -> :ok end) do
+    {:ok, _} = HalC2.Plugins.handle("disable", %{"id" => @id})
+    away.()
+    {:ok, _} = HalC2.Plugins.handle("enable", %{"id" => @id, "acceptPermissions" => []})
+  end
+
   # An MC with OpenShell installed, whose pull request was opened by someone who is not
   # a member or collaborator (`start_untrusted/0`): the fake gateway, whose sandbox runs
   # `HalC2.Test.FakeSandbox` with the test's `:sandbox` tag.
@@ -8447,14 +8573,14 @@ defmodule HalC2.CodeReviewTest do
   defp discard, do: call("discard", %{"key" => @key, "threadId" => review()["threadId"]})
 
   # The review of @key as the Reviews page shows it when the user opens it.
-  defp review do
-    case call("review", %{"key" => @key}) do
+  defp review(key \\ @key) do
+    case call("review", %{"key" => key}) do
       # `report` and `trust` are the server's, so the call leaves them out; they are
       # read where the server keeps them.
       {:ok, review} ->
         Map.merge(
           review,
-          Map.take(:sys.get_state(@server, Wait.ms()).reviews[@key], ~w(report trust))
+          Map.take(:sys.get_state(@server, Wait.ms()).reviews[key], ~w(report trust))
         )
 
       {:error, _} ->

@@ -1002,6 +1002,23 @@ Feature: Agent code review
       When the user starts a review of #12
       Then the review of #12 is failed saying "on CLIProxyAPI through the CLIProxyAPI plugin's provider."
 
+    # What the review agent lacks is no one pull request's failure: the queue waits for
+    # it instead of failing each review in turn (#4046).
+    @mc
+    Scenario: Reviews wait in the queue while the review agent has no key for a sandbox, and start once it has one
+      Given pull requests are trusted and OpenShell is installed
+      And "code-review" keeps its default of sandboxing every review
+      And "code-review" reviews with Codex, which has no API key
+      And "code-review" watches "acme/api" automatically
+      When the pull request #12 is opened on "acme/api"
+      Then the review of #12 waits in the queue, and "code-review" says once that Codex needs OPENAI_API_KEY for a sandbox
+      When the user starts a review of #13
+      Then the review of #13 is failed saying "Set OPENAI_API_KEY in this provider's environment in Settings › Providers, or review on Codex via CLIProxyAPI, which the CLIProxyAPI plugin adds."
+      And the review of #12 waits in the queue, and "code-review" says once that Codex needs OPENAI_API_KEY for a sandbox
+      When the user sets OPENAI_API_KEY in Codex's environment
+      Then its agent runs in a sandbox, in a checkout of the head of #12, with no credential in its environment
+      And "code-review" no longer says reviews are paused
+
     # A subscription sign-in stays on this machine, and the CLIProxyAPI plugin's Claude
     # reaches a sandbox without the API's key, so the refusal names it.
     @mc @plugin-cliproxyapi

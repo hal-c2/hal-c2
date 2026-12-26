@@ -137,6 +137,8 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins handle_cast {:denied, _, _}" => @consent,
       "HalC2.Plugins handle_cast {:provider_account, _}" =>
         "hands provider.account to the running plugins' handlers, each in a task; starts and stops nothing",
+      "HalC2.Plugins handle_info {:hal_c2_providers_changed, _}" =>
+        "hands providers.changed to the running plugins' handlers, each in a task; starts and stops nothing",
       "HalC2.Plugins handle_cast {:provider_models, _}" =>
         "hands provider.models to the running plugins' handlers, each in a task; starts and stops nothing",
       "HalC2.Plugins handle_cast :sync_provider_routes" =>

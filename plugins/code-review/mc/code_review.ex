@@ -460,6 +460,10 @@ defmodule HalC2Plugins.CodeReview do
       when is_binary(instance),
       do: GenServer.cast(__MODULE__, {:account_changed, instance})
 
+  # The review agent may have a key a sandbox can use now (`hold/2`).
+  def handle_event(%{"type" => "providers.changed"}, _context),
+    do: GenServer.cast(__MODULE__, :providers_changed)
+
   def handle_event(_event, _context), do: :ok
 
   @impl HalC2.Plugins.Extension
@@ -678,6 +682,8 @@ defmodule HalC2Plugins.CodeReview do
       paused_until: loaded.paused_until,
       paused_reason: loaded.paused_reason,
       failures: 0,
+      # Why sandboxed reviews wait for a key, and the check of it under way (`hold/2`).
+      hold: nil,
       poll_backoff: 1,
       poll_until: nil,
       claimed_at: %{},
@@ -1037,7 +1043,7 @@ defmodule HalC2Plugins.CodeReview do
         else: state
 
     state = if listed?(settings) != listed?(old), do: list_threads(state), else: state
-    {:reply, :ok, state |> pump() |> changed()}
+    {:reply, :ok, state |> recheck() |> pump() |> changed()}
   end
 
   def handle_call(:snapshot, _from, state), do: {:reply, snapshot(state), state}
@@ -1062,7 +1068,7 @@ defmodule HalC2Plugins.CodeReview do
     was = {state.poll_backoff, state.poll_until}
     state = state |> unpause() |> apply_look(found)
     state = if {state.poll_backoff, state.poll_until} != was, do: rearm(state), else: state
-    {:reply, :ok, state |> resume() |> pump() |> republish() |> changed()}
+    {:reply, :ok, state |> resume() |> recheck() |> pump() |> republish() |> changed()}
   end
 
   def handle_call({:start, key, trigger}, _from, state) when is_binary(key) do
@@ -1302,6 +1308,9 @@ defmodule HalC2Plugins.CodeReview do
 
       paused?(state) ->
         {:reply, {:error, "Reviews are paused on this machine."}, state}
+
+      held?(state, pr) ->
+        {:reply, {:error, state.hold.why}, state}
 
       # A run under way chose its sandbox when it started, from the review as it was
       # then: the mark above reaches only later runs. One not known to run sandboxed
@@ -1976,6 +1985,29 @@ defmodule HalC2Plugins.CodeReview do
       else: {:noreply, state}
   end
 
+  def handle_cast(:providers_changed, state), do: {:noreply, recheck(state)}
+
+  # What `recheck/1` found: with a way to the model the held reviews start. Without
+  # one, those the user asked for fail with the reason, and the others wait on. While
+  # the queue is paused, all of them wait for the pause to end.
+  def handle_cast({:rechecked, ref, why}, %{hold: %{ref: ref}} = state) when is_binary(why) do
+    state = %{state | hold: %{why: why, ref: nil}}
+    failed = %{"status" => "failed", "error" => why, "finishedAt" => now()}
+
+    asked =
+      for {_, %{"status" => "queued"} = review} <- state.reviews,
+          not paused?(state) and asked?(review) and held?(state, review),
+          do: review
+
+    {:noreply, asked |> Enum.reduce(state, &put(&2, Map.merge(&1, failed))) |> changed()}
+  end
+
+  def handle_cast({:rechecked, ref, nil}, %{hold: %{ref: ref}} = state),
+    do: {:noreply, %{state | hold: nil} |> pump() |> changed()}
+
+  # A later check answers instead.
+  def handle_cast({:rechecked, _ref, _why}, state), do: {:noreply, state}
+
   def handle_cast({:turn_finished, thread_id, status, failure}, state) do
     case by_thread(state, thread_id) do
       %{"status" => "running"} = review ->
@@ -2044,7 +2076,8 @@ defmodule HalC2Plugins.CodeReview do
   # `{:lost, tag}`: its sandbox was made and then lost, so the review is run again in a
   # new one, counted with the retries of a dropped connection (`@turn_retries`), and
   # past them fails as `tag` says. `{:lost, :stalled}`: this server held its start up
-  # until its call ran out, so it is run again under the same count.
+  # until its call ran out, so it is run again under the same count. `:keyless`: the
+  # review agent has no key a sandbox can use, so its sandboxed reviews wait (`hold/2`).
   def handle_cast({:start_failed, key, thread_id, message, approval}, state),
     do: {:noreply, start_failed(state, key, thread_id, message, approval)}
 
@@ -2076,7 +2109,21 @@ defmodule HalC2Plugins.CodeReview do
   end
 
   # The run `thread_id` of the review at `key` did not start: the review is failed,
-  # so it can be tried again and its place among the `concurrency` runs frees.
+  # so it can be tried again and its place among the `concurrency` runs frees. For want
+  # of a key it did nothing yet, so it is no failure, counts toward no limit and keeps
+  # its place in the queue.
+  defp start_failed(state, key, thread_id, message, :keyless) do
+    case state.reviews[key] do
+      %{"threadId" => ^thread_id, "status" => "running"} = review ->
+        state = state |> uncount(thread_id) |> requeue(review)
+        state = put(state, Map.put(state.reviews[key], "queuedAt", review["queuedAt"]))
+        state |> hold(message) |> pump() |> changed()
+
+      _ ->
+        state
+    end
+  end
+
   defp start_failed(state, key, thread_id, message, {:lost, tag}) do
     case state.reviews[key] do
       %{"threadId" => ^thread_id, "status" => "running"} = review ->
@@ -2271,7 +2318,7 @@ defmodule HalC2Plugins.CodeReview do
     was = {state.poll_backoff, state.poll_until}
     state = apply_look(state, found)
     state = if {state.poll_backoff, state.poll_until} != was, do: rearm(state), else: state
-    {:noreply, state |> resume() |> pump() |> republish() |> changed()}
+    {:noreply, state |> resume() |> recheck() |> pump() |> republish() |> changed()}
   end
 
   # A wake is named for the pause it was armed under; one left over from a pause
@@ -3352,6 +3399,38 @@ defmodule HalC2Plugins.CodeReview do
       else: state
   end
 
+  # Without a key a sandbox can use, or a proxy it can reach, every sandboxed review
+  # fails alike, for `why`: they wait in the queue instead, told apart from a pause as
+  # no time ends it. Asked again at once, as the key may have come since the run asked.
+  defp hold(state, why), do: state |> Map.put(:hold, %{why: why, ref: nil}) |> recheck()
+
+  # Asks again whether the held reviews can start, off the server, which the settings
+  # it reads may wait on. Only the last ask's answer counts (`{:rechecked, ...}`).
+  defp recheck(%{hold: %{} = hold, settings: settings} = state) do
+    ref = make_ref()
+    spawn_link(fn -> GenServer.cast(__MODULE__, {:rechecked, ref, refusal(settings)}) end)
+    %{state | hold: %{hold | ref: ref}}
+  end
+
+  # A state from before an update in place has no `hold`.
+  defp recheck(state), do: state
+
+  defp refusal(settings), do: Host.sandbox_refusal(@id, settings["provider"])
+
+  # Whether `review` would run on a key of the review agent's that a sandbox can use.
+  # The built-in tiers go through CLIProxyAPI, and a machine without it cannot open
+  # their sandboxes (`Host.sandboxes_ready?/2`).
+  defp keyed?(settings, review),
+    do: sandboxed?(settings, review) and sandbox_tier(settings, review) == "openshell"
+
+  # One offered to the other machines (`reoffer/1`) needs no key here.
+  defp held?(%{hold: %{}} = state, review),
+    do: not is_map(review["reoffer"]) and keyed?(state.settings, review)
+
+  defp held?(_state, _review), do: false
+
+  defp asked?(review), do: review["trigger"] in ~w(user retry)
+
   defp pause(state, failure, reason \\ nil) do
     until = reset_at(failure["resetAt"]) || minutes_from_now(state.settings["pollMinutes"])
     arm_resume(%{paused_until: until})
@@ -3511,7 +3590,8 @@ defmodule HalC2Plugins.CodeReview do
 
   # Starts queued reviews while fewer than `concurrency` run: those the user asked to
   # start now first, in the order asked, then the rest oldest first. The run keeps the
-  # agent and model it starts with (`selection/1`).
+  # agent and model it starts with (`selection/1`). Held reviews (`hold/2`) wait; one the
+  # user asked for has the hold checked again, which starts it or says why it cannot.
   defp pump(state) do
     if paused?(state) do
       state
@@ -3522,10 +3602,11 @@ defmodule HalC2Plugins.CodeReview do
 
   defp pump_queued(state) do
     running = Enum.count(state.reviews, fn {_, r} -> r["status"] == "running" end)
+    queued = for {_, %{"status" => "queued"} = review} <- state.reviews, do: review
+    {held, ready} = Enum.split_with(queued, &held?(state, &1))
+    state = if Enum.any?(held, &asked?/1), do: recheck(state), else: state
 
-    state.reviews
-    |> Map.values()
-    |> Enum.filter(&(&1["status"] == "queued"))
+    ready
     |> Enum.sort_by(&{&1["askedAt"] == nil, &1["askedAt"], &1["queuedAt"]})
     |> Enum.take(max(trunc(state.settings["concurrency"]) - running, 0))
     |> Enum.reduce(state, fn review, state ->
@@ -3653,6 +3734,9 @@ defmodule HalC2Plugins.CodeReview do
           # its sandbox would only fail again.
           is_map(reoffer) and not Host.sandboxes_ready?(@id, sandbox_tier(settings, review)) ->
             server({:unoffered, key, thread_id})
+
+          why = keyed?(settings, review) && refusal(settings) ->
+            GenServer.cast(__MODULE__, {:start_failed, key, thread_id, why, :keyless})
 
           budget(review) == :ok ->
             launch(review, settings)
@@ -4257,8 +4341,18 @@ defmodule HalC2Plugins.CodeReview do
         case error do
           {:error, why} ->
             tag = if Host.sandboxes_ready?(@id, tier), do: :approved, else: :unboxed
-            tag = if match?(%{"lost" => true}, why), do: {:lost, tag}, else: tag
-            {:error, {:sandbox, why, tag}}
+
+            cond do
+              match?(%{"lost" => true}, why) ->
+                {:error, {:sandbox, why, {:lost, tag}}}
+
+              # Its key went as the checkout was made.
+              no_key = tier == "openshell" && refusal(settings) ->
+                {:error, {:sandbox, no_key, :keyless}}
+
+              true ->
+                {:error, {:sandbox, why, tag}}
+            end
 
           _ ->
             error
@@ -5841,7 +5935,10 @@ defmodule HalC2Plugins.CodeReview do
 
   defp claim_rows(state) do
     paused? = paused?(state)
-    for {key, review} <- state.reviews, row = claim_row(review, paused?), do: {key, row}
+
+    for {key, review} <- state.reviews,
+        row = claim_row(review, paused? or held?(state, review)),
+        do: {key, row}
   end
 
   # Whether the claims changed.
@@ -5869,7 +5966,7 @@ defmodule HalC2Plugins.CodeReview do
   # A started review claims the commit it checked out, whatever became of it; one
   # queued or not yet started holds the head it would review, which another
   # machine's look leaves to it but another machine's run does not. Paused at the
-  # agent's usage limit, what waits in the queue is left to others. A commit
+  # agent's usage limit, or held for a key, what waits in the queue is left to others. A commit
   # reviewed before the review was queued again stays claimed, as `held`, even
   # once a push back queues the review at that commit again.
   defp claim_row(review, paused?) do
@@ -5953,6 +6050,12 @@ defmodule HalC2Plugins.CodeReview do
     if held_back?(review), do: review, else: Map.put(review, "limited", nil)
   end
 
+  # Said while a review waits for it.
+  defp held_for(state) do
+    if Enum.any?(state.reviews, fn {_, r} -> r["status"] == "queued" and held?(state, r) end),
+      do: state.hold.why
+  end
+
   defp snapshot(state) do
     %{
       "reviews" =>
@@ -5965,7 +6068,7 @@ defmodule HalC2Plugins.CodeReview do
         |> Enum.map(&(&1 |> shown(state) |> Map.drop(@details))),
       "problem" =>
         case Enum.reject(
-               [state.problem, paused?(state) && state.paused_reason],
+               [state.problem, paused?(state) && state.paused_reason, held_for(state)],
                &(&1 in [nil, false])
              ) do
           [] -> nil

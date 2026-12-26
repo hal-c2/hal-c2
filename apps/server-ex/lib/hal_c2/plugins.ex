@@ -1981,8 +1981,16 @@ defmodule HalC2.Plugins do
   @impl true
   # The host's own writes and `plugins` records a client's save filtered
   # (`HalC2.Plugins.Host.seal_records/3`) reach the plugins here.
-  def handle_info({:hal_c2_settings, _mc, _settings}, state),
-    do: {:noreply, state |> reconcile() |> push()}
+  def handle_info({:hal_c2_settings, _mc, _settings}, state) do
+    state = reconcile(state)
+    tell_extensions(state, "threads:create", %{"type" => "providers.changed"})
+    {:noreply, push(state)}
+  end
+
+  def handle_info({:hal_c2_providers_changed, _mc}, state) do
+    tell_extensions(state, "threads:create", %{"type" => "providers.changed"})
+    {:noreply, state}
+  end
 
   def handle_info({ref, built}, %{compiling: %{ref: ref}} = state) do
     Process.demonitor(ref, [:flush])

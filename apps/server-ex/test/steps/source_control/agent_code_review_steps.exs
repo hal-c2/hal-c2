@@ -1938,6 +1938,41 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     |> Map.put(:proxy, %{port: context.fake.port, key: client_key})
   end
 
+  step "{string} reviews with Codex, which has no API key", %{args: [@id]} = context do
+    World.put_os_env("OPENAI_API_KEY", nil)
+    save(context, %{"provider" => World.instance("Codex")})
+  end
+
+  # Told apart from the pause, which says when it ends.
+  step "the review of \#{int} waits in the queue, and {string} says once that Codex needs OPENAI_API_KEY for a sandbox",
+       %{args: [number, @id]} = context do
+    said = "A review sandbox needs OPENAI_API_KEY for Codex"
+
+    context =
+      await_reviews!(context, fn value ->
+        (value["problem"] || "") =~ said and review(value, number)["status"] == "queued"
+      end)
+
+    assert [_, _] = String.split(context.reviews_last["problem"], said)
+    assert context.reviews_last["pausedUntil"] == nil
+    assert %{"error" => nil} = review(context.reviews_last, number)
+    context
+  end
+
+  step "the user sets OPENAI_API_KEY in Codex's environment", context do
+    codex = %{
+      "driver" => "codex",
+      "enabled" => true,
+      "environment" => [
+        %{"name" => "OPENAI_API_KEY", "value" => "sk-test-openai", "sensitive" => true}
+      ]
+    }
+
+    World.update_settings(context, %{
+      "providerInstances" => %{World.instance("Codex") => codex}
+    })
+  end
+
   step "{string} reviews with a Codex of its own whose base URL is {string}",
        %{args: [@id, base]} = context do
     instance = %{
@@ -4329,22 +4364,28 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
            else: (_ -> nil)
     end
 
-    if review = found.(context.reviews_last) do
-      {review, context}
+    context = await_reviews!(context, found)
+    {found.(context.reviews_last), context}
+  end
+
+  # The context once `fun` holds for the whole value of the `reviews` topic, kept as
+  # `reviews_last`.
+  defp await_reviews!(context, fun) do
+    context = if context.clients["reviews"], do: context, else: watch(context)
+
+    if context.reviews_last && fun.(context.reviews_last) do
+      context
     else
       sub = context.reviews_sub
 
       {frame, client} =
         Mc.await(
           World.client(context, "reviews"),
-          &(&1["t"] == "plugin" and &1["id"] == sub and found.(&1["value"])),
+          &(&1["t"] == "plugin" and &1["id"] == sub and fun.(&1["value"])),
           10_000
         )
 
-      context =
-        context |> World.put_client("reviews", client) |> Map.put(:reviews_last, frame["value"])
-
-      {found.(frame["value"]), context}
+      context |> World.put_client("reviews", client) |> Map.put(:reviews_last, frame["value"])
     end
   end
 

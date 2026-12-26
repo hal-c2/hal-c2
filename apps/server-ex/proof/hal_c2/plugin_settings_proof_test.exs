@@ -31,6 +31,8 @@ defmodule HalC2.PluginSettingsProofTest do
     abstracts: %{
       "HalC2.Plugins handle_info {:hal_c2_settings, _, _}" =>
         "the settings document edited by hand: lists the plugin at the revision it has, a listing like any other; the model's values come from saves only",
+      "HalC2.Plugins handle_info {:hal_c2_providers_changed, _}" =>
+        "tells the plugins that start agents that the providers changed; no plugin's settings go through it",
       "HalC2.Plugins handle_call {:set_enabled, _, _, _}" => @lifecycle,
       "HalC2.Plugins handle_call {:restart, _}" => @lifecycle,
       "HalC2.Plugins handle_call :rescan" => @lifecycle,

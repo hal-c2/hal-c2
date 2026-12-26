@@ -134,6 +134,11 @@ running on the old agent hits after the switch only puts that review back in
 the queue. **Review now** on a queued review starts it next, ahead of the rest
 of the queue, and ends a pause as well. Other queued reviews start oldest first.
 
+Reviews in an OpenShell sandbox wait in the queue too while their agent has no API
+key, or no CLIProxyAPI, the sandbox can use. The Reviews page says once what to set,
+and they start by themselves when you set it or pick another agent. A review you start
+yourself meanwhile fails and says the same.
+
 A review whose agent loses its connection to the provider, or gets a server
 error or a timeout from it, runs again on its own, up to three times; after that
 it fails with the provider's last error, and **Retry** or a new push starts the
@@ -172,9 +177,9 @@ plugin, so it cannot review in a sandbox. OpenShell needs
 and its agent must be Claude or Codex with an API key, or **Claude via CLIProxyAPI**
 or **Codex via CLIProxyAPI** from that plugin. An agent the chosen sandbox cannot run,
 or an MC that cannot make that sandbox, fails the review and says what to set up. A review never falls back to running on your machine. A sign-in
-to Claude or Codex on this machine does not reach the sandbox, so an agent signed in
-without an API key fails its reviews too: **Settings › Code review** says so when you
-pick it, and names the CLIProxyAPI plugin's provider to pick instead.
+to Claude or Codex on this machine does not reach the sandbox, so the reviews of an
+agent signed in without an API key wait until it has one: **Settings › Code review**
+says so when you pick it, and names the CLIProxyAPI plugin's provider to pick instead.
 
 **Review trusted pull requests on this machine** opts out for the pull requests
 HAL-C2 trusts: those opened by a member or collaborator of the repository, or by one
