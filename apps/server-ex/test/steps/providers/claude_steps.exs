@@ -559,11 +559,13 @@ defmodule HalC2.Steps.Providers.Claude do
   end
 
   step "the user sends it a message", context do
-    context
-    |> World.launch_on(@thread, "claudeAgent", "report your usage", %{
-      "modelSelection" => context.saved_selection
-    })
-    |> tap(&World.await_runs(&1, @thread, ["completed"]))
+    context =
+      World.launch_on(context, @thread, "claudeAgent", "report your usage", %{
+        "modelSelection" => context.saved_selection
+      })
+
+    World.await_runs(context, @thread, ["completed"])
+    if context[:fakes], do: Map.put(context, :argv, last_argv(context)), else: context
   end
 
   step "Claude is started as {string} and the context meter is out of 1,000,000 tokens",

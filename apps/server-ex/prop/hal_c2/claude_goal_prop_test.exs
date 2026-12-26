@@ -106,16 +106,21 @@ defmodule HalC2.ClaudeGoalPropTest do
 
     :ok = HalC2.Streams.subscribe(@tid, self(), nil)
 
+    Process.put(:work, work)
+    create_thread(@tid)
+  end
+
+  defp create_thread(id) do
     {:ok, _} =
       Orchestration.dispatch(%{
         "type" => "thread.create",
-        "threadId" => @tid,
+        "threadId" => id,
         "projectId" => "project-1",
         "title" => "Claude",
         "modelSelection" => %{"instanceId" => "claudeAgent", "model" => "claude-opus-4-6"},
         "runtimeMode" => "full-access",
         "interactionMode" => "default",
-        "worktreePath" => work
+        "worktreePath" => Process.get(:work)
       })
 
     :ok
@@ -335,6 +340,14 @@ defmodule HalC2.ClaudeGoalPropTest do
     send_message(n, "/goal " <> objective)
     await(fn -> goal_now() == [objective, "active", 0] end)
     run = Enum.max_by(StreamState.list(current(), "run"), & &1["ordinal"])
+
+    create_thread("child-#{n}")
+    lineage = %{"relationshipToParent" => "subagent", "parentThreadId" => @tid}
+
+    {:ok, _} =
+      HalC2.Streams.commit("child-#{n}", :thread, [
+        {"thread", "child-#{n}", %{"s" => %{"lineage" => lineage}}}
+      ])
 
     commit_task("task-#{n}", %{
       "id" => "task-#{n}",

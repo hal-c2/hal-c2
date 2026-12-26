@@ -111,9 +111,16 @@ defmodule HalC2.Steps.Providers.ClaudeOptions do
       World.launch_on(context, @thread, "claudeAgent", "hello", %{"modelSelection" => selection})
 
     World.await_runs(context, @thread, ["completed"])
-    argv = List.last(World.claude_starts(context))
+    argv = List.last(starts(context))
     assert Enum.any?(Enum.chunk_every(argv, 2, 1), &match?(["--model", _], &1))
     Map.merge(context, %{argv: argv, model: selection["model"]})
+  end
+
+  # The arguments of each start of a turn's Claude, oldest first, without the MC's checks.
+  defp starts(context) do
+    for %{"argv" => argv} <- World.provider_log(context, "claude"),
+        "--include-partial-messages" in argv,
+        do: argv
   end
 
   # --- a selection saved before Ultracode was a switch (upstream #27034) ------------------
@@ -159,11 +166,12 @@ defmodule HalC2.Steps.Providers.ClaudeOptions do
     context =
       context
       |> World.fake_providers()
+      |> World.providers()
       |> World.launch_on(@thread, "claudeAgent", "hello")
 
     World.await_runs(context, @thread, ["completed"])
     assert Enum.any?(World.provider_log(context, "claude"), &mcp_servers?/1)
-    argv = List.last(World.claude_starts(context))
+    argv = List.last(starts(context))
     refute "--resume" in argv
     assert waits(context) == [nil]
     release(context)
@@ -215,7 +223,7 @@ defmodule HalC2.Steps.Providers.ClaudeOptions do
   defp resume(context, turns) do
     context = World.post_message(context, @thread, "and now?")
     World.await_runs(context, @thread, List.duplicate("completed", turns))
-    argv = List.last(World.claude_starts(context))
+    argv = List.last(starts(context))
     assert "--resume" in argv
     context
   end
@@ -223,7 +231,7 @@ defmodule HalC2.Steps.Providers.ClaudeOptions do
   # `MCP_CONNECTION_NONBLOCKING` as each start of a turn's Claude had it.
   defp waits(context) do
     for %{"argv" => argv, "env" => env} <- World.provider_log(context, "claude"),
-        "mcp__hal-c2" in argv,
+        "--include-partial-messages" in argv,
         do: env[@nonblocking]
   end
 

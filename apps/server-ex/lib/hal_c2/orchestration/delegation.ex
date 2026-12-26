@@ -2626,7 +2626,7 @@ defmodule HalC2.Orchestration.Delegation do
             "threadId" => thread_id,
             "messageId" => "message:goal-resume:#{run_id}",
             "text" =>
-              "The delegated task this thread's goal waited for ended without a result. Go on with the goal without it.",
+              "The delegated task this thread's goal was held for ended without a result. Go on with the goal without it.",
             "attachments" => [],
             "createdBy" => "system",
             "creationSource" => "server",

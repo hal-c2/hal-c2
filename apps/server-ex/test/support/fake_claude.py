@@ -1320,7 +1320,7 @@ for line in sys.stdin:
             {"question": "", "header": "", "multiSelect": False, "options": []}]}}})
         continue
     # "task" in a delegated result's taskId is not a request to ask.
-    if "ask" in text.split("\nTask:\n")[-1] and not text.startswith("<delegated_task_result"):
+    if "ask" in text.split("\nTask:\n")[-1] and not text.startswith(("<delegated_task_result", "The delegated task this thread's goal")):
         send({"type": "control_request", "request_id": "perm-1", "request": {"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": {"questions": [
             {"question": "Which color?", "header": "Color", "multiSelect": False,
              "options": [{"label": "Red", "description": "Warm"}, {"label": "Blue", "description": ""}]}]}}})

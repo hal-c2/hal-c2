@@ -81,7 +81,7 @@ defmodule HalC2.Steps.Providers.ClaudeWaits do
   step "an empty turn that nothing follows still completes the run", context do
     context = World.post_message(context, @thread, "background commands: lint")
     World.await_runs(context, @thread, ["completed", "completed", "completed"])
-    context = World.post_message(context, @thread, "wait for me")
+    context = World.post_message(context, @thread, "start and wait")
     World.await_claude(context, @thread, &World.prompt_started?/1)
     says(context, [activity("running"), text("Done here"), notice("lint", 2)])
     says(context, [Map.put(empty_turn(), "user_message_uuids", [prompt(context)])])
@@ -173,12 +173,14 @@ defmodule HalC2.Steps.Providers.ClaudeWaits do
 
   @objective "ship it with a delegated task"
 
-  # The task's agent, a Codex one, runs until it is told what to say ("wait for it").
+  # The task's agent, a Codex one, runs until it is told what to say ("wait for it"). HAL-C2's
+  # own tools are there from the start: Claude is started anew for a server it gains.
   step "a Claude thread has an active goal and a delegated task that will wake the thread when it finishes",
        context do
     context =
       context
       |> World.fake_providers()
+      |> World.providers()
       |> World.launch_on(@thread, "claudeAgent", "/goal " <> @objective)
 
     World.await_value(context, @thread, fn _ -> match?(%{"status" => "active"}, goal(context)) end)
@@ -224,7 +226,7 @@ defmodule HalC2.Steps.Providers.ClaudeWaits do
 
   # --- helpers ------------------------------------------------------------------------
 
-  defp delegate(context, caller, task, input \\ %{}, instance \\ "claudeAgent") do
+  defp delegate(context, caller, task, input, instance \\ "claudeAgent") do
     assert {:ok, %{"taskId" => task_id}} =
              World.mcp_tool(
                context,
