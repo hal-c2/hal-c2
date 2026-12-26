@@ -50,7 +50,7 @@ defmodule HalC2.Steps.Providers.ProviderInstancesRegistry do
 
     File.write!(path, """
     #!/bin/sh
-    if [ "$1" = "--version" ]; then echo "codex-cli #{version}"; exit 0; fi
+    if [ "$1" = "--version" ]; then echo #{sh("codex-cli #{version}")}; exit 0; fi
     echo #{sh(name)} >> #{sh(ran_log(context))}
     exec #{sh(context.fakes.codex)} "$@"
     """)
@@ -405,7 +405,7 @@ defmodule HalC2.Steps.Providers.ProviderInstancesRegistry do
     })
 
     ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase(:hal_c2_instances_startup_hold) end)
-    :persistent_term.put(:hal_c2_instances_startup_hold, self())
+    HalC2.PersistentTerm.put(:hal_c2_instances_startup_hold, self())
 
     for child <- [HalC2.Plugins, HalC2.Settings] do
       :ok = ExUnit.Callbacks.stop_supervised(child)
@@ -543,7 +543,7 @@ defmodule HalC2.Steps.Providers.ProviderInstancesRegistry do
     context = context |> running() |> Fixtures.install("acme", held_provider())
     HalC2.Plugins.handle("enable", %{"id" => "acme", "acceptPermissions" => []})
     ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase(:hal_c2_instances_startup_hold) end)
-    :persistent_term.put(:hal_c2_instances_turns, self())
+    HalC2.PersistentTerm.put(:hal_c2_instances_turns, self())
     ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase(:hal_c2_instances_turns) end)
 
     save = &World.call!(&1, "plugins.saveSettings", %{"id" => "acme", "settings" => &2})
@@ -551,7 +551,7 @@ defmodule HalC2.Steps.Providers.ProviderInstancesRegistry do
     context = World.run_turns(context, "On Acme", "acme", ["hello"])
     assert_received {:acme_turn, "old"}
 
-    :persistent_term.put(:hal_c2_instances_startup_hold, self())
+    HalC2.PersistentTerm.put(:hal_c2_instances_startup_hold, self())
 
     # Answered once the plugin runs again, so it is not waited on here.
     saving =

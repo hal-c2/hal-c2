@@ -57,6 +57,11 @@ defmodule HalC2.SettingsPropTest do
   a choice, whether the MC is killed on the way, a save is refused or the store cannot be
   read; settings kept per project become overrides where there are none. A streaming mode
   this version retired reads as its nearest wherever it comes from.
+  Provider instances are saved, broken by hand, repaired and removed while others are
+  used: the MC names what is wrong with the broken one alone and never its value
+  (`Settings.config_problem/2`), a client's save that breaks one is refused, one that
+  leaves a broken one as it was is not, and an instance of a driver this version does not
+  know is kept as written.
   """
 
   defmodule Client do
@@ -111,6 +116,11 @@ defmodule HalC2.SettingsPropTest do
   # (the runtime reads "0300000" as 300000), and a change to one it refuses.
   @legacy_provider %{"providers" => %{"claudeAgent" => %{"autoCompactWindow" => "0300000"}}}
   @changed_provider %{"autoCompactWindow" => "0400000"}
+  # Claude's own instance, which `providers.claudeAgent` is under, another of Claude's, and
+  # one whose driver this version does not know.
+  @instances %{"claudeAgent" => "claudeAgent", "claude_work" => "claudeAgent", "acme" => "acme"}
+  @windows ["300000", "", "0300000", "0400000"]
+  @bad_windows ["0300000", "0400000"]
   # Overrides of two projects: every client knows the first, and each client some more.
   @first_override "newWorktreesStartFromOrigin"
   @overrides ~w(defaultAutoPull threadTitleInstructions providerInstances)
@@ -402,6 +412,10 @@ defmodule HalC2.SettingsPropTest do
              {:call, __MODULE__, :carry_over, [oneof([:done, :killed, :unwritable, :no_store])]}},
             {2, {:call, __MODULE__, :put_on_read, [doc()]}},
             {5, {:call, __MODULE__, :put_snooze_options, [snooze_options()]}},
+            {5, {:call, __MODULE__, :save_instance, [instance_id(), instance_config()]}},
+            {3, {:call, __MODULE__, :break_instance, [instance_id(), instance_config()]}},
+            {2, {:call, __MODULE__, :remove_instance, [instance_id()]}},
+            {4, {:call, __MODULE__, :problems, []}},
             {1, {:call, __MODULE__, :put_provider_changed, []}},
             {2, {:call, __MODULE__, :saved, []}},
             {1, {:call, __MODULE__, :link_settings, [oneof([:direct, :climbing])]}},
@@ -437,7 +451,10 @@ defmodule HalC2.SettingsPropTest do
             {3, {:call, __MODULE__, :rules, []}},
             {3, {:call, __MODULE__, :connect, []}},
             {3, {:call, __MODULE__, :settle, []}}
-          ] ++ after_hand_edit(state) ++ after_settings_edit(state) ++ after_host_save(state)
+          ] ++
+            after_hand_edit(state) ++
+            after_settings_edit(state) ++
+            after_host_save(state) ++ after_break(state)
         end
     )
   end
@@ -492,6 +509,35 @@ defmodule HalC2.SettingsPropTest do
     ]
   end
 
+  # A broken instance is looked at, repaired, saved as it is or removed, and others are used.
+  defp after_break(state) do
+    case for {id, _driver} <- @instances, problem(state.doc, id), do: id do
+      [] ->
+        []
+
+      broken ->
+        [
+          {15, {:call, __MODULE__, :problems, []}},
+          {15, {:call, __MODULE__, :save_instance, [oneof(broken), instance_config()]}},
+          {5, {:call, __MODULE__, :remove_instance, [oneof(broken)]}},
+          {10, {:call, __MODULE__, :save_instance, [instance_id(), instance_config()]}},
+          {5, {:call, __MODULE__, :add_instance, [oneof(["codex_work", "fresh"]), "a"]}}
+        ]
+    end
+  end
+
+  defp instance_id, do: oneof(Map.keys(@instances))
+
+  # What an instance is set to: an auto-compact window, one its pattern refuses among
+  # them, none, or a `config` that is no set of settings.
+  defp instance_config do
+    frequency([
+      {6, let(window <- oneof(@windows), do: %{"autoCompactWindow" => window})},
+      {1, %{}},
+      {2, oneof(["not-settings", ["not-settings"]])}
+    ])
+  end
+
   # What happens while the server is down.
   defp gap, do: oneof([:keep, :watch, :unwatch, :connect])
 
@@ -522,7 +568,15 @@ defmodule HalC2.SettingsPropTest do
     ])
   end
 
-  defp settings_document, do: oneof([:held, doc()])
+  defp settings_document do
+    oneof([
+      :held,
+      doc(),
+      let {doc, id, config} <- {doc(), instance_id(), instance_config()} do
+        with_instance(doc, id, config)
+      end
+    ])
+  end
 
   # "token" is a streaming mode this version retired, and any other key's own value.
   defp shared_value, do: oneof(["x", "y", true, "token"])
@@ -861,6 +915,9 @@ defmodule HalC2.SettingsPropTest do
              :put_over_hand_edit,
              :put_on_read,
              :put_snooze_options,
+             :save_instance,
+             :break_instance,
+             :remove_instance,
              :put_provider_changed,
              :add_instance,
              :add_labelled,
@@ -1014,6 +1071,18 @@ defmodule HalC2.SettingsPropTest do
       do: accepted(state, with_snooze_options(state.doc, options)),
       else: state
   end
+
+  defp advance(state, _result, {:call, _, :save_instance, [id, config]}) do
+    if breaks?(state.doc, id, config),
+      do: state,
+      else: accepted(state, with_instance(state.doc, id, config))
+  end
+
+  defp advance(state, _result, {:call, _, :break_instance, [id, config]}),
+    do: accepted(state, with_instance(state.doc, id, config))
+
+  defp advance(state, _result, {:call, _, :remove_instance, [id]}),
+    do: accepted(state, without_instance(state.doc, id))
 
   defp advance(state, _result, {:call, _, :drop, [keys]}),
     do: accepted(state, Map.drop(state.doc, keys))
@@ -1509,6 +1578,42 @@ defmodule HalC2.SettingsPropTest do
   defp tokens_left(tokens, doc),
     do: Map.new(tokens, fn {h, token} -> {h, if(saved?(doc, h), do: token, else: :lost)} end)
 
+  # Saved with a key this version has no use for, which it is to keep.
+  defp with_instance(doc, id, config) do
+    entry = %{"driver" => @instances[id], "config" => config, "later" => %{"kept" => [1]}}
+    Map.put(doc, "providerInstances", Map.put(instances(doc), id, entry))
+  end
+
+  defp without_instance(doc, id),
+    do: Map.put(doc, "providerInstances", Map.delete(instances(doc), id))
+
+  # A save is refused for a value its instance's driver cannot take, unless it was there.
+  defp breaks?(doc, id, config) do
+    held = instances(doc)[id]["config"]
+
+    if is_map(config) do
+      window = config["autoCompactWindow"]
+      held = if is_map(held), do: held["autoCompactWindow"]
+      @instances[id] == "claudeAgent" and window in @bad_windows and window != held
+    else
+      config != held
+    end
+  end
+
+  # What is wrong with an instance: its `config`, or a setting in it. Claude's own has
+  # what `providers.claudeAgent` says under it.
+  defp problem(doc, id) do
+    config = instances(doc)[id]["config"]
+    shared = if id == "claudeAgent" and is_map(doc["providers"]), do: doc["providers"][id]
+
+    cond do
+      config != nil and not is_map(config) -> :config
+      @instances[id] != "claudeAgent" -> nil
+      Map.merge(shared || %{}, config || %{})["autoCompactWindow"] in @bad_windows -> :setting
+      true -> nil
+    end
+  end
+
   # A document with `nest`'s two objects, which the edits work inside.
   defp nested(%{"nest" => %{"p" => %{}, "q" => %{}}} = doc), do: doc
   defp nested(doc), do: Map.put(doc, "nest", %{"p" => %{}, "q" => %{}})
@@ -1602,9 +1707,29 @@ defmodule HalC2.SettingsPropTest do
              :put_by_client,
              :put_secret,
              :save_host,
-             :remove_host
+             :remove_host,
+             :break_instance,
+             :remove_instance
            ],
       do: result == {:ok, state.version + 1}
+
+  def postcondition(state, {:call, _, :save_instance, [id, config]}, result) do
+    if breaks?(state.doc, id, config),
+      do: match?({:error, %{"_tag" => "ServerSettingsError"}}, result),
+      else: result == {:ok, state.version + 1}
+  end
+
+  # Each instance is as broken as it is, whatever the others are, and says why without the
+  # value.
+  def postcondition(state, {:call, _, :problems, _}, result) do
+    Enum.all?(result, fn {id, reason} ->
+      case problem(state.doc, id) do
+        nil -> reason == nil
+        :config -> reason =~ "not a set of settings" and not quoted?(reason)
+        :setting -> reason =~ ~s("Auto-compact after") and not quoted?(reason)
+      end
+    end) and Enum.map(result, &elem(&1, 0)) == Map.keys(@instances)
+  end
 
   def postcondition(_state, {:call, _, op, _}, result)
       when op in [:put_secret_unwritable, :save_host_unwritable, :save_host_undeletable],
@@ -1808,6 +1933,8 @@ defmodule HalC2.SettingsPropTest do
 
   def postcondition(_state, _call, result), do: result in [:ok, true]
 
+  defp quoted?(text), do: Enum.any?(["not-settings" | @bad_windows], &(text =~ &1))
+
   defp given?(state, config) do
     config.rules == rules_of(state.taken) and
       Enum.map(config.issues, &{&1["kind"], &1["index"]}) == issues_of(state.taken)
@@ -1871,6 +1998,22 @@ defmodule HalC2.SettingsPropTest do
     {doc, _version} = Settings.get()
     put_retry(with_snooze_options(doc, options))
   end
+
+  # A client's save of one instance's settings into the document it read.
+  def save_instance(id, config) do
+    {doc, _version} = Settings.get()
+    put_on_read(with_instance(doc, id, config))
+  end
+
+  # The same past the checks, as a document written by hand or another version gets in.
+  def break_instance(id, config), do: Settings.update(&with_instance(&1, id, config))
+
+  def remove_instance(id) do
+    {doc, _version} = Settings.get()
+    put_on_read(without_instance(doc, id))
+  end
+
+  def problems, do: for(id <- Map.keys(@instances), do: {id, Settings.config_problem(id)})
 
   # An add under the id the user confirmed: refused when the document has it, else
   # added at the version read; a stale write reads and checks again.

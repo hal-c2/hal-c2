@@ -1,6 +1,5 @@
 CI.System: Command Injection via `System` function | lib/hal_c2/acp.ex | path
 CI.System: Command Injection via `System` function | lib/hal_c2/acp.ex | path
-CI.System: Command Injection via `System` function | lib/hal_c2/claude/provider.ex | path
 CI.System: Command Injection via `System` function | lib/hal_c2/claude/thread_runtime.ex | command
 CI.System: Command Injection via `System` function | lib/hal_c2/editors.ex | reg
 CI.System: Command Injection via `System` function | lib/hal_c2/environment/machine.ex | path

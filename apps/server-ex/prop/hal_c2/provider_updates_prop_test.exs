@@ -184,7 +184,7 @@ defmodule HalC2.ProviderUpdatesPropTest do
     #!/bin/sh
     if [ #{name} = codex ] && [ "$1" != --version ] && [ ! -e '#{mute(instance)}' ]; then
       while read -r line; do
-        id=${line#*'"id":'}; id=${id%%[,\}]*}
+        id=${line#*'"id":'}; id=${id%%[!0-9]*}
         case "$line" in
           *'"initialize"'*) echo '{"id":'"$id"',"result":{"userAgent":"fake"}}' ;;
           *'"model/list"'*) echo '{"id":'"$id"',"result":{"data":[{"id":"m","model":"m"}]}}' ;;

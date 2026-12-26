@@ -839,8 +839,11 @@ defmodule HalC2.Claude.Provider do
         {:ok, version_token(ran.stdout <> ran.stderr) || "unknown"}
 
       # A program that cannot be executed at all (a launcher whose interpreter
-      # is gone) fails before it can say anything: an empty failure is the OS's.
+      # is gone) fails before it can say anything: the words are Exile's spawner's.
       {:ok, %{stdout: "", stderr: ""}} ->
+        not_run(path)
+
+      {:ok, %{stdout: "", stderr: "[spawner]" <> _}} ->
         not_run(path)
 
       {:ok, ran} ->

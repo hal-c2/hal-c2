@@ -32,7 +32,7 @@ defmodule HalC2.CodexLastCheckPropTest do
             codex = Path.join(home, "codex")
             File.write!(codex, "#!/bin/sh\necho 'codex-cli 0.142.0'\n")
             File.chmod!(codex, 0o755)
-            :persistent_term.put({__MODULE__, :codex}, codex)
+            HalC2.PersistentTerm.put({__MODULE__, :codex}, codex)
             forget_session()
 
             try do
