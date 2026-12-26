@@ -790,6 +790,19 @@ defmodule HalC2.ThreadArchiveTest do
     end
   end
 
+  test "a version 1 archive of a thread whose own times cannot be read is imported", %{root: root} do
+    archive = legacy(root, %{"pinnedAt" => "yesterday"})
+    [%{"occurredAt" => at} | _] = archive["events"]
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, _} = ThreadArchive.import_archive(archive, project: "shop")
+      end)
+
+    assert log =~ "th-legacy, event 1 (thread.created): its pinnedAt cannot be read"
+    assert %{"title" => "Legacy", "pinnedAt" => ^at} = ThreadArchive.local_thread("th-legacy")
+  end
+
   test "a thread from an earlier install reaches the store in one write", %{root: root} do
     # Room for five changes: its four entities fit in one write. An import that stored
     # its events (five changes) and then took its provider thread's session in a write

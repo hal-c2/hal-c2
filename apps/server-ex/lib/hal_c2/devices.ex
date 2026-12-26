@@ -805,23 +805,9 @@ defmodule HalC2.Devices do
   end
 
   # The emulator keeps its gRPC token under XDG_RUNTIME_DIR, which a service manager
-  # can start the MC without; the user's own /run/user/<uid> stands in. The root is
-  # `config :hal_c2, :runtime_dir_root` in tests.
-  defp runtime_env do
-    root = Application.get_env(:hal_c2, :runtime_dir_root, "/run/user")
-
-    with {:unix, :linux} <- os_type(),
-         nil <- System.get_env("XDG_RUNTIME_DIR"),
-         {out, 0} <- System.cmd("id", ["-u"]),
-         uid = String.trim(out),
-         dir = Path.join(root, uid),
-         {:ok, %File.Stat{type: :directory, uid: owner}} <- File.stat(dir),
-         true <- Integer.to_string(owner) == uid do
-      [{"XDG_RUNTIME_DIR", dir}]
-    else
-      _ -> []
-    end
-  end
+  # can start the MC without.
+  defp runtime_env,
+    do: if(os_type() == {:unix, :linux}, do: HalC2.Service.runtime_env(), else: [])
 
   # --- hub HTTP ------------------------------------------------------------------------
 

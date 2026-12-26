@@ -42,6 +42,13 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
     pair!(context, link["credential"], %{"client_label" => "Admin"})
   end
 
+  # Returns once `auth`, whose messages this process traces, was sent a `request` call.
+  defp await_asked(auth, request) do
+    assert_receive {:trace, ^auth, :receive, {:"$gen_call", _, asked}}
+                   when is_tuple(asked) and elem(asked, 0) == request,
+                   HalC2.Test.Wait.ms()
+  end
+
   defp session_id(access) do
     {:ok, session} = HalC2.Auth.session(access)
     session.id
@@ -758,6 +765,53 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
     revisions = for frame <- [up, down, paired], do: frame["event"]["revision"]
     assert revisions == Enum.sort(revisions)
     assert up["event"]["payload"]["label"] == "Tablet"
+    World.put_client(context, "admin", client)
+  end
+
+  # Auth is held with the subscribe in its queue, so what is asked next comes after it
+  # and before the client has its answer.
+  step "a client subscribes to the authorized clients access list", context do
+    other = session_id(standard!(context))
+    client = socket!(context, admin!(context))
+    auth = Process.whereis(HalC2.Auth)
+    :ok = :sys.suspend(auth)
+    ExUnit.Callbacks.on_exit(fn -> if Process.alive?(auth), do: :sys.resume(auth) end)
+    :erlang.trace(auth, true, [:receive])
+    client = Mc.sub(client, 42, %{"type" => "authAccess"})
+    await_asked(auth, :subscribe)
+
+    context
+    |> World.put_client("admin", client)
+    |> Map.merge(%{auth: auth, other: other})
+  end
+
+  step "a pairing grant or session changes while the initial snapshot is still loading",
+       %{auth: auth, other: other} = context do
+    link = Task.async(fn -> HalC2.Auth.create_pairing_link(%{"label" => "Tablet"}) end)
+    await_asked(auth, :create_link)
+    revoke = Task.async(fn -> HalC2.Auth.revoke_client(other) end)
+    await_asked(auth, :revoke_client)
+    :erlang.trace(auth, false, [:receive])
+    :ok = :sys.resume(auth)
+    assert {:ok, %{"id" => link_id}} = Task.await(link)
+    assert Task.await(revoke) == true
+    Map.put(context, :link_id, link_id)
+  end
+
+  step "the client receives that change rather than losing it between the snapshot and live updates",
+       %{link_id: link_id, other: other} = context do
+    client = World.client(context, "admin")
+    next = &Mc.await(&1, fn frame -> frame["t"] == "authAccess" and frame["id"] == 42 end)
+    {%{"event" => %{"type" => "snapshot"} = snapshot}, client} = next.(client)
+    payload = snapshot["payload"]
+    refute link_id in Enum.map(payload["pairingLinks"], & &1["id"])
+    assert other in Enum.map(payload["clientSessions"], & &1["sessionId"])
+
+    {%{"event" => added}, client} = next.(client)
+    assert %{"type" => "pairingLinkUpserted", "payload" => %{"id" => ^link_id}} = added
+    {%{"event" => removed}, client} = next.(client)
+    assert %{"type" => "clientRemoved", "payload" => %{"sessionId" => ^other}} = removed
+    assert snapshot["revision"] < added["revision"] and added["revision"] < removed["revision"]
     World.put_client(context, "admin", client)
   end
 

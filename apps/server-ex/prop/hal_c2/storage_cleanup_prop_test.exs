@@ -3,7 +3,8 @@ defmodule HalC2.StorageCleanupPropTest do
   `HalC2.StorageCleanup` removing a deleted thread's worktree, against a model of what
   the worktree holds and what the deletion still has to do. Files of every kind
   appear in it (a tracked edit, untracked and ignored files, installed dependencies,
-  repositories nested in an untracked or ignored folder), the thread's effects come
+  repositories nested in an untracked, ignored or tracked folder, a bare one, a folder
+  that cannot be read), the thread's effects come
   and go in every status, and sweeps run under each "Keep worktrees with local
   changes" choice, one of them unknown, sometimes with the agent writing a file just
   before removal, inside the worktree's lease, and every other case with the MC's
@@ -36,7 +37,19 @@ defmodule HalC2.StorageCleanupPropTest do
     :ignored,
     :dependency,
     :nested_untracked,
-    :nested_ignored
+    :nested_ignored,
+    :nested_tracked,
+    :bare,
+    :unreadable
+  ]
+  # What keeps the worktree whatever the choice.
+  @always [
+    :hidden_edit,
+    :nested_untracked,
+    :nested_ignored,
+    :nested_tracked,
+    :bare,
+    :unreadable
   ]
   @choices ["any-local-files", "uncommitted-changes", "tracked-changes", "uncommited"]
   @types ["terminal.cleanup", "attachment.cleanup", "thread-title.generate"]
@@ -52,7 +65,10 @@ defmodule HalC2.StorageCleanupPropTest do
     ignored: {".env", "SECRET=1\n"},
     dependency: {"node_modules/pkg/index.js", "dep\n"},
     nested_untracked: {"scratch/repo/work.txt", "unpushed\n"},
-    nested_ignored: {"deps/repo/work.txt", "unpushed\n"}
+    nested_ignored: {"deps/repo/work.txt", "unpushed\n"},
+    nested_tracked: {"lib/x.txt", "x\n"},
+    bare: {"deps/mirror.git/HEAD", "ref: refs/heads/main\n"},
+    unreadable: {"deps/locked/data.txt", "mine\n"}
   }
 
   property "a deleted thread's worktree goes only with nothing to lose and nothing pending",
@@ -127,6 +143,8 @@ defmodule HalC2.StorageCleanupPropTest do
     File.write!(Path.join(repo, "a.txt"), "a\n")
     File.write!(Path.join(repo, ".gitignore"), ".env\nnode_modules/\ndeps/\n")
     File.write!(Path.join(repo, "local.txt"), "default\n")
+    File.mkdir_p!(Path.join(repo, "lib"))
+    File.write!(Path.join(repo, "lib/x.txt"), "x\n")
     git(repo, ~w(add .))
     git(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m first))
 
@@ -174,6 +192,8 @@ defmodule HalC2.StorageCleanupPropTest do
     with pid when is_pid(pid) <- Process.get(:session), do: Process.exit(pid, :kill)
     Process.delete(:session)
     HalC2.Prop.stop_services()
+    # So that the scratch home can be deleted.
+    File.chmod(Path.join(Process.get(:path), "deps/locked"), 0o755)
     Application.delete_env(:hal_c2, :storage_cleanup_first_ms)
     Application.delete_env(:hal_c2, :storage_cleanup_hook)
   end
@@ -305,7 +325,7 @@ defmodule HalC2.StorageCleanupPropTest do
   end
 
   # Whether the worktree holds something `choice` counts; an unknown choice counts
-  # the most. Nested repositories always count; installed dependencies never do.
+  # the most. `@always` counts under each; installed dependencies never do.
   defp loses?(files, choice) do
     counted =
       case choice do
@@ -314,7 +334,7 @@ defmodule HalC2.StorageCleanupPropTest do
         _ -> [:tracked_edit, :untracked, :ignored]
       end
 
-    Enum.any?(files, &(&1 in [:hidden_edit, :nested_untracked, :nested_ignored | counted]))
+    Enum.any?(files, &(&1 in @always or &1 in counted))
   end
 
   # --- commands ---------------------------------------------------------------
@@ -329,7 +349,10 @@ defmodule HalC2.StorageCleanupPropTest do
     File.mkdir_p!(Path.dirname(file))
     File.write!(file, content)
 
-    if kind in [:nested_untracked, :nested_ignored] do
+    if kind == :bare, do: git(Path.dirname(file), ~w(init -q --bare))
+    if kind == :unreadable, do: File.chmod!(Path.dirname(file), 0o000)
+
+    if kind in [:nested_untracked, :nested_ignored, :nested_tracked] do
       repo = Path.dirname(file)
       git(repo, ~w(init -q))
       git(repo, ~w(add .))
@@ -373,8 +396,7 @@ defmodule HalC2.StorageCleanupPropTest do
     Application.delete_env(:hal_c2, :storage_cleanup_hook)
     exists = File.dir?(path)
 
-    {exists,
-     exists and Enum.all?(before, fn {file, content} -> File.read(file) == {:ok, content} end)}
+    {exists, exists and Enum.all?(before, fn {file, read} -> File.read(file) == read end)}
   end
 
   # A sweep under the current choice whose worktree step fails as it starts; the
@@ -387,8 +409,7 @@ defmodule HalC2.StorageCleanupPropTest do
     Application.delete_env(:hal_c2, :storage_cleanup_hook)
     exists = File.dir?(path)
 
-    {exists,
-     exists and Enum.all?(before, fn {file, content} -> File.read(file) == {:ok, content} end)}
+    {exists, exists and Enum.all?(before, fn {file, read} -> File.read(file) == read end)}
   end
 
   @doc false
@@ -443,7 +464,7 @@ defmodule HalC2.StorageCleanupPropTest do
     exists = File.dir?(path)
 
     {first ++ more(), exists,
-     exists and Enum.all?(before, fn {file, content} -> File.read(file) == {:ok, content} end)}
+     exists and Enum.all?(before, fn {file, read} -> File.read(file) == read end)}
   end
 
   defp more do
@@ -487,11 +508,12 @@ defmodule HalC2.StorageCleanupPropTest do
 
   def write_at(_kind, _stage, _path), do: :ok
 
-  # The files the model put there, with what they hold, as the sweep found them.
+  # The files the model put there, with what reading them gave as the sweep found them.
   defp snapshot(path) do
     for {_kind, {name, content}} <- @files,
         file = Path.join(path, name),
-        File.read(file) == {:ok, content},
-        do: {file, content}
+        read = File.read(file),
+        read in [{:ok, content}, {:error, :eacces}],
+        do: {file, read}
   end
 end
