@@ -2,6 +2,7 @@
 //   ljos test --import apps/desktop/shell/tests/imports --import packages/qml \
 //     packages/qml/HalC2/Bricks/test/tst_PullRequestReviewPanel.qml
 import QtQuick
+import QtQuick.Controls.Basic
 import QtTest
 import HalC2.Bricks
 
@@ -26,14 +27,29 @@ Item {
                 author: "",
                 checks: [],
                 labels: [],
-                reviewers: []
+                reviewers: [],
+                verdicts: ["comment", "approve", "request-changes"]
             })
+        property string key: "github.com/acme/shop#42"
         property string message: ""
         property var model: null
         property bool online: true
         property string problem: ""
         property string status: "ready"
         property var threads: null
+        property string verdict: ""
+        property var sent: []
+
+        signal posted(string key, string body)
+
+        function submitReview(verdict, body) {
+            sent = [verdict, body];
+            return true;
+        }
+        function comment(body) {
+            sent = ["comment-only", body];
+            return true;
+        }
     }
 
     PullRequestReviewPanel {
@@ -57,6 +73,78 @@ Item {
                     return found;
             }
             return null;
+        }
+
+        // The kinds of review the button's menu offers, once it is open.
+        function offered() {
+            mouseClick(find(panel, "reviewSubmit"));
+            return ["comment", "approve", "request-changes"].map(verdict => find(panel.Overlay.overlay, `reviewVerdict-${verdict}`)).filter(row => row?.visible);
+        }
+
+        function init() {
+            find(panel, "reviewReply").clear();
+            review.sent = [];
+            review.verdict = "";
+        }
+
+        // It was cleared on the press, so a review the host refused was lost.
+        function test_what_was_written_stays_until_the_host_has_it() {
+            const reply = find(panel, "reviewReply");
+            reply.text = "Name it";
+            const row = offered().find(row => row.text === "Request changes");
+            mouseClick(row);
+            compare(review.sent, ["request-changes", "Name it"]);
+            compare(reply.text, "Name it");
+            // Refused, it is still there to send again, its verdict checked.
+            review.verdict = "request-changes";
+            compare(offered().filter(row => row.current).map(row => row.text), ["Request changes"]);
+            keyClick(Qt.Key_Escape);
+            review.posted(review.key, "Name it");
+            compare(reply.text, "");
+
+            reply.text = "Looks good";
+            mouseClick(find(panel, "reviewComment"));
+            compare(review.sent, ["comment-only", "Looks good"]);
+            compare(reply.text, "Looks good");
+            // Written on since it was sent: that is not what the host has.
+            reply.text = "Looks good to me";
+            review.posted(review.key, "Looks good");
+            compare(reply.text, "Looks good to me");
+        }
+
+        // The words for one pull request were left in the field for the next.
+        function test_a_reply_stays_with_its_pull_request() {
+            const reply = find(panel, "reviewReply");
+            const first = review.key;
+            reply.text = "For the first";
+            review.key = "github.com/acme/shop#43";
+            compare(reply.text, "");
+            reply.text = "For the second";
+            review.key = first;
+            compare(reply.text, "For the first");
+            review.key = "github.com/acme/shop#43";
+            compare(reply.text, "For the second");
+            // Posted while another shows, it is gone when its own does again.
+            review.posted(first, "For the first");
+            compare(reply.text, "For the second");
+            review.key = first;
+            compare(reply.text, "");
+        }
+
+        function test_only_the_kinds_of_review_the_host_takes_are_offered() {
+            const all = review.detail;
+            const submit = find(panel, "reviewSubmit");
+            review.detail = Object.assign({}, all, {
+                verdicts: ["comment", "approve"]
+            });
+            compare(offered().map(row => row.text), ["Comment", "Approve"]);
+            keyClick(Qt.Key_Escape);
+            review.detail = Object.assign({}, all, {
+                verdicts: []
+            });
+            verify(!submit.visible);
+            review.detail = all;
+            verify(submit.visible);
         }
 
         // A host's rate limit refusing a refresh took the pull request off the screen.
