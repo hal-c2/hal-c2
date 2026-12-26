@@ -490,6 +490,10 @@ interface NewDraft {
   readonly refsStatus: TuiNewThreadState["refsStatus"];
   /** Set once the project's folder is known not to be a Git repository. */
   readonly plainFolder?: boolean;
+  /** The workspace asked for before the folder turned out to be plain, for a clone still filling it. */
+  readonly modeBeforePlain?: NewThreadWorkspaceMode | undefined;
+  /** The MC is cloning the project's repository: its branches come when that ends. */
+  readonly cloning?: boolean;
   /** The user picked the workspace: the project file's default no longer applies. */
   readonly workspaceChosen?: boolean;
   /**
@@ -1648,6 +1652,13 @@ export function createComposer(options: ComposerOptions): Composer {
         pickable: false,
       };
     }
+    if (newDraft?.cloning) {
+      return {
+        workspace: clip(workspaceLabelFor(newDraft), room),
+        branch: clip("still being cloned", room),
+        pickable: false,
+      };
+    }
     if (newDraft) {
       return row(workspaceLabelFor(newDraft), newDraft.branch ?? "(current)", true);
     }
@@ -2341,10 +2352,13 @@ export function createComposer(options: ComposerOptions): Composer {
         refs: [],
         refsStatus: "loading",
         plainFolder: false,
+        modeBeforePlain: undefined,
+        cloning: false,
         workspaceChosen: false,
         checkout: undefined,
         providersThere: project.machineId ? null : undefined,
       };
+      stopFollowingClone();
       client.viewProject(projectId);
       askProviders(draft.draftId, project);
       void loadRefs(draft.draftId, projectId, project.workspaceRoot);
@@ -2819,6 +2833,40 @@ export function createComposer(options: ComposerOptions): Composer {
 
   // ── New-thread drafts ────────────────────────────────────────────────────
 
+  let stopClone: (() => void) | null = null;
+  const stopFollowingClone = () => {
+    stopClone?.();
+    stopClone = null;
+  };
+
+  /**
+   * Reads the draft's branches again when the MC finishes cloning its project, so a draft
+   * opened meanwhile keeps the workspace asked for and starts from the branch the clone found.
+   */
+  const followClone = (draftId: string, projectId: string, cwd: string) => {
+    if (stopClone) return;
+    let phase: string | undefined;
+    stopClone = client.subscribeProjectClones(cwd, (clones) => {
+      if (newDraft?.draftId !== draftId || newDraft.projectId !== projectId) return;
+      const next = clones.find((clone) => clone.projectId === projectId)?.phase;
+      if (next === phase) return;
+      phase = next;
+      if (next === "running") {
+        newDraft = {
+          ...newDraft,
+          cloning: true,
+          plainFolder: false,
+          workspaceMode: newDraft.modeBeforePlain ?? newDraft.workspaceMode,
+          modeBeforePlain: undefined,
+          refsStatus: "loading",
+        };
+        publish();
+      } else if (next !== undefined) {
+        void loadRefs(draftId, projectId, cwd);
+      }
+    });
+  };
+
   // A draft can move to another project (draftId stays), so a load belongs to a draft
   // only while the draft is still in the project it asked for.
   const loadRefs = (draftId: string, projectId: string, cwd: string) =>
@@ -2826,12 +2874,17 @@ export function createComposer(options: ComposerOptions): Composer {
       client.listRefs(cwd).then(
         (result) => {
           if (newDraft?.draftId !== draftId || newDraft.projectId !== projectId) return;
+          newDraft = { ...newDraft, cloning: false };
+          // A clone writes its branches before it checks one out.
+          if (!result.refs.some((ref) => ref.current)) followClone(draftId, projectId, cwd);
+          if (newDraft.cloning) return;
           if (!result.isRepo) {
             // A plain folder has no branch to base a worktree on: the thread works in the folder,
             // whatever the last thread or a saved draft asked for.
             newDraft = {
               ...newDraft,
               plainFolder: true,
+              modeBeforePlain: newDraft.modeBeforePlain ?? newDraft.workspaceMode,
               workspaceMode: "current",
               branch: null,
               worktreePath: null,
@@ -2930,6 +2983,7 @@ export function createComposer(options: ComposerOptions): Composer {
       ? (modelOverrides.get(thread.id)?.selection ?? thread.modelSelection)
       : null;
     draftCount += 1;
+    stopFollowingClone();
     newDraft = {
       draftId: `draft-${draftCount}`,
       originKey: selectionKey(selection),
@@ -2983,6 +3037,7 @@ export function createComposer(options: ComposerOptions): Composer {
   const closeNewThread = () => {
     if (!newDraft) return;
     newDraft = null;
+    stopFollowingClone();
     client.viewProject(null);
     switchToken += 1;
     switchPending = false;
@@ -3001,6 +3056,10 @@ export function createComposer(options: ComposerOptions): Composer {
       return;
     }
     const project = newProject();
+    if (draft.cloning) {
+      store.setStatus(`Not sent: ${project?.title} is still being cloned.`, "info");
+      return;
+    }
     if (draft.pickedModel && draft.providersThere === null) {
       store.setStatus(`Still asking ${project?.title}'s machine what it can run.`, "info");
       return;

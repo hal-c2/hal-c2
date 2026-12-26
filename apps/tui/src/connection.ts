@@ -21,6 +21,7 @@ import {
   PlanId,
   type ProjectId,
   ProjectId as ProjectIdSchema,
+  type ProjectCloneSnapshot,
   type ProjectEntry,
   type ProjectReadFileResult,
   type ProviderApprovalDecision,
@@ -800,6 +801,11 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     cwd: string,
     onStatus: (status: VcsStatusResult) => void,
   ) => () => void;
+  /** The clones the MC that holds `cwd` runs for new projects: all of them now, then on every change. */
+  readonly subscribeProjectClones: (
+    cwd: string,
+    onClones: (clones: ReadonlyArray<ProjectCloneSnapshot>) => void,
+  ) => () => void;
   /**
    * Run a stacked git action (commit/push/create_pr/…); resolves with the
    * server's result (null if the stream ended without one) when it finishes.
@@ -1512,6 +1518,13 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       );
       return drainStreamUntilUnsubscribe(stream);
     },
+
+    subscribeProjectClones: (_cwd, onClones) =>
+      drainStreamUntilUnsubscribe(
+        subscribe(WS_METHODS.subscribeProjectClones, {}).pipe(
+          Stream.tap((clones) => Effect.sync(() => onClones(clones))),
+        ),
+      ),
 
     runGitStackedAction: (input, onProgress) => {
       let finished: GitRunStackedActionResult | null = null;

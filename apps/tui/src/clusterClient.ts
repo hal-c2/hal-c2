@@ -387,6 +387,8 @@ export function makeClusterClient(
     },
     browseFilesystem: (partialPath, cwd) => clientForPath(cwd).browseFilesystem(partialPath, cwd),
     subscribeVcsStatus: (cwd, onStatus) => clientForPath(cwd).subscribeVcsStatus(cwd, onStatus),
+    subscribeProjectClones: (cwd, onClones) =>
+      clientForPath(cwd).subscribeProjectClones(cwd, onClones),
     runGitStackedAction: (input) => clientForPath(input.cwd).runGitStackedAction(input),
     runGitPull: (cwd) => clientForPath(cwd).runGitPull(cwd),
     listRefs: (cwd) => clientForPath(cwd).listRefs(cwd),
