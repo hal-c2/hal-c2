@@ -574,11 +574,13 @@ defmodule HalC2.MuseRuntimePropTest do
     do: %{state | turn: %{state.turn | kind: :dry}}
 
   # A turn the store failed fails, however it ends, and the next run records as usual.
+  # Its end is recorded apart, with the host's: the subagents of earlier turns that went
+  # with the host end as the run does.
   def next_state(%{turn: %{kind: :dry}} = state, _result, {:call, _, :interrupt, _}),
-    do: state |> end_turn("failed") |> lose("interrupted")
+    do: state |> end_turn("failed") |> lose("failed")
 
   def next_state(state, _result, {:call, _, :outlast, _}),
-    do: state |> end_turn("failed") |> lose("interrupted")
+    do: state |> end_turn("failed") |> lose("failed")
 
   # A stop, a failure or the host going quotes the steers Muse never took in; a crash
   # takes the runtime's word with it, and a turn that completes took its last steer in.
@@ -589,7 +591,7 @@ defmodule HalC2.MuseRuntimePropTest do
     do: state |> quote_held() |> end_turn("failed")
 
   def next_state(state, _result, {:call, _, :crash, _}),
-    do: state |> end_turn("failed") |> lose("interrupted")
+    do: state |> end_turn("failed") |> lose("failed")
 
   def next_state(state, _result, {:call, _, :retry, _}),
     do: %{state | turn: Map.put(state.turn, :retried, true)}
