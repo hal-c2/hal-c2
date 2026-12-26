@@ -83,11 +83,16 @@ defmodule HalC2.Acp.GrokWorkTest do
     end
 
     test "a Stop ends what runs, and later word of it changes nothing" do
-      {_changes, work} = run([:turn, {:started, "a", @command}, :stopped])
+      {_changes, work} = run([:turn, {:started, "a", @command}, :over, :stopped])
       refute GrokWork.held?(work)
 
       late = [{:told_ended, "a", "completed", %{}}, :said, :answered, {:quiet, 1}, {:waited, "a"}]
       assert {[[], [], [], [], []], _work} = run(late, work)
+    end
+
+    test "a turn that replaces the Grok before it still ends with its answer" do
+      {_changes, work} = run([:turn, {:started, "a", @command}, :answered, :turn, :stopped])
+      assert {[[:settle]], _work} = run([:answered], work)
     end
 
     test "the waits still due are known to a runtime that takes the turn over" do

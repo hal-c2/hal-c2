@@ -96,9 +96,11 @@ defmodule HalC2.Acp.GrokWork do
 
   def handle(work, :answered), do: {work, []}
 
+  # A turn that starts Grok anew stops the one before, and goes on.
   def handle(work, :stopped) do
     ended = for task <- work.running, do: {task, "interrupted"}
-    handle(%{work | running: MapSet.new(), ended: keep(ended ++ work.ended)}, :over)
+    ended = keep(ended ++ work.ended)
+    {%{work | running: MapSet.new(), ended: ended, owed: %{}, quiet: nil}, []}
   end
 
   def handle(work, {:started, task, info}) do

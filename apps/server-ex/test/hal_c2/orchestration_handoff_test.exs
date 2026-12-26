@@ -2996,6 +2996,19 @@ defmodule HalC2.Orchestration.HandoffTest do
       assert big_plan([window(1_000_000)], long).refusal == nil
     end
 
+    test "is sized by the window the session gave its model until a turn reports one" do
+      thread = %{"id" => "pt", "modelWindows" => %{"big" => 500_000, "small" => 32_000}}
+
+      room = fn entities, model ->
+        Handoff.room(state(entities), thread, %{text: "", attachments: [], model: model})
+      end
+
+      assert %{window: 500_000, reported: false} = room.([], "big")
+      assert %{window: 32_000, reserve: 16_000, reported: false} = room.([], "small")
+      assert %{window: 128_000, reported: false} = room.([], "unknown")
+      assert %{window: 64_000, reported: true} = room.([window(64_000)], "big")
+    end
+
     # A file goes to the provider as its path; the agent reads what it needs of it.
     test "is not made of what its attachments are estimated to take" do
       files = for n <- 1..100, do: %{type: "file", name: "f#{n}.txt", size_bytes: 400}

@@ -315,13 +315,20 @@ defmodule HalC2.Acp do
   The variables set on an instance in settings, such as an API key, as `{name, value}`
   pairs; sensitive ones come from the secret store (`HalC2.ProviderSecrets`). Any
   active ephemeral plugin route (`HalC2.Plugins.ProviderRoutes`) overlays its `env`
-  on top without modifying `settings.json`.
+  on top without modifying `settings.json`. Grok takes `GROK_HOME` as it is written, so
+  one starting with `~` is given as the folder in the user's home.
   """
   def instance_env(id) when is_binary(id) do
     base =
       case instance(id) do
-        {_driver, entry} -> HalC2.ProviderSecrets.environment(id, entry)
-        nil -> []
+        {"grok", entry} ->
+          id |> HalC2.ProviderSecrets.environment(entry) |> Enum.map(&grok_home/1)
+
+        {_driver, entry} ->
+          HalC2.ProviderSecrets.environment(id, entry)
+
+        nil ->
+          []
       end
 
     case HalC2.Plugins.ProviderRoutes.get(id) do
@@ -335,6 +342,11 @@ defmodule HalC2.Acp do
         base
     end
   end
+
+  defp grok_home({"GROK_HOME", dir}),
+    do: {"GROK_HOME", HalC2.Paths.expand_home(dir, HalC2.Paths.user_home())}
+
+  defp grok_home(pair), do: pair
 
   @doc false
   # Pure availability check (no probe side effect) used when listing local route targets.

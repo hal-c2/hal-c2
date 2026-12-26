@@ -122,6 +122,23 @@ defmodule HalC2.Steps.Providers.GrokCorners do
     context
   end
 
+  step "the user chose the reasoning effort {string} for a Grok model",
+       %{args: [level]} = context do
+    model_thread(context, "medium", @picked, level)
+  end
+
+  step "Grok runs the turn at effort {string}", %{args: [level]} = context do
+    FakeAcp.await_run(context, "completed")
+
+    assert [%{"params" => %{"modelId" => @picked, "_meta" => %{"reasoningEffort" => ^level}}}] =
+             model_calls(context)
+
+    methods = for %{"recv" => %{"method" => method}} <- FakeAcp.log(context), do: method
+    order = Enum.filter(methods, &(&1 in ["session/set_model", "session/prompt"]))
+    assert order == ["session/set_model", "session/prompt"]
+    context
+  end
+
   step "the run records the model the session is on, with no notice", context do
     state = FakeAcp.await_run(context, "completed")
     assert [%{"appliedModel" => @picked}] = HalC2.StreamState.list(state, "run")
@@ -561,10 +578,9 @@ defmodule HalC2.Steps.Providers.GrokCorners do
     turns = [
       %{
         "match" => "run it",
-        "steps" => [
-          %{"update" => update}
-          | if(opts[:hang], do: [%{"hang" => true}], else: [%{"text" => "Done."}])
-        ]
+        "steps" =>
+          Enum.map([update | opts[:then] || []], &%{"update" => &1}) ++
+            if(opts[:hang], do: [%{"hang" => true}], else: [%{"text" => "Done."}])
       }
       | FakeAcp.turns()
     ]
@@ -591,6 +607,97 @@ defmodule HalC2.Steps.Providers.GrokCorners do
     item = tool_item(context)
     assert (item["toolName"] || item["title"] || item["input"]) == name
     context
+  end
+
+  # --- MCP tools ---------------------------------------------------------------------
+
+  # As Grok sends one: `use_tool`, then what it calls, then its result alone.
+  defp mcp_call(id, server, tool, input, output) do
+    input = %{"tool_name" => "#{server}__#{tool}", "tool_input" => input}
+    call = %{"sessionUpdate" => "tool_call_update", "toolCallId" => id}
+    named = %{"x.ai/tool" => %{"version" => 1, "name" => "use_tool", "kind" => "use_tool"}}
+
+    [
+      Map.merge(call, %{
+        "sessionUpdate" => "tool_call",
+        "title" => "use_tool",
+        "status" => "pending",
+        "rawInput" => input,
+        "_meta" => named
+      }),
+      Map.merge(call, %{
+        "kind" => "other",
+        "title" => input["tool_name"],
+        "rawInput" => Map.put(input, "variant", "UseTool"),
+        "_meta" => named
+      }),
+      Map.merge(call, %{
+        "status" => if(output["Error"], do: "failed", else: "completed"),
+        "rawOutput" => %{
+          "type" => "MCP",
+          "tool_name" => tool,
+          "server_name" => server,
+          "output" => output
+        }
+      })
+    ]
+  end
+
+  step "a Grok thread calls an MCP tool on any connected MCP server through Grok's \"use_tool\" wrapper",
+       context do
+    page = ~s({"url":"/pages/a.html"})
+
+    Map.put(
+      context,
+      :mcp_calls,
+      mcp_call("m-1", "hal-c2", "html_render", %{"path" => "a.html"}, %{"OkayOutput" => page}) ++
+        mcp_call("m-2", "pencil", "browser__open", %{"action" => "load-page"}, %{
+          "Error" => "Page not found"
+        })
+    )
+  end
+
+  step "the tool call succeeds or returns an error", context do
+    [first | rest] = context.mcp_calls
+    context = run_call(context, first, then: rest)
+    FakeAcp.await_run(context, "completed")
+    context
+  end
+
+  step "the Grok adapter normalizes the call into the real MCP server, tool name, arguments and standard CallToolResult",
+       context do
+    assert %{
+             "type" => "dynamic_tool",
+             "toolName" => "hal-c2.html_render",
+             "input" => %{"path" => "a.html"},
+             "output" => %{
+               "content" => [%{"type" => "text", "text" => ~s({"url":"/pages/a.html"})}]
+             }
+           } = mcp_item(context, "m-1")
+
+    # Only the first "__" ends the server's name.
+    assert %{
+             "toolName" => "pencil.browser__open",
+             "input" => %{"action" => "load-page"},
+             "output" => %{"content" => [%{"type" => "text", "text" => "Page not found"}]}
+           } = mcp_item(context, "m-2")
+
+    context
+  end
+
+  step "failed Grok MCP calls are marked as errors while successful ones such as \"html_render\" work like any MCP tool",
+       context do
+    assert %{"status" => "failed", "output" => %{"isError" => true}} = mcp_item(context, "m-2")
+    assert %{"status" => "completed", "output" => output} = mcp_item(context, "m-1")
+    refute Map.has_key?(output, "isError")
+    context
+  end
+
+  defp mcp_item(context, id) do
+    World.thread_id(context, context.thread)
+    |> HalC2.Streams.state()
+    |> HalC2.StreamState.list("turn-item")
+    |> Enum.find(&(&1["nativeItemRef"]["nativeId"] == id))
   end
 
   step "Grok runs a tool that carries a description titled \"Tool\"", context do

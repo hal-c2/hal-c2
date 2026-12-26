@@ -12,8 +12,11 @@ defmodule HalC2.Steps.Providers.GrokWork do
   import ExUnit.Assertions
 
   alias HalC2.Acp.GrokWork
+  alias HalC2.Steps.Orchestration.ReattachAfterRestart
   alias HalC2.StreamState
+  alias HalC2.Subprocess.Orphans
   alias HalC2.Test.FakeAcp
+  alias HalC2.Test.FakeSystemd
   alias HalC2.Test.Mc.World
 
   @config %{
@@ -732,6 +735,63 @@ defmodule HalC2.Steps.Providers.GrokWork do
 
   step "25 seconds pass without that report", context do
     passes(context, :report, 25_000, {:waited, @other_watch})
+  end
+
+  # --- a Stop --------------------------------------------------------------------------
+
+  # One helper shares Grok's process group, the other left it: Grok runs in a systemd
+  # scope of its own, as it does outside the tests, and the scope holds both.
+  step "a Grok turn is running with background work it started earlier", context do
+    ReattachAfterRestart.durable(context)
+    FakeSystemd.install!(probe: :ok)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      FakeSystemd.set_stop(:ok)
+      FakeSystemd.uninstall!()
+    end)
+
+    context =
+      context
+      |> grok([%{"helpers" => "helpers"} | command("sh-1", "task-sh", "npm run dev")])
+      |> send_turn("go on", [%{"text" => "Going on."}, %{"waitCancel" => true}])
+
+    World.await_stream(id(context), fn state ->
+      [_, %{"id" => run}] = StreamState.list(state, "run")
+      items = StreamState.list(state, "turn-item")
+      Enum.any?(items, &(&1["runId"] == run and &1["type"] == "assistant_message"))
+    end)
+
+    [%{"pid" => grok}] = FakeAcp.starts(context)
+    helpers = FakeAcp.fake(context).dir |> Path.join("helpers") |> File.read!() |> String.split()
+    pids = [grok | Enum.map(helpers, &String.to_integer/1)]
+    assert length(pids) == 3
+    refute Enum.any?(pids, &Orphans.gone?/1)
+    Map.put(context, :grok_pids, pids)
+  end
+
+  step "the Grok process and every process it started are ended", context do
+    FakeAcp.await_run(context, "interrupted")
+    :sys.get_state(runtime(context))
+    assert Enum.reject(context.grok_pids, &Orphans.gone?/1) == []
+    listed(context, [])
+    await_item(context, "sh-1", "interrupted")
+  end
+
+  step "the next message starts a fresh Grok process on the same conversation", context do
+    context = send_turn(context, "carry on", [%{"text" => "Carrying on."}])
+    FakeAcp.await_run(context, "completed")
+    assert [%{"pid" => first}, %{"pid" => second}] = FakeAcp.starts(context)
+    assert first != second
+    same_session(context)
+  end
+
+  # Every prompt went to the one session Grok opened.
+  defp same_session(context) do
+    prompts = FakeAcp.received(context, "session/prompt")
+    assert length(prompts) == length(list(context, "run"))
+    assert [_] = Enum.uniq_by(prompts, & &1["params"]["sessionId"])
+    assert length(FakeAcp.received(context, "session/new")) == 1
+    context
   end
 
   defp held(context) do

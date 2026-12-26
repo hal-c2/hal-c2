@@ -8882,6 +8882,7 @@ defmodule HalC2.Orchestration do
           handoff_plan(command).(state, planned_thread, ids, ordinal, at, %{
             text: provider_text,
             attachments: attachments,
+            model: selection["model"],
             scheduled?: command["scheduledTaskId"] != nil
           })
 

@@ -70,16 +70,20 @@ defmodule HalC2.ProviderHandoffPropTest do
 
   property "the room never takes a conversation to be emptier than it is",
     numtests: HalC2.Prop.numtests(300) do
-    forall {window, old, current, since_set?, message} <-
-             {integer(8_000, 300_000), list(old_run()), list(current_run()), boolean(), message()} do
+    forall {window, model_window, old, current, since_set?, message} <-
+             {integer(8_000, 300_000), oneof([nil, integer(8_000, 1_000_000)]), list(old_run()),
+              list(current_run()), boolean(), message()} do
       # Answers stay within the smallest reserve the room can use: the window's, or the
-      # assumed window's when no report names one.
-      answer_cap = reserve(min(window, 128_000))
+      # model's or the assumed window's when no report names one.
+      unreported_window = model_window || 128_000
+      answer_cap = reserve(min(window, unreported_window))
 
       {state, provider_thread, occupancy, newest, named?} =
         thread(window, old, current, since_set?, answer_cap)
 
-      room = Handoff.room(state, provider_thread, message)
+      windows = if model_window, do: %{"picked" => model_window}, else: %{"other" => 1}
+      provider_thread = Map.put(provider_thread, "modelWindows", windows)
+      room = Handoff.room(state, provider_thread, Map.put(message, :model, "picked"))
 
       exact? =
         case newest do
@@ -92,7 +96,7 @@ defmodule HalC2.ProviderHandoffPropTest do
       expected_message =
         expected_text + Enum.sum_by(message.attachments, &attachment_tokens/1)
 
-      expected_window = if named?, do: window, else: 128_000
+      expected_window = if named?, do: window, else: unreported_window
 
       (room.held >= occupancy and exact? and room.message == expected_message and
          room.text == expected_text and room.window == expected_window and

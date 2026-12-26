@@ -10,7 +10,7 @@ defmodule HalC2.GrokWorkPropTest do
   work that ended is never listed again. A turn whose answer is complete stays open
   exactly while Grok owes it word of work that ended, and then until Grok is quiet; it
   ends once, and a Stop ends it at once with everything Grok ran. Work that ends between
-  turns wakes the thread.
+  turns wakes the thread. A turn that has to start Grok anew ends what the one before ran.
 
   Turns run on the scripted fake in `test/support/fake_acp_scripted.py`, whose prompts
   only a cancel answers and the next one ends. The test plays Grok's messages itself, as the connection would
@@ -32,12 +32,13 @@ defmodule HalC2.GrokWorkPropTest do
   @active ~w(preparing starting running waiting)
   @wait_ms 10_000
   @hour 3_600_000
+  @modes ~w(full-access approval-required)
   @tasks for n <- 1..3, do: "#{n}f8e2a4c-5b6d-4e7f-8a9b-1c2d3e4f5a6b"
 
   property "Grok's background work is listed until it ends, and holds a turn only while owed",
     numtests: HalC2.Prop.numtests(25),
     max_size: 30 do
-    forall cmds <- commands(__MODULE__) do
+    forall cmds <- more_commands(4, commands(__MODULE__)) do
       trap_exit do
         HalC2.Prop.explain(
           fn ->
@@ -61,9 +62,13 @@ defmodule HalC2.GrokWorkPropTest do
   # runs: every turn's status, in order; turn: nil, :running, or :held once its answer is
   # complete; work: the status of each task a call or a check listed, by task; ended: how
   # each task Grok said ended did, listed or not; owed: the tasks an open turn
-  # waits to hear of; quiet: whether it ends if Grok says no more; calls: the calls so far.
-  def initial_state,
-    do: %{runs: [], turn: nil, work: %{}, ended: %{}, owed: [], quiet: false, calls: 0}
+  # waits to hear of; quiet: whether it ends if Grok says no more; calls: the calls so
+  # far; mode: the thread's permissions, which a running Grok cannot change; grok: the
+  # mode the last one was started with.
+  def initial_state do
+    %{runs: [], turn: nil, work: %{}, ended: %{}, owed: [], quiet: false, calls: 0}
+    |> Map.merge(%{mode: "full-access", grok: "full-access"})
+  end
 
   def command(state) do
     task = oneof(@tasks)
@@ -82,7 +87,7 @@ defmodule HalC2.GrokWorkPropTest do
 
     turn =
       case state.turn do
-        nil -> [{6, call(:send, [])}]
+        nil -> [{8, call(:send, [])}, {5, call(:mode, [hd(@modes -- [state.mode])])}]
         :running -> [{4, call(:answer, [])}, {1, call(:stop, [])}]
         :held -> [{3, call(:quiet, [])}, {1, call(:stop, [])}]
       end
@@ -97,12 +102,15 @@ defmodule HalC2.GrokWorkPropTest do
 
   def precondition(state, {:call, _, :send, []}), do: state.turn == nil
   def precondition(%{runs: []}, _call), do: false
+  def precondition(state, {:call, _, :mode, [_mode]}), do: state.turn == nil
   def precondition(state, {:call, _, :answer, []}), do: state.turn == :running
   def precondition(state, {:call, _, :quiet, []}), do: state.turn == :held
   def precondition(state, {:call, _, :stop, []}), do: state.turn != nil
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :send, []}), do: turn(state)
+
+  def next_state(state, _result, {:call, _, :mode, [mode]}), do: %{state | mode: mode}
 
   # Grok's calls are read in a turn alone.
   def next_state(state, _result, {:call, _, name, args}) when name in [:start, :move] do
@@ -155,20 +163,22 @@ defmodule HalC2.GrokWorkPropTest do
       else: state
   end
 
-  def next_state(state, _result, {:call, _, :stop, []}) do
-    running = for {task, "running"} <- state.work, into: %{}, do: {task, "interrupted"}
-
-    %{
-      over(state, "interrupted")
-      | work: Map.merge(state.work, running),
-        ended: Map.merge(state.ended, running)
-    }
-  end
+  def next_state(state, _result, {:call, _, :stop, []}),
+    do: state |> over("interrupted") |> cut_off()
 
   def next_state(state, _result, {:call, _, :stale_quiet, []}), do: state
 
-  defp turn(state),
-    do: %{state | runs: state.runs ++ ["running"], turn: :running, owed: [], quiet: false}
+  # A turn in another mode starts Grok anew, and what the one before ran ends with it.
+  defp turn(state) do
+    state = if state.mode == state.grok, do: state, else: cut_off(state)
+    runs = state.runs ++ ["running"]
+    %{state | runs: runs, turn: :running, owed: [], quiet: false, grok: state.mode}
+  end
+
+  defp cut_off(state) do
+    running = for {task, "running"} <- state.work, into: %{}, do: {task, "interrupted"}
+    %{state | work: Map.merge(state.work, running), ended: Map.merge(state.ended, running)}
+  end
 
   defp over(state, status),
     do: %{
@@ -241,6 +251,17 @@ defmodule HalC2.GrokWorkPropTest do
       })
 
     asked()
+    observed()
+  end
+
+  def mode(mode) do
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.runtime-mode.set",
+        "threadId" => @tid,
+        "runtimeMode" => mode
+      })
+
     observed()
   end
 

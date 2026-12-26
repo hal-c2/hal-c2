@@ -481,7 +481,8 @@ defmodule HalC2.Orchestration.Handoff do
   @doc """
   The token budget of a run sending `message` to `provider_thread`'s conversation:
   `%{window, reported, reserve, held, message, text}`, where `window` is the context
-  window the provider last reported (128,000 when it never did, and `reported` false),
+  window the provider last reported. When it never did, `reported` is false and `window`
+  is the one its session gave for the message's `model` (`modelWindows`), or 128,000.
   `reserve` what stays free for
   the agent's own work (a quarter of the window, at least 16,000 tokens or half of it),
   `held` how full the conversation is, `message` what the message and its
@@ -502,7 +503,7 @@ defmodule HalC2.Orchestration.Handoff do
   def room(state, provider_thread, message) do
     turns = own_turns(state, provider_thread)
     {from, used, reported, later} = newest_report(provider_thread, turns)
-    window = reported || @assumed_window
+    window = reported || model_window(provider_thread, message[:model]) || @assumed_window
     reserve = max(div(window, 4), min(16_000, div(window, 2)))
 
     unreported =
@@ -525,6 +526,9 @@ defmodule HalC2.Orchestration.Handoff do
       reported: reported != nil
     }
   end
+
+  defp model_window(%{"modelWindows" => %{} = windows}, model), do: window(windows[model])
+  defp model_window(_provider_thread, _model), do: nil
 
   # How many of an unreported run's provider turns an answer is still kept room for:
   # none of a run known never to have started one, and at least one of any other, as

@@ -461,7 +461,6 @@ Feature: Grok
 
   # Upstream #20180: Grok reports the selected model's context window from its session, so
   # the handoff budget is sized by it instead of an assumed 128,000 tokens.
-  @backlog
   Scenario: Switching a thread back to Grok sizes the handoff by Grok's context window
     Given a thread used Grok before and has since run on another provider
     And the Grok model reports a context window larger than 128,000 tokens
@@ -484,14 +483,12 @@ Feature: Grok
 
   # Legacy: apps/server/src/provider/Layers/GrokAdapter (a dead session is retired, then resumed)
   # Upstream #10607: a terminated Grok session is retired so the next turn resumes it
-  @backlog
   Scenario: A Grok process that exits between turns is resumed by the next message
     Given the Grok process ends with an error while the conversation is idle
     When the user sends a message on the same conversation
     Then a fresh Grok process loads the saved session and answers
     And the earlier messages stay in the thread
 
-  @backlog
   Scenario: Stopping a running Grok turn ends everything Grok started
     Given a Grok turn is running with background work it started earlier
     When the user stops the turn
@@ -846,14 +843,13 @@ Feature: Grok
     Then the command reads as failed, not running and not succeeded
 
   # Upstream #19573: Grok ran every turn at its default reasoning effort whatever the user chose.
-  @backlog
   Scenario: Grok runs a turn at the reasoning effort the user chose
     Given the user chose the reasoning effort "high" for a Grok model
     When the user sends a message
     Then Grok runs the turn at effort "high"
   # Upstream #32560: a GROK_HOME starting with "~" was passed as written, and Grok used a folder
   # named "~" in the thread's workspace.
-  @backlog @mc @plugin-grok @priority-low
+  @mc @plugin-grok @priority-low
   Scenario: A Grok home starting with "~" is the user's home
     Given the Grok instance's environment sets GROK_HOME to "~/.grok-work"
     When Grok starts for a thread or in a terminal
@@ -869,7 +865,7 @@ Feature: Grok
   # Upstream #35502: Grok's ACP adapter now normalizes Grok's use_tool wrapper and OkayOutput/Error
   # results into standard MCP tool calls and results for every MCP server, replacing #35434's
   # shared OkayOutput parser branch.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Grok MCP tool calls are stored with their real server, tool, arguments and result
     Given a Grok thread calls an MCP tool on any connected MCP server through Grok's "use_tool" wrapper
     When the tool call succeeds or returns an error

@@ -384,8 +384,14 @@ defmodule HalC2.Terminal do
         (input["env"] || %{})
         |> Map.merge(HalC2.Settings.instance_env(id))
         |> Map.new(fn
-          {key, value} when key in ~w(CODEX_HOME CLAUDE_CONFIG_DIR) -> {key, Path.expand(value)}
-          pair -> pair
+          {key, value} when key in ~w(CODEX_HOME CLAUDE_CONFIG_DIR) ->
+            {key, Path.expand(value)}
+
+          {"GROK_HOME", dir} ->
+            {"GROK_HOME", HalC2.Paths.expand_home(dir, HalC2.Paths.user_home())}
+
+          pair ->
+            pair
         end)
         |> put_home(driver, String.trim(config["homePath"] || ""))
 

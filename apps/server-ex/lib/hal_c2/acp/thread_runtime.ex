@@ -2817,7 +2817,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     named? =
       Enum.any?(result["configOptions"] || [], &(&1["id"] == "model")) or is_map(result["models"])
 
-    if named? or new?, do: record_model_switch(state, turn, named?)
+    if named? or new?, do: record_models(state, turn, named?, result)
     # A session without older modes drops those of the session before it.
     state =
       remember_model(
@@ -2859,16 +2859,44 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp landed(state), do: state
 
-  defp record_model_switch(state, turn, switches?) do
+  defp record_models(state, turn, switches?, result) do
+    windows = if grok?(state), do: session_windows(result), else: %{}
+
     commit(state, fn stream ->
       [
         Orchestration.upsert(stream, "provider-thread", turn.ids.provider_thread, fn
-          nil -> nil
-          thread -> Map.put(thread, "canSwitchModel", switches?)
+          nil ->
+            nil
+
+          thread when windows == %{} ->
+            Map.put(thread, "canSwitchModel", switches?)
+
+          thread ->
+            Map.merge(thread, %{"canSwitchModel" => switches?, "modelWindows" => windows})
         end)
       ]
     end)
   end
+
+  # What stands for the model a Grok session opened on (`grok_model/3`).
+  @grok_default_model "grok-build"
+
+  # The context window of each model a Grok session offers, by model: the default one,
+  # which `totalContextTokens` is (`contextWindows` lists larger ones to pick).
+  defp session_windows(%{"models" => %{"availableModels" => [_ | _] = models} = offered}) do
+    windows =
+      for %{"modelId" => id, "_meta" => %{"totalContextTokens" => tokens}} <- models,
+          is_integer(tokens) and tokens > 0,
+          into: %{},
+          do: {id, tokens}
+
+    case windows[offered["currentModelId"]] do
+      nil -> windows
+      window -> Map.put_new(windows, @grok_default_model, window)
+    end
+  end
+
+  defp session_windows(_result), do: %{}
 
   defp remember_model(state, result) do
     state =
@@ -3313,7 +3341,6 @@ defmodule HalC2.Acp.ThreadRuntime do
   # differs from the level the session is on. No level picked is the level the model
   # started at when the session opened: Grok keeps a level set by an earlier turn, so
   # one taken off the thread is set back, and Grok's own level is otherwise left alone.
-  @grok_default_model "grok-build"
   @grok_effort ~r/^[a-z0-9][a-z0-9._-]{0,31}$/i
 
   defp grok_model(state, model, options) do
@@ -4128,11 +4155,49 @@ defmodule HalC2.Acp.ThreadRuntime do
   # is read as the other agents' are, with a name and a status.
   defp grok_call(call, %{turn: %{ids: %{driver: driver}}}) do
     if HalC2.Acp.driver(driver) == "grok",
-      do: call |> grok_title() |> grok_status(),
+      do: call |> grok_mcp() |> grok_mcp_result() |> grok_title() |> grok_status(),
       else: call
   end
 
   defp grok_call(call, _state), do: call
+
+  # Grok calls an MCP tool through its own `use_tool`, which names it
+  # `<server>__<tool>` and wraps its arguments. The call is read as the tool's own,
+  # named as Codex names one.
+  defp grok_mcp(%{"rawInput" => %{"tool_name" => name, "tool_input" => input}} = call)
+       when is_binary(name) do
+    with "use_tool" <- get_in(call, ["_meta", "x.ai/tool", "name"]),
+         [server, tool] when server != "" and tool != "" <- String.split(name, "__", parts: 2) do
+      Map.merge(call, %{"title" => "#{server}.#{tool}", "rawInput" => input || %{}})
+    else
+      _ -> call
+    end
+  end
+
+  defp grok_mcp(call), do: call
+
+  # The end of the call has only its result, which is given as MCP's own `CallToolResult`.
+  defp grok_mcp_result(%{"rawOutput" => %{"type" => "MCP", "output" => output}} = call) do
+    {text, failed} =
+      case output do
+        %{"Error" => text} -> {text, %{"isError" => true}}
+        %{"OkayOutput" => text} -> {text, %{}}
+        _ -> {nil, %{}}
+      end
+
+    if is_binary(text) do
+      result = Map.put(failed, "content", [%{"type" => "text", "text" => text}])
+      status = if failed == %{}, do: call["status"], else: "failed"
+
+      call
+      |> Map.delete("content")
+      |> Map.merge(%{"rawOutput" => {:mcp, result}, "status" => status})
+    else
+      call
+    end
+  end
+
+  defp grok_mcp_result(call), do: call
 
   # What the call is about names it, in this order: its description (a monitor's
   # reads "Monitor: ..."), what kind of call it is, and its command cut to 80
@@ -5763,6 +5828,8 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp reported_exit(%{"metadata" => %{"exit" => code}}) when is_integer(code), do: code
   defp reported_exit(%{"exitCode" => code}) when is_integer(code), do: code
   defp reported_exit(_), do: nil
+
+  defp raw_output({:mcp, result}), do: result
 
   defp raw_output(%{"output" => output}) when is_binary(output) or is_list(output),
     do: raw_output(output)
