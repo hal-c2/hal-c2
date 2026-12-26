@@ -40,6 +40,7 @@ defmodule HalC2.NewProjectsTest do
 
   # The MC's own files, which no client gets at, are around the new projects.
   test "a client lists, reads and writes a new project's files, and nothing else there" do
+    start_supervised!(HalC2.Workspace)
     call = &HalC2.Rpc.handle("projects." <> &1, &2)
     assert {:ok, %{"workspaceRoot" => folder}} = call.("createNew", %{"name" => "shop"})
 
