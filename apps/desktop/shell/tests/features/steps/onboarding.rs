@@ -1330,6 +1330,55 @@ pub fn register(steps: &mut Steps) {
             )
         },
     );
+    steps.step("Pi and Codex each used a git repository", |world, _, _| {
+        find_projects(world);
+        let found = &mut fake(world).candidates;
+        found.truncate(2);
+        found[0]["sources"] = json!(["pi"]);
+        found[1]["sources"] = json!(["codex"]);
+        Ok(())
+    });
+    steps.step("the wizard lists projects", |world, _, _| {
+        reach_import(world)
+    });
+    steps.step("only Pi's repository carries Pi's icon", |world, _, _| {
+        let marked = |w: &World| -> Vec<String> {
+            import_state(w)["scans"][0]["repositories"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|group| flag(group, "pi"))
+                .map(|group| text(&group["label"]).to_owned())
+                .collect()
+        };
+        expect!(
+            marked(world) == ["acme/api"],
+            "Pi's are {:?}",
+            marked(world)
+        );
+        let brick = window(world)?;
+        world.wait_for_with(
+            |w| {
+                let nth = |n| {
+                    brick
+                        .find_visible_nth(w, "onboardingProjectPi", n)
+                        .ok()
+                        .flatten()
+                };
+                nth(0).is_some() && nth(1).is_none()
+            },
+            |w| format!("one Pi icon; the wizard is {}", show(&onboarding(w))),
+        )
+    });
+    steps.step(
+        "the wizard says it imports from Claude Code, Codex and Pi",
+        |world, _, _| {
+            wizard_says(
+                world,
+                "Import projects and conversations from Claude Code, Codex and Pi on your selected computers.",
+            )
+        },
+    );
     steps.step(&format!("the wizard shows {Q}"), |world, c, _| {
         wizard_says(world, &c[0])
     });
