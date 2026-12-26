@@ -129,11 +129,13 @@ defmodule HalC2.Acp do
     end
   end
 
-  # Text may stand for a secret; a list or a switch is the setting itself.
-  defp read_setting(scope, key, value) when is_binary(value) or is_map(value),
-    do: HalC2.ProviderSecrets.setting(scope, key, value)
-
-  defp read_setting(_scope, _key, value), do: value
+  # Text may stand for a secret, as a reference to one does; anything else, a list, a
+  # switch or a custom model's own fields, is the setting itself.
+  defp read_setting(scope, key, value) do
+    if is_binary(value) or HalC2.SecretProviders.reference?(value),
+      do: HalC2.ProviderSecrets.setting(scope, key, value),
+      else: value
+  end
 
   def label(instance) do
     case instance(instance) do

@@ -905,6 +905,14 @@ defmodule HalC2.SettingsTest do
       assert Settings.instance_setting("g", "accessToken") == "tok-1"
     end
 
+    test "a setting that is an object is read back as it is" do
+      model = %{"slug" => "local-one", "name" => "Local one"}
+      instance = %{"driver" => "grok", "config" => %{"customModels" => model}}
+
+      assert {:ok, 1} = Settings.put(%{"providerInstances" => %{"g" => instance}}, 0)
+      assert HalC2.Acp.setting("g", "customModels") == model
+    end
+
     test "provider settings already on disk in plain text are sealed at start", %{path: path} do
       :ok = stop_supervised(Settings)
 
