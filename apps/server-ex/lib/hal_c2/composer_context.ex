@@ -231,6 +231,10 @@ defmodule HalC2.ComposerContext do
       else: for_provider(text, context)
   end
 
+  @doc "Whether `for_provider/3` wrote `text` for a message of attachments and no words."
+  @spec wordless?(String.t() | nil) :: boolean
+  def wordless?(text), do: text == @attachments_only
+
   defp attachments_only?(text) do
     occurrences = occurrences(text)
 

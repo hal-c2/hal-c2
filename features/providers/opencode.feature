@@ -343,7 +343,6 @@ Feature: OpenCode
       | the command not being found | OpenCode CLI (`opencode`) is not installed or not on PATH.                                                                   |
 
   # Upstream #17922: OpenCode starts are retried briefly when the shared database is locked.
-  @backlog
   Scenario: An OpenCode start that finds its database locked is tried again
     Given another OpenCode is holding the shared database
     When an OpenCode session starts and its database is locked
@@ -746,7 +745,6 @@ Feature: OpenCode
     When OpenCode reports the first prompt idle
     Then the second run is still working
 
-  @backlog
   Scenario: Stopping an OpenCode run stops its descendant processes
     Given an OpenCode run has descendant processes
     When the user stops the run
@@ -863,7 +861,6 @@ Feature: OpenCode
     Then several options can be picked
     And no typed answer is offered
 
-  @backlog
   Scenario Outline: Answering an OpenCode request is refused when it cannot be applied
     When a client <answers>
     Then the answer is refused with "<message>"
@@ -930,7 +927,8 @@ Feature: OpenCode
     When OpenCode compacts its session by itself during a turn
     Then the work log shows "Context compacted" once for that turn
 
-  @backlog
+  # OpenCode 2 reports what a whole turn used. OpenCode 1 reports its last message only, so
+  # the MC calls that partial.
   Scenario Outline: OpenCode's token usage says how complete it is
     When an OpenCode turn finishes and <situation>
     Then the turn's token usage is reported as <completeness>
@@ -938,15 +936,19 @@ Feature: OpenCode
     Examples:
       | situation                                             | completeness |
       | every step reported its tokens                        | complete     |
-      | the event stream reconnected during the turn          | partial      |
       | OpenCode reported no tokens                           | unavailable  |
+
+    # The MC reads no event stream of OpenCode's.
+    @backlog
+    Examples:
+      | situation                                             | completeness |
+      | the event stream reconnected during the turn          | partial      |
 
   @backlog @priority-low
   Scenario: A step's tokens are counted once
     When OpenCode reports the tokens of one step several times
     Then the turn's token usage counts that step once
 
-  @backlog
   Scenario Outline: An OpenCode turn that cannot start says why
     When <attempt>
     Then it is refused with "<message>"
@@ -956,6 +958,10 @@ Feature: OpenCode
       | a turn is sent with no text and no usable attachment                 | OpenCode turns require text or at least one valid attachment                                  |
       | a turn asks for the model "sonnet"                                   | OpenCode model 'sonnet' must use provider/model format                                        |
       | a steer is sent with no text and no attachment                       | OpenCode steering requires text or an attachment                                              |
+
+    @backlog
+    Examples:
+      | attempt                                                              | message                                                                                       |
       | a turn is sent after the event stream ended                          | OpenCode event stream has ended; reconnect the provider session before starting another turn. |
 
   # Upstream #19319: OpenCode passes text files other than plain text to the model API, which refuses them.
@@ -1046,7 +1052,8 @@ Feature: OpenCode
     When the user stops the turn and OpenCode reports it aborted
     Then the turn is shown as interrupted
 
-  @backlog
+  # Over ACP a stop is a notification: OpenCode 2.4.5 only logs that it was refused, so its
+  # third row needs OpenCode's own server.
   Scenario Outline: Stopping an OpenCode turn that OpenCode does not stop
     Given an OpenCode turn is running
     When the user stops the turn and <situation>
@@ -1056,6 +1063,10 @@ Feature: OpenCode
       | situation                                             | outcome                                                    |
       | OpenCode says the turn had already finished           | the stop succeeds                                          |
       | OpenCode does not answer the stop within 10 seconds   | the stop fails and the turn is not shown as interrupted    |
+
+    @backlog
+    Examples:
+      | situation                                             | outcome                                                    |
       | OpenCode refuses the stop while the turn still runs   | the stop fails and the turn is not shown as interrupted    |
 
   @backlog @priority-low
@@ -1249,7 +1260,8 @@ Feature: OpenCode
     When OpenCode's second to-do has no text
     Then it reads "Todo 2"
 
-  @backlog
+  # OpenCode sends such text over ACP only when a conversation is read back, marked with who it
+  # is for. The MC leaves out what carries the mark whenever it comes.
   Scenario: Text OpenCode marks as not for the user is never shown
     When OpenCode adds text to its conversation that it marks as generated for itself or to be ignored
     Then the thread does not show that text
@@ -1267,16 +1279,19 @@ Feature: OpenCode
     Then the subagent's turn fails with that error
     And the parent thread's OpenCode session is not marked as failed
 
-  @backlog
   Scenario Outline: OpenCode requests that cannot be carried out say why
     When <problem>
     Then the request fails with "<message>"
 
     Examples:
       | problem                                                 | message                                               |
+      | OpenCode answers creating a session with nothing at all | OpenCode session.create returned no response payload. |
+
+    @backlog
+    Examples:
+      | problem                                                 | message                                               |
       | a steer reaches OpenCode after the turn "t1" has ended  | OpenCode turn t1 is not active                        |
       | a turn starts on a session "s1" the MC no longer tracks | OpenCode session s1 is not registered                 |
-      | OpenCode answers creating a session with nothing at all | OpenCode session.create returned no response payload. |
 
   @backlog @priority-low
   Scenario: OpenCode's protocol log records the shape of events, never their content
@@ -1797,7 +1812,7 @@ Feature: OpenCode
 
   # Upstream #21461: a root OpenCode turn could finish while native child continuation events
   # were still queued, closing ingestion early and dropping the child continuation.
-  @backlog @mc
+  @mc
   Scenario: Queued OpenCode native child continuations finish draining before ingestion closes
     Given a root OpenCode turn completes while native child continuation work is still queued in the adapter
     When the MC processes the root turn completion

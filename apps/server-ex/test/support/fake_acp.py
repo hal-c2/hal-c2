@@ -11,7 +11,8 @@
 # first, offering "Always allow" unless the prompt says "once only". Title and commit prompts (without
 # FAKE_TEXT_LOG) ask to run a tool, then answer JSON naming the permission outcome.
 # With FAKE_ACP_LOG set, every permission answer is appended to that file as a JSON line;
-# FAKE_ACP_TRACE collects the argv and every message read.
+# FAKE_ACP_TRACE collects the argv and every message read. What a `<FAKE_ACP_TRACE>.cancel` file
+# holds is how a waiting prompt ends at session/cancel (`cancel_reason`).
 #
 # With `--port P` (`opencode acp --port`) it also serves OpenCode's HTTP API on
 # 127.0.0.1:P for the `opencode` user and OPENCODE_SERVER_PASSWORD, over sessions kept
@@ -237,6 +238,14 @@ def stop_waiting(*_):
         with open(TRACE + ".stop") as f:
             send({"id": waiting[0], "error": json.load(f)})
         waiting = None
+
+def cancel_reason():
+    """How a waiting prompt ends at session/cancel: "cancelled", or what
+    `<FAKE_ACP_TRACE>.cancel` holds (nothing: the cancel goes unanswered)."""
+    if TRACE and os.path.exists(TRACE + ".cancel"):
+        with open(TRACE + ".cancel") as f:
+            return f.read()
+    return "cancelled"
 
 def note_waiting():
     if TRACE:
@@ -606,7 +615,9 @@ for line in sys.stdin:
     elif method == "session/load" and os.environ.get("FAKE_ACP_HANG_LOAD"):
         pass  # FAKE_ACP_HANG_LOAD: a load that is never answered.
     elif method == "session/cancel" and waiting and not stubborn:
-        end_prompt(waiting[0], waiting[1], "cancelled")
-        waiting = None
+        reason = cancel_reason()
+        if reason:
+            end_prompt(waiting[0], waiting[1], reason)
+            waiting = None
     elif mid is not None:
         send({"id": mid, "error": {"code": -32601, "message": method}})

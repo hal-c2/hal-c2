@@ -153,6 +153,19 @@ defmodule HalC2.Acp.OpencodeTurnsTest do
                answers(fake)
     end
 
+    test "is not closed by an answer without answers, or one for another request", %{fake: fake} do
+      id = request()["id"]
+      message = "OpenCode question request #{id} requires answers"
+      assert {:error, ^message} = respond(%{"decision" => "accept"})
+
+      assert {:error, "No pending OpenCode request r9"} =
+               respond(%{"answers" => %{"q0" => ["SQLite"]}}, "r9")
+
+      assert %{"id" => ^id, "status" => "pending"} = request()
+      assert {:ok, _} = respond(%{"answers" => %{"q0" => ["SQLite"]}})
+      assert [%{"result" => %{"content" => %{"q0" => "sq"}}}] = answers(fake)
+    end
+
     test "ends when the user stops what is left running" do
       {pid, _} = runtime()
       :ok = GenServer.call(pid, :interrupt)
@@ -371,13 +384,13 @@ defmodule HalC2.Acp.OpencodeTurnsTest do
       })
   end
 
-  defp respond(answer) do
+  defp respond(answer, request \\ request()["id"]) do
     Orchestration.dispatch(
       Map.merge(answer, %{
         "type" => "runtime-request.respond",
         "commandId" => "cmd-#{System.unique_integer([:positive])}",
         "threadId" => @tid,
-        "requestId" => request()["id"]
+        "requestId" => request
       })
     )
   end
