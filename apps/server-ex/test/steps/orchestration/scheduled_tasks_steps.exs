@@ -871,8 +871,13 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     context
   end
 
+  # The task's flow arms a fresh record in place of the corrupt one, so its schedule is a
+  # day long: the check that finds another task due, an hour on, is not this one's.
   step "the stored record of task {string} is corrupt", %{args: [name]} = context do
-    context |> task(name) |> corrupt(name, %{}) |> restarted_scheduler()
+    context
+    |> task(name, %{"schedule" => every(24)})
+    |> corrupt(name, %{})
+    |> restarted_scheduler()
   end
 
   step "the stored record of task {string} is corrupt and shows it running when the MC stopped",
@@ -889,17 +894,16 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
   # The scheduler that read the corrupt record still answers, and tells nothing of it.
   step "task {string} is skipped without an error to the clients", %{args: [name]} = context do
     assert Process.whereis(ScheduledTasks) == context.scheduler
-    {reply, context} = World.call(context, "scheduledTasks.list")
-    assert {:ok, %{"tasks" => listed}} = reply
     # Its flow still holds the task, and arms a fresh record for it: what clients
     # see of it comes from that, never from the unreadable fields.
-    skipped = Enum.find(listed, &(&1["id"] == task_id(context, name)))
+    await_task(context, name, &(&1["runCount"] == 0 and is_binary(&1["nextRunAt"])))
+    {reply, context} = World.call(context, "scheduledTasks.list")
+    assert {:ok, %{"tasks" => listed}} = reply
 
-    assert skipped == nil or
-             (is_integer(skipped["runCount"]) and
-                (skipped["nextRunAt"] == nil or is_binary(skipped["nextRunAt"]))),
-           inspect(skipped)
+    assert %{"runCount" => 0, "lastRunAt" => nil, "nextRunAt" => next} =
+             Enum.find(listed, &(&1["id"] == task_id(context, name)))
 
+    assert is_binary(next)
     refute Enum.any?(stored(context, name), &(&1["lastRunStatus"] == "running"))
     context
   end
