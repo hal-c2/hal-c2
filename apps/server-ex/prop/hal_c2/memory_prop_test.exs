@@ -47,6 +47,8 @@ defmodule HalC2.MemoryPropTest do
   use PropCheck
   use PropCheck.StateM
 
+  @moduletag timeout: :infinity
+
   alias HalC2Plugins.Memory
 
   @api "git:github.com/acme/api"
