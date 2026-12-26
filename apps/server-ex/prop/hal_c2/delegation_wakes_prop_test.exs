@@ -48,7 +48,9 @@ defmodule HalC2.DelegationWakesPropTest do
   task that ended was named by exactly one wake, and that wake ran to its end or was
   interrupted, unless the wait on it answered with its result, when no wake names it, or
   the user's Stop gave it up. The caller's turns end, wakes and the user's own included,
-  are interrupted and sent again (a retry), and are steered throughout (Upstream #34568).
+  are interrupted and sent again (a retry), and are steered throughout (Upstream #34568);
+  a wake interrupted before the caller's agent got it counts for none, and its results
+  come in another (hal-c2#4060).
   """
 
   use ExUnit.Case, async: false
@@ -158,6 +160,7 @@ defmodule HalC2.DelegationWakesPropTest do
       [
         {3, {:call, __MODULE__, :end_turn, [order]}},
         {2, {:call, __MODULE__, :send_at_end, [order]}},
+        {2, {:call, __MODULE__, :end_unread, [order]}},
         {3, {:call, __MODULE__, :interrupt, [oneof([:plain, :agent, :clean_up, :stop])]}},
         {1, {:call, __MODULE__, :retry, [order]}},
         {2, {:call, __MODULE__, :start_next, []}},
@@ -254,7 +257,7 @@ defmodule HalC2.DelegationWakesPropTest do
   def next_state(state, _result, {:call, _, :urgent_steer, []}), do: %{state | stopping: true}
 
   def next_state(state, _result, {:call, _, call, _args})
-      when call in [:end_turn, :send_at_end, :retry],
+      when call in [:end_turn, :send_at_end, :end_unread, :retry],
       do: %{state | stopping: false}
 
   def next_state(state, _result, _call), do: state
@@ -336,7 +339,7 @@ defmodule HalC2.DelegationWakesPropTest do
 
   # What ends the caller's turn, or starts its queue, leaves nothing ready while idle:
   # what is held waits for the user, or for a turn that completes.
-  defp moved_on?(call, caller) when call in [:end_turn, :send_at_end, :start_next] do
+  defp moved_on?(call, caller) when call in [:end_turn, :send_at_end, :end_unread, :start_next] do
     runs = StreamState.list(caller, "run")
 
     Enum.any?(runs, &(&1["status"] in @active)) or
@@ -523,14 +526,16 @@ defmodule HalC2.DelegationWakesPropTest do
   end
 
   # The wakes the caller was sent: a message naming the tasks it carries, with its run.
-  # A queued wake that was cancelled (`Delegation.stop_wakes/2`) never runs, so is none.
+  # A queued wake that was cancelled (`Delegation.stop_wakes/2`) never runs, so is none;
+  # nor is one interrupted before the caller's agent got it, whose results come again.
   defp wakes(caller) do
     runs = StreamState.get(caller, "run")
 
     for message <- StreamState.list(caller, "message"),
         ids = get_in(message, ["delegatedCompletion", "taskIds"]),
         ids != nil,
-        (runs[message["runId"]] || %{})["status"] != "cancelled",
+        run = runs[message["runId"]] || %{},
+        run["status"] != "cancelled" and run["unsent"] != true,
         do: {message, ids}
   end
 
@@ -783,7 +788,7 @@ defmodule HalC2.DelegationWakesPropTest do
   # The caller's active turn ends, if it has one. As the turn writer does, the end
   # reports to delegation and starts the next queued turn, from two processes, so
   # either may come first. `meanwhile` happens once the turn ended, before both.
-  def end_turn(order, meanwhile \\ fn -> :ok end) do
+  def end_turn(order, meanwhile \\ fn -> :ok end, unread? \\ false) do
     case active() do
       nil ->
         :ok
@@ -791,9 +796,17 @@ defmodule HalC2.DelegationWakesPropTest do
       run ->
         status = if asked_to_stop?(run), do: "interrupted", else: "completed"
 
-        commit(@parent, [
-          {"run", run["id"], %{"status" => status, "completedAt" => "2026-01-01T00:00:00.000Z"}}
-        ])
+        done = %{"status" => status, "completedAt" => "2026-01-01T00:00:00.000Z"}
+
+        if unread? and status == "interrupted" do
+          {:ok, _} =
+            HalC2.Streams.transact(@parent, :thread, fn state ->
+              done = %{"s" => Map.put(done, "unsent", true)}
+              {[{"run", run["id"], done} | Delegation.unheard(state, run)], {:ok, nil}}
+            end)
+        else
+          commit(@parent, [{"run", run["id"], done}])
+        end
 
         meanwhile.()
         report = fn -> Delegation.finished(@parent, run["id"], status) end
@@ -807,6 +820,9 @@ defmodule HalC2.DelegationWakesPropTest do
 
   # The user's message lands as the caller's turn ends, before its queue moves on.
   def send_at_end(order), do: end_turn(order, &user_turn/0)
+
+  # The caller's turn ends, and when it was asked to stop, before its agent got the message.
+  def end_unread(order), do: end_turn(order, fn -> :ok end, true)
 
   # Whether an interrupt or an urgent steer asked the caller's turn to stop.
   defp asked_to_stop?(run) do

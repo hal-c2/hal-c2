@@ -4308,7 +4308,7 @@ defmodule HalC2.Orchestration do
             state,
             "run",
             run_id,
-            &Map.merge(&1, %{"status" => "interrupted", "completedAt" => at})
+            &Map.merge(&1, %{"status" => "interrupted", "completedAt" => at, "unsent" => true})
           )
 
         item =

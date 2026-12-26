@@ -1262,7 +1262,8 @@ defmodule HalC2.Orchestration.TurnWriter do
   # goal's turn, completed while its run went on). `stop_reason:` is why the provider
   # stopped an interrupted run itself (a Codex hook's reason), shown when nobody else
   # asked it to stop. `unsent:` is what its runtime says of a prompt it never sent
-  # (`ContinuationRetry`).
+  # (`ContinuationRetry`); an interrupted run keeps it, for the next run to be handed its
+  # message (`Handoff`) and for the delegated results it brought (`Delegation.unheard/2`).
   defp ended(stream, ids, status, failure, checkpoint, at, opts \\ []) do
     provider_turn = opts[:provider_turn]
 
@@ -1277,6 +1278,10 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     done = %{"status" => status, "completedAt" => at}
     run_done = if checkpoint, do: Map.put(done, "checkpointId", checkpoint["id"]), else: done
+
+    run = StreamState.get(stream, "run")[ids.run]
+    unsent? = status == "interrupted" and unsent?(run, ids, opts[:unsent])
+    run_done = if unsent?, do: Map.put(run_done, "unsent", true), else: run_done
 
     # The run keeps its own failure text: the provider session's `lastError` outlives it.
     text = status == "failed" && failure_message(failure)
@@ -1327,10 +1332,20 @@ defmodule HalC2.Orchestration.TurnWriter do
           &Map.put(&1, "continuationRetry", retry)
         )
     ] ++
+      if(unsent?, do: HalC2.Orchestration.Delegation.unheard(stream, run), else: []) ++
       held_queue(stream, status, failure) ++
       stopped_limit(stream, ids, status, failure) ++
       Orchestration.requested_settle(stream, ids.thread, ids.run, status, at)
   end
+
+  # Whether the prompt of a run ending interrupted surely never reached its provider.
+  defp unsent?(_run, _ids, true), do: true
+  defp unsent?(%{"status" => "preparing"}, _ids, _said), do: true
+
+  defp unsent?(run, ids, _said),
+    do:
+      is_map(run) and run["startedAt"] == nil and
+        ContinuationRetry.records_first?(Entities.instance(ids))
 
   defp provider_turn_running?(stream, id),
     do: match?(%{"status" => "running"}, StreamState.get(stream, "provider-turn")[id])

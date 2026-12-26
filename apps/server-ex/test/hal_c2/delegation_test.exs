@@ -4004,6 +4004,53 @@ defmodule HalC2.Orchestration.DelegationTest do
       end
     end
 
+    # hal-c2#4060: the run that brought the result was interrupted before the caller's
+    # agent got it. The turn's end records both (`TurnWriter`).
+    test "is sent again, once, when the run that brought it never reached the agent" do
+      wake = unread_wake(%{"requestedBy" => "agent"})
+      assert delivery() == "pending"
+
+      Delegation.flush_pending("p")
+      assert delivery() == "delivered"
+      Delegation.flush_pending("p")
+      sent = messages("message:delegate-result:")
+      assert [%{"id" => "message:delegate-result:task"}, %{"id" => again}] = sent
+      assert again =~ wake
+    end
+
+    test "is not sent again when the user stopped the run that brought it" do
+      unread_wake(%{"stopDelegated" => true, "stopDelegatedBy" => []})
+      assert delivery() == "disposed"
+      Delegation.flush_pending("p")
+      assert [_] = messages("message:delegate-result:")
+    end
+
+    # The caller's own turn is over and its task's wake runs, unread, until `stop` ends it
+    # and the user's next message runs. Returns the wake's run.
+    defp unread_wake(stop) do
+      delegate("completed")
+      Delegation.finished("c", "cr", "completed")
+      %{"id" => wake} = wake_run_of_task()
+
+      commit_caller([
+        run("pr", 1, "completed", %{"completedAt" => @at}),
+        {"run", wake, %{"s" => %{"status" => "running"}, "u" => ["queuePosition"]}}
+      ])
+
+      interrupt_caller(stop)
+
+      _ =
+        HalC2.Streams.transact("p", :thread, fn state ->
+          woken = StreamState.get(state, "run")[wake]
+          ended = %{"status" => "interrupted", "completedAt" => @at, "unsent" => true}
+
+          {[{"run", wake, %{"s" => ended}}, run("u", 3, "running")] ++
+             Delegation.unheard(state, woken), :ok}
+        end)
+
+      wake
+    end
+
     defp caller_state, do: HalC2.Streams.state("p")
   end
 

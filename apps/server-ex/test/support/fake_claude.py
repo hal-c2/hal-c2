@@ -485,8 +485,12 @@ for line in sys.stdin:
         continue
     if msg.get("type") != "user":
         continue
-    # FAKE_CLAUDE_EXIT_ON_PROMPT: the process ends on its first message, before taking it.
-    if os.environ.get("FAKE_CLAUDE_EXIT_ON_PROMPT"):
+    # FAKE_CLAUDE_EXIT_ON_PROMPT: the process ends on its first message, before taking it
+    # (a path: once that file exists).
+    exit_on_prompt = os.environ.get("FAKE_CLAUDE_EXIT_ON_PROMPT")
+    if exit_on_prompt:
+        while "/" in exit_on_prompt and not os.path.exists(exit_on_prompt):
+            time.sleep(0.02)
         sys.exit(1)
     # $FAKE_CLAUDE_PROMPT_LOG records every user message's text, one JSON string per line.
     if os.environ.get("FAKE_CLAUDE_PROMPT_LOG"):

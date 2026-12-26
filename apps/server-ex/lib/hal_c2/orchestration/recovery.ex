@@ -1229,6 +1229,11 @@ defmodule HalC2.Orchestration.Recovery do
     end
   end
 
+  # A run still waiting for its workspace had asked its provider nothing yet, so the next
+  # run is handed its message (`Handoff`).
+  defp unread(%{"status" => "preparing"}), do: %{"unsent" => true}
+  defp unread(_run), do: %{}
+
   # A question its provider was waiting on live: the provider is gone, but the user can
   # still answer it.
   defp question?(request) do
@@ -1310,6 +1315,7 @@ defmodule HalC2.Orchestration.Recovery do
                    run
                    |> Map.merge(worked(state, run, done))
                    |> Map.put("cutOffBy", Atom.to_string(trigger))
+                   |> Map.merge(unread(run))
 
                  true ->
                    nil

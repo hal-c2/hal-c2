@@ -65,9 +65,18 @@ defmodule HalC2.CodexStopWhileOpeningTest do
     assert Enum.any?(methods, &(&1 in ["thread/start", "thread/resume"]))
     refute "turn/start" in methods
     refute "turn/interrupt" in methods
+    assert [nil, true] = context |> World.runs(@thread) |> Enum.map(& &1["unsent"])
 
-    # The thread it opened takes the next turn.
+    # The thread it opened takes the next turn, and the message Codex never got with it
+    # (hal-c2#4060), once.
     World.post_message(context, @thread, "hello again")
     World.await_runs(context, @thread, ["completed", "interrupted", "completed"])
+    assert [told] = Regex.scan(~r/User: never sent/, File.read!(trace))
+    assert told == ["User: never sent"]
+
+    File.write!(trace, "")
+    World.post_message(context, @thread, "and again")
+    World.await_runs(context, @thread, ["completed", "interrupted", "completed", "completed"])
+    refute File.read!(trace) =~ "never sent"
   end
 end

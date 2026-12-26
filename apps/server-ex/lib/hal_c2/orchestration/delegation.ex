@@ -2317,6 +2317,32 @@ defmodule HalC2.Orchestration.Delegation do
   caller to act on: a result it is owed would keep that task open while nothing can run.
   """
   def returned(state, run, %{"code" => "provider_turned_off"}) do
+    subagent? =
+      Enum.any?(
+        StreamState.list(state, "thread"),
+        &(get_in(&1, ["lineage", "relationshipToParent"]) == "subagent")
+      )
+
+    owe_again(state, run, not subagent?)
+  end
+
+  def returned(_state, _run, _failure), do: []
+
+  @doc """
+  The changes that make what the message of `run` said of delegated tasks owed again, as
+  that run is interrupted before its agent got the message. The user's Stop gives them up
+  instead (`stop_wakes/2`).
+  """
+  def unheard(state, run) do
+    case StreamState.get(state, "turn-item")[
+           "turn-item:run:#{run["id"]}:signal:interrupt-request"
+         ] do
+      %{"stopDelegated" => true} -> []
+      _ -> owe_again(state, run, true)
+    end
+  end
+
+  defp owe_again(state, run, results?) do
     message = StreamState.fetch(state, "message", run["userMessageId"]) || %{}
     tasks = StreamState.get(state, "subagent")
 
@@ -2328,14 +2354,8 @@ defmodule HalC2.Orchestration.Delegation do
 
     case message do
       %{"delegatedCompletion" => %{"taskIds" => task_ids}} ->
-        subagent? =
-          Enum.any?(
-            StreamState.list(state, "thread"),
-            &(get_in(&1, ["lineage", "relationshipToParent"]) == "subagent")
-          )
-
         for task_id <- task_ids,
-            not subagent?,
+            results?,
             get_in(tasks, [task_id, "completionDelivery", "state"]) == "delivered" do
           owe.(task_id, %{
             "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil},
@@ -2352,8 +2372,6 @@ defmodule HalC2.Orchestration.Delegation do
         []
     end
   end
-
-  def returned(_state, _run, _failure), do: []
 
   @doc """
   Whether a thread whose stream is `state` has a task it delegated that has not ended,
