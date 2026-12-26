@@ -8,6 +8,8 @@ Loader {
 
     // The section to show; ShellWindow.settingsSection by default layouts.
     property string section: ""
+    // A finger may be on the page.
+    property bool touch: false
     readonly property string brick: Pages.brickFor(section)
     // The loaded page's corner radius, for layouts that round the centre.
     property real radius: 0
@@ -98,6 +100,6 @@ Loader {
     Component { id: notificationsSettings; NotificationsSettings {} }
     Component { id: pairingSettings; PairingSettings {} }
     Component { id: maintenanceSettings; MaintenanceSettings {} }
-    Component { id: archivedThreads; ArchivedThreads {} }
+    Component { id: archivedThreads; ArchivedThreads { touch: host.touch } }
     Component { id: clusterSettings; ClusterSettings {} }
 }

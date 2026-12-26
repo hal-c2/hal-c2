@@ -13,7 +13,9 @@ Dialog {
     readonly property var workspace: Shell.state.workspace ?? null
     readonly property int request: workspace !== null ? (workspace.renameRequestId ?? 0) : 0
     // The request already answered; one made before this dialog was is old.
-    property int handled: request
+    // Set once rather than bound, so a new request is never already answered.
+    property int handled: 0
+    Component.onCompleted: handled = request
 
     onRequestChanged: {
         if (request === handled)
@@ -33,10 +35,8 @@ Dialog {
     width: Math.min(parent.width - 32, 420)
     padding: 20
     title: qsTr("Rename thread")
-    onAccepted: {
-        if (field.text.trim().length > 0)
-            Shell.dispatch("workspace.rename", { title: field.text.trim() });
-    }
+    // An empty title goes too: the workspace refuses it and says why.
+    onAccepted: Shell.dispatch("workspace.rename", { title: field.text.trim() })
 
     background: MobileSurface {}
     Overlay.modal: Rectangle {
@@ -82,7 +82,6 @@ Dialog {
             MobileButton {
                 objectName: "renameThreadSave"
                 primary: true
-                enabled: field.text.trim().length > 0
                 text: qsTr("Rename")
                 onClicked: dialog.accept()
             }

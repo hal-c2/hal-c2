@@ -18,6 +18,9 @@ Window {
     // sets no machine up (the phone, which shows its pairing screen before
     // there is an MC to wait for) turns it off.
     property bool firstRunGate: true
+    // A finger answers the window's questions, so their controls are a finger
+    // high. The phone turns it on.
+    property bool touch: false
     // Whether the app frames the window: a frameless window's drag handle and
     // buttons are then its own to draw (the layout, and the wizard over it). A
     // root whose system frames the window (Android) turns it off.
@@ -174,9 +177,13 @@ Window {
 
     ProjectRenameDialog {}
 
-    ConfirmDialog {}
+    ConfirmDialog {
+        touch: root.touch
+    }
 
-    CustomSnoozeDialog {}
+    CustomSnoozeDialog {
+        touch: root.touch
+    }
 
     PullRequestThreadDialog {}
 
