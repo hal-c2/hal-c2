@@ -403,8 +403,7 @@ defmodule HalC2.ProviderUpdatesTest do
   test "a native Claude install is compared with its release channel, not npm",
        %{tmp_dir: dir} do
     # The channel is read from the instance's Claude settings; none here, so latest.
-    System.put_env("CLAUDE_CONFIG_DIR", Path.join(dir, "claude-config"))
-    on_exit(fn -> System.delete_env("CLAUDE_CONFIG_DIR") end)
+    HalC2.Test.Env.put_system("CLAUDE_CONFIG_DIR", Path.join(dir, "claude-config"))
     path = install(dir, ".local/share/claude/versions/2.1.0/claude", ".local/bin/claude")
 
     # npm is at 9.9.9 (setup), but the channel still offers the installed one.

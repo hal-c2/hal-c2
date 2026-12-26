@@ -29,6 +29,19 @@ defmodule HalC2.Claude.Provider do
     ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL
     CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CONFIG_DIR
   )
+  # What else, beside its config directory, decides which account Claude Code uses, by
+  # its environment variables reference (code.claude.com/docs/en/env-vars) and, for the
+  # injected token's account, `HalC2.Claude.Skills`.
+  @setup_env_keys @auth_env_keys ++
+                    ~w(
+                      ANTHROPIC_CUSTOM_HEADERS ANTHROPIC_FEDERATION_RULE_ID
+                      ANTHROPIC_ORGANIZATION_ID ANTHROPIC_PROFILE ANTHROPIC_WORKSPACE_ID
+                      CLAUDE_CODE_ACCOUNT_UUID CLAUDE_CODE_OAUTH_TOKEN
+                      CLAUDE_CODE_ORGANIZATION_UUID CLAUDE_CODE_USE_ANTHROPIC_AWS
+                      CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD CLAUDE_CODE_USE_FOUNDRY
+                      CLAUDE_CODE_USE_MANTLE
+                    )
+  @last_known "Claude's last status check failed. Its account and commands are the last ones known."
   # How long an `initialize` read (account, commands, models) stands before the
   # next check reads it again; a refresh by hand always reads afresh.
   @capabilities_ttl_ms 300_000
@@ -250,13 +263,19 @@ defmodule HalC2.Claude.Provider do
 
           :timed_out ->
             # An account that `initialize` reported is signed in whatever this check says.
-            if cached_capabilities(id, path)["account"] in [nil, ""],
-              do:
+            cond do
+              cached_capabilities(id, path)["account"] not in [nil, ""] ->
+                entry
+
+              checked_at = HalC2.ProviderUsageLimits.account_checked_at(id) ->
+                check_failed(entry, checked_at)
+
+              true ->
                 unverified(
                   entry,
                   "Could not verify Claude authentication status. Timed out while running command."
-                ),
-              else: entry
+                )
+            end
         end
     end
   end
@@ -286,6 +305,93 @@ defmodule HalC2.Claude.Provider do
     |> Map.merge(settings_env(instance))
     |> Map.merge(Map.take(HalC2.Settings.instance_env(instance), @auth_env_keys))
   end
+
+  @doc """
+  What decides the account instance `instance`'s Claude shows, as a digest to compare
+  with an earlier one: its config directory, its sign-in variables, and the account and
+  organization its files name (`oauthAccount` in the account file, `apiKeyHelper` and
+  `forceLoginOrgUUID` in its settings). It covers keys and tokens, so it stays in
+  memory: never written down, logged or sent.
+  """
+  @spec setup(String.t()) :: binary
+  def setup(instance) do
+    variables =
+      System.get_env()
+      |> Map.merge(HalC2.Settings.instance_env(instance))
+      |> Map.take(@setup_env_keys)
+      |> Map.merge(settings_env(instance, @setup_env_keys))
+
+    settings = HalC2.Claude.Skills.read_settings(Path.join(config_dir(instance), "settings.json"))
+
+    account =
+      with %{} = account <- HalC2.Claude.Skills.account(instance),
+           do: Map.take(account, ["accountUuid", "organizationUuid"])
+
+    decides =
+      {config_dir(instance), Enum.sort(variables), account,
+       Map.take(settings, ["apiKeyHelper", "forceLoginOrgUUID"])}
+
+    binary_part(:crypto.hash(:sha256, :erlang.term_to_binary(decides, [:deterministic])), 0, 8)
+  end
+
+  @doc """
+  Drops what instance `id`'s Claude listed under another `setup/1` than `setup`: the
+  account and commands it reported and its models. What was read before readings named
+  their setup stays until it is read again.
+  """
+  @spec forget_other_setups(String.t(), binary) :: :ok
+  def forget_other_setups(id, setup) do
+    records = :persistent_term.get(@capabilities, %{})
+
+    case for {{^id, _path} = key, {_reply, _at, other}} <- records, other != setup, do: key do
+      [] ->
+        :ok
+
+      gone ->
+        update_cache(@capabilities, &Map.drop(&1, gone))
+        update_cache(@models, &Map.drop(&1, gone))
+        :ok
+    end
+  end
+
+  # Reads of several instances end at once, and each keeps the others'.
+  defp update_cache(key, fun) do
+    :global.trans(
+      {key, self()},
+      fn ->
+        cached = :persistent_term.get(key, %{})
+        updated = fun.(cached)
+        if updated != cached, do: HalC2.PersistentTerm.put(key, updated)
+        updated != cached
+      end,
+      [node()]
+    )
+  end
+
+  @doc """
+  `entry` when the last check of its account failed: with the account and commands of the
+  check at `kept`, as last known, or with the failure when there is nothing to keep (nil).
+  An entry that already says something is wrong keeps saying that.
+  """
+  @spec check_failed(map, String.t() | nil) :: map
+  def check_failed(%{"status" => "ready"} = entry, kept) when is_binary(kept) do
+    # Both the `initialize` read and `claude auth status` can have failed.
+    message =
+      if String.contains?(entry["message"] || "", @last_known),
+        do: entry["message"],
+        else: join_message(entry["message"], @last_known)
+
+    Map.merge(entry, %{"checkedAt" => kept, "message" => message})
+  end
+
+  def check_failed(%{"status" => "ready"} = entry, nil),
+    do:
+      unverified(
+        entry,
+        join_message(entry["message"], "Claude Agent CLI failed while checking account status.")
+      )
+
+  def check_failed(entry, _kept), do: entry
 
   @compact_buffer 33_000
   @compact_env "CLAUDE_CODE_AUTO_COMPACT_WINDOW"
@@ -903,26 +1009,16 @@ defmodule HalC2.Claude.Provider do
 
     # Loads run at once (boot, and refreshes from several clients), so each merges what
     # it read into the latest map rather than into the one it started from.
-    :global.trans(
-      {@models, self()},
-      fn ->
-        cached = :persistent_term.get(@models, %{})
+    changed? =
+      update_cache(@models, fn cached ->
+        Enum.reduce(results, cached, fn
+          {key, {:ok, models}}, acc -> Map.put(acc, key, models)
+          {key, :none}, acc -> Map.delete(acc, key)
+          {_key, :error}, acc -> acc
+        end)
+      end)
 
-        updated =
-          Enum.reduce(results, cached, fn
-            {key, {:ok, models}}, acc -> Map.put(acc, key, models)
-            {key, :none}, acc -> Map.delete(acc, key)
-            {_key, :error}, acc -> acc
-          end)
-
-        if updated != cached do
-          HalC2.PersistentTerm.put(@models, updated)
-          HalC2.Settings.notify_providers()
-        end
-      end,
-      [node()]
-    )
-
+    if changed?, do: HalC2.Settings.notify_providers()
     :ok
   end
 
@@ -952,13 +1048,15 @@ defmodule HalC2.Claude.Provider do
   # The last `initialize` reply read for an instance, when it is still fresh.
   defp cached_capabilities(id, path) do
     case Map.get(:persistent_term.get(@capabilities, %{}), {id, path}) do
-      {reply, at} ->
-        if System.monotonic_time(:millisecond) - at < @capabilities_ttl_ms, do: reply
-
-      _ ->
-        nil
+      {reply, at, _setup} -> fresh(reply, at)
+      # Read before readings named their setup.
+      {reply, at} -> fresh(reply, at)
+      nil -> nil
     end
   end
+
+  defp fresh(reply, at),
+    do: if(System.monotonic_time(:millisecond) - at < @capabilities_ttl_ms, do: reply)
 
   @doc """
   What `initialize` reports for instance `id` — its account, commands, agents and
@@ -986,14 +1084,13 @@ defmodule HalC2.Claude.Provider do
   # Reads them afresh and keeps them under the executable that answered, `path` unless it
   # gave way to another.
   defp keep_capabilities(id, path) do
+    # Taken first: a setup that changes under the read leaves it outdated.
+    setup = setup(id)
+
     with {:ok, answered, reply} <- read_capabilities(id) do
       answered = answered || path
-      records = :persistent_term.get(@capabilities, %{})
-
-      HalC2.PersistentTerm.put(
-        @capabilities,
-        Map.put(records, {id, answered}, {reply, System.monotonic_time(:millisecond)})
-      )
+      record = {reply, System.monotonic_time(:millisecond), setup}
+      update_cache(@capabilities, &Map.put(&1, {id, answered}, record))
 
       {:ok, answered, reply}
     end

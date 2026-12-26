@@ -42,7 +42,7 @@ defmodule HalC2.ClaudeGoalPropTest do
             start()
             {history, state, result} = run_commands(__MODULE__, cmds)
             HalC2.Prop.stop_services()
-            System.delete_env("CLAUDE_CONFIG_DIR")
+            HalC2.Test.ClaudeEnv.own_folder()
 
             (result == :ok)
             |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))

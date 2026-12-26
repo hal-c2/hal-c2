@@ -446,7 +446,6 @@ defmodule HalC2.ClaudeProviderTest do
   # Upstream #32951: where the MC looks, which a relative folder alone does not say.
   test "the sign-in hint of an instance names its folder in full" do
     for name <- ["API_KEY", "AUTH_TOKEN"], do: with_env("ANTHROPIC_#{name}", nil)
-    with_env("CLAUDE_CONFIG_DIR", nil)
     with_env("FAKE_CLAUDE_AUTH_STATUS", ~s({"loggedIn":false,"authMethod":"none"}))
     on_exit(fn -> HalC2.Settings.update(&Map.delete(&1, "providerInstances")) end)
 

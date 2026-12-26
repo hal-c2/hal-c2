@@ -830,6 +830,109 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # --- a status check that fails (#1372) ------------------------------------------------
+
+  step "Claude showed the account's email and its commands", context do
+    World.put_os_env("FAKE_CLAUDE_COMMANDS", ~s(["review-pr"]))
+    World.put_os_env("FAKE_CLAUDE_EXIT_AT_START", nil)
+    # New enough for every model, so the entry has nothing else to say.
+    context = World.fake_providers(context, claude_version: "2.1.400")
+    claude_account(context, "personal", "org-a")
+    context = context |> check_claude() |> shows_last_known()
+    refute claude(context.providers)["message"]
+    Map.put(context, :checked_at, claude_limits_at())
+  end
+
+  step("the next check of Claude's status fails", context, do: fail_claude_check(context))
+
+  step "Claude still shows that account and those commands", context do
+    entry = context |> shows_last_known() |> Map.fetch!(:providers) |> claude()
+    # As last known: from the check before, not as one that just went well.
+    assert entry["status"] == "ready"
+    assert entry["message"] =~ "Claude's last status check failed."
+    assert entry["checkedAt"] == context.checked_at
+    context
+  end
+
+  step "the following refresh checks Claude again", context do
+    before = claude_checks(context)
+    context = context |> check_claude() |> shows_last_known()
+    assert claude_checks(context) > before
+    refute claude(context.providers)["message"]
+    context
+  end
+
+  step "a change of that Claude's home folder, sign-in settings or configured organization drops the old account and shows the failure",
+       context do
+    home = System.get_env("CLAUDE_CONFIG_DIR")
+
+    for change <- [
+          fn -> claude_account(context, "work", "org-a") end,
+          fn -> World.put_os_env("ANTHROPIC_API_KEY", "sk-ant-other") end,
+          fn -> claude_account(context, "personal", "org-b") end
+        ] do
+      change.()
+      entry = context |> fail_claude_check() |> Map.fetch!(:providers) |> claude()
+      assert %{"status" => "unknown"} = auth = entry["auth"]
+      refute Map.has_key?(auth, "email")
+      assert entry["status"] == "warning"
+      assert entry["message"] == "Claude Agent CLI failed while checking account status."
+      refute "review-pr" in Enum.map(entry["slashCommands"], & &1["name"])
+
+      # As it was, for the next change.
+      World.put_os_env("ANTHROPIC_API_KEY", nil)
+      World.put_os_env("CLAUDE_CONFIG_DIR", home)
+      claude_account(context, "personal", "org-a")
+      context |> check_claude() |> shows_last_known()
+    end
+
+    context
+  end
+
+  # A Claude folder of the scenario's own signed in as `who`, of `organization`.
+  defp claude_account(context, who, organization) do
+    folder = Path.join(context.mc.home, "claude-#{who}")
+    File.mkdir_p!(folder)
+    account = %{"emailAddress" => "#{who}@example.com", "organizationUuid" => organization}
+    File.write!(Path.join(folder, ".claude.json"), JSON.encode!(%{"oauthAccount" => account}))
+    World.put_os_env("CLAUDE_CONFIG_DIR", folder)
+    context
+  end
+
+  defp check_claude(context) do
+    Mc.ensure(HalC2.ProviderUsageLimits)
+    :ok = HalC2.ProviderUsageLimits.refresh(["claudeAgent"])
+    # What the check tells arrives as casts; this call lands after them.
+    :sys.get_state(HalC2.ProviderUsageLimits)
+    {providers, context} = World.provider_list(context)
+    Map.put(context, :providers, providers)
+  end
+
+  defp fail_claude_check(context) do
+    World.put_os_env("FAKE_CLAUDE_EXIT_AT_START", "could not check the account")
+    context = check_claude(context)
+    World.put_os_env("FAKE_CLAUDE_EXIT_AT_START", nil)
+    context
+  end
+
+  defp shows_last_known(context) do
+    entry = claude(context.providers)
+    assert %{"email" => "personal@example.com"} = entry["auth"]
+    assert "review-pr" in Enum.map(entry["slashCommands"], & &1["name"])
+    context
+  end
+
+  defp claude_limits_at, do: HalC2.ProviderUsageLimits.get("claudeAgent")["checkedAt"]
+
+  # How many times Claude was asked who is signed in.
+  defp claude_checks(context) do
+    context.fakes.logs["claude"]
+    |> File.stream!()
+    |> Enum.count(
+      &match?(%{"in" => %{"request" => %{"subtype" => "initialize"}}}, JSON.decode!(&1))
+    )
+  end
+
   # --- plan names, sign-in state, custom endpoints ------------------------------------
 
   step "the Claude CLI is signed in with the {string} subscription",
