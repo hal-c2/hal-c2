@@ -134,11 +134,16 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context |> delegate(caller, %{"task" => line <> "\nwait for it"}) |> Map.put(:line, line)
   end
 
-  step "the agent in {string} delegates with its prompt under another name",
-       %{args: [caller]} = context do
-    input = %{"prompt" => "Write the migration", "title" => "Migration"}
-    Map.put(context, :mcp_result, World.mcp_tool(context, caller, "delegate_task", input))
+  step "the agent in {string} delegates with a title and no task", %{args: [caller]} = context do
+    delegate_untasked(context, caller, %{"title" => "Migration"})
   end
+
+  step "the agent in {string} delegates with a blank task", %{args: [caller]} = context do
+    delegate_untasked(context, caller, %{"title" => "Migration", "task" => " \n"})
+  end
+
+  defp delegate_untasked(context, caller, input),
+    do: Map.put(context, :mcp_result, World.mcp_tool(context, caller, "delegate_task", input))
 
   # --- a Claude subagent's calls ------------------------------------------------------
 
