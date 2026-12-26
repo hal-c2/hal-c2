@@ -438,6 +438,18 @@ for line in sys.stdin:
             f.write(json.dumps({"method": "error-response", "params": {"id": mid, "error": msg["error"]}}) + "\n")
     if mid is None:
         continue
+    # FAKE_CODEX_EXIT_AT names a JSON file {"method", "times", "says"}: while it has times
+    # left, the app-server takes one off, prints "says" to stderr and exits with code 3 as
+    # that request arrives.
+    if os.path.exists(os.environ.get("FAKE_CODEX_EXIT_AT", "")):
+        with open(os.environ["FAKE_CODEX_EXIT_AT"]) as f:
+            exit_at = json.load(f)
+        if exit_at["method"] == method and exit_at["times"] > 0:
+            with open(os.environ["FAKE_CODEX_EXIT_AT"], "w") as f:
+                json.dump(dict(exit_at, times=exit_at["times"] - 1), f)
+            sys.stderr.write(exit_at.get("says", "") + "\n")
+            sys.stderr.flush()
+            os._exit(3)
     # FAKE_CODEX_REQUEST_LOG collects the method of every request, one per line.
     if method and os.environ.get("FAKE_CODEX_REQUEST_LOG"):
         with open(os.environ["FAKE_CODEX_REQUEST_LOG"], "a") as f:
