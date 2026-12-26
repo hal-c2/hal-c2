@@ -253,7 +253,7 @@ Feature: Creating threads
 
   # Upstream #14538: New thread did nothing while the last sent draft was still creating its
   # worktree; it now opens a fresh draft.
-  @shared @backlog-tui @priority-high
+  @shared @priority-high
   Scenario: A new thread started while the last one sets up its worktree opens a fresh draft
     Given the user sent a draft that is still creating its worktree
     When the user starts a new thread

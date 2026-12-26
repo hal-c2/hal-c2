@@ -3,6 +3,7 @@ import type {
   MermaidRenderResult,
   OrchestrationCheckpointSummary,
   OrchestrationThread,
+  OrchestrationThreadActivity,
   TimestampFormat,
 } from "@hal-c2/contracts";
 
@@ -26,6 +27,7 @@ import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../timestam
 import { fileGlyph, fileTypeColor, STATUS_ICONS, TOOL_ICONS } from "../icons.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import { AGENT_STATES } from "../agentStates.ts";
+import { approvalTitle, describeApproval, type PendingApproval } from "../approvals.ts";
 import { ansi, type Palette, relativeTime, sessionStatusColor } from "../theme.ts";
 import {
   changedFilesByMessage,
@@ -192,6 +194,8 @@ export interface TimelineLine {
   }> | null;
   /** The unwrapped code block this row belongs to: the wheel over it pans the block (`timeline.code.pan`). */
   readonly pan?: string;
+  /** The request this row heads, when it waits for approval. */
+  readonly approval?: string;
 }
 
 /** An image attachment's inline preview, `columns` × `rows` cells, aspect kept. */
@@ -242,6 +246,10 @@ export interface TimelineItem {
 }
 
 export interface TimelineState {
+  /** The pending approvals drawn on a row; the others show under the timeline. */
+  readonly approvalRows: ReadonlyArray<string>;
+  /** Where the selected request's row starts, for the view to say when it is off screen. */
+  readonly approvalAnchor: { readonly key: string; readonly line: number } | null;
   readonly kind: "none" | "thread";
   readonly emptyHint: string;
   readonly width: number;
@@ -280,6 +288,11 @@ export interface TimelineInput {
   /** Why the thread's MC cannot be reached (it left the cluster); null while it can. */
   readonly unreachable?: string | null;
   readonly approvalCount: number;
+  /** The pending requests, to draw each on its call's row; without them none is. */
+  readonly approvals?: ReadonlyArray<PendingApproval>;
+  readonly activeApprovalId?: string | null;
+  /** Answers sent and not yet settled, by request. */
+  readonly answeringApprovals?: ReadonlyMap<string, string>;
   readonly questionCount?: number;
   readonly waitingOnBackground?: boolean;
   readonly view: TimelineView;
@@ -431,6 +444,8 @@ function drawTimeline(input: TimelineInput): TimelineState {
       showingLatest: true,
       canLoadEarlier: false,
       rowCount: 0,
+      approvalRows: [],
+      approvalAnchor: null,
       windowStart: 0,
       windowEnd: 0,
       working: null,
@@ -440,7 +455,12 @@ function drawTimeline(input: TimelineInput): TimelineState {
     };
   }
 
-  const rows = deriveTimelineEntries(detail.messages, detail.activities, detail.latestTurn ?? null);
+  const pending = input.approvals ?? [];
+  const rows = deriveTimelineEntries(
+    detail.messages,
+    withoutApprovalRows(detail.activities, pending),
+    detail.latestTurn ?? null,
+  );
   const window = resolveTimelineWindow(rows.length, view.windowEnd);
   const showingLatest = window.end === rows.length;
   const checkpointByMessage = changedFilesByMessage(detail.checkpoints);
@@ -467,6 +487,11 @@ function drawTimeline(input: TimelineInput): TimelineState {
     nowMs: input.nowMs,
     timestampFormat: input.timestampFormat ?? "locale",
     withMeta: repliesWithMeta(detail),
+    approvalFor: approvalCalls(rows, pending),
+    drawnApprovals: new Set(),
+    activeApprovalId: input.activeApprovalId ?? null,
+    answeringApprovals: input.answeringApprovals ?? new Map(),
+    pendingApprovals: pending,
   };
 
   const items: TimelineItem[] = [];
@@ -675,7 +700,8 @@ function drawTimeline(input: TimelineInput): TimelineState {
   }
 
   const plan = showingLatest ? latestActionableProposedPlan(detail) : null;
-  const working = showingLatest && isWorking(detail);
+  // Nothing works while the user is asked: the agent waits on the answer.
+  const working = showingLatest && input.approvalCount === 0 && isWorking(detail);
   const workingFrom = working ? workingStartedAt(detail) : null;
   const elapsed = working ? workingElapsedSeconds(workingFrom, input.nowMs) : null;
   const contextWindow = deriveContextWindow(detail.activities);
@@ -704,6 +730,8 @@ function drawTimeline(input: TimelineInput): TimelineState {
     showingLatest,
     canLoadEarlier: window.start === 0 && input.hasOlderTurns && !input.loadingOlderTurns,
     rowCount: rows.length,
+    approvalRows: [...ctx.drawnApprovals],
+    approvalAnchor: approvalAnchor(items, input.activeApprovalId ?? null),
     windowStart: window.start,
     windowEnd: window.end,
     working: working
@@ -852,6 +880,13 @@ function headerLine(
 }
 
 interface RowContext {
+  /** Pending approvals by the timeline entry of the call each waits on. */
+  readonly approvalFor: ReadonlyMap<string, PendingApproval>;
+  /** The requests a row has been drawn for, filled as rows are drawn. */
+  readonly drawnApprovals: Set<string>;
+  readonly activeApprovalId: string | null;
+  readonly answeringApprovals: ReadonlyMap<string, string>;
+  readonly pendingApprovals: ReadonlyArray<PendingApproval>;
   readonly palette: Palette;
   readonly width: number;
   readonly view: TimelineView;
@@ -1503,11 +1538,14 @@ function workGroupLines(
   const expanded = ctx.view.expandedGroups.has(id);
   // Folded, the live row is the latest call; a subagent's row never folds, so its
   // state stays in view.
+  // Nor does a call waiting for approval.
   const visible =
     hasOverflow && !expanded
       ? entries.filter(
           (entry, index) =>
-            index >= entries.length - MAX_VISIBLE_WORK_LOG_ENTRIES || entry.childThreadId,
+            index >= entries.length - MAX_VISIBLE_WORK_LOG_ENTRIES ||
+            entry.childThreadId ||
+            ctx.approvalFor.has(entry.id),
         )
       : entries;
   const hidden = entries.length - visible.length;
@@ -1579,11 +1617,190 @@ function answerRows(entry: WorkLogEntry, ctx: RowContext): string[] | null {
   });
 }
 
+function approvalAnchor(
+  items: ReadonlyArray<TimelineItem>,
+  requestId: string | null,
+): TimelineState["approvalAnchor"] {
+  for (const { key, lines } of items) {
+    const at = lines.findIndex((entry) => entry.approval === requestId);
+    if (requestId !== null && at >= 0) return { key, line: at };
+  }
+  return null;
+}
+
+/**
+ * The call each pending request waits on, by entry id. Codex names a request after its
+ * call; Claude does not, so there the running command the prompt quotes is the one.
+ */
+function approvalCalls(
+  rows: ReadonlyArray<TimelineRow>,
+  pending: ReadonlyArray<PendingApproval>,
+): Map<string, PendingApproval> {
+  const calls = new Map<string, PendingApproval>();
+  if (pending.length === 0) return calls;
+  const entries = rows
+    .flatMap((row): ReadonlyArray<TimelineRow> =>
+      row.kind === "turn-fold" ? row.hiddenRows : [row],
+    )
+    .flatMap((row) => (row.kind === "work" ? row.groupedEntries : []));
+  for (const approval of pending) {
+    const named = entries.findLast((entry) => isNamedCall(entry.item, approval));
+    if (named) calls.set(named.id, approval);
+  }
+  // A command alone says which call waits only when one running call and one request match.
+  const running = entries.filter(
+    (entry) => !calls.has(entry.id) && entry.item?.status === "running",
+  );
+  const unnamed = pending.filter((approval) => ![...calls.values()].includes(approval));
+  for (const approval of unnamed) {
+    const call = onlyMatch(approval, unnamed, running, (entry, asked) =>
+      runsAskedCommand(entry.item, asked),
+    );
+    if (call) calls.set(call.id, approval);
+  }
+  return calls;
+}
+
+/** The call `asked` is about, if it fits no other call and no other request fits that call. */
+function onlyMatch<Call, Request>(
+  asked: Request,
+  requests: ReadonlyArray<Request>,
+  calls: ReadonlyArray<Call>,
+  fits: (call: Call, asked: Request) => boolean,
+): Call | undefined {
+  const [call, another] = calls.filter((candidate) => fits(candidate, asked));
+  if (call === undefined || another !== undefined) return undefined;
+  return requests.filter((other) => fits(call, other)).length === 1 ? call : undefined;
+}
+
+interface Asked {
+  readonly requestId: string;
+  readonly detail?: string | undefined;
+}
+
+/** The call's id is the one the request names (Codex). */
+function isNamedCall(item: WorkLogEntry["item"], asked: Asked): boolean {
+  if (item?.type !== "command_execution" && item?.type !== "file_change") return false;
+  const [, driver, native] = /^runtime-request:([^:]+):(.+)$/.exec(asked.requestId) ?? [];
+  return native !== undefined && item.id === `turn-item:${driver}:${native}`;
+}
+
+/** The call runs what the request asks about (Claude names no call). */
+function runsAskedCommand(item: WorkLogEntry["item"], asked: Asked): boolean {
+  const input = item?.type === "command_execution" ? item.input : undefined;
+  return (
+    typeof input === "string" &&
+    (asked.detail === input || asked.detail === `Bash: ${input.slice(0, 400)}`)
+  );
+}
+
+/**
+ * The activities without the approvals that are not rows of their own: a pending
+ * one is drawn on its call's row, else in the panel under the timeline, and an
+ * approved one whose call is here is said by that row running on.
+ */
+function withoutApprovalRows(
+  activities: ReadonlyArray<OrchestrationThreadActivity>,
+  pending: ReadonlyArray<PendingApproval>,
+): ReadonlyArray<OrchestrationThreadActivity> {
+  const pendingIds = new Set<string>(pending.map((approval) => approval.requestId));
+  const items = activities.flatMap((activity) => {
+    const item = (activity.payload as { turnItem?: WorkLogEntry["item"] } | null)?.turnItem;
+    return item?.type === "command_execution" || item?.type === "file_change" ? [item] : [];
+  });
+  const decided = activities.flatMap((activity) => {
+    const asked = activity.payload as Asked & { status?: string };
+    return activity.kind === "approval.resolved" && asked.status === "completed" ? [asked] : [];
+  });
+  return activities.filter((activity) => {
+    if (!activity.kind.startsWith("approval.")) return true;
+    const asked = activity.payload as Asked & { status?: string };
+    if (activity.kind === "approval.requested") return !pendingIds.has(asked.requestId);
+    return !(
+      asked.status === "completed" &&
+      (items.some((item) => isNamedCall(item, asked)) ||
+        onlyMatch(asked, decided, items, runsAskedCommand) !== undefined)
+    );
+  });
+}
+
+/**
+ * A call that waits for the user: the whole command, why the provider asks, and the
+ * answers, in place of the call's own row.
+ */
+function approvalLines(
+  entry: WorkLogEntry,
+  approval: PendingApproval,
+  ctx: RowContext,
+): TimelineLine[] {
+  const { palette } = ctx;
+  ctx.drawnApprovals.add(approval.requestId);
+  const { requestId } = approval;
+  const said = describeApproval(approval);
+  const count = ctx.pendingApprovals.length;
+  const several = count > 1;
+  const selected = several && requestId === ctx.activeApprovalId;
+  const input = entry.item?.type === "command_execution" ? entry.item.input : undefined;
+  const command = typeof input === "string" && input !== "" ? input : (approval.detail ?? "");
+  const wrapped = (text: string, fg: Palette["text"]) =>
+    wrapCells(text, Math.max(8, ctx.width - 6)).map((row) =>
+      line(styled(chunk(`    ${row}`, { fg }))),
+    );
+  const heading = [
+    line(
+      styled(
+        chunk(selected ? "▸ " : `${workLogIcon(entry)} `, { fg: palette.warning }),
+        chunk("Waiting for approval", { fg: palette.warning, bold: true }),
+        chunk(` · ${approvalTitle(approval.requestKind)}`, { fg: palette.dim }),
+        // Which of several this is, as the panel counts them.
+        chunk(several ? `  ${ctx.pendingApprovals.indexOf(approval) + 1}/${count}` : "", {
+          fg: palette.dim,
+        }),
+      ),
+    ),
+  ];
+  const lines = [
+    { ...heading[0]!, approval: requestId },
+    ...wrapped(command, palette.text),
+    ...[said.reason, said.why].filter(Boolean).flatMap((text) => wrapped(text, palette.dim)),
+    ...said.warnings.flatMap((warning) => wrapped(warning.text, palette.warning)),
+  ];
+  if (!said.canRespond) return [...lines, ...wrapped(said.problem, palette.error)];
+  if (ctx.answeringApprovals.has(requestId))
+    return [...lines, ...wrapped("Sending your answer…", palette.dim)];
+  const button = (decision: "accept" | "decline", action: string, fg: Palette["text"]) => {
+    const option = said.options.find((entry) => entry.decision === decision);
+    if (!option) return [];
+    return [
+      {
+        text: styled(chunk(`[${option.label}]`, { fg, bold: true })),
+        action,
+        payload: { requestId },
+      },
+      { text: styled(chunk("  ")), action: "", payload: null },
+    ];
+  };
+  return [
+    ...lines,
+    {
+      ...line(styled()),
+      parts: [
+        { text: styled(chunk("    ")), action: "", payload: null },
+        ...button("accept", "approval.approve", palette.success),
+        ...button("decline", "approval.decline", palette.error),
+      ],
+    },
+    ...wrapped(said.chords.join(" · "), palette.dim),
+  ];
+}
+
 // A subagent's row opens the thread it works in.
 // A file change's row opens its diff.
 // A command's row opens into its output, below the call and muted.
 // A failed call whose detail does not fit beside its label gives the detail whole, wrapped, below it.
 function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): TimelineLine[] {
+  const approval = ctx.approvalFor.get(entry.id);
+  if (approval) return approvalLines(entry, approval, ctx);
   const answered = answerRows(entry, ctx);
   if (answered)
     return [

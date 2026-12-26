@@ -113,7 +113,7 @@ Feature: Approvals and agent questions
 
   # Upstream #26255: a pending approval is answered on the timeline row of the call it waits on,
   # with its full command, not in a notice away from that row. The phone keeps its approval card.
-  @backlog @desktop @tui @priority-high
+  @backlog-desktop @desktop @tui @priority-high
   Scenario: A pending approval is answered on the row of the call it waits on
     Given the agent asks to run "npm run migrate -- --all"
     When the user looks at the thread
@@ -124,7 +124,7 @@ Feature: Approvals and agent questions
 
   # Upstream #26255: an approval whose call is not in the loaded history, or inside a folded group,
   # is still shown and can be answered.
-  @backlog @desktop @tui @priority-high
+  @backlog-desktop @desktop @tui @priority-high
   Scenario: A pending approval whose row is not loaded can still be answered
     Given the agent asks to run "npm test" in a turn older than the loaded history
     When the user looks at the thread

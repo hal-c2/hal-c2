@@ -1,16 +1,18 @@
 import OpenTUI
 
-// Pending approvals (Shell.state.approvals), under the timeline at its width.
+// Pending approvals (Shell.state.approvals) with no call on a loaded row to be
+// answered on, under the timeline at its width.
 // The selected one says what kind of permission it wants and answers to the
 // chords its options name (^A approve, ^S always, ^R decline, ^X cancel);
-// ↑/↓ pick another while the prompt is empty. A request whose provider is gone
+// ↑/↓ pick another while the prompt is empty; with the selected one on its row,
+// the panel says so instead of offering chords. A request whose provider is gone
 // shows why it cannot be answered instead.
 Rectangle {
     id: panel
     objectName: "approvals"
     readonly property var approvals: Shell.state.approvals
 
-    visible: approvals.count > 0
+    visible: approvals.panel
     flexDirection: "column"
     flexShrink: 0
     width: Shell.state.timeline.width
@@ -22,7 +24,11 @@ Rectangle {
 
     Item {
         flexDirection: "row"
-        Text { text: "Approval required"; color: Theme.colors.error }
+        Text {
+            objectName: "approvalHeading"
+            text: panel.approvals.icon + " Approval required"
+            color: Theme.colors.error
+        }
         Text {
             objectName: "approvalCount"
             visible: panel.approvals.countText !== ""
@@ -75,14 +81,14 @@ Rectangle {
     }
     Text {
         objectName: "approvalHint"
-        visible: panel.approvals.canRespond
+        visible: panel.approvals.hint !== ""
         wrapMode: "word"
         text: panel.approvals.hint
         color: Theme.colors.dim
     }
     Text {
         objectName: "approvalProblem"
-        visible: !panel.approvals.canRespond
+        visible: panel.approvals.problem !== ""
         wrapMode: "word"
         text: panel.approvals.problem
         color: Theme.colors.error
