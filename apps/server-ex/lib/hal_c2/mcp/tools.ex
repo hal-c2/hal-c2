@@ -682,6 +682,7 @@ defmodule HalC2.Mcp.Tools do
          "environmentId" => environment["environmentId"],
          "label" => environment["label"],
          "platform" => environment["platform"],
+         "machines" => machines(),
          "preferences" => preferences(settings),
          "currentThreadId" => me["id"],
          "currentProjectId" => me["projectId"],
@@ -901,6 +902,28 @@ defmodule HalC2.Mcp.Tools do
 
   # --- access ---------------------------------------------------------------------------
   # Shared by the area modules; each takes the caller (with its `row`) or its row.
+
+  @doc """
+  The cluster's other machines, from what this MC already holds: nothing more about
+  one than `hal_c2_thread_move_destinations` tells, and none of them is asked.
+  """
+  def machines do
+    online = Node.list()
+    own = HalC2.Environment.id()
+
+    # This MC is told apart by its environment: it may have changed its node name since
+    # the shell recorded it.
+    for {mc, descriptor} <- Enum.sort_by(HalC2.Shell.environments(), &elem(&1, 1)["label"]),
+        descriptor["environmentId"] != own do
+      %{
+        "environmentId" => descriptor["environmentId"],
+        "label" => descriptor["label"],
+        # Without the hardware id, as `HalC2.Environment.public_descriptor/0` gives it.
+        "platform" => Map.delete(descriptor["platform"] || %{}, "machineId"),
+        "online" => mc in online
+      }
+    end
+  end
 
   defp caller_row(%{thread_id: id}) do
     case HalC2.Shell.row(node(), id) do

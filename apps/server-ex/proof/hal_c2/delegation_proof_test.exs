@@ -81,6 +81,8 @@ defmodule HalC2.DelegationProofTest do
         "a message sent to a child whose task ended records a second task on it; the model's task is one and ends once, and prop/hal_c2/delegation_follow_up_prop_test.exs runs the follow-up in sequence",
       "HalC2.Orchestration.Delegation.task_status/3" =>
         "reads a task; the agent's read of an ended one resolves its delivery, as resolve_delivery/1 does; no part of how the task ends",
+      "HalC2.Orchestration.Delegation.check_checkout/2" =>
+        "reads whether a folder is a checkout of the project, before a task or a thread is made in it; changes nothing",
       "HalC2.Orchestration.Delegation.task_id/2" =>
         "reads which of the caller's tasks a name the agent gave means; changes nothing",
       "HalC2.Orchestration.Delegation.running_next/0" =>

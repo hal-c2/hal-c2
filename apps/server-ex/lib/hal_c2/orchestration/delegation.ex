@@ -3974,13 +3974,37 @@ defmodule HalC2.Orchestration.Delegation do
     end
   end
 
-  defp existing_worktree(thread, root, %{"worktreePath" => path} = asked) do
+  @doc """
+  Whether `path` can be worked in as a checkout of the project at `root`, else why not
+  in words: an absolute folder that is `root` or shares its git directory, so a symlink
+  or a trailing slash reads as the folder it names.
+  """
+  @spec check_checkout(term, String.t()) :: :ok | {:error, String.t()}
+  def check_checkout(path, root) do
     cond do
       not is_binary(path) or Path.type(path) != :absolute ->
-        invalid("worktreePath must be an absolute path.")
+        {:error, "worktreePath must be an absolute path."}
 
-      not File.dir?(path) or common_dir(path) == nil or common_dir(path) != common_dir(root) ->
-        invalid("#{path} is not a checkout of this project.")
+      not File.dir?(path) or not same_repository?(path, root) ->
+        {:error, "#{path} is not a checkout of this project."}
+
+      true ->
+        :ok
+    end
+  end
+
+  # A project that is no repository still has its own folder.
+  defp same_repository?(path, root) do
+    Path.expand(path) == Path.expand(root) or
+      ((dir = common_dir(path)) != nil and dir == common_dir(root))
+  end
+
+  defp existing_worktree(thread, root, %{"worktreePath" => path} = asked) do
+    checked = check_checkout(path, root)
+
+    cond do
+      checked != :ok ->
+        invalid(elem(checked, 1))
 
       holder = holder(thread["id"], path) ->
         {:error, "worktree_in_use",

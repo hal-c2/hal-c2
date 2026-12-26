@@ -357,6 +357,23 @@ Feature: Agents working with threads through MCP tools
     And its worktree is based on "feature/base"
     And its first run waits until the worktree is ready
 
+  # hal-c2#511: an agent's thread started in a checkout of another repository.
+  @mc
+  Scenario: A launch into an existing worktree takes only a checkout of the project's repository
+    Given a folder that is a checkout of another repository
+    When the agent of "caller" launches a thread in "demo" into that folder as an existing worktree
+    Then the launch is refused saying the folder is not a checkout of the project
+    And a client's launch into that folder is refused the same way
+    And no thread is made
+    But a launch into "demo"'s own folder or a detached worktree of it is accepted, by a symlink or with a trailing slash
+
+  # hal-c2#511: the launch made a thread with no worktree and said nothing.
+  @mc
+  Scenario: A launch in a new worktree without a message is refused
+    When the agent of "caller" launches a thread in "demo" in a new worktree without a message
+    Then the launch is refused saying a new worktree needs a message
+    And no thread or worktree is created
+
   # Legacy: apps/server/src/mcp/toolkits/project/tools.ts and handlers.ts (hal_c2_thread_launch)
   @mc
   Scenario: A launch that names no workspace starts in the project root, not in the caller's worktree

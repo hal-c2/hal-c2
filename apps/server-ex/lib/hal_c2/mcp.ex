@@ -861,15 +861,15 @@ defmodule HalC2.Mcp do
     end
   end
 
-  # A call outside its tool's advertised input schema never reaches the tool:
-  # refused as an `invalid_request` tool failure, as the Node server's
-  # toolkits refused it before their handlers ran. What it accepts reaches the
+  # A call outside its tool's advertised input schema, or with an argument the
+  # schema does not name (whether or not the published copy says so), never
+  # reaches the tool: refused as an `invalid_request` tool failure, as the Node
+  # server's toolkits refused it before their handlers ran. What it accepts reaches the
   # tool as `HalC2.Mcp.Tools.arguments/2` reads it. Tools this MC does not
   # advertise (a plugin's, an unknown name) keep their own answers.
   defp accept(name, arguments) do
-    with %{"inputSchema" => schema} <-
-           Enum.find(HalC2.Mcp.Tools.list(), &(&1["name"] == name)),
-         :ok <- HalC2.Mcp.Schema.validate(schema, arguments) do
+    with %{} = tool <- Enum.find(HalC2.Mcp.Tools.list(), &(&1["name"] == name)),
+         :ok <- HalC2.Mcp.Schema.validate_call(tool, arguments) do
       HalC2.Mcp.Tools.arguments(name, arguments)
     else
       nil -> {:ok, arguments}
