@@ -437,7 +437,7 @@ Feature: Reattaching to provider programs after a restart
       And a call with that credential is refused with "invalid_mcp_credential"
 
     # Upstream #24538: restarting the MC cancelled a yielded root Codex command after its turn ended without waking its caller.
-    @backlog @mc @plugin-codex
+    @mc @plugin-codex
     Scenario: An MC restart that cancels a yielded Codex command still wakes its caller
       Given a Codex turn yielded a root background command with completion notification promised and its turn ended
       When the MC restarts and cancels that orphaned command
@@ -445,16 +445,12 @@ Feature: Reattaching to provider programs after a restart
 
     # Upstream #34833: restart recovery skipped waking delegated child threads that were waiting
     # on background work when the MC stopped, leaving the parent waiting forever.
-    @backlog @priority-high
     Scenario: Restart recovery wakes a delegated child that was waiting on background work
       Given a delegated child thread ended its turn waiting on a background command
       And the MC restarts while that background work is lost with the stop
       When recovery finishes on boot
       Then the child thread is woken so it can finish and report back to its parent
 
-  Rule: Still to come
-
-    @backlog @priority-high
     Scenario Outline: A HAL-C2 tool call the restart cut off does not end the turn
       Given thread "t1" has a turn on "<provider>" calling a HAL-C2 tool
       When the MC dies before answering the call

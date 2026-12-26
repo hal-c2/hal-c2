@@ -758,6 +758,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     uuid = HalC2.Environment.uuid4()
     urgent = Map.get(message, :priority, :now) != :next
     priority = if urgent, do: "now", else: "next"
+    state = if urgent, do: background_subagents(state), else: state
     Session.send_message(state.session, content, priority: priority, uuid: uuid)
 
     state =
@@ -1013,6 +1014,33 @@ defmodule HalC2.Claude.ThreadRuntime do
     Session.control(session, "interrupt")
   catch
     :exit, {reason, {GenServer, :call, _}} when reason != :timeout -> {:error, :closed}
+  end
+
+  # The user's steer cuts what Claude is at, the subagents it waits on with it. Each is
+  # asked to go on in the background first (Upstream #19210), its own subagents staying
+  # with it. One Claude does not move, or not in time, leaves the steer to go out as it
+  # is: `:claude_background_timeout_ms` bounds the wait for them all.
+  defp background_subagents(state) do
+    timeout = Application.get_env(:hal_c2, :claude_background_timeout_ms, 5_000)
+    deadline = System.monotonic_time(:millisecond) + timeout
+
+    for {tool, %{sub: %{}, background: false} = work} <- state.work,
+        not nested?(work),
+        background_subagent?(state.session, tool, deadline),
+        reduce: state do
+      state -> put_in(state.work[tool].background, true)
+    end
+  end
+
+  defp background_subagent?(session, tool, deadline) do
+    left = max(deadline - System.monotonic_time(:millisecond), 0)
+
+    case Session.control(session, "background_tasks", %{"tool_use_id" => tool}, left) do
+      {:ok, answer} -> Map.get(answer, "backgrounded", true)
+      _held_or_refused -> false
+    end
+  catch
+    :exit, _ -> false
   end
 
   # A Stop the thread recorded that the save does not hold as sent: the MC went between
@@ -5107,14 +5135,16 @@ defmodule HalC2.Claude.ThreadRuntime do
          state
        )
        when is_list(content) do
-    {origin, owner_model} =
+    {origin, owner} =
       case running_subagent(state, parent) do
-        {_tool, work} -> {work_origin(work), recorded_model(state, work)}
-        nil -> {nil, nil}
+        {_tool, work} ->
+          {work_origin(work), %{owner_model: recorded_model(state, work), owner: work.sub.item}}
+
+        nil ->
+          {nil, %{}}
       end
 
-    launched =
-      for block <- content, parent_work?(block), do: Map.put(block, :owner_model, owner_model)
+    launched = for block <- content, parent_work?(block), do: Map.merge(block, owner)
 
     state
     |> parent_work(launched, origin)
@@ -5340,6 +5370,14 @@ defmodule HalC2.Claude.ThreadRuntime do
         else: state
 
     {kind, fields} = tool_kind(name, input, block["presentation"])
+
+    # What a subagent left running says whose it is: a restart that ends it names the
+    # subagent to resume (`HalC2.Orchestration.Recovery`).
+    fields =
+      if owner = block[:owner],
+        do: Map.put(fields, "parentItemId", owner),
+        else: fields
+
     ensure_item(state, tool_id, kind, Map.put(fields, :native_name, name))
   end
 

@@ -48,6 +48,7 @@
 import json, os, queue, signal, sys, threading, uuid
 
 import fake_death  # dies mid-turn when a step asks it to, on SIGUSR2
+import fake_hal_c2_call  # calls a HAL-C2 tool when the prompt asks for it
 
 DIR = os.environ["FAKE_DIR"]
 LOG = os.path.join(DIR, "log.jsonl")
@@ -195,6 +196,9 @@ def start_turn(sid, turn, text, steps=None):
 
 def begin(sid, turn, text, steps):
     state["turn"] = turn
+    if "hal-c2" in state.get("servers", {}):
+        server = state["servers"]["hal-c2"]
+        fake_hal_c2_call.begin(text, server["url"], server["headers"]["Authorization"])
     threading.Thread(target=run_turn, args=(sid, turn, text, steps), daemon=True).start()
 
 
@@ -407,6 +411,7 @@ def handle(msg):
     elif method == "session/start":
         sid = params["sessionId"]
         state["session"] = sid
+        state["servers"] = (params.get("config") or {}).get("mcpServers") or {}
         model = params.get("modelId")
         model = "fake/one" if not model or model in config().get("refuseModels", []) else model
         save_session(sid, {"history": [], "approvalMode": params.get("approvalMode"), "modelId": model})

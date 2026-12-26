@@ -60,6 +60,9 @@ defmodule HalC2.Orchestration.Recovery do
   # Threads and projects made in the moment before a crash, whose first row was still due.
   @crash_missing 100
 
+  # How a note that names cut-off subagents ends, after its "None" or "No subagent …".
+  @resume "will report back on its own: resume each one you still need, and wait for it again"
+
   # What a turn a restart cut short is continued with. A command it started may have
   # finished or still be running, and an agent told only to continue ran a deploy
   # or push a second time (upstream #27836).
@@ -533,12 +536,42 @@ defmodule HalC2.Orchestration.Recovery do
   end
 
   # What the run left running in the background, as the continuation names it: a
-  # command by its command line, other work as `%{"kind", "label"}`. Monitors that run
+  # command by its command line, other work as `%{"kind", "label"}`. What a subagent
+  # left running (its item's `parentItemId`) is the subagent's, which the thread waits
+  # on: that is named instead, once, with the id to resume it by. Monitors that run
   # for the life of the session (`persistent`) are not waited on, so not named, and a
   # task the thread delegated runs on in its own thread. A provider subagent's is of the
   # run that drives it now (`NativeSubagent.run/1`), which may have resumed it from a
   # cold run.
-  defp ended_work(state, run), do: state |> ended_items(run) |> Enum.map(&work/1)
+  defp ended_work(state, run) do
+    items = ended_items(state, run)
+    owners = for item <- items, owner = owner(state, item), into: %{}, do: {item["id"], owner}
+    owning = MapSet.new(Map.values(owners), & &1.item)
+
+    items
+    |> Enum.reject(&(&1["id"] in owning))
+    |> Enum.map(fn item ->
+      case owners[item["id"]] do
+        nil -> work(item)
+        owner -> owner.work
+      end
+    end)
+    |> Enum.uniq()
+  end
+
+  # The subagent that left `item` running, when its provider knows it by a name to
+  # resume it by.
+  defp owner(state, %{"parentItemId" => "turn-item:subagent:" <> id = item_id}) do
+    with %{"origin" => "provider_native", "nativeTaskId" => name} = subagent
+         when is_binary(name) <- StreamState.fetch(state, "subagent", id) do
+      item = StreamState.fetch(state, "turn-item", item_id) || subagent
+      %{item: item_id, work: Map.put(work(Map.put(item, "type", "subagent")), "id", name)}
+    else
+      _ -> nil
+    end
+  end
+
+  defp owner(_state, _item), do: nil
 
   defp ended_items(state, %{"id" => run_id}) do
     delegated =
@@ -1047,13 +1080,12 @@ defmodule HalC2.Orchestration.Recovery do
           HalC2.Orchestration.NativeSubagent.run(subagent) == run["id"],
           item = StreamState.fetch(state, "turn-item", "turn-item:subagent:#{subagent["id"]}"),
           is_map(item) and cut_off?(item),
-          do: named(work(item)) <> " (id `#{name}`)"
+          do: item |> work() |> Map.put("id", name) |> named()
 
     if names == [],
       do: "",
       else:
-        " The restart also ended what you were waiting on: #{Enum.join(names, ", ")}. None " <>
-          "will report back on its own: resume each one you still need, and wait for it again."
+        " The restart also ended what you were waiting on: #{Enum.join(names, ", ")}. None #{@resume}."
   end
 
   defp background_text([command]) when is_binary(command),
@@ -1067,13 +1099,26 @@ defmodule HalC2.Orchestration.Recovery do
         Enum.map_join(work, ", ", &"`#{&1}`") <>
         ". Start them again if you still need them, then continue where you left off."
     else
+      {resumed, started} = Enum.split_with(work, &match?(%{"id" => _}, &1))
+
       "The server stopped, which ended the background work this thread was waiting on: " <>
-        Enum.map_join(work, ", ", &named/1) <>
-        ". Start again what you still need, then continue where you left off."
+        Enum.map_join(started ++ resumed, ", ", &named/1) <>
+        case {started, resumed} do
+          {_, []} ->
+            ". Start again what you still need, then continue where you left off."
+
+          {[], _} ->
+            ". None #{@resume}, then continue where you left off."
+
+          _ ->
+            ". Start again what you still need. No subagent named here with an id " <>
+              "#{@resume}, then continue where you left off."
+        end
     end
   end
 
   defp named(command) when is_binary(command), do: "the command `#{command}`"
+  defp named(%{"id" => id} = work), do: named(Map.delete(work, "id")) <> " (id `#{id}`)"
   defp named(%{"kind" => kind, "label" => label}), do: "the #{kind} \"#{label}\""
 
   # A message the user sent since takes precedence; a held one does not when it

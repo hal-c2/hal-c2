@@ -1,10 +1,11 @@
 defmodule HalC2.Orchestration.IdleSessions do
   @moduledoc """
   Stops provider processes (Codex app-servers, Claude and ACP agents) that have sat
-  idle: after 30 minutes without a turn,
-  or up to 4 hours while the provider still has background tasks running. The
-  session is marked stopped and the next run starts it again, resuming the
-  provider's thread (`HalC2.Orchestration.release_session/1`).
+  idle: after 30 minutes without a turn, or up to 4 hours while the provider still has
+  background tasks running, counted from the last progress a subagent (or a Claude
+  workflow, recorded as one) reported. The session is marked stopped and the next run
+  starts it again, resuming the provider's thread
+  (`HalC2.Orchestration.release_session/1`).
 
   A check runs every few minutes over the threads that have a live process. The same
   check ends a started run that no process drives any more (its provider's session
@@ -272,7 +273,10 @@ defmodule HalC2.Orchestration.IdleSessions do
     background = (row["runningBackgroundTasks"] || row["pendingBackgroundTasks"] || []) != []
 
     row["activeRunId"] == nil and row["pendingRuntimeRequest"] == nil and
-      quiet >= if(background, do: pinned_ms, else: idle_ms)
+      if(background,
+        do: quiet >= pinned_ms and now - last_report(row["id"]) >= pinned_ms,
+        else: quiet >= idle_ms
+      )
   end
 
   # A process with no thread row (a deleted thread) has nothing to wait for.
@@ -281,8 +285,28 @@ defmodule HalC2.Orchestration.IdleSessions do
 
   defp last_activity(row) do
     ~w(createdAt latestUserMessageAt latestRunRequestedAt latestRunStartedAt latestRunCompletedAt)
-    |> Enum.flat_map(fn key ->
-      with at when is_binary(at) <- row[key],
+    |> Enum.map(&row[&1])
+    |> latest()
+  end
+
+  # When a subagent the thread's process still runs last reported, 0 with none. The row
+  # does not say, so only a thread that is otherwise due is asked. One too busy to
+  # answer is left to the next check.
+  defp last_report(thread_id) do
+    for(
+      %{"origin" => "provider_native", "status" => "running", "updatedAt" => at} <-
+        thread_id |> HalC2.Streams.state() |> HalC2.StreamState.list("subagent"),
+      do: at
+    )
+    |> latest()
+  catch
+    :exit, _ -> System.system_time(:millisecond)
+  end
+
+  defp latest(times) do
+    times
+    |> Enum.flat_map(fn at ->
+      with at when is_binary(at) <- at,
            {:ok, time, _} <- DateTime.from_iso8601(at) do
         [DateTime.to_unix(time, :millisecond)]
       else

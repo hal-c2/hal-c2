@@ -89,6 +89,7 @@ import json, os, queue, sys, threading
 
 sys.dont_write_bytecode = True  # its own modules leave no __pycache__ in the tree
 import fake_death  # dies mid-turn when a step asks it to
+import fake_hal_c2_call  # calls a HAL-C2 tool when the prompt asks for it
 import fake_opencode_asks
 
 DIR = os.environ["FAKE_DIR"]
@@ -314,6 +315,7 @@ def run_turn(mid, sid, text):
     # a match phrase the shipped instructions happen to contain must not steer
     # a turn (main check run 49373550436: "in the background" hijacked "Next").
     asked = user_request(text)
+    fake_hal_c2_call.begin_acp(asked)
     for turn in cfg.get("turns") or []:
         if turn.get("match", "") in asked:
             steps = turn.get("steps") or []

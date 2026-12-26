@@ -562,11 +562,13 @@ defmodule HalC2.ClaudeChildTaskTest do
   end
 
   # The child's CLI sends `messages`, which its runtime has handled on return.
+  # Returns once the runtime has taken them, however long that takes on a busy machine:
+  # the test's own timeout bounds it.
   defp says(context, messages) do
     pid = runtime_pid(context)
-    session = :sys.get_state(pid).session
+    session = :sys.get_state(pid, :infinity).session
     for message <- messages, do: send(pid, {:claude, session, {:message, message}})
-    :sys.get_state(pid)
+    :sys.get_state(pid, :infinity)
   end
 
   defp activity(state),

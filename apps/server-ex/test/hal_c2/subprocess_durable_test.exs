@@ -1,6 +1,7 @@
 defmodule HalC2.SubprocessDurableTest do
   use ExUnit.Case, async: false
 
+  alias HalC2.JsonRpc.Connection
   alias HalC2.Subprocess
   alias HalC2.Subprocess.Durable
 
@@ -1157,6 +1158,36 @@ defmodule HalC2.SubprocessDurableTest do
     Subprocess.stop(sub)
     refute Durable.attachable?(sub.durable.dir)
     assert HalC2.Subprocess.Orphans.gone?(pid)
+  end
+
+  # A request the program made is the next MC's to answer, once (upstream #24538).
+  test "a program's snapshot names the requests that wait for an answer" do
+    echo = Path.expand("../support/echo_rpc.py", __DIR__)
+
+    conn =
+      start_supervised!(
+        {Connection, cmd: ["python3", "-u", echo], handler: self(), durable: "thread-asks"}
+      )
+
+    ask = Task.async(fn -> Connection.call(conn, "ask", %{}) end)
+    assert_receive {:json_rpc, ^conn, {:request, "srv-1", "approve", _}}, 5_000
+    saved = saved_with(conn, %{"srv-1" => "approve"})
+
+    # One that an earlier version saved kept none.
+    assert Connection.unanswered(Map.delete(saved.channel, :asked)) == %{}
+
+    Connection.respond(conn, "srv-1", {:ok, "allow"})
+    assert {:ok, %{"answer" => "allow"}} = Task.await(ask)
+    assert saved_with(conn, %{})
+  end
+
+  # The next snapshot whose unanswered requests are `asked`.
+  defp saved_with(conn, asked) do
+    assert_receive {:json_rpc, ^conn, {:checkpoint, saved}}, 5_000
+
+    if Connection.unanswered(saved.channel) == asked,
+      do: saved,
+      else: saved_with(conn, asked)
   end
 
   test "a durable program's exit carries the end of its stderr, when kept" do

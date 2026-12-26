@@ -26,6 +26,7 @@ import fake_codex_mcp_apps  # MCP Apps: tool calls that return a ui:// app, and 
 import fake_codex_models  # the model catalog Codex refreshes, and its config/read
 import fake_servers  # "start a server: COMMAND" and "listen on port N yourself"
 import fake_death  # dies mid-turn when a step asks it to
+import fake_hal_c2_call  # calls a HAL-C2 tool when the prompt asks for it
 
 # A "will-not-exit" file in the working directory has the process ignore SIGTERM and a
 # closed stdin, as a wedged app-server does: only SIGKILL ends it.
@@ -598,6 +599,7 @@ for line in sys.stdin:
             # As Codex keeps a thread it forked, a later app-server resumes it by its id.
             thread_id = params["threadId"]
         start_mcp_servers()
+        hal_c2 = ((params.get("config") or {}).get("mcp_servers") or {}).get("hal-c2")
         own_grace_ms = fake_codex_models.startup_grace_ms(params.get("cwd"))
         mcp_grace_ms = (params.get("config") or {}).get("mcp_optional_startup_grace_ms", own_grace_ms)
         # FAKE_CODEX_THREAD_MODEL: the model the opened thread says it runs on.
@@ -757,6 +759,8 @@ for line in sys.stdin:
                 sys.stderr.write("x" * 300_000 + "\n")
                 sys.stderr.flush()
             waiting_ctx = ctx
+            if hal_c2:
+                fake_hal_c2_call.begin(text, hal_c2["url"], hal_c2["http_headers"]["Authorization"])
             finishing = "finishing" in text
             closing = "closing" in text
             continue

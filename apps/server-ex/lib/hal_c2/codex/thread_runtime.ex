@@ -687,6 +687,15 @@ defmodule HalC2.Codex.ThreadRuntime do
       ),
       do: {:reply, {:error, "no running turn"}, end_turn(state, "failed", nil)}
 
+  # Between a run's provider turns (a goal goes on in turns of Codex's own) no turn can
+  # take it either: Codex would only refuse one that names none.
+  def handle_call(
+        {:steer, run_id, _message},
+        _from,
+        %{turn: %{ids: %{run: run_id}, native_turn_id: nil}} = state
+      ),
+      do: {:reply, {:error, "no running turn"}, state}
+
   # Codex refuses the steer if its turn has moved on, so a late steer fails cleanly.
   # One it accepts waits until the turn's next step records it as a `userMessage`; a
   # stop or a failure before that drops it (`announce_unread/2`), and an overloaded end

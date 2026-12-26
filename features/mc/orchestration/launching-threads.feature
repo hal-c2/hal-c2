@@ -272,7 +272,7 @@ Feature: Launching a thread with its first message
 
   # Upstream #29563: `t3 thread start` without --title cut the first line at 80 UTF-16 units,
   # so an emoji at the cut left half a character, stored as U+FFFD.
-  @backlog @mc
+  @mc
   Scenario: A thread started from the command line without a title is named from its message, never through a character
     When the user starts a thread in "demo" from the command line with no title and a first line of 78 letters, an emoji and more text
     Then the thread's title is that line cut to at most 80 characters before the emoji, not through it
@@ -289,7 +289,7 @@ Feature: Launching a thread with its first message
 
   # Upstream #34279: a launch asking for a worktree in a project that is not a git repository was
   # accepted and then failed while the worktree was made.
-  @backlog @mc
+  @mc
   Scenario: A worktree launch in a project that is not a git repository is refused
     Given the project "notes" is a folder that is not a git repository
     When an agent launches a thread in "notes" in a new worktree
@@ -298,7 +298,7 @@ Feature: Launching a thread with its first message
 
   # Upstream #29328: git cannot hold "werkstatt/baseline" beside a branch "werkstatt", so such a
   # launch was accepted and failed while the worktree was made.
-  @backlog @mc
+  @mc
   Scenario Outline: A worktree launch refuses a branch an existing branch blocks
     Given the project "shop" has the local branch "<existing>"
     When an agent launches a thread in "shop" in a new worktree on the branch "<asked>"

@@ -590,7 +590,7 @@ defmodule HalC2.Steps.Preview.Automation do
     context
   end
 
-  step ~r/^an agent sends (?<sent>.+)$/, %{args: [sent]} = context do
+  step ~r/^an agent sends (?<sent>preview_.+)$/, %{args: [sent]} = context do
     invalid = %{
       "_tag" => "PreviewAutomationInvalidSelectorError",
       "message" => "Preview automation click rejected the target in tab tab-1: unexpected token"

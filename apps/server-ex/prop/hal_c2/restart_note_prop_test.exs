@@ -1,8 +1,8 @@
 defmodule HalC2.RestartNotePropTest do
   @moduledoc """
   A state machine over one thread whose turns finish with background work left running
-  (a command, a subagent, a monitor, a monitor that runs for the life of the session, or
-  a task the thread delegated),
+  (a command, a subagent, commands a subagent that is done left running, a monitor, a
+  monitor that runs for the life of the session, or a task the thread delegated),
   that work ending, the idle release stopping the thread's session, whose process had died
   (`Orchestration.release_session/1`), and the MC restarting (`Recovery.run/0`), as
   upstream #15604 asks:
@@ -23,6 +23,8 @@ defmodule HalC2.RestartNotePropTest do
   - a turn its provider never confirms (one that could not start, or a prompt it never
     started a turn for) hears the note and leaves it to the next, whichever unconfirmed
     turn before it confirms late;
+  - commands a subagent left running are named as the subagent, by the id that resumes it,
+    and never by their own command line, which the thread did not start;
   - a session-long monitor or a delegated task, which runs on in its own thread, is
     never named, and a restart leaves the task running;
   - a wake (`HalC2.Orchestration.Wake`) whose run had not reached its provider when the
@@ -52,7 +54,9 @@ defmodule HalC2.RestartNotePropTest do
   @thread "t1"
   @provider_thread "provider-thread:claudeAgent:t1"
   @session "provider-session:claudeAgent:t1"
-  @kinds [:command, :subagent, :monitor, :persistent, :delegated]
+  @kinds [:command, :subagent, :owned, :monitor, :persistent, :delegated]
+  # The command a subagent left running.
+  @owned "npm run watch"
   @plan_fields Enum.sort(
                  ~w(changes context fallback fork hold new_conversation refusal sent_tokens unconfirmed_since)a
                )
@@ -134,14 +138,20 @@ defmodule HalC2.RestartNotePropTest do
 
   defp work, do: resize(3, list(oneof(@kinds)))
 
-  # What starts the turn: the user, a scheduled task's fresh session, or, once a restart
+  # What starts the turn: the user, a scheduled task's fresh session, one the user sends
+  # as a fresh session (refused while work runs in the background), or, once a restart
   # left a note, the continuation it asked for (a continuation not sent leaves the note
   # to the next turn).
-  defp started_by(%{note: nil}), do: frequency([{3, :user}, {1, :fresh}])
-  defp started_by(_state), do: frequency([{2, :user}, {1, :continuation}, {1, :fresh}])
+  defp started_by(state) do
+    frequency(
+      [{3, :user}, {1, :scheduled}] ++
+        if(state.open == [], do: [{1, :fresh}], else: []) ++
+        if(state.note, do: [{1, :continuation}], else: [])
+    )
+  end
 
-  def precondition(state, {:call, _, :turn, [n, _, _]}),
-    do: not starting?(state) and n == state.runs + 1
+  def precondition(state, {:call, _, :turn, [n, _, how]}),
+    do: not starting?(state) and n == state.runs + 1 and (how != :fresh or state.open == [])
 
   # A run that failed names no work an earlier one left, so it follows none.
   def precondition(state, {:call, _, :lose, [n, _]}),
@@ -197,7 +207,9 @@ defmodule HalC2.RestartNotePropTest do
   defp noted?(nil, note), do: note == nil
 
   defp noted?(work, note),
-    do: is_binary(note) and Enum.all?(work, &String.contains?(note, &1))
+    do:
+      is_binary(note) and Enum.all?(work, &String.contains?(note, &1)) and
+        not String.contains?(note, @owned)
 
   def postcondition(state, {:call, _, :turn, [_, _, how]}, context),
     do: hears?(state, how, context)
@@ -236,19 +248,22 @@ defmodule HalC2.RestartNotePropTest do
   # delegated task is the caller's, not background work.
   defp named(:command), do: "the command `npm run build`"
   defp named(:subagent), do: ~s(the subagent "Survey the repo")
+  defp named(:owned), do: ~s(the subagent "Map the code" (id `agent-map`\))
   defp named(:monitor), do: ~s(the monitor "Watch the dev log")
   defp named(:persistent), do: nil
   defp named(:delegated), do: nil
 
-  # What the prompt says of the ended work: its note when one is due, else nothing.
+  # What the prompt says of the ended work: its note when one is due, else nothing. A
+  # fresh session the user sends hears nothing from before it, and neither does the next.
   defp hears?(state, how, context) do
-    case if(how == :continuation, do: nil, else: state.note) do
+    case if(how in [:continuation, :fresh], do: nil, else: state.note) do
       nil ->
         context == nil or not String.contains?(context, "<server_restart>")
 
       work ->
         is_binary(context) and String.contains?(context, "<server_restart>") and
-          Enum.all?(work, &String.contains?(context, &1))
+          Enum.all?(work, &String.contains?(context, &1)) and
+          not String.contains?(context, @owned)
     end
   end
 
@@ -265,7 +280,7 @@ defmodule HalC2.RestartNotePropTest do
     items =
       for {kind, i} <- Enum.with_index(kinds),
           id = "item-#{n}-#{i}",
-          entity <- [{"turn-item", id, item(kind, id, run, n * 10 + i)} | task(kind, id)],
+          entity <- [{"turn-item", id, item(kind, id, run, n * 10 + i)} | task(kind, id, run)],
           do: entity
 
     commit(
@@ -333,12 +348,20 @@ defmodule HalC2.RestartNotePropTest do
         provider_thread: @provider_thread
       }
 
-      handoff = if how == :fresh, do: &Handoff.fresh_session/6, else: &Handoff.plan/6
-      plan = handoff.(state, provider_thread, ids, n, at(n, 0), %{text: "", attachments: []})
+      fresh? = how in [:fresh, :scheduled]
+      handoff = if fresh?, do: &Handoff.fresh_session/6, else: &Handoff.plan/6
+      message = %{text: "", attachments: [], scheduled?: how == :scheduled}
+      plan = handoff.(state, provider_thread, ids, n, at(n, 0), message)
 
-      # The run reads every field of either plan (`hold` once went missing from one).
-      unless Enum.sort(Map.keys(plan)) == @plan_fields,
-        do: raise("#{how} plan fields: #{inspect(Enum.sort(Map.keys(plan)))}")
+      # The run reads every field of either plan (`hold` once went missing from one), and
+      # `fresh_session` of one that starts a fresh session: a scheduled one goes on in the
+      # thread's when that has something to settle.
+      unless Enum.sort(Map.keys(plan) -- [:fresh_session]) == @plan_fields and
+               (how == :scheduled or Map.has_key?(plan, :fresh_session) == fresh?),
+             do: raise("#{how} plan fields: #{inspect(Enum.sort(Map.keys(plan)))}")
+
+      # One the user sends is refused rather than ending work it never named.
+      if how == :fresh and plan.refusal, do: raise("refused: #{plan.refusal}")
 
       {plan.changes, plan.context}
     end)
@@ -499,6 +522,13 @@ defmodule HalC2.RestartNotePropTest do
         :subagent ->
           %{"type" => "subagent", "title" => "Survey the repo"}
 
+        :owned ->
+          %{
+            "type" => "command_execution",
+            "input" => @owned,
+            "parentItemId" => "turn-item:subagent:sub-#{id}"
+          }
+
         :monitor ->
           %{
             "type" => "dynamic_tool",
@@ -519,14 +549,28 @@ defmodule HalC2.RestartNotePropTest do
     )
   end
 
-  # The task a `:delegated` item is the caller's side of.
-  defp task(:delegated, id),
+  # The task a `:delegated` item is the caller's side of, or the subagent that is done and
+  # left an `:owned` command running, and another.
+  defp task(:owned, id, run) do
+    subagent = %{"id" => "sub-#{id}", "runId" => run, "status" => "completed"}
+    item = %{"id" => "turn-item:subagent:sub-#{id}", "type" => "subagent"}
+
+    [
+      {"subagent", "sub-#{id}",
+       Map.merge(subagent, %{"origin" => "provider_native", "nativeTaskId" => "agent-map"})},
+      {"turn-item", item["id"],
+       Map.merge(item, %{"runId" => run, "status" => "completed", "title" => "Map the code"})},
+      {"turn-item", "#{id}-more", item(:owned, id, run, 0) |> Map.put("id", "#{id}-more")}
+    ]
+  end
+
+  defp task(:delegated, id, _run),
     do: [
       {"subagent", "task:#{id}",
        %{"id" => "task:#{id}", "origin" => "app_owned", "status" => "running"}}
     ]
 
-  defp task(_kind, _id), do: []
+  defp task(_kind, _id, _run), do: []
 
   defp at(ordinal, second),
     do: "2026-01-01T00:#{pad(ordinal)}:#{pad(second)}.000Z"

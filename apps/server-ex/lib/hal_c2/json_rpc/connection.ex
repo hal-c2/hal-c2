@@ -38,7 +38,8 @@ defmodule HalC2.JsonRpc.Connection do
   `{:json_rpc, conn, {:response_after_restart, method, reply}}`. A caller that has to
   know which call that was sends its method as `{method, tag}` (to `call/4`,
   `request/5` or `ask/4`): the wire carries `method`, and the reply after a restart
-  names `{method, tag}`.
+  names `{method, tag}`. A request the subprocess made and the handler had not answered
+  is still open: `unanswered/1` of the snapshot's channel names those.
 
   The state is versioned so a hot upgrade can migrate it in `code_change/3`.
   """
@@ -204,6 +205,13 @@ defmodule HalC2.JsonRpc.Connection do
   @spec respond(GenServer.server(), JsonRpc.id(), {:ok, term} | {:error, map}) :: :ok
   def respond(conn, id, reply), do: GenServer.cast(conn, {:respond, id, reply})
 
+  @doc """
+  The requests a saved program made that had no answer when its MC went, id to method,
+  from its checkpoint's `channel` (none in one saved before they were kept).
+  """
+  @spec unanswered(map) :: %{JsonRpc.id() => String.t()}
+  def unanswered(channel), do: Map.get(channel, :asked, %{})
+
   @spec os_pid(GenServer.server()) :: pos_integer | nil
   def os_pid(conn), do: GenServer.call(conn, :os_pid)
 
@@ -233,6 +241,8 @@ defmodule HalC2.JsonRpc.Connection do
            methods: %{},
            offset: if(adopt, do: adopt.offset, else: 0),
            earlier: if(adopt, do: adopt.channel.methods, else: %{}),
+           # The subprocess's own requests that wait for `respond/3`, id to method.
+           asked: if(adopt, do: unanswered(adopt.channel), else: %{}),
            log: Keyword.get(opts, :log),
            log_tools: %{},
            program: Keyword.get(opts, :program),
@@ -339,8 +349,10 @@ defmodule HalC2.JsonRpc.Connection do
   def handle_cast({:notify, method, params}, state),
     do: cast_line(JsonRpc.notification(state.dialect, method, params), state)
 
-  def handle_cast({:respond, id, reply}, state),
-    do: cast_line(JsonRpc.response(state.dialect, id, reply), state)
+  def handle_cast({:respond, id, reply}, state) do
+    state = %{state | asked: Map.delete(state.asked, id)}
+    cast_line(JsonRpc.response(state.dialect, id, reply), state)
+  end
 
   defp cast_line(line, state) do
     case Subprocess.write_line(state.sub, line) do
@@ -568,6 +580,7 @@ defmodule HalC2.JsonRpc.Connection do
       |> Map.put_new(:input_ended, false)
       |> Map.put_new(:methods, %{})
       |> Map.put_new(:earlier, %{})
+      |> Map.put_new(:asked, %{})
       |> Map.put_new(:offset, 0)
       |> Map.put_new(:broken, nil)
       |> Map.put_new(:log_tools, %{})
@@ -584,7 +597,11 @@ defmodule HalC2.JsonRpc.Connection do
       dir: dir,
       wrote: wrote,
       offset: state.offset,
-      channel: %{next_id: state.next_id, methods: Map.merge(state.earlier, state.methods)}
+      channel: %{
+        next_id: state.next_id,
+        methods: Map.merge(state.earlier, state.methods),
+        asked: state.asked
+      }
     }
 
     send(state.handler, {:json_rpc, self(), {:checkpoint, checkpoint}})
@@ -621,6 +638,10 @@ defmodule HalC2.JsonRpc.Connection do
       {:invalid, line} when is_binary(line) ->
         Process.send_after(self(), {:invalid_line, line}, @grace_ms)
         state
+
+      {:request, id, method, _params} = message ->
+        send(state.handler, {:json_rpc, self(), message})
+        %{state | asked: Map.put(state.asked, id, method)}
 
       message ->
         send(state.handler, {:json_rpc, self(), message})

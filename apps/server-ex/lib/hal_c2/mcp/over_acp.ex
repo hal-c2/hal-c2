@@ -11,7 +11,9 @@ defmodule HalC2.Mcp.OverAcp do
   and a message at most 8 MiB; refusing either leaves the connections
   that are open usable. Disconnecting ends the connection's MCP session
   on the MC (a session it no longer has is not an error), and disposing
-  of the bridge — the ACP session ending — disconnects them all.
+  of the bridge — the ACP session ending — disconnects them all. An agent that
+  outlives an MC goes on with the connections it has: `:connections` opens the
+  next MC's bridge with their ids, each a new session on that MC.
 
   The transport is `HalC2.Mcp.Bridge.Http` by default; tests stand in
   their own `post`/`delete` functions (see `HalC2.Mcp.Bridge`).
@@ -28,7 +30,7 @@ defmodule HalC2.Mcp.OverAcp do
       authorization: Keyword.fetch!(opts, :authorization),
       post: Keyword.get(opts, :post, &HalC2.Mcp.Bridge.Http.post/4),
       delete: Keyword.get(opts, :delete, &HalC2.Mcp.Bridge.Http.delete/2),
-      connections: %{}
+      connections: Map.new(Keyword.get(opts, :connections, []), &{&1, new_connection()})
     })
   end
 
@@ -72,8 +74,7 @@ defmodule HalC2.Mcp.OverAcp do
 
       true ->
         id = Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
-        connection = %{session_id: nil, protocol_version: nil, next_id: 0}
-        {:reply, {:ok, id}, put_in(state, [:connections, id], connection)}
+        {:reply, {:ok, id}, put_in(state, [:connections, id], new_connection())}
     end
   end
 
@@ -124,6 +125,8 @@ defmodule HalC2.Mcp.OverAcp do
   end
 
   def handle_call(:count, _from, state), do: {:reply, map_size(state.connections), state}
+
+  defp new_connection, do: %{session_id: nil, protocol_version: nil, next_id: 0}
 
   defp take(state, connection_id) do
     case state.connections[connection_id] do

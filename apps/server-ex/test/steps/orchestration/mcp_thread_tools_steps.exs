@@ -887,6 +887,7 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
        %{args: [caller, project, key]} = context do
     root = World.project(context, project).root
     World.git!(root, ~w(branch feature/base))
+    context = World.worktree_setup(context)
 
     args = %{
       "projectId" => World.project(context, project).id,
@@ -948,7 +949,11 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
 
   step "the agent of {string} launches a thread in {string} in a new worktree based on {string}",
        %{args: [caller, project, base]} = context do
-    context = worktree_launch(context, caller, project, base, context[:from_origin] == true)
+    context =
+      context
+      |> World.worktree_setup()
+      |> worktree_launch(caller, project, base, context[:from_origin] == true)
+
     assert {:ok, %{"threadId" => id}} = context.mcp_result
     put_in(context, [:threads, "new"], id)
   end
@@ -998,10 +1003,12 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
     context
   end
 
+  # The remote has the branch, and the project no copy of it.
   step ~s(the launch starts from origin and "demo" has an origin remote), context do
     root = World.project(context, "demo").root
     origin = HalC2.Test.Mc.tmp_dir(context.mc, "origin")
     World.git!(origin, ~w(init -q --bare))
+    World.git!(root, ["push", "-q", origin, "HEAD:refs/heads/feature/base"])
     World.git!(root, ["remote", "add", "origin", origin])
     Map.put(context, :from_origin, true)
   end
@@ -1010,17 +1017,6 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
     root = World.project(context, "demo").root
     File.rm_rf!(Path.join(root, ".git"))
     World.git!(root, ~w(init -q -b main))
-    context
-  end
-
-  step ~s("demo"'s folder is not a repository), context do
-    root = World.project(context, "demo").root
-    File.rm_rf!(Path.join(root, ".git"))
-
-    assert {_, status} =
-             System.cmd("git", ~w(rev-parse --git-dir), cd: root, stderr_to_stdout: true)
-
-    assert status != 0
     context
   end
 

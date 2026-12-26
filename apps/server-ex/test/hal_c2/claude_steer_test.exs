@@ -5,7 +5,12 @@ defmodule HalC2.ClaudeSteerTest do
 
   setup do
     start_supervised!({Registry, keys: :unique, name: HalC2.Claude.Registry})
-    on_exit(fn -> Application.delete_env(:hal_c2, :claude_steer_timeout_ms) end)
+
+    on_exit(fn ->
+      Application.delete_env(:hal_c2, :claude_steer_timeout_ms)
+      Application.delete_env(:hal_c2, :claude_background_timeout_ms)
+    end)
+
     :ok
   end
 
@@ -50,6 +55,7 @@ defmodule HalC2.ClaudeSteerTest do
       state = %{
         session: self(),
         steered: false,
+        work: %{},
         turn: %{ids: %{run: "run-1"}, launch: %{prompt_effort: nil}}
       }
 
@@ -60,6 +66,110 @@ defmodule HalC2.ClaudeSteerTest do
 
       assert_received {:"$gen_cast", {:user_message, _content, opts}}
       assert opts[:priority] == unquote(sent)
+    end
+  end
+
+  # The subagents Claude waits on move to the background before the steer that would cut
+  # them off (Upstream #19210).
+  describe "the user's steer with subagents running" do
+    test "moves each one Claude waits on, then goes in" do
+      session = session(%{"a" => {:ok, %{"backgrounded" => true}}, "b" => {:ok, %{}}})
+
+      work = %{
+        "a" => subagent(),
+        "b" => subagent(),
+        "already" => %{subagent() | background: true},
+        "its own" => Map.put(subagent(), :nested, true),
+        "command" => %{background: false}
+      }
+
+      assert {:reply, :ok, %{work: moved}} = steer(session, work, :now)
+      assert moved == put_in(put_in(work["a"].background, true)["b"].background, true)
+      assert [first, second, :steer] = received(3)
+      assert Enum.sort([first, second]) == ["a", "b"]
+    end
+
+    test "goes in all the same when Claude does not move one" do
+      Application.put_env(:hal_c2, :claude_background_timeout_ms, 50)
+      work = %{"a" => subagent()}
+
+      for answer <- [{:ok, %{"backgrounded" => false}}, {:error, "unknown request"}, :hold, :stop] do
+        assert {:reply, :ok, %{work: ^work}} = steer(session(%{"a" => answer}), work, :now)
+        assert_received {:asked, "a"}
+        if answer != :stop, do: assert_receive(:steer)
+      end
+    end
+
+    test "waits once for them all" do
+      Application.put_env(:hal_c2, :claude_background_timeout_ms, 50)
+      work = Map.new(1..40, &{"#{&1}", subagent()})
+      started = System.monotonic_time(:millisecond)
+
+      assert {:reply, :ok, _} =
+               steer(session(Map.new(work, fn {id, _} -> {id, :hold} end)), work, :now)
+
+      assert System.monotonic_time(:millisecond) - started < 40 * 50
+    end
+
+    test "asks nothing when it waits for Claude's next tool boundary" do
+      work = %{"a" => subagent()}
+      session = session(%{"a" => {:ok, %{"backgrounded" => true}}})
+      assert {:reply, :ok, %{work: ^work}} = steer(session, work, :next)
+      assert_receive :steer
+      refute_received {:asked, _}
+    end
+  end
+
+  defp subagent, do: %{sub: %{}, background: false}
+
+  defp steer(session, work, priority) do
+    state = %{
+      session: session,
+      steered: false,
+      work: work,
+      turn: %{ids: %{run: "run-1"}, launch: %{prompt_effort: nil}}
+    }
+
+    message = %{text: "hi", attachments: [], priority: priority}
+    ThreadRuntime.handle_call({:steer, "run-1", message}, nil, state)
+  end
+
+  defp received(0), do: []
+
+  defp received(n) do
+    receive do
+      {:asked, tool} -> [tool | received(n - 1)]
+      :steer -> [:steer | received(n - 1)]
+    after
+      1_000 -> flunk("#{n} more expected")
+    end
+  end
+
+  # A session that answers each `background_tasks` request with `answers[tool]`: `:hold`
+  # never does, and `:stop` stops it.
+  defp session(answers) do
+    parent = self()
+    pid = spawn(fn -> session_loop(parent, answers) end)
+    on_exit(fn -> Process.exit(pid, :kill) end)
+    pid
+  end
+
+  defp session_loop(parent, answers) do
+    receive do
+      {:"$gen_call", from, {:control, "background_tasks", %{"tool_use_id" => tool}}} ->
+        send(parent, {:asked, tool})
+
+        case Map.fetch!(answers, tool) do
+          :hold -> :ok
+          :stop -> exit(:normal)
+          answer -> GenServer.reply(from, answer)
+        end
+
+        session_loop(parent, answers)
+
+      {:"$gen_cast", {:user_message, _content, _opts}} ->
+        send(parent, :steer)
+        session_loop(parent, answers)
     end
   end
 

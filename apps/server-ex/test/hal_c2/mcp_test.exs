@@ -92,6 +92,35 @@ defmodule HalC2.McpTest do
     assert text =~ "invalid_request"
   end
 
+  test "an agent's send joins the running turn, or says it waits when the turn refuses it",
+       %{dir: dir} do
+    keep = Path.join(dir, "keep")
+    reject = Path.join(dir, "reject")
+    env = ["env", "FAKE_CODEX_KEEP_TURN=#{keep}", "FAKE_CODEX_REJECT_STEER=#{reject}"]
+    Application.put_env(:hal_c2, :codex_command, env ++ ["python3", "-u", @fake_codex])
+    File.write!(keep, "")
+
+    {caller, tool} = caller("wait for it")
+    [%{"id" => running}] = runs(current(caller))
+
+    assert {:ok, %{"delivery" => "steer_active", "runId" => ^running, "status" => "running"}} =
+             tool.("hal_c2_thread_send", %{"message" => "also this"})
+
+    File.write!(reject, "")
+
+    assert {:ok, %{"delivery" => "queue_after_active", "runId" => waiting, "status" => "queued"}} =
+             tool.("hal_c2_thread_send", %{"message" => "and that"})
+
+    assert [%{"id" => ^running}, %{"id" => ^waiting}] =
+             runs(await_statuses(caller, ["running", "queued"]))
+
+    # A steer asked for by name is not turned into a wait.
+    assert {:error, _} =
+             tool.("hal_c2_thread_send", %{"message" => "now", "mode" => "steer"})
+
+    await_statuses(caller, ["running", "queued"])
+  end
+
   test "an agent's fresh send waits for the running turn and never steers it" do
     {caller, tool} = caller("wait for it")
     steer = %{"message" => "over", "freshSession" => true, "mode" => "steer"}

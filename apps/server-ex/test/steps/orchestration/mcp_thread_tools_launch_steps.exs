@@ -85,6 +85,85 @@ defmodule HalC2.Steps.Orchestration.McpThreadToolsLaunch do
     context
   end
 
+  # --- a worktree git cannot make ----------------------------------------------------
+
+  step "the project {string} is a folder that is not a git repository",
+       %{args: [project]} = context do
+    folder = HalC2.Test.Mc.tmp_dir(context.mc, project)
+    World.create_project(context, project, %{"workspaceRoot" => folder})
+  end
+
+  step "the project {string} has the local branch {string}",
+       %{args: [project, branch]} = context do
+    context = World.create_project(context, project)
+    World.git!(World.project(context, project).root, ["branch", branch])
+    context
+  end
+
+  step(
+    "an agent launches a thread in {string} in a new worktree",
+    %{args: [project]} = context,
+    do: refused_worktree(context, project, %{})
+  )
+
+  step(
+    "an agent launches a thread in {string} in a new worktree on the branch {string}",
+    %{args: [project, branch]} = context,
+    do: refused_worktree(context, project, %{"branch" => branch})
+  )
+
+  step "the launch is refused saying {string} is not a git repository",
+       %{args: [project]} = context do
+    assert {:error, "invalid_request", message} = context.mcp_result
+    assert message =~ ~s("#{project}")
+    assert message =~ "is not a git repository"
+    refute File.exists?(Path.join(World.project(context, project).root, ".git"))
+    context
+  end
+
+  step "the launch is refused naming {string} as the branch in the way",
+       %{args: [branch]} = context do
+    assert {:error, "invalid_request", message} = context.mcp_result
+    assert message =~ ~s(beside its branch "#{branch}")
+    # Nothing is left of it in the repository.
+    assert git_left(context.launched_in) == context.git_before
+    context
+  end
+
+  # An agent in a project of its own launches; the threads and the repository as they were
+  # before are kept to compare.
+  defp refused_worktree(context, project, strategy) do
+    context =
+      context
+      |> World.worktree_setup()
+      |> World.launch_titled("caller", "demo", "wait for it")
+
+    World.await_runs(context, "caller", ["running"])
+    root = World.project(context, project).root
+
+    context =
+      Map.merge(context, %{
+        all_threads_before: all_threads(Map.values(context.threads)),
+        launched_in: root,
+        git_before: git_left(root)
+      })
+
+    result =
+      World.mcp_tool(context, "caller", "hal_c2_thread_launch", %{
+        "projectId" => World.project(context, project).id,
+        "title" => "Tidy up",
+        "message" => "list the files",
+        "workspaceStrategy" => Map.put(strategy, "type", "worktree")
+      })
+
+    Map.put(context, :mcp_result, result)
+  end
+
+  defp git_left(root) do
+    if File.dir?(Path.join(root, ".git")),
+      do: {World.git!(root, ~w(for-each-ref refs/heads)), World.git!(root, ~w(worktree list))}
+  end
+
   # A bare repository with the checkout's `branch` as `origin`, its default branch.
   defp origin(context, root, branch) do
     origin = HalC2.Test.Mc.tmp_dir(context.mc, "origin")

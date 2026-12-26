@@ -455,7 +455,6 @@ Feature: Agents working with threads through MCP tools
       | "feature/base" exists only as "origin/feature/base"                     |
       | the launch starts from origin and "demo" has an origin remote           |
       | "demo" is a repository with no commit yet                               |
-      | "demo"'s folder is not a repository                                     |
 
   # Upstream #16654: an agent whose launch reply was lost could only launch again and make a
   # second thread; the launch tool takes a request key, and a retry returns the same thread.

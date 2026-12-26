@@ -520,8 +520,8 @@ Feature: Recovering from restarts and releasing idle sessions
       | launches a subagent in the background     |
       | reports progress on a subagent it resumed |
 
-  # Open in #1180.
-  @backlog @mc @plugin-claude
+  # Upstream's cap counts from the workflow's last report, not from the turn's end.
+  @mc @plugin-claude
   Scenario: A Claude workflow that keeps reporting progress outlives the background cap
     Given thread "t1" left a Claude workflow running in the background
     And the workflow reports progress at least once every hour
@@ -530,7 +530,7 @@ Feature: Recovering from restarts and releasing idle sessions
     Then the provider process of "t1" keeps running
     And "t1" lists the workflow as background work
 
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A Claude workflow silent for the whole background cap is stopped
     Given thread "t1" left a Claude workflow running in the background
     And the workflow has reported nothing for four hours
@@ -874,10 +874,8 @@ Feature: Recovering from restarts and releasing idle sessions
     Then its background cleanup note reaches the provider once, on the next manual turn
 
   # Upstream #19750: work a subagent started belongs to that subagent, so losing it leaves
-  # the parent waiting on the subagent. The note names the subagent to resume. Open in
-  # #1181: the command is recorded only in the subagent's own thread, whose subagent has
-  # ended, so nothing at boot leads from it to the thread that waits.
-  @backlog @mc @plugin-claude
+  # the parent waiting on the subagent. The note names the subagent to resume.
+  @mc @plugin-claude
   Scenario: A restart that cut a Claude subagent's background command wakes the thread
     Given "continue threads after restarts" is on
     And a background Claude subagent of "t1" started a background command and ended its turn

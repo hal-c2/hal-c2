@@ -5,7 +5,7 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
 
   alias HalC2.Orchestration.Recovery
   alias HalC2.Subprocess.Durable
-  alias HalC2.Test.{AcpFixtures, FakeAcp}
+  alias HalC2.Test.{AcpFixtures, CallTrace, FakeAcp}
   alias HalC2.Test.Mc.World
 
   # Real programs (the fakes) under the real shim. An MC "dies" or "shuts down" by
@@ -119,6 +119,7 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
       context
       |> AcpFixtures.ready()
       |> AcpFixtures.publish()
+      |> AcpFixtures.control("acme", %{"mcpOverAcp" => true})
       |> AcpFixtures.run_as("acme", "acme")
 
     AcpFixtures.add_registry_instance("acme", "acme")
@@ -288,6 +289,71 @@ defmodule HalC2.Steps.Orchestration.ReattachAfterRestart do
     end
 
     context
+  end
+
+  # `fake_hal_c2_call.py`: the turn waits as it does on `@wait`, with a real call under way.
+  # The call waits for another thread's turn, which ends only when a step ends it.
+  step ~r/^thread "(?<thread>[^"]+)" has a turn on "(?<provider>[^"]+)" calling a HAL-C2 tool$/,
+       %{args: [thread, provider]} = context do
+    HalC2.Test.Mc.ensure(Durable)
+    HalC2.Test.Mc.ensure(HalC2.Mcp)
+    context = context |> durable() |> World.fake_providers()
+    context = World.launch_on(context, "waited on", "codex", @wait)
+    World.await_running(context, "waited on")
+    waited_on = World.thread_id(context, "waited on")
+    heard = Path.join(HalC2.Test.Mc.tmp_dir(context.mc, "hal-c2-call"), "heard.json")
+
+    CallTrace.calls(
+      {HalC2.Mcp.Tools, :begin_call, 3},
+      [["hal_c2_thread_wait", :_, :_]],
+      :all,
+      :local
+    )
+
+    context =
+      turn_on(context, thread, provider, "#{@wait}: HAL-C2 waits for #{waited_on} into #{heard}")
+
+    id = World.thread_id(context, thread)
+
+    assert_receive {:trace, call, :call,
+                    {_, _, [_, %{"threadId" => ^waited_on}, %{thread_id: ^id}]}},
+                   HalC2.Test.Wait.ms()
+
+    refute File.exists?(heard)
+    Map.merge(context, %{hal_c2_call: call, heard: heard})
+  end
+
+  # The connections of a dead MC are gone at once, answers and all. Its agents' channels go
+  # first here: a runtime that hears of the closed connection could still tell its agent.
+  step "the MC dies before answering the call", context do
+    ExUnit.Callbacks.on_exit(fn -> Recovery.leaving(false) end)
+    refute File.exists?(context.heard)
+    context = stop_mc(context)
+    ref = Process.monitor(context.hal_c2_call)
+    {:ok, connections} = ThousandIsland.connection_pids(HalC2.Web.Listener)
+    for pid <- connections, do: Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, _, _, _}, 5_000
+    context
+  end
+
+  step "the provider hears that the call failed or receives its answer", context do
+    heard = await_heard(context.heard)
+
+    case JSON.decode!(heard) do
+      %{"failed" => why} -> assert why not in [nil, ""]
+      %{"answer" => %{"content" => [_ | _]}} -> :ok
+      %{"answer" => %{"result" => %{"content" => [_ | _]}}} -> :ok
+    end
+
+    context
+  end
+
+  defp await_heard(path, tries \\ 1_000) do
+    case File.read(path) do
+      {:ok, heard} -> heard
+      _ when tries == 0 -> flunk("the provider never heard back on its call")
+      _ -> Process.sleep(10) && await_heard(path, tries - 1)
+    end
   end
 
   step "the provider process of {string} is the one that was running",

@@ -7,7 +7,8 @@
 # prompt that also says "ignores the stop" leaves session/cancel unanswered, as OpenCode 2
 # may (upstream #34840), until it finishes on its own (`stop_waiting`). A prompt
 # saying "never answered" is never answered; one that "is refused" fails as it joins a
-# waiting turn, which works on; "approve" asks permission for a command
+# waiting turn, which works on; one with a call for fake_hal_c2_call.py makes it as it waits;
+# "approve" asks permission for a command
 # first, offering "Always allow" unless the prompt says "once only". Title and commit prompts (without
 # FAKE_TEXT_LOG) ask to run a tool, then answer JSON naming the permission outcome.
 # With FAKE_ACP_LOG set, every permission answer is appended to that file as a JSON line;
@@ -569,6 +570,10 @@ for line in sys.stdin:
                 finish_turn(mid, sid)
         elif "wait" in text:
             waiting = (mid, sid, steered_end(text))
+            if "HAL-C2 waits for" in text:
+                sys.dont_write_bytecode = True  # its own module leaves no __pycache__ in the tree
+                import fake_hal_c2_call
+                fake_hal_c2_call.begin_acp(text)
             stubborn = text if "ignores the stop" in text else None
             note_waiting()
             # OpenCode names the command once it runs, with its output so far.
