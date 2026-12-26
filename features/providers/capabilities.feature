@@ -196,7 +196,7 @@ Feature: Provider capabilities
 
   # Upstream #29605: the ACP reader threw away text after the last newline when the agent's output
   # closed, so an answer written without one failed its request with "ACP input stream ended".
-  @backlog @priority-high
+  @priority-high
   Scenario: An ACP agent's last message without a trailing newline is still read
     Given an ACP agent answers a pending request without a trailing newline and then closes its output
     When the MC reads the agent's output

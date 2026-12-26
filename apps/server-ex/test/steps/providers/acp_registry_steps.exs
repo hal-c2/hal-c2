@@ -5791,6 +5791,62 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
   sys.stdin.read()
   """
 
+  # An agent that answers its one request with no newline after it, then ends.
+  @unterminated_agent """
+  import json, sys
+  msg = json.loads(sys.stdin.readline())
+  sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"text": "done"}}))
+  sys.stdout.flush()
+  """
+
+  # Both ways the MC runs an agent: piped to it (a probe), and kept running for a
+  # thread, its output read from a file (`HalC2.Subprocess.Durable`).
+  step "an ACP agent answers a pending request without a trailing newline and then closes its output",
+       context do
+    script = Path.join(context.mc.home, "unterminated_agent.py")
+    File.write!(script, @unterminated_agent)
+    previous = Application.get_env(:hal_c2, :durable_programs)
+    Application.put_env(:hal_c2, :durable_programs, true)
+    ExUnit.Callbacks.on_exit(fn -> Application.put_env(:hal_c2, :durable_programs, previous) end)
+    Map.put(context, :unterminated, ["python3", script])
+  end
+
+  step "the MC reads the agent's output", context do
+    replies =
+      for opts <- [[], [durable: "unterminated"]] do
+        {:ok, conn} =
+          HalC2.JsonRpc.Connection.start_link(
+            [cmd: context.unterminated, handler: self(), dialect: :v2] ++ opts
+          )
+
+        # The connection stops once the agent's output has ended.
+        monitor = Process.monitor(conn)
+        reqids = :gen_server.reqids_new()
+        reqids = HalC2.JsonRpc.Connection.request(conn, "session/prompt", %{}, :prompt, reqids)
+
+        assert {{:reply, reply}, :prompt, _} =
+                 :gen_server.receive_response(reqids, 10_000, true)
+
+        assert_receive {:DOWN, ^monitor, :process, ^conn, _}, 10_000
+        {opts, reply}
+      end
+
+    Map.put(context, :replies, replies)
+  end
+
+  step "the request receives the agent's answer", context do
+    for {_opts, reply} <- context.replies do
+      assert {:ok, %{"text" => "done"}} = reply
+    end
+
+    context
+  end
+
+  step "it does not fail as though the agent's output ended unanswered", context do
+    refute Enum.any?(context.replies, fn {_, reply} -> match?({:error, _}, reply) end)
+    context
+  end
+
   step "the MC sent {string} a request with the id 1", %{args: [_]} = context do
     script = Path.join(context.mc.home, "text_id_agent.py")
     File.write!(script, @text_id_agent)
