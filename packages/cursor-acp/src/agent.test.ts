@@ -78,7 +78,7 @@ const settle = async () => {
 /** Drives the sidecar like a client: requests get ids, replies are collected. */
 function client(
   sdk: CursorSdk,
-  mode: "full-access" | "text-generation-unsandboxed" = "full-access",
+  mode: "full-access" | "text-generation" | "text-generation-unsandboxed" = "full-access",
   trusted = true,
   host: Host = { env: { HOME: "/nonexistent" } },
 ) {
@@ -588,6 +588,69 @@ describe("Cursor over ACP", () => {
     expect(probe.error.message).toBe("Could not verify the Cursor sign-in. Try again.");
     expect(meCalls).toBe(1);
     expect(agentsCreated).toBe(1);
+  });
+
+  // The words of `@cursor/sdk` 1.2.0 itself, which gives this failure no code or class.
+  const refusal =
+    "Local SDK sandboxing was requested, but sandboxing is not supported in this environment. " +
+    "Disable local.sandboxOptions.enabled or remove ~/.cursor/sandbox.json to run without sandboxing.";
+
+  /** Text generation whose SDK fails with `message` at one step of the run. */
+  const failing = async (step: "create" | "send" | "wait" | "result", message: string) => {
+    const base = fakeSdk([]);
+    await base.sdk.store.save(credentials);
+    const fail = async () => {
+      throw new Error(message);
+    };
+    const { call } = client(
+      {
+        ...base.sdk,
+        createAgent: async (options) =>
+          step === "create"
+            ? fail()
+            : {
+                ...(await base.sdk.createAgent(options)),
+                send: async () =>
+                  step === "send"
+                    ? fail()
+                    : {
+                        wait: async () =>
+                          step === "wait" ? fail() : { status: "error", error: { message } },
+                        cancel: async () => {},
+                      },
+              },
+      },
+      "text-generation",
+    );
+    const opened = await call("session/new", { cwd: "/work" });
+    return step === "create"
+      ? opened.error
+      : (
+          await call("session/prompt", {
+            sessionId: "agent-1",
+            prompt: [{ type: "text", text: "title" }],
+          })
+        ).error;
+  };
+
+  it("marks the failure in which Cursor's own sandbox refused to start, whichever step meets it", async () => {
+    for (const step of ["create", "send", "wait", "result"] as const)
+      expect(await failing(step, refusal)).toMatchObject({
+        message: refusal,
+        data: { sandboxRefused: true },
+      });
+  });
+
+  it("marks no failure that only mentions a sandbox", async () => {
+    for (const step of ["create", "send", "wait", "result"] as const)
+      for (const message of [
+        "getaddrinfo ENOTFOUND api.sandbox.example.test",
+        `The model said: ${refusal}`,
+      ]) {
+        const error = await failing(step, message);
+        expect(error.message).toBe(message);
+        expect(error.data?.sandboxRefused).toBeUndefined();
+      }
   });
 
   it("explains a usage limit on the unsandboxed text-generation retry too", async () => {

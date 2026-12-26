@@ -1005,12 +1005,14 @@ Feature: Codex
     Then <outcome>
 
     Examples:
-      | pasted                                                 | outcome                                 |
-      | "http://localhost:1455/auth/callback?code=abc"         | the sign-in finishes                    |
-      | "localhost:1455/auth/callback?code=abc"                | the sign-in finishes                    |
-      | "  localhost:1455/auth/callback?code=abc" with spaces  | the sign-in finishes                    |
-      | "localhost:9999/auth/callback?code=abc"                | the address is refused as not the callback |
-      | "example.com:1455/auth/callback?code=abc"              | the address is refused as not the callback |
+      | pasted                                                                | outcome                                             |
+      | "http://localhost:1455/auth/callback?code=abc&state=[its own]"        | the sign-in finishes                                |
+      | "localhost:1455/auth/callback?code=abc&state=[its own]"               | the sign-in finishes                                |
+      | "  localhost:1455/auth/callback?code=abc&state=[its own]" with spaces | the sign-in finishes                                |
+      | "localhost:9999/auth/callback?code=abc&state=[its own]"               | the address is refused as not the callback          |
+      | "example.com:1455/auth/callback?code=abc&state=[its own]"             | the address is refused as not the callback          |
+      | "localhost:1455/auth/callback?code=abc"                               | the user is asked to copy the whole address instead |
+      | "localhost:1455/auth/callback?code=abc&state=another"                 | the user is asked to copy the whole address instead |
 
   # Upstream #22541: a patch touching several files listed only the first.
   @mc @shared @backlog-desktop @backlog-mobile
