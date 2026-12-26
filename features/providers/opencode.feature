@@ -943,9 +943,7 @@ Feature: OpenCode
     When OpenCode compacts its session by itself during a turn
     Then the work log shows "Context compacted" once for that turn
 
-  # Dropped: the MC drives OpenCode over ACP on stdio, each thread in a process of its own, and
-  # ACP's `usage_update` gives how full the context is, not the tokens of each step (#1299).
-  @dropped
+  @backlog
   Scenario Outline: OpenCode's token usage says how complete it is
     When an OpenCode turn finishes and <situation>
     Then the turn's token usage is reported as <completeness>
@@ -961,21 +959,16 @@ Feature: OpenCode
     When OpenCode reports the tokens of one step several times
     Then the turn's token usage counts that step once
 
+  @backlog
   Scenario Outline: An OpenCode turn that cannot start says why
     When <attempt>
     Then it is refused with "<message>"
 
-    @backlog
     Examples:
       | attempt                                                              | message                                                                                       |
       | a turn is sent with no text and no usable attachment                 | OpenCode turns require text or at least one valid attachment                                  |
       | a turn asks for the model "sonnet"                                   | OpenCode model 'sonnet' must use provider/model format                                        |
       | a steer is sent with no text and no attachment                       | OpenCode steering requires text or an attachment                                              |
-
-    # Dropped: the MC drives OpenCode over ACP on stdio, which has no event stream to end (#1299).
-    @dropped
-    Examples:
-      | attempt                                                              | message                                                                                       |
       | a turn is sent after the event stream ended                          | OpenCode event stream has ended; reconnect the provider session before starting another turn. |
 
   # Upstream #19319: OpenCode passes text files other than plain text to the model API, which refuses them.
@@ -1077,11 +1070,7 @@ Feature: OpenCode
     When the user stops the turn and OpenCode reports it aborted
     Then the turn is shown as interrupted
 
-  # Dropped: the MC drives OpenCode over ACP on stdio, each thread in a process of its own. A stop
-  # is ACP's `session/cancel`, a notification OpenCode does not answer or refuse; one it ignores is
-  # covered by "An unanswered Stop on OpenCode 2 offers Force stop and honours a late finish"
-  # (#1299).
-  @dropped
+  @backlog
   Scenario Outline: Stopping an OpenCode turn that OpenCode does not stop
     Given an OpenCode turn is running
     When the user stops the turn and <situation>
