@@ -2881,6 +2881,26 @@ defmodule HalC2.Steps.Platform.AttachmentsAndAssets do
     context
   end
 
+  step "the page's own scripts may run in an origin of its own", context do
+    {200, headers, _} = context.response
+    policy = header(headers, "content-security-policy")
+    assert policy =~ "script-src 'unsafe-inline';"
+    # No other permission: not this origin, a popup, a form, a download or the window.
+    assert policy |> String.split("; ") |> List.last() == "sandbox allow-scripts"
+    context
+  end
+
+  step "it can load nothing by address, send nothing, and open or save nothing", context do
+    {200, headers, _} = context.response
+    policy = header(headers, "content-security-policy")
+
+    for blocked <- ~w(default-src connect-src frame-src object-src base-uri form-action),
+        do: assert(policy =~ "#{blocked} 'none'", blocked)
+
+    refute policy =~ ~r/https?:|\*|'self'|allow-(same-origin|popups|forms|downloads|top)/
+    context
+  end
+
   step "the client asks for its URL claiming {string} and asks for it inline",
        %{args: [mime]} = context do
     context

@@ -21,7 +21,7 @@ defmodule HalC2.ClaudeAuthCachePropTest do
     {"other", "/b/claude", 2}
   ]
   @instances ["claudeAgent", "other"]
-  @results [:signed_in, :signed_out, :unreadable]
+  @results [:signed_in, :signed_out, :timed_out, :unreadable]
 
   # A model row: the last landed `{result, at}` (or nil) and the in-flight
   # read's token (or nil). `next` mints tokens and landing times.

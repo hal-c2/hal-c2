@@ -358,6 +358,28 @@ describe("whether a question has an answer", () => {
     expect(sent().map((call) => call.args[2])).toEqual([{ q1: "Both of them" }]);
   });
 
+  it("is only a pick where no typed answer is taken, and a comment goes to the prompt", async () => {
+    const { get, sent, type, submit, comment, host } = ask([
+      {
+        id: "q1",
+        question: "Which checks?",
+        options: ["Lint", "Types"],
+        multiSelect: true,
+        allowCustomAnswer: false,
+      },
+    ]);
+    type("whatever is quickest");
+    submit();
+    expect(get("status").text).toBe("Pick an option first.");
+    await comment("Check the token");
+    expect(get("userInput").comments).toEqual([]);
+    expect(get("composer").contexts.map((entry: any) => entry.label)).toEqual(["src/auth.ts L10"]);
+    host.dispatch("userInput.toggle");
+    submit();
+    await settleSends();
+    expect(sent().map((call) => call.args[2])).toEqual([{ q1: ["Lint"] }]);
+  });
+
   it("is typed into the field of a question that allows several, spaces and all", async () => {
     const cleanups: Array<() => unknown> = [];
     const ctx = { tags: [], cleanups } as unknown as ThreadWorld;

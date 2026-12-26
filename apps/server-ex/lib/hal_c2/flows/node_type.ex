@@ -72,7 +72,31 @@ defmodule HalC2.Flows.NodeType do
   """
   @callback reread(ref :: map, config :: map) :: {:ok, map} | {:error, String.t()}
 
-  @optional_callbacks needs: 1, consent: 3, validate: 1, branches?: 0, ref: 1, reread: 2
+  @doc """
+  The output ports whose value cannot carry anything the node read: a count, a yes or
+  no, an id the node made itself. In a flow that does not keep its trigger's values
+  (`HalC2.Flows.Run`) every other output of a node that read one is not kept either,
+  so a type says nothing here until each port it names is sure: a list of what it
+  found, an address or an error text can hold what it was given.
+  """
+  @callback own_outputs() :: [String.t()]
+
+  @doc """
+  The outputs `run/3` answered for `inputs`, worked out again for a run resumed after a
+  restart that did not keep them. Only for a type that works from its inputs and
+  settings alone and changes nothing outside: the run never runs a node twice, so what
+  any other type answered is gone, and a node that reads it fails.
+  """
+  @callback recompute(inputs :: map, config :: map) :: {:ok, map} | {:error, String.t()}
+
+  @optional_callbacks needs: 1,
+                      consent: 3,
+                      validate: 1,
+                      branches?: 0,
+                      ref: 1,
+                      reread: 2,
+                      own_outputs: 0,
+                      recompute: 2
 
   @doc "An input port; `optional` ones may be left unconnected."
   def input(id, label, type, optional \\ false),

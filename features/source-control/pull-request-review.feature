@@ -491,7 +491,7 @@ Feature: Reviewing a pull request
     Then the files arrive in slices and every file's line counts are known
 
   # Upstream #22374: GitLab merge requests showed no added and removed lines.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A GitLab merge request shows its line counts
     Given GitLab merge request 5 adds 12 lines and removes 4 across 3 files
     When the user opens merge request 5
@@ -2283,7 +2283,7 @@ Feature: Reviewing a pull request
     And a conversation with several comments on one file is listed under that file once
 
   # Upstream #30425: GitLab comments on a whole file or on an image never became conversations.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario Outline: A GitLab comment on <target> is a conversation
     Given a GitLab merge request has an unresolved comment on <target> of "src/cart.ts"
     When the user reads the merge request
@@ -3993,7 +3993,7 @@ Feature: Reviewing a pull request
     Then GitLab shows the comment on lines 12 to 15
   # Upstream #30575: a GitLab thread on the merge request itself, not on a line, could not be
   # resolved, and the review dropped it.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A GitLab thread on the merge request as a whole can be resolved and reopened
     Given merge request 7 has an unresolved thread on no file or line
     When the user reads the review threads

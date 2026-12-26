@@ -287,6 +287,52 @@ defmodule HalC2.AttachmentsTest do
              Plug.Conn.get_resp_header(conn, "content-security-policy")
   end
 
+  # Issue #2440: an interactive report an agent sent works, and reaches nothing.
+  test "a page sent as an attachment runs its own scripts and loads or sends nothing" do
+    for ext <- ~w(.html .htm) do
+      id = "thread-1-" <> HalC2.Environment.uuid4()
+      File.mkdir_p!(Attachments.dir())
+      File.write!(Path.join(Attachments.dir(), id <> ext), "<script>document.title = 1</script>")
+
+      policy = fn resource ->
+        {:ok, %{"relativeUrl" => url}} =
+          Attachments.create_url(%{
+            "resource" => Map.merge(%{"_tag" => "attachment", "attachmentId" => id}, resource)
+          })
+
+        {:ok, 200, headers, stream} = serve_url(url)
+        {:ok, _bytes, _chunks} = collect_stream(stream)
+        directives(headers)
+      end
+
+      sent = policy.(%{"disposition" => "inline"})
+      assert sent["script-src"] == ["'unsafe-inline'"]
+      assert sent["sandbox"] == ["allow-scripts"]
+
+      for blocked <- ~w(default-src connect-src frame-src object-src base-uri form-action),
+          do: assert(sent[blocked] == ["'none'"], blocked)
+
+      # Whatever a picture, font or recording is, it is in the page.
+      for {name, sources} <- sent,
+          name not in ~w(sandbox script-src style-src),
+          source <- sources,
+          do: assert(source in ~w('none' data: blob:), name)
+
+      # Saved, it is opaque bytes; and only its own policy lets it run.
+      assert policy.(%{})["sandbox"] == []
+    end
+  end
+
+  # The content security policy of a response, its sources by directive.
+  defp directives(headers) do
+    {_, policy} = List.keyfind(headers, "content-security-policy", 0)
+
+    for directive <- String.split(policy, ";", trim: true), into: %{} do
+      [name | sources] = String.split(directive)
+      {name, sources}
+    end
+  end
+
   test "media URLs serve only media files" do
     dir = files()
     File.write!(Path.join(dir, "clip.mp4"), "video")
@@ -878,6 +924,20 @@ defmodule HalC2.AttachmentsTest do
     test "a page shown inline is sandboxed HTML" do
       assert {"text/html; charset=utf-8", policy} = Attachments.served_as("text/html", "inline")
       assert policy =~ "sandbox"
+    end
+
+    test "only a page runs its own scripts, and only shown inline" do
+      for mime <- ~w(image/svg+xml text/xml application/xhtml+xml),
+          do:
+            assert(
+              Attachments.served_as(mime, "inline", true) == Attachments.served_as(mime, "inline")
+            )
+
+      assert Attachments.served_as("text/html", "attachment", true) ==
+               Attachments.served_as("text/html", "attachment")
+
+      {_, policy} = Attachments.served_as("text/html", "inline")
+      refute policy =~ "script"
     end
 
     test "a picture that runs nothing goes out as it is" do

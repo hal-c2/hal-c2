@@ -38,6 +38,13 @@ defmodule HalC2.Orchestration.ContinuationRetry do
     HalC2.Muse.ThreadRuntime
   ]
 
+  @doc """
+  Whether the runtime of `instance` records a turn's start before it sends the prompt, so
+  that a run which ended without a start was never sent. Codex's start is recorded once it
+  answers, and what a plugin's runtime does is not known.
+  """
+  def records_first?(instance), do: Orchestration.runtime(instance) in @records_first
+
   # JSON-RPC's invalid request, method and params, and the Agent Client Protocol's
   # sign-in required.
   @refusals [-32600, -32601, -32602, -32000]
@@ -169,7 +176,7 @@ defmodule HalC2.Orchestration.ContinuationRetry do
 
     with %{"userMessageId" => "message:restart-continuation:" <> source} <- run,
          true <- auto_actions?() and is_map(thread),
-         true <- unsent == true or Orchestration.runtime(Entities.instance(ids)) in @records_first,
+         true <- unsent == true or records_first?(Entities.instance(ids)),
          nil <- StreamState.get(stream, "turn-item")[request],
          delay when delay != nil <- Enum.at(@delays_ms, failed_before(stream, source)),
          true <- Recovery.goes_on?(stream, thread, Map.put(run, "status", "failed")) do

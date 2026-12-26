@@ -161,6 +161,37 @@ defmodule HalC2.WorktreeSetupTest do
 
   # git would read either as its own option: `git fetch origin --upload-pack=...` runs
   # a command for a local remote.
+  # Upstream #34279, #29328.
+  test "a launch git could make no worktree for is refused before its thread is made",
+       %{repo: repo, tmp_dir: dir} do
+    {_, 0} = System.cmd("git", ~w(branch werkstatt), cd: repo)
+    {_, 0} = System.cmd("git", ~w(branch foo/bar), cd: repo)
+    notes = Path.join(dir, "notes")
+    File.mkdir_p!(notes)
+
+    check = fn root, branch ->
+      HalC2.WorktreeSetup.check_launch(
+        %{"title" => "shop", "workspaceRoot" => root},
+        %{"type" => "worktree", "branch" => branch}
+      )
+    end
+
+    assert {:error, message} = check.(notes, nil)
+    assert message =~ "is not a git repository"
+    assert {:error, message} = check.(repo, "werkstatt/baseline")
+    assert message =~ ~s(beside its branch "werkstatt")
+    assert {:error, message} = check.(repo, "foo")
+    assert message =~ ~s(beside its branch "foo/bar")
+
+    for free <- [nil, "", "werkstatt-2", "foo/baz"], do: assert(check.(repo, free) == :ok)
+
+    # A folder that is gone is left to the setup, which says so.
+    assert check.(Path.join(dir, "gone"), nil) == :ok
+
+    assert HalC2.WorktreeSetup.check_launch(%{"workspaceRoot" => notes}, %{"type" => "root"}) ==
+             :ok
+  end
+
   test "a base or branch named like an option fails the setup before git sees it",
        %{repo: repo, tmp_dir: dir} do
     upstream = Path.join(dir, "upstream")
@@ -262,6 +293,45 @@ defmodule HalC2.WorktreeSetupTest do
 
     assert [%{"id" => "m1"}] =
              state |> StreamState.list("message") |> Enum.filter(&(&1["role"] == "user"))
+  end
+
+  test "a launch while the setup server is down fails its run rather than leave it waiting",
+       %{repo: repo} do
+    project(repo, [])
+    thread_id = "thread-down"
+    :ok = stop_supervised(HalC2.WorktreeSetup)
+
+    # The thread is recorded by then, so the launch is answered with it.
+    assert {:ok, %{"threadId" => ^thread_id}} =
+             Orchestration.launch_thread(launch_input(thread_id, "list the files", %{}))
+
+    assert_setup_lost(thread_id)
+  end
+
+  test "a crash of the setup server fails the runs it was preparing",
+       %{repo: repo, tmp_dir: dir} do
+    hanging_fetches(repo, dir, 1)
+    project(repo, [])
+    thread_id = launch("list the files", %{"startFromOrigin" => true})
+    HalC2.Test.Fifo.read!(Path.join(dir, "started"))
+    assert [%{"status" => "preparing"}] = StreamState.list(current(thread_id), "run")
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      assert catch_exit(GenServer.call(HalC2.WorktreeSetup, :no_such_call))
+    end)
+
+    assert_setup_lost(thread_id)
+  end
+
+  defp assert_setup_lost(thread_id) do
+    state = current(thread_id)
+    assert [%{"id" => run_id, "status" => "failed"}] = StreamState.list(state, "run")
+    items = StreamState.get(state, "turn-item")
+
+    assert %{"status" => "failed"} = items["turn-item:workspace-preparation:#{run_id}"]
+
+    assert %{"failure" => %{"message" => "The worktree setup stopped" <> _}} =
+             items["turn-item:workspace-preparation-failure:#{run_id}"]
   end
 
   test "a branch named hal-c2 does not stop a new worktree", %{repo: repo} do

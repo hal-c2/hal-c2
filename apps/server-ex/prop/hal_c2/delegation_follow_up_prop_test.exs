@@ -3,8 +3,9 @@ defmodule HalC2.DelegationFollowUpPropTest do
   A state machine over a follow-up (`Delegation.follow_up/5`): a caller with a turn
   running sends its finished subagent more work, and that message is a task of its own
   (upstream #17696), as is one sent from a shell, outside any thread, with the caller's
-  turn running or over (upstream #33446). Its send lands at once, is still on its way, or
-  is refused; behind a turn the user started on the child its run is queued, until it
+  turn running or over (upstream #33446), and one `hal_c2_thread_send` sends for the turn
+  the user started on the child, which does not take it. Its send lands at once, is still
+  on its way, or is refused; behind the user's turn its run is queued, until it
   starts, the user cancels it, or it is promoted into that turn (upstream #21487); the
   run it starts and the wakes after it start and end, with an answer or without a word;
   the child's runs leave background commands running and delegate tasks of their own,
@@ -59,7 +60,9 @@ defmodule HalC2.DelegationFollowUpPropTest do
   @parent "parent"
   @child "child"
   @first "node:subagent:first"
-  @message "follow-up-message"
+  # As `hal_c2_thread_send` names the message of this caller and `clientRequestId`.
+  @request "follow-up"
+  @message "message:mcp:#{@parent}:#{@request}"
   @ended ~w(completed failed interrupted cancelled)
   @owed_types ~w(command_execution subagent)
   @reset "2099-01-01T07:00:00.000Z"
@@ -77,6 +80,7 @@ defmodule HalC2.DelegationFollowUpPropTest do
               HalC2.Settings,
               {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
               HalC2.Streams,
+              {Registry, keys: :unique, name: HalC2.Codex.Registry},
               {Registry, keys: :duplicate, name: HalC2.Orchestration.Delegation.Waits},
               HalC2.Shell,
               HalC2.Orchestration.TurnWatch
@@ -132,16 +136,23 @@ defmodule HalC2.DelegationFollowUpPropTest do
         {1, {:call, __MODULE__, :restart, []}}
       ] ++
         if(state.sent == nil,
-          do: [
-            {6,
-             {:call, __MODULE__, :follow_up,
-              [
-                frequency([{4, :sent}, {2, :in_flight}, {1, :refused}]),
-                oneof([:caller, :shell, :shell_after_turn]),
-                next(state),
-                arrives(state)
-              ]}}
-          ],
+          do:
+            [
+              {6,
+               {:call, __MODULE__, :follow_up,
+                [
+                  frequency([{4, :sent}, {2, :in_flight}, {1, :refused}]),
+                  oneof([:caller, :shell, :shell_after_turn]),
+                  next(state),
+                  arrives(state)
+                ]}}
+            ] ++
+              if(arrives(state) == "queued",
+                do: [
+                  {4, {:call, __MODULE__, :follow_up, [:sent, :tool, next(state), "queued"]}}
+                ],
+                else: []
+              ),
           # A cancel while a limit holds the queue is a rare find otherwise.
           else: [{if(waiting?(state), do: 6, else: 1), {:call, __MODULE__, :cancel, []}}]
         ) ++
@@ -236,8 +247,10 @@ defmodule HalC2.DelegationFollowUpPropTest do
   # What the follow-up's run is once its message lands.
   defp arrives(state), do: if(working?(state), do: "queued", else: "running")
 
-  def precondition(state, {:call, _, :follow_up, [_how, _from, id, status]}),
-    do: state.sent == nil and id == next(state) and status == arrives(state)
+  def precondition(state, {:call, _, :follow_up, [_how, from, id, status]}),
+    do:
+      state.sent == nil and id == next(state) and status == arrives(state) and
+        (from != :tool or status == "queued")
 
   def precondition(state, {:call, _, :user_turn, _}), do: state.sent == nil and state.runs == []
   def precondition(state, {:call, _, :start, _}), do: queued?(state) and not working?(state)
@@ -622,6 +635,11 @@ defmodule HalC2.DelegationFollowUpPropTest do
       {"thread", @child,
        %{
          "id" => @child,
+         "projectId" => "project-1",
+         "title" => "Task",
+         "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+         "runtimeMode" => "full-access",
+         "interactionMode" => "default",
          "lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => @parent}
        }},
       {"provider-session", "child-session",
@@ -638,6 +656,7 @@ defmodule HalC2.DelegationFollowUpPropTest do
 
     # Arming a resume reads from the caller's row whether it was put away.
     HalC2.Streams.flush_shell(@parent)
+    HalC2.Streams.flush_shell(@child)
     {settings, version} = HalC2.Settings.get()
     {:ok, _} = HalC2.Settings.put(Map.put(settings, "autoResumeLimitedThreads", true), version)
 
@@ -647,6 +666,30 @@ defmodule HalC2.DelegationFollowUpPropTest do
   # `hal_c2_thread_send` to the finished child, by its caller or from a shell while the
   # caller has a turn running or none: its message lands (starting its run, or queueing it
   # behind the user's), is still on its way, or is refused.
+  #
+  # Or by the tool itself, automatically: no provider is behind the user's turn, so it does
+  # not take the message.
+  def follow_up(:sent, :tool, run_id, "queued") do
+    observe(fn ->
+      args = %{"message" => "Now fix them.", "clientRequestId" => @request}
+      caller = StreamState.get(stream(@parent), "thread")[@parent]
+      {:ok, sent} = HalC2.Mcp.Tools.deliver(@child, caller, args)
+      assert %{"delivery" => "queue_after_active", "taskId" => id, "runId" => made} = sent
+      assert is_binary(id) and id != @first
+      Process.put(:follow_up, id)
+
+      # The run goes on under the name the model has for it.
+      run = StreamState.get(stream(@child), "run")[made]
+
+      {:ok, _} =
+        HalC2.Streams.commit(@child, :thread, [
+          {"run", made, HalC2.Patch.delete()},
+          {"run", run_id, %{"s" => Map.put(run, "id", run_id)}},
+          {"message", @message, %{"s" => %{"runId" => run_id}}}
+        ])
+    end)
+  end
+
   def follow_up(how, from, run_id, status) do
     observe(fn ->
       if from == :shell_after_turn, do: caller_run("parent-run", 1, "completed")

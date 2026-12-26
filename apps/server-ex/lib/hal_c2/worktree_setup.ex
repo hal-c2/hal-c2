@@ -15,7 +15,8 @@ defmodule HalC2.WorktreeSetup do
 
   Snapshots live in memory: after a restart a thread shows no setup. A finished one stays
   readable for half a minute, so a late subscriber sees how it ended, then goes. One that
-  can be retried stays until the retry, or until the thread goes on without it.
+  can be retried stays until the retry, or until the thread goes on without it. A crash of
+  this server fails the runs it was preparing, as nothing would be left to release them.
   """
 
   use GenServer
@@ -43,6 +44,7 @@ defmodule HalC2.WorktreeSetup do
   @terminal_control ~r/\e\[[0-?]*[ -\/]*[@-~]|\e[\]PX^_][^\a\e]*(?:\a|\e\\)|\e[ -\/]*[0-~]/
   @stray_control ~r/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/
   @import_required "the checkout's setup script was not run; import or save the setup action under Settings › Project › Actions first"
+  @lost "The worktree setup stopped before it finished. Send the message in a new thread to try again."
   @untrusted "the project is not trusted, so its setup script was not run; trust it under Settings › Project to allow repository commands"
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
@@ -51,10 +53,25 @@ defmodule HalC2.WorktreeSetup do
 
   @doc """
   Starts preparing `thread_id`'s worktree for its `run_id`; `strategy` is the
-  launch's `worktree` workspace strategy.
+  launch's `worktree` workspace strategy. The run is recorded by now and a repeated
+  launch does not start it again, so with this server down (restarting after a crash) the
+  run fails rather than wait for good.
   """
   def start(thread_id, run_id, project, strategy, message_text) do
-    GenServer.call(__MODULE__, {:start, thread_id, run_id, project, strategy, message_text})
+    # No timeout: the call then exits only with the server gone, never with a setup that
+    # starts later for a run failed here.
+    GenServer.call(
+      __MODULE__,
+      {:start, thread_id, run_id, project, strategy, message_text},
+      :infinity
+    )
+  catch
+    # The call's arguments, the user's message among them, stay out of the log.
+    :exit, {reason, {GenServer, :call, _}} ->
+      Logger.warning("worktree setup for #{thread_id} could not start: #{inspect(reason)}")
+      # Refused when the server failed it as it went (`terminate/2`).
+      Orchestration.fail_prepared(thread_id, run_id, "failed", failure(@lost), hold_queue: true)
+      :ok
   end
 
   @doc """
@@ -393,6 +410,22 @@ defmodule HalC2.WorktreeSetup do
           do: {id, w}
 
     {:noreply, %{state | watchers: watchers}}
+  end
+
+  # A crash takes every setup with it. A clean stop is the MC's own, which settles its
+  # preparing runs as interrupted (`Orchestration.Recovery`).
+  @impl true
+  def terminate(reason, _state) when reason in [:normal, :shutdown], do: :ok
+  def terminate({:shutdown, _}, _state), do: :ok
+
+  def terminate(_crash, state) do
+    for {thread_id, %{snapshot: %{"phase" => "running"} = snapshot} = setup} <- state.setups do
+      attempt(thread_id, fn ->
+        Orchestration.fail_prepared(thread_id, setup.run_id, "failed", failure(@lost),
+          hold_queue: snapshot["worktreePath"] == nil
+        )
+      end)
+    end
   end
 
   # A server updated in place by a release upgrade from before subscriptions had refs kept each
@@ -932,6 +965,49 @@ defmodule HalC2.WorktreeSetup do
       "refs/remotes/" <> name -> name
       "refs/heads/" <> name -> name
       nil -> "main"
+    end
+  end
+
+  @doc """
+  Whether `project` can take the new worktree a launch asks for, asked before its thread is
+  made: `{:error, message}` when its folder is outside any git repository (Upstream
+  #34279), or when git cannot make the branch the launch names because another is in its
+  way (Upstream #29328). A temporary branch gives way by itself (`temporary_branch/2`).
+  """
+  @spec check_launch(map, map) :: :ok | {:error, String.t()}
+  def check_launch(%{"workspaceRoot" => root} = project, %{"type" => "worktree"} = strategy) do
+    branch = strategy["branch"]
+
+    cond do
+      outside_git?(root) ->
+        {:error,
+         "The project \"#{project["title"]}\" (#{root}) is not a git repository, so it has no " <>
+           "worktrees. Launch in its folder instead (workspaceStrategy type \"root\")."}
+
+      not is_binary(branch) or branch == "" or temporary?(branch) ->
+        :ok
+
+      other = HalC2.Git.branch_in_the_way(root, branch) ->
+        {:error,
+         "Git cannot make the branch \"#{branch}\" in \"#{project["title"]}\" beside its branch " <>
+           "\"#{other}\". Use a name that is not under an existing branch and holds none."}
+
+      true ->
+        :ok
+    end
+  end
+
+  def check_launch(_project, _strategy), do: :ok
+
+  # Only when git says so: one that fails otherwise, or cannot run, leaves the launch to
+  # its setup, which shows what is wrong.
+  defp outside_git?(root) do
+    with true <- File.dir?(root),
+         {:ok, %{status: status, err: err}} when status != 0 <-
+           HalC2.Git.run(root, ~w(rev-parse --git-dir)) do
+      err =~ "not a git repository"
+    else
+      _ -> false
     end
   end
 

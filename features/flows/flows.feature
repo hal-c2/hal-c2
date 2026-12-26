@@ -395,6 +395,15 @@ Feature: Flows the user builds from nodes
       And that run of "After turn" stored nothing of "Our launch date is secret."
       And the turn trigger's text in that run of "After turn" shows as not kept
 
+    Scenario: A flow that does not keep its trigger's values stores no text built from them
+      Given a project "Demo"
+      And the flow "After turn" with a turn trigger in "Demo", a template "They said: {{value}}" and a state writer
+      And "After turn" does not keep its trigger's values
+      And "After turn" is turned on
+      When a turn in "Demo" ends completed with "Our launch date is secret."
+      Then "After turn" has run once with the text "They said: Our launch date is secret."
+      And that run of "After turn" stored nothing of "Our launch date is secret."
+
     Scenario: A turn trigger skips turns started by flows by default
       Given a project "Demo"
       And the flow "After turn" with a turn trigger in "Demo" and a state writer

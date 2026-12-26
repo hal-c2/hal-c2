@@ -1086,13 +1086,17 @@ impl Controller for Workspace {
             self.bridge.dispatch(engine, "thread.new", Json::Null);
             return true;
         }
+        // Its thread is the one the editor was opened on, whatever is shown.
+        if action == "workspace.rename" {
+            self.rename(engine, &arg("threadKey"), &arg("title"));
+            return true;
+        }
         let Some(here) = place(engine) else {
             return true;
         };
         match action {
             "workspace.openPullRequest" => self.open_pull_request(engine),
             "workspace.previousWorktree" => self.use_previous_worktree(engine),
-            "workspace.rename" => self.rename(engine, &here, &arg("title")),
             "workspace.openInEditor" => self.open_folder(engine, &arg("editorId")),
             "workspace.openFile" => self.open_file_in_editor(engine, &arg("path")),
             "workspace.trustProject" => self.ask_to_trust(engine, &here),
@@ -2258,11 +2262,22 @@ impl Workspace {
 
     // --- What the header does -------------------------------------------
 
-    /// useRenameThread.
-    fn rename(&mut self, engine: &Engine, here: &Place, title: &str) {
-        if !here.draft_id.is_empty() {
+    /// useRenameThread, for the thread `key`: the one its editor was opened
+    /// on. The window may show another by now, since a snooze or an archive
+    /// opens the next thread when the MC answers it. An empty key (a shell
+    /// that sends the title alone) is the thread shown.
+    fn rename(&mut self, engine: &Engine, key: &str, title: &str) {
+        let key = if key.is_empty() {
+            match place(engine) {
+                Some(here) if here.draft_id.is_empty() => here.thread_key(),
+                _ => return,
+            }
+        } else {
+            store::with(engine, |s| s.located(key))
+        };
+        let Some((environment_id, thread_id)) = key.split_once(':') else {
             return;
-        }
+        };
         let trimmed = title.trim();
         if trimmed.is_empty() {
             controller::with::<Toasts, _>(engine, |t, engine| {
@@ -2277,14 +2292,15 @@ impl Workspace {
             });
             return;
         }
-        if trimmed == text(&self.thread_row(engine), "title") {
+        let row = store::with(engine, |s| s.thread_row(&key).cloned()).unwrap_or_default();
+        if trimmed == text(&row, "title") {
             return;
         }
         self.mc.dispatch_command(
-            &here.environment_id,
+            environment_id,
             json!({
                 "type": "thread.metadata.update",
-                "threadId": here.thread_id,
+                "threadId": thread_id,
                 "title": trimmed,
             }),
             Box::new(|engine, result| {

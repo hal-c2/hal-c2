@@ -1375,6 +1375,9 @@ export const OrchestrationV2TurnItem = Schema.Union([
     stoppedBy: Schema.optional(Schema.Literals(["user", "agent"])),
     // Whether the stop holds the queue; absent on older items.
     holdQueue: Schema.optional(Schema.Boolean),
+    // Whether it is the user's own Stop, which gives up delegated results; absent on
+    // older items.
+    stopDelegated: Schema.optional(Schema.Boolean),
     // When the MC gave up waiting for the agent to answer the stop (15 s): the run is
     // still active, so clients say "Agent not responding to Stop" and offer Force stop
     // (`run.force-stop`).
@@ -2182,6 +2185,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     message: Schema.String,
     stoppedBy: Schema.optional(Schema.Literals(["user", "agent"])),
     holdQueue: Schema.optional(Schema.Boolean),
+    stopDelegated: Schema.optional(Schema.Boolean),
     unresponsiveAt: Schema.optional(Schema.String),
   }),
   Schema.Struct({
@@ -2887,7 +2891,8 @@ export const OrchestrationV2Command = Schema.Union([
     reason: Schema.optional(Schema.String),
     /** A user's Stop holds the queue behind the run (the default); cleanup sends false. */
     holdQueue: Schema.optional(Schema.Boolean),
-    // The user's Stop: also stops the subagents still working on what the thread delegated.
+    // The user's Stop: also stops the subagents still working on what the thread delegated,
+    // and gives up the results they still owe it. Without it those results still arrive.
     stopDelegated: Schema.optional(Schema.Boolean),
   }),
   /**

@@ -5,6 +5,7 @@
 #   https://github.com/pingdotgg/t3code/pull/28831
 #   https://github.com/pingdotgg/t3code/pull/23609
 #   https://github.com/hal-c2/hal-c2/issues/2722
+#   https://github.com/hal-c2/hal-c2/issues/2389 (a one-time task cut off by a restart)
 #   https://github.com/pingdotgg/t3code/pull/27098
 #   https://github.com/pingdotgg/t3code/pull/25647
 #   https://github.com/pingdotgg/t3code/pull/17458
@@ -313,6 +314,22 @@ Feature: Scheduled tasks
     Then task "a" does not run again straight away
     And its run count includes the interrupted run
     And it is next due one interval after the restart
+
+  # hal-c2#2389: its only run was cut off, so running it again is the user's to ask for.
+  @mc
+  Scenario Outline: A one-time task cut short by a restart can be run again
+    Given task "a" runs once and was running when the MC stopped
+    When the MC starts and checks its schedule
+    Then task "a" does not run again straight away
+    And task "a" last failed with "The server stopped during this run."
+    Given task "a" is left switched <state>
+    When a client runs task "a" now
+    Then task "a" runs once more and shows that run's result
+
+    Examples:
+      | state |
+      | on    |
+      | off   |
 
   @mc
   Scenario: A task that cannot be read does not stop the others

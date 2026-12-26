@@ -3,9 +3,13 @@ defmodule HalC2.McpOverAcpPropTest do
   `HalC2.Mcp.OverAcp` against a model of its promises: only the `"hal-c2"`
   server connects, at most 16 connections are open at once, a message or
   disconnect on a connection that is not open is refused, disposing of
-  the bridge closes every connection, and its formatted status (with
-  `:sys.log/2` recording every event) never shows the bearer it holds. The
-  transport is a stub answering `ping` and `initialize`; a handle (an integer)
+  the bridge closes every connection, a bridge a restarted MC opens with the ids of the
+  connections the agent has goes on with those and no other, no request goes out under the
+  session id and request id of an earlier one, which is how the MC tells calls apart
+  (`HalC2.Mcp.call_key/3`), and its formatted status (with `:sys.log/2` recording every
+  event) never shows the bearer it holds. The transport is a stub answering `ping` and
+  `initialize`, which gives a session as the MC does; an agent initializes a connection
+  once, as it opens it, not again after a restart. A handle (an integer)
   names each connection the bridge opened, so a counterexample reads `ping(3)`.
   """
 
@@ -22,20 +26,14 @@ defmodule HalC2.McpOverAcpPropTest do
       trap_exit do
         HalC2.Prop.explain(
           fn ->
-            {:ok, registry} = Agent.start_link(fn -> %{bridge: nil, ids: %{}, next: 1} end)
+            {:ok, registry} =
+              Agent.start_link(fn -> %{bridge: nil, ids: %{}, next: 1, calls: []} end)
+
             Process.put(:over_acp_registry, registry)
 
-            {:ok, bridge} =
-              HalC2.Mcp.OverAcp.start_link(
-                endpoint: "http://mc.invalid/mcp",
-                authorization: @bearer,
-                post: &post/4,
-                delete: fn _endpoint, _headers -> {:ok, 200} end
-              )
-
-            :ok = :sys.log(bridge, true)
-            Agent.update(registry, &%{&1 | bridge: bridge})
+            open_bridge(registry, [])
             {history, state, result} = run_commands(__MODULE__, cmds)
+            bridge = Agent.get(registry, & &1.bridge)
             if Process.alive?(bridge), do: GenServer.stop(bridge)
             Agent.stop(registry)
 
@@ -50,10 +48,13 @@ defmodule HalC2.McpOverAcpPropTest do
 
   # --- the stub transport -------------------------------------------------------
 
-  defp post(_endpoint, _headers, body, emit) do
+  defp post(registry, headers, body, emit) do
     request = JSON.decode!(body)
 
     if request["id"] do
+      call = {Map.new(headers)["mcp-session-id"], request["id"]}
+      Agent.update(registry, &%{&1 | calls: [{request["method"], call} | &1.calls]})
+
       result =
         if request["method"] == "initialize",
           do: %{"protocolVersion" => "2025-06-18"},
@@ -62,10 +63,38 @@ defmodule HalC2.McpOverAcpPropTest do
       emit.(%{"jsonrpc" => "2.0", "id" => request["id"], "result" => result})
     end
 
-    {:ok, 200, %{"mcp-session-id" => "s-#{System.unique_integer([:positive])}"}}
+    session =
+      if request["method"] == "initialize",
+        do: %{"mcp-session-id" => "s-#{System.unique_integer([:positive])}"},
+        else: %{}
+
+    {:ok, 200, session}
+  end
+
+  defp open_bridge(registry, connections) do
+    {:ok, bridge} =
+      HalC2.Mcp.OverAcp.start_link(
+        endpoint: "http://mc.invalid/mcp",
+        authorization: @bearer,
+        post: fn _endpoint, headers, body, emit -> post(registry, headers, body, emit) end,
+        delete: fn _endpoint, _headers -> {:ok, 200} end,
+        connections: connections
+      )
+
+    :ok = :sys.log(bridge, true)
+    Agent.update(registry, &%{&1 | bridge: bridge})
   end
 
   # --- wrappers the commands call ------------------------------------------------
+
+  # The MC stops, its bridge with it, and the next one opens a bridge with the ids of the
+  # connections of `handles`, which the agent goes on using.
+  def restart(handles) do
+    registry = Process.get(:over_acp_registry)
+    %{bridge: bridge, ids: ids} = Agent.get(registry, & &1)
+    GenServer.stop(bridge)
+    open_bridge(registry, Enum.map(handles, &Map.fetch!(ids, &1)))
+  end
 
   def connect(server) do
     registry = Process.get(:over_acp_registry)
@@ -73,6 +102,8 @@ defmodule HalC2.McpOverAcpPropTest do
 
     case HalC2.Mcp.OverAcp.connect(bridge, server) do
       {:ok, connection_id} ->
+        {:ok, %{}} = HalC2.Mcp.OverAcp.message(bridge, connection_id, "initialize")
+
         handle =
           Agent.get_and_update(registry, fn state ->
             {state.next,
@@ -95,7 +126,14 @@ defmodule HalC2.McpOverAcpPropTest do
   def ping(handle) do
     registry = Process.get(:over_acp_registry)
     %{bridge: bridge, ids: ids} = Agent.get(registry, & &1)
-    HalC2.Mcp.OverAcp.message(bridge, ids[handle] || "no-such-connection", "ping")
+    answer = HalC2.Mcp.OverAcp.message(bridge, ids[handle] || "no-such-connection", "ping")
+    {answer, Agent.get(registry, &told_apart?(&1.calls))}
+  end
+
+  # A connection's first request names no session yet: the answer gives it one.
+  defp told_apart?(calls) do
+    calls = for {method, call} <- calls, method != "initialize", do: call
+    calls == Enum.uniq(calls)
   end
 
   def dispose do
@@ -135,12 +173,14 @@ defmodule HalC2.McpOverAcpPropTest do
     frequency([
       {4, {:call, __MODULE__, :connect, [oneof(["hal-c2", "hal-c2", "other"])]}},
       {3, {:call, __MODULE__, :disconnect, [oneof(handles)]}},
-      {3, {:call, __MODULE__, :ping, [oneof(handles)]}},
+      {6, {:call, __MODULE__, :ping, [oneof(handles)]}},
       {1, {:call, __MODULE__, :dispose, []}},
+      {1, {:call, __MODULE__, :restart, [Enum.sort(state.open)]}},
       {1, {:call, __MODULE__, :status, []}}
     ])
   end
 
+  def precondition(state, {:call, _, :restart, [handles]}), do: handles == Enum.sort(state.open)
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :connect, [server]}) do
@@ -171,11 +211,12 @@ defmodule HalC2.McpOverAcpPropTest do
 
   def postcondition(state, {:call, _, :ping, [handle]}, result) do
     if MapSet.member?(state.open, handle),
-      do: result == {:ok, %{}},
-      else: match?({:error, _}, result)
+      do: result == {{:ok, %{}}, true},
+      else: match?({{:error, _}, true}, result)
   end
 
-  def postcondition(_state, {:call, _, :dispose, []}, result), do: result == :ok
+  def postcondition(_state, {:call, _, call, _}, result) when call in [:dispose, :restart],
+    do: result == :ok
 
   def postcondition(_state, {:call, _, :status, []}, {credentials, bearer_shown?}),
     do: credentials != [] and Enum.all?(credentials, &(&1 == :redacted)) and not bearer_shown?

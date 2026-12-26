@@ -57,14 +57,14 @@ defmodule HalC2.TurnsProofTest do
         ~w(begin-turn retry start-failed interrupt-any interrupt-undriven dispatch),
       "HalC2.Orchestration.start_next/1" =>
         ~w(start-next decideNext begin-turn retry start-failed),
-      "HalC2.Orchestration.release_session/2" =>
+      "HalC2.Orchestration.release_session/3" =>
         ~w(release-session release-idle keep-turn archive-release archive-idle archive-keep),
-      # release_session/2 of each thread whose live session runs on the instances named.
+      # release_session/3 of each thread whose live session runs on the instances named.
       "HalC2.Orchestration.release_instances/2" => ~w(release-session release-idle keep-turn),
-      # release_session/2 at a turn's end of a thread release_instances/2 found mid-turn,
-      # unless its session stopped since.
+      # release_session/3 at a turn's end of a thread release_instances/2 found mid-turn,
+      # unless its session stopped since, or of an archived thread.
       "HalC2.Orchestration.release_marked/1" => ~w(release-session release-idle keep-turn),
-      # cancel_queued/1, an interrupt of each active run, then release_session/2 once none is
+      # cancel_queued/1, an interrupt of each active run, then release_session/3 once none is
       # left and the queue is empty.
       "HalC2.Orchestration.stop_plugin_thread/3" =>
         ~w(interrupt-any interrupt-undriven release-session release-idle keep-turn),
@@ -226,7 +226,7 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWriter.open_question/3" => @items,
       "HalC2.Orchestration.TurnWriter.open_async_question/3" => @items,
       "HalC2.Orchestration.TurnWriter.resolve_request/4" => @items,
-      "HalC2.Orchestration.TurnWriter.close_open_items/3" => @items,
+      "HalC2.Orchestration.TurnWriter.close_open_items/2" => @items,
       "HalC2.Orchestration.TurnWriter.retrying/2" =>
         "arms the retry budget's timer, whose expiry is {:retry_deadline, _}; no run changes",
       "HalC2.Orchestration.TurnWriter.rearm_retry/1" =>
@@ -328,7 +328,7 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.Recovery.cut_off/1" =>
         "marks an item its runtime ends as cut off, for cut_off?/1 to read; changes no run",
       "HalC2.Orchestration.Recovery.background_note/2" =>
-        "builds the note the next turn reads about background work that ended; it changes no run, and what commits it is end_orphaned_work/1, release_session/1 or the settle",
+        "builds the note the next turn reads about background work that ended; it changes no run, and what commits it is end_orphaned_work/1, release_session/3 or the settle",
       "HalC2.Orchestration.Recovery.end_orphaned_work/1" =>
         "ends the background items a finished run left marked running once no provider process is left to run them; no run's status changes",
       "HalC2.Orchestration.Recovery.deliverable?/2" =>

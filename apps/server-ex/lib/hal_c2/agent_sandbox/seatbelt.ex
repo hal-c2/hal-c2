@@ -33,8 +33,10 @@ defmodule HalC2.AgentSandbox.Seatbelt do
 
   @impl true
   # The agent behind the start check, which outside sees only sandbox-exec.
-  def wrap(argv, env, spec),
-    do: [@sandbox_exec, "-p", profile(argv, env, spec) | HalC2.Subprocess.Priority.checked(argv)]
+  def wrap(argv, env, spec) do
+    inside = argv |> AgentSandbox.Carried.revealing(env) |> HalC2.Subprocess.Priority.checked()
+    [@sandbox_exec, "-p", profile(argv, env, spec) | inside]
+  end
 
   @impl true
   def guard(argv, writable, _dir), do: [@sandbox_exec, "-p", guard_profile(writable) | argv]

@@ -1,24 +1,52 @@
 // The MC of this checkout on a scratch home, for scenarios about what only the MC can
 // prove, such as its output window. It runs from the build the MC's own tests use, with
 // nothing reaching a real model or registry; `HAL_C2_MC_HOME` keeps it off any real state.
+import { fetchRemoteEnvironmentDescriptor } from "@hal-c2/client-runtime/environment";
+import { remoteHttpClientLayer } from "@hal-c2/client-runtime/rpc";
+import * as Effect from "effect/Effect";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { buildTuiRuntime, makeTuiClient, type TuiClient } from "../../src/connection.ts";
+import { makeHttpSocketTicketMinter } from "../../src/socketTicket.ts";
+
 const SERVER_DIR = NodePath.resolve(import.meta.dir, "../../../server-ex");
 
+/** `value` as Elixir source for that string, whatever quotes and escapes it holds. */
+export const elixir = (value: string) =>
+  `Base.decode64!("${Buffer.from(value).toString("base64")}")`;
+
+/** Elixir for a provider command that runs one of the MC tests' fake agents. */
+export function fakeAgent(script: string, env: Record<string, string> = {}): string {
+  const path = NodePath.join(SERVER_DIR, "test/support", script);
+  const settings = Object.entries(env).map(([key, value]) => `${key}=${value}`);
+  return `[${["env", ...settings, "python3", "-u", path].map(elixir).join(", ")}]`;
+}
+
 // The test config leaves the MC's services to each test; this is the one that wants them all.
-const BOOT = [
-  "Application.put_env(:hal_c2, :start_mc, true)",
-  // The test config ignores `HAL_C2_MC_HOME` and keeps state in the checkout, shared by
-  // every run: this MC gets the scratch home itself.
-  'Application.put_env(:hal_c2, :home, {:mc, System.fetch_env!("HAL_C2_MC_HOME")})',
-  "{:ok, _} = Application.ensure_all_started(:hal_c2)",
-  "Mix.Tasks.HalC2.Server.announce()",
-  // Each line of stdin is base64 Elixir (`RealMc.eval`); none when stdin is closed.
-  'Enum.each(IO.stream(:stdio, :line), fn line -> {value, _} = line |> String.trim() |> Base.decode64!() |> Code.eval_string(); IO.puts("@@eval " <> Base.encode64(JSON.encode!(value))) end)',
-  "Process.sleep(:infinity)",
-].join("; ");
+const boot = (before: string) =>
+  [
+    "Application.put_env(:hal_c2, :start_mc, true)",
+    // The test config ignores `HAL_C2_MC_HOME` and keeps state in the checkout, shared by
+    // every run: this MC gets the scratch home itself.
+    'Application.put_env(:hal_c2, :home, {:mc, System.fetch_env!("HAL_C2_MC_HOME")})',
+    // Set here, not in its environment: mix finds its own archives through the real home.
+    'System.put_env("HOME", Path.join(System.fetch_env!("HAL_C2_MC_HOME"), "user"))',
+    // The fake agents' Python by its own folder: a version manager's shim reads the real home.
+    `System.put_env("PATH", ${elixir(`${pythonFolder()}:`)} <> System.fetch_env!("PATH"))`,
+    before,
+    "{:ok, _} = Application.ensure_all_started(:hal_c2)",
+    "Mix.Tasks.HalC2.Server.announce()",
+    // Each line of stdin is base64 Elixir (`RealMc.eval`); none when stdin is closed.
+    'Enum.each(IO.stream(:stdio, :line), fn line -> {value, _} = line |> String.trim() |> Base.decode64!() |> Code.eval_string(); IO.puts("@@eval " <> Base.encode64(JSON.encode!(value))) end)',
+    "Process.sleep(:infinity)",
+  ].join("; ");
+
+function pythonFolder(): string {
+  const found = Bun.spawnSync(["python3", "-c", "import sys; print(sys.executable)"]);
+  return NodePath.dirname(found.stdout.toString().trim());
+}
 
 export interface RealMc {
   readonly origin: string;
@@ -42,11 +70,15 @@ function freePort(): number {
   return port;
 }
 
+// Variables that name real state: the user's HAL-C2 and their agents' homes, which the MC
+// otherwise finds under its scratch HOME.
+const STATE_POINTERS = /^(?:HAL_C2_|XDG_|CODEX_HOME$|CLAUDE_CONFIG_DIR$)/;
+
 /** What the MC finds in its environment: this one's, minus what points at real state. */
 function mcEnv(home: string, port: number, extra: Record<string, string>) {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (value === undefined || key.startsWith("HAL_C2_") || key.startsWith("XDG_")) continue;
+    if (value === undefined || STATE_POINTERS.test(key)) continue;
     env[key] = value;
   }
   return {
@@ -63,13 +95,15 @@ function mcEnv(home: string, port: number, extra: Record<string, string>) {
 const MISSING_BUILD =
   /Unchecked dependencies|dependency is not available|[Cc]ould not compile|Compilation error/;
 
+/** Starts it. `before` is Elixir run just before its services, for what they read at boot. */
 export async function startRealMc(
-  options: { readonly env?: Record<string, string> } = {},
+  options: { readonly env?: Record<string, string>; readonly before?: string } = {},
 ): Promise<RealMc> {
   const home = NodeFS.mkdtempSync(NodePath.join(process.env.TMPDIR ?? NodeOS.tmpdir(), "tui-mc-"));
+  NodeFS.mkdirSync(NodePath.join(home, "user"));
   const port = freePort();
   const mix = Bun.which("mix") ? ["mix"] : ["mise", "exec", "--", "mix"];
-  const proc = Bun.spawn([...mix, "run", "--no-start", "-e", BOOT], {
+  const proc = Bun.spawn([...mix, "run", "--no-start", "-e", boot(options.before ?? "true")], {
     cwd: SERVER_DIR,
     env: mcEnv(home, port, options.env ?? {}),
     stdin: "pipe",
@@ -122,4 +156,37 @@ export async function startRealMc(
       proc.stdin.flush();
     });
   return { origin: `http://127.0.0.1:${port}`, accessToken, home, eval: evaluate, stop };
+}
+
+/** The terminal client's own connection to `mc`; the caller disposes it before the MC stops. */
+export async function connectRealMc(
+  mc: RealMc,
+  mintSocketUrl = makeHttpSocketTicketMinter({ origin: mc.origin, bearerToken: mc.accessToken }),
+): Promise<TuiClient> {
+  const descriptor = await Effect.runPromise(
+    fetchRemoteEnvironmentDescriptor({ httpBaseUrl: mc.origin }).pipe(
+      Effect.provide(remoteHttpClientLayer(globalThis.fetch)),
+    ),
+  );
+  return makeTuiClient(
+    buildTuiRuntime({
+      origin: mc.origin,
+      bearerToken: mc.accessToken,
+      mintSocketUrl,
+      logPath: NodePath.join(mc.home, "client.log"),
+      reconnectDelay: "10 millis",
+      environmentId: descriptor.environmentId,
+      orchestrationProtocolVersion: descriptor.orchestrationProtocolVersion,
+    }),
+    mc.origin,
+  );
+}
+
+/** Resolves once `client` is connected to its MC. */
+export function connected(client: TuiClient): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const stop = client.subscribeConnection((phase) => {
+    if (phase === "connected") resolve();
+  });
+  return promise.finally(stop);
 }

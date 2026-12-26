@@ -713,6 +713,15 @@ defmodule HalC2.Codex.ThreadRuntime do
       ),
       do: {:reply, {:error, "no running turn"}, end_turn(state, "failed", nil)}
 
+  # Between a run's provider turns (a goal goes on in turns of Codex's own) no turn can
+  # take it either: Codex would only refuse one that names none.
+  def handle_call(
+        {:steer, run_id, _message},
+        _from,
+        %{turn: %{ids: %{run: run_id}, native_turn_id: nil}} = state
+      ),
+      do: {:reply, {:error, "no running turn"}, state}
+
   # Codex refuses the steer if its turn has moved on, so a late steer fails cleanly.
   # One it accepts waits until the turn's next step records it as a `userMessage`; a
   # stop or a failure before that drops it (`announce_unread/2`), and an overloaded end
@@ -2180,7 +2189,9 @@ defmodule HalC2.Codex.ThreadRuntime do
              HalC2.Codex.Provider.app_server_env(home ++ env),
              cmd ++ launch
            ),
-         # The project's environment may name the home a profile is read from.
+         # The project's environment may name the home a profile is read from, but not a
+         # sandboxed project's: that one stays hidden (`HalC2.AgentSandbox.Carried`), since
+         # the MC would read outside the sandbox what the agent wrote there.
          {:ok, args} <- HalC2.Codex.Provider.app_server_args(instance, turn.cwd, env),
          binary = HalC2.Codex.Installation.fingerprint(instance, cmd),
          # In an agent sandbox no other copy takes over.
@@ -3476,11 +3487,6 @@ defmodule HalC2.Codex.ThreadRuntime do
     %{state | subagents: Map.put(subagents, thread, entry)}
   end
 
-  # The kinds of item a completed turn does not show finished, for
-  # `TurnWriter.close_open_items/3`: Codex's web searches (upstream #32177) and the
-  # images it was still generating.
-  @unconfirmed [:web, :image]
-
   # Codex's own tools whose calls no thread shows as calls (an image it viewed), as the
   # item type and tool name plugins that hear turns hear them under (`observe_item/3`).
   @unshown %{"imageView" => {"image_view", "view_image"}}
@@ -3944,8 +3950,9 @@ defmodule HalC2.Codex.ThreadRuntime do
     do: ensure_item(state, native, :plan)
 
   # Codex reports each search's end (`complete_item/2`): one the turn ends without that
-  # report was never seen to finish, so a completed turn cancels it (`@unconfirmed`); a
-  # failed or interrupted one ends it as it ended.
+  # report was never seen to finish, so a completed turn cancels it
+  # (`TurnWriter.close_open_items/2`, upstream #32177); a failed or interrupted one ends
+  # it as it ended.
   defp notification(
          "item/started",
          %{"item" => %{"type" => "webSearch", "id" => native} = item},
@@ -4605,7 +4612,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         else: state
 
     state = end_images(state, status, stream)
-    state = state |> close_open_items(status, @unconfirmed) |> usage_ended(status)
+    state = state |> close_open_items(status) |> usage_ended(status)
     finish(state, status, failure)
 
     run_id = state.turn.ids.run
@@ -5128,7 +5135,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       Enum.reduce(Map.keys(state.requests), state, &resolve_request(&2, &1, nil, "cancelled"))
 
     state = state |> to_background() |> to_persistent() |> end_images("completed", :open)
-    state = state |> close_open_items("completed", @unconfirmed) |> usage_ended("completed")
+    state = state |> close_open_items("completed") |> usage_ended("completed")
 
     %{ids: ids} = turn = state.turn
     at = Entities.now()

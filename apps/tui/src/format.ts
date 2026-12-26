@@ -22,6 +22,30 @@ export function clipCells(source: string, width: number): string {
   return fitted;
 }
 
+/**
+ * One line cut into rows of `width` display columns with nothing lost, for output that is read
+ * verbatim (`wrapCells` breaks prose at its spaces). Past `maxRows` rows it ends in an ellipsis.
+ */
+export function breakCells(line: string, width: number, maxRows: number): string[] {
+  const text = printable(line);
+  if (Bun.stringWidth(text) <= width) return [text];
+  const rows: string[] = [];
+  let row = "";
+  let used = 0;
+  for (const { segment } of graphemes.segment(text)) {
+    const segmentWidth = Bun.stringWidth(segment);
+    if (used + segmentWidth > width) {
+      rows.push(row);
+      if (rows.length === maxRows) return [...rows.slice(0, -1), clip(`${row}${segment}`, width)];
+      row = "";
+      used = 0;
+    }
+    row += segment;
+    used += segmentWidth;
+  }
+  return [...rows, row];
+}
+
 /** Truncate to `width` display columns with a trailing ellipsis. */
 export function clip(source: string, width: number): string {
   if (width <= 0) return "";

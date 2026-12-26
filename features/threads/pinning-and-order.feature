@@ -40,13 +40,13 @@ Feature: Pinning and arranging threads
     When the user looks at the thread list
     Then "Gamma" is listed in the pinned section above "Alpha" and "Beta"
 
-  @desktop @mobile @backlog-mobile @priority-high
+  @desktop @mobile @priority-high
   Scenario: Pinning a thread
     When the user pins "Beta"
     Then "Beta" moves to the pinned section
     And every connected device shows "Beta" as pinned
 
-  @desktop @mobile @backlog-mobile @priority-high
+  @desktop @mobile @priority-high
   Scenario: Unpinning a thread
     Given "Beta" is pinned
     When the user unpins "Beta"
@@ -68,7 +68,7 @@ Feature: Pinning and arranging threads
     When the user clicks the pin on the row of "Beta"
     Then "Beta" is unpinned, asking first when the user wants confirmation
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Unpinning asks first when the user wants confirmation
     Given "Beta" is pinned
     And the user asked to confirm before unpinning
@@ -96,7 +96,7 @@ Feature: Pinning and arranging threads
     Then nothing is pinned and no error is shown
 
   # Upstream #21401: the phone offers the same five-second undo after settle, snooze and unpin.
-  @desktop @mobile @backlog-mobile @priority-high
+  @desktop @mobile @priority-high
   Scenario Outline: Undoing a thread change
     Given the user just <changed> "Beta"
     When the user undoes the change within five seconds
@@ -287,13 +287,13 @@ Feature: Pinning and arranging threads
 
   # Upstream #25190: with the Working section on (the default) the active list orders by when
   # threads came back from it instead, and cannot be arranged.
-  @desktop @mobile @backlog-mobile @priority-high
+  @desktop @mobile @priority-high
   Scenario: Activity does not reorder threads
     Given the Working section is off
     When the agent finishes work in "Gamma"
     Then the order of the active threads does not change
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Pinning and snoozing keep an active thread's position for later
     Given "Beta" is the second active thread
     When the user pins and then unpins "Beta"
