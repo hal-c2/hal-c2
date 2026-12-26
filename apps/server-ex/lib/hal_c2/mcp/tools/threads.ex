@@ -83,6 +83,7 @@ defmodule HalC2.Mcp.Tools.Threads do
          strategy = worktree_strategy(project, args["workspaceStrategy"]),
          :ok <- prepared_by_message(strategy, args["message"] != nil or attachments != []),
          :ok <- if(retry?, do: :ok, else: checkout(project, strategy)),
+         :ok <- if(retry?, do: :ok, else: worktree(project, strategy)),
          :ok <- if(retry?, do: :ok, else: base_ref(project, strategy)),
          :ok <- if(retry?, do: :ok, else: model_offered(project_id, args["modelSelection"])),
          # Only a first message starts the setup, and its fetch.
@@ -637,6 +638,11 @@ defmodule HalC2.Mcp.Tools.Threads do
   end
 
   defp base_ref(_project, _strategy), do: :ok
+
+  defp worktree(project, strategy) do
+    with {:error, message} <- HalC2.WorktreeSetup.check_launch(project, strategy),
+         do: {:error, "invalid_request", message}
+  end
 
   defp remote_base(project, strategy) do
     with {:error, message} <-
