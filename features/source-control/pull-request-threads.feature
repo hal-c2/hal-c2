@@ -1111,17 +1111,22 @@ Feature: Threads that work on or link pull requests
     When a turn finishes in "acme/docs"
     Then the preview of "acme/web" is still answered without asking the host
 
-  @backlog @shared @mc
+  # The MC: passing checks wake only a thread whose watch asked for that; checks that pass again
+  # after failing always do.
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: An agent can watch a pull request and be woken
     Given a thread linked to a pull request
-    When the agent calls watch_pull_request, or the user picks Watch for changes
+    When the agent calls subscribe_pull_request, or the user picks Watch for changes
     Then the MC checks it every minute
-    And it wakes the thread when a check fails, required checks pass, someone else comments or reviews, or it starts to conflict
+    And it wakes the thread when a check fails, someone else comments or reviews, or it starts to conflict
+    And it wakes the thread when the required checks pass only if the watch asked for that
     And each change is reported once
 
   # Upstream #24808: a delegated child's watch was refused, yet children kept calling it, so the
   # tools are now hidden from them; their parent owns the pull request.
-  @backlog @mc
+  # Dropped: a child may watch the pull request it works on, so its news wakes the child while it
+  # runs. The MC hands its links and watches to the parent as its task ends.
+  @dropped @mc
   Scenario: A delegated child cannot see the pull request watch tools
     Given a thread delegated a task to a subagent
     When the subagent lists its MCP tools
@@ -1182,7 +1187,8 @@ Feature: Threads that work on or link pull requests
     Then the agent is woken once for the edit
     And a reaction on the comment wakes nothing
 
-  @backlog @mc @priority-low
+  # The MC: for a watch that asked to be woken when checks pass.
+  @mc @priority-low
   Scenario: A required check that was never seen pending still counts
     Given a watched pull request whose required checks all passed
     When a required check appears and finishes between two reads
@@ -1213,7 +1219,9 @@ Feature: Threads that work on or link pull requests
     And cancelling a finished task also ends the watches its thread left
 
   # Upstream #19801: a delegated child returns its pull request to its parent instead of watching it.
-  @backlog @mc @priority-low
+  # Dropped: a child may watch the pull request it works on. The MC hands its links and watches to
+  # the parent as its task ends, so none is left behind on it.
+  @dropped @mc @priority-low
   Scenario: A subagent cannot watch a pull request
     Given a subagent of a thread that owns a pull request
     When the subagent asks to watch it
