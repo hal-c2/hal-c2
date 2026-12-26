@@ -2752,7 +2752,8 @@ defmodule HalC2.Acp do
   `trusted: false` leaves the project's own configuration out where the agent can: Cursor,
   Muse and OpenCode; the others have no switch for it. An agent that dies before it
   answers `initialize` gives way to another installed copy (`failover/3`), but not in a
-  sandbox.
+  sandbox. An error, the agent's or what `fun` returned, comes without the instance's
+  secrets (`HalC2.ProviderSecrets.hide/3`).
   """
   def with_agent(id, cwd, fun, runtime_mode \\ nil, opts \\ []) do
     last_words = Keyword.get(opts, :last_words, false)
@@ -2769,10 +2770,13 @@ defmodule HalC2.Acp do
       {command, env} = launch.(command, env)
 
       case run_agent(id, {command, started}, env, cwd, fun, last_words, opts) do
+        {:opened, {:error, reason}} ->
+          {:error, HalC2.ProviderSecrets.hide(reason, id)}
+
         {:opened, result} ->
           result
 
-        {:error, reason} = error ->
+        {:error, reason} ->
           again = Keyword.get(opts, :again, 0)
 
           case failover(id, started, reason, again) do
@@ -2783,7 +2787,7 @@ defmodule HalC2.Acp do
               with_agent(id, cwd, fun, runtime_mode, Keyword.put(opts, :again, again + 1))
 
             :none ->
-              error
+              {:error, HalC2.ProviderSecrets.hide(reason, id)}
           end
       end
     end

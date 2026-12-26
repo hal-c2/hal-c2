@@ -71,14 +71,30 @@ defmodule HalC2.Redact do
   @doc "`text/1` of `text` with each of the secret `values` it holds replaced too."
   def values(text, values) when is_binary(text), do: text |> replace(values) |> text()
 
-  @doc "`text` with each of the secret `values` it holds replaced, and nothing else."
-  def replace(text, values) when is_binary(text) do
+  @doc """
+  `said` with each of the secret `values` it holds replaced, and nothing else: a text, or
+  every string in a term's values, as in an error an agent answered with.
+  """
+  def replace(said, values) do
     # The longest first: one can hold another.
     values
     |> Enum.reject(&(String.trim(&1) == ""))
     |> Enum.sort_by(&(-byte_size(&1)))
-    |> Enum.reduce(text, &String.replace(&2, &1, @marker))
+    |> then(&replaced(said, &1))
   end
+
+  defp replaced(text, values) when is_binary(text),
+    do: Enum.reduce(values, text, &String.replace(&2, &1, @marker))
+
+  defp replaced(map, values) when is_map(map),
+    do: :maps.map(fn _key, value -> replaced(value, values) end, map)
+
+  defp replaced([head | tail], values), do: [replaced(head, values) | replaced(tail, values)]
+
+  defp replaced(tuple, values) when is_tuple(tuple),
+    do: tuple |> Tuple.to_list() |> replaced(values) |> List.to_tuple()
+
+  defp replaced(other, _values), do: other
 
   @doc "Every string in `term` (maps, lists, tuples and structs, at any depth) through `text/1`."
   def term(value) when is_binary(value), do: text(value)

@@ -336,12 +336,14 @@ defmodule HalC2.ProviderSecrets do
   end
 
   @doc """
-  `text` with every secret value set on the instance `id` replaced: its sensitive
-  variables, those a secret provider holds, and its secret settings, its driver's
-  included, sealed or still in the document as text. For what its agent said, before a client or the MC's log is given it.
+  `said`, a text or an error (`HalC2.Redact.replace/2`), with every secret value set on
+  the instance `id` replaced: its sensitive variables, those a secret provider holds, and
+  its secret settings, its driver's included, sealed or still in the document as text. For
+  what its agent said, before a client or the MC's log is given it; an error goes through
+  this before `inspect/1`, which writes a quote in a value another way.
   """
-  def hide(text, id, settings \\ HalC2.Settings.settings()) when is_binary(text),
-    do: HalC2.Redact.replace(text, instance_values(id, settings))
+  def hide(said, id, settings \\ HalC2.Settings.settings()),
+    do: HalC2.Redact.replace(said, instance_values(id, settings))
 
   defp instance_values(id, settings) do
     instance = map(map(settings["providerInstances"])[id])

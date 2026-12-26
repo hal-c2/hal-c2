@@ -170,6 +170,35 @@ defmodule HalC2.AcpSessionSignInTest do
     assert failure =~ "no keyring"
   end
 
+  test "a session refused for another reason says why without the secret", %{tmp_dir: dir} do
+    refusal = "key plain-secret-value is spent"
+    control(dir, %{"auth" => nil, "sessionError" => refusal, "sessionErrorCode" => -32603})
+    log = capture_log(fn -> send(self(), turn("m0")) end)
+    assert_received {"failed", failure}
+    assert failure =~ "key [REDACTED] is spent"
+    assert log =~ "failed to start: "
+    assert log =~ "key [REDACTED] is spent"
+    refute failure <> log =~ "plain-secret-value"
+  end
+
+  test "an agent that dies in a turn says how without the secret", %{tmp_dir: dir} do
+    panic = "panic: plain-secret-value is spent\n"
+    control(dir, %{"auth" => nil, "exitCode" => 3, "stderr" => panic})
+    log = capture_log(fn -> send(self(), turn("m0", "crash")) end)
+    assert_received {"failed", failure}
+    assert failure =~ "exited with code 3"
+    assert failure =~ "panic: [REDACTED] is spent"
+    refute failure <> log =~ "plain-secret-value"
+  end
+
+  test "a prompt the agent refuses fails the turn without the secret", %{tmp_dir: dir} do
+    control(dir, %{"auth" => nil, "promptError" => "key plain-secret-value is spent"})
+    log = capture_log(fn -> send(self(), turn("m0")) end)
+    assert_received {"failed", failure}
+    assert failure =~ "key [REDACTED] is spent"
+    refute failure <> log =~ "plain-secret-value"
+  end
+
   # The agent as `fields` say, signed in when it was last checked and no longer now: one
   # known to be signed out is not started for a thread.
   defp control(dir, fields) do
@@ -194,13 +223,13 @@ defmodule HalC2.AcpSessionSignInTest do
     match?({_, 0}, System.cmd("timeout", wait ++ ["-f", "/dev/null"]))
   end
 
-  defp turn(id) do
+  defp turn(id, text \\ "hello") do
     {:ok, _} =
       Orchestration.dispatch(%{
         "type" => "message.dispatch",
         "threadId" => @tid,
         "messageId" => id,
-        "text" => "hello",
+        "text" => text,
         "modelSelection" => %{"instanceId" => @instance, "model" => "acme/fast"}
       })
 

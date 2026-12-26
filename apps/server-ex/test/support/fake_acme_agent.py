@@ -483,6 +483,9 @@ for line in sys.stdin:
     # Requests left unanswered, or answered with an error.
     if method in CONTROL.get("silent", []):
         continue
+    if method == "session/prompt" and CONTROL.get("promptError"):
+        send({"id": mid, "error": {"code": -32603, "message": CONTROL["promptError"]}})
+        continue
     if method in CONTROL.get("fail", []):
         send({"id": mid, "error": {"code": -32603, "message": "acme could not do " + method}})
         continue

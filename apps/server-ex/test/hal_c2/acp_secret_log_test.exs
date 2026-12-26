@@ -47,7 +47,8 @@ defmodule HalC2.AcpSecretLogTest do
     :ok
   end
 
-  # An agent that answers `initialize` with `init`, or refuses everything (nil).
+  # An agent that answers `initialize` with `init`, or refuses everything (nil). Python in
+  # `extra` runs first; one that sets `dies` ends as a session is asked for.
   defp instance(dir, driver, init, extra \\ "") do
     path = Path.join(dir, "#{driver}-agent")
 
@@ -59,9 +60,13 @@ defmodule HalC2.AcpSecretLogTest do
         print("agent 9.9.9")
         sys.exit(0)
     init = json.loads('''#{JSON.encode!(init)}''')
+    dies = False
     #{extra}
     for line in sys.stdin:
         request = json.loads(line)
+        if dies and request.get("method") == "session/new":
+            sys.stderr.write("panic: " + key + " is no key\\n")
+            sys.exit(3)
         reply = {"jsonrpc": "2.0", "id": request.get("id")}
         if request.get("method") == "initialize" and init:
             reply["result"] = init
@@ -82,6 +87,7 @@ defmodule HalC2.AcpSecretLogTest do
     {:ok, _} =
       HalC2.Settings.put(
         %{
+          "textGenerationModelSelection" => %{"instanceId" => id, "model" => "acme/one"},
           "providerInstances" => %{
             id => %{
               "driver" => driver,
@@ -140,6 +146,58 @@ defmodule HalC2.AcpSecretLogTest do
     assert log =~ "sign-out failed: "
     assert log =~ "[REDACTED]"
     refute message <> log =~ @key
+  end
+
+  test "what an agent asked for once answers comes without the key", %{tmp_dir: dir} do
+    id = instance(dir, "acpRegistry", %{"protocolVersion" => 1, "agentCapabilities" => %{}})
+    ask = &HalC2.JsonRpc.Connection.call(&1, "session/new", %{}, 10_000)
+
+    assert {:error, %{"code" => -32603, "message" => "the key [REDACTED] was refused"}} =
+             HalC2.Acp.with_agent(id, dir, fn conn, _init -> ask.(conn) end)
+  end
+
+  test "an agent that does not start is said to have failed without the key", %{tmp_dir: dir} do
+    id = instance(dir, "acpRegistry", nil)
+
+    assert {:error, %{"message" => "the key [REDACTED] was refused"}} =
+             HalC2.Acp.with_agent(id, dir, fn _conn, _init -> :ok end)
+  end
+
+  test "an agent that dies as it is to write a title says why without the key",
+       %{tmp_dir: dir} do
+    init = %{"protocolVersion" => 1, "agentCapabilities" => %{}}
+    instance(dir, "opencode", init, "dies = True")
+
+    {{:error, message}, log} =
+      with_log(fn -> HalC2.TextGeneration.thread_title(dir, "Fix the login") end)
+
+    assert message =~ "panic: [REDACTED] is no key"
+    refute message <> log =~ @key
+  end
+
+  test "a key is found wherever an error holds it, before a quote in it is escaped" do
+    key = ~s(plum"orchard)
+
+    settings = %{
+      "providerInstances" => %{
+        "mine" => %{
+          "driver" => "grok",
+          "environment" => [%{"name" => "ACME_KEY", "value" => key, "sensitive" => true}]
+        }
+      }
+    }
+
+    error = {:shutdown, %{"code" => 1, "data" => [%{"why" => "no #{key}"}, nil | key]}}
+
+    hidden =
+      {:shutdown, %{"code" => 1, "data" => [%{"why" => "no [REDACTED]"}, nil | "[REDACTED]"]}}
+
+    assert HalC2.ProviderSecrets.hide(error, "mine", settings) == hidden
+
+    raised = %RuntimeError{message: "no #{key}"}
+
+    assert %RuntimeError{message: "no [REDACTED]"} =
+             HalC2.ProviderSecrets.hide(raised, "mine", settings)
   end
 
   test "a key saved as a provider's setting is hidden as a variable is" do

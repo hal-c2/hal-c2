@@ -601,10 +601,10 @@ defmodule HalC2.Acp.ThreadRuntime do
              do: {:reply, {:ok, %{"nativeThreadRef" => nil}}, state}
 
       {:error, reason, state} ->
-        {:reply, {:error, format(reason)}, state}
+        {:reply, {:error, reason |> format() |> HalC2.ProviderSecrets.hide(state.agent)}, state}
 
       {:error, reason} ->
-        {:reply, {:error, format(reason)}, state}
+        {:reply, {:error, reason |> format() |> HalC2.ProviderSecrets.hide(state.agent)}, state}
     end
   end
 
@@ -1083,6 +1083,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   def handle_info({:EXIT, conn, reason}, %{conn: conn} = state) do
+    reason = HalC2.ProviderSecrets.hide(reason, state.agent)
     log_ending(state, reason)
 
     # The MC ending the agent on the way down leaves the run and its work for the next
@@ -1293,7 +1294,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # The agent ended between turns, unheard of here until this one: it is let go of as when
   # its exit is heard then.
   defp agent_gone(state, reason) do
-    log_ending(state, reason)
+    log_ending(state, HalC2.ProviderSecrets.hide(reason, state.agent))
     dropped(end_work(state, "failed"))
   end
 
@@ -1514,7 +1515,14 @@ defmodule HalC2.Acp.ThreadRuntime do
       "retryable" => nil
     }
 
-  defp answered(state, result) do
+  # An error can quote a secret the agent's instance gave it, which neither the log nor the
+  # thread is told.
+  defp answered(state, {:error, reason}),
+    do: ended_with(state, {:error, HalC2.ProviderSecrets.hide(reason, state.agent)})
+
+  defp answered(state, result), do: ended_with(state, result)
+
+  defp ended_with(state, result) do
     {status, failure} =
       case result do
         _ when state.interrupted ->
@@ -2064,15 +2072,16 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # Refused before the agent heard of it, in words that need no agent's name.
   defp not_ready(_state, {:refused, message, state}) do
-    finish(state, "failed", message)
+    finish(state, "failed", HalC2.ProviderSecrets.hide(message, state.agent))
     %{state | turn: nil}
   end
 
   defp not_ready(_state, {:error, reason, state}) do
     driver = state.turn.ids.driver
     state = ContinuationRetry.refused(state, reason)
-    reason = Antigravity.failure(driver, reason)
-    Logger.warning("#{driver} turn failed to start: #{redacted(reason)}")
+    instance = Entities.instance(state.turn.ids)
+    reason = driver |> Antigravity.failure(reason) |> HalC2.ProviderSecrets.hide(instance)
+    Logger.warning("#{driver} turn failed to start: #{redacted(instance, reason)}")
     label = HalC2.Acp.label(driver)
 
     failure =
@@ -3099,7 +3108,7 @@ defmodule HalC2.Acp.ThreadRuntime do
           %{state | model: model}
 
         {:error, reason} ->
-          Logger.warning("could not set Cursor's model options: #{redacted(reason)}")
+          Logger.warning("could not set Cursor's model options: #{redacted(state.agent, reason)}")
           unapplied(state, "the model #{model} with its options", reason)
       end
     else
@@ -3150,8 +3159,11 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp set_session_options(state, _turn), do: {:ok, state}
 
   # An agent's error as the MC's log keeps it, its secrets redacted.
-  defp redacted(reason) when is_binary(reason), do: HalC2.Acp.Stderr.redact(reason)
-  defp redacted(reason), do: reason |> inspect() |> HalC2.Acp.Stderr.redact()
+  # Those set on its instance go first, whole, as a pattern can stop inside one.
+  defp redacted(instance, reason) do
+    said = HalC2.ProviderSecrets.hide(reason, instance)
+    HalC2.Acp.Stderr.redact(if(is_binary(said), do: said, else: inspect(said)))
+  end
 
   # The choice of a select option (flat or grouped) that plans, if it has one.
   defp plan_choice(option),
@@ -3208,7 +3220,7 @@ defmodule HalC2.Acp.ThreadRuntime do
           }
 
         {:error, reason} ->
-          Logger.warning("could not set the mode to #{value}: #{redacted(reason)}")
+          Logger.warning("could not set the mode to #{value}: #{redacted(state.agent, reason)}")
           unapplied(state, "the mode #{value}", reason)
       end
     end
@@ -3232,7 +3244,7 @@ defmodule HalC2.Acp.ThreadRuntime do
           %{state | config: Map.put(state.config, id, value)}
 
         {:error, reason} ->
-          Logger.warning("could not set #{id} to #{value}: #{redacted(reason)}")
+          Logger.warning("could not set #{id} to #{value}: #{redacted(state.agent, reason)}")
           unapplied(state, "#{id} #{value}", reason)
       end
     end
@@ -3367,7 +3379,7 @@ defmodule HalC2.Acp.ThreadRuntime do
             |> Map.put(:reasoning, effort)
 
           {:error, reason} ->
-            Logger.warning("could not select #{target}: #{redacted(reason)}")
+            Logger.warning("could not select #{target}: #{redacted(state.agent, reason)}")
             unapplied(unsure_model(state), "the model #{target}", reason)
         end
     end
@@ -3423,13 +3435,13 @@ defmodule HalC2.Acp.ThreadRuntime do
             %{on_model(state, model) | model_method: "session/set_model"}
 
           {:error, reason} ->
-            Logger.warning("could not select #{model}: #{redacted(reason)}")
+            Logger.warning("could not select #{model}: #{redacted(state.agent, reason)}")
             reason = if ended?({:error, reason}), do: reason, else: first
             unapplied(unsure_model(state), "the model #{model}", reason)
         end
 
       {:error, reason} ->
-        Logger.warning("could not select #{model}: #{redacted(reason)}")
+        Logger.warning("could not select #{model}: #{redacted(state.agent, reason)}")
         unapplied(unsure_model(state), "the model #{model}", reason)
     end
   end
@@ -3521,7 +3533,10 @@ defmodule HalC2.Acp.ThreadRuntime do
             %{state | titled: {session, title}}
 
           {:error, reason} ->
-            Logger.warning("could not name the OpenCode session: #{redacted(reason)}")
+            Logger.warning(
+              "could not name the OpenCode session: #{redacted(state.agent, reason)}"
+            )
+
             state
         end
     end
@@ -3536,7 +3551,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         {:ok, leaf}
 
       {:error, reason} ->
-        Logger.warning("could not read the OpenCode session: #{redacted(reason)}")
+        Logger.warning("could not read the OpenCode session: #{redacted(state.agent, reason)}")
         :unknown
     end
   end
