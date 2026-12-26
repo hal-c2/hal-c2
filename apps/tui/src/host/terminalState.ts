@@ -24,6 +24,7 @@ import {
 import { clip } from "../format.ts";
 import { THEME } from "../theme.ts";
 import { chunk, styled, type StyledText as HostStyledText } from "./styledText.ts";
+import { DEFAULT_KEY_NAMES, keyed, keyPair, type KeyNameOf } from "../keymap.ts";
 
 // The thread terminal drawer's model (ported from ThreadTerminalDrawer and the
 // terminal half of ChatView). Each open tab owns a headless xterm fed by its
@@ -87,6 +88,8 @@ export interface TerminalThread {
 }
 
 export interface TerminalControllerOptions {
+  /** The keys as they are bound now, for the text that names one. */
+  readonly keyName?: KeyNameOf;
   readonly client: TuiClient;
   readonly store: Store;
   /** The selected thread, or null. */
@@ -191,10 +194,23 @@ function segmentChunk(segment: TermSegment, focused: boolean): TextChunk {
 }
 
 /** The drawer's header row: the label, then as much of the key hint as fits in `cols`. */
-export function terminalHeader(title: string, cols: number, focused: boolean): HostStyledText {
-  const hint = focused
-    ? " · ^P prompt · ^E close · ^↑/^↓ resize · ^O copy · paste ✓"
-    : " · ^P focus · ^E close";
+export function terminalHeader(
+  title: string,
+  cols: number,
+  focused: boolean,
+  keyName: KeyNameOf = DEFAULT_KEY_NAMES,
+): HostStyledText {
+  const inDrawer = (action: string) => keyName(action, "terminal");
+  const parts = focused
+    ? [
+        ...keyed(inDrawer("terminal.focus.toggle"), "prompt"),
+        ...keyed(inDrawer("terminal.toggle"), "close"),
+        ...keyed(keyPair(inDrawer("terminal.grow"), inDrawer("terminal.shrink")), "resize"),
+        ...keyed(inDrawer("terminal.copy"), "copy"),
+        "paste ✓",
+      ]
+    : [...keyed(keyName("terminal.focus"), "focus"), ...keyed(keyName("terminal.toggle"), "close")];
+  const hint = parts.map((part) => ` · ${part}`).join("");
   const label = clip(`Terminal · ${title}`, Math.max(1, cols));
   const visibleHint = clip(hint, Math.max(0, cols - Bun.stringWidth(label)));
   return styled(
@@ -446,7 +462,12 @@ export function createTerminalController(options: TerminalControllerOptions): Te
       const frame = readTerminalFrame(pane.term, pane.offset);
       const scrolled = frame.scrollOffset > 0;
       if (scrolled) {
-        scrollNote = `▲ scrollback −${frame.scrollOffset}/${frame.maxScroll} · ⇧PgUp/PgDn · type to return`;
+        const page = keyPair(
+          options.keyName?.("terminal.scroll.pageUp", "terminal") ?? null,
+          options.keyName?.("terminal.scroll.pageDown", "terminal") ?? null,
+        );
+        const scroll = page === null ? "" : ` · ${page.replace(/Shift\+/g, "⇧")}`;
+        scrollNote = `▲ scrollback −${frame.scrollOffset}/${frame.maxScroll}${scroll} · type to return`;
       }
       const body = scrolled ? frame.rows.slice(0, Math.max(0, frame.rows.length - 1)) : frame.rows;
       lines = body.map((segments) => terminalRowText(segments, focused));
@@ -456,7 +477,7 @@ export function createTerminalController(options: TerminalControllerOptions): Te
       open: isOpen,
       focused,
       title: thread?.title ?? "",
-      header: terminalHeader(thread?.title ?? "", size.cols, focused),
+      header: terminalHeader(thread?.title ?? "", size.cols, focused, options.keyName),
       tabs: (tabs?.ids ?? []).map((id, index) => ({
         id,
         number: terminalNumber(id, index),

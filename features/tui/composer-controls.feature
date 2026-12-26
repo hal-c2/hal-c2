@@ -134,6 +134,136 @@ Feature: Composer controls and new-thread drafts in the terminal
     Then the new-thread draft uses "shop" and the same workspace
 
   @tui
+  Scenario: A draft moved to another project starts on that project's model and access
+    Given the projects "shop" and "docs" start new threads on different models and access
+    And the user is starting a new thread in "shop"
+    When the user moves the draft to "docs"
+    Then the draft shows the model "Opus" and the access "Supervised"
+    When the user moves the draft to "shop"
+    Then the draft shows the model "GPT-5" and the access "Full access"
+    When the user moves the draft to "docs"
+    And the user sends the task "Add caching"
+    Then the thread starts in "docs" on "Opus" with "Supervised" access
+
+  @tui
+  Scenario: A model picked on a draft stays when it moves, and the access still follows
+    Given the projects "shop" and "docs" start new threads on different models and access
+    And the user is starting a new thread in "shop"
+    When the user picks the draft's model "GPT-5 Codex"
+    And the user moves the draft to "docs"
+    Then the draft shows the model "GPT-5 Codex" and the access "Supervised"
+    When the user sends the task "Add caching"
+    Then the thread starts in "docs" on "GPT-5 Codex" with "Supervised" access
+
+  @tui
+  Scenario: Access picked after a move stays when the draft moves back
+    Given the projects "shop" and "docs" start new threads on different models and access
+    And the user is starting a new thread in "shop"
+    When the user moves the draft to "docs"
+    And the user picks the draft's access "Auto-accept edits"
+    And the user moves the draft to "shop"
+    Then the draft shows the model "GPT-5" and the access "Auto-accept edits"
+
+  @tui
+  Scenario: A picked model stays behind a move to a machine that cannot run it
+    Given the projects "shop" and "docs" start new threads on different models and access
+    And "docs" is on a machine that runs only "Opus"
+    And the user is starting a new thread in "shop"
+    When the user picks the draft's model "GPT-5 Codex"
+    And the user moves the draft to "docs"
+    Then the draft shows the model "Opus" and the access "Supervised"
+    When the user moves the draft to "shop"
+    Then the draft shows the model "GPT-5 Codex" and the access "Full access"
+
+  @tui
+  Scenario: Picking a model the project's machine cannot run is refused
+    Given the projects "shop" and "docs" start new threads on different models and access
+    And "docs" is on a machine that runs only "Opus"
+    And the user is starting a new thread in "shop"
+    When the user moves the draft to "docs"
+    And the user picks the draft's model "GPT-5 Codex"
+    Then the status line says "docs's machine cannot run GPT-5 Codex."
+    And the draft shows the model "Opus" and the access "Supervised"
+    When the user sends the task "Add caching"
+    Then the thread starts in "docs" on "Opus" with "Supervised" access
+
+  @tui
+  Scenario: A picked model waits for the new project's machine to say it can run it
+    Given the projects "shop" and "docs" start new threads on different models and access
+    And "docs" is on a machine that has not said what it runs
+    And the user is starting a new thread in "shop"
+    When the user picks the draft's model "GPT-5 Codex"
+    And the user moves the draft to "docs"
+    And the user sends the task "Add caching"
+    Then the status line says "Still asking docs's machine what it can run."
+    And no thread is created
+    When that machine says it runs only "Opus"
+    And the user presses "Enter"
+    Then the thread starts in "docs" on "Opus" with "Supervised" access
+
+  @tui
+  Scenario: An answer to an earlier question about a machine does not count
+    Given the projects "shop" and "docs" start new threads on different models and access
+    And "docs" is on a machine that has not said what it runs
+    And the user is starting a new thread in "shop"
+    When the user picks the draft's model "GPT-5 Codex"
+    And the user moves the draft to "docs"
+    And the user moves the draft to "shop"
+    And the user moves the draft to "docs"
+    And the first question about that machine is answered late
+    And the user sends the task "Add caching"
+    Then the status line says "Still asking docs's machine what it can run."
+    And no thread is created
+
+  @tui
+  Scenario: A picked model is not sent to a machine that could not be asked
+    Given the projects "shop" and "docs" start new threads on different models and access
+    And "docs" is on a machine that has not said what it runs
+    And the user is starting a new thread in "shop"
+    When the user picks the draft's model "GPT-5 Codex"
+    And the user moves the draft to "docs"
+    And asking that machine what it runs fails
+    And the user sends the task "Add caching"
+    Then the status line says "Not sent: docs's machine did not say what it can run. Asking it again."
+    And no thread is created
+    When that machine says it runs only "Opus"
+    And the user presses "Enter"
+    Then the thread starts in "docs" on "Opus" with "Supervised" access
+
+  @tui
+  Scenario Outline: A thread still being placed keeps the access its own draft showed
+    Given the projects "shop" and "docs" start new threads on different models and access
+    And each project is on its own machine, and the MC has yet to place a new thread
+    And the user is starting a new thread in "shop"
+    When the user moves the draft to "<project>"
+    And the user sends the task "Add caching"
+    And the user starts another new thread while that one is being made
+    And the user moves the draft to "<other>"
+    Then no thread is created
+    When the MC places the thread where the user asked
+    Then the thread starts in "<project>" on "<model>" with "<access>" access
+
+    Examples:
+      | project | other | model | access      |
+      | docs    | shop  | Opus  | Supervised  |
+      | shop    | docs  | GPT-5 | Full access |
+
+  @tui
+  Scenario Outline: A thread placed in another checkout gets the more careful of the two accesses
+    Given the projects "shop" and "docs" start new threads on different models and access
+    And each project is on its own machine, and the MC has yet to place a new thread
+    And the user is starting a new thread in "shop"
+    When the user moves the draft to "<project>"
+    And the user sends the task "Add caching"
+    And the MC places the thread in "<placed>"
+    Then the thread starts in "<placed>" on "<model>" with "Supervised" access
+
+    Examples:
+      | project | placed | model |
+      | docs    | shop   | Opus  |
+      | shop    | docs   | GPT-5 |
+
+  @tui
   Scenario: A new thread defaults to a new worktree when the server says so
     Given no thread is selected and the server default is a new worktree
     When the user starts a new thread
