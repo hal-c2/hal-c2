@@ -2384,6 +2384,38 @@ defmodule HalC2.Orchestration.HandoffTest do
       assert times(plan, ["Fix the cart"]) == [0]
     end
 
+    # The memory plugin judges the earlier turns of a conversation handed them again.
+    test "says whether the new conversation of a carried session is handed any history" do
+      session = %{"driver" => "claudeAgent", "path" => "/s.jsonl"}
+
+      carried =
+        provider_thread(%{
+          "firstRunOrdinal" => 1,
+          "nativeThreadRef" => nil,
+          "lastRunOrdinal" => 2,
+          "carriedSession" => session
+        })
+
+      moved = %{"id" => "t", "arrived" => %{"from" => "/old", "to" => "/new"}}
+      one = {1, "pt", "completed", "one", @began}
+      clear = {2, "pt", "completed", "/clear", Map.put(@began, "driver", "claudeAgent")}
+
+      opened = fn thread, runs ->
+        plan = plan_run(state([{"thread", thread} | runs(runs)] ++ [carried]), 3)
+        assert plan.fork.carried
+        turn = Map.merge(plan, %{text: "next", native_thread_id: nil})
+        Handoff.not_carried(turn)
+      end
+
+      assert %{handed_history: true, text: text} = opened.(moved, [one])
+      assert text =~ "User: one"
+
+      # Only the note about the move is left once the conversation was cleared.
+      assert %{handed_history: false, text: text} = opened.(moved, [one, clear])
+      assert text =~ "/old"
+      refute text =~ "User: one"
+    end
+
     test "is nothing to a thread that was never migrated" do
       items = for {kind, item} <- tl(cart()), do: {kind, item}
 

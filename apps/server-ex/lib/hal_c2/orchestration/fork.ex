@@ -419,7 +419,11 @@ defmodule HalC2.Orchestration.Fork do
               entity
           end
 
-        entity = if kind == "run", do: with_driver(entity, provider_threads), else: entity
+        entity =
+          if kind == "run",
+            do: entity |> with_driver(provider_threads) |> dropped_before(),
+            else: entity
+
         {kind, id, Map.put(entity, "threadId", target_id)}
       end
 
@@ -443,6 +447,13 @@ defmodule HalC2.Orchestration.Fork do
       driver -> Map.put(run, "driver", driver)
     end
   end
+
+  # A turn the source had dropped by a rewind was never in the fork's conversation, unlike
+  # one the fork drops itself (`HalC2.Plugins.Host.history/3` tells them apart).
+  defp dropped_before(%{"status" => "rolled_back"} = run),
+    do: Map.put(run, "droppedBeforeFork", true)
+
+  defp dropped_before(run), do: run
 
   # The messages of a thread migrated from version 1, or imported from an agent's session,
   # and the items that show them are in no run. They come before every run, so a fork at

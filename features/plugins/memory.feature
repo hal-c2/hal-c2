@@ -241,7 +241,7 @@ Feature: Memory
       Then the agent in "Spin-off" finds "auth-service" in memory
 
     @mc
-    Scenario: A fork of a thread tainted by the thread that delegated it proposes, and so does a fork of that fork
+    Scenario: A fork of a thread tainted by the thread that delegated it proposes
       Given a Codex thread "Lead" in "api" whose agent called "WebFetch"
       And the agent in "Lead" delegated a Codex thread "Helper"
       And the first turn in "Helper" ends
@@ -249,8 +249,16 @@ Feature: Memory
       When the agent in "Spin-off" answers a message
       And the agent in "Spin-off" remembers that "auth-service" "Tokens last a day"
       Then the agent is told its change waits for the user because the conversation it was forked from took in outside content
-      When the user forks "Spin-off" into "Second spin-off"
-      And the agent in "Second spin-off" answers a message
+
+    @mc
+    Scenario: A fork of a fork proposes for what the thread that delegated the first source took in
+      Given a Codex thread "Lead" in "api" whose agent called "WebFetch"
+      And the agent in "Lead" delegated a Codex thread "Helper"
+      And the first turn in "Helper" ends
+      And the user forks "Helper" into "Spin-off"
+      And the agent in "Spin-off" answers a message
+      And the user forks "Spin-off" into "Second spin-off"
+      When the agent in "Second spin-off" answers a message
       And the agent in "Second spin-off" remembers that "auth-service" "Tokens last a day"
       Then the agent is told its change waits for the user because the conversation it was forked from took in outside content
 
@@ -326,9 +334,32 @@ Feature: Memory
       When the agent in "Lead" answers a message
       And the agent in "Lead" remembers that "auth-service" "Tokens last a day"
       Then the agent is told its change waits for the user because a fork merged back into it took in outside content
+
+    @mc
+    Scenario: After a restart, a thread goes on proposing for a fork merged back that took in outside content
+      Given a Codex thread "Lead" in "api"
+      And the agent in "Lead" answers a message
+      And the user forks "Lead" into "Spin-off"
+      And a turn in "Spin-off" called "WebFetch" while the memory plugin was off
+      And the fork "Spin-off" is merged back into "Lead"
+      And the agent in "Lead" answers a message
       When the memory plugin restarts
       And the agent in "Lead" continues its conversation
-      And the agent in "Lead" remembers that "auth-service" "Tokens last a week"
+      And the agent in "Lead" remembers that "auth-service" "Tokens last a day"
+      Then the agent is told its change waits for the user because a fork merged back into it took in outside content
+
+    @mc
+    Scenario: After a restart, a thread goes on proposing for a fork merged back that was rewound past the outside content since
+      Given a Codex thread "Lead" in "api"
+      And the agent in "Lead" answers a message
+      And the user forks "Lead" into "Spin-off"
+      And a turn in "Spin-off" called "WebFetch" while the memory plugin was off
+      And the fork "Spin-off" is merged back into "Lead"
+      And the agent in "Lead" answers a message
+      And "Spin-off" is rewound past its last turn
+      When the memory plugin restarts
+      And the agent in "Lead" continues its conversation
+      And the agent in "Lead" remembers that "auth-service" "Tokens last a day"
       Then the agent is told its change waits for the user because a fork merged back into it took in outside content
 
     @mc

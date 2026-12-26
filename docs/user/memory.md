@@ -87,7 +87,8 @@ machine before the fork's first turn.
 
 Merging a fork back works the same way: once a thread takes the work of a fork
 that had taken in outside content, its changes wait. They also wait when the
-fork was deleted, moved to another machine or still running by then.
+fork was deleted, moved to another machine or still running by then. Rewinding the
+fork afterwards does not change this: the thread already has its work.
 
 Changes also wait when the plugin could not follow the conversation: one that
 was already running when you turned the plugin on or restarted it (and a

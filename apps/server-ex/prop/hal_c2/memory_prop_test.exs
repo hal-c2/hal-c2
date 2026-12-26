@@ -9,7 +9,8 @@ defmodule HalC2.MemoryPropTest do
   an ordinary one, a delegated one and a fork, a thread a fork delegated, conversations
   handed the thread's earlier one as a transcript, turns on another provider than the
   thread's last, forks merged back into their sources by a turn the plugin hears start
-  or by one it does not, runs the plugin did not hear under way, threads deleted, agents
+  or by one it does not, runs the plugin did not hear under way, threads deleted, a
+  delegator, a source or a merged fork rewound past the turns it ran, agents
   calling tools that bring outside content in or do not, turn events dropped (with
   events the feed still held that may have been sent before them), the feed going down
   and a new one taking its place, agents writing (with the turn feed caught up or not),
@@ -141,11 +142,13 @@ defmodule HalC2.MemoryPropTest do
   # started, and seq the next run's number; candidates: what flows read, in order, as
   # {scope, entity, content, live?}, live? false once its scope was forgotten since or
   # memory was started afresh; outside: threads whose turns so far called a tool that
-  # brings outside content in, as the host keeps them; unshown: tainted threads whose
-  # taint no turn of theirs shows; gone: threads deleted since; busy: threads with a run
-  # under way the plugin did not hear; merged: the forks merged back into each thread, as
-  # {fork, run that took it}; knew: those the plugin knew of when each thread's turn
-  # started last; instance: the provider that turn ran on.
+  # brings outside content in, as the host keeps them; dropped: those a rewind dropped such
+  # a turn of; leaked: threads the plugin found among those as it judged them clean;
+  # unshown: tainted threads whose taint no turn of theirs shows; missed: threads that may
+  # have done what the plugin did not hear, tainted already or not; gone: threads deleted
+  # since; busy: threads with a run under way the plugin did not hear; merged: the forks
+  # merged back into each thread, as {fork, run that took it}; knew: those the plugin knew
+  # of when each thread's turn started last; instance: the provider that turn ran on.
   def initial_state,
     do: %{
       runs: %{},
@@ -162,7 +165,10 @@ defmodule HalC2.MemoryPropTest do
       passed: %{},
       unfollowed: MapSet.new(),
       outside: MapSet.new(),
+      dropped: MapSet.new(),
+      leaked: MapSet.new(),
       unshown: MapSet.new(),
+      missed: MapSet.new(),
       gone: MapSet.new(),
       busy: MapSet.new(),
       merged: %{},
@@ -203,6 +209,7 @@ defmodule HalC2.MemoryPropTest do
          end},
         {3, {:call, __MODULE__, :unheard_merge, [fork(), "r#{s.seq}"]}},
         {1, {:call, __MODULE__, :delete_thread, [oneof([thread(), fork()])]}},
+        {3, {:call, __MODULE__, :rewind, [rewound(s)]}},
         {3, {:call, __MODULE__, :run_unheard, [oneof([thread(), fork()]), boolean()]}},
         {5, {:call, __MODULE__, :tool, [nearby(s), elements(Map.keys(@tools))]}},
         {1, {:call, __MODULE__, :dropped, [integer(0, 2)]}},
@@ -213,7 +220,8 @@ defmodule HalC2.MemoryPropTest do
         {2, {:call, __MODULE__, :add, [scope(), entity(), text()]}},
         {2, {:call, __MODULE__, :delete, [scope(), entity()]}},
         {1, {:call, __MODULE__, :forget, [scope()]}},
-        {1, {:call, __MODULE__, :restart, []}},
+        # What a rewind dropped is read back once the plugin no longer knows the thread.
+        {if(s.dropped == MapSet.new(), do: 1, else: 5), {:call, __MODULE__, :restart, []}},
         {1, {:call, __MODULE__, :restart_unreadable, []}},
         {1, {:call, __MODULE__, :read_again, []}},
         {1, {:call, __MODULE__, :start_afresh, []}}
@@ -254,6 +262,14 @@ defmodule HalC2.MemoryPropTest do
     )
   end
 
+  # A thread to rewind: mostly one with a turn that brought outside content in.
+  defp rewound(s) do
+    case MapSet.to_list(s.outside) do
+      [] -> thread()
+      outside -> frequency([{4, elements(outside)}, {1, thread()}])
+    end
+  end
+
   # Who writes: mostly the thread whose turn started last, so that what a start decides
   # is seen before another command changes it.
   defp writer(%{started: []}), do: thread()
@@ -274,8 +290,10 @@ defmodule HalC2.MemoryPropTest do
   def precondition(s, {:call, _, name, [index]}) when name in [:approve, :reject],
     do: index < length(s.pending)
 
-  # A deleted thread runs no more turns.
-  def precondition(s, {:call, _, :start_turn, [t | _]}), do: t not in s.gone
+  # A deleted thread runs no more turns, and drops none.
+  def precondition(s, {:call, _, name, [t | _]}) when name in [:start_turn, :rewind],
+    do: t not in s.gone
+
   def precondition(s, {:call, _, :stale, [_, index]}), do: index < s.set_aside
   def precondition(s, {:call, _, :edit, [at, _]}), do: Map.has_key?(s.facts, at)
   def precondition(s, {:call, _, :extract, [run | _]}), do: run in s.started
@@ -335,9 +353,10 @@ defmodule HalC2.MemoryPropTest do
 
     inherits? =
       MapSet.member?(s.inherited, t) or
-        (parent != nil and (s.threads[parent] == :tainted or is_map_key(s.passed, parent)))
+        (parent != nil and hands_on?(s, parent))
 
     s = if inherits?, do: %{s | inherited: MapSet.put(s.inherited, t)}, else: s
+    s = if unsure?, do: %{s | missed: MapSet.put(s.missed, t)}, else: s
 
     s =
       cond do
@@ -361,7 +380,8 @@ defmodule HalC2.MemoryPropTest do
       end
 
     s =
-      case judge(s, t, judged) do
+      case judge(judging(s, t), t, judged) do
+        nil when judged != nil -> leak(s, t)
         nil -> s
         shown when new? -> s |> passed(t, shown) |> pass_on(t)
         shown -> taint(s, t, shown)
@@ -375,6 +395,14 @@ defmodule HalC2.MemoryPropTest do
   end
 
   defp step(s, :delete_thread, [t]), do: {%{s | gone: MapSet.put(s.gone, t)}, :ok}
+
+  # What the turns a rewind dropped brought in left the thread's conversation, not those of
+  # the threads it reached before.
+  defp step(s, :rewind, [t]) do
+    if MapSet.member?(s.outside, t),
+      do: {%{s | outside: MapSet.delete(s.outside, t), dropped: MapSet.put(s.dropped, t)}, :ok},
+      else: {s, :ok}
+  end
 
   defp step(s, :run_unheard, [t, true]), do: {%{s | busy: MapSet.put(s.busy, t)}, :ok}
   defp step(s, :run_unheard, [t, false]), do: {%{s | busy: MapSet.delete(s.busy, t)}, :ok}
@@ -474,6 +502,8 @@ defmodule HalC2.MemoryPropTest do
            passed: %{},
            unfollowed: MapSet.new(),
            unshown: MapSet.new(),
+           missed: MapSet.new(),
+           leaked: MapSet.new(),
            knew: %{},
            instance: %{}
        }, :ok}
@@ -488,6 +518,7 @@ defmodule HalC2.MemoryPropTest do
            seq: s.seq,
            candidates: s.candidates,
            outside: s.outside,
+           dropped: s.dropped,
            gone: s.gone,
            busy: s.busy,
            merged: s.merged
@@ -543,6 +574,18 @@ defmodule HalC2.MemoryPropTest do
     end
   end
 
+  # A thread judged clean whose dropped turns took outside content in: the threads it
+  # delegated may have it from them, though its own conversation does not.
+  defp leak(s, t) do
+    if MapSet.member?(s.dropped, t),
+      do: pass_on(%{s | leaked: MapSet.put(s.leaked, t)}, t),
+      else: s
+  end
+
+  # Whether a thread took in what the ones it reached have from it.
+  defp hands_on?(s, t),
+    do: s.threads[t] == :tainted or is_map_key(s.passed, t) or MapSet.member?(s.leaked, t)
+
   defp clean(s, t),
     do: %{put_in(s.threads[t], :clean) | unshown: MapSet.delete(s.unshown, t)}
 
@@ -552,6 +595,10 @@ defmodule HalC2.MemoryPropTest do
 
   defp takes(s, t, fork, run),
     do: %{s | merged: Map.update(s.merged, t, [{fork, run}], &[{fork, run} | &1])}
+
+  # While the plugin judges a thread it does not know it, should what reached it lead back
+  # there: its own fork merged back, as these have no ordinals to tell it was later.
+  defp judging(s, t), do: %{s | unfollowed: MapSet.put(s.unfollowed, t)}
 
   # What the plugin finds of a thread it does not know all of: `:shown` by the thread's own
   # turns, or by a merge-back they took, `:unshown`, or nil when nothing came in.
@@ -598,21 +645,22 @@ defmodule HalC2.MemoryPropTest do
   # that on, and so does one that is gone.
   defp took_in(s, :fork, t) do
     if MapSet.member?(s.gone, t) or MapSet.member?(s.inherited, t) or
-         MapSet.member?(s.unshown, t) or s.passed[t] == :unshown,
+         MapSet.member?(s.unshown, t) or MapSet.member?(s.missed, t) or
+         s.passed[t] == :unshown,
        do: true
   end
 
   # A thread the plugin follows has told all it knows; one it does not is judged by its
-  # turns, which are not all there while it runs. A fork that is gone, or runs a turn, may
-  # have taken in anything.
+  # turns, dropped by a rewind or not, which are not all there while it runs. A fork that
+  # is gone, or runs a turn, may have taken in anything.
   defp took_in(s, how, t) do
     away? = MapSet.member?(s.gone, t) or MapSet.member?(s.busy, t)
 
     cond do
       how == :merged and away? -> true
-      s.threads[t] == :tainted or is_map_key(s.passed, t) -> true
+      hands_on?(s, t) -> true
       followed?(s, t) and lineage_followed?(s, t) -> false
-      away? or MapSet.member?(s.outside, t) -> true
+      away? or MapSet.member?(s.outside, t) or MapSet.member?(s.dropped, t) -> true
       true -> nil
     end
   end
@@ -638,7 +686,8 @@ defmodule HalC2.MemoryPropTest do
     %{
       s
       | threads: Map.new(s.threads, &{elem(&1, 0), :tainted}),
-        unshown: MapSet.union(s.unshown, clean)
+        unshown: MapSet.union(s.unshown, clean),
+        missed: MapSet.new(Map.keys(s.threads))
     }
   end
 
@@ -791,6 +840,13 @@ defmodule HalC2.MemoryPropTest do
     ended = %{"id" => run, "ordinal" => ordinal, "status" => "completed"}
     call = %{"runId" => run, "ordinal" => 1, "type" => "dynamic_tool", "toolName" => "WebFetch"}
     commit(t, [{"run", run, %{"s" => ended}}, {"turn-item", "i-" <> run, %{"s" => call}}])
+  end
+
+  # The thread goes back to before the turns it ran, which its store keeps.
+  def rewind(t) do
+    {:ok, runs} = HalC2.Streams.read(t, &{:ok, HalC2.StreamState.list(&1, "run")})
+    dropped = for %{"id" => "before-" <> _} = run <- runs, do: %{run | "status" => "rolled_back"}
+    commit(t, for(run <- dropped, do: {"run", run["id"], %{"s" => run}}))
   end
 
   # The fork's source takes it merged back, in a run the plugin does not hear start.

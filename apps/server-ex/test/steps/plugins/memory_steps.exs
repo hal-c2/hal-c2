@@ -179,6 +179,14 @@ defmodule HalC2.Steps.Plugins.Memory do
     ended_turn(context, title, tool)
   end
 
+  # As a rewind leaves the turn (`HalC2.Orchestration.Rollback`): dropped from the
+  # conversation, kept in the store. The turns here have no provider session to rewind.
+  step "{string} is rewound past its last turn", %{args: [title]} = context do
+    run = List.last(World.runs(context, title))
+    at = run["completedAt"]
+    World.add_run(context, title, "rolled_back", at, Map.merge(run, %{"status" => "rolled_back"}))
+  end
+
   step "the agent in {string} answers a message", %{args: [title]} = context do
     answered(context, title, %{})
   end

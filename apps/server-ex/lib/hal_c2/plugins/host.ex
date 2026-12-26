@@ -1630,6 +1630,8 @@ defmodule HalC2.Plugins.Host do
     end)
   end
 
+  @ended ~w(completed interrupted failed cancelled)
+
   @doc """
   The turns `thread_id` ran, oldest first, the newest `limit` (50 when left out) of
   those that ended: `%{"runId", "ordinal", "status", "provider", "instanceId", "model",
@@ -1659,9 +1661,16 @@ defmodule HalC2.Plugins.Host do
   all: a plugin reads a thread's whole history forwards a page at a time, each page
   after the last turn of the one before. A run the thread does not have cuts nothing
   off.
+
+  `dropped: true` reads, instead of those turns, the ones a rewind dropped from this
+  thread's conversation (`"status"` `"rolled_back"`), which the MC keeps: what they
+  brought in may have reached another thread before, by a fork merged back or by
+  delegating. A fork has its source's dropped turns too, but leaves out those dropped
+  before it was taken, which its own conversation never had.
   """
   def history(id, thread_id, opts \\ []) do
     limit = Keyword.get(opts, :limit, 50)
+    ran? = if opts[:dropped], do: &dropped?/1, else: &(&1["status"] in @ended)
 
     cut =
       if Keyword.has_key?(opts, :after),
@@ -1674,7 +1683,7 @@ defmodule HalC2.Plugins.Host do
           nil -> {:error, {:gone, "There is no thread #{thread_id}."}}
           %{"deletedAt" => at} when at != nil -> {:error, {:gone, "#{thread_id} was deleted."}}
           %{"movedTo" => %{}} -> {:error, {:away, "#{thread_id} is on another machine."}}
-          _thread -> {:ok, turns(stream, limit, cut)}
+          _thread -> {:ok, turns(stream, limit, cut, ran?)}
         end
       end)
     end
@@ -1863,9 +1872,10 @@ defmodule HalC2.Plugins.Host do
     :exit, _ -> false
   end
 
-  @ended ~w(completed interrupted failed cancelled)
+  # `HalC2.Orchestration.Fork` marks the copied run of a turn its source had dropped.
+  defp dropped?(run), do: run["status"] == "rolled_back" and run["droppedBeforeFork"] != true
 
-  defp turns(stream, limit, cut) do
+  defp turns(stream, limit, cut, ran?) do
     alias HalC2.StreamState
 
     attempts = StreamState.get(stream, "run-attempt")
@@ -1887,7 +1897,7 @@ defmodule HalC2.Plugins.Host do
     selected =
       runs
       |> Map.values()
-      |> Enum.filter(&(&1["status"] in @ended and cutoff.(&1)))
+      |> Enum.filter(&(ran?.(&1) and cutoff.(&1)))
       |> Enum.sort_by(& &1["ordinal"])
       |> Enum.take(if(elem(cut, 0) == :after, do: limit, else: -limit))
 

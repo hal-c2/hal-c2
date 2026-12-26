@@ -527,6 +527,188 @@ defmodule HalC2.MemoryForkTest do
     assert waits("fork") =~ "the conversation it was forked from took in outside content"
   end
 
+  # --- a thread rewound since it reached another --------------------------------------------
+
+  test "a fork rewound after it was merged back still counts once the plugin restarted" do
+    # Whichever of the two the plugin hears of first.
+    for first <- ["main", "fork"] do
+      {main, fork} = {first <> "-main", first <> "-fork"}
+      merged_target(main)
+      fork(main, fork, "r1")
+      first(fork, "r2")
+      called(fork, "WebFetch")
+      ended(fork, 2, [call("WebFetch")])
+      merge_back(fork, main)
+      receives(main, 2)
+      ended(main, 2)
+      rewind(fork, 2)
+      restart()
+
+      if first == "fork" do
+        started(fork, "r3", false)
+        # Its own conversation no longer has what the rewind dropped.
+        assert saved?(fork)
+        started(fork, "r4")
+        started(fork, "r5", handed: true)
+        assert saved?(fork)
+      end
+
+      started(main, "r3", false)
+      assert waits(main) =~ "a fork merged back into it took in outside content"
+    end
+  end
+
+  test "a fork deleted after it was merged back still counts once the plugin restarted" do
+    merged_target("main")
+    fork("main", "fork", "r1")
+    ended("fork", 2)
+    merge_back("fork", "main")
+    receives("main", 2)
+    ended("main", 2)
+    delete("fork")
+    restart()
+    started("main", "r3", false)
+    assert waits("main") =~ "the memory plugin cannot judge a fork merged back into it"
+  end
+
+  test "a thread rewound after it delegated still counts once the plugin restarted" do
+    for first <- ["lead", "child"] do
+      {lead, child} = {first <> "-lead", first <> "-child"}
+      thread(lead)
+      thread(child, lead)
+      ended(lead, 1, [call("WebFetch")])
+      ended(child, 1)
+      fork(child, child <> "-fork", "r1")
+      rewind(lead, 1)
+      restart()
+
+      if first == "child", do: started(child, "r2", false)
+      started(lead, "r2", false)
+      assert saved?(lead)
+      if first == "lead", do: started(child, "r2", false)
+
+      assert waits(child) =~ "the thread that delegated it took in outside content"
+      first(child <> "-fork", "f1")
+      assert waits(child <> "-fork") =~ "the conversation it was forked from took in"
+    end
+
+    # A fork of its child is judged by it too while the plugin follows neither.
+    fork("lead-child", "late", "r1")
+    restart()
+    first("late", "f1")
+    assert waits("late") =~ "the conversation it was forked from took in outside content"
+  end
+
+  test "a rewound thread an older version of the plugin judged is judged again at its next turn" do
+    for new? <- [false, true] do
+      {lead, child} = {"lead-#{new?}", "child-#{new?}"}
+      thread(lead)
+      thread(child, lead)
+      ended(lead, 1, [call("WebFetch")])
+      rewind(lead, 1)
+      started(lead, "r2")
+
+      # What the older version kept says nothing of merge-backs or dropped turns.
+      :sys.replace_state(Memory, fn state ->
+        update_in(state.threads[lead], &Map.drop(&1, ~w(merged dropped passed)))
+      end)
+
+      started(lead, "r3", new?)
+      assert saved?(lead)
+      first(child, "c1")
+      assert waits(child) =~ "the thread that delegated it took in outside content"
+    end
+  end
+
+  test "a fork keeps what it copied of a source rewound since" do
+    thread("source")
+    ended("source", 1)
+    ended("source", 2, [call("WebFetch")])
+    fork("source", "fork", "r2")
+    rewind("source", 2)
+    first("fork", "f1")
+    assert waits("fork") =~ "it called WebFetch"
+  end
+
+  test "a fork keeps what was merged back into a source rewound since" do
+    merged_target("main")
+    fork("main", "inner", "r1")
+    ended("inner", 2, [call("WebFetch")])
+    merge_back("inner", "main")
+    ended("main", 2)
+    received("main", "r2")
+    fork("main", "fork", "r2")
+    rewind("main", 2)
+    restart()
+    first("fork", "f1")
+    assert waits("fork") =~ "the conversation it was forked from took in outside content"
+  end
+
+  test "a turn dropped before a fork was taken reaches neither the fork nor what it is merged into" do
+    merged_target("main")
+    ended("main", 2, [call("WebFetch")])
+    rewind("main", 2)
+    ended("main", 3)
+    fork("main", "fork", "r3")
+    fork("fork", "again", "r3")
+    ended("again", 4)
+    merge_back("again", "fork")
+    ended("fork", 4)
+    received("fork", "r4")
+    thread("child", "fork")
+    restart()
+
+    started("fork", "r5", false)
+    assert saved?("fork")
+    started("child", "c1")
+    assert saved?("child")
+    merge_back("fork", "main")
+    receives("main", 4)
+    assert saved?("main")
+  end
+
+  test "a fork waits for events missed of a source first heard calling outside after them" do
+    thread("late")
+    ended("late", 1)
+    dropped = %{"type" => "turn.item", "threadId" => "other", "dropped" => 1, "waiting" => 2}
+    Memory.observe(dropped, %{})
+    called("late", "WebFetch")
+    started("late", "r2", false)
+    fork("late", "late-fork", "r1")
+    first("late-fork", "f1")
+    assert waits("late-fork") =~ "the conversation it was forked from took in outside"
+  end
+
+  test "a fork waits for events missed of a source that had already called outside" do
+    dropped = %{"type" => "turn.item", "threadId" => "other", "dropped" => 1}
+
+    for {name, unsure} <- [{"followed", false}, {"starting", true}] do
+      thread(name)
+      started(name, "r1")
+      ended(name, 1)
+      fork(name, name <> "-before", "r1")
+      started(name, "r2", false)
+      called(name, "WebFetch")
+      # The call is left to the turns a fork copied: this one has none of it.
+      first(name <> "-before", "b1")
+      assert saved?(name <> "-before")
+
+      # A start still waiting behind the dropped events may have been sent before them.
+      Memory.observe(if(unsure, do: Map.put(dropped, "waiting", 1), else: dropped), %{})
+      started(name, "r3", false)
+      fork(name, name <> "-fork", "r1")
+      first(name <> "-fork", "f1")
+      assert waits(name <> "-fork") =~ "the conversation it was forked from took in outside"
+
+      # Its own new conversation does not make what was missed known.
+      started(name, "r4")
+      assert saved?(name)
+      fork(name, name <> "-later", "r1")
+      first(name <> "-later", "l1")
+      assert waits(name <> "-later") =~ "the conversation it was forked from took in outside"
+    end
+  end
+
   # --- threads ---------------------------------------------------------------------------
 
   defp thread(id, delegator \\ nil) do
@@ -629,6 +811,12 @@ defmodule HalC2.MemoryForkTest do
       {"context-transfer", transfer["id"], %{"s" => taken}},
       {"context-handoff", "m-" <> run, %{"s" => handoff}}
     ])
+  end
+
+  # Turn `n` of the thread as a rewind past it leaves it: its items stay in the store.
+  defp rewind(thread, n) do
+    dropped = Map.put(run("r#{n}", n, "rolled_back"), "completedAt", @at)
+    commit(thread, [{"run", "r#{n}", %{"s" => dropped}}])
   end
 
   defp restart do

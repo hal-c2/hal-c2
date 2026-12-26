@@ -121,6 +121,10 @@ reads. Nothing of a turn is kept.
   first. They wait too for a fork the plugin cannot judge: deleted, moved to
   another machine, or running a turn the plugin did not hear start. Merge-backs
   taken while the plugin was off are judged at the thread's next turn.
+- Rewinding a thread takes outside content out of its own conversation, not out of
+  the threads it had reached. So a merged fork and a thread that delegated are
+  judged by the turns they dropped too, which the MC keeps
+  (`Host.history/3`, `dropped: true`). A fork keeps the turns it copied.
 - A tool is judged by its name only. A shell command that downloads a page
   (`curl` in `Bash`) is not seen as outside content, and neither is what a
   file in the repository says.
@@ -132,7 +136,9 @@ reads. Nothing of a turn is kept.
   for review.
 - When the feed drops turn events, every thread the plugin follows is treated as
   having taken in outside content, and so is each conversation that starts while
-  events sent before the drop may still be arriving. The same holds when the feed
+  events sent before the drop may still be arriving. A fork taken later from any of
+  them waits too, though the source had called an outside tool already: what was
+  missed may be from before the call. The same holds when the feed
   process goes away or is replaced: what it would have delivered is unknown.
 - Which thread wrote a fact is known for certain: the MCP server binds each
   tool call to its thread. Its title is kept with the fact, redacted like the

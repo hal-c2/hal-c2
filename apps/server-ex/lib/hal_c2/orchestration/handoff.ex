@@ -96,10 +96,11 @@ defmodule HalC2.Orchestration.Handoff do
   fork that starts from the transcript. A Pi or OpenCode
   fork also names the entry to cut the copy `before` (nil keeps all of it), and a native
   fork the `shape` plugins gave the conversation it continues, when they gave one. A
-  carried session's fork has `carried: true` and the `fallback` context for a new
-  session. The plan's own `fallback` is what `opened/2` needs to hand a run that was to
-  resume `provider_thread` the whole thread when the provider starts a new conversation
-  instead (`fresh_start/2`); it reads the history only then.
+  carried session's fork has `carried: true`, the `fallback` context for a new session
+  and whether that is `handed_history` (`not_carried/1`). The plan's own `fallback` is
+  what `opened/2` needs to hand a run that was to resume `provider_thread` the whole
+  thread when the provider starts a new conversation instead (`fresh_start/2`); it reads
+  the history only then.
 
   A provider thread resumes its conversation unless the history it was last handed may
   not have reached it (`unconfirmedRunId`, cleared by `HalC2.Orchestration.TurnWriter`
@@ -163,8 +164,10 @@ defmodule HalC2.Orchestration.Handoff do
           {history, imported} = whole_thread(state, ordinal, @max_chars)
           fallback = wrap(history, "", moved, imported, restart)
 
-          {Map.put(carried, :fallback, fallback),
-           fork_changes ++ [consumed(state, provider_thread)]}
+          {Map.merge(carried, %{
+             fallback: fallback,
+             handed_history: history not in [nil, ""] or imported != nil
+           }), fork_changes ++ [consumed(state, provider_thread)]}
       end
 
     owed = if native_fork?(fork), do: owed(state, forked, ids, ordinal, clears)
@@ -2924,11 +2927,15 @@ defmodule HalC2.Orchestration.Handoff do
 
   @doc """
   The turn of a carried session (`carried: true`) its provider could not open, as it
-  starts a new conversation handed the fork's `fallback` instead.
+  starts a new conversation handed the fork's `fallback` instead. The fork's
+  `handed_history` says whether that holds any of the thread's history: it may be the note
+  about a move or restart alone. A turn planned before an upgrade of the MC in place does
+  not say, and counts as handed it.
   """
   def not_carried(%{fork: %{carried: true} = fork} = turn) do
     fallback = fork[:fallback]
-    %{turn | fork: nil} |> Map.put(:handed_history, fallback != nil) |> ahead(fallback)
+    handed? = Map.get(fork, :handed_history, fallback != nil)
+    %{turn | fork: nil} |> Map.put(:handed_history, handed?) |> ahead(fallback)
   end
 
   # The new conversation holds only what this run hands it, which may be lost before
