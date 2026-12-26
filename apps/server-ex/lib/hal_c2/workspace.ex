@@ -1014,22 +1014,50 @@ defmodule HalC2.Workspace do
     )
   end
 
-  # What git would ignore; nothing in a project it does not see, which is only asked when
-  # there is something to mark.
+  # What git would ignore of `paths`, the entries of one folder; nothing in a project it
+  # does not see, which is only asked when there is something to mark.
   defp ignored(_root, []), do: MapSet.new()
 
   defp ignored(root, paths) do
-    input = Enum.map_join(paths, "", &(&1 <> <<0>>))
+    ignored = check_ignore(root, "", paths)
 
-    case HalC2.Git.run(root, ~w(-c core.fsmonitor=false check-ignore -z --stdin), input: input) do
+    if ignored != [] and git_sees?(root), do: MapSet.new(ignored), else: MapSet.new()
+  end
+
+  # Asked of the repository in the folder `repo` of `root` (`""` for the project's own). Git
+  # refuses paths in a submodule, whose own rules decide there, so those are asked of the
+  # next repository on the way down to them. It answers for the paths in a plain clone.
+  defp check_ignore(root, repo, [path | _] = paths) do
+    input = Enum.map_join(paths, "", &(within_repo(&1, repo) <> <<0>>))
+    args = ~w(-c core.fsmonitor=false check-ignore -z --stdin)
+
+    case HalC2.Git.run(Path.join(root, repo), args, input: input) do
       {:ok, %{status: 0, out: out}} ->
-        if git_sees?(root),
-          do: out |> String.split(<<0>>, trim: true) |> MapSet.new(),
-          else: MapSet.new()
+        for path <- String.split(out, <<0>>, trim: true),
+            do: if(repo == "", do: path, else: Path.join(repo, path))
 
-      _ ->
-        MapSet.new()
+      {:ok, %{err: err}} ->
+        inner = if err =~ "is in submodule", do: inner_repository(root, repo, path)
+        if inner, do: check_ignore(root, inner, paths), else: []
+
+      {:error, _} ->
+        []
     end
+  end
+
+  defp within_repo(path, ""), do: path
+  defp within_repo(path, repo), do: String.replace_prefix(path, repo <> "/", "")
+
+  # The outermost folder below `repo` and above `path` that is a repository, or nil.
+  defp inner_repository(root, repo, path) do
+    path
+    |> Path.dirname()
+    |> Path.split()
+    |> Enum.scan(&Path.join(&2, &1))
+    |> Enum.find(fn folder ->
+      String.starts_with?(folder, if(repo == "", do: "", else: repo <> "/")) and
+        kind(:file.read_link_info(Path.join([root, folder, ".git"]), [:raw, time: :posix])) != nil
+    end)
   end
 
   # --- content search --------------------------------------------------------------

@@ -246,4 +246,53 @@ composer/prompt-links.feature:A prompt link cannot change how the thread runs*
 composer/prompt-links.feature:A prompt link asks before replacing*
 mobile/settings.feature:The list of settings is made for a finger
 threads/limited-threads.feature:A stopped limited thread's scheduled resume*
+threads/snooze.feature:Snoozing with a preset*
+threads/snooze.feature:On Sunday "next week" and "tomorrow" are the same choice
+threads/snooze.feature:Snoozing until a custom time*
+threads/snooze.feature:A custom snooze time must be in the future and exist*
+threads/snooze.feature:A thread that is waiting on the user cannot be snoozed*
+threads/snooze.feature:A thread with a running agent can be snoozed
+threads/snooze.feature:A snoozed thread wakes early only when it needs the user*
+threads/snooze.feature:Opening a woken thread clears its woke marker
+threads/snooze.feature:A failed snooze is reported
+threads/snooze.feature:Snoozing the open thread moves on to the next thread
+threads/pinning-and-order.feature:Pinning a thread
+threads/pinning-and-order.feature:Unpinning a thread
+threads/pinning-and-order.feature:Unpinning asks first when the user wants confirmation
+threads/pinning-and-order.feature:Undoing a thread change*
+threads/pinning-and-order.feature:Activity does not reorder threads
+threads/pinning-and-order.feature:Pinning and snoozing keep an active thread's position for later
+threads/archive-delete.feature:Archiving and unarchiving from the desktop and phone
+threads/archive-delete.feature:Archiving waits for the agent on the desktop and phone
+threads/archive-delete.feature:Archiving asks first when the user wants confirmation
+threads/archive-delete.feature:Archiving the open thread opens a new thread in its project
+threads/archive-delete.feature:Deleting from the desktop and phone asks when the user wants confirmation
+threads/archive-delete.feature:Deleting the last thread in a worktree offers to remove the worktree
+threads/archive-delete.feature:The worktree is removed without asking when the user chose automatic cleanup
+threads/archive-delete.feature:A worktree that cannot be removed is reported
+threads/archive-delete.feature:Deleting the open thread opens the next thread in the project
+threads/archive-delete.feature:Deleting the open thread opens the latest thread left in its project
+threads/archive-delete.feature:An unarchived thread leaves the archived threads at once
+threads/archive-delete.feature:Archiving waits for delegated work
+threads/titles.feature:Renaming a thread from the desktop and phone
+threads/titles.feature:A thread title cannot be empty
+threads/titles.feature:A rename that the environment rejects keeps the old title
+threads/titles.feature:The title cannot be regenerated twice at once
+threads/titles.feature:The title cannot be regenerated on an environment that needs an update
+threads/menu-and-selection.feature:The thread menu offers its actions in a fixed order
+threads/menu-and-selection.feature:Copying details of a thread confirms what was copied*
+threads/menu-and-selection.feature:Copying a path that is missing explains why
+threads/menu-and-selection.feature:A failed copy is reported
+threads/menu-and-selection.feature:Filtering the list from a thread's project
+threads/unread-and-status.feature:The most urgent state wins
+threads/unread-and-status.feature:A working thread shows how long it has been working
+threads/unread-and-status.feature:Marking a thread unread from its menu
+threads/sidebar-list.feature:Settled threads are listed by when they settled
+threads/sidebar-list.feature:A settled thread's age counts from when it settled
+threads/sidebar-list.feature:Threads started by other agents are not listed
+threads/sidebar-list.feature:The list catches up after a reconnect
+threads/sidebar-list.feature:The list starts over when its MC restarted
+threads/sidebar-list.feature:Threads on an offline environment are still listed
+threads/sidebar-list.feature:A thread row's time keeps clear of a long title at large text
+threads/sidebar-list.feature:A thread's status has a spoken name
 source-control/repository-discovery-clone-publish.feature:A clone given an earlier clone's project opens that project

@@ -435,8 +435,9 @@ Feature: Generated titles, branch names and source control text
     And the PDF is not sent
 
   # Legacy: apps/server/src/textGeneration/OpenCodeTextGeneration.ts (warm server, idle TTL), OpenCodeTextGeneration.test.ts
-  # Blocked on hal-c2#1299: this assumes OpenCode's HTTP/SDK server; the MC drives OpenCode over ACP, one process per thread.
-  @backlog @mc @priority-low
+  # Dropped: the MC drives OpenCode over ACP on stdio, each thread in a process of its own; a status
+  # check or a title starts one of its own, so no server is shared or kept warm (#1299).
+  @dropped @mc @priority-low
   Scenario: OpenCode's server is kept warm between requests and closed when idle
     Given OpenCode writes text on a server the MC started
     When two commit messages are generated one after the other
@@ -446,8 +447,9 @@ Feature: Generated titles, branch names and source control text
     And the next request starts a new one
 
   # Legacy: apps/server/src/textGeneration/OpenCodeTextGeneration.ts (configured server URL, auth), OpenCodeTextGeneration.test.ts
-  # Blocked on hal-c2#1299: this assumes OpenCode's HTTP/SDK server; the MC drives OpenCode over ACP, one process per thread.
-  @backlog @mc @priority-low
+  # Dropped: the MC drives OpenCode over ACP on stdio, each thread in a process of its own, so it
+  # writes no text on a server elsewhere (#1299).
+  @dropped @mc @priority-low
   Scenario: A configured OpenCode server is used as is and never closed by the MC
     Given OpenCode is set up with the URL of a server the user runs
     When commit messages are generated
@@ -457,8 +459,9 @@ Feature: Generated titles, branch names and source control text
     And the password saved in the OpenCode settings is
 
   # Legacy: apps/server/src/textGeneration/OpenCodeTextGeneration.ts (connection check before the session), OpenCodeTextGeneration.test.ts
-  # Blocked on hal-c2#1299: this assumes OpenCode's HTTP/SDK server; the MC drives OpenCode over ACP, one process per thread.
-  @backlog @mc @priority-low
+  # Dropped: the MC drives OpenCode over ACP on stdio, each thread in a process of its own, so it
+  # writes no text on a server elsewhere (#1299).
+  @dropped @mc @priority-low
   Scenario: An OpenCode server that is too old is refused before a session is created
     Given a configured OpenCode server older than the supported version
     When a commit message is generated
@@ -521,8 +524,9 @@ Feature: Generated titles, branch names and source control text
       | server                     | files                                         |
       | a server HAL-C2 manages    | only the stored PNG is attached as a file     |
 
-    # Blocked on hal-c2#1299: this assumes OpenCode's HTTP/SDK server; the MC drives OpenCode over ACP, one process per thread.
-    @backlog
+    # Dropped: the MC drives OpenCode over ACP on stdio, each request in a process of its own, so it
+    # writes no text on a server elsewhere (#1299).
+    @dropped
     Examples:
       | server                     | files                                         |
       | an external server         | no image is attached as a file                |

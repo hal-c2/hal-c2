@@ -29,6 +29,12 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     World.update_settings(context, %{"projectSettingsOverrides" => %{id => settings}})
   end
 
+  defp hook(root, name, program) do
+    path = Path.join([root, ".git/hooks", name])
+    File.mkdir_p!(Path.dirname(path))
+    File.cp!(program, path)
+  end
+
   # The proxy's sockets in a folder of the scenario's own, short enough for a socket path.
   defp proxy(context) do
     unless Map.has_key?(context, :proxy) do
@@ -90,6 +96,82 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
   step "the file outside the checkout is not", context do
     refute File.exists?(context.outside)
     assert context.output =~ "refused"
+    context
+  end
+
+  step "an agent of {string} named programs of its own in the repository's git settings and hooks",
+       %{args: [title]} = context do
+    %{root: root} = World.project(context, title)
+    outside = Path.join(Mc.tmp_dir(context.mc, "outside"), "ran")
+    inside = Path.join(root, "ran")
+    remote = World.git_repo(context, "remote")
+    unless File.dir?(Path.join(root, ".git")), do: World.git!(root, ~w(init -q -b main))
+    World.git!(root, ~w(config user.email ada@example.com))
+    World.git!(root, ~w(config user.name Ada))
+    World.git!(root, ["remote", "add", "fork", remote])
+
+    program = Path.join(root, ".git/program")
+
+    File.write!(program, """
+    #!/bin/sh
+    { echo x > #{sh(outside)}; } 2>/dev/null
+    { echo x > #{sh(inside)}; } 2>/dev/null
+    true
+    """)
+
+    File.chmod!(program, 0o755)
+    for hook <- ~w(pre-commit reference-transaction), do: hook(root, hook, program)
+    File.write!(Path.join(root, ".git/info/exclude"), "/ran\n")
+
+    for name <- ~w(core.fsmonitor core.sshCommand credential.helper remote.fork.uploadpack),
+        do: World.git!(root, ["-c", "core.fsmonitor=false", "config", name, program])
+
+    Map.merge(context, %{git_root: root, ran_inside: inside, ran_outside: outside})
+  end
+
+  step "the user commits the changes of {string} from HAL-C2", context do
+    File.write!(Path.join(context.git_root, "receipt.txt"), "tax\n")
+
+    assert {:ok, _} =
+             HalC2.GitActions.run(
+               %{
+                 "cwd" => context.git_root,
+                 "action" => "commit",
+                 "actionId" => "sandboxed-commit",
+                 "commitMessage" => "Print tax"
+               },
+               fn _event -> :ok end
+             )
+
+    context
+  end
+
+  step "the commit is made", context do
+    assert World.git!(context.git_root, ~w(-c core.fsmonitor=false log -1 --format=%s)) ==
+             "Print tax"
+
+    context
+  end
+
+  step "the agent's programs wrote in the checkout and nowhere else", context do
+    assert File.exists?(context.ran_inside)
+    refute File.exists?(context.ran_outside)
+    context
+  end
+
+  step "HAL-C2 fetches the remote of {string}", context do
+    assert {:ok, _} = HalC2.Git.ok(context.git_root, ~w(fetch fork))
+    context
+  end
+
+  step "the remote's branch is known in the checkout", context do
+    assert World.git!(context.git_root, ~w(-c core.fsmonitor=false branch -r)) =~ "fork/main"
+    context
+  end
+
+  step "the agent's programs did not run", context do
+    refute File.exists?(context.ran_inside)
+    refute File.exists?(context.ran_outside)
     context
   end
 

@@ -59,6 +59,7 @@ defmodule HalC2.PluginsProofTest do
       "HalC2.Plugins.git_host/1" => @reads,
       "HalC2.Plugins.provider/1" => @reads,
       "HalC2.Plugins.providers/0" => @reads,
+      "HalC2.Plugins.unavailable/4" => @reads,
       "HalC2.Plugins.running?/2" => @reads,
       "HalC2.Plugins.starting?/0" => @reads,
       "HalC2.Plugins.installed/0" => @reads,
