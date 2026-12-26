@@ -157,6 +157,90 @@ defmodule HalC2.ClaudeSkillsTest do
     end
   end
 
+  describe "plugins synced from claude.ai" do
+    @describetag :tmp_dir
+
+    @org "11111111-1111-4111-8111-111111111111"
+    @account "22222222-2222-4222-8222-222222222222"
+
+    setup %{tmp_dir: dir} do
+      for {name, value} <- [{"CLAUDE_CONFIG_DIR", dir}, {"CLAUDE_CODE_OAUTH_TOKEN", nil}] do
+        previous = System.get_env(name)
+        if value, do: System.put_env(name, value), else: System.delete_env(name)
+
+        on_exit(fn ->
+          if previous, do: System.put_env(name, previous), else: System.delete_env(name)
+        end)
+      end
+
+      synced = Path.join(dir, "plugins/synced")
+      bucket = Path.join(synced, "#{@org}_#{@account}")
+
+      json(Path.join(dir, ".claude.json"), %{
+        "oauthAccount" => %{"organizationUuid" => @org, "accountUuid" => @account}
+      })
+
+      for folder <- ~w(notes~g2 local off again .hidden),
+          do: synced_skill(bucket, folder, "a")
+
+      json(Path.join(bucket, "local/.claude-plugin/plugin.json"), %{"name" => "Acme"})
+      json(Path.join(bucket, "again/.claude-plugin/plugin.json"), %{"name" => "Notes"})
+
+      json(Path.join(bucket, "manifest.json"), %{
+        "plugins" => [
+          %{"name" => "notes", "generation" => 2},
+          %{"name" => "local"},
+          %{"name" => "off"},
+          %{"name" => "again"},
+          %{"name" => ".hidden"}
+        ]
+      })
+
+      File.write!(Path.join(synced, ".bucket-#{@org}_#{@account}"), "")
+
+      json(Path.join(dir, "plugins/installed_plugins.json"), %{
+        "plugins" => %{"acme@market" => [%{"installPath" => Path.join(dir, "none")}]}
+      })
+
+      enabled = %{"acme@market" => true, "off@synced" => false}
+      json(Path.join(dir, "settings.json"), %{"enabledPlugins" => enabled})
+      {:ok, enabled: enabled}
+    end
+
+    defp json(path, value) do
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, JSON.encode!(value))
+    end
+
+    defp synced_skill(bucket, folder, name) do
+      path = Path.join([bucket, folder, "skills", name, "SKILL.md"])
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, "Do it.\n")
+    end
+
+    defp offered(dir), do: Enum.map(Skills.discover("claudeAgent", nil, dir), & &1["name"])
+
+    # `local` is named like an installed plugin, `off` is switched off, `again` repeats
+    # `notes` and `.hidden` is no plugin's folder.
+    test "one plugin per name is offered, from its current generation", %{tmp_dir: dir} do
+      assert offered(dir) == ["notes:a"]
+    end
+
+    test "none without the account's folder marked in use", %{tmp_dir: dir} do
+      File.rm!(Path.join(dir, "plugins/synced/.bucket-#{@org}_#{@account}"))
+      assert offered(dir) == []
+    end
+
+    test "none once syncing is turned off", %{tmp_dir: dir, enabled: enabled} do
+      json(Path.join(dir, "settings.json"), %{
+        "enabledPlugins" => enabled,
+        "syncClaudeAiPlugins" => false
+      })
+
+      assert offered(dir) == []
+    end
+  end
+
   describe "bypass_permissions/2" do
     @describetag :tmp_dir
 

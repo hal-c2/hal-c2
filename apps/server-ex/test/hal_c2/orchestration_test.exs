@@ -55,7 +55,10 @@ defmodule HalC2.OrchestrationTest do
         "threadId" => thread_id,
         "projectId" => "project-1",
         "title" => "Try codex",
-        "modelSelection" => %{"instanceId" => instance, "model" => "gpt-5.4"},
+        "modelSelection" => %{
+          "instanceId" => instance,
+          "model" => if(instance == "opencode", do: "fake/one", else: "gpt-5.4")
+        },
         "runtimeMode" => mode,
         "interactionMode" => interaction,
         "workspaceStrategy" => %{"type" => "root"},

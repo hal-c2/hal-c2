@@ -29,11 +29,13 @@
 #                      HAL-C2's instructions, else the whole prompt), never the
 #                      instructions themselves
 #   sessionId          session/new's sessionId (default: a fake one)
+#   sessionNothing     session/new answers with nothing (a null result)
 #   deleteError        session/delete fails with this error object (it is answered at all
 #                      only when `capabilities` offers it)
 #   hangMethods        methods the agent never answers (it reads on regardless)
 #   die                methods the agent dies on: it writes dieStderr to its error
-#                      output and exits with dieExitCode (default 1)
+#                      output and exits with dieExitCode (default 1); with dieTimes: N
+#                      only the first N times (across processes); logs {"died": time}
 #   initError          initialize fails with this error object
 #   waitForFileOn      {method: file name}: that method is answered only once
 #                      the file appears in FAKE_DIR
@@ -62,12 +64,16 @@
 # about, `asks`, how many asks of the kind the subagent makes at once, and `missed`, asked
 # just after the event streams ended, say how OpenCode 1 asks), {"waitCancel": true[, "after": [sessionUpdate]]}
 # (the updates are sent once the cancel came, before the prompt ends), {"exit": code},
-# {"error": {code, message}} (ends the prompt with it), {"stop": reason},
+# {"error": {code, message}} (ends the prompt with it), {"stop": reason[, "usage": the
+# tokens the prompt's reply reports][, "then": [raw messages sent right behind the reply]]},
 # {"send": message} (a raw message, such as OpenCode's `opencode/session/child_update`),
 # {"echoOptions": true} (says "model: <model> at <effort>", the session's current values),
 # {"reportOptions": true} (a `config_option_update` with the session's current options),
-# {"hang": true} (never answers the prompt, even to a cancel),
+# {"hang": true[, "after": [sessionUpdate]]} (never answers the prompt, even to a cancel; the
+# updates are sent once that came),
 # {"waitFile": name} (waits until that file appears in FAKE_DIR),
+# {"helpers": name} (starts two programs that outlive a stop, one in the agent's process
+# group and one in a session of its own, and writes their pids to that file in FAKE_DIR),
 # {"writeFile": name} (leaves a file in the working folder), {"writeDir": name}
 # (leaves an empty folder there), {"writeSession": true}
 # (records a conversation for the working folder in $GEMINI_HOME, as Antigravity keeps one),
@@ -85,7 +91,7 @@
 # {"reply": {session, permission, reply, message}}. `asksFail` ({endpoint: status, or a list
 # with one status a request, from the start of the program and again of each turn}) fails
 # requests to it.
-import json, os, queue, sys, threading
+import json, os, queue, subprocess, sys, threading, time
 
 sys.dont_write_bytecode = True  # its own modules leave no __pycache__ in the tree
 import fake_death  # dies mid-turn when a step asks it to
@@ -121,13 +127,12 @@ def update(sid, u):
     send({"method": "session/update", "params": {"sessionId": sid, "update": u}})
 
 
-log({"start": {"argv": sys.argv, "cwd": os.getcwd(), "pid": os.getpid(),
+log({"start": {"argv": sys.argv, "cwd": os.getcwd(), "pid": os.getpid(), "at": time.time(),
                "env": {k: v for k, v in os.environ.items()
                        if k.startswith(ENV_PREFIXES) or k.upper().startswith("CHROME_") or k in (
                            "TMPDIR", "npm_config_allow_scripts")}}})
 
 if len(sys.argv) > 1 and sys.argv[1] == "--version":
-    import time
     cfg = config()
     if cfg.get("versionHang"):
         time.sleep(3600)
@@ -247,7 +252,6 @@ def request(method, params):
 
 def wait_file(name):
     """Polls until `name` appears in FAKE_DIR: how a step releases a held turn."""
-    import time
     while not os.path.exists(os.path.join(DIR, name)):
         time.sleep(0.005)
 
@@ -373,10 +377,20 @@ def run_turn(mid, sid, text):
             send({"id": mid, "result": {"stopReason": "cancelled"}})
             return
         elif "hang" in step:
+            if "after" in step:
+                wait_for(lambda m: m.get("method") == "session/cancel")
+                for u in step["after"]:
+                    update(sid, u)
             while True:
                 read()
         elif "waitFile" in step:
             wait_file(step["waitFile"])
+        elif "helpers" in step:
+            pids = [subprocess.Popen(["sleep", "600"], stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     start_new_session=own).pid for own in (False, True)]
+            with open(os.path.join(DIR, step["helpers"]), "w") as f:
+                f.write(" ".join(map(str, pids)))
         elif "writeFile" in step:
             # Leaves a file in the session's working folder.
             path = os.path.join(os.getcwd(), step["writeFile"])
@@ -418,7 +432,10 @@ def run_turn(mid, sid, text):
         elif "kimiWire" in step:
             kimi_wire(sid, step["kimiWire"])
         elif "stop" in step:
-            send({"id": mid, "result": {"stopReason": step["stop"]}})
+            send({"id": mid, "result": {"stopReason": step["stop"], **(
+                {"usage": step["usage"]} if "usage" in step else {})}})
+            for msg in step.get("then", []):
+                send(dict(msg))
             return
     if not answered:
         send({"id": mid, "result": {"stopReason": "cancelled" if cancelled else "end_turn"}})
@@ -443,6 +460,19 @@ def keep_folder(sid, cwd):
         json.dump(known, f)
 
 
+def dies(cfg):
+    """Whether `die` still holds: always, or the first `dieTimes` times."""
+    if cfg.get("dieTimes") is None:
+        return True
+    marker = os.path.join(DIR, "deaths")
+    seen = os.path.getsize(marker) if os.path.exists(marker) else 0
+    if seen >= cfg["dieTimes"]:
+        return False
+    with open(marker, "a") as f:
+        f.write(".")
+    return True
+
+
 sessions = 0
 chosen = {}  # configId -> value this process's session/set_config_option set
 kept = {}  # model -> {configId: value} its own options were left at (keepModelOptions)
@@ -465,7 +495,8 @@ while True:
     msg = read()
     method, params, mid = msg.get("method"), msg.get("params") or {}, msg.get("id")
     cfg = config()
-    if method in (cfg.get("die") or []):
+    if method in (cfg.get("die") or []) and dies(cfg):
+        log({"died": time.time()})
         sys.stderr.write(cfg.get("dieStderr", ""))
         sys.stderr.flush()
         sys.stdout.flush()
@@ -482,7 +513,6 @@ while True:
             continue
     delay = (cfg.get("delaysMs") or {}).get(method)
     if delay:
-        import time
         time.sleep(delay / 1000.0)
     if method == "initialize" and cfg.get("failInitializeTimes"):
         marker = os.path.join(DIR, "init-failures")
@@ -518,6 +548,8 @@ while True:
         send({"id": mid, "error": cfg["resumeError"]})
     elif method == "session/new" and cfg.get("sessionError"):
         send({"id": mid, "error": cfg["sessionError"]})
+    elif method == "session/new" and cfg.get("sessionNothing"):
+        send({"id": mid, "result": None})
     elif method == "session/new" and cfg.get("sessionErrorOnce"):
         error = cfg.pop("sessionErrorOnce")
         with open(CONFIG, "w") as f:
