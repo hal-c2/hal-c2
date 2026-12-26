@@ -27,7 +27,8 @@ fn shows(world: &World) -> String {
     show(&Value::Array(toasts(world)))
 }
 
-fn wait_for_toast(world: &mut World, title: &str) -> Outcome<Value> {
+/// The toast titled `title`, once it shows.
+pub fn wait_for_toast(world: &mut World, title: &str) -> Outcome<Value> {
     let wanted = title.to_owned();
     world.wait_for_with(
         |w| toast_titled(w, &wanted).is_some(),

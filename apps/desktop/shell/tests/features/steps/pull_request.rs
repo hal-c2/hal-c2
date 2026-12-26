@@ -26,9 +26,11 @@ use ljos::prelude::ObjectId;
 use serde_json::{Value, json};
 
 use super::stream::{FakeStreams, PROJECT, THREAD, add_item, look, settle_run, start_run};
-use crate::brick::{Brick, shown};
+use super::toast::wait_for_toast;
+use crate::brick::{Brick, Shown, shown};
 use crate::fake_mc::{FakeMc, Rpc};
 use crate::harness::{Failure, Outcome, Q, Steps, at, show, text};
+use crate::surface;
 use crate::world::World;
 use crate::{expect, fail};
 
@@ -397,10 +399,51 @@ struct FakeReview {
     long_link: String,
     /// Where the pull request lives, when not on GitHub.
     url: Option<String>,
+    /// How often its author pushed since the scenario began, and the files
+    /// those pushes changed.
+    pushes: usize,
+    changed: BTreeSet<String>,
+    /// The head the last answers named: the detail's, and the code's.
+    detail_at: String,
+    code_at: String,
+    /// The two files it changes, when not `src/cart.ts` and `src/tax.ts`.
+    files: Option<[String; 2]>,
+    /// The reviews the host takes, when not all three.
+    verdicts: Option<Vec<&'static str>>,
+    refuse_reviews: bool,
+    /// Every `pullRequests.submitReview` input the host took.
+    reviews: Vec<Value>,
+    /// GitHub stores the marks of these alone and fails the request.
+    stores_only: Option<BTreeSet<String>>,
+}
+
+impl FakeReview {
+    /// The commit the host has now.
+    fn head(&self) -> String {
+        head_after(self.pushes)
+    }
+
+    /// A call naming the commit `at` was made before the last push.
+    fn is_behind(&self, at: &Value) -> bool {
+        at.as_str().is_some_and(|at| at != self.head())
+    }
+}
+
+/// The head of the pull request after its author's `pushes`th push.
+fn head_after(pushes: usize) -> String {
+    format!("{:040x}", 0xa0 + pushes)
+}
+
+/// The MC's refusal of what named an older commit (seen_commit.ex).
+fn new_commits(what: &str) -> String {
+    format!("There are new commits since you read this, so {what}. Refresh it before trying again.")
 }
 
 const LIMITED: &str =
     "github.com's API rate limit was reached; calls are paused until it resets at 10:00:45 UTC.";
+
+const REVIEW_REFUSED: &str = "GitHub did not accept the review.";
+const MARKS_REFUSED: &str = "GitHub could not save every viewed mark.";
 
 const CART_PATCH: &str = "diff --git a/src/cart.ts b/src/cart.ts\n--- a/src/cart.ts\n+++ b/src/cart.ts\n@@ -1,2 +1,2 @@\n const total = 0;\n-const tax = 1;\n+const tax = 2;\n";
 const TAX_PATCH: &str = "diff --git a/src/tax.ts b/src/tax.ts\n--- a/src/tax.ts\n+++ b/src/tax.ts\n@@ -1 +1,2 @@\n export const rate = 0.2;\n+export const reduced = 0.1;\n";
@@ -412,6 +455,38 @@ fn actor(login: &str) -> Value {
 fn remark(id: String, kind: &str, body: &Value, at: &str, state: Value) -> Value {
     json!({"id": id, "kind": kind, "author": actor("me"), "body": body,
            "createdAt": at, "reviewState": state})
+}
+
+/// Marks the files `rpc` names on GitHub, as the MC does: one whose file a
+/// push since the commit it names has changed is refused, the rest are marked.
+fn set_files_viewed(mc: &mut FakeMc, rpc: &Rpc) {
+    let fake = mc.part::<FakeReview>();
+    if fake.refuse_viewed {
+        return mc.refuse(rpc, "GitHub did not accept the viewed mark.");
+    }
+    let behind = fake.is_behind(&rpc.payload["expectedHeadSha"]);
+    let mut left = Vec::new();
+    for file in rpc.payload["files"].as_array().cloned().unwrap_or_default() {
+        let path = text(&file["path"]);
+        if file["viewed"].as_bool() != Some(true) {
+            fake.viewed.remove(&path);
+        } else if behind && fake.changed.contains(&path) {
+            left.push(path);
+        } else if fake.stores_only.as_ref().is_none_or(|s| s.contains(&path)) {
+            fake.viewed.insert(path);
+        }
+    }
+    if fake.stores_only.is_some() {
+        mc.refuse(rpc, MARKS_REFUSED);
+    } else if left.is_empty() {
+        mc.reply(rpc, Value::Null);
+    } else {
+        mc.refuse(rpc, &not_marked(&left.join(", ")));
+    }
+}
+
+fn not_marked(path: &str) -> String {
+    new_commits(&format!("{path} was not marked viewed"))
 }
 
 /// Answers the review's reads and changes the way the MC does.
@@ -434,6 +509,12 @@ fn serve_review(mc: &mut FakeMc) {
             .url
             .clone()
             .unwrap_or_else(|| "https://github.com/acme/shop/pull/42".into());
+        let head = fake.head();
+        fake.detail_at.clone_from(&head);
+        let verdicts = fake
+            .verdicts
+            .clone()
+            .unwrap_or_else(|| vec!["approve", "request-changes", "comment"]);
         mc.reply(
             rpc,
             json!({
@@ -447,12 +528,14 @@ fn serve_review(mc: &mut FakeMc) {
                 "isDraft": false,
                 // GitHub merges three ways; the repository allows them all.
                 "capabilities": {"actions": ["merge", "close"],
-                                 "mergeMethods": ["merge", "squash", "rebase"]},
+                                 "mergeMethods": ["merge", "squash", "rebase"],
+                                 "review": {"verdicts": verdicts}},
                 "mergeCapabilities": {"merge": true, "squash": true, "rebase": true},
                 // A stack is its author's to merge and rebase.
                 "viewerPermissions": {"actions": actions, "stackRebase": true},
                 "mergeability": "mergeable",
                 "headBranch": "feature/tax",
+                "headSha": head,
                 "baseBranch": "main",
                 "behindBy": 2,
                 "reviewers": [actor("ada")],
@@ -485,21 +568,13 @@ fn serve_review(mc: &mut FakeMc) {
         Ok(())
     });
     mc.on_rpc("pullRequests.setFilesViewed", |mc, rpc| {
-        let fake = mc.part::<FakeReview>();
-        fake.sent.push(rpc.method.clone());
-        if fake.refuse_viewed {
-            mc.refuse(rpc, "GitHub did not accept the viewed mark.");
-            return Ok(());
+        mc.part::<FakeReview>().sent.push(rpc.method.clone());
+        if mc.holding(&rpc.method) {
+            let rpc = rpc.clone();
+            mc.defer(move |mc| set_files_viewed(mc, &rpc));
+        } else {
+            set_files_viewed(mc, rpc);
         }
-        for file in rpc.payload["files"].as_array().cloned().unwrap_or_default() {
-            let path = text(&file["path"]);
-            if file["viewed"].as_bool() == Some(true) {
-                fake.viewed.insert(path);
-            } else {
-                fake.viewed.remove(&path);
-            }
-        }
-        mc.reply(rpc, Value::Null);
         Ok(())
     });
     mc.on_rpc("pullRequests.comment", |mc, rpc| {
@@ -519,6 +594,11 @@ fn serve_review(mc: &mut FakeMc) {
     mc.on_rpc("pullRequests.submitReview", |mc, rpc| {
         let fake = mc.part::<FakeReview>();
         fake.sent.push(rpc.method.clone());
+        if fake.refuse_reviews {
+            mc.refuse(rpc, REVIEW_REFUSED);
+            return Ok(());
+        }
+        fake.reviews.push(rpc.payload.clone());
         let state = match text(&rpc.payload["verdict"]).as_str() {
             "approve" => "APPROVED",
             "request-changes" => "CHANGES_REQUESTED",
@@ -578,6 +658,10 @@ fn serve_review(mc: &mut FakeMc) {
             );
             return Ok(());
         }
+        if fake.is_behind(&rpc.payload["expectedHeadSha"]) {
+            mc.refuse(rpc, &new_commits("it was not merged"));
+            return Ok(());
+        }
         if rpc.payload["action"] == "merge" {
             fake.state = Some("merged".into());
         }
@@ -604,11 +688,21 @@ fn serve_review(mc: &mut FakeMc) {
             );
             return Ok(());
         }
-        mc.part::<FakeReview>().slices += 1;
+        let fake = mc.part::<FakeReview>();
+        fake.slices += 1;
         let first = body.get("cursor").is_none();
+        if !first {
+            fake.code_at = fake.head();
+        }
+        let mut patch = if first { CART_PATCH } else { TAX_PATCH }.to_owned();
+        if let Some([cart, tax]) = &fake.files {
+            patch = patch
+                .replace("src/cart.ts", cart)
+                .replace("src/tax.ts", tax);
+        }
         respond.send(
             200,
-            &json!({"patch": if first { CART_PATCH } else { TAX_PATCH },
+            &json!({"patch": patch,
                     "truncated": false,
                     "nextCursor": if first { json!("2") } else { Value::Null }}),
         );
@@ -729,6 +823,103 @@ fn show_review(world: &mut World, width: f64, height: f64) -> Outcome<Brick> {
         height,
     )?;
     shown(world)
+}
+
+/// The review as the surface's user has it on screen: in the phone's thread,
+/// or the panel's brick over the open review.
+fn on_screen(world: &mut World) -> Outcome<Brick> {
+    if let Some(brick) = world.part::<Shown>().0 {
+        return Ok(brick);
+    }
+    match surface::review_panel(world)? {
+        Some(brick) => {
+            world.part::<Shown>().0 = Some(brick);
+            Ok(brick)
+        }
+        None => show_review(world, 700.0, 800.0),
+    }
+}
+
+/// Presses the button `name` of the review on screen, once it can be.
+fn press(world: &mut World, name: &str) -> Outcome {
+    let brick = on_screen(world)?;
+    let ready = move |w: &World, name: &str| {
+        brick
+            .find_visible(w, name)
+            .ok()
+            .flatten()
+            .filter(|&b| brick.flag(w, b, "enabled"))
+    };
+    world.wait_for_with(
+        |w| ready(w, name).is_some(),
+        |w| format!("{name} to be pressable; {}", describe_review(w)),
+    )?;
+    let Some(button) = ready(world, name) else {
+        fail!("{name} went away");
+    };
+    let (x, y) = brick.at(world, button, 0.5, 0.5)?;
+    world.click_at(x, y)?;
+    world.sync()
+}
+
+/// Ticks `path`'s viewed box in the code on screen.
+fn tick(world: &mut World, path: &str) -> Outcome {
+    let brick = on_screen(world)?;
+    let header = format!("diffFile-{path}");
+    let tick = move |w: &World, header: &str| {
+        let row = brick.find_visible(w, header).ok().flatten()?;
+        brick.visible_in(w, row, "diffViewed").ok().flatten()
+    };
+    world.wait_for_with(
+        |w| tick(w, &header).is_some(),
+        |w| format!("{header} to be drawn; {}", describe_review(w)),
+    )?;
+    let Some(tick) = tick(world, &header) else {
+        fail!("{header} went away");
+    };
+    let (x, y) = brick.at(world, tick, 0.5, 0.5)?;
+    world.click_at(x, y)?;
+    // The file collapses under the next one.
+    world.advance(300)
+}
+
+/// Opens the kinds of review the page offers, once its menu has settled.
+fn open_verdicts(world: &mut World) -> Outcome<Brick> {
+    press(world, "reviewSubmit")?;
+    let brick = on_screen(world)?;
+    world.wait_for("the review's menu to open", move |w| {
+        brick
+            .find_visible(w, "reviewVerdict-comment")
+            .is_ok_and(|row| row.is_some())
+    })?;
+    world.advance(300)?;
+    Ok(brick)
+}
+
+/// What is written in the review's box.
+fn reply_text(world: &World, brick: Brick) -> String {
+    brick
+        .find(world, "reviewReply")
+        .ok()
+        .flatten()
+        .map(|reply| brick.text_of(world, reply, "text"))
+        .unwrap_or_default()
+}
+
+/// The detail and the code on screen are of the commit the host has now.
+fn wait_until_read_again(world: &mut World) -> Outcome {
+    world.wait_for_with(
+        |w| {
+            w.mc.peek::<FakeReview>()
+                .is_some_and(|f| f.detail_at == f.head() && f.code_at == f.head())
+                && read_review(w, |r| {
+                    r.status() == "ready" && r.code_status() == "ready" && !r.busy()
+                })
+                .unwrap_or(false)
+        },
+        describe_review,
+    )?;
+    world.sync()
 }
 
 /// The stack in the pull request's review, and its actions, which ask first.
@@ -1012,6 +1203,7 @@ fn start_in_worktree(world: &mut World, number: &str) -> Outcome {
 pub fn register(steps: &mut Steps) {
     steps.extension(extension);
     register_links(steps);
+    register_commits(steps);
 
     steps.step(
         &format!("a connected environment with the GitHub project {Q}"),
@@ -3016,6 +3208,318 @@ pub fn register(steps: &mut Steps) {
             )
         },
     );
+}
+
+/// What is done with a pull request is done with the commit its user read
+/// (seen_commit.ex): merging it, marking its files viewed, reviewing it.
+fn register_commits(steps: &mut Steps) {
+    steps.step(
+        "the user read an open pull request on (GitHub|Forgejo|Azure DevOps)",
+        |world, c, _| {
+            let (host, url) = match c[0].as_str() {
+                "GitHub" => ("github.com", "https://github.com/acme/shop/pull/42"),
+                "Forgejo" => ("codeberg.org", "https://codeberg.org/acme/shop/pulls/42"),
+                _ => (
+                    "dev.azure.com",
+                    "https://dev.azure.com/acme/shop/_git/shop/pullrequest/42",
+                ),
+            };
+            let mut link = link_of("acme/shop", 42, "manual", LINKED_AT);
+            link["host"] = json!(host);
+            link["url"] = json!(url);
+            world.mc.part::<FakeReview>().url = Some(url.into());
+            set_links(world, vec![link])?;
+            wait_for_row(world, 42, true)?;
+            open_review(world, 42)?;
+            on_screen(world)?;
+            Ok(())
+        },
+    );
+    steps.step(
+        "the user read the diff of an open pull request on GitHub",
+        |world, _, _| {
+            open_review(world, 42)?;
+            press(world, "reviewSection-code")
+        },
+    );
+    steps.step("its author has pushed a commit since", |world, _, _| {
+        world.mc.part::<FakeReview>().pushes += 1;
+        Ok(())
+    });
+    steps.step(
+        &format!("its author has pushed a change to {Q} since, and none to {Q}"),
+        |world, c, _| {
+            let fake = world.mc.part::<FakeReview>();
+            fake.pushes += 1;
+            fake.changed.insert(c[0].clone());
+            Ok(())
+        },
+    );
+
+    // Merging.
+    steps.step(
+        "the user merges the pull request they read",
+        |world, _, _| press(world, "reviewMerge"),
+    );
+    steps.step("no commit of it is merged", |world, _, _| {
+        world.wait_for_with(
+            |w| {
+                w.mc.peek::<FakeReview>()
+                    .is_some_and(|f| !f.actions.is_empty())
+            },
+            describe_review,
+        )?;
+        let done = actions(world);
+        let state = world.mc.part::<FakeReview>().state.clone();
+        expect!(
+            done.len() == 1
+                && done[0]["action"] == "merge"
+                && done[0]["expectedHeadSha"] == head_after(0)
+                && state.is_none(),
+            "the host was asked {}, and has it {}",
+            show(&Value::Array(done)),
+            state.unwrap_or_else(|| "open".into())
+        );
+        Ok(())
+    });
+    steps.step(
+        "the user is told there are new commits since they read it, so it was not merged",
+        |world, _, _| {
+            let toast = wait_for_toast(world, "Could not merge the pull request")?;
+            expect!(
+                toast["type"] == "error"
+                    && toast["description"] == new_commits("it was not merged"),
+                "the toast is {}",
+                show(&toast)
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        "merging it after reading it again merges it with the new commit",
+        |world, _, _| {
+            // The refusal had it read again: nothing is left for the user to press.
+            wait_until_read_again(world)?;
+            press(world, "reviewMerge")?;
+            world.wait_for_with(
+                |w| {
+                    read_review(w, |r| r.detail()["stateLabel"] == "Merged" && !r.busy())
+                        .unwrap_or(false)
+                },
+                describe_review,
+            )?;
+            let done = actions(world);
+            expect!(
+                done.len() == 2 && done[1]["expectedHeadSha"] == head_after(1),
+                "the host was asked {}",
+                show(&Value::Array(done))
+            );
+            Ok(())
+        },
+    );
+
+    // Marking files viewed. Both are ticked before the host answers either.
+    steps.step(
+        &format!("the user marks {Q} and {Q} viewed in the diff they read"),
+        |world, c, _| {
+            world.mc.hold("pullRequests.setFilesViewed");
+            tick(world, &c[0])?;
+            tick(world, &c[1])?;
+            world.sync()?;
+            world.mc.answer_held();
+            world.sync()
+        },
+    );
+    steps.step(
+        &format!("{Q} reads as viewed on GitHub and {Q} does not"),
+        |world, c, _| {
+            wait_until_read_again(world)?;
+            let marked = asked(world, "pullRequests.setFilesViewed");
+            let viewed = world.mc.part::<FakeReview>().viewed.clone();
+            expect!(
+                viewed == BTreeSet::from([c[0].clone()])
+                    && marked.len() == 2
+                    && marked.iter().all(|m| m["expectedHeadSha"] == head_after(0)),
+                "GitHub has {viewed:?} viewed; it was asked {}",
+                show(&Value::Array(marked))
+            );
+            wait_for_marks(world, &c[0], &c[1])
+        },
+    );
+    steps.step(
+        &format!("the user is told that {Q} was not marked because there are new commits"),
+        |world, c, _| {
+            let toast = wait_for_toast(world, "Could not mark the file viewed")?;
+            expect!(
+                toast["type"] == "error" && toast["description"] == not_marked(&c[0]),
+                "the toast is {}",
+                show(&toast)
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the user marks {Q} and {Q} viewed together in GitHub pull request (\\d+)"),
+        |world, c, _| {
+            world.mc.part::<FakeReview>().files = Some([c[0].clone(), c[1].clone()]);
+            open_review(world, c[2].parse().unwrap_or(0))?;
+            press(world, "reviewSection-code")?;
+            world.mc.hold("pullRequests.setFilesViewed");
+            tick(world, &c[0])?;
+            tick(world, &c[1])?;
+            world.sync()
+        },
+    );
+    // Neither answer says that the first mark was stored: only reading the
+    // marks again does.
+    steps.step(
+        &format!("GitHub stores the mark for {Q} and refuses {Q}"),
+        |world, c, _| {
+            world.mc.part::<FakeReview>().stores_only = Some(BTreeSet::from([c[0].clone()]));
+            world.mc.answer_held();
+            world.sync()
+        },
+    );
+    steps.step(
+        "the user is told the marks could not all be saved",
+        |world, _, _| {
+            let toast = wait_for_toast(world, "Could not mark the file viewed")?;
+            expect!(
+                toast["type"] == "error" && toast["description"] == MARKS_REFUSED,
+                "the toast is {}",
+                show(&toast)
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("{Q} reads as viewed and {Q} does not, without reopening the pull request"),
+        |world, c, _| wait_for_marks(world, &c[0], &c[1]),
+    );
+
+    // Reviewing.
+    steps.step(
+        "the review is of the commit the user read",
+        |world, _, _| {
+            world.wait_for_with(
+                |w| {
+                    w.mc.peek::<FakeReview>()
+                        .is_some_and(|f| !f.reviews.is_empty())
+                },
+                describe_review,
+            )?;
+            let reviews = world.mc.part::<FakeReview>().reviews.clone();
+            expect!(
+                reviews.len() == 1 && reviews[0]["commitId"] == head_after(0),
+                "the host was sent {}",
+                show(&Value::Array(reviews))
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        "GitHub refuses reviews of pull request (\\d+)",
+        |world, _, _| {
+            world.mc.part::<FakeReview>().refuse_reviews = true;
+            Ok(())
+        },
+    );
+    steps.step(
+        &format!("the user requests changes with {Q} on the review page"),
+        |world, c, _| {
+            press(world, "reviewSection-conversation")?;
+            let brick = on_screen(world)?;
+            let reply = brick.item(world, "reviewReply")?;
+            brick.write(world, reply, "text", c[0].as_str().into())?;
+            open_verdicts(world)?;
+            press(world, "reviewVerdict-request-changes")
+        },
+    );
+    steps.step(
+        &format!("the review page still has {Q} written and requesting changes chosen"),
+        |world, c, _| {
+            let brick = on_screen(world)?;
+            world.wait_for("the review to be taken back", |w| {
+                read_review(w, |r| !r.busy()).unwrap_or(false)
+            })?;
+            // The menu fades out before it can be opened again.
+            world.advance(300)?;
+            open_verdicts(world)?;
+            let chosen = |w: &World, verdict: &str| {
+                brick
+                    .find_visible(w, &format!("reviewVerdict-{verdict}"))
+                    .ok()
+                    .flatten()
+                    .is_some_and(|row| brick.flag(w, row, "current"))
+            };
+            let written = reply_text(world, brick);
+            expect!(
+                written == c[0]
+                    && chosen(world, "request-changes")
+                    && !chosen(world, "approve")
+                    && !chosen(world, "comment"),
+                "\"{written}\" is written; {}",
+                describe_review(world)
+            );
+            Ok(())
+        },
+    );
+    steps.step(
+        "the user sends it again and GitHub takes it",
+        |world, _, _| {
+            world.mc.part::<FakeReview>().refuse_reviews = false;
+            press(world, "reviewVerdict-request-changes")
+        },
+    );
+    steps.step(
+        "nothing is left written on the review page",
+        |world, _, _| {
+            let brick = on_screen(world)?;
+            world.wait_for_with(move |w| reply_text(w, brick).is_empty(), describe_review)
+        },
+    );
+    steps.step(
+        "the host of pull request (\\d+) takes comments and approvals but no request for changes",
+        |world, _, _| {
+            world.mc.part::<FakeReview>().verdicts = Some(vec!["comment", "approve"]);
+            Ok(())
+        },
+    );
+    steps.step(
+        "the review page offers to comment and to approve, and not to request changes",
+        |world, _, _| {
+            press(world, "reviewSection-conversation")?;
+            let brick = open_verdicts(world)?;
+            let offers = |w: &World, verdict: &str| {
+                brick
+                    .find_visible(w, &format!("reviewVerdict-{verdict}"))
+                    .is_ok_and(|row| row.is_some())
+            };
+            expect!(
+                offers(world, "comment")
+                    && offers(world, "approve")
+                    && !offers(world, "request-changes"),
+                "comment {}, approve {}, request changes {}",
+                offers(world, "comment"),
+                offers(world, "approve"),
+                offers(world, "request-changes")
+            );
+            Ok(())
+        },
+    );
+}
+
+/// The review shows `viewed` as viewed, and `not` as not.
+fn wait_for_marks(world: &mut World, viewed: &str, not: &str) -> Outcome {
+    world.wait_for_with(
+        |w| {
+            read_review(w, |r| r.is_viewed(viewed) && !r.is_viewed(not)).unwrap_or(false)
+                && !expanded(w, viewed)
+                && expanded(w, not)
+                && viewed_count(w) == 1
+        },
+        describe_review,
+    )
 }
 
 // Pull request links in the conversation, and the threads of a review
