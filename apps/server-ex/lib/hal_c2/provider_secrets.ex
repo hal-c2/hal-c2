@@ -17,7 +17,12 @@ defmodule HalC2.ProviderSecrets do
   leaving `"••••••"` in its place; sending the marker back keeps it, and `setting/3` reads
   it back. The provider's description of its settings says which hold one
   (`HalC2.Plugins.ProviderSettings.secret?/2`), and one sealed already stays so while
-  nothing describes it.
+  nothing describes it, whatever it is replaced with.
+
+  A secret can still be in the document as text: typed there, or saved while nothing said
+  it was one, and not sealed yet because the store cannot be written. `client_view/1`
+  shows the marker for it all the same, and a write that sends that marker back keeps the
+  text it stands for.
   """
 
   alias HalC2.Plugins.ProviderSettings
@@ -65,7 +70,8 @@ defmodule HalC2.ProviderSecrets do
   Applies pending secret-file changes (from `seal/2`, `seal_settings/2`,
   `HalC2.UsageLimitSources.seal_keys/2` or
   `HalC2.SourceControl.HostTokens.seal/2`) and returns what they replaced,
-  for `undo/1`. A change that fails undoes the ones before it and raises.
+  for `undo/1`. A change that fails undoes the ones before it and raises, and so
+  does a secret that cannot be read: nothing could put it back.
   """
   # Every pending path comes from `path/2`, `setting_path/2`,
   # `HalC2.UsageLimitSources`' `key_path/1` or `HalC2.SourceControl.HostTokens`'
@@ -73,26 +79,36 @@ defmodule HalC2.ProviderSecrets do
   # sobelow_skip ["Traversal.FileModule"]
   def store(pending) do
     Enum.reduce(pending, %{}, fn {path, value}, replaced ->
-      old =
-        case File.read(path) do
-          {:ok, held} -> held
-          _ -> nil
-        end
+      try do
+        old = held!(path)
 
-      if old == value do
-        replaced
-      else
-        try do
+        if old == value do
+          replaced
+        else
           apply_file(path, value)
-        rescue
-          error ->
-            undo(replaced)
-            reraise error, __STACKTRACE__
+          Map.put(replaced, path, old)
         end
-
-        Map.put(replaced, path, old)
+      rescue
+        error ->
+          undo(replaced)
+          reraise error, __STACKTRACE__
       end
     end)
+  end
+
+  # The secret held at `path`, nil when there is none, as where its folder is not one.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp held!(path) do
+    case File.read(path) do
+      {:ok, held} ->
+        held
+
+      {:error, reason} when reason in [:enoent, :enotdir] ->
+        nil
+
+      {:error, reason} ->
+        raise File.Error, reason: reason, action: "read the stored secret", path: path
+    end
   end
 
   @doc """
@@ -128,11 +144,49 @@ defmodule HalC2.ProviderSecrets do
     end
   end
 
-  defp apply_file(path, nil), do: File.rm(path)
+  @doc """
+  Splits `pending` into the secrets to write and those to forget, for a start: it goes on
+  without the second (`forget/1`), where a save fails.
+  """
+  def split_forgotten(pending), do: Map.split_with(pending, fn {_path, value} -> value != nil end)
+
+  @doc "Forgets the secrets at `pending`'s paths; `:ok`, or the last error where one stays."
+  def forget(pending) do
+    Enum.reduce(pending, :ok, fn {path, nil}, result ->
+      try do
+        apply_file(path, nil)
+        result
+      rescue
+        error -> {:error, Exception.message(error)}
+      end
+    end)
+  end
+
+  # A secret that stays when it should have gone would be read back by a later marker.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp apply_file(path, nil) do
+    case File.rm(path) do
+      {:error, reason} when reason not in [:enoent, :enotdir] ->
+        raise File.Error, reason: reason, action: "remove the stored secret", path: path
+
+      _ ->
+        :ok
+    end
+  end
+
   defp apply_file(path, value), do: write_file(path, value)
 
   # Queues forgetting the secret at `path`; whether one is held there now.
-  defp pend_remove(pending, path), do: {Map.put(pending, path, nil), File.exists?(path)}
+  defp pend_remove(pending, path), do: {Map.put(pending, path, nil), stored?(path)}
+
+  # Whether a secret is held at `path`. A folder that cannot be looked in may hold it.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp stored?(path) do
+    case File.stat(path) do
+      {:ok, _} -> true
+      {:error, reason} -> reason not in [:enoent, :enotdir]
+    end
+  end
 
   @doc "A sealed variable's value, or \"\"."
   def value(instance, name) do
@@ -167,10 +221,12 @@ defmodule HalC2.ProviderSecrets do
   Moves the provider settings in `next` that hold a secret in plain text into the secret
   store and forgets those `next` clears or drops. Returns the settings to store, the
   `{scope, key}` of each secret that changed, and the pending secret-file changes, as
-  `seal/2` does.
+  `seal/2` does. A marker over a value `current` holds in plain text stands for that value
+  (`client_view/1`), which is sealed unless its provider now says it is no secret.
   """
   def seal_settings(next, current) do
-    fields = secret_settings(next)
+    {next, kept} = put_back(next, current)
+    fields = Enum.uniq(secret_settings(next) ++ Enum.reject(kept, &plain?(next, &1)))
 
     {settings, changed, pending} =
       Enum.reduce(fields, {next, [], %{}}, fn {scope, key} = field,
@@ -181,7 +237,7 @@ defmodule HalC2.ProviderSecrets do
         case get_in(settings, at) do
           @marker ->
             # Nothing stored under this scope: no secret to keep.
-            if File.exists?(path),
+            if stored?(path),
               do: {settings, changed, pending},
               else: {drop_in(settings, at), changed, pending}
 
@@ -202,6 +258,70 @@ defmodule HalC2.ProviderSecrets do
     {settings, changed, pending}
   end
 
+  @doc """
+  The settings with every secret still in plain text shown as the marker, as one that is
+  sealed reads.
+  """
+  def client_view(settings) do
+    for {scope, key} <- secret_settings(settings),
+        at = setting_keys(scope) ++ [key],
+        text?(get_in(settings, at)),
+        reduce: settings do
+      settings -> put_in(settings, at, @marker)
+    end
+  end
+
+  @doc "`next` with each value `client_view/1` kept from a client taken from `current`."
+  def restore(next, current), do: next |> put_back(current) |> elem(0)
+
+  # And the `{scope, key}` of each.
+  defp put_back(next, current) do
+    for {scope, _driver, config} <- configs(next),
+        {key, @marker} <- config,
+        at = setting_keys(scope) ++ [key],
+        held = held_text(current, scope, key),
+        reduce: {next, []} do
+      {next, kept} -> {put_in(next, at, held), [{scope, key} | kept]}
+    end
+  end
+
+  # What `settings` holds for a field in plain text, or nil.
+  defp held_text(settings, scope, key) do
+    Enum.find_value(configs(settings), fn
+      {^scope, _driver, %{^key => value}} -> if text?(value), do: value
+      _ -> nil
+    end)
+  end
+
+  @doc """
+  `base`, which a client read, and `disk`, which its write goes over, with the marker for
+  each value in plain text the client sent it back for: it changed nothing there. One that
+  `disk` holds another value for stays, as any edit the client did not make does.
+  """
+  def marked(client, base, disk) do
+    for {scope, _driver, config} <- configs(client),
+        {key, @marker} <- config,
+        at = setting_keys(scope) ++ [key],
+        held = held_text(base, scope, key),
+        reduce: {base, disk} do
+      {base, disk} ->
+        same? = held_text(disk, scope, key) == held
+        {put_in(base, at, @marker), if(same?, do: put_in(disk, at, @marker), else: disk)}
+    end
+  end
+
+  defp text?(value), do: is_binary(value) and value not in ["", @marker]
+
+  # Whether the provider now describes the field, and as no secret.
+  defp plain?(settings, {scope, key}) do
+    Enum.any?(configs(settings), fn {at, driver, _config} ->
+      described = HalC2.Plugins.instance_settings(driver)
+
+      at == scope and Enum.any?(described, &(&1["key"] == key)) and
+        not ProviderSettings.secret?(described, key)
+    end)
+  end
+
   defp forget_setting({scope, key} = field, changed, pending) do
     {pending, existed} = pend_remove(pending, setting_path(scope, key))
     {if(existed, do: [field | changed], else: changed), pending}
@@ -216,7 +336,7 @@ defmodule HalC2.ProviderSecrets do
   # sobelow_skip ["Traversal.FileModule"]
   def setting(scope, key, @marker) do
     case File.read(setting_path(scope, key)) do
-      {:ok, value} when value != "" -> value
+      {:ok, value} -> unless String.trim(value) == "", do: value
       _ -> nil
     end
   end
@@ -233,7 +353,19 @@ defmodule HalC2.ProviderSecrets do
 
   # The `{scope, key}` of every provider setting that is a secret: those its provider
   # declares, set or not, and any other the document holds that is sealed or named as one.
+  # One stored already stays one while nothing describes it: its new value is as secret.
   defp secret_settings(settings) do
+    for {scope, driver, config} <- configs(settings),
+        described = HalC2.Plugins.instance_settings(driver),
+        keys = Enum.map(described, & &1["key"]),
+        key <- Enum.uniq(keys ++ Map.keys(config)),
+        ProviderSettings.secret?(described, key) or sealed?(scope, key, config[key]) or
+          (key not in keys and stored?(setting_path(scope, key))),
+        do: {scope, key}
+  end
+
+  # Every provider's and instance's own settings, as `{scope, driver, config}`.
+  defp configs(settings) do
     drivers =
       for {driver, %{} = config} <- map(settings["providers"]),
           do: {{:provider, driver}, driver, config}
@@ -242,14 +374,10 @@ defmodule HalC2.ProviderSecrets do
       for {id, %{"config" => %{} = config} = instance} <- map(settings["providerInstances"]),
           do: {{:instance, id}, instance["driver"] || id, config}
 
-    for {scope, driver, config} <- drivers ++ instances,
-        described = HalC2.Plugins.instance_settings(driver),
-        key <- Enum.uniq(Enum.map(described, & &1["key"]) ++ Map.keys(config)),
-        ProviderSettings.secret?(described, key) or sealed?(scope, key, config[key]),
-        do: {scope, key}
+    drivers ++ instances
   end
 
-  defp sealed?(scope, key, @marker), do: File.exists?(setting_path(scope, key))
+  defp sealed?(scope, key, @marker), do: stored?(setting_path(scope, key))
   defp sealed?(_scope, _key, _value), do: false
 
   defp setting_keys({:provider, driver}), do: ["providers", driver]

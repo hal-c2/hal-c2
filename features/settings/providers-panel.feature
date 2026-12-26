@@ -720,6 +720,29 @@ Feature: Providers settings panel
       Then its value is stored as a secret
       And the page shows it as a stored secret that a new value replaces
 
+    # A plugin can be removed, or not be loaded yet, while a user changes a value.
+    @mc @priority-high
+    Scenario: A stored secret stays one when it is replaced while its plugin is gone
+      Given a provider offers a setting that is entered like a password
+      And the user has saved a value for it
+      And the provider's plugin has been removed
+      When the user replaces the value
+      Then the new value is stored as a secret and the old one is forgotten
+      And the page shows it as a stored secret
+
+    # The full disk or read-only folder that keeps the MC from storing it is no reason to
+    # show it.
+    @mc @priority-high
+    Scenario: A secret the MC cannot store yet is not shown to a client
+      Given a provider setting was saved as plain text before anything said it is a secret
+      And the MC cannot write to its secret store
+      When a plugin says the setting is entered like a password
+      Then the page shows it as a stored secret
+      And a client that connects now is not sent its value
+      When the MC can write to its secret store again
+      And the user saves the page as it is
+      Then its value is stored as a secret
+
     # Upstream #20446: a saved secret field can be cleared from the form.
     @backlog @desktop
     Scenario: A saved secret setting can be cleared

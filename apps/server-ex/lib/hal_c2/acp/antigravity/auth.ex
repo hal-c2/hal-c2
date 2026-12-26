@@ -46,7 +46,7 @@ defmodule HalC2.Acp.Antigravity.Auth do
     # trapped, that fails the sign-in in those words rather than ending it.
     Process.flag(:trap_exit, true)
 
-    with {:ok, command, env} <- Antigravity.command(instance),
+    with {:ok, command, env} <- Antigravity.command(instance, [], config: config),
          {:ok, conn} <-
            Connection.start_link(
              cmd: command,

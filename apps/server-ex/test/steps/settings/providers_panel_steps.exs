@@ -93,11 +93,7 @@ defmodule HalC2.Steps.Settings.ProvidersPanel do
 
   # Its name does not say it is a secret: only how the provider describes it does.
   step "a provider offers a setting that is entered like a password", context do
-    fields = [%{key: "phrase", label: "Phrase", type: "text", secret: true}]
-
-    context
-    |> Fixtures.install("acme", Fixtures.provider("acme", instance_settings: fields))
-    |> Fixtures.enable("acme")
+    describe_phrase(context)
   end
 
   step "the user saves a value for it", context do
@@ -132,6 +128,98 @@ defmodule HalC2.Steps.Settings.ProvidersPanel do
     context
   end
 
+  step "the user has saved a value for it", context do
+    save_phrase(context, "open sesame")
+  end
+
+  step "the provider's plugin has been removed", context do
+    context = Fixtures.remove(context, "acme")
+    assert HalC2.Plugins.instance_settings("acme") == []
+    context
+  end
+
+  step "the user replaces the value", context do
+    save_phrase(context, "close sesame")
+  end
+
+  step "the new value is stored as a secret and the old one is forgotten", context do
+    assert HalC2.Settings.instance_setting("acme_work", "phrase") == "close sesame"
+    assert [file] = files_holding(context.mc.home, "close sesame")
+    assert Path.basename(Path.dirname(file)) == "secrets"
+    assert Bitwise.band(File.stat!(file).mode, 0o777) == 0o600
+    assert [] = files_holding(context.mc.home, "open sesame")
+    context
+  end
+
+  step "the page shows it as a stored secret", context do
+    assert {"••••••", context} = shown_phrase(context)
+    context
+  end
+
+  step "a provider setting was saved as plain text before anything said it is a secret",
+       context do
+    context = Fixtures.ensure(context)
+    assert HalC2.Plugins.instance_settings("acme") == []
+    instance = %{"driver" => "acme", "config" => %{"phrase" => "open sesame"}}
+    World.update_settings(context, %{"providerInstances" => %{"acme_work" => instance}})
+  end
+
+  step "the MC cannot write to its secret store", context do
+    # Only the save below stores it, not the MC trying again by itself.
+    World.put_app_env(:seal_retry_ms, {3_600_000, 3_600_000})
+    # What it holds is kept aside, and a file stands where its folder goes.
+    File.mkdir_p!(secrets())
+    File.rename!(secrets(), secrets() <> ".aside")
+    File.write!(secrets(), "")
+    context
+  end
+
+  step "a plugin says the setting is entered like a password", context do
+    context = describe_phrase(context)
+    # The MC has tried to store it, and could not.
+    :sys.get_state(HalC2.Settings)
+    assert [file] = files_holding(context.mc.home, "open sesame")
+    assert Path.basename(file) == "settings.json"
+    context
+  end
+
+  step "a client that connects now is not sent its value", context do
+    client = Mc.sub(Mc.connect(context.mc), 1, %{"type" => "config", "mc" => "#{node()}"})
+
+    {last, frames, _client} =
+      Mc.ws_client().recv_until(client, &(&1["t"] == "config.usageLimitSources"), 30_000)
+
+    refute inspect([last | frames], limit: :infinity, printable_limit: :infinity) =~ "sesame"
+
+    assert [config] = for(%{"t" => "config", "config" => config} <- frames, do: config)
+    assert %{"acme_work" => instance} = config["settings"]["providerInstances"]
+    assert instance["config"]["phrase"] == "••••••"
+    context
+  end
+
+  step "the MC can write to its secret store again", context do
+    File.rm!(secrets())
+    File.rename!(secrets() <> ".aside", secrets())
+    context
+  end
+
+  step "the user saves the page as it is", context do
+    {read, context} = World.call!(context, "hal-c2.readSettings")
+    {reply, context} = World.call!(context, "hal-c2.writeSettings", read)
+    refute inspect(reply, limit: :infinity, printable_limit: :infinity) =~ "sesame"
+    context
+  end
+
+  defp secrets, do: Path.join(HalC2.Paths.data_dir(), "secrets")
+
+  defp describe_phrase(context) do
+    fields = [%{key: "phrase", label: "Phrase", type: "text", secret: true}]
+
+    context
+    |> Fixtures.install("acme", Fixtures.provider("acme", instance_settings: fields))
+    |> Fixtures.enable("acme")
+  end
+
   # A save as a client makes it: the document it read, with the field in it. Every other
   # client is told of the save, and not of the value.
   defp save_phrase(context, phrase) do
@@ -147,14 +235,14 @@ defmodule HalC2.Steps.Settings.ProvidersPanel do
         "version" => version
       })
 
-    refute inspect(reply) =~ "sesame"
+    refute inspect(reply, limit: :infinity, printable_limit: :infinity) =~ "sesame"
 
     {frame, other} =
       Mc.await(World.client(context, "other"), fn frame ->
         get_in(frame, ["settings", "providerInstances", "acme_work"]) != nil
       end)
 
-    refute inspect(frame) =~ "sesame"
+    refute inspect(frame, limit: :infinity, printable_limit: :infinity) =~ "sesame"
     World.put_client(context, "other", other)
   end
 

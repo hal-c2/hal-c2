@@ -1002,4 +1002,315 @@ defmodule HalC2.SettingsTest do
       assert Settings.instance_env("claudeAgent_work") == %{"TOKEN" => "sk-1"}
     end
   end
+
+  # What an instance setting its provider calls a secret goes through while the provider
+  # comes and goes, and while the secret store cannot be written.
+  describe "a provider's secret setting" do
+    @marker "••••••"
+
+    defmodule Acme do
+      @moduledoc false
+      def manifest, do: HalC2.SettingsTest.acme(%{key: "phrase", type: "secret"})
+    end
+
+    defmodule PlainAcme do
+      @moduledoc false
+      def manifest, do: HalC2.SettingsTest.acme(%{key: "phrase", type: "text"})
+    end
+
+    setup do
+      Application.put_env(:hal_c2, :settings_check_ms, nil)
+      # A retry comes only when a test sends it.
+      Application.put_env(:hal_c2, :seal_retry_ms, {60_000, 240_000})
+      provider(nil)
+
+      on_exit(fn ->
+        for key <- [:settings_check_ms, :seal_retry_ms, :bundled_plugins],
+            do: Application.delete_env(:hal_c2, key)
+      end)
+    end
+
+    def acme(field), do: %{id: "acme", provider: %{driver: "acme", instance_settings: [field]}}
+
+    # The plugin that describes "acme" now; nil when it is gone.
+    defp provider(module),
+      do: Application.put_env(:hal_c2, :bundled_plugins, List.wrap(module))
+
+    defp phrase(value), do: %{"phrase" => value, "region" => "eu"}
+
+    defp save(config, version \\ nil) do
+      instances = %{"work" => %{"driver" => "acme", "config" => config}}
+      settings = Map.put(Settings.settings(), "providerInstances", instances)
+      Settings.put(settings, version || elem(Settings.get(), 1))
+    end
+
+    defp saved, do: Settings.settings()["providerInstances"]["work"]["config"]
+    defp phrase, do: Settings.instance_setting("work", "phrase")
+    defp secrets, do: Path.join(HalC2.Paths.data_dir(), "secrets")
+    defp secret_files, do: Path.wildcard(Path.join(secrets(), "provider-setting-*"))
+
+    # What a client reads, and what it is told when it writes that back.
+    defp read do
+      {:ok, %{"settings" => settings, "version" => version}} =
+        HalC2.Rpc.handle("hal-c2.readSettings", %{})
+
+      {settings["providerInstances"]["work"]["config"], settings, version}
+    end
+
+    defp write_back(settings, version) do
+      write = %{"settings" => settings, "version" => version}
+      # Nothing the MC runs changed, so a client that may only save settings may save it.
+      assert HalC2.Rpc.required_scopes("hal-c2.writeSettings", write) == ["settings:write"]
+      HalC2.Rpc.handle("hal-c2.writeSettings", write)
+    end
+
+    # The phrase is in the document as text, now described as a secret, and nothing can be
+    # put in the secret store: a file stands where its folder goes.
+    defp unsealable(value) do
+      assert {:ok, _} = save(phrase(value))
+      File.write!(secrets(), "")
+      provider(Acme)
+      Settings.seal_provider_settings()
+      :sys.get_state(Settings)
+    end
+
+    defp sealable, do: File.rm!(secrets())
+
+    test "stays one when it is replaced while its provider is gone", %{path: path} do
+      provider(Acme)
+      assert {:ok, 1} = save(phrase("one"))
+      provider(nil)
+
+      assert {:ok, 2} = save(phrase("two"))
+      assert saved() == phrase(@marker)
+      refute File.read!(path) =~ "two"
+      assert phrase() == "two"
+      assert [_] = secret_files()
+
+      # Clearing it, or dropping it, still forgets it.
+      assert {:ok, 3} = save(phrase(""))
+      assert saved() == phrase("")
+      assert [] = secret_files()
+      assert phrase() == nil
+
+      provider(Acme)
+      assert {:ok, 4} = save(phrase("three"))
+      provider(nil)
+      assert {:ok, 5} = save(%{"region" => "eu"})
+      assert [] = secret_files()
+      assert saved() == %{"region" => "eu"}
+    end
+
+    # As the release that first sealed these left them: the mark, and a file of that name.
+    test "sealed before this version is read, written back and replaced", %{path: path} do
+      :ok = stop_supervised(Settings)
+      encode = &Base.url_encode64(&1, padding: false)
+      name = "provider-setting-#{encode.("instance-work")}.#{encode.("phrase")}.bin"
+      File.mkdir_p!(secrets())
+      File.write!(Path.join(secrets(), name), "one")
+      instances = %{"work" => %{"driver" => "acme", "config" => phrase(@marker)}}
+      File.write!(path, JSON.encode!(%{"providerInstances" => instances}))
+      provider(Acme)
+      start_supervised!(Settings)
+      assert phrase() == "one"
+
+      for module <- [Acme, nil] do
+        provider(module)
+        {config, settings, version} = read()
+        assert config == phrase(@marker)
+        assert {:ok, _} = write_back(settings, version)
+        assert phrase() == "one"
+      end
+
+      assert {:ok, _} = save(phrase("two"))
+      assert phrase() == "two"
+      assert Enum.map(secret_files(), &Path.basename/1) == [name]
+      refute File.read!(path) =~ "two"
+    end
+
+    test "typed in the file while its provider is gone is taken up as one", %{path: path} do
+      provider(Acme)
+      assert {:ok, 1} = save(phrase("one"))
+      provider(nil)
+      :ok = stop_supervised(Settings)
+      File.write!(path, path |> File.read!() |> String.replace(@marker, "two"))
+      start_supervised!(Settings)
+
+      assert saved() == phrase(@marker)
+      refute File.read!(path) =~ "two"
+      assert phrase() == "two"
+    end
+
+    test "is plain text once its provider says so" do
+      provider(Acme)
+      assert {:ok, 1} = save(phrase("one"))
+      provider(PlainAcme)
+      assert {:ok, 2} = save(phrase("two"))
+      assert saved() == phrase("two")
+      assert [] = secret_files()
+    end
+
+    test "that cannot be deleted fails the save that clears it", %{path: path} do
+      provider(Acme)
+      assert {:ok, 1} = save(phrase("one"))
+      File.chmod!(secrets(), 0o500)
+      on_exit(fn -> File.chmod(secrets(), 0o700) end)
+      document = File.read!(path)
+
+      for config <- [phrase(""), %{"region" => "eu"}] do
+        assert {:error, %{"message" => message}} = save(config)
+        assert message =~ "remove the stored secret"
+        refute message =~ "one"
+        assert {_, 1} = Settings.get()
+        assert File.read!(path) == document
+        assert phrase() == "one"
+      end
+
+      File.chmod!(secrets(), 0o700)
+      assert {:ok, 2} = save(phrase(""))
+      assert [] = secret_files()
+    end
+
+    # The store is all or nothing, so it must know what it would put back.
+    test "that cannot be read fails the save that replaces it" do
+      provider(Acme)
+      assert {:ok, 1} = save(phrase("one"))
+      [file] = secret_files()
+      File.rm!(file)
+      File.mkdir!(file)
+
+      for value <- ["two", ""] do
+        assert {:error, %{"message" => message}} = save(phrase(value))
+        refute message =~ "two"
+      end
+
+      assert {_, 1} = Settings.get()
+    end
+
+    test "left behind by a cleared field is no change to save again", %{path: path} do
+      provider(Acme)
+      assert {:ok, 1} = save(phrase("one"))
+      :ok = stop_supervised(Settings)
+      File.write!(path, path |> File.read!() |> String.replace(@marker, ""))
+      File.chmod!(secrets(), 0o500)
+      on_exit(fn -> File.chmod(secrets(), 0o700) end)
+
+      # The MC starts although it cannot delete it.
+      start_supervised!(Settings)
+      :ok = Settings.watch(self())
+      assert phrase() == nil
+      for _ <- 1..3, do: Settings.seal_provider_settings()
+      state = :sys.get_state(Settings)
+      assert {_, 0} = Settings.get()
+      refute_received {:hal_c2_settings, _, _}
+
+      # It goes once it can.
+      assert {timer, _wait} = state[:seal_retry]
+      assert is_integer(Process.read_timer(timer))
+      File.chmod!(secrets(), 0o700)
+      send(Settings, :seal_provider_settings)
+      refute Map.has_key?(:sys.get_state(Settings), :seal_retry)
+      assert [] = secret_files()
+    end
+
+    test "that cannot be stored is tried again, less and less often", %{path: path} do
+      state = unsealable("one")
+      assert {first, 60_000} = state[:seal_retry]
+      assert Process.read_timer(first) in 1..60_000
+
+      # Whatever starts a try, one timer is left, and it waits longer.
+      Settings.seal_provider_settings()
+      assert {second, 120_000} = :sys.get_state(Settings)[:seal_retry]
+      assert Process.read_timer(first) == false
+      assert Process.read_timer(second) in 60_001..120_000
+
+      for _ <- 1..3, do: send(Settings, :seal_provider_settings)
+      assert {last, 240_000} = :sys.get_state(Settings)[:seal_retry]
+      assert Process.read_timer(second) == false
+      assert phrase() == "one"
+
+      sealable()
+      send(Settings, :seal_provider_settings)
+      refute Map.has_key?(:sys.get_state(Settings), :seal_retry)
+      assert Process.read_timer(last) == false
+      assert saved() == phrase(@marker)
+      refute File.read!(path) =~ "one"
+      assert phrase() == "one"
+    end
+
+    test "that could not be stored is stored by itself once it can be" do
+      Application.put_env(:hal_c2, :seal_retry_ms, {1, 5})
+      unsealable("one")
+      :ok = Settings.watch(self())
+      sealable()
+
+      assert_receive {:hal_c2_settings, _,
+                      %{"providerInstances" => %{"work" => %{"config" => config}}}},
+                     5_000
+
+      assert config == phrase(@marker)
+      refute Map.has_key?(:sys.get_state(Settings), :seal_retry)
+    end
+
+    test "is not shown to a client while it is still in the document as text" do
+      unsealable("one")
+      assert saved() == phrase("one")
+      assert {config, settings, version} = read()
+      assert config == phrase(@marker)
+      refute inspect(settings) =~ "one"
+
+      # Written back it is kept, and stored now that it can be.
+      sealable()
+      assert {:ok, _} = write_back(settings, version)
+      assert saved() == phrase(@marker)
+      assert phrase() == "one"
+    end
+
+    test "is kept when the mark comes back after its provider went" do
+      unsealable("one")
+      {_config, settings, version} = read()
+      sealable()
+      provider(nil)
+
+      assert {:ok, _} = write_back(settings, version)
+      assert saved() == phrase(@marker)
+      assert phrase() == "one"
+    end
+
+    test "is kept as text when the mark comes back after its provider calls it no secret" do
+      unsealable("one")
+      {_config, settings, version} = read()
+      sealable()
+      provider(PlainAcme)
+
+      assert {:ok, _} = write_back(settings, version)
+      assert saved() == phrase("one")
+      assert [] = secret_files()
+    end
+
+    # The file's own text is newer than what the client read.
+    test "typed in the file is kept when the mark comes back", %{path: path} do
+      unsealable("one")
+      {_config, settings, version} = read()
+      File.write!(path, path |> File.read!() |> String.replace("one", "two"))
+      sealable()
+
+      assert {:ok, _} = write_back(settings, version)
+      assert saved() == phrase(@marker)
+      assert phrase() == "two"
+    end
+
+    # The file changed elsewhere, so the save goes over it key by key.
+    test "is kept when the mark comes back over a file edited elsewhere", %{path: path} do
+      unsealable("one")
+      {_config, settings, version} = read()
+      File.write!(path, path |> File.read!() |> String.replace(~s("eu"), ~s("us")))
+      sealable()
+      provider(nil)
+
+      assert {:ok, _} = write_back(settings, version)
+      assert saved() == %{"phrase" => @marker, "region" => "us"}
+      assert phrase() == "one"
+    end
+  end
 end

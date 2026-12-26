@@ -50,6 +50,7 @@ defmodule HalC2.Acp do
 
   # Instances of this driver run an agent from the ACP Registry (`HalC2.Acp.Catalog`).
   @registry "acpRegistry"
+  @server ~w(serverUrl serverPassword)
 
   @doc "Instance ids of the ACP agents: the built-in agents and configured instances."
   def instances do
@@ -75,9 +76,11 @@ defmodule HalC2.Acp do
       HalC2.Plugins.declared(driver) == nil
   end
 
-  # `{driver, instance settings}`; a built-in agent's id is its own default instance.
-  defp instance(id) do
-    case (HalC2.Settings.settings()["providerInstances"] || %{})[id] do
+  # `{driver, instance settings}`; a built-in agent's id is its own default instance. What
+  # pairs a program or an address with a key takes both from the same `settings`: a save
+  # between two reads would pair one instance's with another's.
+  defp instance(id, settings \\ HalC2.Settings.settings()) do
+    case (settings["providerInstances"] || %{})[id] do
       %{"driver" => driver} = entry when driver == @registry ->
         {driver, entry}
 
@@ -119,15 +122,19 @@ defmodule HalC2.Acp do
   where it is kept.
   """
   def setting(id, key) do
-    with {driver, entry} <- instance(id) do
-      [
-        {{:instance, id}, get_in(entry, ["config", key])},
-        {{:provider, driver}, get_in(HalC2.Settings.settings(), ["providers", driver, key])}
-      ]
-      |> Enum.map(fn {scope, value} -> read_setting(scope, key, value) end)
-      |> Enum.find(&(&1 != nil))
+    settings = HalC2.Settings.settings()
+
+    with {driver, entry} <- instance(id, settings) do
+      own = own_setting(id, entry, key)
+      if own == nil, do: driver_setting(driver, settings, key), else: own
     end
   end
+
+  defp own_setting(id, entry, key),
+    do: read_setting({:instance, id}, key, get_in(entry, ["config", key]))
+
+  defp driver_setting(driver, settings, key),
+    do: read_setting({:provider, driver}, key, get_in(settings, ["providers", driver, key]))
 
   # Text may stand for a secret, as a reference to one does; anything else, a list, a
   # switch or a custom model's own fields, is the setting itself.
@@ -157,11 +164,12 @@ defmodule HalC2.Acp do
   """
   def command(instance, runtime_mode \\ nil, opts \\ []) do
     review? = opts[:review] == true
-    own_env = if review?, do: [], else: instance_env(instance)
+    settings = HalC2.Settings.settings()
+    own_env = if review?, do: [], else: instance_env(instance, settings)
     routed = if review?, do: & &1, else: &apply_route_args(instance, &1)
     override = Application.get_env(:hal_c2, :acp_commands, %{})[instance]
 
-    case override || instance(instance) do
+    case override || instance(instance, settings) do
       [_ | _] = command ->
         command =
           if instance == "cursor" and opts[:trusted] == false,
@@ -191,23 +199,27 @@ defmodule HalC2.Acp do
          ]}
 
       {"pi", entry} ->
-        {:ok, [binary(instance, "pi", entry, "pi") | routed.(["--mode", "rpc"])], own_env}
+        {:ok, [binary(instance, "pi", entry, "pi", settings) | routed.(["--mode", "rpc"])],
+         own_env}
 
       {"muse", _entry} ->
         HalC2.Muse.launch(instance,
           runtime_mode: runtime_mode,
           trusted: opts[:trusted],
-          review: review?
+          review: review?,
+          settings: settings
         )
 
       {"antigravity", _entry} ->
+        config = HalC2.Acp.Antigravity.config(instance, settings)
+
         with {:ok, command, env} <-
-               HalC2.Acp.Antigravity.command(instance, own_env, review: review?) do
+               HalC2.Acp.Antigravity.command(instance, own_env, review: review?, config: config) do
           {:ok, if(review?, do: command, else: append_route_args(instance, command)), env}
         end
 
       {driver, entry} ->
-        binary = binary(instance, driver, entry, @agents[driver].binary)
+        binary = binary(instance, driver, entry, @agents[driver].binary, settings)
 
         {:ok, [binary | routed.(args(driver, runtime_mode))], spawn_env(driver, own_env)}
 
@@ -247,11 +259,12 @@ defmodule HalC2.Acp do
 
   @doc """
   The executable an instance runs: its `binaryPath` setting, else the installed one of its
-  driver's that runs (`HalC2.ProviderCli`).
+  driver's that runs (`HalC2.ProviderCli`). `settings` are those its variables are read
+  from too (`instance_env/2`), where both are.
   """
-  def binary_path(id) do
-    case instance(id) do
-      {driver, entry} -> binary(id, driver, entry, @agents[driver][:binary] || driver)
+  def binary_path(id, settings \\ HalC2.Settings.settings()) do
+    case instance(id, settings) do
+      {driver, entry} -> binary(id, driver, entry, @agents[driver][:binary] || driver, settings)
       nil -> nil
     end
   end
@@ -303,9 +316,9 @@ defmodule HalC2.Acp do
   active ephemeral plugin route (`HalC2.Plugins.ProviderRoutes`) overlays its `env`
   on top without modifying `settings.json`.
   """
-  def instance_env(id) when is_binary(id) do
+  def instance_env(id, settings \\ HalC2.Settings.settings()) when is_binary(id) do
     base =
-      case instance(id) do
+      case instance(id, settings) do
         {_driver, entry} -> HalC2.ProviderSecrets.environment(id, entry)
         nil -> []
       end
@@ -364,10 +377,10 @@ defmodule HalC2.Acp do
   defp executable?(command), do: find_executable(command) != nil
 
   # A path the user wrote as `~/bin/grok` names their home directory, as a shell would.
-  defp binary(id, driver, entry, default) do
+  defp binary(id, driver, entry, default, settings \\ HalC2.Settings.settings()) do
     [
       get_in(entry, ["config", "binaryPath"]),
-      get_in(HalC2.Settings.settings(), ["providers", driver, "binaryPath"])
+      get_in(settings, ["providers", driver, "binaryPath"])
     ]
     |> Enum.find("", &(is_binary(&1) and String.trim(&1) != ""))
     |> String.trim()
@@ -1208,18 +1221,36 @@ defmodule HalC2.Acp do
   defp describe(reason), do: HalC2.ProviderEnding.words(reason)
 
   defp read_agent(id, dir) do
-    {driver, entry} = instance(id)
-    server = driver == "opencode" && setting(id, "serverUrl")
+    settings = HalC2.Settings.settings()
+    {driver, entry} = instance(id, settings)
+
+    {server, password} =
+      if driver == "opencode", do: server(id, entry, settings), else: {nil, nil}
 
     result =
-      case server do
-        url when is_binary(url) -> read_server(id, url, setting(id, "serverPassword"))
-        _ -> read_agent(id, dir, driver, entry)
-      end
+      if is_binary(server),
+        do: read_server(id, server, password),
+        else: read_agent(id, dir, driver, entry)
 
-    if driver == "opencode" and result == :ok, do: saved_models(id, server || nil)
+    if driver == "opencode" and result == :ok, do: saved_models(id, server)
     result
   end
+
+  # The address of an OpenCode instance's server and the password to send it, of one read of
+  # the settings. Its driver's password is not sent to a server of the instance's own when
+  # the driver names another one: it is that one's.
+  defp server(id, entry, settings) do
+    [own_url, own_password] = for key <- @server, do: own_setting(id, entry, key)
+    [url, password] = for key <- @server, do: driver_setting("opencode", settings, key)
+    same? = own_url == nil or url == nil or same_server?(own_url, url)
+
+    {own_url || url, own_password || if(same?, do: password)}
+  end
+
+  defp same_server?(one, other) when is_binary(one) and is_binary(other),
+    do: String.trim_trailing(one, "/") == String.trim_trailing(other, "/")
+
+  defp same_server?(one, other), do: one == other
 
   # A cold OpenCode lists no models yet: the read offers those it last listed on the
   # same server, saved across restarts (`HalC2.Acp.SavedModels`), and says so.

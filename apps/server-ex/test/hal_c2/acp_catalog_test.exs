@@ -435,4 +435,134 @@ defmodule HalC2.Acp.CatalogTest do
     assert for(m <- HalC2.Acp.entry("opencode")["models"], m["isLegacy"], do: m["slug"]) ==
              ["zen/glm-4.5", "zen/glm-6"]
   end
+
+  describe "the password of an OpenCode server" do
+    setup do
+      {url, log} = HalC2.Test.FakeHttp.start(%{"/provider" => {200, %{"all" => []}}})
+      on_exit(fn -> for id <- ~w(opencode work), do: HalC2.Acp.forget(id) end)
+      %{url: url, log: log}
+    end
+
+    # The instance "work" beside its driver's own settings, read once; who it said it was.
+    defp discover(driver, config, log) do
+      settings = %{
+        "providers" => %{"opencode" => Map.put(driver, "enabled", true)},
+        "providerInstances" => %{
+          "work" => %{"driver" => "opencode", "enabled" => true, "config" => config}
+        }
+      }
+
+      {:ok, _} = HalC2.Settings.put(settings, elem(HalC2.Settings.get(), 1))
+      :ok = HalC2.Settings.watch(self())
+      HalC2.Acp.reload("work")
+      assert_receive {:hal_c2_providers_changed, _}, 5_000
+      List.last(HalC2.Test.FakeHttp.requests(log))["authorization"]
+    end
+
+    defp basic(password), do: "Basic " <> Base.encode64("opencode:" <> password)
+
+    test "is not sent to another server than the one it was set for", %{url: url, log: log} do
+      driver = %{"serverUrl" => "http://127.0.0.1:9", "serverPassword" => "theirs"}
+      assert discover(driver, %{"serverUrl" => url}, log) == nil
+    end
+
+    test "is the instance's own, or its driver's for the same server", %{url: url, log: log} do
+      driver = %{"serverUrl" => url <> "/", "serverPassword" => "theirs"}
+      assert discover(driver, %{"serverUrl" => url}, log) == basic("theirs")
+      assert discover(driver, %{}, log) == basic("theirs")
+
+      own = %{"serverUrl" => url, "serverPassword" => "own"}
+      assert discover(driver, own, log) == basic("own")
+
+      # One its driver holds for no server in particular is for any.
+      assert discover(%{"serverPassword" => "any"}, %{"serverUrl" => url}, log) == basic("any")
+    end
+
+    # A save between two reads would pair one server's address with another's password.
+    test "is read from the same settings as the address", %{url: url, log: log} do
+      config = %{"serverUrl" => url, "serverPassword" => "own"}
+
+      calls =
+        calls(fn -> assert discover(%{}, config, log) == basic("own") end, [
+          {HalC2.Settings, :get, 0},
+          {HalC2.ProviderSecrets, :setting, 3},
+          {HalC2.ProviderUsageLimits, :get_json, 3}
+        ])
+
+      {reader, _} = Enum.find(calls, &match?({_, {_, :get_json, _}}, &1))
+      calls = for {^reader, call} <- calls, do: call
+      {before, _} = Enum.split_while(calls, &(not match?({_, :get_json, _}, &1)))
+
+      since_address =
+        before
+        |> Enum.reverse()
+        |> Enum.take_while(&(not match?({_, :setting, [_, "serverUrl", ^url]}, &1)))
+
+      assert Enum.any?(since_address, &match?({_, :setting, [_, "serverPassword", _]}, &1))
+      assert for({HalC2.Settings, _, _} = call <- since_address, do: call) == []
+    end
+  end
+
+  # An agent's program, and the variables and keys it is given, are one instance's.
+  test "an agent's program and environment are read from the same settings", %{tmp_dir: dir} do
+    program = Path.join(dir, "agent")
+    File.write!(program, "#!/bin/sh\n")
+    File.chmod!(program, 0o755)
+    drivers = ~w(opencode grok pi muse)
+
+    instances =
+      Map.new(drivers, fn driver ->
+        variable = %{"name" => "AGENT_KEY", "value" => driver, "sensitive" => true}
+        config = %{"binaryPath" => program}
+
+        {"my-" <> driver, %{"driver" => driver, "config" => config, "environment" => [variable]}}
+      end)
+
+    {:ok, 1} = HalC2.Settings.put(%{"providerInstances" => instances}, 0)
+
+    for driver <- drivers do
+      id = "my-" <> driver
+      reads = [{HalC2.Settings, :get, 0}]
+
+      calls =
+        calls(
+          fn ->
+            assert {:ok, command, env} = HalC2.Acp.command(id)
+            assert program in command
+            assert {"AGENT_KEY", driver} in env
+          end,
+          reads
+        )
+
+      assert length(calls) == 1, "#{driver} read the settings #{length(calls)} times"
+    end
+  end
+
+  # The calls of `functions` made while `fun` runs, as `{pid, {module, name, args}}`, by
+  # this process or any other.
+  defp calls(fun, functions) do
+    tracer = self()
+    for mfa <- functions, do: :erlang.trace_pattern(mfa, true, [:local])
+    :erlang.trace(:all, true, [:call, {:tracer, tracer}])
+
+    # The tracer itself is never traced, so `fun` runs in a process of its own.
+    try do
+      fun |> Task.async() |> Task.await(10_000)
+    after
+      :erlang.trace(:all, false, [:call])
+      for mfa <- functions, do: :erlang.trace_pattern(mfa, false, [:local])
+    end
+
+    ref = :erlang.trace_delivered(:all)
+    assert_receive {:trace_delivered, :all, ^ref}
+    traced([])
+  end
+
+  defp traced(calls) do
+    receive do
+      {:trace, pid, :call, call} -> traced([{pid, call} | calls])
+    after
+      0 -> Enum.reverse(calls)
+    end
+  end
 end

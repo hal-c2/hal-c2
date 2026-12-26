@@ -509,6 +509,7 @@ defmodule HalC2.Settings do
   # held against other changes, as with allowed hosts.
   defp validate_provider_settings(settings, stored) do
     held = Map.new(provider_configs(stored))
+    settings = HalC2.ProviderSecrets.restore(settings, stored)
 
     Enum.find_value(provider_configs(settings), :ok, fn {{_kind, id, driver} = at, config} ->
       unchanged = Map.get(held, at, %{})
@@ -772,7 +773,8 @@ defmodule HalC2.Settings do
   @doc """
   Moves the provider settings that hold a secret in plain text into the secret store. The
   plugin host says when what describes them changed (`HalC2.Plugins`): a plugin from a
-  package is not loaded yet when this server starts.
+  package is not loaded yet when this server starts. One that cannot be moved is tried
+  again, less and less often, until none is left.
   """
   def seal_provider_settings, do: GenServer.cast(__MODULE__, :seal_provider_settings)
 
@@ -822,6 +824,9 @@ defmodule HalC2.Settings do
 
   # What a write refused because its file changed since it was read says it was doing.
   @changed_meanwhile "replace a file changed meanwhile"
+  # How long after a failed try the provider secrets are sealed again, doubled each time
+  # up to the second.
+  @seal_retry_ms {5_000, 300_000}
   # How often a start reads a document again that someone saved while it was cleaned up.
   @start_tries 5
 
@@ -925,6 +930,8 @@ defmodule HalC2.Settings do
     pending =
       Enum.reduce([secret_pending, fields_pending, host_pending], key_pending, &Map.merge/2)
 
+    # A secret that cannot be deleted fails a save, but would keep the MC from starting.
+    {pending, forgotten} = HalC2.ProviderSecrets.split_forgotten(pending)
     replaced = HalC2.Mcp.Connectors.store(connector_secrets)
 
     try do
@@ -940,6 +947,11 @@ defmodule HalC2.Settings do
           else: reraise(error, __STACKTRACE__)
     else
       _ ->
+        with {:error, message} <- HalC2.ProviderSecrets.forget(forgotten) do
+          Logger.warning("a provider secret is left behind: #{message}")
+          seal_provider_settings()
+        end
+
         # One that cannot be read is not taken up (nil), so the check goes on trying it.
         stamp =
           cond do
@@ -1360,11 +1372,13 @@ defmodule HalC2.Settings do
       else
         handle_call(
           {:update,
-           &carry_over(
-             HalC2.Plugins.Host.seal_records(settings, state.settings, writer == :client),
-             state.settings,
-             &1
-           )},
+           fn disk ->
+             {base, disk} = HalC2.ProviderSecrets.marked(settings, state.settings, disk)
+
+             settings
+             |> HalC2.Plugins.Host.seal_records(state.settings, writer == :client)
+             |> carry_over(base, disk)
+           end},
           from,
           state
         )
@@ -1429,20 +1443,7 @@ defmodule HalC2.Settings do
     {:noreply, Map.put(state, :providers_pending, true)}
   end
 
-  def handle_cast(:seal_provider_settings, state) do
-    case HalC2.ProviderSecrets.seal_settings(state.settings, state.settings) do
-      {_settings, [], _pending} ->
-        {:noreply, state}
-
-      _ ->
-        {:reply, reply, state} = save_reply(state, & &1)
-
-        with {:error, reason} <- reply,
-             do: Logger.warning("provider secrets are still in plain text: #{reason}")
-
-        {:noreply, state}
-    end
-  end
+  def handle_cast(:seal_provider_settings, state), do: {:noreply, seal_provider_settings(state)}
 
   # A file edited by hand since is taken up first, so the merge weighs the edit rather than
   # writing over it.
@@ -1501,6 +1502,31 @@ defmodule HalC2.Settings do
     {state, _usable?} = follow_document(state, :check)
     {state, _file} = follow_keybindings(state, :check)
     {:noreply, state}
+  end
+
+  def handle_info(:seal_provider_settings, state),
+    do: {:noreply, seal_provider_settings(state)}
+
+  # One try at sealing what is still in plain text. It takes the place of the one a failure
+  # before it set a timer for (`:seal_retry`, a key a process from an earlier release does
+  # not have), so there is never more than one to come.
+  defp seal_provider_settings(state) do
+    {retry, state} = Map.pop(state, :seal_retry)
+    with {timer, _wait} <- retry, do: Process.cancel_timer(timer)
+
+    with {_settings, [_ | _], _pending} <-
+           HalC2.ProviderSecrets.seal_settings(state.settings, state.settings),
+         {:reply, {:error, reason}, state} <- save_reply(state, & &1) do
+      {first, longest} = Application.get_env(:hal_c2, :seal_retry_ms, @seal_retry_ms)
+      wait = if retry, do: min(elem(retry, 1) * 2, longest), else: first
+
+      Logger.warning("provider secrets are not sealed, trying again in #{wait} ms: #{reason}")
+      timer = Process.send_after(self(), :seal_provider_settings, wait)
+      Map.put(state, :seal_retry, {timer, wait})
+    else
+      {_settings, [], _pending} -> state
+      {:reply, {:ok, _version}, state} -> state
+    end
   end
 
   # Takes up a settings.json changed since, and answers whether it is now what `state` holds.

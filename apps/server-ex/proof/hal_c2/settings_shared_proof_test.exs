@@ -61,6 +61,8 @@ defmodule HalC2.SettingsSharedProofTest do
       "HalC2.Settings handle_info :providers_changed" => @watch,
       "HalC2.Settings handle_cast :seal_provider_settings" =>
         "moves providers' secrets out of the document; provider settings are never shared",
+      "HalC2.Settings handle_info :seal_provider_settings" =>
+        "tries again to move them out; provider settings are never shared",
       "HalC2.Settings handle_cast {:usage_limit_sources_changed, _}" => @watch,
       "HalC2.Settings handle_cast {:upgraded, _}" => @watch,
       "HalC2.Settings handle_cast :themes_changed" => @watch,

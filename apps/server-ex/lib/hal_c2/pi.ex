@@ -129,6 +129,7 @@ defmodule HalC2.Pi do
   """
   def launch(instance, opts \\ []) do
     review? = opts[:review] == true
+    settings = HalC2.Settings.settings()
 
     with {:ok, args} <- if(review?, do: {:ok, []}, else: resolve_instance_launch_args(instance)),
          :ok <- if(opts[:trusted] == false, do: HalC2.Acp.pi_floor(instance), else: :ok) do
@@ -146,7 +147,7 @@ defmodule HalC2.Pi do
         if (ephemeral or bare) and "--offline" not in args, do: ["--offline"], else: []
 
       argv =
-        [HalC2.Acp.binary_path(instance), "--mode", "rpc"] ++
+        [HalC2.Acp.binary_path(instance, settings), "--mode", "rpc"] ++
           if(ephemeral, do: ["--no-session"], else: []) ++
           offline ++
           args ++
@@ -170,7 +171,7 @@ defmodule HalC2.Pi do
 
       # A Pi child never reuses HAL-C2 credentials it inherited from the MC.
       env =
-        if(review?, do: [], else: HalC2.Acp.instance_env(instance)) ++
+        if(review?, do: [], else: HalC2.Acp.instance_env(instance, settings)) ++
           [
             {"HAL_C2_MCP_URL", (mcp && mcp.url) || ""},
             {"HAL_C2_MCP_BEARER_TOKEN",
