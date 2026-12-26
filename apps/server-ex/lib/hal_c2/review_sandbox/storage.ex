@@ -66,10 +66,18 @@ defmodule HalC2.ReviewSandbox.Storage do
   defp folders(spec),
     do: [spec.workspace | spec.writable] ++ HalC2.Subprocess.Durable.folders(spec.thread_id)
 
-  # `du` ends with the total, whatever went or refused it on the way; what it says of
-  # those is dropped, as an agent could make it say any amount.
+  # Ends with 1 when `du` complained of nothing but what is not there: a folder never made,
+  # or a file that went as it read. Any other complaint leaves out something that is there,
+  # such as a folder the agent made unreadable. An agent could cause any number of
+  # complaints, so they are only looked at, up to the first that counts.
+  @du ~S"""
+  { du --summarize --total "$@" 2>&1 >&3 | grep -qv ': No such file or directory$'; } 3>&1
+  """
+
+  # `du` ends with the total, also of folders it could not read in full.
   defp total(args) do
-    {out, _status} = quietly(["du", "--summarize", "--total" | args])
+    {out, status} = System.cmd("sh", ["-c", @du, "sh" | args], env: [{"LC_ALL", "C"}])
+    if status != 1, do: raise("du could not read all of a review's folders")
 
     with [line | _] <- out |> String.split("\n", trim: true) |> Enum.reverse(),
          {total, _} <- Integer.parse(line) do

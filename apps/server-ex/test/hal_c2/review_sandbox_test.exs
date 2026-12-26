@@ -1243,6 +1243,33 @@ defmodule HalC2.ReviewSandboxTest do
       assert ReviewSandbox.ended(thread_id) == "storage"
     end
 
+    @tag capture_log: true
+    test "a review that hides what it writes from the measurement is stopped", %{
+      checkout: checkout,
+      clone: clone
+    } do
+      thread_id = "review-hiding-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 0)
+      stopped_receipts(thread_id)
+      token = ReviewSandbox.binding(thread_id).gateway_token
+
+      # `du` leaves out what is in a folder it cannot read, and still gives a total.
+      hidden = Path.join(checkout, "hidden")
+      fill(hidden)
+      File.chmod!(hidden, 0o000)
+      on_exit(fn -> File.chmod(hidden, 0o700) end)
+
+      send(ReviewSandbox, {:measure, thread_id, token})
+      assert_receive {:review_stopped, ^thread_id, _}, 15_000
+      assert ReviewSandbox.ended(thread_id) == "storage"
+    end
+
+    test "a folder that is not there is measured as empty", %{checkout: checkout, tmp: tmp} do
+      spec = %{workspace: checkout, writable: [], thread_id: "review-missing"}
+      missing = %{spec | writable: [Path.join(tmp, "never made")]}
+      assert ReviewSandbox.Storage.measure(missing) == ReviewSandbox.Storage.measure(spec)
+    end
+
     test "a review whose folders cannot be measured does not open", %{
       checkout: checkout,
       clone: clone

@@ -435,15 +435,20 @@ defmodule HalC2.ReviewSandboxPropTest do
     ReviewSandbox.ended_settled(thread_id)
   end
 
-  # The measurement the server's own timer asks for, asked for now.
+  # The measurement the server's own timer asks for, asked for now. While the folder is
+  # unreadable there is none, rather than one without what is in it.
   def do_fill(thread, place, kib) do
     thread_id = tid(thread)
 
     with %{spec: spec, filled: filled} = binding <- ReviewSandbox.binding(thread_id) do
       dir = if place == :home, do: binding.review_home, else: HalC2.Scratch.thread_dir(thread_id)
+      dir = Path.join(dir, "filled-#{System.unique_integer([:positive])}")
       File.mkdir_p!(dir)
-      name = "filled-#{System.unique_integer([:positive])}"
-      File.write!(Path.join(dir, name), :crypto.strong_rand_bytes(kib * 1024))
+      File.write!(Path.join(dir, "file"), :crypto.strong_rand_bytes(kib * 1024))
+      File.chmod!(dir, 0o000)
+      unread = catch_error(ReviewSandbox.Storage.exceeded(spec, filled))
+      File.chmod!(dir, 0o700)
+      %RuntimeError{message: "du could not read all" <> _} = unread
       exceeded = ReviewSandbox.Storage.exceeded(spec, filled)
       send(ReviewSandbox, {:measured, thread_id, binding.gateway_token, exceeded, 0})
     end
