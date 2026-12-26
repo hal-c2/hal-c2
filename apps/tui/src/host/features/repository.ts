@@ -536,11 +536,14 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
     const options: Array<{ label: string; description: string; value: string }> = [];
     const offer = (action: PullRequestAction, label: string, description: string) =>
       options.push({ label, description, value: action });
-    const lines = `+${detail.additions} -${detail.deletions}`;
+    // A host that counts nothing (Azure DevOps) sends zeros; "0 files" would be untrue.
+    const lines = detail.changedFiles > 0 ? `+${detail.additions} -${detail.deletions}` : "";
     if (detail.capabilities.diff) {
       options.push({
         label: "Read the changes",
-        description: `${lines} in ${detail.changedFiles} file${detail.changedFiles === 1 ? "" : "s"}.`,
+        description: lines
+          ? `${lines} in ${detail.changedFiles} file${detail.changedFiles === 1 ? "" : "s"}.`
+          : "Its files, line by line.",
         value: "code",
       });
     }
@@ -617,7 +620,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
       onChoose: (value) => {
         if (value === "code") {
           return kit.showDiff({
-            label: `${sigil(entry.url)}${entry.number} · ${lines}`,
+            label: [`${sigil(entry.url)}${entry.number}`, lines].filter(Boolean).join(" · "),
             load: () => client.pullRequestDiff(refOf(entry)),
           });
         }

@@ -274,3 +274,14 @@ describe("a pull request's review threads", () => {
     expect(statuses.at(-1)).toContain("That thread is gone.");
   });
 });
+
+it("counts a pull request's changes only where the host does", async () => {
+  const capabilities = { actions: [], reviewers: {}, diff: true };
+  const row = async (additions: number, deletions: number, changedFiles: number) => {
+    const detail = { capabilities, additions, deletions, changedFiles };
+    return (await openActions({ actions: [] }, detail)).menus.at(-1)!.options[0];
+  };
+  expect(await row(12, 4, 1)).toMatchObject({ description: "+12 -4 in 1 file." });
+  // Azure DevOps counts nothing, and the MC sends zeros.
+  expect(await row(0, 0, 0)).toMatchObject({ description: "Its files, line by line." });
+});

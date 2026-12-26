@@ -72,6 +72,9 @@ export function openPullRequest(ctx: World, number: number) {
     title: "Add tax to the cart",
     state: "open",
     isDraft: false,
+    additions: 12,
+    deletions: 4,
+    changedFiles: 3,
     mergeCapabilities: { merge: true, squash: true, rebase: true },
   } as unknown as PullRequestDetail;
 }
