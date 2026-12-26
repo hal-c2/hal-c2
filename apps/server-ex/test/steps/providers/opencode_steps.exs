@@ -5706,6 +5706,53 @@ defmodule HalC2.Steps.Providers.Opencode do
     context
   end
 
+  # OpenCode writes the root turn's reply and the subagent's remaining work in one go, so the
+  # MC has the turn's end with all of that still to read: a nested subagent of the child ends,
+  # the child goes on with what it brought, and ends.
+  step "a root OpenCode turn completes while native child continuation work is still queued in the adapter",
+       context do
+    nested = "ses_9f8e7d6c5b4a39281706f5e4d3"
+
+    queued = [
+      child_said("The first half. "),
+      child_status(@root, nested, "completed", @session),
+      child_said("The nested half."),
+      child_status(@root, @session, "completed")
+    ]
+
+    reports =
+      for params <- queued,
+          do: %{"method" => "opencode/session/child_update", "params" => params}
+
+    background_thread(
+      context,
+      start_in_background("task-1") ++ [%{"stop" => "end_turn", "then" => reports}]
+    )
+  end
+
+  step "the MC processes the root turn completion", context do
+    FakeAcp.await_run(context, "completed")
+    context
+  end
+
+  # Waits on the thread itself: its sidebar row follows on its own time, and may not list the
+  # subagent yet when the turn ends.
+  step "ingestion stays open until the owned pending child continuations drain cleanly",
+       context do
+    World.await_state(context, @thread, fn state ->
+      not Enum.any?(StreamState.list(state, "subagent"), &(&1["status"] == "running"))
+    end)
+
+    assert [%{"status" => "completed", "result" => "The first half. The nested half."}] =
+             subagents(context)
+
+    await_no_background(context)
+
+    # The child's work came after the root turn, which it neither held open nor began again.
+    assert [%{"status" => "completed"}] = World.runs(context, @thread)
+    context
+  end
+
   # The agent calls the subagent it already started again, to steer it: OpenCode sends the
   # prompt to the child's run and answers as for a background start, asked for one or not.
   defp steer_turn(background?) do

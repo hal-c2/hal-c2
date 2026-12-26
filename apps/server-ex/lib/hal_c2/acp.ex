@@ -404,16 +404,29 @@ defmodule HalC2.Acp do
   else `:none` (`HalC2.ProviderCli.failover/2`). An OpenCode that may have died of being
   asked for a server is started again itself, without one, before its copy is given up
   (`HalC2.Acp.OpenCode.refused?/1`).
+
+  An OpenCode that found its database locked (`HalC2.Acp.OpenCode.locked?/1`) is to be
+  started again as it was: `:again`, answered a quarter of a second later, up to three
+  times. `again` is how many times the caller has done so.
   """
-  @spec failover(String.t(), HalC2.ProviderCli.start() | nil, term) :: :next | :none
-  def failover(id, started, reason) do
+  @spec failover(String.t(), HalC2.ProviderCli.start() | nil, term, non_neg_integer) ::
+          :next | :again | :none
+  def failover(id, started, reason, again \\ 0) do
     driver = driver(id)
 
     cond do
       driver == "antigravity" -> HalC2.Acp.Antigravity.failover(started, reason)
+      driver == "opencode" and HalC2.Acp.OpenCode.locked?(reason) -> unlocked(again)
       driver == "opencode" and HalC2.Acp.OpenCode.refused?(reason) -> :next
       true -> HalC2.ProviderCli.failover(started, reason)
     end
+  end
+
+  defp unlocked(again) when again >= 3, do: :none
+
+  defp unlocked(_again) do
+    Process.sleep(250)
+    :again
   end
 
   @doc "Provider entries for the ACP instances on this MC whose agent is available."
@@ -2541,9 +2554,18 @@ defmodule HalC2.Acp do
           result
 
         {:error, reason} = error ->
-          if failover(id, started, reason) == :next,
-            do: with_agent(id, cwd, fun, runtime_mode, opts),
-            else: error
+          again = Keyword.get(opts, :again, 0)
+
+          case failover(id, started, reason, again) do
+            :next ->
+              with_agent(id, cwd, fun, runtime_mode, opts)
+
+            :again ->
+              with_agent(id, cwd, fun, runtime_mode, Keyword.put(opts, :again, again + 1))
+
+            :none ->
+              error
+          end
       end
     end
   end

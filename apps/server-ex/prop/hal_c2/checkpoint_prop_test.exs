@@ -20,6 +20,12 @@ defmodule HalC2.CheckpointPropTest do
   # The paths a cone sparse checkout of `src` keeps.
   @kept (@paths -- ["docs/e.md"]) ++ ["README.md"]
   @readme {"README.md", "readme\n"}
+  # Where a repository is in the way of one of the paths: at it, or deeper.
+  @nests ["a.txt", "src/c.txt", "docs/e.md", "b.txt/in/own", "src/d.txt/own"]
+  # Where a bare repository keeps its own: files and folders it has, and some it may get.
+  @parts ["HEAD", "HEAD/x", "config", "packed-refs", "objects", "objects/info", "objects/x"] ++
+           ["refs", "refs/heads", "refs/heads/main", "refs/heads/main/x", "hooks", "logs"]
+  @odd "hal-c2-no-index"
 
   # A cache's tag, files in the cache and beside it, and one that can grow large.
   @cache "out"
@@ -79,14 +85,51 @@ defmodule HalC2.CheckpointPropTest do
     end
   end
 
-  # The same law with an untracked nested repository in the workspace:
-  # `git clean` skips it on every pass, so it must neither fail the restore
-  # as left behind nor be removed by it.
+  # The same law with a repository of the user's own in the workspace, put there after the
+  # first checkpoint: `git clean` skips it on every pass, so it must neither fail the
+  # restore as left behind nor be removed by it. Where the first checkpoint has a file (or
+  # a link) at its path or at a folder above it, git would remove it to write that: the
+  # restore is refused then and changes nothing. One to a checkpoint taken with the
+  # repository there never is, as a failed rewind puts back the user's files so, whatever
+  # HEAD and the index have at its path.
+  #
+  # A bare repository is plain files to git, so a clean would take it too: one new since the
+  # first checkpoint, one that a `.gitignore` of the second hides until that is gone (with
+  # one of its files tracked since: its HEAD, a ref, the commit), and what was committed
+  # since in one the first has. One that only the first has makes way again when the second
+  # is put back over it, but not once a commit was made in it, nor one made where the first
+  # has a submodule. No file of the workspace's own changes that, an index of git's (`odd`)
+  # least of all.
+  #
+  # Nor may the first checkpoint have a file or a link where a bare repository new since
+  # keeps its own data (`{:bare_part, name}`), nor a repository of its own there
+  # (`:bare_other`): git would write over that and leave the rest.
+  # A folder that only has the names of a repository's in it (`{:alike, how}`) is the user's
+  # like any other: it goes, and comes back.
   @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
-  property "restoring a checkpoint leaves an untracked nested repository alone",
+  property "restoring a checkpoint never removes a repository inside the workspace",
     numtests: HalC2.Prop.numtests(25) do
-    forall [first, second] <- [snapshot(), snapshot()] do
-      nested_round_trip(first, second)
+    forall [first, second, nest, kind, linked, committed, odd] <-
+             [
+               snapshot(),
+               snapshot(),
+               oneof(["vendor/lib", oneof(@nests)]),
+               frequency([
+                 {12,
+                  oneof(
+                    [:born, :unborn, :ignored, :bare, :bare_hidden, :bare_since] ++
+                      [:bare_first, :bare_again, :bare_linked] ++
+                      [:bare_head, :bare_ref, :bare_object]
+                  )},
+                 {4, {:bare_part, oneof(@parts)}},
+                 {1, :bare_other},
+                 {2, {:alike, oneof([:files, :text, :folder])}}
+               ]),
+               boolean(),
+               boolean(),
+               oneof([:none, :garbage, :index])
+             ] do
+      nested_round_trip(first, second, nest, kind, linked, committed, odd)
     end
   end
 
@@ -1119,7 +1162,7 @@ defmodule HalC2.CheckpointPropTest do
     File.write!(full, text)
   end
 
-  defp nested_round_trip(first, second) do
+  defp nested_round_trip(first, second, nest, kind, linked, committed, odd) do
     dir = scratch_dir()
 
     try do
@@ -1128,26 +1171,199 @@ defmodule HalC2.CheckpointPropTest do
       git!(dir, ~w(add README.md))
       git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
 
-      nested = Path.join(dir, "vendor/lib")
-      File.mkdir_p!(nested)
-      git!(nested, ~w(init -q -b main))
-      File.write!(Path.join(nested, "lib.txt"), "lib\n")
-
+      way = Enum.find(@paths, &(nest == &1 or String.starts_with?(nest, &1 <> "/")))
+      in_first = kind in [:bare_since, :bare_first, :bare_again, :bare_other]
+      part = match?({:bare_part, _}, kind)
+      alike = match?({:alike, _}, kind)
+      first = if in_first or part or kind == :bare_linked, do: Map.delete(first, way), else: first
       write_snapshot(dir, first)
+      if in_first, do: nest!(dir, nest, :bare)
+      if part, do: part!(dir, nest, elem(kind, 1), linked)
+      if kind == :bare_linked, do: link!(dir, nest)
+      way_in_first = Map.has_key?(first, way)
+      in_the_way = part or kind == :bare_other or (way_in_first and not alike)
+
+      if way_in_first and linked do
+        File.rm!(Path.join(dir, way))
+        File.ln_s!("elsewhere", Path.join(dir, way))
+      end
+
+      # Where git has a file, one without a commit yet cannot be captured, so no rewind starts.
+      if committed and not (kind == :unborn and nest == way) do
+        git!(dir, ~w(add -A))
+        git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q --allow-empty -m first))
+      end
+
       :ok = Checkpoint.capture(dir, "refs/hal-c2/test/nested-first")
-      write_snapshot(dir, second)
+
+      {second, own} = nested_second(dir, second, nest, way, kind)
       :ok = Checkpoint.capture(dir, "refs/hal-c2/test/nested-second")
 
-      :ok = Checkpoint.restore(dir, "refs/hal-c2/test/nested-first")
-      first_back = read_snapshot(dir) == first
-      :ok = Checkpoint.restore(dir, "refs/hal-c2/test/nested-second")
-      second_back = read_snapshot(dir) == second
-      nested_kept = File.read!(Path.join(nested, "lib.txt")) == "lib\n"
+      restored = Checkpoint.restore(dir, "refs/hal-c2/test/nested-first")
+      # A link in the way leads nowhere, so no snapshot has it.
+      first =
+        if way_in_first and linked and not in_the_way, do: Map.delete(first, way), else: first
 
-      first_back and second_back and nested_kept
+      first_back =
+        if in_the_way,
+          do: match?({:error, _}, restored) and around(dir, nest) == second,
+          else: restored == :ok and around(dir, nest) == first
+
+      gone = alike or kind in [:bare_first, :bare_again]
+      first_kept = if gone, do: not own.(), else: own.()
+      own = made_since(dir, nest, kind) || own
+      odd_index(dir, odd)
+      before = around(dir, nest)
+
+      again =
+        Checkpoint.restore_over(
+          dir,
+          "refs/hal-c2/test/nested-second",
+          "refs/hal-c2/test/nested-first"
+        )
+
+      second_back =
+        if kind in [:bare_again, :bare_linked] and Map.has_key?(second, way),
+          do: match?({:error, _}, again) and around(dir, nest) == before,
+          else: again == :ok and around(dir, nest) == second
+
+      first_back and first_kept and second_back and own.()
     after
       File.rm_rf!(dir)
     end
+  end
+
+  # A submodule at `name`, not filled: `git add` keeps it as long as its folder is there.
+  defp link!(dir, name) do
+    File.mkdir_p!(Path.join(dir, name))
+    id = String.trim(git!(dir, ~w(rev-parse HEAD)))
+    git!(dir, ["update-index", "--add", "--cacheinfo", "160000,#{id},#{name}"])
+  end
+
+  # A file of the workspace's, or a link, at `part` of the folder `name` below `dir`.
+  defp part!(dir, name, part, linked) do
+    path = Path.join([dir, name, part])
+    File.mkdir_p!(Path.dirname(path))
+    if linked, do: File.ln_s!("elsewhere", path), else: File.write!(path, "the user's\n")
+  end
+
+  # What someone does at `nest` once the first checkpoint is back: whether that is still there.
+  defp made_since(dir, nest, :bare_linked), do: nest!(dir, nest, :bare)
+
+  defp made_since(dir, nest, :bare_again) do
+    commit = bare_commit!(Path.join(dir, nest), "again")
+    fn -> File.exists?(commit) end
+  end
+
+  defp made_since(_dir, _nest, _kind), do: nil
+
+  # A file of the workspace's named like the index a restore once asked git to read: no
+  # index, or one with every file there is now.
+  defp odd_index(_dir, :none), do: :ok
+  defp odd_index(dir, :garbage), do: File.write!(Path.join(dir, @odd), "no index\n")
+
+  defp odd_index(dir, :index) do
+    env = [{"GIT_CONFIG_GLOBAL", "/dev/null"}, {"GIT_INDEX_FILE", @odd}]
+    # Git adds nothing beside a repository without a commit.
+    System.cmd("git", ~w(add -A), cd: dir, stderr_to_stdout: true, env: env)
+  end
+
+  # The second workspace: its files, and whether the repository at `nest` is as it was then
+  # (the first checkpoint's own, or none: gone).
+  defp nested_second(dir, second, nest, _way, kind)
+       when kind in [:bare_first, :bare_again, :bare_linked] do
+    File.rm_rf!(Path.join(dir, nest |> Path.split() |> hd()))
+    write_snapshot(dir, second)
+    {second, fn -> not File.exists?(Path.join([dir, nest, "HEAD"])) end}
+  end
+
+  defp nested_second(dir, second, nest, way, kind) do
+    if way && kind != :bare_since, do: File.rm(Path.join(dir, way))
+    if kind == :bare_other or match?({:bare_part, _}, kind), do: File.rm_rf!(Path.join(dir, nest))
+    second = Map.delete(second, way)
+    write_snapshot(dir, second)
+    own = nest!(dir, nest, kind)
+    if tracked = nest_file(dir, nest, kind), do: git!(dir, ["add", tracked])
+
+    if kind in [:bare_hidden, :bare_head, :bare_ref, :bare_object],
+      do: File.write!(Path.join(dir, ".gitignore"), "/#{nest}/\n")
+
+    {second, own}
+  end
+
+  # The one file git tracks of the bare repository at `nest`, if any.
+  defp nest_file(_dir, nest, :bare_head), do: nest <> "/HEAD"
+  defp nest_file(_dir, nest, :bare_ref), do: nest <> "/refs/heads/main"
+
+  defp nest_file(dir, nest, :bare_object) do
+    id = File.read!(Path.join([dir, nest, "refs/heads/main"]))
+    Path.join([nest, "objects", binary_part(id, 0, 2), binary_part(id, 2, 38)])
+  end
+
+  defp nest_file(_dir, _nest, _kind), do: nil
+
+  # The workspace's files, less those of the repository at `nest` in it.
+  defp around(dir, nest) do
+    dir
+    |> read_snapshot()
+    |> Map.reject(fn {path, _} -> path == @odd or String.starts_with?(path, nest <> "/") end)
+  end
+
+  # A repository at `name` below `dir`; the function given back says whether it is as it was.
+  # Or no repository: a folder with a HEAD, objects and refs of someone's own.
+  defp nest!(dir, name, {:alike, how}) do
+    files =
+      case how do
+        :files -> %{"HEAD" => "ref: refs/heads/main\n", "objects" => "1\n", "refs" => "2\n"}
+        :text -> %{"HEAD" => "a title\n", "objects/a" => "1\n", "refs/b" => "2\n"}
+        :folder -> %{"HEAD/x" => "ref: \n", "objects/a" => "1\n", "refs/b" => "2\n"}
+      end
+
+    for {path, text} <- files, do: write_text(dir, Path.join(name, path), text)
+
+    fn ->
+      Enum.all?(files, fn {path, text} ->
+        File.read(Path.join([dir, name, path])) == {:ok, text}
+      end)
+    end
+  end
+
+  defp nest!(dir, name, kind) do
+    nest = Path.join(dir, name)
+    File.mkdir_p!(nest)
+    bare = kind not in [:born, :unborn, :ignored]
+    git!(nest, ~w(init -q -b main) ++ if(bare, do: ["--bare"], else: []))
+    if kind == :ignored, do: File.write!(Path.join(dir, ".git/info/exclude"), "/#{name}/\n")
+    file = if bare, do: "description", else: "lib.txt"
+    File.write!(Path.join(nest, file), "lib\n")
+
+    if kind in [:born, :ignored] do
+      git!(nest, ~w(add lib.txt))
+      git!(nest, ~w(-c user.name=t -c user.email=t@t commit -q -m own))
+    end
+
+    head = Path.join(nest, if(bare, do: "HEAD", else: ".git/HEAD"))
+
+    commits =
+      if bare,
+        do: [bare_commit!(nest, inspect(kind)), Path.join(nest, "refs/heads/main")],
+        else: []
+
+    fn ->
+      File.exists?(head) and File.read(Path.join(nest, file)) == {:ok, "lib\n"} and
+        Enum.all?(commits, &File.exists?/1)
+    end
+  end
+
+  # A commit in the bare repository at `nest`; the file it is in.
+  defp bare_commit!(nest, message) do
+    # Git knows the empty tree without storing it.
+    tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    identity = ~w(--git-dir=. -c user.name=t -c user.email=t@t)
+    id = String.trim(git!(nest, identity ++ ["commit-tree", "-m", "#{message}", tree]))
+    git!(nest, ["--git-dir=.", "update-ref", "HEAD", id])
+    {folder, name} = String.split_at(id, 2)
+    Path.join([nest, "objects", folder, name])
   end
 
   # The same law with a populated git submodule at `vendor/lib` (upstream #30829):
