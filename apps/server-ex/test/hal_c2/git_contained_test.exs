@@ -261,6 +261,48 @@ defmodule HalC2.GitContainedTest do
       refute File.exists?(outside)
     end
 
+    test "checks out a GitLab merge request with git of its own", context do
+      %{repo: repo, outside: outside} = context
+      merge_request = gitlab(context)
+      planted(repo, outside)
+
+      assert {:ok, %{"branch" => "feature", "isOnPullRequestHead" => true}} = checkout(repo)
+      assert host(repo, ~w(rev-parse HEAD)) == merge_request.head
+      refute File.exists?(outside)
+    end
+
+    test "leaves a branch that left the GitLab merge request's line as it is", context do
+      %{repo: repo} = context
+      # Its head is not in the checkout yet: it has to be fetched to be compared with.
+      gitlab(context)
+      host(repo, ~w(checkout -q -b feature))
+      File.write!(Path.join(repo, "mine.txt"), "mine\n")
+      host(repo, ~w(add -A))
+      host(repo, ~w(commit -qm mine))
+      mine = host(repo, ~w(rev-parse HEAD))
+      host(repo, ~w(checkout -q main))
+
+      assert {:error, %{"detail" => detail}} = checkout(repo)
+      assert detail =~ "The local branch feature has commits that are not on pull request !12"
+      assert host(repo, ~w(branch --show-current)) == "main\n"
+      assert host(repo, ~w(rev-parse feature)) == mine
+    end
+
+    test "keeps a GitLab fork's branch off the one it is to be merged into", context do
+      %{repo: repo} = context
+      main = host(repo, ~w(rev-parse main))
+
+      merge_request =
+        gitlab(context, %{
+          "source_branch" => "main",
+          "source_project" => %{"path_with_namespace" => "grace/shop"}
+        })
+
+      assert {:ok, %{"branch" => "grace/main", "isOnPullRequestHead" => true}} = checkout(repo)
+      assert host(repo, ~w(rev-parse HEAD)) == merge_request.head
+      assert host(repo, ~w(rev-parse main)) == main
+    end
+
     test "commits with its hooks inside the sandbox", %{repo: repo, outside: outside} do
       planted(repo, outside)
       File.write!(Path.join(repo, "b.txt"), "two\n")
@@ -384,6 +426,63 @@ defmodule HalC2.GitContainedTest do
       },
       fn _event -> :ok end
     )
+  end
+
+  defp checkout(repo),
+    do:
+      HalC2.PullRequests.Checkout.prepare(%{
+        "cwd" => repo,
+        "reference" => "12",
+        "mode" => "local"
+      })
+
+  # Merge request 12 of the checkout's GitLab repository, one commit past `main`, which
+  # only its ref on the server has. `glab` answers nothing but the merge request itself.
+  defp gitlab(%{tmp_dir: dir, repo: repo, home: home}, fields \\ %{}) do
+    url = "https://gitlab.com/acme/shop.git"
+    remote = Path.join(dir, "remote.git")
+    other = Path.join(dir, "other")
+    host(dir, ["clone", "-q", "--bare", repo, remote])
+    host(dir, ["clone", "-q", remote, other])
+    File.write!(Path.join(other, "feature.txt"), "two\n")
+    host(other, ~w(add -A))
+    host(other, ~w(commit -qm feature))
+    host(other, ~w(push -q origin HEAD:refs/merge-requests/12/head))
+    head = host(other, ~w(rev-parse HEAD))
+
+    host(repo, ["remote", "add", "origin", url])
+    config = Path.join(home, ".gitconfig")
+    host(dir, ["config", "--file", config, "url.#{served(dir)}/remote.git.insteadOf", url])
+
+    answer =
+      Map.merge(
+        %{
+          "iid" => 12,
+          "title" => "Feature",
+          "web_url" => "https://gitlab.com/acme/shop/-/merge_requests/12",
+          "source_branch" => "feature",
+          "target_branch" => "main",
+          "source_project" => %{"path_with_namespace" => "acme/shop"},
+          "target_project" => %{"path_with_namespace" => "acme/shop"},
+          "state" => "opened",
+          "sha" => String.trim(head)
+        },
+        fields
+      )
+
+    File.write!(Path.join(dir, "mr.json"), JSON.encode!(answer))
+    glab = Path.join(dir, "glab")
+
+    File.write!(glab, """
+    #!/bin/sh
+    [ "$1 $2" = "mr view" ] || exit 1
+    cat "#{Path.join(dir, "mr.json")}"
+    """)
+
+    File.chmod!(glab, 0o755)
+    Application.put_env(:hal_c2, :glab_command, glab)
+    on_exit(fn -> Application.delete_env(:hal_c2, :glab_command) end)
+    %{head: head}
   end
 
   defp host(cwd, args) do

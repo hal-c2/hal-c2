@@ -626,16 +626,9 @@ defmodule HalC2.PullRequests.Checkout do
 
   # The pull request's ref from the checkout's remote when its head is not here yet
   # (best effort: `gh` fetches it again).
-  defp fetched_head(cwd, %{remote: remote}, pr) when is_binary(remote) do
+  defp fetched_head(cwd, %{remote: remote} = host, pr) when is_binary(remote) do
     with {:ok, _} <-
-           Git.ok(cwd, [
-             "fetch",
-             "--quiet",
-             "--no-tags",
-             "--",
-             remote,
-             "refs/pull/#{pr["number"]}/head"
-           ]),
+           Git.ok(cwd, ["fetch", "--quiet", "--no-tags", "--", remote, pr_ref(host, pr)]),
          {:ok, sha} <- Git.ok(cwd, ["rev-parse", "--verify", "FETCH_HEAD^{commit}"]) do
       String.trim(sha)
     else
@@ -652,18 +645,12 @@ defmodule HalC2.PullRequests.Checkout do
   defp checkout(cwd, %{kind: "github", hostname: _} = host, pr),
     do: checkout_ref(cwd, host, pr, pr["headRefName"])
 
-  # `gh pr checkout` does not know a remote with a port. As it does, a fork's branch named
-  # like the one it is to be merged into is not put on that one.
+  # `gh pr checkout` does not know a remote with a port.
   defp checkout(cwd, %{kind: "github"} = host, pr) do
-    head = pr["headRefName"]
-
     if ported?(host) or contained?(cwd) do
-      fork? = pr["isCrossRepository"] and head == pr["baseRefName"]
-      branch = if fork? && pr["headOwner"], do: "#{pr["headOwner"]}/#{head}", else: head
-
-      with :ok <- not_diverged(cwd, host, pr, branch), do: checkout_ref(cwd, host, pr, branch)
+      checkout_own(cwd, host, pr)
     else
-      with :ok <- not_diverged(cwd, host, pr, head),
+      with :ok <- not_diverged(cwd, host, pr, pr["headRefName"]),
            {:ok, _} <-
              GitHub.gh(cwd, ["pr", "checkout", "#{pr["number"]}"], timeout: 120_000),
            do: {:ok, nil}
@@ -672,8 +659,7 @@ defmodule HalC2.PullRequests.Checkout do
 
   defp checkout(cwd, %{kind: "gitlab"} = host, pr) do
     if contained?(cwd) do
-      branch = pr["headRefName"]
-      with :ok <- not_diverged(cwd, host, pr, branch), do: checkout_ref(cwd, host, pr, branch)
+      checkout_own(cwd, host, pr)
     else
       with {:ok, _, _} <-
              SourceControl.Cli.run("glab", ["mr", "checkout", "#{pr["number"]}"],
@@ -718,7 +704,17 @@ defmodule HalC2.PullRequests.Checkout do
          do: {:ok, branch}
   end
 
-  # A GitHub pull request's ref, onto `branch` when the checkout has none, else onto the
+  # What `gh pr checkout` does, with HAL-C2's own git: a fork's branch named like the one
+  # it is to be merged into is not put on that one.
+  defp checkout_own(cwd, host, pr) do
+    head = pr["headRefName"]
+    fork? = pr["isCrossRepository"] and head == pr["baseRefName"]
+    branch = if fork? && pr["headOwner"], do: "#{pr["headOwner"]}/#{head}", else: head
+
+    with :ok <- not_diverged(cwd, host, pr, branch), do: checkout_ref(cwd, host, pr, branch)
+  end
+
+  # A pull request's own ref (`pr_ref/2`), onto `branch` when the checkout has none, else onto the
   # one it has (`onto_head/2` then moves it forward).
   defp checkout_ref(cwd, host, pr, branch) do
     with {:ok, _} <-
