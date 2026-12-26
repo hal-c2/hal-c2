@@ -1042,11 +1042,15 @@ defmodule HalC2.DelegationPropTest do
       HalC2.Settings.provider_off("project-1", "codex") != nil
   end
 
-  # Whether a stop would cut the child's work short.
-  defp cut_short?(state),
-    do:
-      Enum.any?(state.runs, &(&1.status in ~w(preparing running))) or
-        Enum.any?(state.commands, & &1.open)
+  # Whether a stop would cut the child's work short. A command a rollback abandoned, its own
+  # run's or the latest one's (`owing?/1`), is no longer the child's work.
+  defp cut_short?(state) do
+    rolled_back = for %{status: "rolled_back", id: id} <- state.runs, do: id
+
+    Enum.any?(state.runs, &(&1.status in ~w(preparing running))) or
+      (not match?(%{status: "rolled_back"}, latest_run(state)) and
+         Enum.any?(state.commands, &(&1.open and &1.run not in rolled_back)))
+  end
 
   # The caller of a task whose child a restart cut short, with nothing continuing it, is
   # sent the result it still waited for (hal-c2#3649).
