@@ -253,7 +253,7 @@ defmodule HalC2.TurnLifecycleTest do
     File.write!(agent, "#!/bin/sh\n")
     File.chmod!(agent, 0o644)
     Application.put_env(:hal_c2, :acp_commands, %{"opencode" => [agent]})
-    thread_id = create_thread(work, "opencode", "gpt-5.4")
+    thread_id = create_thread(work, "opencode", "fake/one")
     {:ok, _} = send_message(thread_id, "m1", "hello")
     [run] = await_statuses(thread_id, ["failed"])
 
@@ -284,7 +284,7 @@ defmodule HalC2.TurnLifecycleTest do
     File.write!(agent, "#!/nonexistent/interp\n")
     File.chmod!(agent, 0o755)
     Application.put_env(:hal_c2, :acp_commands, %{"opencode" => [agent]})
-    thread_id = create_thread(work, "opencode", "gpt-5.4")
+    thread_id = create_thread(work, "opencode", "fake/one")
     {:ok, _} = send_message(thread_id, "m1", "hello")
     [run] = await_statuses(thread_id, ["failed"])
 
@@ -339,7 +339,7 @@ defmodule HalC2.TurnLifecycleTest do
     # Behind `env -u`, as Antigravity and Muse take the user's keys away.
     agent = ["env", "-u", "HAL_C2_KEY", loaderless(Path.join(dir, "opencode"))]
     Application.put_env(:hal_c2, :acp_commands, %{"opencode" => agent})
-    thread_id = create_thread(work, "opencode", "gpt-5.4")
+    thread_id = create_thread(work, "opencode", "fake/one")
     {:ok, _} = send_message(thread_id, "m1", "hello")
     [run] = await_statuses(thread_id, ["failed"])
 
@@ -979,7 +979,7 @@ defmodule HalC2.TurnLifecycleTest do
   # native turn it had started (see the test above); these start theirs after.
   for {instance, model} <- [
         {"claudeAgent", "claude-haiku-4-5"},
-        {"opencode", "gpt-5.4"},
+        {"opencode", "fake/one"},
         {"pi", "default"}
       ] do
     test "a #{instance} turn whose run ended as it started never reaches the provider",

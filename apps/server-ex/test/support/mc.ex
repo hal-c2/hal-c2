@@ -2508,7 +2508,11 @@ defmodule HalC2.Test.Mc.World do
         do: context,
         else:
           create_thread(context, title, nil, %{
-            "modelSelection" => %{"instanceId" => instance(provider), "model" => "gpt-5.4"}
+            "modelSelection" => %{
+              "instanceId" => instance(provider),
+              # OpenCode names a model with its provider.
+              "model" => if(provider == "OpenCode", do: "fake/one", else: "gpt-5.4")
+            }
           })
 
     {{:ok, _}, context} = send_message(context, title, "wait for it")
