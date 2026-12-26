@@ -624,7 +624,16 @@ defmodule HalC2.Projects do
   project whose workspace holds it (the deepest one), or that of another checkout of
   the repository it is a linked worktree of. Nil when none does.
   """
-  def at(path) when is_binary(path) do
+  def at(path) do
+    with {id, _root} <- place(path), do: id
+  end
+
+  @doc """
+  The project of `at/1` with the folder of it that holds `path`: the thread's worktree,
+  the project's workspace, or the checkout. `{id, root}`, or nil.
+  """
+  @spec place(term) :: {String.t(), String.t()} | nil
+  def place(path) when is_binary(path) do
     path = Path.expand(path)
 
     worktree =
@@ -633,7 +642,7 @@ defmodule HalC2.Projects do
         fn
           {_key, {"thread", %{"worktreePath" => root, "projectId" => id}}}
           when is_binary(root) ->
-            if within?(path, root), do: id
+            if within?(path, root), do: {id, root}
 
           _ ->
             nil
@@ -643,7 +652,7 @@ defmodule HalC2.Projects do
     worktree || in_workspace(path, workspaces())
   end
 
-  def at(_path), do: nil
+  def place(_path), do: nil
 
   @doc """
   Whether a folder is, or is inside, the folder of a review that runs in a sandbox. The
@@ -668,8 +677,9 @@ defmodule HalC2.Projects do
     )
   end
 
-  # `{root, id}` of every live project.
-  defp workspaces do
+  @doc "`{root, id}` of every live project of this MC."
+  @spec workspaces() :: [{String.t(), String.t()}]
+  def workspaces do
     for {_key, {"project", %{"workspaceRoot" => root, "id" => id} = row}} <-
           HalC2.Shell.query(mc: :local, kind: "project", present: "workspaceRoot"),
         is_binary(root) and row["deletedAt"] == nil,
@@ -690,8 +700,8 @@ defmodule HalC2.Projects do
   defp holding(path, workspaces) do
     workspaces
     |> Enum.filter(fn {root, _id} -> within?(path, root) end)
-    |> Enum.max_by(fn {root, _id} -> byte_size(root) end, fn -> {nil, nil} end)
-    |> elem(1)
+    |> Enum.max_by(fn {root, _id} -> byte_size(root) end, fn -> nil end)
+    |> then(&with({root, id} <- &1, do: {id, root}))
   end
 
   # A linked worktree is in no workspace and, until a thread is recorded in it, in no
@@ -712,9 +722,9 @@ defmodule HalC2.Projects do
         fn {folder, _id} ->
           if List.starts_with?(here, folder), do: length(folder), else: -length(folder)
         end,
-        fn -> {nil, nil} end
+        fn -> nil end
       )
-      |> elem(1)
+      |> then(&with({_folder, id} <- &1, do: {id, top}))
     else
       _ -> nil
     end

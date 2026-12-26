@@ -96,7 +96,9 @@ defmodule HalC2.Git do
   and the run fails saying so) and `:stop_children` (a key: a git that does not
   finish, or whose caller dies, takes the programs it started with it before this
   returns; see `stop_children/1`. A `fetch`, `pull`, `push`, `clone`, `ls-remote`
-  or `submodule update` does so under a key of its own when none is given). Fails only when
+  or `submodule update` does so under a key of its own when none is given), `:read` and
+  `:write` (files and folders outside the repository git needs, for a project whose agent
+  runs in the sandbox: git is then contained too, see `HalC2.Git.Contained`). Fails only when
   git cannot be started, will not exit, or runs past its timeout or its write
   bound, saying which.
   `Application.get_env(:hal_c2, :git_command)` stands in for `git`.
@@ -181,6 +183,16 @@ defmodule HalC2.Git do
                   -c diff.srcPrefix=a/ -c diff.dstPrefix=b/)
 
   defp run_git(cwd, args, opts) do
+    case HalC2.Git.Contained.place(cwd) do
+      nil -> launch(cwd, args, opts)
+      {:ok, place} -> HalC2.Git.Contained.run(place, cwd, args, opts, &launch/3)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc false
+  # The program as it is started: contained, where `opts` has a `:contain`.
+  def launch(cwd, args, opts) do
     # A bare repository among a project's files is not opened as the repository of the
     # folder it sits in, as its config and hooks would then run (a repository that is
     # meant is named: `GIT_DIR`). Reads never take the index lock a user's git needs.
@@ -240,8 +252,13 @@ defmodule HalC2.Git do
           | @diff_format ++ prompt_config ++ args
         ]
 
-    opts = Keyword.put(opts, :env, env)
+    case if(contain = opts[:contain], do: contain.(argv, env), else: {:ok, argv, env}) do
+      {:ok, argv, env} -> start(cwd, args, argv, Keyword.put(opts, :env, env))
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
+  defp start(cwd, args, argv, opts) do
     # Always in a task, also without a timeout: Exile's process is linked to the one
     # streaming, and when it stops abnormally (`:kill_timeout`, git gone but its exit
     # status never delivered) that link would take the caller down with it.
