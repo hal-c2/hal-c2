@@ -2519,6 +2519,21 @@ defmodule HalC2.Steps.Providers.Antigravity do
     context
   end
 
+  step "a thread starts an Antigravity session", context do
+    context = run_turn(context, "hello caps")
+    FakeAcp.await_run(context, "completed")
+    context
+  end
+
+  step "Antigravity is told the clients can answer forms", context do
+    assert Enum.any?(
+             initialize_caps(context),
+             &(&1["elicitation"] == %{"url" => %{}, "form" => %{}})
+           )
+
+    context
+  end
+
   defp initialize_caps(context) do
     for %{"params" => %{"clientCapabilities" => caps}} <- FakeAcp.received(context, "initialize"),
         do: caps
