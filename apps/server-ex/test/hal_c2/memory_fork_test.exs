@@ -3,10 +3,13 @@ for file <- ~w(guard graph memory nodes),
 
 defmodule HalC2.MemoryForkTest do
   @moduledoc """
-  What a fork carries over from the conversation it was forked from, as the memory plugin
-  (`plugins/memory/mc/memory.ex`) judges it: by the turns it copied, and by what reached
-  its source that no turn shows. The threads are real streams and the forks real forks
-  (`HalC2.Orchestration.Fork`); the test process is the plugin's feed.
+  What a conversation carries over from another, as the memory plugin
+  (`plugins/memory/mc/memory.ex`) judges it: a fork from the one it was forked from, by
+  the turns it copied and by what reached its source that no turn shows; a thread from the
+  forks merged back into it, and from its own earlier conversations when a new one is
+  handed them; and a delegated thread from the one that delegated it. The threads are real
+  streams, and the forks and merge-backs real ones (`HalC2.Orchestration.Fork`), handed
+  over as `HalC2.Orchestration.Handoff.plan/6` does; the test process is the plugin's feed.
   """
   use ExUnit.Case, async: false
 
@@ -224,6 +227,306 @@ defmodule HalC2.MemoryForkTest do
              :sys.get_state(Memory).threads["fork"]
   end
 
+  # --- a conversation handed the thread's earlier one -------------------------------------
+
+  test "a thread handed its own transcript in a new conversation goes on with what it took in" do
+    thread("switched")
+    started("switched", "r1")
+    called("switched", "WebFetch")
+    ended("switched", 1, [call("WebFetch")])
+
+    # Another provider, or the same one that lost the session, opens a new conversation.
+    first("switched", "r2")
+    assert waits("switched") =~ "it called WebFetch"
+
+    # One handed nothing starts clean.
+    started("switched", "r3")
+    assert saved?("switched")
+
+    # Handed the whole thread once more, it holds what the clean one did not.
+    first("switched", "r4")
+    assert waits("switched") =~ "it called WebFetch"
+  end
+
+  # Each provider keeps its own conversation with the thread (`provider-thread`).
+  test "a thread that goes back to an earlier provider's conversation goes on with what that took in" do
+    thread("back")
+    started("back", "r1", true, "codex")
+    called("back", "WebFetch")
+    ended("back", 1, [call("WebFetch")])
+    started("back", "r2", true, "claude")
+    assert saved?("back")
+    ended("back", 2)
+
+    started("back", "r3", false, "codex")
+    assert waits("back") =~ "it called WebFetch"
+    started("back", "r4", false, "codex")
+    assert waits("back") =~ "it called WebFetch"
+
+    # One handed nothing starts clean, on another provider too.
+    started("back", "r5", true, "codex")
+    started("back", "r6", true, "claude")
+    assert saved?("back")
+  end
+
+  test "after a restart a thread handed its own transcript is judged by the turns it ran" do
+    for {name, items} <- [{"outside", [call("WebFetch")]}, {"quiet", []}] do
+      thread(name)
+      ended(name, 1, items)
+      first(name, "r2")
+    end
+
+    assert waits("outside") =~ "it called WebFetch"
+    assert saved?("quiet")
+  end
+
+  # An older version of the plugin kept nothing of what the conversation before took in.
+  test "a thread an older version of the plugin followed is judged once it is handed its transcript" do
+    thread("main")
+    ended("main", 1, [call("WebFetch")])
+
+    :sys.replace_state(Memory, fn state ->
+      kept = %{"provider" => "codex", "model" => "gpt-5.4", "taint" => nil, "runs" => []}
+      put_in(state.threads["main"], kept)
+    end)
+
+    started("main", "r2", handed: true)
+    assert waits("main") =~ "it called WebFetch"
+  end
+
+  test "what no turn shows stays with a thread handed its own transcript" do
+    thread("busy")
+    started("busy", "r1")
+    Memory.observe(%{"type" => "turn.item", "threadId" => "other", "dropped" => 1}, %{})
+    ended("busy", 1)
+    started("busy", "r2")
+    assert saved?("busy")
+
+    first("busy", "r3")
+    assert waits("busy") =~ "the memory plugin missed some of what agents did"
+  end
+
+  # --- a fork merged back -----------------------------------------------------------------
+
+  test "a fork that took in outside content leaves the thread it is merged back into proposing" do
+    merged_target("main")
+    fork("main", "fork", "r1")
+    first("fork", "r2")
+    called("fork", "WebFetch")
+    ended("fork", 2, [call("WebFetch")])
+
+    # Until its next turn takes the merge, the thread has nothing of the fork.
+    merge_back("fork", "main")
+    assert saved?("main")
+
+    receives("main", 2)
+    assert waits("main") =~ "a fork merged back into it took in outside content"
+
+    # The next turn of the conversation still holds it; a new one handed nothing does not.
+    started("main", "r3", false)
+    assert waits("main") =~ "a fork merged back into it took in outside content"
+    started("main", "r4")
+    assert saved?("main")
+  end
+
+  test "a clean fork merged back changes nothing, after a restart too" do
+    merged_target("main")
+    fork("main", "fork", "r1")
+    first("fork", "r2")
+    ended("fork", 2)
+    merge_back("fork", "main")
+    receives("main", 2)
+    assert saved?("main")
+
+    ended("main", 2)
+    restart()
+    started("main", "r3", false)
+    assert saved?("main")
+  end
+
+  test "a clean fork merged back leaves out what the thread took in since in another conversation" do
+    merged_target("main")
+    fork("main", "tainted", "r1")
+    fork("main", "clean", "r1")
+    first("clean", "r2")
+    ended("clean", 2)
+    first("tainted", "r2")
+    called("tainted", "WebFetch")
+    ended("tainted", 2, [call("WebFetch")])
+    merge_back("tainted", "main")
+    receives("main", 2)
+    ended("main", 2)
+    assert waits("main")
+
+    started("main", "r3")
+    ended("main", 3)
+    merge_back("clean", "main")
+    receives("main", 4)
+    assert saved?("main")
+  end
+
+  test "a merge-back is judged after a restart as it was before, by the fork's own turns" do
+    merged_target("main")
+    fork("main", "fork", "r1")
+    ended("fork", 2, [call("WebFetch")])
+    merge_back("fork", "main")
+    ended("main", 2)
+    received("main", "r2")
+
+    started("main", "r3", false)
+    assert waits("main") =~ "a fork merged back into it took in outside content"
+
+    # What it passed to the threads it delegated stays past its own new conversation.
+    restart()
+    thread("child", "main")
+    started("child", "c1")
+    started("main", "r4")
+    assert saved?("main")
+    assert waits("child") =~ "the thread that delegated it took in outside content"
+  end
+
+  test "a merge-back from a fork that is deleted, moved, running or tainted unseen counts" do
+    away = %{"mc" => "elsewhere@host", "label" => "Elsewhere"}
+
+    for {name, change} <- [
+          {"deleted", {"thread", "deleted-fork", %{"s" => %{"deletedAt" => @at}}}},
+          {"moved", {"thread", "moved-fork", %{"s" => %{"movedTo" => away}}}},
+          {"running", {"run", "r3", %{"s" => run("r3", 3, "running")}}}
+        ] do
+      merged_target(name)
+      fork(name, name <> "-fork", "r1")
+      first(name <> "-fork", "r2")
+      ended(name <> "-fork", 2)
+      merge_back(name <> "-fork", name)
+      commit(name <> "-fork", [change])
+      receives(name, 2)
+      assert waits(name) =~ "the memory plugin cannot judge a fork merged back into it"
+    end
+
+    merged_target("missed")
+    fork("missed", "missed-fork", "r1")
+    first("missed-fork", "r2")
+    Memory.observe(%{"type" => "turn.item", "threadId" => "other", "dropped" => 1}, %{})
+    ended("missed-fork", 2)
+    merge_back("missed-fork", "missed")
+    # A new conversation of its own does not take back what the fork handed over.
+    started("missed-fork", "r3")
+    started("missed", "r2")
+    assert saved?("missed")
+    ended("missed", 2)
+    receives("missed", 3)
+    assert waits("missed") =~ "a fork merged back into it took in outside content"
+  end
+
+  test "a merge-back reaches a fork taken after it, not one taken before" do
+    merged_target("main")
+    fork("main", "fork", "r1")
+    ended("fork", 2, [call("WebFetch")])
+    merge_back("fork", "main")
+    ended("main", 2)
+    received("main", "r2")
+    fork("main", "before", "r1")
+    fork("main", "after", "r2")
+
+    # The plugin follows none of them, as after a restart.
+    first("before", "b1")
+    assert saved?("before")
+    first("after", "a1")
+    assert waits("after") =~ "the conversation it was forked from took in outside content"
+  end
+
+  test "a fork of a fork that was merged back into it carries that on to the first" do
+    merged_target("main")
+    fork("main", "fork", "r1")
+    ended("fork", 2)
+    fork("fork", "inner", "r2")
+    ended("inner", 3, [call("WebFetch")])
+    merge_back("inner", "fork")
+    ended("fork", 3)
+    received("fork", "r3")
+    merge_back("fork", "main")
+    receives("main", 2)
+    assert waits("main") =~ "a fork merged back into it took in outside content"
+  end
+
+  # An older version of the plugin followed the thread through the turn that received the
+  # merge-back, clean, and kept nothing of it.
+  test "a merge-back an older version of the plugin did not judge is judged at the next turn" do
+    for {name, items} <- [{"tainted", [call("WebFetch")]}, {"clean", []}] do
+      merged_target(name)
+      fork(name, name <> "-fork", "r1")
+      ended(name <> "-fork", 2, items)
+      # The thread's own earlier turns are no part of what a merge-back brings.
+      ended(name, 1, [call("WebFetch")])
+      merge_back(name <> "-fork", name)
+      ended(name, 2)
+      received(name, "r2")
+    end
+
+    :sys.replace_state(Memory, fn state ->
+      kept = Map.new(state.threads, fn {id, thread} -> {id, Map.delete(thread, "merged")} end)
+      %{state | threads: kept}
+    end)
+
+    for name <- ["tainted", "clean"], do: started(name, "r3", false)
+    assert waits("tainted") =~ "a fork merged back into it took in outside content"
+    assert saved?("clean")
+  end
+
+  # --- a thread delegated by a conversation that is over ------------------------------------
+
+  test "a delegated thread first heard of after its delegator's new conversation still waits" do
+    thread("lead")
+    thread("child", "lead")
+    started("lead", "r1")
+    called("lead", "WebFetch")
+    ended("lead", 1, [call("WebFetch")])
+
+    # The child was asked from the conversation that is over; its start arrives only now.
+    started("lead", "r2")
+    assert saved?("lead")
+    started("child", "c1")
+    assert waits("child") =~ "the thread that delegated it took in outside content"
+  end
+
+  test "a fork of a thread the plugin missed events of proposes after its new conversation too" do
+    thread("source")
+    started("source", "r1")
+    Memory.observe(%{"type" => "turn.item", "threadId" => "other", "dropped" => 1}, %{})
+    ended("source", 1)
+    started("source", "r2")
+    fork("source", "fork", "r1")
+    first("fork", "f1")
+    assert waits("fork") =~ "the conversation it was forked from took in outside content"
+
+    # Nor does what a turn shows since stand in for what none does.
+    called("source", "WebFetch")
+    ended("source", 2, [call("WebFetch")])
+    started("source", "r3")
+    fork("source", "later", "r1")
+    first("later", "l1")
+    assert waits("later") =~ "the conversation it was forked from took in outside content"
+  end
+
+  test "a conversation that goes on from an imported history waits, one handed nothing does not" do
+    thread("imported")
+    commit("imported", [{"thread", "imported", %{"s" => %{"historyOrigin" => "v1_import"}}}])
+    handed("imported", "r1", "manual_context")
+    started("imported", "r1", handed: true)
+    assert waits("imported") =~ "the memory plugin cannot read the history it was imported with"
+
+    started("imported", "r2")
+    assert saved?("imported")
+
+    # Nor can the plugin tell what one it does not follow asked of a thread.
+    thread("unheard")
+    commit("unheard", [{"thread", "unheard", %{"s" => %{"historyOrigin" => "v1_import"}}}])
+    thread("child", "unheard")
+    fork("child", "fork", ended_run("child"))
+    first("fork", "f1")
+    assert waits("fork") =~ "the conversation it was forked from took in outside content"
+  end
+
   # --- threads ---------------------------------------------------------------------------
 
   defp thread(id, delegator \\ nil) do
@@ -254,6 +557,11 @@ defmodule HalC2.MemoryForkTest do
     commit(thread, [{"run", run, %{"s" => run(run, n, "completed")}} | items])
   end
 
+  defp ended_run(thread) do
+    ended(thread, 1)
+    "r1"
+  end
+
   defp run(id, ordinal, status), do: %{"id" => id, "ordinal" => ordinal, "status" => status}
   defp call(tool), do: %{"type" => "dynamic_tool_call", "toolName" => tool}
 
@@ -268,24 +576,74 @@ defmodule HalC2.MemoryForkTest do
       })
   end
 
-  # A fork's first turn, on a provider that cannot fork the source's conversation: a new
-  # one, handed the transcript.
-  defp first(fork, run) do
-    handed(fork, run)
-    started(fork, run)
+  # A turn whose provider opens a new conversation and is handed the thread's transcript:
+  # a fork's first on a provider that cannot fork the source's conversation, or a
+  # thread's on another provider or one that lost its session.
+  defp first(thread, run) do
+    handed(thread, run)
+    started(thread, run, handed: true)
   end
 
-  # The run's provider is handed the thread's conversation as a transcript.
-  defp handed(thread, run) do
-    handoff = %{"id" => "h-" <> run, "targetRunId" => run, "strategy" => "full_thread_summary"}
+  defp handed(thread, run, strategy \\ "full_thread_summary") do
+    handoff = %{"id" => "h-" <> run, "targetRunId" => run, "strategy" => strategy}
     commit(thread, [{"context-handoff", "h-" <> run, %{"s" => handoff}}])
+  end
+
+  # A thread with an ended turn, whose conversation the plugin follows, to fork.
+  defp merged_target(name) do
+    thread(name)
+    started(name, "r1")
+    ended(name, 1)
+  end
+
+  defp merge_back(fork, target) do
+    :ok =
+      Fork.merge_back(%{
+        "commandId" => "merge-" <> fork,
+        "sourceThreadId" => fork,
+        "targetThreadId" => target,
+        "sourcePoint" => %{"type" => "latest_stable"},
+        "createdAt" => @at
+      })
+  end
+
+  # Turn `n` of the thread's conversation starts, taking the merge-back that waits.
+  defp receives(thread, n) do
+    commit(thread, [{"run", "r#{n}", %{"s" => run("r#{n}", n, "running")}}])
+    received(thread, "r#{n}")
+    started(thread, "r#{n}", false)
+  end
+
+  # Run `run` took the merge-back that waits, as a run's plan records it.
+  defp received(thread, run) do
+    [transfer] =
+      thread
+      |> Streams.state()
+      |> HalC2.StreamState.list("context-transfer")
+      |> Enum.filter(&(&1["type"] == "merge_back" and &1["status"] == "pending"))
+
+    taken = %{"status" => "consumed", "targetRunId" => run, "consumedAt" => @at}
+    handoff = %{"id" => "m-" <> run, "targetRunId" => run, "strategy" => "fork_delta_summary"}
+
+    commit(thread, [
+      {"context-transfer", transfer["id"], %{"s" => taken}},
+      {"context-handoff", "m-" <> run, %{"s" => handoff}}
+    ])
+  end
+
+  defp restart do
+    :ok = stop_supervised(Memory)
+    start_supervised!({Memory, %{}})
   end
 
   defp commit(thread, changes), do: {:ok, _} = Streams.commit(thread, :thread, changes)
 
   # --- the feed and the agent --------------------------------------------------------------
 
-  defp started(thread, run, new? \\ true) do
+  # The start of a run: of a new conversation handed nothing, or `handed: true` the
+  # thread's transcript; or, with false, of a turn that goes on in the last one of
+  # `instance`.
+  defp started(thread, run, new \\ true, instance \\ "codex") do
     :ok =
       Memory.observe(
         %{
@@ -294,7 +652,9 @@ defmodule HalC2.MemoryForkTest do
           "runId" => run,
           "provider" => "codex",
           "model" => "gpt-5.4",
-          "newConversation" => new?
+          "instanceId" => instance,
+          "newConversation" => new != false,
+          "handedHistory" => new == [handed: true]
         },
         %{}
       )

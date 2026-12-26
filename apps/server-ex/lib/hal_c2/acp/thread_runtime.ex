@@ -2222,13 +2222,13 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # An agent that could not load the copy has started a new session instead, which
   # gets the conversation as a transcript.
-  defp settle_carried(state, %{fork: %{carried: true, thread: id} = fork} = turn) do
+  defp settle_carried(state, %{fork: %{carried: true, thread: id}} = turn) do
     if state.session_id == id do
       record_session(state, id)
       turn = %{turn | fork: nil}
       {%{state | turn: turn}, turn}
     else
-      turn = HalC2.Orchestration.Handoff.ahead(%{turn | fork: nil}, fork[:fallback])
+      turn = HalC2.Orchestration.Handoff.not_carried(turn)
       {%{state | turn: turn}, turn}
     end
   end

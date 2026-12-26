@@ -59,6 +59,8 @@ defmodule HalC2.HandoffHistoryProofTest do
         "a version 1 thread's history, kept from its newest message back; no runs",
       "HalC2.Orchestration.Handoff.ahead/2" =>
         "puts what history/2 gives ahead of a turn's text, kept apart for a runtime that sends it on its own",
+      "HalC2.Orchestration.Handoff.not_carried/1" =>
+        "puts what history/2 gave a carried session's fork ahead of its turn's text",
       "HalC2.Orchestration.Handoff.fork_boundary/3" =>
         "where a native fork cuts its conversation; no history is chosen",
       "HalC2.Orchestration.Handoff.goes_on/2" =>

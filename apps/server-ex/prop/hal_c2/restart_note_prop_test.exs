@@ -54,7 +54,7 @@ defmodule HalC2.RestartNotePropTest do
   @session "provider-session:claudeAgent:t1"
   @kinds [:command, :subagent, :monitor, :persistent, :delegated]
   @plan_fields Enum.sort(
-                 ~w(changes context fallback fork hold new_conversation refusal sent_tokens unconfirmed_since)a
+                 ~w(changes context fallback fork handed_history hold new_conversation refusal sent_tokens unconfirmed_since)a
                )
 
   property "a restart's note about ended background work reaches the next turn once",

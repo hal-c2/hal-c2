@@ -83,6 +83,8 @@ defmodule HalC2.ProviderHandoffProofTest do
       "HalC2.Orchestration.Handoff.history/2" => @history,
       "HalC2.Orchestration.Handoff.select/2" => @history,
       "HalC2.Orchestration.Handoff.ahead/2" => @handoff,
+      "HalC2.Orchestration.Handoff.not_carried/1" =>
+        "a carried session that does not open starts a new conversation; no run here is carried one",
       "HalC2.Orchestration.Handoff.fork_boundary/3" =>
         "a fork starts its conversation from its source's, which no run here does",
       "HalC2.Orchestration.Handoff.goes_on/2" =>

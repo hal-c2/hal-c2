@@ -73,6 +73,8 @@ what it wants to remember or delete waits for you. The **Memory** page lists
 these changes under **Waiting for you**, with the thread that proposed them and
 why they wait: **Approve** applies one, **Reject** drops it. When the agent
 starts a new conversation in that thread, it writes to memory directly again.
+Switching the thread to another provider is not a new start: the new agent is
+handed the conversation so far, so its changes keep waiting.
 
 A thread an agent delegated work to inherits this: once the thread that
 delegated it has taken in outside content, its changes wait for you too, even
@@ -83,12 +85,17 @@ when that conversation had taken in outside content by the point you forked it
 at. They also wait when the original thread was deleted or moved to another
 machine before the fork's first turn.
 
+Merging a fork back works the same way: once a thread takes the work of a fork
+that had taken in outside content, its changes wait. They also wait when the
+fork was deleted, moved to another machine or still running by then.
+
 Changes also wait when the plugin could not follow the conversation: one that
 was already running when you turned the plugin on or restarted it (and a
 thread it delegated, until that conversation runs another turn or starts a new
 one), one with
-more turns behind it than the plugin reads back, or any conversation running
-while the plugin missed turn events because the MC was busy.
+more turns behind it than the plugin reads back, one that goes on from an
+imported history, or any conversation running while the plugin missed turn events
+because the MC was busy.
 
 The plugin judges a conversation by the names of the tools its agent called. It
 does not see a page downloaded with a shell command, or what a file in the

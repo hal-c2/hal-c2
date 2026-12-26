@@ -365,6 +365,7 @@ defmodule HalC2.Orchestration.TurnWriterTest do
       refute Map.has_key?(state, :fresh_start)
       assert turn.text =~ "the first ask"
       assert String.ends_with?(turn.text, "next")
+      assert turn.handed_history
 
       stream = HalC2.Streams.Server.state(HalC2.Streams.ensure("t1"))
       provider_thread = StreamState.get(stream, "provider-thread")["pt"]
@@ -373,6 +374,22 @@ defmodule HalC2.Orchestration.TurnWriterTest do
       assert provider_thread["nativeSinceRunOrdinal"] == 2
       refute Map.has_key?(provider_thread, "contextUsage")
       assert StreamState.get(stream, "run")["run-2"]["sentTokens"] > 3
+    end
+
+    test "says a thread with nothing to hand over was handed nothing" do
+      {:ok, _} =
+        HalC2.Streams.commit("t2", :thread, [
+          {"run", "run-1", %{"s" => %{"id" => "run-1", "ordinal" => 1, "status" => "running"}}}
+        ])
+
+      turn = %{
+        ids: %{thread: "t2", run: "run-1", provider_thread: "pt", driver: "codex"},
+        text: "next",
+        fresh: %{thread: "t2", ordinal: 1, merged: "", moved: nil, restart: nil, text: "next"}
+      }
+
+      {_state, turn} = HalC2.Orchestration.Handoff.fresh_start(%{fresh_start: true}, turn)
+      assert %{text: "next", handed_history: false} = turn
     end
 
     # A migrated thread's messages from before its runs were in the lost conversation too

@@ -1067,24 +1067,37 @@ defmodule HalC2.PluginsTurnHooksTest do
     {:ok, _} = send_message(thread_id, "m1", "wait m1")
     [run] = await_statuses(thread_id, ["running"])
 
-    top = %{"parent" => nil, "relationship" => nil, "here" => true}
-    assert Host.lineage("reader", thread_id) == {:ok, Map.put(top, "running", true)}
+    top = %{
+      "parent" => nil,
+      "relationship" => nil,
+      "at" => nil,
+      "merged" => [],
+      "imported" => false,
+      "here" => true,
+      "running" => true
+    }
+
+    assert Host.lineage("reader", thread_id) == {:ok, top}
     :ok = HalC2.Claude.ThreadRuntime.interrupt(thread_id, run["id"])
     await_statuses(thread_id, ["interrupted"])
-    assert Host.lineage("reader", thread_id) == {:ok, Map.put(top, "running", false)}
+    assert Host.lineage("reader", thread_id) == {:ok, %{top | "running" => false}}
 
     for relationship <- ["subagent", "fork"] do
       lineage = %{"parentThreadId" => thread_id, "relationshipToParent" => relationship}
       {:ok, _} = commit_thread(relationship, %{"id" => relationship, "lineage" => lineage})
 
-      from = %{
-        "parent" => thread_id,
-        "relationship" => relationship,
-        "here" => true,
-        "running" => false
-      }
+      from =
+        Map.merge(top, %{
+          "parent" => thread_id,
+          "relationship" => relationship,
+          "running" => false
+        })
 
       assert Host.lineage("reader", relationship) == {:ok, from}
+
+      # The memory plugin's versions before `lineage/2` read this alone.
+      assert Host.delegated_by("reader", relationship) ==
+               {:ok, if(relationship == "subagent", do: thread_id)}
 
       gone =
         if relationship == "fork",
@@ -1096,58 +1109,79 @@ defmodule HalC2.PluginsTurnHooksTest do
     end
 
     assert Host.lineage("reader", "thread-none") ==
-             {:ok, %{top | "here" => false} |> Map.put("running", false)}
+             {:ok, %{top | "here" => false, "running" => false}}
 
     assert {:error, message} = Host.lineage("stranger", thread_id)
     assert message =~ "turns:observe"
   end
 
-  test "a plugin learns that a fork's first turn was handed the conversation, its others not",
+  test "a plugin reads where a fork was taken, and which forks a thread's runs took back",
        %{thread_id: thread_id} do
-    grant(%{"reader" => ["turns:observe"], "stranger" => []})
-    feed("reader")
-
+    grant(%{"reader" => ["turns:observe"]})
     {:ok, _} = send_message(thread_id, "m1", "one")
-    [first] = await_statuses(thread_id, ["completed"])
-    refute Host.handed_history?("reader", thread_id, first["id"])
+    await_statuses(thread_id, ["completed"])
+    {:ok, _} = send_message(thread_id, "m2", "two")
+    [first, _second] = await_statuses(thread_id, ["completed", "completed"])
 
-    fork = "#{thread_id}-fork"
-    :ok = HalC2.Streams.subscribe(fork, self(), nil)
+    fork = fork(thread_id, first["id"])
+    assert {:ok, %{"at" => 1, "merged" => []}} = Host.lineage("reader", fork)
+    {:ok, _} = send_message(fork, "m3", "three")
+    await_statuses(fork, ["completed", "completed"])
 
     :ok =
-      HalC2.Orchestration.Fork.fork(%{
-        "commandId" => "fork-1",
-        "sourceThreadId" => thread_id,
-        "targetThreadId" => fork,
-        "sourcePoint" => %{"type" => "run", "runId" => first["id"]}
+      HalC2.Orchestration.Fork.merge_back(%{
+        "commandId" => "merge-1",
+        "sourceThreadId" => fork,
+        "targetThreadId" => thread_id,
+        "sourcePoint" => %{"type" => "latest_stable"}
       })
 
-    # On a provider that did not run the source, so it cannot fork its conversation.
-    {:ok, _} =
-      Orchestration.dispatch(%{
-        "type" => "message.dispatch",
-        "threadId" => fork,
-        "messageId" => "m2",
-        "text" => "two",
-        "attachments" => [],
-        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
-        "dispatchMode" => %{"type" => "queue_after_active"}
-      })
+    # Until a run takes it, the thread has nothing of the fork.
+    assert {:ok, %{"merged" => []}} = Host.lineage("reader", thread_id)
+    {:ok, _} = send_message(thread_id, "m4", "four")
+    third = thread_id |> await_statuses(~w(completed completed completed)) |> List.last()
 
-    # As the plugin hears the turn start, the handoff is on record.
-    assert_receive {:observed,
-                    %{"type" => "turn.started", "threadId" => ^fork, "newConversation" => true} =
-                      started},
-                   5_000
+    assert {:ok, %{"merged" => merged}} = Host.lineage("reader", thread_id)
+    assert merged == [%{"thread" => fork, "runId" => third["id"], "ordinal" => 3}]
+  end
 
-    assert Host.handed_history?("reader", fork, started["runId"])
-    refute Host.handed_history?("stranger", fork, started["runId"])
-    [_copied, _second] = await_statuses(fork, ["completed", "completed"])
-    refute Host.handed_history?("reader", fork, first["id"])
+  test "a plugin hears that a conversation was handed the thread's earlier one, and that others were not",
+       %{thread_id: thread_id} do
+    grant(%{"listener" => ["turns:observe"]})
+    feed("listener")
+    codex = %{"instanceId" => "codex", "model" => "gpt-5.4"}
 
-    {:ok, _} = send_message(fork, "m3", "three")
-    third = fork |> await_statuses(["completed", "completed", "completed"]) |> List.last()
-    refute Host.handed_history?("reader", fork, third["id"])
+    {:ok, _} = send_message(thread_id, "m1", "one")
+    assert %{"newConversation" => true, "handedHistory" => false} = observed_start(thread_id)
+    [first] = await_statuses(thread_id, ["completed"])
+    {:ok, _} = send_message(thread_id, "m2", "two")
+    assert %{"newConversation" => false, "handedHistory" => false} = observed_start(thread_id)
+    await_statuses(thread_id, ["completed", "completed"])
+
+    # A fork, on a provider that did not run its source, so it cannot fork its conversation.
+    fork = fork(thread_id, first["id"])
+    {:ok, _} = send_message(fork, "m3", "three", codex)
+    assert %{"newConversation" => true, "handedHistory" => true} = observed_start(fork)
+    await_statuses(fork, ["completed", "completed"])
+    {:ok, _} = send_message(fork, "m4", "four", codex)
+    assert %{"newConversation" => false, "handedHistory" => false} = observed_start(fork)
+
+    # The thread itself, on another provider than it ran on.
+    {:ok, _} = send_message(thread_id, "m5", "five", codex)
+    assert %{"newConversation" => true, "handedHistory" => true} = observed_start(thread_id)
+    await_statuses(thread_id, ["completed", "completed", "completed"])
+  end
+
+  test "a turn whose provider could not open the conversation it was carried says what the new one was handed" do
+    carried = %{carried: true, driver: "claudeAgent"}
+
+    for {fallback, handed?} <- [{"The thread so far.", true}, {nil, false}] do
+      turn = %{text: "next", native_thread_id: nil, fork: Map.put(carried, :fallback, fallback)}
+      turn = Orchestration.Handoff.not_carried(turn)
+      assert turn.handed_history == handed?
+      assert Orchestration.TurnWriter.new_conversation?(turn)
+      assert turn.text == if(handed?, do: "The thread so far.\n\nnext", else: "next")
+    end
   end
 
   test "a plugin reads a turn's answer, until its thread moves away or is deleted",
@@ -1370,6 +1404,30 @@ defmodule HalC2.PluginsTurnHooksTest do
     {:ok, _} = HalC2.Settings.put(Map.put(settings, "plugins", plugins), version, :host)
   end
 
+  # A fork of the thread at `run`, its stream followed.
+  defp fork(thread_id, run) do
+    fork = "#{thread_id}-fork"
+    :ok = HalC2.Streams.subscribe(fork, self(), nil)
+
+    :ok =
+      HalC2.Orchestration.Fork.fork(%{
+        "commandId" => "fork-1",
+        "sourceThreadId" => thread_id,
+        "targetThreadId" => fork,
+        "sourcePoint" => %{"type" => "run", "runId" => run}
+      })
+
+    fork
+  end
+
+  # What the feed told of the thread's next turn as it started.
+  defp observed_start(thread_id) do
+    assert_receive {:observed, %{"type" => "turn.started", "threadId" => ^thread_id} = started},
+                   5_000
+
+    started
+  end
+
   defp commit_thread(id, fields),
     do: HalC2.Streams.commit(id, :thread, [{"thread", id, %{"s" => fields}}])
 
@@ -1402,15 +1460,19 @@ defmodule HalC2.PluginsTurnHooksTest do
     thread_id
   end
 
-  defp send_message(thread_id, message_id, text) do
-    Orchestration.dispatch(%{
+  defp send_message(thread_id, message_id, text, selection \\ nil) do
+    command = %{
       "type" => "message.dispatch",
       "threadId" => thread_id,
       "messageId" => message_id,
       "text" => text,
       "attachments" => [],
       "dispatchMode" => %{"type" => "queue_after_active"}
-    })
+    }
+
+    Orchestration.dispatch(
+      if(selection, do: Map.put(command, "modelSelection", selection), else: command)
+    )
   end
 
   # The text of each message the fake Claude was sent, steers included.

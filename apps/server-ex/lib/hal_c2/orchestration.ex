@@ -8695,6 +8695,7 @@ defmodule HalC2.Orchestration do
           refusal: left_busy,
           hold: left_busy != nil,
           sent_tokens: 0,
+          handed_history: false,
           changes: HalC2.Orchestration.Handoff.goes_on(state, provider_thread)
         },
         else:
@@ -9012,6 +9013,9 @@ defmodule HalC2.Orchestration do
       # The provider's live session leaves the conversation it holds for a new one
       # (`start_turn_now/2`).
       new_conversation: handoff.new_conversation,
+      # Whether its conversation is handed the thread's earlier one
+      # (`HalC2.Orchestration.TurnWriter.observe_started/1`).
+      handed_history: handoff.handed_history,
       # Why the run fails before it reaches the provider (`begin_turn_now/2`), and
       # whether, queued, it holds the queue instead (`Handoff.plan/6`).
       refusal: handoff.refusal,

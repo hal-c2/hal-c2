@@ -1738,34 +1738,34 @@ defmodule HalC2.Plugins.Host do
   The thread that delegated `thread_id` (`delegate_task`, or a provider's own subagent),
   from its stream: `{:ok, parent id}`, or `{:ok, nil}` for a thread no thread delegated
   or one this MC does not have. Needs `turns:observe`.
+
+  `lineage/2` says this and more. This one stays for the memory plugin's versions up to
+  the one that reads `lineage/2`: an upgrade of the MC in place loads this module while
+  that version still runs, and a copy in the plugins folder may be such a version.
   """
   def delegated_by(id, thread_id) do
-    with :ok <- permit(id, "turns:observe") do
-      HalC2.Streams.read(thread_id, fn stream ->
-        case HalC2.StreamState.get(stream, "thread")[thread_id] do
-          %{"lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => parent}}
-          when is_binary(parent) ->
-            {:ok, parent}
-
-          _thread ->
-            {:ok, nil}
-        end
-      end)
-    end
+    with {:ok, lineage} <- lineage(id, thread_id),
+         do: {:ok, if(lineage["relationship"] == "subagent", do: lineage["parent"])}
   end
 
   @doc """
-  Where `thread_id` came from, from its stream: `{:ok, %{"parent", "relationship",
-  "here", "running"}}`. `"relationship"` is `"subagent"` for a thread `"parent"`
-  delegated (`delegated_by/2`) and `"fork"` for one forked from it; both are nil for any
-  other. They are kept once the thread is deleted or moved away; `"here"` is false then,
-  and for a thread this MC never had. `"running"` says whether a run of it is under way,
-  which `history/3` leaves out. Needs `turns:observe`.
+  Where `thread_id`'s conversation came from, from its stream: `{:ok, %{"parent",
+  "relationship", "at", "merged", "imported", "here", "running"}}`.
+
+  `"relationship"` is `"subagent"` for a thread `"parent"` delegated and `"fork"` for one
+  forked from it, `"at"` the ordinal of the run it was forked at; they are nil for any
+  other. `"merged"` lists the forks merged back into it that its runs took, `%{"thread",
+  "runId", "ordinal"}`: the fork, and the run that was handed its work. `"imported"` says
+  whether it goes on from a history no run of it has, which `history/3` leaves out. All
+  are kept once the thread is deleted or moved away; `"here"` is false then, and for a
+  thread this MC never had. `"running"` says whether a run of it is under way, which
+  `history/3` leaves out too. Needs `turns:observe`.
   """
   def lineage(id, thread_id) do
     with :ok <- permit(id, "turns:observe") do
       HalC2.Streams.read(thread_id, fn stream ->
         thread = HalC2.StreamState.get(stream, "thread")[thread_id]
+        runs = HalC2.StreamState.get(stream, "run")
 
         {parent, relationship} =
           case thread do
@@ -1777,34 +1777,31 @@ defmodule HalC2.Plugins.Host do
               {nil, nil}
           end
 
+        merged =
+          for %{"type" => "merge_back", "status" => "consumed"} = transfer <-
+                HalC2.StreamState.list(stream, "context-transfer") do
+            run_id = transfer["targetRunId"]
+
+            %{
+              "thread" => transfer["sourceThreadId"],
+              "runId" => run_id,
+              "ordinal" => runs[run_id]["ordinal"]
+            }
+          end
+
         {:ok,
          %{
            "parent" => parent,
            "relationship" => relationship,
+           "at" => if(relationship == "fork", do: runs[thread["forkedFrom"]["runId"]]["ordinal"]),
+           "merged" => merged,
+           "imported" => thread["historyOrigin"] == "v1_import",
            "here" =>
              thread != nil and thread["deletedAt"] == nil and not is_map(thread["movedTo"]),
-           "running" =>
-             stream
-             |> HalC2.StreamState.list("run")
-             |> Enum.any?(&HalC2.Orchestration.run_under_way?/1)
+           "running" => runs |> Map.values() |> Enum.any?(&HalC2.Orchestration.run_under_way?/1)
          }}
       end)
     end
-  end
-
-  @doc """
-  Whether run `run_id` of `thread_id` was handed the thread's whole conversation as a
-  transcript: its provider started a new conversation (`turn.started`'s
-  `"newConversation"`) that goes on with what came before, as a fork's first turn does on
-  a provider that cannot fork its own. Needs `turns:observe`; without it, false.
-  """
-  def handed_history?(id, thread_id, run_id) do
-    granted?(id, "turns:observe") and
-      HalC2.Streams.read(thread_id, fn stream ->
-        stream
-        |> HalC2.StreamState.list("context-handoff")
-        |> Enum.any?(&(&1["targetRunId"] == run_id and &1["strategy"] == "full_thread_summary"))
-      end)
   end
 
   @doc """

@@ -2182,7 +2182,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   defp handed_over(state, turn, fork) do
-    turn = HalC2.Orchestration.Handoff.ahead(%{turn | fork: nil}, fork[:fallback])
+    turn = HalC2.Orchestration.Handoff.not_carried(turn)
 
     with {:ok, state} <- ensure_session(state, turn) do
       not_carried(state, turn, fork)

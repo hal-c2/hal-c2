@@ -8,8 +8,8 @@ defmodule HalC2.Steps.Plugins.Memory do
   tool it "calls" is a `turn.item` of that turn. The agents' memory tools are called
   through HAL-C2's MCP server as the thread's agent would; what the Memory page shows
   is the plugin's `memory` topic, watched from the start, and what the user does on it
-  goes through `plugins.call`. A fork's turn, where the agent "answers a message", is a
-  real one: it runs on the fake Codex, and the MC's own feed tells the plugin of it.
+  goes through `plugins.call`. A turn where the agent "answers a message" is a real one:
+  it runs on the fake Codex or Claude, and the MC's own feed tells the plugin of it.
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
@@ -120,18 +120,12 @@ defmodule HalC2.Steps.Plugins.Memory do
   # subagent): its lineage names `parent`, and its first turn starts.
   step "the agent in {string} delegated a Codex thread {string}",
        %{args: [parent, title]} = context do
-    context = create(context, title, nil, "codex")
+    context |> delegated(parent, title) |> turn(title, true)
+  end
 
-    lineage = %{
-      "parentThreadId" => World.thread_id(context, parent),
-      "relationshipToParent" => "subagent"
-    }
-
-    id = World.thread_id(context, title)
-
-    context
-    |> World.put_entity(title, "thread", id, %{"s" => %{"lineage" => lineage}})
-    |> turn(title, true)
+  step "the agent in {string} delegated a Codex thread {string} whose turn has not started",
+       %{args: [parent, title]} = context do
+    delegated(context, parent, title)
   end
 
   # A turn that brought nothing in, then one that called `tool`; both are in the thread's
@@ -167,20 +161,33 @@ defmodule HalC2.Steps.Plugins.Memory do
     context
   end
 
-  # A real turn, on the fake Codex CLI: the MC's own turn feed tells the plugin it started.
+  step "the fork {string} is merged back into {string}", %{args: [fork, target]} = context do
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.merge_back",
+        "createdBy" => "user",
+        "sourceThreadId" => World.thread_id(context, fork),
+        "targetThreadId" => World.thread_id(context, target),
+        "sourcePoint" => %{"type" => "latest_stable"}
+      })
+
+    context
+  end
+
+  step "a turn in {string} called {string} while the memory plugin was off",
+       %{args: [title, tool]} = context do
+    ended_turn(context, title, tool)
+  end
+
   step "the agent in {string} answers a message", %{args: [title]} = context do
-    before = MapSet.new(World.runs(context, title), & &1["id"])
-    context = World.send_turn(context, title, "Go on")
-    ended = &(&1["id"] not in before and &1["status"] in ~w(completed failed interrupted))
+    answered(context, title, %{})
+  end
 
-    state =
-      World.await_state(context, title, fn state ->
-        state |> StreamState.list("run") |> Enum.any?(ended)
-      end)
-
-    run = state |> StreamState.list("run") |> Enum.find(ended)
-    assert run["status"] == "completed", inspect(run)
-    Map.update(context, :runs, %{title => run["id"]}, &Map.put(&1, title, run["id"]))
+  # The thread ran on another provider, so Claude is handed its transcript.
+  step "the agent in {string} answers a message on Claude", %{args: [title]} = context do
+    context
+    |> put_in([:instances, title], "claudeAgent")
+    |> answered(title, %{"modelSelection" => @on["claudeAgent"]})
   end
 
   # Codex's own web search (an ACP `fetch` alike): the item says what it is, and names
@@ -333,6 +340,20 @@ defmodule HalC2.Steps.Plugins.Memory do
        context do
     assert %{"pending" => "p" <> _, "message" => message} = answer!(context)
     assert message =~ "(the conversation it was forked from took in outside content)"
+    context
+  end
+
+  step "the agent is told its change waits for the user because a fork merged back into it took in outside content",
+       context do
+    assert %{"pending" => "p" <> _, "message" => message} = answer!(context)
+    assert message =~ "(a fork merged back into it took in outside content)"
+    context
+  end
+
+  step "the agent is told its change waits for the user because the plugin cannot judge a fork merged back into it",
+       context do
+    assert %{"pending" => "p" <> _, "message" => message} = answer!(context)
+    assert message =~ "(the memory plugin cannot judge a fork merged back into it)"
     context
   end
 
@@ -737,6 +758,34 @@ defmodule HalC2.Steps.Plugins.Memory do
     assert lineage["relationshipToParent"] == "fork"
     assert lineage["parentThreadId"] == World.thread_id(context, source)
     put_in(context, [:instances, title], "codex")
+  end
+
+  defp delegated(context, parent, title) do
+    context = create(context, title, nil, "codex")
+
+    lineage = %{
+      "parentThreadId" => World.thread_id(context, parent),
+      "relationshipToParent" => "subagent"
+    }
+
+    id = World.thread_id(context, title)
+    World.put_entity(context, title, "thread", id, %{"s" => %{"lineage" => lineage}})
+  end
+
+  # A real turn, on the fake CLIs: the MC's own turn feed tells the plugin it started.
+  defp answered(context, title, fields) do
+    before = MapSet.new(World.runs(context, title), & &1["id"])
+    context = World.send_turn(context, title, "Go on", fields)
+    ended = &(&1["id"] not in before and &1["status"] in ~w(completed failed interrupted))
+
+    state =
+      World.await_state(context, title, fn state ->
+        state |> StreamState.list("run") |> Enum.any?(ended)
+      end)
+
+    run = state |> StreamState.list("run") |> Enum.find(ended)
+    assert run["status"] == "completed", inspect(run)
+    Map.update(context, :runs, %{title => run["id"]}, &Map.put(&1, title, run["id"]))
   end
 
   # A turn of the thread that ended, calling `tool` (or nothing) on the way, that the
