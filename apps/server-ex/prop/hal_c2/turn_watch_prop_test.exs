@@ -40,6 +40,17 @@ defmodule HalC2.TurnWatchPropTest do
   (`stop_due/1`). Once its time is up the Stop of a run still going is marked unanswered,
   whatever the streams did meanwhile; no other Stop is.
 
+  TurnWatch itself can crash alone (`restart_watch/1`): the runtimes and the streams go on,
+  a runtime may go while it is down, or hand over its run's end, and its supervisor
+  starts it again. Nothing it held is lost by that (#1370), so nothing the thread shows
+  tells it from a watch that never crashed.
+
+  A run can say enough (`say/0`) for the runs before it to leave memory
+  (`HalC2.StreamState`, "Hot and cold"), with the work they left running, which goes with
+  its runtime all the same (#1444). And the store can drop the resume of a subagent
+  (`drop_resume/1`): then none of what the subagent does next is recorded, in its own
+  thread either, so its records read as the earlier run's end left them (#1465).
+
   TurnWatch's mailbox is traced, so each step waits on the messages it receives (a
   runtime's `:DOWN`, a try's answer, a state read) rather than on time.
   """
@@ -117,8 +128,10 @@ defmodule HalC2.TurnWatchPropTest do
 
     home = HalC2.Prop.scratch_home("turn-watch")
     Application.put_env(:hal_c2, :unrecorded_retry_ms, 1)
+    Application.put_env(:hal_c2, :stream_hot_items, 1)
 
     HalC2.Prop.start_services([
+      HalC2.Heir,
       {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
       HalC2.Streams,
       HalC2.Shell,
@@ -133,7 +146,7 @@ defmodule HalC2.TurnWatchPropTest do
     for pid <- Process.get({__MODULE__, :spawned}, []), do: Process.exit(pid, :kill)
     HalC2.Prop.stop_services()
 
-    for key <- ~w(store_hook unrecorded_retry_ms streams_hook abandon_hook)a,
+    for key <- ~w(store_hook unrecorded_retry_ms stream_hot_items streams_hook abandon_hook)a,
         do: Application.delete_env(:hal_c2, key)
 
     flush_traces()
@@ -170,7 +183,9 @@ defmodule HalC2.TurnWatchPropTest do
       [
         {if(active(state) == nil, do: 1, else: 3),
          {:call, __MODULE__, if(state.refusing, do: :accept, else: :refuse), []}},
-        {1, {:call, __MODULE__, :restart_streams, []}}
+        {1, {:call, __MODULE__, :restart_streams, []}},
+        {if(active(state) == nil, do: 1, else: 2),
+         {:call, __MODULE__, :restart_watch, [between(state, open)]}}
       ] ++
         if(stoppable?(state),
           do: [{3, {:call, __MODULE__, :ignore_stop, [oneof([1, 30])]}}],
@@ -181,7 +196,7 @@ defmodule HalC2.TurnWatchPropTest do
           else: []
         ) ++
         if(active(state) == nil and not state.refusing,
-          do: [{3, {:call, __MODULE__, :start_run, [boolean()]}}],
+          do: [{6, {:call, __MODULE__, :start_run, [boolean()]}}],
           else: []
         ) ++
         if(active(state) == nil, do: [{1, {:call, __MODULE__, :fail_start, []}}], else: []) ++
@@ -191,10 +206,18 @@ defmodule HalC2.TurnWatchPropTest do
               do: [],
               else: [
                 {4, {:call, __MODULE__, :add_work, [oneof(@kinds)]}},
+                {if(earlier_work?(state), do: 4, else: 1), {:call, __MODULE__, :say, []}},
                 {2, {:call, __MODULE__, :complete, []}},
                 {1, {:call, __MODULE__, :stop_crashed, []}}
               ]
             ) ++
+              if(not state.refusing and natives(state) != [],
+                do: [
+                  {if(ended_native?(state), do: 8, else: 1),
+                   {:call, __MODULE__, :drop_resume, [oneof(natives(state))]}}
+                ],
+                else: []
+              ) ++
               [
                 {if(state.refusing, do: 4, else: 1),
                  {:call, __MODULE__, :fail_unrecorded, [ended(open)]}}
@@ -221,7 +244,7 @@ defmodule HalC2.TurnWatchPropTest do
         end ++
         if(state.runtime != nil,
           do: [
-            {1,
+            {if(earlier_work?(state), do: 3, else: 1),
              {:call, __MODULE__, :exit_runtime,
               [if(driving == :running, do: :crash, else: oneof([:crash, :normal]))]}}
           ],
@@ -230,17 +253,37 @@ defmodule HalC2.TurnWatchPropTest do
     )
   end
 
+  # What happens while the watch is down: nothing, its runtime crashes, or that hands over
+  # its run's end.
+  defp between(state, open) do
+    oneof(
+      [:nothing] ++
+        if(state.runtime != nil, do: [:crash], else: []) ++
+        if(driving(state) == :running, do: [{:fail, ended(open)}], else: [])
+    )
+  end
+
   defp ended([]), do: []
   defp ended(open), do: let(ids <- resize(3, list(oneof(open))), do: Enum.uniq(ids))
 
   # Provider subagents the next run can resume once the held end records: those an
   # earlier end failed, and those that end fails, its own run's among them.
-  defp resumable(state) do
-    state.work
-    |> Enum.filter(&match?({_, %{kind: :native}}, &1))
-    |> Enum.map(&elem(&1, 0))
-    |> ended()
+  defp resumable(state), do: state |> natives() |> ended()
+
+  # A run before the one in progress left work running, which the runtime's end takes.
+  defp earlier_work?(state) do
+    ordinal = map_size(state.runs)
+
+    active(state) != nil and
+      Enum.any?(state.work, fn {_, piece} ->
+        piece.run < ordinal and piece.status == :running and piece.kind != :delegated
+      end)
   end
+
+  # A dropped resume shows once what ended the subagent is over: nothing ends it again.
+  defp ended_native?(state), do: Enum.any?(natives(state), &(state.work[&1].status == :failed))
+
+  defp natives(state), do: for({id, %{kind: :native}} <- state.work, do: id)
 
   # The run in progress lost its runtime while the store refused its end.
   defp late_stop?(state),
@@ -281,8 +324,9 @@ defmodule HalC2.TurnWatchPropTest do
 
   def precondition(state, {:call, _, :fail_start, []}), do: active(state) == nil
 
-  def precondition(state, {:call, _, cmd, _}) when cmd in [:add_work, :complete, :stop_crashed],
-    do: not state.refusing and driving(state) == :running
+  def precondition(state, {:call, _, cmd, _})
+      when cmd in [:add_work, :say, :complete, :stop_crashed],
+      do: not state.refusing and driving(state) == :running
 
   def precondition(state, {:call, _, :fail_unrecorded, [ended]}),
     do:
@@ -298,6 +342,11 @@ defmodule HalC2.TurnWatchPropTest do
         watched(state) == nil and
         Enum.all?(resumed, &match?(%{kind: :native}, state.work[&1]))
 
+  def precondition(state, {:call, _, :drop_resume, [id]}),
+    do:
+      not state.refusing and driving(state) == :running and
+        match?(%{kind: :native}, state.work[id])
+
   def precondition(state, {:call, _, :late_stop, []}),
     do: late_stop?(state) and driving(state) == nil
 
@@ -305,6 +354,12 @@ defmodule HalC2.TurnWatchPropTest do
     do: state.runtime != nil and (reason == :crash or driving(state) != :running)
 
   def precondition(_state, {:call, _, :restart_streams, []}), do: true
+  def precondition(_state, {:call, _, :restart_watch, [:nothing]}), do: true
+  def precondition(state, {:call, _, :restart_watch, [:crash]}), do: state.runtime != nil
+
+  def precondition(state, {:call, mod, :restart_watch, [{:fail, ended}]}),
+    do: precondition(state, {:call, mod, :fail_unrecorded, [ended]})
+
   def precondition(state, {:call, _, :ignore_stop, [_after_ms]}), do: stoppable?(state)
   def precondition(state, {:call, _, :stop_due, [_streams]}), do: due?(state)
   def precondition(state, {:call, _, :refuse, []}), do: not state.refusing
@@ -318,6 +373,16 @@ defmodule HalC2.TurnWatchPropTest do
   end
 
   def next_state(state, _result, {:call, _, :restart_streams, []}), do: state
+  def next_state(state, _result, {:call, _, :restart_watch, [:nothing]}), do: state
+
+  def next_state(state, result, {:call, mod, :restart_watch, [:crash]}),
+    do: next_state(state, result, {:call, mod, :exit_runtime, [:crash]})
+
+  def next_state(state, result, {:call, mod, :restart_watch, [{:fail, ended}]}),
+    do: next_state(state, result, {:call, mod, :fail_unrecorded, [ended]})
+
+  def next_state(state, _result, {:call, _, :say, []}), do: state
+  def next_state(state, _result, {:call, _, :drop_resume, [_id]}), do: state
 
   def next_state(state, _result, {:call, _, :ignore_stop, [_after_ms]}),
     do: put_in(state.stops[map_size(state.runs)], :watched)
@@ -457,8 +522,10 @@ defmodule HalC2.TurnWatchPropTest do
       postcondition(state, {:call, __MODULE__, :accept, []}, observed) and
         children?(next_state(state, nil, call), children)
 
-  def postcondition(state, {:call, _, :recover, _} = call, {observed, children}),
-    do: postcondition(state, call, observed) and children?(next_state(state, nil, call), children)
+  def postcondition(state, {:call, _, cmd, _} = call, {observed, children})
+      when cmd in [:recover, :drop_resume],
+      do:
+        postcondition(state, call, observed) and children?(next_state(state, nil, call), children)
 
   def postcondition(state, call, observed) do
     next = next_state(state, nil, call)
@@ -560,6 +627,64 @@ defmodule HalC2.TurnWatchPropTest do
     observe()
   end
 
+  # The watch crashes, with what it had not handled in its mailbox, and its supervisor
+  # starts it again. A try it left running is over first: it would hold the store's next
+  # write, which the steps after take for the new watch's.
+  def restart_watch(between) do
+    watch = Process.whereis(TurnWatch)
+    :ok = :sys.suspend(watch)
+
+    for {run, %{trying: true}} <- watch_state(watch).pending,
+        do: await_trace(watch, &match?({:attempted, ^run, _}, &1))
+
+    :ok =
+      HalC2.Prop.restart_service(TurnWatch, fn ->
+        case between do
+          :nothing -> :ok
+          :crash -> stop_runtime(Process.get({__MODULE__, :runtime}), :crash)
+          {:fail, ended} -> hand_over(ended)
+        end
+      end)
+
+    # What it heard of the Stops, before the next one's messages.
+    delivered = :erlang.trace_delivered(watch)
+    receive do: ({:trace_delivered, ^watch, ^delivered} -> :ok)
+    note_traces(watch)
+    :erlang.trace(Process.whereis(TurnWatch), true, [:receive])
+    drain()
+    observe()
+  end
+
+  # The run says enough for memory to hold no run before it.
+  def say do
+    run = run_id(latest())
+
+    seed(
+      for _ <- 1..3 do
+        ordinal = 2_000 + System.unique_integer([:positive, :monotonic])
+        id = "said-#{ordinal}"
+
+        Orchestration.create("turn-item", id, %{
+          "id" => id,
+          "runId" => run,
+          "type" => "assistant_message",
+          "status" => "completed",
+          "ordinal" => ordinal
+        })
+      end
+    )
+
+    observe()
+  end
+
+  # The run resumes subagent `id`, an earlier run's or its own, and the store takes nothing
+  # the run says from then on (`HalC2.Streams.unrecorded/2`): the resume is dropped.
+  def drop_resume(id) do
+    HalC2.Streams.unrecorded(@tid, fn -> resume(id, latest()) end)
+    HalC2.Streams.forget_unrecorded()
+    {observe(), children()}
+  end
+
   # The user stops the run, and its agent, which has `after_ms` to answer, goes on: the
   # Stop's request is recorded and watched (`Orchestration.watch_stop/3`).
   def ignore_stop(after_ms) do
@@ -619,7 +744,7 @@ defmodule HalC2.TurnWatchPropTest do
     claim = runtime() |> ask(fn -> TurnWatch.claim(@tid, run_id(ordinal)) end)
 
     if delayed do
-      await_trace(watch, &match?({:"$gen_call", _, {:claim, _, @tid, _}}, &1))
+      await_trace(watch, &match?({:"$gen_call", _, {:posted, _, {:claim, _, @tid, _}}}, &1))
 
       receive do: ({^claim, _} -> raise("the claim returned before the watch had it")),
               after: (0 -> :ok)
@@ -771,6 +896,12 @@ defmodule HalC2.TurnWatchPropTest do
   # The runtime hands over the end of its run, which the store did not record, with
   # the work it ended (`TurnWriter.finish/3`).
   def fail_unrecorded(ended) do
+    hand_over(ended)
+    drain()
+    observe()
+  end
+
+  defp hand_over(ended) do
     work = Process.get({__MODULE__, :work})
 
     TurnWatch.unrecorded(@tid, run_id(latest()), %{
@@ -779,9 +910,6 @@ defmodule HalC2.TurnWatchPropTest do
       provider_turn: nil,
       ended: ended |> Enum.flat_map(&entities(&1, work[&1])) |> MapSet.new()
     })
-
-    drain()
-    observe()
   end
 
   def exit_runtime(reason) do
@@ -1035,16 +1163,19 @@ defmodule HalC2.TurnWatchPropTest do
 
     runs = for {id, run} <- StreamState.get(stream, "run"), into: %{}, do: {id, run["status"]}
 
+    # With what left memory.
+    all = for kind <- ~w(subagent node turn-item), into: %{}, do: {kind, everything(kind)}
+    items = Enum.map(all["turn-item"], &elem(&1, 1))
+
     entities =
-      for kind <- ~w(subagent node turn-item),
-          {id, entity} <- StreamState.get(stream, kind),
-          entity["type"] not in ["error", "run_interrupt_request"],
+      for {kind, entities} <- all,
+          {id, entity} <- entities,
+          entity["type"] not in ["error", "run_interrupt_request", "assistant_message"],
           into: %{},
           do: {{kind, id}, entity["status"]}
 
     start_failures =
-      stream
-      |> StreamState.list("turn-item")
+      items
       |> Enum.filter(&(&1["type"] == "error" and &1["title"] == "Turn failed to start"))
       |> Enum.frequencies_by(& &1["runId"])
 
@@ -1056,13 +1187,18 @@ defmodule HalC2.TurnWatchPropTest do
       monitors: Enum.count(monitors, fn {_, pid} -> pid in runtimes end),
       unanswered:
         for(
-          %{"unresponsiveAt" => at, "runId" => run} when at != nil <-
-            StreamState.list(stream, "turn-item"),
+          %{"unresponsiveAt" => at, "runId" => run} when at != nil <- items,
           into: MapSet.new(),
           do: run
         ),
       start_failures: start_failures
     }
+  end
+
+  defp everything(kind) do
+    HalC2.Streams.read(@tid, fn stream ->
+      for entity <- StreamState.all(stream, kind), do: {entity["id"], entity}
+    end)
   end
 
   # How the work in each provider subagent's thread reads, by its piece's id.
@@ -1141,6 +1277,16 @@ defmodule HalC2.TurnWatchPropTest do
   defp await_noted(watch, what, run) do
     unless run in noted(what), do: await_trace(watch, fn _ -> run in noted(what) end)
     :ok
+  end
+
+  defp note_traces(watch) do
+    receive do
+      {:trace, ^watch, :receive, message} ->
+        note(message)
+        note_traces(watch)
+    after
+      0 -> :ok
+    end
   end
 
   defp flush_traces do

@@ -253,6 +253,10 @@ defmodule HalC2.Orchestration.NativeSubagent do
        |> Enum.filter(&is_tuple/1), :ok}
     end)
 
+    # A resume the store dropped takes what the subagent does next with it: recorded, that
+    # work would read as an earlier run's, whose end would end it (#1465).
+    HalC2.Streams.unrecorded_with(child, sub.thread)
+
     if message do
       HalC2.Streams.transact(child, :thread, fn state ->
         {Enum.map(conversation(state, sub, :user, message, at), fn {kind, id, entity} ->
