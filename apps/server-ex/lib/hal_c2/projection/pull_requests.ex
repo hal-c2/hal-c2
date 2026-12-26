@@ -251,7 +251,8 @@ defmodule HalC2.Projection.PullRequests do
   `summary`, a host's read of a pull request, with `checksRunning` where its
   `checksState` misses it, by `statuses`, the `PullRequestCheckStatus` of every check:
   true while one runs beside a failed one, false when all that is left waits for a
-  person's approval.
+  person's approval. Once they pass, `checksPassed` is how many did, left out from a
+  hundred on, where a host's read of them may have stopped short.
   """
   @spec with_running(map, [String.t()]) :: map
   def with_running(summary, statuses) do
@@ -262,6 +263,12 @@ defmodule HalC2.Projection.PullRequests do
       summary["checksState"] == "pending" and "action-required" in statuses and
           "pending" not in statuses ->
         Map.put(summary, "checksRunning", false)
+
+      summary["checksState"] == "passing" ->
+        case Enum.count(statuses, &(&1 == "success")) do
+          count when count in 1..99 -> Map.put(summary, "checksPassed", count)
+          _ -> summary
+        end
 
       true ->
         summary

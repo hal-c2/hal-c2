@@ -102,7 +102,7 @@ defmodule HalC2.PullRequests.Forgejo do
           end
         end)
 
-      {checks_state, failed_checks} =
+      {checks_state, failed_checks, passed} =
         check_summary(
           cwd,
           target,
@@ -146,6 +146,7 @@ defmodule HalC2.PullRequests.Forgejo do
           do: summary,
           else: Map.put(summary, "failedChecks", failed_checks)
       end)
+      |> then(&if(passed == nil, do: &1, else: Map.put(&1, "checksPassed", passed)))
     else
       :missing ->
         nil
@@ -217,7 +218,8 @@ defmodule HalC2.PullRequests.Forgejo do
   # read — a page of successes says nothing of the next) and the ones that
   # failed, named with their links, for a wake to name. When the base branch
   # requires checks (`required/2`), only the statuses they match count, and
-  # one with no status yet keeps them pending (upstream #18775).
+  # one with no status yet keeps them pending (upstream #18775). Last, how many
+  # passed once they all do.
   defp check_summary(cwd, target, base, pull, required) do
     with {:ok, statuses} <- commit_statuses(cwd, target, base, get_in(pull, ["head", "sha"])) do
       counted = Enum.filter(statuses, &required?(required, &1["context"]))
@@ -248,9 +250,9 @@ defmodule HalC2.PullRequests.Forgejo do
           true -> nil
         end
 
-      {state, failed}
+      {state, failed, if(state == "passing", do: Enum.count(states, &(&1 == "success")))}
     else
-      _ -> {nil, []}
+      _ -> {nil, [], nil}
     end
   end
 

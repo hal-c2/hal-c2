@@ -68,8 +68,8 @@
 Feature: The HAL-C2 MCP server agents receive
   Every agent running in a thread gets an MCP server named "hal-c2" so it can
   work with HAL-C2 itself. Each call acts as the thread whose agent made it, and an
-  agent can never reach beyond its own project or give a thread more power than
-  its own.
+  agent can never change a thread that has more power than its own or give a
+  thread more.
 
   Background:
     Given an MC with a project "demo"
@@ -777,13 +777,13 @@ Feature: The HAL-C2 MCP server agents receive
     Then the answer asks for a bearer credential
     And it forbids storing the answer
 
-  @backlog @mc
+  @mc
   Scenario: Thread tools take any thread in the environment
     Given threads in two projects
     When an agent reads, updates or messages a thread of the other project
     Then the tool targets it
     And listing covers one project, the one named or else the caller's
-    And writing to another thread needs the caller's live run and modes no broader than the target's
+    And writing to another thread needs the caller's live run and a target whose modes are no broader than the caller's
 
   @backlog @mc @shared
   Scenario: An agent asks for a secret through a private card

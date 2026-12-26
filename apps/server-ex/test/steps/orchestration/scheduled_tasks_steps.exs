@@ -1583,6 +1583,103 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     context
   end
 
+  step "the agent of {string} schedules a task in project {string} without saying where its runs go",
+       %{args: [thread, project]} = context do
+    context = schedule_elsewhere(context, thread, project, %{})
+    assert {:ok, %{"task" => %{"id" => id}}} = context.reply
+    put_in(context, [:tasks, "elsewhere"], id)
+  end
+
+  step "the agent of {string} schedules a task in project {string} bound to its own thread",
+       %{args: [thread, project]} = context do
+    schedule_elsewhere(context, thread, project, %{"bindToCurrentThread" => true})
+  end
+
+  step "each run starts a new thread in {string}", %{args: [project]} = context do
+    assert %{"threadId" => nil, "projectId" => in_project} = current(context, "elsewhere")
+    assert in_project == id(context, project)
+    {context, first} = launched_anew(context, "elsewhere")
+    {context, second} = launched_anew(context, "elsewhere")
+    assert first != second
+
+    for thread <- [first, second],
+        do: assert({"thread", %{"projectId" => ^in_project}} = HalC2.Shell.row(node(), thread))
+
+    context
+  end
+
+  step "the agent of {string} lists, updates, runs and deletes that task",
+       %{args: [thread]} = context do
+    id = task_id(context, "elsewhere")
+    before = task_threads(context, "elsewhere")
+
+    assert {:ok, %{"tasks" => listed}} = tool(context, thread, "list_scheduled_tasks", %{})
+    assert id in Enum.map(listed, & &1["id"])
+
+    assert {:ok, %{"prompt" => "Check CI again.", "boundThreadId" => nil}} =
+             tool(context, thread, "update_scheduled_task", %{
+               "scheduledTaskId" => id,
+               "prompt" => "Check CI again."
+             })
+
+    assert {:ok, %{"threadId" => started}} =
+             tool(context, thread, "run_scheduled_task_now", %{"taskId" => id})
+
+    refute started in before
+
+    assert {:ok, %{"deleted" => true}} =
+             tool(context, thread, "delete_scheduled_task", %{"scheduledTaskId" => id})
+
+    refute id in Enum.map(tasks(), & &1["id"])
+    context
+  end
+
+  step "it is refused saying to leave bindToCurrentThread out", context do
+    assert {:error, text} = context.reply
+    assert text =~ "cannot post into this thread. Leave bindToCurrentThread out"
+    context
+  end
+
+  step "no task is saved", context do
+    assert tasks() == []
+    context
+  end
+
+  defp schedule_elsewhere(context, thread, project, fields) do
+    context = context |> pin(now(context)) |> caller(thread, "demo")
+    context = World.create_project(context, project)
+
+    args = %{
+      "title" => "Elsewhere",
+      "prompt" => "Check CI.",
+      "schedule" => every(1),
+      "projectId" => id(context, project)
+    }
+
+    Map.put(context, :reply, tool(context, thread, "schedule_task", Map.merge(args, fields)))
+  end
+
+  step "an agent inspects the schema of {string}", %{args: [name]} = context do
+    context = caller(context, "caller", "demo")
+
+    {200, %{"result" => %{"tools" => tools}}} =
+      World.mcp(context, "caller", "tools/list", %{}, "codex")
+
+    Map.put(context, :tool_schema, Enum.find(tools, &(&1["name"] == name)))
+  end
+
+  step "the description of {string} explains that omitting it binds to the current thread only for the thread's own project and otherwise starts a new thread per run",
+       %{args: [field]} = context do
+    schema = get_in(context.tool_schema, ["inputSchema", "properties", field])
+    assert [%{"description" => text}] = Enum.filter(schema["anyOf"], & &1["description"])
+
+    assert text =~
+             "Omitted, it binds to this thread only when the task is in this thread's own project"
+
+    assert text =~ "in another project each run starts a new thread"
+    context
+  end
+
   # The agent works in "api" too, so only the scope it asks for keeps the task out.
   step "task {string} belongs to project {string}", %{args: [name, project]} = context do
     context = context |> World.create_project(project) |> caller("caller", project)

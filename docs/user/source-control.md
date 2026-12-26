@@ -244,7 +244,8 @@ which Forgejo Actions writes. Forgejo has no stacks and no merge queue, so it ne
 A linked pull request wakes its thread for every kind of news: reviews, comments, checks failing or
 passing again, merge conflicts, leaving the merge queue (on GitHub), and merges or closes. An agent can choose
 which of them wake it with the `subscribe_pull_request` and `unsubscribe_pull_request` tools, and see
-its choices with `list_pull_request_subscriptions`. Unsubscribing keeps the pull request linked, so it
+its choices with `list_pull_request_subscriptions`. Checks that pass without having failed wake nothing
+unless the agent asks for that, for example because you told it to wait for green. Unsubscribing keeps the pull request linked, so it
 still shows and still settles the thread; what the thread was not subscribed to is not told later.
 
 While the checks of a pull request it is woken for still run, a thread whose agent is done stays in

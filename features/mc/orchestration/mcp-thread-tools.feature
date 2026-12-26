@@ -67,9 +67,9 @@
 #   https://github.com/pingdotgg/t3code/pull/36083
 Feature: Agents working with threads through MCP tools
   An agent reads, messages, creates and organizes threads as the thread it runs in.
-  It lists its own project unless it asks for all projects, and can read and
-  organize any thread of the MC; messaging stays inside its project. Writes follow
-  the access rules of the MCP server.
+  It lists its own project unless it asks for all projects, and can read, message
+  and organize any thread of the MC. Writes follow the access rules of the MCP
+  server.
 
   Background:
     Given an MC with a project "demo"
@@ -561,8 +561,18 @@ Feature: Agents working with threads through MCP tools
       | action              | result                                                         |
       | rename              | "t2" has the new title                                         |
       | regenerate_title    | a title for "t2" is generated from its first message           |
-      | link_pull_request   | "t2" links the pull request in its project                     |
-      | unlink_pull_request | "t2" has no linked pull request                                |
+
+  # The pull request tools act on the agent's own thread only, and so do these two.
+  @mc
+  Scenario Outline: An agent changes the linked pull request of its own thread only
+    When the agent of "caller" updates "caller" with action "<action>"
+    Then <result>
+    But updating "t2" with action "<action>" is refused, as an agent links for its own thread only
+
+    Examples:
+      | action              | result                                         |
+      | link_pull_request   | "caller" links the pull request in its project |
+      | unlink_pull_request | "caller" has no linked pull request            |
 
   @mc
   Scenario Outline: Metadata updates that cannot be made
@@ -757,13 +767,21 @@ Feature: Agents working with threads through MCP tools
     And each provider instance with its models, options and whether it can run a child task and why not
     And that batches hold at most 20 threads
 
-  # Upstream reads any thread of the server, attached or not (threadAccess.ts readThread).
+  # Upstream reads and messages any thread of the server, attached or not (threadAccess.ts).
   @mc
-  Scenario: A thread of another project can be read but not messaged
+  Scenario: A thread of another project can be read and messaged
     Given thread "elsewhere" of another project has a message
     When the agent of "caller" reads "elsewhere"
     Then it receives the thread's messages
-    But listing its own project, sending to or interrupting "elsewhere" is still refused
+    And sending to and interrupting "elsewhere" work
+    But listing its own project does not show "elsewhere"
+
+  @mc
+  Scenario: A plugin's work in another project can be read but not messaged
+    Given thread "elsewhere" of another project was started by a plugin and has a message
+    When the agent of "caller" reads "elsewhere"
+    Then it receives the thread's messages
+    But sending to or interrupting "elsewhere" is refused as a plugin's work
 
   # Dropped: read reaches every thread of the MC (upstream #26442 and threadAccess.ts), so a
   # context record, whoever wrote it, no longer decides what an agent can read.

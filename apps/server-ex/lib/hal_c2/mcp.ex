@@ -970,7 +970,8 @@ defmodule HalC2.Mcp do
 
   defp begin_accepted_call(request, name, arguments, caller, tool_use) do
     cond do
-      name == "delegate_task" and native_subagent?(caller, tool_use) ->
+      name == "delegate_task" and
+          (codex_subagent?(request["params"]) or native_subagent?(caller, tool_use)) ->
         {:done,
          {200, %{},
           result(
@@ -1062,6 +1063,16 @@ defmodule HalC2.Mcp do
 
   defp native_subagent?(%{thread_id: thread_id}, tool_use),
     do: HalC2.Claude.ThreadRuntime.subagent_tool?(thread_id, tool_use)
+
+  # Codex says in each call's metadata which thread started the calling one. That is a
+  # subagent's alone: its `thread_source` is "subagent" for a HAL-C2 worker too, which may
+  # delegate (`HalC2.Codex.ThreadRuntime` starts it so), and a fork names no parent.
+  defp codex_subagent?(%{
+         "_meta" => %{"x-codex-turn-metadata" => %{"parent_thread_id" => parent}}
+       }),
+       do: is_binary(parent)
+
+  defp codex_subagent?(_params), do: false
 
   defp result(id, result), do: %{"jsonrpc" => "2.0", "id" => id, "result" => result}
 

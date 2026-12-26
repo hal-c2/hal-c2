@@ -25,9 +25,10 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
   # its address and the pull request's URL.
   @azure "https://dev.azure.com/acme/shop/_git/shop"
   @gitlab_mr "projects/acme%2Fapp/merge_requests/12"
+  @forge_url "https://codeberg.org/acme/forge/pulls/7"
   @away %{
     "acme/app!12" => {"GitLab", "gitlab.com", "https://gitlab.com/acme/app/-/merge_requests/12"},
-    "acme/forge#7" => {"Forgejo", "codeberg.org", "https://codeberg.org/acme/forge/pulls/7"},
+    "acme/forge#7" => {"Forgejo", "codeberg.org", @forge_url},
     "acme/shop#5" =>
       {"Bitbucket", "bitbucket.org", "https://bitbucket.org/acme/shop/pull-requests/5"},
     "acme/shop/_git/shop#42" => {"Azure DevOps", "dev.azure.com", "#{@azure}/pullrequest/42"}
@@ -692,6 +693,120 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     context
   end
 
+  # --- a watch that asked to hear of checks that pass --------------------------------
+
+  step "the agent of {string} watches {string} and asked to be woken when its checks pass",
+       %{args: [thread, pr]} = context do
+    context |> subscribe(thread, url(pr), true) |> read() |> tap(&assert(wakes(&1, thread) == []))
+  end
+
+  step "the agent of {string} watches {string} again without asking for that",
+       %{args: [thread, pr]} = context do
+    subscribe(context, thread, url(pr), false)
+  end
+
+  # "t1" watches as its agent asks, "t2" as a client's Watch for changes does, which
+  # links the pull request. The sync runs on the timer the MC starts it with.
+  step "a thread linked to a pull request", context do
+    sync = Mc.ensure(HalC2.PullRequests.Sync)
+    context |> watching("t1", "acme/shop#42") |> Map.put(:sync, sync)
+  end
+
+  step "the agent calls subscribe_pull_request, or the user picks Watch for changes", context do
+    context
+    |> subscribe("t1", url("acme/shop#42"), false)
+    |> World.named_thread("t2", "acme/shop")
+    |> link("t2", "acme/shop#42")
+    |> read()
+    |> tap(&for thread <- ["t1", "t2"], do: assert(wakes(&1, thread) == []))
+  end
+
+  step "the MC checks it every minute", context do
+    assert :sys.get_state(context.sync).interval == 60_000
+
+    for _ <- 1..2 do
+      asked = length(summary_reads(context))
+      send(context.sync, :tick)
+      _ = :sys.get_state(context.sync)
+      assert [read] = Enum.drop(summary_reads(context), asked)
+      assert read["stdin"] =~ "pullRequest(number: 42)"
+    end
+
+    check(context)
+  end
+
+  step "it wakes the thread when a check fails, someone else comments or reviews, or it starts to conflict",
+       context do
+    for {change, line} <- [
+          {"its checks start failing", "Checks are failing."},
+          {"the owner comments", "owner-1"},
+          {"a member publishes a review that asks for changes", "member-1"},
+          {"it comes to conflict with its base branch", "It conflicts with its base branch."}
+        ],
+        reduce: context do
+      context ->
+        context |> change("acme/shop#42", change) |> read() |> both_woken(line) |> none_woken()
+    end
+  end
+
+  # Passing after a failure wakes both; a new commit that passes wakes only a thread whose
+  # agent asked for it.
+  step "it wakes the thread when the required checks pass only if the watch asked for that",
+       context do
+    context =
+      context
+      |> change("acme/shop#42", "its checks pass")
+      |> read()
+      |> both_woken("Checks pass again.")
+      |> change("acme/shop#42", "a new commit's checks pass")
+      |> none_woken()
+      |> subscribe("t1", url("acme/shop#42"), true)
+      |> change("acme/shop#42", "a new commit's checks pass")
+      |> read()
+      |> woken_once("t1", "acme/shop#42")
+
+    assert context.wake["text"] =~ "All checks passed."
+    assert wakes(context, "t2") == []
+    context
+  end
+
+  step "each change is reported once", context do
+    none_woken(context)
+    none_woken(%{context | mc: Mc.restart(context.mc), clients: %{}})
+  end
+
+  # The branch requires every `ci/*` check, which only Forgejo's read tells from the rest.
+  step "a watched pull request whose required checks all passed", context do
+    context
+    |> hosted()
+    |> forge("ci/*")
+    |> World.named_thread("fj", "forge")
+    |> subscribe("fj", @forge_url, true)
+    |> report([{"ci/test", "success"}, {"docs", "pending"}])
+    |> forge_passed("All checks passed.")
+  end
+
+  step "a required check appears and finishes between two reads", context do
+    report(context, [{"ci/test", "success"}, {"docs", "pending"}, {"ci/lint", "success"}])
+  end
+
+  step "the agent is told the required checks passed again, with the new count", context do
+    context = context |> forge_passed("All 2 checks passed.") |> read()
+    assert wakes(context, "fj") == []
+    context
+  end
+
+  step "changing the head commit or a failing gate clears what the watch remembers", context do
+    passing = [{"ci/test", "success"}, {"ci/lint", "success"}]
+    context = report(context, [{"ci/test", "success"}, {"ci/lint", "failure"}])
+    context = woken_once(context, "fj", "acme/forge#7")
+    assert context.wake["text"] =~ "Checks are failing."
+
+    context = context |> report(passing) |> forge_passed("All 2 checks passed.")
+    Agent.update(context.forge, &%{&1 | sha: "beef"})
+    context |> read() |> forge_passed("All 2 checks passed.")
+  end
+
   step "the message does not say {string}", %{args: [text]} = context do
     refute context.wake["text"] =~ text, "the message was:\n#{context.wake["text"]}"
     context
@@ -929,12 +1044,43 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
         "host" => "codeberg.org",
         "repository" => "acme/forge",
         "number" => 7,
-        "url" => "https://codeberg.org/acme/forge/pulls/7",
+        "url" => @forge_url,
         "source" => "agent"
       })
 
     assert {:ok, _} = context.reply
     context |> read() |> tap(&assert(wakes(&1, "fj") == []))
+  end
+
+  step "a thread watches the checks of a Forgejo pull request and asked to be woken when they pass",
+       context do
+    context
+    |> forge(nil)
+    |> World.named_thread("fj", "forge")
+    |> subscribe("fj", @forge_url, true)
+    |> read()
+    |> tap(&assert(wakes(&1, "fj") == []))
+  end
+
+  # The final status is listed first, so the pending one that shares its second is the
+  # last the read sees.
+  step "{string} reports pending and then success in the same second",
+       %{args: [name]} = context do
+    at = "2030-01-01T10:00:00Z"
+    row = &%{"context" => name, "status" => &1, "id" => &2, "updated_at" => at}
+    Agent.update(context.forge, &%{&1 | statuses: [row.("success", 2), row.("pending", 1)]})
+    read(context)
+  end
+
+  step ~r/^the watch counts "(?<name>[^"]+)" as passed$/, %{args: [name]} = context do
+    assert [%{"status" => "success"}] = Enum.filter(forge_checks(context), &(&1["name"] == name))
+
+    assert %{"checksState" => "passing", "checksPassed" => 1} = forge_link(context)["snapshot"]
+    context
+  end
+
+  step "the thread is woken with {string}", %{args: [text]} = context do
+    forge_passed(context, text)
   end
 
   # Every context is the same 200 characters, which the pattern's stars must try to
@@ -1014,17 +1160,7 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
 
   step ~r/^the watch counts "(?<name>[^"]+)" as (?<counted>\w+) and the checks as finished$/,
        %{args: [name, counted]} = context do
-    root = World.project(context, "forge").root
-
-    assert {:ok, %{"checks" => checks}} =
-             HalC2.PullRequests.Forgejo.detail(%{
-               cwd: root,
-               remote_url: "https://codeberg.org/acme/forge.git",
-               repository: "acme/forge",
-               number: 7
-             })
-
-    assert %{"status" => ^counted} = Enum.find(checks, &(&1["name"] == name))
+    assert %{"status" => ^counted} = Enum.find(forge_checks(context), &(&1["name"] == name))
     assert forge_link(context)["snapshot"]["checksState"] == "passing"
     context
   end
@@ -1038,6 +1174,53 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
 
     Agent.update(context.forge, &%{&1 | statuses: rows})
     read(context)
+  end
+
+  # The checks the pull request's page shows.
+  defp forge_checks(context) do
+    assert {:ok, %{"checks" => checks}} =
+             HalC2.PullRequests.Forgejo.detail(%{
+               cwd: World.project(context, "forge").root,
+               remote_url: "https://codeberg.org/acme/forge.git",
+               repository: "acme/forge",
+               number: 7
+             })
+
+    checks
+  end
+
+  # "fj" was woken once, told `text`.
+  defp forge_passed(context, text) do
+    context = woken_once(context, "fj", "acme/forge#7")
+    assert context.wake["text"] =~ text, "the message was:\n#{context.wake["text"]}"
+    context
+  end
+
+  # The agent of `thread` watches the pull request at `url` for every kind of news.
+  defp subscribe(context, thread, url, passing?) do
+    arguments = if passing?, do: %{"url" => url, "passingChecks" => true}, else: %{"url" => url}
+
+    assert {:ok, %{"passingChecks" => ^passing?}} =
+             World.mcp_tool(context, thread, "subscribe_pull_request", arguments)
+
+    context
+  end
+
+  # "t1" and "t2" were each woken once, told `line`.
+  defp both_woken(context, line) do
+    for thread <- ["t1", "t2"], reduce: context do
+      context ->
+        context = woken_once(context, thread, "acme/shop#42")
+        assert context.wake["text"] =~ line, "the message was:\n#{context.wake["text"]}"
+        context
+    end
+  end
+
+  # Another read wakes neither of them.
+  defp none_woken(context) do
+    context = read(context)
+    for thread <- ["t1", "t2"], do: assert(wakes(context, thread) == [])
+    context
   end
 
   defp forge_link(context),
@@ -1057,7 +1240,10 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
 
     pr =
       ExUnit.Callbacks.start_supervised!(
-        {Agent, fn -> %{statuses: [], required: required, title: "Forge it", hidden: false} end},
+        {Agent,
+         fn ->
+           %{statuses: [], required: required, title: "Forge it", hidden: false, sha: "f00d"}
+         end},
         id: :forgejo_watch
       )
 
@@ -1075,6 +1261,11 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     base = "/api/v1/repos/acme/forge"
     hidden = {404, %{"message" => "The target couldn't be found."}}
 
+    status = fn _conn ->
+      statuses = Agent.get(pr, & &1.statuses)
+      {200, %{"total_count" => length(statuses), "statuses" => statuses}}
+    end
+
     visible = fn answer ->
       fn _conn -> if Agent.get(pr, & &1.hidden), do: hidden, else: answer end
     end
@@ -1089,11 +1280,11 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
            %{
              "number" => 7,
              "title" => Agent.get(pr, & &1.title),
-             "html_url" => "https://codeberg.org/acme/forge/pulls/7",
+             "html_url" => @forge_url,
              "state" => "open",
              "merged" => false,
              "mergeable" => true,
-             "head" => %{"ref" => "forge-it", "sha" => "f00d"},
+             "head" => %{"ref" => "forge-it", "sha" => Agent.get(pr, & &1.sha)},
              "base" => %{"ref" => "main", "repo" => %{"owner" => %{"login" => "acme"}}},
              "updated_at" => "2030-01-01T10:00:00Z",
              "user" => %{"login" => "octocat"}
@@ -1118,10 +1309,8 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
              ]}
         end
       end,
-      "#{base}/commits/f00d/status" => fn _conn ->
-        statuses = Agent.get(pr, & &1.statuses)
-        {200, %{"total_count" => length(statuses), "statuses" => statuses}}
-      end
+      "#{base}/commits/f00d/status" => status,
+      "#{base}/commits/beef/status" => status
     }
   end
 
@@ -2071,18 +2260,7 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
 
   # Thread `thread` of the background's project watches `pr`, which the MC has read once.
   defp watching(context, thread, pr) do
-    context =
-      if context[:prs] do
-        context
-      else
-        Mc.ensure(HalC2.Settings)
-        Mc.ensure({HalC2.PullRequests.Sync, interval: nil})
-        Mc.ensure(HalC2.PullRequests.Wakes)
-
-        context
-        |> Map.merge(%{prs: %{}, heard: MapSet.new(), clock: 0})
-        |> World.cli_rules([%{"args" => ["stacks?pull_request="], "stdout" => []}])
-      end
+    context = hosted(context)
 
     context =
       if context[:threads][thread],
@@ -2090,6 +2268,19 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
         else: World.named_thread(context, thread, "acme/shop")
 
     context |> open(pr) |> link(thread, pr) |> read()
+  end
+
+  # The services a watch needs run, and the fake host has no pull request yet.
+  defp hosted(%{prs: _} = context), do: context
+
+  defp hosted(context) do
+    Mc.ensure(HalC2.Settings)
+    Mc.ensure({HalC2.PullRequests.Sync, interval: nil})
+    Mc.ensure(HalC2.PullRequests.Wakes)
+
+    context
+    |> Map.merge(%{prs: %{}, heard: MapSet.new(), clock: 0})
+    |> World.cli_rules([%{"args" => ["stacks?pull_request="], "stdout" => []}])
   end
 
   # A task "t1" delegates to a subagent that works on, known as `name`, watching `pr`.
@@ -2478,6 +2669,11 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
 
         "its checks pass without having failed" ->
           checks(pr_state, "SUCCESS")
+
+        "a new commit's checks pass" ->
+          pr_state
+          |> Map.merge(%{"headRefOid" => "head-#{at}", "mergeable" => "MERGEABLE"})
+          |> checks("SUCCESS")
 
         "its checks start running" ->
           checks(pr_state, "PENDING")
