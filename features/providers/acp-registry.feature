@@ -867,33 +867,28 @@ Feature: ACP registry agents
     When the user opens a terminal in HAL-C2
     Then the command of "acme" is found on the terminal's path
 
-  @backlog
   Scenario: An installed agent is usable while its sign-in, models and commands are still being read
     Given the registry agent "acme" is installed
     When the MC checks the instance
     Then the instance is listed as ready at once with "Checking ACP authentication, models, and commands in the background..."
     And its sign-in state, models and commands follow when the agent has answered
 
-  @backlog
   Scenario: A check that fails on an installed agent is a warning, not an error
     Given the registry agent "acme" is installed
     When the test session the MC opens to read its models fails
     Then the instance stays usable and shows the failure as a warning
 
-  @backlog
   Scenario: An agent that does not start a test session in 60 seconds is reported
     Given "acme" takes more than 60 seconds to start
     When the MC checks the instance
     Then the instance shows "The ACP agent did not resolve and create a test session within 60 seconds. Package installation or agent startup may be slow; this check retries on the next provider refresh."
 
-  @backlog
   Scenario: What an agent reported is reused for 15 minutes
     Given the MC read the models and commands of "acme" five minutes ago
     When the MC checks the instance again
     Then "acme" is not started for the check
     And a check that failed or found the user signed out is never reused
 
-  @backlog
   Scenario Outline: What an agent reported is read again after a change
     Given the MC read the models and commands of "acme" five minutes ago
     When <change>
@@ -2184,7 +2179,6 @@ Feature: ACP registry agents
       | the agent's error speaks of credentials or of logging in  | The ACP agent could not complete authentication. |
       | the agent exits or fails for any other reason             | The ACP agent could not create a test session.   |
 
-  @backlog
   Scenario: A check waits half a second for the agent's commands
     Given "acme" announces its commands shortly after a session starts
     When the MC checks the instance
@@ -2831,7 +2825,6 @@ Feature: ACP registry agents
     And if the history cannot be read, the thread is still usable and Settings offers the import again
   # Upstream #25397: each health check of a registry agent left an empty session in the agent's
   # own history.
-  @backlog
   Scenario: Checking a registry agent leaves no session in its history
     Given the agent "acme" keeps a history of its sessions
     When the MC checks "acme"

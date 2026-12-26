@@ -13,6 +13,13 @@ defmodule HalC2.Steps.Providers.AcpRegistryReady do
   alias HalC2.Test.{ArchiveServer, CallTrace, Mc, Wait}
   alias HalC2.Test.Mc.{Terminal, World}
 
+  @terminal %{
+    "id" => "acme-terminal",
+    "name" => "Sign in in a terminal",
+    "type" => "terminal",
+    "args" => ["login"]
+  }
+
   # --- helpers -------------------------------------------------------------------------
 
   defp ops(ctx) do
@@ -317,6 +324,281 @@ defmodule HalC2.Steps.Providers.AcpRegistryReady do
   step "the new model is offered", context do
     assert "devin/two" in offered(context.entry)
     context
+  end
+
+  # The check the scenario made is over. The one here is held while the agent opens its
+  # session, which is how a client finds an instance the MC has not read before.
+  step "the instance is listed as ready at once with {string}", %{args: [message]} = context do
+    ctx = watch_acme(context)
+    hold = Path.join(Acp.dir(ctx), "session.hold")
+    {_, 0} = System.cmd("mkfifo", [hold])
+
+    Acp.control(ctx, "acme", %{
+      "sessionHold" => hold,
+      "auth" => "file",
+      "methods" => [@terminal],
+      "commands" => [%{"name" => "plan", "description" => "Plan it"}],
+      "announceCommands" => 0
+    })
+
+    File.write!(Path.join(Acp.dir(ctx), "acme.auth"), "signed in")
+    check_limits(%{commands_ms: Wait.ms()})
+    HalC2.Acp.forget("acme")
+
+    assert %{"status" => "ready", "installed" => true, "message" => ^message} =
+             entry = Acp.provider("acme")
+
+    refute entry["availability"] == "unavailable"
+    refute entry["auth"]["status"] == "authenticated"
+    assert offered(entry) == [] and entry["slashCommands"] in [nil, []]
+    Map.put(ctx, :session_hold, hold)
+  end
+
+  step "its sign-in state, models and commands follow when the agent has answered", context do
+    # Returns once the agent, at its session, reads the line.
+    File.write!(context.session_hold, "go\n")
+    {entry, ctx} = await_acme(context, &(offered(&1) != []))
+    assert %{"status" => "ready", "auth" => %{"status" => "authenticated"}} = entry
+    assert offered(entry) == ["acme/fast", "acme/smart"]
+    assert [%{"name" => "plan"}] = entry["slashCommands"]
+    refute entry["message"]
+    ctx
+  end
+
+  step "the test session the MC opens to read its models fails", context do
+    Acp.control(context, "acme", %{
+      "sessionError" => "acme is busy",
+      "sessionErrorCode" => -32_603
+    })
+
+    Map.put(context, :entry, Acp.check("acme"))
+  end
+
+  step "the instance stays usable and shows the failure as a warning", context do
+    assert %{"status" => "warning", "installed" => true, "message" => message} = context.entry
+    assert message =~ "acme is busy"
+    refute context.entry["availability"] == "unavailable"
+    assert offered(context.entry) == ["acme/fast", "acme/smart"]
+
+    Acp.control(context, "acme", %{"sessionError" => nil})
+    ctx = Acp.launch(context, "After the check", "acme", "hello")
+    assert [%{"status" => "completed"}] = Acp.await_runs(ctx.threads["After the check"], 1)
+    ctx
+  end
+
+  # The MC's limit is 60 seconds; the scenario waits out one of its own.
+  step "{string} takes more than 60 seconds to start", %{args: [id]} = context do
+    assert HalC2.Acp.check_limits().session_ms == 60_000
+    check_limits(%{session_ms: 300})
+    acme(context, id, %{"silent" => ["initialize"]})
+  end
+
+  step "the instance shows {string}", %{args: [message]} = context do
+    assert %{"status" => "warning", "message" => ^message} = context.entry
+    context
+  end
+
+  step "the MC read the models and commands of {string} five minutes ago",
+       %{args: [id]} = context do
+    now = :atomics.new(1, [])
+    Application.put_env(:hal_c2, :acp_check_clock, fn -> :atomics.get(now, 1) end)
+
+    ctx =
+      acme(context, id, %{
+        "methods" => [@terminal],
+        "commands" => [%{"name" => "plan"}],
+        "announceCommands" => 0
+      })
+
+    check_limits(%{commands_ms: Wait.ms()})
+    entry = Acp.check(id)
+    assert offered(entry) == ["acme/fast", "acme/smart"]
+    assert [%{"name" => "plan"}] = entry["slashCommands"]
+    :atomics.add(now, 1, :timer.minutes(5))
+
+    # What only a check made from now on finds.
+    Acp.control(ctx, id, %{"models" => [["acme/new", "New"]], "commands" => [%{"name" => "ship"}]})
+
+    ctx
+  end
+
+  step "the MC checks the instance again", context do
+    ctx = Map.put(context, :launched, length(Acp.launches(context, "acme")))
+    automatic_check()
+    ctx
+  end
+
+  step "{string} is not started for the check", %{args: [id]} = context do
+    assert length(Acp.launches(context, id)) == context.launched
+    entry = Acp.provider(id)
+    assert %{"status" => "ready"} = entry
+    assert offered(entry) == ["acme/fast", "acme/smart"]
+    assert [%{"name" => "plan"}] = entry["slashCommands"]
+    context
+  end
+
+  step "a check that failed or found the user signed out is never reused", context do
+    for {code, auth} <- [{-32_603, "unknown"}, {-32_000, "unauthenticated"}] do
+      Acp.control(context, "acme", %{"sessionError" => "no session", "sessionErrorCode" => code})
+      entry = Acp.check("acme")
+      refute entry["status"] == "ready"
+      assert entry["auth"]["status"] == "unauthenticated" == (auth == "unauthenticated")
+
+      launched = length(Acp.launches(context, "acme"))
+      automatic_check()
+      assert length(Acp.launches(context, "acme")) == launched + 1
+    end
+
+    context
+  end
+
+  step "the registry publishes a new version of {string}", %{args: [id]} = context do
+    Acp.publish(context, [Acp.acme_agent(context, id: id, version: "2.1.0")])
+  end
+
+  step "the user changes a model provider of {string}", %{args: [id]} = context do
+    input = %{
+      "instanceId" => id,
+      "projectId" => World.project(context).id,
+      "providerId" => "openai",
+      "apiType" => "openai",
+      "baseUrl" => "https://p.acme.test/v1"
+    }
+
+    {_, ctx} = World.call!(context, "server.setAcpRegistryProvider", input, "ops")
+    ctx
+  end
+
+  step "the next check starts {string} and reads them again", %{args: [id]} = context do
+    ctx = finish_sign_in(context)
+    automatic_check()
+    entry = Acp.provider(id)
+    assert offered(entry) == ["acme/new"]
+    assert [%{"name" => "ship"}] = entry["slashCommands"]
+    ctx
+  end
+
+  # A sign-in waits in the agent's own terminal for what the user types.
+  defp finish_sign_in(%{interaction: %{"type" => "terminal"} = interaction} = ctx) do
+    {_, ctx} =
+      World.call!(
+        ctx,
+        "provider.auth.respond",
+        %{
+          "instanceId" => "acme",
+          "flowId" => ctx.flow,
+          "interactionId" => interaction["id"],
+          "response" => %{"type" => "terminal", "data" => "ok\n"}
+        },
+        "ops"
+      )
+
+    done? = &(&1["flowId"] == ctx.flow and &1["phase"] == "succeeded")
+    {_, ctx} = Acp.await_auth(ctx, "acme", done?)
+    ctx
+  end
+
+  defp finish_sign_in(ctx), do: ctx
+
+  # The MC's wait is half a second; the scenario gives an agent that announces its
+  # commands as long as this machine needs, and one that does not a wait of its own.
+  step "{string} announces its commands shortly after a session starts",
+       %{args: [id]} = context do
+    limits = Application.get_env(:hal_c2, :acp_check_limits)
+    Application.delete_env(:hal_c2, :acp_check_limits)
+    assert HalC2.Acp.check_limits().commands_ms == 500
+    Application.put_env(:hal_c2, :acp_check_limits, limits)
+
+    check_limits(%{commands_ms: Wait.ms()})
+    commands = [%{"name" => "plan", "description" => "Plan it"}]
+    acme(context, id, %{"commands" => commands, "announceCommands" => 0.05})
+  end
+
+  step "commands announced within half a second of the test session starting are listed",
+       context do
+    assert [%{"name" => "plan", "description" => "Plan it"}] = context.entry["slashCommands"]
+    context
+  end
+
+  step "the check does not wait longer than that for an agent that announces none", context do
+    check_limits(%{commands_ms: 50})
+    Acp.control(context, "acme", %{"announceCommands" => nil})
+    check = Task.async(fn -> Acp.check("acme") end)
+    entry = Task.await(check, Wait.ms())
+    assert %{"status" => "ready", "models" => [_ | _]} = entry
+    assert entry["slashCommands"] in [nil, []]
+    context
+  end
+
+  step "the agent {string} keeps a history of its sessions", %{args: [id]} = context do
+    acme(context, id, %{"keepHistory" => true})
+  end
+
+  step "the session the check opened is deleted", context do
+    assert [%{"pid" => pid}] = Acp.requests(context, "acme", "session/new")
+    session = "acme-#{pid}-1"
+
+    assert [%{"pid" => ^pid, "params" => %{"sessionId" => ^session}}] =
+             Acp.requests(context, "acme", "session/delete")
+
+    context
+  end
+
+  step "{string}'s history holds no session from the check", %{args: [id]} = context do
+    input = %{"instanceId" => id, "projectId" => World.project(context).id}
+    {reply, ctx} = World.call!(context, "server.listAcpRegistrySessions", input, "ops")
+    assert reply["sessions"] == []
+    ctx
+  end
+
+  # The registry instance `id`, run as the fake agent of that name with `control`.
+  defp acme(ctx, id, control) do
+    # Connected first: a client connecting reads every message the test process gets.
+    ctx = ctx |> ops() |> Acp.publish() |> Acp.run_as(id, id)
+    Acp.control(ctx, id, control)
+    Acp.add_registry_instance(id, id)
+    Map.put(ctx, :auth_instance, id)
+  end
+
+  defp check_limits(limits) do
+    current = Application.get_env(:hal_c2, :acp_check_limits, %{})
+    Application.put_env(:hal_c2, :acp_check_limits, Map.merge(current, limits))
+  end
+
+  # The MC's own check of every provider, now rather than when its clock comes round.
+  defp automatic_check do
+    test = self()
+    handler = {__MODULE__, make_ref()}
+    event = [:hal_c2, :model_refresh, :read]
+    :telemetry.attach(handler, event, fn _, _, read, _ -> send(test, {handler, read}) end, nil)
+    options = [interval: :timer.minutes(15), retry: :timer.minutes(15)]
+    refresh = ExUnit.Callbacks.start_supervised!({HalC2.ModelRefresh, options})
+    :sys.replace_state(refresh, &%{&1 | full_at: System.monotonic_time(:millisecond)})
+    send(refresh, :tick)
+    assert_receive {^handler, %{action: :full}}, Wait.ms()
+    :telemetry.detach(handler)
+    :ok = ExUnit.Callbacks.stop_supervised(HalC2.ModelRefresh)
+  end
+
+  # Subscribes the default client to its config, so provider changes arrive as frames.
+  defp watch_acme(ctx) do
+    sub = 3000 + System.unique_integer([:positive])
+    config = %{"type" => "config", "mc" => Atom.to_string(node())}
+    client = Mc.sub(World.client(ctx, "default"), sub, config)
+    {_, client} = Mc.await(client, &(&1["t"] == "config" and &1["id"] == sub))
+    ctx |> World.put_client("default", client) |> Map.put(:config_sub, sub)
+  end
+
+  defp await_acme(ctx, fun) do
+    acme = fn frame -> Enum.find(frame["providers"], &(&1["instanceId"] == "acme")) end
+
+    {frame, client} =
+      Mc.await(
+        World.client(ctx, "default"),
+        &(&1["t"] == "config.providers" and &1["id"] == ctx.config_sub and fun.(acme.(&1)))
+      )
+
+    {acme.(frame), World.put_client(ctx, "default", client)}
   end
 
   # Without the entry that stands for the agent's own choice.

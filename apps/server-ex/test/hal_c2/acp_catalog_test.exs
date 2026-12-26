@@ -461,6 +461,39 @@ defmodule HalC2.Acp.CatalogTest do
       assert Task.await(waiter) == :ran
     end
 
+    test "outlasts a check that stopped waiting for it, and the next check finds the agent" do
+      instance = "acpRegistry_slow"
+      limits = Application.get_env(:hal_c2, :acp_check_limits)
+
+      on_exit(fn ->
+        Application.put_env(:hal_c2, :acp_check_limits, limits)
+        HalC2.Acp.forget(instance)
+      end)
+
+      config = %{"driver" => "acpRegistry", "config" => %{"agentId" => "fake-agent"}}
+      {:ok, _} = HalC2.Settings.put(%{"providerInstances" => %{instance => config}}, 0)
+      holder = hold_install("fake-agent")
+      HalC2.Test.CallTrace.calls({InstallLock, :run, 3}, [["fake-agent", :_, :_]])
+
+      Application.put_env(:hal_c2, :acp_check_limits, Map.put(limits, :session_ms, 50))
+      :ok = HalC2.Acp.reload(instance)
+
+      assert %{"status" => "warning", "message" => "The ACP agent did not resolve" <> _} =
+               HalC2.Acp.entry(instance)
+
+      # The install the check began is still there, waiting its turn.
+      assert_receive {:trace, install, :call, _}, HalC2.Test.Wait.ms()
+      ref = Process.monitor(install)
+      Process.exit(holder, :kill)
+      assert_receive {:DOWN, ^ref, :process, _, :normal}, HalC2.Test.Wait.ms()
+      assert [_ | _] = files_of("fake-agent")
+
+      Application.put_env(:hal_c2, :acp_check_limits, limits)
+      :ok = HalC2.Acp.reload(instance)
+
+      assert %{"status" => "ready", "models" => [_ | _]} = HalC2.Acp.entry(instance)
+    end
+
     test "keeps its files from an uninstall that was asked for first" do
       assert {:ok, _} = Catalog.prepare(%{"agentId" => "fake-agent"})
       lock = {{InstallLock, "fake-agent"}, self()}

@@ -373,7 +373,8 @@ defmodule HalC2.Environment do
   defp failed?(provider) do
     provider["enabled"] != false and
       get_in(provider, ["auth", "status"]) != "unauthenticated" and
-      (provider["installed"] == false or provider["status"] == "error")
+      (provider["installed"] == false or provider["status"] == "error" or
+         HalC2.Acp.failed?(provider["instanceId"]))
   end
 
   # The provider that would take `target`, when it can run and does not list the model.
