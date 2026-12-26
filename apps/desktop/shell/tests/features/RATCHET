@@ -719,6 +719,7 @@ desktop/user-shell.feature: The released app finds every file its built-in layou
 desktop/user-shell.feature: The released app starts its built-in layout without compiling it
 desktop/user-shell.feature: Trying a shipped layout leaves the user's own alone and is undone from the keyboard
 files/adding-projects.feature: A clone on another machine of the cluster shows its progress too
+files/adding-projects.feature: A clone that finishes shows the repository's icon without a restart
 files/adding-projects.feature: A failed or cancelled clone offers to remove the project it created
 files/adding-projects.feature: A finished clone offers to open its project
 files/adding-projects.feature: A folder the environment refuses to add says why
@@ -1794,6 +1795,7 @@ plugins/plugin-catalog.feature: The plugin list has a section for each environme
 plugins/plugin-contributions.feature: A UI part follows the state its MC part publishes
 plugins/plugin-contributions.feature: A disabled package can be checked to compile without enabling it
 plugins/plugin-contributions.feature: A failed plugin can be restarted from its settings
+plugins/plugin-contributions.feature: A machine cannot supply the plugin page of another machine
 plugins/plugin-contributions.feature: A page that could not be fetched is asked for again once its environment is back
 plugins/plugin-contributions.feature: A page whose UI part fails to load shows the error in its tab
 plugins/plugin-contributions.feature: A plugin adds a section to the sidebar
@@ -3290,6 +3292,7 @@ source-control/refs-and-branches.feature: Switching to a local branch
 source-control/refs-and-branches.feature: The current and default branches come first
 source-control/refs-and-branches.feature: The thread list shows each thread's branch
 source-control/refs-and-branches.feature: The thread's branch follows the checkout
+source-control/repository-discovery-clone-publish.feature: A clone given an earlier clone's project opens that project
 source-control/repository-discovery-clone-publish.feature: A host that is not ready is explained before publishing
 source-control/repository-discovery-clone-publish.feature: Publishing walks through provider, repository and summary
 source-control/repository-discovery-clone-publish.feature: Starting to publish from the git actions
@@ -4674,6 +4677,7 @@ timeline/tool-calls.feature: A tool call's icon says what kind of work it was [s
 timeline/tool-calls.feature: A tool of another server with the same name is not shown as HAL-C2's
 timeline/tool-calls.feature: A turn that changed only files at the project's top has no folders to open
 timeline/tool-calls.feature: A turn's changed files are folded under their folders
+timeline/tool-calls.feature: A turn's changed files say how many more are only in the full diff
 timeline/tool-calls.feature: A turn's changed files say how many there are and how much changed ["src/cart.ts" and "src/checkout.ts" with 5 lines added in all, 2 changed files +5]
 timeline/tool-calls.feature: A turn's changed files say how many there are and how much changed ["src/cart.ts" and "src/checkout.ts" with no line counts, 2 changed files]
 timeline/tool-calls.feature: A turn's changed files say how many there are and how much changed ["src/cart.ts" with 3 lines added and 1 removed, 1 changed file +3 -1]

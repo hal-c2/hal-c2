@@ -20,6 +20,13 @@ defmodule HalC2.HandoffLegacyPropTest do
   `/clear` brought back (#3754). Only a message its own provider refused
   or never answered may be missing.
 
+  Any message may be sent as a fresh session (`Handoff.fresh_session/6`): its provider's
+  conversation then holds nothing from before it, nor does one any later run goes to,
+  whichever provider that is and whatever became of the conversation, until a rewind takes
+  the fresh session back. It is refused only while a fork is pending or work runs in the
+  conversation it leaves, and the message then goes as any other. A provider with work in a
+  conversation from before the fresh session takes a run once that work is done.
+
   A run ends as one of:
 
     * `:completed`, `:interrupted`, `:failed`: the provider took it;
@@ -121,8 +128,9 @@ defmodule HalC2.HandoffLegacyPropTest do
 
   def command(state) do
     run =
-      let {provider, outcome} <- {oneof(free(state)), outcome()} do
-        {:call, __MODULE__, :run, [state.next, provider, outcome(provider, outcome)]}
+      let {provider, outcome, fresh?} <-
+            {oneof(free(state)), outcome(), frequency([{4, false}, {1, true}])} do
+        {:call, __MODULE__, :run, [state.next, provider, outcome(provider, outcome), fresh?]}
       end
 
     rewind =
@@ -183,7 +191,7 @@ defmodule HalC2.HandoffLegacyPropTest do
 
   defp targets(_state), do: []
 
-  def precondition(state, {:call, _, :run, [n, provider, _]}),
+  def precondition(state, {:call, _, :run, [n, provider, _, _]}),
     do: n == state.next and provider in free(state)
 
   def precondition(state, {:call, _, :background, [provider]}),
@@ -194,7 +202,7 @@ defmodule HalC2.HandoffLegacyPropTest do
   def precondition(state, {:call, _, :rewind, [provider, target]}),
     do: match?([{_, ^provider, _} | _], state.runs) and target in targets(state)
 
-  def next_state(state, _result, {:call, _, :run, [n, provider, outcome]}),
+  def next_state(state, _result, {:call, _, :run, [n, provider, outcome, _]}),
     do: %{state | next: n + 1, runs: [{n, provider, outcome} | state.runs]}
 
   def next_state(state, _result, {:call, _, :rewind, [provider, target]}) do
@@ -210,8 +218,8 @@ defmodule HalC2.HandoffLegacyPropTest do
   def postcondition(_state, {:call, _, command, _}, _result) when command != :run, do: true
   def postcondition(_state, {:call, _, :run, _}, %{quiet: true}), do: true
 
-  def postcondition(state, {:call, _, :run, [_n, provider, outcome]}, result) do
-    cleared? = Enum.any?(state.runs, &match?({_, _, :clear}, &1))
+  def postcondition(state, {:call, _, :run, [n, provider, outcome, _]}, result) do
+    cleared? = result.fresh > 0 or Enum.any?(state.runs, &match?({_, _, :clear}, &1))
     taken? = outcome in [:command | @taken]
 
     imported? =
@@ -230,7 +238,15 @@ defmodule HalC2.HandoffLegacyPropTest do
 
     said = said(result.holds, result.shown)
 
-    imported? and
+    # What the provider was handed and, once it took the run, the conversation it did so
+    # in: one it never answered may not have opened the new conversation.
+    reached =
+      if taken? or outcome == :clear, do: result.handed <> result.holds, else: result.handed
+
+    left_behind = reached |> said(Enum.to_list(1..n)) |> Enum.filter(&(&1 < result.fresh))
+    fresh? = result.fresh == 0 or (left_behind == [] and times(reached) == [0, 0])
+
+    result.refused_rightly? and fresh? and imported? and
       (not taken? or
          (said == Enum.uniq(Enum.sort(said)) and (result.shown -- said) -- unheard == []))
   end
@@ -260,16 +276,19 @@ defmodule HalC2.HandoffLegacyPropTest do
 
   # --- commands -------------------------------------------------------------------
 
-  # Run `n` starts on `provider`, then ends as `outcome`. Returns what it was `handed`
-  # and what the provider's conversation then `holds`.
-  def run(n, provider, outcome) do
+  # Run `n` starts on `provider`, sent as a fresh session when `fresh?`, then ends as
+  # `outcome`. Returns what it was `handed`, what the provider's conversation then `holds`,
+  # and the run that started the thread's latest `fresh` session (0 for none).
+  def run(n, provider, outcome, fresh?) do
     stream = stream()
     before = StreamState.get(stream, "provider-thread")[thread_id(provider)]
     native = get_in(before || %{}, ["nativeThreadRef", "nativeId"])
 
-    if outcome == :command and not pending_fork?(stream) and (before == nil or native != nil),
-      do: quiet(n, provider, before, native),
-      else: planned(stream, n, provider, outcome, before)
+    # One in a conversation from before a fresh session is planned as any run is.
+    if outcome == :command and not fresh? and not pending_fork?(stream) and
+         (before == nil or native != nil) and not Handoff.before_fresh?(stream, before, n),
+       do: quiet(n, provider, before, native),
+       else: planned(stream, n, provider, outcome, before, fresh?)
   end
 
   # A fork's first command has the history it inherited to run on.
@@ -294,7 +313,7 @@ defmodule HalC2.HandoffLegacyPropTest do
     %{quiet: true}
   end
 
-  defp planned(stream, n, provider, outcome, before) do
+  defp planned(stream, n, provider, outcome, before, fresh?) do
     {text, decided} = {text(n, outcome), now()}
 
     ids = %{
@@ -306,7 +325,26 @@ defmodule HalC2.HandoffLegacyPropTest do
       provider_thread: thread_id(provider)
     }
 
-    plan = Handoff.plan(stream, before, ids, n, decided, %{text: text, attachments: []})
+    message = %{text: text, attachments: []}
+    fresh = if fresh?, do: Handoff.fresh_session(stream, before, ids, n, decided, message)
+    fresh? = fresh? and fresh.refusal == nil
+    plan = if fresh?, do: fresh, else: Handoff.plan(stream, before, ids, n, decided, message)
+
+    # The user waits for the work a refused run would end, and sends it again.
+    busy? = (before || %{})["pendingBackgroundTasks"] not in [nil, []]
+
+    {stream, before, plan} =
+      if plan.refusal != nil and busy? do
+        background_ended(provider)
+        before = Map.delete(before, "pendingBackgroundTasks")
+        {stream(), before, Handoff.plan(stream(), before, ids, n, decided, message)}
+      else
+        {stream, before, plan}
+      end
+
+    refused_rightly? =
+      plan.refusal == nil and (fresh == nil or fresh? or busy? or pending_fork?(stream))
+
     native = get_in(before || %{}, ["nativeThreadRef", "nativeId"])
     new? = plan.new_conversation or native == nil
 
@@ -336,7 +374,9 @@ defmodule HalC2.HandoffLegacyPropTest do
       if plan.fork, do: hold(provider, Process.get(:source))
     end
 
-    ended(outcome, n, provider, before, if(new?, do: "native-#{n}", else: native))
+    opens? = plan.new_conversation or (native == nil and plan.fork == nil)
+    found = if opens?, do: Map.put(before || %{}, "lastRunOrdinal", 0), else: before
+    ended(outcome, n, provider, found, if(new?, do: "native-#{n}", else: native))
 
     if outcome in [:clear, :command | @taken],
       do: hold(provider, conversation(provider) ++ [{n, sent(outcome, plan.context, text)}])
@@ -344,19 +384,36 @@ defmodule HalC2.HandoffLegacyPropTest do
     status = if outcome in [:completed, :interrupted], do: "#{outcome}", else: status(outcome)
     started = if outcome not in [:refused, :opened], do: now()
     fields = %{"startedAt" => started, "sentTokens" => plan.sent_tokens}
+    fields = if fresh?, do: Map.put(fields, "freshSession", true), else: fields
     put([message(n, text) | run_rows(n, provider, status, decided, fields)])
 
-    %{quiet: false, handed: plan.context || "", holds: held(provider), shown: shown()}
+    %{
+      quiet: false,
+      handed: plan.context || "",
+      holds: held(provider),
+      shown: shown(),
+      fresh: fresh(),
+      refused_rightly?: refused_rightly?
+    }
   end
 
-  # The runs whose messages the thread shows since its latest `/clear`.
+  # The run that started the latest fresh session no rewind took back, 0 for none.
+  defp fresh do
+    for %{"freshSession" => true} = run <- StreamState.list(stream(), "run"),
+        run["status"] != "rolled_back",
+        reduce: 0,
+        do: (latest -> max(latest, run["ordinal"]))
+  end
+
+  # The runs whose messages the thread shows since its latest `/clear` or fresh session.
   defp shown do
     stream = stream()
     messages = StreamState.get(stream, "message")
+    fresh = fresh()
 
     stream
     |> StreamState.list("run")
-    |> Enum.reject(&(&1["status"] == "rolled_back"))
+    |> Enum.reject(&(&1["status"] == "rolled_back" or &1["ordinal"] < fresh))
     |> Enum.map(&{&1["ordinal"], messages[&1["userMessageId"]]["text"]})
     |> Enum.sort(:desc)
     |> Enum.take_while(&(elem(&1, 1) != "/clear"))
@@ -397,8 +454,9 @@ defmodule HalC2.HandoffLegacyPropTest do
   defp ended(:opened, _n, provider, _before, native),
     do: put([provider_thread(provider, native(provider, native))])
 
-  # A prompt Claude never saw leaves the provider thread as the run found it
-  # (`ThreadRuntime.unsent/2`); Codex leaves the mark, and its run says it never started.
+  # A prompt Claude never saw leaves the provider thread as the run found it, holding
+  # nothing when the run was to open a conversation (`ThreadRuntime.unsent/2`); Codex leaves the
+  # mark, and its run says it never started.
   defp ended(:refused, _n, provider, before, _native) when provider in @claude do
     found = Map.take(before || %{}, @mark)
 

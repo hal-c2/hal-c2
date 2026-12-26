@@ -4,12 +4,14 @@ defmodule HalC2.CodexLivenessPropTest do
   where its app-server and its runtime fail in the ways upstream #26555 and #31192
   name: an app-server that never answers `initialize`, a connection whose reader dies
   or whose write raises, a runtime killed mid-turn, a request Codex sends that the MC
-  fails to handle, and an app-server that exits between turns, which the runtime has not
-  heard of when the next turn comes.
+  fails to handle, an app-server that exits between turns, which the runtime has not
+  heard of when the next turn comes, and one that exits after the runtime looked at it for
+  the turn and before it could be sent the turn (hal-c2#4054).
 
   The promise: a run they hit ends (failed, or interrupted when the user stops it)
   rather than hanging; the run after any of them completes on a working app-server;
-  the run that meets an exit it has not heard of completes on a new app-server;
+  the run that meets an exit it has not heard of completes on a new app-server, which is
+  sent its message once;
   a request the MC failed to handle is answered as an error on a session that goes
   on; and no app-server the thread started is left running beside the one its
   runtime holds.
@@ -24,6 +26,7 @@ defmodule HalC2.CodexLivenessPropTest do
 
   alias HalC2.{Orchestration, StreamState}
   alias HalC2.JsonRpc.Connection
+  alias HalC2.Test.GoneAtSend
 
   @moduletag timeout: :infinity
   @moduletag capture_log: true
@@ -122,7 +125,8 @@ defmodule HalC2.CodexLivenessPropTest do
       {1, {:call, __MODULE__, :hung_start, [n]}},
       {2, {:call, __MODULE__, :crash, [n, oneof([:reading, :writing, :runtime])]}},
       {1, {:call, __MODULE__, :unhandled_request, [n]}},
-      {2, {:call, __MODULE__, :exit_unheard, [n]}}
+      {2, {:call, __MODULE__, :exit_unheard, [n]}},
+      {2, {:call, __MODULE__, :exit_at_start, [n, oneof([:before_start, :writing_start])]}}
     ])
   end
 
@@ -131,8 +135,8 @@ defmodule HalC2.CodexLivenessPropTest do
   def next_state(state, _result, _call), do: %{state | n: state.n + 1}
 
   def postcondition(_state, {:call, _, command, _}, seen)
-      when command in [:answer, :exit_unheard],
-      do: seen.status == "completed" and seen.strays == []
+      when command in [:answer, :exit_unheard, :exit_at_start],
+      do: seen.status == "completed" and seen.strays == [] and seen.sent == 1
 
   def postcondition(_state, {:call, _, :hung_start, _}, seen),
     do: seen.status == "failed" and seen.failure =~ "did not answer within" and seen.strays == []
@@ -149,8 +153,25 @@ defmodule HalC2.CodexLivenessPropTest do
 
   # The user sends "hello n", which Codex answers.
   def answer(n) do
-    run = run_to_end("hello #{n}")
-    seen(run)
+    text = "hello #{n}"
+    text |> run_to_end() |> seen() |> Map.put(:sent, sent(text))
+  end
+
+  # The user sends "hello n", and the app-server the thread holds (if any) exits once the
+  # runtime has found it running: on the last call before `turn/start`, or as `turn/start`
+  # is written to it.
+  def exit_at_start(n, at) do
+    with pid when is_pid(pid) <- runtime(),
+         conn when is_pid(conn) <- :sys.get_state(pid).conn do
+      finish = GoneAtSend.finish(HalC2.Subprocess.os_pid(:sys.get_state(conn).sub))
+
+      case at do
+        :before_start -> GoneAtSend.after_answer(pid, conn, "config/read", finish)
+        :writing_start -> GoneAtSend.at_write(conn, "turn/start", finish)
+      end
+    end
+
+    answer(n)
   end
 
   # The app-server the thread holds (if any) exits, and the user sends "hello n" before the
@@ -173,7 +194,9 @@ defmodule HalC2.CodexLivenessPropTest do
 
       :sys.resume(conn)
       {:ok, _} = Task.await(sending, @wait_ms)
-      seen(await_run("hello #{n}", &(&1["status"] in @ended)))
+      text = "hello #{n}"
+      run = await_run(text, &(&1["status"] in @ended))
+      run |> seen() |> Map.put(:sent, sent(text))
     else
       _ -> answer(n)
     end
@@ -282,6 +305,14 @@ defmodule HalC2.CodexLivenessPropTest do
 
   defp seen(run),
     do: %{status: run["status"], failure: run["failure"] || "", strays: strays()}
+
+  # How many times Codex was sent the message `text`.
+  defp sent(text) do
+    Enum.count(read_lines(Process.get(:log)), fn request ->
+      request["method"] == "turn/start" and
+        Enum.any?(request["params"]["input"], &(&1["text"] == text))
+    end)
+  end
 
   # The app-servers this thread started that still run, but the one its runtime holds.
   defp strays do

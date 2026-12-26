@@ -21,8 +21,9 @@ Dialog {
     onAboutToShow: field.text = ""
     onOpened: field.forceActiveFocus()
     onAccepted: {
+        // As typed: a folder's name may end in a space, and the MC takes a stray one off.
         if (field.text.trim().length > 0)
-            Shell.dispatch("project.add", { path: field.text.trim(), onEnvironment: true });
+            Shell.dispatch("project.add", { path: field.text, onEnvironment: true });
     }
 
     background: MobileSurface {}

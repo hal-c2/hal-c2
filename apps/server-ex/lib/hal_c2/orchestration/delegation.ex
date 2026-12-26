@@ -36,7 +36,7 @@ defmodule HalC2.Orchestration.Delegation do
     do: HalC2.Pump.run(__MODULE__, {:delegate, row, instance, input})
 
   @doc false
-  def begin_delegate(row, instance, input) do
+  def begin_delegate(row, instance, input, call \\ nil) do
     parent = stream(row["id"])
     thread = StreamState.get(parent, "thread")[row["id"]]
 
@@ -75,7 +75,7 @@ defmodule HalC2.Orchestration.Delegation do
 
       if input["mode"] == "wait" do
         timeout = delegate_wait_limit(input["timeoutMs"], instance)
-        begin_delegate_wait(thread, run, task_id, spec, timeout)
+        begin_delegate_wait(thread, run, task_id, spec, timeout, call)
       else
         {:done,
          case start(thread, run, spec) do
@@ -85,7 +85,7 @@ defmodule HalC2.Orchestration.Delegation do
       end
     else
       {:wait, thread_id, task_id, timeout} ->
-        begin_wait(thread_id, task_id, timeout)
+        begin_wait(thread_id, task_id, timeout, call)
 
       other ->
         {:done, other}
@@ -93,7 +93,7 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   # Waiting from before the child starts, so no request it opens is told twice.
-  defp begin_delegate_wait(thread, run, task_id, spec, timeout) do
+  defp begin_delegate_wait(thread, run, task_id, spec, timeout, call) do
     marked = mark_waiting(task_id)
 
     started =
@@ -107,7 +107,7 @@ defmodule HalC2.Orchestration.Delegation do
 
     case started do
       {tag, id} when tag in [:ok, :existing] ->
-        enter_wait(thread["id"], id, timeout, marked)
+        enter_wait(thread["id"], id, timeout, marked, call)
 
       {:error, message} ->
         unmark_waiting(thread["id"], task_id, marked)
@@ -281,7 +281,7 @@ defmodule HalC2.Orchestration.Delegation do
         if wake == "always" and task["status"] in @terminal and
              get_in(task, ["completionDelivery", "state"]) not in ["delivered", "disposed"] and
              not idle?(stream(parent_id)) do
-          deliver_now(parent_id, Map.put(task, "completionWake", "always"))
+          deliver(parent_id, task_id, fn _state, _task -> {:wake, :ok} end)
         else
           :ok
         end
@@ -646,9 +646,14 @@ defmodule HalC2.Orchestration.Delegation do
 
   @doc "Called when a run of `thread_id` ends: settles a subagent's task once it is quiet (`settle_if_quiet/1`)."
   def finished(thread_id, _run_id, _status) do
+    tell_caller(thread_id)
+    flush_pending(thread_id)
+  end
+
+  # Tells the caller of `thread_id` how it now stands: done, or left with a held queue.
+  defp tell_caller(thread_id) do
     settle_if_quiet(thread_id)
     held_queue(thread_id)
-    flush_pending(thread_id)
   end
 
   @doc """
@@ -978,14 +983,39 @@ defmodule HalC2.Orchestration.Delegation do
   itself for), tried again when it fails (a thread it reads restarting under it, say):
   a report given up on leaves the task to the periodic check (`settle_if_quiet/1`) or the next boot (`reconcile/2`). Retries `attempts` times, waiting twice as long each time from `backoff` ms.
   """
-  def report(thread_id, run_id, status, attempts \\ 6, backoff \\ 2_000) do
+  def report(thread_id, run_id, status, attempts \\ 6, backoff \\ 2_000),
+    do: reported(thread_id, fn -> finished(thread_id, run_id, status) end, attempts, backoff)
+
+  defp reported(thread_id, tell, attempts, backoff) do
     hook(:reporting, thread_id)
-    finished(thread_id, run_id, status)
+    tell.()
   catch
     _kind, reason when attempts > 0 ->
       Logger.warning("delegated task report for #{thread_id} retried: #{inspect(reason)}")
       Process.sleep(backoff)
-      report(thread_id, run_id, status, attempts - 1, backoff * 2)
+      reported(thread_id, tell, attempts - 1, backoff * 2)
+  end
+
+  @doc """
+  Called when the background work of `thread_id` ended between its turns with no run to
+  follow, a provider session that ran it gone, say: what waited on that work hears now
+  and not at the next periodic check, the caller that delegated to the thread (tried again
+  as `report/5` is) and its page. The thread itself, which may just have been let go, is
+  not woken with results it is still owed (`flush_pending/1`). Not while the MC stops,
+  which leaves the work to the next boot, nor of a thread that is moving, whose work goes
+  on where it goes.
+  """
+  def work_ended(thread_id) do
+    if not Orchestration.Recovery.stopping?() and
+         StreamState.get(stream(thread_id), "thread")[thread_id]["moving"] == nil do
+      HalC2.Streams.Tasks.start(fn ->
+        reported(thread_id, fn -> tell_caller(thread_id) end, 6, 2_000)
+      end)
+
+      HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
+    end
+
+    :ok
   end
 
   @doc """
@@ -1300,8 +1330,8 @@ defmodule HalC2.Orchestration.Delegation do
 
   # How a child's work ended: as its last run did (`last_run/1`), or, when the user rolled
   # back every one, cancelled when the last was. Nil for a status no task takes. A run
-  # that ended to wait on background work a restart ended did not finish the task,
-  # whatever its interim answer says: it was interrupted.
+  # that ended to wait on background work a restart or its session's end cut off did not
+  # finish the task, whatever its interim answer says: it was interrupted.
   defp last_end(child, runs) do
     case last_run(runs) do
       %{"status" => "completed"} = run ->
@@ -1440,15 +1470,24 @@ defmodule HalC2.Orchestration.Delegation do
 
   defp held_wake?(_messages, _run), do: false
 
-  # Whether a restart ended background work the child's finished `run` owed, asked of the
-  # items as it found them: a monitor it ended was not waited on (`owed_work?/1`).
+  # Whether a restart or its session's end cut off background work the child still owed as
+  # its last `run` finished, asked of the items as it found them: a monitor it ended was
+  # not waited on (`owed_work?/1`). An earlier run's work counts when it was still running
+  # then; ended before, the last run went on without it.
   defp cut_off?(child, run) do
     items =
       for item <- StreamState.list(child, "turn-item"),
-          item["runId"] == run["id"] and HalC2.Orchestration.Recovery.cut_off?(item),
+          HalC2.Orchestration.Recovery.cut_off?(item),
+          item["runId"] == run["id"] or item["completedAt"] >= end_of(run),
           do: Map.put(item, "status", "running")
 
-    [latest_run: run, provider_threads: [], turn_items: items]
+    [
+      latest_run: run,
+      runs: StreamState.list(child, "run"),
+      has_active_run: false,
+      provider_threads: [],
+      turn_items: items
+    ]
     |> HalC2.Projection.BackgroundWork.derive()
     |> Enum.any?(&owed_work?/1)
   end
@@ -2044,7 +2083,7 @@ defmodule HalC2.Orchestration.Delegation do
                  "result" => result,
                  "completedAt" => at,
                  "updatedAt" => at,
-                 "completionDelivery" => %{"state" => delivery, "observedByRunId" => nil}
+                 "completionDelivery" => delivery(delivery)
                })
              end),
              Orchestration.upsert(state, "node", task["id"], finish),
@@ -2109,8 +2148,8 @@ defmodule HalC2.Orchestration.Delegation do
   #
   # A disposed task, and one whose caller is archived or deleted, wakes nobody. A
   # task that wakes only an idle caller (`settled_only`) ending while its wait still
-  # holds the caller's turn (`wait_held?/2`) is only acknowledged, which is that wait
-  # reading it (`wait/3`).
+  # holds the caller's turn (`wait_held?/2`) is only acknowledged, promised to that wait,
+  # which takes it as it answers (`handed_over/3`).
   # Otherwise the result joins a wake still queued for the run that started it,
   # waits for the one follow-up wake after a wake of that run still with the caller
   # (`flush_pending/1`), or starts one; one the caller refuses waits for that wake too.
@@ -2128,7 +2167,7 @@ defmodule HalC2.Orchestration.Delegation do
         {"disposed", [], {nil, nil}}
 
       (task["completionWake"] || "settled_only") != "always" and wait_held?(state, task) ->
-        {"acknowledged", [], {nil, nil}}
+        {:promised, [], {nil, nil}}
 
       queued = queued_wake(state, task["runId"]) ->
         join_wake(state, queued, task)
@@ -2161,55 +2200,46 @@ defmodule HalC2.Orchestration.Delegation do
     "pending"
   end
 
-  # Plans a wake for a task that already ended, as `wake_policy/1` asks when a
-  # finished task is switched to always wake a caller that is still working.
-  defp deliver_now(parent_id, task) do
-    decided =
+  # Decides, in one step in its caller's stream, how the result of a task that already
+  # ended is handed over: `decide` gets the stream and the task and returns
+  # `{changes, answer}`, or `{:wake, answer}` to wake the caller with it as an end it did
+  # not wait for does (`plan_wake/5`). Returns the answer.
+  defp deliver(parent_id, task_id, decide) do
+    {answer, sent} =
       HalC2.Streams.transact(parent_id, :thread, fn state ->
-        current = StreamState.get(state, "subagent")[task["id"]] || task
-        thread = StreamState.get(state, "thread")[parent_id] || %{}
+        task = StreamState.get(state, "subagent")[task_id] || %{"id" => task_id}
 
-        cond do
-          get_in(current, ["completionDelivery", "state"]) == "disposed" ->
-            {[], nil}
+        case decide.(state, task) do
+          {:wake, answer} ->
+            always = Map.put(task, "completionWake", "always")
 
-          queued = queued_wake(state, current["runId"]) ->
-            {_delivery, changes, sent} = join_wake(state, queued, current)
-            {changes ++ delivered_change(state, current), sent}
+            {delivery, changes, sent} =
+              plan_wake(state, parent_id, always, task["status"], task["result"])
 
-          wake_in_flight?(state, current["runId"]) ->
-            {pending_change(state, current), nil}
+            {changes ++ delivery_change(state, task, delivery), {answer, sent}}
 
-          true ->
-            command = wake_command(state, parent_id, thread, [current])
-
-            case Orchestration.decide_dispatch(state, parent_id, command) do
-              {changes, {:ok, _} = sent} ->
-                {changes ++ delivered_change(state, current), {sent, command}}
-
-              {_, refused} ->
-                {delivery_change(state, current, refused_wake(parent_id, refused)), nil}
-            end
+          {changes, answer} ->
+            {changes, {answer, {nil, nil}}}
         end
       end)
 
-    case decided do
-      {{:ok, _} = sent, command} -> Orchestration.dispatched(parent_id, command, sent)
-      _ -> :ok
-    end
+    with {{:ok, _} = sent, command} <- sent,
+         do: Orchestration.dispatched(parent_id, command, sent)
 
-    :ok
+    answer
   end
 
-  defp delivered_change(state, task), do: delivery_change(state, task, "delivered")
-
-  defp pending_change(state, task), do: delivery_change(state, task, "pending")
+  # The `completionDelivery` of a task in the delivery state `plan_wake/5` names, or as
+  # it is given.
+  defp delivery(%{} = delivery), do: delivery
+  defp delivery(:promised), do: Map.put(delivery("acknowledged"), "promised", true)
+  defp delivery(state), do: %{"state" => state, "observedByRunId" => nil}
 
   defp delivery_change(state, task, delivery) do
     [
       Orchestration.upsert(state, "subagent", task["id"], fn entity ->
         Map.merge(entity, %{
-          "completionDelivery" => %{"state" => delivery, "observedByRunId" => nil},
+          "completionDelivery" => delivery(delivery),
           "updatedAt" => Entities.now()
         })
       end)
@@ -2469,7 +2499,7 @@ defmodule HalC2.Orchestration.Delegation do
                     ]
                     |> Enum.filter(&is_tuple/1)
 
-                  {changes ++ Enum.flat_map(still, &delivered_change(fresh, &1)),
+                  {changes ++ Enum.flat_map(still, &delivery_change(fresh, &1, "delivered")),
                    {{:ok, :sent}, nil}}
 
                 nil ->
@@ -2478,7 +2508,7 @@ defmodule HalC2.Orchestration.Delegation do
 
                   case Orchestration.decide_dispatch(fresh, parent_id, command) do
                     {changes, {:ok, _} = sent} ->
-                      {changes ++ Enum.flat_map(stored, &delivered_change(fresh, &1)),
+                      {changes ++ Enum.flat_map(stored, &delivery_change(fresh, &1, "delivered")),
                        {sent, command}}
 
                     {_, refused} ->
@@ -3073,8 +3103,8 @@ defmodule HalC2.Orchestration.Delegation do
   def step(state, event), do: step_wait(state, event)
 
   @doc false
-  def begin_wait(thread_id, task_id, timeout) do
-    enter_wait(thread_id, task_id, timeout, mark_waiting(task_id))
+  def begin_wait(thread_id, task_id, timeout, call \\ nil) do
+    enter_wait(thread_id, task_id, timeout, mark_waiting(task_id), call)
   end
 
   # While a caller waits on a task, the wait tells it of the child's requests and
@@ -3118,6 +3148,20 @@ defmodule HalC2.Orchestration.Delegation do
       )
   end
 
+  # A wait that answers a provider's tool call is found by it (`cancel_wait/2`).
+  defp mark_call(_thread_id, nil, _task_id), do: :ok
+
+  defp mark_call(thread_id, call, task_id) do
+    if Process.whereis(@waits) != nil,
+      do: Registry.register(@waits, {:call, thread_id, call}, task_id)
+  end
+
+  defp unmark_call(_thread_id, nil), do: :ok
+
+  defp unmark_call(thread_id, call) do
+    if Process.whereis(@waits) != nil, do: Registry.unregister(@waits, {:call, thread_id, call})
+  end
+
   defp waited?(task_id),
     do: Process.whereis(@waits) != nil and Registry.lookup(@waits, task_id) != []
 
@@ -3126,7 +3170,9 @@ defmodule HalC2.Orchestration.Delegation do
   # dedicated waiter tasks) do not multiplex unrelated stream watches or monitors on it.
   @wait_tags %{hal_c2_stream: true, DOWN: true}
 
-  defp enter_wait(thread_id, task_id, timeout, marked) do
+  defp enter_wait(thread_id, task_id, timeout, marked, call) do
+    mark_call(thread_id, call, task_id)
+
     # The child's stream too: a request it stops on ends the wait.
     {child, watched, followed} =
       try do
@@ -3146,7 +3192,8 @@ defmodule HalC2.Orchestration.Delegation do
       watched: watched,
       followed: followed,
       deadline: System.monotonic_time(:millisecond) + timeout,
-      marked: marked
+      marked: marked,
+      call: call
     }
 
     try do
@@ -3234,7 +3281,8 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   defp advance_wait(state) do
-    case waited(state.thread_id, state.task_id, state.deadline) do
+    # A wait begun before a release upgrade has no call.
+    case waited(state.thread_id, state.task_id, state.deadline, state[:call]) do
       {:wait, left} ->
         hook(:waiting, state.task_id)
         {:receive, @wait_tags, left, state}
@@ -3248,14 +3296,15 @@ defmodule HalC2.Orchestration.Delegation do
   defp cleanup_wait(state) do
     for {ref, _} <- state.followed, do: Process.demonitor(ref, [:flush])
     for id <- state.watched, do: safe_unsubscribe(id)
+    unmark_call(state.thread_id, state[:call])
     unmark_waiting(state.thread_id, state.task_id, state.marked)
   end
 
   # What a wait returns now, or `{:wait, left}` while it waits on. A wait that no
   # longer holds its caller's turn (`wait_held?/2`) returns at once: its task wakes the
-  # caller with a message, and one that ended already did, so the wait leaves the
-  # result out rather than hand it over twice.
-  defp waited(thread_id, task_id, deadline) do
+  # caller with a message, so the wait leaves the result out rather than hand it over
+  # twice.
+  defp waited(thread_id, task_id, deadline, call) do
     task = status(thread_id, task_id)
     left = deadline - System.monotonic_time(:millisecond)
     raw = subagent(thread_id, task_id) || %{}
@@ -3264,22 +3313,21 @@ defmodule HalC2.Orchestration.Delegation do
       raw["completionWake"] == "settled_only" and not wait_held?(stream(thread_id), raw)
 
     cond do
-      task["status"] in @terminal and lost? and
-          get_in(raw, ["completionDelivery", "state"]) != "acknowledged" ->
+      cancelled?(raw, call) ->
         {:ok, by_message(task)}
 
       task["status"] in @terminal ->
-        {:ok, task}
+        {:ok, handed_over(thread_id, task, call)}
 
       lost? ->
         hook(:expiring, task_id)
 
         case expire(thread_id, task_id) do
           :ended ->
-            waited(thread_id, task_id, deadline)
+            waited(thread_id, task_id, deadline, call)
 
           :expired ->
-            {reply, request} = given_up(thread_id, task_id, :expired)
+            {reply, request} = given_up(thread_id, task_id, :expired, call)
             {:ok, told_by_wait(thread_id, task_id, request, Map.put(reply, "waitEnded", true))}
         end
 
@@ -3287,13 +3335,13 @@ defmodule HalC2.Orchestration.Delegation do
       # the wait returns with the request, and the task's end wakes the caller.
       task["pendingRequest"] != nil ->
         hook(:expiring, task_id)
-        {reply, request} = given_up(thread_id, task_id, expire(thread_id, task_id))
+        {reply, request} = given_up(thread_id, task_id, expire(thread_id, task_id), call)
         {:ok, told_by_wait(thread_id, task_id, request, reply)}
 
       left <= 0 ->
         hook(:expiring, task_id)
         expired = expire(thread_id, task_id)
-        {reply, request} = given_up(thread_id, task_id, expired)
+        {reply, request} = given_up(thread_id, task_id, expired, call)
         reply = if expired == :expired, do: Map.put(reply, "waitTimedOut", true), else: reply
         {:ok, told_by_wait(thread_id, task_id, request, reply)}
 
@@ -3306,13 +3354,80 @@ defmodule HalC2.Orchestration.Delegation do
   # acknowledged to the wait, which hands over its result. One that ends after the wait
   # gave it up (`:expired`) wakes the caller with its result, so the answer leaves the
   # result out rather than hand it over twice.
-  defp given_up(thread_id, task_id, :expired) do
+  defp given_up(thread_id, task_id, :expired, _call) do
     hook(:expired, task_id)
     {reply, request} = snapshot(thread_id, task_id)
     if reply["status"] in @terminal, do: {by_message(reply), request}, else: {reply, request}
   end
 
-  defp given_up(thread_id, task_id, :ended), do: snapshot(thread_id, task_id)
+  defp given_up(thread_id, task_id, :ended, call) do
+    {reply, request} = snapshot(thread_id, task_id)
+    {handed_over(thread_id, reply, call), request}
+  end
+
+  # An ended `task`'s status as a wait answers with it. The end was only promised to the
+  # wait (`plan_wake/5`): here, in one step, the wait takes the result, or finds the
+  # caller's turn moved on since and wakes the caller with it instead (hal-c2#3174). The
+  # tool call that took it is kept with it, for the provider to cancel (`cancel_wait/2`).
+  defp handed_over(thread_id, task, call) do
+    taken =
+      deliver(thread_id, task["taskId"], fn state, current ->
+        lost? = current["completionWake"] == "settled_only" and not wait_held?(state, current)
+        delivery = current["completionDelivery"] || %{}
+
+        cond do
+          cancelled?(current, call) ->
+            {[], :message}
+
+          delivery["promised"] == true and lost? ->
+            {:wake, :message}
+
+          delivery["promised"] == true ->
+            taken = %{delivery("acknowledged") | "observedByRunId" => current["runId"]}
+            {delivery_change(state, current, Map.put(taken, "call", call)), :result}
+
+          lost? and delivery["state"] != "acknowledged" ->
+            {[], :message}
+
+          true ->
+            {[], :result}
+        end
+      end)
+
+    if taken == :message, do: by_message(task), else: task
+  end
+
+  @doc """
+  The provider cancelled the tool call `call` of `thread_id` (`notifications/cancelled`):
+  its wait ends, and the task wakes the caller instead, now if it ended already. That holds
+  for a result the call took too, as a provider cancels only a call it has no answer to.
+  """
+  def cancel_wait(thread_id, call) do
+    waiting =
+      if Process.whereis(@waits) != nil,
+        do: for({_, id} <- Registry.lookup(@waits, {:call, thread_id, call}), do: id),
+        else: []
+
+    taken =
+      for task <- StreamState.list(stream(thread_id), "subagent"),
+          get_in(task, ["completionDelivery", "call"]) == call,
+          do: task["id"]
+
+    for task_id <- Enum.uniq(waiting ++ taken),
+        expire(thread_id, task_id, %{"cancelledCall" => call}) == :ended do
+      deliver(thread_id, task_id, fn _state, current ->
+        case current["completionDelivery"] do
+          %{"state" => "acknowledged", "call" => ^call} -> {:wake, :ok}
+          %{"state" => "acknowledged", "promised" => true} -> {:wake, :ok}
+          _ -> {[], :ok}
+        end
+      end)
+    end
+
+    :ok
+  end
+
+  defp cancelled?(task, call), do: call != nil and task["cancelledCall"] == call
 
   # The request a wait's `reply` returns to its caller, whichever way the wait ended:
   # its notice is marked sent before the wait is over, so `request_opened/2` sends
@@ -3340,25 +3455,20 @@ defmodule HalC2.Orchestration.Delegation do
   # The wait is over: a child that ends from now on wakes the caller. A task that ended
   # meanwhile was acknowledged to this wait, so it is answered with that end instead;
   # `finished/3` and this decide in transactions of the same thread, one after the other.
-  defp expire(thread_id, task_id) do
+  # `noted` is kept with the task either way.
+  defp expire(thread_id, task_id, noted \\ %{}) do
     HalC2.Streams.transact(thread_id, :thread, fn state ->
-      case StreamState.get(state, "subagent")[task_id] do
-        %{"status" => status} when status in @terminal ->
-          {[], :ended}
+      ended? = (StreamState.get(state, "subagent")[task_id] || %{})["status"] in @terminal
+      wanted = if ended?, do: noted, else: Map.put(noted, "completionWake", "always")
 
-        _ ->
-          # A task an earlier wait gave up on already wakes its caller: nothing changes.
-          change =
-            Orchestration.upsert(state, "subagent", task_id, fn
-              %{"completionWake" => "always"} ->
-                nil
+      # A task an earlier wait gave up on already wakes its caller: nothing changes.
+      change =
+        Orchestration.upsert(state, "subagent", task_id, fn task ->
+          if Map.take(task, Map.keys(wanted)) != wanted,
+            do: task |> Map.merge(wanted) |> Map.put("updatedAt", Entities.now())
+        end)
 
-              task ->
-                Map.merge(task, %{"completionWake" => "always", "updatedAt" => Entities.now()})
-            end)
-
-          {List.wrap(change), :expired}
-      end
+      {List.wrap(change), if(ended?, do: :ended, else: :expired)}
     end)
   end
 
@@ -4097,7 +4207,7 @@ defmodule HalC2.Orchestration.Delegation do
 
   defp common_dir(cwd) do
     case HalC2.Git.ok(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]) do
-      {:ok, dir} -> String.trim(dir)
+      {:ok, dir} -> HalC2.Git.path(dir)
       _ -> nil
     end
   end

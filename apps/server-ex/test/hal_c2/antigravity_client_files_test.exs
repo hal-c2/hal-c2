@@ -58,7 +58,7 @@ defmodule HalC2.AntigravityClientFilesTest do
     File.ln_s!("m/../C", Path.join(ctx.ws, "B"))
     File.ln_s!(ctx.outside, Path.join(ctx.ws, "C"))
 
-    assert outside?(ClientFiles.read(ctx.ws, %{"path" => "A/x"}, attachments: false))
+    assert outside?(ClientFiles.read(ctx.ws, %{"path" => "A/x"}))
     assert outside?(write(ctx.ws, "A/y"))
     assert File.ls!(ctx.outside) == ["x"]
   end

@@ -191,7 +191,7 @@ defmodule HalC2.CodexGivenUpStartPropTest do
     spawn(fn -> send(test, {:sent, Orchestration.dispatch(message(wait, tier))}) end)
 
     receive do
-      {:trace, ^watch, :receive, {:"$gen_call", _, {:claim, _, _, _}}} -> :ok
+      {:trace, ^watch, :receive, {:"$gen_call", _, {:posted, _, {:claim, _, _, _}}}} -> :ok
     after
       @wait_ms -> :ok
     end

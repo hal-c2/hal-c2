@@ -47,6 +47,7 @@ import {
   ThreadMoveResult,
   ThreadPlacement,
   type ThreadPlacementInput,
+  FolderPath,
   TrimmedNonEmptyString,
   type UploadChatImageAttachment,
   type ServerConfig,
@@ -278,13 +279,13 @@ export function buildThreadCreationBootstrap(
       runtimeMode: input.runtimeMode,
       interactionMode: input.interactionMode,
       branch: toNullableTrimmed(input.branch),
-      worktreePath: toNullableTrimmed(input.worktreePath),
+      worktreePath: input.worktreePath?.trim() ? FolderPath.make(input.worktreePath) : null,
       createdAt,
     },
     ...(input.createWorktree && input.branch && worktreeBranch
       ? {
           prepareWorktree: {
-            projectCwd: TrimmedNonEmptyString.make(input.projectCwd),
+            projectCwd: FolderPath.make(input.projectCwd),
             baseBranch: TrimmedNonEmptyString.make(input.branch),
             branch: TrimmedNonEmptyString.make(worktreeBranch),
             ...(input.startFromOrigin ? { startFromOrigin: true } : {}),
@@ -1083,8 +1084,8 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     browseFilesystem: (partialPath, cwd) =>
       runtime.runPromise(
         request(WS_METHODS.filesystemBrowse, {
-          partialPath: TrimmedNonEmptyString.make(partialPath),
-          ...(cwd ? { cwd: TrimmedNonEmptyString.make(cwd) } : {}),
+          partialPath: FolderPath.make(partialPath),
+          ...(cwd ? { cwd: FolderPath.make(cwd) } : {}),
         }),
       ),
     discoverSourceControl: () =>
@@ -1123,7 +1124,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       runtime.runPromise(
         request(WS_METHODS.sourceControlCloneRepository, {
           remoteUrl: TrimmedNonEmptyString.make(remoteUrl),
-          destinationPath: TrimmedNonEmptyString.make(destinationPath),
+          destinationPath: FolderPath.make(destinationPath),
         }),
       ),
     subscribeConnection: (onPhase) => {
@@ -1275,7 +1276,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
           yield* createProjectOp({
             projectId,
             title: TrimmedNonEmptyString.make(inferProjectTitleFromPath(workspaceRoot)),
-            workspaceRoot: TrimmedNonEmptyString.make(workspaceRoot),
+            workspaceRoot: FolderPath.make(workspaceRoot),
             createWorkspaceRootIfMissing: true,
             defaultModelSelection: null,
           });
@@ -1585,7 +1586,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         .runPromise(
           request(WS_METHODS.filesLocalPath, {
             environmentId: TrimmedNonEmptyString.make(environmentId),
-            path: TrimmedNonEmptyString.make(path),
+            path: FolderPath.make(path),
           }),
         )
         // An MC from before files.localPath has no folders to offer.
@@ -1605,7 +1606,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     switchRef: (cwd, refName) =>
       runtime.runPromise(
         request(WS_METHODS.vcsSwitchRef, {
-          cwd: TrimmedNonEmptyString.make(cwd),
+          cwd: FolderPath.make(cwd),
           refName: TrimmedNonEmptyString.make(refName),
         }),
       ),

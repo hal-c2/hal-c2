@@ -72,7 +72,9 @@ defmodule HalC2.Projects do
   end
 
   defp apply_mutation(%{"type" => "project.create", "projectId" => id} = m, opts) do
-    root = workspace_root(m["workspaceRoot"] || "")
+    # An import names a folder it read, not one a user typed.
+    given = m["workspaceRoot"] || ""
+    root = if opts[:imported], do: workspace_root(given), else: typed_folder(given)
 
     cond do
       root == "" ->
@@ -80,6 +82,9 @@ defmodule HalC2.Projects do
 
       relative?(root) ->
         {:error, relative_error(root)}
+
+      nameless?(root) ->
+        {:error, nameless_error()}
 
       HalC2.Workspace.mc_own_dir?(root) ->
         {:error, "#{root} is inside the MC's own directories"}
@@ -102,7 +107,7 @@ defmodule HalC2.Projects do
 
         project = %{
           "id" => id,
-          "title" => m["title"] || Path.basename(root),
+          "title" => m["title"] || String.trim(Path.basename(root)),
           "workspaceRoot" => root,
           "defaultModelSelection" => m["defaultModelSelection"],
           "trusted" => Keyword.get(opts, :trusted, false),
@@ -131,7 +136,7 @@ defmodule HalC2.Projects do
       )
       |> then(
         &if(m["workspaceRoot"],
-          do: Map.put(&1, "workspaceRoot", workspace_root(m["workspaceRoot"])),
+          do: Map.put(&1, "workspaceRoot", updated_root(id, m["workspaceRoot"])),
           else: &1
         )
       )
@@ -222,35 +227,40 @@ defmodule HalC2.Projects do
   end
 
   # A deleted project's settings go with it: a provider it turned on would otherwise
-  # stay checked for a project nobody can open (upstream #17879).
-  defp drop_overrides(id) do
-    if Map.has_key?(HalC2.Settings.settings()["projectSettingsOverrides"] || %{}, id) do
+  # stay checked for a project nobody can open (upstream #17879). Its worktree
+  # cleanup rule stays, for the worktrees it leaves behind (upstream #36649).
+  defp drop_overrides(id), do: retire_overrides([id])
+
+  defp retire_overrides(ids) do
+    overrides = HalC2.Settings.settings()["projectSettingsOverrides"] || %{}
+
+    if without_overrides(overrides, ids) != overrides do
       HalC2.Settings.update(fn settings ->
-        Map.update(settings, "projectSettingsOverrides", %{}, &Map.delete(&1 || %{}, id))
+        Map.update(settings, "projectSettingsOverrides", %{}, &without_overrides(&1 || %{}, ids))
       end)
     end
   end
 
+  defp without_overrides(overrides, ids) do
+    Enum.reduce(ids, overrides, fn id, acc ->
+      case acc[id] do
+        %{"worktreeCleanup" => %{} = rule} -> Map.put(acc, id, %{"worktreeCleanup" => rule})
+        _ -> Map.delete(acc, id)
+      end
+    end)
+  end
+
   @doc """
-  Drops the settings overrides of every project that is deleted. A project removed
-  with the MC stopped (`HalC2.ProjectCommand`, or any other offline route) has no
-  Settings to drop its overrides, so the MC does it as it starts. Overrides of ids
-  that are not projects here are kept.
+  Drops the settings overrides of every project that is deleted, but for its
+  worktree cleanup rule. A project removed with the MC stopped
+  (`HalC2.ProjectCommand`, or any other offline route) has no Settings to drop its
+  overrides, so the MC does it as it starts. Overrides of ids that are not
+  projects here are kept.
   """
   def drop_deleted_overrides do
     ids = Map.keys(HalC2.Settings.settings()["projectSettingsOverrides"] || %{})
-
-    case Enum.filter(ids, &deleted?/1) do
-      [] ->
-        :ok
-
-      gone ->
-        HalC2.Settings.update(fn settings ->
-          Map.update(settings, "projectSettingsOverrides", %{}, &Map.drop(&1 || %{}, gone))
-        end)
-
-        :ok
-    end
+    retire_overrides(Enum.filter(ids, &deleted?/1))
+    :ok
   end
 
   # `fun` answers the project as it is to be, or an error that leaves it as it is.
@@ -393,7 +403,7 @@ defmodule HalC2.Projects do
 
   defp repository_root(root, git) do
     case HalC2.Git.ok(root, ~w(rev-parse --show-toplevel), git) do
-      {:ok, top} -> {:ok, String.trim(top)}
+      {:ok, top} -> {:ok, HalC2.Git.path(top)}
       # A bare repository has no work tree to be the top of.
       _ when git != [] -> {:ok, root}
       error -> error
@@ -600,7 +610,7 @@ defmodule HalC2.Projects do
              local,
            %{"hasUpstream" => true, "aheadCount" => 0, "behindCount" => behind} when behind > 0 <-
              HalC2.Vcs.remote_status(root, fetch: true, fetch_wait: :infinity),
-           {:error, error} <- HalC2.Vcs.pull(%{"cwd" => root}) do
+           {:error, error} <- HalC2.Vcs.pull(%{"cwd" => root}, unattended: true) do
         require Logger
         Logger.warning("automatic pull of #{root} failed: #{inspect(error)}")
       end
@@ -634,6 +644,29 @@ defmodule HalC2.Projects do
   end
 
   def at(_path), do: nil
+
+  @doc """
+  Whether a folder is, or is inside, the folder of a review that runs in a sandbox. The
+  review's agent works there for whoever wrote the pull request, so nothing outside the
+  sandbox may take its configuration from it: no provider is started in it, and none of
+  its settings or skills are read.
+  """
+  @spec sandboxed_review?(String.t()) :: boolean
+  def sandboxed_review?(path) do
+    path = Path.expand(path)
+
+    Enum.any?(
+      HalC2.Shell.query(mc: :local, kind: "thread", present: ["worktreePath", "plugin"]),
+      fn
+        {_key, {"thread", %{"worktreePath" => root, "plugin" => %{"sandboxed" => true}}}}
+        when is_binary(root) ->
+          within?(path, root)
+
+        _ ->
+          false
+      end
+    )
+  end
 
   # `{root, id}` of every live project.
   defp workspaces do
@@ -709,11 +742,22 @@ defmodule HalC2.Projects do
   @doc """
   Folders matching a partly typed path: the folders in its parent whose names start
   with its last segment, or every folder inside it when it ends with a separator.
-  Hidden folders show only when asked for.
+  Hidden folders show only when asked for. A path that finds nothing as it was typed
+  is looked up again without the spaces and newlines around it.
   """
   @spec browse(map) :: {:ok, map} | {:error, String.t()}
   def browse(%{"partialPath" => partial} = input) do
-    with {:ok, resolved} <- browse_target(partial, input["cwd"]) do
+    trimmed = String.trim(partial)
+
+    case matching_folders(partial, input["cwd"]) do
+      {:ok, %{"entries" => [_ | _]}} = found -> found
+      _ when trimmed not in ["", partial] -> matching_folders(trimmed, input["cwd"])
+      nothing -> nothing
+    end
+  end
+
+  defp matching_folders(partial, cwd) do
+    with {:ok, resolved} <- browse_target(partial, cwd) do
       whole_dir? = String.ends_with?(partial, "/") or partial in ["~", "./", "../", ".", ".."]
       parent = if whole_dir?, do: resolved, else: Path.dirname(resolved)
       prefix = if whole_dir?, do: "", else: Path.basename(resolved)
@@ -728,6 +772,8 @@ defmodule HalC2.Projects do
               for name <- Enum.sort(names),
                   String.starts_with?(String.downcase(name), String.downcase(prefix)),
                   show_hidden or not String.starts_with?(name, "."),
+                  # A folder named only with spaces cannot be a project, or be sent.
+                  String.trim(name) != "",
                   File.dir?(Path.join(parent, name)),
                   not HalC2.Workspace.mc_protected?(Path.join(parent, name)),
                   do: %{"name" => name, "fullPath" => Path.join(parent, name)}
@@ -781,8 +827,26 @@ defmodule HalC2.Projects do
     end
   end
 
-  @doc "A folder as a user typed it, with a leading `~` as `$HOME`."
-  def expand_home(path), do: expand(path)
+  @doc """
+  The folder a user typed or pasted as `text`, stored as `workspace_root/1` says: exactly
+  the one written when it is there, else the one without the spaces and newlines around it.
+  """
+  @spec typed_folder(String.t()) :: String.t()
+  def typed_folder(text) do
+    exact = workspace_root(text)
+    trimmed = text |> String.trim() |> workspace_root()
+
+    if trimmed == "" or (not relative?(exact) and File.dir?(exact)),
+      do: exact,
+      else: trimmed
+  end
+
+  # A project told the folder it already has keeps it, though the folder is gone: the one
+  # beside it without the spaces is another folder.
+  defp updated_root(id, given) do
+    root = workspace_root(given)
+    if root == saved(id)["workspaceRoot"], do: root, else: typed_folder(given)
+  end
 
   # A project's folder as stored: `~` is this MC's home and `.`/`..` are resolved. A
   # relative path stays as typed, for `relative?/1` to refuse: it has no meaning here.
@@ -800,6 +864,9 @@ defmodule HalC2.Projects do
 
       relative?(root) ->
         {:refused, relative_error(root)}
+
+      nameless?(root) ->
+        {:refused, nameless_error()}
 
       HalC2.Workspace.mc_own_dir?(root) ->
         {:refused, "#{root} is inside the MC's own directories"}
@@ -855,6 +922,13 @@ defmodule HalC2.Projects do
   end
 
   defp relative?(path), do: path != "" and Path.type(path) != :absolute
+
+  defp nameless?(root) do
+    name = Path.basename(root)
+    name != "" and String.trim(name) == ""
+  end
+
+  defp nameless_error, do: "A folder named only with spaces cannot be a project."
 
   defp make_missing_dirs!(dir) do
     with {:error, reason} <- HalC2.Paths.mkdir_missing(dir),

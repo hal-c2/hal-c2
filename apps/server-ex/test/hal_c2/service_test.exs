@@ -711,6 +711,68 @@ defmodule HalC2.ServiceTest do
     end
   end
 
+  describe "a launchd agent that does not stop" do
+    setup %{tmp_dir: dir, log: log} do
+      Application.put_env(:hal_c2, :service_platform, {:unix, :darwin})
+      Application.put_env(:hal_c2, :launchctl_command, Path.join([dir, "bin", "launchctl"]))
+      on_exit(fn -> Application.delete_env(:hal_c2, :launchctl_command) end)
+
+      {:ok, %{"unitPath" => path}} = Service.install()
+      # What tells a unit that was written again.
+      File.write!(path, File.read!(path) <> "<!-- as it was -->")
+      File.rm!(log)
+      %{path: path, unit: File.read!(path)}
+    end
+
+    @bootout "launchctl bootout gui/"
+
+    for {state, said} <- [
+          {"stop-fails", "Boot-out failed: 5: Input/output error"},
+          # `print` still has the agent, whatever the exit status says.
+          {"boot-out-esrch", "Boot-out failed: 3: No such process"}
+        ] do
+      test "stops an install, a restart and an uninstall there, with #{state}",
+           %{log: log, path: path, unit: unit} do
+        Storage.service_state(log, unquote(state), true)
+        Service.mark_restart_pending("99.0.0")
+
+        for {name, run} <- [
+              install: &Service.install/0,
+              restart: &Service.restart/0,
+              uninstall: &Service.uninstall/0
+            ] do
+          assert {^name, {:error, message}} = {name, run.()}
+          assert message =~ "`" <> @bootout
+          assert message =~ unquote(said)
+          assert {name, File.read(path)} == {name, {:ok, unit}}
+          # Nothing was asked after it.
+          assert {^name, [@bootout <> _]} = {name, Storage.service_calls(log)}
+          assert "restart-pending" in Service.status()["problems"]
+          File.rm!(log)
+        end
+      end
+    end
+
+    test "one launchd does not have is no failure", %{log: log, path: path, unit: unit} do
+      Storage.service_state(log, "loaded", false)
+      assert {:ok, true} = Service.restart()
+      Storage.service_state(log, "loaded", false)
+      assert {:ok, %{"installed" => true}} = Service.install()
+      refute File.read!(path) == unit
+      Storage.service_state(log, "loaded", false)
+      assert :ok = Service.uninstall()
+      refute File.exists?(path)
+    end
+
+    test "an install that starts nothing leaves the agent that runs alone",
+         %{log: log, path: path, unit: unit} do
+      Storage.service_state(log, "stop-fails", true)
+      assert {:ok, _} = Service.install(nil, start: false)
+      refute File.read!(path) == unit
+      refute File.exists?(log)
+    end
+  end
+
   describe "uninstall" do
     setup %{tmp_dir: dir} do
       Application.put_env(:hal_c2, :durable_programs, true)
@@ -783,6 +845,25 @@ defmodule HalC2.ServiceTest do
       refute File.exists?(log)
 
       HalC2.Subprocess.Durable.stop(own_dir)
+    end
+
+    test "a unit systemd does not have is removed, and one it cannot stop is not", %{log: log} do
+      {:ok, %{"unitPath" => path}} = Service.install()
+      Storage.service_state(log, "disable-fails", true)
+
+      assert {:error, "`systemctl --user disable --now hal-c2.service` failed" <> _} =
+               Service.uninstall()
+
+      assert File.exists?(path)
+
+      # Running without a file systemd can find: it has not stopped.
+      Storage.service_state(log, "no-unit", true)
+      assert {:error, _} = Service.uninstall()
+      assert File.exists?(path)
+
+      Storage.service_state(log, "active", false)
+      assert :ok = Service.uninstall()
+      refute File.exists?(path)
     end
 
     # T3 Code's units, and the Node server's, kept no programs through a restart.
