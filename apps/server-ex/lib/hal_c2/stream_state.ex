@@ -27,10 +27,12 @@ defmodule HalC2.StreamState do
   A thread's turn items, messages and nodes grow with every run, and nothing a
   stream decides reads the old ones. So memory holds only the *hot* part of a
   stream: every entity of the small kinds, and the windowed kinds (`windowed/0`) of
-  runs at or above `floor` or still unsettled. The windowed entities of settled runs
-  below `floor` are *cold*: they live in the store's `cold` table, one row each, as of
-  the stream's latest hot snapshot (`HalC2.Store.put_snapshot/5` writes both in one
-  transaction). `floor` is `nil` while nothing is cold, and only ever rises.
+  runs at or above `floor` or still unsettled. A turn item that outlives its run stays
+  too (`stays_hot?/2`), since work still running in the background decides what may
+  happen to the thread. The other windowed entities of settled runs below `floor` are
+  *cold*: they live in the store's `cold` table, one row each, as of the stream's
+  latest hot snapshot (`HalC2.Store.put_snapshot/5` writes both in one transaction).
+  `floor` is `nil` while nothing is cold, and only ever rises.
 
   `get/2` and `list/2` read memory only, which is all a decision about the running
   turn needs. `fetch/3`, `rows/2`, `all/2`, `run_rows/2` and `changed_since/2` read
@@ -52,6 +54,10 @@ defmodule HalC2.StreamState do
   @max_deleted 1_000
   @windowed ~w(turn-item message node)
   @settled ~w(completed failed cancelled interrupted rolled_back)
+  # The turn items that may run on in the background, and the statuses they do so in
+  # (`HalC2.Projection.BackgroundWork`).
+  @background ~w(command_execution dynamic_tool subagent)
+  @active ~w(pending running waiting)
   # Cold rows are read this many at a time.
   @page 500
 
@@ -708,6 +714,7 @@ defmodule HalC2.StreamState do
       for kind <- @windowed,
           {id, %{"runId" => run_id} = entity} <- get(state, kind),
           cold?(runs[run_id], floor),
+          not stays_hot?(kind, entity),
           do: {kind, id, entity}
 
     if moving == [] do
@@ -784,6 +791,16 @@ defmodule HalC2.StreamState do
   @doc "Whether a run's entities go cold below `floor`: it settled, and is below it."
   @spec cold_run?(map | nil, integer | nil) :: boolean
   def cold_run?(run, floor), do: cold?(run, floor)
+
+  @doc """
+  Whether an entity stays in memory below the floor: a command, tool call or subagent
+  still running, in the background of a thread whose run settled.
+  """
+  @spec stays_hot?(String.t(), Patch.entity()) :: boolean
+  def stays_hot?("turn-item", %{"type" => type, "status" => status}),
+    do: type in @background and status in @active
+
+  def stays_hot?(_kind, _entity), do: false
 
   defp ordinal(run), do: run["ordinal"] || 0
 

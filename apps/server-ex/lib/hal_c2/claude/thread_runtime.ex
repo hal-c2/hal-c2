@@ -2286,12 +2286,20 @@ defmodule HalC2.Claude.ThreadRuntime do
   # or other options that the session cannot take live (`HalC2.Claude.LiveSettings`)
   # waits until the user stops that work, and so does one on the same selection after a
   # change Claude may have half taken: only a new process sets the session sure again.
-  # A turn that needs a new process for the rest of the launch still gets one.
+  # A turn that needs a new process for the rest of the launch still gets one. One in
+  # another folder is refused before it gets here (`HalC2.Orchestration.Handoff`), but
+  # for a session that started before the MC recorded what it runs with.
   defp background_change(%{session: session} = state, turn) when session != nil do
     picked = &Map.take(plain_launch(&1), [:model, :effort, :settings, :context_window])
 
     cond do
-      not background?(state) or not LiveSettings.picked_restart?(state.launch, turn.launch) ->
+      not background?(state) ->
+        nil
+
+      moved?(state, turn) ->
+        HalC2.Orchestration.Handoff.left_busy_refusal()["message"]
+
+      not LiveSettings.picked_restart?(state.launch, turn.launch) ->
         nil
 
       picked.(state.launch) != picked.(turn.launch) ->
@@ -2306,12 +2314,19 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp background?(state), do: Enum.any?(state.work, fn {_, work} -> work.background end)
 
-  # The CLI takes its options and MCP server at launch, so a turn on others resumes the
-  # conversation in a new process. The model, effort and fast mode it takes live
+  # Whether the turn runs in another folder than the process, which stays in the one it
+  # started in. A runtime adopted from before an upgrade may not know its own.
+  defp moved?(state, turn) do
+    {from, to} = {state[:cwd], Map.get(turn, :cwd)}
+    from != nil and to != nil and from != to
+  end
+
+  # The CLI takes its folder, options and MCP server at launch, so a turn on others resumes
+  # the conversation in a new process. The model, effort and fast mode it takes live
   # (`retune/2`); a change it fails to take is refused while background work runs, which
   # a new process would end.
   defp ensure_session(%{session: session} = state, turn) when session != nil do
-    case retune(state, turn.launch) do
+    case if(moved?(state, turn), do: :restart, else: retune(state, turn.launch)) do
       {:ok, state} ->
         mode = permission_mode(turn)
 
@@ -2466,7 +2481,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp keeps_session?(%{session: nil}, _turn), do: false
 
   defp keeps_session?(state, turn),
-    do: LiveSettings.change(state.launch, turn.launch) != :restart
+    do: not moved?(state, turn) and LiveSettings.change(state.launch, turn.launch) != :restart
 
   # The running session takes what it can of `wanted` live: `{:ok, state}` once it has,
   # `{:failed, state}` when Claude refused or did not answer (the launch is then unsure,

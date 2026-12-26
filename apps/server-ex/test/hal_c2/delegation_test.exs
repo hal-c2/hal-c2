@@ -1311,7 +1311,7 @@ defmodule HalC2.Orchestration.DelegationTest do
   end
 
   describe "a finished task's Claude process" do
-    # The monitor belongs to an old run, whose items a long child keeps out of memory.
+    # The monitor belongs to an old run, whose ended items a long child keeps out of memory.
     test "stays while a monitor of a run long over still runs in it" do
       finish_with_old_monitor("running")
       refute_received :released
@@ -1347,7 +1347,8 @@ defmodule HalC2.Orchestration.DelegationTest do
         ])
 
       state = HalC2.Streams.Server.state(HalC2.Streams.ensure("c"))
-      refute Map.has_key?(StreamState.get(state, "turn-item"), "monitor")
+      # Only one that still runs is kept in memory (`StreamState`).
+      assert Map.has_key?(StreamState.get(state, "turn-item"), "monitor") == (status == "running")
       assert %{"status" => ^status} = StreamState.fetch(state, "turn-item", "monitor")
 
       runtime_stand_in("c")

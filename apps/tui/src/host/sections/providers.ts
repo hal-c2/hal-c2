@@ -654,7 +654,9 @@ export function providersSection(host: SectionHost): SettingsSection {
     if (sources.length === 0) {
       items.push({
         kind: "note",
-        text: 'No secret providers yet: add one on the Secrets page (^K, "Secrets").',
+        text: host.keyName("palette.open")
+          ? `No secret providers yet: add one on the Secrets page (${host.keyName("palette.open")}, "Secrets").`
+          : "No secret providers yet: add one on the Secrets page.",
         tone: "dim",
       });
     }

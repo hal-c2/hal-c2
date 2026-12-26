@@ -49,6 +49,7 @@ defmodule HalC2.ProviderHandoffProofTest do
   @history "what of the thread fits a size; pure, its laws in handoff_history.maude and prop/hal_c2/handoff_history_prop_test.exs"
   @observe "what plugins hear of a turn (HalC2.Plugins.observe/1): reads a turn and its items; changes nothing"
   @items "writes a turn's items, streamed text and requests; for a provider that never says it started the turn, the first one confirms it as confirm models"
+  @settings "whether a change of settings would end the work of a busy process; no conversation changes, prop/hal_c2/provider_handoff_prop_test.exs checks it"
 
   use HalC2.Proof,
     model: "provider_handoff.maude",
@@ -74,6 +75,9 @@ defmodule HalC2.ProviderHandoffProofTest do
       "HalC2.Orchestration.TurnWriter.abandon/5" => ~w(refuse fail)
     },
     abstracts: %{
+      "HalC2.Orchestration.Handoff.restart_busy/3" => @settings,
+      "HalC2.Orchestration.Handoff.settings_busy/4" => @settings,
+      "HalC2.Orchestration.Handoff.left_busy_refusal/0" => @settings,
       "HalC2.Orchestration.Handoff.conversation?/2" =>
         "whether a refused /compact has anything to wait for; it only picks the refusal's words",
       "HalC2.Orchestration.Handoff.prompt/2" => @handoff,

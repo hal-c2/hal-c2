@@ -4,20 +4,26 @@
 import { expect } from "bun:test";
 import * as NodeFSP from "node:fs/promises";
 
-import { PROVIDER_SEND_TURN_MAX_ATTACHMENTS, type OrchestrationThread } from "@hal-c2/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  type OrchestrationThread,
+  type ServerProvider,
+} from "@hal-c2/contracts";
 
 import { step } from "../../steps.ts";
 import type { TuiComposerState, TuiNewThreadState } from "../../../src/host/composerState.ts";
 import { projectKey } from "../../../src/host/sidebarState.ts";
 import type { EditorCommand } from "../../../src/promptEditor.ts";
 import { clip } from "../../../src/format.ts";
+import type { StyledText } from "../../../src/host/styledText.ts";
 import { ui, type Environment } from "../environment.ts";
 import { PROVIDERS, project, shell, thread } from "../fakeClient.ts";
 import { THEME } from "../../../src/theme.ts";
 import { block, cellAt, cellOn, expectColour, objectRows, rectOf, textAt } from "../design.ts";
 import { vcsStatus } from "../gitWorld.ts";
-import { clickText } from "../threadUi.ts";
-import { shownText } from "../threadWorld.ts";
+import { chooseCommand, clickText } from "../threadUi.ts";
+import { message, shownText } from "../threadWorld.ts";
 import {
   boot,
   findObject,
@@ -767,6 +773,208 @@ step("thread B's draft is empty", (ctx: ComposerWorld) => {
   expect(ctx.threadBDraft).toBe("");
 });
 
+// --- A draft moved between projects -----------------------------------------
+
+/** "shop" (p1, the open thread's) and "docs" (p2), each with its own new-thread defaults. */
+const DEFAULTS_PROJECTS = [
+  {
+    ...project,
+    title: "shop",
+    newThreadModelSelection: { instanceId: "codex", model: "gpt-5" },
+    newThreadRuntimeMode: "full-access",
+  },
+  {
+    ...project,
+    id: "p2",
+    title: "docs",
+    workspaceRoot: "/workspace/docs",
+    newThreadModelSelection: { instanceId: "claude", model: "opus" },
+    newThreadRuntimeMode: "approval-required",
+  },
+];
+
+step(
+  "the projects {string} and {string} start new threads on different models and access",
+  async (ctx: World) => {
+    ctx.fake!.emitShell(shell(undefined, DEFAULTS_PROJECTS as never));
+    await settle(ctx);
+  },
+);
+
+step("{string} is on a machine that runs only {string}", async (ctx: World) => {
+  const [shop, docs] = DEFAULTS_PROJECTS;
+  ctx.fake!.emitShell(shell(undefined, [shop, { ...docs, machineId: "laptop" }] as never));
+  ctx.fake!.override("getServerConfig", async (cwd) => {
+    const runs = PROVIDERS.filter((provider) => provider.instanceId === "claude");
+    return {
+      settings: DEFAULT_SERVER_SETTINGS,
+      providers: cwd === docs!.workspaceRoot ? runs : PROVIDERS,
+    } as never;
+  });
+  await settle(ctx);
+});
+
+/** The questions about what a machine runs, oldest first, each still to be answered. */
+type Asked = World & {
+  asks?: Array<PromiseWithResolvers<ReadonlyArray<ServerProvider>>>;
+  placements?: Array<(placement?: { environmentId: string; projectId: string }) => void>;
+};
+
+step("{string} is on a machine that has not said what it runs", async (ctx: Asked) => {
+  const [shop, docs] = DEFAULTS_PROJECTS;
+  ctx.fake!.emitShell(shell(undefined, [shop, { ...docs, machineId: "laptop" }] as never));
+  const asks = (ctx.asks = []) as NonNullable<Asked["asks"]>;
+  // The host is not idle while that question is out: don't wait for it to be.
+  ctx.held = 1;
+  ctx.cleanups.push(() => asks.forEach((ask) => ask.resolve([])));
+  ctx.fake!.override("getServerConfig", async () => {
+    const ask = Promise.withResolvers<ReadonlyArray<ServerProvider>>();
+    asks.push(ask);
+    return { settings: DEFAULT_SERVER_SETTINGS, providers: await ask.promise } as never;
+  });
+  await settle(ctx);
+});
+
+const runsOnly = (instanceId: string) =>
+  PROVIDERS.filter((provider) => provider.instanceId === instanceId);
+
+step("that machine says it runs only {string}", async (ctx: Asked) => {
+  ctx.asks!.at(-1)!.resolve(runsOnly("claude"));
+  ctx.held = 0;
+  await settle(ctx);
+});
+
+step("the first question about that machine is answered late", async (ctx: Asked) => {
+  expect(ctx.asks!.length).toBeGreaterThan(1);
+  ctx.asks![0]!.resolve(runsOnly("claude"));
+  await settle(ctx);
+});
+
+step("asking that machine what it runs fails", async (ctx: Asked) => {
+  ctx.asks!.at(-1)!.reject(new Error("the laptop is unreachable"));
+  await settle(ctx);
+});
+
+step(
+  "each project is on its own machine, and the MC has yet to place a new thread",
+  async (ctx: Asked) => {
+    const [shop, docs] = DEFAULTS_PROJECTS;
+    ctx.fake!.emitShell({
+      ...shell(undefined, [
+        { ...shop, machineId: "main" },
+        { ...docs, machineId: "laptop" },
+      ] as never),
+      machines: ["main", "laptop"].map((id) => ({ id, label: id, online: true })),
+    } as never);
+    const placements = (ctx.placements = []) as NonNullable<Asked["placements"]>;
+    ctx.cleanups.push(() => placements.forEach((answer) => answer()));
+    ctx.fake!.override("placeThread", (asked) => {
+      ctx.held = 1;
+      return new Promise((resolve) => placements.push((placement) => resolve(placement ?? asked)));
+    });
+    await settle(ctx);
+  },
+);
+
+step("the user starts another new thread while that one is being made", async (ctx: World) => {
+  await pressKey(ctx, "Ctrl+N");
+  await settle(ctx);
+  expect((ctx.host!.state.get("newThread") as TuiNewThreadState).projectName).toBe("shop");
+});
+
+step("the MC places the thread where the user asked", async (ctx: Asked) => {
+  ctx.placements!.shift()!();
+  ctx.held = 0;
+  await settle(ctx);
+});
+
+step("the MC places the thread in {string}", async (ctx: Asked, title: string) => {
+  const placed = DEFAULTS_PROJECTS.find((candidate) => candidate.title === title)!;
+  ctx.placements!.shift()!({
+    environmentId: title === "shop" ? "main" : "laptop",
+    projectId: placed.id,
+  });
+  ctx.held = 0;
+  await settle(ctx);
+});
+
+step("no thread is created", (ctx: World) => {
+  expect(callsTo(ctx, "createThread")).toEqual([]);
+});
+
+step("the user is starting a new thread in {string}", async (ctx: World, title: string) => {
+  await pressKey(ctx, "Ctrl+N");
+  await settle(ctx);
+  const draft = ctx.host!.state.get("newThread") as TuiNewThreadState | null;
+  expect(draft?.projectName).toBe(title);
+});
+
+/** Choose the row of an open picker whose label is exactly `label`. */
+async function pickFrom(ctx: World, command: string, label: string): Promise<void> {
+  await chooseCommand(ctx, command);
+  const picker = ctx.host!.state.get("select") as {
+    readonly options: ReadonlyArray<{ readonly label: string }>;
+    readonly index: number;
+  };
+  const target = picker.options.findIndex((option) => option.label === label);
+  expect(target, `no "${label}" in the picker`).toBeGreaterThanOrEqual(0);
+  for (let i = picker.index; i < target; i += 1) await pressKey(ctx, "Down");
+  for (let i = picker.index; i > target; i -= 1) await pressKey(ctx, "Up");
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+}
+
+step("the user moves the draft to {string}", async (ctx: World, title: string) => {
+  await pickFrom(ctx, "Change project", title);
+});
+step("the user picks the draft's model {string}", async (ctx: World, model: string) => {
+  await pickFrom(ctx, "Change model", model);
+});
+step("the user picks the draft's access {string}", async (ctx: World, access: string) => {
+  await pickFrom(ctx, "Change runtime access", access);
+});
+
+step(
+  "the draft shows the model {string} and the access {string}",
+  async (ctx: World, model: string, access: string) => {
+    await settle(ctx);
+    const read = (chip: StyledText) => chip.chunks.map((chunk) => chunk.text).join("");
+    const { footer } = composer(ctx);
+    // The chip drops the "GPT-" of a longer name.
+    expect(read(footer.model)).toBe(`model ${model === "GPT-5 Codex" ? "5 Codex" : model} ▾`);
+    expect(read(footer.access)).toContain(access);
+  },
+);
+
+step("the user sends the task {string}", async (ctx: World, text: string) => {
+  await typeText(ctx, text);
+  await settle(ctx);
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+});
+
+step(
+  "the thread starts in {string} on {string} with {string} access",
+  (ctx: World, title: string, model: string, access: string) => {
+    const created = callsTo(ctx, "createThread");
+    expect(created).toHaveLength(1);
+    const slugs: Record<string, string> = {
+      Opus: "opus",
+      "GPT-5": "gpt-5",
+      "GPT-5 Codex": "gpt-5-codex",
+    };
+    const modes: Record<string, string> = {
+      Supervised: "approval-required",
+      "Full access": "full-access",
+    };
+    expect(created[0]!.args[0]).toMatchObject({
+      projectId: DEFAULTS_PROJECTS.find((candidate) => candidate.title === title)!.id,
+      modelSelection: { model: slugs[model] },
+      runtimeMode: modes[access],
+    });
+  },
+);
+
 // --- New threads
 
 step("the user is starting a new thread in the project", async (ctx: World) => {
@@ -1251,4 +1459,57 @@ step("the thread no longer says the message is sending", async (ctx: World) => {
   await settle(ctx);
   expect(geometry(findObject(ctx, "sendingIndicator")).visible).toBe(false);
   expect(await snapshot(ctx)).not.toContain("Sending…");
+});
+
+// --- Stopping the turn without a queued edit or the draft being in the way
+
+step("the user is editing the queued message {string}", async (ctx: World, text: string) => {
+  await updateThread(ctx, (detail) => ({
+    ...detail,
+    messages: [
+      ...detail.messages,
+      message("queued-a", "user", text, 6, {
+        queued: { runId: "run-a", position: 1, held: false },
+      } as never),
+    ],
+  }));
+  ctx.host!.dispatch("composer.queue.edit", { runId: "run-a" });
+  await settle(ctx);
+  expect(composer(ctx).text).toBe(text);
+});
+
+step(/^the user stops the turn with (the palette|the leader and "i")$/, async (ctx: World, way) => {
+  if (way === "the palette") await chooseCommand(ctx, "Stop the turn");
+  else {
+    await pressKey(ctx, "Ctrl+X");
+    await pressKey(ctx, "i");
+  }
+  await settle(ctx);
+});
+
+step(
+  "the prompt is still editing the queued message {string}",
+  async (ctx: World, text: string) => {
+    await settle(ctx);
+    expect(composer(ctx).text).toBe(text);
+    expect(await snapshot(ctx)).toContain("editing queued message · Esc to cancel");
+  },
+);
+
+step("the running turn ends", async (ctx: World) => {
+  await updateThread(ctx, (detail) => ({
+    ...detail,
+    session: { ...(detail.session as object), status: "ready" } as never,
+  }));
+});
+
+step("the palette offers {string}", async (ctx: World, name: string) => {
+  // The leader opens it from a question's form too, where ^K is not bound.
+  await pressKey(ctx, "Ctrl+X");
+  await pressKey(ctx, "k");
+  await typeText(ctx, name);
+  await settle(ctx);
+  const palette = ctx.host!.state.get("palette") as { commands: Array<{ title: string }> };
+  expect(palette.commands.map((command) => command.title)).toContain(name);
+  await pressKey(ctx, "Esc");
 });
