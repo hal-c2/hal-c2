@@ -31,6 +31,8 @@ defmodule HalC2.ThreadArchive do
   alias HalC2.Checkpoint.LeftOut
   alias HalC2.Orchestration.ContinuationRetry
 
+  require Logger
+
   @format "hal-c2-thread-export"
   @version 2
   @extension ".hal-c2-thread"
@@ -1063,9 +1065,15 @@ defmodule HalC2.ThreadArchive do
       try do
         {:ok, report} = HalC2.Import.V2.run(source, store, only: [id])
 
-        # An archive is whole or damaged: nothing of a damaged one is imported.
-        with [damaged | _] <- report.unreadable ++ report.retimed,
+        # An archive is whole or damaged: nothing of a damaged one is imported. A thread
+        # whose own times could not be read was archived with them so.
+        {own_times, damaged} = Enum.split_with(report.retimed, & &1[:own_time])
+
+        with [damaged | _] <- report.unreadable ++ damaged,
              do: raise(HalC2.Import.V2.describe(damaged))
+
+        for event <- own_times,
+            do: Logger.warning("Imported with another time: #{HalC2.Import.V2.describe(event)}")
 
         for {kind, eid, entity} <- StreamState.rows(StreamState.load(folded, id)) do
           if kind == "provider-thread" and is_map(entity["nativeThreadRef"]),

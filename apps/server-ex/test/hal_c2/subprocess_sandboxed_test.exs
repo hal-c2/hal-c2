@@ -31,7 +31,8 @@ defmodule HalC2.SubprocessSandboxedTest do
           lines: [],
           held: 0,
           waiting: true,
-          ended: false
+          ended: false,
+          max_line: opts[:max_line]
         })
       end)
 
@@ -54,6 +55,20 @@ defmodule HalC2.SubprocessSandboxedTest do
     assert_receive {:subprocess_lines, ^reader, ["fg"]}
     send(reader, :ack)
     assert_receive {:subprocess_eof, ^reader}
+  end
+
+  test "a line past the owner's limit ends the reading, after the lines before it" do
+    {reader, ref, exec} = reader(max_line: 5)
+    monitor = Process.monitor(reader)
+
+    for chunk <- ["12345\n", "123", "456"],
+        do: send(reader, {:openshell_exec, exec, {:stdout, chunk}})
+
+    assert_receive {:subprocess_lines, ^reader, ["12345"]}
+    assert_receive {:subprocess_too_long, ^reader}
+    # The command is cancelled: a stop has its status without waiting.
+    assert_receive {^ref, {:ok, 137}}
+    assert_receive {:DOWN, ^monitor, :process, ^reader, _}
   end
 
   # Bytes alone do not bound what a busy owner leaves held: a short line costs far more

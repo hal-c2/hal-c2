@@ -158,6 +158,99 @@ defmodule HalC2.CodexDelegatedSubagentTest do
              )
   end
 
+  # Upstream #34829: a finished child's conversation piled up among Codex's recent ones.
+  describe "a finished child's idle session" do
+    setup %{tmp_dir: dir} do
+      flag = Path.join(dir, "archived")
+      log = Path.join(dir, "codex-requests.log")
+      HalC2.Test.Env.put_system("FAKE_CODEX_ARCHIVED_FILE", flag)
+      HalC2.Test.Env.put_system("FAKE_CODEX_LOG", log)
+      HalC2.Test.Env.put_app(:session_idle_ms, 0)
+      HalC2.Test.Env.put_app(:idle_session_check_ms, nil)
+      start_supervised!(Orchestration.IdleSessions)
+      %{flag: flag, log: log}
+    end
+
+    test "is archived as it is unloaded, and a follow-up brings it back",
+         %{work: work, flag: flag, log: log} do
+      finished(work)
+      assert [@tid] = Orchestration.IdleSessions.check()
+      assert File.exists?(flag)
+
+      follow_up()
+      refute File.exists?(flag)
+
+      assert ["thread/archive", "thread/resume", "thread/unarchive", "thread/resume"] =
+               asked(log) -- ["thread/start"]
+    end
+
+    test "answers a message that comes between its archiving and its end",
+         %{work: work, flag: flag} do
+      pid = finished(work)
+      :ok = HalC2.Codex.ThreadRuntime.archive(@tid)
+      assert File.exists?(flag)
+
+      follow_up()
+      refute File.exists?(flag)
+      assert [{^pid, _}] = Registry.lookup(HalC2.Codex.Registry, @tid)
+    end
+
+    test "is unloaded all the same by a Codex that archives nothing",
+         %{work: work, flag: flag, log: log} do
+      HalC2.Test.Env.put_system("FAKE_CODEX_NO_ARCHIVE", "1")
+      finished(work)
+      assert [@tid] = Orchestration.IdleSessions.check()
+      refute File.exists?(flag)
+      follow_up()
+      assert ["thread/archive", "thread/resume"] = asked(log) -- ["thread/start"]
+    end
+
+    test "is not archived when it ends for another reason", %{work: work, log: log} do
+      finished(work)
+      :ok = Orchestration.release_session(@tid, "Its settings changed.")
+      assert asked(log) == ["thread/start"]
+    end
+
+    # The caller has the child's result and its turn is over.
+    defp finished(work) do
+      delegated(work)
+      pid = start_turn("say done")
+      commit(@tid, [{"message", "m1", %{"senderThreadId" => @parent}}])
+      await(fn -> task()["completionDelivery"]["state"] == "delivered" end, @parent)
+
+      commit(
+        @parent,
+        for(run <- list(@parent, "run"), do: {"run", run["id"], %{"status" => "completed"}})
+      )
+
+      for id <- [@tid, @parent], do: :ok = HalC2.Streams.flush_shell(id)
+      pid
+    end
+
+    defp follow_up do
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "message.dispatch",
+          "threadId" => @tid,
+          "messageId" => "m2",
+          "text" => "say again",
+          "attachments" => []
+        })
+
+      await(fn -> match?([_, %{"completedAt" => at}] when is_binary(at), list(@tid, "run")) end)
+
+      assert %{"status" => "completed"} =
+               Enum.find(list(@tid, "run"), &(&1["userMessageId"] == "m2"))
+    end
+
+    defp asked(log) do
+      for line <- File.stream!(log),
+          %{"method" => "thread/" <> _ = method} <- [JSON.decode!(line)],
+          method in ~w(thread/start thread/resume thread/archive thread/unarchive),
+          do: method
+    end
+  end
+
   # The child's turn completed, a subagent it spawned still running: the task waits on it.
   defp waiting_on_subagent(work) do
     delegated(work)
