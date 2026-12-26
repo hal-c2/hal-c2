@@ -44,10 +44,11 @@ the same rules as **Supervised** because OpenCode has no AI approval reviewer.
 Environment files such as `.env` and `.env.local` need approval in restricted
 modes even though normal file reads do not; `.env.example` is allowed.
 
-OpenCode 1 has no way to ask you for permission on behalf of its own subagents. HAL-C2
-refuses such a request, tells the subagent so, and shows a notice in the thread. To let
-subagents work outside the project or read `.env` files, allow it under `permission` in your
-OpenCode configuration, or use OpenCode 2, which asks you.
+OpenCode 1 has no way to ask you for permission on behalf of its own subagents. In
+**Full access** HAL-C2 grants such a request. In every other mode it refuses the request,
+tells the subagent so, and shows a notice in the thread. To let subagents work outside the
+project or read `.env` files there, allow it under `permission` in your OpenCode
+configuration, or use OpenCode 2, which asks you.
 
 **Allow for workspace** applies to matching requests in other OpenCode sessions
 using the same workspace. It is broader than the current thread, especially on a

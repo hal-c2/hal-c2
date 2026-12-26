@@ -182,7 +182,7 @@ Rectangle {
             onMouseDown: Qt.callLater(Shell.dispatch, "timeline.showEnd")
         }
         PlanStatus { visible: !conversation.draft && Shell.state.planStatus !== null }
-        Approvals { visible: !conversation.draft && Shell.state.approvals.count > 0 }
+        Approvals { visible: !conversation.draft && Shell.state.approvals.panel }
     }
     FilesPanel {}
     FileViewer {}

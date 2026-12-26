@@ -1996,6 +1996,48 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
+    // The list of changes moving under the open commit review.
+    fn leave_out(world: &mut World, path: &str) -> Outcome {
+        start_commit(world)?;
+        shown(world)?.click(world, &format!("fileCheck-{path}"))
+    }
+    steps.step(
+        &format!("the user leaves {Q} out of the commit and {Q} changes"),
+        |world, c, _| {
+            leave_out(world, &c[0])?;
+            fake(world).changed.push(c[1].clone());
+            settle(world)
+        },
+    );
+    steps.step(
+        &format!("the user leaves {Q} out of the commit and {Q} is listed as one row"),
+        |world, c, _| {
+            fake(world).changed.push(c[0].clone());
+            settle(world)?;
+            leave_out(world, &c[0])?;
+            let git = fake(world);
+            git.changed.retain(|f| *f != c[0]);
+            git.changed.push(c[1].clone());
+            settle(world)
+        },
+    );
+    steps.step("the user finishes the commit", |world, _, _| {
+        shown(world)?.click(world, "commitSelected")?;
+        await_idle(world)
+    });
+    steps.step(&format!("the commit holds {Q} and {Q}"), |world, c, _| {
+        let commits = &fake(world).commits;
+        expect!(
+            commits.len() == 1 && commits[0].files == [c[0].clone(), c[1].clone()],
+            "the MC made {} commits, the first holding {}",
+            commits.len(),
+            commits
+                .first()
+                .map(|x| x.files.join(", "))
+                .unwrap_or_default()
+        );
+        Ok(())
+    });
     steps.step(
         "neither committing nor committing on a new branch is possible",
         |world, _, _| {

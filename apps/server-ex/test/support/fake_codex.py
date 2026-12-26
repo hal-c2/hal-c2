@@ -19,6 +19,7 @@ import glob, json, os, re, signal, string, subprocess, sys, threading, time, uui
 sys.dont_write_bytecode = True  # its own modules leave no __pycache__ in the tree
 import fake_codex_goals as goals  # thread/goal/*: Codex's own goal
 import fake_codex_chatgpt  # the ChatGPT sign-in, while FAKE_CODEX_CHATGPT is set
+import fake_codex_launch  # what the launch arguments set, and a thread opened under them
 import fake_codex_images  # images and partial answers, which it describes
 import fake_codex_mcp_apps  # MCP Apps: tool calls that return a ui:// app, and the app's requests
 import fake_codex_models  # the model catalog Codex refreshes, and its config/read
@@ -137,6 +138,17 @@ def boot_id():
 
 trace({"argv": sys.argv[1:], "home": os.environ.get("CODEX_HOME"), "netns": netns(),
        "boot_id": boot_id(), "proxy": os.environ.get("HTTPS_PROXY"), "pid": os.getpid()})
+
+# As Codex's own `app-server`, which knows none of these: they are options of `codex exec`.
+TAKES_VALUE = ("-c", "--config", "--enable", "--disable")
+def refuse_exec_options(args):
+    while args and args[0] != "--":
+        if re.match(r"--(oss|local-provider|profile)(=|\Z)|-p", args[0]):
+            sys.stderr.write(f"error: unexpected argument '{args[0]}' found\n\nUsage: codex app-server [OPTIONS] [COMMAND]\n")
+            sys.exit(2)
+        args = args[2 if args[0] in TAKES_VALUE else 1:]
+
+refuse_exec_options(sys.argv[1:])
 
 send_lock = threading.Lock()
 # The turns turn/interrupt stopped, which an "answer from gate" turn no longer answers.
@@ -363,7 +375,7 @@ closing = False  # "closing": the turn takes a steer, answers it and ends before
 overloading = False  # "overloaded": the turn, and the MC's retries of it, end overloaded
 for line in sys.stdin:
     msg = json.loads(line)
-    trace({"in": msg})
+    trace({"in": msg, **fake_codex_launch.opened(msg)})
     fake_codex_images.incoming(msg)
     method, params, mid = msg.get("method"), msg.get("params") or {}, msg.get("id")
     # Wire test hooks: "test/hang" is a request that is never answered,

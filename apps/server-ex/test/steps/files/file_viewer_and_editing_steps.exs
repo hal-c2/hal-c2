@@ -1055,6 +1055,90 @@ defmodule HalC2.Steps.Files.FileViewerAndEditing do
     context
   end
 
+  # As the MC did before it left its own files out: it knows of none in the repository.
+  step "an older version saved the files of a turn in {string}",
+       %{args: [project]} = context do
+    root = World.project(context, project).root
+    at = World.iso_from_now(0)
+    context = World.create_thread(context, "Old turn", project)
+    id = World.thread_id(context, "Old turn")
+    run = %{"id" => "run-1", "ordinal" => 1, "rootNodeId" => "node-1"}
+    World.add_run(context, "Old turn", "completed", at, run)
+    scope = HalC2.Checkpoint.scope(id, "run-1", "node-1", nil, root, at)
+    World.put_entity(context, "Old turn", "checkpoint-scope", scope["id"], %{"s" => scope})
+
+    home = Application.fetch_env!(:hal_c2, :home)
+    Application.put_env(:hal_c2, :home, Mc.tmp_dir(context.mc, "older"))
+    saved = HalC2.Checkpoint.capture_run(root, scope["id"], 1, "run-1", "node-1", id, at)
+    Application.put_env(:hal_c2, :home, home)
+    assert %{"status" => "ready", "ref" => ref} = saved
+    World.put_entity(context, "Old turn", "checkpoint", saved["id"], %{"s" => saved})
+
+    if context[:mc_state], do: assert(reachable(root) =~ "mc secret access-token")
+    Map.merge(context, %{old_checkpoint: ref, old_commit: World.git!(root, ["rev-parse", ref])})
+  end
+
+  # What the MC's start runs in the background, run to its end; twice, as with a second start.
+  step "the updated MC looks through old checkpoints", context do
+    Mc.ensure({Registry, keys: :unique, name: HalC2.Vcs.Registry})
+    Mc.ensure({DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one})
+
+    %{start: {Task, :start_link, [clean]}} =
+      Enum.find(HalC2.Application.children(), &match?(%{id: :old_checkpoint_secrets}, &1))
+
+    :ok = clean.()
+    :ok = clean.()
+    context
+  end
+
+  step "git finds none of the MC's state files from the checkpoints of {string}",
+       %{args: [project]} = context do
+    root = World.project(context, project).root
+    assert Enum.sort(tree(root, context.old_checkpoint)) == ["README.md" | context.users]
+    found = reachable(root)
+    refute found =~ "mc secret"
+    refute found =~ "mc-home"
+    assert found =~ "the user's access-token"
+    context
+  end
+
+  step "restoring the turn brings back the user's own files of the same names", context do
+    root = World.project(context, "shop").root
+    for name <- context.mc_state, do: File.write!(Path.join([root, "docs", name]), "changed\n")
+    :ok = HalC2.Checkpoint.restore(root, context.old_checkpoint)
+
+    for name <- context.mc_state,
+        {folder, text} <- [{"docs", "the user's"}, {"mc-home", "mc secret"}],
+        do: assert(File.read!(Path.join([root, folder, name])) == "#{text} #{name}\n")
+
+    context
+  end
+
+  step "the thread says once that old checkpoints of {string} held the access token, and how to replace it",
+       %{args: [project]} = context do
+    assert [%{"title" => title, "message" => message}] = notices(context)
+    assert title == "Access token found in old checkpoints"
+    root = HalC2.Paths.canonical(World.project(context, project).root)
+    assert message =~ "made in #{project} (#{root}) held HAL-C2's own files, its access token"
+    assert message =~ "removed those files from the checkpoints"
+    assert message =~ "If this repository was ever copied or shared, replace the token"
+    assert message =~ "delete #{HalC2.Web.token_path()} and start HAL-C2 again"
+    assert message =~ "Git keeps the old copies for a while"
+    assert message =~ "gc --prune=now"
+    context
+  end
+
+  step "the turn in {string} keeps the checkpoint it had", %{args: [project]} = context do
+    root = World.project(context, project).root
+    assert World.git!(root, ["rev-parse", context.old_checkpoint]) == context.old_commit
+    context
+  end
+
+  step "the thread says nothing of old checkpoints", context do
+    assert notices(context) == []
+    context
+  end
+
   # An MC's state files in `mc-home`, and the user's of the same names in `docs`.
   defp mc_state(context, root) do
     names = ~w(access-token secrets/key hal-c2.sqlite settings.json)
@@ -1251,6 +1335,31 @@ defmodule HalC2.Steps.Files.FileViewerAndEditing do
     """)
 
     context
+  end
+
+  defp notices(context) do
+    for %{"type" => "system_notice"} = item <-
+          context
+          |> World.thread_id("Old turn")
+          |> HalC2.Streams.state()
+          |> HalC2.StreamState.list("turn-item"),
+        do: item
+  end
+
+  # The names and contents of all git finds from the repository's checkpoints.
+  defp reachable(root) do
+    refs =
+      root |> World.git!(~w(for-each-ref --format=%\(refname\) refs/hal-c2)) |> String.split()
+
+    objects = World.git!(root, ["rev-list", "--objects" | refs])
+
+    contents =
+      for line <- String.split(objects, "\n", trim: true),
+          [id | _name] = String.split(line, " "),
+          String.trim(World.git!(root, ["cat-file", "-t", id])) == "blob",
+          do: World.git!(root, ["cat-file", "blob", id])
+
+    Enum.join([objects | contents], "\n")
   end
 
   defp tree(root, ref),

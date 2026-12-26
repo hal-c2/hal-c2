@@ -29,6 +29,7 @@ import {
   type QuestionFixture,
   type ThreadWorld,
 } from "../threadWorld.ts";
+import { addItem, startRun, type TurnWorld } from "../turnWorld.ts";
 
 interface AnswerWorld extends ThreadWorld {
   typedAnswer?: string;
@@ -66,8 +67,22 @@ async function askApprovals(ctx: ThreadWorld, commands: ReadonlyArray<string>) {
   }));
 }
 
-step("the agent asks to run {string}", async (ctx: ThreadWorld, command: string) => {
-  await askApprovals(ctx, [command]);
+// As the MC writes it: the call starts, then its approval waits on it.
+step("the agent asks to run {string}", async (ctx: TurnWorld, command: string) => {
+  await startRun(ctx);
+  await addItem(ctx, "command_execution", {
+    id: "call-1",
+    status: "running",
+    input: command,
+    output: "",
+  });
+  await addItem(ctx, "approval_request", {
+    id: "ask-1",
+    status: "waiting",
+    requestId: "r1",
+    requestKind: "command",
+    prompt: command,
+  });
 });
 
 step("the agent has three pending approvals", async (ctx: ThreadWorld) => {
@@ -114,8 +129,12 @@ step("the status line says the approval failed", async (ctx: ThreadWorld) => {
 
 step("the request stays pending", async (ctx: ThreadWorld) => {
   expect(hostState(ctx, "approvals").count).toBe(1);
-  expect(findObject(ctx, "approvals").get("visible")).toBe(true);
-  expect(await snapshot(ctx)).toContain("▸ command: rm -rf build");
+  // On its call's row, with its answers offered again.
+  const screen = await snapshot(ctx);
+  expect(screen).toContain("Waiting for approval");
+  expect(screen).toContain("rm -rf build");
+  expect(screen).toContain("[Approve]  [Decline]");
+  expect(screen).not.toContain("Sending your answer");
 });
 
 step("the timeline shows that three approvals are pending", async (ctx: ThreadWorld) => {

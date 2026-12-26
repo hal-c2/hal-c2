@@ -399,9 +399,20 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
   # --- who wrote -----------------------------------------------------------------------
 
   step "{string} writes it", %{args: [provider]} = context do
-    if provider in ["pi", "antigravity"],
-      do: fake_wrote(context, provider),
-      else: cli_wrote(context, provider)
+    cond do
+      provider in ["pi", "antigravity"] -> fake_wrote(context, provider)
+      provider == context[:custom_instance] -> instance_wrote(context)
+      true -> cli_wrote(context, provider)
+    end
+  end
+
+  # A custom instance's own config folder says which Claude instance ran.
+  defp instance_wrote(context) do
+    assert {:ok, _} = context.reply, "text generation failed: #{inspect(context.reply)}"
+    assert [call] = calls(context)
+    assert writer(call) == "claudeAgent"
+    assert call["claudeConfigDir"] == context.config_dir
+    context
   end
 
   defp fake_wrote(context, provider) do
@@ -2403,6 +2414,261 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
 
   step "both issues are looked up", context do
     assert gh_endpoints(context) == ["repos/hal-c2/code/issues/1", "repos/hal-c2/code/issues/2"]
+    context
+  end
+
+  # --- which agent writes when the chosen one cannot -----------------------------------
+
+  step "the project {string} turns Codex off", %{args: [project]} = context do
+    context = context |> World.create_project(project) |> install()
+
+    World.update_settings(context, %{
+      "projectSettingsOverrides" => %{
+        World.project(context, project).id => %{
+          "providerInstances" => %{"codex" => %{"enabled" => false}}
+        }
+      }
+    })
+  end
+
+  # A model on a provider that is off, so the writer is a fallback, and Codex would be
+  # the first of them.
+  step "the text generation provider cannot run", context do
+    World.update_settings(context, %{"textGenerationModelSelection" => selection("grok")})
+  end
+
+  step "the MC writes a commit message for {string}", %{args: [project]} = context do
+    commit(context, World.project(context, project).root)
+  end
+
+  step "it falls back to a provider {string} allows, never Codex", context do
+    assert {:ok, _} = context.reply, "text generation failed: #{inspect(context.reply)}"
+    assert [call] = calls(context)
+    assert writer(call) == "claudeAgent"
+    context
+  end
+
+  step "every built-in provider is disabled", context do
+    context = install(context)
+
+    World.update_settings(context, %{
+      "providers" =>
+        Map.new(~w(codex claudeAgent cursor grok pi opencode antigravity), fn id ->
+          {id, %{"enabled" => false}}
+        end)
+    })
+  end
+
+  step "only the custom instance {string} of Claude is enabled", %{args: [instance]} = context do
+    config_dir = HalC2.Test.Mc.tmp_dir(context.mc, instance)
+
+    context
+    |> Map.merge(%{config_dir: config_dir, custom_instance: instance})
+    |> World.update_settings(%{
+      "providerInstances" => %{
+        instance => %{
+          "driver" => "claudeAgent",
+          "enabled" => true,
+          "environment" => [%{"name" => "CLAUDE_CONFIG_DIR", "value" => config_dir}]
+        }
+      }
+    })
+  end
+
+  step "the primary text-generation provider is unavailable", context do
+    context
+    |> install(["claudeAgent"])
+    |> World.update_settings(%{"textGenerationModelSelection" => selection("codex")})
+  end
+
+  step "the fallback provider instance is ready and the thread default targets one of its custom models",
+       context do
+    World.update_settings(context, %{
+      "defaultModelSelection" => %{
+        "instanceId" => "claudeAgent",
+        "model" => "claude-opus-gateway",
+        "options" => [%{"id" => "effort", "value" => "high"}]
+      },
+      "providers" => %{
+        "claudeAgent" => %{"enabled" => true, "customModels" => ["claude-opus-gateway"]}
+      }
+    })
+  end
+
+  step "the MC falls back to generate a commit message or title", context do
+    context = commit(context, root(context))
+    title(Map.put(context, :commit_reply, context.reply), "Fix the login redirect loop")
+  end
+
+  step "it uses that custom model with its saved options when enabled and within usage limits",
+       context do
+    assert {:ok, _} = context.commit_reply
+    assert {:ok, _} = context.reply
+    assert [commit, title] = calls(context)
+
+    for call <- [commit, title] do
+      assert after_flag(call, "--model") == "claude-opus-gateway"
+      assert after_flag(call, "--effort") == "high"
+    end
+
+    context
+  end
+
+  step "if that custom model's usage window is exhausted it falls back to the instance's driver default model",
+       context do
+    HalC2.Test.Mc.ensure(HalC2.ProviderUsageLimits)
+    # Its boot probes and re-reads after a settings change would replace the window.
+    _ = :sys.get_state(HalC2.ProviderUsageLimits, 120_000)
+
+    :ok =
+      HalC2.ProviderUsageLimits.update("claudeAgent", [
+        %{
+          "id" => "seven_day_opus",
+          "kind" => "weekly",
+          "label" => "Weekly · Opus",
+          "usedPercent" => 100,
+          "resetsAt" => DateTime.to_iso8601(DateTime.add(DateTime.utc_now(), 3600))
+        }
+      ])
+
+    # The update is a cast; a call answers after it.
+    _ = :sys.get_state(HalC2.ProviderUsageLimits, 120_000)
+
+    context = commit(context, root(context))
+    context = title(context, "Fix the login redirect loop")
+    assert {:ok, _} = context.reply
+    assert [_, _, commit, title] = calls(context)
+
+    for call <- [commit, title] do
+      assert after_flag(call, "--model") == HalC2.TextGeneration.default_model("claudeAgent")
+    end
+
+    context
+  end
+
+  # --- a writer that echoed the schema's key -------------------------------------------
+
+  step "a thread with the seed title {string}", %{args: [seed]} = context do
+    context = install(context)
+    Map.put(context, :seed_title, seed)
+  end
+
+  step "the writing agent answers the title as a JSON object whose {string} field is {string}",
+       %{args: [field, value]} = context do
+    World.put_env("FAKE_TEXT_ANSWER", JSON.encode!(%{field => value}))
+
+    World.launch_titled(context, "seeded", "demo", "Implement Issue #140", %{
+      "title" => context.seed_title,
+      "generateTitle" => true
+    })
+  end
+
+  step "the title writing fails", context do
+    id = World.thread_id(context, "seeded")
+    assert :ok = HalC2.Orchestration.Effects.drain(id, 30_000)
+
+    assert [effect] =
+             Enum.filter(
+               HalC2.Orchestration.Effects.effects(id),
+               &(&1["type"] == "thread-title.generate")
+             )
+
+    assert effect["status"] == "failed"
+    assert effect["error"] =~ "only the word"
+    context
+  end
+
+  # --- slow titles after a restart -----------------------------------------------------
+
+  # A thread whose turn the restart cuts off, and five whose titles the writer never
+  # answers: each title effect is held before it runs (`:effects_hook`), before and
+  # after the restart runs them again.
+  step "five title generations are slow after the MC restarted", context do
+    context = context |> World.providers() |> install()
+
+    context =
+      World.update_settings(context, %{"continueThreadsAfterServerUpdate" => true})
+
+    context = World.launch_titled(context, "recovered", "demo", "wait for it")
+    World.await_runs(context, "recovered", ["running"])
+
+    World.put_app_env(:effects_hook, {__MODULE__, :hold_title, [self()]})
+
+    context =
+      for n <- 1..5, reduce: context do
+        context ->
+          World.launch_titled(context, "slow #{n}", "demo", "Fix the parser", %{
+            "title" => "New thread",
+            "generateTitle" => true
+          })
+      end
+
+    for _ <- 1..5, do: assert_receive({:title_held, _}, 30_000)
+    context = %{context | mc: HalC2.Test.Mc.restart(context.mc), clients: %{}}
+    for _ <- 1..5, do: assert_receive({:title_held, _}, 30_000)
+    context
+  end
+
+  step "a recovered turn needs its background work done", context do
+    # The restart asked for the turn's continuation; nothing else is left to start it.
+    World.await_runs(context, "recovered", ["interrupted", "completed"], 30_000)
+    context
+  end
+
+  step "that work runs without waiting for the title generations", context do
+    assert :ok =
+             context
+             |> World.thread_id("recovered")
+             |> HalC2.Orchestration.Effects.drain(30_000)
+
+    statuses =
+      for n <- 1..5,
+          effect <-
+            HalC2.Orchestration.Effects.effects(World.thread_id(context, "slow #{n}")),
+          effect["type"] == "thread-title.generate",
+          do: effect["status"]
+
+    assert statuses == List.duplicate("running", 5)
+    context
+  end
+
+  @doc false
+  def hold_title(test, :execute, %{"type" => "thread-title.generate", "id" => id}) do
+    send(test, {:title_held, id})
+
+    # Never sent: the restart or the scenario's end kills the held process. The
+    # `after` only keeps a leaked one from waiting for ever.
+    receive do
+      :release_title -> :ok
+    after
+      :timer.minutes(10) -> :ok
+    end
+  end
+
+  def hold_title(_test, _stage, _record), do: :ok
+
+  # --- lowercase template directories ---------------------------------------------------
+
+  step "a GitHub repository has a template file at {string}", %{args: [path]} = context do
+    World.github_remote(context, root(context), "acme/shop")
+
+    context
+    |> commit_files(%{path => "## Why, from #{path}\n"})
+    |> Map.put(:template_path, path)
+  end
+
+  step "following change request templates is on", context do
+    World.update_settings(context, %{
+      "sourceControlWritingStyle" => %{"followChangeRequestTemplates" => true}
+    })
+  end
+
+  step "the MC generates a pull request description", context do
+    pull_request(context)
+  end
+
+  step "the writer follows the template from {string}", %{args: [path]} = context do
+    assert prompt(context) =~ "Repository change request template:\n## Why, from #{path}"
     context
   end
 

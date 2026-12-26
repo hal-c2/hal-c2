@@ -334,6 +334,10 @@ defmodule HalC2.Codex.ThreadRuntime do
        conn_instance: nil,
        # Which Codex the app-server was started from (`HalC2.Codex.Installation.fingerprint/2`).
        conn_binary: nil,
+       # Which tables of `@launch_tables` the app-server's launch arguments set. Their names
+       # alone: the values can hold the user's secrets, and this state is saved for the
+       # next MC.
+       launch_tables: [],
        native_thread_id: nil,
        # The settings the native thread was last opened with (`thread_params/2`): an
        # MCP app's request that finds Codex unloaded it opens it again with them.
@@ -760,7 +764,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         "excludeTurns" => true
       })
 
-    case Connection.call(conn, "thread/resume", params) do
+    case open_native(state, "thread/resume", params) do
       {:ok, _} -> {:reply, :ok, state}
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -1350,6 +1354,7 @@ defmodule HalC2.Codex.ThreadRuntime do
      |> Map.put(:instance, instance)
      |> Map.put_new(:conn_instance, :unknown)
      |> Map.put_new(:conn_binary, :unknown)
+     |> Map.put_new(:launch_tables, [])
      |> Map.put(:v, @state_version)}
   end
 
@@ -1994,7 +1999,12 @@ defmodule HalC2.Codex.ThreadRuntime do
       {:ok,
        state
        |> Map.put(:last_turn, nil)
-       |> Map.merge(%{conn: conn, conn_instance: Entities.instance(ids), sandboxed: true})}
+       |> Map.merge(%{
+         conn: conn,
+         conn_instance: Entities.instance(ids),
+         launch_tables: [],
+         sandboxed: true
+       })}
     else
       {:error, reason} -> {:error, reason, state}
     end
@@ -2034,6 +2044,7 @@ defmodule HalC2.Codex.ThreadRuntime do
          conn: conn,
          conn_instance: instance,
          conn_binary: HalC2.Codex.Installation.fingerprint(instance, cmd),
+         launch_tables: [],
          sandboxed: true
        })}
     else
@@ -2051,14 +2062,16 @@ defmodule HalC2.Codex.ThreadRuntime do
     # environment when the project loads it. A managed instance's shadow home wins.
     env = HalC2.Codex.Home.instance_env(instance)
 
-    with {:ok, args} <- launch_args(instance),
+    with {:ok, launch} <- HalC2.Codex.Provider.launch_args(instance),
          {:ok, home} <- home_env(instance),
          env =
            HalC2.ProjectEnvironment.for_turn(
              turn,
              HalC2.Codex.Provider.app_server_env(home ++ env),
-             cmd ++ args
+             cmd ++ launch
            ),
+         # The project's environment may name the home a profile is read from.
+         {:ok, args} <- HalC2.Codex.Provider.app_server_args(instance, turn.cwd, env),
          binary = HalC2.Codex.Installation.fingerprint(instance, cmd),
          # In an agent sandbox no other copy takes over.
          started =
@@ -2091,7 +2104,8 @@ defmodule HalC2.Codex.ThreadRuntime do
        |> Map.merge(%{
          conn: conn,
          conn_instance: instance,
-         conn_binary: binary
+         conn_binary: binary,
+         launch_tables: launch_tables(args)
        })}
     else
       # Another installed Codex takes the place of one that ended as it started.
@@ -2248,9 +2262,6 @@ defmodule HalC2.Codex.ThreadRuntime do
     :exit, _ -> :ok
   end
 
-  # The instance's launch arguments follow `app-server`.
-  defp launch_args(instance), do: HalC2.Codex.Provider.launch_args(instance)
-
   # A shadow home that cannot be made fails the turn before Codex starts: running
   # against the shared home instead would sign the turn in as another account.
   defp home_env(instance) do
@@ -2345,10 +2356,10 @@ defmodule HalC2.Codex.ThreadRuntime do
   # A session Codex archived outside HAL-C2 (its own app, say) is unarchived
   # and the fork tried once more; any other failure is the fork's own.
   defp fork_call(state, params, source) do
-    case Connection.call(state.conn, "thread/fork", params) do
+    case open_native(state, "thread/fork", params) do
       {:error, reason} = error ->
         if archived_error?(reason) and unarchive(state, source) == :ok,
-          do: Connection.call(state.conn, "thread/fork", params),
+          do: open_native(state, "thread/fork", params),
           else: error
 
       result ->
@@ -2418,8 +2429,8 @@ defmodule HalC2.Codex.ThreadRuntime do
     params = thread_params(state, turn)
 
     resume = fn ->
-      Connection.call(
-        state.conn,
+      open_native(
+        state,
         "thread/resume",
         Map.merge(params, %{"threadId" => turn.native_thread_id, "excludeTurns" => true})
       )
@@ -2465,7 +2476,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         do: Map.put(params, "threadSource", "subagent"),
         else: params
 
-    Connection.call(state.conn, "thread/start", params)
+    open_native(state, "thread/start", params)
   end
 
   # The conversation a fork's first turn opened holds the thread up to the fork point
@@ -2685,7 +2696,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       end
 
     servers = Map.merge(HalC2.Mcp.Connectors.codex(mcp_connectors(state, turn)), hal_c2)
-    mcp = if servers == %{}, do: %{}, else: %{"mcp_servers" => servers}
+    mcp = if servers == %{}, do: %{}, else: beside_launch(state, "mcp_servers", servers)
 
     features =
       if state.workers_only, do: %{"multi_agent" => false, "multi_agent_v2" => false}, else: %{}
@@ -2712,7 +2723,70 @@ defmodule HalC2.Codex.ThreadRuntime do
       |> Map.merge(toggles)
       |> Map.merge(trust)
 
-    if features == %{}, do: config, else: Map.put(config, "features", features)
+    if features == %{},
+      do: config,
+      else: Map.merge(config, beside_launch(state, "features", features))
+  end
+
+  # The tables both a thread's config and the launch arguments may set.
+  @launch_tables ~w(features mcp_servers)
+
+  defp launch_tables(args) do
+    set = HalC2.Codex.LaunchArgs.overrides(args)
+    Enum.filter(@launch_tables, &is_map(set[&1]))
+  end
+
+  # A table the thread names takes the place of the one the launch arguments set, so each
+  # of HAL-C2's settings in it (an MCP server, a feature) is named by a key of its own.
+  # Codex splits a key at every dot: with a server whose name has one, the table is named
+  # after all, and `open_native/3` adds the launch arguments' servers to it.
+  defp beside_launch(state, key, own) do
+    if key in state.launch_tables and not Enum.any?(own, fn {name, _} -> name =~ "." end),
+      do: Map.new(own, fn {name, value} -> {"#{key}.#{name}", value} end),
+      else: %{key => own}
+  end
+
+  # Starts, resumes or forks a native thread (`method`). The launch arguments' MCP servers
+  # that `beside_launch/3` left out are read from Codex here, for this call alone, so their
+  # secrets are not kept with the settings the thread was opened with.
+  defp open_native(state, method, %{"config" => %{"mcp_servers" => own}} = params) do
+    if "mcp_servers" in state.launch_tables do
+      with {:ok, launched} <- launched_servers(state.conn) do
+        params = put_in(params["config"]["mcp_servers"], Map.merge(launched, own))
+        Connection.call(state.conn, method, params)
+      end
+    else
+      Connection.call(state.conn, method, params)
+    end
+  end
+
+  defp open_native(state, method, params), do: Connection.call(state.conn, method, params)
+
+  # Codex keeps its launch arguments as a layer of its configuration, `sessionFlags`.
+  defp launched_servers(conn) do
+    case ask(conn, "config/read", %{"includeLayers" => true}, @config_read_ms) do
+      {:ok, %{"layers" => layers}} when is_list(layers) ->
+        {:ok,
+         for(
+           %{"name" => %{"type" => "sessionFlags"}, "config" => config} <- layers,
+           server <- config["mcp_servers"] || %{},
+           into: %{},
+           do: server
+         )}
+
+      :gone ->
+        {:error, :closed}
+
+      {:error, %{"message" => _} = reason} ->
+        {:error, reason}
+
+      _ ->
+        {:error,
+         %{
+           "message" =>
+             "Codex did not say which MCP servers its launch arguments set. Try again, or take the dots out of your MCP connectors' names."
+         }}
+    end
   end
 
   # The capabilities plugins turned off for the conversation (`HalC2.Orchestration.RunShape`),
