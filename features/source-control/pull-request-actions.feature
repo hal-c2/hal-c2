@@ -85,8 +85,7 @@ Feature: Acting on a pull request
   # A merge names the commit the user was shown, so a push between the read and the press is not
   # merged unread. GitHub and Forgejo compare it themselves; for Azure DevOps the MC does, just
   # before it asks. GitLab has no merge here.
-  # Left for the desktop and the phone: they send no commit with these actions yet.
-  @mc @desktop @mobile @backlog-desktop @backlog-mobile
+  @mc @desktop @mobile
   Scenario Outline: Merging a pull request that was pushed to since the user read it is refused
     Given the user read an open pull request on <host>
     And its author has pushed a commit since
@@ -101,6 +100,7 @@ Feature: Acting on a pull request
       | Forgejo      |
       | Azure DevOps |
 
+  # Left for the desktop and the phone: they cannot turn on auto-merge yet.
   @mc @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario Outline: Auto-merge is not turned on for a pull request that was pushed to since the user read it
     Given the user read an open pull request on <host>
