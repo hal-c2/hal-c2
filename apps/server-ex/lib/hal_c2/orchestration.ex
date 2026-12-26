@@ -5343,7 +5343,9 @@ defmodule HalC2.Orchestration do
   # (`HalC2.PullRequests.Wakes.stopped?/2`) when it has a turn, or work it waits on, to
   # stop: `{changes, only_watched?}`, whether those watches are all it waited on.
   defp watches_stopped(state, thread_id, %{"stopDelegated" => true}) do
-    row = HalC2.Projection.Shell.thread_shell(state) || %{}
+    # A task's child may be gone, or never have been made.
+    exists? = StreamState.get(state, "thread")[thread_id] != nil
+    row = if exists?, do: HalC2.Projection.Shell.thread_shell(state), else: %{}
     waits = row["pendingBackgroundTasks"] || []
 
     if row["activityRunStatus"] != nil or waits != [] do

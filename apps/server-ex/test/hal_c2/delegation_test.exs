@@ -3187,6 +3187,26 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  # Stopping what a thread delegated interrupts each child the same way, so a task whose
+  # child was never made, or is gone, crashed its cancel halfway.
+  describe "stopping a task whose child thread does not exist" do
+    test "cancels the task and leaves no stop to finish" do
+      delegate("running", %{"childThreadId" => "gone"})
+
+      assert {:ok, %{"status" => "cancelled"}} = Delegation.cancel("p", "task")
+      refute is_map_key(task(), "stopRequestedAt")
+    end
+
+    test "says a thread that does not exist has nothing to stop" do
+      assert {:error, "no running turn"} =
+               HalC2.Orchestration.dispatch(%{
+                 "type" => "run.interrupt",
+                 "threadId" => "gone",
+                 "stopDelegated" => true
+               })
+    end
+  end
+
   # A provider's own subagent the child's run `cr` left running: its provider never
   # reported it ended (upstream #32307).
   defp stale_item do
