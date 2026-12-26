@@ -886,7 +886,7 @@ Feature: Repository status and working tree changes
     Then the branch is shown as "(fix)login" with HEAD attached
 
   # Upstream #35919: refresh sync status after agent merges.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Sync status reflects an agent merge before the forge responds
     Given an agent merged the upstream branch and an older pull request lookup is pending
     When the turn ends

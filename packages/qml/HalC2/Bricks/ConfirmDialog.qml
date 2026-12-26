@@ -9,6 +9,8 @@ import HalC2.Shell
 Dialog {
     id: dialog
 
+    // Under a finger its controls are a finger high.
+    property bool touch: false
     readonly property var question: Shell.state.confirmation ?? null
 
     function answer(accepted) {
@@ -68,11 +70,13 @@ Dialog {
                 spacing: Theme.space.sm
                 Item { Layout.fillWidth: true }
                 ShellButton {
+                    Layout.minimumHeight: dialog.touch ? 44 : 0
                     objectName: "confirmCancel"
                     text: qsTr("Cancel")
                     onClicked: dialog.reject()
                 }
                 ShellButton {
+                    Layout.minimumHeight: dialog.touch ? 44 : 0
                     objectName: "confirmAccept"
                     text: dialog.question?.confirmLabel ?? qsTr("Confirm")
                     // A destructive answer is the solid error fill, not a red label.

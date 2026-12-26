@@ -7,5 +7,5 @@ export {
   subscribe,
   subscribeDynamicWithSession,
 } from "./client.ts";
-export { remoteHttpClientLayer } from "./http.ts";
+export { makeEnvironmentHttpApiGroupClient, remoteHttpClientLayer } from "./http.ts";
 export { layerWithOptions, type RpcSession, RpcSessionFactory } from "./session.ts";

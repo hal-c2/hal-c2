@@ -44,7 +44,7 @@ async function openFiles(ctx: World): Promise<string> {
 
 /** Take the file out, or put it back, and return the frame with the picker still open. */
 async function toggle(ctx: World, path: string): Promise<string> {
-  const row = select(ctx).options.findIndex((option) => option.label.endsWith(` ${path}`));
+  const row = select(ctx).options.findIndex((option) => option.label.includes(` ${path}  +`));
   expect(row).toBeGreaterThanOrEqual(0);
   while (select(ctx).index !== row) await pressKey(ctx, "Down");
   await pressKey(ctx, "Enter");

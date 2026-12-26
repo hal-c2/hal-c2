@@ -521,6 +521,13 @@ Feature: Welcome wizard
       Then it is titled "Import your projects"
       And it says it imports projects and conversations from Claude Code and Codex on the selected computers
 
+    @desktop
+    Scenario: A project Pi worked in is shown as Pi's
+      Given Pi and Codex each used a git repository
+      When the wizard lists projects
+      Then only Pi's repository is shown as Pi's
+      And the wizard says it imports from Claude Code, Codex and Pi
+
     @mc
     Scenario Outline: Some folders are never offered
       Given an agent used a folder that is <kind>

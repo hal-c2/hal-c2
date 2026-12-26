@@ -2243,7 +2243,7 @@ Feature: ACP registry agents
     Then the user is told "The ACP logout request timed out."
 
   Scenario: A listed session without a usable id or folder is left out
-    Given "acme" lists a session whose id is empty and one whose folder is padded with spaces
+    Given "acme" lists a session whose id is empty and one whose folder is only spaces
     When the user lists the agent's sessions
     Then neither of them is listed
     And the other sessions are listed with titles cut to 1,024 characters

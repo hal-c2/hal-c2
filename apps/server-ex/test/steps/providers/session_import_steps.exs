@@ -1,15 +1,16 @@
 defmodule HalC2.Steps.Providers.SessionImport do
   @moduledoc """
-  Steps for `features/providers/session-import.feature`: scanning Claude Code and Codex
+  Steps for `features/providers/session-import.feature`: scanning Claude Code, Codex and Pi
   history (`agentSessions.scan` / `agentSessions.import`) and managing an ACP agent's
   own sessions (`server.*AcpRegistrySession`).
 
   "~" in the feature is a user home made for the scenario outside the MC's home
-  (which a scan never offers), with `CLAUDE_CONFIG_DIR` and `CODEX_HOME` inside it.
+  (which a scan never offers), with `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `PI_CODING_AGENT_DIR` inside it.
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
+  alias HalC2.Test.FakeAcp
   alias HalC2.Test.Mc.World
 
   @session_ids %{
@@ -64,9 +65,9 @@ defmodule HalC2.Steps.Providers.SessionImport do
     dir =
       case directory do
         "a directory that no longer exists" -> path(context, "~/code/gone")
-        "the home directory" -> System.user_home!()
+        "the home directory" -> context.user_home
         "the temporary directory" -> System.tmp_dir!()
-        "the Downloads directory" -> Path.join(System.user_home!(), "Downloads")
+        "the Downloads directory" -> dir!(context, "~/Downloads")
         "a git worktree of another checkout" -> worktree(context)
         "a HAL-C2 worktree" -> dir!(context, "~/.hal-c2/worktrees/shop/feature")
       end
@@ -80,6 +81,67 @@ defmodule HalC2.Steps.Providers.SessionImport do
   step "that directory is not offered", context do
     assert candidate(context, "blog")
     refute Enum.any?(context.scan["candidates"], &(&1["path"] == context.directory))
+    context
+  end
+
+  # A plain rollout of "blog" beside it: what the compressed one must come out like.
+  step "a Codex rollout for {string} is stored compressed as {string}",
+       %{args: [title, ".jsonl.zst"]} = context do
+    context = homes(context)
+
+    context =
+      for {title, name} <- [{title, "shop-1"}, {"blog", "blog-1"}], reduce: context do
+        context ->
+          root = dir!(context, "~/code/#{title}")
+          session(context, :codex, name, root)
+          World.create_project(context, title, %{"workspaceRoot" => root})
+      end
+
+    [plain] = Path.wildcard(Path.join(context.user_home, ".codex/sessions/**/*-shop-1.jsonl"))
+    File.write!(plain <> ".zst", :zstd.compress(File.read!(plain)))
+    File.touch!(plain <> ".zst", File.stat!(plain, time: :posix).mtime)
+    File.rm!(plain)
+    Map.put(context, :compressed, title)
+  end
+
+  step "the MC scans for importable sessions and the user imports it", context do
+    {scan, context} = World.call!(context, "agentSessions.scan")
+
+    for title <- [context.compressed, "blog"], reduce: Map.put(context, :scan, scan) do
+      context ->
+        input = %{"projectId" => World.project(context, title).id}
+        {result, context} = World.call!(context, "agentSessions.import", input)
+        assert %{"importedCount" => 1, "createdCount" => 1, "skippedCount" => 0} = result
+        context
+    end
+  end
+
+  step "the compressed rollout is discovered and imported like an uncompressed Codex rollout",
+       context do
+    assert %{"threadCount" => 1, "sources" => ["codex"]} = candidate(context, context.compressed)
+
+    [compressed, plain] =
+      for name <- ["shop-1", "blog-1"] do
+        id = "import:codex:codex-#{name}"
+        row = World.await_row(id, & &1)
+        state = HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
+
+        %{
+          title: row["title"],
+          model: row["modelSelection"],
+          messages:
+            for(m <- HalC2.StreamState.list(state, "message"), do: {m["role"], m["text"]}),
+          # The session its next message resumes, by its own id.
+          resumes:
+            for(
+              t <- HalC2.StreamState.list(state, "provider-thread"),
+              do: get_in(t, ["nativeThreadRef", "nativeId"]) == "codex-#{name}"
+            )
+        }
+      end
+
+    assert compressed == plain
+    assert %{title: "Add tests", messages: [{"user", "Add tests"}], resumes: [true]} = compressed
     context
   end
 
@@ -250,6 +312,191 @@ defmodule HalC2.Steps.Providers.SessionImport do
     context
   end
 
+  # --- Pi ---------------------------------------------------------------------------------------
+
+  # Each folder a Pi can keep its sessions in holds two: one in a folder of its project's
+  # and one beside those. Only one of the three folders is this instance's.
+  step ~r/^an enabled Pi instance whose environment sets (?<setting>.+)$/,
+       %{args: [setting]} = context do
+    context = context |> homes() |> FakeAcp.install_pi()
+    # The MC itself sets neither, so an instance without one is on Pi's default folder.
+    World.put_os_env("PI_CODING_AGENT_DIR", nil)
+
+    environment =
+      case Regex.run(~r/^(?:only )?(PI_\w+) to "(.+)"$/, setting) do
+        [_, name, value] -> [%{"name" => name, "value" => path(context, value)}]
+        nil when setting == "neither" -> []
+      end
+
+    World.merge_settings(%{
+      "providerInstances" => %{
+        "pi-work" => %{
+          "driver" => "pi",
+          "enabled" => true,
+          "environment" => environment,
+          "config" => %{"binaryPath" => FakeAcp.fake(context, "pi").bin}
+        }
+      }
+    })
+
+    ExUnit.Callbacks.on_exit(fn -> HalC2.Acp.drop("pi-work") end)
+
+    for {folder, n} <- Enum.with_index(["~/pi-s", "~/pi/sessions", "~/.pi/agent/sessions"]) do
+      in_project = dir!(context, "~/code/per-project-#{n}")
+      in_one = dir!(context, "~/code/one-folder-#{n}")
+      kept = Path.join(path(context, folder), HalC2.PortableSessions.pi_folder(in_project))
+      pi_session(kept, "per-project-#{n}", in_project, [pi_entry("a", nil, "user", "Hi")])
+      pi_session(path(context, folder), "one-#{n}", in_one, [pi_entry("a", nil, "user", "Hi")])
+    end
+
+    Map.put(context, :pi_folders, %{
+      "~/pi-s" => 0,
+      "~/pi/sessions" => 1,
+      "~/.pi/agent/sessions" => 2
+    })
+  end
+
+  step "the Pi sessions in {string} are offered, kept per project or all in one folder",
+       %{args: [folder]} = context do
+    n = Map.fetch!(context.pi_folders, folder)
+
+    assert context.scan["candidates"]
+           |> Enum.map(&{&1["title"], &1["sources"], &1["threadCount"]})
+           |> Enum.sort() == [{"one-folder-#{n}", ["pi"], 1}, {"per-project-#{n}", ["pi"], 1}]
+
+    context
+  end
+
+  # The user rewound to before "Use a map" and asked for a list instead.
+  step "a Pi session whose history branched after a rewind", context do
+    context = context |> homes() |> FakeAcp.install_pi(%{}, enabled: true)
+    root = dir!(context, "~/code/shop")
+    folder = path(context, "~/.pi/agent/sessions/#{HalC2.PortableSessions.pi_folder(root)}")
+
+    file =
+      pi_session(folder, "branched", root, [
+        pi_entry("a", nil, "user", "Sum the cart"),
+        pi_entry("b", "a", "assistant", "Summed."),
+        pi_entry("c", "b", "user", "Use a map"),
+        pi_entry("d", "c", "assistant", "It is a map now."),
+        pi_entry("e", "b", "user", "Use a list"),
+        pi_entry("f", "e", "assistant", "It is a list now.")
+      ])
+
+    context
+    |> World.create_project("shop", %{"workspaceRoot" => root})
+    |> Map.merge(%{import_root: root, pi_session: file})
+  end
+
+  step "the thread holds the active branch, from its last entry back to the start", context do
+    assert %{"importedCount" => 1, "createdCount" => 1} = context.import_result
+    World.await_row("import:pi:branched", & &1)
+    state = HalC2.Streams.Server.state(HalC2.Streams.ensure("import:pi:branched"))
+
+    assert for(m <- HalC2.StreamState.list(state, "message"), do: {m["role"], m["text"]}) == [
+             {"user", "Sum the cart"},
+             {"assistant", "Summed."},
+             {"user", "Use a list"},
+             {"assistant", "It is a list now."}
+           ]
+
+    context
+  end
+
+  step "the next message continues that Pi session", context do
+    context =
+      context
+      |> put_in([Access.key(:threads, %{}), "Imported"], "import:pi:branched")
+      |> Map.put(:thread, "Imported")
+      |> FakeAcp.send_message("carry on")
+
+    FakeAcp.await_run(context, "completed")
+    file = context.pi_session
+    assert [%{"sessionPath" => ^file}] = FakeAcp.received_type(context, "switch_session")
+    assert File.read!(file) =~ "carry on"
+    context
+  end
+
+  # --- long Claude sessions ----------------------------------------------------------------------
+
+  # Tool calls, their results and an attachment around two visible messages, together well
+  # past the history limit the messages fit in. The session moved on to another folder.
+  step "a Claude session of {string} whose records are mostly tool calls and attachments",
+       %{args: [title]} = context do
+    context = homes(context)
+    root = dir!(context, "~/code/#{title}")
+    elsewhere = dir!(context, "~/code/elsewhere")
+    World.put_app_env(:agent_sessions_max_history_bytes, 200)
+    output = String.duplicate("line of output\n", 20)
+
+    tools =
+      for n <- 1..20,
+          record <- [
+            claude("assistant", [
+              %{"type" => "tool_use", "id" => "t#{n}", "name" => "Bash", "input" => %{"n" => n}}
+            ]),
+            claude("user", [
+              %{"type" => "tool_result", "tool_use_id" => "t#{n}", "content" => output}
+            ]),
+            %{"type" => "attachment", "attachment" => %{"type" => "file", "content" => output}}
+          ],
+          do: Map.put(record, "cwd", elsewhere)
+
+    claude_session(context, root, [
+      claude("user", "Fix the login bug"),
+      tools,
+      %{"type" => "ai-title", "aiTitle" => "Login bug"},
+      claude("assistant", [%{"type" => "text", "text" => "Fixed."}])
+      |> put_in(["message", "model"], "claude-x")
+    ])
+
+    World.create_project(context, title, %{"workspaceRoot" => root})
+  end
+
+  step "its visible conversation fits the import's history limit", context do
+    assert byte_size("Fix the login bug" <> "Fixed.") < 200
+    context
+  end
+
+  step "the session becomes a thread with its visible messages, title and model", context do
+    assert {:ok, %{"importedCount" => 1, "skippedCount" => 0}} = context.reply
+    {row, messages} = claude_thread()
+    assert %{"title" => "Login bug", "modelSelection" => %{"model" => "claude-x"}} = row
+    assert messages == [{"user", "Fix the login bug"}, {"assistant", "Fixed."}]
+    context
+  end
+
+  step "it is matched to {string} by the directory it first ran in",
+       %{args: [title]} = context do
+    {row, _messages} = claude_thread()
+    assert row["projectId"] == World.project(context, title).id
+    context
+  end
+
+  # 1,000 messages of 100 bytes against a budget of 300 of them.
+  step "a Claude session of {string} whose transcript is larger than the import's memory budget",
+       %{args: [title]} = context do
+    context = homes(context)
+    root = dir!(context, "~/code/#{title}")
+    World.put_app_env(:agent_sessions_max_history_bytes, 30_000)
+
+    records =
+      for n <- 1..1000, do: claude(if(rem(n, 2) == 1, do: "user", else: "assistant"), long(n))
+
+    claude_session(context, root, records)
+    World.create_project(context, title, %{"workspaceRoot" => root})
+  end
+
+  step "the session becomes a thread with its first message and its latest messages", context do
+    assert {:ok, %{"importedCount" => 1, "skippedCount" => 0}} = context.reply
+    {_row, messages} = claude_thread()
+
+    assert Enum.map(messages, &elem(&1, 1)) ==
+             for(n <- [1 | Enum.to_list(802..1000)], do: long(n))
+
+    context
+  end
+
   # --- ACP agents' own sessions ------------------------------------------------------------------
 
   step "the user imported a Gemini session as a thread", context do
@@ -402,6 +649,10 @@ defmodule HalC2.Steps.Providers.SessionImport do
     context = Map.put(context, :user_home, home)
     put_env("CLAUDE_CONFIG_DIR", path(context, "~/.claude"))
     put_env("CODEX_HOME", path(context, "~/.codex"))
+    # Pi's default folder too is in this home, never the machine's own.
+    World.put_app_env(:agent_sessions_home, home)
+    World.put_os_env("PI_CODING_AGENT_DIR", path(context, "~/.pi/agent"))
+    World.put_os_env("PI_CODING_AGENT_SESSION_DIR", nil)
     context
   end
 
@@ -468,6 +719,60 @@ defmodule HalC2.Steps.Providers.SessionImport do
 
     context
   end
+
+  # A Pi session file `folder/<id>.jsonl` with `entries` after its header; returns its path.
+  defp pi_session(folder, id, cwd, entries) do
+    file = Path.join(folder, "#{id}.jsonl")
+    at = World.iso_from_now(-World.days(1))
+
+    jsonl(file, 1, [
+      %{"type" => "session", "version" => 3, "id" => id, "timestamp" => at, "cwd" => cwd}
+      | entries
+    ])
+
+    file
+  end
+
+  # Pi writes a prompt as plain text and a reply as blocks.
+  defp pi_entry(id, parent, role, text) do
+    content = if role == "user", do: text, else: [%{"type" => "text", "text" => text}]
+
+    %{
+      "type" => "message",
+      "id" => id,
+      "parentId" => parent,
+      "timestamp" => World.iso_from_now(-World.days(1)),
+      "message" => %{"role" => role, "content" => content}
+    }
+  end
+
+  # The Claude session "shop-1", run in `cwd`, of these records (lists flattened).
+  defp claude_session(_context, cwd, records) do
+    id = @session_ids["shop-1"]
+    file = Path.join([System.get_env("CLAUDE_CONFIG_DIR"), "projects", "p", "#{id}.jsonl"])
+    head = %{"type" => "system", "cwd" => cwd, "sessionId" => id}
+    jsonl(file, 1, [head | List.flatten(records)])
+  end
+
+  defp claude(role, content) do
+    %{
+      "type" => role,
+      "timestamp" => World.iso_from_now(-World.days(1)),
+      "message" => %{"role" => role, "content" => content}
+    }
+  end
+
+  # The row and messages, in order, of the thread "shop-1" became.
+  defp claude_thread do
+    id = "import:claudeAgent:#{@session_ids["shop-1"]}"
+    row = World.await_row(id, & &1)
+    state = HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
+    messages = state |> HalC2.StreamState.list("message") |> Enum.sort_by(& &1["id"])
+    {row, for(m <- messages, do: {m["role"], m["text"]})}
+  end
+
+  # The 100-byte message `n`.
+  defp long(n), do: String.pad_trailing("message #{n} ", 100, "x")
 
   defp jsonl(file, days_ago, records) do
     File.mkdir_p!(Path.dirname(file))
