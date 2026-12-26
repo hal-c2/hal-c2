@@ -416,6 +416,46 @@ defmodule HalC2.GitActionsTest do
     end
   end
 
+  # The deletion was looked for in the index and then given to `git add`, which refuses a
+  # path in neither the index nor the working tree.
+  describe "a picked deletion another git stages right before the MC does" do
+    test "is committed", %{repo: repo} do
+      File.rm!(Path.join(repo, "a.txt"))
+      done = meanwhile!(repo, ["add", "update-index"], "git add -A a.txt", :own_index)
+
+      assert {{:ok, %{"commit" => %{"status" => "created"}}}, _} =
+               run(%{
+                 "cwd" => repo,
+                 "action" => "commit",
+                 "commitMessage" => "Remove a",
+                 "filePaths" => ["a.txt"]
+               })
+
+      assert File.exists?(done)
+      assert committed(repo) == ["D\ta.txt"]
+      assert git!(repo, ~w(status --porcelain)) == ""
+    end
+
+    test "is committed with the merge it is part of", %{repo: repo} do
+      {_head, merge_head} = merge_in_progress!(repo)
+      File.rm!(Path.join(repo, "a.txt"))
+      done = meanwhile!(repo, ["add", "update-index"], "git add -A a.txt", :own_index)
+
+      assert {{:ok, %{"commit" => %{"status" => "created"}}}, _} =
+               run(%{
+                 "cwd" => repo,
+                 "action" => "commit",
+                 "commitMessage" => "Merge other",
+                 "filePaths" => ["a.txt", "b.txt", "d.txt"]
+               })
+
+      assert File.exists?(done)
+      assert git!(repo, ~w(rev-list --parents -1 HEAD)) =~ merge_head
+      assert git!(repo, ~w(ls-tree --name-only HEAD)) == "b.txt\nc.txt\nd.txt\n"
+      assert git!(repo, ~w(status --porcelain)) == ""
+    end
+  end
+
   # hal-c2#3776: with nothing to commit in the picked files, the action went on and
   # pushed commits the user had not asked about.
   # Status lists it (`AD`), so a client can pick it: it is in no commit and not on disk.
@@ -2186,17 +2226,20 @@ defmodule HalC2.GitActionsTest do
   end
 
   # Stands in a git that runs the shell `script` in `repo`, as another process would,
-  # right before the first command that has the argument `command`.
-  defp meanwhile!(repo, command, script) do
+  # right before the first command that has the argument `command` (or one of several),
+  # with `:own_index` the first of them on the checkout's own index.
+  defp meanwhile!(repo, command, script, index \\ :any_index) do
     dir = Path.dirname(repo)
     file = Path.join(dir, "meanwhile-git")
     once = Path.join(dir, "meanwhile-done")
+    commands = command |> List.wrap() |> Enum.map_join("|", &~s(*" "#{sh(&1)}" "*))
+    here = if index == :own_index, do: ~s([ -z "$GIT_INDEX_FILE" ] && )
 
     File.write!(file, """
     #!/bin/sh
     case " $* " in
-      *" "#{sh(command)}" "*)
-        if mkdir #{sh(once)} 2>/dev/null; then
+      #{commands})
+        if #{here}mkdir #{sh(once)} 2>/dev/null; then
           (
             unset GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
             unset GIT_TRACE2_EVENT
