@@ -249,6 +249,8 @@ defmodule HalC2.Acp.GoneAtSendTest do
 
       receive do
         :release -> finish.()
+      after
+        10_000 -> raise "the prompt was never released"
       end
     end)
 

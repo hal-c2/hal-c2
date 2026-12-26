@@ -452,6 +452,8 @@ defmodule HalC2.Subprocess.Durable do
   program is the only reader, so one that goes once never comes back. A `cat` ended any
   other way, and the empty `deaf` an earlier release's helper leaves, say nothing of it.
   """
+  # Reads only the fixed `deaf` name in a program dir the MC made.
+  # sobelow_skip ["Traversal.FileModule"]
   def undelivered?(dir), do: File.read(Path.join(dir, "deaf")) in [{:ok, "1"}, {:ok, "141"}]
 
   @doc """

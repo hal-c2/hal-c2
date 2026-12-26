@@ -54,6 +54,8 @@ defmodule HalC2.Test.GoneAtSend do
 
                receive do
                  :finished -> :done
+               after
+                 @wait_ms -> raise "the program never ended"
                end
              else
                :called
@@ -127,6 +129,8 @@ defmodule HalC2.Test.GoneAtSend do
 
       receive do
         {:DOWN, ^ref, :process, ^pid, :normal} -> :ok
+      after
+        @wait_ms -> raise "#{os_pid} was never signalled"
       end
 
       gone(os_pid, System.monotonic_time(:millisecond) + @wait_ms)
