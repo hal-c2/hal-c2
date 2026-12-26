@@ -23,7 +23,8 @@ use ljos::prelude::{Engine, Value};
 use super::cache_dir;
 use crate::bridge::percent_decode;
 
-/// The script frames one look can tell; the engine keeps no more.
+/// The script frames one look can tell; the engine keeps no more. The look's own script
+/// asks for as many (`limit.set`): change both together.
 const DEEPEST: i32 = 64;
 
 /// The machines a set of files is served by now, and whose files they are.
