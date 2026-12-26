@@ -1234,6 +1234,7 @@ defmodule HalC2.SubprocessDurableTest do
 
     test "is not when something was written after it" do
       {conn, kill} = reader("thread-after")
+      HalC2.Test.GoneAtSend.held_until_written(conn, "cancel")
       test = self()
 
       # The notification waits behind the call before the program ends, and is written too.

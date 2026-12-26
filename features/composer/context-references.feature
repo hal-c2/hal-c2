@@ -160,7 +160,7 @@ Feature: Referencing files, skills, commands and context
       | Please use /skill:re |
 
   # Upstream #19107: a slash typed after other text searches skills, so a skill can be chipped mid-sentence.
-  @shared @backlog-mobile
+  @shared
   Scenario: A slash typed after other text searches skills
     Given the provider offers the skill "review"
     When the user types "Please use /rev" into the composer
@@ -170,7 +170,7 @@ Feature: Referencing files, skills, commands and context
 
   # Differs from the web on purpose: its composer opens the menu for "/thread" too, matching
   # descriptions and fuzzily, so Enter takes /model or /plan there and the message is not sent.
-  @shared @backlog-mobile
+  @shared
   Scenario Outline: A slash typed after other text that starts no name is sent as typed
     Given the Build and Plan toggle setting is on
     And the provider offers the skill "template"
@@ -192,7 +192,7 @@ Feature: Referencing files, skills, commands and context
     Then the provider command "compact" is offered
 
   # Upstream #19671: a path typed in the composer offers no slash suggestions.
-  @shared @backlog-mobile
+  @shared
   Scenario: A path typed in the composer does not open the slash menu
     When the user types "run /tmp/build.sh" into the composer
     Then no slash command or skill suggestions are offered
@@ -668,13 +668,13 @@ Feature: Referencing files, skills, commands and context
     When the user types "@" in the composer
     Then the user can choose a workspace file immediately
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: A bare @ opens the menu and says nothing matches
     Given a project with an open thread
     When the user types "@" into the composer
     Then the suggestion list says "No matching files or folders."
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: The @ menu says it cannot search while the environment is away, and answers when it returns
     Given a project with an open thread
     And the environment of the open thread is unreachable
@@ -891,7 +891,7 @@ Feature: Referencing files, skills, commands and context
 
   # Upstream #21519: a price after a currency sign opened the skill menu, and Enter could
   # replace it with a skill whose description matched the digits.
-  @desktop @mobile @tui @backlog-mobile
+  @desktop @mobile @tui
   Scenario Outline: Typing a price does not open the skill menu
     Given the provider offers a skill described as "Release 5 notes"
     When the user types "<typed>" into the composer
@@ -907,7 +907,7 @@ Feature: Referencing files, skills, commands and context
       | £1,000 a month   |
 
   # Upstream #21519: a skill whose name starts with a digit is still found once a letter follows.
-  @desktop @mobile @tui @backlog-mobile
+  @desktop @mobile @tui
   Scenario Outline: A bare currency sign or a skill name starting with a digit opens the skill menu
     Given the provider offers the skills "1password" and "2fa"
     When the user types "<typed>" into the composer

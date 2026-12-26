@@ -35,6 +35,20 @@ defmodule HalC2.RepositoryKey do
   @spec path(String.t()) :: String.t()
   def path(path), do: path |> String.split("/") |> Enum.map_join("/", &segment/1)
 
+  @doc "`host` lowercase, without its port, and an IPv6 address without brackets, the short way."
+  @spec host_name(String.t()) :: String.t()
+  def host_name(host) do
+    host = host |> String.trim() |> String.downcase()
+    # Only an address loses its brackets: `[github.com]` is not github.com.
+    ipv6(Regex.replace(~r/\A\[([^\]]*)\](:\d*)?\z/, host, "\\1")) ||
+      host |> String.split(":") |> hd()
+  end
+
+  @doc "`host`, with a port or none, as an address has it: a bare IPv6 one goes in brackets."
+  @spec url_host(String.t()) :: String.t()
+  def url_host("[" <> _ = host), do: host
+  def url_host(host), do: if(host =~ ~r/:.*:/, do: "[#{host}]", else: host)
+
   # `decode` reads a segment whose escapes stand for characters; `write` spells it as the
   # answer has it.
   defp parse(address, decode, write) do
@@ -75,13 +89,16 @@ defmodule HalC2.RepositoryKey do
   defp host("[" <> rest) do
     inner = rest |> String.trim_trailing("]") |> String.replace(~r/\A.*@/, "")
 
-    case :inet.parse_ipv6strict_address(String.to_charlist(inner)) do
-      {:ok, ip} -> ip |> :inet.ntoa() |> to_string()
-      _ -> inner |> String.replace(~r/:\d+\z/, "") |> String.downcase()
-    end
+    ipv6(inner) || inner |> String.replace(~r/:\d+\z/, "") |> String.downcase()
   end
 
   defp host(host), do: String.downcase(host)
+
+  defp ipv6(text) do
+    with {:ok, ip} <- :inet.parse_ipv6strict_address(String.to_charlist(text)),
+         do: ip |> :inet.ntoa() |> to_string(),
+         else: (_ -> nil)
+  end
 
   # Azure DevOps names one repository differently over ssh.
   defp azure(host, [v3, org, project, repo] = segments) when v3 in ["v3", "V3"] do

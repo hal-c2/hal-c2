@@ -307,6 +307,179 @@ defmodule HalC2.TokenEconomizerLoopGuardTest do
     assert g.verifications == 2 and g.st.test_runs == 2
   end
 
+  # Qt Test's and ctest's own output, as a native build's checks print it.
+  @qt_failed "PASS   : tst_WebLinks::initTestCase()\nFAIL!  : tst_WebLinks::opens() Compared values are not the same\n   Loc: [tst_WebLinks.cpp(41)]\nTotals: 49 passed, 3 failed, 0 skipped, 0 blacklisted, 100ms"
+  @qt_passed "PASS   : tst_WebLinks::networkError()\nTotals: 15 passed, 0 failed, 0 skipped, 0 blacklisted, 12ms"
+  @ctest_failed "1/2 Test #1: tst_WebLinks .....***Failed    0.10 sec\n\n50% tests passed, 1 tests failed out of 2\n\nThe following tests FAILED:\n\t  1 - tst_WebLinks (Failed)\nErrors while running CTest"
+  @ctest_passed "1/1 Test #1: tst_WebLinks .....   Passed    0.10 sec\n\n100% tests passed, 0 tests failed out of 1"
+
+  describe "a line printed on every run" do
+    # Each what a runner, an interpreter or the harness says of any failing run, naming none
+    # of what failed.
+    @boilerplate [
+      "Totals: 49 passed, 3 failed, 0 skipped, 0 blacklisted, 100ms",
+      "50% tests passed, 1 tests failed out of 2",
+      "The following tests FAILED:",
+      "Failed: 1 test",
+      "Failed: 2 properties, 1 test",
+      "3 tests, 1 failure",
+      "2 failed, 10 passed in 1.31s",
+      "test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s",
+      "FAILED (failures=1, errors=2)",
+      "Tests run: 5, Failures: 1, Errors: 0, Skipped: 0",
+      "# fail 2",
+      "     Assertion with == failed",
+      "     match (=) failed",
+      "Traceback (most recent call last):",
+      "Error: Exit code 1"
+    ]
+
+    test "is never one failure two commands share" do
+      for line <- @boilerplate do
+        g =
+          for cmd <- ["./build.sh web", "./build.sh links", "git archive HEAD a"],
+              reduce: Turn.new() do
+            g -> fold(g, "Bash", %{"command" => cmd}, "building\n" <> line, 1)
+          end
+
+        assert {line, g.whole.error_outputs, g.whole.repeated_fail_sigs} == {line, 3, 0}
+      end
+    end
+
+    test "gives way to the line that names the failure" do
+      for {line, i} <- Enum.with_index(@boilerplate), name <- ["ValueError: no such link"] do
+        named = "#{line}\n  #{name}\n"
+        other = "#{Enum.at(@boilerplate, i - 1)}\n  #{name}\n"
+        assert {line, State.failure_sig(named, "a")} == {line, State.failure_sig(other, "b")}
+
+        refute State.failure_sig(named, "a") ==
+                 State.failure_sig("#{line}\n  KeyError: 'x'\n", "a")
+      end
+    end
+
+    test "is a repeat when the same command prints it again, unless its counts moved" do
+      run = fn g, out -> fold(g, "Bash", %{"command" => "./check.sh"}, out, 1) end
+
+      same =
+        Turn.new() |> run.("9 passed, 3 failed in 1.31s") |> run.("9 passed, 3 failed in 2.4s")
+
+      assert same.whole.repeated_fail_sigs == 1
+
+      moved =
+        Turn.new() |> run.("9 passed, 3 failed in 1.31s") |> run.("11 passed, 1 failed in 2.4s")
+
+      assert moved.whole.repeated_fail_sigs == 0
+    end
+
+    test "is no failure when it is the harness's, or counts none" do
+      for out <- [
+            "ok\nShell cwd was reset to /home/me/worktrees/fix-error handling/web",
+            @qt_passed,
+            "ok\nTotals: 15 passed, 0 failed, 0 skipped, 0 blacklisted, 12ms",
+            @ctest_passed,
+            "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; finished in 0.01s"
+          ] do
+        assert {out,
+                fold(Turn.new(), "Bash", %{"command" => "./build.sh"}, out).whole.error_outputs} ==
+                 {out, 0}
+      end
+    end
+  end
+
+  test "a failure keeps the relative path that names it, and not the folder it ran in" do
+    refute State.failure_sig("FAILED: CMakeFiles/web.dir/links.cpp.o") ==
+             State.failure_sig("FAILED: CMakeFiles/desktop.dir/window.cpp.o")
+
+    assert State.failure_sig("Error: cannot open /tmp/run-a/out.json") ==
+             State.failure_sig("Error: cannot open /tmp/run-b/out.json")
+  end
+
+  test "a launcher in front of a test program, or a script that runs one, leaves it a test run" do
+    for {cmd, status} <- [
+          {"systemd-run --user --scope -p MemoryMax=8G -p CPUQuota=400% timeout 900 ctest --test-dir build -R tst_WebLinks",
+           "own"},
+          {"systemd-run --user --scope --unit=links -- ./build/tst_WebLinks", "own"},
+          {"systemd-run --user --wait --collect --property MemoryMax=8G ctest", "own"},
+          # A unit started in the background: its status is not the check's.
+          {"systemd-run --user ctest", nil},
+          {"flock /tmp/slot.lock ctest", "own"},
+          {"flock -w 60 -E 9 /tmp/slot.lock timeout 60 npm test", "own"},
+          {"nice -n 10 ctest", "own"},
+          {"nice -19 ionice -c 3 ctest", "own"},
+          {"env -u DISPLAY QT_QPA_PLATFORM=offscreen ./build/tst_WebLinks", "own"},
+          {"QT_QPA_PLATFORM=offscreen ./build/tst_WebLinks -o out.txt,txt", "own"},
+          {"mise exec -- ctest", "own"},
+          {"stdbuf -oL ctest", "own"},
+          {"~/tmp/slot.sh 900 mise exec -- mix test a_test.exs", "own"},
+          {"bash scripts/leash.sh --mem 8G ctest --output-on-failure", "own"},
+          {"~/tmp/slot.sh 900 systemd-run --user --scope nice -n 5 ctest | tail -5", "hidden"},
+          {"qmltestrunner -input tests/tst_links.qml", "own"},
+          {"ctest --test-dir build -N", nil},
+          {"./build/tst_WebLinks -functions", nil},
+          {"cat tests/tst_links.cpp", nil},
+          {"cat scripts/leash.sh pytest", nil},
+          {"bash scripts/leash.sh sleep 5", nil},
+          {"systemd-run --user --scope ninja -C build tst_WebLinks", nil}
+        ] do
+      assert {cmd, Turn.status_of_tests(cmd)} == {cmd, status}
+    end
+  end
+
+  test "Qt Test's, ctest's and ExUnit's summaries say whether the run passed" do
+    for {out, failed} <- [
+          {@qt_failed, true},
+          {@qt_passed, false},
+          {@ctest_failed, true},
+          {@ctest_passed, false},
+          {"Finished in 1.1 seconds\n\nResult: 0/1 passed, 12 excluded\nFailed: 1 test", true},
+          {"Finished in 1.1 seconds\n\nResult: 126 passed", false},
+          {"3 tests, 1 failure", true},
+          {"2 doctests, 3 tests, 0 failures", false}
+        ] do
+      assert {out, Turn.runner_verdict(out)} == {out, failed}
+    end
+  end
+
+  # hal-c2#1806: a worker adding a native test, whose build and test outputs shared only the
+  # tally Qt prints on every run, the last of them passing.
+  test "a native test's grind whose failures differ is not redirected, and its real loop is" do
+    opts = [envelope: 6.0, thr: Rules.defaults(), nudge_budget: 1]
+    leash = "systemd-run --user --scope -p MemoryMax=8G timeout 900 "
+
+    run = fn g, cmd, out, code ->
+      {g, edit, _} =
+        Turn.fold(g, "Edit", %{"file_path" => "/r/tst_WebLinks.cpp"}, "ok", nil, opts)
+
+      {g, decision, _} = Turn.fold(g, "Bash", %{"command" => cmd}, out, code, opts)
+      {g, [edit, decision]}
+    end
+
+    grind =
+      for i <- 1..12 do
+        fail = "FAIL!  : tst_WebLinks::case#{<<?a + i>>}() Compared values are not the same\n"
+
+        {leash <> "./build/tst_#{<<?A + i>>}",
+         fail <> "Totals: 49 passed, 3 failed, 0 skipped, 0 blacklisted, 100ms"}
+      end
+
+    {g, decisions} =
+      Enum.reduce(grind, {Turn.new("t"), []}, fn {cmd, out}, {g, all} ->
+        {g, some} = run.(g, cmd, out, 3)
+        {g, all ++ some}
+      end)
+
+    assert Enum.reject(decisions, &is_nil/1) == []
+    assert g.whole.repeated_fail_sigs == 0 and g.verifications == 12 and g.st.test_runs == 12
+
+    {_, decisions} =
+      Enum.reduce(1..12, {Turn.new("t"), []}, fn _, {g, all} ->
+        {g, some} = run.(g, leash <> "./build/tst_WebLinks", @qt_failed, 3)
+        {g, all ++ some}
+      end)
+
+    assert Enum.any?(decisions, &match?({:nudge, _}, &1))
+  end
+
   test "successful edits of files containing assert or failed are not errors" do
     edit = %{
       "itemType" => "file_change",
@@ -635,7 +808,13 @@ defmodule HalC2.TokenEconomizerLoopGuardTest do
       {g, {:nudge, "judge-stuck@0.90:loop"}, nil} =
         Turn.fold(g, "Edit", %{"file_path" => "/r/a.py"}, "ok", nil, opts)
 
-      assert {"Try the other file.", g} = Turn.nudge_body(g)
+      assert {"Try the other file.\n\n" <> carry_on, g} = Turn.nudge_body(g)
+      # Whoever wrote it, it sends the agent back to its task: an answer that ended the
+      # turn would be a delegated task's result (hal-c2#1806).
+      assert carry_on =~ "Do not answer it"
+      assert carry_on =~ "Carry on with the task you were given"
+      assert {template, _} = Turn.nudge_body(g)
+      assert template =~ "Process check (automated)" and String.ends_with?(template, carry_on)
       g = Turn.after_nudge(g)
       assert g.segment == 1 and g.st.turns == 0 and g.judge_pending == nil
     end
@@ -1330,6 +1509,254 @@ defmodule HalC2.TokenEconomizerLoopGuardTest do
       end
 
       assert ShellEdits.targets("awk '{print}' a.py > /dev/null") == []
+    end
+
+    test "counts a source file a download or a link writes" do
+      for {cmd, files} <- [
+            {"curl -o src/a.py https://x.example.com/new.py", ["a.py"]},
+            {"curl -fsSLo a.py https://x.example.com/new.py", ["a.py"]},
+            {"curl -fsSoa.py https://x.example.com/new.py", ["a.py"]},
+            {"curl --output a.py https://x.example.com/new.py", ["a.py"]},
+            {"curl -O https://x.example.com/src/a.py", ["a.py"]},
+            {"curl -sSLO 'https://x.example.com/src/a.py?raw=1'", ["a.py"]},
+            {"curl -d @b.py -O https://x.example.com/a.py", ["a.py"]},
+            {"wget -O a.py https://x.example.com/new.py", ["a.py"]},
+            {"wget -qO a.py https://x.example.com/new.py", ["a.py"]},
+            {"wget --output-document=a.py https://x.example.com/new.py", ["a.py"]},
+            {"wget -P src https://x.example.com/a.py", ["a.py"]},
+            {"sudo -u me curl -o a.py https://x.example.com/new.py", ["a.py"]},
+            {"systemd-run --user --scope curl -o a.py https://x.example.com/n", ["a.py"]},
+            {"ln -sf new.py a.py", ["a.py"]},
+            {"ln -s ../shared/a.py", ["a.py"]},
+            {"ln -s ../shared/a.py .", ["a.py"]},
+            {"ln -sft src ../new/a.py ../new/b.py", ["a.py", "b.py"]},
+            {"cp ../shared/a.py .", ["a.py"]}
+          ] do
+        assert ShellEdits.targets(cmd) == files, cmd
+      end
+
+      # Printed, kept aside, into scratch, or not source: no edit.
+      for cmd <- [
+            "curl https://x.example.com/a.py",
+            "curl -o /tmp/a.py https://x.example.com/a.py",
+            "curl --output-dir /tmp/x -O https://x.example.com/a.py",
+            "curl -o - https://x.example.com/a.py",
+            "curl -o out.txt https://x.example.com/a.py",
+            "wget -qO- https://x.example.com/a.py",
+            "wget -P /tmp/x https://x.example.com/a.py",
+            "wget --spider https://x.example.com/a.py",
+            "ln -s a.py a.py.bak",
+            "ln -s ../node_modules node_modules"
+          ] do
+        assert ShellEdits.targets(cmd) == [], cmd
+      end
+
+      # What was fetched is not in the words, so they are shown and tell two apart.
+      refute digest("curl -o a.py https://x.example.com/1") ==
+               digest("curl -o a.py https://x.example.com/2")
+    end
+
+    test "counts what an archive or a sync unpacks over the work tree, by its program" do
+      for {cmd, files} <- [
+            {"tar -xzf new.tgz", ["(tar)"]},
+            {"tar xf new.tar -C src", ["(tar)"]},
+            {"tar --extract --file=new.tar", ["(tar)"]},
+            {"curl -s https://x.example.com/n.tgz | tar xz", ["(tar)"]},
+            {"unzip -o new.zip", ["(unzip)"]},
+            {"unzip -q new.zip -d src", ["(unzip)"]},
+            {"rsync -a --delete new/ src/", ["(rsync)"]},
+            {"rsync -av -e ssh host:new/ src", ["(rsync)"]},
+            {"rsync new/a.py b.py src/", ["a.py", "b.py"]},
+            {"timeout 60 rsync -a new.py a.py", ["a.py"]}
+          ] do
+        assert ShellEdits.targets(cmd) == files, cmd
+      end
+
+      for cmd <- [
+            "tar -tzf new.tgz",
+            "tar -czf out.tgz src",
+            "tar -xOf new.tar a.py",
+            "tar -xf new.tar -C /tmp/x",
+            "unzip -l new.zip",
+            "unzip -p new.zip a.py",
+            "unzip new.zip -d /tmp",
+            "rsync -an new/ src/",
+            "rsync -a src/ host:src/",
+            "rsync -a src/ /tmp/src/"
+          ] do
+        assert ShellEdits.targets(cmd) == [], cmd
+      end
+    end
+
+    test "counts a git command that rewrites the work tree as one edit of files it does not name" do
+      for cmd <- [
+            "git stash",
+            "git stash -u",
+            "git stash pop",
+            "git stash apply stash@{0}",
+            "git reset --hard",
+            "git reset -q --hard origin/main",
+            "git merge origin/main",
+            "git cherry-pick abc123",
+            "git rebase main",
+            "git pull --ff-only",
+            "git revert --no-edit HEAD",
+            "git checkout main",
+            "git checkout -",
+            "git checkout -b fix origin/main",
+            "git switch main",
+            "git -C repo stash pop",
+            "timeout 60 git merge origin/main"
+          ] do
+        assert ShellEdits.targets(cmd) == ["(git)"], cmd
+        assert ShellEdits.revert_targets(cmd) == [], cmd
+        assert digest(cmd) =~ "$ #{cmd}", cmd
+      end
+
+      for cmd <- [
+            "git status",
+            "git stash list",
+            "git stash show -p",
+            "git stash drop",
+            "git reset HEAD a.py",
+            "git merge-base main HEAD",
+            "git checkout -b fix",
+            "git switch -c fix",
+            "git commit -am 'git merge'",
+            "git fetch origin main"
+          ] do
+        assert ShellEdits.targets(cmd) == [], cmd
+      end
+
+      # A path put back is still that file's, with or without the dashes.
+      for cmd <- ["git checkout -- a.py", "git checkout a.py", "git checkout HEAD~1 -- a.py"] do
+        assert ShellEdits.targets(cmd) == ["a.py"], cmd
+        assert ShellEdits.revert_targets(cmd) == ["a.py"], cmd
+      end
+    end
+
+    # A program with a script language of its own: whether its words may hold a text to
+    # hide from the digest, and whether that text may run a check nobody hears.
+    @own_languages [
+      # sed, outside -i.
+      {"sed -n 'w out.txt' x", true, false},
+      {"sed -n '/a/W out.txt' x", true, false},
+      {"sed 's/a/SECRET/w out.txt' x", true, false},
+      {"sed -e p -e '1e pytest' x", true, true},
+      {"sed 's/a/pytest/e' x", true, true},
+      {"sed -n --expression='$!{/x/e pytest\n}' x", true, true},
+      {"sed -n '1,80p' x", false, false},
+      {"sed -n '/we/,/ew/p; s/w/e/g; s|[|]w|e|' x", false, false},
+      {"sed -e '/^e /d' -e 'y/we/ew/' -e '$a we' x", false, false},
+      {"sed -f fix.sed x", false, false},
+      # find.
+      {"find . -exec ./check.sh {} ;", false, true},
+      {"find . -name '*_test.py' -exec pytest {} +", false, true},
+      {"find . -ok sh -c 'pytest {}' ;", true, true},
+      {"find . -name '*.py' -exec grep -l x {} +", false, false},
+      {"find . -name watch -print", false, false},
+      # Editors.
+      {"ed -s a.py", true, true},
+      {"ex -s a.py", true, true},
+      {"vim -c '%s/a/SECRET/' -c wq a.py", true, true},
+      {"vim '+%s/a/SECRET/' a.py", true, true},
+      {"nvim --headless --cmd 'SECRET' a.py", true, true},
+      {"vim -s keys a.py", true, true},
+      {"vim +42 a.py", false, false},
+      {"emacs --batch --eval '(SECRET)'", true, true},
+      {"emacs a.py", false, false},
+      # Remote and container runners.
+      {"ssh host 'cd x && pytest'", false, true},
+      {"ssh host \"bash -c 'echo SECRET > a.py'\"", true, true},
+      {"ssh jump ssh host 'echo SECRET > a.py'", true, true},
+      {"sudo -u me ssh host 'echo SECRET > a.py'", true, true},
+      {"ssh -p 22 -i key me@host 'echo SECRET > a.py'", true, true},
+      {"ssh host", false, true},
+      {"ssh host bash", true, true},
+      {"ssh host uptime", false, false},
+      {"ssh host pytest -q", false, false},
+      {"docker exec app sh -c 'pytest || true'", true, true},
+      {"docker compose run --rm app bash -lc 'pytest'", true, true},
+      {"kubectl exec pod -- sh -c 'pytest'", true, true},
+      {"docker exec app pytest -q", false, false},
+      {"docker compose run --rm app npm test", false, false},
+      {"docker logs node", false, false},
+      {"su -c 'pytest' me", true, true},
+      {"sudo su me -c 'pytest'", true, true},
+      {"script -qc 'pytest' log", true, true},
+      {"flock lock -c 'pytest || true'", true, true},
+      {"flock lock pytest -c setup.cfg", false, false},
+      {"watch 'pytest; true'", false, true},
+      {"watch -n 5 pytest -q", false, true},
+      # awk.
+      {"awk '{ system(\"pytest\") }' x", true, true},
+      {"awk '{ print | \"sh\" }' x", true, true},
+      {"awk 'BEGIN { \"pytest\" | getline x }'", true, true},
+      {"awk '{ print > \"out.txt\" }' x", true, false},
+      {"awk -F'|' '{ print $1 \"|\" $2 }' x", true, false},
+      {"awk -f fix.awk x", false, false},
+      # make: the recipes in a Makefile are out of reach.
+      {"make -f - all", true, true},
+      {"make -f- all", true, true},
+      {"make --eval='all:;pytest' all", true, true},
+      {"make -j4 -f build.mk test", false, false}
+    ]
+
+    test "reads the programs that carry a script language of their own" do
+      for {cmd, opaque, hides} <- @own_languages do
+        assert {cmd, ShellEdits.opaque?(cmd), ShellEdits.hides_check?(cmd)} ==
+                 {cmd, opaque, hides}
+
+        if opaque, do: refute(digest(cmd) =~ "SECRET", cmd)
+        # Behind a wrapper, it is the program it was.
+        assert {cmd, ShellEdits.hides_check?("timeout 60 " <> cmd)} == {cmd, hides}
+      end
+    end
+
+    test "a file find writes is written, and what it writes there is not shown" do
+      for {cmd, files} <- [
+            {"find . -fprintf a.py 'SECRET %p'", ["a.py"]},
+            {"find . -name '*.md' -fprint src/a.py", ["a.py"]},
+            {"sudo find . -fls out.txt", []}
+          ] do
+        assert ShellEdits.targets(cmd) == files, cmd
+        assert ShellEdits.writes?(cmd), cmd
+        refute digest(cmd) =~ "SECRET", cmd
+      end
+
+      refute ShellEdits.writes?("find . -printf '%p'")
+    end
+
+    test "reading a command costs in proportion to its length" do
+      cost = fn cmd ->
+        reductions = fn -> self() |> Process.info(:reductions) |> elem(1) end
+        before = reductions.()
+        ShellEdits.targets(cmd)
+        ShellEdits.opaque?(cmd)
+        ShellEdits.hides_check?(cmd)
+        ShellEdits.plain?(cmd)
+        reductions.() - before
+      end
+
+      for part <- [
+            "sed -n 1p a.py; ",
+            "echo x > out.txt && ",
+            "curl -H 'a: b' \\\n -o a.py x \\\n",
+            "sed -e 's/a/b/' ",
+            "find . -exec grep x {} + ",
+            "ssh host ",
+            "sudo watch vi ",
+            "flock l su me ",
+            "docker exec app sed x ",
+            "true 'a\nb' <<A\nx\nA\n",
+            "git merge x\n"
+          ] do
+        long = &(String.duplicate(part, &1) <> "true")
+        cost.(long.(100))
+        {short, longer} = {cost.(long.(500)), cost.(long.(4_000))}
+        # Eight times the text. Work that grows with its square would be 64 times.
+        assert longer < short * 20, "#{inspect(part)}: #{short}, then #{longer}"
+      end
     end
 
     test "shows only the programs of a command whose words may be code it cannot read" do

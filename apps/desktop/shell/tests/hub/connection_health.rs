@@ -594,6 +594,27 @@ fn a_link_the_mc_turns_down_says_so_and_changes_nothing() {
     assert_eq!(rig.published()["pairingError"], "");
 }
 
+#[test]
+fn a_certificate_that_is_not_trusted_is_not_called_an_expired_link() {
+    let rig = Rig::new("pair-untrusted");
+    rig.with_health(|c, _| {
+        c.set_exchange(Arc::new(|_, _| Pairing {
+            outcome: Outcome::Untrusted,
+            ..paired("https://studio.example", "")
+        }))
+    });
+    rig.dispatch(
+        "connection.pair",
+        json!({"pairingUrl": "studio.example/pair#token=T0KEN"}),
+    );
+    Platform::of(&rig.engine).finish(&rig.engine);
+    assert_eq!(
+        rig.published()["pairingError"],
+        "The certificate at studio.example is not trusted on this device, so pairing stopped. To pair without encryption, write the address out as http://studio.example."
+    );
+    assert!(rig.mc.opened.borrow().is_empty());
+}
+
 /// What happens to a fresh link's exchange, in any order.
 #[derive(Clone, Debug)]
 enum PairOp {

@@ -5,84 +5,9 @@ import {
   applyGitStatusStreamEvent,
   buildTemporaryWorktreeBranchName,
   isTemporaryWorktreeBranch,
-  normalizeGitRemoteUrl,
-  parseGitHubRepositoryNameWithOwnerFromRemoteUrl,
   parseOriginUrlFromGitConfig,
   WORKTREE_BRANCH_PREFIX,
 } from "./git.ts";
-
-describe("normalizeGitRemoteUrl", () => {
-  it("canonicalizes equivalent GitHub remotes across protocol variants", () => {
-    expect(normalizeGitRemoteUrl("git@github.com:HAL-C2/HAL-C2.git")).toBe(
-      "github.com/hal-c2/hal-c2",
-    );
-    expect(normalizeGitRemoteUrl("https://github.com/HAL-C2/HAL-C2.git")).toBe(
-      "github.com/hal-c2/hal-c2",
-    );
-    expect(normalizeGitRemoteUrl("ssh://git@github.com/HAL-C2/HAL-C2")).toBe(
-      "github.com/hal-c2/hal-c2",
-    );
-  });
-
-  it("preserves nested group paths for providers like GitLab", () => {
-    expect(normalizeGitRemoteUrl("git@gitlab.com:HAL-C2/platform/HAL-C2.git")).toBe(
-      "gitlab.com/hal-c2/platform/hal-c2",
-    );
-    expect(normalizeGitRemoteUrl("https://gitlab.com/HAL-C2/platform/HAL-C2.git")).toBe(
-      "gitlab.com/hal-c2/platform/hal-c2",
-    );
-  });
-
-  it("drops explicit ports from URL-shaped remotes", () => {
-    expect(normalizeGitRemoteUrl("https://gitlab.company.com:8443/team/project.git")).toBe(
-      "gitlab.company.com/team/project",
-    );
-    expect(normalizeGitRemoteUrl("ssh://git@gitlab.company.com:2222/team/project.git")).toBe(
-      "gitlab.company.com/team/project",
-    );
-  });
-
-  it("normalizes SCP-like remotes with non-git SSH users", () => {
-    expect(normalizeGitRemoteUrl("gitlab@gitlab.example.com:group/project.git")).toBe(
-      "gitlab.example.com/group/project",
-    );
-    expect(normalizeGitRemoteUrl("deploy@bitbucket.org:workspace/repo.git")).toBe(
-      "bitbucket.org/workspace/repo",
-    );
-  });
-
-  it("gives an Azure DevOps repository the same key over SSH as over HTTPS", () => {
-    expect(normalizeGitRemoteUrl("git@ssh.dev.azure.com:v3/HAL-C2/Platform/HAL-C2")).toBe(
-      "dev.azure.com/hal-c2/platform/_git/hal-c2",
-    );
-    expect(normalizeGitRemoteUrl("ssh://git@ssh.dev.azure.com:22/v3/HAL-C2/Platform/HAL-C2")).toBe(
-      "dev.azure.com/hal-c2/platform/_git/hal-c2",
-    );
-    expect(normalizeGitRemoteUrl("https://HAL-C2@dev.azure.com/HAL-C2/Platform/_git/HAL-C2")).toBe(
-      "dev.azure.com/hal-c2/platform/_git/hal-c2",
-    );
-  });
-
-  it("puts the organization back in the host on the name dev.azure.com replaced", () => {
-    expect(normalizeGitRemoteUrl("HAL-C2@vs-ssh.visualstudio.com:v3/HAL-C2/Platform/HAL-C2")).toBe(
-      "hal-c2.visualstudio.com/platform/_git/hal-c2",
-    );
-    expect(normalizeGitRemoteUrl("https://HAL-C2.visualstudio.com/Platform/_git/HAL-C2")).toBe(
-      "hal-c2.visualstudio.com/platform/_git/hal-c2",
-    );
-  });
-
-  it("leaves an Azure SSH host it cannot read as the path it was given", () => {
-    // Not `v3`, and not four segments: rewriting either would invent a repository that the web
-    // spelling has no name for, so the remote stands as it arrived.
-    expect(normalizeGitRemoteUrl("git@ssh.dev.azure.com:v4/HAL-C2/Platform/HAL-C2")).toBe(
-      "ssh.dev.azure.com/v4/hal-c2/platform/hal-c2",
-    );
-    expect(normalizeGitRemoteUrl("git@ssh.dev.azure.com:v3/HAL-C2/HAL-C2")).toBe(
-      "ssh.dev.azure.com/v3/hal-c2/hal-c2",
-    );
-  });
-});
 
 describe("parseOriginUrlFromGitConfig", () => {
   it("reads the origin url and ignores other remotes", () => {
@@ -147,20 +72,6 @@ describe("parseOriginUrlFromGitConfig", () => {
   it("returns null when there is no remote section", () => {
     expect(parseOriginUrlFromGitConfig("[core]\n\tbare = false\n")).toBeNull();
     expect(parseOriginUrlFromGitConfig("")).toBeNull();
-  });
-});
-
-describe("parseGitHubRepositoryNameWithOwnerFromRemoteUrl", () => {
-  it("extracts the owner and repository from common GitHub remote shapes", () => {
-    expect(
-      parseGitHubRepositoryNameWithOwnerFromRemoteUrl("git@github.com:HAL-C2/HAL-C2.git"),
-    ).toBe("HAL-C2/HAL-C2");
-    expect(
-      parseGitHubRepositoryNameWithOwnerFromRemoteUrl("https://github.com/HAL-C2/HAL-C2.git"),
-    ).toBe("HAL-C2/HAL-C2");
-    expect(
-      parseGitHubRepositoryNameWithOwnerFromRemoteUrl("ssh://github.com/HAL-C2/HAL-C2.git"),
-    ).toBe("HAL-C2/HAL-C2");
   });
 });
 
