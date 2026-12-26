@@ -224,11 +224,19 @@ defmodule HalC2.Acp do
     env = put_env(env, "GROK_OAUTH2_REFERRER", "hal-c2")
 
     if Process.get(:acp_probe),
-      do: put_env(env, "GROK_DISABLE_AUTOUPDATER", "1"),
+      do: probe_env(put_env(env, "GROK_DISABLE_AUTOUPDATER", "1")),
       else: env
   end
 
-  defp spawn_env(_driver, env), do: env
+  defp spawn_env(_driver, env) do
+    if Process.get(:acp_probe), do: probe_env(env), else: env
+  end
+
+  defp probe_env(env) do
+    Enum.reduce(HalC2.Subprocess.Env.probe_vars(), env, fn {name, value}, env ->
+      put_env(env, name, value)
+    end)
+  end
 
   defp put_env(env, name, value),
     do: Enum.reject(env, fn {key, _} -> key == name end) ++ [{name, value}]
@@ -1663,7 +1671,7 @@ defmodule HalC2.Acp do
              Task.async(fn ->
                System.cmd(HalC2.ProviderCli.target(id, path), ["--version"],
                  stderr_to_stdout: true,
-                 env: HalC2.Subprocess.Env.overlay()
+                 env: HalC2.Subprocess.Env.overlay(HalC2.Subprocess.Env.probe_vars())
                )
              end),
            {:ok, {out, _status}} <- Task.yield(task, 5_000) || Task.shutdown(task) do
@@ -1822,7 +1830,7 @@ defmodule HalC2.Acp do
               {:ok,
                System.cmd(path, ["--version"],
                  stderr_to_stdout: true,
-                 env: HalC2.Subprocess.Env.overlay()
+                 env: HalC2.Subprocess.Env.overlay(HalC2.Subprocess.Env.probe_vars())
                )}
             rescue
               _ -> :cannot_run
@@ -1855,7 +1863,10 @@ defmodule HalC2.Acp do
              Task.async(fn ->
                System.cmd(path, ["--version"],
                  stderr_to_stdout: true,
-                 env: HalC2.Subprocess.Env.overlay([{"MUSE_NO_AUTO_UPDATE", "1"}])
+                 env:
+                   HalC2.Subprocess.Env.overlay([
+                     {"MUSE_NO_AUTO_UPDATE", "1"} | HalC2.Subprocess.Env.probe_vars()
+                   ])
                )
              end),
            {:ok, {out, 0}} <- Task.yield(task, 10_000) || Task.shutdown(task) do
@@ -1957,7 +1968,8 @@ defmodule HalC2.Acp do
   # OS process too, not only the Elixir task waiting on it. erlexec sets a blank
   # variable instead of unsetting it, so the program gets a whole environment.
   defp grok_version(path, env, timeout) do
-    env = [:clear | Map.to_list(Map.merge(HalC2.Subprocess.Env.clean(), Map.new(env)))]
+    env = Map.new(Enum.to_list(env) ++ HalC2.Subprocess.Env.probe_vars())
+    env = [:clear | Map.to_list(Map.merge(HalC2.Subprocess.Env.clean(), env))]
     options = [:stdout, {:stderr, :stdout}, :monitor, {:env, env}, {:kill_timeout, 1}]
 
     case :exec.run([path, "--version"], options) do
@@ -3056,9 +3068,10 @@ defmodule HalC2.Acp do
   The session options (ACP `configOptions`) a registry instance offers with each of
   its models, as option descriptors: at most #{@max_options}, each with at most
   #{@max_choices} choices, grouped choices in one list, duplicate choices and empty
-  ones that are not the default dropped. The model option is the model picker's and
-  a mode option offering `plan` or `architect` is the plan toggle's
-  (`HalC2.Acp.ThreadRuntime`), so neither is offered here.
+  ones that are not the default dropped. The model option is the model picker's; a
+  `collaboration_mode` option, and a mode option offering `plan` or `architect`, are
+  the plan toggle's (`HalC2.Acp.ThreadRuntime`), so none is offered here. The
+  `thought_level` option is marked as the model's reasoning control.
   """
   def session_options(id) when is_binary(id),
     do: id |> then(&:persistent_term.get({__MODULE__, &1, :config}, [])) |> session_options()
@@ -3108,8 +3121,9 @@ defmodule HalC2.Acp do
     do:
       "Invalid value #{Jason.encode!(value)} for session config option #{Jason.encode!(id)}: expected #{expected}"
 
-  defp plan_option?(%{"category" => category} = option)
-       when category in ["mode", "collaboration_mode"] do
+  defp plan_option?(%{"category" => "collaboration_mode"}), do: true
+
+  defp plan_option?(%{"category" => "mode"} = option) do
     option
     |> choices()
     |> Enum.any?(&(&1["value"] in ["plan", "architect"]))
@@ -3168,6 +3182,12 @@ defmodule HalC2.Acp do
         |> then(
           &if(is_binary(current) and Enum.any?(choices, fn c -> c["id"] == current end),
             do: Map.put(&1, "currentValue", current),
+            else: &1
+          )
+        )
+        |> then(
+          &if(option["category"] == "thought_level",
+            do: Map.put(&1, "role", "reasoning"),
             else: &1
           )
         )

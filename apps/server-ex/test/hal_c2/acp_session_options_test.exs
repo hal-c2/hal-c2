@@ -11,4 +11,19 @@ defmodule HalC2.AcpSessionOptionsTest do
 
     assert HalC2.Acp.session_options(config) == []
   end
+
+  test "the thought level is the effort and a collaboration mode is left to the plan toggle" do
+    select = fn id, category ->
+      %{
+        "id" => id,
+        "type" => "select",
+        "category" => category,
+        "options" => [%{"value" => "a"}, %{"value" => "b"}]
+      }
+    end
+
+    config = [select.("effort", "thought_level"), select.("collab", "collaboration_mode")]
+
+    assert [%{"id" => "effort", "role" => "reasoning"}] = HalC2.Acp.session_options(config)
+  end
 end

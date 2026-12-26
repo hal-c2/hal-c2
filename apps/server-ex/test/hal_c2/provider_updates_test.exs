@@ -57,6 +57,15 @@ defmodule HalC2.ProviderUpdatesTest do
     assert HalC2.ProviderUpdates.advisory("codex", npm, "0.1.0")["latestVersion"] == "9.9.9"
   end
 
+  test "a Codex from its own installer updates itself", %{tmp_dir: dir} do
+    own = install(dir, "home/packages/standalone/releases/1/bin/codex", "own/codex")
+
+    assert %{"canUpdate" => true, "updateCommand" => command} =
+             HalC2.ProviderUpdates.advisory("codex", own, "0.1.0")
+
+    assert command == "#{own} update"
+  end
+
   # The advisory is read with every provider list, and an unreachable channel used to be
   # asked again each time.
   test "a release channel that does not answer is asked once an hour, keeping what it said",
@@ -205,7 +214,7 @@ defmodule HalC2.ProviderUpdatesTest do
     path
   end
 
-  @mise_lists ~s(echo '{"npm:@openai/codex":[{"install_path":"INSTALLS"}]}')
+  @mise_lists ~s(echo '{"npm:@openai/codex":[{"install_path":"INSTALLS","active":true,"requested_version":"latest"}]}')
 
   test "the shown mise command names the tool mise upgrades, once a version check read it",
        %{tmp_dir: dir} do
@@ -232,6 +241,40 @@ defmodule HalC2.ProviderUpdatesTest do
     # A read is marked before it starts; none was, so mise never runs for this listing.
     refute :persistent_term.get({HalC2.ProviderUpdates, :mise_tool, path, :reading}, false)
     refute File.exists?(Path.join(dir, "mise.log"))
+  end
+
+  test "a tool mise holds at a chosen version is offered no update once mise says so",
+       %{tmp_dir: dir} do
+    path =
+      mise_install(
+        dir,
+        ~s(echo '{"codex":[{"install_path":"INSTALLS","active":true,"requested_version":"0.1.0"}]}')
+      )
+
+    HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")
+    assert_receive {:hal_c2_providers_changed, _}, 15_000
+
+    assert %{"updateCommand" => nil, "canUpdate" => false} =
+             HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")
+  end
+
+  test "a mise shim is offered nothing while what it runs is unknown", %{tmp_dir: dir} do
+    shim = install(dir, "mise-bin/mise", "mise/shims/codex")
+
+    assert %{"updateCommand" => nil, "canUpdate" => false} =
+             HalC2.ProviderUpdates.advisory("codex", shim, "0.1.0")
+  end
+
+  test "what npm put under mise's Node is npm's to update", %{tmp_dir: dir} do
+    path =
+      install(
+        dir,
+        "mise/installs/node/22.0.0/lib/node_modules/@openai/codex/bin/codex.js",
+        "bin/codex"
+      )
+
+    assert "npm install -g --prefix " <> _ =
+             HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")["updateCommand"]
   end
 
   test "a mise that never answers is stopped at the bound and the short name stays",

@@ -625,7 +625,7 @@ defmodule HalC2.Codex.Installation do
   # package's own `bin/codex`, just extracted and checked against its SHA-256.
   # sobelow_skip ["CI.System"]
   defp validate(executable, version) do
-    env = HalC2.Subprocess.Env.overlay()
+    env = HalC2.Subprocess.Env.overlay(HalC2.Subprocess.Env.probe_vars())
 
     task =
       Task.async(fn ->
