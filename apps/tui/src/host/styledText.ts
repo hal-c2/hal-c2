@@ -5,6 +5,7 @@ import { printable } from "../controlCharacters.ts";
 import { clipCells } from "../format.ts";
 import { parseMarkdownTable, type MarkdownTable } from "../markdownTable.ts";
 import { parseThreadLink } from "../threadLinks.ts";
+import { FENCE_PATTERN } from "../timelineLinks.ts";
 import type { Palette } from "../theme.ts";
 import { GONE_LINK, UNREACHABLE_LINK } from "./linkedThread.ts";
 
@@ -381,7 +382,6 @@ export function sliceChunks(text: StyledText, from: number, width: number): Styl
   return { chunks: head };
 }
 
-const FENCE = /^[ \t]{0,3}(`{3,}|~{3,})/;
 const HEADING = /^[ \t]{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
 const LIST_ITEM = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
 const QUOTE = /^[ \t]{0,3}>\s?(.*)$/;
@@ -638,7 +638,7 @@ export function markdownBlockLines(
     tableQuoted = false;
   };
   for (const raw of printable(markdown).split("\n")) {
-    const fenceMatch = raw.match(FENCE);
+    const fenceMatch = raw.match(FENCE_PATTERN);
     if (fence !== null) {
       if (
         fenceMatch?.[1] &&
@@ -743,7 +743,7 @@ const isMermaidInfo = (info: string) => info.trim().split(/\s+/)[0]?.toLowerCase
  */
 export function mermaidFenceSource(markdown: string): string | null {
   const lines = printable(markdown).replace(/\n+$/, "").split("\n");
-  const open = lines[0]?.match(FENCE);
+  const open = lines[0]?.match(FENCE_PATTERN);
   if (!open?.[1] || lines.length < 2 || !isMermaidInfo(lines[0]!.slice(open[0].length))) {
     return null;
   }
