@@ -975,21 +975,23 @@ defmodule HalC2.Git do
   files under `refs/heads`, and `hal-c2` and `hal-c2/x` would need one path to be both
   a file and a folder. A branch named exactly `name` is not in the way.
   """
-  def branch_path_taken?(root, name) do
+  def branch_path_taken?(root, name), do: branch_in_the_way(root, name) != nil
+
+  @doc "The branch that sits on `name`'s path (`branch_path_taken?/2`), or nil."
+  def branch_in_the_way(root, name) do
     [first | _] = String.split(name, "/")
 
     case ok(root, ["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads/#{first}"]) do
-      {:ok, out} -> out |> String.split("\n", trim: true) |> branch_path_taken_by?(name)
-      _ -> false
+      {:ok, out} -> out |> String.split("\n", trim: true) |> Enum.find(&on_path?(&1, name))
+      _ -> nil
     end
   end
 
   @doc "Whether any of `branches` sits on `name`'s path (`branch_path_taken?/2`)."
-  def branch_path_taken_by?(branches, name) do
-    Enum.any?(branches, fn branch ->
-      String.starts_with?(name, branch <> "/") or String.starts_with?(branch, name <> "/")
-    end)
-  end
+  def branch_path_taken_by?(branches, name), do: Enum.any?(branches, &on_path?(&1, name))
+
+  defp on_path?(branch, name),
+    do: String.starts_with?(name, branch <> "/") or String.starts_with?(branch, name <> "/")
 
   @doc """
   Has every git the MC starts (its own, its agents' and its terminals') reach GitHub

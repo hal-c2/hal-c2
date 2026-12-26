@@ -73,7 +73,7 @@ Feature: Queueing, steering and restarting
     Then "Next" waits in the queue
 
   # Upstream #15691: automatic messages queue in the gap between a run's provider turns instead of being rejected.
-  @backlog @mc
+  @mc
   Scenario: An automatic message queues while a run is between provider turns
     Given "t1" has an active run whose provider turn has finished and whose next turn has not started
     When the user sends "Next" to "t1" with automatic delivery
@@ -324,7 +324,7 @@ Feature: Queueing, steering and restarting
     When the user edits the queued message removing the screenshot and adding a file reference
     Then the queued message carries only the file reference
 
-  @mc @backlog
+  @mc
   Scenario: An image added while editing a queued message keeps the earlier image intact
     Given "t1" has a queued message with the image "before.png"
     When the user edits the queued message adding the image "after.png"
@@ -723,7 +723,7 @@ Feature: Queueing, steering and restarting
 
   # Upstream #33591: a queued message sent without a model ran on the thread's old model even
   # after the user picked another for a message ahead of it.
-  @backlog @mc
+  @mc
   Scenario: A queued message without a model uses the model picked ahead of it
     Given the thread runs on "gpt-6"
     And the user queued a message on "claude-opus" and then one without a model
@@ -731,14 +731,14 @@ Feature: Queueing, steering and restarting
     Then it runs on "claude-opus"
 
   # Upstream #32899: a restarted message whose turn had already ended was lost.
-  @backlog @mc
+  @mc
   Scenario: A restart that misses its turn starts a new turn
     Given the user asked to restart the running turn with a new message
     When the turn ends before the restart reaches it
     Then the message starts a new turn
   # Upstream #32902: a restart send to a running Claude thread failed, because Claude cannot
   # redirect a running turn; it now queues the message first and stops the turn.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A restart on a provider that cannot redirect a running turn stops it and runs the message next
     Given "t1" runs a Claude turn and has a held queued message "Old"
     When an agent sends "Instead" to "t1" to restart the active turn
@@ -750,7 +750,7 @@ Feature: Queueing, steering and restarting
 
   # Upstream #34163: an agent's automatic send to a thread whose run was being stopped was taken
   # as a steer and refused; it now queues like the user's own send.
-  @backlog @mc
+  @mc
   Scenario: An agent's automatic send while a turn is being stopped queues
     Given "t1" has a running turn and a queued message "Next"
     And the user stopped the running turn of "t1" and the provider is still stopping it
@@ -760,7 +760,7 @@ Feature: Queueing, steering and restarting
 
   # Upstream #22425: a turn that succeeded on another provider released a queue that was held
   # by a usage limit, so each queued message ran into the limit and was used up.
-  @backlog @mc
+  @mc
   Scenario: A queue held by one provider's limit stays held after another provider's turn
     Given "t1" has messages for Codex queued, held because Codex reached its usage limit
     When the user finishes a turn on "t1" with Claude

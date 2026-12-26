@@ -683,6 +683,119 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
   def note_read(test, :ensured, stream_id) when test == self(), do: send(test, {:read, stream_id})
   def note_read(_test, _stage, _stream_id), do: :ok
 
+  # Upstream #32899: the turn ended before the restart named it, as the client had not
+  # heard. The held queue is not the user's to resume with it.
+  test "a restart for a turn that ended starts a new one", %{thread_id: thread_id} do
+    {:ok, _} = send_message(thread_id, "m1")
+    [ended] = await_statuses(thread_id, ["running"])
+    {:ok, _} = send_message(thread_id, "m2")
+    await_statuses(thread_id, ["running", "queued"])
+    restart(thread_id)
+
+    late = %{"type" => "restart_active", "targetRunId" => ended["id"]}
+    {:ok, _} = dispatch_message(thread_id, "m3", %{"dispatchMode" => late})
+    await_statuses(thread_id, ["interrupted", "running", "queued"])
+
+    assert [_, %{"userMessageId" => "m3"}, %{"queueHeld" => true}] = runs(current(thread_id))
+
+    # Another turn runs since: it is not the one to restart.
+    assert {:error, "Codex cannot deliver a message that way right now."} =
+             dispatch_message(thread_id, "m4", %{"dispatchMode" => late})
+
+    assert ["m1", "m2", "m3"] = user_messages(thread_id)
+  end
+
+  # Upstream #15691: between a run's provider turns nothing can take a message.
+  test "a turn that refuses a message queues it, unless the user asked to steer",
+       %{thread_id: thread_id, tmp_dir: dir} do
+    refuse = Path.join(dir, "refuse-steer")
+    fake_codex(%{"FAKE_CODEX_REJECT_STEER" => refuse})
+    {:ok, _} = send_message(thread_id, "m1")
+    await_statuses(thread_id, ["running"])
+    File.touch!(refuse)
+
+    assert {:error, message} =
+             dispatch_message(thread_id, "steer", %{
+               "dispatchMode" => %{"type" => "start_immediately"},
+               "deliveryIntent" => "steer"
+             })
+
+    assert message =~ "did not take the message into its running turn"
+
+    for {id, extra} <- [
+          {"auto", %{"deliveryIntent" => "auto"}},
+          {"unsaid", %{}},
+          {"agent", agent_send(thread_id)}
+        ] do
+      assert {:ok, _} =
+               dispatch_message(
+                 thread_id,
+                 id,
+                 Map.merge(%{"dispatchMode" => %{"type" => "start_immediately"}}, extra)
+               )
+    end
+
+    assert queue(thread_id) == ~w(auto unsaid agent)
+    refute "steer" in user_messages(thread_id)
+  end
+
+  # Upstream #34163: nothing goes into a turn the user is stopping, and what an agent
+  # sends meanwhile does not resume the queue the stop holds.
+  test "an agent's automatic send while the turn is being stopped waits in the held queue",
+       %{thread_id: thread_id, tmp_dir: dir} do
+    ignore = Path.join(dir, "ignore-interrupt")
+    fake_codex(%{"FAKE_CODEX_IGNORE_INTERRUPT_FILE" => ignore})
+    File.touch!(ignore)
+    {:ok, _} = send_message(thread_id, "m1")
+    await_statuses(thread_id, ["running"])
+    {:ok, _} = send_message(thread_id, "m2")
+    await_statuses(thread_id, ["running", "queued"])
+    {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => thread_id})
+
+    assert {:ok, _} = dispatch_message(thread_id, "agent", agent_send(thread_id))
+    assert queue(thread_id) == ~w(m2 agent)
+
+    assert [_, %{"queueHeld" => true}, %{"queueHeld" => true}] = runs(current(thread_id))
+  end
+
+  # Upstream #22425: started, each held message would only hit the same limit again.
+  test "what waits for one provider's limit stays held through a send to another",
+       %{thread_id: thread_id} do
+    codex_work()
+    {:ok, _} = send_message(thread_id, "m1")
+    await_statuses(thread_id, ["running"])
+    {:ok, _} = send_message(thread_id, "held")
+    restart(thread_id)
+    {:ok, _} = send_message(thread_id, "limit", "usage limit reached", "start_immediately")
+    await_statuses(thread_id, ["interrupted", "failed", "queued"])
+
+    {:ok, _} = dispatch_message(thread_id, "other", on("codex-work", "queue_after_active"))
+    await_statuses(thread_id, ["interrupted", "failed", "running", "queued"])
+
+    assert [_, _, %{"userMessageId" => "other"}, %{"userMessageId" => "held"} = held] =
+             runs(current(thread_id))
+
+    assert held["queueHeld"] == true
+
+    # The user resumes it all the same.
+    {:ok, _} = Orchestration.dispatch(%{"type" => "queue.resume", "threadId" => thread_id})
+    assert List.last(runs(current(thread_id)))["queueHeld"] == false
+  end
+
+  test "a send to the limited provider itself resumes what waits for it",
+       %{thread_id: thread_id} do
+    {:ok, _} = send_message(thread_id, "m1")
+    await_statuses(thread_id, ["running"])
+    {:ok, _} = send_message(thread_id, "held")
+    restart(thread_id)
+    {:ok, _} = send_message(thread_id, "limit", "usage limit reached", "start_immediately")
+    await_statuses(thread_id, ["interrupted", "failed", "queued"])
+
+    {:ok, _} = send_message(thread_id, "again", nil, "start_immediately")
+    await_statuses(thread_id, ["interrupted", "failed", "running", "queued"])
+    assert List.last(runs(current(thread_id)))["queueHeld"] == false
+  end
+
   test "a deleted thread refuses messages, updates and queue commands", %{thread_id: thread_id} do
     {:ok, _} = Orchestration.dispatch(%{"type" => "thread.delete", "threadId" => thread_id})
     deleted = "Thread #{thread_id} is deleted."
@@ -752,6 +865,55 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
       "attachments" => [],
       "dispatchMode" => %{"type" => mode}
     })
+  end
+
+  defp dispatch_message(thread_id, message_id, extra) do
+    Orchestration.dispatch(
+      Map.merge(
+        %{
+          "type" => "message.dispatch",
+          "threadId" => thread_id,
+          "messageId" => message_id,
+          "text" => "wait #{message_id}",
+          "attachments" => []
+        },
+        extra
+      )
+    )
+  end
+
+  # As `hal_c2_thread_send` sends for another agent that read the thread's turn as running.
+  defp agent_send(thread_id) do
+    %{"id" => run} = Enum.find(runs(current(thread_id)), &(&1["status"] == "running"))
+
+    %{
+      "createdBy" => "agent",
+      "creationSource" => "mcp",
+      "dispatchMode" => %{"type" => "steer_active", "targetRunId" => run},
+      "deliveryIntent" => "auto"
+    }
+  end
+
+  defp on(instance, mode),
+    do: %{
+      "modelSelection" => %{"instanceId" => instance, "model" => "gpt-5.4"},
+      "dispatchMode" => %{"type" => mode}
+    }
+
+  defp fake_codex(env) do
+    env = for {name, value} <- env, do: "#{name}=#{value}"
+    command = ["env"] ++ env ++ ["python3", "-u", @fake_codex]
+    Application.put_env(:hal_c2, :codex_command, command)
+  end
+
+  # A second Codex instance.
+  defp codex_work do
+    {:ok, _} =
+      HalC2.Settings.update(
+        &Map.put(&1, "providerInstances", %{
+          "codex-work" => %{"driver" => "codex", "enabled" => true}
+        })
+      )
   end
 
   # Moves the run of message `message_id` before that of `before_id` (last for `nil`).

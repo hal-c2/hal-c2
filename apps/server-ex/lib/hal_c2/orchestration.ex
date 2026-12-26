@@ -3286,9 +3286,9 @@ defmodule HalC2.Orchestration do
   cannot set it. `start: :background` answers once the thread and its first run are
   recorded, the run `starting`, and leaves its provider to start the turn after, as a
   delegated task does so its caller is not held by a slow or stuck provider start.
-  `base_checked: true` says the caller has asked `HalC2.WorktreeSetup.check_remote_base/2`,
-  which is otherwise asked here; `context_checked: true` the same of its first message's
-  context and `HalC2.ComposerContext.check/1`.
+  `base_checked: true` says the caller has asked `HalC2.WorktreeSetup.check_launch/2` and
+  `check_remote_base/2`, which are otherwise asked here; `context_checked: true` the same
+  of its first message's context and `HalC2.ComposerContext.check/1`.
   """
   @spec launch_thread(map, keyword) :: {:ok, map} | {:error, String.t()}
   def launch_thread(input, opts \\ []) do
@@ -3306,32 +3306,33 @@ defmodule HalC2.Orchestration do
         with :ok <- HalC2.ProjectClones.thread_block(input["projectId"]),
              :ok <-
                if(opts[:context_checked], do: :ok, else: new_context(input["initialMessage"])),
-             :ok <- if(opts[:base_checked], do: :ok, else: check_remote_base(input)),
+             :ok <- if(opts[:base_checked], do: :ok, else: check_worktree(input)),
              do: do_launch_thread(input, opts)
     end
   end
 
   # Only a launch that prepares a worktree now fetches, for its first message; one that
   # finds its thread made is answered with it.
-  defp check_remote_base(%{"initialMessage" => %{}} = input) do
+  defp check_worktree(%{"initialMessage" => %{}} = input) do
     id = input["threadId"]
 
     made? =
       id not in [nil, ""] and input["reuseExistingThread"] != true and
         StreamState.get(HalC2.Streams.state(id), "thread")[id] != nil
 
-    with %{"type" => "worktree", "startFromOrigin" => true} = strategy <-
-           input["workspaceStrategy"],
+    with %{"type" => "worktree"} = strategy <- input["workspaceStrategy"],
          false <- made?,
-         {"project", %{"workspaceRoot" => root}} <-
-           HalC2.Shell.row(node(), input["projectId"]) do
+         {"project", %{"workspaceRoot" => root} = project} <-
+           HalC2.Shell.row(node(), input["projectId"]),
+         :ok <- HalC2.WorktreeSetup.check_launch(project, strategy) do
       HalC2.WorktreeSetup.check_remote_base(root, strategy)
     else
+      {:error, _} = refused -> refused
       _ -> :ok
     end
   end
 
-  defp check_remote_base(_input), do: :ok
+  defp check_worktree(_input), do: :ok
 
   defp pending_upload?(%{"attachments" => attachments}) when is_list(attachments),
     do: Enum.any?(attachments, &match?(%{"id" => "pending-" <> _}, &1))
@@ -5788,9 +5789,10 @@ defmodule HalC2.Orchestration do
   #
   # A refusal takes the reserved message back out of the run. While the turn still
   # runs that is an error for the sender: the message was not delivered, so it is
-  # neither shown in the turn nor queued. A turn that ended meanwhile is why it was
-  # refused, so the message is sent like any other (started, or queued behind a
-  # newer run).
+  # neither shown in the turn nor queued. One sent to be delivered automatically waits in
+  # the queue instead: between a run's provider turns nothing can take it (upstream
+  # #15691). A turn that ended meanwhile is why it was refused, so the message is sent
+  # like any other (started, or queued behind a newer run).
   defp steer(thread_id, run, message_id, command) do
     instance = run["providerInstanceId"] || "codex"
 
@@ -5800,14 +5802,13 @@ defmodule HalC2.Orchestration do
         {:ok, %{"sequence" => sequence(thread_id), "confirmed" => answer == :ok}}
 
       {:error, reason} ->
-        resend =
-          command
-          |> Map.put("messageId", message_id)
-          |> Map.put("dispatchMode", %{"type" => "queue_after_active"})
-          |> Map.put("fromSteer", true)
-          |> Map.delete("deliveryIntent")
+        automatic = automatic?(command)
+        resend = command |> Map.put("messageId", message_id) |> sent_as_queued()
+        resend = if automatic, do: Map.delete(resend, "fromSteer"), else: resend
 
-        case HalC2.Streams.transact(thread_id, :thread, &unsteer(&1, thread_id, run, resend)) do
+        unsteer = &unsteer(&1, thread_id, run, resend, automatic)
+
+        case HalC2.Streams.transact(thread_id, :thread, unsteer) do
           {:resent, decided} ->
             dispatched(thread_id, resend, decided)
 
@@ -5909,7 +5910,7 @@ defmodule HalC2.Orchestration do
       {:error, "its runtime failed"}
   end
 
-  defp unsteer(state, thread_id, run, resend) do
+  defp unsteer(state, thread_id, run, resend, automatic) do
     message_id = resend["messageId"]
     message = StreamState.get(state, "message")[message_id]
     status = (StreamState.get(state, "run")[run["id"]] || %{})["status"]
@@ -5925,7 +5926,8 @@ defmodule HalC2.Orchestration do
 
       # The send woke the thread (`woken/2`) and it stays awake: its turn still runs.
       # A steer meant only for its run (`steerOnly`) goes nowhere else either.
-      status in @active_statuses or resend["steerOnly"] == true ->
+      resend["steerOnly"] == true or
+          (status in @active_statuses and not automatic) ->
         {released, :refused}
 
       true ->
@@ -7663,14 +7665,16 @@ defmodule HalC2.Orchestration do
     newest = runs |> Enum.filter(& &1["startedAt"]) |> Enum.max_by(& &1["ordinal"], fn -> nil end)
 
     if runnable?(thread) and match?(%{"status" => "completed"}, newest) and
-         not worktree_missing?(state, thread),
-       do:
-         for(
-           %{"queueHeld" => true} = run <- queued_runs(state),
-           unattended?(messages[run["userMessageId"]]),
-           do: upsert(state, "run", run["id"], &Map.put(&1, "queueHeld", false))
-         ),
-       else: []
+         not worktree_missing?(state, thread) do
+      limited = limit_held(state, newest["providerInstanceId"] || "codex")
+
+      for %{"queueHeld" => true, "id" => id} = run <- queued_runs(state),
+          id not in limited,
+          unattended?(messages[run["userMessageId"]]),
+          do: upsert(state, "run", id, &Map.put(&1, "queueHeld", false))
+    else
+      []
+    end
   end
 
   # A thread its queue may run on: not deleted, archived, moving or moved.
@@ -7764,7 +7768,7 @@ defmodule HalC2.Orchestration do
   defp decide_message(state, thread_id, command) do
     thread = StreamState.get(state, "thread")[thread_id]
     runs = StreamState.list(state, "run")
-    command = late_steer(runs, command)
+    command = late_delivery(runs, command)
 
     cond do
       thread == nil ->
@@ -7913,7 +7917,7 @@ defmodule HalC2.Orchestration do
         # made: started, it would run in the project checkout.
         if released == [] and queued_by_user?(command) and
              (worktree_missing?(state, thread) or
-                Enum.any?(runs, &(&1["status"] == "queued" and &1["queueHeld"] == true))) do
+                waits_held?(state, thread, command)) do
           {[{"run", id, %{"s" => run}} | rest], result} =
             queue_run(state, thread, runs, command, nil)
 
@@ -7996,19 +8000,57 @@ defmodule HalC2.Orchestration do
   # unless it is held because the thread's worktree could not be made. What the
   # agent or the MC sends (a scheduled prompt, a continuation after a restart or a
   # usage limit, another agent's message) and a steer leave it held. Returns the
-  # changes, and the state with them.
+  # changes, and the state with them. What waits for another provider's usage limit
+  # (`limit_held/2`) stays held.
   defp release(state, thread, command) do
     released =
-      if sent_by_user?(command) and not worktree_missing?(state, thread),
-        do:
-          for(
-            %{"queueHeld" => true} = run <- queued_runs(state),
-            change = upsert(state, "run", run["id"], &Map.put(&1, "queueHeld", false)),
+      if sent_by_user?(command) and not worktree_missing?(state, thread) do
+        limited = limit_held(state, message_instance(thread, command))
+
+        for %{"queueHeld" => true, "id" => id} <- queued_runs(state),
+            id not in limited,
+            change = upsert(state, "run", id, &Map.put(&1, "queueHeld", false)),
             do: change
-          ),
-        else: []
+      else
+        []
+      end
 
     {released, applied(state, released)}
+  end
+
+  # The held messages whose provider's newest run here ended on its usage limit, while
+  # the thread goes on with another provider, `next`: started, each would only end the
+  # same way and be used up (upstream #22425). They wait until the user resumes the
+  # queue, or sends to the provider they are for: the limited one, or the one they
+  # followed the thread to. The MC's own messages run on whatever the thread is on.
+  defp limit_held(state, next) do
+    messages = StreamState.get(state, "message")
+
+    for %{"queueHeld" => true} = run <- queued_runs(state),
+        not agent_message?(messages[run["userMessageId"]] || %{}),
+        instance = run["providerInstanceId"] || "codex",
+        instance != next and limited?(state, instance),
+        do: run["id"]
+  end
+
+  defp limited?(state, instance) do
+    run =
+      state
+      |> StreamState.list("run")
+      |> Enum.filter(&(&1["startedAt"] && (&1["providerInstanceId"] || "codex") == instance))
+      |> Enum.max_by(& &1["ordinal"], fn -> nil end)
+
+    run["status"] == "failed" and
+      HalC2.Projection.ThreadError.latest_root_provider_failure(
+        run,
+        StreamState.list(state, "turn-item")
+      )["class"] == "usage_limit"
+  end
+
+  # The queue is held for more than another provider's limit.
+  defp waits_held?(state, thread, command) do
+    held = for %{"queueHeld" => true, "id" => id} <- queued_runs(state), do: id
+    held -- limit_held(state, message_instance(thread, command)) != []
   end
 
   defp sent_by_user?(command) do
@@ -8039,22 +8081,57 @@ defmodule HalC2.Orchestration do
     thread["worktreePath"] == nil and Enum.any?(waiting, &(&1["ordinal"] > last_started))
   end
 
-  # A steer for a turn that completed before it arrived (the client still showed the
-  # turn running) is sent as a message of its own, never lost.
+  # The delivery of a message whose turn moved on before it arrived.
+  # - An automatic send leaves the delivery to the MC, so the run it names is only the
+  #   one its sender saw (upstream #15691, #34163).
+  # - A steer for a turn that completed (the client still showed it running), or a
+  #   restart of one that ended with nothing running since (upstream #32899), is sent as
+  #   a message of its own, never lost.
   # A steer meant only for its run (`steerOnly`, a plugin's) is refused instead.
-  defp late_steer(runs, command) do
-    target = get_in(command, ["dispatchMode", "targetRunId"])
+  defp late_delivery(runs, command) do
+    mode = command["dispatchMode"] || %{}
+    target = Enum.find(runs, &(&1["id"] == mode["targetRunId"]))
 
-    if get_in(command, ["dispatchMode", "type"]) == "steer_active" and
-         command["steerOnly"] != true and
-         Enum.any?(runs, &(&1["id"] == target and &1["status"] == "completed")) do
-      command
-      |> Map.put("dispatchMode", %{"type" => "queue_after_active"})
-      |> Map.put("fromSteer", true)
-      |> Map.delete("deliveryIntent")
-    else
-      command
+    late =
+      case mode["type"] do
+        "steer_active" ->
+          command["steerOnly"] != true and target["status"] == "completed"
+
+        "restart_active" ->
+          target["status"] in ~w(completed failed interrupted) and
+            not Enum.any?(runs, &(&1["status"] in @active_statuses))
+
+        _ ->
+          false
+      end
+
+    cond do
+      command["deliveryIntent"] == "auto" and mode["type"] == "steer_active" ->
+        Map.put(command, "dispatchMode", %{"type" => "start_immediately"})
+
+      late ->
+        sent_as_queued(command)
+
+      true ->
+        command
     end
+  end
+
+  # The sender left to the MC whether the message steers or waits.
+  defp automatic?(command) do
+    case command["deliveryIntent"] do
+      nil -> get_in(command, ["dispatchMode", "type"]) not in ["steer_active", "restart_active"]
+      intent -> intent == "auto"
+    end
+  end
+
+  # A steer or restart that cannot be one any more, as a queued message that leaves a
+  # held queue held (`release/3`).
+  defp sent_as_queued(command) do
+    command
+    |> Map.put("dispatchMode", %{"type" => "queue_after_active"})
+    |> Map.put("fromSteer", true)
+    |> Map.delete("deliveryIntent")
   end
 
   # The user queued the message themselves. What an agent or the MC sends (a delegated
@@ -8079,14 +8156,9 @@ defmodule HalC2.Orchestration do
 
     if steer and command["steerOnly"] != true and maintenance(command) == nil and
          target != nil and maintenance(target) in ["/compact", "/logout"] and
-         steer_refusal(state, active, command) != nil do
-      command
-      |> Map.put("dispatchMode", %{"type" => "queue_after_active"})
-      |> Map.put("fromSteer", true)
-      |> Map.delete("deliveryIntent")
-    else
-      command
-    end
+         steer_refusal(state, active, command) != nil,
+       do: sent_as_queued(command),
+       else: command
   end
 
   # Why `message` cannot be steered into the active run `run`, or nil: `/compact` and
@@ -8391,7 +8463,7 @@ defmodule HalC2.Orchestration do
     held =
       cond do
         restart_of != nil -> false
-        queued_by_user?(command) -> Enum.any?(queued, &(&1["queueHeld"] == true))
+        queued_by_user?(command) -> waits_held?(state, thread, command)
         sent_by_user?(command) -> false
         true -> stop_holding?(state, runs)
       end

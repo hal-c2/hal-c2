@@ -5086,14 +5086,16 @@ defmodule HalC2.Claude.ThreadRuntime do
          state
        )
        when is_list(content) do
-    {origin, owner_model} =
+    {origin, owner} =
       case running_subagent(state, parent) do
-        {_tool, work} -> {work_origin(work), recorded_model(state, work)}
-        nil -> {nil, nil}
+        {_tool, work} ->
+          {work_origin(work), %{owner_model: recorded_model(state, work), owner: work.sub.item}}
+
+        nil ->
+          {nil, %{}}
       end
 
-    launched =
-      for block <- content, parent_work?(block), do: Map.put(block, :owner_model, owner_model)
+    launched = for block <- content, parent_work?(block), do: Map.merge(block, owner)
 
     state
     |> parent_work(launched, origin)
@@ -5319,6 +5321,14 @@ defmodule HalC2.Claude.ThreadRuntime do
         else: state
 
     {kind, fields} = tool_kind(name, input, block["presentation"])
+
+    # What a subagent left running says whose it is: a restart that ends it names the
+    # subagent to resume (`HalC2.Orchestration.Recovery`).
+    fields =
+      if owner = block[:owner],
+        do: Map.put(fields, "parentItemId", owner),
+        else: fields
+
     ensure_item(state, tool_id, kind, Map.put(fields, :native_name, name))
   end
 

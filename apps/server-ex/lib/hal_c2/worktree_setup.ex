@@ -935,6 +935,49 @@ defmodule HalC2.WorktreeSetup do
     end
   end
 
+  @doc """
+  Whether `project` can take the new worktree a launch asks for, asked before its thread is
+  made: `{:error, message}` when its folder is outside any git repository (Upstream
+  #34279), or when git cannot make the branch the launch names because another is in its
+  way (Upstream #29328). A temporary branch gives way by itself (`temporary_branch/2`).
+  """
+  @spec check_launch(map, map) :: :ok | {:error, String.t()}
+  def check_launch(%{"workspaceRoot" => root} = project, %{"type" => "worktree"} = strategy) do
+    branch = strategy["branch"]
+
+    cond do
+      outside_git?(root) ->
+        {:error,
+         "The project \"#{project["title"]}\" (#{root}) is not a git repository, so it has no " <>
+           "worktrees. Launch in its folder instead (workspaceStrategy type \"root\")."}
+
+      not is_binary(branch) or branch == "" or temporary?(branch) ->
+        :ok
+
+      other = HalC2.Git.branch_in_the_way(root, branch) ->
+        {:error,
+         "Git cannot make the branch \"#{branch}\" in \"#{project["title"]}\" beside its branch " <>
+           "\"#{other}\". Use a name that is not under an existing branch and holds none."}
+
+      true ->
+        :ok
+    end
+  end
+
+  def check_launch(_project, _strategy), do: :ok
+
+  # Only when git says so: one that fails otherwise, or cannot run, leaves the launch to
+  # its setup, which shows what is wrong.
+  defp outside_git?(root) do
+    with true <- File.dir?(root),
+         {:ok, %{status: status, err: err}} when status != 0 <-
+           HalC2.Git.run(root, ~w(rev-parse --git-dir)) do
+      err =~ "not a git repository"
+    else
+      _ -> false
+    end
+  end
+
   # The question `check_remote_base/2` asks never opens a prompt: a sign-in only the user
   # could answer is no answer.
   @no_prompt [

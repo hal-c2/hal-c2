@@ -808,6 +808,10 @@ for line in sys.stdin:
         # "start and wait": Claude says it started the prompt, and says nothing more.
         if "start and wait" in text and msg.get("uuid"):
             send({"type": "command_lifecycle", "session_id": session, "command_uuid": msg["uuid"], "state": "started"})
+        if "HAL-C2 waits for" in text:
+            sys.dont_write_bytecode = True  # its own module leaves no __pycache__ in the tree
+            import fake_hal_c2_call
+            fake_hal_c2_call.begin(text, mcp_servers["hal-c2"]["url"], mcp_servers["hal-c2"]["headers"]["Authorization"])
         continue
     # "start a turn, then fail": Claude starts the prompt, and its result is an error that
     # reports the turn's usage. Read at the message's end, as history may come before it.

@@ -1546,6 +1546,12 @@ defmodule HalC2.Mcp.Tools do
           "creationSource" => "mcp"
         }
 
+        # The MC decides whether the turn takes it, as that turn is when it arrives.
+        command =
+          if (args["mode"] || "auto") == "auto" and active,
+            do: Map.put(command, "deliveryIntent", "auto"),
+            else: command
+
         send = fn -> orchestration(Orchestration.dispatch_once(command)) end
 
         # A send that starts a finished subagent's turn, now or behind one the user
@@ -1572,13 +1578,17 @@ defmodule HalC2.Mcp.Tools do
              "messageId" => message_id,
              "runId" => run && run["id"],
              "status" => (run && run["status"]) || "queued",
-             "delivery" => mode["type"]
+             "delivery" => if(waits?(command, run), do: "queue_after_active", else: mode["type"])
            }
            |> Map.merge(waiting(row["id"], run))
            |> then(&if(task_id, do: Map.put(&1, "taskId", task_id), else: &1))}
         end
     end
   end
+
+  # An automatic send the running turn could not take waits behind it.
+  defp waits?(command, run),
+    do: command["deliveryIntent"] == "auto" and (run || %{})["status"] == "queued"
 
   defp unrecoverable_worktree(id) do
     case Orchestration.restore_worktree(id) do

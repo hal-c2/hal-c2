@@ -99,7 +99,7 @@ defmodule HalC2.ThreadCommand do
   end
 
   defp perform(%{command: :start} = request, mcp) do
-    title = request.title || String.slice(request.message, 0, 60)
+    title = request.title || title(request.message)
 
     with {:ok, result} <-
            tool(mcp, "hal_c2_thread_launch", %{"title" => title, "message" => request.message}),
@@ -138,6 +138,28 @@ defmodule HalC2.ThreadCommand do
       end
     end
   end
+
+  @title_units 80
+
+  # The message's first line, cut as Upstream #29563 cuts it: at most 80 UTF-16 units with
+  # the "…", and never through a character.
+  defp title(message) do
+    line = message |> String.trim() |> String.split(~r/\R/, parts: 2) |> hd() |> String.trim()
+    if units(line) <= @title_units, do: line, else: cut(line, @title_units - 1) <> "…"
+  end
+
+  defp cut(line, room) do
+    line
+    |> String.graphemes()
+    |> Enum.reduce_while({"", room}, fn grapheme, {kept, room} ->
+      left = room - units(grapheme)
+      if left < 0, do: {:halt, {kept, room}}, else: {:cont, {kept <> grapheme, left}}
+    end)
+    |> elem(0)
+    |> String.trim_trailing()
+  end
+
+  defp units(text), do: div(byte_size(:unicode.characters_to_binary(text, :utf8, :utf16)), 2)
 
   defp ended("failed"), do: "a failure"
   defp ended("rolled_back"), do: "rolled back"

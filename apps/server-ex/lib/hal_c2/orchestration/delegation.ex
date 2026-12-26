@@ -3947,10 +3947,11 @@ defmodule HalC2.Orchestration.Delegation do
         invalid("#{inspect(branch)} is not a usable branch name.")
 
       is_binary(branch) and
-          (ref?(root, "refs/heads/" <> branch, false) or
-             HalC2.Git.branch_path_taken?(root, branch) or
-             worktree_exists?(root, branch)) ->
+          (ref?(root, "refs/heads/" <> branch, false) or worktree_exists?(root, branch)) ->
         invalid("The branch #{branch} already exists.")
+
+      other = is_binary(branch) && HalC2.Git.branch_in_the_way(root, branch) ->
+        invalid("Git cannot make the branch #{branch} beside the branch #{other}.")
 
       true ->
         strategy = %{

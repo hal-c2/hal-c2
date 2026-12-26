@@ -161,6 +161,37 @@ defmodule HalC2.WorktreeSetupTest do
 
   # git would read either as its own option: `git fetch origin --upload-pack=...` runs
   # a command for a local remote.
+  # Upstream #34279, #29328.
+  test "a launch git could make no worktree for is refused before its thread is made",
+       %{repo: repo, tmp_dir: dir} do
+    {_, 0} = System.cmd("git", ~w(branch werkstatt), cd: repo)
+    {_, 0} = System.cmd("git", ~w(branch foo/bar), cd: repo)
+    notes = Path.join(dir, "notes")
+    File.mkdir_p!(notes)
+
+    check = fn root, branch ->
+      HalC2.WorktreeSetup.check_launch(
+        %{"title" => "shop", "workspaceRoot" => root},
+        %{"type" => "worktree", "branch" => branch}
+      )
+    end
+
+    assert {:error, message} = check.(notes, nil)
+    assert message =~ "is not a git repository"
+    assert {:error, message} = check.(repo, "werkstatt/baseline")
+    assert message =~ ~s(beside its branch "werkstatt")
+    assert {:error, message} = check.(repo, "foo")
+    assert message =~ ~s(beside its branch "foo/bar")
+
+    for free <- [nil, "", "werkstatt-2", "foo/baz"], do: assert(check.(repo, free) == :ok)
+
+    # A folder that is gone is left to the setup, which says so.
+    assert check.(Path.join(dir, "gone"), nil) == :ok
+
+    assert HalC2.WorktreeSetup.check_launch(%{"workspaceRoot" => notes}, %{"type" => "root"}) ==
+             :ok
+  end
+
   test "a base or branch named like an option fails the setup before git sees it",
        %{repo: repo, tmp_dir: dir} do
     upstream = Path.join(dir, "upstream")

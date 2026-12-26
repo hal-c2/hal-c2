@@ -254,20 +254,29 @@ defmodule HalC2.Steps.Composer.ModelAndMode do
   # works on a turn the agent keeps going until a row's step ends it, in the Background's
   # project.
   #
-  # This launches a Codex thread "t1" on the named model: a setup, not an assertion. The
-  # same wording in other files (`providers/models.feature`'s `Then the thread runs on
-  # "Opus 5.5"`, `mc/orchestration/queue-and-steering.feature`'s `Given the thread runs on
-  # "gpt-6"`, both @backlog today) would land here too; hooking those up needs their own
-  # wording or a step that reads their thread, not this one.
+  # A setup, not an assertion: the Codex thread "t1" works on a turn on the named model,
+  # launched unless the feature's Background has made it. The same wording as a `Then`
+  # (`providers/models.feature`'s `Then the thread runs on "Opus 5.5"`, @backlog today)
+  # would land here too; hooking that up needs its own wording.
 
   step ~r/^the thread runs on "(?<model>[^"]+)"$/, %{args: [model]} = context do
-    context =
+    if (context[:threads] || %{})["t1"] do
       context
-      |> World.launch_titled("t1", "shop", "wait for it", %{"modelSelection" => codex(model)})
-      |> Map.put(:current, "t1")
+      |> World.providers()
+      |> World.patch_thread("t1", %{
+        "modelSelection" => codex(model),
+        "providerInstanceId" => "codex"
+      })
+      |> World.running_turn("t1")
+    else
+      context =
+        context
+        |> World.launch_titled("t1", "shop", "wait for it", %{"modelSelection" => codex(model)})
+        |> Map.put(:current, "t1")
 
-    World.await_runs(context, "t1", ["running"])
-    context
+      World.await_runs(context, "t1", ["running"])
+      context
+    end
   end
 
   step "the user picks {string} in the composer without sending", %{args: [model]} = context do
