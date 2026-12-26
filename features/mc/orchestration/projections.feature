@@ -123,7 +123,7 @@ Feature: What the engine projects for clients
 
   # Upstream #18163: a failed later start made the old session's empty list of background work be
   # ignored, so a command Stop killed was still listed.
-  @mc @backlog
+  @mc
   Scenario: Stopping a thread clears the background command it ended
     Given the latest run of "t1" completed while a background command kept running
     And a later start of the provider for "t1" failed
@@ -467,7 +467,7 @@ Feature: What the engine projects for clients
     Then the handoff arrives with its status
     And without the history, the delivery record or the summary text
 
-  @mc @backlog
+  @mc
   Scenario: What is left off the wire stays in the stored thread
     Given "t1" has a file change whose diff was not sent to subscribers
     When a client asks for that change's diff

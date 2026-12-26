@@ -583,7 +583,32 @@ defmodule HalC2.OrchestrationPropTest do
       if(limited == [], do: [], else: [{4, {:call, __MODULE__, :recover, [oneof(limited)]}}]) ++
         if armed == [], do: [], else: [{4, {:call, __MODULE__, :sweep, []}}]
 
-    # A send on the other instance while messages wait behind a limit on theirs.
+    # A queue held by a stop, whose instance then hits its limit, and a send on the other instance
+    # while messages wait behind it: too rare a run of commands to draw otherwise.
+    held =
+      for {t, %{status: :live} = thread} <- threads,
+          running(thread) == nil,
+          %{held: true, msg: m, instance: i} <- thread.runs,
+          m in thread.queue,
+          do: {t, i}
+
+    busy = for {t, %{status: :live} = th} <- threads, run = running(th), do: {t, run.instance}
+    behind = for {t, _} <- busy, threads[t].queue != [], do: t
+
+    on_held =
+      if(busy == [],
+        do: [],
+        else: [
+          {15, let({t, i} <- oneof(busy), do: {:call, __MODULE__, :send, [t, msg, :queue, i]})}
+        ]
+      ) ++
+        if(behind == [], do: [], else: [{20, {:call, __MODULE__, :interrupt, [oneof(behind)]}}]) ++
+        if held == [],
+          do: [],
+          else: [
+            {100, let({t, i} <- oneof(held), do: {:call, __MODULE__, :send, [t, msg, :limit, i]})}
+          ]
+
     behind_limit =
       for {t, %{status: :live} = thread} <- threads,
           i <- @instances,
@@ -594,12 +619,31 @@ defmodule HalC2.OrchestrationPropTest do
       if behind_limit == [],
         do: on_limits,
         else: [
-          {8,
+          {100,
            let(
-             [{t, i} <- oneof(behind_limit), how <- oneof([:queue, :late_restart, :agent])],
+             [
+               {t, i} <- oneof(behind_limit),
+               how <- oneof([:queue, :queue, :late_restart, :agent])
+             ],
              do: {:call, __MODULE__, :send, [t, "m#{next}", how, i]}
            )}
           | on_limits
+        ]
+
+    # A restart that missed its turn, with nothing running since: too rare to draw
+    # otherwise (upstream #32899).
+    missed =
+      for {t, %{status: :live} = thread} <- threads,
+          running(thread) == nil and ended?(thread),
+          do: t
+
+    on_missed =
+      if missed == [],
+        do: [],
+        else: [
+          {3,
+           {:call, __MODULE__, :send,
+            [oneof(missed), "m#{next}", :late_restart, oneof(@instances)]}}
         ]
 
     # A switch away while the MC's own notice or scheduled message waits, which then
@@ -694,7 +738,13 @@ defmodule HalC2.OrchestrationPropTest do
         after_held_up ++
         after_row_held ++
         on_messages ++
-        on_queued ++ on_running ++ on_requests ++ on_limits ++ on_notices ++ on_plans
+        on_queued ++
+        on_running ++
+        on_requests ++
+        on_limits ++
+        on_notices ++
+        on_missed ++
+        on_held ++ on_plans
     )
   end
 

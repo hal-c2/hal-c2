@@ -147,7 +147,29 @@ def abort_compaction():
               "compact_error": "API Error: Request was aborted.", "session_id": session, "uuid": str(uuid.uuid4())})
         compacting = False
 
+foreground_agent = None  # the subagent a "run a foreground survey" turn waits on
+background_asked = os.environ.get("FAKE_CLAUDE_BACKGROUND_LOG")  # see "background_tasks" below
 held = []  # `next` steers a compacting turn holds until its next tool boundary
+
+# A "run a foreground survey" subagent moved to the background: once the test opens the
+# gate file "subagent-done" in FAKE_CLAUDE_GATE it answers, and Claude reports it
+# completed and wakes the parent.
+def finish_survey(agent):
+    gate = os.path.join(os.environ["FAKE_CLAUDE_GATE"], "subagent-done")
+    for _ in range(3000):  # bounded: 30 s at most
+        if os.path.exists(gate):
+            break
+        time.sleep(0.01)
+    else:
+        return
+    report = {"role": "assistant", "content": [{"type": "text", "text": "The survey is done"}]}
+    send({"type": "assistant", "session_id": session, "parent_tool_use_id": agent, "message": {"id": f"s-{agent}", **report}})
+    send({"type": "system", "subtype": "task_notification", "session_id": session, "task_id": f"task-{agent}", "tool_use_id": agent,
+          "status": "completed", "summary": "The survey is done"})
+    send({"type": "system", "subtype": "init", "session_id": session, "claude_code_version": VERSION, "model": running, "permissionMode": mode})
+    send({"type": "assistant", "session_id": session, "message": {"id": f"m-wake-{agent}", "role": "assistant", "content": [{"type": "text", "text": "The survey finished"}]}})
+    send({"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": "The survey finished",
+          "origin": {"kind": "task-notification"}, "session_id": session})
 
 # Claude takes a held steer in at the next tool boundary, in the same turn. A turn the
 # user steers or stops first drops it.
@@ -411,6 +433,25 @@ for line in sys.stdin:
         if sub == "mcp_set_servers":
             answer_mcp_servers(msg)
             continue
+        # A foreground task goes on in the background, and its call returns as a background
+        # launch's does. FAKE_CLAUDE_BACKGROUND_LOG names a file each task asked for is
+        # appended to; the tasks in the file of that name with ".moves" are moved too,
+        # for a test that plays Claude's messages itself.
+        if sub == "background_tasks":
+            tool = msg["request"].get("tool_use_id")
+            moves = tool == foreground_agent
+            if background_asked:
+                with open(background_asked, "a") as f:
+                    f.write(f"{tool}\n")
+                moves = moves or tool in open(background_asked + ".moves").read().split()
+            send({"type": "control_response", "response": {"subtype": "success", "request_id": msg["request_id"], "response": {"backgrounded": moves}}})
+            if tool == foreground_agent:
+                foreground_agent = None
+                send({"type": "user", "session_id": session, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool,
+                      "content": [{"type": "text", "text": f"Async agent launched successfully.\nagentId: task-{tool}"}]}]}})
+                send({"type": "system", "subtype": "task_updated", "session_id": session, "task_id": f"task-{tool}", "patch": {"is_backgrounded": True}})
+                threading.Thread(target=finish_survey, args=(tool,), daemon=True).start()
+            continue
         if sub == "set_permission_mode":
             mode = msg["request"]["mode"]
         # Flag settings the session takes live; a model among them is the one it runs now.
@@ -481,6 +522,7 @@ for line in sys.stdin:
             pending_elicit = None
             pending_tool = None
             foreground = None
+            foreground_agent = None
             held.clear()
         continue
     if msg.get("type") != "user":
@@ -521,6 +563,15 @@ for line in sys.stdin:
         msg.get("uuid") and send({"type": "command_lifecycle", "session_id": session, "command_uuid": msg["uuid"], "state": "started"})
         abort_compaction()
         held.clear()
+        # A subagent the turn still waits on is cut off with what Claude was at.
+        if foreground_agent:
+            send({"type": "user", "session_id": session, "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": foreground_agent, "is_error": True, "content": "[Request interrupted by user for tool use]"}]}})
+            foreground_agent = None
+        # FAKE_CLAUDE_STEER_OPEN: the turn takes the steer in and goes on, for a test that
+        # plays Claude's messages itself.
+        if os.environ.get("FAKE_CLAUDE_STEER_OPEN"):
+            continue
         # A steer saying "fold" is folded into the running turn instead: no result
         # cuts that turn short, and the one result answers both.
         # Claude does not run the tool call a steer cuts off, and marks it so.
@@ -1002,6 +1053,15 @@ for line in sys.stdin:
         send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}j", "role": "assistant", "content": [{"type": "text", "text": f"job {job.pid}"}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "result": f"job {job.pid}", "session_id": session})
         continue
+    # "run a foreground survey": a subagent (agent-N) the turn waits on, until it is moved
+    # to the background or a steer cuts it off ("background_tasks" above).
+    if text == "run a foreground survey":
+        foreground_agent = f"agent-{turn}"
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}g", "role": "assistant", "content": [{"type": "tool_use", "id": foreground_agent, "name": "Agent", "input": {
+            "description": "Survey the repo", "prompt": "List what is in the repo", "subagent_type": "general-purpose"}}]}})
+        send({"type": "system", "subtype": "task_started", "session_id": session, "task_id": f"task-{foreground_agent}", "tool_use_id": foreground_agent,
+              "description": "Survey the repo", "task_type": "local_agent", "prompt": "List what is in the repo", "is_backgrounded": False})
+        continue
     # "start a self-resuming survey": a background subagent (agent-N, task task-agent-N)
     # whose turn ends while a command of its own runs on. After the turn Claude reports
     # the subagent completed ("Waiting on the build") and wakes the parent, which answers.
@@ -1086,6 +1146,18 @@ for line in sys.stdin:
                 time.sleep(0.01)
         send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}i", "role": "assistant", "content": [{"type": "text", "text": "Both are running"}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "result": "Both are running", "session_id": session})
+        continue
+    # "start a workflow": the turn ends with a workflow (workflow-N, task task-workflow-N)
+    # running in the background.
+    if text == "start a workflow":
+        flow = f"workflow-{turn}"
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}g", "role": "assistant", "content": [{"type": "tool_use", "id": flow, "name": "Workflow", "input": {"name": "review-all"}}]}})
+        send({"type": "system", "subtype": "task_started", "session_id": session, "task_id": f"task-{flow}", "tool_use_id": flow,
+              "description": "Review every module", "task_type": "local_workflow", "workflow_name": "review-all", "is_backgrounded": True})
+        send({"type": "user", "session_id": session, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": flow,
+              "content": [{"type": "text", "text": f"Workflow launched in background. Task ID: task-{flow}"}]}]}})
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}i", "role": "assistant", "content": [{"type": "text", "text": "The workflow is running"}]}})
+        send({"type": "result", "subtype": "success", "is_error": False, "result": "The workflow is running", "session_id": session})
         continue
     # FAKE_CLAUDE_SIGNED_OUT: a CLI with no login answers every message with an auth error.
     if os.environ.get("FAKE_CLAUDE_SIGNED_OUT"):

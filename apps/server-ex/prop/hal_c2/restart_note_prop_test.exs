@@ -138,14 +138,20 @@ defmodule HalC2.RestartNotePropTest do
 
   defp work, do: resize(3, list(oneof(@kinds)))
 
-  # What starts the turn: the user, a scheduled task's fresh session, or, once a restart
+  # What starts the turn: the user, a scheduled task's fresh session, one the user sends
+  # as a fresh session (refused while work runs in the background), or, once a restart
   # left a note, the continuation it asked for (a continuation not sent leaves the note
   # to the next turn).
-  defp started_by(%{note: nil}), do: frequency([{3, :user}, {1, :fresh}])
-  defp started_by(_state), do: frequency([{2, :user}, {1, :continuation}, {1, :fresh}])
+  defp started_by(state) do
+    frequency(
+      [{3, :user}, {1, :scheduled}] ++
+        if(state.open == [], do: [{1, :fresh}], else: []) ++
+        if(state.note, do: [{1, :continuation}], else: [])
+    )
+  end
 
-  def precondition(state, {:call, _, :turn, [n, _, _]}),
-    do: not starting?(state) and n == state.runs + 1
+  def precondition(state, {:call, _, :turn, [n, _, how]}),
+    do: not starting?(state) and n == state.runs + 1 and (how != :fresh or state.open == [])
 
   # A run that failed names no work an earlier one left, so it follows none.
   def precondition(state, {:call, _, :lose, [n, _]}),
@@ -247,9 +253,10 @@ defmodule HalC2.RestartNotePropTest do
   defp named(:persistent), do: nil
   defp named(:delegated), do: nil
 
-  # What the prompt says of the ended work: its note when one is due, else nothing.
+  # What the prompt says of the ended work: its note when one is due, else nothing. A
+  # fresh session the user sends hears nothing from before it, and neither does the next.
   defp hears?(state, how, context) do
-    case if(how == :continuation, do: nil, else: state.note) do
+    case if(how in [:continuation, :fresh], do: nil, else: state.note) do
       nil ->
         context == nil or not String.contains?(context, "<server_restart>")
 
@@ -341,12 +348,20 @@ defmodule HalC2.RestartNotePropTest do
         provider_thread: @provider_thread
       }
 
-      handoff = if how == :fresh, do: &Handoff.fresh_session/6, else: &Handoff.plan/6
-      plan = handoff.(state, provider_thread, ids, n, at(n, 0), %{text: "", attachments: []})
+      fresh? = how in [:fresh, :scheduled]
+      handoff = if fresh?, do: &Handoff.fresh_session/6, else: &Handoff.plan/6
+      message = %{text: "", attachments: [], scheduled?: how == :scheduled}
+      plan = handoff.(state, provider_thread, ids, n, at(n, 0), message)
 
-      # The run reads every field of either plan (`hold` once went missing from one).
-      unless Enum.sort(Map.keys(plan)) == @plan_fields,
-        do: raise("#{how} plan fields: #{inspect(Enum.sort(Map.keys(plan)))}")
+      # The run reads every field of either plan (`hold` once went missing from one), and
+      # `fresh_session` of one that starts a fresh session: a scheduled one goes on in the
+      # thread's when that has something to settle.
+      unless Enum.sort(Map.keys(plan) -- [:fresh_session]) == @plan_fields and
+               (how == :scheduled or Map.has_key?(plan, :fresh_session) == fresh?),
+             do: raise("#{how} plan fields: #{inspect(Enum.sort(Map.keys(plan)))}")
+
+      # One the user sends is refused rather than ending work it never named.
+      if how == :fresh and plan.refusal, do: raise("refused: #{plan.refusal}")
 
       {plan.changes, plan.context}
     end)

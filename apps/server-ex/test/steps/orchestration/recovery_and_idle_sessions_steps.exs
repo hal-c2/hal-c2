@@ -1630,6 +1630,40 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     background_turn(context, thread)
   end
 
+  step "thread {string} left a Claude workflow running in the background",
+       %{args: [thread]} = context do
+    context |> background_turn(thread, "start a workflow", 1) |> Map.put(:thread, thread)
+  end
+
+  # Its reports so far; the last one comes once the four hours have passed.
+  step "the workflow reports progress at least once every hour", context do
+    Map.put(context, :workflow_reports, true)
+  end
+
+  step "four hours have passed since the turn ended", context do
+    context = context |> backdate(context.thread, 4 * 60) |> backdate_subagents(4 * 60)
+
+    if context[:workflow_reports] do
+      workflow_reports(context, "Reviewed 40 of 60 modules")
+      # That was up to an hour ago.
+      backdate_subagents(context, 59)
+    else
+      context
+    end
+  end
+
+  step "the workflow has reported nothing for four hours", context do
+    workflow_reports(context, "Reviewed 2 of 60 modules")
+    context |> backdate(context.thread, 5 * 60) |> backdate_subagents(4 * 60)
+  end
+
+  step "{string} lists the workflow as background work", %{args: [thread]} = context do
+    assert [%{"taskType" => "subagent", "description" => "Review every module"}] =
+             World.row(context, thread)["runningBackgroundTasks"]
+
+    context
+  end
+
   step "thread {string} had a Claude subagent and a command running in the background when the MC stopped",
        %{args: [thread]} = context do
     context = background_turn(context, thread)
@@ -3772,14 +3806,14 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     Map.put(context, :runtime, pid)
   end
 
-  # Two turns on the fake Claude: "Hi", then one that leaves a subagent (agent-2) and a
-  # command (bash-2) running in the background.
-  defp background_turn(context, thread) do
+  # Two turns on the fake Claude: "Hi", then one that leaves `count` tasks running in the
+  # background: a subagent (agent-2) and a command (bash-2), unless `text` asks for others.
+  defp background_turn(context, thread, text \\ "Work in the background", count \\ 2) do
     context = context |> World.providers() |> World.named_thread(thread)
     claude = %{"modelSelection" => %{"instanceId" => "claudeAgent", "model" => "sonnet"}}
 
     context =
-      for {text, n} <- [{"Hi", 1}, {"Work in the background", 2}], reduce: context do
+      for {text, n} <- [{"Hi", 1}, {text, 2}], reduce: context do
         context ->
           context = World.dispatch_message(context, thread, text, claude)
           assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
@@ -3789,7 +3823,7 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
 
     World.await_row(
       World.thread_id(context, thread),
-      &(length(&1["runningBackgroundTasks"] || []) == 2)
+      &(length(&1["runningBackgroundTasks"] || []) == count)
     )
 
     pid = runtime(context, thread)
@@ -3928,6 +3962,33 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
       "output_file" => "/tmp/#{task_id}.output",
       "summary" => summary
     }
+
+  # The workflow of "start a workflow" (`background_turn/4`) reports `summary`.
+  defp workflow_reports(context, summary) do
+    claude_says(context, context.thread, %{
+      "type" => "system",
+      "subtype" => "task_progress",
+      "task_id" => "task-workflow-2",
+      "tool_use_id" => "workflow-2",
+      "description" => "Review every module",
+      "summary" => summary
+    })
+
+    World.await_state(context, context.thread, fn state ->
+      match?([%{"progress" => ^summary}], HalC2.StreamState.list(state, "subagent"))
+    end)
+  end
+
+  # Moves what the thread's subagents last reported `minutes` into the past.
+  defp backdate_subagents(context, minutes) do
+    for %{"id" => id} <- World.entities(context, context.thread, "subagent"),
+        reduce: context do
+      context ->
+        World.put_entity(context, context.thread, "subagent", id, %{
+          "s" => %{"updatedAt" => World.iso_from_now(-minutes * 60_000)}
+        })
+    end
+  end
 
   # Moves every activity timestamp of the thread `minutes` into the past.
   defp backdate(context, thread, minutes) do

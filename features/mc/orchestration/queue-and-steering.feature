@@ -98,7 +98,7 @@ Feature: Queueing, steering and restarting
     When the user sends "Later" to "t1" to queue after the active turn
     Then "Later" waits at the end of the queue
 
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: A steer leaves Claude's running subagents running
     Given "t1" has a running turn on "claudeAgent" with a subagent it started in the foreground
     When the user sends "Also" to "t1" as a steer
@@ -106,7 +106,7 @@ Feature: Queueing, steering and restarting
     And "Also" joins the running turn
     And the subagent's result wakes "t1" when it finishes
 
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: A Codex steer with a different model selection joins the running turn
     Given "t1" has a running turn on "codex" with subagents running
     When the user sends "Also" to "t1" as a steer with a different reasoning effort

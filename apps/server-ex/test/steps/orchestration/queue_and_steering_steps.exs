@@ -16,6 +16,9 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
     "opencode" => "fake/one",
     "grok" => "fake/one"
   }
+  @other_effort [%{"id" => "reasoningEffort", "value" => "high"}]
+  # The threads Codex runs its subagents in ("with subagents running").
+  @codex_children ~w(native-child-a native-child-b)
   @started ~w(starting running waiting completed failed interrupted)
 
   # --- active turns --------------------------------------------------------------------
@@ -30,6 +33,29 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
           "s" => %{"status" => "waiting"}
         }),
       else: context
+  end
+
+  # The fake's turn waits on its subagent until the test opens the gate "subagent-done".
+  step "{string} has a running turn on {string} with a subagent it started in the foreground",
+       %{args: [thread, "claudeAgent" = provider]} = context do
+    context = provider_turn(context, thread, provider, "run a foreground survey")
+    await_subagents(context, 1)
+    context
+  end
+
+  step "{string} has a running turn on {string} with subagents running",
+       %{args: [thread, "codex" = provider]} = context do
+    # The turn waits on its subagents, so a steer does not end it.
+    File.write!(Path.join(context.mc.home, "keep-turn"), "")
+    context = provider_turn(context, thread, provider)
+
+    for child <- @codex_children do
+      codex_child_call(context, child, "item/started", "inProgress", %{})
+      codex_child_says(context, child, "Reading")
+    end
+
+    await_subagents(context, length(@codex_children))
+    context
   end
 
   step ~r/^"(?<thread>[^"]+)" has a running turn on "(?<provider>[^"]+)" and (?:a queued message|queued messages) (?<texts>".+")$/,
@@ -180,6 +206,21 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
     Map.put(context, :sent, text)
   end
 
+  step "the user sends {string} to {string} as a steer with a different reasoning effort",
+       %{args: [text, thread]} = context do
+    selection = Map.put(selection("codex"), "options", @other_effort)
+    refute World.thread(context, thread)["modelSelection"]["options"] == @other_effort
+
+    context =
+      World.dispatch_message(context, thread, text, %{
+        "deliveryIntent" => "steer",
+        "modelSelection" => selection
+      })
+
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    Map.put(context, :sent, text)
+  end
+
   # As another thread's agent sends it, with the hal-c2 tool.
   step ~r/^an agent sends "(?<text>[^"]+)" to "(?<thread>[^"]+)" (?<how>with automatic delivery|to restart the active turn)$/,
        %{args: [text, thread, how]} = context do
@@ -215,6 +256,84 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
     # No run of its own: the active run is still the thread's only one.
     assert [%{"id" => id}] = World.entities(context, context.thread, "run")
     assert id == context.running
+    context
+  end
+
+  # Claude cut nothing but its own answer short: the turn ends on the steer's, and the
+  # subagent it no longer waits on is still at work.
+  step "the subagent moves to the background and keeps running", context do
+    World.await_state(
+      context,
+      context.thread,
+      &(&1.entities["run"][context.running]["status"] == "completed")
+    )
+
+    assert [%{"status" => "running", "completedAt" => nil}] =
+             World.entities(context, context.thread, "subagent")
+
+    joined(context, context.sent)
+    # What "... joins the running turn" (the timeline's step) checks the message against.
+    Map.put(context, :working_run, context.running)
+  end
+
+  step "the subagent's result wakes {string} when it finishes", %{args: [thread]} = context do
+    World.open_gate(context, "subagent-done")
+
+    state =
+      World.await_state(context, thread, fn state ->
+        match?([_, %{"status" => "completed"}], StreamState.list(state, "run"))
+      end)
+
+    assert [%{"status" => "completed", "result" => "The survey is done"}] =
+             StreamState.list(state, "subagent")
+
+    [wake] = StreamState.list(state, "run") |> Enum.reject(&(&1["id"] == context.running))
+    assert answers(context, wake["id"]) == ["The survey finished"]
+    context
+  end
+
+  step "{string} joins the running turn instead of restarting it", %{args: [text]} = context do
+    joined(context, text)
+    assert run(context, context.running)["status"] == "running"
+    assert [steer] = World.codex_requests(context, "turn/steer")
+    assert steered?(steer, text)
+    assert [_the_first] = start_inputs(context)
+    assert "turn/interrupt" not in World.codex_methods(context)
+    context
+  end
+
+  step "the subagents keep running", context do
+    for child <- @codex_children, do: codex_child_says(context, child, " on")
+
+    for %{"childThreadId" => child} <- await_subagents(context, length(@codex_children)) do
+      assert World.await_stream(child, fn state ->
+               Enum.any?(StreamState.list(state, "message"), &(&1["text"] == "Reading on"))
+             end)
+    end
+
+    await_subagents(context, length(@codex_children))
+
+    context
+  end
+
+  step "the new selection is used from the next turn", context do
+    assert World.thread(context, context.thread)["modelSelection"]["options"] == @other_effort
+
+    for child <- @codex_children,
+        do: codex_child_call(context, child, "item/completed", "completed", "completed")
+
+    World.complete_codex_turn(context, context.thread)
+    World.await_latest_run(context, context.thread, "completed")
+    context = World.dispatch_message(context, context.thread, "Next")
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+
+    World.await_state(context, context.thread, fn state ->
+      match?([_, %{"status" => "completed"}], StreamState.list(state, "run"))
+    end)
+
+    assert [first, next] = World.codex_requests(context, "turn/start")
+    refute first["effort"] == "high"
+    assert next["effort"] == "high"
     context
   end
 
@@ -2509,6 +2628,62 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
       })
 
     World.running_turn(context, thread, text)
+  end
+
+  # `text` is a steer of the running turn, which stays the thread's only one.
+  defp joined(context, text) do
+    assert %{"runId" => run_id} = user_item(context, text, "steer")
+    assert run_id == context.running
+    assert message(context, text)["runId"] == run_id
+    assert [%{"id" => ^run_id}] = World.entities(context, context.thread, "run")
+  end
+
+  # What the agent said in `run_id`, in order.
+  defp answers(context, run_id) do
+    for %{"type" => "assistant_message", "runId" => ^run_id} = item <-
+          World.entities(context, context.thread, "turn-item") |> Enum.sort_by(& &1["ordinal"]),
+        do: item["text"]
+  end
+
+  defp await_subagents(context, count) do
+    state =
+      World.await_state(context, context.thread, fn state ->
+        subagents = StreamState.list(state, "subagent")
+        length(subagents) == count and Enum.all?(subagents, &(&1["status"] == "running"))
+      end)
+
+    StreamState.list(state, "subagent")
+  end
+
+  # Codex's spawnAgent call of the running turn, for the subagent whose thread is `child`.
+  defp codex_child_call(context, child, method, status, agent) do
+    {_pid, runtime} = World.codex_runtime(context, context.thread)
+
+    World.codex_notify(context, context.thread, method, %{
+      "threadId" => runtime.native_thread_id,
+      "turnId" => runtime.turn.native_turn_id,
+      "item" => %{
+        "type" => "collabAgentToolCall",
+        "id" => "call-#{child}",
+        "tool" => "spawnAgent",
+        "prompt" => "Read #{child}",
+        "senderThreadId" => runtime.native_thread_id,
+        "receiverThreadIds" => [child],
+        "status" => status,
+        "agentsStates" => if(is_binary(agent), do: %{child => %{"status" => agent}}, else: agent)
+      }
+    })
+  end
+
+  defp codex_child_says(context, child, text) do
+    ids = %{"threadId" => child, "turnId" => "turn-#{child}"}
+    item = %{"type" => "agentMessage", "id" => "says-#{child}", "text" => ""}
+
+    if text == "Reading",
+      do: World.codex_notify(context, context.thread, "item/started", Map.put(ids, "item", item))
+
+    delta = Map.merge(ids, %{"itemId" => "says-#{child}", "delta" => text})
+    World.codex_notify(context, context.thread, "item/agentMessage/delta", delta)
   end
 
   # Queued runs arranged before a restart: the active run is only a record (the

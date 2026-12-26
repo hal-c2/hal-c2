@@ -32,6 +32,10 @@ defmodule HalC2.ClaudeSubagentPropTest do
   #29801). The commands a subagent leaves open when it finishes before any Stop are
   not promised here (the backlog's "workflow member's tool call left open").
 
+  A steer first asks Claude to move each subagent the turn waits on to the background, and
+  no other. One it moved runs on, its launch call answered, until its task's notification
+  ends it; one it did not stays the turn's, as if never asked (Upstream #19210).
+
   The turn runs on the fake CLI in `test/support/fake_claude.py`, which leaves a turn
   saying "wait" open; the test then sends the runtime Claude's messages itself.
   """
@@ -53,11 +57,14 @@ defmodule HalC2.ClaudeSubagentPropTest do
     # The fake never answers an interrupt and the runtime never settles one itself:
     # the model plays the turn's end (end_turn/0).
     System.put_env("FAKE_CLAUDE_HOLD_INTERRUPT", "1")
+    # Nor does a steer end the turn: the model plays what follows it.
+    System.put_env("FAKE_CLAUDE_STEER_OPEN", "1")
     timeout = Application.get_env(:hal_c2, :claude_interrupt_timeout_ms)
     Application.put_env(:hal_c2, :claude_interrupt_timeout_ms, 3_600_000)
 
     on_exit(fn ->
-      System.delete_env("FAKE_CLAUDE_HOLD_INTERRUPT")
+      for name <- ~w(HOLD_INTERRUPT STEER_OPEN BACKGROUND_LOG),
+          do: System.delete_env("FAKE_CLAUDE_" <> name)
 
       if timeout,
         do: Application.put_env(:hal_c2, :claude_interrupt_timeout_ms, timeout),
@@ -125,6 +132,8 @@ defmodule HalC2.ClaudeSubagentPropTest do
     File.mkdir_p!(work)
     {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
     Application.put_env(:hal_c2, :claude_command, ["python3", "-u", @fake_claude])
+    # The subagents a steer asked Claude to move (`steer/2`).
+    System.put_env("FAKE_CLAUDE_BACKGROUND_LOG", Path.join(home, "asked"))
 
     HalC2.Prop.start_services([
       {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
@@ -206,8 +215,8 @@ defmodule HalC2.ClaudeSubagentPropTest do
   #   streaming, or nil; commands: how many commands the parent ran;
   # agents: name -> %{done: whether its tool result came, said: its texts in order,
   #   run_said: those since it last started or resumed, commands: how many it ran,
-  #   resumed: whether Claude resumed it after it completed, so its task's notification,
-  #   not its call's result, ends it};
+  #   background: whether Claude resumed it after it completed, or a steer moved it to the
+  #   background, so its task's notification, not its call's result, ends it};
   #   calls: the id of each tool call left waiting -> the
   #   agent that made it, :parent, or :ended once that agent ended; sends: how many SendMessage calls the parent's
   #   turn shows; n: a counter for unique ids; stopped: whether the user pressed Stop;
@@ -237,8 +246,8 @@ defmodule HalC2.ClaudeSubagentPropTest do
 
   def command(%{agents: agents, calls: calls, n: n, open: open} = state) do
     running = for {a, %{done: false}} <- agents, do: a
-    launched = for {a, %{done: false, resumed: false}} <- agents, do: a
-    resumed = for {a, %{done: false, resumed: true}} <- agents, do: a
+    launched = for {a, %{done: false, background: false}} <- agents, do: a
+    background = for {a, %{done: false, background: true}} <- agents, do: a
     waiting = for {id, %{agent: a, status: "running"}} <- state.opens, do: {id, a}
     done = for {a, %{done: true}} <- agents, do: a
     completed = for {a, %{status: "completed"}} <- agents, do: a
@@ -260,7 +269,10 @@ defmodule HalC2.ClaudeSubagentPropTest do
     |> Kernel.++(
       if state.stopped,
         do: [{1, {:call, __MODULE__, :end_turn, []}}],
-        else: [{1, {:call, __MODULE__, :stop, []}}]
+        else: [
+          {1, {:call, __MODULE__, :stop, []}},
+          {2, {:call, __MODULE__, :steer, [n, oneof([[], Enum.take(launched, 1), launched])]}}
+        ]
     )
     |> Kernel.++(
       if waiting == [],
@@ -311,9 +323,9 @@ defmodule HalC2.ClaudeSubagentPropTest do
             )
     )
     |> Kernel.++(
-      if resumed == [],
+      if background == [],
         do: [],
-        else: [{2, {:call, __MODULE__, :notify_done, [oneof(resumed)]}}]
+        else: [{2, {:call, __MODULE__, :notify_done, [oneof(background)]}}]
     )
     |> Kernel.++(
       if done == [],
@@ -337,7 +349,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
         %{stopped: stopped, open: open, agents: agents},
         {:call, _, :agent_cut, [a, _]}
       ),
-      do: stopped and open == nil and match?(%{done: false, resumed: false}, agents[a])
+      do: stopped and open == nil and match?(%{done: false, background: false}, agents[a])
 
   def precondition(%{opens: opens, agents: agents}, {:call, _, :open_ends, [id, a, _]}),
     do: match?(%{agent: ^a, status: "running"}, opens[id]) and match?(%{done: false}, agents[a])
@@ -348,11 +360,11 @@ defmodule HalC2.ClaudeSubagentPropTest do
 
   def precondition(%{agents: agents}, {:call, _, :finish_agent, [a, repeat]}),
     do:
-      match?(%{done: false, resumed: false}, agents[a]) and
+      match?(%{done: false, background: false}, agents[a]) and
         repeat in [nil | Enum.take(agents[a].run_said, -1)]
 
   def precondition(%{agents: agents}, {:call, _, :notify_done, [a]}),
-    do: match?(%{done: false, resumed: true}, agents[a])
+    do: match?(%{done: false, background: true}, agents[a])
 
   def precondition(%{agents: agents}, {:call, _, :resume_done, [a]}),
     do: match?(%{status: "completed"}, agents[a])
@@ -363,6 +375,11 @@ defmodule HalC2.ClaudeSubagentPropTest do
 
   def precondition(%{agents: agents}, {:call, _, :agent_says, [a, _, _]}),
     do: is_map_key(agents, a)
+
+  def precondition(%{stopped: stopped, agents: agents}, {:call, _, :steer, [_, moved]}),
+    do:
+      not stopped and
+        Enum.all?(moved, &match?(%{done: false, background: false}, agents[&1]))
 
   def precondition(%{open: open}, {:call, _, :parent_closes, [text, _settled]}),
     do: open != nil and open == text
@@ -414,7 +431,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
         run_said: [],
         commands: 0,
         status: "running",
-        resumed: false
+        background: false
       })
 
   # The same subagent runs again, its thread kept, with nothing said since.
@@ -422,7 +439,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
     do:
       update_in(
         state.agents[a],
-        &%{&1 | done: false, run_said: [], status: "running", resumed: true}
+        &%{&1 | done: false, run_said: [], status: "running", background: true}
       )
 
   # Its summary is its answer only when it said nothing since it resumed.
@@ -471,6 +488,9 @@ defmodule HalC2.ClaudeSubagentPropTest do
 
     put_in(state.opens[id].status, status)
   end
+
+  defp step(state, {_, _, _, [_, moved]}, :steer),
+    do: Enum.reduce(moved, state, &put_in(&2.agents[&1].background, true))
 
   defp step(state, _call, :stop), do: %{state | stopped: true}
 
@@ -525,6 +545,9 @@ defmodule HalC2.ClaudeSubagentPropTest do
 
   def postcondition(_state, {:call, _, :resume_done, [_a]}, seen),
     do: seen == %{subagents: 1, same_thread: true, status: "running"}
+
+  def postcondition(%{agents: agents}, {:call, _, :steer, _}, asked),
+    do: asked == for({a, %{done: false, background: false}} <- agents, do: "agent-#{a}")
 
   def postcondition(state, {:call, _, :check, []}, seen),
     do: known(seen, state) == expected(state)
@@ -768,6 +791,24 @@ defmodule HalC2.ClaudeSubagentPropTest do
     {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
     sync()
     :ok
+  end
+
+  # The user steers, and Claude moves the subagents `moved` to the background: their calls
+  # return as a background launch's does. Returns the calls it was asked to move.
+  def steer(n, moved) do
+    asked = System.fetch_env!("FAKE_CLAUDE_BACKGROUND_LOG")
+    File.write!(asked, "")
+    File.write!(asked <> ".moves", Enum.map_join(moved, " ", &"agent-#{&1}"))
+
+    [%{"id" => run}] = StreamState.list(current(@tid), "run")
+    :ok = HalC2.Claude.ThreadRuntime.steer(@tid, run, %{text: "T#{n}", attachments: []})
+
+    for a <- moved do
+      launched = %{"type" => "tool_result", "tool_use_id" => "agent-#{a}"}
+      says([user([Map.put(launched, "content", "Async agent launched successfully.")])])
+    end
+
+    asked |> File.read!() |> String.split() |> Enum.sort()
   end
 
   # The subagent's own call errs after the Stop, marked as the Stop's or not.
