@@ -16,6 +16,9 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
     "opencode" => "fake/one",
     "grok" => "fake/one"
   }
+  @other_effort [%{"id" => "reasoningEffort", "value" => "high"}]
+  # The threads Codex runs its subagents in ("with subagents running").
+  @codex_children ~w(native-child-a native-child-b)
   @started ~w(starting running waiting completed failed interrupted)
 
   # --- active turns --------------------------------------------------------------------
@@ -30,6 +33,29 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
           "s" => %{"status" => "waiting"}
         }),
       else: context
+  end
+
+  # The fake's turn waits on its subagent until the test opens the gate "subagent-done".
+  step "{string} has a running turn on {string} with a subagent it started in the foreground",
+       %{args: [thread, "claudeAgent" = provider]} = context do
+    context = provider_turn(context, thread, provider, "run a foreground survey")
+    await_subagents(context, 1)
+    context
+  end
+
+  step "{string} has a running turn on {string} with subagents running",
+       %{args: [thread, "codex" = provider]} = context do
+    # The turn waits on its subagents, so a steer does not end it.
+    File.write!(Path.join(context.mc.home, "keep-turn"), "")
+    context = provider_turn(context, thread, provider)
+
+    for child <- @codex_children do
+      codex_child_call(context, child, "item/started", "inProgress", %{})
+      codex_child_says(context, child, "Reading")
+    end
+
+    await_subagents(context, length(@codex_children))
+    context
   end
 
   step ~r/^"(?<thread>[^"]+)" has a running turn on "(?<provider>[^"]+)" and (?:a queued message|queued messages) (?<texts>".+")$/,
@@ -71,6 +97,50 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
       "modelSelection" => selection(provider)
     })
     |> Map.put(:running, "run-1")
+  end
+
+  # Codex works toward a goal in turns of its own, all in one run. The first has ended,
+  # and Codex starts no other until the scenario opens its gate (fake_codex_goals.py).
+  step "{string} has an active run whose provider turn has finished and whose next turn has not started",
+       %{args: [thread]} = context do
+    World.put_env("FAKE_CODEX_GOAL_GATED", "1")
+    World.put_app_env(:codex_goal_grace_ms, 3_600_000)
+    context = World.running_turn(context, thread, "/goal finish the docs")
+    World.open_gate(context, "goal-first-turn")
+
+    World.await_state(context, thread, fn state ->
+      match?([%{"status" => "completed"}], StreamState.list(state, "provider-turn"))
+    end)
+
+    # Behind the runtime's handling of the turn's end: the run waits for Codex's next one.
+    assert {_pid, %{goal_hold: hold}} = World.codex_runtime(context, thread)
+    assert hold != nil
+    assert run(context, context.running)["status"] == "running"
+    context
+  end
+
+  step "the message is not rejected", context do
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    run = run_for(context, context.sent)
+    refute run["queueHeld"]
+    assert run(context, context.running)["status"] == "running"
+
+    # It is sent once, in a turn of its own, when the goal's run ends: after Codex's next
+    # turn, as it starts no other in time.
+    World.put_app_env(:codex_goal_grace_ms, 1)
+    for gate <- ~w(goal-turn-1 goal-turn-1-done), do: World.open_gate(context, gate)
+
+    World.await_state(
+      context,
+      context.thread,
+      &(&1.entities["run"][run["id"]]["status"] in @started)
+    )
+
+    assert run(context, context.running)["status"] == "completed"
+    assert "turn/steer" not in World.codex_methods(context)
+    World.await_latest_run(context, context.thread, "completed")
+    assert [_once] = Enum.filter(start_inputs(context), &steered?(%{"input" => &1}, context.sent))
+    context
   end
 
   step "{string} has a run for {string} that is running", %{args: [thread, text]} = context do
@@ -136,6 +206,39 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
     Map.put(context, :sent, text)
   end
 
+  step "the user sends {string} to {string} as a steer with a different reasoning effort",
+       %{args: [text, thread]} = context do
+    selection = Map.put(selection("codex"), "options", @other_effort)
+    refute World.thread(context, thread)["modelSelection"]["options"] == @other_effort
+
+    context =
+      World.dispatch_message(context, thread, text, %{
+        "deliveryIntent" => "steer",
+        "modelSelection" => selection
+      })
+
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    Map.put(context, :sent, text)
+  end
+
+  # As another thread's agent sends it, with the hal-c2 tool.
+  step ~r/^an agent sends "(?<text>[^"]+)" to "(?<thread>[^"]+)" (?<how>with automatic delivery|to restart the active turn)$/,
+       %{args: [text, thread, how]} = context do
+    project = World.thread(context, thread)["projectId"]
+    context = World.create_thread(context, "caller", nil, %{"projectId" => project})
+    context = World.numbered_run(context, "caller", 1, "running")
+
+    result =
+      World.mcp_tool(context, "caller", "hal_c2_thread_send", %{
+        "threadId" => World.thread_id(context, thread),
+        "message" => text,
+        "mode" => if(how == "with automatic delivery", do: "auto", else: "restart")
+      })
+
+    assert {:ok, %{"messageId" => _}} = result
+    Map.merge(context, %{thread: thread, sent: text, mcp_result: result})
+  end
+
   step "{string} runs on {string}", %{args: [text, provider]} = context do
     assert %{"providerInstanceId" => ^provider} = run_for(context, text)
     context
@@ -153,6 +256,84 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
     # No run of its own: the active run is still the thread's only one.
     assert [%{"id" => id}] = World.entities(context, context.thread, "run")
     assert id == context.running
+    context
+  end
+
+  # Claude cut nothing but its own answer short: the turn ends on the steer's, and the
+  # subagent it no longer waits on is still at work.
+  step "the subagent moves to the background and keeps running", context do
+    World.await_state(
+      context,
+      context.thread,
+      &(&1.entities["run"][context.running]["status"] == "completed")
+    )
+
+    assert [%{"status" => "running", "completedAt" => nil}] =
+             World.entities(context, context.thread, "subagent")
+
+    joined(context, context.sent)
+    # What "... joins the running turn" (the timeline's step) checks the message against.
+    Map.put(context, :working_run, context.running)
+  end
+
+  step "the subagent's result wakes {string} when it finishes", %{args: [thread]} = context do
+    World.open_gate(context, "subagent-done")
+
+    state =
+      World.await_state(context, thread, fn state ->
+        match?([_, %{"status" => "completed"}], StreamState.list(state, "run"))
+      end)
+
+    assert [%{"status" => "completed", "result" => "The survey is done"}] =
+             StreamState.list(state, "subagent")
+
+    [wake] = StreamState.list(state, "run") |> Enum.reject(&(&1["id"] == context.running))
+    assert answers(context, wake["id"]) == ["The survey finished"]
+    context
+  end
+
+  step "{string} joins the running turn instead of restarting it", %{args: [text]} = context do
+    joined(context, text)
+    assert run(context, context.running)["status"] == "running"
+    assert [steer] = World.codex_requests(context, "turn/steer")
+    assert steered?(steer, text)
+    assert [_the_first] = start_inputs(context)
+    assert "turn/interrupt" not in World.codex_methods(context)
+    context
+  end
+
+  step "the subagents keep running", context do
+    for child <- @codex_children, do: codex_child_says(context, child, " on")
+
+    for %{"childThreadId" => child} <- await_subagents(context, length(@codex_children)) do
+      assert World.await_stream(child, fn state ->
+               Enum.any?(StreamState.list(state, "message"), &(&1["text"] == "Reading on"))
+             end)
+    end
+
+    await_subagents(context, length(@codex_children))
+
+    context
+  end
+
+  step "the new selection is used from the next turn", context do
+    assert World.thread(context, context.thread)["modelSelection"]["options"] == @other_effort
+
+    for child <- @codex_children,
+        do: codex_child_call(context, child, "item/completed", "completed", "completed")
+
+    World.complete_codex_turn(context, context.thread)
+    World.await_latest_run(context, context.thread, "completed")
+    context = World.dispatch_message(context, context.thread, "Next")
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+
+    World.await_state(context, context.thread, fn state ->
+      match?([_, %{"status" => "completed"}], StreamState.list(state, "run"))
+    end)
+
+    assert [first, next] = World.codex_requests(context, "turn/start")
+    refute first["effort"] == "high"
+    assert next["effort"] == "high"
     context
   end
 
@@ -538,6 +719,52 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
   # As the Codex app-server reports it: the error naming the limit, then the failed turn.
   step "the provider stops {string} because its usage limit was reached",
        %{args: [thread]} = context do
+    reach_limit(context, thread)
+  end
+
+  step "{string} has messages for Codex queued, held because Codex reached its usage limit",
+       %{args: [thread]} = context do
+    context =
+      context
+      |> provider_turn(thread, "codex")
+      |> World.queue_message(thread, "one")
+      |> World.queue_message(thread, "two")
+      |> reach_limit(thread)
+      |> World.log_claude_prompts()
+
+    assert Enum.all?(context.queued, &(run(context, &1)["queueHeld"] == true))
+    context
+  end
+
+  step "the user finishes a turn on {string} with Claude", %{args: [thread]} = context do
+    context =
+      sent_and_ended(context, thread, "say hi", %{"modelSelection" => selection("claudeAgent")})
+
+    assert %{"status" => "completed", "providerInstanceId" => "claudeAgent"} =
+             run_for(context, "say hi")
+
+    context
+  end
+
+  step "the Codex messages stay queued and held", context do
+    assert Enum.map(queued(context), & &1["id"]) == context.queued
+
+    for {id, text} <- Enum.zip(context.queued, ["one", "two"]) do
+      assert %{"queueHeld" => true, "startedAt" => nil} = run(context, id)
+      assert message(context, text)["runId"] == id
+    end
+
+    assert [_limited] = World.codex_requests(context, "turn/start")
+    assert [prompt] = World.claude_prompts(context)
+    assert prompt =~ "say hi"
+    refute prompt =~ ~r/\b(one|two)\b/
+
+    # The way out: resuming the queue sends them, in order.
+    context = queue_command(context, "queue.resume", %{})
+    assert_started_in_order(context, context.queued)
+  end
+
+  defp reach_limit(context, thread) do
     {_pid, state} = World.codex_runtime(context, thread)
     turn = %{"threadId" => state.native_thread_id, "turnId" => state.turn.native_turn_id}
     error = %{"message" => "You've hit your usage limit."}
@@ -699,6 +926,48 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
     assert message["attachments"] == []
     assert [%{"kind" => "mention", "path" => "README.md"}] = message["context"]["records"]
     assert run(context, List.last(context.queued))["status"] == "queued"
+    context
+  end
+
+  step "{string} has a queued message with the image {string}",
+       %{args: [thread, name]} = context do
+    context =
+      context
+      |> World.running_turn(thread)
+      |> World.dispatch_message(thread, "Look at these", %{
+        "dispatchMode" => %{"type" => "queue_after_active"},
+        "attachments" => [upload(name, "one!")]
+      })
+
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    context = Map.put(context, :queued, [run_for(context, "Look at these")["id"]])
+    assert [%{"name" => ^name} = image] = queued_message(context)["attachments"]
+    assert HalC2.Attachments.read(image) == {:ok, "one!"}
+    Map.put(context, :image, image)
+  end
+
+  # As a client's edit does: the images the message keeps, and the new upload.
+  step "the user edits the queued message adding the image {string}",
+       %{args: [name]} = context do
+    queue_command(context, "queued-run.edit", %{
+      "runId" => List.last(context.queued),
+      "text" => "Look at these",
+      "attachments" => [context.image, upload(name, "two!")]
+    })
+  end
+
+  step "the queued message carries both images", context do
+    assert [first, second] = queued_message(context)["attachments"]
+    assert first == context.image
+    assert second["name"] == "after.png" and second["id"] != first["id"]
+    assert HalC2.Attachments.read(second) == {:ok, "two!"}
+    assert run(context, List.last(context.queued))["status"] == "queued"
+    context
+  end
+
+  step "{string} still reads as it did", %{args: [name]} = context do
+    image = Enum.find(queued_message(context)["attachments"], &(&1["name"] == name))
+    assert HalC2.Attachments.read(image) == {:ok, "one!"}
     context
   end
 
@@ -914,12 +1183,45 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
 
   step "{string} is queued after {string} without steering the stopping turn",
        %{args: [later, earlier]} = context do
-    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
-    assert %{"status" => "queued", "queuePosition" => 2} = later_run = run_for(context, later)
     assert %{"status" => "queued", "queuePosition" => 1} = earlier_run = run_for(context, earlier)
-    # The user sending resumed the queue Stop held.
-    assert later_run["queueHeld"] != true and earlier_run["queueHeld"] != true
+    assert %{"status" => "queued"} = later_run = run_for(context, later)
+    # Last in the queue, whatever else waits there.
+    assert later_run["queuePosition"] == length(queued(context))
+    assert later_run["queuePosition"] > 1
+
+    case context do
+      %{mcp_result: {:ok, result}} ->
+        # The agent is told where its message went.
+        assert %{"delivery" => "queue_after_active", "runId" => run_id} = result
+        assert run_id == later_run["id"]
+
+      %{reply: reply} ->
+        assert {:ok, _} = reply, "message.dispatch failed: #{inspect(reply)}"
+        # The user sending resumed the queue Stop held.
+        assert later_run["queueHeld"] != true and earlier_run["queueHeld"] != true
+    end
+
     refute "turn/steer" in World.codex_methods(context)
+    context
+  end
+
+  # Only the user lets go of what their Stop held: all of it waits on once the turn has ended.
+  step "the queue stays held as the user's Stop left it", context do
+    waiting = queued(context)
+    assert run_for(context, "Next")["id"] == hd(waiting)["id"]
+    assert run_for(context, context.sent)["id"] == List.last(waiting)["id"]
+    assert Enum.all?(waiting, &(&1["queueHeld"] == true))
+    {_pid, state} = World.codex_runtime(context, context.thread)
+
+    World.codex_notify(context, context.thread, "turn/completed", %{
+      "turn" => %{"id" => state.turn.native_turn_id, "status" => "interrupted"}
+    })
+
+    await_ended(context)
+    :ok = HalC2.Orchestration.start_next(World.thread_id(context, context.thread))
+    assert Enum.map(queued(context), & &1["id"]) == Enum.map(waiting, & &1["id"])
+    assert Enum.all?(queued(context), &(&1["queueHeld"] == true))
+    assert [_stopped] = World.codex_requests(context, "turn/start")
     context
   end
 
@@ -1877,6 +2179,134 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
     context
   end
 
+  # --- a model picked for an earlier queued message -------------------------------------
+
+  step "the user queued a message on {string} and then one without a model",
+       %{args: [model]} = context do
+    pick = %{"instanceId" => "claudeAgent", "model" => model}
+    context = World.log_claude_prompts(context)
+
+    context =
+      World.dispatch_message(context, context.thread, "say first", %{
+        "dispatchMode" => %{"type" => "queue_after_active"},
+        "modelSelection" => pick
+      })
+
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    World.queue_message(context, context.thread, "say second")
+  end
+
+  step "the second message runs", context do
+    step_complete(context)
+    id = run_for(context, "say second")["id"]
+    World.await_state(context, context.thread, &(&1.entities["run"][id]["status"] == "completed"))
+    context
+  end
+
+  step "it runs on {string}", %{args: [model]} = context do
+    assert %{"providerInstanceId" => "claudeAgent", "modelSelection" => %{"model" => ^model}} =
+             run_for(context, "say second")
+
+    assert run_for(context, "say second")["ordinal"] > run_for(context, "say first")["ordinal"]
+    # The message itself went to Claude on that model, and Codex saw only its own turn.
+    assert Enum.any?(World.claude_prompts(context), &(&1 =~ "say second"))
+    assert [["--model", ^model]] = context |> claude_models() |> Enum.uniq()
+    assert [_only] = World.codex_requests(context, "turn/start")
+    context
+  end
+
+  # --- a restart whose turn is over ----------------------------------------------------
+
+  step "the user asked to restart the running turn with a new message", context do
+    context = provider_turn(context, "t1", "codex")
+
+    Map.put(context, :restart, %{
+      "deliveryIntent" => "restart",
+      "dispatchMode" => %{"type" => "restart_active", "targetRunId" => context.running}
+    })
+  end
+
+  step "the turn ends before the restart reaches it", context do
+    step_complete(context)
+    context = await_ended(context)
+    context = World.dispatch_message(context, context.thread, "say instead", context.restart)
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    Map.put(context, :sent, "say instead")
+  end
+
+  step "the message starts a new turn", context do
+    id = run_for(context, context.sent)["id"]
+    assert id != context.running
+    World.await_state(context, context.thread, &(&1.entities["run"][id]["status"] == "completed"))
+    # The turn that was over is left as it ended, and the message was sent once.
+    assert run(context, context.running)["status"] == "completed"
+    refute "turn/interrupt" in World.codex_methods(context)
+    assert [_, input] = start_inputs(context)
+    assert steered?(%{"input" => input}, context.sent)
+    context
+  end
+
+  # --- an agent restarting a Claude turn -----------------------------------------------
+
+  step "{string} runs a Claude turn and has a held queued message {string}",
+       %{args: [thread, text]} = context do
+    context
+    |> World.patch_thread(thread, %{
+      "modelSelection" => selection("claudeAgent"),
+      "providerInstanceId" => "claudeAgent"
+    })
+    |> Map.put(:provider, "claudeAgent")
+    |> World.log_claude_prompts()
+    |> held_queue(thread, [text])
+    |> unattended_turn(thread)
+  end
+
+  step "{string} is first in the queue and not held", %{args: [text]} = context do
+    first_in_queue(context, text)
+    id = run_for(context, text)["id"]
+
+    refute Enum.any?(
+             World.events(context, context.thread),
+             &(&1.kind == "run" and &1.entity == id and
+                 (&1.patch["s"] || &1.patch["m"] || %{})["queueHeld"] == true)
+           )
+
+    context
+  end
+
+  step "the running turn is stopped", context do
+    context = await_ended(context)
+    assert run(context, context.running)["status"] == "interrupted"
+    context
+  end
+
+  step "a run for {string} starts when the stopped turn ends", %{args: [text]} = context do
+    id = run_for(context, text)["id"]
+
+    state =
+      World.await_state(context, context.thread, &(&1.entities["run"][id]["startedAt"] != nil))
+
+    attempt = state.entities["run-attempt"][state.entities["run"][id]["activeAttemptId"]]
+    assert attempt["startedAt"] >= state.entities["run"][context.running]["completedAt"]
+    World.await_state(context, context.thread, &(&1.entities["run"][id]["status"] == "completed"))
+    assert [_once] = Enum.filter(World.claude_prompts(context), &(&1 =~ text))
+    context
+  end
+
+  step "{string} stays held", %{args: [text]} = context do
+    # What a run's end asks for; a held queue does not start.
+    :ok = HalC2.Orchestration.start_next(World.thread_id(context, context.thread))
+    assert %{"status" => "queued", "queueHeld" => true} = run_for(context, text)
+    refute Enum.any?(World.claude_prompts(context), &(&1 =~ text))
+    context
+  end
+
+  step "the send reports that the turn was restarted", context do
+    assert {:ok, %{"delivery" => "restart_active", "runId" => run_id}} = context.mcp_result
+    assert run_id == run_for(context, context.sent)["id"]
+    context
+  end
+
   # --- stopping during a restart -----------------------------------------------------
 
   step "{string} has a running turn on a provider that ignores a request to end its turn",
@@ -2200,6 +2630,62 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
     World.running_turn(context, thread, text)
   end
 
+  # `text` is a steer of the running turn, which stays the thread's only one.
+  defp joined(context, text) do
+    assert %{"runId" => run_id} = user_item(context, text, "steer")
+    assert run_id == context.running
+    assert message(context, text)["runId"] == run_id
+    assert [%{"id" => ^run_id}] = World.entities(context, context.thread, "run")
+  end
+
+  # What the agent said in `run_id`, in order.
+  defp answers(context, run_id) do
+    for %{"type" => "assistant_message", "runId" => ^run_id} = item <-
+          World.entities(context, context.thread, "turn-item") |> Enum.sort_by(& &1["ordinal"]),
+        do: item["text"]
+  end
+
+  defp await_subagents(context, count) do
+    state =
+      World.await_state(context, context.thread, fn state ->
+        subagents = StreamState.list(state, "subagent")
+        length(subagents) == count and Enum.all?(subagents, &(&1["status"] == "running"))
+      end)
+
+    StreamState.list(state, "subagent")
+  end
+
+  # Codex's spawnAgent call of the running turn, for the subagent whose thread is `child`.
+  defp codex_child_call(context, child, method, status, agent) do
+    {_pid, runtime} = World.codex_runtime(context, context.thread)
+
+    World.codex_notify(context, context.thread, method, %{
+      "threadId" => runtime.native_thread_id,
+      "turnId" => runtime.turn.native_turn_id,
+      "item" => %{
+        "type" => "collabAgentToolCall",
+        "id" => "call-#{child}",
+        "tool" => "spawnAgent",
+        "prompt" => "Read #{child}",
+        "senderThreadId" => runtime.native_thread_id,
+        "receiverThreadIds" => [child],
+        "status" => status,
+        "agentsStates" => if(is_binary(agent), do: %{child => %{"status" => agent}}, else: agent)
+      }
+    })
+  end
+
+  defp codex_child_says(context, child, text) do
+    ids = %{"threadId" => child, "turnId" => "turn-#{child}"}
+    item = %{"type" => "agentMessage", "id" => "says-#{child}", "text" => ""}
+
+    if text == "Reading",
+      do: World.codex_notify(context, context.thread, "item/started", Map.put(ids, "item", item))
+
+    delta = Map.merge(ids, %{"itemId" => "says-#{child}", "delta" => text})
+    World.codex_notify(context, context.thread, "item/agentMessage/delta", delta)
+  end
+
   # Queued runs arranged before a restart: the active run is only a record (the
   # provider process died with the MC), and the restart holds the queue.
   defp held_queue(context, thread, texts) do
@@ -2264,6 +2750,13 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
     )
 
     context
+  end
+
+  # The model each fake Claude was started on.
+  defp claude_models(context) do
+    for args <- World.claude_starts(context),
+        at = Enum.find_index(args, &(&1 == "--model")),
+        do: Enum.slice(args, at, 2)
   end
 
   defp claude_ends_turn(context) do
@@ -2484,7 +2977,7 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
     end
   end
 
-  defp upload(name) do
+  defp upload(name, <<_::binary-size(4)>> = bytes \\ "png!") do
     {:ok, %{"attachmentId" => id, "relativeUrl" => "/api/attachments/upload/" <> token}} =
       HalC2.Attachments.create_upload_url(%{
         "type" => "image",
@@ -2493,7 +2986,7 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
         "sizeBytes" => 4
       })
 
-    :ok = HalC2.Attachments.store(token, "png!")
+    :ok = HalC2.Attachments.store(token, bytes)
     %{"type" => "image", "id" => id, "name" => name, "mimeType" => "image/png", "sizeBytes" => 4}
   end
 

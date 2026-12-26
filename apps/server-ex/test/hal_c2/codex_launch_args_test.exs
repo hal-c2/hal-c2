@@ -302,6 +302,7 @@ defmodule HalC2.CodexLaunchArgsTest do
         System.delete_env("FAKE_CODEX_TRACE")
         Application.delete_env(:hal_c2, :codex_command)
         Provider.record_models("codex", nil)
+        Provider.record_check("codex", nil)
 
         if before,
           do: Application.put_env(:hal_c2, :home, before),

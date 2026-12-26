@@ -471,7 +471,7 @@ defmodule HalC2.Flows.Nodes.Lock do
   def run(inputs, config, ctx) do
     with key when is_binary(key) <- config["key"],
          false <- blank?(key) do
-      case String.trim(Template.render(key, inputs["value"])) do
+      case key(key, inputs["value"]) do
         "" ->
           {:error, "The lock's key came out empty."}
 
@@ -483,6 +483,13 @@ defmodule HalC2.Flows.Nodes.Lock do
       _ -> {:error, no_key()}
     end
   end
+
+  # What it let through and by which key; `HalC2.Flows.Run` takes the key itself again.
+  @impl true
+  def recompute(inputs, config),
+    do: {:ok, %{"value" => inputs["value"], "key" => key(config["key"] || "", inputs["value"])}}
+
+  defp key(template, value), do: String.trim(Template.render(template, value))
 
   defp blank?(key), do: String.trim(key) == ""
 
@@ -861,6 +868,9 @@ defmodule HalC2.Flows.Nodes.Filter do
         if matches?(value, path, wanted), do: {:ok, %{"kept" => value}}, else: {:ok, %{}}
     end
   end
+
+  @impl true
+  def recompute(inputs, config), do: run(inputs, config, %{})
 
   @doc "Whether `item`'s field at `path` is `wanted` or holds it (`wanted` nil: is there at all)."
   def matches?(item, path, wanted), do: at(item, path) |> found?(wanted)

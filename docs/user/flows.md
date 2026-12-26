@@ -94,10 +94,15 @@ comment or webhook body. To keep those out of storage, turn off **Keep trigger v
 flow's menu (in the terminal, on the open flow). The run still passes them on, but its record
 shows them as **Not kept**. A run taken up again after a restart reads a turn's answer from the
 thread once more, if it is still the answer the flow started with; a value it cannot read again
-unchanged fails the node that needs it, saying the flow does not keep its trigger's values. A
-proposal still keeps the text it shows, since that is what gets approved. Only whole trigger
-values are left out: text a node builds from one, such as a **Template** that adds a prefix to a
-turn's answer, is stored like any other output. The Memory plugin's flow ships with keeping off.
+unchanged fails the node that needs it, saying the flow does not keep its trigger's values.
+
+What a node makes from those values is left out too, such as the text of a **Template** that adds
+a prefix to a turn's answer, or an error that quotes it. After a restart, a template's text is
+worked out again. An agent's answer or a posted comment's address is not, since the flow never does
+such a step twice, so a node that still needed it fails. A proposal shows its text while it waits,
+since that is what gets approved, and drops it once decided. What a flow remembers between runs
+with **Write state** is kept, since that is what the node is for. The Memory plugin's flow ships
+with keeping off.
 
 ## In the terminal
 

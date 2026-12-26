@@ -27,6 +27,7 @@ import fake_codex_models  # the model catalog Codex refreshes, and its config/re
 import fake_codex_tools  # a thread's configuration: its commands' environment, and calls of HAL-C2's tools
 import fake_servers  # "start a server: COMMAND" and "listen on port N yourself"
 import fake_death  # dies mid-turn when a step asks it to
+import fake_hal_c2_call  # calls a HAL-C2 tool when the prompt asks for it
 
 # A "will-not-exit" file in the working directory has the process ignore SIGTERM and a
 # closed stdin, as a wedged app-server does: only SIGKILL ends it.
@@ -332,6 +333,8 @@ def say(ctx, text):
 # naming the thread's cwd, then per turn a turn_context with its cwd and the user's
 # message. thread/resume and thread/fork (by threadId, or by the rollout's `path`) read
 # them back, and a rollout written by a newer Codex than FAKE_CODEX_VERSION is refused.
+# As Codex does, the fake holds the open thread's rollout open (`rollout`): one deleted
+# meanwhile stays gone, whatever turns the thread still takes.
 SESSIONS = os.environ.get("CODEX_HOME") if os.environ.get("FAKE_SESSIONS") else None
 VERSION = os.environ.get("FAKE_CODEX_VERSION", "0.130.0")
 rollout = None
@@ -353,29 +356,29 @@ def rollout_read(path):
 
 def rollout_append(record):
     if rollout:
-        with open(rollout, "a") as f:
-            f.write(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), **record}) + "\n")
+        rollout.write(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), **record}) + "\n")
+        rollout.flush()
 
 def rollout_new(tid, cwd, records=(), forked_from=None):
     global rollout
     now = time.gmtime()
     folder = os.path.join(SESSIONS, "sessions", time.strftime("%Y", now), time.strftime("%m", now), time.strftime("%d", now))
     os.makedirs(folder, exist_ok=True)
-    rollout = os.path.join(folder, f"rollout-{time.strftime('%Y-%m-%dT%H-%M-%S', now)}-{tid}.jsonl")
+    rollout = open(os.path.join(folder, f"rollout-{time.strftime('%Y-%m-%dT%H-%M-%S', now)}-{tid}.jsonl"), "a+")
     meta = {"id": tid, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", now), "cwd": cwd, "originator": "fake", "cli_version": VERSION}
     if forked_from:
         meta["forked_from_id"] = forked_from
     rollout_append({"type": "session_meta", "payload": meta})
     for record in records:
         if record.get("type") != "session_meta":
-            with open(rollout, "a") as f:
-                f.write(json.dumps(record) + "\n")
+            rollout.write(json.dumps(record) + "\n")
+    rollout.flush()
 
 def rollout_history():
     if not rollout:
         return []
-    with open(rollout) as f:
-        records = [json.loads(line) for line in f if line.strip()]
+    rollout.seek(0)
+    records = [json.loads(line) for line in rollout if line.strip()]
     if fake_codex_history.IN_PLACE:
         return fake_codex_history.said(records)
     return [r["payload"]["content"][0]["text"] for r in records
@@ -612,7 +615,7 @@ for line in sys.stdin:
             except ValueError as error:
                 send({"id": mid, "error": {"code": -32600, "message": str(error)}})
                 continue
-            thread_id, rollout = params["threadId"], path
+            thread_id, rollout = params["threadId"], open(path, "a+")
         elif INSTANCE and method == "thread/resume":
             if not params["threadId"].startswith(f"{INSTANCE}-"):
                 send({"id": mid, "error": {"code": -32600, "message": f"no rollout found for thread id {params['threadId']}"}})
@@ -622,6 +625,7 @@ for line in sys.stdin:
             # As Codex keeps a thread it forked, a later app-server resumes it by its id.
             thread_id = params["threadId"]
         start_mcp_servers()
+        hal_c2 = ((params.get("config") or {}).get("mcp_servers") or {}).get("hal-c2")
         own_grace_ms = fake_codex_models.startup_grace_ms(params.get("cwd"))
         mcp_grace_ms = (params.get("config") or {}).get("mcp_optional_startup_grace_ms", own_grace_ms)
         # FAKE_CODEX_THREAD_MODEL: the model the opened thread says it runs on.
@@ -782,6 +786,8 @@ for line in sys.stdin:
                 sys.stderr.write("x" * 300_000 + "\n")
                 sys.stderr.flush()
             waiting_ctx = ctx
+            if hal_c2:
+                fake_hal_c2_call.begin(text, hal_c2["url"], hal_c2["http_headers"]["Authorization"])
             finishing = "finishing" in text
             closing = "closing" in text
             continue

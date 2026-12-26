@@ -146,7 +146,8 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
       egress(spec.endpoint) ++
       unset ++
       ["--chdir", Map.get(spec, :dir, spec.workspace)] ++
-      if(spec.endpoint, do: ["/bin/sh", "-c", bridge(spec, socat), "sh" | argv], else: argv)
+      if(spec.endpoint, do: ["/bin/sh", "-c", bridge(spec, socat), "sh"], else: []) ++
+      AgentSandbox.Carried.revealing(argv, env)
   end
 
   # What the sandbox shows of the system: bubblewrap's arguments, and the folders shown.

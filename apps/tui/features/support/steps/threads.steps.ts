@@ -1797,6 +1797,41 @@ step(
   },
 );
 
+step("the last message in {string} was 3 hours ago", async (ctx: World, title: string) => {
+  await ui(ctx);
+  change(ctx, () => {
+    const at = iso(now(ctx) - 3 * 60 * 60_000);
+    Object.assign(threadNamed(ctx, title), {
+      createdAt: iso(now(ctx) - 5 * 60 * 60_000),
+      latestUserMessageAt: at,
+      updatedAt: at,
+    });
+  });
+  await flush(ctx);
+});
+
+// As the MC's row after a pin: the update time moves with it.
+step(
+  "the environment records that {string} was pinned just now",
+  async (ctx: World, title: string) => {
+    change(ctx, () => {
+      const at = iso(now(ctx));
+      Object.assign(threadNamed(ctx, title), { pinnedAt: at, updatedAt: at });
+    });
+    await flush(ctx);
+  },
+);
+
+step("the row for {string} counts its age from that message", async (ctx: World, title: string) => {
+  expect(listedRow(ctx, title)?.thread).toMatchObject({ pinned: true, age: "3h" });
+  const lines = (await snapshot(ctx)).split("\n");
+  expect(
+    rowLineYs(ctx, title)
+      .map((y) => lines[y])
+      .join("\n"),
+  ).toContain("3h");
+});
+
 step("the card for {string} reads:", async (ctx: World, title: string, expected: string) => {
   await settle(ctx);
   const rows = await regionRows(ctx, rowRegion(ctx, title));

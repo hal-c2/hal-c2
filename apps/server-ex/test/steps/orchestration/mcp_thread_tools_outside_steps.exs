@@ -388,6 +388,24 @@ defmodule HalC2.Steps.Orchestration.McpThreadToolsOutside do
     terminal(context, ["start", "Find why the tests are slow"])
   end
 
+  step "the user starts a thread in {string} from the command line with no title and a first line of 78 letters, an emoji and more text",
+       %{args: [project]} = context do
+    line = String.duplicate("a", 78) <> "😀 and more text"
+
+    context
+    |> in_terminal(World.project(context, project).root)
+    |> terminal(["start", line <> "\nThe rest of the message."])
+  end
+
+  step "the thread's title is that line cut to at most 80 characters before the emoji, not through it",
+       context do
+    assert {:ok, [id], 0} = context.terminal
+    title = World.await_row(id, & &1["title"])["title"]
+    assert title == String.duplicate("a", 78) <> "…"
+    assert String.length(title) <= 80
+    context
+  end
+
   step "the command skips the dead server and reports that no server is running", context do
     assert {:error, message} = context.terminal
     assert message =~ "No MC"

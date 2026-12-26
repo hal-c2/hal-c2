@@ -1073,7 +1073,7 @@ Feature: Moving through a thread and following links
     Then the timeline keeps following new text
 
   # Upstream #36364: relative citations resolve in the checkout the agent entered.
-  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared @priority-high
+  @backlog-desktop @backlog-mobile @mc @shared @priority-high
   Scenario: Relative citations resolve in the checkout the agent entered
     Given the agent changed into another checkout and cited a relative file found only there
     When the user follows the citation
