@@ -70,4 +70,38 @@ defmodule HalC2.Acp.MessageKeyTest do
     assert upgraded.v == 25
     assert upgraded.last_ids == nil
   end
+
+  # The v25 states of an MC from before the agent's open MCP connections were kept have no
+  # list of them. They are read as they are, and what this MC writes the older one can read.
+  test "a v25 state without the agent's open connections keeps those it opens from here" do
+    {:ok, state} =
+      ThreadRuntime.code_change(nil, %{v: 25, turn: nil, mcp_bridge: bridge()}, nil)
+
+    assert {:noreply, state} = request(state, "mcp/connect", %{"serverId" => "hal-c2"})
+    assert_receive {:"$gen_cast", {:respond, "mcp/connect", {:ok, %{"connectionId" => id}}}}
+    assert state.v == 25
+    assert state.mcp_connections == [id]
+
+    assert {:noreply, state} = request(state, "mcp/disconnect", %{"connectionId" => id})
+    assert state.mcp_connections == []
+  end
+
+  test "a v25 state without the agent's open connections takes the end of one" do
+    state = %{v: 25, turn: nil, mcp_bridge: bridge()}
+    assert {:noreply, state} = request(state, "mcp/disconnect", %{"connectionId" => "before"})
+    assert state.mcp_connections == []
+  end
+
+  defp bridge do
+    start_supervised!(
+      {HalC2.Mcp.OverAcp,
+       endpoint: "http://mc.invalid/mcp",
+       authorization: "Bearer test",
+       post: fn _endpoint, _headers, _body, _emit -> {:ok, 200, %{}} end,
+       delete: fn _endpoint, _headers -> {:ok, 200} end}
+    )
+  end
+
+  defp request(state, method, params),
+    do: ThreadRuntime.handle_info({:json_rpc, self(), {:request, method, method, params}}, state)
 end

@@ -1630,6 +1630,40 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     background_turn(context, thread)
   end
 
+  step "thread {string} left a Claude workflow running in the background",
+       %{args: [thread]} = context do
+    context |> background_turn(thread, "start a workflow", 1) |> Map.put(:thread, thread)
+  end
+
+  # Its reports so far; the last one comes once the four hours have passed.
+  step "the workflow reports progress at least once every hour", context do
+    Map.put(context, :workflow_reports, true)
+  end
+
+  step "four hours have passed since the turn ended", context do
+    context = context |> backdate(context.thread, 4 * 60) |> backdate_subagents(4 * 60)
+
+    if context[:workflow_reports] do
+      workflow_reports(context, "Reviewed 40 of 60 modules")
+      # That was up to an hour ago.
+      backdate_subagents(context, 59)
+    else
+      context
+    end
+  end
+
+  step "the workflow has reported nothing for four hours", context do
+    workflow_reports(context, "Reviewed 2 of 60 modules")
+    context |> backdate(context.thread, 5 * 60) |> backdate_subagents(4 * 60)
+  end
+
+  step "{string} lists the workflow as background work", %{args: [thread]} = context do
+    assert [%{"taskType" => "subagent", "description" => "Review every module"}] =
+             World.row(context, thread)["runningBackgroundTasks"]
+
+    context
+  end
+
   step "thread {string} had a Claude subagent and a command running in the background when the MC stopped",
        %{args: [thread]} = context do
     context = background_turn(context, thread)
@@ -2679,40 +2713,208 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
   # A Claude child of "parent"'s task, whose only turn ends that way.
   step ~r/^a task delegated to "(?<thread>[^"]+)" ended its turn to wait on (?<work>a monitor|a subagent|a background task)$/,
        %{args: [thread, work]} = context do
-    # The child marks its monitor (`hal_c2_background_wait`) before its turn ends: an
-    # unmarked one does not hold the task (upstream #27468).
-    task = waiting_on(if work == "a monitor", do: :marked_monitor, else: work)
+    context |> delegated_wait(thread, work) |> leave_waiting()
+  end
 
-    input = %{
-      "task" => task,
-      "mode" => "async",
-      "target" => %{"providerInstanceId" => "claudeAgent"}
-    }
+  # --- a yielded command the restart cancelled ----------------------------------------------
 
-    assert {:ok, %{"taskId" => task_id}} =
-             World.mcp_tool(context, "parent", "delegate_task", input, "codex")
+  # Codex runs "npm run dev" on after its turn, and would have told the turn's thread when
+  # it ended: the command is the turn's own, not a subagent's.
+  step "a Codex turn yielded a root background command with completion notification promised and its turn ended",
+       context do
+    context = context |> continue_setting("demo", true) |> idle_turn("t1")
+    context = World.dispatch_message(context, "t1", "Start the dev server in the background")
+    assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+    run = World.await_run(context, "t1", &(&1["ordinal"] == 2 and &1["status"] == "completed"))
+    context = await_background(context)
 
-    state = World.await_state(context, "parent", &HalC2.StreamState.get(&1, "subagent")[task_id])
-    child = HalC2.StreamState.get(state, "subagent")[task_id]["childThreadId"]
-    context = put_in(context, [:threads, thread], child)
+    item = World.state(context, "t1").entities["turn-item"]["turn-item:codex:cmd-bg"]
+    assert %{"status" => "running", "parentItemId" => nil} = item
+    assert item["runId"] == run["id"]
+    Map.put(context, :settled_run, run)
+  end
 
-    if work == "a monitor" do
-      # The mark lands while the child's turn is held, so it is ordered before the
-      # turn's result; the gate file lets the turn end.
-      # The turn is held, so the monitor's `task_started` is the only thing to wait
-      # for: the runtime answers with the task ids it matched once it has seen it.
-      mark_monitor(context, thread, child, "task-mon-1")
+  step "the MC restarts and cancels that orphaned command", context do
+    Process.exit(context.runtime, :kill)
+    assert_receive {:DOWN, _, :process, _, :killed}
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
 
-      gate = Path.join(context.mc.home, "gate")
-      File.mkdir_p!(gate)
-      File.write!(Path.join(gate, "monitor-awaited"), "")
-    end
-
-    World.await_run(context, thread, &(&1["status"] == "completed"))
+    assert %{
+             "status" => "interrupted",
+             "statusDetail" =>
+               "Cancelled because the server restarted before the provider work completed."
+           } = World.state(context, "t1").entities["turn-item"]["turn-item:codex:cmd-bg"]
 
     context
-    |> Map.merge(%{thread: thread, task_id: task_id, task_parent: "parent"})
-    |> leave_waiting()
+  end
+
+  step "the caller thread is woken with the command's cancellation notice", context do
+    :ok = HalC2.Orchestration.Effects.drain(World.thread_id(context, "t1"))
+    assert [%{"text" => text, "runId" => run_id}] = continuations(context, "t1")
+
+    assert text ==
+             "The server stopped, which ended the background command `npm run dev`. " <>
+               "Start it again if you still need it, then continue where you left off."
+
+    # Codex itself was told, once, in a turn of the thread's own.
+    World.await_run(context, "t1", &(&1["id"] == run_id and &1["status"] == "completed"))
+
+    assert [_] =
+             Enum.filter(
+               World.codex_requests(context, "turn/start"),
+               &match?(%{"input" => [%{"text" => ^text} | _]}, &1)
+             )
+
+    context
+  end
+
+  # --- a command of a subagent that ended ---------------------------------------------------
+
+  # Claude runs the subagent's command on after the subagent's turn, and resumes the
+  # subagent when it ends.
+  step "a background Claude subagent of {string} started a background command and ended its turn",
+       %{args: [thread]} = context do
+    context =
+      context |> World.providers() |> World.log_claude_prompts() |> World.named_thread(thread)
+
+    claude = %{"modelSelection" => %{"instanceId" => "claudeAgent", "model" => "sonnet"}}
+
+    context =
+      for {text, n} <- [{"Hi", 1}, {waiting_on("a subagent"), 2}], reduce: context do
+        context ->
+          context = World.dispatch_message(context, thread, text, claude)
+          assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
+          World.await_run(context, thread, &(&1["ordinal"] == n and &1["status"] == "completed"))
+          context
+      end
+
+    command = %{"command" => "npm run dev", "run_in_background" => true}
+    claude_says(context, thread, claude_tool_use("agent-2", "sub-bash", "Bash", command))
+
+    claude_says(context, thread, %{
+      "type" => "system",
+      "subtype" => "task_started",
+      "task_id" => "task-sub-bash",
+      "tool_use_id" => "sub-bash",
+      "task_type" => "local_bash",
+      "description" => "npm run dev"
+    })
+
+    claude_says(
+      context,
+      thread,
+      notification("task-agent-2", "agent-2", "completed", "Waiting for the dev server")
+    )
+
+    World.await_state(context, thread, fn state ->
+      match?([%{"status" => "completed"}], HalC2.StreamState.list(state, "subagent"))
+    end)
+
+    Map.put(context, :thread, thread)
+  end
+
+  step "{string} ended its turn waiting on the subagent", %{args: [thread]} = context do
+    # Only the subagent's command runs on.
+    World.await_row(
+      World.thread_id(context, thread),
+      &match?([%{"description" => "npm run dev"}], &1["runningBackgroundTasks"])
+    )
+
+    Map.put(context, :settled_run, World.latest_run(context, thread))
+  end
+
+  step "the MC restarts and the command could not be kept", context do
+    context = leave_waiting(context)
+    %{context | mc: Mc.restart(context.mc), clients: %{}}
+  end
+
+  step "{string} is continued with a note naming the subagent by its id",
+       %{args: [thread]} = context do
+    :ok = HalC2.Orchestration.Effects.drain(World.thread_id(context, thread))
+    assert [%{"text" => text, "runId" => run_id}] = continuations(context, thread)
+    [subagent] = World.entities(context, thread, "subagent")
+    assert subagent["nativeTaskId"] == "task-agent-2"
+
+    assert text =~
+             ~s(waiting on: the subagent "#{subagent["title"]}" \(id `task-agent-2`\).)
+
+    # The command is the subagent's to start again.
+    refute text =~ "npm run dev"
+
+    # Claude was told, once: the fake holds a turn whose prompt says "wait".
+    # It answers the stop after it read the prompt.
+    World.await_run(context, thread, &(&1["id"] == run_id and &1["status"] == "running"))
+    stop = %{"type" => "run.interrupt", "threadId" => World.thread_id(context, thread)}
+    {{:ok, _}, context} = World.dispatch(context, stop)
+    World.await_run(context, thread, &(&1["id"] == run_id and &1["status"] == "interrupted"))
+    assert [_] = Enum.filter(World.claude_prompts(context), &(&1 =~ text))
+    Map.put(context, :continuation_text, text)
+  end
+
+  step "the note says the work will not report back on its own and should be resumed and awaited",
+       context do
+    assert context.continuation_text =~
+             "None will report back on its own: resume each one you still need, and wait for it again"
+
+    context
+  end
+
+  # --- a delegated child the restart wakes ------------------------------------------------
+
+  # The caller's own turn is over, so nothing but the child's report wakes it again.
+  step "a delegated child thread ended its turn waiting on a background command", context do
+    context =
+      context
+      |> World.running_turn("parent")
+      |> continue_setting("demo", true)
+      |> delegated_wait("child", "a background task")
+
+    World.complete_codex_turn(context, "parent")
+    World.await_latest_run(context, "parent", "completed")
+    assert %{"status" => "running"} = task_of(context)
+    Map.put(context, :settled_run, World.latest_run(context, "child"))
+  end
+
+  step(
+    "the MC restarts while that background work is lost with the stop",
+    context,
+    do: leave_waiting(context)
+  )
+
+  step "recovery finishes on boot", context do
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+    :ok = HalC2.Orchestration.Effects.drain(World.thread_id(context, "child"))
+    context
+  end
+
+  step "the child thread is woken so it can finish and report back to its parent", context do
+    # Woken once, told what the restart ended and not that it finished.
+    assert [%{"text" => text, "runId" => run_id}] = continuations(context, "child")
+
+    assert text ==
+             "The server stopped, which ended the background command `npm run build`. " <>
+               "Start it again if you still need it, then continue where you left off."
+
+    World.await_run(context, "child", &(&1["id"] == run_id and &1["status"] == "completed"))
+    assert World.latest_run(context, "child")["id"] == run_id
+
+    # The task ends as that run did, and the parent, idle until now, hears of it once.
+    parent =
+      World.await_state(context, "parent", fn state ->
+        task_results(state, context) != [] and
+          match?(
+            %{"status" => "completed"},
+            HalC2.Projection.Shell.latest_run(HalC2.StreamState.list(state, "run"))
+          )
+      end)
+
+    assert %{"status" => "completed", "result" => result} =
+             HalC2.StreamState.get(parent, "subagent")[context.task_id]
+
+    :ok = HalC2.Orchestration.Effects.drain(World.thread_id(context, "parent"))
+    assert [%{"text" => told}] = context |> World.state("parent") |> task_results(context)
+    assert told =~ result
+    context
   end
 
   step ~r/^the continuation names (?<work>a monitor|a subagent|a background task) the restart ended$/,
@@ -3604,14 +3806,14 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     Map.put(context, :runtime, pid)
   end
 
-  # Two turns on the fake Claude: "Hi", then one that leaves a subagent (agent-2) and a
-  # command (bash-2) running in the background.
-  defp background_turn(context, thread) do
+  # Two turns on the fake Claude: "Hi", then one that leaves `count` tasks running in the
+  # background: a subagent (agent-2) and a command (bash-2), unless `text` asks for others.
+  defp background_turn(context, thread, text \\ "Work in the background", count \\ 2) do
     context = context |> World.providers() |> World.named_thread(thread)
     claude = %{"modelSelection" => %{"instanceId" => "claudeAgent", "model" => "sonnet"}}
 
     context =
-      for {text, n} <- [{"Hi", 1}, {"Work in the background", 2}], reduce: context do
+      for {text, n} <- [{"Hi", 1}, {text, 2}], reduce: context do
         context ->
           context = World.dispatch_message(context, thread, text, claude)
           assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
@@ -3621,7 +3823,7 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
 
     World.await_row(
       World.thread_id(context, thread),
-      &(length(&1["runningBackgroundTasks"] || []) == 2)
+      &(length(&1["runningBackgroundTasks"] || []) == count)
     )
 
     pid = runtime(context, thread)
@@ -3656,6 +3858,49 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     |> leave_waiting()
     |> Map.merge(%{settled_run: run, work: work})
   end
+
+  # "parent" delegates a task to a Claude child, `thread`, whose only turn ends to wait
+  # on `work`.
+  defp delegated_wait(context, thread, work) do
+    # The child marks its monitor (`hal_c2_background_wait`) before its turn ends: an
+    # unmarked one does not hold the task (upstream #27468).
+    task = waiting_on(if work == "a monitor", do: :marked_monitor, else: work)
+
+    input = %{
+      "task" => task,
+      "mode" => "async",
+      "target" => %{"providerInstanceId" => "claudeAgent"}
+    }
+
+    assert {:ok, %{"taskId" => task_id}} =
+             World.mcp_tool(context, "parent", "delegate_task", input, "codex")
+
+    state = World.await_state(context, "parent", &HalC2.StreamState.get(&1, "subagent")[task_id])
+    child = HalC2.StreamState.get(state, "subagent")[task_id]["childThreadId"]
+    context = put_in(context, [:threads, thread], child)
+
+    if work == "a monitor" do
+      # The mark lands while the child's turn is held, so it is ordered before the
+      # turn's result; the gate file lets the turn end.
+      # The turn is held, so the monitor's `task_started` is the only thing to wait
+      # for: the runtime answers with the task ids it matched once it has seen it.
+      mark_monitor(context, thread, child, "task-mon-1")
+
+      gate = Path.join(context.mc.home, "gate")
+      File.mkdir_p!(gate)
+      File.write!(Path.join(gate, "monitor-awaited"), "")
+    end
+
+    World.await_run(context, thread, &(&1["status"] == "completed"))
+
+    Map.merge(context, %{thread: thread, task_id: task_id, task_parent: "parent"})
+  end
+
+  defp task_of(context),
+    do:
+      HalC2.StreamState.get(World.state(context, context.task_parent), "subagent")[
+        context.task_id
+      ]
 
   # The monitor's launch acknowledgement ("Monitor started (task ...)") is the first
   # thing recorded after its `task_started`, in order: once the monitor's turn item
@@ -3717,6 +3962,33 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
       "output_file" => "/tmp/#{task_id}.output",
       "summary" => summary
     }
+
+  # The workflow of "start a workflow" (`background_turn/4`) reports `summary`.
+  defp workflow_reports(context, summary) do
+    claude_says(context, context.thread, %{
+      "type" => "system",
+      "subtype" => "task_progress",
+      "task_id" => "task-workflow-2",
+      "tool_use_id" => "workflow-2",
+      "description" => "Review every module",
+      "summary" => summary
+    })
+
+    World.await_state(context, context.thread, fn state ->
+      match?([%{"progress" => ^summary}], HalC2.StreamState.list(state, "subagent"))
+    end)
+  end
+
+  # Moves what the thread's subagents last reported `minutes` into the past.
+  defp backdate_subagents(context, minutes) do
+    for %{"id" => id} <- World.entities(context, context.thread, "subagent"),
+        reduce: context do
+      context ->
+        World.put_entity(context, context.thread, "subagent", id, %{
+          "s" => %{"updatedAt" => World.iso_from_now(-minutes * 60_000)}
+        })
+    end
+  end
 
   # Moves every activity timestamp of the thread `minutes` into the past.
   defp backdate(context, thread, minutes) do

@@ -865,7 +865,7 @@ Feature: OpenCode
     And no separate tool entry for it
 
   # Upstream #20882: OpenCode's multi-select and custom-answer flags are kept
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: An OpenCode question keeps how it may be answered
     Given OpenCode asks a question that allows several answers and no typed answer
     When the user answers it
@@ -1527,7 +1527,7 @@ Feature: OpenCode
     Then the turn keeps running until OpenCode reports the command finished
 
   # Upstream #32434: a question OpenCode asked during a turn it started itself was never shown.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: A question OpenCode asks while it woke itself is shown
     Given OpenCode started a turn on its own, without a message from the user
     When it asks the user a question in that turn
@@ -1542,7 +1542,7 @@ Feature: OpenCode
 
   # Upstream 71a1c49b75a209284ea24617e6a4b0cc339390e7: OpenCode's native todowrite results became
   # checklists, through reconnects and clears, leaving failed results as tool calls.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @shared @backlog-desktop @backlog-mobile
   Scenario: OpenCode's to-do list survives a reconnect and can be cleared
     Given OpenCode's to-do list is shown in the thread
     When the MC reconnects to OpenCode

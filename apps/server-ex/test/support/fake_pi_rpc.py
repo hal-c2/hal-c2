@@ -81,6 +81,7 @@
 import json, os, select, sys, threading, time, urllib.request, uuid
 
 import fake_death  # dies mid-turn when a step asks it to
+import fake_hal_c2_call  # calls a HAL-C2 tool when the prompt asks for it
 
 DIR = os.environ["FAKE_DIR"]
 LOG = os.path.join(DIR, "log.jsonl")
@@ -630,6 +631,9 @@ def serve_while(busy):
 
 
 def run_turn(text, wake=None):
+    if os.environ.get("HAL_C2_MCP_URL"):
+        fake_hal_c2_call.begin(text, os.environ["HAL_C2_MCP_URL"],
+                               "Bearer " + os.environ["HAL_C2_MCP_BEARER_TOKEN"])
     aborted[0] = False
     running[0] = True
     cfg = config()

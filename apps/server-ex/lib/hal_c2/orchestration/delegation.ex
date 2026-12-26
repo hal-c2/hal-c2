@@ -184,6 +184,9 @@ defmodule HalC2.Orchestration.Delegation do
   outside any thread (`mix hal_c2.thread send` in a shell) and the follow-up is the
   task of the child's caller, whether or not that has a turn running (upstream #33446).
   One another thread sends is no task: the caller did not ask for it.
+
+  A message the child already has is a send made again: it is the task recorded for it,
+  or none when it joined a turn.
   """
   def follow_up(sender_id, child_id, message_id, text, send) do
     caller_id = sender_id || caller(child_id)
@@ -226,7 +229,8 @@ defmodule HalC2.Orchestration.Delegation do
     mine = Enum.filter(tasks, &(&1["childThreadId"] == child_id))
     task_id = follow_up_id(caller_id, message_id)
 
-    with %{"lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => ^caller_id}} =
+    with {:sent, nil} <- {:sent, StreamState.fetch(child, "message", message_id)},
+         %{"lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => ^caller_id}} =
            thread <- StreamState.get(child, "thread")[child_id],
          [_ | _] <- mine,
          true <- Enum.all?(mine, &(&1["status"] in @terminal)) or :open,
@@ -254,8 +258,11 @@ defmodule HalC2.Orchestration.Delegation do
       if not match?({:error, _}, recorded), do: task_id
     else
       # A retry of the same send (one `clientRequestId`) finds its task again.
-      :open -> if Enum.any?(mine, &(&1["id"] == task_id)), do: task_id
-      _ -> nil
+      retried when retried == :open or is_tuple(retried) ->
+        if Enum.any?(mine, &(&1["id"] == task_id)), do: task_id
+
+      _ ->
+        nil
     end
   end
 
@@ -4301,10 +4308,11 @@ defmodule HalC2.Orchestration.Delegation do
         invalid("#{inspect(branch)} is not a usable branch name.")
 
       is_binary(branch) and
-          (ref?(root, "refs/heads/" <> branch, false) or
-             HalC2.Git.branch_path_taken?(root, branch) or
-             worktree_exists?(root, branch)) ->
+          (ref?(root, "refs/heads/" <> branch, false) or worktree_exists?(root, branch)) ->
         invalid("The branch #{branch} already exists.")
+
+      other = is_binary(branch) && HalC2.Git.branch_in_the_way(root, branch) ->
+        invalid("Git cannot make the branch #{branch} beside the branch #{other}.")
 
       true ->
         strategy = %{

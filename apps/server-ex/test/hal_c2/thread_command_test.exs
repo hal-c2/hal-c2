@@ -45,6 +45,23 @@ defmodule HalC2.ThreadCommandTest do
     assert message =~ "shop" and message =~ "shop worktree"
   end
 
+  # Upstream #29563.
+  test "a thread started without a title is named from its message's first line", %{ctx: ctx} do
+    {:ok, _} = Application.ensure_all_started(:inets)
+    root = World.project(ctx, "shop").root
+
+    title = fn message ->
+      assert {:ok, [id], 0} = HalC2.ThreadCommand.run(["start", message], root)
+      World.await_row(id, & &1["title"])["title"]
+    end
+
+    eighty = String.duplicate("a", 80)
+    assert title.("\n  Fix the parser  \nIt drops commas.") == "Fix the parser"
+    assert title.(eighty) == eighty
+    assert title.(eighty <> "b") == String.duplicate("a", 79) <> "…"
+    assert title.(String.duplicate("a", 78) <> "😀 more") == String.duplicate("a", 78) <> "…"
+  end
+
   test "a launch in the project folder records the branch checked out there", %{ctx: ctx} do
     root = World.project(ctx, "shop").root
     World.git!(root, ["checkout", "-q", "-b", "feature/payments"])
