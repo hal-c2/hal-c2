@@ -894,6 +894,11 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
    * one (#3396, #3415).
    */
   nativeThreadRef: Schema.optional(OrchestrationV2ProviderRef),
+  /**
+   * The provider's thread was given this one's earlier conversation as its own history
+   * right before the turn (Codex): a rollback past the turn leaves that thread.
+   */
+  givenHistory: Schema.optional(Schema.Boolean),
   ordinal: PositiveInt,
   status: Schema.Literals([
     "pending",

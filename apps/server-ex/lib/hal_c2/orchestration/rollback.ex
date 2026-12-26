@@ -448,6 +448,9 @@ defmodule HalC2.Orchestration.Rollback do
              |> Enum.min_by(& &1["ordinal"], fn -> %{} end)
              |> get_in(["nativeTurnRef", "nativeId"]),
            head: get_in(resumed, ["nativeTurnRef", "nativeId"]),
+           # The native thread was given the thread's earlier conversation for a turn it
+           # drops, which its Codex cannot take back: it is left for a new one.
+           leaves: Enum.any?(native.dropped, &(&1["givenHistory"] == true)),
            # The conversation the head is in, for a provider whose thread can go on in a
            # new one (Claude's `/clear`); nil for a turn that did not record it.
            head_thread: head_thread,

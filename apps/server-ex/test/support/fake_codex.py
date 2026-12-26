@@ -15,7 +15,7 @@
 # A steer the turn takes in is recorded first as a userMessage item, as Codex does; while
 # the gate file "queue-steer" exists, one is accepted and left pending, never taken in.
 # FAKE_CODEX_HOLD_REVERT holds thread/revert (see its handler).
-import glob, json, os, re, signal, string, subprocess, sys, threading, time, uuid
+import glob, json, os, re, signal, string, subprocess, sys, threading, time, uuid, stat
 sys.dont_write_bytecode = True  # its own modules leave no __pycache__ in the tree
 import fake_codex_goals as goals  # thread/goal/*: Codex's own goal
 import fake_codex_chatgpt  # the ChatGPT sign-in, while FAKE_CODEX_CHATGPT is set
@@ -156,6 +156,11 @@ refuse_exec_options(sys.argv[1:])
 send_lock = threading.Lock()
 # The turns turn/interrupt stopped, which an "answer from gate" turn no longer answers.
 interrupted_turns = set()
+
+def report_usage(ctx, tokens):
+    usage = {"last": {"totalTokens": tokens, "inputTokens": tokens}, "modelContextWindow": 200000}
+    send({"method": "thread/tokenUsage/updated", "params": {**ctx, "tokenUsage": usage}})
+
 
 def refusal(name):
     """The text of the file the variable `name` names, or None while it is unset or absent."""
@@ -591,10 +596,14 @@ for line in sys.stdin:
         opened = {"model": os.environ["FAKE_CODEX_THREAD_MODEL"]} if os.environ.get("FAKE_CODEX_THREAD_MODEL") else {}
         send({"id": mid, "result": {"thread": {"id": thread_id}, **opened}})
     elif method == "turn/start":
-        # FAKE_CODEX_INPUT_LOG collects every turn's input, one JSON line each.
+        # FAKE_CODEX_INPUT_LOG collects every turn's input, one JSON line each, and the file
+        # beside it ending in ".whole" the same with the conversation given before the turn
+        # as the thread's own history ahead of the text.
+        whole = fake_codex_history.with_given(params["input"])
         if os.environ.get("FAKE_CODEX_INPUT_LOG"):
-            with open(os.environ["FAKE_CODEX_INPUT_LOG"], "a") as f:
-                f.write(json.dumps(params["input"]) + "\n")
+            for end, given in (("", params["input"]), (".whole", whole)):
+                with open(os.environ["FAKE_CODEX_INPUT_LOG"] + end, "a") as f:
+                    f.write(json.dumps(given) + "\n")
         turns += 1
         # FAKE_CODEX_REPEAT_TURN_ID answers every turn/start with the first turn's id, and
         # FAKE_CODEX_PROCESS_TURN_IDS names turns by this process, as a real Codex's never
@@ -642,6 +651,9 @@ for line in sys.stdin:
         send({"id": mid, "result": {"turn": {"id": turn_id, "status": "inProgress"}}})
         ctx = {"threadId": thread_id, "turnId": turn_id}
         send({"method": "turn/started", "params": {**ctx, "turn": {"id": turn_id, "status": "inProgress"}}})
+        # With FAKE_CODEX_REPORT_USAGE set, every turn reports that many tokens in the context.
+        if os.environ.get("FAKE_CODEX_REPORT_USAGE"):
+            report_usage(ctx, int(os.environ["FAKE_CODEX_REPORT_USAGE"]))
         # "overloaded" ends the turn failed as Codex does when its servers are overloaded,
         # and so do the MC's retries of it (turns with no input). A retry of a turn that
         # was not "overloaded" waits as "wait" does; one carrying a steer plays that.
@@ -755,7 +767,8 @@ for line in sys.stdin:
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
             continue
         if "where are we" in text:
-            where = f"on {thread_id} history {'<conversation_history>' in prompt} merged {'<merged_work>' in prompt}"
+            told = next((part["text"] for part in whole if part.get("type") == "text"), "")
+            where = f"on {thread_id} history {'<conversation_history>' in told} merged {'<merged_work>' in told}"
             if SESSIONS:
                 where += " earlier [" + " | ".join(rollout_history()[:-1]) + "]"
             send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-where-{PROCESS_TOKEN}", "text": ""}}})
@@ -784,7 +797,7 @@ for line in sys.stdin:
         # "... report usage N" reports N tokens in the context, as Codex does on the thread.
         reported = re.search(r"report usage (\d+)", text)
         if reported:
-            send({"method": "thread/tokenUsage/updated", "params": {**ctx, "tokenUsage": {"last": {"totalTokens": int(reported.group(1)), "inputTokens": int(reported.group(1))}, "modelContextWindow": 200000}}})
+            report_usage(ctx, int(reported.group(1)))
         # "edit NAME" reports a change to NAME (a fileChange item) before the usual answer.
         if text.startswith("edit "):
             name = text.split()[1]
@@ -1096,6 +1109,13 @@ for line in sys.stdin:
         # The file FAKE_CODEX_REJECT_INJECT_FILE names has the next injection refused, once.
         os.remove(os.environ["FAKE_CODEX_REJECT_INJECT_FILE"])
         send({"id": mid, "error": {"code": -32600, "message": "thread not loaded"}})
+    elif method == "thread/inject_items" and os.path.exists(os.environ.get("FAKE_CODEX_SILENT_INJECT_FILE", "/nonexistent")):
+        # While the file FAKE_CODEX_SILENT_INJECT_FILE names exists, an injection is taken and
+        # never answered. A fifo is told "held" once it is taken.
+        fake_codex_history.answer(mid, method, params, rollout, thread_id)
+        if stat.S_ISFIFO(os.stat(os.environ["FAKE_CODEX_SILENT_INJECT_FILE"]).st_mode):
+            with open(os.environ["FAKE_CODEX_SILENT_INJECT_FILE"], "w") as notify:
+                notify.write("held\n")
     elif method == "thread/revert" and os.environ.get("FAKE_CODEX_NO_REVERT"):
         # FAKE_CODEX_NO_REVERT: an app-server without thread/revert. It cannot
         # deserialize the method into its request type, so it answers -32600
@@ -1208,6 +1228,7 @@ for line in sys.stdin:
         stays = [{"processId": "4275"}] if os.path.exists("terminal-stays") else []
         send({"id": mid, "result": {"data": stays, "nextCursor": None}})
     elif method == "thread/inject_items":
+        fake_codex_history.took(params)
         send({"id": mid, "result": {}})
     elif method == "turn/interrupt" and os.path.exists("interrupt-unanswered"):
         # While the file "interrupt-unanswered" exists, a stop is never answered.

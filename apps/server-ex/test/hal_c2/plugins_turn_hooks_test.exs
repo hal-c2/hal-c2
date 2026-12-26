@@ -111,6 +111,39 @@ defmodule HalC2.PluginsTurnHooksTest do
     %{thread_id: create_thread(work), work: work, dir: dir}
   end
 
+  test "a conversation handed to Codex has the plugins' context and the thread as its history",
+       %{thread_id: thread_id, dir: dir} do
+    grant(%{"shaper" => ["runs:shape"]})
+    feed("shaper", nil, %{"context" => "The shop sells hats."})
+    log = Path.join(dir, "requests.log")
+    [env | rest] = Application.fetch_env!(:hal_c2, :codex_command)
+    Application.put_env(:hal_c2, :codex_command, [env, "FAKE_CODEX_LOG=" <> log | rest])
+
+    {:ok, _} = send_message(thread_id, "m1", "repeat one")
+    await_statuses(thread_id, ["completed"])
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "provider.switch",
+        "threadId" => thread_id,
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"}
+      })
+
+    {:ok, _} = send_message(thread_id, "m2", "and now?")
+    await_statuses(thread_id, ["completed", "completed"])
+
+    asked =
+      for line <- File.stream!(log),
+          %{"method" => method, "params" => params} <- [JSON.decode!(line)],
+          method in ["thread/inject_items", "turn/start"],
+          do: params
+
+    assert [%{"items" => items}, %{"input" => [%{"text" => "and now?"}]}] = asked
+
+    assert ["The shop sells hats.", "<external_conversation><conversation_history>" <> _] =
+             for(%{"role" => "user", "content" => [%{"text" => text}]} <- items, do: text)
+  end
+
   test "a plugin that hears turns gets a turn's start, its tool call by Claude's name, and its end, in order",
        %{thread_id: thread_id} do
     grant(%{"listener" => ["turns:observe"]})
@@ -319,11 +352,18 @@ defmodule HalC2.PluginsTurnHooksTest do
     starts = for %{"in" => %{"method" => "thread/start", "params" => p}} <- log, do: p
     texts = for %{"in" => %{"method" => "turn/start", "params" => p}} <- log, do: JSON.encode!(p)
 
+    given =
+      for %{"in" => %{"method" => "thread/inject_items", "params" => p}} <- log,
+          do: JSON.encode!(p)
+
     assert [_, _] = starts
     assert Enum.all?(starts, &(&1["config"]["features"]["multi_agent"] == false))
     assert [first, second] = texts
     assert first =~ "Keep answers short."
-    assert second =~ ~r/Keep answers short\..*second/s
+    assert second =~ "second"
+    # The new one has it in the history it is given ahead of the message.
+    assert [history] = given
+    assert history =~ "Keep answers short."
   end
 
   test "a plugin that fails while shaping leaves the conversation as it was",

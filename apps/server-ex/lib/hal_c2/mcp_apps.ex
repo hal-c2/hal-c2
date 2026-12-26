@@ -19,7 +19,7 @@ defmodule HalC2.McpApps do
   sent with every later turn; a fork copies it and a rollback of the app's run drops it.
   """
 
-  alias HalC2.{Patch, StreamState}
+  alias HalC2.{Patch, StreamState, TextCut}
 
   @mime "text/html;profile=mcp-app"
   @scheme "ui://"
@@ -302,7 +302,8 @@ defmodule HalC2.McpApps do
       HalC2.Streams.transact(thread_id, :thread, fn state ->
         case thread?(state, thread_id) && StreamState.get(state, "turn-item")[item_id] do
           %{"mcpApp" => %{}} = item ->
-            {Enum.reject([context_change(state, item, cut(text))], &is_nil/1), {:ok, nil}}
+            change = context_change(state, item, TextCut.bytes(text, @max_context))
+            {Enum.reject([change], &is_nil/1), {:ok, nil}}
 
           _ ->
             {[], error(input, "not-an-app")}
@@ -346,17 +347,6 @@ defmodule HalC2.McpApps do
         }
       end)
     end
-  end
-
-  @doc "`text` cut to `bytes` (#{div(@max_context, 1024)} KiB), at a character boundary."
-  def cut(text, bytes \\ @max_context)
-  def cut(text, bytes) when byte_size(text) <= bytes, do: text
-  def cut(text, bytes), do: valid_prefix(binary_part(text, 0, bytes))
-
-  defp valid_prefix(bytes) do
-    if String.valid?(bytes),
-      do: bytes,
-      else: valid_prefix(binary_part(bytes, 0, byte_size(bytes) - 1))
   end
 
   @doc """
