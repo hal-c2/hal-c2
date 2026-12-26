@@ -18,11 +18,7 @@ use crate::{expect, fail};
 fn part(world: &World, row: ObjectId, name: &str) -> Outcome<ObjectId> {
     world
         .find_where(|engine, item| {
-            if engine
-                .to_js_string(&engine.read_by_name(item, "objectName"))
-                .to_string()
-                != name
-            {
+            if engine.to_js_string(&engine.read_by_name(item, "objectName")) != name {
                 return false;
             }
             std::iter::successors(engine.visual_parent(item), |at| engine.visual_parent(*at))
