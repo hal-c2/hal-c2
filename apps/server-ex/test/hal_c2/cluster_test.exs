@@ -691,7 +691,8 @@ defmodule HalC2.ClusterTest do
 
   # A plugin of the member's that may publish, as a running one does.
   defp topic_plugin(peer) do
-    state = :peer.call(peer, :sys, :get_state, [HalC2.Plugins])
+    # It may still be starting its plugins.
+    state = :peer.call(peer, :sys, :get_state, [HalC2.Plugins, 30_000], 30_000)
     {id, _plugin} = Enum.at(state.plugins, 0)
     :ok = :peer.call(peer, HalC2.Test.RunningPlugin, :mark, [id])
     id

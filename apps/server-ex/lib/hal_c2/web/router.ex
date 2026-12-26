@@ -606,7 +606,7 @@ defmodule HalC2.Web.Router do
          {:ok, session} <- socket_session(conn, conn.query_params) do
       conn
       |> WebSockAdapter.upgrade(
-        HalC2.Web.Socket,
+        socket(conn.query_params),
         %{
           session: session,
           client: HalC2.Auth.client_report(conn.query_params),
@@ -639,6 +639,10 @@ defmodule HalC2.Web.Router do
         send_resp(conn, 401, "unauthorized")
     end
   end
+
+  # A client that takes large messages in parts says so (`HalC2.Web.Protocol`).
+  defp socket(%{"frameParts" => "1"}), do: HalC2.Web.PartedSocket
+  defp socket(_params), do: HalC2.Web.Socket
 
   # The trace id of the client's attempt, from its W3C `traceparent`.
   defp socket_trace(conn) do

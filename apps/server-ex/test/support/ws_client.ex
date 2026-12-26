@@ -1,5 +1,9 @@
 defmodule HalC2.Test.WsClient do
-  @moduledoc "Minimal blocking WebSocket client for tests, speaking JSON text frames."
+  @moduledoc """
+  Minimal blocking WebSocket client for tests, speaking JSON text frames. It answers pings
+  and joins the parts of a large message, which the MC sends a socket opened with
+  `frameParts=1` (`HalC2.Web.Protocol`).
+  """
 
   @doc """
   Connects and upgrades; `transport_opts` go to the socket (`:gen_tcp`). An MC socket
@@ -20,13 +24,10 @@ defmodule HalC2.Test.WsClient do
       early = for {:data, ^ref, data} <- rest, into: "", do: data
       {:ok, ws, frames} = Mint.WebSocket.decode(ws, early)
 
-      {:ok,
-       %{
-         conn: conn,
-         ws: ws,
-         ref: ref,
-         inbox: for({:text, text} <- frames, do: JSON.decode!(text))
-       }}
+      # `parts`: an id's unfinished message so far. `heard`: the `t` and size of every text
+      # frame, newest first.
+      client = %{conn: conn, ws: ws, ref: ref, inbox: [], parts: %{}, heard: []}
+      {:ok, Enum.reduce(frames, client, &hear/2)}
     else
       {:error, status}
     end
@@ -135,9 +136,43 @@ defmodule HalC2.Test.WsClient do
   def feed(client, message) do
     {:ok, conn, [{:data, _, data}]} = Mint.WebSocket.stream(client.conn, message)
     {:ok, ws, frames} = Mint.WebSocket.decode(client.ws, data)
-    decoded = for {:text, text} <- frames, do: JSON.decode!(text)
-    %{client | conn: conn, ws: ws, inbox: client.inbox ++ decoded}
+    Enum.reduce(frames, %{client | conn: conn, ws: ws}, &hear/2)
   end
+
+  defp hear({:text, text}, client) do
+    [first | rest] = String.split(text, "\n", parts: 2)
+    message = JSON.decode!(first)
+    client = %{client | heard: [{message["t"], byte_size(text)} | client.heard]}
+
+    case rest do
+      [] ->
+        %{client | inbox: client.inbox ++ [message]}
+
+      [text] ->
+        %{"t" => "part", "id" => id, "part" => n, "done" => done} = message
+        {^n, joined} = if n == 0, do: {0, ""}, else: Map.fetch!(client.parts, id)
+
+        if done,
+          do: %{
+            client
+            | parts: Map.delete(client.parts, id),
+              inbox: client.inbox ++ [JSON.decode!(joined <> text)]
+          },
+          else: %{client | parts: Map.put(client.parts, id, {n + 1, joined <> text})}
+    end
+  end
+
+  # The MC may have closed the connection by now, which the next receive finds.
+  defp hear({:ping, payload}, client) do
+    {:ok, ws, data} = Mint.WebSocket.encode(client.ws, {:pong, payload})
+
+    case Mint.WebSocket.stream_request_body(client.conn, client.ref, data) do
+      {:ok, conn} -> %{client | conn: conn, ws: ws}
+      {:error, conn, _reason} -> %{client | conn: conn, ws: ws}
+    end
+  end
+
+  defp hear(_frame, client), do: client
 
   @doc """
   Receives frames until one matches `fun`, returning it and the frames skipped.

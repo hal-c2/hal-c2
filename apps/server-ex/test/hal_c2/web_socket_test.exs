@@ -22,8 +22,8 @@ defmodule HalC2.Web.SocketTest do
     %{port: port}
   end
 
-  defp connect(port) do
-    {:ok, client} = WsClient.connect(port, "/ws?token=#{HalC2.Web.token()}")
+  defp connect(port, query \\ "") do
+    {:ok, client} = WsClient.connect(port, "/ws?token=#{HalC2.Web.token()}#{query}")
     {%{"t" => "hello", "protocol" => 3}, client} = WsClient.recv(client, @frame)
     client
   end
@@ -1819,6 +1819,81 @@ defmodule HalC2.Web.SocketTest do
 
     LateUnsubscribe.release(gate)
     assert {[{2, "connected"}], _} = slack_frames(client)
+  end
+
+  # #23758 upstream: a large answer in one frame outlasted a slow client's liveness check.
+  describe "a client that takes large messages in parts" do
+    setup do
+      start_supervised!(HalC2.Settings)
+      text = String.duplicate("þ", 60_000)
+      {:ok, _} = HalC2.Settings.update(&Map.put(&1, "threadTitleInstructions", text))
+      %{text: text, shape: %{"type" => "config", "mc" => Atom.to_string(node())}}
+    end
+
+    test "gets another answer while a large one is on its way", context do
+      client = connect(context.port, "&frameParts=1")
+
+      # In one packet, so the MC has both before the client can answer a part.
+      client =
+        WsClient.send_json_many(client, [
+          %{"t" => "sub", "id" => 1, "shape" => context.shape},
+          %{"t" => "ping"}
+        ])
+
+      assert {%{"t" => "pong"}, client} = WsClient.recv(client, @frame)
+      assert {%{"t" => "config", "id" => 1} = frame, client} = WsClient.recv(client, @frame)
+      assert frame["config"]["settings"]["threadTitleInstructions"] == context.text
+      assert client.parts == %{}
+      assert Enum.all?(client.heard, fn {_, size} -> size < HalC2.Web.Parts.part_size() + 100 end)
+    end
+
+    test "and one that does not is sent the same message in one frame", context do
+      answer = fn query ->
+        client =
+          context.port
+          |> connect(query)
+          |> WsClient.send_json(%{"t" => "sub", "id" => 1, "shape" => context.shape})
+
+        {config, client} = WsClient.recv(client, @frame)
+        {config["config"]["settings"], client.heard}
+      end
+
+      {settings, heard} = answer.("")
+      assert settings["threadTitleInstructions"] == context.text
+      assert [size] = for({"config", size} <- heard, do: size)
+      assert size > 100_000
+      assert {^settings, heard} = answer.("&frameParts=1")
+      assert Enum.count(heard, &match?({"part", _size}, &1)) > 5
+      assert List.keyfind(heard, "config", 0) == nil
+    end
+
+    test "leaves nothing behind when it goes away halfway", context do
+      before = sockets()
+      client = connect(context.port, "&frameParts=1")
+      [socket] = sockets() -- before
+      ref = Process.monitor(socket)
+      client = WsClient.send_json(client, %{"t" => "sub", "id" => 1, "shape" => context.shape})
+
+      # The first part is here, and the MC waits for the client to say so.
+      wire = Mint.HTTP.get_socket(client.conn)
+      assert_receive {:tcp, ^wire, _part}, @frame
+      Mint.HTTP.close(client.conn)
+      assert_receive {:DOWN, ^ref, :process, ^socket, _reason}, @frame
+    end
+
+    test "loses its connection with its session" do
+      {:push, _hello, state} = HalC2.Web.PartedSocket.init([])
+      {parts, socket} = state
+      state = {parts, %{socket | session: "s-1"}}
+
+      assert {:stop, :normal, {4401, "session revoked"}, ^state} =
+               HalC2.Web.PartedSocket.handle_info({:hal_c2_session_revoked, "s-1"}, state)
+    end
+  end
+
+  defp sockets do
+    {:ok, pids} = ThousandIsland.connection_pids(Process.whereis(HalC2.Web.Listener))
+    pids
   end
 
   # The Slack frames that came before the pong answering a ping sent now, as
