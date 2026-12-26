@@ -848,6 +848,7 @@ source-control/pull-request-review.feature: On the phone a tapped link names the
 source-control/pull-request-review.feature: Requesting changes is not offered where the host does not take it
 source-control/pull-request-review.feature: The review page
 source-control/pull-request-threads.feature: A pull request from another repository on a host a project reads
+source-control/pull-request-threads.feature: A pull request link whose address escapes its repository's name belongs to that project
 source-control/pull-request-threads.feature: A pull request on a host no project can read
 source-control/pull-request-threads.feature: A pull request the MC does not link says why
 source-control/pull-request-threads.feature: An Azure DevOps pull request needs a project of its own repository
