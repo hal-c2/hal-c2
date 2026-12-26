@@ -567,6 +567,11 @@ defmodule HalC2.ReviewSandboxPropTest do
 
     HalC2.Prop.put_env(:review_sandbox_storage, %{bytes: @storage_kib * 1024, free: 0})
 
+    # A Codex review reads its instance's launch arguments and the profile they name: none
+    # of this machine's.
+    HalC2.Prop.put_system_env("HAL_C2_CODEX_LAUNCH_ARGS", nil)
+    HalC2.Prop.put_system_env("CODEX_HOME", Path.join(tmp, "codex"))
+
     # A Linux machine with bubblewrap and socat, whatever this one has: the lease never
     # runs them, and the namespace probe runs `true`.
     HalC2.Prop.put_env(:os_type, {:unix, :linux})

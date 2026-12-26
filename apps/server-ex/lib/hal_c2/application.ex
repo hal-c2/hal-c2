@@ -266,6 +266,10 @@ defmodule HalC2.Application do
       ),
       # Projects that ask for it are brought up to date.
       Supervisor.child_spec({Task, &HalC2.Projects.auto_pull/0}, id: :auto_pull),
+      # Checkpoints an older version made lose this MC's own files.
+      Supervisor.child_spec({Task, &HalC2.Checkpoint.OldSecrets.run/0},
+        id: :old_checkpoint_secrets
+      ),
       # Members of this machine's cluster are connected once everything is up.
       HalC2.Cluster.Discovery
     ]
