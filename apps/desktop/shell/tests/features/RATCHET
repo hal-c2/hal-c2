@@ -4677,6 +4677,7 @@ timeline/tool-calls.feature: A tool call's icon says what kind of work it was [s
 timeline/tool-calls.feature: A tool of another server with the same name is not shown as HAL-C2's
 timeline/tool-calls.feature: A turn that changed only files at the project's top has no folders to open
 timeline/tool-calls.feature: A turn's changed files are folded under their folders
+timeline/tool-calls.feature: A turn's changed files say how many more are only in the full diff
 timeline/tool-calls.feature: A turn's changed files say how many there are and how much changed ["src/cart.ts" and "src/checkout.ts" with 5 lines added in all, 2 changed files +5]
 timeline/tool-calls.feature: A turn's changed files say how many there are and how much changed ["src/cart.ts" and "src/checkout.ts" with no line counts, 2 changed files]
 timeline/tool-calls.feature: A turn's changed files say how many there are and how much changed ["src/cart.ts" with 3 lines added and 1 removed, 1 changed file +3 -1]

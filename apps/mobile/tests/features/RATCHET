@@ -1452,6 +1452,7 @@ timeline/tool-calls.feature: A tool of another server with the same name is not 
 timeline/tool-calls.feature: A turn that failed says why in the activity log [at a provider usage limit that resets at 17:00, "Usage limit reached. Retry after" that time, without the message]
 timeline/tool-calls.feature: A turn that failed says why in the activity log [at a provider usage limit with no reset time, "Usage limit reached." alone]
 timeline/tool-calls.feature: A turn that failed says why in the activity log [with an error, the error's title, its message and when it happened]
+timeline/tool-calls.feature: A turn's changed files say how many more are only in the full diff
 timeline/tool-calls.feature: A turn's failure cannot be opened for more detail
 timeline/tool-calls.feature: A usage limit is not marked as a failed call
 timeline/tool-calls.feature: An ACP agent's read, search and fetch tools keep their meaning [fetch, a web search]
