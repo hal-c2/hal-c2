@@ -213,7 +213,7 @@ defmodule HalC2.Steps.Threads.FreshSessions do
 
     prompt =
       if instance == "codex",
-        do: hd(List.last(World.codex_requests(context, "turn/start"))["input"])["text"],
+        do: List.last(World.provider_prompts(context, "codex")),
         else: List.last(World.claude_prompts(context))
 
     # In the fresh session's own conversation it has them, and is handed nothing.
