@@ -466,6 +466,41 @@ fn control_popup(world: &mut World, name: &str) -> Outcome<(Brick, ObjectId)> {
     Ok((brick, popup))
 }
 
+/// Has `provider_name` offer the model `name`, and says where it is listed.
+pub fn offer_named(
+    world: &mut World,
+    provider_name: &str,
+    name: &str,
+) -> Outcome<(String, String)> {
+    let instance_id = driver_of(provider_name);
+    let mut slug = String::new();
+    for ch in name.to_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch);
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let offered = providers(world)
+        .iter()
+        .any(|entry| entry["instanceId"] == json!(instance_id));
+    if offered {
+        let models = json!([model(&slug, name)]);
+        change_provider(world, &instance_id, |entry| {
+            entry["models"] = models.clone()
+        })?;
+    } else {
+        let mut list = providers(world);
+        list.push(provider(
+            &instance_id,
+            provider_name,
+            vec![model(&slug, name)],
+        ));
+        offer(world, list)?;
+    }
+    Ok((instance_id, slug))
+}
+
 pub fn register(steps: &mut Steps) {
     // The catalogue (model-and-mode.feature's background has its own).
     steps.step("Claude is enabled", |world, _, _| {
@@ -1806,28 +1841,7 @@ fn register_more(steps: &mut Steps) {
     steps.step(
         &format!("the user chooses the (\\w+) model {Q}"),
         |world, c, _| {
-            let instance_id = driver_of(&c[0]);
-            let mut slug = String::new();
-            for ch in c[1].to_lowercase().chars() {
-                if ch.is_ascii_alphanumeric() {
-                    slug.push(ch);
-                } else if !slug.ends_with('-') {
-                    slug.push('-');
-                }
-            }
-            let offered = providers(world)
-                .iter()
-                .any(|entry| entry["instanceId"] == json!(instance_id));
-            if offered {
-                let models = json!([model(&slug, &c[1])]);
-                change_provider(world, &instance_id, |entry| {
-                    entry["models"] = models.clone()
-                })?;
-            } else {
-                let mut list = providers(world);
-                list.push(provider(&instance_id, &c[0], vec![model(&slug, &c[1])]));
-                offer(world, list)?;
-            }
+            let (instance_id, slug) = offer_named(world, &c[0], &c[1])?;
             select(world, &instance_id, &slug)?;
             composer_brick(world)?;
             Ok(())

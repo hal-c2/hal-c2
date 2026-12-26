@@ -130,6 +130,67 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
     assert trust["requested"] == nil
   end
 
+  # Being a member or collaborator does not say what someone can do, so the author's
+  # permission is read, once: it holds for them as a committer too.
+  test "a member or collaborator who opened it has the permission GitHub gives them", context do
+    signed = fn answer ->
+      author = answer["data"]["repository"]["pullRequest"]["author"]
+
+      put_in(answer, ["data", "repository", "pullRequest", "commits"], %{
+        "pageInfo" => %{"hasNextPage" => false},
+        "nodes" => [
+          %{
+            "commit" => %{
+              "committer" => %{"user" => author},
+              "signature" => %{
+                "isValid" => true,
+                "wasSignedByGitHub" => false,
+                "signer" => author
+              }
+            }
+          }
+        ]
+      })
+    end
+
+    for association <- ~w(MEMBER COLLABORATOR),
+        {kind, ids, role} <- [
+          {"admin", %{}, "admin"},
+          {"read", %{}, "read"},
+          {"no push access", %{}, nil},
+          {"admin", %{"olafura" => "id-new-holder"}, nil}
+        ] do
+      edit = fn answer ->
+        answer
+        |> put_in(["data", "repository", "pullRequest", "authorAssociation"], association)
+        |> update_in(["data", "repository", "pullRequest", "author"], &Map.put(&1, "id", "U_1"))
+        |> signed.()
+      end
+
+      trust = trust(context, "hal-c2_hal-c2_1423", nil, %{"olafura" => kind}, edit, ids)
+
+      assert %{"id" => "U_1", "association" => ^association, "role" => ^role} = trust["author"]
+      assert [%{"id" => "U_1", "role" => ^role}] = trust["committers"]
+      assert [_] = permission_reads(context)
+    end
+  end
+
+  test "an author whose association says enough has no permission read", context do
+    for association <- ~w(OWNER CONTRIBUTOR NONE) do
+      edit = fn answer ->
+        put_in(
+          answer,
+          ["data", "repository", "pullRequest", "authorAssociation"],
+          association
+        )
+      end
+
+      trust = trust(context, "hal-c2_hal-c2_1423", nil, %{"olafura" => "admin"}, edit)
+      assert %{"association" => ^association, "role" => nil} = trust["author"]
+      assert permission_reads(context) == []
+    end
+  end
+
   test "a fork deleted since still names whose fork it was", context do
     trust = trust(context, "cli_cli_14823", "external")
 
@@ -525,7 +586,9 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
              trust["committers"]
 
     assert trust["committersInferred"] == true
-    assert permission_reads(context) == []
+    # The author's own, which holds for them as the supplier too.
+    assert [read] = permission_reads(context)
+    assert read =~ "collaborators/olafura/permission"
   end
 
   test "a head whose every commit on the author's fork is signed is not a guess", context do

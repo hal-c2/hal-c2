@@ -196,7 +196,7 @@ Feature: Attaching images and files to a message
     When more than 24 hours pass
     Then the MC discards the unclaimed upload
 
-  @desktop @mobile @backlog-mobile @priority-high
+  @desktop @mobile @priority-high
   Scenario: A failed upload blocks sending until it is retried or removed
     Given the upload of "design.pdf" failed
     When the user tries to send the message

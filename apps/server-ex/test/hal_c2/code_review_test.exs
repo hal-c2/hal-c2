@@ -7222,6 +7222,126 @@ defmodule HalC2.CodeReviewTest do
     assert sandboxed?.(here, review()) == true
   end
 
+  # GitHub calls anyone the repository lists a collaborator, or in its organization a
+  # member, whatever they can do with it.
+  test "a pull request is reviewed outside the sandbox only when its author can write to the repository",
+       context do
+    here = %{"reviewTrustedOnThisMachine" => true}
+    sandboxed? = &apply(@server, :sandboxed?, [&1, &2])
+    start_review()
+
+    answers = [
+      {%{"role_name" => "read", "permission" => "read"}, true},
+      {%{"role_name" => "triage", "permission" => "read"}, true},
+      {%{"role_name" => "none", "permission" => "none"}, true},
+      # A custom role goes by the one it extends.
+      {%{"role_name" => "auditor", "permission" => "read"}, true},
+      {%{"role_name" => "deployer", "permission" => "write"}, false},
+      {%{"role_name" => "write", "permission" => "write"}, false},
+      {%{"role_name" => "maintain", "permission" => "write"}, false},
+      {%{"role_name" => "admin", "permission" => "admin"}, false},
+      # GitHub would not say.
+      {%{}, true}
+    ]
+
+    for {association, day} <- [{"COLLABORATOR", 1}, {"MEMBER", 2}],
+        {{answer, boxed}, hour} <- Enum.with_index(answers) do
+      rules!(context,
+        head: 1,
+        association: association,
+        permissions: [{"octocat", answer}],
+        updated: "2026-09-1#{day}T0#{hour}:00:00Z"
+      )
+
+      refresh()
+      review = review()
+      # Trusted all the same: only where its review runs is another matter.
+      assert review["untrusted"] == nil
+      assert {answer, sandboxed?.(here, review)} == {answer, boxed}
+    end
+
+    # The repository's owner can write to it, whatever else is said of them.
+    rules!(context,
+      head: 1,
+      association: "OWNER",
+      permissions: [{"octocat", %{}}],
+      updated: "2026-09-20T00:00:00Z"
+    )
+
+    refresh()
+    refute sandboxed?.(here, review())
+  end
+
+  test "everyone who stands behind the commit has to be able to write to the repository",
+       _context do
+    here = %{"reviewTrustedOnThisMachine" => true}
+    sandboxed? = &apply(@server, :sandboxed?, [here, &1])
+
+    actor = fn login, role ->
+      %{
+        "login" => login,
+        "id" => "id-#{login}",
+        "type" => "User",
+        "isUser" => true,
+        "role" => role
+      }
+    end
+
+    author = Map.put(actor.("octocat", "write"), "association", "MEMBER")
+    triager = actor.("custodian", "triage")
+
+    trust = %{
+      "host" => "github.com",
+      "viewer" => "monalisa",
+      "viewerId" => "id-monalisa",
+      "author" => author,
+      "isCrossRepository" => false,
+      "headOwner" => "acme",
+      "headOwnerId" => "id-acme",
+      "committers" => [author],
+      "committersComplete" => true,
+      "committersInferred" => false,
+      "pusher" => nil
+    }
+
+    behind = fn facts -> %{"trust" => Map.merge(trust, facts)} end
+
+    refute sandboxed?.(behind.(%{}))
+    refute sandboxed?.(behind.(%{"committers" => [author, actor.("monalisa", nil)]}))
+    refute sandboxed?.(behind.(%{"pusher" => actor.("custodian", "maintain")}))
+
+    # Each of them is trusted, and one has triage alone.
+    assert sandboxed?.(behind.(%{"committers" => [author, triager]}))
+    assert sandboxed?.(behind.(%{"pusher" => triager}))
+    assert sandboxed?.(behind.(%{"pusher" => Map.put(author, "tied", [triager])}))
+
+    fork = %{
+      "isCrossRepository" => true,
+      "headOwner" => "custodian",
+      "headOwnerId" => "id-custodian",
+      "headOwnerType" => "User"
+    }
+
+    assert sandboxed?.(behind.(Map.put(fork, "committers", [author, triager])))
+
+    refute sandboxed?.(
+             behind.(Map.put(fork, "committers", [author, actor.("custodian", "admin")]))
+           )
+
+    # A login the user entered counts by the account it is bound to.
+    named =
+      Map.merge(here, %{
+        "trustedLogins" => ["custodian"],
+        "trustedBindings" => %{
+          "github.com" => %{
+            "custodian" => %{"login" => "custodian", "id" => "id-custodian", "type" => "User"}
+          }
+        }
+      })
+
+    refute apply(@server, :sandboxed?, [named, behind.(%{"pusher" => triager})])
+  end
+
   # A comment dismissed while its review was being posted changed what the page showed
   # as posted, though GitHub had the comment.
   test "a comment of a review being posted stays as it was posted", context do
@@ -8686,9 +8806,12 @@ defmodule HalC2.CodeReviewTest do
             )
 
     # What GitHub answers for the role of each login in `permissions` on the repository,
-    # of the account holding the login (`accounts`), as a timeline actor gives it.
+    # of the account holding the login (`accounts`), as a timeline actor gives it. Pull
+    # request #1's author can write to it unless they say otherwise.
+    write = %{"role_name" => "write", "permission" => "write"}
+
     permissions =
-      for {login, answer} <- opts[:permissions] || [] do
+      for {login, answer} <- (opts[:permissions] || []) ++ [{"octocat", write}] do
         holder = %{
           "login" => login,
           "node_id" => get_in(opts, [:accounts, login]) || "id-#{login}"

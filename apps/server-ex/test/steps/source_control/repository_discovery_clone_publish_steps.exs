@@ -799,6 +799,11 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
     context
   end
 
+  # In a gh configuration of the scenario's own: this machine's is never read.
+  step "the GitHub CLI is signed in to {string}", %{args: [host]} = context do
+    World.gh_sign_in_enterprise(context, host)
+  end
+
   step "the GitHub CLI is signed in to {string} and {string} on the same host and {string} is active",
        %{args: [first, second, active]} = context do
     accounts =
