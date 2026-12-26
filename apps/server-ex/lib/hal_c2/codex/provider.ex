@@ -53,7 +53,7 @@ defmodule HalC2.Codex.Provider do
         "availability" => "available",
         "auth" => %{"status" => "authenticated"},
         "checkedAt" => HalC2.Orchestration.Entities.now(),
-        "models" => for(model <- entry_models(id), do: model_entry(model)),
+        "models" => entry_models(id) |> Enum.map(&model_entry/1) |> with_manifest(),
         "slashCommands" => slash_commands(),
         "skills" => [],
         "workspaceSnapshots" =>
@@ -961,6 +961,44 @@ defmodule HalC2.Codex.Provider do
       "isLegacy" => model["isLegacy"] == true,
       "capabilities" => model["capabilities"]
     }
+
+  # Codex's list as the model manifest has it (upstream `applyModelManifest`): a model
+  # whose family the manifest lists as current is not legacy, whatever Codex offers to
+  # upgrade it to, and the manifest's chat default, when Codex lists it, is the default.
+  defp with_manifest(models) do
+    current = get_in(HalC2.ModelManifest.current(), ["currentModels", "codex"]) || []
+
+    models =
+      for model <- models do
+        if family(model["slug"]) in current, do: %{model | "isLegacy" => false}, else: model
+      end
+
+    default = get_in(HalC2.ModelManifest.catalog("codex") || %{}, ["defaults", "chat"])
+
+    target =
+      default &&
+        (Enum.find(models, &(&1["slug"] == default)) ||
+           Enum.find(models, &(family(&1["slug"]) == family(default))))
+
+    previous = Enum.find(models, & &1["isDefault"])
+
+    if target && previous && previous != target,
+      do: Enum.map(models, &move_default(&1, previous, target)),
+      else: models
+  end
+
+  # The names that pointed at the old default follow the flag.
+  defp move_default(%{"slug" => slug} = model, %{"slug" => slug}, _target),
+    do: %{model | "isDefault" => false, "aliases" => []}
+
+  defp move_default(%{"slug" => slug} = model, previous, %{"slug" => slug}),
+    do: %{model | "isDefault" => true, "aliases" => model["aliases"] ++ previous["aliases"]}
+
+  defp move_default(model, _previous, _target), do: model
+
+  # A dated or `openai.` spelling of a model is that model.
+  defp family(slug),
+    do: slug |> String.replace_prefix("openai.", "") |> String.replace(~r/-\d{4}-\d{2}-\d{2}$/, "")
 
   @effort_labels %{
     "none" => "None",

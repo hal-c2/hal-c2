@@ -215,7 +215,6 @@ Feature: Models
     When the MC works out how that provider is installed and updated
     Then Homebrew's registry is not asked about it
 
-  @backlog
   Scenario: The manifest names a provider's default model
     Given a provider reports "model-a" as its default
     And the manifest names "model-b" as that provider's default
@@ -223,7 +222,6 @@ Feature: Models
     Then "model-b" is the default
     And the names that pointed at "model-a" as the default now point at "model-b"
 
-  @backlog
   Scenario: A manifest default the provider does not offer is ignored
     Given a provider reports "model-a" as its default
     And the manifest names a default that the provider does not list
@@ -236,7 +234,6 @@ Feature: Models
     When the MC has read the provider's model list
     Then the custom model is not labelled legacy
 
-  @backlog
   Scenario: A Codex model is judged by its family
     Given the manifest lists "gpt-6-astra" as a current Codex model
     And Codex reports a dated variant of "gpt-6-astra"
