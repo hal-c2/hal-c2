@@ -55,7 +55,7 @@ defmodule HalC2.Codex.ChatGptTest do
       for pasted <- [
             "http://localhost:1455/auth/callback?code=c1&state=s1",
             "  localhost:1455/auth/callback?code=c1&state=s1\n",
-            "http://127.0.0.1:1455/auth/callback?code=c1",
+            "http://127.0.0.1:1455/auth/callback?code=c1&state=s1",
             "http://localhost:1455/auth/callback?error=access_denied&state=s1"
           ] do
         assert {:ok, %URI{host: "localhost", port: 1455, path: "/auth/callback", query: query}} =
@@ -82,14 +82,43 @@ defmodule HalC2.Codex.ChatGptTest do
       end
     end
 
-    test "refuses another sign-in's state, a missing or doubled answer, and a huge address",
-         %{pending: pending} do
+    test "refuses an address without this sign-in's one state", %{pending: pending} do
       callback = "http://localhost:1455/auth/callback?"
 
-      assert {:error, "This callback address belongs to another ChatGPT sign-in."} =
-               ChatGpt.validate_callback(pending, callback <> "code=c1&state=s2")
+      for query <- [
+            "code=c1",
+            "error=access_denied",
+            "code=c1&state=",
+            "code=c1&state=s1&state=s1",
+            "code=c1&state=s1&state=s2"
+          ] do
+        assert {:error, "This is not the whole callback address." <> _ = detail} =
+                 ChatGpt.validate_callback(pending, callback <> query),
+               query
 
-      for query <- ["state=s1", "code=&state=s1", "code=c1&error=x", "code=c1&code=c2"] do
+        assert detail =~ "Copy the whole address"
+        refute detail =~ "c1"
+      end
+
+      # The last one was cut or mangled on the way.
+      for state <- ["s2", "s1%"] do
+        assert {:error, "This callback address belongs to another ChatGPT sign-in." <> _ = detail} =
+                 ChatGpt.validate_callback(pending, callback <> "code=c1&state=" <> state),
+               state
+
+        assert detail =~ "Copy the whole address"
+      end
+    end
+
+    test "refuses a missing or doubled answer and a huge address", %{pending: pending} do
+      callback = "http://localhost:1455/auth/callback?"
+
+      for query <- [
+            "state=s1",
+            "code=&state=s1",
+            "code=c1&error=x&state=s1",
+            "code=c1&code=c2&state=s1"
+          ] do
         assert {:error, "The callback address must carry one ChatGPT sign-in answer."} =
                  ChatGpt.validate_callback(pending, callback <> query),
                query
