@@ -307,6 +307,7 @@ step("the repository is created on the provider and set as the remote", async (c
         visibility: "private",
         protocol: "auto",
       },
+      "p1",
     ],
   ]);
   expect(statusText(ctx)).toBe(

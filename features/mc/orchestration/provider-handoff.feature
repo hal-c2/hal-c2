@@ -15,6 +15,7 @@
 #   https://github.com/hal-c2/hal-c2/issues/3397
 #   https://github.com/hal-c2/hal-c2/issues/3754
 #   https://github.com/hal-c2/hal-c2/issues/4060
+#   https://github.com/hal-c2/hal-c2/issues/4185
 #   features/providers/claude.feature ("A Claude thread resumes the new session started by native /clear")
 #   packages/contracts/src/orchestrationV2.ts (thread.model-selection.set, thread.model-selection-updated,
 #     provider.switch, thread.provider-switched, context-handoff.updated, provider-thread.updated,
@@ -676,6 +677,23 @@ Feature: Changing model and provider mid-thread
     When the user sends "Carry on" to "t1" for <agent>
     Then the agent is given "never read" once, ahead of "Carry on"
     And it is told that the user stopped that run
+    When the user sends "And now" to "t1" for <agent>
+    Then the agent is not given "never read" again
+
+    Examples:
+      | agent                    |
+      | the same agent           |
+      | another account of Codex |
+      | another agent            |
+
+  # hal-c2#4185: the same for a run that failed instead of being stopped. A failed run
+  # whose agent may have read the message keeps it to itself, as nothing says it did not.
+  @mc
+  Scenario Outline: A message whose run failed before its agent got it goes along with the next one
+    Given the user sent "never read" to "t1" and its run failed before Codex got it
+    When the user sends "Carry on" to "t1" for <agent>
+    Then the agent is given "never read" once, ahead of "Carry on"
+    And it is told that the run failed before it began
     When the user sends "And now" to "t1" for <agent>
     Then the agent is not given "never read" again
 

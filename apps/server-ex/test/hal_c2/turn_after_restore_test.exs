@@ -71,6 +71,8 @@ defmodule HalC2.TurnAfterRestoreTest do
              &(&1["type"] == "error" and &1["failure"]["code"] == "provider_turned_off")
            )
 
+    # The next run is handed its message, as nobody was asked (hal-c2#4185).
+    assert [%{"unsent" => true}] = World.runs(context, "t")
     assert length(World.codex_requests(context, "turn/start")) == turns
   end
 end

@@ -1,0 +1,85 @@
+import { describe, expect, it } from "bun:test";
+import * as NodeFSP from "node:fs/promises";
+
+import type { TuiFileText } from "../../connection.ts";
+import { createEditorFeature } from "./editor.ts";
+import type { FeatureKit } from "./kit.ts";
+
+const text = (contents: string): TuiFileText => ({ contents, truncated: false });
+
+/** Follows a citation of `plan.md`, found in the checkouts the agent entered if not in `/repo`. */
+async function follow(
+  readFile: (path: string) => TuiFileText | null,
+  onEdit: (file: string) => Promise<void> = async () => {},
+) {
+  const asked: string[] = [];
+  const statuses: string[] = [];
+  const menus: string[] = [];
+  const opened: string[] = [];
+  const pending: Array<Promise<unknown>> = [];
+  const kit = {
+    client: {
+      readFile: async (_cwd: string, path: string) => {
+        asked.push(path);
+        return readFile(path);
+      },
+    },
+    workspace: () => ({ projectId: "p1", cwd: "/repo" }),
+    status: (message: string) => statuses.push(message),
+    menu: ({ title }: { title: string }) => menus.push(title),
+    track: <T>(promise: Promise<T>) => (pending.push(promise), promise),
+  } as unknown as FeatureKit;
+  createEditorFeature(kit, {
+    env: { EDITOR: "vim" },
+    runEditor: async (_command, file) => {
+      opened.push(await NodeFSP.readFile(file, "utf8"));
+      await onEdit(file);
+    },
+  }).dispatch("file.edit", { path: "plan.md", line: null, checkouts: ["/one", "/two"] });
+  await Promise.all(pending);
+  return { asked, last: statuses.at(-1), menus, opened };
+}
+
+describe("opening a cited file", () => {
+  it("takes one the workspace does not have from the first checkout that does", async () => {
+    const { asked, opened } = await follow((path) =>
+      path === "/two/plan.md" ? text("two") : null,
+    );
+    expect(asked).toEqual(["plan.md", "/one/plan.md", "/two/plan.md"]);
+    expect(opened).toEqual(["two"]);
+  });
+
+  it("shows why one that is there cannot be read, and opens no other", async () => {
+    const { asked, last, opened } = await follow((path) => {
+      if (path === "plan.md") throw new Error("Could not read '/repo/plan.md': eacces");
+      return text("another file");
+    });
+    expect(asked).toEqual(["plan.md"]);
+    expect(last).toBe("Could not edit plan.md: Could not read '/repo/plan.md': eacces");
+    expect(opened).toEqual([]);
+  });
+
+  it("stops at a checkout whose copy cannot be read", async () => {
+    const { asked, last } = await follow((path) => {
+      if (path === "/one/plan.md") throw new Error("'/one/plan.md' is not a text file.");
+      return path === "/two/plan.md" ? text("two") : null;
+    });
+    expect(asked).toEqual(["plan.md", "/one/plan.md"]);
+    expect(last).toBe("Could not edit plan.md: '/one/plan.md' is not a text file.");
+  });
+
+  it("keeps an edit whose file cannot be read again", async () => {
+    let edited = false;
+    const { menus } = await follow(
+      () => {
+        if (edited) throw new Error("MC unavailable: noconnection");
+        return text("before");
+      },
+      async (file) => {
+        edited = true;
+        await NodeFSP.writeFile(file, "after");
+      },
+    );
+    expect(menus).toEqual(["conflict · plan.md"]);
+  });
+});
