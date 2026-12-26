@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
+import "js/commitFiles.js" as CommitFiles
 
 // The git pill: quick action + menu, with the commit, default-branch and
 // publish dialogs rendered here from Shell.state.git (GitController).
@@ -206,28 +207,23 @@ Item {
             id: commitDialog
             objectName: "commitDialog"
 
-            property var excluded: ({})
-            readonly property bool hasSelectedFiles: git.ready && git.model.files.some(file => !excluded[file.path])
+            // The paths left out of the commit (js/commitFiles.js).
+            property var excluded: []
+            readonly property bool hasSelectedFiles: git.ready && CommitFiles.chosen(git.model.files, excluded).length > 0
             // A merge resolved to HEAD's tree lists no files, and its commit concludes it.
             readonly property bool concludesMerge: git.ready && git.model.mergeInProgress === true && git.model.files.length === 0
 
             function reset() {
                 message.text = "";
-                excluded = {};
-            }
-            function selectedPaths() {
-                const all = git.model.files.map(file => file.path);
-                const chosen = all.filter(path => !commitDialog.excluded[path]);
-                return chosen.length === all.length ? null : chosen;
+                excluded = [];
             }
             function submit(featureBranch) {
-                const paths = selectedPaths();
-                if (paths !== null && paths.length === 0) {
+                if (git.model.files.length > 0 && !hasSelectedFiles) {
                     return;
                 }
                 Shell.dispatch("git.commit", {
                     message: message.text,
-                    filePaths: paths,
+                    filePaths: CommitFiles.filePaths(git.model.files, excluded),
                     featureBranch: featureBranch
                 });
                 close();
@@ -312,16 +308,8 @@ Item {
 
                             ShellCheckBox {
                                 objectName: "fileCheck-" + fileRow.modelData.path
-                                checked: !commitDialog.excluded[fileRow.modelData.path]
-                                onToggled: {
-                                    const next = Object.assign({}, commitDialog.excluded);
-                                    if (checked) {
-                                        delete next[fileRow.modelData.path];
-                                    } else {
-                                        next[fileRow.modelData.path] = true;
-                                    }
-                                    commitDialog.excluded = next;
-                                }
+                                checked: !CommitFiles.isLeftOut(fileRow.modelData, commitDialog.excluded)
+                                onToggled: commitDialog.excluded = CommitFiles.toggled(git.model.files, commitDialog.excluded, fileRow.modelData.path)
                             }
 
                             Text {

@@ -2053,7 +2053,10 @@ export function createHost(options: HostOptions): Host {
     connectionPhase = phase;
     state.set("connection", { state: phase } satisfies TuiConnectionState);
     sections!.relayout();
-    if (phase === "reconnecting") space.connectionLost();
+    if (phase === "reconnecting") {
+      space.connectionLost();
+      threadView.connectionLost();
+    }
     if (before === "connected" && phase === "reconnecting") {
       cancelDropNotice?.();
       cancelDropNotice = after(RECONNECT_GRACE_MS, () => {

@@ -618,6 +618,62 @@ fn each_kind_of_reset_has_a_row_and_is_used_by_its_own_credit() {
     assert_eq!(credits(&hub).len(), 1);
 }
 
+/// A way the limits are read again, and what it is called.
+type ReadAgain<'a> = (&'a str, &'a dyn Fn(&Hub));
+
+/// The page goes on offering the credit just used until the limits are read
+/// again: a press in that time would use another, or say that nothing was
+/// used where the reset had just been applied.
+#[test]
+fn a_reset_is_not_used_again_before_its_limits_are_read() {
+    let read = "2026-03-10T11:00:00Z";
+    let left = json!([claude_with(read, json!([weekly("w1", 2)]))]);
+    let refresh = "server.refreshProviders";
+    let reads: [ReadAgain<'_>; 3] = [
+        ("the MC's own read", &|hub| {
+            providers(hub, "env-1", left.clone())
+        }),
+        ("the read asked for", &|hub| {
+            hub.mc
+                .answer(&hub.engine, refresh, Ok(json!({"providers": left})))
+        }),
+        ("a read that failed", &|hub| {
+            hub.mc
+                .answer(&hub.engine, refresh, Err(McError::new("Offline")))
+        }),
+    ];
+    for (what, read_again) in reads {
+        let (hub, _) = rig(&[("env-1", "", true)]);
+        open(&hub, "limits");
+        hub.mc.answer(&hub.engine, refresh, Ok(json!({})));
+        providers(
+            &hub,
+            "env-1",
+            json!([claude_with(read, json!([weekly("w1", 2), fable("f1")]))]),
+        );
+        let rows = credits(&hub);
+        use_row(&hub, &rows[1]);
+        answer_reset(&hub, "reset");
+
+        let settling = credits(&hub);
+        assert_eq!(settling[1]["available"], 1, "{what}");
+        assert_eq!(settling[1]["busy"], false, "{what}");
+        for row in &settling {
+            assert_eq!(row["waiting"], true, "{what}");
+            use_row(&hub, row);
+        }
+        assert_eq!(count(&hub, "provider.consumeResetCredit"), 1, "{what}");
+        assert_eq!(credits(&hub)[1]["status"], "Reset applied.", "{what}");
+
+        read_again(&hub);
+        let rows = credits(&hub);
+        assert_eq!(rows[0]["waiting"], false, "{what}");
+        assert_eq!(rows[1]["status"], "Reset applied.", "{what}");
+        use_row(&hub, &rows[0]);
+        assert_eq!(asked(&hub).1["creditId"], "w1", "{what}");
+    }
+}
+
 /// Found by `usage_reset_prop`: the row stayed on "Using…".
 #[test]
 fn a_reset_answered_after_the_page_was_opened_again_frees_its_row() {

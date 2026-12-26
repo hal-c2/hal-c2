@@ -8,10 +8,10 @@ import { checkpointFileTotals } from "@hal-c2/client-runtime/state/thread-checkp
 import { formatComposerContextReference } from "@hal-c2/shared/composerContextReferences";
 import type { PropertyMap } from "opentui-qml";
 
+import { TOOL_ICONS } from "../icons.ts";
 import {
-  approvalKey,
   approvalTitle,
-  fullAccessExplanation,
+  describeApproval,
   derivePendingApprovals,
   PROVIDER_GONE,
   type PendingApproval,
@@ -129,6 +129,8 @@ export interface ThreadView {
   readonly sync: (next: StoreState, prev: StoreState | null) => void;
   /** The conversation pane's width changed (layout). */
   readonly setPaneWidth: (width: number) => void;
+  /** The connection was up and is lost: answers on their way may not have arrived. */
+  readonly connectionLost: () => void;
   /** Handle a thread action; false when the action is not ours. */
   readonly dispatch: (action: string, payload: unknown) => boolean;
   /** "userInput" while a question waits for an answer, otherwise "compose". */
@@ -277,6 +279,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   let approvalIndex = 0;
   /** The unanswerable request the user was last told about. */
   let toldGone: string | null = null;
+  // The requests the timeline draws on their call's row; the panel shows the others.
+  let rowedApprovals = "";
+  // Answers sent and not yet settled, by request, with the thread that asked.
+  const answeringApprovals = new Map<string, string>();
+  /** The selected request's row is out of view, as the timeline last said. */
+  let approvalOffscreen = false;
   let questions: PendingUserInput[] = [];
   let question: QuestionState = NO_QUESTION;
   /**
@@ -444,6 +452,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       loadingOlderTurns: page?.loadingOlder ?? false,
       unreachable: page?.unreachable ?? null,
       approvalCount: approvals.length,
+      approvals,
+      activeApprovalId: approvals[approvalIndex]?.requestId ?? null,
+      answeringApprovals,
       questionCount: questions.length,
       waitingOnBackground: waitingOnBackground(),
       view,
@@ -482,6 +493,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     });
     state.set("timeline", timeline);
     shownRow = rowFacts();
+    // Paging or a fold moves a request between its row and the panel.
+    const rowed = timeline.approvalRows.join("\n");
+    if (rowed !== rowedApprovals) {
+      rowedApprovals = rowed;
+      publishApprovals();
+    }
   };
 
   // --- image viewer --------------------------------------------------------
@@ -899,47 +916,45 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     const count = approvals.length;
     const index = Math.min(approvalIndex, Math.max(0, count - 1));
     const active = approvals[index] ?? null;
-    const options = (active?.options ?? []).map((option) => ({
-      decision: option.decision,
-      label: option.label,
-      key: approvalKey(option.decision),
-      warning: option.warning ?? "",
-    }));
-    const canRespond = active !== null && !active.notResumable;
+    const rowed = new Set(timeline?.approvalRows);
+    // What the panel says: the requests with no row, and the selected one while its
+    // row is off screen, so nothing is answered that cannot be seen.
+    const unrowed = approvals.filter(
+      (approval) => !rowed.has(approval.requestId) || (approvalOffscreen && approval === active),
+    );
+    const spoken = active && unrowed.includes(active) ? active : null;
+    const said = spoken ? describeApproval(spoken) : null;
+    // With the selected request on its row, the panel names another and how to reach it.
+    const named = spoken ?? unrowed[0] ?? null;
     state.set("approvals", {
       count,
       index,
-      countText: count > 1 ? `${index + 1}/${count}` : "",
+      panel: unrowed.length > 0,
+      offscreen: approvalOffscreen,
+      // The icon a call waiting for the user has on a row.
+      icon: TOOL_ICONS.userInput.glyph,
+      countText: named && count > 1 ? `${approvals.indexOf(named) + 1}/${count}` : "",
       // What kind of permission the selected request wants.
-      title: active ? approvalTitle(active.requestKind) : "",
-      items: approvals.map((approval, i) => ({
+      title: named ? approvalTitle(named.requestKind) : "",
+      items: unrowed.map((approval) => ({
         requestId: approval.requestId,
         label: `${approval.requestKind}${approval.detail ? `: ${approval.detail}` : ""}`,
-        active: i === index,
+        active: approval === active,
       })),
-      options,
-      // A provider's caution sits on the line of the option it is about.
-      warnings: options
-        .filter((option) => option.warning !== "")
-        .map((option) => ({
-          decision: option.decision,
-          text: `⚠ ${option.key} ${option.label}: ${option.warning}`,
-        })),
-      // The provider's reason, and in Full access which check still asked.
-      reason: active?.reason ?? "",
-      why: active?.fullAccessOverride ? fullAccessExplanation(active.fullAccessOverride) : "",
-      canRespond,
-      problem: active?.notResumable ? PROVIDER_GONE : "",
-      hint: canRespond
-        ? [
-            ...(count > 1 ? ["↑/↓ select"] : []),
-            ...options.map((option) => `${option.key} ${option.label}`),
-            // The prompt's text goes with a decline as the reply.
-            ...(options.some((option) => option.decision === "decline")
-              ? ["Alt+R Deny with reply"]
-              : []),
-          ].join(" · ")
-        : "",
+      options: said?.options ?? [],
+      warnings: said?.warnings ?? [],
+      reason: said?.reason ?? "",
+      why: said?.why ?? "",
+      canRespond: said?.canRespond ?? false,
+      problem: said?.problem ?? "",
+      // The answer chords are offered only for the request they would answer.
+      hint: said
+        ? said.canRespond
+          ? [...(count > 1 ? ["↑/↓ select"] : []), ...said.chords].join(" · ")
+          : ""
+        : named
+          ? "↑/↓ select it to answer"
+          : "",
     });
     // Say once why a request cannot be answered.
     if (active?.notResumable && toldGone !== active.requestId) {
@@ -1081,13 +1096,15 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   const answerApproval = (decision: ProviderApprovalDecision, reply?: string) => {
     const approval = activeApproval();
-    if (!detail || !approval) return;
+    if (!detail || !approval || answeringApprovals.has(approval.requestId)) return;
     if (approval.notResumable) {
       store.setStatus(PROVIDER_GONE, "error");
       return;
     }
     const [busy, done, failed] = APPROVAL_STATUS[decision];
     store.setStatus(busy, "busy");
+    answeringApprovals.set(approval.requestId, detail.id);
+    publishTimeline();
     // A reply is the user's draft: it leaves the prompt only once the MC took it, so a
     // provider that refuses it (every one but Claude) leaves it to edit, or to ^R without.
     client.approve(detail.id as never, approval.requestId as never, decision, reply).then(
@@ -1095,8 +1112,21 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         if (reply !== undefined) options.clearPromptText?.();
         store.setStatus(reply === undefined ? done : "Declined with your reply.", "success");
       },
-      (error) => store.setStatus(`${failed}: ${errorText(error)}`, "error"),
+      (error) => {
+        answeringApprovals.delete(approval.requestId);
+        publishTimeline();
+        store.setStatus(`${failed}: ${errorText(error)}`, "error");
+      },
     );
+  };
+
+  /** A button on an approval's row answers that request, whichever is selected. */
+  const selectApproval = (payload: unknown) => {
+    const requestId = (payload as { requestId?: unknown } | null | undefined)?.requestId;
+    const index = approvals.findIndex((approval) => approval.requestId === requestId);
+    if (index >= 0) approvalIndex = index;
+    else if (requestId !== undefined) return false;
+    return approvals.length > 0;
   };
 
   /**
@@ -1736,6 +1766,13 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     }
     approvals = detail ? derivePendingApprovals(detail.activities) : [];
     approvalIndex = Math.min(approvalIndex, Math.max(0, approvals.length - 1));
+    // A settled request's id is free again: Claude reuses them. One that can no longer
+    // be answered has nothing on its way either.
+    for (const [requestId, threadId] of answeringApprovals) {
+      const still = approvals.find((approval) => approval.requestId === requestId);
+      if (threadId === detail?.id && (!still || still.notResumable))
+        answeringApprovals.delete(requestId);
+    }
     questions = detail ? derivePendingUserInputs(detail.activities) : [];
     const requestId = activeQuestion()?.requestId ?? null;
     if (requestId !== question.requestId) {
@@ -1773,11 +1810,15 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       // Chords the prompt shares (^A, ^R, ↑/↓, ^U, ^Y, Space) decline when
       // there is nothing to act on, so the key reaches the focused field.
       case "approval.approve":
-        if (approvals.length === 0) return false;
+        if (!selectApproval(payload)) return false;
         answerApproval("accept");
         return true;
+      case "approval.offscreen":
+        approvalOffscreen = (payload as { hidden?: unknown }).hidden === true;
+        publishApprovals();
+        return true;
       case "approval.decline":
-        if (approvals.length === 0) return false;
+        if (!selectApproval(payload)) return false;
         answerApproval("decline");
         return true;
       // Declines with the prompt's text as the reason the agent is told.
@@ -1806,6 +1847,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         if (approvals.length < 2) return false;
         const delta = action === "approval.next" ? 1 : -1;
         approvalIndex = (approvalIndex + delta + approvals.length) % approvals.length;
+        publishTimeline();
         publishApprovals();
         return true;
       }
@@ -2146,6 +2188,13 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
 
   return {
     sync,
+    // An answer on its way when the connection dropped may never have arrived: what
+    // the MC still asks can be answered again, and it refuses a second answer.
+    connectionLost: () => {
+      if (answeringApprovals.size === 0) return;
+      answeringApprovals.clear();
+      publishTimeline();
+    },
     setPaneWidth: (width) => {
       const nextComposerWidth = options.composerWidth?.() ?? 0;
       if (nextComposerWidth !== composerWidth) {

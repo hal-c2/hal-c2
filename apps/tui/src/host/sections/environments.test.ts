@@ -278,6 +278,73 @@ describe("what the user has not sent", () => {
     back.host.destroy();
   });
 
+  /**
+   * A first message on its way: `refuse` is the MC turning it down, `leave` a second
+   * draft opened over it and closed.
+   */
+  const sending = async () => {
+    const t = boot();
+    let refuse = (_error: Error) => {};
+    t.override("createThread", () => new Promise((_, no) => (refuse = no)));
+    t.host.dispatch("thread.new", { projectId: project.id });
+    t.host.dispatch("composer.text.set", { text: "a new idea" });
+    t.host.dispatch("composer.submit");
+    await t.settle();
+    return {
+      ...t,
+      refuse: () => refuse(new Error("no room")),
+      leave: () => {
+        t.host.dispatch("thread.new", { projectId: project.id });
+        t.host.dispatch("newThread.cancel");
+        expect(t.get("mode")).toBe("compose");
+      },
+    };
+  };
+
+  it("holds the client here while a first message is sent, its draft closed too", async () => {
+    const t = await sending();
+    t.leave();
+    await t.open();
+    await t.choose("environment-beast");
+    expect(t.opened).toEqual([]);
+    expect(t.get("status").text).toContain("still being sent");
+    t.host.destroy();
+  });
+
+  it("includes a first message that was turned down after its draft closed", async () => {
+    const first = await sending();
+    first.leave();
+    first.refuse();
+    await first.settle();
+    const kept = first.host.kept();
+    first.host.destroy();
+
+    const back = boot([], { kept });
+    expect(back.get("mode")).toBe("compose");
+    back.host.dispatch("thread.new", { projectId: project.id });
+    expect(back.get("composer").text).toBe("a new idea");
+    back.host.destroy();
+  });
+
+  it("includes a first message on its way when the MC was lost, ready to send again", async () => {
+    const first = await sending();
+    first.emitConnection("reconnecting");
+    const kept = first.host.kept();
+    first.host.destroy();
+
+    const back = boot([], { kept });
+    let sent = 0;
+    back.override("createThread", async () => {
+      sent += 1;
+      return "t-new" as never;
+    });
+    expect(back.get("composer").text).toBe("a new idea");
+    back.host.dispatch("composer.submit");
+    await back.settle();
+    expect(sent).toBe(1);
+    back.host.destroy();
+  });
+
   it("includes the answers to a question that waits", async () => {
     const asking = {
       ...thread(),
