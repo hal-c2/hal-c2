@@ -1993,6 +1993,7 @@ defmodule HalC2.AuthOlderMemberPropTest do
     {:settings, @settings, ~w(orchestration:operate)},
     {:usage_source, @settings ++ @shell, ~w(orchestration:operate terminal:operate)},
     {:provider, @settings ++ @providers, ~w(orchestration:operate terminal:operate)},
+    {:stale_provider, @settings ++ @providers, ~w(orchestration:operate terminal:operate)},
     {:instance, @providers, ~w(orchestration:operate terminal:operate)},
     {:file, ~w(filesystem:write), ~w(orchestration:operate)},
     {:file_outside, ~w(filesystem:write terminal:operate), @shell},
@@ -2060,8 +2061,11 @@ defmodule HalC2.AuthOlderMemberPropTest do
   # What the model says of a reply: served to a grant that covers the call and to no
   # other. An older member asks its own scopes too, and is sent no settings write it
   # would have to judge for a grant without `providers:manage`; a caller who may do it
-  # but is refused there is told what to update.
+  # but is refused there is told what to update. What a settings write needs depends on
+  # the settings it changes, so a member of today tells a caller who may write settings
+  # that its version is stale before it judges the rest; an older one judges it all first.
   defp right?(reply, release, grant, may, call, needs, asks) do
+    needs = if call == :stale_provider and release == :current, do: @settings, else: needs
     covered? = grant == :all or needs -- may == []
 
     decided? =
@@ -2117,6 +2121,14 @@ defmodule HalC2.AuthOlderMemberPropTest do
       codex = Map.put(settings["providers"]["codex"] || %{}, "binaryPath", "/elsewhere/codex")
       Map.put(settings, "providers", Map.put(settings["providers"] || %{}, "codex", codex))
     end)
+  end
+
+  # The same change over a version the member has left behind: the answer says that alone.
+  defp call(:stale_provider, peer) do
+    {method, %{"settings" => settings, "version" => version}, _served} = call(:provider, peer)
+    settings = Map.delete(settings, "snoozeOptions")
+    stale = {:error, %{"_tag" => "StaleSettings", "message" => "settings changed"}}
+    {method, %{"settings" => settings, "version" => version - 1}, &(&1 == stale)}
   end
 
   defp call(:instance, _peer) do
