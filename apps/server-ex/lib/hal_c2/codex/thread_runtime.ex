@@ -80,6 +80,9 @@ defmodule HalC2.Codex.ThreadRuntime do
   # How `managed_refusal/1` begins, by which `unsent/1` knows it.
   @managed_policy "its managed requirements policy"
 
+  # The steps of starting a turn a failure names (`TurnWriter.start_failure/2`).
+  @start_steps [:open_session, :resume_thread, :turn_start]
+
   @spec interrupt(String.t(), String.t() | nil) :: :ok | {:error, String.t()}
   def interrupt(thread_id, run_id) do
     case Registry.lookup(HalC2.Codex.Registry, thread_id) do
@@ -701,13 +704,25 @@ defmodule HalC2.Codex.ThreadRuntime do
       "input" => input
     }
 
-    case Connection.call(state.conn, "turn/steer", params, steer_call_timeout()) do
-      {:ok, _} ->
-        unread = Map.get(turn, :unread_steers, []) ++ [{user_message_key(input), message}]
-        {:reply, :ok, %{state | turn: Map.put(turn, :unread_steers, unread)}}
+    unread = Map.get(turn, :unread_steers, []) ++ [{user_message_key(input), message}]
+    held = %{state | turn: Map.put(turn, :unread_steers, unread)}
 
-      {:error, reason} ->
+    case sent_call(state.conn, "turn/steer", params, steer_call_timeout()) do
+      {:ok, _} ->
+        {:reply, :ok, held}
+
+      # The app-server ended before it got the steer, and its turn with it: heard of before
+      # the refusal, so the message finds the run ended and starts one of its own.
+      {:unsent, reason} ->
+        hear_end(state.conn)
         {:reply, {:error, rpc_message(reason)}, state}
+
+      # It may have taken the steer before it ended: the message stays in the turn, never
+      # sent again, and the turn's failure quotes it as one Codex may not have read.
+      {:error, reason} ->
+        if ended?(reason),
+          do: {:reply, :held, held},
+          else: {:reply, {:error, rpc_message(reason)}, state}
     end
   end
 
@@ -783,7 +798,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     reply =
       with conn when conn != nil <- state.conn,
            true <- is_binary(state.native_thread_id),
-           {:ok, %{"threadId" => id}} <- Connection.call(conn, "feedback/upload", params) do
+           {:ok, %{"threadId" => id}} <- native_call(conn, "feedback/upload", params) do
         {:ok, %{"feedbackId" => id}}
       else
         {:error, reason} -> {:error, rpc_message(reason)}
@@ -1520,9 +1535,15 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp unsent(result), do: result
 
-  # From here on Codex may have the turn's prompt, whatever it answers.
+  # A turn whose failure is no longer an unsent one's for `ContinuationRetry`: a goal's, whose
+  # commands change what Codex keeps, and any turn on its way to Codex (`sending/1`).
   defp asked(%{turn: %{} = turn} = state), do: %{state | turn: Map.put(turn, :asked, true)}
   defp asked(state), do: state
+
+  # From here on Codex may have the turn's prompt, whatever it answers, so the turn never
+  # begins again (`begin_on_new/3`). Only a call that certainly never got to Codex takes
+  # this back (`sent_call/4`).
+  defp sending(state), do: state |> asked() |> Map.update!(:turn, &Map.put(&1, :sent, true))
 
   # Codex may have started the held turn when the store refuses its start: replayed dry
   # (`Unrecorded`), it would start another. The runtime stops instead, Codex's turn with
@@ -1552,15 +1573,59 @@ defmodule HalC2.Codex.ThreadRuntime do
   # Its connect and native thread share one project environment load
   # (`HalC2.ProjectEnvironment.once/1`).
   defp begin_turn(state, turn) do
-    state = state |> Map.drop([:opened_model, :summary]) |> goal_thread(turn)
-
-    HalC2.ProjectEnvironment.once(fn ->
-      case Goals.command(turn) do
-        nil -> begin_native_turn(state, turn)
-        command -> begin_goal_turn(asked(state), turn, command)
-      end
-    end)
+    state = goal_thread(state, turn)
+    HalC2.ProjectEnvironment.once(fn -> begin_on_new(begin_on(state, turn), state, turn) end)
   end
+
+  defp begin_on(state, turn) do
+    state = Map.drop(state, [:opened_model, :summary])
+
+    case Goals.command(turn) do
+      nil -> begin_native_turn(state, turn)
+      command -> begin_goal_turn(asked(state), turn, command)
+    end
+  end
+
+  # An app-server can end at any call that leads to the turn's start, unheard of here until
+  # that call meets it. Until Codex may have the prompt (`sending/1`) nothing is lost with
+  # it, so the turn begins once more, on a new app-server, from where it `began`; a second
+  # end fails it as any failed start (`turn_begun/1`). A stop or an end of the run that came
+  # meanwhile starts no app-server, nor does the MC's own shutdown, which ends them all, nor
+  # an update that is replacing the CLI.
+  defp begin_on_new({:error, reason, state} = failed, began, turn) do
+    if ended?(reason) do
+      state = if state.conn, do: conn_gone(state), else: state
+
+      if begins_again?(reason, state) do
+        Logger.info("codex app-server ended before turn #{turn.ids.run} was sent; starts another")
+        state = Map.put(state, :fresh_start, Map.get(began, :fresh_start, false))
+
+        with :ok <- unstopped(state, turn),
+             {:error, reason, %{conn: conn} = state} when conn != nil <- begin_on(state, turn) do
+          {:error, reason, if(ended?(reason), do: conn_gone(state), else: state)}
+        end
+      else
+        {:error, reason, state}
+      end
+    else
+      failed
+    end
+  end
+
+  defp begin_on_new(begun, _began, _turn), do: begun
+
+  defp begins_again?(reason, state) do
+    not is_map_key(state.turn, :sent) and not HalC2.Subprocess.Priority.not_started?(reason) and
+      not HalC2.Orchestration.Recovery.stopping?() and
+      not HalC2.ProviderUpdates.running?("codex")
+  end
+
+  # Whether `reason`, what a call or a step failed with, is the app-server's end and not an
+  # answer of Codex's (`HalC2.JsonRpc.Connection`).
+  defp ended?(:closed), do: true
+  defp ended?(%{"ended" => true}), do: true
+  defp ended?({step, reason}) when step in @start_steps, do: ended?(reason)
+  defp ended?(_reason), do: false
 
   defp begin_native_turn(state, turn) do
     with {:ok, state} <- version_gate(state, turn),
@@ -1700,7 +1765,7 @@ defmodule HalC2.Codex.ThreadRuntime do
           ] ++ Orchestration.run_taken(stream, ids.run)
         end)
 
-        Connection.call(state.conn, "turn/interrupt", %{
+        native_call(state.conn, "turn/interrupt", %{
           "threadId" => state.native_thread_id,
           "turnId" => native_turn
         })
@@ -1961,7 +2026,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp rpc_message(%{"message" => message}) when is_binary(message), do: message
 
-  defp rpc_message({step, reason}) when step in [:open_session, :resume_thread, :turn_start],
+  defp rpc_message({step, reason}) when step in @start_steps,
     do: rpc_message(reason)
 
   defp rpc_message(reason), do: ProviderEnding.words(reason)
@@ -2278,11 +2343,16 @@ defmodule HalC2.Codex.ThreadRuntime do
         {:ok, state, turn}
 
       {:error, reason, state} ->
-        turn = HalC2.Orchestration.Handoff.ahead(%{turn | fork: nil}, fork[:fallback])
+        # An app-server that ended says nothing of the session: the next one opens it.
+        if ended?(reason) do
+          {:error, reason, state}
+        else
+          turn = HalC2.Orchestration.Handoff.ahead(%{turn | fork: nil}, fork[:fallback])
 
-        with {:ok, state} <- ensure_native_thread(state, turn) do
-          not_carried(state, turn, rpc_message(reason))
-          {:ok, state, turn}
+          with {:ok, state} <- ensure_native_thread(state, turn) do
+            not_carried(state, turn, rpc_message(reason))
+            {:ok, state, turn}
+          end
         end
     end
   end
@@ -2361,11 +2431,13 @@ defmodule HalC2.Codex.ThreadRuntime do
     end
   end
 
-  defp archived_error?(reason),
-    do: reason |> rpc_message() |> String.downcase() |> String.contains?("archived")
+  defp archived_error?(reason) do
+    not ended?(reason) and
+      reason |> rpc_message() |> String.downcase() |> String.contains?("archived")
+  end
 
   defp unarchive(state, thread_id) do
-    case Connection.call(state.conn, "thread/unarchive", %{"threadId" => thread_id}) do
+    case native_call(state.conn, "thread/unarchive", %{"threadId" => thread_id}) do
       {:ok, _} -> :ok
       {:error, reason} -> {:error, reason}
     end
@@ -2528,6 +2600,9 @@ defmodule HalC2.Codex.ThreadRuntime do
   # one client write to it at a time, and a fresh one would split it (Upstream #21045).
   defp resume_failed(state, params, reason) do
     cond do
+      ended?(reason) ->
+        {:error, step_failure(:resume_thread, reason), state}
+
       active_writer?(reason) ->
         {:error, @thread_in_use, state}
 
@@ -2592,7 +2667,7 @@ defmodule HalC2.Codex.ThreadRuntime do
        when is_integer(count) and count > 0 do
     reverted =
       if fork[:before] do
-        Connection.call(state.conn, "thread/revert", %{
+        native_call(state.conn, "thread/revert", %{
           "threadId" => id,
           "beforeTurnId" => fork.before
         })
@@ -2609,13 +2684,13 @@ defmodule HalC2.Codex.ThreadRuntime do
           {ok, nil}
 
         {:error, reason} ->
-          {Connection.call(state.conn, "thread/rollback", %{
+          {native_call(state.conn, "thread/rollback", %{
              "threadId" => id,
              "numTurns" => count
            }), reason}
 
         {:ok, _unconfirmed} ->
-          {Connection.call(state.conn, "thread/rollback", %{
+          {native_call(state.conn, "thread/rollback", %{
              "threadId" => id,
              "numTurns" => count
            }), %{"message" => "thread/revert did not return the trimmed thread"}}
@@ -2747,14 +2822,14 @@ defmodule HalC2.Codex.ThreadRuntime do
     if "mcp_servers" in state.launch_tables do
       with {:ok, launched} <- launched_servers(state.conn) do
         params = put_in(params["config"]["mcp_servers"], Map.merge(launched, own))
-        Connection.call(state.conn, method, params)
+        native_call(state.conn, method, params)
       end
     else
-      Connection.call(state.conn, method, params)
+      native_call(state.conn, method, params)
     end
   end
 
-  defp open_native(state, method, params), do: Connection.call(state.conn, method, params)
+  defp open_native(state, method, params), do: native_call(state.conn, method, params)
 
   # Codex keeps its launch arguments as a layer of its configuration, `sessionFlags`.
   defp launched_servers(conn) do
@@ -2866,9 +2941,10 @@ defmodule HalC2.Codex.ThreadRuntime do
     {options, state} = selected_options(state, turn)
     params = Map.merge(params, options)
 
-    state = asked(state)
+    unsent = state
+    state = sending(state)
 
-    case Connection.call(state.conn, "turn/start", params) do
+    case sent_call(state.conn, "turn/start", params) do
       # Codex answering a new run's start with an earlier run's turn has not
       # started this run's turn: taking that turn as its own would leave the
       # run running on a turn that already ended.
@@ -2878,6 +2954,9 @@ defmodule HalC2.Codex.ThreadRuntime do
         else
           {:ok, id, remember_context(state, plan?, context)}
         end
+
+      {:unsent, reason} ->
+        {:error, step_failure(:turn_start, reason), unsent}
 
       {:error, reason} ->
         {:error, step_failure(:turn_start, reason), state}
@@ -2904,6 +2983,42 @@ defmodule HalC2.Codex.ThreadRuntime do
       {:ok, %{"config" => %{} = config}} -> {:ok, config[key]}
       :gone -> :gone
       _ -> :error
+    end
+  end
+
+  # A call to the app-server, which may have ended unheard of here: one that finds it gone
+  # fails as the calls open at its end did. One it does not answer in time exits.
+  defp native_call(conn, method, params) do
+    with {:unsent, reason} <- sent_call(conn, method, params), do: {:error, reason}
+  end
+
+  # `native_call/3`, with `{:unsent, reason}` for a call Codex certainly never got. Two
+  # things prove that: the connection had stopped before it took the call up
+  # (`Connection.gone/2`), or it says that the call's line never got into the program
+  # (`"unsent"`). Any other end may have come after Codex read the call.
+  defp sent_call(conn, method, params, timeout \\ nil) do
+    reply =
+      if timeout,
+        do: Connection.call(conn, method, params, timeout),
+        else: Connection.call(conn, method, params)
+
+    case reply do
+      {:error, %{"unsent" => true} = reason} -> {:unsent, Map.delete(reason, "unsent")}
+      reply -> reply
+    end
+  catch
+    :exit, exit ->
+      {:error, reason} = Connection.gone(conn, exit)
+      {:unsent, reason}
+  end
+
+  # Waits for the exit of a connection that is stopping, and leaves it to be handled next.
+  defp hear_end(conn) do
+    receive do
+      {:EXIT, ^conn, _reason} = message -> send(self(), message)
+    after
+      # The link's exit is on its way: only a bound.
+      1_000 -> :ok
     end
   end
 
@@ -4498,7 +4613,9 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp run_goal(state, turn, :resume, _goal) do
     case goal_run_started(state, turn) do
       {:ok, state} ->
-        with {:ok, got} <- goal_call(state, "thread/goal/set", %{"status" => "active"}) do
+        # The run has begun, and Codex starts the goal's turn as it takes this.
+        with {:ok, got} <-
+               goal_call(sending(state), "thread/goal/set", %{"status" => "active"}) do
           state = put_goal(state, Goals.from_codex(got["goal"]))
 
           if Goals.active?(state.goal),
@@ -4557,11 +4674,15 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp paused?(goal), do: match?(%{"status" => "paused"}, goal)
 
   defp goal_call(state, method, params) do
-    case Connection.call(state.conn, method, Map.put(params, "threadId", state.native_thread_id)) do
-      {:ok, result} when is_map(result) -> {:ok, result}
-      {:ok, _result} -> {:ok, %{}}
-      {:error, :closed} -> {:error, :closed, state}
-      {:error, reason} -> {:error, rpc_message(reason), state}
+    case native_call(state.conn, method, Map.put(params, "threadId", state.native_thread_id)) do
+      {:ok, result} when is_map(result) ->
+        {:ok, result}
+
+      {:ok, _result} ->
+        {:ok, %{}}
+
+      {:error, reason} ->
+        {:error, if(ended?(reason), do: reason, else: rpc_message(reason)), state}
     end
   end
 
@@ -5055,8 +5176,10 @@ defmodule HalC2.Codex.ThreadRuntime do
 
       {:error, reason, state} ->
         Logger.warning("codex overloaded turn not retried: #{inspect(reason)}")
+        state = %{state | overload: %{overload | hold: nil}}
 
-        end_turn(%{state | overload: %{overload | hold: nil}}, "failed", overload.failure)
+        # The exit of an app-server that ended is handled next, and ends the turn with it.
+        if ended?(reason), do: state, else: end_turn(state, "failed", overload.failure)
     end
   end
 

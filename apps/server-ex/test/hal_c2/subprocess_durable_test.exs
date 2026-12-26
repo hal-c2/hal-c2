@@ -1206,10 +1206,88 @@ defmodule HalC2.SubprocessDurableTest do
       "ended" => true
     }
 
-    assert HalC2.JsonRpc.Connection.call(conn, "next", %{}) == {:error, error}
+    # The program never got the call made after it stopped reading; the one it read it may
+    # have acted on.
+    unsent = Map.put(error, "unsent", true)
+    assert HalC2.JsonRpc.Connection.call(conn, "next", %{}) == {:error, unsent}
     assert Task.await(open) == {:error, error}
     assert_receive {:DOWN, ^ref, :process, ^conn, {:shutdown, {:ended, ^error}}}, 5_000
   end
+
+  # hal-c2#4054, hal-c2#4039: the MC writes to the helper, which takes every line, so only the
+  # helper can say that the program never got one.
+  describe "a call to a durable program that has ended" do
+    test "is certainly unsent when the program ended before the write" do
+      {conn, kill} = reader("thread-unsent")
+      HalC2.Test.GoneAtSend.at_write(conn, "next", kill)
+      assert {:error, %{"exitCode" => 137, "unsent" => true}} = call(conn, "next")
+    end
+
+    test "is not once the program has read it" do
+      {conn, kill} = reader("thread-read")
+      call = Task.async(fn -> call(conn, "next") end)
+      assert_receive {:json_rpc, ^conn, {:notification, "read", _}}, 5_000
+      kill.()
+      assert {:error, %{"exitCode" => 137} = error} = Task.await(call)
+      refute is_map_key(error, "unsent")
+    end
+
+    test "is not when something was written after it" do
+      {conn, kill} = reader("thread-after")
+      test = self()
+
+      # The notification waits behind the call before the program ends, and is written too.
+      HalC2.Test.GoneAtSend.at_write(conn, "next", fn ->
+        send(test, :taken_up)
+
+        receive do
+          :notified -> kill.()
+        end
+      end)
+
+      call = Task.async(fn -> call(conn, "next") end)
+      assert_receive :taken_up, 30_000
+      HalC2.JsonRpc.Connection.notify(conn, "cancel", %{})
+      send(conn, :notified)
+
+      assert {:error, %{"exitCode" => 137} = error} = Task.await(call, 10_000)
+      refute is_map_key(error, "unsent")
+    end
+
+    # The `deaf` an earlier release's helper leaves does not say how its `cat` ended.
+    test "is not on the word of an earlier release's helper" do
+      {conn, kill} = reader("thread-earlier")
+      dir = :sys.get_state(conn).sub.durable.dir
+
+      HalC2.Test.GoneAtSend.at_write(conn, "next", fn ->
+        kill.()
+        File.write!(Path.join(dir, "deaf"), "")
+        File.chmod!(Path.join(dir, "deaf"), 0o400)
+      end)
+
+      assert {:error, %{"exitCode" => 137} = error} = call(conn, "next")
+      refute is_map_key(error, "unsent")
+    end
+  end
+
+  # A program that says when it has read a line, and never answers one.
+  defp reader(thread_id) do
+    says = ~S(while read l; do echo '{"method":"read","params":'$$'}'; done)
+
+    {:ok, conn} =
+      GenServer.start(HalC2.JsonRpc.Connection,
+        cmd: ["sh", "-c", says],
+        handler: self(),
+        program: "Peer",
+        durable: thread_id
+      )
+
+    HalC2.JsonRpc.Connection.notify(conn, "hello", %{})
+    assert_receive {:json_rpc, ^conn, {:notification, "read", os_pid}}, 5_000
+    {conn, HalC2.Test.GoneAtSend.finish(os_pid)}
+  end
+
+  defp call(conn, method), do: HalC2.JsonRpc.Connection.call(conn, method, %{})
 
   # One that closed its stdin and runs on has not ended: its calls fail with the write.
   test "a durable program that stopped taking input and runs on fails with the write" do
