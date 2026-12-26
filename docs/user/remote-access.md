@@ -31,6 +31,11 @@ Scan the QR code on your phone or paste the pairing URL into the receiving app's
 pairing field. A loopback address such as `127.0.0.1` reaches only the device opening
 the link, so Settings shows no QR code for one.
 
+An address typed without `https://` or `http://` is tried over HTTPS first, and over plain HTTP
+only when nothing there speaks HTTPS. When the machine's certificate is not trusted on your
+device, pairing stops without using the link. Write the address with `http://` to pair without
+encryption.
+
 An MC listening on every interface (`HAL_C2_MC_HOST=0.0.0.0`) puts this machine's network
 address in a link made in Settings, passing over bridges for local containers and VMs.
 

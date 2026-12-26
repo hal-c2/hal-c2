@@ -2675,18 +2675,11 @@ defmodule HalC2.Orchestration.Delegation do
   @result_cap 8_192
 
   defp cap_result(text) when byte_size(text) > @result_cap do
-    kept = text |> binary_part(0, @result_cap) |> trim_invalid()
-    kept <> "\n\n[result truncated at #{@result_cap} bytes; the rest is in the worker's thread]"
+    HalC2.TextCut.bytes(text, @result_cap) <>
+      "\n\n[result truncated at #{@result_cap} bytes; the rest is in the worker's thread]"
   end
 
   defp cap_result(text), do: text
-
-  # A byte cut can split a UTF-8 character; drop the broken tail.
-  defp trim_invalid(text) do
-    if String.valid?(text),
-      do: text,
-      else: trim_invalid(binary_part(text, 0, byte_size(text) - 1))
-  end
 
   defp attr(value) do
     value

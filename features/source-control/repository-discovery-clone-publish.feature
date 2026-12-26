@@ -523,9 +523,11 @@ Feature: Finding hosting tools, cloning and publishing repositories
   # Upstream #21325: ".git" was dropped only at the very end, so "web.git/" and "web.git?tab=readme"
   # looked up "acme/web.git" and found nothing. The pasted host is kept for every host,
   # github.com included (#1851): without it, `gh` would read the repository on its
-  # default host — GH_HOST's, or a sole Enterprise login's.
+  # default host — GH_HOST's, or a sole Enterprise login's. The user has that login here: a
+  # server they are not signed in to is refused before `gh` is asked (hal-c2#3894).
   @mc
   Scenario Outline: A pasted GitHub address ending in ".git" with more after it names the repository
+    Given the GitHub CLI is signed in to "github.example.com"
     When the user looks up "<pasted>" on GitHub
     Then the repository "<repository>" is looked up
 
