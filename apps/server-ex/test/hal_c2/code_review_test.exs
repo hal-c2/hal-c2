@@ -715,6 +715,199 @@ defmodule HalC2.CodeReviewTest do
     assert Path.wildcard(incoming) == []
   end
 
+  # #3954: with an earlier commit reviewed, the watch reads a head whose review was
+  # stopped, or could not start, as a new push not reviewed yet, and queued it again at
+  # every look.
+  describe "a review stopped at a head after an earlier commit was reviewed" do
+    setup context do
+      first = start_review()
+      arguments = %{"verdict" => "approve", "summary" => "Looks right.", "comments" => []}
+      {:ok, _} = HalC2.Plugins.call_tool("code_review_report", arguments, first["threadId"])
+      settle()
+      push!(context, 2)
+      rules!(context, head: 2)
+      :ok
+    end
+
+    test "stays stopped at the next look, until the user retries it", context do
+      hold_start(context)
+      {:ok, _} = call("stop", %{"key" => @key})
+      File.rm(Path.join(context.dir, "fetch.hold"))
+      settle()
+      save_settings(%{"activation" => "automatic", "reviewNewPushes" => true})
+      refresh()
+
+      assert %{"status" => "failed", "stopped" => true, "changed" => true} = review()
+      assert review()["reviewedSha"] == context.shas[1]
+
+      {:ok, _} = call("retry", %{"key" => @key})
+      settle()
+      assert %{"status" => "running", "reviewedSha" => sha} = review()
+      assert sha == context.shas[2]
+    end
+
+    test "is reviewed again at the next push", context do
+      hold_start(context)
+      {:ok, _} = call("stop", %{"key" => @key})
+      File.rm(Path.join(context.dir, "fetch.hold"))
+      settle()
+      save_settings(%{"activation" => "automatic", "reviewNewPushes" => true})
+      refresh()
+      assert %{"status" => "failed", "stopped" => true} = review()
+
+      context = push_third!(context)
+      rules!(context, head: 3)
+      refresh()
+      assert %{"status" => "running", "stopped" => stopped, "reviewedSha" => sha} = review()
+      assert sha == context.shas[3]
+      refute stopped
+    end
+
+    test "stays stopped when the machine that handed it over withdrew it", context do
+      hold = Path.join(context.dir, "fetch.hold")
+      File.write!(hold, "")
+      on_exit(fn -> File.rm(hold) end)
+
+      ask = %{"repository" => "acme/api", "number" => 1, "trigger" => "watch", "ask" => "run-1"}
+      assert take(ask) == {:ok, nil}
+      held_start(context)
+      assert untake(ask) == {:ok, nil}
+      File.rm(hold)
+      settle()
+      save_settings(%{"activation" => "automatic", "reviewNewPushes" => true})
+      refresh()
+      assert %{"status" => "failed", "stopped" => true} = review()
+    end
+
+    test "waits for a retry or a new push when it could not start", context do
+      hold_start(context)
+      [run] = Map.keys(:sys.get_state(@server).runs)
+      Process.exit(run, :kill)
+      File.rm(Path.join(context.dir, "fetch.hold"))
+      settle()
+      assert %{"status" => "failed"} = failed = review()
+      save_settings(%{"activation" => "automatic", "reviewNewPushes" => true})
+      refresh()
+      assert %{"status" => "failed", "error" => error} = review()
+      assert error == failed["error"]
+    end
+
+    # A run that began and failed says nothing of the head pushed while it ran.
+    test "leaves a head pushed while a run that then failed was going to be reviewed",
+         context do
+      save_settings(%{"activation" => "automatic", "reviewNewPushes" => true})
+      refresh()
+      assert %{"status" => "running", "threadId" => thread_id} = review()
+      context = push_third!(context)
+      rules!(context, head: 3)
+      refresh()
+      assert %{"status" => "running", "threadId" => ^thread_id} = review()
+
+      event = %{"type" => "turn.finished", "threadId" => thread_id, "status" => "failed"}
+      :ok = apply(@server, :handle_event, [event, %{}])
+      settle()
+      refresh()
+      assert %{"status" => "running", "reviewedSha" => sha} = review()
+      assert sha == context.shas[3]
+    end
+
+    test "stays stopped at a head pushed before the user stopped it", context do
+      save_settings(%{"activation" => "automatic", "reviewNewPushes" => true})
+      refresh()
+      assert %{"status" => "running"} = review()
+      context = push_third!(context)
+      rules!(context, head: 3)
+      refresh()
+      {:ok, _} = call("stop", %{"key" => @key})
+      settle()
+      refresh()
+      assert %{"status" => "failed", "stopped" => true} = review()
+    end
+
+    # Held back at first, the new head is not the one the review was stopped at.
+    test "is reviewed at a new push once new pushes are reviewed", context do
+      hold_start(context)
+      {:ok, _} = call("stop", %{"key" => @key})
+      File.rm(Path.join(context.dir, "fetch.hold"))
+      settle()
+      context = push_third!(context)
+      rules!(context, head: 3)
+      save_settings(%{"activation" => "automatic", "reviewNewPushes" => false})
+      refresh()
+      assert %{"status" => "failed", "stopped" => true, "changed" => true} = review()
+
+      save_settings(%{"activation" => "automatic", "reviewNewPushes" => true})
+      refresh()
+      assert %{"status" => "running", "reviewedSha" => sha} = review()
+      assert sha == context.shas[3]
+    end
+
+    # As reviews.json held it before the head it stopped at was kept.
+    test "stays stopped when it was saved without that head", context do
+      hold_start(context)
+      {:ok, _} = call("stop", %{"key" => @key})
+      File.rm(Path.join(context.dir, "fetch.hold"))
+      settle()
+      save_settings(%{"activation" => "automatic", "reviewNewPushes" => true})
+
+      while_down(fn ->
+        file = Path.join([context.dir, "home", "plugin-data", "code-review", "reviews.json"])
+        saved = file |> File.read!() |> JSON.decode!()
+        old = Map.drop(saved["reviews"][@key], ~w(failedSha offer handedOn untaken))
+        File.write!(file, JSON.encode!(put_in(saved, ["reviews", @key], old)))
+      end)
+
+      refresh()
+      assert %{"status" => "failed", "stopped" => true} = review()
+    end
+  end
+
+  # The ask that queued a review stands behind it still when the user stops it: only
+  # one written since asks again.
+  describe "a review asked for with the command and stopped" do
+    setup context do
+      asked = fn at, updated ->
+        comment = %{
+          "author" => %{"__typename" => "User", "login" => "octocat", "id" => "id-octocat"},
+          "authorAssociation" => "MEMBER",
+          "body" => "/review",
+          "createdAt" => at
+        }
+
+        rules!(context, head: 1, comments: [comment], updated: updated)
+      end
+
+      %{asked: asked}
+    end
+
+    test "before it started stays stopped at the next look", %{asked: asked} do
+      # Paused, the queue starts nothing. A refresh the user asks for ends the pause.
+      :sys.replace_state(@server, &%{&1 | paused_until: ~U[2999-01-01 00:00:00Z]})
+      asked.("2026-09-05T00:00:00Z", "2026-09-05T00:00:00Z")
+      send(@server, :poll)
+      settle()
+      assert %{"status" => "queued", "trigger" => "command"} = review()
+      assert untake() == {:ok, nil}
+      assert %{"status" => "failed", "stopped" => true} = review()
+      refresh()
+      assert %{"status" => "failed", "stopped" => true} = review()
+    end
+
+    test "is reviewed again when the command is written after the stop", %{asked: asked} do
+      asked.("2026-09-05T00:00:00Z", "2026-09-05T00:00:00Z")
+      refresh()
+      assert %{"status" => "running"} = review()
+      {:ok, _} = call("stop", %{"key" => @key})
+      settle()
+      refresh()
+      assert %{"status" => "failed", "stopped" => true} = review()
+
+      asked.("2999-01-01T00:00:00Z", "2999-01-01T00:00:00Z")
+      refresh()
+      assert %{"status" => "running", "trigger" => "command"} = review()
+    end
+  end
+
   # A run that has its claim, here where no sandbox is made, began: its deadline,
   # arriving after, fails nothing.
   test "the deadline of a run that began already changes nothing", _context do
@@ -4268,6 +4461,51 @@ defmodule HalC2.CodeReviewTest do
       assert %{"status" => "failed", "stopped" => true, "error" => "Stopped.", "elsewhere" => nil} =
                review()
     end
+
+    # The machine asking withdrew its first take itself, its plugin restarted while it
+    # was out, and asks again for the same review.
+    test "is taken again for a new ask of that machine, and of no other" do
+      ask = Map.put(@ask, "from", "desk@host")
+      assert take(ask) == {:ok, nil}
+      settle()
+      assert untake(ask) == {:ok, nil}
+      settle()
+      assert %{"status" => "failed", "stopped" => true} = review()
+
+      assert {:error, "Its review failed" <> _} =
+               take(%{ask | "from" => "tower@host", "ask" => "run-2"})
+
+      assert take(%{ask | "ask" => "run-3"}) == {:ok, nil}
+      settle()
+      assert %{"status" => "running"} = review()
+    end
+
+    test "is refused to that machine once the user stopped it here" do
+      ask = Map.put(@ask, "from", "desk@host")
+      assert take(ask) == {:ok, nil}
+      settle()
+      {:ok, _} = call("stop", %{"key" => @key})
+      settle()
+      assert {:error, "Its review failed" <> _} = take(%{ask | "ask" => "run-2"})
+      assert %{"status" => "failed", "stopped" => true} = review()
+    end
+
+    # The withdrawal of the first take comes after the second, which the review here
+    # goes with from then on.
+    test "is stopped by the withdrawal of the newest ask of that machine only" do
+      ask = Map.put(@ask, "from", "desk@host")
+      assert take(ask) == {:ok, nil}
+      settle()
+      assert %{"status" => "running", "threadId" => thread_id} = review()
+      assert take(%{ask | "ask" => "run-2"}) == {:ok, nil}
+      assert untake(ask) == {:ok, nil}
+      settle()
+      assert %{"status" => "running", "threadId" => ^thread_id} = review()
+
+      assert untake(%{ask | "ask" => "run-2"}) == {:ok, nil}
+      settle()
+      assert %{"status" => "failed", "stopped" => true} = review()
+    end
   end
 
   # #1836: the machine a review was handed to still runs an earlier head, its row naming
@@ -4471,6 +4709,253 @@ defmodule HalC2.CodeReviewTest do
     {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
     settle()
     refute_received {:untaken, _}
+  end
+
+  # #3952: the plugin restarted while the laptop held a take the user had not stopped.
+  # The review is queued again and offered with an ask of its own, and nothing told the
+  # laptop of the first, which it could take late: the user then stopped a review the
+  # laptop ran all the same.
+  @tag :laptop
+  test "a take another machine holds over a restart is withdrawn there, as the one after it once stopped",
+       %{laptop: laptop} = context do
+    for {key, value} <- [notify: self(), takes: true, take_hold: true],
+        do: :ok = :erpc.call(laptop.node, :persistent_term, :put, [key, value])
+
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    assert_receive {:take_held, first}, Wait.ms()
+    %{"status" => "running", "threadId" => cut} = review()
+    {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+
+    assert_receive {:untaken, %{"repository" => "acme/api", "number" => 1, "ask" => ^cut}},
+                   Wait.ms()
+
+    assert_receive {:take_held, second}, Wait.ms()
+    assert %{"status" => "running", "threadId" => ask} = review()
+    assert ask != cut
+    {:ok, _} = call("stop", %{"key" => @key})
+    send(first, :release)
+    send(second, :release)
+    assert_receive {:untaken, %{"ask" => ^ask}}, Wait.ms()
+    settle()
+    assert %{"status" => "failed", "stopped" => true, "untakes" => nil} = kept()
+  end
+
+  # ... and a laptop out of reach at each restart is told of every take cut short once
+  # it is back.
+  @tag :laptop
+  test "takes cut short by restarts another machine did not hear of are withdrawn once it is back",
+       %{laptop: laptop} = context do
+    for {key, value} <- [notify: self(), takes: true, take_hold: true, untakes: false],
+        do: :ok = :erpc.call(laptop.node, :persistent_term, :put, [key, value])
+
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+
+    asks =
+      for _ <- 1..2 do
+        assert_receive {:take_held, held}, Wait.ms()
+        %{"status" => "running", "threadId" => cut} = review()
+        {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+        send(held, :release)
+        cut
+      end
+
+    assert_receive {:take_held, held}, Wait.ms()
+    %{"status" => "running", "threadId" => last} = review()
+    {:ok, _} = call("stop", %{"key" => @key})
+    send(held, :release)
+
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:untakes, true])
+    send(@server, {:nodeup, laptop.node})
+    for ask <- asks ++ [last], do: assert_receive({:untaken, %{"ask" => ^ask}}, Wait.ms())
+    settle()
+    assert %{"status" => "failed", "stopped" => true, "untakes" => nil} = kept()
+  end
+
+  # The offer goes with the machine's answer: nothing is withdrawn of a take it refused.
+  @tag :laptop
+  test "a review keeps the take it is out for only while it is out",
+       %{laptop: laptop} = context do
+    for {key, value} <- [notify: self(), takes: false, take_hold: true],
+        do: :ok = :erpc.call(laptop.node, :persistent_term, :put, [key, value])
+
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    assert_receive {:take_held, held}, Wait.ms()
+    %{"threadId" => ask} = review()
+    assert %{"offer" => %{"node" => node, "ask" => ^ask}} = kept()
+    assert node == to_string(laptop.node)
+    refute Map.has_key?(review(), "offer")
+    :ok = :erpc.call(laptop.node, :persistent_term, :put, [:take_hold, false])
+    send(held, :release)
+    await_review(&(&1["status"] == "failed" and &1["unboxed"] == true))
+    assert %{"offer" => nil} = kept()
+    refute kept()["untakes"]
+    {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+    settle()
+    refute_received {:untaken, _}
+  end
+
+  # The run waiting on the take died: no one is left to hear the laptop took it. What it
+  # is told is what a machine on an older version knows.
+  @tag :laptop
+  test "a take another machine holds as its run dies is withdrawn there at once",
+       %{laptop: laptop} = context do
+    for {key, value} <- [notify: self(), takes: true, take_hold: true],
+        do: :ok = :erpc.call(laptop.node, :persistent_term, :put, [key, value])
+
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    assert_receive {:take_held, held}, Wait.ms()
+    %{"status" => "running", "threadId" => ask} = review()
+    [run] = Map.keys(:sys.get_state(@server).runs)
+    Process.exit(run, :kill)
+
+    assert_receive {:untaken, told}, Wait.ms()
+    assert told == %{"repository" => "acme/api", "number" => 1, "ask" => ask}
+    send(held, :release)
+    settle()
+    assert %{"status" => "failed", "untakes" => nil} = kept()
+    refute kept()["offer"]
+  end
+
+  # An in-place upgrade keeps the run that asked, and what it said of its take in the
+  # plugin's memory only.
+  @tag :laptop
+  test "a take out since before the offer was saved is withdrawn once stopped",
+       %{laptop: laptop} = context do
+    for {key, value} <- [notify: self(), takes: true, take_hold: true],
+        do: :ok = :erpc.call(laptop.node, :persistent_term, :put, [key, value])
+
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    assert_receive {:take_held, held}, Wait.ms()
+    %{"status" => "running", "threadId" => ask} = review()
+    node = to_string(laptop.node)
+
+    :sys.replace_state(@server, fn state ->
+      runs = Map.new(state.runs, fn {pid, run} -> {pid, Map.put(run, :offer, node)} end)
+      review = Map.delete(state.reviews[@key], "offer")
+      %{state | runs: runs, reviews: Map.put(state.reviews, @key, review)}
+    end)
+
+    {:ok, _} = call("stop", %{"key" => @key})
+    send(held, :release)
+    assert_receive {:untaken, %{"ask" => ^ask}}, Wait.ms()
+    settle()
+    assert %{"status" => "failed", "stopped" => true, "untakes" => nil} = kept()
+  end
+
+  # #3955: the machine that handed this one its review withdraws it once this one has
+  # handed it on to the laptop, its sandboxes gone meanwhile.
+  describe "a withdrawn review this machine handed on" do
+    @describetag :laptop
+
+    setup %{laptop: laptop} = context do
+      :ok = :erpc.call(laptop.node, :persistent_term, :put, [:notify, self()])
+      hold = Path.join(context.dir, "fetch.hold")
+      File.write!(hold, "")
+      on_exit(fn -> File.rm(hold) end)
+      ask = %{"repository" => "acme/api", "number" => 1, "trigger" => "watch", "ask" => "run-1"}
+      assert take(ask) == {:ok, nil}
+      %{"threadId" => on} = held_start(context)
+
+      row = %{"sha" => context.shas[1], "status" => "running", "claimed" => true}
+      :ok = :erpc.call(laptop.node, :persistent_term, :put, [:claims, %{@key => row}])
+
+      other = %{
+        "machine" => "laptop",
+        "node" => to_string(laptop.node),
+        "status" => "queued",
+        "claimed" => false,
+        "handed" => true
+      }
+
+      # As its run would, asking the laptop and hearing it has the review.
+      node = to_string(laptop.node)
+      assert GenServer.call(@server, {:offer, @key, on, node}) == :running
+      assert GenServer.call(@server, {:handed, @key, on, other}) == :ok
+      File.rm(hold)
+      settle()
+      assert %{"status" => "ready", "elsewhere" => %{"machine" => "laptop"}} = review()
+      %{ask: ask, on: on}
+    end
+
+    test "is withdrawn on the machine that has it", %{ask: ask, on: on} do
+      assert untake(ask) == {:ok, nil}
+
+      assert_receive {:untaken, %{"repository" => "acme/api", "number" => 1, "ask" => ^on}},
+                     Wait.ms()
+
+      settle()
+      assert %{"status" => "failed", "stopped" => true, "untakes" => nil} = kept()
+    end
+
+    test "is withdrawn there after a restart of this one, once that machine is back",
+         %{ask: ask, on: on, laptop: laptop} do
+      :ok = :erpc.call(laptop.node, :persistent_term, :put, [:untakes, false])
+      {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+      settle()
+      assert untake(ask) == {:ok, nil}
+      assert_receive {:untake_unanswered, %{"ask" => ^on}}, Wait.ms()
+      {:ok, _} = HalC2.Plugins.handle("restart", %{"id" => @id})
+      :ok = :erpc.call(laptop.node, :persistent_term, :put, [:untakes, true])
+      send(@server, {:nodeup, laptop.node})
+      assert_receive {:untaken, %{"ask" => ^on}}, Wait.ms()
+      settle()
+      assert %{"status" => "failed", "stopped" => true, "untakes" => nil} = kept()
+    end
+
+    # Calling a machine connects to it, so one cut off is left to `:nodeup`.
+    test "is withdrawn on a machine cut off from this one once the two are connected again",
+         %{ask: ask, on: on, laptop: %{node: laptop}} do
+      :ok = :net_kernel.monitor_nodes(true)
+      true = Node.disconnect(laptop)
+      assert_receive {:nodedown, ^laptop}, Wait.ms()
+      settle()
+      assert untake(ask) == {:ok, nil}
+      settle()
+      refute_received {:untaken, _}
+      assert laptop not in Node.list()
+      assert %{"status" => "failed", "stopped" => true, "untakes" => [_]} = kept()
+      true = Node.connect(laptop)
+      assert_receive {:untaken, %{"ask" => ^on}}, Wait.ms()
+      settle()
+      assert %{"status" => "failed", "stopped" => true, "untakes" => nil} = kept()
+    end
+
+    # Cut off from the machine that has it, this one ran it again, and could not
+    # sandbox it.
+    test "is stopped and withdrawn there once it failed here for want of a sandbox",
+         %{ask: ask, on: on, laptop: laptop} do
+      back_here(%{"error" => "This machine cannot open a sandbox.", "unboxed" => true})
+      :ok = :erpc.call(laptop.node, :persistent_term, :put, [:takes, true])
+      assert untake(ask) == {:ok, nil}
+      assert_receive {:untaken, %{"ask" => ^on}}, Wait.ms()
+      send(@server, {:nodeup, laptop.node})
+      settle()
+      # Stopped, it is not offered to that machine again.
+      assert %{"status" => "failed", "stopped" => true, "untakes" => nil, "elsewhere" => nil} =
+               kept()
+    end
+
+    test "is withdrawn there, and keeps what came of it here since", %{ask: ask, on: on} do
+      back_here(%{"error" => "Its agent failed."})
+      assert untake(ask) == {:ok, nil}
+      assert_receive {:untaken, %{"ask" => ^on}}, Wait.ms()
+      settle()
+
+      assert %{"status" => "failed", "error" => "Its agent failed.", "stopped" => false} = kept()
+      assert %{"untakes" => nil, "handedOn" => nil} = kept()
+    end
+
+    test "leaves the machine that has it alone when another ask is withdrawn", %{ask: ask} do
+      assert untake(%{ask | "ask" => "run-2"}) == {:ok, nil}
+      settle()
+      refute_received {:untaken, _}
+      assert %{"status" => "ready", "elsewhere" => %{"machine" => "laptop"}} = review()
+    end
   end
 
   # #2751: the desk did not answer its take, nor the withdrawal of it, so the run went
@@ -5179,6 +5664,18 @@ defmodule HalC2.CodeReviewTest do
   end
 
   # Compiled when the plugin starts, so unknown to the compiler here.
+  # The review handed on is this machine's again, and failed as `failed` says.
+  defp back_here(failed) do
+    :sys.replace_state(@server, fn state ->
+      update_in(state.reviews[@key], fn review ->
+        review
+        |> Map.merge(%{"status" => "failed", "elsewhere" => nil, "claimed" => true})
+        |> Map.put("reviewedSha", review["headSha"])
+        |> Map.merge(failed)
+      end)
+    end)
+  end
+
   defp take(ask), do: apply(@server, :take, [ask])
 
   defp untake(ask \\ %{"repository" => "acme/api", "number" => 1}),
@@ -8596,6 +9093,21 @@ defmodule HalC2.CodeReviewTest do
     end
   end
 
+  # Runs `change` with the plugin killed, before its supervisor starts it again.
+  defp while_down(change) do
+    pid = Process.whereis(@server)
+    {:parent, sup} = Process.info(pid, :parent)
+    :ok = :sys.suspend(sup)
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, Wait.ms()
+    change.()
+    :ok = :sys.resume(sup)
+    # Answers once the supervisor has started it again.
+    Supervisor.which_children(sup)
+    settle()
+  end
+
   # Returns once the look for pull requests under way, if any, is applied.
   defp await_look do
     pid = Process.whereis(@server)
@@ -8933,10 +9445,13 @@ defmodule HalC2.CodeReviewTest do
         name: :"#{prefix}#{System.pid()}_#{System.unique_integer([:positive])}",
         host: ~c"127.0.0.1",
         longnames: true,
+        # Not the distribution, so a test can cut the laptop off and connect it again.
+        connection: :standard_io,
         wait_boot: Wait.ms(),
         args: [~c"-setcookie", Atom.to_charlist(Node.get_cookie())]
       })
 
+    true = Node.connect(node)
     {:module, _} = :erpc.call(node, :code, :load_binary, [HalC2.Plugins.Host, ~c"laptop", stub()])
 
     on_exit(fn ->
@@ -9097,6 +9612,21 @@ defmodule HalC2.CodeReviewTest do
   defp push!(context, i) do
     bare = Path.join(context.dir, "remotes/acme/api.git")
     git!(context.dir, ["--git-dir", bare, "update-ref", "refs/pull/1/head", context.shas[i]])
+  end
+
+  # The review as the server keeps it, with what clients are never sent.
+  defp kept, do: :sys.get_state(@server, Wait.ms()).reviews[@key]
+
+  # `context` with a third commit pushed to the pull request, its sha `shas[3]`.
+  defp push_third!(context) do
+    seed = Path.join(context.dir, "seed")
+    git!(seed, ["checkout", "-q", "--detach", context.shas[2]])
+    File.write!(Path.join(seed, "src/limits.ts"), "export const limit = 3;\n")
+    git!(seed, ["commit", "-q", "-am", "Limit 3"])
+    sha = git!(seed, ["rev-parse", "HEAD"])
+    bare = Path.join(context.dir, "remotes/acme/api.git")
+    git!(seed, ["push", "-q", bare, "#{sha}:refs/pull/1/head"])
+    put_in(context.shas[3], sha)
   end
 
   defp git!(dir, args) do

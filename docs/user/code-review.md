@@ -220,7 +220,8 @@ A sandboxed review is stopped, and its sandbox deleted, when it runs past
 budget**, and when you stop, discard or review it again. In OpenShell the
 budget counts what the agent reports, so a spending limit on the API key is the firm
 cap; the built-in sandbox counts what each model call says it used. **Stop** on the Reviews page or in the
-review's thread stops a running review.
+review's thread stops a running review. It stays stopped until you run it again, a
+comment asks for it, or a new push starts one.
 
 HAL-C2 also measures what a review in the OS sandbox or the microVM has written, every
 few seconds to a minute. It stops one that has added more than 5 GiB or 500,000 files to

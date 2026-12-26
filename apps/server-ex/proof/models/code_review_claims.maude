@@ -17,7 +17,8 @@ sload model-checker
 --- sandbox. A machine that could may find it cannot after all. One that does not answer
 --- in time has its take withdrawn, so a take that lands late stops; so has one taking a
 --- review the user stopped meanwhile, which the machine that stopped it tells however
---- long they are apart. A review handed to a
+--- long they are apart. So has one its run was asking for as its plugin went down, and
+--- one it handed the review on with, once its own is withdrawn. A review handed to a
 --- machine shows there while that machine has the pull request queued or running at any
 --- head. One that failed here for want of a sandbox is offered again when a machine
 --- connects.
@@ -178,6 +179,27 @@ mod CODE-REVIEW-CLAIMS is
   --- The check's switch: a withdrawal leaves a review whose run stood down for another
   --- machine as it is, as before #2579's stopped review that ran.
   op unready : -> Item [ctor] .
+  --- The checks of a review the user stops at any step follow whose ask each review goes
+  --- with, which with three machines would grow the other searches: only they have
+  --- follows.
+  op follows : -> Item [ctor] .
+  --- What looks make of a change of claims elsewhere is the other searches' to check.
+  eq follows ping(X) = follows .
+  --- Y's review goes with the last ask it had from X ("ask", "from").
+  op by : Id Id -> Item [ctor] .
+  --- X's run is out for a take Y answered ("offer"), and once X heard so, the review is
+  --- one X handed to Y ("handedOn").
+  ops of ho : Id Id -> Item [ctor] .
+  --- Y's review ended as X withdrew its ask ("untaken"): X may ask it anew.
+  op ud : Id Id -> Item [ctor] .
+  --- The user stops X's review once, and has (over).
+  ops halts over : Id -> Item [ctor] .
+  --- The checks' switches: the take a run was out for is not saved with its review, as
+  --- before #3952; a withdrawal ends at the machine it reaches, as before #3955.
+  ops unsaved unpassed : -> Item [ctor] .
+  --- The check's switch: a stopped review of a commit is queued again at the next look
+  --- where an older one was reviewed, as before #3954.
+  op unstayed : -> Item [ctor] .
   --- Machines that connect wake a review that failed for want of a sandbox. Only the
   --- checks of reoffer/1 turn it on: with three machines the reviews it moves between
   --- them make the other searches unbounded in practice.
@@ -376,9 +398,14 @@ mod CODE-REVIEW-CLAIMS is
   --- take/1 on Y, of a review Y has as R, at the head S there is now: a paused machine
   --- refuses it, as does one that cannot open sandboxes either or whose run of that
   --- head failed. The ask says the review needs a sandbox ("sandbox"), so one that
-  --- cannot open them refuses it whatever its own settings say ...
-  op takes : Id Review Sha Conf -> Bool .
-  eq takes(Y, R, S, C) = not stopped(Y, C) and not unboxed(Y, C) and not failedAt(R, S) .
+  --- cannot open them refuses it whatever its own settings say. One X withdrew itself
+  --- it takes from X again ...
+  op takes : Id Id Review Sha Conf -> Bool .
+  eq takes(X, Y, R, S, C) =
+       not stopped(Y, C) and not unboxed(Y, C) and (not failedAt(R, S) or untook(X, Y, C)) .
+  op untook : Id Id Conf -> Bool .
+  eq untook(X, Y, ud(Y, X) C) = true .
+  eq untook(X, Y, C) = false [owise] .
   op failedAt : Review Sha -> Bool .
   eq failedAt(rv(failed, Cl, Rd, S, E, Ho), S) = true .
   eq failedAt(R, S) = false [owise] .
@@ -405,7 +432,7 @@ mod CODE-REVIEW-CLAIMS is
   --- Host.peer_call/5 on X: Y takes it, and says so in time.
   op answers : Id Id Conf -> Bool .
   ceq answers(X, Y, mc(Y, true, true, R) gh(S) C) = true
-    if linked(X, Y, C) /\ not muted(Y, C) /\ takes(Y, R, S, C) .
+    if linked(X, Y, C) /\ not muted(Y, C) /\ takes(X, Y, R, S, C) .
   eq answers(X, Y, C) = false [owise] .
 
   op st : Review -> Status .
@@ -525,9 +552,10 @@ mod CODE-REVIEW-CLAIMS is
     if not stopped(X, C) .
   eq pump(X, C) = C [owise] .
 
-  --- queue/4 drops "unboxed": a review queued again is no longer failed.
+  --- queue/4 drops "unboxed" and "untaken": a review queued again is no longer failed.
   op boxes : Id Conf -> Conf .
-  eq boxes(X, sbf(X) C) = C .
+  eq boxes(X, sbf(X) C) = boxes(X, C) .
+  eq boxes(X, ud(X, Y) C) = boxes(X, C) .
   eq boxes(X, C) = C [owise] .
 
   --- A claim given back at the usage limit, which another machine may make again.
@@ -544,8 +572,13 @@ mod CODE-REVIEW-CLAIMS is
   --- another machine has the head and this one has not reviewed it.
   ceq applied(rv(St, Cl, Rd, Hd, E, Ho), S, W) = rv(St, Cl, Rd, S, W, Ho)
     if not active(St) /\ Rd =/= S /\ W =/= nobody .
-  --- a run that could not start waits for a retry or a push, but see polled-behind.
+  --- a run that could not start, or a stopped one, waits for a retry or a push, but see
+  --- polled-behind. So does one that reviewed an older head, as failed_at/1 says: its
+  --- claim is not of this one. At which head a review failed that was shown elsewhere
+  --- since is not told here: that one is left to polled-behind too.
   eq applied(rv(failed, Cl, nosha, S, E, Ho), S, nobody) = rv(failed, Cl, nosha, S, nobody, Ho) .
+  ceq applied(rv(failed, false, S', S, E, Ho), S, nobody) = rv(failed, false, S', S, nobody, Ho)
+    if S' =/= S .
   --- never reviewed: queued.
   ceq applied(rv(St, Cl, nosha, Hd, E, Ho), S, nobody) = queued(rv(St, Cl, nosha, S, nobody, Ho))
     if not active(St) /\ not (St == failed and Hd == S) .
@@ -553,7 +586,7 @@ mod CODE-REVIEW-CLAIMS is
   ceq applied(rv(St, Cl, S, Hd, E, Ho), S, W) = rv(St, Cl, S, S, nobody, Ho) if not active(St) .
   --- reviewed an older head: reviewed again (reviewNewPushes).
   ceq applied(rv(St, Cl, S', Hd, E, Ho), S, nobody) = queued(rv(St, Cl, S', S, nobody, Ho))
-    if not active(St) /\ S' =/= S .
+    if not active(St) /\ S' =/= S /\ not (St == failed and not Cl and Hd == S) .
 
   --- look_again/1: a look started at once. One started before that has not listed the
   --- pull requests yet reads everything this one would, and stands for it.
@@ -629,6 +662,9 @@ mod CODE-REVIEW-CLAIMS is
   eq lose(X, ro(X) C) = lose(X, once(sbf(X), C)) .
   eq lose(X, hi(X) C) = lose(X, C) .
   eq lose(X, ra(X) C) = lose(X, C) .
+  --- A take its run was out for is withdrawn, saved with the review: X tells it once it
+  --- is back.
+  eq lose(X, of(Y, X) C) = lose(X, owes(Y, X, C)) .
   --- Its calls telling withdrawals go with it (linked).
   eq lose(X, nk(Y, X) C) = lose(X, C) .
   eq lose(X, ag(Y, X) C) = lose(X, C) .
@@ -771,19 +807,23 @@ mod CODE-REVIEW-CLAIMS is
     => { pump(X, set(X, R, R', mc(X, true, N, R) looks(X, if B and headOf(R) =/= S then relook(L2) else L2 fi)
            poll(X, rearm(K == tick or ticks(L1), Bu, Pl))
            periodic(spend(K == tick or ticks(L1), Bu)) counted(X, C))) }
-    if R' := (if B then R else applied(R, S, orAway(W, R, S, near(X, C))) fi) .
+    if R' := (if B then R else applied(lapsed(R, C), S, orAway(W, R, S, near(X, C))) fi) .
+  op lapsed : Review Conf -> Review .
+  eq lapsed(rv(failed, false, S', S, E, Ho), unstayed C) = rv(ready, false, S', S, E, Ho) .
+  eq lapsed(R, C) = R [owise] .
   --- ... or a look queues again a review whose run failed before its claim, as the forge
   --- would not serve its head (behind_due?/2, #3714): any whose checkout failed, as why
   --- it did is not told here, and at any look, as time is not. Only with fails(F), where
   --- checkouts fail: elsewhere a review failed so is one the user stopped, which stays.
   crl [polled-behind] :
-    { mc(X, true, N, rv(failed, false, nosha, S, E, Ho)) looks(X, L1 ; lk(K, S, W, false) ; L2)
+    { mc(X, true, N, rv(failed, false, Rd, S, E, Ho)) looks(X, L1 ; lk(K, S, W, false) ; L2)
       poll(X, Pl) periodic(Bu) fails(F) C }
-    => { pump(X, set(X, rv(failed, false, nosha, S, E, Ho), queued(rv(failed, false, nosha, S, nobody, Ho)),
-           mc(X, true, N, rv(failed, false, nosha, S, E, Ho)) looks(X, L2)
+    => { pump(X, set(X, rv(failed, false, Rd, S, E, Ho), queued(rv(failed, false, Rd, S, nobody, Ho)),
+           mc(X, true, N, rv(failed, false, Rd, S, E, Ho)) looks(X, L2)
            poll(X, rearm(K == tick or ticks(L1), Bu, Pl)) fails(F)
            periodic(spend(K == tick or ticks(L1), Bu)) counted(X, C))) }
-    if orAway(W, rv(failed, false, nosha, S, E, Ho), S, near(X, C)) == nobody /\ not reoffered(X, C) .
+    if orAway(W, rv(failed, false, Rd, S, E, Ho), S, near(X, C)) == nobody /\ Rd =/= S
+       /\ not reoffered(X, C) .
 
   op counted : Id Conf -> Conf .
   eq counted(X, polls(X, F) C) = polls(X, if F < 5 then s F else F fi) C .
@@ -818,7 +858,8 @@ mod CODE-REVIEW-CLAIMS is
   --- machine Y says claimed it ...
   crl [offer] :
     { run(X, offer(Y & I)) mc(Y, true, true, R) gh(S) C }
-    => { ew(X, there(X, Y, R, S)) pump(Y, set(Y, R, taken(X, R, S), mc(Y, true, true, R) gh(S) C)) }
+    => { ew(X, there(X, Y, R, S)) offered(X, Y, R, S,
+           pump(Y, set(Y, R, taken(X, R, S), mc(Y, true, true, R) gh(S) C))) }
     if answers(X, Y, mc(Y, true, true, R) gh(S) C) .
   --- ... or Y does not answer in time (@take_ms), and X withdraws the take as it goes
   --- on, the take still on its way ...
@@ -834,14 +875,23 @@ mod CODE-REVIEW-CLAIMS is
   --- it again once that machine has it no more ...
   rl [take-late] :
     { lt(Y, X) mc(Y, true, true, R) gh(S) C }
-    => { if takes(Y, R, S, C) and taken(X, R, S) =/= R
-         then noted(Y, X, once(ut(Y, X), pump(Y, set(Y, R, taken(X, R, S), mc(Y, true, true, R) gh(S) C))))
-         else mc(Y, true, true, R) gh(S) C fi } .
+    => { if takes(X, Y, R, S, C) and taken(X, R, S) =/= R
+         then noted(Y, X, once(ut(Y, X), goes(Y, X, pump(Y, set(Y, R, taken(X, R, S), mc(Y, true, true, R) gh(S) C)))))
+         else if takes(X, Y, R, S, C) and renews(X, Y, R, S, C)
+         then once(ut(Y, X), goes(Y, X, mc(Y, true, true, R) gh(S) C))
+         else mc(Y, true, true, R) gh(S) C fi fi } .
   crl [untake] :
     { ut(Y, X) mc(Y, true, N, rv(St, Cl, Rd, Hd, E, Ho)) C }
     => { set(Y, rv(St, Cl, Rd, Hd, E, Ho), rv(if stops(St, C) then failed else St fi, Cl, Rd, Hd, E, Ho),
-           mc(Y, true, N, rv(St, Cl, Rd, Hd, E, Ho)) halt(Y, active(St), reply(Y, X, C))) }
+           mc(Y, true, N, rv(St, Cl, Rd, Hd, E, Ho)) halt(Y, active(St), reply(Y, X, passed(Y, X, stops(St, C), if Cl then Rd else nosha fi, C)))) }
     if tells(X, Y, C) .
+  --- ... Y's run asking another machine to take it as the withdrawal comes: that take is
+  --- on its way.
+  crl [untake] :
+    { follows ut(Y, X) run(Y, offer(A & I)) mc(A, true, true, R) mc(Y, true, N, rv(running, Cl, Rd, Hd, E, Ho)) C }
+    => { set(Y, rv(running, Cl, Rd, Hd, E, Ho), rv(failed, Cl, Rd, Hd, E, Ho), mc(Y, true, N, rv(running, Cl, Rd, Hd, E, Ho))
+           reply(Y, X, passed(Y, X, true, nosha, once(lt(A, Y), of(A, Y) follows mc(A, true, true, R) C)))) }
+    if tells(X, Y, C) /\ linked(Y, A, C) .
   --- ... or after it, refusing the take when it comes. A withdrawal in hand that cannot
   --- reach Y, its connection gone, is lost; a saved one waits for them to connect.
   crl [withdrawn] : { lt(Y, X) C } => { reply(Y, X, C) } if tells(X, Y, C) .
@@ -893,6 +943,80 @@ mod CODE-REVIEW-CLAIMS is
   op halt : Id Bool Conf -> Conf .
   eq halt(Y, true, run(Y, Ph) C) = C .
   eq halt(Y, B, C) = C [owise] .
+
+  --- handle_call {:stop, ...}: the user stops X's review: its run goes, and each take of
+  --- it another machine has is withdrawn ...
+  crl [stop] :
+    { follows halts(X) mc(X, true, N, rv(St, Cl, Rd, Hd, E, Ho)) C }
+    => { over(X) set(X, rv(St, Cl, Rd, Hd, E, Ho), rv(failed, Cl, Rd, Hd, E, Ho),
+           mc(X, true, N, rv(St, Cl, Rd, Hd, E, Ho)) halt(X, true, withdraws(X, follows C))) }
+    if active(St) .
+  --- ... one its run is asking for then too, which is on its way.
+  crl [stop] :
+    { follows halts(X) run(X, offer(Y & I)) mc(Y, true, true, R) mc(X, true, N, rv(running, Cl, Rd, Hd, E, Ho)) C }
+    => { over(X) set(X, rv(running, Cl, Rd, Hd, E, Ho), rv(failed, Cl, Rd, Hd, E, Ho),
+           mc(X, true, N, rv(running, Cl, Rd, Hd, E, Ho))
+           withdraws(X, once(lt(Y, X), of(Y, X) follows mc(Y, true, true, R) C))) }
+    if linked(X, Y, C) .
+
+  --- X's ask on Y, which said it took it (`{:offer, ...}`, `"offer"`): Y's review goes
+  --- with it from now on if it queued it, or if the ask before was X's too, that one's
+  --- withdrawal then stopping nothing.
+  op offered : Id Id Review Sha Conf -> Conf .
+  eq offered(X, Y, R, S, follows C) =
+       once(of(Y, X), if taken(X, R, S) =/= R or renews(X, Y, R, S, C) then goes(Y, X, follows C) else follows C fi) .
+  eq offered(X, Y, R, S, C) = C [owise] .
+  op renews : Id Id Review Sha Conf -> Bool .
+  eq renews(X, Y, R, S, C) =
+       (active(st(R)) and goesWith(Y, X, C)) or (claimedThere(X, R, S) and passer(Y, C)) .
+  op goesWith : Id Id Conf -> Bool .
+  eq goesWith(Y, X, by(Y, X) C) = true .
+  eq goesWith(Y, X, C) = false [owise] .
+  --- Y handed its review on.
+  op passer : Id Conf -> Bool .
+  eq passer(Y, ho(A, Y) C) = true .
+  eq passer(Y, C) = false [owise] .
+  op goes : Id Id Conf -> Conf .
+  eq goes(Y, X, by(Y, A) C) = goes(Y, X, C) .
+  eq goes(Y, X, follows ut(Y, A) C) = goes(Y, X, follows C) .
+  eq goes(Y, X, follows C) = by(Y, X) follows C [owise] .
+  eq goes(Y, X, C) = C [owise] .
+  --- take_back/2: X withdraws the takes of its review Y has, or may have; what their
+  --- answers say of the run that asked is over.
+  op withdraws : Id Conf -> Conf .
+  eq withdraws(X, of(Y, X) C) = withdraws(X, telling(Y, X, owes(Y, X, C))) .
+  eq withdraws(X, ho(Y, X) C) = withdraws(X, telling(Y, X, owes(Y, X, C))) .
+  eq withdraws(X, ew(X, W) C) = withdraws(X, C) .
+  eq withdraws(X, C) = C [owise] .
+  op telling : Id Id Conf -> Conf .
+  eq telling(Y, X, C) = if trying(Y, X, C) or not kept(Y, X, C) then C else tell(Y, X, C) fi .
+  --- untaking/3: the withdrawal is saved, and stops Y's review if it goes with that ask.
+  op owes : Id Id Conf -> Conf .
+  eq owes(Y, X, unsaved C) = unsaved C .
+  eq owes(Y, X, C) = once(wd(Y, X), if goesWith(Y, X, C) then once(ut(Y, X), C) else C fi) [owise] .
+  --- X's withdrawal reached Y, stopping its review there if B: Y withdraws it in turn
+  --- from the machine it handed it on to, and claims Rd, had it claimed it, no more.
+  op passed : Id Id Bool MSha Conf -> Conf .
+  eq passed(Y, X, B, Rd, unpassed C) = unpassed C .
+  eq passed(Y, X, B, Rd, follows C) =
+       withdraws(Y, if B then once(ud(Y, X), giveBack(Y, Rd, follows C)) else follows C fi) [owise] .
+  eq passed(Y, X, B, Rd, C) = C [owise] .
+  --- The user stopped the review, no machine has a withdrawal of it left to hear of, and
+  --- it is queued or running where they stopped it, or where it came with an ask of that
+  --- machine, or of one it had asked. One a machine starts of its own, no ask having
+  --- reached it, is not this review.
+  op runsOn : Sys -> Bool .
+  ceq runsOn({ over(X) mc(X, P, N, rv(St, Cl, Rd, Hd, E, Ho)) C }) = true if active(St) /\ not owing(C) .
+  ceq runsOn({ over(X) by(Y, X) mc(Y, P, N, rv(St, Cl, Rd, Hd, E, Ho)) C }) = true
+    if active(St) /\ not owing(C) .
+  ceq runsOn({ over(X) by(Y, A) by(A, X) mc(Y, P, N, rv(St, Cl, Rd, Hd, E, Ho)) C }) = true
+    if active(St) /\ not owing(C) .
+  eq runsOn({ C }) = false [owise] .
+  op owing : Conf -> Bool .
+  eq owing(lt(Y, X) C) = true .
+  eq owing(ut(Y, X) C) = true .
+  eq owing(wd(Y, X) C) = true .
+  eq owing(C) = false [owise] .
 
   --- handle_cast {:start_failed, ...}: the checkout failed, or the run ended or ran out
   --- of time before its claim, the locks it held going with it ...
@@ -983,7 +1107,11 @@ mod CODE-REVIEW-CLAIMS is
   rl [elsewhere] :
     { ew(X, W) mc(X, true, N, rv(running, Cl, Rd, Hd, E, Ho)) C }
     => { once(ping(X), set(X, rv(running, Cl, Rd, Hd, E, Ho), rv(ready, false, unread(X, Rd, C), Hd, W, Ho),
-           mc(X, true, N, rv(running, Cl, Rd, Hd, E, Ho)) unro(X, C))) } .
+           mc(X, true, N, rv(running, Cl, Rd, Hd, E, Ho)) handedOn(X, unro(X, C)))) } .
+  --- left_to/4: the take it went with is kept with the review.
+  op handedOn : Id Conf -> Conf .
+  eq handedOn(X, of(Y, X) C) = once(ho(Y, X), C) .
+  eq handedOn(X, C) = C [owise] .
   op unread : Id MSha Conf -> MSha .
   eq unread(X, Rd, ro(X) C) = nosha .
   eq unread(X, Rd, C) = Rd [owise] .
@@ -1192,6 +1320,11 @@ mod CODE-REVIEW-CLAIMS is
   rl [bounce] :
     { mc(X, true, true, R) stumbles(X) C }
     => { lose(X, mc(X, false, true, R) hurt(X) C) } .
+  --- ... its run asking Y to take the review, which is on its way.
+  crl [bounce] :
+    { follows mc(X, true, true, R) run(X, offer(Y & I)) mc(Y, true, true, R') stumbles(X) C }
+    => { lose(X, mc(X, false, true, R) hurt(X) of(Y, X) once(lt(Y, X), follows mc(Y, true, true, R') C)) }
+    if linked(X, Y, C) .
 
   --- The plugin (and its node) come back: init/1, load/0 and its claims in the table,
   --- then a first :poll, and handle_continue :announce tells the connected machines.
@@ -1437,6 +1570,43 @@ mod CODE-REVIEW-CLAIMS is
   op firstForgot : Sys -> Sys .
   eq firstForgot({ wd(b, a) C }) = { C } .
 
+  --- a reviewed an earlier head, and the user stopped its review of this one; it looks
+  --- twice more, and its plugin may restart (#3954).
+  op stayed : -> Sys .
+  eq stayed =
+       { over(a) mc(a, true, true, rv(failed, false, h2, h1, nobody, nohold)) poll(a, armed)
+         looks(a, nolook) gh(h1) periodic(2) free stumbles(a) } .
+  op restless : Sys -> Sys .
+  eq restless({ C }) = { unstayed C } .
+
+  --- a, which cannot open review sandboxes, reviewed an earlier head and is starting the
+  --- review of this one; b, which can, has not looked. a's plugin goes down once, at any
+  --- step, as b is asked to take it, say, and the user (B) stops the review once (#3952,
+  --- #3954).
+  op cut : Bool -> Sys .
+  eq cut(B) =
+       { follows mc(a, true, true, rv(running, false, h2, h1, nobody, nohold)) poll(a, spent)
+         looks(a, nolook) run(a, fetch) nosb(a) stumbles(a)
+         mc(b, true, true, unknown) poll(b, spent) looks(b, nolook)
+         link(a, b) gh(h1) periodic(0) free (if B then halts(a) else empty fi) } .
+  --- The same with c, which can open them too, and b finding it cannot after all, so it
+  --- hands the review on to c: the user stops it on a at any step, and in between one
+  --- plugin goes down or one connection drops (#3955). One fault apiece: after two, a
+  --- machine may owe another the withdrawals of two asks, where the model has one between
+  --- two machines and "untakes" has each.
+  op chain : Conf -> Sys .
+  eq chain(C) =
+       { follows mc(a, true, true, rv(running, false, h2, h1, nobody, nohold)) poll(a, spent)
+         looks(a, nolook) run(a, fetch) nosb(a) halts(a)
+         mc(b, true, true, unknown) poll(b, spent) looks(b, nolook) unable(b)
+         mc(c, true, true, unknown) poll(c, spent) looks(c, nolook)
+         link(a, b) link(a, c) link(b, c) gh(h1) periodic(0) free C } .
+  --- Either as before their fixes.
+  op unsaid : Sys -> Sys .
+  eq unsaid({ C }) = { unsaved C } .
+  op kept : Sys -> Sys .
+  eq kept({ C }) = { unpassed C } .
+
   --- b has the review queued behind another of its reviews, and a shows it there.
   op behind : Nat Nat Nat -> Sys .
   eq behind(Cr, Sp, Li) =
@@ -1605,6 +1775,11 @@ mod CODE-REVIEW-CLAIMS is
   eq renamedItem(try(X, Y), Pm) = try(X @ Pm, Y @ Pm) .
   eq renamedItem(nk(X, Y), Pm) = nk(X @ Pm, Y @ Pm) .
   eq renamedItem(ag(X, Y), Pm) = ag(X @ Pm, Y @ Pm) .
+  eq renamedItem(by(X, Y), Pm) = by(X @ Pm, Y @ Pm) .
+  eq renamedItem(of(X, Y), Pm) = of(X @ Pm, Y @ Pm) .
+  eq renamedItem(ho(X, Y), Pm) = ho(X @ Pm, Y @ Pm) .
+  eq renamedItem(ud(X, Y), Pm) = ud(X @ Pm, Y @ Pm) .
+  eq renamedItem(halts(X), Pm) = halts(X @ Pm) .
   eq renamedItem(sbf(X), Pm) = sbf(X @ Pm) .
   eq renamedItem(up(X), Pm) = up(X @ Pm) .
   eq renamedItem(ro(X), Pm) = ro(X @ Pm) .
@@ -1629,6 +1804,11 @@ mod CODE-REVIEW-CLAIMS is
   eq renamedItem(unmarked, Pm) = unmarked .
   eq renamedItem(unready, Pm) = unready .
   eq renamedItem(rejoins, Pm) = rejoins .
+  eq renamedItem(follows, Pm) = follows .
+  eq renamedItem(over(X), Pm) = over(X @ Pm) .
+  eq renamedItem(unsaved, Pm) = unsaved .
+  eq renamedItem(unpassed, Pm) = unpassed .
+  eq renamedItem(unstayed, Pm) = unstayed .
   eq renamedItem(sym, Pm) = sym .
   eq renamedItem(pushes(F), Pm) = pushes(F) .
   eq renamedItem(crashes(F), Pm) = crashes(F) .
