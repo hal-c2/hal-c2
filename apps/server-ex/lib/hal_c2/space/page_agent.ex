@@ -339,7 +339,8 @@ defmodule HalC2.Space.PageAgent do
           "type" => type,
           "threadId" => thread_id,
           "runId" => run_id,
-          "holdQueue" => false
+          "holdQueue" => false,
+          "stopDelegated" => true
         })
 
       # A run still only starting with nothing driving it never reaches `begin_turn`

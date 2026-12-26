@@ -173,6 +173,51 @@ defmodule HalC2.ClaudeUnstartedTest do
     refute history =~ "first question"
   end
 
+  # hal-c2#4060: stopped, the run is not a failed one, and its message went nowhere as well.
+  test "a message whose turn was stopped as Claude ended before taking it reaches Claude with the next",
+       %{context: context, command: command, tmp_dir: dir} do
+    session = claude_session(context)
+    release_claude(context)
+
+    # Claude reads the message and ends only once the stop is on its way.
+    gate = Path.join(dir, "claude-ends")
+    World.put_os_env("FAKE_CLAUDE_EXIT_ON_PROMPT", gate)
+    Application.put_env(:hal_c2, :claude_command, command)
+    World.post_message(context, @thread, "never read")
+    World.await_latest_run(context, @thread, "running")
+    HalC2.Test.CallTrace.calls({HalC2.Claude.Session, :control, 2}, [[:_, "interrupt"]])
+
+    stop =
+      Task.async(fn ->
+        HalC2.Orchestration.dispatch(%{
+          "type" => "run.interrupt",
+          "threadId" => World.thread_id(context, @thread),
+          "stopDelegated" => true
+        })
+      end)
+
+    assert_receive {:trace, _, :call, {_, :control, _}}, 10_000
+    File.write!(gate, "")
+    assert {:ok, _} = Task.await(stop, 20_000)
+    World.await_latest_run(context, @thread, "interrupted")
+    assert [_, %{"unsent" => true}] = World.runs(context, @thread)
+
+    World.put_os_env("FAKE_CLAUDE_EXIT_ON_PROMPT", nil)
+    World.post_message(context, @thread, "where are we")
+    World.await_latest_run(context, @thread, "completed")
+
+    assert resume_of(context) == session
+    sent = List.last(said(context))
+    assert [history, "where are we"] = String.split(sent, "</conversation_history>\n\n")
+    assert history =~ "User: never read"
+    assert history =~ "the user stopped this run"
+    refute history =~ "first question"
+
+    World.post_message(context, @thread, "and now")
+    World.await_latest_run(context, @thread, "completed")
+    assert List.last(said(context)) == "and now"
+  end
+
   # #3519's first counterexample: a first turn that could not start leaves its message
   # in the thread, so the first session Claude starts is handed it. Claude finishing
   # that handoff's prompt without starting a turn leaves the handoff unconfirmed: the

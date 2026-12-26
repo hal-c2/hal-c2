@@ -19,7 +19,8 @@ defmodule HalC2.RestartNotePropTest do
     thread's `restartNote`), and the turn after it does not; a turn the restart's own
     continuation starts, whose message says so, consumes the note without repeating it;
     a scheduled task's fresh-session run (`Handoff.fresh_session/6`) hears it as the
-    user's turn would;
+    user's turn would, and a fresh session the user sends, which starts with its message
+    alone, consumes it unheard;
   - a turn its provider never confirms (one that could not start, or a prompt it never
     started a turn for) hears the note and leaves it to the next, whichever unconfirmed
     turn before it confirms late;
@@ -328,7 +329,8 @@ defmodule HalC2.RestartNotePropTest do
   end
 
   # What run `n` hands over as it starts. A continuation's message says what the restart
-  # ended itself, so its run hears no note.
+  # ended itself, so its run hears no note, and a fresh session the user sent is told
+  # nothing of the thread.
   defp hand_over(n, how) do
     run = "run-#{n}"
 

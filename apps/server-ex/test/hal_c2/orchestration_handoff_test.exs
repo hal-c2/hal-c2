@@ -1212,6 +1212,148 @@ defmodule HalC2.Orchestration.HandoffTest do
       assert "po" in from
     end
 
+    # hal-c2#4060. Every runtime but Claude's leaves the place at the run that never went.
+    @unsent %{"unsent" => true, "startedAt" => "2026-10-01T10:02:00Z"}
+
+    test "a run interrupted before its agent got its message goes along with the next, once" do
+      interrupted = [
+        {1, "pt", "completed", "one", %{}},
+        {2, "pt", "interrupted", "never read", @unsent}
+      ]
+
+      state = state(runs(interrupted) ++ [provider_thread(%{"lastRunOrdinal" => 2})])
+      plan = plan_run(state, 3)
+      assert plan.context =~ "User: never read"
+      refute plan.context =~ "User: one"
+      refute plan.new_conversation
+      assert plan.unconfirmed_since == 1
+
+      # Run 3 took it along: run 4 on the same agent is not told again.
+      told = interrupted ++ [{3, "pt", "completed", "three", %{}}]
+      after_it = state(runs(told) ++ [provider_thread(%{"lastRunOrdinal" => 3})])
+      assert plan_run(after_it, 4).context == nil
+    end
+
+    test "several runs in a row that never reached their agent all go along" do
+      state =
+        state(
+          runs([
+            {1, "pt", "completed", "one", %{}},
+            {2, "pt", "interrupted", "first unread", @unsent},
+            {3, "pt", "interrupted", "second unread", @unsent}
+          ]) ++
+            [
+              # Run 3 handed run 2 over, which went nowhere either.
+              provider_thread(%{
+                "lastRunOrdinal" => 3,
+                "unconfirmedRunId" => "run-3",
+                "unconfirmedSince" => 1
+              })
+            ]
+        )
+
+      plan = plan_run(state, 4)
+      refute plan.new_conversation
+      assert plan.context =~ "User: first unread"
+      assert plan.context =~ "User: second unread"
+      refute plan.context =~ "User: one"
+    end
+
+    # The message alone would have gone on in it too: the provider makes room by compacting.
+    test "a full conversation is not left for a message its agent never got" do
+      began = %{"startedAt" => "2026-10-01T10:00:00Z", "sentTokens" => 10}
+      ran = for n <- 1..3, do: {n, "pt", "completed", "run #{n}.", began}
+      own = provider_thread(%{"lastRunOrdinal" => 4})
+      unread = fn text -> {4, "pt", "interrupted", text, @unsent} end
+
+      # Three turns nobody reported on fill the window that is assumed.
+      plan = plan_run(state(runs(ran ++ [unread.("never read")]) ++ [own]), 5)
+      refute plan.new_conversation
+      assert {plan.refusal, times(plan, ["run 3.", "never read"])} == {nil, [0, 1]}
+
+      # What another agent did since still needs its room.
+      other = {5, "po", "completed", "run 5.", began}
+      plan = plan_run(state(runs(ran ++ [unread.("never read"), other]) ++ [own]), 6)
+      assert plan.new_conversation
+      assert times(plan, ["run 3.", "never read", "run 5."]) == [1, 1, 1]
+    end
+
+    test "a run interrupted once its agent had read it is not said again" do
+      for extra <- [%{"startedAt" => "2026-10-01T10:02:00Z"}, %{"sentTokens" => 10}] do
+        state =
+          state(
+            runs([
+              {1, "pt", "completed", "one", %{}},
+              {2, "pt", "interrupted", "read", extra}
+            ]) ++ [provider_thread(%{"lastRunOrdinal" => 2, "driver" => "codex"})]
+          )
+
+        assert plan_run(state, 3).context == nil
+      end
+    end
+
+    # What an MC before the field recorded: the runtimes that write a run's start before
+    # they send its prompt prove it with a run that has none. Codex writes it after.
+    test "an earlier MC's run without a start went nowhere, but for a Codex one" do
+      for {driver, told?} <- [{"claudeAgent", true}, {"pi", true}, {"codex", false}] do
+        state =
+          state(
+            runs([
+              {1, "pt", "completed", "one", %{}},
+              {2, "pt", "interrupted", "maybe read", %{"startedAt" => nil}}
+            ]) ++ [provider_thread(%{"lastRunOrdinal" => 2, "driver" => driver})]
+          )
+
+        context = plan_run(state, 3).context || ""
+        assert {driver, context =~ "maybe read"} == {driver, told?}
+      end
+    end
+
+    test "a message its agent never got is handed over saying who stopped it" do
+      request = fn stop? ->
+        {"turn-item",
+         %{
+           "id" => "turn-item:run:run-2:signal:interrupt-request",
+           "runId" => "run-2",
+           "type" => "run_interrupt_request",
+           "stopDelegated" => stop?
+         }}
+      end
+
+      steered = Map.put(@unsent, "steeredByRunId", "run-3")
+
+      for {extra, items, said} <- [
+            {@unsent, [request.(true)], "the user stopped this run"},
+            {steered, [request.(false)], "the next message"},
+            {@unsent, [request.(false)], "interrupted before"}
+          ] do
+        state =
+          state(
+            runs([
+              {1, "pt", "completed", "one", %{}},
+              {2, "pt", "interrupted", "never read", extra}
+            ]) ++ items ++ [provider_thread(%{"lastRunOrdinal" => 2})]
+          )
+
+        # The same agent, and another one's new conversation.
+        for plan <- [
+              plan_run(state, 3),
+              Handoff.plan(
+                state,
+                nil,
+                %{driver: "codex", run: "run-3", thread: "t", provider_thread: "po"},
+                3,
+                "2026-10-01T10:09:00Z",
+                %{text: "next", attachments: []}
+              )
+            ] do
+          assert plan.context =~ said
+          assert plan.context =~ "never got"
+          assert plan.context =~ "User: never read"
+        end
+      end
+    end
+
     # Run 4 handed over run 3 and was never answered; background work keeps the
     # conversation from being replaced. Run 2 had what run 1 did.
     defp unconfirmed(report) do
@@ -1465,6 +1607,15 @@ defmodule HalC2.Orchestration.HandoffTest do
       end
 
       assert %{carried: true} = plan_run(state(runs ++ [carried.(%{})]), 3).fork
+
+      # hal-c2#4060: the session goes on here, without the message its agent never got.
+      unread =
+        runs([{1, "pt", "completed", "one", %{}}, {2, "pt", "interrupted", "two", @unsent}])
+
+      moved = plan_run(state(unread ++ [carried.(%{})]), 3)
+      assert %{carried: true} = moved.fork
+      assert moved.context =~ "User: two"
+      refute moved.context =~ "User: one"
 
       plan = plan_run(state(runs ++ [carried.(%{"unconfirmedRunId" => "run-2"})]), 3)
       assert plan.fork == nil

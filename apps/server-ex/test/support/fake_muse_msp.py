@@ -27,7 +27,8 @@
 # "question", "options"}} (waits for the answer, then says it), {"usage": {...}}
 # (session/tokenUsage), {"contextAfter": {"usedTokens", "windowTokens"}} (session/contextUsage
 # once the turn has completed; with "late": true, as the next turn/start arrives), {"childShell": command} (a workflow child asks, offering
-# no way to approve unless "approvable", for "requirements" approvals), {"todos": [{"text",
+# no way to approve unless "approvable", for "requirements" approvals), {"search": query} (a
+# web_search tool call; with "open": true it is never reported finished), {"todos": [{"text",
 # "status"}]} (session/todoListChanged), {"subagent": {"objective", "role", "progress", "answer",
 # "summary", "status", "failure", "progressStatus"}} (a subagent item: started, updated with
 # "progress" as its fallbackText (in status "progressStatus", default inProgress), and completed
@@ -274,6 +275,14 @@ def run_turn(sid, turn, text, steps):
                 break
             log({"tool": {"name": "edit", "approved": approved, "asked": not allow}})
             tool(sid, turn, "edit", {"file_path": step["edit"], "content": "edited"}, "edited", approved)
+        elif "search" in step:
+            it = item(turn, "toolCall", "inProgress", 1, tool="web_search",
+                      args=json.dumps({"query": step["search"]}))
+            emit_item(sid, "item/started", it)
+            if not step.get("open"):
+                emit_item(sid, "item/completed", dict(
+                    it, status="completed", revision=2,
+                    visibleOutput=json.dumps({"results": []})))
         elif "question" in step:
             q = step["question"]
             notify("userInput/requested", {
