@@ -1431,6 +1431,7 @@ Feature: Agent code review
         | prints more than 5 GiB                      | it filled the storage its sandbox has   |
         | makes more than 500,000 files               | it filled the storage its sandbox has   |
         | leaves this machine's disk under 2 GiB free | this machine's disk is almost full      |
+        | writes what takes over 2 minutes to measure | it could not be measured in time        |
 
     # test/hal_c2/code_review_test.exs
     @mc @backlog-mc

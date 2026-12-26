@@ -221,8 +221,8 @@ cap; the built-in sandbox counts what each model call says it used. **Stop** on 
 review's thread stops a running review.
 
 A review in the built-in sandbox is also stopped when it adds more than 5 GiB or
-500,000 files to this machine's disk, or leaves the disk with less than 2 GiB free.
-What it wrote is removed.
+500,000 files to this machine's disk, leaves the disk with less than 2 GiB free, or
+writes so much that measuring it takes over two minutes. What it wrote is removed.
 
 ## The agent and its prompt
 

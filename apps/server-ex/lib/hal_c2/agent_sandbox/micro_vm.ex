@@ -278,7 +278,12 @@ defmodule HalC2.AgentSandbox.MicroVM do
   # sobelow_skip ["Traversal.FileModule"]
   defp this_guest?(path) do
     own = Path.join([:code.priv_dir(:hal_c2), "agent-microvm", "guest_agent.py"])
-    File.read(path) == File.read(own)
+
+    with {:ok, guest} <- File.read(path), {:ok, ^guest} <- File.read(own) do
+      true
+    else
+      _ -> false
+    end
   end
 
   defp executable?(path), do: File.stat!(path).mode |> Bitwise.band(0o111) != 0

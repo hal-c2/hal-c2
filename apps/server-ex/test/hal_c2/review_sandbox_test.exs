@@ -784,6 +784,11 @@ defmodule HalC2.ReviewSandboxTest do
            [
              "#{@events}transfer-encoding: chunked\r\n\r\n" <>
                "#{Integer.to_string(byte_size(@event), 16)}\r\n#{@event}\r\n"
+           ]},
+          {"the upstream breaks HTTP in the packet its answer began in", nil,
+           [
+             "#{@events}transfer-encoding: chunked\r\n\r\n" <>
+               "#{Integer.to_string(byte_size(@event), 16)}\r\n#{@event}\r\nno size\r\n"
            ]}
         ] do
       @hangs_up hangs_up
@@ -860,6 +865,30 @@ defmodule HalC2.ReviewSandboxTest do
       assert %Plug.Conn{status: 403} = Task.await(request, 5_000)
       # The gateway let go of the upstream connection.
       assert {:error, :closed} = :gen_tcp.recv(upstream, 0, 5_000)
+    end
+
+    test "a model call that was killed leaves its place to another", %{
+      checkout: checkout,
+      clone: clone
+    } do
+      thread_id = "review-killed-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
+      token = ReviewSandbox.binding(thread_id).gateway_token
+      test = self()
+
+      for _ <- 1..16 do
+        {pid, ref} =
+          spawn_monitor(fn ->
+            send(test, {self(), ReviewSandbox.watch_gateway(token, thread_id)})
+            Process.sleep(:infinity)
+          end)
+
+        assert_receive {^pid, :ok}
+        Process.exit(pid, :kill)
+        assert_receive {:DOWN, ^ref, _, _, :killed}
+      end
+
+      assert ReviewSandbox.watch_gateway(token, thread_id) == :ok
     end
 
     test "a review has at most 16 model calls open at once", %{checkout: checkout, clone: clone} do
@@ -1124,6 +1153,22 @@ defmodule HalC2.ReviewSandboxTest do
       assert_receive {:review_stopped, ^thread_id, _}, 5_000
       assert ReviewSandbox.ended(thread_id) == "disk"
       assert ReviewSandbox.ended_text("disk") =~ "disk is almost full"
+    end
+
+    test "a review that cannot be measured in time is stopped", %{
+      checkout: checkout,
+      clone: clone
+    } do
+      HalC2.Test.Env.put_app(:review_sandbox_storage, %{free: 0, measure_ms: 0})
+      thread_id = "review-unmeasured-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 0)
+      stopped_receipts(thread_id)
+      token = ReviewSandbox.binding(thread_id).gateway_token
+
+      send(ReviewSandbox, {:measure, thread_id, token})
+      assert_receive {:review_stopped, ^thread_id, _}, 5_000
+      assert ReviewSandbox.ended(thread_id) == "storage"
+      assert ReviewSandbox.ended_text("storage") =~ "could measure in time"
     end
 
     test "a program whose review closes while it starts is ended", %{

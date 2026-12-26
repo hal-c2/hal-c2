@@ -115,7 +115,7 @@ defmodule HalC2.ReviewSandboxPropTest do
        [oneof(@threads), oneof([:home, :scratch]), oneof([100, 200])]},
       {:call, __MODULE__, :do_late_measurement, [oneof(@threads)]},
       {:call, __MODULE__, :do_model_calls, [oneof(@threads), oneof([1, 12, 20])]},
-      {:call, __MODULE__, :do_end_model_call, [oneof(@threads)]},
+      {:call, __MODULE__, :do_end_model_call, [oneof(@threads), oneof([:end, :kill])]},
       {:call, __MODULE__, :do_report_tool, [oneof(@threads), oneof(@owners)]},
       {:call, __MODULE__, :do_close,
        [oneof(@threads), oneof([nil, "done", "time", "reported"]), oneof(@owners)]}
@@ -200,7 +200,7 @@ defmodule HalC2.ReviewSandboxPropTest do
     end
   end
 
-  def next_state(state, _res, {:call, _, :do_end_model_call, [thread]}) do
+  def next_state(state, _res, {:call, _, :do_end_model_call, [thread, _how]}) do
     case thread_state(state, thread) do
       %{status: :open, calls: calls} = t when calls > 0 ->
         %{state | threads: Map.put(state.threads, thread, %{t | calls: calls - 1})}
@@ -353,7 +353,7 @@ defmodule HalC2.ReviewSandboxPropTest do
     end
   end
 
-  def postcondition(state, {:call, _, :do_end_model_call, [thread]}, res) do
+  def postcondition(state, {:call, _, :do_end_model_call, [thread, _how]}, res) do
     t = thread_state(state, thread)
     res == if(t.status == :open and t.calls > 0, do: :ended, else: :none)
   end
@@ -500,9 +500,9 @@ defmodule HalC2.ReviewSandboxPropTest do
     end
   end
 
-  # Ends one open call of the thread's lease, if it has one. A closed review's calls were
-  # told, so they are over.
-  def do_end_model_call(thread) do
+  # Ends one open call of the thread's lease, if it has one: it takes its watch back, or is
+  # killed before it can. A closed review's calls were told, so they are over.
+  def do_end_model_call(thread, how) do
     current = ReviewSandbox.binding(tid(thread))
     token = current && current.gateway_token
     calls = Enum.filter(ctx(:open_calls), &(elem(&1, 0) == thread))
@@ -516,7 +516,7 @@ defmodule HalC2.ReviewSandboxPropTest do
         :none
 
       {_, {_, _, pid, _} = call} ->
-        send(pid, :end)
+        if how == :kill, do: Process.exit(pid, :kill), else: send(pid, :end)
         put_ctx(:open_calls, &List.delete(&1, call))
         if over?(call), do: :ended, else: :still_open
     end

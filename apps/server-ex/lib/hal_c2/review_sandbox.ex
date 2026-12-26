@@ -158,8 +158,7 @@ defmodule HalC2.ReviewSandbox do
         :closed
 
       # Counted with its own watch in place, so requests that come at once cannot all pass.
-      :ets.select_count(@table, [{{{:watch, thread_id, :_}, token}, [], [true]}]) >
-          @max_model_calls ->
+      watching(token, thread_id) > @max_model_calls ->
         unwatch_gateway(thread_id)
         :busy
 
@@ -168,6 +167,19 @@ defmodule HalC2.ReviewSandbox do
     end
   rescue
     ArgumentError -> :closed
+  end
+
+  # A request that was killed never took its watch back: past the limit, those go first.
+  defp watching(token, thread_id) do
+    pids = :ets.select(@table, [{{{:watch, thread_id, :"$1"}, token}, [], [:"$1"]}])
+
+    if length(pids) > @max_model_calls do
+      {live, dead} = Enum.split_with(pids, &Process.alive?/1)
+      for pid <- dead, do: :ets.delete(@table, {:watch, thread_id, pid})
+      length(live)
+    else
+      length(pids)
+    end
   end
 
   @doc "Takes back the calling request's `watch_gateway/2`."
@@ -235,7 +247,11 @@ defmodule HalC2.ReviewSandbox do
   @doc "Human-readable sentence for why a review sandbox ended."
   def ended_text("time"), do: "The review reached its sandbox time limit."
   def ended_text("tokens"), do: "The review reached its sandbox token budget."
-  def ended_text("storage"), do: "The review filled the storage its sandbox may use."
+
+  def ended_text("storage"),
+    do:
+      "The review filled the storage its sandbox may use, or wrote more than this machine " <>
+        "could measure in time."
 
   def ended_text("disk"),
     do: "The review was stopped because this machine's disk is almost full."
@@ -1142,11 +1158,20 @@ defmodule HalC2.ReviewSandbox do
   defp measure_after(ms, thread_id, token),
     do: Process.send_after(self(), {:measure, thread_id, token}, Storage.pause(ms))
 
-  # A measurement that fails says nothing of the review; the next one may.
+  # A measurement that fails says nothing of the review; the next one may. One that does
+  # not end in time counts as over: what the agent wrote may be why, and with no next
+  # measurement nothing would stop it.
   defp exceeded(spec, filled) do
-    Storage.exceeded(spec, filled)
-  rescue
-    _ -> nil
+    {pid, ref} = spawn_monitor(fn -> exit({:exceeded, Storage.exceeded(spec, filled)}) end)
+
+    receive do
+      {:DOWN, ^ref, _, _, {:exceeded, exceeded}} -> exceeded
+      {:DOWN, ^ref, _, _, _failed} -> nil
+    after
+      Storage.limits().measure_ms ->
+        Process.exit(pid, :kill)
+        "storage"
+    end
   end
 
   defp do_close(state, thread_id, reason, owner) do

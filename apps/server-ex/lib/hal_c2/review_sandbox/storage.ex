@@ -5,13 +5,13 @@ defmodule HalC2.ReviewSandbox.Storage do
   a file (`HalC2.Subprocess.Durable`).
 
   `HalC2.ReviewSandbox` measures a review as it opens (`measure/1`) and now and then after
-  (`exceeded/2`), and closes one past what `limits/0` lets it add. `du` misses what the
-  agent hides from it, such as a file it deleted and still writes, so a disk about to be
-  full ends a review as well.
+  (`exceeded/2`), and closes one past what `limits/0` lets it add, or one it cannot measure
+  in the time they give. `du` misses what the agent hides from it, such as a file it
+  deleted and still writes, so a disk about to be full ends a review as well.
   """
 
   @gib 1024 * 1024 * 1024
-  @limits %{bytes: 5 * @gib, files: 500_000, free: 2 * @gib}
+  @limits %{bytes: 5 * @gib, files: 500_000, free: 2 * @gib, measure_ms: 120_000}
   # Measuring may use a twentieth of one processor.
   @rest 20
   @pause_ms {2_000, 60_000}
@@ -19,8 +19,8 @@ defmodule HalC2.ReviewSandbox.Storage do
   @type used :: %{bytes: non_neg_integer, files: non_neg_integer}
 
   @doc """
-  The `:bytes` and `:files` a review may add, and the `:free` bytes its disk keeps. Tests
-  set others as `:review_sandbox_storage`.
+  The `:bytes` and `:files` a review may add, the `:free` bytes its disk keeps, and the
+  `:measure_ms` one measurement may take. Tests set others as `:review_sandbox_storage`.
   """
   def limits, do: Map.merge(@limits, Application.get_env(:hal_c2, :review_sandbox_storage, %{}))
 

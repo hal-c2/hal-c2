@@ -341,10 +341,9 @@ defmodule HalC2.ReviewSandbox.Gateway do
           {:ok, mint, responses} ->
             handle_responses(conn, token, mint, ref, acc, responses)
 
-          {:error, _mint, reason, responses} ->
-            data = for {:data, ^ref, data} <- responses, into: "", do: data
-            acc = metered(acc, data)
-            ended(conn, acc, 502, "Upstream stream failed: #{format_error(reason)}")
+          {:error, mint, reason, responses} ->
+            # What came before the error, its headers and usage too, counts as ever.
+            handle_responses(conn, token, mint, ref, acc, responses ++ [{:error, ref, reason}])
         end
 
       # The review closed: its upstream request ends with it (the caller closes `mint`).
