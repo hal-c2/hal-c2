@@ -188,13 +188,6 @@ async function main(): Promise<void> {
     resolveDone();
   };
 
-  // Raw mode usually delivers Ctrl+C as a keystroke (the shell dispatches
-  // `app.quit`), but some terminals/multiplexers send a real signal — handle
-  // both so one press quits. `Qt.quit()` from a user shell destroys the renderer.
-  process.once("SIGINT", handleExit);
-  process.once("SIGTERM", handleExit);
-  renderer.once("destroy", handleExit);
-
   // The renderer reads keys from here on, but the shell's keymap (which turns ^C
   // into `app.quit`) only exists once the shell has loaded. Until then this
   // listener is what lets the user out; the race below stops waiting for the load.
@@ -332,11 +325,6 @@ async function main(): Promise<void> {
       const next = await left;
       kept.set(environmentId, host.kept());
       return next;
-    } catch (error) {
-      // Restore the terminal before the error propagates — otherwise it's left in
-      // raw/alt-screen mode with a garbled message.
-      handleExit();
-      throw error;
     } finally {
       renderer.off("resize", resize);
       renderer.keyInput.off("keypress", quitWhileShellLoads);
@@ -350,7 +338,21 @@ async function main(): Promise<void> {
     }
   };
 
-  for (let next: McTarget | null = current; next; next = await runEnvironment()) current = next;
+  try {
+    // Raw mode usually delivers Ctrl+C as a keystroke (the shell dispatches
+    // `app.quit`), but some terminals/multiplexers send a real signal — handle
+    // both so one press quits. `Qt.quit()` from a user shell destroys the renderer.
+    process.once("SIGINT", handleExit);
+    process.once("SIGTERM", handleExit);
+    renderer.once("destroy", handleExit);
+
+    for (let next: McTarget | null = current; next; next = await runEnvironment()) current = next;
+  } catch (error) {
+    // Restore the terminal before the error propagates — otherwise it's left in
+    // raw/alt-screen mode with a garbled message.
+    handleExit();
+    throw error;
+  }
   // Force the exit: a socket still closing would keep Bun's event loop alive,
   // so a single Ctrl+C wouldn't fully quit.
   process.exit(0);
