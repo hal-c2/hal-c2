@@ -28,7 +28,7 @@ defmodule HalC2.Mcp.Tools.Projects do
   def tools, do: @tools
 
   def run("hal_c2_project_create", args, caller) do
-    root = Path.expand(args["workspaceRoot"] || "")
+    root = HalC2.Projects.typed_folder(args["workspaceRoot"] || "")
 
     with :ok <- mutation(caller),
          :ok <-
@@ -166,7 +166,7 @@ defmodule HalC2.Mcp.Tools.Projects do
   def begin_clone(args, caller) do
     with :ok <- mutation(caller) do
       timeout = Application.get_env(:hal_c2, :agent_clone_timeout, @clone_timeout)
-      dest = Path.expand(args["destinationPath"])
+      dest = args["destinationPath"] |> HalC2.Projects.typed_folder() |> Path.expand()
       run_id = (thread(caller.row["id"]) || caller.row)["activeRunId"]
       from = %{thread_id: caller.row["id"], instance: caller.instance, run_id: run_id}
 

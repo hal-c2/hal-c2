@@ -211,3 +211,4 @@ composer/prompt-links.feature:A prompt link cannot change how the thread runs*
 composer/prompt-links.feature:A prompt link asks before replacing*
 mobile/settings.feature:The list of settings is made for a finger
 threads/limited-threads.feature:A stopped limited thread's scheduled resume*
+source-control/repository-discovery-clone-publish.feature:A clone given an earlier clone's project opens that project

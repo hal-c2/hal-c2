@@ -1,25 +1,36 @@
 sload model-checker
 
 --- Revoking a client (HalC2.Auth.revoke_client/1) while its tickets are being bought and
---- its sockets are opening, through every interleaving of the Auth GenServer's messages
---- and the steps of callers and sockets. proof/hal_c2/auth_revoke_proof_test.exs maps it
+--- its sockets are opening, and while a save elsewhere may hold the database, through every
+--- interleaving of the Auth GenServer's messages, its crashes, a stop of the MC, and the
+--- steps of callers and sockets. proof/hal_c2/auth_revoke_proof_test.exs maps it
 --- to the code and checks it.
 
 mod AUTH-REVOKE is
-  sorts Sid Tid Kid Scopes Phase Item Conf Sys .
+  sorts Sid Tid Kid Scopes Phase Caller Why Free Db Item Conf Sys .
   subsort Item < Conf .
+  subsort Free < Db .
 
   ops s1 s2 : -> Sid [ctor] .
   ops t1 t2 t3 : -> Tid [ctor] .
   ops k1 k2 : -> Kid [ctor] .
   ops full none : -> Scopes [ctor] .
   ops rows tickets sockets : -> Phase [ctor] .
+  --- Whether the admin still waits for the answer to the revoke.
+  ops asking nobody : -> Caller [ctor] .
+  --- Why a session is refused: its row is deleted, or a revoke that waits marked it in
+  --- @live. Whoever reads the session cannot tell which.
+  ops deleted marked : -> Why [ctor] .
+  --- The database before, during and after a save that holds its write lock.
+  ops before after : -> Free [ctor] .
+  op saving : -> Db [ctor] .
 
-  --- The store and ETS: a session row, or none; a caller's ticket request; a ticket in
+  --- The store and ETS: a session row, or one refused; a caller's ticket request; a ticket in
   --- @tickets; a ticket whose caller has not yet checked its session; a ticket that
   --- opened a socket.
   op sess : Sid -> Item [ctor] .
-  op gone : Sid -> Item [ctor] .
+  op out : Sid Why -> Item [ctor] .
+  op db : Db -> Item [ctor] .
   op want : Tid Sid -> Item [ctor] .
   op tk : Tid Sid -> Item [ctor] .
   op checking : Tid Sid -> Item [ctor] .
@@ -40,12 +51,21 @@ mod AUTH-REVOKE is
   op live : Kid Sid -> Item [ctor] .
   op closing : Kid Sid -> Item [ctor] .
 
-  --- Auth, one message at a time: idle, or inside revoke_client for a session at a phase.
-  --- The admin's call waits in the mailbox as wantRevoke; returned marks its reply.
+  --- Auth, one message at a time: idle, or inside a try at the revoke of a session at a
+  --- phase, or, that try having found the database held, shutting the session out at one.
+  --- The admin's call waits in the mailbox as wantRevoke, and in Auth's queue as waiting.
+  --- blocked: Auth has finished a message about the revoke, so the session is shut out.
+  --- returned and told are the answers: done, or not saved yet.
   op authIdle : -> Item [ctor] .
   op wantRevoke : Sid -> Item [ctor] .
-  op revoking : Sid Phase -> Item [ctor] .
+  op revoking : Sid Phase Caller -> Item [ctor] .
+  op shutting : Sid Phase Caller -> Item [ctor] .
+  op waiting : Sid Caller -> Item [ctor] .
+  op blocked : Sid -> Item [ctor] .
   op returned : Sid -> Item [ctor] .
+  op told : Sid -> Item [ctor] .
+  --- The MC may stop, once.
+  op up : -> Item [ctor] .
 
   op empty : -> Conf [ctor] .
   op __ : Conf Conf -> Conf [ctor assoc comm id: empty] .
@@ -53,12 +73,17 @@ mod AUTH-REVOKE is
 
   op initial : -> Sys .
   eq initial = { sess(s1) sess(s2) want(t1, s1) want(t2, s1) want(t3, s2)
-                 dial(k1) dial(k2) wantRevoke(s1) authIdle } .
+                 dial(k1) dial(k2) wantRevoke(s1) authIdle db(before) up } .
 
   vars S : Sid .
   vars K K' : Kid .
   vars T : Tid .
   vars Sc : Scopes .
+  var P : Phase .
+  var A : Caller .
+  var W : Why .
+  var F : Free .
+  var D : Db .
   var C : Conf .
   var X : Sys .
 
@@ -92,15 +117,16 @@ mod AUTH-REVOKE is
   --- revoke's own sweep of @tickets comes after the insert and removes it.
   rl [issueInsert] : want(T, S) => tk(T, S) checking(T, S) .
   rl [issueOk] : checking(T, S) sess(S) => sess(S) .
-  rl [issueWithdraw] : tk(T, S) checking(T, S) gone(S) => gone(S) .
-  crl [issueWithdrawTaken] : { checking(T, S) gone(S) C } => { gone(S) C } if not hasTkOf(T, C) .
+  rl [issueWithdraw] : tk(T, S) checking(T, S) out(S, W) => out(S, W) .
+  crl [issueWithdrawTaken] : { checking(T, S) out(S, W) C } => { out(S, W) C }
+    if not hasTkOf(T, C) .
 
   --- take_ticket/1 consumes a ticket and starts a socket for its session; the socket's
   --- init casts connected, then reads its scopes from the store.
   rl [take] : dial(K) tk(T, S) => booting(K, S) opened(T, K) .
   rl [connect] : booting(K, S) => reading(K, S) cast(S, K) .
   rl [readFull] : reading(K, S) sess(S) => open(K, S, full) sess(S) .
-  rl [readNone] : reading(K, S) gone(S) => open(K, S, none) gone(S) .
+  rl [readNone] : reading(K, S) out(S, W) => open(K, S, none) out(S, W) .
 
   --- The revoked message closes an open socket of its session, whatever its scopes.
   rl [socketCloses] : open(K, S, Sc) revoked(S, K) => dead(K) .
@@ -108,47 +134,120 @@ mod AUTH-REVOKE is
   --- The connected cast registers a socket of a live session, and answers a socket of a
   --- revoked one with revoked. Auth does the store read and the registration in one message.
   rl [registerLive] : authIdle cast(S, K) sess(S) => authIdle live(K, S) sess(S) .
-  rl [registerGone] : authIdle cast(S, K) gone(S) => authIdle revoked(S, K) gone(S) .
+  rl [registerGone] : authIdle cast(S, K) out(S, W) => authIdle revoked(S, K) out(S, W) .
+
+  --- A save elsewhere takes the database's write lock, and gives it back. Readers do not
+  --- wait for it.
+  rl [saveStarts] : db(before) => db(saving) .
+  rl [saveEnds] : db(saving) => db(after) .
 
   --- revoke_client/1: delete the session, its tickets, then tell its sockets, then reply.
-  rl [revokeStart] : authIdle wantRevoke(S) => revoking(S, rows) .
-  rl [revokeRows] : revoking(S, rows) sess(S) => revoking(S, tickets) gone(S) .
-  rl [revokeRowsNone] : revoking(S, rows) gone(S) => revoking(S, tickets) gone(S) .
-  rl [revokeTicket] : revoking(S, tickets) tk(T, S) => revoking(S, tickets) .
+  rl [revokeStart] : authIdle wantRevoke(S) => revoking(S, rows, asking) .
+  rl [revokeRows] : revoking(S, rows, A) db(F) sess(S)
+    => revoking(S, tickets, A) db(F) out(S, deleted) .
+  rl [revokeRowsOut] : revoking(S, rows, A) db(F) out(S, W)
+    => revoking(S, tickets, A) db(F) out(S, deleted) .
+  rl [revokeTicket] : revoking(S, tickets, A) tk(T, S) => revoking(S, tickets, A) .
   --- The guarded rules below match the whole state, in braces: without them C could be
   --- empty, and the guard would ignore what is left in the state.
-  crl [revokeTicketsDone] : { revoking(S, tickets) C } => { revoking(S, sockets) C }
+  crl [revokeTicketsDone] : { revoking(S, tickets, A) C } => { revoking(S, sockets, A) C }
     if not hasTk(S, C) .
-  rl [revokeClose] : revoking(S, sockets) live(K, S)
-    => revoking(S, sockets) closing(K, S) revoked(S, K) .
-  crl [revokeDone] : { revoking(S, sockets) C } => { authIdle returned(S) C }
+  rl [revokeClose] : revoking(S, sockets, A) live(K, S)
+    => revoking(S, sockets, A) closing(K, S) revoked(S, K) .
+  crl [revokeDone] : { revoking(S, sockets, A) C } => { authIdle reply(S, A) blocks(S, C) }
     if not hasLive(S, C) .
 
-  --- Bad states. After revoke_client(s) returns: no ticket for s that its caller still
+  op reply : Sid Caller -> Conf .
+  eq reply(S, asking) = returned(S) .
+  eq reply(S, nobody) = empty .
+
+  op blocks : Sid Conf -> Conf .
+  eq blocks(S, blocked(S) C) = blocked(S) C .
+  eq blocks(S, C) = blocked(S) C [owise] .
+
+  --- A try that finds the database held changes no row. It marks the session refused,
+  --- drops its tickets and tells its sockets, and leaves the revoke waiting. A try at a
+  --- revoke that waited already has nothing more to shut out.
+  rl [shutMark] : revoking(S, rows, A) db(saving) sess(S)
+    => shutting(S, tickets, A) db(saving) out(S, marked) .
+  rl [stillHeld] : revoking(S, rows, A) db(saving) out(S, W)
+    => authIdle waiting(S, A) db(saving) out(S, W) .
+  rl [shutTicket] : shutting(S, tickets, A) tk(T, S) => shutting(S, tickets, A) .
+  crl [shutTicketsDone] : { shutting(S, tickets, A) C } => { shutting(S, sockets, A) C }
+    if not hasTk(S, C) .
+  rl [shutClose] : shutting(S, sockets, A) live(K, S)
+    => shutting(S, sockets, A) closing(K, S) revoked(S, K) .
+  crl [shutDone] : { shutting(S, sockets, A) C } => { authIdle waiting(S, A) blocks(S, C) }
+    if not hasLive(S, C) .
+
+  --- The retry timer tries again, and tells an admin who has waited long enough that the
+  --- revoke is not saved yet. It stays in the queue.
+  rl [retry] : authIdle waiting(S, A) => revoking(S, rows, A) .
+  rl [callerTold] : authIdle waiting(S, asking) => authIdle waiting(S, nobody) told(S) .
+
+  --- Auth crashes: whoever asked hears nothing, and @live, with the mark in it, is kept by
+  --- HalC2.Heir. init/1 shuts out what is marked once more and puts its revoke back in the
+  --- queue, so it does not matter how far the last run got.
+  rl [crashWaiting] : authIdle waiting(S, A) => shutting(S, tickets, nobody) .
+  rl [crashShutting] : shutting(S, P, A) => shutting(S, tickets, nobody) .
+
+  --- The MC stops and starts: what was in memory is gone, marks too, and every socket and
+  --- caller. What the admin was told, and rows, remain.
+  rl [stop] : { up C } => { authIdle kept(C) } .
+
+  op kept : Conf -> Conf .
+  eq kept(sess(S) C) = sess(S) kept(C) .
+  eq kept(out(S, deleted) C) = out(S, deleted) kept(C) .
+  eq kept(out(S, marked) C) = sess(S) kept(C) .
+  eq kept(db(D) C) = db(after) kept(C) .
+  eq kept(returned(S) C) = returned(S) kept(C) .
+  eq kept(told(S) C) = told(S) kept(C) .
+  eq kept(dial(K) C) = dial(K) kept(C) .
+  eq kept(opened(T, K) C) = opened(T, K) kept(C) .
+  eq kept(C) = empty [owise] .
+
+  --- Bad states. Once Auth has heard revoke_client(s), whether it is saved or waits, and
+  --- through its crashes: no ticket for s that its caller still
   --- holds (a ticket being withdrawn is not handed out, and a socket that takes it is
   --- told to close); no socket of s registered; no socket of s open with full scopes that
-  --- was never told to close. A ticket opens at most one socket.
+  --- was never told to close; s not let in again. A ticket opens at most one socket.
   --- Between Auth's messages, @live holds only sockets of sessions that exist.
+  --- Once the admin is told it is done, the row is gone, also after a stop of the MC.
   op badTicket : Sys -> Bool .
   op badLive : Sys -> Bool .
   op badLiveGone : Sys -> Bool .
   op badOpen : Sys -> Bool .
   op badReuse : Sys -> Bool .
+  op badBack : Sys -> Bool .
+  op badDone : Sys -> Bool .
+  --- Not bad, but why the answer to a revoke that waits is not "done": a stop of the MC
+  --- forgets it, and the session is let in again.
+  op undone : Sys -> Bool .
 
-  ceq badTicket({returned(S) tk(T, S) C}) = true if not hasChecking(T, C) .
+  ceq badTicket({blocked(S) tk(T, S) C}) = true if not hasChecking(T, C) .
   eq badTicket(X) = false [owise] .
 
-  eq badLive({returned(S) live(K, S) C}) = true .
+  eq badLive({blocked(S) live(K, S) C}) = true .
   eq badLive(X) = false [owise] .
 
-  eq badLiveGone({authIdle live(K, S) gone(S) C}) = true .
+  eq badLiveGone({authIdle live(K, S) out(S, W) C}) = true .
   eq badLiveGone(X) = false [owise] .
 
-  ceq badOpen({returned(S) open(K, S, full) C}) = true if not reached(K, S, C) .
+  ceq badOpen({blocked(S) open(K, S, full) C}) = true if not reached(K, S, C) .
   eq badOpen(X) = false [owise] .
 
   eq badReuse({opened(T, K) opened(T, K') C}) = true .
   eq badReuse(X) = false [owise] .
+
+  eq badBack({blocked(S) sess(S) C}) = true .
+  eq badBack(X) = false [owise] .
+
+  eq badDone({returned(S) sess(S) C}) = true .
+  eq badDone({returned(S) out(S, marked) C}) = true .
+  eq badDone(X) = false [owise] .
+
+  eq undone({told(S) sess(S) C}) = true .
+  eq undone(X) = false [owise] .
 endm
 
 mod AUTH-REVOKE-PROPS is

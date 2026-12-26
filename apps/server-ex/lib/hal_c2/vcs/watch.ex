@@ -471,7 +471,7 @@ defmodule HalC2.Vcs.Watch do
   # Nil for a folder in no repository, or a git that does not answer in time.
   defp git_dir(cwd) do
     case Git.ok(cwd, ~w(rev-parse --absolute-git-dir), timeout: head_limit()) do
-      {:ok, dir} -> String.trim(dir)
+      {:ok, dir} -> Git.path(dir)
       _ -> nil
     end
   end
@@ -487,7 +487,7 @@ defmodule HalC2.Vcs.Watch do
            bounded(fn -> Vcs.local_status(cwd) end),
          id when is_binary(id) <- HalC2.Projects.at(cwd),
          true <- HalC2.Settings.for_project(id)["defaultAutoPull"] == true,
-         pulled <- Vcs.pull(%{"cwd" => cwd}) do
+         pulled <- Vcs.pull(%{"cwd" => cwd}, unattended: true) do
       case pulled do
         {:error, error} ->
           require Logger

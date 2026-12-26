@@ -58,13 +58,14 @@ defmodule HalC2.ProviderSecrets do
   end
 
   @doc """
-  Applies pending secret-file changes (from `seal/2`, `seal_server_passwords/2`
-  or `HalC2.UsageLimitSources.seal_keys/2`) and returns what they replaced,
+  Applies pending secret-file changes (from `seal/2`, `seal_server_passwords/2`,
+  `HalC2.UsageLimitSources.seal_keys/2` or
+  `HalC2.SourceControl.HostTokens.seal/2`) and returns what they replaced,
   for `undo/1`. A change that fails undoes the ones before it and raises.
   """
-  # Every pending path comes from `path/2`, `password_path/1` or
-  # `HalC2.UsageLimitSources`' `key_path/1`: a fixed name with base64 parts under
-  # the data directory's secrets.
+  # Every pending path comes from `path/2`, `password_path/1`,
+  # `HalC2.UsageLimitSources`' `key_path/1` or `HalC2.SourceControl.HostTokens`'
+  # `path/2`: a fixed name with base64 parts under the data directory's secrets.
   # sobelow_skip ["Traversal.FileModule"]
   def store(pending) do
     Enum.reduce(pending, %{}, fn {path, value}, replaced ->

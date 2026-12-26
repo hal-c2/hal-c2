@@ -2378,7 +2378,8 @@ defmodule HalC2.Steps.Orchestration.Runs do
 
   # The runtime claiming a run from the suspended TurnWatch, once the turn started.
   defp await_claim(watch) do
-    assert_receive {:trace, ^watch, :receive, {:"$gen_call", {runtime, _}, {:claim, _, _, _}}},
+    assert_receive {:trace, ^watch, :receive,
+                    {:"$gen_call", {runtime, _}, {:posted, _, {:claim, _, _, _}}}},
                    5_000
 
     :erlang.trace(watch, false, [:receive])
@@ -2442,6 +2443,25 @@ defmodule HalC2.Steps.Orchestration.Runs do
     assert {:unrecorded, at} = HalC2.Orchestration.TurnWatch.attempted(context.running)
     assert [%{"status" => "running"}] = World.entities(context, context.thread, "run")
     Map.put(context, :failed_at, at)
+  end
+
+  # Its supervisor starts it again, once the try it had running, which the store refuses
+  # too, is over: the end it records later is the one the new watch took up.
+  step "the watch that holds the run's failure crashes", context do
+    alias HalC2.Orchestration.TurnWatch
+
+    {:ok, supervisor} = ExUnit.fetch_test_supervisor()
+    watch = Process.whereis(TurnWatch)
+    :ok = Supervisor.terminate_child(supervisor, TurnWatch)
+
+    for pid <- Process.list(), Process.info(pid, :parent) == {:parent, watch} do
+      ref = Process.monitor(pid)
+      assert_receive {:DOWN, ^ref, :process, ^pid, _}, 5_000
+    end
+
+    assert [%{"status" => "running"}] = World.entities(context, context.thread, "run")
+    {:ok, _} = Supervisor.restart_child(supervisor, TurnWatch)
+    context
   end
 
   step "the database recovers", context do
@@ -2572,7 +2592,8 @@ defmodule HalC2.Steps.Orchestration.Runs do
     context = World.dispatch_message(context, thread, "Next")
     assert {:ok, _} = context.reply, "message.dispatch failed: #{inspect(context.reply)}"
 
-    assert_receive {:trace, ^watch, :receive, {:"$gen_call", {pid, _}, {:claim, _, _, held}}},
+    assert_receive {:trace, ^watch, :receive,
+                    {:"$gen_call", {pid, _}, {:posted, _, {:claim, _, _, held}}}},
                    5_000
 
     :erlang.trace(watch, false, [:receive])

@@ -21,6 +21,8 @@ defmodule HalC2.TurnsProofTest do
 
   @stop_watch "marks a stop's request unanswered once its time is up, for the Force stop offer; changes no run"
 
+  @watch_crash "TurnWatch keeps what it holds over its own crash, and takes it up again: unrecorded_turns.maude; the watch never crashes here"
+
   use HalC2.Proof,
     model: "turns.maude",
     module: "TURNS",
@@ -243,6 +245,12 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWatch.ended/1" => @partway,
       "HalC2.Orchestration.TurnWatch.attempted/2" =>
         "for tests: waits on TurnWatch's next try at an unrecorded end; changes nothing",
+      "HalC2.Orchestration.TurnWatch handle_call {:posted, _, _}" => @watch_crash,
+      "HalC2.Orchestration.TurnWatch handle_cast {:posted, _, _}" => @watch_crash,
+      "HalC2.Orchestration.TurnWatch handle_call _" => @watch_crash,
+      "HalC2.Orchestration.TurnWatch handle_cast _" => @watch_crash,
+      "HalC2.Orchestration.TurnWatch handle_info _" => @watch_crash,
+      "HalC2.Orchestration.TurnWatch handle_info {:\"ETS-TRANSFER\", _, _, _}" => @watch_crash,
       "HalC2.Orchestration.TurnWatch handle_cast {:unrecorded, _, _, _}" => @unrecorded,
       "HalC2.Orchestration.TurnWatch handle_call {:attempted, _}" =>
         "for tests: answers when a try at an unrecorded end fails or records; changes nothing",
@@ -314,6 +322,8 @@ defmodule HalC2.TurnsProofTest do
         "a runtime stopping with the MC leaves its turn to Recovery, as restart's wipe does",
       "HalC2.Orchestration.Recovery.cut_off?/1" =>
         "reads whether a restart ended an item; changes nothing, and no run's status turns on it",
+      "HalC2.Orchestration.Recovery.cut_off/1" =>
+        "marks an item its runtime ends as cut off, for cut_off?/1 to read; changes no run",
       "HalC2.Orchestration.Recovery.background_note/2" =>
         "builds the note the next turn reads about background work that ended; it changes no run, and what commits it is end_orphaned_work/1, release_session/1 or the settle",
       "HalC2.Orchestration.Recovery.end_orphaned_work/1" =>

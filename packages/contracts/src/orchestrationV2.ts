@@ -11,6 +11,8 @@ import {
   ContextHandoffId,
   ContextTransferId,
   EventId,
+  ExactPath,
+  FolderPath,
   IsoDateTime,
   MessageId,
   NodeId,
@@ -371,7 +373,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   /** Bumped by every change to the model, provider, runtime or interaction mode; absent from older MCs. */
   selectionRevision: Schema.optional(NonNegativeInt),
   branch: Schema.NullOr(TrimmedNonEmptyString),
-  worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+  worktreePath: Schema.NullOr(FolderPath),
   /** Pull request the user linked to this thread (#8160); optional so
       pre-linking servers still decode. */
   linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
@@ -513,6 +515,12 @@ export const OrchestrationV2Run = Schema.Struct({
    * on the MC's own messages, which keep what they name.
    */
   selectionPicked: Schema.optional(Schema.Boolean),
+  /**
+   * The run started a fresh session: its agent was given nothing from before it, and clients
+   * draw a "New session" divider above it. A queued run says nothing yet; its message's
+   * `freshSession` does.
+   */
+  freshSession: Schema.optional(Schema.Boolean),
   requestedAt: Schema.DateTimeUtc,
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -681,7 +689,7 @@ export const OrchestrationV2CheckpointScope = Schema.Struct({
   kind: Schema.Literals(["root_run", "subagent", "tool", "provider_thread", "manual"]),
   ordinalWithinParent: NonNegativeInt,
   advancesAppRunCount: Schema.Boolean,
-  cwd: TrimmedNonEmptyString,
+  cwd: FolderPath,
   createdAt: Schema.DateTimeUtc,
 });
 export type OrchestrationV2CheckpointScope = typeof OrchestrationV2CheckpointScope.Type;
@@ -691,7 +699,7 @@ export const OrchestrationV2ProviderSession = Schema.Struct({
   driver: ProviderDriverKind,
   providerInstanceId: ProviderInstanceId,
   status: Schema.Literals(["starting", "ready", "running", "waiting", "stopped", "error"]),
-  cwd: TrimmedNonEmptyString,
+  cwd: FolderPath,
   model: Schema.NullOr(TrimmedNonEmptyString),
   capabilities: OrchestrationV2ProviderCapabilities,
   createdAt: Schema.DateTimeUtc,
@@ -731,7 +739,7 @@ export const OrchestrationV2ProviderThreadNativeMetadata = Schema.Struct({
   /** Version 2 scopes provider-derived item ids by provider instance. */
   itemIdentityVersion: Schema.optional(Schema.Literal(2)),
   /** Where the native session was opened, which a session kept by directory resumes from. */
-  sessionCwd: Schema.optional(TrimmedNonEmptyString),
+  sessionCwd: Schema.optional(FolderPath),
 });
 export type OrchestrationV2ProviderThreadNativeMetadata =
   typeof OrchestrationV2ProviderThreadNativeMetadata.Type;
@@ -980,6 +988,8 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   streaming: Schema.Boolean,
   // In the running turn, and the provider can still refuse it.
   steer: Schema.optional(Schema.Literal("pending")),
+  /** Sent as a fresh session: the run it starts opens a new provider conversation. */
+  freshSession: Schema.optional(Schema.Boolean),
   // A Resume: the stopped run whose unsent request this message sends again.
   resumedRunId: Schema.optional(RunId),
   createdAt: Schema.DateTimeUtc,
@@ -1129,8 +1139,8 @@ export type OrchestrationV2TurnItemStatus = typeof OrchestrationV2TurnItemStatus
 /** One structured file operation reported by a provider inside a file_change item. */
 export const OrchestrationV2FileChangeDetail = Schema.Struct({
   operation: TrimmedNonEmptyString,
-  path: TrimmedNonEmptyString,
-  oldPath: Schema.optional(TrimmedNonEmptyString),
+  path: ExactPath,
+  oldPath: Schema.optional(ExactPath),
   fileType: Schema.optional(TrimmedNonEmptyString),
   mimeType: Schema.optional(TrimmedNonEmptyString),
 });
@@ -1715,7 +1725,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   /** Bumped by every change to the model, provider, runtime or interaction mode; absent from older MCs. */
   selectionRevision: Schema.optional(NonNegativeInt),
   branch: Schema.NullOr(TrimmedNonEmptyString),
-  worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+  worktreePath: Schema.NullOr(FolderPath),
   /** Pull request the user linked to this thread (#8160). */
   linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
   pullRequests: Schema.optional(Schema.Array(ThreadPullRequestLink)),
@@ -2531,7 +2541,7 @@ export const OrchestrationV2DelegatedTaskWorkspace = Schema.Union([
   Schema.Struct({ type: Schema.Literal("root") }),
   Schema.Struct({
     type: Schema.Literal("existing_worktree"),
-    worktreePath: TrimmedNonEmptyString,
+    worktreePath: FolderPath,
     branch: Schema.optional(TrimmedNonEmptyString),
   }),
   Schema.Struct({
@@ -2556,7 +2566,7 @@ export const OrchestrationV2Command = Schema.Union([
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
     branch: Schema.NullOr(TrimmedNonEmptyString),
-    worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+    worktreePath: Schema.NullOr(FolderPath),
     importedNativeThread: Schema.optional(
       Schema.Struct({
         ref: Schema.Struct({
@@ -2684,8 +2694,8 @@ export const OrchestrationV2Command = Schema.Union([
     /** Kick off (true) or abandon (false) an async title regeneration. */
     regenerateTitle: Schema.optional(Schema.Boolean),
     branch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
-    worktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
-    expectedWorktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+    worktreePath: Schema.optional(Schema.NullOr(FolderPath)),
+    expectedWorktreePath: Schema.optional(Schema.NullOr(FolderPath)),
     /** Reject unless no message or run has landed on this thread. */
     expectedEmpty: Schema.optional(Schema.Boolean),
     limitRecovery: Schema.optional(Schema.NullOr(OrchestrationV2LimitRecoveryUpdate)),
@@ -2728,9 +2738,9 @@ export const OrchestrationV2Command = Schema.Union([
     projectId: ProjectId,
     snapshotSequence: NonNegativeInt,
     expected: Schema.Struct({
-      workspaceRoot: TrimmedNonEmptyString,
+      workspaceRoot: FolderPath,
       branch: Schema.NullOr(TrimmedNonEmptyString),
-      worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+      worktreePath: Schema.NullOr(FolderPath),
       linkedPullRequest: Schema.NullOr(ThreadLinkedPullRequest),
       branchPullRequest: Schema.NullOr(ThreadLinkedPullRequest),
     }),
@@ -2801,6 +2811,12 @@ export const OrchestrationV2Command = Schema.Union([
      */
     manualContinuationOfRunId: Schema.optional(RunId),
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
+    /**
+     * Start a new provider conversation in the thread with this message alone: nothing from
+     * before it reaches an agent again. It never steers; it waits for the running turn, ahead
+     * of messages already queued. Only for servers with the `threadFreshSessions` capability.
+     */
+    freshSession: Schema.optional(Schema.Boolean),
     /** Resolve untargeted delivery against the server's serialized thread state. */
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
     delegatedCompletion: Schema.optional(
@@ -3089,7 +3105,7 @@ export const OrchestrationV2ThreadLaunchWorkspaceStrategy = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("existing_worktree"),
-    worktreePath: TrimmedNonEmptyString,
+    worktreePath: FolderPath,
     branch: Schema.optional(TrimmedNonEmptyString),
   }),
   Schema.Struct({

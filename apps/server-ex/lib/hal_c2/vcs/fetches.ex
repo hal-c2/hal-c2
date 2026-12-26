@@ -117,15 +117,18 @@ defmodule HalC2.Vcs.Fetches do
 
   defp key(cwd, remote, opts) do
     with {:ok, dir} <- Git.ok(cwd, ~w(rev-parse --path-format=absolute --git-common-dir), opts),
-         do: {:ok, {String.trim(dir), remote}}
+         do: {:ok, {Git.path(dir), remote}}
   end
 
   # Background fetches leave `FETCH_HEAD` alone: git writes it without a lock, and one
-  # written under a user's `git pull` fails that pull (upstream #26568).
+  # written under a user's `git pull` fails that pull (upstream #26568). Unattended: a
+  # remote that wants a password fails rather than asking on the MC's machine.
   defp run(cwd, remote) do
     args = ~w(fetch --quiet --no-tags --no-write-fetch-head --) ++ [remote]
 
-    case Git.run(cwd, args, max_bytes: 64 * 1024, timeout: @fetch_timeout) do
+    opts = [max_bytes: 64 * 1024, timeout: @fetch_timeout, unattended: true]
+
+    case Git.run(cwd, args, opts) do
       {:ok, %{status: 0}} -> :ok
       {:ok, %{err: err}} -> {:error, String.trim(err)}
       {:error, reason} -> {:error, reason}

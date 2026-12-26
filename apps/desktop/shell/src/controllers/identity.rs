@@ -140,14 +140,16 @@ struct Picker {
     request: u64,
 }
 
-/// A project's favicon on its MC: what it was asked for (the checkout and
-/// the picked file) and the URL that came, empty for none.
+/// A project's favicon on its MC: what it was asked for (the checkout, the
+/// picked file and the repository) and the URL that came, empty for none.
 #[derive(Default)]
 struct Favicon {
     asked: String,
     url: String,
     asking: bool,
-    /// When the MC stops serving `url`, in ms; 0 for never or unknown.
+    /// When the answer runs out and is asked for again, in ms: the MC stops
+    /// serving `url`, or a missing favicon may have been added. 0 for never
+    /// or unknown.
     expires_at: i64,
 }
 
@@ -362,7 +364,15 @@ impl Identity {
                     // Its own favicon, or the image the user picked, once the
                     // MC serves one.
                     let favicon_path = text(&row, "faviconPath");
-                    let asked = format!("{}\n{favicon_path}", text(&row, "workspaceRoot"));
+                    let source = format!("{}\n{favicon_path}\n", text(&row, "workspaceRoot"));
+                    // The MC names a checkout's repository once a clone into
+                    // it is done, so a change to it asks again.
+                    let repository = row
+                        .get("repositoryIdentity")
+                        .and_then(|r| r.get("canonicalKey"))
+                        .and_then(Json::as_str)
+                        .unwrap_or_default();
+                    let asked = format!("{source}{repository}");
                     let moved = self.favicons.get(&key).is_none_or(|f| f.asked != asked);
                     let due = !moved
                         && self.favicons.get(&key).is_some_and(|f| {
@@ -371,10 +381,15 @@ impl Identity {
                     if (moved || due) && online {
                         let favicon = self.favicons.entry(key.clone()).or_default();
                         if moved {
-                            *favicon = Favicon {
-                                asked: asked.clone(),
-                                ..Favicon::default()
-                            };
+                            // For the same checkout and file the old URL
+                            // shows until the new answer.
+                            let kept = favicon.asked.starts_with(&source);
+                            let old = std::mem::take(favicon);
+                            if kept {
+                                favicon.url = old.url;
+                                favicon.expires_at = old.expires_at;
+                            }
+                            favicon.asked = asked.clone();
                         }
                         favicon.asking = true;
                         asks.push((key.clone(), asked, row.clone()));
@@ -447,26 +462,25 @@ impl Identity {
             if favicon.expires_at > 0 {
                 favicon.expires_at = now + FAVICON_MARGIN_MS + FAVICON_RETRY_MS;
             }
-        } else if relative.ends_with("project-favicon-missing") {
-            // The MC names a project without a favicon this way: the
-            // monogram shows.
-            *favicon = Favicon {
-                asked: asked.to_owned(),
-                ..Favicon::default()
-            };
         } else {
             let expires_at = answer
                 .get("expiresAt")
                 .and_then(Json::as_f64)
                 .unwrap_or(0.0) as i64;
-            favicon.url = origin
-                .and_then(|o| url::Url::parse(&o).ok())
-                .and_then(|o| o.join(&relative).ok())
-                .map_or(relative, |u| u.to_string());
             favicon.expires_at = if expires_at > 0 {
                 expires_at.max(now + FAVICON_AT_LEAST_MS)
             } else {
                 0
+            };
+            // The MC names a project without a favicon this way: the monogram
+            // shows until the answer runs out.
+            favicon.url = if relative.ends_with("project-favicon-missing") {
+                String::new()
+            } else {
+                origin
+                    .and_then(|o| url::Url::parse(&o).ok())
+                    .and_then(|o| o.join(&relative).ok())
+                    .map_or(relative, |u| u.to_string())
             };
         }
         self.refresh_projects(engine);

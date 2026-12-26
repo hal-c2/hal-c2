@@ -66,11 +66,12 @@ mod UNRECORDED-TURNS is
   --- turn's end the store refused being tried again, TurnWatch watching the runtime
   --- of every end it holds, a try that recorded the run looking again at a runtime
   --- that went while it ran, TurnWatch watching that runtime until it hears the try's
-  --- answer, not only until the try releases the run, and TurnWatch holding a left-over
-  --- turn's end past the runtime that left it.
+  --- answer, not only until the try releases the run, TurnWatch holding a left-over
+  --- turn's end past the runtime that left it, and the ends it holds, and the runtimes
+  --- it watches, outliving a crash of its own.
   ops noRetry nowTime overwrite noLeftoverStop noLeftoverWait noInterrupt notDriven noActiveCheck
     keepMark goalStop reend noLeftoverRetry noWatchHeld noRecheck releaseEarly
-    noLeftoverWatch : -> Sw [ctor] .
+    noLeftoverWatch noKeep noRewatch : -> Sw [ctor] .
   op off : Sw -> Item [ctor] .
 
   --- Codex pursues a goal.
@@ -124,6 +125,12 @@ mod UNRECORDED-TURNS is
   op try : Rid Pv -> Item [ctor] .
   op done : Rid Pv -> Item [ctor] .
   op downed : Rid -> Item [ctor] .
+  --- A try whose TurnWatch crashed goes on, a task of its own, and answers no one: it
+  --- records the end it took, at its time. With noRewatch, a TurnWatch that crashed no
+  --- longer watches the runtimes it did.
+  op stray : Rid Nat Pv -> Item [ctor] .
+  op blind : -> Item [ctor] .
+  eq downed(R:Rid) blind = blind .
 
   --- Boot recovery still to run; the next message, sent and dispatched; a user's stop.
   op settling : -> Item [ctor] .
@@ -184,6 +191,8 @@ mod UNRECORDED-TURNS is
   eq wiped(downed(R) C) = wiped(C) .
   eq wiped(try(R, P) C) = wiped(C) .
   eq wiped(done(R, P) C) = wiped(C) .
+  eq wiped(stray(R, T, P) C) = wiped(C) .
+  eq wiped(blind C) = wiped(C) .
   eq wiped(lend(R, S, B) C) = wiped(C) .
   --- A runtime stopping with the MC records its left-over turn in terminate/2; one the
   --- store refuses is boot recovery's, TurnWatch going too.
@@ -191,6 +200,20 @@ mod UNRECORDED-TURNS is
   eq wiped(settling C) = wiped(C) .
   eq wiped(rt(Y) C) = rt(down) wiped(C) .
   eq wiped(C) = killed(C) [owise] .
+
+  --- TurnWatch crashes alone and its supervisor starts it again (TurnWatch.restore/1): it
+  --- has the ends it held, to try at once, and watches the runtimes it did, so one that
+  --- went meanwhile, or whose `:DOWN` it had yet to act on, reads as gone. The answer
+  --- of a try is lost, so the end is tried again. With noKeep, it starts with nothing.
+  op rewatched : Bool Conf -> Conf .
+  eq rewatched(B, try(R, P) pend(R, T, P', B') C) =
+    stray(R, T, P) rewatched(B, pend(R, T, P', B') C) .
+  eq rewatched(B, done(R, P) C) = rewatched(B, C) .
+  eq rewatched(true, pend(R, T, P, true) C) = rewatched(true, pend(R, T, P, false) C) .
+  eq rewatched(false, pend(R, T, P, B) C) = rewatched(false, C) .
+  eq rewatched(false, downed(R) C) = rewatched(false, C) .
+  eq rewatched(false, lend(R, S, true) C) = rewatched(false, C) .
+  eq rewatched(B, C) = C [owise] .
 
   --- Recovery.run/0: every run and provider turn left active is interrupted, at boot.
   op settled : Conf Nat -> Conf .
@@ -263,6 +286,13 @@ mod UNRECORDED-TURNS is
   op holds : Conf -> Bool .
   eq holds(pend(R, T, P, B) C) = true .
   eq holds(C) = false [owise] .
+  --- Whether a crash of TurnWatch changes anything: it holds or has yet to hear
+  --- something, or with noRewatch it watches.
+  op matters : Conf -> Bool .
+  eq matters(pend(R, T, P, B) C) = true .
+  eq matters(lend(R, S, true) C) = true .
+  eq matters(downed(R) C) = true .
+  eq matters(C) = has(C, noRewatch) [owise] .
 
   --- A runtime's `:DOWN` for the ends TurnWatch holds besides run R's: it watches the
   --- runtime until each records (TurnWriter.finish/3), its try's release of the run
@@ -311,6 +341,9 @@ mod UNRECORDED-TURNS is
   --- what went with it.
   crl [crash] : { faults(s F) rt(idle) C } => { faults(F) rt(down) downs(C) killed(C) }
     if holds(C) .
+  crl [watch-crash] : { faults(s F) C } =>
+    { faults(F) rewatched(not has(C, noKeep), C) (if has(C, noRewatch) then blind else empty fi) }
+    if matters(C) .
   rl [restart] : { faults(s F) clock(N) C } => { faults(F) clock(s N) settling wiped(C) } .
 
   --- Unrecorded.handle_info/4: what the runtime writes for its turn the store refuses.
@@ -459,6 +492,15 @@ mod UNRECORDED-TURNS is
   eq again(C, R, T, P, P', B) =
     (if P =/= P' and not has(C, noRecheck) then pend(R, T, P, B) else empty fi) C [owise] .
 
+  --- The try of a TurnWatch that crashed: abandon/5 as in [commit], the ends of a run
+  --- taking turns, and no one hears whether the store took it.
+  rl [stray] : { store(true) clock(N) stray(R, T, P') run(R, active) ends(R, K) rpt(R, X) C }
+    => { store(true) clock(N) run(R, over(failed, T)) ends(R, s K)
+         rpt(R, written(has(C, overwrite), has(C, reend), P', X)) watched(R) C } .
+  rl [stray] : { store(true) stray(R, T, P') run(R, over(S, M)) rpt(R, X) C }
+    => { store(true) run(R, over(S, M)) rpt(R, (if X == running then settles(P', X) else X fi)) C } .
+  rl [stray] : { store(false) stray(R, T, P') C } => { store(false) C } .
+
   --- {:attempted, _, {:error, _}}: the store refused the try; it is retried.
   rl [attempt-failed] : { store(false) pend(R, T, P, B) try(R, P') C }
     => { store(false) (if has(C, noRetry) then empty else pend(R, T, P, true) fi) C } .
@@ -590,6 +632,7 @@ mod UNRECORDED-TURNS is
   eq quiet({ downed(R) C }) = false .
   eq quiet({ try(R, P) C }) = false .
   eq quiet({ done(R, P) C }) = false .
+  eq quiet({ stray(R, T, P) C }) = false .
   eq quiet({ settling C }) = false .
   eq quiet({ endmsg(R, S) C }) = false .
   eq quiet({ asked(R) C }) = false .
