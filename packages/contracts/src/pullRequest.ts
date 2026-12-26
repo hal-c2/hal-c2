@@ -3,6 +3,7 @@ import * as HttpServerRespondable from "effect/unstable/http/HttpServerRespondab
 import * as HttpServerResponse from "effect/unstable/http/HttpServerResponse";
 
 import {
+  FolderPath,
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
@@ -727,7 +728,7 @@ export const PullRequestRoutingResult = Schema.Struct({
   provider: SourceControlProviderKind,
   viewer: TrimmedNonEmptyString,
   projectTitle: TrimmedNonEmptyString,
-  workspaceRoot: TrimmedNonEmptyString,
+  workspaceRoot: FolderPath,
 });
 export type PullRequestRoutingResult = typeof PullRequestRoutingResult.Type;
 
@@ -865,7 +866,7 @@ export const PullRequestDetail = Schema.Struct({
   viewerPermissions: PullRequestViewerPermissions,
   projectId: ProjectId,
   projectTitle: TrimmedNonEmptyString,
-  workspaceRoot: TrimmedNonEmptyString,
+  workspaceRoot: FolderPath,
   repository: TrimmedNonEmptyString,
   number: PositiveInt,
   title: TrimmedNonEmptyString,

@@ -567,7 +567,7 @@ defmodule HalC2.OrchestrationTest do
 
     # The first MC was watching the Stop.
     assert_received {:trace, ^watch, :receive,
-                     {:"$gen_call", _, {:watch_stop, ^thread_id, _, 3_000}}}
+                     {:"$gen_call", _, {:posted, _, {:watch_stop, ^thread_id, _, 3_000}}}}
   after
     :erlang.trace(:processes, false, [:call, :receive])
     :erlang.trace_pattern({Orchestration, :stop_unanswered, 2}, false, [])

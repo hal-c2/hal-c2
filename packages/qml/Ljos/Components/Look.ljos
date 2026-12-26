@@ -84,13 +84,13 @@ Object {
             : baseContent
     }
 
-    // The colour of that name as text or a line on the base: itself where
-    // it is legible there (4.5:1 for text, 3:1 for a line), else moved
-    // toward the base's text until it is.
+    // The colour of that name as text or a line on the base or on its own
+    // soft fill: itself where it is legible there (4.5:1 for text, 3:1 for
+    // a line), else moved toward the base's text until it is.
     function ink(name: string, ratio: real): color {
         if (name === "base")
             return baseContent
-        return reach(fill(name), baseContent, [base100, base200], ratio)
+        return reach(fill(name), baseContent, [base100, base200, soft(name)], ratio)
     }
 
     // A soft fill: the colour faintly over the base, as daisyUI's `soft`.
@@ -122,20 +122,26 @@ Object {
         return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4)
     }
     function contrast(a: color, b: color): real {
-        const la = luminance(a)
-        const lb = luminance(b)
-        return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
+        return apart(luminance(a), luminance(b))
+    }
+    // The contrast ratio of two luminances.
+    function apart(a: real, b: real): real {
+        return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
     }
 
     // The first colour from `from` toward `to`, in 40 steps, with `ratio`
     // against every colour of `against`; `to` when none has it.
+    //
+    // `against` is read before anything is called: a release build's
+    // compiled code cannot read a script's own array, and gives no colour
+    // at all (black) where it finds that out after a call, instead of
+    // leaving it to the script (hal-c2/ljos-ui#1720).
     function reach(from: color, to: color, against: list<color>, ratio: real): color {
+        const grounds = against.map(g => luminance(g))
         for (let i = 0; i <= 40; i++) {
             const c = mix(from, to, i / 40)
-            let least = Infinity
-            for (const g of against)
-                least = Math.min(least, contrast(c, g))
-            if (least >= ratio)
+            const light = luminance(c)
+            if (grounds.every(g => apart(light, g) >= ratio))
                 return c
         }
         return to

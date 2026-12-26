@@ -486,7 +486,12 @@ defmodule HalC2.Projection.PullRequests do
     if port == nil or port == URI.default_port(scheme), do: host, else: "#{host}:#{port}"
   end
 
-  defp canonical_repository_key(key) do
+  @doc """
+  A repository's key (`HalC2.RepositoryKey.of/1`) with Azure DevOps' older addresses
+  written as its `dev.azure.com` one.
+  """
+  @spec canonical_repository_key(String.t()) :: String.t()
+  def canonical_repository_key(key) do
     key
     |> String.replace(
       ~r{^(?:ssh\.dev\.azure\.com|vs-ssh\.visualstudio\.com)/v3/([^/]+)/([^/]+)/([^/]+)\z}u,

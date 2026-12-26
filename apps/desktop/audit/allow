@@ -26,7 +26,6 @@ a11y-target-size HalC2/Bricks/WelcomeWizard.qml  # #3862
 focus-indicator-missing HalC2/Bricks/WelcomeWizard.qml  # #3862
 
 # The plugins' pages.
-health-fault Ljos/Components/Look.ljos  # hal-c2/ljos-ui#1720, on the CLIProxyAPI page
 a11y-unnamed-interactive Ljos/Components/Input.ljos:61  # hal-c2/ljos-ui#1683, on the CLIProxyAPI page
 a11y-unnamed-interactive Ljos/Components/Select.ljos:77  # hal-c2/ljos-ui#1683, on the CLIProxyAPI page
 a11y-unnamed-interactive plugins/planner/ui/PlannerPage.qml  # #3746

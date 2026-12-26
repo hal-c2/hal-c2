@@ -5,6 +5,7 @@
 #   https://github.com/pingdotgg/t3code/pull/26555
 #   https://github.com/hal-c2/hal-c2/issues/3367 (a kept app-server that died at a write lost how it ended)
 #   https://github.com/hal-c2/hal-c2/issues/3437 (a failed turn dropped the steers Codex never read)
+#   https://github.com/hal-c2/hal-c2/issues/4054 (a message sent just as the app-server exited was lost)
 #   https://github.com/hal-c2/hal-c2/issues/3562 (a ChatGPT sign-in cancelled while Codex checked it kept the login Codex wrote)
 #   https://github.com/pingdotgg/t3code/pull/36526
 #   https://github.com/pingdotgg/t3code/pull/36331
@@ -531,6 +532,14 @@ Feature: Codex
       | sends a follow-up on a thread that used Codex |
       | starts a new Codex thread                     |
       | delegates a task to Codex                     |
+
+  # hal-c2#4054: the app-server ended after the MC had looked at it for the turn, and the
+  # message failed though Codex never got it.
+  Scenario: A message sent just as Codex's app-server exits goes to a new one
+    Given Codex has answered a message and is idle
+    When its process exits as the user sends another message
+    Then a new Codex process gets the message once, in the same conversation
+    And the message is answered and no run has failed
 
   # A Codex upgraded, or another one put earlier on the PATH, while a thread's app-server
   # ran: the old app-server's Codex version is refused models the picker, read from the

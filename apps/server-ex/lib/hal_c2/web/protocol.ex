@@ -28,7 +28,8 @@ defmodule HalC2.Web.Protocol do
     * `{"type": "preview", "mc": n}`: that MC's preview tab events (`PreviewEvent`)
     * `{"type": "previewAutomation", "mc": n, "host": PreviewAutomationHost}`: this
       client as that MC's browser automation host; agents' browser actions
-      (`PreviewAutomationStreamEvent`) until the MC drops the host, which ends it
+      (`PreviewAutomationStreamEvent`) until the MC drops the host, which ends it, or
+      is lost, which a `resync` tells once it is back: the client then offers it again
     * `{"type": "serverUpdate", "mc": n, "input": ServerSelfUpdateInput}`: moves
       that MC to another version (`HalC2.Upgrade`), streaming its progress and
       ending after `complete`

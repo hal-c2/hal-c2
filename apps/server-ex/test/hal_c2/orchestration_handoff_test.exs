@@ -1024,7 +1024,8 @@ defmodule HalC2.Orchestration.HandoffTest do
     assert takes_note?(noted(), plan.changes)
   end
 
-  defp fresh_session(state) do
+  # As the user sends one, or with `scheduled?: true` as a scheduled task's prompt.
+  defp fresh_session(state, message \\ %{}) do
     ids = %{
       driver: "claudeAgent",
       run: "run-2",
@@ -1039,7 +1040,7 @@ defmodule HalC2.Orchestration.HandoffTest do
       ids,
       2,
       "2026-10-01T10:02:00Z",
-      %{text: "", attachments: []}
+      Map.merge(%{text: "", attachments: []}, message)
     )
   end
 
@@ -1063,24 +1064,36 @@ defmodule HalC2.Orchestration.HandoffTest do
     fresh = fresh_session(state)
 
     assert Enum.sort(Map.keys(fresh)) ==
-             Enum.sort(Map.keys(plan(state, "message:user-2")))
+             Enum.sort([:fresh_session | Map.keys(plan(state, "message:user-2"))])
 
     refute fresh.hold
   end
 
-  # A fresh session would otherwise leave them pending, and its task's later runs are
-  # all fresh sessions too.
-  test "a fresh session after a restart or a move takes its note as any run does" do
-    assert takes_note?(noted(), fresh_session(noted()).changes)
+  defp moved_thread do
+    state([
+      {"thread", %{"id" => "t", "arrived" => %{"from" => "/old", "to" => "/new"}}},
+      native_thread()
+    ])
+  end
 
-    moved =
-      state([
-        {"thread", %{"id" => "t", "arrived" => %{"from" => "/old", "to" => "/new"}}},
-        native_thread()
-      ])
+  # A scheduled task's later runs are all fresh sessions too, and would never take them.
+  test "a scheduled fresh session after a restart or a move takes its note as any run does" do
+    assert takes_note?(noted(), fresh_session(noted(), %{scheduled?: true}).changes)
 
-    plan = fresh_session(moved)
+    plan = fresh_session(moved_thread(), %{scheduled?: true})
     assert plan.context =~ "is now at /new"
+    refute plan[:fresh_session]
+    assert Enum.any?(plan.changes, &match?({"thread", "t", %{"u" => ["arrived"]}}, &1))
+  end
+
+  # They are about what the conversation it leaves was told, and must not come later.
+  test "a fresh session someone sent settles the thread's notes without telling them" do
+    plan = fresh_session(noted())
+    assert %{context: nil, new_conversation: true, refusal: nil, fresh_session: true} = plan
+    assert takes_note?(noted(), plan.changes)
+
+    plan = fresh_session(moved_thread())
+    assert %{context: nil, refusal: nil, fresh_session: true} = plan
     assert Enum.any?(plan.changes, &match?({"thread", "t", %{"u" => ["arrived"]}}, &1))
   end
 
@@ -2684,6 +2697,169 @@ defmodule HalC2.Orchestration.HandoffTest do
       ]
 
       assert {[], [1, 1], _} = forked(steps, 2, %{"lastRunOrdinal" => nil})
+    end
+  end
+
+  # The latest run that started a fresh session is as far back as any later run is handed
+  # the thread.
+  describe "after a fresh session" do
+    @fresh %{"freshSession" => true}
+
+    test "another agent gets only the turns since, in a new conversation" do
+      steps = [{"pt", "one"}, {"po", "two"}, {"po", "three", "completed", @fresh}, {"po", "four"}]
+
+      assert {["three", "four"], plan} = restored(steps, %{"lastRunOrdinal" => 1})
+      assert plan.new_conversation
+      assert plan.refusal == nil
+
+      # Nor does one that never ran, or a thread's imported history, bring any of it back.
+      {messages, plan} =
+        restored(
+          tl(steps) |> Enum.map(&put_elem(&1, 0, "po")),
+          %{"nativeThreadRef" => nil},
+          cart()
+        )
+
+      assert messages == ["three", "four"]
+      assert times(plan, ["Fix the cart", "Fixed the total"]) == [0, 0]
+    end
+
+    # What a lost one is given is read as it is lost (`Handoff.fresh_start/2`), in the
+    # words another agent gets above.
+    test "its own conversation goes on" do
+      steps = [{"po", "one"}, {"pt", "two"}, {"pt", "three", "completed", @fresh}, {"pt", "four"}]
+      fields = %{"lastRunOrdinal" => 4, "nativeSinceRunOrdinal" => 3}
+      {messages, plan} = restored(steps, fields, cart())
+
+      assert {[], false, nil} = {messages, plan.new_conversation, plan.context}
+      assert plan.fallback.ordinal == 5
+    end
+
+    test "the latest of two is the one that counts" do
+      steps = [
+        {"po", "one", "completed", @fresh},
+        {"po", "two"},
+        {"po", "three", "completed", @fresh},
+        {"po", "four"}
+      ]
+
+      assert {["three", "four"], _} = restored(steps, %{"nativeThreadRef" => nil})
+    end
+
+    # One refused before it reached the agent started nothing: it says no `freshSession`.
+    test "one that was refused leaves the thread as it was" do
+      steps = [{"po", "one"}, {"po", "two", "failed", %{"refused" => true}}, {"po", "three"}]
+      assert {["one", "three"], _} = restored(steps, %{"nativeThreadRef" => nil})
+    end
+
+    test "a rewind to after it keeps it, and one to before it takes it back" do
+      steps = [
+        {"pt", "one"},
+        {"po", "two"},
+        {"po", "three", "completed", @fresh},
+        {"po", "four"},
+        {"po", "five"}
+      ]
+
+      assert {["three", "four"], plan} =
+               restored(steps ++ [{:rewind, 4}], %{"lastRunOrdinal" => 1})
+
+      assert plan.new_conversation
+
+      # Claude's conversation from before it holds the thread again, but for run 2.
+      assert {["two"], plan} = restored(steps ++ [{:rewind, 2}], %{"lastRunOrdinal" => 1})
+      refute plan.new_conversation
+    end
+
+    # Claude's conversation of runs 3 and 4 never had what the rewind put back.
+    test "a conversation opened after one that was taken back gets what is back" do
+      steps = [
+        {"po", "one"},
+        {"po", "two", "completed", @fresh},
+        {"pt", "three"},
+        {"po", "four"},
+        {:rewind, 1}
+      ]
+
+      assert {["one"], _} = restored(steps, %{"lastRunOrdinal" => 3})
+    end
+
+    test "a reader of the thread's work reads past it" do
+      state = state(turn(1, "one", "1") ++ turn(2, "two", "2"))
+      state = applied(state, [{"run", "run-2", %{"s" => @fresh}}])
+
+      refute Handoff.transcript(state, 3) =~ "User: one"
+      assert Handoff.transcript(state, 3) =~ "User: two"
+      assert Handoff.transcript(state, 3, 0, 10_000, cleared: true) =~ "User: one"
+    end
+
+    # The conversation from before it is left, which would end what still runs there.
+    test "a run waits for the work a conversation from before it still runs" do
+      steps = [{"pt", "one"}, {"po", "two", "completed", @fresh}]
+      {_, plan} = restored(steps, Map.put(@busy, "lastRunOrdinal", 1))
+
+      assert plan.refusal == Handoff.left_busy_refusal()
+      assert plan.hold
+      refute plan.new_conversation
+    end
+  end
+
+  describe "a fresh session someone sends" do
+    test "is refused while work runs in the conversation it would end" do
+      state =
+        state(
+          turn(1, "first", "answer") ++
+            [{"thread", %{"id" => "t"}}, native_thread()] ++
+            [{"provider-thread", Map.put(@busy, "id", "pt")}]
+        )
+
+      plan = fresh_session(state)
+      assert plan.refusal == Handoff.left_busy_refusal()
+      assert plan.hold
+
+      # Nobody is there to send a scheduled one again: it goes on in the conversation.
+      plan = fresh_session(state, %{scheduled?: true})
+      assert plan.refusal == nil
+      refute plan[:fresh_session]
+      refute plan.new_conversation
+    end
+
+    # The user's `/clear` can have waited in the queue as the merge came.
+    test "is refused while a fork or a merge back waits for the next message" do
+      for {type, says} <- [
+            {"fork", "This fork has not taken over"},
+            {"merge_back", "Work merged"}
+          ] do
+        waiting = fn status ->
+          state(
+            turn(1, "first", "answer") ++
+              [
+                {"thread", %{"id" => "t"}},
+                native_thread(),
+                {"context-transfer", %{"id" => "x", "type" => type, "status" => status}}
+              ]
+          )
+        end
+
+        assert Handoff.fresh_refusal(waiting.("pending")) =~ says
+        plan = fresh_session(waiting.("pending"))
+        assert %{"code" => "context_transfer_pending", "message" => message} = plan.refusal
+        assert message == Handoff.fresh_refusal(waiting.("pending"))
+        refute plan.hold
+
+        assert Handoff.fresh_refusal(waiting.("consumed")) == nil
+        assert fresh_session(waiting.("consumed")).refusal == nil
+      end
+    end
+
+    # A session carried from another machine is never opened, then or later.
+    test "settles a carried session without its history" do
+      carried = %{"id" => "pt", "carriedSession" => %{"path" => "/moved", "nativeId" => "n"}}
+      state = state(turn(1, "first", "answer") ++ [{"provider-thread", carried}])
+
+      assert %{refusal: nil, context: nil, fork: nil} = plan = fresh_session(state)
+      settled = applied(state, plan.changes)
+      assert HalC2.StreamState.get(settled, "provider-thread")["pt"]["carriedSession"] == nil
     end
   end
 

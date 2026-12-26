@@ -141,10 +141,9 @@ defmodule HalC2.ProjectClones do
   end
 
   defp destination(path) when is_binary(path) do
-    case String.trim(path) do
-      "" -> {:error, "Choose a destination path before cloning."}
-      path -> {:ok, path |> HalC2.Projects.expand_home() |> Path.expand()}
-    end
+    if String.trim(path) == "",
+      do: {:error, "Choose a destination path before cloning."},
+      else: {:ok, path |> HalC2.Projects.typed_folder() |> Path.expand()}
   end
 
   defp destination(_), do: {:error, "Choose a destination path before cloning."}

@@ -1689,7 +1689,8 @@ defmodule HalC2.TurnLifecycleTest do
   # runtime goes on with the turn, so the runtime is suspended too: held however long
   # the test takes.
   defp await_claim(watch) do
-    assert_receive {:trace, ^watch, :receive, {:"$gen_call", {runtime, _}, {:claim, _, _, _}}},
+    assert_receive {:trace, ^watch, :receive,
+                    {:"$gen_call", {runtime, _}, {:posted, _, {:claim, _, _, _}}}},
                    5_000
 
     :erlang.trace(watch, false, [:receive])

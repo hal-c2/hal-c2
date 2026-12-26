@@ -954,7 +954,7 @@ Feature: Tool calls and file changes
     And the full list is still kept for the turn's diff
 
   # Upstream #27110
-  @backlog @shared @priority-high
+  @shared @priority-high
   Scenario: A turn's changed files say how many more are only in the full diff
     Given a turn changed 250 files and the client was sent 200 of them
     Then the changed files' heading counts all 250 files and their lines

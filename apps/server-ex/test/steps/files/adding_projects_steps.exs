@@ -132,6 +132,68 @@ defmodule HalC2.Steps.Files.AddingProjects do
     create(context, path, %{"createWorkspaceRootIfMissing" => true})
   end
 
+  step "the repositories {string} and {string} side by side", %{args: paths} = context do
+    repositories =
+      for path <- paths, into: %{} do
+        root = Host.path(context, path)
+        File.mkdir_p!(root)
+        World.git!(root, ~w(init -q -b main))
+        World.git!(root, ~w(config user.email hal-c2@example.com))
+        World.git!(root, ~w(config user.name HAL-C2))
+        World.commit!(root, %{"README.md" => "# #{inspect(path)}\n"}, "init")
+        {path, files_in(root)}
+      end
+
+    Map.put(context, :repositories, repositories)
+  end
+
+  step "the project's folder is exactly {string}", %{args: [path]} = context do
+    root = Host.path(context, path)
+    assert {:ok, %{"id" => id, "workspaceRoot" => ^root}} = context.reply
+    World.await_row(id, &(&1["workspaceRoot"] == root))
+    assert Enum.map(projects(), & &1["workspaceRoot"]) == [root]
+    context
+  end
+
+  step "the agent writes {string} in a thread of that project", %{args: [file]} = context do
+    context
+    |> World.create_thread("Notes")
+    |> World.run_turn("Notes", "write #{file}")
+  end
+
+  step "the changes of {string} are {string}", %{args: [path, file]} = context do
+    root = Host.path(context, path)
+    {review, context} = World.call!(context, "review.getDiffPreview", %{"cwd" => root})
+    assert [%{"kind" => "working-tree", "files" => files} | _] = review["sources"]
+    assert Enum.map(files, & &1["path"]) == [file]
+
+    Mc.ensure({Registry, keys: :unique, name: HalC2.Vcs.Registry})
+    Mc.ensure({DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one})
+    context = World.watch_vcs(context, root)
+    assert Enum.map(context.vcs.local["workingTree"]["files"], & &1["path"]) == [file]
+    context
+  end
+
+  step "the user commits the changes of {string}", %{args: [path]} = context do
+    {events, context} =
+      World.git_action(context, Host.path(context, path), "commit", %{"commitMessage" => "Today"})
+
+    assert List.last(events)["kind"] == "action_finished"
+    context
+  end
+
+  step "the last commit of {string} holds {string}", %{args: [path, file]} = context do
+    root = Host.path(context, path)
+    assert World.git!(root, ~w(log -1 --format=%s)) == "Today"
+    assert World.git!(root, ~w(show --name-only --format= HEAD)) == file
+    context
+  end
+
+  step "{string} is as it was", %{args: [path]} = context do
+    assert files_in(Host.path(context, path)) == Map.fetch!(context.repositories, path)
+    context
+  end
+
   step "the MC answers that {string} does not exist on this machine",
        %{args: [path]} = context do
     assert {:error, error, _} = context.reply
@@ -1153,6 +1215,14 @@ defmodule HalC2.Steps.Files.AddingProjects do
       _ ->
         context
     end
+  end
+
+  # Every file under `root` with its contents, its repository's own included.
+  defp files_in(root) do
+    for path <- Path.wildcard(Path.join(root, "**"), match_dot: true),
+        File.regular?(path),
+        into: %{},
+        do: {Path.relative_to(path, root), File.read!(path)}
   end
 
   defp projects do

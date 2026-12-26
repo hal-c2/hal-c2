@@ -117,7 +117,7 @@ defmodule HalC2.Vcs.Fetches do
 
   defp key(cwd, remote, opts) do
     with {:ok, dir} <- Git.ok(cwd, ~w(rev-parse --path-format=absolute --git-common-dir), opts),
-         do: {:ok, {String.trim(dir), remote}}
+         do: {:ok, {Git.path(dir), remote}}
   end
 
   # Background fetches leave `FETCH_HEAD` alone: git writes it without a lock, and one

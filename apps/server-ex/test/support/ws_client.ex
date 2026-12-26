@@ -45,6 +45,25 @@ defmodule HalC2.Test.WsClient do
   defp query(""), do: ""
   defp query("?" <> query), do: "&" <> query
 
+  @doc """
+  The process serving the one WebSocket open on `web`, a listener. A program looking for
+  dev servers on this machine may have a connection of its own open there.
+  """
+  def server_socket(web) do
+    {:ok, pids} = ThousandIsland.connection_pids(web)
+
+    [socket] =
+      Enum.filter(pids, fn pid ->
+        try do
+          match?({_io, %{connection: %{websock_state: _}}}, :sys.get_state(pid))
+        catch
+          :exit, _closed -> false
+        end
+      end)
+
+    socket
+  end
+
   def send_json(client, message) do
     {:ok, ws, data} =
       Mint.WebSocket.encode(

@@ -39,6 +39,17 @@ defmodule HalC2.WebSocketWatchPropTest do
   goes back in place to code that stops its node news and keeps its state, and up again
   (`reinstall/1`): the install ending has it treat the old member as just back, for all
   it watches and all that had failed there.
+
+  A client also offers its browser to agents on that member (`offer/1`, a `previewAutomation`
+  subscription, whose broker there is this release's): each subscription is one client's
+  browser, registered there from its sub until its unsub. After every step that touches
+  one, the member holds exactly the browsers offered, each under the connection its client
+  was last told, and an agent there reaches one of them (`agent/0`). The member loses them
+  all when the MCs part (`part_browsers/0`) and is offered them again once: those
+  still subscribed resync with everything else when it comes back, and one unsubscribed
+  meanwhile does not. The broker restarting alone has the socket offer them again itself
+  (`restart_broker/0`), and the unsubscribe of an earlier subscription landing after the
+  next one leaves it registered (`offer_again/1`).
   """
 
   use ExUnit.Case, async: false
@@ -52,7 +63,7 @@ defmodule HalC2.WebSocketWatchPropTest do
   @moduletag capture_log: true
 
   @kinds [:slack, :refreshes, :old]
-  @ids %{slack: [1, 2, 3], refreshes: [4, 5, 6], old: [7, 8], away: [9, 10]}
+  @ids %{slack: [1, 2, 3], refreshes: [4, 5, 6], old: [7, 8], away: [9, 10], browser: [11, 12]}
   # The kinds the socket watches under refs; an old member's late unsubscribe is its own.
   @late [:slack, :refreshes]
   @services %{slack: HalC2.Slack, refreshes: Refreshes}
@@ -76,7 +87,7 @@ defmodule HalC2.WebSocketWatchPropTest do
     numtests: HalC2.Prop.numtests(60),
     max_size: 30 do
     {_peer, old} = OldMc.start(self())
-    answers_when_up(old)
+    :ok = OldMc.start_supervisor(old)
     :persistent_term.put({__MODULE__, :old}, old)
 
     forall cmds <- commands(__MODULE__) do
@@ -108,6 +119,10 @@ defmodule HalC2.WebSocketWatchPropTest do
     :persistent_term.erase({HalC2.Web, :token})
     Process.put({__MODULE__, :fake}, FakeSlack.start_unsupervised())
     :ok = OldMc.reset(old(), self())
+    :ok = OldMc.start_broker(old(), self())
+    # Clients of this case's own: a socket closing may let go of its browsers late.
+    Process.put({__MODULE__, :run}, System.unique_integer([:positive]))
+    Process.put({__MODULE__, :browsers}, %{})
 
     sup =
       HalC2.Prop.start_services([
@@ -144,12 +159,20 @@ defmodule HalC2.WebSocketWatchPropTest do
 
   # subs: the ids subscribed to each shape. values: each service's state, the Slack
   # status's or the refresh revision. unreached: the ids whose watch failed on the old member.
+  # browsers: the ids whose browser is offered there, `:held` or, the MCs parted since, `:lost`.
   def initial_state,
     do: %{
       subs: %{slack: [], refreshes: [], old: []},
       values: %{slack: "off", refreshes: 0, old: 0},
-      unreached: []
+      unreached: [],
+      browsers: %{}
     }
+
+  defp held(state), do: Enum.sort(for {id, :held} <- state.browsers, do: id)
+
+  # All the old member's: what it watched, what failed there and the browsers offered.
+  defp back(state),
+    do: %{put_in(state.subs.old, []) | unreached: [], browsers: %{}}
 
   def command(state) do
     held = for kind <- @late, id <- state.subs[kind], do: {kind, id}
@@ -158,6 +181,8 @@ defmodule HalC2.WebSocketWatchPropTest do
       for kind <- @kinds, id <- @ids[kind], id not in state.subs[kind], do: {kind, id}
 
     free_late = for {kind, _id} = free <- free, kind in @late, do: free
+    offered = Map.keys(state.browsers)
+    unoffered = @ids.browser -- offered
 
     frequency(
       [
@@ -171,8 +196,22 @@ defmodule HalC2.WebSocketWatchPropTest do
            do: {:call, __MODULE__, :sub_starting, [id, state.subs.old != []]}
          )},
         {3,
-         let(kind <- oneof(@kinds), do: {:call, __MODULE__, :change, [kind, state.values[kind]]})}
+         let(kind <- oneof(@kinds), do: {:call, __MODULE__, :change, [kind, state.values[kind]]})},
+        {2, {:call, __MODULE__, :agent, []}}
       ] ++
+        if(unoffered != [],
+          do: [{4, let(id <- oneof(unoffered), do: {:call, __MODULE__, :offer, [id]})}],
+          else: []
+        ) ++
+        if(offered != [],
+          do: [
+            {2, let(id <- oneof(offered), do: {:call, __MODULE__, :withdraw, [id]})},
+            {2, let(id <- oneof(offered), do: {:call, __MODULE__, :offer_again, [id]})},
+            {2, {:call, __MODULE__, :part_browsers, []}},
+            {1, {:call, __MODULE__, :restart_broker, []}}
+          ],
+          else: []
+        ) ++
         if(free != [],
           do: [{3, let({kind, id} <- oneof(free), do: {:call, __MODULE__, :sub, [kind, id]})}],
           else: []
@@ -242,6 +281,27 @@ defmodule HalC2.WebSocketWatchPropTest do
   def precondition(state, {:call, _, :sub_starting, [id, held]}),
     do: id not in state.unreached and held == (state.subs.old != [])
 
+  def precondition(state, {:call, _, :offer, [id]}), do: not is_map_key(state.browsers, id)
+
+  def precondition(state, {:call, _, call, [id]}) when call in [:withdraw, :offer_again],
+    do: is_map_key(state.browsers, id)
+
+  def precondition(_state, {:call, _, call, []})
+      when call in [:agent, :part_browsers, :restart_broker],
+      do: true
+
+  def next_state(state, _result, {:call, _, call, [id]}) when call in [:offer, :offer_again],
+    do: put_in(state.browsers[id], :held)
+
+  def next_state(state, _result, {:call, _, :withdraw, [id]}),
+    do: %{state | browsers: Map.delete(state.browsers, id)}
+
+  def next_state(state, _result, {:call, _, :part_browsers, []}),
+    do: %{state | browsers: Map.new(state.browsers, fn {id, _} -> {id, :lost} end)}
+
+  def next_state(state, _result, {:call, _, call, []}) when call in [:agent, :restart_broker],
+    do: state
+
   def next_state(state, _result, {:call, _, :sub, [kind, id]}),
     do: update_in(state.subs[kind], &[id | &1])
 
@@ -258,20 +318,14 @@ defmodule HalC2.WebSocketWatchPropTest do
     if unsub, do: state, else: update_in(state.subs[kind], &[id | &1])
   end
 
-  def next_state(state, _result, {:call, _, :ready, [_held]}),
-    do: %{put_in(state.subs.old, []) | unreached: []}
-
-  def next_state(state, _result, {:call, _, :upgrade, [_held]}),
-    do: %{put_in(state.subs.old, []) | unreached: []}
-
-  def next_state(state, _result, {:call, _, :reinstall, [_held]}),
-    do: %{put_in(state.subs.old, []) | unreached: []}
+  def next_state(state, _result, {:call, _, back, [_held]})
+      when back in [:ready, :upgrade, :reinstall],
+      do: back(state)
 
   def next_state(state, _result, {:call, _, :sub_away, [id]}),
     do: %{state | unreached: [id | state.unreached]}
 
-  def next_state(state, _result, {:call, _, :sub_starting, _}),
-    do: %{put_in(state.subs.old, []) | unreached: []}
+  def next_state(state, _result, {:call, _, :sub_starting, _}), do: back(state)
 
   def next_state(state, _result, {:call, _, :unsub_away, [id]}),
     do: %{state | unreached: List.delete(state.unreached, id)}
@@ -323,24 +377,43 @@ defmodule HalC2.WebSocketWatchPropTest do
     frames == Enum.sort([{kind, id, List.last(steps(kind, value))} | others])
   end
 
-  def postcondition(state, {:call, _, :ready, [held]}, result),
-    do:
-      result == {Enum.sort(for id <- state.subs.old ++ state.unreached, do: {:resync, id}), held}
+  # Each told once, and the member left holding none of the browsers.
+  def postcondition(state, {:call, _, back, [held]}, result) when back in [:ready, :reinstall],
+    do: result == {resyncs(state.subs.old ++ state.unreached ++ offered(state)), held, []}
 
   def postcondition(state, {:call, _, :upgrade, [held]}, result),
-    do: result == {Enum.sort(for id <- state.subs.old, do: {:resync, id}), held}
+    do: result == {resyncs(state.subs.old ++ offered(state)), held, []}
 
-  def postcondition(state, {:call, _, :reinstall, [held]}, result),
-    do:
-      result == {Enum.sort(for id <- state.subs.old ++ state.unreached, do: {:resync, id}), held}
+  # Registered, its earlier unsubscribe landing late or not.
+  def postcondition(state, {:call, _, call, [id]}, result) when call in [:offer, :offer_again],
+    do: result == {[{:browser, id, :connected}], Enum.sort(Enum.uniq([id | held(state)]))}
+
+  def postcondition(state, {:call, _, :withdraw, [id]}, result),
+    do: result == {[], held(state) -- [id]}
+
+  def postcondition(_state, {:call, _, :part_browsers, []}, result), do: result == {[], []}
+
+  # Only what the member held is offered it again: the socket hears nothing while apart.
+  def postcondition(state, {:call, _, :restart_broker, []}, result),
+    do: result == {for(id <- held(state), do: {:browser, id, :connected}), held(state)}
+
+  def postcondition(state, {:call, _, :agent, []}, result) do
+    case held(state) do
+      [] -> result == :no_host
+      held -> match?({:answered, id} when is_integer(id), result) and elem(result, 1) in held
+    end
+  end
 
   def postcondition(_state, {:call, _, :sub_away, [id]}, frames), do: frames == [{:error, id}]
   def postcondition(_state, {:call, _, :unsub_away, _}, frames), do: frames == []
 
   def postcondition(state, {:call, _, :sub_starting, [id, held]}, result) do
-    resyncs = for i <- [id | state.subs.old ++ state.unreached], do: {:resync, i}
-    result == {[{:error, id}], Enum.sort(resyncs), held}
+    resyncs = resyncs([id | state.subs.old ++ state.unreached ++ offered(state)])
+    result == {[{:error, id}], resyncs, held, []}
   end
+
+  defp offered(state), do: Map.keys(state.browsers)
+  defp resyncs(ids), do: Enum.sort(for id <- ids, do: {:resync, id})
 
   defp steps(:slack, "off"), do: ["connecting", "connected"]
   defp steps(:slack, _connected), do: ["off"]
@@ -451,6 +524,136 @@ defmodule HalC2.WebSocketWatchPropTest do
     {frames, told}
   end
 
+  # Offers the browser of `id`'s client to the old member's agents: what the client is
+  # told once registered, and the browsers the member then holds.
+  def offer(id) do
+    host = %{"clientId" => client_id(id), "environmentId" => "env"}
+    shape = %{"type" => "previewAutomation", "mc" => Atom.to_string(old()), "host" => host}
+    send_unread(%{"t" => "sub", "id" => id, "shape" => shape})
+    {connected([id]) ++ frames(), browsers()}
+  end
+
+  def withdraw(id) do
+    frames = unsub(:browser, id)
+    _request = let_go(id)
+    {frames, browsers()}
+  end
+
+  # The unsubscribe's request lands again once the next subscribe is registered, as it
+  # does alone when its cast is slow.
+  def offer_again(id) do
+    unsubbed = unsub(:browser, id)
+    request = let_go(id)
+    {connected, _browsers} = offer(id)
+    :ok = GenServer.cast({HalC2.PreviewAutomation, old()}, request)
+    ^request = let_go_request(id)
+    {unsubbed ++ connected, browsers()}
+  end
+
+  # Neither side sees the other's process any more, and the socket has heard so.
+  def part_browsers do
+    :ok = OldMc.part_browsers(old())
+    socket = socket()
+    {_io, %{connection: %{websock_state: state}}} = :sys.get_state(socket)
+
+    for {ref, {_id, _mc, HalC2.PreviewAutomation, _}} <- state.services,
+        do: send(socket, {:DOWN, ref, :process, self(), :noconnection})
+
+    {frames(), browsers()}
+  end
+
+  # The browsers the member held, each registered again by the socket alone.
+  def restart_broker do
+    held = browsers()
+    :ok = OldMc.restart_broker(old(), self())
+    {Enum.sort(connected(held) ++ frames()), browsers()}
+  end
+
+  # A new agent session on the member asks for the browser's status.
+  def agent do
+    scope = %{thread_id: "th-#{System.unique_integer([:positive])}", instance: "codex"}
+    held = browsers()
+    member = old()
+
+    asked =
+      Task.async(fn ->
+        :erpc.call(member, HalC2.PreviewAutomation, :invoke, [scope, "status", %{}])
+      end)
+
+    if held == [] do
+      {:error, %{"_tag" => "PreviewAutomationNoAvailableHostError"}} = Task.await(asked)
+      :no_host
+    else
+      request? = &(&1["event"]["type"] == "request")
+      {frame, [], client} = WsClient.recv_until(client(), request?, 10_000)
+      Process.put({__MODULE__, :client}, client)
+      %{"id" => id, "event" => %{"connectionId" => connection, "request" => request}} = frame
+
+      :ok =
+        :erpc.call(member, HalC2.PreviewAutomation, :respond, [
+          %{
+            "clientId" => client_id(id),
+            "connectionId" => connection,
+            "requestId" => request["requestId"],
+            "ok" => true,
+            "result" => %{"for" => id}
+          }
+        ])
+
+      {:ok, %{"for" => ^id}} = Task.await(asked)
+      if connection == Process.get({__MODULE__, :browsers})[id], do: {:answered, id}, else: frame
+    end
+  end
+
+  defp client_id(id), do: "desk-#{Process.get({__MODULE__, :run})}-#{id}"
+
+  # The ids whose browser the member holds under the connection its client was last told;
+  # any other as the member has it.
+  defp browsers do
+    told = Process.get({__MODULE__, :browsers})
+    ids = Map.new(@ids.browser, &{client_id(&1), &1})
+
+    for {client_id, connection} <- OldMc.browsers(old()) do
+      id = ids[client_id]
+      if id && told[id] == connection, do: id, else: {client_id, connection}
+    end
+    |> Enum.sort()
+  end
+
+  # Waits until the clients of `ids` are told they are registered, in any order; the
+  # frames up to there.
+  defp connected([]), do: []
+
+  defp connected(ids) do
+    connected? = &(&1["id"] in ids and &1["event"]["type"] == "connected")
+    {frame, before, client} = WsClient.recv_until(client(), connected?, 10_000)
+    Process.put({__MODULE__, :client}, client)
+    values(before ++ [frame]) ++ connected(List.delete(ids, frame["id"]))
+  end
+
+  # The member was asked to drop `id`'s browser, which it is no longer offered.
+  defp let_go(id) do
+    request = let_go_request(id)
+    Process.put({__MODULE__, :browsers}, Map.delete(Process.get({__MODULE__, :browsers}), id))
+    request
+  end
+
+  defp let_go_request(id) do
+    client_id = client_id(id)
+
+    receive do
+      {:browser_let_go, request} when elem(request, 1) == client_id -> request
+    after
+      10_000 -> exit({:never_let_go, id})
+    end
+  end
+
+  # Every browser offered is let go of, as after a resync; those the member then holds.
+  defp let_go_all do
+    for {id, _} <- Process.get({__MODULE__, :browsers}), do: let_go(id)
+    browsers()
+  end
+
   def sub_away(id) do
     shape = %{"type" => "slack", "mc" => Atom.to_string(old())}
     send_frame(%{"t" => "sub", "id" => id, "shape" => shape})
@@ -461,7 +664,7 @@ defmodule HalC2.WebSocketWatchPropTest do
   # The socket hears the old member come back, and `id`'s watch fails there before its
   # supervisor answers: what it was told of each, and whether the member was let go of.
   def sub_starting(id, held) do
-    {:ok, [socket]} = ThousandIsland.connection_pids(Process.get({__MODULE__, :web}))
+    socket = socket()
     :ok = :erpc.call(old(), :sys, :suspend, [HalC2.Supervisor])
 
     failed =
@@ -486,13 +689,13 @@ defmodule HalC2.WebSocketWatchPropTest do
         wait -> false
       end
 
-    {failed, Enum.sort(told ++ frames()), let_go}
+    {failed, Enum.sort(told ++ frames()), let_go, let_go_all()}
   end
 
   # The socket hears that the old member can answer again, and whether it was told
-  # to let go of it: `held` says it watched something there.
+  # to let go of it: `held` says it watched something there. Then the browsers it holds.
   def ready(held) do
-    {:ok, [socket]} = ThousandIsland.connection_pids(Process.get({__MODULE__, :web}))
+    socket = socket()
     send(socket, {:hal_c2_mc_ready, old()})
     frames = frames()
     wait = if held, do: 10_000, else: 0
@@ -504,26 +707,46 @@ defmodule HalC2.WebSocketWatchPropTest do
         wait -> false
       end
 
-    {frames, told}
+    {frames, told, let_go_all()}
   end
 
-  # The socket's state as version 12 kept it, then its first message on this code. The
-  # old member is asked first, so what it was told to let go of comes before the frames.
+  # The socket's state as version 12 kept it, and its browsers as the member's broker did,
+  # then its first message on this code. The old member is asked first, so what it was
+  # told to let go of comes before the frames.
   def upgrade(held) do
-    {:ok, [socket]} = ThousandIsland.connection_pids(Process.get({__MODULE__, :web}))
+    socket = socket()
 
     :sys.replace_state(socket, fn {io, %{connection: connection} = handler} ->
       :ok = :net_kernel.monitor_nodes(false, node_type: :all)
       v12 = connection.websock_state |> Map.delete(:unreached) |> Map.put(:v, 12)
-      {io, %{handler | connection: %{connection | websock_state: v12}}}
+      {io, %{handler | connection: %{connection | websock_state: without_refs(v12)}}}
     end)
 
+    :ok = OldMc.forget_browser_refs(old())
     hears_back(socket, held, fn -> send(socket, :after_upgrade) end)
+  end
+
+  # Browsers were kept by client, each with its one subscription, unmonitored.
+  defp without_refs(state) do
+    kept = fn
+      {:preview_automation, mc, %{"clientId" => id}} -> {:preview_automation, mc, id}
+      shape -> shape
+    end
+
+    by_terminal =
+      Map.new(state.by_terminal, fn
+        {{:preview_automation, _, _} = key, %{} = ids} -> {key, ids |> Map.keys() |> hd()}
+        entry -> entry
+      end)
+
+    services = Map.reject(state.services, &match?({_, {_, _, HalC2.PreviewAutomation, _}}, &1))
+    subs = Map.new(state.subs, fn {id, shape} -> {id, kept.(shape)} end)
+    %{state | subs: subs, by_terminal: by_terminal, services: services}
   end
 
   # Older code stops the socket's node news and keeps its state, then an install ends.
   def reinstall(held) do
-    {:ok, [socket]} = ThousandIsland.connection_pids(Process.get({__MODULE__, :web}))
+    socket = socket()
 
     :sys.replace_state(socket, fn state ->
       :ok = :net_kernel.monitor_nodes(false, node_type: :all)
@@ -555,7 +778,7 @@ defmodule HalC2.WebSocketWatchPropTest do
         wait -> false
       end
 
-    {frames(), told}
+    {frames(), told, let_go_all()}
   end
 
   defp untrace(socket) do
@@ -598,17 +821,6 @@ defmodule HalC2.WebSocketWatchPropTest do
 
   defp old, do: :persistent_term.get({__MODULE__, :old})
 
-  # A socket follows again only once the member's supervisor answers.
-  defp answers_when_up(member) do
-    code = ~S"""
-    {:ok, pid} = Supervisor.start_link([], strategy: :one_for_one, name: HalC2.Supervisor)
-    Process.unlink(pid)
-    :ok
-    """
-
-    {:ok, _bindings} = :erpc.call(member, Code, :eval_string, [code])
-  end
-
   defp gate(kind), do: Map.fetch!(Process.get({__MODULE__, :gates}), kind)
 
   defp await(message) do
@@ -622,13 +834,16 @@ defmodule HalC2.WebSocketWatchPropTest do
   defp mc, do: Atom.to_string(node())
 
   defp send_frame(frame) do
-    Process.put(
-      {__MODULE__, :client},
-      WsClient.send_json(Process.get({__MODULE__, :client}), frame)
-    )
-
+    send_unread(frame)
     frames()
   end
+
+  defp send_unread(frame),
+    do: Process.put({__MODULE__, :client}, WsClient.send_json(client(), frame))
+
+  defp client, do: Process.get({__MODULE__, :client})
+
+  defp socket, do: WsClient.server_socket(Process.get({__MODULE__, :web}))
 
   # Both shapes' frames sent before the pong answering a ping sent now, sorted, as
   # {kind, id, value}. A service may answer a change before it tells the socket (a
@@ -652,6 +867,16 @@ defmodule HalC2.WebSocketWatchPropTest do
 
   defp value(%{"t" => "pullRequestRefreshes", "id" => id, "revision" => revision}),
     do: {if(id in @ids.old, do: :old, else: :refreshes), id, revision}
+
+  # The connection the client answers under from here on.
+  defp value(%{"t" => "previewAutomation", "id" => id, "event" => %{"type" => type} = event}) do
+    if type == "connected" do
+      told = Map.put(Process.get({__MODULE__, :browsers}), id, event["connectionId"])
+      Process.put({__MODULE__, :browsers}, told)
+    end
+
+    {:browser, id, String.to_atom(type)}
+  end
 
   defp value(%{"t" => "resync", "id" => id}), do: {:resync, id}
   defp value(%{"t" => "error", "id" => id}), do: {:error, id}
