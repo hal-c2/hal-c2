@@ -622,7 +622,7 @@ defmodule HalC2.ProjectClonesTest do
       stop = Task.async(fn -> HalC2.ProjectClones.cancel(%{"projectId" => "stopping"}) end)
       assert_receive :clone_stop, 10_000
       send(server, {:clone_finished, self(), "stopping", {:error, "git clone stopped"}})
-      assert {:ok, %{"applied" => true}} = Task.await(stop)
+      assert {:ok, %{"applied" => true}} = Task.await(stop, HalC2.Test.Wait.ms())
 
       send(server, {:clone_finished, self(), "failed", {:error, "fatal: no"}})
       assert %{"phase" => "failed", "error" => "fatal: no"} = settled("failed")
@@ -647,7 +647,7 @@ defmodule HalC2.ProjectClonesTest do
       assert :ok = CloneUpgrade.run()
 
       send(server, {:clone_finished, self(), "shop", {:error, "git clone stopped"}})
-      assert {:ok, %{"applied" => true}} = Task.await(stop)
+      assert {:ok, %{"applied" => true}} = Task.await(stop, HalC2.Test.Wait.ms())
       assert [%{"phase" => "cancelled", "stalled" => false}] = clones()
       assert Process.whereis(HalC2.ProjectClones) == server
     end
@@ -1279,7 +1279,7 @@ defmodule HalC2.ProjectClonesTest do
     # Stopped: git and its gate are gone.
     assert {:error, :closed} = :gen_tcp.recv(gate, 0, 5_000)
     send(HalC2.ProjectClones, {:stop_timeout, "project-21", worker})
-    assert {:ok, %{"applied" => true}} = Task.await(cancel)
+    assert {:ok, %{"applied" => true}} = Task.await(cancel, HalC2.Test.Wait.ms())
     assert File.exists?(Path.join(dest, ".git/config"))
 
     assert {:error, error} = HalC2.ProjectClones.retry(%{"projectId" => "project-21"})

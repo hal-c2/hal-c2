@@ -66,6 +66,7 @@ defmodule HalC2.Vcs.SubmodulesTest do
 
     assert {:error, detail} = Vcs.init_submodules(shop, worktree)
     assert detail =~ "lost"
+    refute detail =~ "icons"
     assert File.ls!(Path.join(worktree, "icons")) == ["README.md"]
     assert File.read!(Path.join(worktree, "icons/README.md")) == "mine\n"
     for name <- ~w(ui ui/icons zeta), do: assert(filled?(worktree, name), name)
