@@ -19,6 +19,7 @@ defmodule HalC2.Acp.Sessions do
   alias HalC2.{Patch, StreamState}
 
   @timeout 60_000
+  @timed_out "request timed out."
 
   @doc "`server.listAcpRegistrySessions`: the agent's sessions for a project."
   def list(%{"instanceId" => instance, "projectId" => project_id} = input) do
@@ -261,6 +262,12 @@ defmodule HalC2.Acp.Sessions do
     end
   end
 
+  @doc "Whether a failure of these calls (its `message`) is an agent that did not answer in time."
+  def timed_out?(%{"message" => message}) when is_binary(message),
+    do: String.ends_with?(message, @timed_out)
+
+  def timed_out?(_detail), do: false
+
   # --- helpers ---------------------------------------------------------------------
 
   @doc "The thread an imported session becomes."
@@ -377,7 +384,7 @@ defmodule HalC2.Acp.Sessions do
         error(unsupported, message)
 
       :timeout ->
-        error(failed, "The ACP #{request} request timed out.")
+        error(failed, "The ACP #{request} " <> @timed_out)
 
       {:error, %{"_tag" => _} = detail} ->
         {:error, detail}

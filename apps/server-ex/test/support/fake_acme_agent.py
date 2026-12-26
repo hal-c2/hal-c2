@@ -45,10 +45,11 @@ def signed_in():
         return os.environ.get(auth[4:], "") != ""
     return os.path.exists(AUTH_FILE)
 
-# The terminal sign-in: `<agent> login` asks for a code and reports resizes.
+# The terminal sign-in: `<agent> login` asks for a code and reports resizes, after
+# control's "loginOutput".
 if "login" in ARGS:
     signal.signal(signal.SIGWINCH, lambda *_: (sys.stdout.write("size %dx%d\n" % os.get_terminal_size()), sys.stdout.flush()))
-    sys.stdout.write("Paste code: ")
+    sys.stdout.buffer.write((CONTROL.get("loginOutput", "") + "Paste code: ").encode())
     sys.stdout.flush()
     while True:
         try:
@@ -471,6 +472,13 @@ for line in sys.stdin:
     method, params, mid = msg.get("method"), msg.get("params") or {}, msg.get("id")
     log({"event": "request" if method else "response", "method": method, "id": mid, "pid": os.getpid(),
          "params": params, "result": msg.get("result"), "error": msg.get("error")})
+
+    # "tells": {method: pipe}, a line written to the pipe as the request comes; the pipe is
+    # held open, so who reads it also learns when this agent ends.
+    if method in CONTROL.get("tells", {}):
+        told = open(CONTROL["tells"][method], "w")
+        told.write(method + "\n")
+        told.flush()
 
     # Requests left unanswered, or answered with an error.
     if method in CONTROL.get("silent", []):

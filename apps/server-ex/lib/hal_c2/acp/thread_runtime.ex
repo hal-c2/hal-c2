@@ -2228,6 +2228,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     trusted = turn_trusted(context, false)
 
     review? = Map.get(context, :review_sandbox) == true
+    HalC2.Acp.Discovery.interrupt(instance)
 
     with {:ok, command, env} <-
            HalC2.Acp.command(instance, mode, trusted: trusted, review: review?),

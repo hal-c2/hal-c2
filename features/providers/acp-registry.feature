@@ -949,13 +949,11 @@ Feature: ACP registry agents
     Then "acme" is still shown as signed in
 
   # ACP does not say where an agent keeps its login, so the MC assumes the widest scope.
-  @backlog
   Scenario: Instances of the same agent on an MC are treated as sharing one login
     Given two instances of "acme"
     When a sign-in for one of them is running
     Then no second sign-in is started for the other
 
-  @backlog
   Scenario Outline: Sign-in that cannot start says why
     Given <situation>
     When the user starts signing in to "acme"
@@ -1032,14 +1030,12 @@ Feature: ACP registry agents
     When the user signs in to "acme"
     Then the reason shown after the generic message is cut to 500 characters
 
-  @backlog
   Scenario: Terminal sign-in methods are not offered where the MC cannot open a terminal
     Given the MC cannot open terminals
     And "acme" offers a browser method and a terminal method
     When the user opens sign-in for "acme"
     Then only the browser method is offered
 
-  @backlog
   Scenario Outline: A terminal sign-in that did not work is reported
     Given a terminal sign-in for "acme" is running
     When <outcome>
@@ -1051,7 +1047,6 @@ Feature: ACP registry agents
       | the login command succeeds but a new session is refused  | The provider could not create a session after terminal sign-in.  |
       | the user types after the terminal has closed             | The provider sign-in terminal is no longer available.            |
 
-  @backlog
   Scenario: A client joining a terminal sign-in sees its recent output
     Given a terminal sign-in for "acme" has printed more than 16,384 characters
     When another client opens the sign-in
@@ -1067,7 +1062,6 @@ Feature: ACP registry agents
     Then the request is declined and cleared on every client
     And accepting it afterwards is refused
 
-  @backlog
   Scenario Outline: A sign-out that does not work is reported
     When the user signs out of "acme" and <problem>
     Then the user is told "<message>"
@@ -2181,14 +2175,12 @@ Feature: ACP registry agents
     Then commands announced within half a second of the test session starting are listed
     And the check does not wait longer than that for an agent that announces none
 
-  @backlog
   Scenario: A terminal sign-in method comes with the command that would run it
     Given "acme" offers a terminal sign-in that adds the argument "login" and sets the variable "ACME_MODE" to "team plan"
     When the MC checks the instance
     Then the method carries the command line "ACME_MODE='team plan'" followed by the agent's command and "login"
     And a command line longer than 2,048 characters is left out
 
-  @backlog
   Scenario: A sign-in method that reads variables names at most 16 of them and links only to web addresses
     Given "acme" offers a sign-in method that reads more than 16 variables and links to an address that is not http or https
     When the MC checks the instance
@@ -2250,7 +2242,6 @@ Feature: ACP registry agents
     Then that model provider is listed without a current setting
 
   # AcpRegistryAuth.ts: the steps of a sign-in that can fail before the agent is asked.
-  @backlog
   Scenario Outline: A sign-in whose agent cannot be reached says which step failed
     Given <problem>
     When the user <step> "acme"

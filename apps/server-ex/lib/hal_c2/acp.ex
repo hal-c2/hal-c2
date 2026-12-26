@@ -577,13 +577,32 @@ defmodule HalC2.Acp do
     end
   end
 
-  @doc "Why an instance cannot start a browser sign-in, or nil."
+  @doc """
+  Whether this MC has the agent of registry instance `id` (`HalC2.Acp.Catalog.prepared/1`);
+  that of any other driver is the user's to install.
+  """
+  def prepared(id) do
+    case instance(id) do
+      {@registry, entry} ->
+        if Application.get_env(:hal_c2, :acp_commands, %{})[id],
+          do: {:ok, true},
+          else: HalC2.Acp.Catalog.prepared(entry["config"] || %{})
+
+      _ ->
+        {:ok, true}
+    end
+  end
+
+  @doc "Why an instance cannot start a sign-in, or nil."
   def sign_in_refusal(id) do
     case instance(id) do
       {"cursor", _entry} ->
         if api_key?(id),
           do:
             "Remove CURSOR_API_KEY from this provider's environment before using browser sign-in."
+
+      {@registry, entry} ->
+        unless enabled?(id, @registry, entry), do: "Enable this provider before signing in."
 
       _ ->
         nil
@@ -2833,7 +2852,7 @@ defmodule HalC2.Acp do
 
   @doc """
   `initialize` for management and sign-in connections: the client can show a URL
-  (`elicitation/create`) and run a login command in a terminal.
+  (`elicitation/create`) and run a login command in a terminal, on an MC that can open one.
   """
   def initialize_params do
     %{
@@ -2841,7 +2860,7 @@ defmodule HalC2.Acp do
       "clientCapabilities" => %{
         "fs" => %{"readTextFile" => false, "writeTextFile" => false},
         "terminal" => false,
-        "auth" => %{"terminal" => true},
+        "auth" => %{"terminal" => HalC2.Terminal.available?()},
         "elicitation" => %{"url" => %{}}
       },
       "clientInfo" => %{"name" => "hal-c2", "version" => "0.1.0"}

@@ -18,6 +18,13 @@ defmodule HalC2.Steps.Providers.AcpRegistrySignIn do
   alias HalC2.Test.Mc.World
 
   @browser %{"id" => "acme-login", "name" => "Log in with Acme"}
+  @terminal %{
+    "id" => "acme-terminal",
+    "name" => "Sign in in a terminal",
+    "type" => "terminal",
+    "args" => ["login"]
+  }
+  @shared "Another provider instance is changing this shared sign-in. Finish or cancel it first."
 
   # --- helpers -------------------------------------------------------------------------
 
@@ -269,5 +276,439 @@ defmodule HalC2.Steps.Providers.AcpRegistrySignIn do
     assert {["acme-new"], ctx} = open_and_close(ctx, "acme-dev")
     assert length(Acp.launches(ctx, "acme-dev")) > first
     ctx
+  end
+
+  # --- a sign-in that cannot start, or fails ---------------------------------------------
+
+  # Signs in with `method` where that fails, which the user is told at once or once it
+  # has started. `meanwhile` is what happens in between.
+  defp attempt(ctx, method, meanwhile \\ & &1) do
+    ctx = ctx |> ops() |> watched()
+    input = %{"instanceId" => "acme", "methodId" => method}
+
+    case World.call(ctx, "provider.auth.start", input, "ops") do
+      {{:ok, state}, ctx} ->
+        {state, ctx} =
+          ctx |> Map.put(:flow, state["flowId"]) |> meanwhile.() |> await_phase("failed")
+
+        Map.put(ctx, :told, state["message"])
+
+      {{:error, _, refusal}, ctx} ->
+        Map.put(ctx, :told, refusal["detail"])
+    end
+  end
+
+  # A pipe in the scenario's folder that the fake agent writes a line to as it is asked to
+  # `initialize`, never answering. `asked` returns once it was, `ended` once it is gone.
+  defp unanswered(ctx) do
+    pipe = Path.join(Acp.dir(ctx), "asked-#{System.unique_integer([:positive])}")
+    {_, 0} = System.cmd("mkfifo", [pipe])
+    Acp.control(ctx, "acme", %{"silent" => ["initialize"], "tells" => %{"initialize" => pipe}})
+
+    Port.open({:spawn_executable, System.find_executable("cat")}, [
+      :binary,
+      :exit_status,
+      args: [pipe]
+    ])
+  end
+
+  defp asked(pipe), do: assert_receive({^pipe, {:data, "initialize\n"}}, Wait.ms())
+  defp ended(pipe), do: assert_receive({^pipe, {:exit_status, 0}}, Wait.ms())
+
+  step "{string} has not been installed yet", %{args: ["acme"]} = context do
+    ctx = context |> ops() |> Acp.publish()
+    Acp.add_registry_instance("acme", "acme")
+
+    Map.put(ctx, :after_attempt, fn ctx ->
+      # Signing in does not install it either.
+      refute Enum.any?(Acp.registry_requests(ctx), &String.ends_with?(&1, ".tar.gz"))
+      assert Acp.launches(ctx, "acme") == []
+    end)
+  end
+
+  step "the instance of {string} is turned off", %{args: ["acme"]} = context do
+    ctx = acme(context, %{"auth" => "file", "methods" => [@browser]})
+    Acp.put_instance("acme", %{"enabled" => false})
+
+    Map.put(ctx, :after_attempt, fn ctx ->
+      assert Acp.requests(ctx, "acme", "authenticate") == []
+    end)
+  end
+
+  # Tests shorten the 30 seconds with `:acp_initialize_timeout`.
+  step "{string} does not list its sign-in methods within 30 seconds",
+       %{args: ["acme"]} = context do
+    ctx = context |> acme(%{"auth" => "file", "methods" => [@browser]}) |> watched()
+    pipe = unanswered(ctx)
+    World.put_app_env(:acp_initialize_timeout, 3000)
+    # The agent that hung is stopped.
+    Map.put(ctx, :after_attempt, fn _ ->
+      asked(pipe)
+      ended(pipe)
+    end)
+  end
+
+  # The thread's turn got past the check that no sign-in runs before this one started, and
+  # its agent starts while the sign-in's is still being asked.
+  step "a thread starts on {string} while its methods are being read",
+       %{args: ["acme"]} = context do
+    ctx = context |> acme(%{"methods" => [@browser]}) |> watched()
+    ctx = Acp.launch(ctx, "Acme", "acme", "hello")
+    thread = ctx.threads["Acme"]
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread, 1)
+
+    # Another access setting has the next turn start the agent anew.
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.runtime-mode.set",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => thread,
+        "runtimeMode" => "approval-required"
+      })
+
+    [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, thread)
+    :ok = :sys.suspend(runtime)
+    1 = :erlang.trace(runtime, true, [:receive])
+    turn = Task.async(fn -> Acp.follow_up(ctx, "Acme", "hello again") end)
+    assert_receive {:trace, ^runtime, :receive, {:"$gen_call", _, {:start_turn, _}}}, Wait.ms()
+    1 = :erlang.trace(runtime, false, [:receive])
+    pipe = unanswered(ctx)
+
+    Map.merge(ctx, %{
+      meanwhile: fn ctx ->
+        asked(pipe)
+        Acp.control(ctx, "acme", %{"silent" => [], "tells" => %{}})
+        :ok = :sys.resume(runtime)
+        ctx
+      end,
+      after_attempt: fn _ ->
+        ended(pipe)
+        Task.await(turn, Wait.ms())
+        # The thread was not held up by it.
+        assert [_, %{"status" => "completed"}] = Acp.await_runs(thread, 2)
+      end
+    })
+  end
+
+  step "the chosen method is gone when the agent is asked again", context do
+    ctx = context |> acme(%{"auth" => "file", "methods" => [@browser]}) |> watched()
+    Acp.control(ctx, "acme", %{"methods" => [%{@browser | "id" => "acme-new"}]})
+
+    Map.put(ctx, :after_attempt, fn ctx ->
+      assert Acp.requests(ctx, "acme", "authenticate") == []
+      # The user is offered the one it has now.
+      Acp.await_auth(ctx, "acme", &match?([%{"id" => "acme-new"}], &1["methods"]))
+    end)
+  end
+
+  step "the MC cannot open terminals", context do
+    World.put_app_env(:pty_device, Path.join(context.mc.home, "no-ptmx"))
+    context
+  end
+
+  step "the agent's own sign-in fails", context do
+    control = %{"auth" => "file", "methods" => [@browser], "authenticateError" => "Token expired"}
+    acme(context, control)
+  end
+
+  # Which one is looked up in the registry, which is not there (`Acp.ready/1`).
+  step "how {string} is installed cannot be looked up", %{args: ["acme"]} = context do
+    ctx = context |> ops() |> Acp.ready()
+    Acp.add_registry_instance("acme", "acme")
+    ctx
+  end
+
+  # It was added to the MC; the version published since is not what its registry says it is.
+  step "{string} cannot be made ready to run", %{args: ["acme"]} = context do
+    ctx = context |> ops() |> Acp.publish()
+    input = %{"agentId" => "acme"}
+    {_, ctx} = World.call!(ctx, "server.prepareAcpRegistryAgent", input, "ops")
+    Acp.add_registry_instance("acme", "acme")
+    altered = Acp.acme_agent(ctx, version: "3.0.0", sha256: String.duplicate("0", 64))
+    Acp.publish(ctx, [altered])
+  end
+
+  step "the process of {string} cannot be started", %{args: ["acme"]} = context do
+    ctx = context |> ops() |> Acp.publish()
+    Acp.add_registry_instance("acme", "acme")
+    missing = [Path.join(ctx.mc.home, "bin/no-acme")]
+    Application.put_env(:hal_c2, :acp_commands, %{"acme" => missing})
+    ctx
+  end
+
+  step ~r/^"acme" (?:does not complete its first exchange|fails while its sign-in methods are being read)$/,
+       context do
+    acme(context, %{"methods" => [@browser], "initializeError" => "acme is broken"})
+  end
+
+  # A variable without a name is one no program can be started with.
+  step "the login terminal cannot be opened", context do
+    acme(context, %{"methods" => [Map.put(@terminal, "env", %{"" => "x"})]})
+  end
+
+  step "{string} refuses a session after a sign-in that succeeded", %{args: ["acme"]} = context do
+    control = %{"auth" => "file", "methods" => [@browser], "sessionError" => "No seats left"}
+    acme(context, control)
+  end
+
+  step "the user opens sign-in for {string}", %{args: ["acme"]} = context do
+    {state, ctx} = Acp.watch_auth(context, "acme")
+    Map.merge(ctx, %{told: state["message"], offered: Enum.map(state["methods"], & &1["id"])})
+  end
+
+  step "the user starts signing in to {string}", %{args: ["acme"]} = context do
+    # One that signs in only through a terminal, for an MC without one.
+    terminal? =
+      context[:auth_instance] == nil and Application.get_env(:hal_c2, :pty_device) != nil
+
+    ctx =
+      if terminal? do
+        ctx = acme(context, %{"auth" => "file", "methods" => [@terminal]})
+        # However a client asks: naming no method, or one it was offered elsewhere.
+        first = attempt(ctx, nil)
+        second = attempt(first, "acme-terminal")
+        assert second.told == first.told
+        refute Enum.any?(Acp.launches(ctx, "acme"), &("login" in &1["args"]))
+        second
+      else
+        attempt(context, "acme-login", context[:meanwhile] || (& &1))
+      end
+
+    if ctx[:after_attempt], do: ctx.after_attempt.(ctx)
+    ctx
+  end
+
+  step "the user starts a terminal sign-in for {string}", %{args: ["acme"]} = context do
+    attempt(context, "acme-terminal")
+  end
+
+  step "the user finishes signing in to {string}", %{args: ["acme"]} = context do
+    attempt(context, "acme-login", fn ctx ->
+      {state, ctx} = await_phase(ctx, "waiting")
+      respond(ctx, state["interaction"], %{"type" => "browser", "action" => "accept"})
+    end)
+  end
+
+  step "only the browser method is offered", context do
+    assert context.offered == ["acme-login"]
+    # Nor is the agent told that HAL-C2 can run one.
+    assert [_ | _] = asked = Acp.requests(context, "acme", "initialize")
+
+    for %{"params" => %{"clientCapabilities" => capabilities}} <- asked,
+        do: assert(capabilities["auth"] == %{"terminal" => false})
+
+    context
+  end
+
+  # --- terminal sign-ins -----------------------------------------------------------------
+
+  defp type(ctx, text),
+    do: respond(ctx, ctx.interaction, %{"type" => "terminal", "data" => text})
+
+  step "the login command exits with an error", context do
+    context |> type("wrong\n") |> failed()
+  end
+
+  step "the login command succeeds but a new session is refused", context do
+    Acp.control(context, "acme", %{
+      "sessionError" => "No seats left",
+      "sessionErrorCode" => -32_603
+    })
+
+    ctx = context |> type("ok\n") |> failed()
+    assert File.exists?(auth_file(ctx))
+    ctx
+  end
+
+  # What is typed is what fails: the sign-in was over.
+  step "the user types after the terminal has closed", context do
+    ctx = context |> type("wrong\n") |> failed()
+
+    input = %{
+      "instanceId" => "acme",
+      "flowId" => ctx.flow,
+      "interactionId" => ctx.interaction["id"],
+      "response" => %{"type" => "terminal", "data" => "ok\n"}
+    }
+
+    {{:error, _, refusal}, ctx} = World.call(ctx, "provider.auth.respond", input, "ops")
+    refute File.exists?(auth_file(ctx))
+    Map.put(ctx, :told, refusal["detail"])
+  end
+
+  defp failed(ctx) do
+    {state, ctx} = await_phase(ctx, "failed")
+    Map.put(ctx, :told, state["message"])
+  end
+
+  # The agent's own reason can follow.
+  step "the sign-in fails with {string}", %{args: [message]} = context do
+    assert String.starts_with?(context.told, message)
+    refute status() == "authenticated"
+    context
+  end
+
+  # Characters that take two of the units clients count in are among them.
+  step "a terminal sign-in for {string} has printed more than 16,384 characters",
+       %{args: ["acme"]} = context do
+    printed = Enum.map_join(1..3000, &"#{&1}😀 ")
+    control = %{"auth" => "file", "methods" => [@terminal], "loginOutput" => printed}
+    ctx = context |> acme(control) |> start_sign_in("acme-terminal")
+    done? = &String.ends_with?(get_in(&1, ["interaction", "output"]) || "", "Paste code: ")
+    {_, ctx} = Acp.await_auth(ctx, "acme", done?)
+    Map.put(ctx, :printed, printed <> "Paste code: ")
+  end
+
+  # Another client of the same user: what a sign-in shows is kept from anyone else's
+  # (`HalC2.ProviderAuth.view/2`).
+  step "another client opens the sign-in", context do
+    ctx = World.put_client(context, "other", Mc.connect(context.mc))
+    {state, ctx} = Acp.watch_auth(ctx, "acme", "other")
+    Map.put(ctx, :interaction, state["interaction"])
+  end
+
+  step "it receives the last 16,384 characters and where they start in the output", context do
+    %{"type" => "terminal", "output" => output, "outputOffset" => stop} = context.interaction
+    units = &:unicode.characters_to_binary(&1, :utf8, {:utf16, :little})
+    printed = units.(context.printed)
+    assert byte_size(units.(output)) == 2 * 16_384
+    # `outputOffset` counts what was printed up to the end of `output`.
+    start = stop - 16_384
+    assert start > 0 and stop == div(byte_size(printed), 2)
+    assert binary_part(printed, 2 * start, 2 * 16_384) == units.(output)
+    context
+  end
+
+  # --- one login for the instances of an agent ---------------------------------------------
+
+  step "a sign-in for one of them is running", context do
+    ctx = start_sign_in(context, "acme-login")
+    {_, ctx} = await_phase(ctx, "waiting")
+    ctx
+  end
+
+  step "no second sign-in is started for the other", context do
+    {_, ctx} = context |> Acp.watch_auth("acme-two")
+    other = %{"instanceId" => "acme-two", "methodId" => "acme-login"}
+    {{:error, _, refusal}, ctx} = World.call(ctx, "provider.auth.start", other, "ops")
+    assert refusal["detail"] == @shared
+    # Signing out would change the same login.
+    {{:error, _, refusal}, ctx} = World.call(ctx, "provider.auth.logout", other, "ops")
+    assert refusal["detail"] == @shared
+    assert Acp.requests(ctx, "acme-two", "authenticate") == []
+    assert Acp.requests(ctx, "acme-two", "logout") == []
+
+    # The first goes on, and once it is over the other's can start.
+    {state, ctx} = Acp.watch_auth(ctx, "acme")
+    assert state["phase"] == "waiting"
+    first = %{"instanceId" => "acme", "flowId" => ctx.flow}
+    {_, ctx} = World.call!(ctx, "provider.auth.cancel", first, "ops")
+    {_, ctx} = World.call!(ctx, "provider.auth.start", other, "ops")
+    {_, ctx} = Acp.await_auth(ctx, "acme-two", &(&1["phase"] == "waiting"))
+    ctx
+  end
+
+  # --- signing out -----------------------------------------------------------------------
+
+  defp sign_out(ctx) do
+    {{:error, _, refusal}, ctx} =
+      World.call(ctx, "provider.auth.logout", %{"instanceId" => "acme"}, "ops")
+
+    {refusal["detail"], ctx}
+  end
+
+  step "the user signs out of {string} and the agent refuses or cannot sign out",
+       %{args: ["acme"]} = context do
+    ctx = context |> acme(%{"methods" => [@browser], "logout" => false}) |> watched()
+    {cannot, ctx} = sign_out(ctx)
+    assert Acp.requests(ctx, "acme", "logout") == []
+
+    Acp.control(ctx, "acme", %{"logout" => true, "logoutError" => "Not while syncing"})
+    {refused, ctx} = sign_out(ctx)
+    assert [_] = Acp.requests(ctx, "acme", "logout")
+    assert refused == cannot <> " Not while syncing."
+
+    # Every client that has the sign-in open is told, too.
+    {_, ctx} =
+      Acp.await_auth(ctx, "acme", &(&1["phase"] == "failed" and &1["message"] == refused))
+
+    Map.put(ctx, :told, cannot)
+  end
+
+  # Tests shorten the minute with `:acp_session_timeout_ms`.
+  step "the user signs out of {string} and the agent does not finish in 60 seconds",
+       %{args: ["acme"]} = context do
+    ctx = acme(context, %{"methods" => [@browser], "silent" => ["logout"]})
+    Application.put_env(:hal_c2, :acp_session_timeout_ms, 300)
+    {told, ctx} = sign_out(ctx)
+    assert [_] = Acp.requests(ctx, "acme", "logout")
+    Map.put(ctx, :told, told)
+  end
+
+  # --- what a method takes when done by hand -----------------------------------------------
+
+  # A check, as a client that has sign-in open sees it.
+  defp check_methods(ctx) do
+    Acp.check("acme")
+    {state, ctx} = Acp.watch_auth(ctx, "acme")
+    Map.put(ctx, :methods, Map.new(state["methods"], &{&1["id"], &1}))
+  end
+
+  step "{string} offers a terminal sign-in that adds the argument {string} and sets the variable {string} to {string}",
+       %{args: ["acme", argument, name, value]} = context do
+    by_hand = Map.merge(@terminal, %{"args" => [argument], "env" => %{name => value}})
+    long = %{by_hand | "id" => "acme-long", "args" => [argument, String.duplicate("x", 2048)]}
+
+    context
+    |> acme(%{"auth" => "file", "methods" => [by_hand, long]})
+    |> Map.put(:check_instance, &check_methods/1)
+  end
+
+  step "the method carries the command line {string} followed by the agent's command and {string}",
+       %{args: [set, argument]} = context do
+    line = context.methods["acme-terminal"]["command"]
+    assert String.starts_with?(line, set <> " ")
+
+    assert line |> String.replace_prefix(set, "") |> OptionParser.split() ==
+             Acp.agent_cmd(context, "acme") ++ [argument]
+
+    # A shell runs the agent's login with it.
+    System.cmd("sh", ["-c", "eval \"$1\" </dev/null", "sh", line])
+
+    assert %{"args" => [^argument], "env" => %{"ACME_MODE" => "team plan"}} =
+             List.last(Acp.launches(context, "acme"))
+
+    context
+  end
+
+  step "a command line longer than 2,048 characters is left out", context do
+    assert %{"type" => "terminal"} = long = context.methods["acme-long"]
+    refute Map.has_key?(long, "command")
+    context
+  end
+
+  step "{string} offers a sign-in method that reads more than 16 variables and links to an address that is not http or https",
+       %{args: ["acme"]} = context do
+    vars = for i <- 1..18, do: %{"name" => "ACME_KEY_#{i}"}
+    keys = %{"id" => "acme-keys", "name" => "Keys", "type" => "env_var", "vars" => vars}
+    linked = %{keys | "id" => "acme-linked"} |> Map.put("link", "https://acme.test/keys")
+    methods = [Map.put(keys, "link", "acme://keys"), linked]
+
+    context
+    |> acme(%{"methods" => methods})
+    |> Map.put(:check_instance, &check_methods/1)
+  end
+
+  step "the method names the first 16 variables", context do
+    names = for i <- 1..16, do: "ACME_KEY_#{i}"
+    assert %{"type" => "credentials", "envVarNames" => ^names} = context.methods["acme-keys"]
+    context
+  end
+
+  step "it carries no link", context do
+    refute Map.has_key?(context.methods["acme-keys"], "link")
+    # One to a web address is kept.
+    assert context.methods["acme-linked"]["link"] == "https://acme.test/keys"
+    context
   end
 end
