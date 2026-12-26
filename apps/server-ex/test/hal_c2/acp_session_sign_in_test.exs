@@ -140,6 +140,20 @@ defmodule HalC2.AcpSessionSignInTest do
     assert stopped?(dir)
   end
 
+  # Only the user can sign in then, so trying again by itself would fail the same way.
+  test "a restart's continuation whose sign-in failed is not tried again", %{tmp_dir: dir} do
+    {settings, version} = HalC2.Settings.get()
+    settings = Map.put(settings, "continueThreadsAfterServerUpdate", true)
+    {:ok, _} = HalC2.Settings.put(settings, version)
+    control(dir, %{})
+    assert {"failed", _} = turn("m0")
+    [run] = StreamState.list(HalC2.Streams.state(@tid), "run")
+
+    assert {"failed", failure} = turn("message:restart-continuation:#{run["id"]}")
+    assert failure == "#{@unable} declined. #{@instead}"
+    refute HalC2.Orchestration.ContinuationRetry.waiting?(HalC2.Streams.state(@tid))
+  end
+
   test "an agent that never answers is stopped", %{tmp_dir: dir} do
     Application.put_env(:hal_c2, :acp_session_sign_in_timeout, 1000)
     control(dir, %{"silent" => ["authenticate"]})

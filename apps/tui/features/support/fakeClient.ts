@@ -492,6 +492,7 @@ export function fakeClient({
       };
     },
     viewProject: () => {},
+    dispose: async () => {},
     browseFilesystem,
     discoverSourceControl,
     clusterStatus: async () => clusterStatus(),

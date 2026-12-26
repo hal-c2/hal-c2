@@ -1316,8 +1316,10 @@ defmodule HalC2.Orchestration.TurnWriter do
   # goal's turn, completed while its run went on). `stop_reason:` is why the provider
   # stopped an interrupted run itself (a Codex hook's reason), shown when nobody else
   # asked it to stop. `unsent:` is what its runtime says of a prompt it never sent
-  # (`ContinuationRetry`); an interrupted run keeps it, for the next run to be handed its
-  # message (`Handoff`) and for the delegated results it brought (`Delegation.unheard/2`).
+  # (`ContinuationRetry`); a run that failed or was interrupted keeps it, for the next run
+  # to be handed its message (`Handoff`). The delegated results an interrupted one brought
+  # are owed again (`Delegation.unheard/2`); a failed one's go along with its message, as
+  # sending them again at once would only fail again.
   defp ended(stream, ids, status, failure, checkpoint, at, opts \\ []) do
     provider_turn = opts[:provider_turn]
 
@@ -1334,7 +1336,7 @@ defmodule HalC2.Orchestration.TurnWriter do
     run_done = if checkpoint, do: Map.put(done, "checkpointId", checkpoint["id"]), else: done
 
     run = StreamState.get(stream, "run")[ids.run]
-    unsent? = status == "interrupted" and unsent?(run, ids, opts[:unsent])
+    unsent? = status in ["interrupted", "failed"] and unsent?(run, ids, opts[:unsent])
     run_done = if unsent?, do: Map.put(run_done, "unsent", true), else: run_done
 
     # The run keeps its own failure text: the provider session's `lastError` outlives it.
@@ -1386,15 +1388,18 @@ defmodule HalC2.Orchestration.TurnWriter do
           &Map.put(&1, "continuationRetry", retry)
         )
     ] ++
-      if(unsent?, do: HalC2.Orchestration.Delegation.unheard(stream, run), else: []) ++
+      if(unsent? and status == "interrupted",
+        do: HalC2.Orchestration.Delegation.unheard(stream, run),
+        else: []
+      ) ++
       plans_ended(stream, ids, status, at) ++
       held_queue(stream, status, failure) ++
       stopped_limit(stream, ids, status, failure) ++
       Orchestration.requested_settle(stream, ids.thread, ids.run, status, at)
   end
 
-  # Whether the prompt of a run ending interrupted surely never reached its provider.
-  defp unsent?(_run, _ids, true), do: true
+  # Whether the prompt of a run ending unfinished surely never reached its provider.
+  defp unsent?(_run, _ids, said) when said in [true, :refused], do: true
   defp unsent?(%{"status" => "preparing"}, _ids, _said), do: true
 
   defp unsent?(run, ids, _said),
