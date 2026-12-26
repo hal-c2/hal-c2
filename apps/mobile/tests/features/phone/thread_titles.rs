@@ -79,13 +79,14 @@ pub fn register(steps: &mut Steps) {
     steps.surface_step("the title stays \"(Fix login)\"", |world, c, _| {
         world.sync()?;
         listed_as(world, &c[0])?;
-        expect!(
-            !screen(world).contains("Fix OAuth login")
-                || world.find("renameThreadDialog").is_some(),
-            "the screen says: {}",
-            screen(world)
-        );
-        Ok(())
+        // Once the dialog, whose field holds the refused title, is gone.
+        world.wait_until(
+            |world| {
+                world.find("renameThreadDialog").is_none()
+                    && !screen(world).contains("Fix OAuth login")
+            },
+            |world| format!("only {}; the screen says: {}", c[0], screen(world)),
+        )
     });
     steps.surface_step(
         "the user is told \"(Thread title cannot be empty|Failed to rename thread)\"",
@@ -108,9 +109,10 @@ pub fn register(steps: &mut Steps) {
     steps.surface_step(
         "regenerating the title is unavailable( and shows it is in progress)?",
         |world, c, _| {
-            // The sheet is up, with other things to do on it.
+            // The entries it stands between are both drawn, so one that is
+            // missing is not offered rather than out of sight.
             expect!(
-                entry(world, "rename").is_some(),
+                entry(world, "rename").is_some() && entry(world, "mark-unread").is_some(),
                 "no thread menu: {}",
                 screen(world)
             );

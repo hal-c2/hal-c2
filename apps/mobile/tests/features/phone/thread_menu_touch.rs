@@ -172,9 +172,10 @@ fn drag_up(world: &mut World, item: ObjectId, by: f64) -> Outcome {
     Ok(())
 }
 
-/// Touches the sheet's entry `id`, scrolling the sheet to it, and waits for
-/// the sheet to go.
-pub(super) fn pick(world: &mut World, id: &str) -> Outcome {
+/// The sheet's entry `id` where a finger reaches it, scrolling the sheet down
+/// to it: the sheet makes only the rows near what it shows. Ask for several in
+/// the menu's order.
+pub(super) fn reveal(world: &mut World, id: &str) -> Outcome<ObjectId> {
     let in_reach = |world: &World| {
         entry(world, id)
             .filter(|item| middle(world, *item).is_ok_and(|(_, y)| y > 32.0 && y < PHONE.1 - 16.0))
@@ -195,6 +196,24 @@ pub(super) fn pick(world: &mut World, id: &str) -> Outcome {
     let Some(item) = in_reach(world) else {
         fail!("the menu has no {id}; the screen says: {}", screen(world));
     };
+    Ok(item)
+}
+
+/// The sheet shows the entry `id`, and it cannot be chosen.
+pub(super) fn unavailable(world: &mut World, id: &str) -> Outcome {
+    let item = reveal(world, id)?;
+    expect!(
+        !world.flag(item, "enabled"),
+        "the menu offers {id}: {}",
+        screen(world)
+    );
+    Ok(())
+}
+
+/// Touches the sheet's entry `id`, scrolling the sheet to it, and waits for
+/// the sheet to go.
+pub(super) fn pick(world: &mut World, id: &str) -> Outcome {
+    let item = reveal(world, id)?;
     world.touch_item(item)?;
     world.wait_until(
         |world| !sheet_up(world),

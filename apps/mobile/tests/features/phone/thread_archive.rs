@@ -8,7 +8,7 @@ use crate::phone::PhoneWorld;
 use crate::phone::home::{back_home, open_archive};
 use crate::phone::thread::{data_of, shown_thread};
 use crate::phone::thread_menu_touch::{
-    entry, finger, open_menu, pick, row, row_now, screen, sent, toast,
+    finger, open_menu, pick, row, screen, sent, toast, unavailable,
 };
 use crate::steps::archived_threads::HOLD;
 use crate::world::World;
@@ -94,15 +94,7 @@ pub fn register(steps: &mut Steps) {
     });
 
     steps.surface_step("archiving is unavailable", |world, _, _| {
-        // The sheet is up, with other things to do on it.
-        expect!(
-            entry(world, "rename").is_some(),
-            "no thread menu: {}",
-            screen(world)
-        );
-        let offered = entry(world, "archive").is_some_and(|item| world.flag(item, "enabled"));
-        expect!(!offered, "archive is offered: {}", screen(world));
-        Ok(())
+        unavailable(world, "archive")
     });
     steps.surface_step("the user tries to archive the thread", |world, _, _| {
         open_menu(world, "Old spike")?;
@@ -113,12 +105,13 @@ pub fn register(steps: &mut Steps) {
         |world, _, _| {
             sent(world, "thread.archive", |_| true)?;
             toast(world, "Failed to archive thread")?;
+            // Still open, and still in the list behind it.
             expect!(
-                row_now(world, "Old spike").is_some() || shown_thread(world) == "Old spike",
-                "the thread is gone: {}",
+                shown_thread(world) == "Old spike",
+                "the thread is not open: {}",
                 screen(world)
             );
-            Ok(())
+            row(world, "Old spike").map(|_| ())
         },
     );
 

@@ -151,7 +151,7 @@ Rectangle {
 
                                         ShellButton {
                                             objectName: "unarchive"
-                                            implicitHeight: page.touch ? 44 : Theme.control.md
+                                            implicitHeight: page.touch ? Math.max(44, Theme.control.md) : Theme.control.md
                                             enabled: !row.modelData.busy
                                             text: qsTr("Unarchive")
                                             onClicked: page.act("unarchive", row.modelData)
@@ -159,7 +159,7 @@ Rectangle {
 
                                         ShellButton {
                                             objectName: "delete"
-                                            implicitHeight: page.touch ? 44 : Theme.control.md
+                                            implicitHeight: page.touch ? Math.max(44, Theme.control.md) : Theme.control.md
                                             subtle: true
                                             // Permanent, so it reads as destructive.
                                             tint: Theme.palette.color("errorForeground", "#ef4444")

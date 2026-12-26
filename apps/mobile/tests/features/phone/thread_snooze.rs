@@ -12,8 +12,10 @@ use crate::harness::{Outcome, Q, Steps, text};
 use crate::phone::PhoneWorld;
 use crate::phone::thread::{data_of, shown_thread};
 use crate::phone::thread_menu_touch::{
-    entry, finger, open_menu, pick, retype, row, row_says, screen, sent, toast, toast_action,
+    entry, finger, open_menu, pick, retype, row, row_now, row_says, screen, sent, toast,
+    toast_action, unavailable,
 };
+use crate::phone::thread_pin::placed;
 use crate::steps::snooze_options::the_choice;
 use crate::steps::thread_menu::{key_of, route_thread, update_row};
 use crate::world::World;
@@ -341,23 +343,11 @@ pub fn register(steps: &mut Steps) {
         open_menu(world, &c[0])
     });
     steps.surface_step("snoozing is unavailable", |world, _, _| {
-        let choices: Vec<_> = snooze_presets(world.engine())
-            .iter()
-            .map(|preset| preset.id.clone())
-            .chain(["custom".to_owned()])
-            .filter_map(|id| Some((id.clone(), entry(world, &format!("snooze:{id}"))?)))
-            .collect();
-        let usable: Vec<&str> = choices
-            .iter()
-            .filter(|(_, item)| world.flag(*item, "enabled"))
-            .map(|(id, _)| id.as_str())
-            .collect();
-        expect!(
-            (entry(world, "snooze").is_some() || !choices.is_empty()) && usable.is_empty(),
-            "the menu offers {usable:?}: {}",
-            screen(world)
-        );
-        Ok(())
+        // The choices, not their heading, which nothing can choose.
+        for preset in snooze_presets(world.engine()) {
+            unavailable(world, &format!("snooze:{}", preset.id))?;
+        }
+        unavailable(world, "snooze:custom")
     });
 
     // What the list says afterwards.
@@ -381,10 +371,10 @@ pub fn register(steps: &mut Steps) {
         row(world, &title)?;
         world.wait_until(
             |world| {
-                let Some(item) = crate::phone::thread_menu_touch::row_now(world, &title) else {
+                let Some(item) = row_now(world, &title) else {
                     return false;
                 };
-                let row = crate::phone::thread::data_of(world, item, "item");
+                let row = data_of(world, item, "item");
                 // Waiting on the user, or a failed run, is said before the
                 // wake: the row carries both and draws the more urgent one.
                 row["wokeAt"].is_string()
@@ -398,23 +388,10 @@ pub fn register(steps: &mut Steps) {
     steps.surface_step(
         &format!("{Q} returns to the active threads"),
         |world, c, _| {
-            world.sync()?;
-            let title = c[0].clone();
-            world.wait_until(
-                |world| {
-                    crate::phone::thread_menu_touch::row_now(world, &title).is_none_or(|item| {
-                        let row = crate::phone::thread::data_of(world, item, "item");
-                        text(&row["wakeLabel"]).is_empty()
-                    })
-                },
-                |world| format!("{title} to wake; the screen says: {}", screen(world)),
-            )?;
-            // Its row is in the list without a shelf to unfold.
-            row(world, &title)?;
-            world.wait_until(
-                |world| crate::phone::thread_menu_touch::row_now(world, &title).is_some(),
-                |world| format!("{title} listed; the screen says: {}", screen(world)),
-            )
+            placed(world, &c[0], "active")?;
+            let label = row_says(world, &c[0], "wakeLabel")?;
+            expect!(label.is_empty(), "the row still says {label}");
+            Ok(())
         },
     );
     steps.surface_step(
@@ -429,7 +406,7 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.surface_step(&format!("{Q} stays active"), |world, c, _| {
-        world.sync()?;
+        placed(world, &c[0], "active")?;
         let label = row_says(world, &c[0], "wakeLabel")?;
         expect!(label.is_empty(), "the row says {label}");
         Ok(())

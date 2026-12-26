@@ -10,12 +10,13 @@ use serde_json::json;
 use crate::harness::{Outcome, Steps, text};
 use crate::phone::PhoneWorld;
 use crate::phone::home::listed_threads;
-use crate::phone::thread_menu_touch::{entry, open_menu, ready, row, screen, to_list};
+use crate::phone::thread_menu_touch::{open_menu, ready, row, screen, to_list, unavailable};
+use crate::steps::thread_list::fewest_listed;
 use crate::world::World;
 use crate::{expect, fail};
 
 /// The item named `name` inside `row`.
-fn part(world: &World, row: ObjectId, name: &str) -> Outcome<ObjectId> {
+pub(super) fn part(world: &World, row: ObjectId, name: &str) -> Outcome<ObjectId> {
     world
         .find_where(|engine, item| {
             if engine.to_js_string(&engine.read_by_name(item, "objectName")) != name {
@@ -55,18 +56,27 @@ fn above(world: &mut World, title: &str, below: &str) -> Outcome {
     Ok(())
 }
 
-/// The list shows exactly these threads.
+/// The shelves the list shows, folded or not.
+fn shelves(world: &World) -> Vec<&'static str> {
+    ["header:snoozed", "header:settled", "header:working"]
+        .into_iter()
+        .filter(|header| world.find(header).is_some())
+        .collect()
+}
+
+/// The list shows exactly these threads, and no shelf that could hold more.
 fn lists(world: &mut World, titles: &[&str]) -> Outcome {
     to_list(world)?;
     let mut wanted: Vec<String> = titles.iter().map(|title| (*title).to_owned()).collect();
     wanted.sort();
     world.wait_until(
-        |world| listed_threads(world) == wanted,
+        |world| listed_threads(world) == wanted && shelves(world).is_empty(),
         |world| {
             format!(
-                "{}; the list has {}",
+                "{}; the list has {} and the shelves {:?}",
                 wanted.join(", "),
-                listed_threads(world).join(", ")
+                listed_threads(world).join(", "),
+                shelves(world)
             )
         },
     )
@@ -129,7 +139,13 @@ pub fn register(steps: &mut Steps) {
                             .all(|title| listed.iter().any(|one| one == title))
                 },
                 |world| format!("both threads; the list has {:?}", listed_threads(world)),
-            )
+            )?;
+            let fewest = fewest_listed(world);
+            expect!(
+                fewest >= 1,
+                "the list held as few as {fewest} threads while it reconnected"
+            );
+            Ok(())
         },
     );
     steps.surface_step("the lost thread is no longer listed", |world, _, _| {
@@ -155,20 +171,11 @@ pub fn register(steps: &mut Steps) {
         "actions that need \"(work)\" are unavailable",
         |world, _, _| {
             open_menu(world, "Deploy")?;
-            for id in ["settle", "snooze", "pin", "rename", "delete"] {
-                let Some(item) = entry(world, id) else {
-                    continue;
-                };
-                expect!(
-                    world.text_of(item, "enabled") == "false",
-                    "the menu offers {id}"
-                );
+            // In the sheet's order. Snooze itself is a heading, which nothing
+            // can choose; its choices are what it offers.
+            for id in ["pin", "settle", "snooze:custom", "rename", "delete"] {
+                unavailable(world, id)?;
             }
-            expect!(
-                entry(world, "settle").is_some(),
-                "no menu to read: {}",
-                screen(world)
-            );
             Ok(())
         },
     );
@@ -265,17 +272,13 @@ pub fn register(steps: &mut Steps) {
                 ("Ask", "Needs answer"),
                 ("Approve", "Needs approval"),
             ] {
-                // The marker's Accessible.name is the row's spokenStatus.
                 let item = row(world, title)?;
-                world.wait_until(
-                    |world| world.text_of(item, "spokenStatus") == name,
-                    |world| {
-                        format!(
-                            "{title} to say {name}; it says \"{}\"",
-                            world.text_of(item, "spokenStatus")
-                        )
-                    },
-                )?;
+                let marker = part(world, item, "statusIcon")?;
+                let announced = world.accessible_name(marker)?;
+                expect!(
+                    announced == name,
+                    "{title}'s marker is announced as \"{announced}\""
+                );
             }
             Ok(())
         },

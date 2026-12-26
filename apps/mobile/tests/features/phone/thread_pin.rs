@@ -9,7 +9,7 @@ use serde_json::{Value as Json, json};
 use crate::harness::{Outcome, Q, Steps, text};
 use crate::phone::pairing::thread_list;
 use crate::phone::thread_menu_touch::{
-    entry, finger, open_menu, pick, ready, row, row_now, screen, toast_action,
+    entry, finger, open_menu, pick, ready, row, row_now, screen, sent, toast_action,
 };
 use crate::phone::{PhoneWorld, Scenario};
 use crate::steps::thread_menu::{answer, id_in, key_of, set_device, update_row};
@@ -34,7 +34,7 @@ fn place(world: &World, title: &str) -> Option<String> {
 }
 
 /// Waits until the list, at its top level, draws `title`'s row as `wanted`.
-fn placed(world: &mut World, title: &str, wanted: &str) -> Outcome {
+pub(super) fn placed(world: &mut World, title: &str, wanted: &str) -> Outcome {
     row(world, title)?;
     world.wait_until(
         |world| place(world, title).as_deref() == Some(wanted),
@@ -209,18 +209,21 @@ pub fn register(steps: &mut Steps) {
             }
             row(world, &title)?;
             let was = place(world, &title).unwrap_or_default();
-            world.part::<Pins>().was = was.clone();
-            let verb = match c[0].as_str() {
-                "unpinned" => "unpin",
-                "settled" => "settle",
-                "snoozed" => "snooze",
-                _ => "archive",
+            world.part::<Pins>().was = was;
+            let (verb, now) = match c[0].as_str() {
+                "unpinned" => ("unpin", Some("active")),
+                "settled" => ("settle", Some("settled")),
+                "snoozed" => ("snooze", Some("snoozed")),
+                _ => ("archive", None),
             };
             choose(world, &title, verb)?;
             thread_list(world)?;
-            // Gone from where it was: moved, or out of the list.
+            if let Some(now) = now {
+                return placed(world, &title, now);
+            }
+            sent(world, "thread.archive", |_| true)?;
             world.wait_until(
-                |world| place(world, &title).as_deref() != Some(was.as_str()),
+                |world| row_now(world, &title).is_none(),
                 |world| format!("the change to show: {}", screen(world)),
             )
         },

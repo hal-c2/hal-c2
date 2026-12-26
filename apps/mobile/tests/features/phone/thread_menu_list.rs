@@ -5,10 +5,11 @@
 
 use serde_json::{Value as Json, json};
 
-use crate::harness::{Q, Steps, show, text};
+use crate::harness::{Outcome, Q, Steps, show, text};
 use crate::phone::PhoneWorld;
 use crate::phone::home::listed_threads;
 use crate::phone::thread::data_of;
+use crate::phone::thread_list_rows::part;
 use crate::phone::thread_menu_touch::{
     finger, open_menu, pick, ready, row, screen, to_list, toast,
 };
@@ -59,6 +60,24 @@ fn elsewhere(world: &mut World) {
     thread["title"] = json!("Write the guide");
     world.mc.threads.insert("t-docs".into(), thread.clone());
     world.mc.send_row("t-docs", &thread);
+}
+
+/// The row of `title` shows a status marker, and is read out with `status`:
+/// the marker is an icon, so the word is what a screen reader says.
+fn reads(world: &mut World, title: &str, status: &str) -> Outcome {
+    let item = row(world, title)?;
+    part(world, item, "statusIcon")?;
+    let nodes = world.accessible_nodes(item)?;
+    let read = nodes
+        .iter()
+        .find(|node| node.name == title)
+        .map(|node| node.description.clone())
+        .unwrap_or_default();
+    expect!(
+        read.split(", ").next() == Some(status),
+        "the row of {title} is read out as \"{read}\""
+    );
+    Ok(())
 }
 
 pub fn register(steps: &mut Steps) {
@@ -161,38 +180,13 @@ pub fn register(steps: &mut Steps) {
         finger(world, "scopeClear")?;
         world.sync()
     });
-    // The word the row draws.
     steps.surface_step(
         "the row for \"(Build search)\" reads \"(Needs approval|Done)\"",
-        |world, c, _| {
-            let item = row(world, &c[0])?;
-            world.wait_until(
-                |world| world.text_of(item, "statusWord") == c[1],
-                |world| {
-                    format!(
-                        "{}; the row reads \"{}\"",
-                        c[1],
-                        world.text_of(item, "statusWord")
-                    )
-                },
-            )
-        },
+        |world, c, _| reads(world, &c[0], &c[1]),
     );
     steps.surface_step(
         "the thread shows it has been working for (\\d+) minutes",
-        |world, c, _| {
-            let item = row(world, "Build search")?;
-            let wanted = format!("Working {}m", c[0]);
-            world.wait_until(
-                |world| world.text_of(item, "statusWord") == wanted,
-                |world| {
-                    format!(
-                        "{wanted}; the row reads \"{}\"",
-                        world.text_of(item, "statusWord")
-                    )
-                },
-            )
-        },
+        |world, c, _| reads(world, "Build search", &format!("Working {}m", c[0])),
     );
     steps.surface_step("the user marks \"(Build search)\" unread", |world, c, _| {
         // From the list: the open thread is read again while looked at.
