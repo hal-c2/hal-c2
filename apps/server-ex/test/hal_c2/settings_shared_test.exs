@@ -768,7 +768,10 @@ defmodule HalC2.SettingsSharedTest do
 
       assert HalC2.ProviderSecrets.value("work", "TOKEN") == "kept"
       password = state.settings["providers"]["opencode"]["serverPassword"]
-      assert HalC2.ProviderSecrets.server_password({:provider, "opencode"}, password) == "kept"
+
+      assert HalC2.ProviderSecrets.setting({:provider, "opencode"}, "serverPassword", password) ==
+               "kept"
+
       [id, name] = Enum.map(["c1", "TOKEN"], &Base.url_encode64(&1, padding: false))
       assert HalC2.Secrets.get("mcp-connector-#{id}-env-#{name}") == "kept"
     end

@@ -583,6 +583,7 @@ connections/local-cache.feature: Kept threads are not shown as reachable once th
 connections/local-cache.feature: Losing what the client kept loses nothing
 connections/local-cache.feature: The thread list and the open thread show before the MC answers
 connections/local-cache.feature: What a client kept of one MC is not shown for another
+connections/pairing.feature: A machine whose certificate is not trusted is not paired with in the clear
 connections/pairing.feature: A new pairing link can only be copied while its page is open
 connections/pairing.feature: Pairing again with a fresh link replaces a lost session
 desktop/idle.feature: A connected desktop wakes only to renew its lease and check for updates
@@ -1073,6 +1074,7 @@ mc/orchestration/runs.feature: Resume explains when the provider cannot continue
 mc/orchestration/runs.feature: Resume uses the original unsent request
 mc/orchestration/runs.feature: Stopping a run whose provider turn already finished ends it [Force stop]
 mc/orchestration/runs.feature: Stopping a run whose provider turn already finished ends it [Stop]
+mc/orchestration/search.feature: Scanning messages matches straight and curly apostrophes alike
 mc/platform/openshell.feature: Settings asks again when another review started before the user agreed
 mc/platform/openshell.feature: Settings asks before an uninstall stops this MC's reviews
 mc/platform/openshell.feature: Settings installs OpenShell and shows each step
@@ -1299,6 +1301,7 @@ navigation/keybinding-settings.feature: Commands have readable names [composer.s
 navigation/keybinding-settings.feature: Commands have readable names [script.test.run, Run Script: Test]
 navigation/keybinding-settings.feature: Commands have readable names [thread.copyReference, Pull Request: Copy Link or Thread ID]
 navigation/keybinding-settings.feature: Commands have readable names [thread.editQueuedMessage, Queue: Edit Last Queued Message]
+navigation/keybinding-settings.feature: Commands have readable names [thread.find, Thread: Find in Thread]
 navigation/keybinding-settings.feature: Commands have readable names [thread.steerQueuedMessage, Queue: Send First Queued Message as Steer]
 navigation/keybinding-settings.feature: Conditions are built from variables, negation and groups
 navigation/keybinding-settings.feature: Conditions read as words
@@ -1380,6 +1383,7 @@ navigation/keybindings.feature: A default binding runs its command [terminal.tog
 navigation/keybindings.feature: A default binding runs its command [theme.select, mod+alt+a, outside a terminal, aligned]
 navigation/keybindings.feature: A default binding runs its command [thread.copyReference, mod+shift+c, outside a terminal, aligned]
 navigation/keybindings.feature: A default binding runs its command [thread.editQueuedMessage, alt+arrowup, in the composer, aligned]
+navigation/keybindings.feature: A default binding runs its command [thread.find, mod+f, outside terminals, the preview, the diff and files, and text fields other than the composer, aligned]
 navigation/keybindings.feature: A default binding runs its command [thread.jump.1, mod+1, anywhere, aligned]
 navigation/keybindings.feature: A default binding runs its command [thread.jump.2, mod+2, anywhere, aligned]
 navigation/keybindings.feature: A default binding runs its command [thread.jump.3, mod+3, anywhere, aligned]
@@ -1421,6 +1425,7 @@ navigation/keybindings.feature: A web shortcut works from the native chrome [sid
 navigation/keybindings.feature: A web shortcut works from the native chrome [terminal.toggle, mod+j, aligned, the shell toggles the terminal drawer]
 navigation/keybindings.feature: A web shortcut works from the native chrome [theme.select, mod+alt+a, aligned, the shell opens the palette on themes]
 navigation/keybindings.feature: A web shortcut works from the native chrome [thread.copyReference, mod+shift+c, aligned, the shell copies the thread's reference]
+navigation/keybindings.feature: A web shortcut works from the native chrome [thread.find, mod+f, aligned, the shell opens the thread's find bar]
 navigation/keybindings.feature: A web shortcut works from the native chrome [thread.jump.1, mod+1, aligned, the shell opens the sidebar's first]
 navigation/keybindings.feature: A web shortcut works from the native chrome [thread.jump.9, mod+9, aligned, the shell opens the sidebar's ninth]
 navigation/keybindings.feature: A web shortcut works from the native chrome [thread.next, mod+shift+], aligned, the shell opens the sidebar's next]
@@ -4035,11 +4040,22 @@ threads/qt-scenarios.feature: A snoozed thread offers to wake instead of settle
 threads/qt-scenarios.feature: Arrow keys and Enter open another thread
 threads/qt-scenarios.feature: Settling a thread from the list
 threads/qt-scenarios.feature: Shift+F10 opens the focused thread's menu beside it
+threads/search.feature: A match in earlier, unloaded history is revealed in the thread
 threads/search.feature: An offline environment is left out of the search
+threads/search.feature: Closing the find bar keeps the reading position
+threads/search.feature: Find in thread explains when the MC is too old for it
+threads/search.feature: Find in thread is offered from the command palette
+threads/search.feature: Find starts afresh after switching environments
+threads/search.feature: Finding text in the open thread starts at what the user is reading
+threads/search.feature: Going back from the first match wraps to the last
 threads/search.feature: Leaving a search
+threads/search.feature: Matches follow the text as it is displayed
 threads/search.feature: Moving through search results with the keyboard
+threads/search.feature: New matches before the selected one do not move the selection
 threads/search.feature: Searching from the thread list opens the command palette
 threads/search.feature: Searching spans every connected environment
+threads/search.feature: Several quick presses of next all count
+threads/search.feature: Switching to a thread while finding shows the match
 threads/settle.feature: A settled thread that woke earlier does not say it woke
 threads/settle.feature: A thread whose pull request merges moves to the settled section on its own
 threads/settle.feature: A thread's auto-settle can be turned off and back on

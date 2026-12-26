@@ -1517,6 +1517,7 @@ defmodule HalC2.McpTest do
 
   test "a launch onto a base the repository lacks is refused before a thread is made",
        %{work: work} do
+    start_supervised!(HalC2.WorktreeSetup)
     {_caller, tool} = caller("wait for it")
     git = &System.cmd("git", &1, cd: work, stderr_to_stdout: true)
 
@@ -1526,6 +1527,7 @@ defmodule HalC2.McpTest do
         Map.merge(
           %{
             "title" => "Worktree",
+            "message" => "Hello",
             "workspaceStrategy" => %{
               "type" => "worktree",
               "baseRef" => base,
@@ -1563,12 +1565,14 @@ defmodule HalC2.McpTest do
   # A fetch cannot bring back a default branch the remote deleted, so even a launch
   # that fetches first is refused (Upstream #36268).
   test "a launch from a remote HEAD left on a deleted branch is refused", %{work: work} do
+    start_supervised!(HalC2.WorktreeSetup)
     {_caller, tool} = caller("wait for it")
     git = &System.cmd("git", &1, cd: work, stderr_to_stdout: true)
 
     launch = fn base ->
       tool.("hal_c2_thread_launch", %{
         "title" => "Worktree",
+        "message" => "Hello",
         "workspaceStrategy" => %{
           "type" => "worktree",
           "baseRef" => base,

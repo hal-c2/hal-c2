@@ -2194,6 +2194,7 @@ defmodule HalC2.Test.Mc.World do
     env =
       env
       |> Map.put_new("FAKE_CODEX_LOG", Path.join(context.mc.home, "codex-requests.log"))
+      |> Map.put_new("FAKE_CODEX_INPUT_LOG", Path.join(context.mc.home, "codex-inputs.jsonl"))
       |> Map.put_new("FAKE_CODEX_REJECT_STEER", Path.join(context.mc.home, "reject-steer"))
       |> Map.put_new("FAKE_CODEX_HOLD_STEER", Path.join(context.mc.home, "hold-steer"))
       |> Map.put_new("FAKE_CODEX_KEEP_TURN", Path.join(context.mc.home, "keep-turn"))
@@ -2251,6 +2252,15 @@ defmodule HalC2.Test.Mc.World do
 
   @doc "Like `codex_requests/2` for the fake ACP agent (only `\"response\"` is logged)."
   def acp_requests(context, method), do: fake_log(context, "acp-requests.log", method)
+
+  @doc "All the fake Codex logged, in order, as `{%{\"method\", \"params\"}, index}`."
+  def codex_log(context) do
+    context.mc.home
+    |> Path.join("codex-requests.log")
+    |> File.stream!()
+    |> Enum.map(&JSON.decode!/1)
+    |> Enum.with_index()
+  end
 
   defp fake_log(context, file, method) do
     case File.read(Path.join(context.mc.home, file)) do
@@ -3120,8 +3130,8 @@ defmodule HalC2.Test.Mc.World do
   What the fake Codex CLI was given as each turn's input, oldest first: one list
   of input items (`%{"type" => "text", "text" => ...}`, ...) per turn.
   """
-  def provider_inputs(context) do
-    case File.read(Path.join(context.mc.home, "codex-inputs.jsonl")) do
+  def provider_inputs(context, log \\ "") do
+    case File.read(Path.join(context.mc.home, "codex-inputs.jsonl" <> log)) do
       {:ok, lines} -> json_lines(lines)
       {:error, :enoent} -> []
     end
@@ -3193,12 +3203,14 @@ defmodule HalC2.Test.Mc.World do
 
   @doc """
   The text of each message a fake provider CLI was given in this scenario, oldest
-  first: `"codex"`, `"claudeAgent"` or `"opencode"` (the fake ACP agent).
+  first: `"codex"`, `"claudeAgent"` or `"opencode"` (the fake ACP agent). A
+  conversation given to Codex as its thread's own history before the message is ahead of
+  it here, as it is for the agent; `provider_inputs/1` has the message alone.
   """
   def provider_prompts(context, driver) do
     case driver do
       "codex" ->
-        for input <- provider_inputs(context),
+        for input <- provider_inputs(context, ".whole"),
             do: Enum.map_join(input, "\n", &(&1["text"] || ""))
 
       driver ->
@@ -3985,6 +3997,8 @@ defmodule HalC2.Test.Mc.World do
       "FAKE_CLAUDE_GATE" => Path.join(context.mc.home, "gate"),
       "FAKE_CODEX_GATE" => Path.join(context.mc.home, "gate"),
       "FAKE_CODEX_TRACE" => logs["codex"],
+      # Steers are refused while this file exists.
+      "FAKE_CODEX_REJECT_STEER" => Path.join(context.mc.home, "reject-steer"),
       "FAKE_ACP_TRACE" => logs["acp"],
       # OpenCode's sessions, which every fake reads (a fork reads its source's).
       "FAKE_ACP_SESSIONS" => Path.join(dir, "opencode-sessions"),

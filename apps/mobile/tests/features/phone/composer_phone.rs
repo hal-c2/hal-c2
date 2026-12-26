@@ -12,13 +12,13 @@ use ljos::prelude::{ObjectId, Value};
 use serde_json::{Value as Json, json};
 
 use crate::harness::{Failure, Outcome, Q, Steps, show, text};
-use crate::phone::PhoneWorld;
 use crate::phone::composer::{
     commands_of, composer, flag_of, input_text, screen_texts, thread_id, turn, type_message,
     update_row, working_run, write_follow_up,
 };
 use crate::phone::terminal::{finger, hold, toast_says};
 use crate::phone::thread::{editor, have_thread};
+use crate::phone::{PhoneWorld, Scenario};
 use crate::steps::composer_attach::FakeFileUploads;
 use crate::steps::stream::{self, FakeStreams};
 use crate::world::World;
@@ -193,7 +193,7 @@ fn at_minute(n: u32) -> String {
     format!("2026-09-23T{:02}:{:02}:00Z", 9 + n / 60, n % 60)
 }
 
-fn visible_text_item(world: &World, wanted: &str) -> Option<ObjectId> {
+pub(crate) fn visible_text_item(world: &World, wanted: &str) -> Option<ObjectId> {
     world.find_where(|engine, item| {
         matches!(engine.read_by_name(item, "visible"), Value::Bool(true))
             && engine.to_js_string(&engine.read_by_name(item, "text")) == wanted
@@ -535,6 +535,15 @@ pub fn register(steps: &mut Steps) {
             },
         )?;
         let sent = dispatches(world)?;
+        // After a retried upload the message goes with its file.
+        if world.part::<Scenario>().file == "composer/attachments.feature" {
+            expect!(
+                sent.len() == 1 && sent[0]["attachments"][0]["name"] == "design.pdf",
+                "the MC was sent {}",
+                show(&Json::Array(sent))
+            );
+            return Ok(());
+        }
         expect!(
             sent.len() == 1 && text(&sent[0]["text"]).ends_with("and the tests"),
             "the MC was sent {}",

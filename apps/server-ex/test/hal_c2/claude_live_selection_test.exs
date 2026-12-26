@@ -167,6 +167,74 @@ defmodule HalC2.ClaudeLiveSelectionTest do
     assert background_running?(context)
   end
 
+  # A change of trust needs a new process whatever is picked: refused for the work, the
+  # message would leave the old one running under the trust the user took back.
+  test "a project marked untrusted has its next message start Claude again, whatever it picks",
+       %{context: context} do
+    high = [%{"id" => "effort", "value" => "high"}]
+    context = launch(context, "survey in the background", "claude-nova-1", high)
+    World.await_runs(context, @thread, ["completed"])
+    session = :sys.get_state(runtime(context)).session
+    assert background_running?(context)
+    refute deferred?(context)
+
+    trust(context, false)
+    folder = Path.join(context.mc.home, "moved")
+    File.mkdir_p!(folder)
+
+    # Only a new process drops an effort, or works in another folder.
+    assert {:ok, _} = pick(context, "claude-nova-1", [])
+    assert {:ok, _} = move(context, folder)
+    send_on(context, "claude-nova-1", ["completed", "completed"])
+
+    state = :sys.get_state(runtime(context))
+    assert state.session != session
+    refute Process.alive?(session)
+    assert {state.launch.trusted, state.launch.effort, state.cwd} == {false, nil, folder}
+    assert deferred?(context)
+    refute background_running?(context)
+  end
+
+  # What the new process started under counts from then on.
+  test "the work of a process started under the project's new trust is kept",
+       %{context: context} do
+    high = [%{"id" => "effort", "value" => "high"}]
+    context = launch(context, "hello", "claude-nova-1", high)
+    World.await_runs(context, @thread, ["completed"])
+    trust(context, false)
+    selection = %{"instanceId" => "claudeAgent", "model" => "claude-nova-1", "options" => high}
+
+    World.post_message(context, @thread, "survey in the background", %{
+      "modelSelection" => selection
+    })
+
+    World.await_runs(context, @thread, ["completed", "completed"])
+    assert background_running?(context)
+    refusal = HalC2.Orchestration.Handoff.left_busy_refusal()["message"]
+    assert {:error, ^refusal} = pick(context, "claude-nova-1", [])
+    assert {:error, ^refusal} = move(context, context.mc.home)
+
+    trust(context, true)
+    assert {:ok, _} = pick(context, "claude-nova-1", [])
+  end
+
+  defp trust(context, trusted) do
+    %{id: id} = World.project(context, "shop")
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.update",
+        "projectId" => id,
+        "trusted" => trusted
+      })
+  end
+
+  # Whether the last Claude started without the repository's configuration.
+  defp deferred?(context) do
+    argv = for %{"argv" => argv} <- World.provider_log(context, "claude"), do: argv
+    ["--setting-sources", "user"] in Enum.chunk_every(List.last(argv), 2, 1, :discard)
+  end
+
   defp move(context, folder) do
     HalC2.Orchestration.dispatch(%{
       "type" => "thread.metadata.update",

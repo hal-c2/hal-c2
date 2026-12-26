@@ -46,6 +46,9 @@ defmodule HalC2.TokenEconomizerLoopGuardProofTest do
   #   - Delivering the redirect's notice before the redirect: the MC refuses the redirect
   #     and the thread says the agent was redirected when it was not. The notice goes
   #     out after the redirect, once the MC took it.
+  #   - Giving a redirect the provider's runtime still held the notice of one taken: it
+  #     may never hand it over, and the thread says the agent was redirected when it was
+  #     not. Its notice says it was sent and not confirmed; one refused gets none.
   #   - A turn under way when the feed missed an event (a failing check, say) teaches
   #     the envelope a turn that did not end green. It is partial, and teaches nothing.
   #   - Marking only the turn under way when the feed says it missed one: the feed
@@ -65,7 +68,7 @@ defmodule HalC2.TokenEconomizerLoopGuardProofTest do
   #   - Counting a redirect the provider's runtime still held unanswered as landed: if it
   #     never hands it over, every later call reads as started before it and decides
   #     nothing, so a turn stuck for good is never offered its stop. One not heard
-  #     taken is refused as far as the guard is concerned, and gets no notice.
+  #     taken is refused as far as the guard is concerned.
   #   - Weighing every call heard after the redirect landed in the new segment: a call
   #     already under way when the agent was sent the redirect, whose end the plugin
   #     hears after the task's word, is judged or found stuck in the segment the agent
@@ -222,6 +225,8 @@ defmodule HalC2.TokenEconomizerLoopGuardProofTest do
     scenarios: %{
       "plugins/token-economizer-loop-guard.feature" => [
         "A stuck turn is redirected once and the thread says so",
+        "A redirect the agent has not confirmed is shown as sent, not as taken",
+        "A redirect the agent cannot take mid-turn is not counted as delivered, and the turn is offered a stop",
         "With no redirects allowed, a stuck turn is offered a stop and goes on until the person stops it",
         "Only a turn that ended green teaches the project's envelope"
       ]

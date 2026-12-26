@@ -201,7 +201,7 @@ defmodule HalC2.Space.Links do
       text
       |> String.split("\n")
       |> Enum.map_reduce(nil, fn line, fence ->
-        case {fence, Regex.run(~r/^\s{0,3}(`{3,}|~{3,})/, line)} do
+        case {fence, Regex.run(~r/^\s{0,3}(`{3,}(?!.*`)|~{3,})/, line)} do
           {nil, [_, marker]} -> {blank(line), marker}
           {nil, nil} -> {line, nil}
           {fence, _} -> {blank(line), if(closes?(line, fence), do: nil, else: fence)}

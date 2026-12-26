@@ -310,19 +310,20 @@ defmodule HalC2.Settings do
   @doc """
   A driver setting of provider instance `instance`, such as Codex's `launchArgs`: its
   own `config` value, else its driver's in `providers.<driver>`. A blank string counts
-  as unset.
+  as unset, and a secret is read back from where it is kept
+  (`HalC2.ProviderSecrets.setting/3`).
   """
   def instance_setting(instance, key) do
     settings = settings()
     entry = get_in(settings, ["providerInstances", instance]) || %{}
+    driver = entry["driver"] || instance
 
-    Enum.find(
-      [
-        get_in(entry, ["config", key]),
-        get_in(settings, ["providers", entry["driver"] || instance, key])
-      ],
-      &(is_binary(&1) and String.trim(&1) != "")
-    )
+    HalC2.ProviderSecrets.setting({:instance, instance}, key, get_in(entry, ["config", key])) ||
+      HalC2.ProviderSecrets.setting(
+        {:provider, driver},
+        key,
+        get_in(settings, ["providers", driver, key])
+      )
   end
 
   @doc """
@@ -768,6 +769,13 @@ defmodule HalC2.Settings do
   """
   def notify_providers, do: GenServer.cast(__MODULE__, :providers_changed)
 
+  @doc """
+  Moves the provider settings that hold a secret in plain text into the secret store. The
+  plugin host says when what describes them changed (`HalC2.Plugins`): a plugin from a
+  package is not loaded yet when this server starts.
+  """
+  def seal_provider_settings, do: GenServer.cast(__MODULE__, :seal_provider_settings)
+
   @doc "Tells watchers the host's editors or SSH names changed (`HalC2.HostDiscovery`)."
   def notify_discovered, do: GenServer.cast(__MODULE__, :discovered)
 
@@ -886,15 +894,15 @@ defmodule HalC2.Settings do
     {settings, secrets_changed, secret_pending} =
       HalC2.ProviderSecrets.seal(settings, settings)
 
-    {settings, password_changed, password_pending} =
-      HalC2.ProviderSecrets.seal_server_passwords(settings, settings)
+    {settings, fields_changed, fields_pending} =
+      HalC2.ProviderSecrets.seal_settings(settings, settings)
 
     {settings, hosts_changed, host_pending} = HostTokens.seal(settings)
 
     # A secret only forgotten leaves the file as the user wrote it.
     sealed_out =
       settings != unsealed and
-        (keys_changed or secrets_changed or password_changed or hosts_changed)
+        (keys_changed or secrets_changed or fields_changed != [] or hosts_changed)
 
     {sealed, connector_secrets} = HalC2.Mcp.Connectors.seal(settings, settings)
     # A value with nowhere to be sealed is dropped from the document without a secret
@@ -915,7 +923,7 @@ defmodule HalC2.Settings do
         (records_changed or sealed_out or connectors_changed)
 
     pending =
-      Enum.reduce([secret_pending, password_pending, host_pending], key_pending, &Map.merge/2)
+      Enum.reduce([secret_pending, fields_pending, host_pending], key_pending, &Map.merge/2)
 
     replaced = HalC2.Mcp.Connectors.store(connector_secrets)
 
@@ -1421,6 +1429,21 @@ defmodule HalC2.Settings do
     {:noreply, Map.put(state, :providers_pending, true)}
   end
 
+  def handle_cast(:seal_provider_settings, state) do
+    case HalC2.ProviderSecrets.seal_settings(state.settings, state.settings) do
+      {_settings, [], _pending} ->
+        {:noreply, state}
+
+      _ ->
+        {:reply, reply, state} = save_reply(state, & &1)
+
+        with {:error, reason} <- reply,
+             do: Logger.warning("provider secrets are still in plain text: #{reason}")
+
+        {:noreply, state}
+    end
+  end
+
   # A file edited by hand since is taken up first, so the merge weighs the edit rather than
   # writing over it.
   def handle_cast({:merge_shared, records}, state) do
@@ -1623,15 +1646,15 @@ defmodule HalC2.Settings do
     {settings, secrets_changed, secret_pending} =
       HalC2.ProviderSecrets.seal(settings, state.settings)
 
-    {settings, password_changed, password_pending} =
-      HalC2.ProviderSecrets.seal_server_passwords(settings, state.settings)
+    {settings, fields_changed, fields_pending} =
+      HalC2.ProviderSecrets.seal_settings(settings, state.settings)
 
     {settings, hosts_changed, host_pending} = HostTokens.seal(settings)
 
     # A secret only forgotten leaves the file as the user wrote it.
     sealed_out =
       settings != unsealed and
-        (keys_changed or secrets_changed or password_changed or hosts_changed)
+        (keys_changed or secrets_changed or fields_changed != [] or hosts_changed)
 
     {sealed, connector_secrets} = HalC2.Mcp.Connectors.seal(settings, state.settings)
 
@@ -1642,14 +1665,14 @@ defmodule HalC2.Settings do
 
     # The secrets go in first, so the document never names one that is not
     # there, and every one of them — a connector's, a provider variable's, a
-    # server password, a source control host's token, a management key — comes
+    # provider's setting, a source control host's token, a management key — comes
     # back out if the document cannot be written: the save is refused and what
     # the old document redacts must still read back. A host's removed token goes once the
     # settings without it are published.
     replaced = HalC2.Mcp.Connectors.store(connector_secrets)
 
     pending =
-      Enum.reduce([secret_pending, password_pending, host_pending], key_pending, &Map.merge/2)
+      Enum.reduce([secret_pending, fields_pending, host_pending], key_pending, &Map.merge/2)
 
     write? =
       how != :adopt or records_changed or locations_changed or sealed_out or connectors_changed
@@ -1686,6 +1709,8 @@ defmodule HalC2.Settings do
     server =
       &((get_in(&1, ["providers", "opencode"]) || %{})
         |> Map.take(["serverUrl", "serverPassword"]))
+
+    password_changed = Enum.any?(fields_changed, &match?({_scope, "serverPassword"}, &1))
 
     if password_changed or server.(settings) != server.(state.settings),
       do: HalC2.Acp.forget("opencode")

@@ -78,6 +78,8 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewForgejo do
              head: head,
              base: base,
              author: "maint",
+             # What maint, the repository's one collaborator, can do there.
+             permission: "write",
              posted: [],
              unsigned: false,
              signer: nil,
@@ -115,6 +117,12 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewForgejo do
 
   step "{string} posts its reviews automatically", %{args: [@id]} = context do
     save(context, %{"publishing" => "automatic"})
+  end
+
+  step "Forgejo pull request \#{int} is opened by a collaborator who can only {string} {string}",
+       %{args: [7, permission, _repository]} = context do
+    Agent.update(context.forgejo_pr, &%{&1 | permission: permission})
+    context
   end
 
   step "Forgejo pull request \#{int} is opened by {string}, who is no collaborator of {string}",
@@ -330,8 +338,11 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewForgejo do
     git = "/git/#{repository}.git"
 
     %{
-      "/api/v1/user" => {200, %{"login" => "octocat"}},
-      "#{base}/collaborators" => {200, [%{"login" => "maint"}]},
+      "/api/v1/user" => {200, user("octocat")},
+      "#{base}/collaborators" => {200, [user("maint")]},
+      "#{base}/collaborators/maint/permission" => fn _conn ->
+        {200, %{"permission" => Agent.get(pr, & &1.permission), "user" => user("maint")}}
+      end,
       "#{base}/pulls" => fn _conn -> {200, [Agent.get(pr, &pull/1)]} end,
       "#{base}/pulls/7" => fn _conn -> {200, Agent.get(pr, &pull/1)} end,
       "#{base}/pulls/7/reviews" => fn conn ->
@@ -348,7 +359,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewForgejo do
       "#{base}/pulls/7/commits" => fn _conn ->
         state = Agent.get(pr, & &1)
         committer = state.signer || state.author
-        user = %{"login" => committer}
+        user = user(committer)
 
         verification =
           if state.unsigned,
@@ -372,6 +383,10 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewForgejo do
     }
   end
 
+  # An account of the server, by its immutable id.
+  @accounts %{"octocat" => 1, "maint" => 2, "stranger" => 9}
+  defp user(login), do: %{"id" => Map.fetch!(@accounts, login), "login" => login}
+
   defp pull(pr) do
     %{
       "number" => 7,
@@ -387,7 +402,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewForgejo do
         "sha" => pr.head,
         "repo" =>
           if(pr.fork,
-            do: %{"id" => 2, "owner" => %{"login" => pr.fork}},
+            do: %{"id" => 2, "owner" => user(pr.fork)},
             else: %{"id" => 1, "owner" => %{"login" => "acme"}}
           )
       },
@@ -401,7 +416,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReviewForgejo do
       "deletions" => 0,
       "created_at" => "2030-01-01T10:00:00Z",
       "updated_at" => "2030-01-01T10:00:00Z",
-      "user" => %{"login" => pr.author},
+      "user" => user(pr.author),
       "requested_reviewers" => []
     }
   end
