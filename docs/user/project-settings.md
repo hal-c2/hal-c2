@@ -240,6 +240,24 @@ is refused, and one you have not connected to before is accepted for that sessio
 agent, or in the microVM tier, use HTTPS remotes. A provider's own sandbox still runs inside this
 one.
 
+A contained agent can write the repository's git settings and hooks, so the git HAL-C2 itself runs in
+the project, for commits, checkouts, diffs and worktrees, is contained too, in either tier. That
+needs the OS sandbox on the machine. In such a project:
+
+- Commits, checkouts and merges run the repository's hooks in the sandbox, with the project's allowed
+  hosts.
+- Fetches, pulls and pushes use your own sign-ins, but leave out what the repository's settings say
+  about them, such as `core.sshCommand` or `credential.helper`, and do not run its `pre-push` hook.
+  Put what you need in your own git config instead. HAL-C2 does not push to a folder on the same
+  machine.
+- Commits are signed with SSH keys only. GPG's agent is out of reach, so a commit that must be signed
+  with GPG fails.
+- Files in Git LFS that need a sign-in stay pointers after a checkout. Run `git lfs pull` in a
+  terminal to get them.
+
+This covers what HAL-C2 runs. Git you run yourself in that checkout, or HAL-C2 runs after you turn the
+sandbox off, trusts what the agent left there.
+
 The OS sandbox needs Linux with `bubblewrap` and `socat` installed and unprivileged user namespaces
 allowed. macOS has a sandbox profile that has not been tested yet, so
 [code reviews](code-review.md#reviews-in-a-sandbox) do not use it. Windows has no OS sandbox.

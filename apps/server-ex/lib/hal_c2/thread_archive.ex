@@ -1262,17 +1262,34 @@ defmodule HalC2.ThreadArchive do
   # bundled with everything they reach.
   defp bundle(cwd, refs, have) do
     path = scratch()
+    # Made in a folder of its own: a contained git may write nothing else here.
+    own = path <> ".making"
+    File.mkdir_p!(own)
+
+    try do
+      with {:ok, made} <- bundle(cwd, refs, have, Path.join(own, "bundle"), write: own),
+           :ok <- File.rename(made, path),
+           do: {:ok, path}
+    after
+      File.rm_rf(own)
+    end
+  end
+
+  defp bundle(cwd, refs, have, path, own) do
     without = have ++ Enum.map(have, &(&1 <> "^{tree}"))
 
     with [_ | _] <- have,
-         {:ok, _} <- HalC2.Git.ok(cwd, ["bundle", "create", path] ++ refs ++ ["--not" | without]),
-         {:ok, heads} <- HalC2.Git.ok(cwd, ["bundle", "list-heads", path]),
+         {:ok, _} <-
+           HalC2.Git.ok(cwd, ["bundle", "create", path] ++ refs ++ ["--not" | without], own),
+         {:ok, heads} <- HalC2.Git.ok(cwd, ["bundle", "list-heads", path], own),
          true <- length(String.split(heads, "\n", trim: true)) == length(refs) do
       {:ok, path}
     else
       _ ->
         File.rm(path)
-        with {:ok, _} <- HalC2.Git.ok(cwd, ["bundle", "create", path | refs]), do: {:ok, path}
+
+        with {:ok, _} <- HalC2.Git.ok(cwd, ["bundle", "create", path | refs], own),
+             do: {:ok, path}
     end
   end
 

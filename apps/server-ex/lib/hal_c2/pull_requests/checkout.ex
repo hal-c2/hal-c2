@@ -645,6 +645,10 @@ defmodule HalC2.PullRequests.Checkout do
 
   defp fetched_head(_cwd, _host, _pr), do: nil
 
+  # `gh` and `glab` check out with a git of their own, which a project whose agent runs in
+  # the sandbox does not have run in it.
+  defp contained?(cwd), do: Git.Contained.place(cwd) != nil
+
   defp checkout(cwd, %{kind: "github", hostname: _} = host, pr),
     do: checkout_ref(cwd, host, pr, pr["headRefName"])
 
@@ -653,7 +657,7 @@ defmodule HalC2.PullRequests.Checkout do
   defp checkout(cwd, %{kind: "github"} = host, pr) do
     head = pr["headRefName"]
 
-    if ported?(host) do
+    if ported?(host) or contained?(cwd) do
       fork? = pr["isCrossRepository"] and head == pr["baseRefName"]
       branch = if fork? && pr["headOwner"], do: "#{pr["headOwner"]}/#{head}", else: head
 
@@ -667,13 +671,18 @@ defmodule HalC2.PullRequests.Checkout do
   end
 
   defp checkout(cwd, %{kind: "gitlab"} = host, pr) do
-    with {:ok, _, _} <-
-           SourceControl.Cli.run("glab", ["mr", "checkout", "#{pr["number"]}"],
-             cd: cwd,
-             host: gitlab_host(host),
-             timeout: 120_000
-           ),
-         do: {:ok, nil}
+    if contained?(cwd) do
+      branch = pr["headRefName"]
+      with :ok <- not_diverged(cwd, host, pr, branch), do: checkout_ref(cwd, host, pr, branch)
+    else
+      with {:ok, _, _} <-
+             SourceControl.Cli.run("glab", ["mr", "checkout", "#{pr["number"]}"],
+               cd: cwd,
+               host: gitlab_host(host),
+               timeout: 120_000
+             ),
+           do: {:ok, nil}
+    end
   end
 
   # Bitbucket publishes no pull request ref: the head branch comes from the repository

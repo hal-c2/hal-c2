@@ -36,6 +36,20 @@ defmodule HalC2.AgentSandbox.Seatbelt do
   def wrap(argv, env, spec),
     do: [@sandbox_exec, "-p", profile(argv, env, spec) | HalC2.Subprocess.Priority.checked(argv)]
 
+  @impl true
+  def guard(argv, writable, _dir), do: [@sandbox_exec, "-p", guard_profile(writable) | argv]
+
+  @doc "The Seatbelt profile that keeps a program from writing outside `writable`."
+  @spec guard_profile([String.t()]) :: String.t()
+  def guard_profile(writable) do
+    """
+    (version 1)
+    (allow default)
+    (deny file-write*)
+    (allow file-write* #{writable |> Enum.map(&Paths.real/1) |> subpaths()} (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))
+    """
+  end
+
   @doc "The Seatbelt profile that contains `argv` by `spec`."
   @spec profile([String.t()], [{String.t(), String.t()}], AgentSandbox.spec()) :: String.t()
   def profile(argv, env, spec) do
@@ -55,16 +69,12 @@ defmodule HalC2.AgentSandbox.Seatbelt do
     ro =
       Enum.uniq(
         spec.readable ++
-          Paths.for_launch(argv, lookup, review?) ++ List.wrap(ssh.known_hosts)
+          Paths.for_launch(Map.get(spec, :programs, argv), lookup, review?) ++
+          List.wrap(ssh.known_hosts)
       )
 
     # A review hides the MC's own folders outside the home folder as it hides the home.
     hidden = if review?, do: Paths.hidden_for_review(), else: []
-
-    network_ports =
-      [spec.endpoint.port | AgentSandbox.loopback_ports(spec)]
-      |> Enum.uniq()
-      |> Enum.map_join(" ", &~s[(remote ip "localhost:#{&1}")])
 
     """
     (version 1)
@@ -74,9 +84,21 @@ defmodule HalC2.AgentSandbox.Seatbelt do
     (deny file-write*)
     (allow file-write* #{subpaths(rw)} (subpath "/private/tmp") (subpath "/private/var/folders") (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/"))
     #{protect(spec.protected)}(deny network*)
-    (allow network* #{network_ports})
+    #{network(spec)}
     #{agent(ssh.agent)}
     """
+  end
+
+  # Without an endpoint there is no way out: a rule with no filter would allow them all.
+  defp network(%{endpoint: nil}), do: ""
+
+  defp network(spec) do
+    ports =
+      [spec.endpoint.port | AgentSandbox.loopback_ports(spec)]
+      |> Enum.uniq()
+      |> Enum.map_join(" ", &~s[(remote ip "localhost:#{&1}")])
+
+    "(allow network* #{ports})"
   end
 
   # The user's SSH agent, which git's SSH signs with; its keys stay outside.

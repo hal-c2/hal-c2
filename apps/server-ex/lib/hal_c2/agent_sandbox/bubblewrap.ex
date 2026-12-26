@@ -15,6 +15,10 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
   first (`ssh_proxy/1`), signing with the user's SSH agent, whose socket alone is bound
   in (omitted when `spec.ssh` is false).
 
+  A spec without an `endpoint` has no way out at all, and so no socat (`HalC2.Git`'s
+  commands in a contained project). `guard/3` is for a program of the user's own, which
+  is only kept from writing elsewhere.
+
   No `--disable-userns`: Codex and Claude Code make their own sandboxes inside this one.
   """
 
@@ -68,6 +72,18 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
     [bwrap | arguments(argv, env, spec, socat)]
   end
 
+  # The machine as the user has it, but read-only outside `writable`. The network, the
+  # user's session and their sockets stay: a credential helper or an SSH agent needs them.
+  @impl true
+  def guard(argv, writable, dir) do
+    {:ok, bwrap} = HalC2.Bwrap.executable(@purpose)
+    writable = writable |> Enum.map(&Paths.real/1) |> Enum.uniq() |> Enum.sort_by(&depth/1)
+
+    [bwrap | ~w(--die-with-parent --new-session --unshare-user --unshare-pid
+                --ro-bind / / --dev-bind /dev /dev --proc /proc)] ++
+      Enum.flat_map(writable, &["--bind", &1, &1]) ++ ["--chdir", dir, "--" | argv]
+  end
+
   @doc """
   bubblewrap's arguments for `argv`, without the program: what `wrap/3` runs, and what
   tests read.
@@ -98,8 +114,9 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
     # a symlink (`/bin` on a merged-usr system) fails.
     ro =
       (spec.readable ++
-         Paths.for_launch(argv, lookup, review?) ++
-         Paths.for_launch([socat], lookup, review?) ++ List.wrap(ssh.known_hosts))
+         Paths.for_launch(Map.get(spec, :programs, argv), lookup, review?) ++
+         if(spec.endpoint, do: Paths.for_launch([socat], lookup, review?), else: []) ++
+         List.wrap(ssh.known_hosts))
       |> Enum.uniq()
       |> Enum.reject(&(&1 in rw))
       |> Enum.filter(fn path ->
@@ -128,7 +145,8 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
       Enum.flat_map(protected(spec.protected, mounts, base), &["--ro-bind-try", &1, &1]) ++
       egress(spec.endpoint) ++
       unset ++
-      ["--chdir", spec.workspace, "/bin/sh", "-c", bridge(spec, socat), "sh" | argv]
+      ["--chdir", Map.get(spec, :dir, spec.workspace)] ++
+      if(spec.endpoint, do: ["/bin/sh", "-c", bridge(spec, socat), "sh" | argv], else: argv)
   end
 
   # What the sandbox shows of the system: bubblewrap's arguments, and the folders shown.
@@ -230,6 +248,7 @@ defmodule HalC2.AgentSandbox.Bubblewrap do
 
   defp depth(path), do: path |> Path.split() |> length()
 
+  defp egress(nil), do: []
   defp egress(%{socket: socket}), do: ["--ro-bind", Path.dirname(socket), @egress]
 
   # The bridges start before the agent, which may connect at once: the script waits,
