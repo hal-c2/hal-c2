@@ -154,6 +154,109 @@ defmodule HalC2.Acp.AntigravityTurnsTest do
     end
   end
 
+  describe "what Antigravity recorded of a turn" do
+    @spent "request failed (code 429): Individual quota reached. Resets in 1h0m0s."
+
+    test "fails it when the last thing recorded is an error", %{fake: fake} do
+      record(fake, [[14, "work"], [17, @spent]])
+      assert %{"status" => "failed"} = finished_turn("m1")
+      assert %{"class" => "usage_limit", "resetAt" => at} = failure()
+      assert is_binary(at)
+    end
+
+    test "leaves it when Antigravity went on after the error", %{fake: fake} do
+      record(fake, [[14, "work"], [17, @spent], [15, "Done."]])
+      assert %{"status" => "completed"} = finished_turn("m1")
+    end
+
+    test "fails only the turn that recorded it", %{fake: fake} do
+      record(fake, [[14, "work"], [17, @spent]])
+      assert %{"status" => "failed"} = finished_turn("m1")
+      # Nothing recorded for the second: the session's last step is still the error.
+      record(fake, [])
+      assert %{"status" => "completed"} = finished_turn("m2")
+    end
+
+    test "is not read through a link put in its place", %{fake: fake} do
+      record(fake, [])
+      assert %{"status" => "completed"} = finished_turn("m1")
+      {_, %{session_id: session}} = runtime()
+
+      db =
+        Path.join([
+          HalC2.Acp.Antigravity.profile("antigravity"),
+          "antigravity-acp/conversations",
+          session <> ".db"
+        ])
+
+      other = Path.join(fake, "other.db")
+      File.rename!(db, other)
+      File.ln_s!(other, db)
+      record(fake, [[14, "work"], [17, @spent]])
+      assert %{"status" => "completed"} = finished_turn("m2")
+    end
+  end
+
+  describe "a turn that says nothing" do
+    test "fails with its process stopped, and the next message starts another" do
+      start_turn()
+      {_, %{conn: conn}} = runtime()
+      ref = Process.monitor(conn)
+      silent()
+
+      assert_receive {:DOWN, ^ref, :process, _, _}, 10_000
+      assert run("m1")["status"] == "failed"
+      assert run("m1")["failure"] =~ "Antigravity stopped responding"
+      assert {_, %{conn: nil, turn: nil, session_id: nil}} = runtime()
+
+      start_turn("m2")
+      assert run("m2")["status"] == "running"
+    end
+
+    test "goes on when it said something since" do
+      start_turn()
+      {_, %{turn: %{ids: %{run: run}}}} = runtime()
+      quiet()
+
+      update(%{
+        "sessionUpdate" => "agent_message_chunk",
+        "content" => %{"type" => "text", "text" => "Still here."}
+      })
+
+      check(run)
+      assert run("m1")["status"] == "running"
+
+      # What is no work of the turn does not count.
+      quiet()
+      update(%{"sessionUpdate" => "available_commands_update", "availableCommands" => []})
+      check(run)
+      assert run("m1")["status"] == "failed"
+    end
+
+    test "is told by the error it recorded, when there is one", %{fake: fake} do
+      hold = %{"waitFile" => "release"}
+      steps = [%{"recordSteps" => [[17, @spent]]}, %{"text" => "Recorded."}, hold]
+      turns(fake, steps)
+      start_turn()
+      await(fn -> Enum.any?(entities("turn-item"), &(&1["type"] == "assistant_message")) end)
+      silent()
+      assert %{"class" => "usage_limit"} = failure()
+      # When the error came is not known, so neither is the reset it counts from there.
+      assert failure()["resetAt"] == nil
+    end
+
+    test "is not timed out by the limit of an earlier turn", %{fake: fake} do
+      turns(fake, [%{"text" => "Done."}])
+      assert %{"status" => "completed"} = finished_turn("m1")
+      earlier = run("m1")["id"]
+      turns(fake, [%{"waitFile" => "release"}])
+      start_turn("m2")
+      quiet()
+      check(earlier)
+      assert run("m2")["status"] == "running"
+    end
+  end
+
   # Upstream #27153: a link to a folder that is not there kept Antigravity from starting.
   test "skill folders of the user are linked while they are there", %{home: home} do
     skills = Path.join([home, ".gemini", "config", "skills"])
@@ -216,7 +319,52 @@ defmodule HalC2.Acp.AntigravityTurnsTest do
     assert set == [{"model", "gemini-flash"}, {"level", "low"}]
   end
 
+  defp turns(fake, steps) do
+    path = Path.join(fake, "config.json")
+    config = path |> File.read!() |> JSON.decode!()
+    turns = [%{"match" => "work", "steps" => steps}]
+    File.write!(path, JSON.encode!(Map.put(config, "turns", turns)))
+  end
+
+  defp record(fake, steps),
+    do: turns(fake, [%{"recordSteps" => steps}, %{"text" => "The reply."}])
+
+  defp finished_turn(message) do
+    send_message(message)
+    await(fn -> run(message)["status"] in ~w(completed failed interrupted) end)
+    run(message)
+  end
+
+  defp run(message),
+    do: Enum.find(entities("run"), &(&1["userMessageId"] == message))
+
+  defp failure, do: Enum.find_value(entities("turn-item"), & &1["failure"])
+
+  # The turn has said nothing for as long as it may, and its count ends.
+  defp silent do
+    quiet()
+    {_, %{turn: %{ids: %{run: run}}}} = runtime()
+    check(run)
+  end
+
+  defp quiet do
+    {pid, _} = runtime()
+    ago = System.monotonic_time(:millisecond) - HalC2.Acp.Antigravity.silence_timeout()
+    :sys.replace_state(pid, &put_in(&1.turn[:heard_at], ago))
+  end
+
+  defp check(run) do
+    {pid, _} = runtime()
+    send(pid, {:antigravity_silence, run})
+    :sys.get_state(pid)
+  end
+
   defp start_turn(message \\ "m1") do
+    send_message(message)
+    await(fn -> match?({_, %{prompt: true}}, runtime()) end)
+  end
+
+  defp send_message(message) do
     {:ok, _} =
       Orchestration.dispatch(%{
         "type" => "message.dispatch",
@@ -227,8 +375,6 @@ defmodule HalC2.Acp.AntigravityTurnsTest do
         "modelSelection" => @model,
         "dispatchMode" => %{"type" => "start_immediately"}
       })
-
-    await(fn -> match?({_, %{prompt: true}}, runtime()) end)
   end
 
   defp restart(message) do

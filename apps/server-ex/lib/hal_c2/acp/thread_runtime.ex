@@ -36,7 +36,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, NativeSubagent}
-  alias HalC2.Acp.Antigravity.{ClientFiles, Reads}
+  alias HalC2.Acp.Antigravity.{ClientFiles, Reads, Silence, TurnRecord}
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
   alias HalC2.Acp.Form
   alias HalC2.Acp.Kimi
@@ -383,7 +383,7 @@ defmodule HalC2.Acp.ThreadRuntime do
           snapshot
         )
 
-      {:reply, :ok, state |> answer_children() |> resend_stop()}
+      {:reply, :ok, state |> Silence.watch() |> answer_children() |> resend_stop()}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -605,6 +605,8 @@ defmodule HalC2.Acp.ThreadRuntime do
     do: handle_call({:respond, request_id, %{"decision" => decision}}, from, state)
 
   def handle_call({:respond, request_id, response}, _from, state) do
+    state = Silence.heard(state)
+
     case state.requests[request_id] do
       {:antigravity_question, rpc_id, params} ->
         antigravity_answer(state, request_id, rpc_id, params, response)
@@ -712,10 +714,11 @@ defmodule HalC2.Acp.ThreadRuntime do
         state
       ) do
     # Antigravity's tool data is bounded before anything of it is stored.
-    update =
+    {update, state} =
       if Antigravity.antigravity?(state.agent),
-        do: HalC2.Acp.Antigravity.Protocol.normalize_update(update),
-        else: update
+        do:
+          {HalC2.Acp.Antigravity.Protocol.normalize_update(update), Silence.heard(state, update)},
+        else: {update, state}
 
     cond do
       state.replaying and update["sessionUpdate"] in @replayed ->
@@ -1152,19 +1155,26 @@ defmodule HalC2.Acp.ThreadRuntime do
   # turn: stop its process and say so.
   def handle_info({:antigravity_cancel_timeout, run}, state) do
     if state.turn && state.turn.ids.run == run && state.interrupted && state.conn do
-      Connection.stop(state.conn)
-
-      state =
-        end_turn(
-          %{state | prompt: nil},
-          "failed",
-          "The ACP agent did not finish cancellation. Its process was stopped."
-        )
-
-      {:noreply,
-       released(%{stop_work(state, "failed") | conn: nil, session_id: nil, prompt: nil})}
+      message = "The ACP agent did not finish cancellation. Its process was stopped."
+      {:noreply, stopped_agent(state, message)}
     else
       {:noreply, state}
+    end
+  end
+
+  # An Antigravity turn went silent (`HalC2.Acp.Antigravity.Silence`): its process is
+  # stopped, so the next message starts another. An error it recorded says why.
+  def handle_info({:antigravity_silence, run}, state) do
+    case Silence.check(state, run) do
+      :stalled ->
+        failure =
+          TurnRecord.failure(state.turn[:record], nil) ||
+            "Antigravity stopped responding, so HAL-C2 stopped it. Send a message to continue."
+
+        {:noreply, stopped_agent(state, failure)}
+
+      state ->
+        {:noreply, state}
     end
   end
 
@@ -1193,6 +1203,13 @@ defmodule HalC2.Acp.ThreadRuntime do
       _ ->
         {:noreply, state}
     end
+  end
+
+  # Stops the agent's process with the turn it would not end, which fails.
+  defp stopped_agent(state, failure) do
+    Connection.stop(state.conn)
+    state = end_turn(%{state | prompt: nil}, "failed", failure)
+    released(%{stop_work(state, "failed") | conn: nil, session_id: nil, prompt: nil})
   end
 
   # What the turn's prompt met on a connection that has ended: nil when it was answered
@@ -1549,20 +1566,29 @@ defmodule HalC2.Acp.ThreadRuntime do
           {"failed", format(reason)}
       end
 
-    {status, failure} =
-      with "completed" <- status,
-           %{} = limit <- Antigravity.usage_limit(state.turn, System.system_time(:millisecond)),
-           do: {"failed", limit},
-           else: (_ -> {status, failure})
+    # Antigravity answers a turn an error ended like any other, but records the error.
+    recorded =
+      if match?({:ok, _}, result) and status != "interrupted",
+        do: TurnRecord.failure(state.turn[:record], System.system_time(:millisecond))
+
+    {status, failure} = if recorded, do: {"failed", recorded}, else: {status, failure}
 
     # A run the agent itself cancelled (not the user's stop) cancels its subagents.
     cancelled = not state.interrupted and match?({:ok, %{"stopReason" => "cancelled"}}, result)
     state = record_turn(%{state | prompt: nil, agent_cancelled: cancelled})
     state = state |> prompt_usage(result) |> turn_usage(result, status)
     state = compacted(state, status)
+
+    # Cancelling an Antigravity turn does not reach a command it left in the background.
+    keeps_work? =
+      status == "completed" or
+        (status == "interrupted" and antigravity_turn?(state) and not ended?(result))
+
+    state = if keeps_work?, do: keep_work(state), else: state
     state = end_turn(state, status, failure)
-    # A turn that did not complete takes its background work, and earlier turns', down.
-    state = if status == "completed", do: state, else: stop_work(state, status)
+    # Any other turn that did not complete takes its background work, and earlier
+    # turns', down.
+    state = if keeps_work?, do: state, else: stop_work(state, status)
     {:noreply, if(ended?(result), do: dropped(state), else: state)}
   end
 
@@ -5132,9 +5158,6 @@ defmodule HalC2.Acp.ThreadRuntime do
     # and the later text keep their order.
     key = message_key(state.turn, kind, u["messageId"])
 
-    state =
-      if kind == :assistant, do: %{state | turn: Antigravity.reply(state.turn, text)}, else: state
-
     if Map.has_key?(state.items, key) or String.trim(text) != "",
       do: state |> ensure_item(key, kind) |> buffer(key, "text", text),
       else: state
@@ -6082,12 +6105,12 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp shown_with(state, _ids, write), do: write.(state)
 
-  # `/compact` alone in an Antigravity, OpenCode 1, Cursor or Grok thread compacts its
+  # `/compact` alone in an OpenCode 1, Cursor or Grok thread compacts its
   # conversation, and none of them says so; the work log does, when the turn completes.
   defp compacted(state, "completed") do
     turn = state.turn
 
-    if turn && Entities.driver(turn.ids) in ["antigravity", "opencode", "cursor", "grok"] &&
+    if turn && Entities.driver(turn.ids) in ["opencode", "cursor", "grok"] &&
          String.trim(turn.text || "") == "/compact" &&
          Map.get(turn, :attachments, []) == [],
        do: compaction(state),
@@ -6113,26 +6136,25 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
+  # The turn's background tasks go on without it.
+  defp keep_work(state) do
+    state = state |> flush() |> antigravity_open_commands()
+
+    {tasks, items} =
+      Enum.reduce(state.tasks, {state.tasks, state.items}, fn
+        {task, id}, {tasks, items} when is_binary(id) and is_map_key(items, id) ->
+          {Map.put(tasks, task, Map.take(items[id], [:id, :node])), Map.delete(items, id)}
+
+        _, acc ->
+          acc
+      end)
+
+    %{state | tasks: tasks, items: items}
+  end
+
   defp end_turn(state, status, failure) do
     state = flush(state)
-    state = if status == "completed", do: antigravity_open_commands(state), else: state
-
-    # A completed turn's background tasks go on without it.
-    state =
-      if status == "completed" do
-        {tasks, items} =
-          Enum.reduce(state.tasks, {state.tasks, state.items}, fn
-            {task, id}, {tasks, items} when is_binary(id) and is_map_key(items, id) ->
-              {Map.put(tasks, task, Map.take(items[id], [:id, :node])), Map.delete(items, id)}
-
-            _, acc ->
-              acc
-          end)
-
-        %{state | tasks: tasks, items: items}
-      else
-        state
-      end
+    state = if status == "completed", do: keep_work(state), else: state
 
     state =
       state
@@ -6292,22 +6314,30 @@ defmodule HalC2.Acp.ThreadRuntime do
             {%{"sessionId" => state.session_id, "prompt" => prompt}, state}
           end
 
+        state = recorded_from(state)
         prompts = Connection.request(state.conn, "session/prompt", params, :prompt, state.prompts)
         state = Map.put(state, :copilot_started, false)
 
-        %{
+        Silence.watch(%{
           handed_fresh(state, turn)
           | announce: false,
             announced: if(announce?, do: current, else: state.announced),
             prompt: true,
             prompts: prompts
-        }
+        })
 
       # An attachment changed under the turn since it was checked; the typed
       # text is not sent without it, nor is the thread a new session was to be handed.
       {:error, message} ->
         end_turn(unsent_fresh(state, turn), "failed", message)
     end
+  end
+
+  # Where Antigravity's record of the session stands before the prompt (`TurnRecord`).
+  defp recorded_from(state) do
+    if antigravity_turn?(state),
+      do: put_in(state.turn[:record], TurnRecord.mark(state.agent, state.session_id)),
+      else: state
   end
 
   # A read, never a preparation: a prompt must not rotate the credential the

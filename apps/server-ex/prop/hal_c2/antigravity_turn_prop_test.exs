@@ -2,12 +2,16 @@ defmodule HalC2.AntigravityTurnPropTest do
   @moduledoc """
   A state machine over one long Antigravity turn (`HalC2.Acp.ThreadRuntime`,
   `HalC2.Acp.Antigravity.Reads`): Antigravity announces reads of a few files, asks HAL-C2
-  for one of them (one of the files is missing, so it is refused), and reports reads
-  completed or failed, in any order and as often as it likes.
+  for one of them (one of the files is missing, so it is refused), reports reads
+  completed or failed, in any order and as often as it likes, and asks the user to approve
+  commands, which the user declines sooner or later. Now and then the turn has said nothing
+  for as long as it may (`HalC2.Acp.Antigravity.Silence`), or for less.
 
   The promise: a read HAL-C2 served is completed and stays so whatever is reported of it
   later, a served file completes exactly one read of it (the oldest still open, else the
-  oldest reported failed), and every other read is as Antigravity last reported it.
+  oldest reported failed), and every other read is as Antigravity last reported it. The
+  turn fails for its silence exactly when it said nothing for the whole limit while no
+  read ran and no approval waited, and its process is then gone.
 
   The turn runs on the scripted fake in `test/support/fake_acp_scripted.py`, which holds
   it; the test hands the runtime what Antigravity's connection would.
@@ -30,9 +34,9 @@ defmodule HalC2.AntigravityTurnPropTest do
   @files ~w(a.ts b.ts)
   @missing "missing.ts"
 
-  property "a read HAL-C2 served stays completed, and the others are as Antigravity reports",
-    numtests: HalC2.Prop.numtests(12),
-    max_size: 25 do
+  property "a served read stays completed, and only a silent turn that waits for nothing fails",
+    numtests: HalC2.Prop.numtests(25),
+    max_size: 30 do
     forall cmds <- commands(__MODULE__) do
       trap_exit do
         HalC2.Prop.explain(
@@ -54,15 +58,23 @@ defmodule HalC2.AntigravityTurnPropTest do
 
   # --- model -------------------------------------------------------------------
 
-  # reads: `{n, file, status, served?}` in the order they were announced.
-  def initial_state, do: %{reads: []}
+  # reads: `{n, file, status, served?}` in the order they were announced. asks: the
+  # approvals waiting for the user, `next` the number of the next one. stalled: the turn
+  # failed for its silence, which ends the case.
+  def initial_state, do: %{reads: [], asks: [], next: 1, stalled: false}
+
+  def command(%{stalled: true}), do: {:call, __MODULE__, :status, []}
 
   def command(state) do
     frequency(
       [
         {4, {:call, __MODULE__, :read, [length(state.reads) + 1, file()]}},
-        {4, {:call, __MODULE__, :ask, [file()]}}
+        {4, {:call, __MODULE__, :ask, [file()]}},
+        {5, {:call, __MODULE__, :approve, [state.next]}},
+        # Mostly while the turn waits: a silent one that does not ends the case.
+        {if(waits?(state), do: 5, else: 1), {:call, __MODULE__, :quiet, [boolean()]}}
       ] ++
+        for(n <- state.asks, do: {3, {:call, __MODULE__, :decline, [n]}}) ++
         if(state.reads != [],
           do: [
             {5,
@@ -74,12 +86,32 @@ defmodule HalC2.AntigravityTurnPropTest do
     )
   end
 
+  defp waits?(state),
+    do: state.asks != [] or Enum.any?(state.reads, &(elem(&1, 2) == "running"))
+
   defp file, do: oneof(@files ++ [@missing])
   defp numbers(state), do: Enum.map(state.reads, &elem(&1, 0))
 
+  def precondition(%{stalled: stalled}, {:call, _, :status, []}), do: stalled
+  def precondition(%{stalled: true}, _call), do: false
+  def precondition(state, {:call, _, :approve, [n]}), do: n == state.next
+  def precondition(state, {:call, _, :decline, [n]}), do: n in state.asks
+  def precondition(_state, {:call, _, :quiet, _}), do: true
   def precondition(state, {:call, _, :read, [n, _]}), do: n == length(state.reads) + 1
   def precondition(state, {:call, _, :report, [n, _]}), do: n in numbers(state)
   def precondition(_state, {:call, _, :ask, _}), do: true
+
+  def next_state(state, _result, {:call, _, :status, []}), do: state
+
+  def next_state(state, _result, {:call, _, :approve, [n]}),
+    do: %{state | asks: state.asks ++ [n], next: n + 1}
+
+  def next_state(state, _result, {:call, _, :decline, [n]}),
+    do: %{state | asks: List.delete(state.asks, n)}
+
+  def next_state(state, _result, {:call, _, :quiet, [whole_limit?]}) do
+    %{state | stalled: whole_limit? and not waits?(state)}
+  end
 
   def next_state(state, _result, {:call, _, :read, [n, file]}),
     do: %{state | reads: state.reads ++ [{n, file, "running", false}]}
@@ -112,10 +144,13 @@ defmodule HalC2.AntigravityTurnPropTest do
     end
   end
 
-  def postcondition(state, call, seen),
-    do:
-      seen ==
-        Enum.map(next_state(state, nil, call).reads, fn {n, _, status, _} -> {n, status} end)
+  def postcondition(state, call, {run, reads}) do
+    case next_state(state, nil, call) do
+      # What a turn that ends does to its open items is not this model's.
+      %{stalled: true} -> run == "failed"
+      state -> run != "failed" and reads == Enum.map(state.reads, &{elem(&1, 0), elem(&1, 2)})
+    end
+  end
 
   # --- commands ------------------------------------------------------------------
 
@@ -140,6 +175,47 @@ defmodule HalC2.AntigravityTurnPropTest do
 
   def ask(file), do: agent({:request, "ask", "fs/read_text_file", %{"path" => file}})
 
+  def approve(n) do
+    {_, state} = runtime()
+
+    agent(
+      {:request, "approve-#{n}", "session/request_permission",
+       %{
+         "sessionId" => state.session_id,
+         "toolCall" => %{"toolCallId" => "cmd-#{n}", "title" => "npm test", "kind" => "execute"},
+         "options" => [
+           %{"optionId" => "allow", "name" => "Allow", "kind" => "allow_once"},
+           %{"optionId" => "reject", "name" => "Reject", "kind" => "reject_once"}
+         ]
+       }}
+    )
+  end
+
+  def decline(n) do
+    {pid, state} = runtime()
+    {id, _} = Enum.find(state.requests, fn {_, held} -> inspect(held) =~ ~s("approve-#{n}") end)
+    :ok = HalC2.Acp.ThreadRuntime.respond(@tid, id, %{"decision" => "decline"})
+    seen(:sys.get_state(pid))
+  end
+
+  # The count runs out: the turn has been silent for the whole limit, or for half of it.
+  def quiet(whole_limit?) do
+    {pid, %{turn: %{ids: %{run: run}}}} = runtime()
+    limit = HalC2.Acp.Antigravity.silence_timeout()
+    ago = if whole_limit?, do: limit, else: div(limit, 2)
+    at = System.monotonic_time(:millisecond) - ago
+    :sys.replace_state(pid, &put_in(&1.turn.heard_at, at))
+    send(pid, {:antigravity_silence, run})
+    seen(:sys.get_state(pid))
+  end
+
+  # A turn that stalled left no process.
+  def status do
+    {_, state} = runtime()
+    nil = state.conn
+    seen(state)
+  end
+
   # --- the real side ---------------------------------------------------------------
 
   defp update(update) do
@@ -156,12 +232,17 @@ defmodule HalC2.AntigravityTurnPropTest do
     seen(:sys.get_state(pid))
   end
 
-  # Each read's status in the thread, by number.
+  # The run's status, and each read's in the thread, by number.
   defp seen(state) do
-    items = HalC2.Streams.Server.state(HalC2.Streams.ensure(@tid)) |> StreamState.get("turn-item")
+    thread = HalC2.Streams.Server.state(HalC2.Streams.ensure(@tid))
+    items = StreamState.get(thread, "turn-item")
+    [run] = StreamState.list(thread, "run")
 
-    for({"read-" <> n, %{id: id}} <- state.items, do: {String.to_integer(n), items[id]["status"]})
-    |> Enum.sort()
+    reads =
+      for {"read-" <> n, %{id: id}} <- state.items,
+          do: {String.to_integer(n), items[id]["status"]}
+
+    {run["status"], Enum.sort(reads)}
   end
 
   defp work, do: Path.join(Application.fetch_env!(:hal_c2, :home), "work")
@@ -263,7 +344,7 @@ defmodule HalC2.AntigravityTurnPropTest do
         "projectId" => "project-1",
         "title" => "Antigravity turn",
         "modelSelection" => @model,
-        "runtimeMode" => "full-access",
+        "runtimeMode" => "approval-required",
         "interactionMode" => "default",
         "worktreePath" => work
       })

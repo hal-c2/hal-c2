@@ -1803,7 +1803,9 @@ defmodule HalC2.Steps.Providers.Grok do
   end
 
   step "the command is shown as stopped", context do
-    await_command(context, "cancelled")
+    if context[:antigravity_command],
+      do: HalC2.Steps.Providers.AntigravityRest.await_command(context, "interrupted"),
+      else: await_command(context, "cancelled")
   end
 
   step "Grok tries to kill it and the kill fails", context do

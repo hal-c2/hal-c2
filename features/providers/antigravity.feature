@@ -507,7 +507,6 @@ Feature: Antigravity
     And the thread's Antigravity agent is stopped and the instance shows as signed out
 
   # Upstream #24939: each prompt tried to open a session five times while Antigravity wanted a browser sign-in.
-  @backlog
   Scenario: A signed-out Antigravity is not started again and again for one message
     Given the saved Google login of the Antigravity instance expired
     When the user sends a message in an Antigravity thread
@@ -523,14 +522,14 @@ Feature: Antigravity
     When Google reports that a subscription is required
     Then the thread shows Google's message and any retry time
 
-  # Antigravity says so as the turn's whole reply, not as an error.
+  # Antigravity ends the turn as any other; what it recorded of the session says why.
   Scenario: A spent Antigravity quota stops the thread on a usage limit
     When Antigravity answers that the quota resets in 4 hours, 26 minutes
     Then the thread is limited until 4 hours and 26 minutes after the answer
 
   # Upstream #29594: a plain rate limit (not a spent quota) was marked a usage limit but lost its
   # reset time, so the thread could not be snoozed and resumed when it cleared.
-  @backlog @priority-low
+  @priority-low
   Scenario: A rate-limited Antigravity turn keeps the reset time Google gives
     When Google ends an Antigravity turn on a rate limit that names a retry delay of 90 seconds
     Then the thread is limited until 90 seconds after the answer
@@ -703,7 +702,6 @@ Feature: Antigravity
 
   # Antigravity keeps a command it started running after its turn ended. Cancelling the turn
   # does not reach it, so with no turn running the stop ends the session instead.
-  @backlog
   Scenario: Stop ends a command Antigravity left running after its turn ended
     Given Antigravity's turn ended while a command it started is still running in the background
     When the user stops that command
@@ -711,7 +709,6 @@ Feature: Antigravity
     And the command is no longer shown as running in the background
     And the Antigravity process is closed
 
-  @backlog
   Scenario: Stop during an Antigravity turn still cancels only that turn
     Given an Antigravity turn is running with a command it started in the background
     When the user stops the turn
@@ -719,15 +716,9 @@ Feature: Antigravity
     And the background command keeps running
 
   # AntigravityAdapterV2.ts: what the Antigravity flavour changes in the shared ACP adapter.
-  # Passes today; the backlog scenario below replaces it once the MC follows upstream #22217.
-  Scenario: Sending /compact alone to Antigravity compacts its conversation
-    Given an Antigravity thread with earlier turns
-    When the user sends "/compact" with no attachments and the turn completes
-    Then the work log shows "Context compacted" once
-
   # Upstream #22217: Antigravity's ACP runtime answers "/compact" as an ordinary prompt and its
   # context grows, so a compaction recorded after that reply was false. Compaction is unsupported.
-  @backlog @priority-low
+  @priority-low
   Scenario: Sending /compact alone to Antigravity says compaction is not supported
     Given an Antigravity thread with earlier turns
     When the user sends "/compact" with no attachments
@@ -1073,7 +1064,6 @@ Feature: Antigravity
 
   # Upstream #28629: the runtime ended quota and provider errors as ordinary replies; the turn
   # now fails on what Antigravity recorded, never on the reply's wording.
-  @backlog
   Scenario Outline: An Antigravity turn that ended on <error> fails
     When Antigravity ends a turn normally after recording <error>
     Then the turn fails with that error
@@ -1084,7 +1074,6 @@ Feature: Antigravity
       | an invalid request        |
 
   # Upstream #30377: a runtime that went silent mid-prompt kept the thread working forever.
-  @backlog
   Scenario: An Antigravity turn that stays silent for 15 minutes fails
     Given an Antigravity turn has sent nothing and waits on no question, tool or subagent
     When 15 minutes pass
@@ -1092,7 +1081,6 @@ Feature: Antigravity
     And the next message starts a fresh runtime
 
   # Upstream #30377: only the turn's own output and answered requests count as activity.
-  @backlog
   Scenario Outline: An Antigravity turn is not timed out while <waiting>
     Given an Antigravity turn is <waiting>
     When 15 minutes pass without output

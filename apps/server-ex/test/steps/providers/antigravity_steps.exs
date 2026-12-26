@@ -2171,15 +2171,14 @@ defmodule HalC2.Steps.Providers.Antigravity do
   end
 
   step "Antigravity answers that the quota resets in 4 hours, 26 minutes", context do
-    quota_reply(
+    recorded_turn(
       context,
-      "Usage Limit Reached\n\nYou have reached your current quota for this period. " <>
-        "Your limit will reset in 4 hours, 26 minutes."
+      "request failed (code 429): Individual quota reached. Resets in 4h26m0s."
     )
   end
 
   step "Antigravity's answer talks about a usage limit among other text", context do
-    quota_reply(
+    reply_turn(
       context,
       "The error page says Usage Limit Reached. You have reached your current quota " <>
         "for this period, so the client should back off."
@@ -2187,16 +2186,7 @@ defmodule HalC2.Steps.Providers.Antigravity do
   end
 
   step "the thread is limited until 4 hours and 26 minutes after the answer", context do
-    state = FakeAcp.await_run(context, "failed")
-    assert last_error(state) =~ "You have reached your current quota for this period."
-
-    row =
-      World.await_row(World.thread_id(context, "Work"), &(&1["lastErrorClass"] == "usage_limit"))
-
-    {:ok, reset, _} = DateTime.from_iso8601(row["usageLimitResetAt"])
-    expected = context.sent_at + (4 * 60 + 26) * 60_000
-    assert_in_delta DateTime.to_unix(reset, :millisecond), expected, 60_000
-    context
+    limited_for(context, "Individual quota reached.", (4 * 60 + 26) * 60_000)
   end
 
   step "the turn completes", context do
@@ -2585,7 +2575,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
 
   # --- stopping ---------------------------------------------------------------------
 
-  defp hang_turn(context) do
+  @doc false
+  def hang_turn(context) do
     context
     |> script_turn(%{"match" => "long task", "steps" => [%{"hang" => true}]})
     |> run_turn("long task")
@@ -2609,12 +2600,14 @@ defmodule HalC2.Steps.Providers.Antigravity do
     wait_for(fun, attempts - 1)
   end
 
-  defp await_prompt(context) do
+  @doc false
+  def await_prompt(context) do
     assert [_ | _] = wait_for(fn -> FakeAcp.received(context, "session/prompt") end)
     context
   end
 
-  defp prompts(context) do
+  @doc false
+  def prompts(context) do
     for %{"params" => params} <- FakeAcp.received(context, "session/prompt"), do: params
   end
 
@@ -2685,25 +2678,6 @@ defmodule HalC2.Steps.Providers.Antigravity do
   step "an Antigravity thread with earlier turns", context do
     context = run_turn(context, "hello")
     FakeAcp.await_run(context, "completed")
-    context
-  end
-
-  step ~r{^the user sends "/compact" with no attachments and the turn completes$}, context do
-    context = FakeAcp.send_message(context, "/compact")
-    FakeAcp.await_runs(context, 2)
-    context
-  end
-
-  step "the work log shows \"Context compacted\" once", context do
-    state = FakeAcp.await_run(context, "completed")
-
-    compacted =
-      Enum.filter(
-        turn_items(state),
-        &(&1["type"] == "compaction" and &1["title"] == "Context compacted")
-      )
-
-    assert length(compacted) == 1, inspect(turn_items(state))
     context
   end
 
@@ -3351,6 +3325,9 @@ defmodule HalC2.Steps.Providers.Antigravity do
       context
     else
       case ending do
+        "is still running" when is_map_key(context, :antigravity_waited) ->
+          HalC2.Steps.Providers.AntigravityRest.still_running(context)
+
         # Any agent's turn, held open by its scenario without a batch.
         "is still running" when not is_map_key(context, :batch_pending) ->
           assert List.last(World.runs(context, context.thread))["status"] == "running"
@@ -4040,16 +4017,33 @@ defmodule HalC2.Steps.Providers.Antigravity do
     context
   end
 
-  defp quota_reply(context, text) do
-    turn = %{"match" => "keep going", "steps" => [%{"text" => text}]}
-    FakeAcp.configure(context, &Map.update!(&1, "turns", fn turns -> [turn | turns] end))
-    sent_at = System.system_time(:millisecond)
+  # A turn Antigravity ends as any other after recording `error` as its last step.
+  @doc false
+  def recorded_turn(context, error) do
+    steps = [[14, "keep going"], [17, "Agent execution terminated due to error.\u0012" <> error]]
+    ended_turn(context, [%{"recordSteps" => steps}, %{"text" => "I could not go on."}])
+  end
 
-    context
-    |> signed_in()
-    |> FakeAcp.thread("Work")
-    |> FakeAcp.send_message("keep going")
-    |> Map.put(:sent_at, sent_at)
+  defp reply_turn(context, text), do: ended_turn(context, [%{"text" => text}])
+
+  defp ended_turn(context, steps) do
+    context = script_turn(context, %{"match" => "keep going", "steps" => steps})
+    sent_at = System.system_time(:millisecond)
+    context |> run_turn("keep going") |> Map.put(:sent_at, sent_at)
+  end
+
+  # The thread stopped on a usage limit saying `message`, for `ms` after the answer.
+  @doc false
+  def limited_for(context, message, ms) do
+    assert last_error(FakeAcp.await_run(context, "failed")) =~ message
+
+    row =
+      World.await_row(World.thread_id(context, "Work"), &(&1["lastErrorClass"] == "usage_limit"))
+
+    {:ok, reset, _} = DateTime.from_iso8601(row["usageLimitResetAt"])
+    after_answer = DateTime.to_unix(reset, :millisecond) - ms
+    assert after_answer in context.sent_at..System.system_time(:millisecond)
+    Map.put(context, :limited_row, row)
   end
 
   @doc false
