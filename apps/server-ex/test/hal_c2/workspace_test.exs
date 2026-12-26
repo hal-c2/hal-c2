@@ -153,6 +153,40 @@ defmodule HalC2.WorkspaceTest do
              Workspace.list_entries(%{"cwd" => root, "directoryPath" => "src/deep"})
   end
 
+  # Git answers for no path inside a submodule from the repository around it.
+  test "the rules of a submodule say which of its entries are ignored", %{root: root} do
+    ignored = fn directory ->
+      {:ok, %{"entries" => entries}} =
+        Workspace.list_entries(%{"cwd" => root, "directoryPath" => directory})
+
+      for %{"ignored" => true, "path" => path} <- entries, do: path
+    end
+
+    submodule(root, "vendor/ui", "dist/\n")
+    submodule(Path.join(root, "vendor/ui"), "icons", "png/\n")
+
+    for path <- ~w(vendor/ui/dist/out.js vendor/ui/ignored.log vendor/ui/icons/png/a.png
+                   vendor/ui/icons/dist/b.svg) do
+      File.mkdir_p!(Path.dirname(Path.join(root, path)))
+      File.write!(Path.join(root, path), "x")
+    end
+
+    assert ignored.("vendor") == []
+    assert ignored.("vendor/ui") == ["vendor/ui/dist"]
+    assert ignored.("vendor/ui/dist") == ["vendor/ui/dist/out.js"]
+    assert ignored.("vendor/ui/icons") == ["vendor/ui/icons/png"]
+
+    # A plain clone is no submodule: git answers for it from around it, also inside a
+    # submodule, by the rules there and the clone's own.
+    for {clone, inside} <- [{"tool", "ignored.log"}, {"vendor/ui/tool", "dist"}] do
+      File.mkdir_p!(Path.join([root, clone, inside]))
+      repository(Path.join(root, clone), "own\n")
+      for name <- ~w(own kept), do: File.write!(Path.join([root, clone, name]), "x")
+      File.write!(Path.join([root, clone, inside, "file"]), "x")
+      assert Enum.sort(ignored.(clone)) == ["#{clone}/#{inside}", "#{clone}/own"]
+    end
+  end
+
   test "a checkout's ignored files are listed, without ignored folders, links and tracked files",
        %{root: root, tmp_dir: dir} do
     File.write!(Path.join(root, ".gitignore"), "*.log\n.env*\nnode_modules/\nzz/only*\n")
@@ -987,5 +1021,24 @@ defmodule HalC2.WorkspaceTest do
       on_exit(fn -> Application.delete_env(:hal_c2, :os_type) end)
       assert HalC2.Workspace.home_path("~\\a\\b.png") == Path.join(home, "a/b.png")
     end
+  end
+
+  # A repository with one commit at `path`, ignoring `rules`.
+  defp repository(path, rules) do
+    File.mkdir_p!(path)
+    File.write!(Path.join(path, ".gitignore"), rules)
+
+    for args <- [
+          ~w(init -q -b main),
+          ~w(add .gitignore),
+          ~w(-c user.name=Test -c user.email=test@example.com commit -q -m init)
+        ],
+        do: {_, 0} = System.cmd("git", args, cd: path)
+  end
+
+  # One at `path` of the repository `root`, whose index has it as a submodule.
+  defp submodule(root, path, rules) do
+    repository(Path.join(root, path), rules)
+    {_, 0} = System.cmd("git", ["add", path], cd: root, stderr_to_stdout: true)
   end
 end
