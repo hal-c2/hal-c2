@@ -1524,13 +1524,11 @@ Feature: ACP registry agents
       | for this turn    | in the next turn   | asked again     |
       | for this session | in the next turn   | not asked again |
 
-  @backlog
   Scenario: An agent can run at most 16 client terminals at once
     Given "acme" has 16 commands running in terminals it asked the client for
     When "acme" asks for another terminal
     Then it is refused with "ACP terminal/create exceeded the limit of 16 concurrent terminals."
 
-  @backlog
   Scenario: Output of a client terminal is capped per terminal
     Given "acme" runs a command in a terminal it asked the client for
     When the command prints more than the terminal's limit of 4 MB, or of what the agent asked for up to 8 MB
@@ -1538,7 +1536,6 @@ Feature: ACP registry agents
 
   # Upstream #32391: error output arriving between the bytes of one character of normal output
   # turned both into replacement characters.
-  @backlog
   Scenario: A client terminal's output keeps its characters when its two streams interleave
     Given "acme" runs a command in a terminal it asked the client for
     When the command writes the first byte of "€", then "X" as error output, then the rest of "€"
@@ -1550,14 +1547,12 @@ Feature: ACP registry agents
 
   # Upstream #24596: an explicit kill waited forever on a command that ignored the stop; the
   # force-kill deadline is five seconds unless the MC is configured otherwise.
-  @backlog
   Scenario: A client terminal that ignores a stop is killed
     Given "acme" runs a command in a terminal it asked the client for
     When "acme" asks to kill it and the command has not exited after five seconds
     Then the command is force-killed
     And the agent's wait for the command's exit returns
 
-  @backlog
   Scenario: Client terminals end with the agent's session
     Given "acme" left commands running in terminals it asked the client for
     When the session ends
@@ -2134,13 +2129,11 @@ Feature: ACP registry agents
     And a model only the second option offers is refused before reaching "acme"
 
   # AcpClientTerminals.ts
-  @backlog
   Scenario: An agent that never releases its client terminals is stopped at 64 of them
     Given "acme" holds 64 terminals it asked the client for and has released none, most of them already finished
     When "acme" asks for another terminal
     Then it is refused with "ACP terminal/create exceeded the limit of 64 unreleased terminals."
 
-  @backlog
   Scenario: A client terminal the agent released is gone for the agent but its output stays in the thread
     Given "acme" ran a command in a terminal it asked the client for and showed that terminal in a tool call
     When "acme" releases the terminal
@@ -2148,31 +2141,26 @@ Feature: ACP registry agents
     And asking for that terminal again is refused as an unknown terminal
     And the tool call in the thread still shows the command's output
 
-  @backlog
   Scenario: Output of released client terminals is kept for the 32 newest only
     Given "acme" has released more than 32 client terminals, or their kept output exceeds 16 MiB
     When another terminal is released
     Then the output of the oldest released terminals is forgotten first
 
-  @backlog
   Scenario: A client terminal of one session cannot be reached from another
     Given "acme" created a client terminal in one session
     When a request names that terminal from a different session
     Then it is refused as an unknown terminal
 
-  @backlog
   Scenario: A command the client cannot start for an agent is answered with its name
     When "acme" asks the client to run "no-such-tool" in a terminal and it cannot be started
     Then "acme" is answered "Could not start terminal command 'no-such-tool'."
     And no terminal is counted for it
 
-  @backlog
   Scenario: A client terminal ended by a signal reports the signal instead of an exit code
     Given "acme" runs a command in a terminal it asked the client for
     When the command is ended by the signal "SIGTERM"
     Then waiting for the terminal answers with no exit code and the signal "SIGTERM"
 
-  @backlog
   Scenario: A terminal shown in a tool call that the client does not know is shown by its name
     When "acme" shows the terminal "t-9" in a tool call and the client has no such terminal
     Then the tool call shows "[terminal t-9]" in place of output
@@ -2886,8 +2874,7 @@ Feature: ACP registry agents
     And HAL-C2 tool rows show their normal HAL-C2 labels while unrelated MCP servers keep their own names
   # Upstream #34526: approving non-execute ACP permission kinds such as switch_mode or other still
   # granted terminal/create permission.
-  # The MC advertises no client terminal and refuses every terminal/create, so no
-  # approval of any kind grants one.
+  # HalC2.Acp.ClientPolicy: only an approved command does, for the turn or the session.
   @priority-high
   Scenario: Only an approved execute permission grants terminal creation to an ACP agent
     Given an ACP agent has not been granted execute permission in the current turn
@@ -2915,8 +2902,7 @@ Feature: ACP registry agents
 
   # Upstream #34825: ACP terminal/wait_for_exit hung forever when the command exited but a
   # background child kept stdout or stderr open.
-  # Waits on the MC offering ACP terminals (hal-c2#3316).
-  @backlog @priority-high
+  @priority-high
   Scenario: An ACP terminal wait returns when the command exits even if a background child holds its pipes
     Given an ACP agent runs a command that spawns a background child holding stdout open
     When the main command exits
@@ -2985,7 +2971,7 @@ Feature: ACP registry agents
     Then the request is refused as unsupported without starting a failing turn
 
   # Upstream #35844: linked terminal output no longer reopens a completed tool call.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Late terminal output leaves a completed ACP call complete
     Given the agent marked a tool call complete
     When its linked terminal prints more output

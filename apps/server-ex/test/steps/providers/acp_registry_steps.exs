@@ -1785,7 +1785,8 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
   end
 
   step "{string} asks the client to read a file or run a terminal", %{args: [_]} = context do
-    ctx = context |> acme() |> run_on_acme("read file")
+    # A file outside the workspace, and a command nobody approved.
+    ctx = context |> acme() |> run_on_acme("read file", mode: "approval-required")
     Acp.await_runs(thread(ctx), 1)
     ctx
   end
@@ -2303,7 +2304,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
   step "the request is refused rather than left waiting", context do
     text = Acp.assistant_text(thread(context))
     assert text =~ "fs: -32002"
-    assert text =~ "terminal: -32601"
+    assert text =~ "terminal: -32603"
     context
   end
 
@@ -6139,6 +6140,11 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     Map.update(ctx, :permits, [JSON.decode!(report)], &(&1 ++ [JSON.decode!(report)]))
   end
 
+  defp assert_terminal_refused(report) do
+    assert %{"code" => -32603, "message" => message} = report["then_answer"]
+    assert message =~ "requires approval for terminal/create"
+  end
+
   step "an ACP agent has not been granted execute permission in the current turn", context do
     context |> acme() |> Map.put(:mode, "approval-required")
   end
@@ -6172,12 +6178,12 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
       # The approval itself went through...
       assert %{"outcome" => %{"outcome" => "selected"}} = report["answer"]
       # ...and granted no terminal.
-      assert %{"code" => -32601, "message" => "terminal/create is not supported"} =
-               report["then_answer"]
+      assert_terminal_refused(report)
     end
 
+    # The agent is offered terminals, so it is the approval that gave it none.
     [%{"params" => init} | _] = Acp.requests(context, "acme", "initialize")
-    assert init["clientCapabilities"]["terminal"] == false
+    assert init["clientCapabilities"]["terminal"] == true
     context
   end
 
@@ -6215,13 +6221,27 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     ctx
   end
 
+  # The approval is a command's in name only: the call has no kind.
+  step "the user approved a tool {string} did not describe", %{args: [_]} = context do
+    spec = %{
+      "toolCall" => %{"title" => "Do something"},
+      "options" => [%{"optionId" => "allow", "name" => "Allow", "kind" => "allow_once"}],
+      "then" => "terminal/create"
+    }
+
+    ctx = context |> acme() |> Map.put(:mode, "approval-required") |> permit(spec, "accept")
+    assert [%{"answer" => %{"outcome" => %{"optionId" => "allow"}}}] = ctx.permits
+    ctx
+  end
+
   step "{string} asks the client to run a command in a terminal", %{args: [_]} = context do
     assert [%{"then_answer" => _}] = context.permits
     context
   end
 
   step "the command is not covered by that approval", context do
-    assert [%{"then_answer" => %{"code" => -32601}}] = context.permits
+    [report] = context.permits
+    assert_terminal_refused(report)
     context
   end
 
