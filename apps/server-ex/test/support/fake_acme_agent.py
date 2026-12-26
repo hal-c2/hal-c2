@@ -159,6 +159,19 @@ def providers():
 def save_providers(value):
     json.dump(value, open(PROVIDERS_FILE, "w"))
 
+# "keepHistory": DIR/NAME.history.json holds every new session until it is deleted, and
+# session/list lists them.
+HISTORY_FILE = os.path.join(DIR, NAME + ".history.json")
+
+def history():
+    try:
+        return json.load(open(HISTORY_FILE))
+    except FileNotFoundError:
+        return []
+
+def save_history(value):
+    json.dump(value, open(HISTORY_FILE, "w"))
+
 sessions = 0
 # With `loseSessions`, a launch that finds DIR/NAME.lost (which it removes) has lost
 # every session an earlier launch made, and no later launch finds them either.
@@ -277,8 +290,16 @@ def prompt(pid, sid, text):
                      "kind": "execute", "status": "completed", "rawInput": {"command": "npm run dev"}})
         shell = (pid, sid, False)
         return
+    # "wait", with a call for fake_hal_c2_call.py: makes it over this connection, as an agent
+    # that carries MCP over ACP does (control's "mcpOverAcp").
     if "wait" in text:
         held = (pid, sid)
+        if CONTROL.get("mcpOverAcp") and "HAL-C2 waits for" in text:
+            sys.dont_write_bytecode = True  # its own module leaves no __pycache__ in the tree
+            import fake_hal_c2_call
+            call, path = fake_hal_c2_call.asked(text)
+            asked["mcp-connect"] = ("connected", call, path)
+            send({"id": "mcp-connect", "method": "mcp/connect", "params": {"serverId": "hal-c2"}})
         return
     if "approve" in text or "edit file" in text:
         edit = "edit file" in text
@@ -439,6 +460,8 @@ def initialize_result():
         caps["providers"] = {}
     if CONTROL.get("logout", True):
         caps["auth"] = {"logout": {}}
+    if CONTROL.get("mcpOverAcp"):
+        caps["mcpCapabilities"] = {"acp": True}
     return {"protocolVersion": CONTROL.get("protocolVersion", 1), "agentInfo": {"name": NAME, "version": CONTROL.get("version", "1.2.3")},
             "authMethods": CONTROL.get("methods", []), "agentCapabilities": caps}
 
@@ -481,6 +504,30 @@ for line in sys.stdin:
                 send({"id": authenticating, "result": {}})
             else:
                 send({"id": authenticating, "error": {"code": -32000, "message": "declined"}})
+        elif kind == "connected":
+            connection = msg["result"]["connectionId"]
+            asked["mcp-call"] = ("called", pid, sid)
+            send({"id": "mcp-call", "method": "mcp/message", "params": {
+                "connectionId": connection, "method": "tools/call", "params": pid}})
+        elif kind == "called":
+            import fake_hal_c2_call
+            fake_hal_c2_call.heard(sid, {"failed": msg["error"]} if "error" in msg else {"answer": msg["result"]})
+            # control's "mcpGoesOn": it goes on with the connection, closes it, tries it once
+            # more, and ends its turn.
+            if CONTROL.get("mcpGoesOn"):
+                asked["mcp-on"] = ("went on", None, None)
+                send({"id": "mcp-on", "method": "mcp/message", "params": {
+                    "connectionId": connection, "method": "tools/list"}})
+        elif kind == "went on":
+            asked["mcp-off"] = ("closed", None, None)
+            send({"id": "mcp-off", "method": "mcp/disconnect", "params": {"connectionId": connection}})
+        elif kind == "closed":
+            asked["mcp-gone"] = ("gone", None, None)
+            send({"id": "mcp-gone", "method": "mcp/message", "params": {
+                "connectionId": connection, "method": "tools/list"}})
+        elif kind == "gone":
+            finish(*held, "done")
+            held = None
         elif kind == "permission":
             allowed = msg["result"]["outcome"].get("optionId") == "allow"
             finish(pid, sid, "allowed" if allowed else "denied")
@@ -563,7 +610,13 @@ for line in sys.stdin:
                                "availableModes": [mode_entry(m) for m in legacy_modes]}
         if method == "session/new":
             result["sessionId"] = sid
+            if CONTROL.get("keepHistory"):
+                save_history(history() + [{"sessionId": sid, "cwd": os.getcwd(), "title": sid}])
         send({"id": mid, "result": result})
+        # "announceCommands": a new session's commands follow it, that many seconds later.
+        if method == "session/new" and CONTROL.get("announceCommands") is not None:
+            time.sleep(CONTROL["announceCommands"])
+            update(sid, {"sessionUpdate": "available_commands_update", "availableCommands": CONTROL.get("commands", [])})
     elif method == "session/set_mode" and legacy_modes:
         legacy_mode = params["modeId"]
         send({"id": mid, "result": {}})
@@ -614,13 +667,15 @@ for line in sys.stdin:
             held = None
     elif method == "session/list":
         # `sessions`, `pageSize` at a time; the cursor is where the next page starts.
-        listed = CONTROL.get("sessions", [])
+        listed = CONTROL.get("sessions", []) + history()
         start = int(params.get("cursor") or 0)
         size = CONTROL.get("pageSize", len(listed) or 1)
         more = start + size < len(listed)
         send({"id": mid, "result": {"nextCursor": str(start + size) if more else None,
                                     "sessions": listed[start:start + size]}})
     elif method == "session/delete":
+        if CONTROL.get("keepHistory"):
+            save_history([s for s in history() if s["sessionId"] != params.get("sessionId")])
         send({"id": mid, "result": {}})
     elif method == "providers/list":
         send({"id": mid, "result": {"providers": providers()}})

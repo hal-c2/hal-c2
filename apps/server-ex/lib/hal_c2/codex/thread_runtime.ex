@@ -711,6 +711,15 @@ defmodule HalC2.Codex.ThreadRuntime do
       ),
       do: {:reply, {:error, "no running turn"}, end_turn(state, "failed", nil)}
 
+  # Between a run's provider turns (a goal goes on in turns of Codex's own) no turn can
+  # take it either: Codex would only refuse one that names none.
+  def handle_call(
+        {:steer, run_id, _message},
+        _from,
+        %{turn: %{ids: %{run: run_id}, native_turn_id: nil}} = state
+      ),
+      do: {:reply, {:error, "no running turn"}, state}
+
   # Codex refuses the steer if its turn has moved on, so a late steer fails cleanly.
   # One it accepts waits until the turn's next step records it as a `userMessage`; a
   # stop or a failure before that drops it (`announce_unread/2`), and an overloaded end
@@ -2620,7 +2629,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       # A long thread's turns would pass Codex's transport limit; only the id is read.
       |> Map.put("excludeTurns", true)
       |> then(&if(last, do: Map.put(&1, "lastTurnId", last), else: &1))
-      |> then(&if(fork[:path], do: Map.put(&1, "path", fork[:path]), else: &1))
+      |> then(&if(copy?(fork[:path]), do: Map.put(&1, "path", fork.path), else: &1))
 
     case fork_call(state, params, source) do
       {:ok, %{"thread" => %{"id" => id}}} -> trim_fork(state, fork, source, id)
@@ -2864,6 +2873,10 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   defp trim_fork(state, _fork, _source, id), do: {:ok, %{state | native_thread_id: id}}
+
+  # Whether a carried session's copy is still where it was placed. Codex may have
+  # compressed or archived it since, and finds it by the thread's id, as it does its own.
+  defp copy?(path), do: is_binary(path) and File.regular?(path)
 
   # The wordings with which Codex says a thread is gone (`CodexSessionRuntime.ts`
   # `isRecoverableThreadResumeError`).

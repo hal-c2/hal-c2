@@ -10,7 +10,7 @@ import { diagnosticsSection } from "./diagnostics.ts";
 import { environmentsSection } from "./environments.ts";
 import { flowsSection } from "./flows.ts";
 import type { MermaidDiagrams } from "../mermaidDiagrams.ts";
-import { projectSearchSection } from "./projectSearch.ts";
+import { projectSearchSection, type SearchWorkspace } from "./projectSearch.ts";
 import { plannerSection } from "./planner.ts";
 import { reviewsSection } from "./reviews.ts";
 import { mcpConnectorsSection } from "./mcpConnectors.ts";
@@ -50,8 +50,8 @@ export function registerSettingsSections(
     readonly removeProject: (projectId: string) => void;
     readonly plugins: PluginsPageHost;
     /** The workspace a content search covers, and opening one of its files at a line. */
-    readonly searchWorkspace: () => { readonly cwd: string; readonly label: string } | null;
-    readonly openFile: (cwd: string, path: string, line: number) => boolean;
+    readonly searchWorkspace: () => SearchWorkspace | null;
+    readonly openFile: (workspace: SearchWorkspace, path: string, line: number) => boolean;
     /** The environments the client can switch between; null when it was not given any. */
     readonly environments: Parameters<typeof environmentsSection>[1] | null;
     /** The diagrams the MC drew, shared with replies and pages. */

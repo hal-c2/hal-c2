@@ -45,6 +45,10 @@ defmodule HalC2.Acp.ThreadRuntime do
   @state_version 25
   @registry HalC2.Acp.Registry
 
+  # MCP over the ACP connection (`HalC2.Mcp.OverAcp`).
+  @mcp_requests ~w(mcp/connect _mcp/connect mcp/message _mcp/message
+                   mcp/disconnect _mcp/disconnect)
+
   # Grok's background task notifications.
   @xai_backgrounded ["x.ai/task_backgrounded", "_x.ai/task_backgrounded"]
   @xai_completed ["x.ai/task_completed", "_x.ai/task_completed"]
@@ -304,6 +308,8 @@ defmodule HalC2.Acp.ThreadRuntime do
        # prompt announced, and the MCP-over-ACP bridge when the agent opened one.
        announced: nil,
        mcp_bridge: nil,
+       # The ids of its open connections, which the agent uses on after a restart.
+       mcp_connections: [],
        # Subagents the agent started this turn, or in the background before it (Grok's
        # `task` tool): tool call id -> %{sub: NativeSubagent handle, session: child
        # session id, done: bool, background: bool}.
@@ -383,6 +389,7 @@ defmodule HalC2.Acp.ThreadRuntime do
           snapshot
         )
 
+      answer_cut_off(state.conn, snapshot.channel)
       {:reply, :ok, state |> answer_children() |> resend_stop()}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
@@ -927,39 +934,21 @@ defmodule HalC2.Acp.ThreadRuntime do
   # MCP over the ACP connection (`HalC2.Mcp.OverAcp`): the agent connects to
   # the `hal-c2` server through this client and sends it messages here.
   def handle_info({:json_rpc, conn, {:request, id, method, params}}, state)
-      when method in [
-             "mcp/connect",
-             "_mcp/connect",
-             "mcp/message",
-             "_mcp/message",
-             "mcp/disconnect",
-             "_mcp/disconnect"
-           ] do
+      when method in @mcp_requests do
     params = params || %{}
     {bridge, state} = mcp_bridge(state)
 
     cond do
       bridge == nil ->
-        Connection.respond(
+        respond_mcp(
           conn,
           id,
-          {:error,
-           %{
-             "code" => -32603,
-             "message" => "The hal-c2 MCP server is not available in this session."
-           }}
+          {:error, "The hal-c2 MCP server is not available in this session."}
         )
 
-      String.ends_with?(method, "connect") ->
-        # Local bookkeeping only; answering inline cannot stall the runtime.
-        answer =
-          case HalC2.Mcp.OverAcp.connect(bridge, params["serverId"]) do
-            {:ok, connection_id} -> {:ok, %{"connectionId" => connection_id}}
-            {:error, message} -> {:error, message}
-          end
+        {:noreply, state}
 
-        respond_mcp(conn, id, answer)
-
+      # Before "connect", which it ends with too.
       String.ends_with?(method, "disconnect") ->
         answer_mcp(conn, id, fn ->
           case HalC2.Mcp.OverAcp.disconnect(bridge, params["connectionId"]) do
@@ -967,6 +956,22 @@ defmodule HalC2.Acp.ThreadRuntime do
             {:error, message} -> {:error, message}
           end
         end)
+
+        open = List.delete(mcp_connections(state), params["connectionId"])
+        {:noreply, Map.put(state, :mcp_connections, open)}
+
+      String.ends_with?(method, "connect") ->
+        # Local bookkeeping only; answering inline cannot stall the runtime.
+        case HalC2.Mcp.OverAcp.connect(bridge, params["serverId"]) do
+          {:ok, connection_id} ->
+            state = Map.put(state, :mcp_connections, [connection_id | mcp_connections(state)])
+            respond_mcp(conn, id, {:ok, %{"connectionId" => connection_id}})
+            {:noreply, state}
+
+          {:error, message} ->
+            respond_mcp(conn, id, {:error, message})
+            {:noreply, state}
+        end
 
       true ->
         # A tool call over HTTP, up to the ACP wait: answered off this
@@ -981,9 +986,9 @@ defmodule HalC2.Acp.ThreadRuntime do
             params["params"]
           )
         end)
-    end
 
-    {:noreply, state}
+        {:noreply, state}
+    end
   end
 
   def handle_info({:json_rpc, _conn, {:notification, method, params}}, state)
@@ -1856,7 +1861,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   def terminate(reason, %{turn: turn} = state) when turn != nil do
     Registry.unregister(@registry, state.thread_id)
     Durable.leaving(state, &flush(&1, :timer))
-    close_mcp_bridge(state)
+    # The agent of an MC that stops keeps its connections for the next one; the bridge
+    # goes with this process.
+    unless HalC2.Orchestration.Recovery.stopping?(), do: close_mcp_bridge(state)
 
     unless reason in [:normal, :shutdown] or match?({:shutdown, _}, reason) do
       for {_, %{done: false, sub: sub}} <- state.subagents,
@@ -1873,7 +1880,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   def terminate(_reason, state) do
     Registry.unregister(@registry, state.thread_id)
     Durable.leaving(state, &flush(&1, :timer))
-    close_mcp_bridge(state)
+    # The agent of an MC that stops keeps its connections for the next one; the bridge
+    # goes with this process.
+    unless HalC2.Orchestration.Recovery.stopping?(), do: close_mcp_bridge(state)
     # Stopping with the MC, its work goes on in the program, or the next boot ends it.
     unless HalC2.Orchestration.Recovery.stopping?(), do: end_work(state, "interrupted")
     :ok
@@ -2711,6 +2720,11 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp respond_mcp(conn, id, {:error, message}),
     do: Connection.respond(conn, id, {:error, %{"code" => -32603, "message" => message}})
 
+  # The ids of the MCP-over-ACP connections the agent has open. A state from before they
+  # were kept has none: its agent keeps those until the MC restarts, as it did. Read this
+  # way rather than migrated, so the version before can still read the state.
+  defp mcp_connections(state), do: Map.get(state, :mcp_connections, [])
+
   # The thread's MCP-over-ACP bridge, started on its first connection.
   defp mcp_bridge(state) do
     cond do
@@ -2724,7 +2738,11 @@ defmodule HalC2.Acp.ThreadRuntime do
         case HalC2.Mcp.current(state.thread_id, Entities.instance(state.turn.ids)) do
           %{url: url, authorization: authorization} ->
             {:ok, bridge} =
-              HalC2.Mcp.OverAcp.start_link(endpoint: url, authorization: authorization)
+              HalC2.Mcp.OverAcp.start_link(
+                endpoint: url,
+                authorization: authorization,
+                connections: mcp_connections(state)
+              )
 
             {bridge, %{state | mcp_bridge: bridge}}
 
@@ -2744,7 +2762,24 @@ defmodule HalC2.Acp.ThreadRuntime do
       end
     end
 
-    if is_map_key(state, :mcp_bridge), do: %{state | mcp_bridge: nil}, else: state
+    if is_map_key(state, :mcp_bridge),
+      do: Map.merge(state, %{mcp_bridge: nil, mcp_connections: []}),
+      else: state
+  end
+
+  # What the agent asked of the HAL-C2 tools and never heard back on, as the MC that ran
+  # the call went: an agent whose tools come over its own connection sees no socket close,
+  # and would wait on the call for good.
+  defp answer_cut_off(conn, channel) do
+    for {id, method} <- Connection.unanswered(channel), method in @mcp_requests do
+      respond_mcp(
+        conn,
+        id,
+        {:error,
+         "HAL-C2 restarted before it answered this call, which may have taken effect: " <>
+           "check before you make it again."}
+      )
+    end
   end
 
   # A session that opens without saying its model gets the turn's model set again.

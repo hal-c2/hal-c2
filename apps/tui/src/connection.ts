@@ -589,6 +589,18 @@ export interface TuiFileText {
   readonly truncated: boolean;
 }
 
+/**
+ * Whether a refused read says there is no such file. The MC sends no code of its own for
+ * that: its `operation_failed` message ends with the system's (`HalC2.Workspace.stat/2`).
+ */
+const isMissingFile = (error: unknown): boolean =>
+  typeof error === "object" &&
+  error !== null &&
+  "failure" in error &&
+  error.failure === "operation_failed" &&
+  "message" in error &&
+  /: (enoent|enotdir)$/.test(String(error.message));
+
 export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly hostPlatform: NodeJS.Platform;
   /** Live connection phase (emits the current one first). Returns an unsubscribe fn. */
@@ -602,7 +614,14 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
    */
   readonly viewProject: (projectId: string | null) => void;
   readonly browseFilesystem: (partialPath: string, cwd?: string) => Promise<FilesystemBrowseResult>;
-  readonly discoverSourceControl: () => Promise<SourceControlDiscoveryResult>;
+  /**
+   * The version control and hosts' tools of the machine a checkout is on, this MC's without one.
+   * `projectId` says whose machine `cwd` is on: two can have the same path.
+   */
+  readonly discoverSourceControl: (checkout?: {
+    readonly cwd: string;
+    readonly projectId: string | null;
+  }) => Promise<SourceControlDiscoveryResult>;
   readonly lookupRepository: (
     provider: SourceControlProviderKind,
     repository: string,
@@ -886,8 +905,9 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   /** List the workspace's files + directories (bounded index) for the file browser. */
   readonly listEntries: (cwd: string) => Promise<ReadonlyArray<ProjectEntry>>;
   /**
-   * Read a workspace file's text, or null on failure. `truncated`: the file is
-   * larger than the MC reads whole (1 MB), and `contents` is only its start.
+   * Read a workspace file's text, or null when there is no such file; any other
+   * failure rejects with why. `truncated`: the file is larger than the MC reads
+   * whole (1 MB), and `contents` is only its start.
    */
   readonly readFile: (cwd: string, relativePath: string) => Promise<TuiFileText | null>;
   /** Read a bounded workspace file as base64 for attachment preparation. */
@@ -1673,7 +1693,10 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
             Effect.map((r): TuiFileText => ({ contents: r.contents, truncated: r.truncated })),
           ),
         )
-        .catch(() => null),
+        .catch((error: unknown) => {
+          if (isMissingFile(error)) return null;
+          throw error;
+        }),
 
     readFileBase64: (cwd, relativePath) =>
       runtime

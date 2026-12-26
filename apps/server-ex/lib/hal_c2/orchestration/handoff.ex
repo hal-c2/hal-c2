@@ -48,7 +48,8 @@ defmodule HalC2.Orchestration.Handoff do
   @native_forks ~w(codex claudeAgent pi opencode)
   # See also `finished?/1`.
   @finished ~w(completed interrupted failed)
-  # Keeps a transcript well inside any provider's context.
+  # Keeps a transcript well inside any provider's context. `max_chars/0` is what a
+  # handoff may take, which the MC's operator can set.
   @max_chars 60_000
   # The end of a command's output is where it says how it went. The next agent has the
   # files and can run the command again.
@@ -156,7 +157,7 @@ defmodule HalC2.Orchestration.Handoff do
           {fork, fork_changes ++ [consumed(state, provider_thread)]}
 
         carried ->
-          {history, imported} = whole_thread(state, ordinal, @max_chars)
+          {history, imported} = whole_thread(state, ordinal, max_chars())
           fallback = wrap(history, "", moved, imported, restart)
 
           {Map.put(carried, :fallback, fallback),
@@ -634,7 +635,16 @@ defmodule HalC2.Orchestration.Handoff do
   defp history_chars(room, merged, moved, restart) do
     rest = tokens(wrap(nil, merged, moved, nil, restart)) + @wrapper_tokens
     left = room.window - room.reserve - room.message - rest
-    left |> Kernel.*(4) |> max(0) |> min(@max_chars)
+    left |> Kernel.*(4) |> max(0) |> min(max_chars())
+  end
+
+  # The most characters of history a handoff takes: with its tags and note, what the
+  # operator's `HAL_C2_CONTEXT_HANDOFF_TOKEN_CAP` allows, at four characters to a token.
+  defp max_chars do
+    case Application.get_env(:hal_c2, :handoff_token_cap) do
+      nil -> @max_chars
+      cap -> ((cap |> max(1_024) |> min(64_000)) - @wrapper_tokens) * 4
+    end
   end
 
   # The characters a merge-back waiting for the run gets: half of what an empty
@@ -643,7 +653,7 @@ defmodule HalC2.Orchestration.Handoff do
   # brings what was merged.
   defp merged_chars(room) do
     half = div((room.window - room.reserve - room.message) * 4, 2)
-    half |> max(@min_merged) |> min(@max_chars)
+    half |> max(@min_merged) |> min(max_chars())
   end
 
   # Background commands, tools or subagents still running in the provider thread's
@@ -1695,7 +1705,7 @@ defmodule HalC2.Orchestration.Handoff do
         {if(shape, do: Map.put(fork, :shape, shape), else: fork), nil, [settled]}
 
       true ->
-        history = transcript(state, ordinal)
+        history = transcript(state, ordinal, 0, max_chars())
         {nil, history, from_transcript(state, transfer, ids, ordinal, history, at)}
     end
   end
@@ -1996,7 +2006,7 @@ defmodule HalC2.Orchestration.Handoff do
 
     keep = %{captured?: true, cleared?: false}
 
-    transcript_of(state, ordinal, after_ordinal, @max_chars, keep, fn run ->
+    transcript_of(state, ordinal, after_ordinal, max_chars(), keep, fn run ->
       finished?(run) and
         (run["providerThreadId"] != own or run["status"] != "completed" or
            lost?(provider_thread, run))
@@ -2991,7 +3001,7 @@ defmodule HalC2.Orchestration.Handoff do
   # it did when the conversation started (`HalC2.Orchestration.RunShape`). A turn with
   # nothing to carry is unchanged.
   defp afresh(%{fresh: %{} = fresh} = turn) do
-    max_chars = Map.get(fresh, :max_chars, @max_chars)
+    max_chars = Map.get_lazy(fresh, :max_chars, &max_chars/0)
 
     {history, imported} =
       HalC2.Streams.read(fresh.thread, &whole_thread(&1, fresh.ordinal, max_chars))

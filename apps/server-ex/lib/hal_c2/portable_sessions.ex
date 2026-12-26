@@ -15,7 +15,9 @@ defmodule HalC2.PortableSessions do
       other character a dash>/<id>.jsonl`, with sub-agent transcripts and saved tool results
       in `<id>/`. Its file history (`file-history/<id>`) is not carried.
     * Codex: `<CODEX_HOME or ~/.codex>/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`,
-      whose `session_meta` and `turn_context` records carry the cwd.
+      whose `session_meta` and `turn_context` records carry the cwd. Codex compresses an
+      old one (`.jsonl.zst`); it is carried unpacked, as the records are rewritten and
+      the destination's Codex may be one that reads no compressed rollout.
     * Pi: `<PI_CODING_AGENT_SESSION_DIR or <PI_CODING_AGENT_DIR or ~/.pi/agent>/sessions>
       /--<cwd, slashes as dashes>--/<file>.jsonl`, whose header records the cwd.
     * Gemini CLI (the ACP registry's `gemini`): one chat file per session,
@@ -40,6 +42,7 @@ defmodule HalC2.PortableSessions do
 
   require Logger
   alias HalC2.AgentSandbox.Paths
+  alias HalC2.AgentSessions
   alias HalC2.StreamState
 
   @drivers ~w(claudeAgent codex pi)
@@ -51,11 +54,12 @@ defmodule HalC2.PortableSessions do
   @doc """
   The session a thread carries: `%{driver, instanceId, providerThreadId, nativeId,
   cwd, realCwd, files}` (`realCwd` is `cwd` with links followed, which a Claude
-  session records) with each file as `{name, path on this machine}`, or `{name, {:data,
-  bytes}}` for what a provider's own export printed, or nil when the thread's agent
-  has no session this machine can carry. `{:refused, note}` when it may have one that the
-  agent sandbox of the thread's project kept the MC from reading, with what to tell the
-  user.
+  session records) with each file as `{name, path on this machine}`, `{name, {:data,
+  bytes}}` for what a provider's own export printed, or `{name, {:compressed, path}}` for
+  one to carry unpacked (`HalC2.AgentSessions.unpack/2`), or nil when the thread's agent
+  has no session this machine can carry. `{:refused, note}`, with what to tell the user,
+  when it may have one that the agent sandbox of the thread's project kept the MC from
+  reading, or has one that is not a single file.
   """
   def export(state, thread, cwd) do
     with %{} = provider_thread <- provider_thread(state, thread),
@@ -70,7 +74,7 @@ defmodule HalC2.PortableSessions do
         "providerThreadId" => provider_thread["id"],
         "nativeId" => native_id,
         "cwd" => recorded_cwd(provider_thread, cwd),
-        "realCwd" => cwd && HalC2.AgentSessions.real_path(cwd),
+        "realCwd" => cwd && AgentSessions.real_path(cwd),
         "files" => Enum.filter(found, fn {_name, source} -> held?(source) end)
       }
     else
@@ -148,6 +152,7 @@ defmodule HalC2.PortableSessions do
   # A session's file is where the provider keeps it, or was handed over by the
   # provider's own export.
   defp held?({:data, data}), do: is_binary(data)
+  defp held?({:compressed, path}), do: held?(path)
   defp held?(path), do: is_binary(path) and File.regular?(path)
 
   # A carried file's bytes, for a session that is placed as a whole.
@@ -665,7 +670,7 @@ defmodule HalC2.PortableSessions do
       for key <- ["cwd", "realCwd"], path = session[key], is_binary(path), uniq: true, do: path
 
     to =
-      if driver in ~w(claudeAgent pi), do: HalC2.AgentSessions.real_path(root), else: root
+      if driver in ~w(claudeAgent pi), do: AgentSessions.real_path(root), else: root
 
     {from, to}
   end
@@ -682,8 +687,9 @@ defmodule HalC2.PortableSessions do
           not safe?(name) ->
             {:cont, {written, placed}}
 
-          # The machine keeps a copy it already has: moving back never overwrites it.
-          File.exists?(path) ->
+          # The machine keeps a copy it already has: moving back never overwrites it, nor
+          # puts another beside one Codex compressed since, which would take its place.
+          File.exists?(path) or (driver == "codex" and File.exists?(path <> ".zst")) ->
             {:cont, {[{name, path} | written], placed}}
 
           true ->
@@ -784,8 +790,11 @@ defmodule HalC2.PortableSessions do
              do: {id, plugin_call(fn -> module.session_files(id, cwd) end)}
 
       driver in @drivers ->
-        with {id, main} when is_binary(main) <- source(driver, instance, provider_thread, cwd),
-             do: {id, files(driver, instance, main)}
+        with {id, main} when is_binary(main) <- source(driver, instance, provider_thread, cwd) do
+          if driver == "codex" and codex_rollouts(instance, id <> "_*") != [],
+            do: {:refused, rewound_note()},
+            else: {id, files(driver, instance, main)}
+        end
 
       gemini?(instance) ->
         gemini_source(instance, provider_thread)
@@ -804,9 +813,23 @@ defmodule HalC2.PortableSessions do
     case {get_in(provider_thread, ["nativeThreadRef", "nativeId"]),
           provider_thread["carriedSession"]} do
       {id, _} when is_binary(id) -> {id, locate(driver, instance, id, cwd)}
-      {nil, %{"nativeId" => id, "path" => path}} -> {id, path}
+      {nil, %{"nativeId" => id, "path" => path}} -> {id, carried_copy(driver, instance, id, path)}
       _ -> nil
     end
+  end
+
+  # Codex may have compressed or archived the copy since it was placed.
+  defp carried_copy("codex", instance, id, path),
+    do: if(held?(path), do: path, else: locate("codex", instance, id, nil))
+
+  defp carried_copy(_driver, _instance, _id, path), do: path
+
+  # Codex writes a rewound conversation as a rollout of its own that builds on the one
+  # before (`-<session>_<rollout>.jsonl`): the first alone would bring back what the
+  # user took out.
+  defp rewound_note do
+    machine = HalC2.ThreadArchive.label()
+    "Codex's session was rewound on #{machine}, which split it over several files."
   end
 
   # A session a thread moved in with records where it was carried from.
@@ -814,14 +837,7 @@ defmodule HalC2.PortableSessions do
 
   defp locate("pi", _instance, file, _cwd), do: file
 
-  defp locate("codex", instance, id, _cwd) do
-    Enum.find_value(["sessions/*/*/*", "archived_sessions"], fn folder ->
-      codex_home(instance)
-      |> Path.join("#{folder}/rollout-*-#{id}.jsonl")
-      |> Path.wildcard()
-      |> List.first()
-    end)
-  end
+  defp locate("codex", instance, id, _cwd), do: instance |> codex_rollouts(id) |> List.first()
 
   defp locate("claudeAgent", instance, id, cwd) do
     projects = Path.join(claude_home(instance, cwd), "projects")
@@ -832,19 +848,33 @@ defmodule HalC2.PortableSessions do
       else: projects |> Path.join("*/#{id}.jsonl") |> Path.wildcard() |> List.first()
   end
 
+  # The rollouts whose name ends in `id`. Codex compresses an old one beside it and then
+  # removes it, so the plain ones come first and are looked for first: while both are there,
+  # the plain one is the session.
+  defp codex_rollouts(instance, id) do
+    for ext <- [".jsonl", ".jsonl.zst"],
+        folder <- ["sessions/*/*/*", "archived_sessions"],
+        path <-
+          Path.wildcard(Path.join(codex_home(instance), "#{folder}/rollout-*-#{id}#{ext}")),
+        do: path
+  end
+
   # `[{name, path}]`, the main file first; a name is relative to where `place/4` puts it.
   # Codex keeps the sessions it archived in one folder; the copy goes by its day, as one
   # in use does.
   defp files("codex", instance, main) do
-    case Path.split(Path.relative_to(main, codex_home(instance))) do
+    name = main |> Path.relative_to(codex_home(instance)) |> String.trim_trailing(".zst")
+    source = if AgentSessions.compressed?(main), do: {:compressed, main}, else: main
+
+    case Path.split(name) do
       [
         "archived_sessions",
         "rollout-" <> <<y::binary-4, "-", m::binary-2, "-", d::binary-2, _::binary>> = name
       ] ->
-        [{Path.join(["sessions", y, m, d, name]), main}]
+        [{Path.join(["sessions", y, m, d, name]), source}]
 
       _ ->
-        [{Path.relative_to(main, codex_home(instance)), main}]
+        [{name, source}]
     end
   end
 
@@ -874,7 +904,7 @@ defmodule HalC2.PortableSessions do
 
   # Pi names the folder by the real path of the directory it runs in.
   defp target("pi", instance, root, session) do
-    folder = pi_folder(HalC2.AgentSessions.real_path(root))
+    folder = pi_folder(AgentSessions.real_path(root))
     {Path.join(pi_sessions(instance), folder), main_name(session)}
   end
 
@@ -981,7 +1011,7 @@ defmodule HalC2.PortableSessions do
   """
   def claude_folder(cwd) do
     cwd
-    |> HalC2.AgentSessions.real_path()
+    |> AgentSessions.real_path()
     |> String.normalize(:nfc)
     # Claude counts UTF-16 units, so a character past the BMP is two dashes.
     |> String.replace(~r/[^A-Za-z0-9]/u, fn

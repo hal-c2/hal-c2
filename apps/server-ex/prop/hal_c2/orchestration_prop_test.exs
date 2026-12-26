@@ -6,7 +6,12 @@ defmodule HalC2.OrchestrationPropTest do
   MC send the agent a message of its own (a `notification`, as a delegated task's
   result is); send a message again with its message id, as a client retrying after a
   reconnect does, or send the same steer twice at once, which Codex takes or refuses:
-  the repeat hears it is still being sent, and the first hears how it went;
+  the repeat hears it is still being sent, and the first hears how it went, one sent to
+  be delivered automatically that it waits in the queue, which it resumes, unless the
+  user stopped the turn while Codex was asked, which holds it too; have another agent
+  send one, which joins the turn or waits, and never resumes a queue the user holds;
+  restart a turn that had ended, which starts a new one, unless another runs since, or
+  ran and ended;
   cancel, edit, reorder and promote queued messages (and have Codex refuse to take a
   promoted one, also one whose thread a client tries to archive while Codex is asked,
   which is refused as the turn still runs); archive a thread, which is refused while
@@ -107,13 +112,15 @@ defmodule HalC2.OrchestrationPropTest do
   queue behind it, and any other interrupt all but the MC's own messages, delegated
   results, which go on once the turn has stopped (hal-c2#3173); a message the user sends
   (not a restart, nor the MC's own) resumes a held queue, and starts ahead of it when
-  nothing runs (upstream #21473), but one sent as a turn ends on its own, before the
+  nothing runs (upstream #21473), but for what waits for the limit of another instance
+  than it names (upstream #22425). One sent as a turn ends on its own, before the
   queue behind it advanced, waits behind the queue it found ready (upstream #33857). A
   steer sent while the thread's turn waits for its workspace joins that turn once it
   starts (upstream #34581). While a turn is being stopped (its provider slow to answer
   the stop), a steer or restart into it and a promote are refused, and any other message
-  waits in the queue (#16926). Once the newest run has completed, the MC's own messages
-  held in the queue go on, and the user's stay held (upstream #27221). The
+  waits in the queue (#16926), an agent's held with the rest (upstream #17885). Once the
+  newest run has completed, the MC's own messages held in the queue go on, and the
+  user's stay held (upstream #27221). The
   queue of an archived thread cannot be resumed. A provider thread's unconfirmed mark,
   which a switch between the instances sets as it hands the thread's history over,
   names a run of that provider thread that has not completed, and an earlier run
@@ -133,6 +140,7 @@ defmodule HalC2.OrchestrationPropTest do
   @plugin "prop-plugin"
   @threads ~w(t1 t2)
   @instances ~w(codex codex-work)
+  @ended [:completed, :failed, :interrupted]
   # An instance switched to but turned off in settings, which refuses the switch.
   @disabled "codex-off"
   @fake_codex Path.expand("../../test/support/fake_codex.py", __DIR__)
@@ -303,7 +311,18 @@ defmodule HalC2.OrchestrationPropTest do
         [
           tid,
           msg,
-          oneof([:queue, :queue, :auto, :restart, :notice, :scheduled, :limit, :limit]),
+          oneof([
+            :queue,
+            :queue,
+            :auto,
+            :restart,
+            :notice,
+            :scheduled,
+            :agent,
+            :late_restart,
+            :limit,
+            :limit
+          ]),
           oneof(@instances)
         ]}},
       {2,
@@ -493,7 +512,7 @@ defmodule HalC2.OrchestrationPropTest do
     stopping =
       for {t, thread} <- threads,
           run = running(thread),
-          how <- [:steer, :restart, :auto, :notice] do
+          how <- [:steer, :restart, :auto, :notice, :agent] do
         {t, "m#{next}", how, run.instance}
       end ++
         for {t, thread} <- threads, running(thread), m <- thread.queue do
@@ -514,6 +533,24 @@ defmodule HalC2.OrchestrationPropTest do
            let(
              [t <- oneof(running), i <- oneof(@instances)],
              do: {:call, __MODULE__, :steer_compacting, [t, "m#{next}", i]}
+           )},
+          {2,
+           let(
+             t <- oneof(running),
+             do:
+               {:call, __MODULE__, :steer_twice,
+                [
+                  t,
+                  "m#{next}",
+                  running(threads[t]).instance,
+                  oneof([:refused, :refused_steer])
+                ]}
+           )},
+          {4,
+           let(
+             t <- oneof(running),
+             do:
+               {:call, __MODULE__, :steer_stopped, [t, "m#{next}", running(threads[t]).instance]}
            )},
           {4, {:call, __MODULE__, :end_stream, [oneof(running)]}},
           {4, {:call, __MODULE__, :end_stream_leaving, [oneof(running)]}},
@@ -555,6 +592,82 @@ defmodule HalC2.OrchestrationPropTest do
     on_limits =
       if(limited == [], do: [], else: [{4, {:call, __MODULE__, :recover, [oneof(limited)]}}]) ++
         if armed == [], do: [], else: [{4, {:call, __MODULE__, :sweep, []}}]
+
+    # A queue held by a stop, whose instance then hits its limit, and a send on the other instance
+    # while messages wait behind it: too rare a run of commands to draw otherwise.
+    held =
+      for {t, %{status: :live} = thread} <- threads,
+          running(thread) == nil,
+          %{held: true, msg: m, instance: i} <- thread.runs,
+          m in thread.queue,
+          do: {t, i}
+
+    busy = for {t, %{status: :live} = th} <- threads, run = running(th), do: {t, run.instance}
+    behind = for {t, _} <- busy, threads[t].queue != [], do: t
+
+    on_held =
+      if(busy == [],
+        do: [],
+        else: [
+          {15, let({t, i} <- oneof(busy), do: {:call, __MODULE__, :send, [t, msg, :queue, i]})}
+        ]
+      ) ++
+        if(behind == [], do: [], else: [{20, {:call, __MODULE__, :interrupt, [oneof(behind)]}}]) ++
+        if held == [],
+          do: [],
+          else: [
+            {100, let({t, i} <- oneof(held), do: {:call, __MODULE__, :send, [t, msg, :limit, i]})}
+          ]
+
+    behind_limit =
+      for {t, %{status: :live} = thread} <- threads,
+          i <- @instances,
+          waits_for_limit(thread, i) != [],
+          do: {t, i}
+
+    on_limits =
+      if behind_limit == [],
+        do: on_limits,
+        else: [
+          {100,
+           let(
+             [
+               {t, i} <- oneof(behind_limit),
+               how <- oneof([:queue, :queue, :late_restart, :agent])
+             ],
+             do: {:call, __MODULE__, :send, [t, "m#{next}", how, i]}
+           )}
+          | on_limits
+        ]
+
+    # A restart that missed its turn, with nothing running since: too rare to draw
+    # otherwise (upstream #32899).
+    missed =
+      for {t, %{status: :live} = thread} <- threads,
+          running(thread) == nil and ended?(thread),
+          do: t
+
+    on_missed =
+      if missed == [],
+        do: [],
+        else: [
+          {3,
+           {:call, __MODULE__, :send,
+            [oneof(missed), "m#{next}", :late_restart, oneof(@instances)]}}
+        ]
+
+    # A restart that missed its turn and the one after it.
+    stale = for {t, %{status: :live} = thread} <- threads, stale_run?(thread), do: t
+
+    on_missed =
+      if stale == [],
+        do: on_missed,
+        else: [
+          {3,
+           {:call, __MODULE__, :send,
+            [oneof(stale), "m#{next}", :stale_restart, oneof(@instances)]}}
+          | on_missed
+        ]
 
     # A switch away while the MC's own notice or scheduled message waits, which then
     # starts on the instance switched to: too rare a run of commands to draw otherwise
@@ -648,7 +761,13 @@ defmodule HalC2.OrchestrationPropTest do
         after_held_up ++
         after_row_held ++
         on_messages ++
-        on_queued ++ on_running ++ on_requests ++ on_limits ++ on_notices ++ on_plans
+        on_queued ++
+        on_running ++
+        on_requests ++
+        on_limits ++
+        on_notices ++
+        on_missed ++
+        on_held ++ on_plans
     )
   end
 
@@ -663,6 +782,24 @@ defmodule HalC2.OrchestrationPropTest do
     do:
       match?(%{status: :live}, threads[tid]) and running(threads[tid]) != nil and
         not Map.has_key?(threads[tid].messages, msg)
+
+  # A restart for a turn that ended names one.
+  def precondition(%{threads: threads}, {:call, _, :send, [tid, _msg, :late_restart, _]}),
+    do: threads[tid] != nil and ended?(threads[tid])
+
+  # One for a turn that ended before another ran names that one.
+  def precondition(%{threads: threads}, {:call, _, :send, [tid, _msg, :stale_restart, _]}),
+    do: threads[tid] != nil and stale_run?(threads[tid])
+
+  def precondition(%{threads: threads}, {:call, _, :steer_stopped, [tid, msg, i]}),
+    do:
+      match?(%{status: :live}, threads[tid]) and
+        match?(%{instance: ^i}, running(threads[tid])) and
+        not Map.has_key?(threads[tid].messages, msg)
+
+  # A steer for a turn on its own instance, the one it names.
+  def precondition(%{threads: threads}, {:call, _, :steer_twice, [tid, _, i, :refused_steer]}),
+    do: match?(%{instance: ^i}, threads[tid] && running(threads[tid]))
 
   def precondition(%{threads: threads}, {:call, _, :send_stopping, [tid, msg, how, _]}),
     do:
@@ -893,10 +1030,9 @@ defmodule HalC2.OrchestrationPropTest do
   defp step(state, _result, {:call, _, :send, [tid, msg, mode, instance]}) do
     state = %{state | next: state.next + 1}
 
-    case send_refusal(state, tid, mode, instance) do
-      nil -> update(state, tid, &sent(&1, msg, mode, instance))
-      _ -> state
-    end
+    if send_refusal(state, tid, mode, instance) || late_refusal(state, tid, mode),
+      do: state,
+      else: update(state, tid, &sent(&1, msg, mode, instance))
   end
 
   # A message sent as any queued one, whose turn, if it starts now, cannot read the
@@ -941,11 +1077,16 @@ defmodule HalC2.OrchestrationPropTest do
   defp step(state, _result, {:call, _, :steer_unnamed, _}), do: %{state | next: state.next + 1}
 
   # The second of two identical sends finds the first: they are one send. A steer Codex
-  # refuses leaves the thread as it was.
+  # refuses leaves the thread as it was, but for one sent to be delivered automatically,
+  # which queues as the user's message (upstream #15691).
   defp step(state, result, {:call, m, :steer_twice, [tid, msg, instance, how]}) do
-    if steer_refused?(state, tid, instance, how),
-      do: %{state | next: state.next + 1},
-      else: step(state, result, {:call, m, :send, [tid, msg, :auto, instance]})
+    refused? = steer_refused?(state, tid, instance, how)
+
+    cond do
+      refused? and how == :refused_steer -> %{state | next: state.next + 1}
+      refused? -> step(state, result, {:call, m, :send, [tid, msg, :queue, instance]})
+      true -> step(state, result, {:call, m, :send, [tid, msg, :auto, instance]})
+    end
   end
 
   # A message the thread already has was sent: sending it again changes nothing, in
@@ -1097,22 +1238,45 @@ defmodule HalC2.OrchestrationPropTest do
   # message queues and resumes the held queue, which starts once the turn has stopped.
   # A message naming an instance the project turned off is refused as any send is. The
   # MC's own message, a delegated result, is not held and leaves the rest held
-  # (hal-c2#3173).
+  # (hal-c2#3173); an agent's automatic one joins the hold (upstream #17885, #34163).
   defp step(state, _result, {:call, _, :send_stopping, [tid, msg, how, instance]}) do
     state = if how == :promote, do: state, else: %{state | next: state.next + 1}
-    queues = how == :auto and off_refusal(state.threads[tid], instance) == nil
+    refused? = how != :notice and send_refusal(state, tid, how, instance) != nil
 
     update(state, tid, fn thread ->
       thread = hold_sent(thread)
 
       thread =
         cond do
-          how == :notice -> sent(thread, msg, :notice, instance)
-          queues -> sent(thread, msg, :queue, instance)
-          true -> thread
+          refused? ->
+            thread
+
+          how == :notice ->
+            sent(thread, msg, :notice, instance)
+
+          # Nothing goes into the turn, so the agent's waits as one never meant to.
+          how == :agent ->
+            thread |> sent(msg, :scheduled, instance) |> hold_sent()
+
+          how == :auto ->
+            sent(thread, msg, :queue, instance)
+
+          true ->
+            thread
         end
 
       thread |> end_running(:interrupted) |> start_next()
+    end)
+  end
+
+  # Sent before the stop and refused by Codex after it: the message waits in the queue
+  # the stop holds, which it does not resume.
+  defp step(state, _result, {:call, _, :steer_stopped, [tid, msg, instance]}) do
+    refused? = send_refusal(state, tid, :auto, instance) != nil
+
+    update(%{state | next: state.next + 1}, tid, fn thread ->
+      thread = if refused?, do: thread, else: sent(thread, msg, :steer_queued, instance)
+      thread |> hold_sent() |> end_running(:interrupted) |> start_next()
     end)
   end
 
@@ -1387,10 +1551,28 @@ defmodule HalC2.OrchestrationPropTest do
   # fails to start instead (`started/2`).
   defp send_refusal(state, tid, mode, instance) do
     thread = state.threads[tid]
-    target = if mode == :scheduled and thread, do: thread.instance, else: instance
+    target = if mode in [:scheduled, :agent] and thread, do: thread.instance, else: instance
 
     refusal(state, tid, :send) ||
       if mode != :notice, do: off_refusal(thread, target)
+  end
+
+  # A restart naming an ended turn is no restart of the one that runs since, and none at
+  # all once another ran after it.
+  defp late_refusal(state, tid, mode) do
+    if mode == :stale_restart or (mode == :late_restart and running(state.threads[tid]) != nil),
+      do: {:error, :not_its_turn}
+  end
+
+  defp ended?(thread), do: Enum.any?(thread.runs, &(&1.status in @ended))
+
+  # Whether a run ended before another that ran and ended (one that failed may never have
+  # started).
+  defp stale_run?(thread) do
+    thread.runs
+    |> Enum.drop_while(&(&1.status not in @ended))
+    |> Enum.drop(1)
+    |> Enum.any?(&(&1.status in [:completed, :interrupted]))
   end
 
   # A switch to the instance the thread is on changes nothing; a disabled instance is
@@ -1546,7 +1728,7 @@ defmodule HalC2.OrchestrationPropTest do
     do: send_refusal(state, tid, :queue, instance) || :ok
 
   defp expected_reply(state, :send, [tid, _msg, mode, instance]),
-    do: send_refusal(state, tid, mode, instance) || :ok
+    do: send_refusal(state, tid, mode, instance) || late_refusal(state, tid, mode) || :ok
 
   defp expected_reply(state, :send_unreadable, [tid, _msg, instance]),
     do: send_refusal(state, tid, :queue, instance) || :ok
@@ -1554,6 +1736,7 @@ defmodule HalC2.OrchestrationPropTest do
   defp expected_reply(state, :steer_twice, [tid, _msg, instance, how]) do
     cond do
       refused = send_refusal(state, tid, :auto, instance) -> refused
+      how == :refused -> :ok
       steer_refused?(state, tid, instance, how) -> {:error, :steer_refused}
       true -> :ok
     end
@@ -1653,15 +1836,18 @@ defmodule HalC2.OrchestrationPropTest do
   defp expected_reply(_state, :interrupt_unknown, _args), do: {:error, "no running turn"}
 
   defp expected_reply(state, :send_stopping, [tid, msg, how, instance]) do
-    off = how not in [:promote, :notice] && off_refusal(state.threads[tid], instance)
+    off = how not in [:promote, :notice] && send_refusal(state, tid, how, instance)
 
     cond do
       off -> off
-      how in [:auto, :notice] -> :ok
+      how in [:auto, :notice, :agent] -> :ok
       how == :promote and agents_own(state, tid, msg) -> {:error, :agents_own}
       true -> {:error, :stopping}
     end
   end
+
+  defp expected_reply(state, :steer_stopped, [tid, _msg, instance]),
+    do: send_refusal(state, tid, :auto, instance) || :ok
 
   defp expected_reply(state, :release, [tid]),
     do: if(running(state.threads[tid]), do: {:error, :busy}, else: :ok)
@@ -1721,6 +1907,9 @@ defmodule HalC2.OrchestrationPropTest do
 
   defp reply_matches?({:error, :steer_refused}, {:error, message}),
     do: message =~ "did not take the message into its running turn (turn moved on)"
+
+  defp reply_matches?({:error, :not_its_turn}, {:error, message}),
+    do: message == "Codex cannot deliver a message that way right now."
 
   defp reply_matches?({:error, :stopping}, {:error, message}),
     do: message =~ "is being stopped and cannot be steered into"
@@ -1889,7 +2078,7 @@ defmodule HalC2.OrchestrationPropTest do
   defp steer_refused?(state, tid, instance, how) do
     thread = state.threads[tid]
 
-    how == :refused and send_refusal(state, tid, :auto, instance) == nil and
+    how in [:refused, :refused_steer] and send_refusal(state, tid, :auto, instance) == nil and
       match?(%{instance: ^instance}, thread && running(thread))
   end
 
@@ -1946,19 +2135,41 @@ defmodule HalC2.OrchestrationPropTest do
   defp release_unattended(thread) do
     newest = thread.runs |> Enum.reverse() |> Enum.find(&(&1.status not in [:queued, :cancelled]))
 
-    if match?(%{status: :completed}, newest),
-      do:
-        set_runs(
-          thread,
-          &if(
-            &1.msg in thread.queue and
-              (thread.messages[&1.msg].notice or thread.messages[&1.msg].scheduled),
-            do: %{&1 | held: false},
-            else: &1
-          )
-        ),
-      else: thread
+    if match?(%{status: :completed}, newest) do
+      limited = waits_for_limit(thread, newest.instance)
+
+      set_runs(
+        thread,
+        &if(
+          &1.msg in (thread.queue -- limited) and
+            (thread.messages[&1.msg].notice or thread.messages[&1.msg].scheduled),
+          do: %{&1 | held: false},
+          else: &1
+        )
+      )
+    else
+      thread
+    end
   end
+
+  # The held messages for an instance whose newest run ended on its usage limit, while
+  # the thread goes on with another: they wait for the user (upstream #22425). The MC's
+  # own messages run wherever the thread is, so no limit holds them.
+  defp waits_for_limit(thread, next) do
+    for %{held: true, msg: msg, instance: instance} <- thread.runs,
+        msg in thread.queue,
+        not thread.messages[msg].notice,
+        instance != next,
+        stopped = Enum.find(Enum.reverse(thread.runs), &started_on?(&1, instance)),
+        stopped.status == :failed and limit_text?(thread.messages[stopped.msg].text),
+        do: msg
+  end
+
+  # A run on an instance turned off never started there.
+  defp started_on?(run, instance),
+    do:
+      run.instance == instance and run.status not in [:queued, :cancelled] and
+        not is_map_key(run, :off)
 
   # A message's run starts and runs, or, for a "usage limit" message, fails at once and
   # holds every queued message for the user.
@@ -2084,20 +2295,20 @@ defmodule HalC2.OrchestrationPropTest do
       run: msg,
       shown: false,
       notice: mode == :notice,
-      scheduled: mode == :scheduled
+      scheduled: mode in [:scheduled, :agent]
     }
 
-    # The MC's own message and a bound scheduled run name no instance: each takes the
-    # thread's, and a queued scheduled run keeps following switches (`picked: false`,
+    # The MC's own message, a bound scheduled run and another agent's send name no
+    # instance: each takes the thread's, and a queued one but the MC's keeps following switches (`picked: false`,
     # upstream #18467 / #34149).
-    instance = if mode in [:notice, :scheduled], do: thread.instance, else: instance
+    instance = if mode in [:notice, :scheduled, :agent], do: thread.instance, else: instance
 
     run = %{
       msg: msg,
       status: :queued,
       held: false,
       instance: instance,
-      picked: mode != :scheduled
+      picked: mode not in [:scheduled, :agent]
     }
 
     # A message the user sends resumes a held queue; a restart, or the agent's own
@@ -2107,7 +2318,7 @@ defmodule HalC2.OrchestrationPropTest do
 
     cond do
       active == nil ->
-        thread = if by_user?, do: release_queue(thread), else: thread
+        thread = if by_user?, do: release_queue(thread, instance), else: thread
 
         thread
         |> move_to(instance, false)
@@ -2115,10 +2326,12 @@ defmodule HalC2.OrchestrationPropTest do
         |> put_in([:messages, msg], %{message | shown: true})
         |> started(msg)
 
-      mode == :auto and active.instance == instance ->
-        # The fake ends a turn it is steered into.
+      mode in [:auto, :agent] and active.instance == instance ->
+        # The fake ends a turn it is steered into. Only the user writing answers what the
+        # user was asked by message.
+        thread = if mode == :auto, do: close_written_over(thread), else: thread
+
         thread
-        |> close_written_over()
         |> put_in([:messages, msg], %{message | run: active.msg, shown: true})
         |> end_running(:completed)
         |> start_next()
@@ -2131,7 +2344,7 @@ defmodule HalC2.OrchestrationPropTest do
         |> start_next()
 
       true ->
-        thread = if by_user?, do: release_queue(thread), else: thread
+        thread = if by_user?, do: release_queue(thread, instance), else: thread
 
         %{thread | runs: thread.runs ++ [run], queue: enqueue(thread, msg, mode)}
         |> put_in([:messages, msg], message)
@@ -2140,6 +2353,13 @@ defmodule HalC2.OrchestrationPropTest do
 
   defp hold_queue(thread),
     do: set_runs(thread, &if(&1.msg in thread.queue, do: %{&1 | held: true}, else: &1))
+
+  # A message sent to `instance` resumes the queue, but for what waits for another
+  # instance's limit.
+  defp release_queue(thread, instance) do
+    released = thread.queue -- waits_for_limit(thread, instance)
+    set_runs(thread, &if(&1.msg in released, do: %{&1 | held: false}, else: &1))
+  end
 
   # All the queue but the results of delegated tasks.
   defp hold_sent(thread) do
@@ -2151,9 +2371,6 @@ defmodule HalC2.OrchestrationPropTest do
       )
     )
   end
-
-  defp release_queue(thread),
-    do: set_runs(thread, &if(&1.msg in thread.queue, do: %{&1 | held: false}, else: &1))
 
   defp held_queue?(thread),
     do: Enum.any?(thread.runs, &(&1.held and &1.msg in thread.queue))
@@ -2578,7 +2795,7 @@ defmodule HalC2.OrchestrationPropTest do
 
   defp deliver(tid, command, mode, instance) do
     ending = active_runs(tid)
-    steers = active_runs(tid, instance)
+    steers = active_runs(tid, if(mode == :agent, do: thread_instance(tid), else: instance))
     result = Orchestration.dispatch(command)
     # Only a run the message steered or restarted ends.
     reply(
@@ -2586,7 +2803,7 @@ defmodule HalC2.OrchestrationPropTest do
       cond do
         not match?({:ok, _}, result) -> []
         mode == :restart -> ending
-        mode == :auto -> steers
+        mode in [:auto, :agent] -> steers
         true -> []
       end
     )
@@ -2597,11 +2814,18 @@ defmodule HalC2.OrchestrationPropTest do
   # until the repeat has been decided, so the overlap does not depend on the
   # scheduler. `how` has Codex refuse it (`:refused`) once it lets it go. A repeat of a
   # steer Codex holds hears it is still being sent, whatever Codex goes on to answer;
-  # any other repeat is answered as the first was.
+  # any other repeat is answered as the first was. The messages are sent to be delivered
+  # automatically, but for `:refused_steer`, which the user asked to steer.
   def steer_twice(tid, msg, instance, how) do
     steers = active_runs(tid, instance)
     command = message(tid, msg, :auto, instance)
-    if how == :refused, do: File.touch!(Process.get(:reject_steer))
+
+    command =
+      if how == :refused_steer, do: %{command | "deliveryIntent" => "steer"}, else: command
+
+    refused? = how != :taken
+    before = steer_requests()
+    if refused?, do: File.touch!(Process.get(:reject_steer))
     File.touch!(Process.get(:hold_steer))
     first = Task.async(fn -> Orchestration.dispatch(command) end)
 
@@ -2621,7 +2845,7 @@ defmodule HalC2.OrchestrationPropTest do
           {Task.await(first, @wait_ms), Orchestration.dispatch(command), false}
       end
 
-    if how == :refused, do: File.rm!(Process.get(:reject_steer))
+    if refused?, do: codex_refused(Process.get(:reject_steer), before)
 
     result =
       cond do
@@ -2636,7 +2860,40 @@ defmodule HalC2.OrchestrationPropTest do
           {:unexpected, {one, repeat}}
       end
 
-    reply(result, if(match?({:ok, _}, result), do: steers, else: []))
+    reply(result, if(match?({:ok, _}, result) and not refused?, do: steers, else: []))
+  end
+
+  # The user sends into the running turn and stops it while Codex holds the message, which
+  # Codex refuses once the stop is recorded; then the turn stops.
+  def steer_stopped(tid, msg, instance) do
+    [run | _] = ending = active_runs(tid)
+    before = steer_requests()
+
+    for file <- [:ignore_interrupt, :reject_steer, :hold_steer],
+        do: File.touch!(Process.get(file))
+
+    Application.put_env(:hal_c2, :codex_interrupt_deadline_ms, 600_000)
+
+    send = Task.async(fn -> Orchestration.dispatch(message(tid, msg, :auto, instance)) end)
+    asked = asked(tid, msg, send)
+
+    stop =
+      Task.async(fn ->
+        Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => tid})
+      end)
+
+    stop_id = "turn-item:run:#{run}:signal:interrupt-request"
+    await_stream(tid, &(StreamState.get(&1, "turn-item")[stop_id] != nil))
+    File.rm!(Process.get(:hold_steer))
+    result = with :asked <- asked, do: {:done, Task.await(send, @wait_ms)}
+    {:ok, _} = Task.await(stop, @wait_ms)
+    codex_refused(Process.get(:reject_steer), before)
+    File.rm!(Process.get(:ignore_interrupt))
+    stopped(tid)
+
+    outcome = reply(with({:done, result} <- result, do: result), ending)
+    Application.delete_env(:hal_c2, :codex_interrupt_deadline_ms)
+    outcome
   end
 
   # The user steers the running turn while it compacts.
@@ -2710,6 +2967,31 @@ defmodule HalC2.OrchestrationPropTest do
         :auto ->
           %{"dispatchMode" => %{"type" => "start_immediately"}, "deliveryIntent" => "auto"}
 
+        # As `hal_c2_thread_send` sends for another agent: into the turn it read as
+        # running, which the MC decides.
+        :agent ->
+          Map.merge(
+            %{"createdBy" => "agent", "creationSource" => "mcp"},
+            case active_runs(tid) do
+              [run | _] ->
+                %{
+                  "dispatchMode" => %{"type" => "steer_active", "targetRunId" => run},
+                  "deliveryIntent" => "auto"
+                }
+
+              [] ->
+                %{"dispatchMode" => %{"type" => "start_immediately"}}
+            end
+          )
+
+        # A client that still showed the thread's last ended turn as running.
+        :late_restart ->
+          %{"dispatchMode" => %{"type" => "restart_active", "targetRunId" => ended_run(tid)}}
+
+        # One that still showed a turn before that.
+        :stale_restart ->
+          %{"dispatchMode" => %{"type" => "restart_active", "targetRunId" => stale_run(tid)}}
+
         :restart ->
           %{"dispatchMode" => %{"type" => "start_immediately"}, "deliveryIntent" => "restart"}
       end
@@ -2722,8 +3004,11 @@ defmodule HalC2.OrchestrationPropTest do
       "attachments" => [],
       "modelSelection" => %{"instanceId" => instance, "model" => "gpt-5.4"}
     }
-    # `Delegation` and bound scheduled tasks name no model: the message takes the thread's.
-    |> then(&if(mode in [:notice, :scheduled], do: Map.delete(&1, "modelSelection"), else: &1))
+    # `Delegation`, bound scheduled tasks and agents name no model: the message takes the
+    # thread's.
+    |> then(
+      &if(mode in [:notice, :scheduled, :agent], do: Map.delete(&1, "modelSelection"), else: &1)
+    )
     |> Map.merge(extra)
   end
 
@@ -3505,13 +3790,18 @@ defmodule HalC2.OrchestrationPropTest do
       end
 
     File.rm!(Process.get(:ignore_interrupt))
+    stopped(tid)
+    outcome = reply(result, ending)
+    Application.delete_env(:hal_c2, :codex_interrupt_deadline_ms)
+    outcome
+  end
+
+  # Codex, which was asked to stop the turn, ends it.
+  defp stopped(tid) do
     [{pid, _}] = Registry.lookup(HalC2.Codex.Registry, tid)
     runtime = :sys.get_state(pid)
     turn = %{"id" => runtime.turn.native_turn_id, "status" => "interrupted"}
     send(pid, {:json_rpc, runtime.conn, {:notification, "turn/completed", %{"turn" => turn}}})
-    outcome = reply(result, ending)
-    Application.delete_env(:hal_c2, :codex_interrupt_deadline_ms)
-    outcome
   end
 
   def interrupt_run(tid, msg) do
@@ -3751,11 +4041,16 @@ defmodule HalC2.OrchestrationPropTest do
     result = if how == :compacting, do: compacting(tid, ending, promote), else: promote.()
 
     if how == :refused do
-      File.rm!(reject)
-      Process.put(:refused_steers, Process.get(:refused_steers) ++ (steer_requests() -- asked))
+      codex_refused(reject, asked)
     end
 
     reply(result, if(match?({:ok, _}, result), do: ending, else: []))
+  end
+
+  # Codex takes steers again; what it was asked since `before` it refused.
+  defp codex_refused(reject, before) do
+    File.rm!(reject)
+    Process.put(:refused_steers, Process.get(:refused_steers) ++ (steer_requests() -- before))
   end
 
   # `:asked` once the promote put the message in the turn, and so asks Codex; its reply
@@ -4089,6 +4384,27 @@ defmodule HalC2.OrchestrationPropTest do
         run["status"] in @active and instance in [nil, run["providerInstanceId"]],
         do: run["id"]
       )
+
+  # The thread's newest run that ended, nil when none has.
+  defp ended_run(tid) do
+    ended = Enum.map(@ended, &to_string/1)
+
+    runs(current(tid))
+    |> Enum.filter(&(&1["status"] in ended))
+    |> Enum.max_by(& &1["ordinal"], fn -> %{} end)
+    |> Map.get("id")
+  end
+
+  # The thread's first run that ended; `stale_run?/1` says another ran since.
+  defp stale_run(tid) do
+    ended = Enum.map(@ended, &to_string/1)
+    Enum.find(runs(current(tid)), &(&1["status"] in ended))["id"]
+  end
+
+  defp thread_instance(tid) do
+    thread = StreamState.get(current(tid), "thread")[tid] || %{}
+    thread["modelSelection"]["instanceId"] || thread["providerInstanceId"]
+  end
 
   defp run_of(tid, msg) do
     case Enum.find(runs(current(tid)), &(&1["userMessageId"] == msg)) do

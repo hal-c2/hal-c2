@@ -213,7 +213,8 @@ defmodule HalC2.AgentSessions do
   defp session_files("pi", home),
     do: Path.wildcard(Path.join(home, "*.jsonl")) ++ Path.wildcard(Path.join(home, "*/*.jsonl"))
 
-  defp compressed?(path), do: String.ends_with?(path, ".zst")
+  @doc "Whether a transcript is one its agent compressed, by its name."
+  def compressed?(path), do: String.ends_with?(path, ".zst")
 
   defp stat(source, path) do
     case File.stat(path, time: :posix) do
@@ -2064,6 +2065,61 @@ defmodule HalC2.AgentSessions do
     end
   end
 
+  @doc """
+  Writes what the compressed transcript at `path` unpacks to as the new file `to`, which
+  only its owner can read. It holds a piece of it at a time. `:ok`, or `{:error, reason}`
+  with nothing left at `to`: `:bytes` when it unpacks to more than an import would read,
+  `:damaged`, `:changed` when it is not the file it was once it is read, or a file error.
+  """
+  # `path` is a provider's own transcript, found in its home, and `to` the MC's scratch file.
+  # sobelow_skip ["Traversal.FileModule"]
+  def unpack(path, to) do
+    with {:ok, info} <- File.stat(path, time: :posix),
+         {:ok, file} <- File.open(path, [:read, :binary]) do
+      try do
+        with {:ok, out} <- File.open(to, [:write, :binary, :exclusive]) do
+          written =
+            try do
+              with :ok <- File.chmod(to, 0o600), do: unpack(reader(path, file), out, 0)
+            after
+              File.close(out)
+            end
+
+          unpacked =
+            cond do
+              written != :ok -> written
+              not unchanged?(%{path: path, identity: identity(info)}) -> {:error, :changed}
+              true -> :ok
+            end
+
+          if unpacked != :ok, do: File.rm(to)
+          unpacked
+        end
+      after
+        File.close(file)
+      end
+    end
+  end
+
+  defp unpack(reader, out, size) do
+    case take(reader, 64 * 1024) do
+      :eof when size == 0 ->
+        {:error, :damaged}
+
+      :eof ->
+        :ok
+
+      {data, reader} ->
+        size = size + byte_size(data)
+
+        with true <- size <= max_unpacked_bytes() || {:error, :bytes},
+             :ok <- :file.write(out, data),
+             do: unpack(reader, out, size)
+    end
+  catch
+    :error, {:zstd_error, _message} -> {:error, :damaged}
+  end
+
   defp reader(path, file) do
     if compressed?(path) do
       {:ok, context} = :zstd.context(:decompress)
@@ -2095,8 +2151,7 @@ defmodule HalC2.AgentSessions do
         take({:zstd, file, context, data, ""}, want)
 
       _ ->
-        {:done, out} = :zstd.finish(context, "")
-        out = IO.iodata_to_binary(out)
+        out = finish(context)
         if out == "", do: :eof, else: take({:zstd, file, context, "", out}, want)
     end
   end
@@ -2109,6 +2164,24 @@ defmodule HalC2.AgentSessions do
       end
 
     take({:zstd, file, context, packed, IO.iodata_to_binary(out)}, want)
+  end
+
+  # The last of what a compressed file unpacks to. `:zstd` ends a file cut short like a
+  # whole one, so a frame of our own goes in after it: only behind a whole file does it
+  # come out again. It goes in two pieces, as zstd takes one that comes whole by itself,
+  # whatever part of a frame came before it.
+  defp finish(context) do
+    mark = String.duplicate(<<0>>, 64)
+    <<first::binary-1, rest::binary>> = IO.iodata_to_binary(:zstd.compress(mark))
+    {:continue, before} = :zstd.stream(context, first)
+    {:done, out} = :zstd.finish(context, rest)
+    out = IO.iodata_to_binary([before, out])
+    size = byte_size(out) - byte_size(mark)
+
+    case out do
+      <<out::binary-size(^size), ^mark::binary>> when size >= 0 -> out
+      _ -> :erlang.error({:zstd_error, "The file is cut short"})
+    end
   end
 
   defp read_records(reader, buffer, skipping, read, opts, acc, fun) do

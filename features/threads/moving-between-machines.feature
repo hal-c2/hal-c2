@@ -296,6 +296,37 @@ Feature: Moving a thread and its agent to another machine
       Then the agent on "desktop" continues its own session from "laptop"
       And it receives no transcript of the earlier conversation
 
+    # Codex compresses the file of a session it has not used for a while, and such a session
+    # was left behind (#4194). It moves unpacked: every Codex reads that.
+    @mc
+    Scenario: A session Codex has compressed moves with the thread
+      Given "Alpha" runs on an agent whose provider can carry its session
+      And Codex on "laptop" has compressed the session of "Alpha"
+      When "Alpha" moves to "desktop"
+      And the user sends a message in "Alpha"
+      Then the agent on "desktop" continues its own session from "laptop"
+      And it receives no transcript of the earlier conversation
+
+    @mc
+    Scenario: A compressed session that is cut short stays behind, saying so
+      Given "Alpha" runs on an agent whose provider can carry its session
+      And Codex on "laptop" has compressed the session of "Alpha"
+      And the compressed session of "Alpha" is cut short
+      When "Alpha" moves to "desktop"
+      And the user sends a message in "Alpha"
+      Then the user is told Codex's session on "laptop" could not be read
+      And a new agent session starts with the trimmed account of the conversation
+
+    # Its first file alone would bring back the turns the user took out.
+    @mc
+    Scenario: A session Codex split over several files when it was rewound stays behind, saying so
+      Given "Alpha" runs on an agent whose provider can carry its session
+      And Codex on "laptop" has rewound the session of "Alpha" into a second file
+      When "Alpha" moves to "desktop"
+      And the user sends a message in "Alpha"
+      Then the user is told Codex's session was rewound on "laptop"
+      And a new agent session starts with the trimmed account of the conversation
+
     @mc
     Scenario: An agent whose session cannot be carried gets the conversation handed over
       Given "Alpha" runs on an agent whose provider cannot carry its session
