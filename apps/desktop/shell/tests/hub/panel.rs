@@ -629,12 +629,18 @@ fn adding_a_review_reviews_the_first_open_linked_pull_request() {
     );
     assert_eq!(titles(&hub), ["PR #42"]);
     assert!(reviewing(&hub));
-    // It reads that pull request, and its code over HTTP.
+    // It reads that pull request, then the code of the commit it is at, over HTTP.
     let detail = last(&hub, "env-1", "pullRequests.detail");
     assert_eq!(
         detail,
         json!({"projectId": "p1", "host": "github.com", "repository": "acme/shop",
             "number": 42})
+    );
+    crate::page::answer(
+        &hub,
+        "env-1",
+        "pullRequests.detail",
+        Ok(json!({"headSha": "abc"})),
     );
     assert!(
         hub.mc

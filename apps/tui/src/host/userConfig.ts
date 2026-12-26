@@ -1,7 +1,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { resolveKeymapFile } from "../keymap.ts";
+import { rebindFile, resolveKeymapFile } from "../keymap.ts";
 
 /** What the user's shell config directory adds to the QML shell at start. */
 export interface TuiUserConfig {
@@ -12,15 +12,12 @@ export interface TuiUserConfig {
   readonly keymap: Record<string, unknown> | undefined;
 }
 
-/** Merge rebinds made in the client into `<configDir>/keymap.json` (created when missing). */
-export function saveKeymapOverrides(
-  configDir: string,
-  overrides: Record<string, string | null>,
-): void {
+/** Write a key given in the client into `<configDir>/keymap.json` (created when missing). */
+export function saveKeymapRebind(configDir: string, action: string, chord: string): void {
   const path = NodePath.join(configDir, KEYMAP_FILE);
-  const current = readKeymapFile(path) ?? {};
+  const next = rebindFile(readKeymapFile(path) ?? {}, action, chord);
   NodeFS.mkdirSync(configDir, { recursive: true });
-  NodeFS.writeFileSync(path, `${JSON.stringify({ ...current, ...overrides }, null, 2)}\n`);
+  NodeFS.writeFileSync(path, `${JSON.stringify(next, null, 2)}\n`);
 }
 
 export const KEYMAP_FILE = "keymap.json";

@@ -360,8 +360,7 @@ Feature: Reviewing a pull request
 
   # GitHub marks a file at whatever the pull request has by then, so the MC first compares the
   # file at the commit the user read with the file as it is now.
-  # Left for the desktop and the phone: they send no commit with a mark yet.
-  @mc @desktop @mobile @backlog-desktop @backlog-mobile
+  @mc @desktop @mobile
   Scenario: Files marked viewed from an older diff are marked on GitHub only where nothing changed
     Given the user read the diff of an open pull request on GitHub
     And its author has pushed a change to "src/cart.ts" since, and none to "src/tax.ts"
@@ -478,7 +477,7 @@ Feature: Reviewing a pull request
 
   # Upstream #14954: GitHub can store the first marks of a batch that fails, and the clients kept
   # showing those files unviewed; the marks are read again after the failure.
-  @mc @desktop @mobile @backlog-desktop @backlog-mobile
+  @mc @desktop @mobile
   Scenario: Files a failed batch did mark viewed on GitHub show as viewed
     Given the user marks "a.ts" and "b.ts" viewed together in GitHub pull request 42
     When GitHub stores the mark for "a.ts" and refuses "b.ts"
@@ -632,6 +631,30 @@ Feature: Reviewing a pull request
     Then "Looks good" appears in the review page's conversation
     When the user approves pull request 42 on the review page
     Then the user sees a "success" toast "Approved"
+
+  @desktop @mobile
+  Scenario: A review is of the commit the user read
+    Given the user opened pull request 42
+    And its author has pushed a commit since
+    When the user approves pull request 42 on the review page
+    Then the review is of the commit the user read
+
+  @desktop @mobile
+  Scenario: A review the host refuses keeps what the user wrote
+    Given GitHub refuses reviews of pull request 42
+    When the user opens pull request 42
+    And the user requests changes with "Round down instead" on the review page
+    Then the user sees an "error" toast "Could not submit the review"
+    And the review page still has "Round down instead" written and requesting changes chosen
+    When the user sends it again and GitHub takes it
+    Then "Round down instead" appears in the review page's conversation
+    And nothing is left written on the review page
+
+  @desktop @mobile
+  Scenario: Requesting changes is not offered where the host does not take it
+    Given the host of pull request 42 takes comments and approvals but no request for changes
+    When the user opens pull request 42
+    Then the review page offers to comment and to approve, and not to request changes
 
   @desktop @mobile @backlog-mobile
   Scenario: The review page refuses what cannot be sent
