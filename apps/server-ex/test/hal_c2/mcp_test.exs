@@ -850,6 +850,30 @@ defmodule HalC2.McpTest do
              tool.("hal_c2_worktree_status", %{})
   end
 
+  # hal-c2#3971
+  test "an agent adds the folder whose name ends in a space, not the one beside it",
+       %{dir: dir} do
+    {_caller, tool} = caller("wait for it")
+    beside = Path.join(dir, "notes")
+    root = beside <> " "
+    for folder <- [beside, root], do: File.mkdir_p!(folder)
+
+    assert {:ok, %{"title" => "notes", "workspaceRoot" => ^root}} =
+             tool.("hal_c2_project_create", %{"workspaceRoot" => root})
+
+    assert {:ok, %{"workspaceRoot" => ^beside}} =
+             tool.("hal_c2_project_create", %{"workspaceRoot" => beside <> "  "})
+
+    # Neither names a folder: nothing is made of the MC's own.
+    for folder <- ["", "  ", "notes"] do
+      assert {:error, _} =
+               tool.("hal_c2_project_create", %{
+                 "workspaceRoot" => folder,
+                 "createWorkspaceRootIfMissing" => true
+               })
+    end
+  end
+
   test "a handoff from a checkout another git holds the index of says so", %{work: work} do
     {_caller, tool} = caller("wait for it")
     File.write!(Path.join(work, ".git/index.lock"), "")

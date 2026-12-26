@@ -17,10 +17,16 @@ import {
   getCloneDirectoryName,
   getDefaultCloneUrl,
   normalizePastedCloneUrl,
+  refusedFolderOwner,
   resolveAddProjectPath,
   sortAddProjectProviderSources,
 } from "./projects.ts";
 import type { EnvironmentProject } from "../state/models.ts";
+import {
+  ensureBrowseDirectoryPath,
+  getBrowseParentPath,
+  inferProjectTitleFromPath,
+} from "../state/projects.ts";
 
 describe("add project shared logic", () => {
   it("resolves initial browse paths from settings", () => {
@@ -172,6 +178,43 @@ describe("add project shared logic", () => {
     ).toEqual({ ok: true, path: "/work/next" });
   });
 
+  it("leaves the spaces after a typed path to the MC, which knows which folder is there", () => {
+    const resolve = (rawPath: string, currentProjectCwd: string | null = null) =>
+      resolveAddProjectPath({ rawPath, platform: "Linux", currentProjectCwd });
+    expect(resolve("/work/notes ")).toEqual({ ok: true, path: "/work/notes " });
+    expect(resolve("  /work/notes")).toEqual({ ok: true, path: "/work/notes" });
+    expect(resolve("./notes ", "/work/current ")).toEqual({
+      ok: true,
+      path: "/work/current /notes ",
+    });
+    expect(resolve(". ")).toEqual({
+      ok: false,
+      error: "Relative paths require an active project in this environment.",
+    });
+    for (const blank of ["", "   "]) {
+      expect(resolve(blank)).toEqual({ ok: false, error: "Enter a project path." });
+    }
+  });
+
+  it("browses a folder whose name ends in a space as itself", () => {
+    expect(ensureBrowseDirectoryPath("/work/notes ")).toBe("/work/notes /");
+    expect(ensureBrowseDirectoryPath("  ")).toBe("");
+    expect(getBrowseParentPath("/work/notes /app/")).toBe("/work/notes /");
+  });
+
+  it("titles a project by its folder without the spaces around it", () => {
+    expect(inferProjectTitleFromPath("/work/notes ")).toBe("notes");
+  });
+
+  it("tells whose folder it is when the MC refuses it as another project's", () => {
+    const refusal = (detail: unknown) => ({ message: "in use", cause: { detail } });
+    expect(refusedFolderOwner(refusal({ _tag: "WorkspaceInUse", projectId: "p1" }))).toBe("p1");
+    expect(refusedFolderOwner(refusal({ _tag: "Other", projectId: "p1" }))).toBeNull();
+    expect(refusedFolderOwner(refusal(undefined))).toBeNull();
+    expect(refusedFolderOwner(new Error("offline"))).toBeNull();
+    expect(refusedFolderOwner(null)).toBeNull();
+  });
+
   it("marks authenticated source control providers as ready", () => {
     const discovery: SourceControlDiscoveryResult = {
       versionControlSystems: [],
@@ -245,6 +288,7 @@ describe("add project shared logic", () => {
     expect(findExistingAddProject({ projects, environmentId: env, path: "/repo" })?.id).toBe(
       "project",
     );
+    expect(findExistingAddProject({ projects, environmentId: env, path: "/repo " })).toBeFalsy();
   });
 
   it("builds the V2 project.create mutation", () => {

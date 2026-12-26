@@ -794,6 +794,12 @@ defmodule HalC2.Git do
   end
 
   @doc """
+  The path git printed as `out` (`rev-parse --show-toplevel`, `--git-dir`, `--git-path`):
+  all of it but the newline git ends it with, as a folder's name may end in a space.
+  """
+  def path(out), do: String.replace_suffix(out, "\n", "")
+
+  @doc """
   The checked-out branch, or nil when HEAD is detached. `opts` go to `run/3`; nil too when
   git fails or runs past a `:timeout` given.
   """

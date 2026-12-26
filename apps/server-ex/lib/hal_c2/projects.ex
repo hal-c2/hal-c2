@@ -72,7 +72,9 @@ defmodule HalC2.Projects do
   end
 
   defp apply_mutation(%{"type" => "project.create", "projectId" => id} = m, opts) do
-    root = workspace_root(m["workspaceRoot"] || "")
+    # An import names a folder it read, not one a user typed.
+    given = m["workspaceRoot"] || ""
+    root = if opts[:imported], do: workspace_root(given), else: typed_folder(given)
 
     cond do
       root == "" ->
@@ -80,6 +82,9 @@ defmodule HalC2.Projects do
 
       relative?(root) ->
         {:error, relative_error(root)}
+
+      nameless?(root) ->
+        {:error, nameless_error()}
 
       HalC2.Workspace.mc_own_dir?(root) ->
         {:error, "#{root} is inside the MC's own directories"}
@@ -102,7 +107,7 @@ defmodule HalC2.Projects do
 
         project = %{
           "id" => id,
-          "title" => m["title"] || Path.basename(root),
+          "title" => m["title"] || String.trim(Path.basename(root)),
           "workspaceRoot" => root,
           "defaultModelSelection" => m["defaultModelSelection"],
           "trusted" => Keyword.get(opts, :trusted, false),
@@ -131,7 +136,7 @@ defmodule HalC2.Projects do
       )
       |> then(
         &if(m["workspaceRoot"],
-          do: Map.put(&1, "workspaceRoot", workspace_root(m["workspaceRoot"])),
+          do: Map.put(&1, "workspaceRoot", updated_root(id, m["workspaceRoot"])),
           else: &1
         )
       )
@@ -393,7 +398,7 @@ defmodule HalC2.Projects do
 
   defp repository_root(root, git) do
     case HalC2.Git.ok(root, ~w(rev-parse --show-toplevel), git) do
-      {:ok, top} -> {:ok, String.trim(top)}
+      {:ok, top} -> {:ok, HalC2.Git.path(top)}
       # A bare repository has no work tree to be the top of.
       _ when git != [] -> {:ok, root}
       error -> error
@@ -709,11 +714,22 @@ defmodule HalC2.Projects do
   @doc """
   Folders matching a partly typed path: the folders in its parent whose names start
   with its last segment, or every folder inside it when it ends with a separator.
-  Hidden folders show only when asked for.
+  Hidden folders show only when asked for. A path that finds nothing as it was typed
+  is looked up again without the spaces and newlines around it.
   """
   @spec browse(map) :: {:ok, map} | {:error, String.t()}
   def browse(%{"partialPath" => partial} = input) do
-    with {:ok, resolved} <- browse_target(partial, input["cwd"]) do
+    trimmed = String.trim(partial)
+
+    case matching_folders(partial, input["cwd"]) do
+      {:ok, %{"entries" => [_ | _]}} = found -> found
+      _ when trimmed not in ["", partial] -> matching_folders(trimmed, input["cwd"])
+      nothing -> nothing
+    end
+  end
+
+  defp matching_folders(partial, cwd) do
+    with {:ok, resolved} <- browse_target(partial, cwd) do
       whole_dir? = String.ends_with?(partial, "/") or partial in ["~", "./", "../", ".", ".."]
       parent = if whole_dir?, do: resolved, else: Path.dirname(resolved)
       prefix = if whole_dir?, do: "", else: Path.basename(resolved)
@@ -728,6 +744,8 @@ defmodule HalC2.Projects do
               for name <- Enum.sort(names),
                   String.starts_with?(String.downcase(name), String.downcase(prefix)),
                   show_hidden or not String.starts_with?(name, "."),
+                  # A folder named only with spaces cannot be a project, or be sent.
+                  String.trim(name) != "",
                   File.dir?(Path.join(parent, name)),
                   not HalC2.Workspace.mc_protected?(Path.join(parent, name)),
                   do: %{"name" => name, "fullPath" => Path.join(parent, name)}
@@ -781,8 +799,26 @@ defmodule HalC2.Projects do
     end
   end
 
-  @doc "A folder as a user typed it, with a leading `~` as `$HOME`."
-  def expand_home(path), do: expand(path)
+  @doc """
+  The folder a user typed or pasted as `text`, stored as `workspace_root/1` says: exactly
+  the one written when it is there, else the one without the spaces and newlines around it.
+  """
+  @spec typed_folder(String.t()) :: String.t()
+  def typed_folder(text) do
+    exact = workspace_root(text)
+    trimmed = text |> String.trim() |> workspace_root()
+
+    if trimmed == "" or (not relative?(exact) and File.dir?(exact)),
+      do: exact,
+      else: trimmed
+  end
+
+  # A project told the folder it already has keeps it, though the folder is gone: the one
+  # beside it without the spaces is another folder.
+  defp updated_root(id, given) do
+    root = workspace_root(given)
+    if root == saved(id)["workspaceRoot"], do: root, else: typed_folder(given)
+  end
 
   # A project's folder as stored: `~` is this MC's home and `.`/`..` are resolved. A
   # relative path stays as typed, for `relative?/1` to refuse: it has no meaning here.
@@ -800,6 +836,9 @@ defmodule HalC2.Projects do
 
       relative?(root) ->
         {:refused, relative_error(root)}
+
+      nameless?(root) ->
+        {:refused, nameless_error()}
 
       HalC2.Workspace.mc_own_dir?(root) ->
         {:refused, "#{root} is inside the MC's own directories"}
@@ -855,6 +894,13 @@ defmodule HalC2.Projects do
   end
 
   defp relative?(path), do: path != "" and Path.type(path) != :absolute
+
+  defp nameless?(root) do
+    name = Path.basename(root)
+    name != "" and String.trim(name) == ""
+  end
+
+  defp nameless_error, do: "A folder named only with spaces cannot be a project."
 
   defp make_missing_dirs!(dir) do
     with {:error, reason} <- HalC2.Paths.mkdir_missing(dir),

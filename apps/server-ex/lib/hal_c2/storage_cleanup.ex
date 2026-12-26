@@ -1221,7 +1221,7 @@ defmodule HalC2.StorageCleanup do
              do: "Settings changed since check"
            ),
          {:ok, force} <- submodules(path, rules["worktreeKeepWhen"]),
-         {:ok, common} <- git(path, ~w(rev-parse --path-format=absolute --git-common-dir)),
+         {:ok, common} <- git_path(path, ~w(--path-format=absolute --git-common-dir)),
          _ = hook(:removing, path),
          nil <- last_look(path, rules["worktreeKeepWhen"], force) do
       # The project can move to a new clone while the original still owns this checkout.
@@ -1460,7 +1460,7 @@ defmodule HalC2.StorageCleanup do
   # remote has, a local change): `{:keep, reason}`; else `{:ok, force?}`, force
   # when it has submodules, which Git will not remove without it.
   defp submodules(path, keep_when) do
-    {:ok, git_dir} = git(path, ~w(rev-parse --absolute-git-dir))
+    {:ok, git_dir} = git_path(path, ~w(--absolute-git-dir))
     modules = Path.join(git_dir, "modules")
     stored = File.dir?(modules)
 
@@ -1605,6 +1605,10 @@ defmodule HalC2.StorageCleanup do
 
   defp git(cwd, args) do
     with {:ok, out} <- Git.ok(cwd, args), do: {:ok, String.trim(out)}
+  end
+
+  defp git_path(cwd, args) do
+    with {:ok, out} <- Git.ok(cwd, ["rev-parse" | args]), do: {:ok, Git.path(out)}
   end
 
   defp within?(path, root) do

@@ -423,7 +423,7 @@ defmodule HalC2.AgentSessions do
   defp gitdir(dot_git, dir) do
     with {:ok, text} <- read_regular(dot_git),
          [_, target] <- Regex.run(~r/^gitdir:\s*(.+)$/m, text) do
-      Path.expand(String.trim(target), dir)
+      target |> String.trim_trailing("\r") |> Path.expand(dir)
     else
       _ -> nil
     end
@@ -434,7 +434,7 @@ defmodule HalC2.AgentSessions do
   defp common(target) do
     if Regex.match?(~r{/worktrees/[^/]+/?$}, target) do
       case read_regular(Path.join(target, "commondir")) do
-        {:ok, text} -> Path.expand(String.trim(text), target)
+        {:ok, text} -> Path.expand(HalC2.Git.path(text), target)
         _ -> target |> Path.dirname() |> Path.dirname()
       end
     end

@@ -793,8 +793,9 @@ export function makeV3Session(input: {
 
     const mutateProject = forward(
       WS_METHODS.projectsMutate,
-      (mutation: { readonly commandId: string }, message) =>
-        new ProjectMutationError({ commandId: mutation.commandId as never, message }),
+      // The cause keeps the MC's detail, such as the project a folder already belongs to.
+      (mutation: { readonly commandId: string }, message, cause) =>
+        new ProjectMutationError({ commandId: mutation.commandId as never, message, cause }),
     );
 
     const browse = forward(

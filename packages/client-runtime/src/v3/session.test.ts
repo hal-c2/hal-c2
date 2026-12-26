@@ -1,4 +1,5 @@
 import {
+  type ProjectMutation,
   OrchestrationV2AppThread,
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ThreadStreamItem,
@@ -11,6 +12,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import { refusedFolderOwner } from "../operations/projects.ts";
 import { v2Projection, v2ThreadId } from "../state/orchestrationV2TestFixtures.ts";
 import {
   ClusterRpcError,
@@ -97,6 +99,24 @@ const pagedItem = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2TurnItem))
 } as unknown as OrchestrationV2TurnItem);
 
 describe("makeV3Session", () => {
+  it.effect("keeps why the MC refused a project", () =>
+    Effect.gen(function* () {
+      const detail = { _tag: "WorkspaceInUse", projectId: "p1" };
+      const { socket } = socketAnswering(() =>
+        Promise.reject(new ClusterRpcError("already a project's folder", detail)),
+      );
+      const session = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
+      const create = { type: "project.create", commandId: "c1", workspaceRoot: "/work/notes " };
+
+      const error = yield* Effect.flip(
+        session.client[WS_METHODS.projectsMutate](create as unknown as ProjectMutation),
+      );
+
+      expect(error.message).toBe("already a project's folder");
+      expect(refusedFolderOwner(error)).toBe("p1");
+    }),
+  );
+
   it.effect("asks its own MC where another machine's file is here", () =>
     Effect.gen(function* () {
       const { socket, calls } = socketAnswering(async () => ({

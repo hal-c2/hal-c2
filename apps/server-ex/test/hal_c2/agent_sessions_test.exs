@@ -252,6 +252,43 @@ defmodule HalC2.AgentSessionsTest do
            ] = Enum.sort_by(candidates, & &1["path"])
   end
 
+  # hal-c2#3971
+  test "the sessions of a worktree of a checkout whose name ends in a space are that checkout's",
+       %{tmp_dir: dir, app: app} do
+    spaced = app <> " "
+    File.mkdir_p!(Path.join(spaced, ".git"))
+    linked = linked_worktree(dir, spaced, "feat ")
+    prompted_codex_session(dir, linked, "spaced-s", System.os_time(:second) - 60)
+    project("p1", spaced)
+
+    assert {:ok, %{"importedCount" => 1, "createdCount" => 1}} =
+             AgentSessions.import_project(%{"projectId" => "p1"})
+
+    assert %{"projectId" => "p1", "worktreePath" => ^linked} =
+             thread_entity(thread("import:codex:spaced-s"))
+  end
+
+  # hal-c2#3971
+  test "a checkout's repository is read from a git folder whose name ends in a space", %{
+    tmp_dir: dir
+  } do
+    tree = Path.join(dir, "split")
+    store = Path.join(dir, "store ")
+    for folder <- [tree, store, String.trim(store)], do: File.mkdir_p!(folder)
+    File.write!(Path.join(tree, ".git"), "gitdir: #{store}\n")
+    File.write!(Path.join(store, "config"), ~s([remote "origin"]\n\turl = https://a.b/me/own\n))
+
+    dir
+    |> Path.join("store/config")
+    |> File.write!(~s([remote "origin"]\n\turl = https://a.b/not/ours\n))
+
+    codex_session(dir, tree)
+    assert {:ok, %{"candidates" => candidates}} = AgentSessions.scan()
+
+    assert %{"git" => %{"remoteKey" => "a.b/me/own"}} =
+             Enum.find(candidates, &(&1["path"] == tree))
+  end
+
   # Regression (#3231): a scratch Codex chat that Codex moved into a linked worktree of
   # a project's checkout was offered under the project and then skipped by its import.
   test "a scratch Codex chat moved into a linked worktree is imported into that worktree",
