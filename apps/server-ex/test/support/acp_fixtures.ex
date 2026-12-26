@@ -29,6 +29,7 @@ defmodule HalC2.Test.AcpFixtures do
     :acp_commands,
     :acp_platform,
     :acp_registry_url,
+    :acp_install_limits,
     :text_codex_command,
     :text_claude_command,
     :provider_update_checks,

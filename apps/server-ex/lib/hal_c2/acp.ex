@@ -171,8 +171,9 @@ defmodule HalC2.Acp do
         {:ok, command, own_env}
 
       {@registry, entry} ->
-        with {:ok, [exe | rest], env} <- HalC2.Acp.Catalog.command(entry["config"] || %{}),
-             do: {:ok, [exe | routed.(rest)], env ++ own_env}
+        with {:ok, [exe | rest], env} <-
+               HalC2.Acp.Catalog.command(entry["config"] || %{}, own_env),
+             do: {:ok, [exe | routed.(rest)], env}
 
       {"cursor", _entry} ->
         migrate_cursor_credentials(instance)
@@ -335,7 +336,7 @@ defmodule HalC2.Acp do
   def installed?(id) when is_binary(id) do
     case instance(id) do
       {@registry, entry} ->
-        HalC2.Acp.Catalog.readiness(entry["config"] || %{}) == :ok
+        registry_readiness(id, entry) == :ok
 
       {"pi", entry} ->
         System.find_executable(binary(id, "pi", entry, "pi")) != nil
@@ -652,9 +653,12 @@ defmodule HalC2.Acp do
   def cursor_credentials(id),
     do: Path.join([HalC2.Paths.data_dir(), "provider-auth", id, "cursor.json"])
 
+  defp registry_readiness(id, instance),
+    do: HalC2.Acp.Catalog.readiness(instance["config"] || %{}, instance_env(id))
+
   # A registry agent that cannot run yet is listed with why, and never started.
   defp base_entry(id, @registry, instance) do
-    case HalC2.Acp.Catalog.readiness(instance["config"] || %{}) do
+    case registry_readiness(id, instance) do
       :ok ->
         registry_entry(id, instance)
 
@@ -2766,7 +2770,7 @@ defmodule HalC2.Acp do
 
   defp ready?(id) do
     case instance(id) do
-      {@registry, instance} -> HalC2.Acp.Catalog.readiness(instance["config"] || %{}) == :ok
+      {@registry, instance} -> registry_readiness(id, instance) == :ok
       _ -> true
     end
   end
