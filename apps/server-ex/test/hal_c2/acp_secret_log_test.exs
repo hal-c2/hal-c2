@@ -159,5 +159,15 @@ defmodule HalC2.AcpSecretLogTest do
     assert HalC2.ProviderSecrets.hide(said, "mine") == "neither [REDACTED] nor [REDACTED]"
     assert HalC2.ProviderSecrets.hide(said, "other") == said
     assert HalC2.ProviderSecrets.hide(said, "gone") == said
+
+    # Typed into the settings file, and not sealed yet.
+    typed = %{
+      "providerInstances" => %{
+        "mine" => %{"driver" => "antigravity", "config" => %{"apiKey" => "of its own"}}
+      }
+    }
+
+    assert HalC2.ProviderSecrets.hide(said, "mine", typed) ==
+             "neither [REDACTED] nor from the provider"
   end
 end
