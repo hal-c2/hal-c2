@@ -10,7 +10,7 @@ defmodule HalC2.PullRequests.GitHub do
   listings show. The executable is `Application.get_env(:hal_c2, :gh_command, "gh")`.
   """
 
-  alias HalC2.PullRequests.Held
+  alias HalC2.PullRequests.{Held, SeenCommit}
 
   require Logger
 
@@ -237,6 +237,12 @@ defmodule HalC2.PullRequests.GitHub do
   }
   """
 
+  @node_head_query """
+  query($owner: String!, $name: String!, $number: Int!) {
+    repository(owner: $owner, name: $name) { pullRequest(number: $number) { id headRefOid } }
+  }
+  """
+
   @subject_query """
   query($owner: String!, $name: String!, $number: Int!, $subjectId: ID!) {
     repository(owner: $owner, name: $name) { pullRequest(number: $number) { id } }
@@ -254,7 +260,7 @@ defmodule HalC2.PullRequests.GitHub do
     repository(owner: $owner, name: $name) {
       mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed viewerPermission
       pullRequest(number: $number) {
-        mergeStateStatus isCrossRepository state maintainerCanModify viewerCanUpdate viewerDidAuthor }
+        headRefOid mergeStateStatus isCrossRepository state maintainerCanModify viewerCanUpdate viewerDidAuthor }
     }
   }
   """
@@ -1923,7 +1929,8 @@ defmodule HalC2.PullRequests.GitHub do
   @doc """
   What the signed-in account may do here, asked fresh. Updating the branch is only
   known from the base comparison, which the detail read carries (`update_branch?`);
-  the maintainer-edit toggles need only the light read.
+  the maintainer-edit toggles need only the light read, which has the head commit too
+  (`"headSha"`).
   """
   def viewer_permissions(ctx, update_branch? \\ false) do
     if update_branch? do
@@ -1940,7 +1947,7 @@ defmodule HalC2.PullRequests.GitHub do
           |> Map.put(:auto_merge_waits, auto_merge_waits?(repo, pr))
           |> Map.put(:maintainer_edits, maintainer_edits(pr))
 
-        {:ok, permissions(access)}
+        {:ok, Map.put(permissions(access), "headSha", trimmed(pr["headRefOid"]))}
       else
         {:error, _} = error -> error
         _ -> not_found(ctx)
@@ -2800,10 +2807,108 @@ defmodule HalC2.PullRequests.GitHub do
     end)
   end
 
-  @doc "Marks files viewed or not, in one aliased mutation."
-  def set_files_viewed(_ctx, []), do: :ok
+  @doc """
+  Marks files viewed or not. GitHub marks whatever its head has of a file, so with `seen`,
+  the commit the user read, one that differs between the two is left unmarked and named in
+  the refusal, the others being marked all the same.
+  """
+  def set_files_viewed(ctx, files, seen \\ nil)
+  def set_files_viewed(_ctx, [], _seen), do: :ok
 
-  def set_files_viewed(ctx, files) do
+  def set_files_viewed(ctx, files, nil) do
+    with {:ok, id} <- node_id(ctx), do: mark_files(ctx, id, files)
+  end
+
+  # GitHub's mutation takes no commit: a push between this read of the head and the mark is
+  # not noticed, and its version of the file is marked.
+  def set_files_viewed(ctx, files, seen) do
+    with {:ok, id, head} <- node_head(ctx),
+         {:ok, changed} <-
+           changed_since(ctx, for(%{"viewed" => true} = f <- files, do: f["path"]), seen, head),
+         :ok <-
+           mark_files(
+             ctx,
+             id,
+             Enum.reject(files, &(&1["viewed"] == true and &1["path"] in changed))
+           ) do
+      if changed == [], do: :ok, else: SeenCommit.refuse_marks(changed)
+    end
+  end
+
+  defp node_head(ctx) do
+    case graphql(ctx, @node_head_query, vars(ctx)) do
+      {:ok, %{"repository" => %{"pullRequest" => %{"id" => id, "headRefOid" => head}}}} ->
+        {:ok, id, head}
+
+      {:ok, _} ->
+        not_found(ctx)
+
+      error ->
+        error
+    end
+  end
+
+  # Which of `paths` the commit `head` has another version of than `seen` has. The entries
+  # of their folders tell, in one read: asked for by its path, a submodule or a file that is
+  # not there is an error. Every file changed since a commit GitHub does not have.
+  defp changed_since(ctx, paths, seen, head) do
+    if paths == [] or SeenCommit.head?(seen, head) do
+      {:ok, []}
+    else
+      folders = paths |> Enum.map(&folder/1) |> Enum.uniq() |> Enum.with_index()
+      params = Enum.map_join(folders, fn {_, i} -> ", $seen#{i}: String!, $head#{i}: String!" end)
+
+      fields =
+        for {_, i} <- folders, side <- ["seen", "head"] do
+          "  #{side}#{i}: object(expression: $#{side}#{i}) { ... on Tree { entries { name oid mode } } }\n"
+        end
+
+      query = """
+      query($owner: String!, $name: String!, $seen: GitObjectID!#{params}) {
+        repository(owner: $owner, name: $name) {
+        known: object(oid: $seen) { oid }
+      #{fields}  }
+      }
+      """
+
+      variables =
+        for {folder, i} <- folders,
+            {side, commit} <- [{"seen", seen}, {"head", head}],
+            into: ctx |> vars() |> Map.delete("number") |> Map.put("seen", seen),
+            do: {"#{side}#{i}", "#{commit}:#{folder}"}
+
+      with {:ok, data} <- graphql(ctx, query, variables) do
+        repository = data["repository"] || %{}
+        index = Map.new(folders)
+
+        version = fn side, path ->
+          Enum.find_value(
+            get_in(repository, ["#{side}#{index[folder(path)]}", "entries"]) || [],
+            &(&1["name"] == Path.basename(path) and {&1["oid"], &1["mode"]})
+          )
+        end
+
+        {:ok,
+         Enum.filter(
+           paths,
+           &(repository["known"] == nil or version.("seen", &1) != version.("head", &1))
+         )}
+      end
+    end
+  end
+
+  # The folder a file is in, as git names it: the root is nothing.
+  defp folder(path) do
+    case Path.dirname(path) do
+      "." -> ""
+      folder -> folder
+    end
+  end
+
+  # Marks each of `files` as it says, in one aliased mutation.
+  defp mark_files(_ctx, _id, []), do: :ok
+
+  defp mark_files(ctx, id, files) do
     params = Enum.map_join(Enum.with_index(files), ", ", fn {_, i} -> "$path#{i}: String!" end)
 
     fields =
@@ -2813,30 +2918,55 @@ defmodule HalC2.PullRequests.GitHub do
         "  f#{i}: #{verb}(input: { pullRequestId: $pullRequestId, path: $path#{i} }) { clientMutationId }"
       end)
 
-    with {:ok, id} <- node_id(ctx) do
-      variables =
-        for(
-          {file, i} <- Enum.with_index(files),
-          into: %{"pullRequestId" => id},
-          do: {"path#{i}", file["path"]}
-        )
+    variables =
+      for(
+        {file, i} <- Enum.with_index(files),
+        into: %{"pullRequestId" => id},
+        do: {"path#{i}", file["path"]}
+      )
 
-      done(graphql(ctx, "mutation($pullRequestId: ID!, #{params}) {\n#{fields}\n}", variables))
-    end
+    done(graphql(ctx, "mutation($pullRequestId: ID!, #{params}) {\n#{fields}\n}", variables))
   end
 
   # --- changes ----------------------------------------------------------------------
 
-  @doc "Runs a pull request action through `gh pr`, or GraphQL and REST where `gh` has none."
-  def action(ctx, "revert", _merge, _update) do
+  @doc """
+  Runs a pull request action through `gh pr`, or GraphQL and REST where `gh` has none. With
+  `seen`, a full commit id, `merge` and `enable-auto-merge` are of that head or not made.
+  """
+  def action(ctx, action, merge, update, seen \\ nil)
+
+  def action(ctx, "revert", _merge, _update, _seen) do
     with {:ok, id} <- node_id(ctx),
          do: done(graphql(ctx, @revert_mutation, %{"pullRequestId" => id}))
   end
 
-  def action(ctx, "allow-maintainer-edits", _merge, _update), do: maintainer_edits(ctx, true)
-  def action(ctx, "stop-maintainer-edits", _merge, _update), do: maintainer_edits(ctx, false)
+  def action(ctx, "allow-maintainer-edits", _merge, _update, _seen),
+    do: maintainer_edits(ctx, true)
 
-  def action(ctx, action, merge, update) do
+  def action(ctx, "stop-maintainer-edits", _merge, _update, _seen),
+    do: maintainer_edits(ctx, false)
+
+  # GitHub itself compares the head, for a merge, for auto-merge and for a merge queue alike.
+  # What a later push does to an auto-merge that was turned on is the repository's to say. gh
+  # succeeds without merging when the pull request is merged or queued already, so one
+  # somebody else merges at a newer commit, after the caller's read of the head and before
+  # this, is answered as merged.
+  def action(ctx, action, merge, _update, seen)
+      when seen != nil and action in ["merge", "enable-auto-merge"] do
+    auto = if action == "enable-auto-merge", do: ["--auto"], else: []
+    flags = auto ++ ["--#{merge || "merge"}", "--match-head-commit=#{seen}"]
+
+    with {:error, _} = error <-
+           done(gh(ctx.cwd, ["pr", "merge", "#{ctx.number}"] ++ repo_args(ctx) ++ flags)) do
+      SeenCommit.settle(error, action, seen, fn ->
+        with {:ok, pr} <- view(ctx, "headRefOid,state"),
+             do: {:ok, up(pr["state"]) == "MERGED", pr["headRefOid"]}
+      end)
+    end
+  end
+
+  def action(ctx, action, merge, update, _seen) do
     [sub | flags] =
       case action do
         "merge" -> ["merge", "--#{merge || "merge"}"]

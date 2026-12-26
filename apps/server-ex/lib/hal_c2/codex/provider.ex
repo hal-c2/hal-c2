@@ -278,7 +278,7 @@ defmodule HalC2.Codex.Provider do
 
     result =
       with [_ | _] <- cmd,
-           {:ok, args} <- launch_args(id),
+           {:ok, args} <- app_server_args(id),
            {:ok, home} <- HalC2.Codex.Home.env(id),
            {:ok, conn} <- start_probe(cmd ++ args, app_server_env(home ++ env), started),
            {:ok, %{} = init} <- initialize(conn, remaining(deadline)),
@@ -602,7 +602,7 @@ defmodule HalC2.Codex.Provider do
         HalC2.Settings.notify_providers()
         :ok
 
-      {:skills, {:uncontained, reason}} ->
+      {:skills, {:unstarted, reason}} ->
         Process.demonitor(ref, [:flush])
         {:error, reason}
 
@@ -624,7 +624,7 @@ defmodule HalC2.Codex.Provider do
     env = HalC2.Codex.Home.instance_env(id)
 
     with [_ | _] = cmd <- command(id),
-         {:ok, args} <- launch_args(id),
+         {:args, {:ok, args}} <- {:args, app_server_args(id, cwd)},
          {:ok, home} <- HalC2.Codex.Home.env(id),
          {:contain, {:ok, contain}} <-
            {:contain, HalC2.AgentSandbox.outside_turn(id, cwd)},
@@ -660,7 +660,8 @@ defmodule HalC2.Codex.Provider do
 
       {:ok, Enum.map(skills["skills"] || [], &skill_entry/1)}
     else
-      {:contain, {:error, reason}} -> {:uncontained, reason}
+      {:contain, {:error, reason}} -> {:unstarted, reason}
+      {:args, {:error, reason}} -> {:unstarted, "Codex could not start: #{reason}."}
       other -> {:error, other}
     end
   catch
@@ -707,8 +708,8 @@ defmodule HalC2.Codex.Provider do
   @doc """
   The launch arguments set on a Codex instance (`launchArgs`), split as a shell
   would. Every Codex process the MC starts for the instance takes them: its sessions
-  and this check after `app-server`, and `codex exec` those it has (`exec_args/1`). Those of
-  a ChatGPT account HAL-C2 connects end with where its login is (`HalC2.Codex.Home.login_args/1`).
+  and this check as `app_server_args/2` has them, and `codex exec` those it knows
+  (`exec_args/1`). Those of a ChatGPT account HAL-C2 connects end with where its login is (`HalC2.Codex.Home.login_args/1`).
   """
   @spec launch_args(String.t() | nil) :: {:ok, [String.t()]} | {:error, String.t()}
   def launch_args(instance) do
@@ -728,6 +729,30 @@ defmodule HalC2.Codex.Provider do
        HalC2.Codex.Home.login_args(instance)}
   rescue
     RuntimeError -> {:error, "the launch arguments in settings have a quote that is never closed"}
+  end
+
+  @doc """
+  The launch arguments as every `codex app-server` started for the instance takes them:
+  it refuses `--oss`, `--local-provider` and `--profile`, which become the overrides that
+  say the same (`HalC2.Codex.LaunchArgs`). `cwd` is the folder Codex starts in, the MC's
+  own by default, and `env` its variables when they are not the instance's alone: a
+  profile is read from the home Codex itself would use.
+  """
+  @spec app_server_args(
+          String.t() | nil,
+          String.t() | nil,
+          [{String.t(), String.t() | false}] | nil
+        ) :: {:ok, [String.t()]} | {:error, String.t()}
+  def app_server_args(instance, cwd \\ nil, env \\ nil) do
+    home = fn ->
+      with {:ok, own} <- if(env, do: {:ok, env}, else: HalC2.Codex.Home.env(instance)) do
+        env = env || own ++ HalC2.Codex.Home.instance_env(instance)
+        {:ok, HalC2.Codex.Home.started_home(env, cwd || File.cwd!())}
+      end
+    end
+
+    with {:ok, args} <- launch_args(instance),
+         do: HalC2.Codex.LaunchArgs.app_server(args, home)
   end
 
   @doc """
@@ -769,6 +794,11 @@ defmodule HalC2.Codex.Provider do
       do: exec_args([value | rest]),
       else: [arg, value | exec_args(rest)]
   end
+
+  # `-pNAME` and `-cKEY=VALUE`, apart as their readers have them.
+  def exec_args([<<option::binary-size(2), first, value::binary>> | rest])
+      when option in ~w(-c -p) and first != ?=,
+      do: [option, <<first, value::binary>> | exec_args(rest)]
 
   def exec_args([arg | rest]) do
     if String.starts_with?(
@@ -982,17 +1012,14 @@ defmodule HalC2.Codex.Provider do
   end
 
   defp custom_model_provider_arg?(id) do
-    case launch_args(id) do
+    case app_server_args(id) do
       {:ok, args} ->
-        Enum.any?(args, fn arg ->
-          trimmed =
-            arg
-            |> String.replace_prefix("-c=", "")
-            |> String.replace_prefix("--config=", "")
+        config = HalC2.Codex.LaunchArgs.overrides(args)
 
-          String.starts_with?(trimmed, "model_provider=") or
-            String.starts_with?(trimmed, "model_providers.")
-        end)
+        Enum.any?(
+          ~w(model_provider model_providers openai_base_url chatgpt_base_url),
+          &is_map_key(config, &1)
+        )
 
       _ ->
         false

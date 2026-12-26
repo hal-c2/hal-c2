@@ -308,6 +308,8 @@ function collapseKeyFor(entry: MutableEntry): string | undefined {
 }
 
 function shouldCollapse(previous: MutableEntry, next: MutableEntry): boolean {
+  // Two turn items are two calls, however alike they read.
+  if (previous.item && next.item && previous.item.id !== next.item.id) return false;
   if (previous.activityKind !== "tool.updated" && previous.activityKind !== "tool.completed") {
     return false;
   }

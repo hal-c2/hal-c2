@@ -43,6 +43,9 @@ defmodule HalC2.ReviewSandboxTest do
 
     on_exit(fn -> File.rm_rf(tmp) end)
 
+    # A review asks the mise of the shims on its PATH, which are not to be the developer's.
+    HalC2.Test.Env.put_system("PATH", HalC2.Test.Dispatcher.path([]))
+
     # A Linux machine with bubblewrap and socat, whatever this one has: these tests never
     # run them, and the namespace probe runs `true`.
     HalC2.Test.Env.put_app(:os_type, {:unix, :linux})
@@ -970,6 +973,94 @@ defmodule HalC2.ReviewSandboxTest do
       HalC2.Test.Env.put_app(:review_sandbox_proxy, %{base: "http://127.0.0.1:8317", key: "k"})
       assert ReviewSandbox.ready?("os")
       assert %{"ready" => true, "driver" => "bubblewrap"} = ReviewSandbox.machine_status("os")
+    end
+
+    # #3919: it would review on CLIProxyAPI's models instead of the one asked for.
+    test "open/1 refuses a Codex whose launch arguments name another model provider",
+         %{checkout: checkout, clone: clone, tmp: tmp} do
+      HalC2.Test.Env.put_app(:review_sandbox_proxy, %{base: "http://127.0.0.1:8317", key: "k"})
+
+      open = fn args ->
+        HalC2.Settings.update(
+          &Map.put(&1, "providerInstances", %{
+            "local" => %{
+              "driver" => "codex",
+              "environment" => [%{"name" => "CODEX_HOME", "value" => Path.join(tmp, "codex")}],
+              "config" => %{"launchArgs" => args}
+            }
+          })
+        )
+
+        thread_id = "review-local-#{System.unique_integer([:positive])}"
+        on_exit(fn -> ReviewSandbox.close(thread_id, nil, "code-review") end)
+
+        ReviewSandbox.open(%{
+          thread_id: thread_id,
+          owner: "code-review",
+          driver: "codex",
+          instance: "local",
+          checkout: checkout,
+          clone: clone
+        })
+      end
+
+      assert {:error, message} = open.("--oss --local-provider ollama")
+      assert message =~ "model provider ollama"
+      assert {:error, message} = open.("--profile gone")
+      assert message =~ "`--profile gone`"
+      assert {:ok, _} = open.("-c model=gpt-5")
+
+      # A profile may pick the endpoint and leave the provider as it is.
+      codex = Path.join(tmp, "codex")
+      File.mkdir_p!(codex)
+
+      for {setting, named} <- [
+            {~s(openai_base_url = "http://127.0.0.1:9/v1"), "openai_base_url"},
+            {~s(chatgpt_base_url = "http://127.0.0.1:9"), "chatgpt_base_url"},
+            {~s(model_provider = "openai"\nmodel_providers.openai.base_url = "http://127.0.0.1:9"),
+             "model_providers.openai"},
+            {~s(model_provider = "cliproxyapi"\nmodel_providers.cliproxyapi.base_url = "http://127.0.0.1:9"),
+             "model_providers.cliproxyapi"}
+          ] do
+        File.write!(Path.join(codex, "work.config.toml"), setting)
+        assert {:error, message} = open.("--profile work"), "#{named} was let through"
+        assert message =~ named
+        assert message =~ "Pick another review agent"
+        refute message =~ "127.0.0.1:9"
+      end
+
+      File.write!(Path.join(codex, "work.config.toml"), ~s(model = "gpt-5"\nopenai_base_url = ""))
+      assert {:ok, _} = open.("--profile work")
+    end
+
+    # Codex reads a relative `CODEX_HOME` against the folder it starts in, the checkout here.
+    test "open/1 reads a profile in the folder the instance's Codex would",
+         %{checkout: checkout, clone: clone} do
+      HalC2.Test.Env.put_app(:review_sandbox_proxy, %{base: "http://127.0.0.1:8317", key: "k"})
+      File.mkdir_p!(Path.join(checkout, "own"))
+      File.write!(Path.join(checkout, "own/work.config.toml"), ~s(model_provider = "acme"))
+
+      HalC2.Settings.update(
+        &Map.put(&1, "providerInstances", %{
+          "local" => %{
+            "driver" => "codex",
+            "environment" => [%{"name" => "CODEX_HOME", "value" => "own"}],
+            "config" => %{"launchArgs" => "--profile work"}
+          }
+        })
+      )
+
+      assert {:error, message} =
+               ReviewSandbox.open(%{
+                 thread_id: "review-relative-#{System.unique_integer([:positive])}",
+                 owner: "code-review",
+                 driver: "codex",
+                 instance: "local",
+                 checkout: checkout,
+                 clone: clone
+               })
+
+      assert message =~ "model provider acme"
     end
 
     test "reads a standalone instance's environment list and its launchArgs string" do

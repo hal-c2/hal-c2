@@ -175,6 +175,11 @@ step(/^the agent's most recent tool call (.+)$/, async (ctx: TurnWorld, call: st
 step("the call is shown with the {string} icon", async (ctx: TurnWorld, icon: string) => {
   const glyphs = Object.values(TOOL_ICONS).filter((entry) => entry.webIcon === icon);
   expect(glyphs.map((entry): string => entry.webIcon)).toEqual([icon]);
+  // A request with no call to be answered on is shown under the timeline, not as a row of it.
+  if (hostState(ctx, "approvals").panel) {
+    expect(await snapshot(ctx)).toContain(`${glyphs[0]!.glyph} Approval required`);
+    return;
+  }
   const row = lastCall(ctx);
   expect(row.text.chunks[0]!.text).toBe(`${glyphs[0]!.glyph} `);
   expect(await snapshot(ctx)).toContain(plain(row.text).slice(0, 12));

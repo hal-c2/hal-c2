@@ -6,8 +6,10 @@ defmodule HalC2.PullRequests.ViewedMarks do
   A mark is one `meta` row per file, keyed by provider, host, repository, number and
   reader, so the same repository on another install, or another account, has marks of
   its own. A host that does not say who is signed in has one reader, `""`. The row holds
-  the version the head had of the file when it was marked: a blob id, `""` for a file the
-  head does not have (one the change deletes), or `nil` when the host could not say.
+  the version of the file the reader saw, at the commit their client says it showed or,
+  when it names none, at the head there is when it is marked: a blob id, `""` for a file
+  that commit does not have (one the change deletes), or `nil` when the host could not say
+  what the head has.
 
   A mark reads as `viewed` while the head still has the file at that version, and as
   `dismissed` (changed since it was viewed) once it has another. A mark with no version,
@@ -17,7 +19,7 @@ defmodule HalC2.PullRequests.ViewedMarks do
   request's marks go once a listing, a preview or its detail shows it closed or merged.
   """
 
-  alias HalC2.PullRequests.{Hosts, Identities}
+  alias HalC2.PullRequests.{Hosts, Identities, SeenCommit}
   alias HalC2.SourceControl.Cli
   alias HalC2.Store
   require Logger
@@ -58,36 +60,50 @@ defmodule HalC2.PullRequests.ViewedMarks do
   end
 
   @doc """
-  Marks each of `files` (`%{"path", "viewed"}`) viewed at the version the head has of it
-  now, or forgets its mark. `:ok`, or `{:error, {reason, detail}}`.
+  Marks each of `files` (`%{"path", "viewed"}`) viewed at the version the commit `seen` has
+  of it, or without one the head has now, or forgets its mark. `:ok`, or `{:error, {reason,
+  detail}}`. A file GitLab gives no version for at `seen` is not marked, as nothing would
+  ever show it changed; the rest of the batch is.
   """
-  def set_files_viewed(project, number, files) do
+  def set_files_viewed(project, number, files, seen \\ nil) do
     with {:ok, viewer} <- viewer(project) do
       cleared = for %{"viewed" => true, "path" => path} <- files, do: path
 
-      revisions =
-        case cleared != [] && revisions(project, number, cleared) do
+      {revisions, unread} =
+        case revisions(project, number, cleared, seen) do
           {:ok, revisions} ->
-            revisions
+            {revisions, nil}
 
           {:error, reason} ->
-            Logger.warning("marking files viewed without the head's versions: #{inspect(reason)}")
-            %{}
-
-          false ->
-            %{}
+            Logger.warning("marking files viewed without their versions: #{inspect(reason)}")
+            {%{}, reason}
         end
 
       prefix = prefix(project, number, viewer)
+      unmarked = if seen, do: Enum.reject(cleared, &is_map_key(revisions, &1)), else: []
 
       changes =
-        for %{"path" => path} = file <- files do
+        for %{"path" => path} = file <- files,
+            file["viewed"] != true or path not in unmarked do
           # A path the host left out is stored with no version rather than `""`, which is
           # itself an answer: the file deleted.
           {prefix <> path, if(file["viewed"] == true, do: JSON.encode!(revisions[path]))}
         end
 
-      store(fn -> Store.change_metas(changes) end)
+      with :ok <- store(fn -> Store.change_metas(changes) end) do
+        cond do
+          unmarked == [] ->
+            :ok
+
+          unread != nil ->
+            {:error, unread}
+
+          true ->
+            {:error,
+             {:failed,
+              "GitLab did not say what that commit has, so #{SeenCommit.unmarked(unmarked)}."}}
+        end
+      end
     end
   end
 
@@ -174,17 +190,20 @@ defmodule HalC2.PullRequests.ViewedMarks do
     end)
   end
 
-  # The version the change request's head has of each of `paths`, as blob ids, `""` for a
-  # path the head does not have. A batch GitLab did not answer leaves its paths out: it
-  # says nothing about them, and reading them as deleted would flag every mark as changed.
-  defp revisions(_project, _number, []), do: {:ok, %{}}
+  # The version the commit `seen`, or without one the change request's head, has of each of
+  # `paths`, as blob ids, `""` for a path it does not have. A batch GitLab did not answer
+  # leaves its paths out: it says nothing about them, and reading them as deleted would flag
+  # every mark as changed. A commit GitLab does not have is answered like one without the
+  # files, so marks made at it read as changed while the head has them.
+  defp revisions(project, number, paths, seen \\ nil)
+  defp revisions(_project, _number, [], _seen), do: {:ok, %{}}
 
-  defp revisions(project, number, paths) do
-    with {:ok, head} <- head(project, number) do
+  defp revisions(project, number, paths, seen) do
+    with {:ok, commit} <- if(seen, do: {:ok, seen}, else: head(project, number)) do
       paths
       |> Enum.chunk_every(@paths_per_request)
       |> Enum.reduce_while({:ok, %{}}, fn batch, {:ok, acc} ->
-        case blobs(project, head, batch) do
+        case blobs(project, commit, batch) do
           {:ok, nil} ->
             {:cont, {:ok, acc}}
 

@@ -33,7 +33,8 @@ Feature: When source control goes wrong
 
   @mc
   Scenario Outline: A git action refuses what it cannot do
-    Given <condition>
+    Given the thread's checkout is on the feature branch "feature/tax"
+    And <condition>
     When the user runs "<action>"
     Then the action fails with "<message>"
 
@@ -43,7 +44,7 @@ Feature: When source control goes wrong
       | the thread's folder is not a git repository   | Commit           | is not a git repository.                                         |
       | the checkout is on a detached HEAD            | Push             | Cannot push from detached HEAD.                                  |
       | the repository has no remote                  | Push             | Cannot push because no git remote is configured for this repository. |
-      | the working tree has uncommitted changes      | Create PR        | Commit local changes before creating a PR.                       |
+      | the branch's only changes are uncommitted     | Create PR        | Commit local changes before creating a PR.                       |
       | the GitHub CLI is not installed               | Create PR        | Creating a PR needs the GitHub CLI (gh).                         |
 
   # Legacy: apps/server/src/git/GitWorkflowService.ts (ensureGit, ensureGitCommand)
@@ -63,14 +64,16 @@ Feature: When source control goes wrong
 
   @mc
   Scenario: A pull request description that cannot be written stops the action
-    Given the writer model is unreachable
+    Given the checkout has commits on a feature branch with a remote
+    And the writer model is unreachable
     When the user runs "Create PR"
     Then the action fails with a message starting "Could not write the PR description:"
     And no pull request is opened
 
   @mc
   Scenario: The host refusing a new pull request is reported
-    Given GitHub refuses to open the pull request
+    Given the checkout has commits on a feature branch with a remote
+    And GitHub refuses to open the pull request
     When the user runs "Create PR"
     Then the action fails saying the pull request could not be created, with GitHub's reason
 

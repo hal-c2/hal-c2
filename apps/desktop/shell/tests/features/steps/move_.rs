@@ -1083,6 +1083,7 @@ pub fn register(steps: &mut Steps) {
                         text(&command["type"]) == "run.interrupt"
                             && text(&command["threadId"]) == id
                             && text(&command["runId"]) == "r1"
+                            && command["stopDelegated"] == json!(true)
                     })
                 },
                 |w| {

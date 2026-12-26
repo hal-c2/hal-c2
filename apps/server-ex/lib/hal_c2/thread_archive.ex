@@ -28,6 +28,7 @@ defmodule HalC2.ThreadArchive do
 
   alias HalC2.{Attachments, Patch, PortableSessions, Store, StreamState, Streams, Terminal}
   alias HalC2.Checkpoint
+  alias HalC2.Checkpoint.LeftOut
   alias HalC2.Orchestration.ContinuationRetry
 
   @format "hal-c2-thread-export"
@@ -86,6 +87,7 @@ defmodule HalC2.ThreadArchive do
          {:ok, meta} <- describe(thread) do
       # What the MC here waits to continue again (`ContinuationRetry`) it continues here or
       # not at all, so the copy neither waits nor says that it is tried again.
+      seq = state.seq
       {withdrawn, _run} = ContinuationRetry.withdrawn(state)
       state = StreamState.with_changes(state, withdrawn)
 
@@ -96,6 +98,8 @@ defmodule HalC2.ThreadArchive do
          "exportedAt" => now(),
          "thread" => meta,
          "updatedAt" => state.updated_at,
+         # How far the thread's history went when it was read (`HalC2.ThreadMove`).
+         "seq" => seq,
          "entities" => entities_file(state),
          "attachments" => attachments(state)
        }}
@@ -1308,12 +1312,18 @@ defmodule HalC2.ThreadArchive do
     root = project["workspaceRoot"]
     specs = for ref <- checkpoints["refs"], do: "+#{ref}:#{ref}"
 
-    on_disk(checkpoints["bundle"], fn bundle ->
-      case HalC2.Git.ok(root, ["fetch", "--no-tags", "-q", bundle | specs]) do
-        {:ok, _} -> {[], true}
-        {:error, _} -> {[checkpoints_note(meta, project, :failed)], false}
-      end
-    end)
+    fetched =
+      on_disk(checkpoints["bundle"], fn bundle ->
+        HalC2.Git.ok(root, ["fetch", "--no-tags", "-q", bundle | specs])
+      end)
+
+    # A fetch that failed may have placed some of them.
+    :ok = Checkpoint.OldSecrets.look_again()
+
+    case fetched do
+      {:ok, _} -> {[], true}
+      {:error, _} -> {[checkpoints_note(meta, project, :failed)], false}
+    end
   end
 
   defp place_checkpoints(%{"thread" => meta}, project, false),
@@ -1392,8 +1402,12 @@ defmodule HalC2.ThreadArchive do
     with {:ok, _} <- fetched,
          {:ok, %{"worktree" => %{"path" => path}}} <-
            HalC2.Vcs.create_worktree(%{"cwd" => root, "refName" => branch}) do
-      if ref = last_checkpoint(archive), do: Checkpoint.restore(path, ref)
-      {path, []}
+      if ref = last_checkpoint(archive) do
+        Checkpoint.restore(path, ref)
+        {path, left_out_notes(meta, path, Checkpoint.left_out(path, ref))}
+      else
+        {path, []}
+      end
     else
       _ ->
         {nil,
@@ -1401,6 +1415,16 @@ defmodule HalC2.ThreadArchive do
            "#{meta["title"]} could not get its own worktree on the branch #{branch} in #{project["title"]} on #{label()}; it works in the project's checkout."
          ]}
     end
+  end
+
+  defp left_out_notes(_meta, _path, []), do: []
+
+  defp left_out_notes(meta, path, entries) do
+    [
+      "Not everything in the worktree of #{meta["title"]} came along to #{path} on " <>
+        "#{label()}, as checkpoints leave out build caches and large untracked files: " <>
+        "#{LeftOut.describe(entries)}."
+    ]
   end
 
   defp last_checkpoint(%{"checkpoints" => %{"refs" => refs}, "entities" => entities}) do

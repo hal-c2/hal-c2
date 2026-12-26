@@ -5,6 +5,7 @@ defmodule HalC2.ThreadArchiveTest do
   import Plug.Test, only: [conn: 2]
 
   alias HalC2.{Attachments, Orchestration, ThreadArchive}
+  alias HalC2.Checkpoint.OldSecrets
   alias HalC2.Test.{Env, FakeBwrap, Machines, Mc, OpenCodeArchive}
   alias HalC2.Test.Mc.World
 
@@ -93,6 +94,46 @@ defmodule HalC2.ThreadArchiveTest do
     refute File.exists?(Path.join(codex, "sessions"))
     assert File.read!(Path.join(codex, "session_index.jsonl")) == "mine\n"
     assert ThreadArchive.local_thread("th-cart") == nil
+  end
+
+  # The checkpoints of an older version hold the MC's own files (hal-c2#3833).
+  test "the next start looks at the checkpoints an import brought", %{
+    context: context,
+    root: root
+  } do
+    home = Path.join(root, "mc-home")
+    previous = Application.get_env(:hal_c2, :home)
+    on_exit(fn -> Application.put_env(:hal_c2, :home, previous) end)
+    Application.put_env(:hal_c2, :home, home)
+    File.mkdir_p!(home)
+    File.write!(Path.join(home, "access-token"), "secret\n")
+    :ok = OldSecrets.run()
+
+    source = World.git_repo(context, "laptop-shop")
+    File.mkdir_p!(Path.join(source, "mc-home"))
+    File.write!(Path.join(source, "mc-home/access-token"), "secret\n")
+    World.git!(source, ~w(add -A))
+    tree = World.git!(source, ~w(write-tree))
+    commit = World.git!(source, ["commit-tree", tree, "-m", "hal-c2 checkpoint"])
+    World.git!(source, ["update-ref", "#{@checkpoints}/1", commit])
+    bundle = Path.join(context.mc.home, "checkpoints.bundle")
+    World.git!(source, ["bundle", "create", "-q", bundle, "#{@checkpoints}/1"])
+
+    archive =
+      archive(root, %{
+        "checkpoints" => %{
+          "refs" => ["#{@checkpoints}/1"],
+          "bundle" => file("checkpoints.bundle", File.read!(bundle))
+        }
+      })
+
+    assert {:ok, _} = ThreadArchive.import_archive(archive, project: "shop")
+    assert World.git!(root, ["rev-parse", "#{@checkpoints}/1"]) == commit
+
+    ExUnit.CaptureLog.capture_log(fn -> :ok = OldSecrets.run() end)
+
+    files = World.git!(root, ["ls-tree", "-r", "--name-only", "#{@checkpoints}/1"])
+    assert files == "README.md"
   end
 
   # A review thread from before code-review's manifest said its threads stay carries a
@@ -398,6 +439,54 @@ defmodule HalC2.ThreadArchiveTest do
 
     assert World.git!(root, ~w(worktree list --porcelain)) =~
              ~r/\Aworktree [^\n]+\n(?!.*worktree )/s
+  end
+
+  test "a thread's new worktree says what its checkpoint left out (#623)",
+       %{context: context, root: root} do
+    {bundle, _carried} = feature_bundle(context, root)
+    source = Path.join(context.mc.home, "laptop-shop")
+    ref = @checkpoints <> "/ordinal/1"
+    File.write!(Path.join(source, "notes.txt"), "untracked\n")
+    File.mkdir_p!(Path.join(source, "target"))
+
+    File.write!(
+      Path.join(source, "target/CACHEDIR.TAG"),
+      "Signature: 8a477f597d28d172789f06886806bc55"
+    )
+
+    :ok = HalC2.Checkpoint.capture(source, ref)
+    refs = Path.join(context.mc.home, "checkpoints.bundle")
+    World.git!(source, ["bundle", "create", "-q", refs, ref])
+
+    checkpoint = %{"id" => "c1", "ref" => ref, "status" => "ready", "appRunOrdinal" => 1}
+    plain = archive(root, %{})
+
+    archive =
+      Map.merge(plain, %{
+        "thread" => Map.put(plain["thread"], "worktreePath", "/home/a/code/shop-feature"),
+        "entities" => plain["entities"] ++ [["checkpoint", "c1", checkpoint]],
+        "checkpoints" => %{
+          "refs" => [ref],
+          "bundle" => file("checkpoints.bundle", File.read!(refs))
+        },
+        "worktree" => %{
+          "branch" => "feature",
+          "path" => "/home/a/code/shop-feature",
+          "bundle" => file("worktree.bundle", File.read!(bundle))
+        }
+      })
+
+    assert {:ok, %{notes: notes}} = ThreadArchive.import_archive(archive, project: "shop")
+
+    [_, worktree] =
+      World.git!(root, ~w(worktree list --porcelain)) |> String.split("\n\n", trim: true)
+
+    ["worktree " <> path | _] = String.split(worktree, "\n")
+    assert File.read!(Path.join(path, "notes.txt")) == "untracked\n"
+    refute File.exists?(Path.join(path, "target"))
+    assert [note] = Enum.filter(notes, &(&1 =~ "left out" or &1 =~ "leave out"))
+    assert note =~ "Not everything in the worktree of Cart came along to #{path} on "
+    assert note =~ "large untracked files: target/ (build cache)."
   end
 
   # OpenCode ran in the thread's new worktree, so the session goes before the worktree does.

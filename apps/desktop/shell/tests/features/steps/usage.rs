@@ -430,10 +430,11 @@ fn without_credit(credits: &Value, credit: &Value) -> Value {
 const FABLE_REFILLS: &str = "Refills your Fable allowance and gives back what Fable used on your weekly limit. It doesn't reset your whole week.";
 
 fn page_shows(world: &World, line: &str) -> bool {
-    world
-        .peek_part::<Shown>()
-        .and_then(|shown| shown.0)
-        .is_some_and(|brick| brick.shows(world, line).unwrap_or(false))
+    page(world).is_some_and(|brick| brick.shows(world, line).unwrap_or(false))
+}
+
+fn page(world: &World) -> Option<Brick> {
+    world.peek_part::<Shown>().and_then(|shown| shown.0)
 }
 
 /// The row of Claude's `kind` of reset, and the button that uses it, if any.
@@ -450,6 +451,22 @@ fn reset_row(world: &World, brick: &Brick, kind: &str) -> Outcome<(ObjectId, Opt
     };
     let row = brick.item(world, &format!("usageCredits_{}", text(&row["key"])))?;
     Ok((row, brick.visible_in(world, row, "useReset")?))
+}
+
+/// Whether the row of Claude's `kind` of reset has a button to use it; none
+/// while the page has no such row.
+fn reset_offered(world: &World, kind: &str) -> Option<bool> {
+    let (_, button) = reset_row(world, &page(world)?, kind).ok()?;
+    Some(button.is_some())
+}
+
+/// Whether the row of Claude's `kind` of reset shows `line`.
+fn reset_says(world: &World, kind: &str, line: &str) -> bool {
+    page(world).is_some_and(|brick| {
+        reset_row(world, &brick, kind)
+            .and_then(|(row, _)| brick.shows_under(world, row, line))
+            .unwrap_or(false)
+    })
 }
 
 /// The Codex account's banked reset credits as the page shows them.
@@ -1990,15 +2007,35 @@ pub fn register(steps: &mut Steps) {
             |w| page_shows(w, weekly),
             |w| format!("the weekly resets to stay; the page is {}", show(&usage(w))),
         )?;
-        let brick = shown(world)?;
-        let (fable, used_up) = reset_row(world, &brick, "Fable reset")?;
-        expect!(
-            brick.shows_under(world, fable, "Reset applied.")? && used_up.is_none(),
-            "the Fable reset to say what came of it, and no longer be offered"
-        );
-        let (_, left) = reset_row(world, &brick, "Weekly reset")?;
-        expect!(left.is_some(), "the weekly resets to still be offered");
-        Ok(())
+        world.wait_for_with(
+            |w| reset_says(w, "Fable reset", "Reset applied."),
+            |w| {
+                format!(
+                    "the Fable reset to say what came of it; the page is {}",
+                    show(&usage(w))
+                )
+            },
+        )?;
+        // The limits are read again after the answer, which takes the credit
+        // off the page.
+        world.wait_for_with(
+            |w| reset_offered(w, "Fable reset") == Some(false),
+            |w| {
+                format!(
+                    "the Fable reset to no longer be offered; the page is {}",
+                    show(&usage(w))
+                )
+            },
+        )?;
+        world.wait_for_with(
+            |w| reset_offered(w, "Weekly reset") == Some(true),
+            |w| {
+                format!(
+                    "the weekly resets to still be offered; the page is {}",
+                    show(&usage(w))
+                )
+            },
+        )
     });
     steps.step(
         "the credit is spent on the Codex instance",

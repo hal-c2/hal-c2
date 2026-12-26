@@ -38,10 +38,10 @@
 //! of the window, oldest first} | null, limits {pools [{driver, label, windows [{key,
 //! label, remainingPercent, resetsAt, accounts [{name, usedPercent,
 //! resetsAt}]}], credits [{key, account, name, available, nextExpiresAt,
-//! busy, waiting (another of the account's is being used), status, and for one
-//! kind of reset of an account that banks several, creditId, label,
-//! description (what it refills)}]}], notices [text]} ({} unless limits
-//! show)}.
+//! busy, waiting (another of the account's is being used, or its limits are yet
+//! to be read since one was), status, and for one kind of reset of an account
+//! that banks several, creditId, label, description (what it refills)}]}],
+//! notices [text]} ({} unless limits show)}.
 //!
 //! Actions: `usage.metric {metric}` and `usage.window {days}` (kept on this
 //! device), `usage.environment {id}`, `usage.refresh`, and `usage.resetCredit
@@ -441,6 +441,10 @@ pub struct Usage {
     offers: Vec<Offer>,
     redeeming: HashMap<String, String>,
     openings: u64,
+    /// Accounts whose reset was answered, and the environment whose limits
+    /// are yet to be read since: until then the rows still offer the credit
+    /// just used.
+    settling: HashMap<String, String>,
 }
 
 impl Controller for Usage {
@@ -467,6 +471,7 @@ impl Controller for Usage {
             offers: Vec::new(),
             redeeming: HashMap::new(),
             openings: 0,
+            settling: HashMap::new(),
         }
     }
 
@@ -661,6 +666,7 @@ impl Usage {
             self.generation += 1;
             self.openings += 1;
             self.offers.clear();
+            self.settling.clear();
             self.unfollow();
             self.publish(engine);
             return;
@@ -881,6 +887,7 @@ impl Usage {
                 Box::new(move |engine, result: Result<Json, McError>| {
                     me.run(engine, |c, engine| {
                         c.limits_in_flight.remove(&environment);
+                        c.settled(&environment);
                         c.refreshing -= 1;
                         if let Ok(result) = result
                             && let Some(providers) =
@@ -955,7 +962,14 @@ impl Usage {
             }
             _ => return,
         }
+        self.settled(environment);
         self.publish(engine);
+    }
+
+    /// The environment's limits were read, or could not be: what its rows
+    /// offer is as good as it gets, and can be used.
+    fn settled(&mut self, environment: &str) {
+        self.settling.retain(|_, read| read != environment);
     }
 
     fn unfollow(&mut self) {
@@ -1661,6 +1675,7 @@ impl Usage {
     /// or one for the total.
     fn credit_rows(&mut self, key: &str, account: &Account) -> Vec<Json> {
         let using = self.redeeming.get(key).cloned();
+        let settling = self.settling.contains_key(key);
         let mut rows = Vec::new();
         for kind in &account.kinds {
             // Two of one label are told apart by their credit.
@@ -1695,7 +1710,7 @@ impl Usage {
                 "available": kind.available,
                 "nextExpiresAt": kind.expires_at,
                 "busy": using.as_ref() == Some(&row),
-                "waiting": using.as_ref().is_some_and(|used| *used != row),
+                "waiting": settling || using.as_ref().is_some_and(|used| *used != row),
                 "status": status,
             }));
         }
@@ -1752,7 +1767,7 @@ impl Usage {
                 "available": available,
                 "nextExpiresAt": text(&account.credits, "nextExpiresAt"),
                 "busy": busy,
-                "waiting": using.is_some() && !busy,
+                "waiting": settling || (using.is_some() && !busy),
                 "status": status,
             }));
         }
@@ -1782,7 +1797,8 @@ impl Usage {
         let Some(offer) = self.offers.iter_mut().find(|offer| offer.key == key) else {
             return;
         };
-        if self.redeeming.contains_key(&offer.account) {
+        if self.redeeming.contains_key(&offer.account) || self.settling.contains_key(&offer.account)
+        {
             return;
         }
         if !offer.live || offer.credit_id != credit_id {
@@ -1808,6 +1824,7 @@ impl Usage {
         let session = self.openings;
         let me = self.me.clone();
         let key = key.to_owned();
+        let environment = target.environment_id.clone();
         self.mc.call(
             &target.environment_id,
             "provider.consumeResetCredit",
@@ -1843,9 +1860,13 @@ impl Usage {
                     if let Some(offer) = c.offers.iter_mut().find(|offer| offer.key == key) {
                         offer.status = status;
                     }
-                    // The windows and the balance are read again.
+                    // The windows and the balance are read again; until they
+                    // are, the account's credits cannot be used.
                     if ok {
                         c.refresh_limits(engine, true);
+                        if c.limits_in_flight.contains(&environment) {
+                            c.settling.insert(account, environment);
+                        }
                     }
                     c.publish(engine);
                 });

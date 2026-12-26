@@ -358,6 +358,17 @@ Feature: Reviewing a pull request
     When the author pushes a change to "src/cart.ts"
     Then the file is reported as changed since it was viewed
 
+  # GitHub marks a file at whatever the pull request has by then, so the MC first compares the
+  # file at the commit the user read with the file as it is now.
+  # Left for the desktop and the phone: they send no commit with a mark yet.
+  @mc @desktop @mobile @backlog-desktop @backlog-mobile
+  Scenario: Files marked viewed from an older diff are marked on GitHub only where nothing changed
+    Given the user read the diff of an open pull request on GitHub
+    And its author has pushed a change to "src/cart.ts" since, and none to "src/tax.ts"
+    When the user marks "src/cart.ts" and "src/tax.ts" viewed in the diff they read
+    Then "src/tax.ts" reads as viewed on GitHub and "src/cart.ts" does not
+    And the user is told that "src/cart.ts" was not marked because there are new commits
+
   @mc
   Scenario: Hosts without viewed marks keep them in the environment
     Given a GitLab project with the open merge request 5
@@ -3943,9 +3954,11 @@ Feature: Reviewing a pull request
 
   # Upstream #35114: marking a file Viewed sent the latest PR head SHA rather than the revision
   # actually drawn in the diff, hiding commits pushed right before the user clicked Viewed.
-  # Left for the MC: `pullRequests.setFilesViewed` carries no revision, so the MC cannot tell
-  # which commit the client drew; the contract needs one first.
-  @backlog @mc @desktop
+  # The MC keeps the mark itself where the host has none (GitLab), so it can record the older
+  # commit; GitHub cannot, and there the mark is refused (see "Files marked viewed from an older
+  # diff are marked on GitHub only where nothing changed").
+  # Left for the desktop: it sends no commit with a mark yet.
+  @backlog-desktop @mc @desktop
   Scenario: Marking a file Viewed records the revision currently drawn in the diff
     Given the user is reviewing a pull request diff drawn from commit A
     And commit B modifying that file is pushed before the user refreshes the diff

@@ -259,11 +259,18 @@ defmodule HalC2.Subprocess do
     contained_in(cmd, opts, spec)
   end
 
-  defp without_shims(cmd, env, spec) when is_list(cmd),
-    do: Shim.resolve(cmd, env, [spec.workspace | spec.writable])
+  defp without_shims(cmd, env, spec) do
+    reviewed = [spec.workspace | spec.writable]
 
-  # Not known before the launch: a shim it names finds no configuration in the review.
-  defp without_shims(cmd, env, _spec), do: {:ok, %{argv: cmd, env: env, readable: []}}
+    with {:ok, launch} <- program(cmd, env, reviewed),
+         do: {:ok, Shim.with_tools(launch, reviewed)}
+  end
+
+  defp program(cmd, env, reviewed) when is_list(cmd), do: Shim.resolve(cmd, env, reviewed)
+
+  # Not known before the launch: one it names by a shim's path finds no configuration in
+  # the review.
+  defp program(cmd, env, _reviewed), do: {:ok, %{argv: cmd, env: env, readable: []}}
 
   # How `systemd-run --user`, which starts an agent's scope outside the sandbox, finds
   # the user manager.

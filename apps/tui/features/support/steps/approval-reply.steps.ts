@@ -5,14 +5,7 @@ import { expect } from "bun:test";
 
 import { step } from "../../steps.ts";
 import { PROVIDERS } from "../fakeClient.ts";
-import {
-  clickText,
-  hostState,
-  openThread,
-  recorded,
-  settle,
-  timelineText,
-} from "../threadWorld.ts";
+import { hostState, openThread, recorded, settle, timelineText } from "../threadWorld.ts";
 import { addItem, setItem, setRequest, startRun, turns, type TurnWorld } from "../turnWorld.ts";
 import { pasteBytes, pressKey, resize, snapshot, typeText } from "../world.ts";
 import { PNG, composer, prepareHost, type ComposerWorld } from "./composer.steps.ts";
@@ -93,9 +86,6 @@ step("the reply is shown in the thread without starting a parent turn", async (c
   expect(composer(ctx).text).toBe("");
   // A row's preview is cut to the pane's width: give it room for the reply.
   await resize(ctx, 140);
-  // The timeline keeps the latest call of a group in view; the answered one is behind it.
-  await clickText(ctx, "+1 previous tool call");
-  await settle();
   expect(timelineText(ctx).join("\n")).toContain("You said: run it in a safer manner");
   expect(await snapshot(ctx)).toContain("You said: run it in a safer manner");
   expect((await turns(ctx)).runs).toHaveLength(1);

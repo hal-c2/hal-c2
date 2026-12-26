@@ -62,6 +62,7 @@ export default defineConfig({
       "packages/qml/HalC2/Bricks/js/spaceLinks.js",
       "packages/qml/HalC2/Bricks/js/linkNames.js",
       "packages/qml/HalC2/Bricks/js/nodeGraph.js",
+      "packages/qml/HalC2/Bricks/js/commitFiles.js",
       // Vendored upstream hal-c2/ljos-components TypeScript helpers, kept in upstream style.
       "packages/qml/Ljos/Components/**",
       // Exported Lottie animation, kept as the tool wrote it.
