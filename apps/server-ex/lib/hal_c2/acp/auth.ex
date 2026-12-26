@@ -26,8 +26,14 @@ defmodule HalC2.Acp.Auth do
   @login_timeout 300_000
   @transcript_bytes 16_384
 
-  @doc "The instance's sign-in methods as `ProviderAuthMethod`s."
-  def methods(instance) do
+  @doc """
+  The instance's sign-in methods as `ProviderAuthMethod`s, asked of the agent once for
+  each version of it (`HalC2.Acp.SignIn.methods/2`).
+  """
+  def methods(instance),
+    do: HalC2.Acp.SignIn.methods(instance, fn -> read_methods(instance) end)
+
+  defp read_methods(instance) do
     result =
       HalC2.Acp.with_agent(
         instance,
@@ -103,6 +109,7 @@ defmodule HalC2.Acp.Auth do
          {:ok, init} <- call(conn, "initialize", HalC2.Acp.initialize_params()) do
       case Enum.find(init["authMethods"] || [], &(&1["id"] == method_id and known?(&1))) do
         nil ->
+          HalC2.Acp.SignIn.forget_methods(instance)
           fail("The agent no longer advertises this sign-in method.")
 
         %{"type" => "terminal"} = method ->

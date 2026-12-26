@@ -740,7 +740,8 @@ defmodule HalC2.ProviderAuth do
       owner: owner,
       expires: expires,
       kind: kind,
-      in_place?: false
+      in_place?: false,
+      made_with: if(kind == :acp, do: HalC2.Acp.SignIn.made_with(instance))
     }
 
     state =
@@ -759,6 +760,10 @@ defmodule HalC2.ProviderAuth do
 
   # Called with the flow that succeeded still in `state`.
   defp succeeded(state, message) do
+    # Remembered first, so whoever reads the agent anew finds it signed in. A flow from
+    # before a release upgrade did not note what it was made with.
+    HalC2.Acp.SignIn.confirm(state.instance, state.flow[:made_with])
+
     # The agent reads its new credentials when it is next started; a Codex
     # instance's sessions start Codex in its home each time.
     if state.flow.kind != :codex, do: HalC2.Acp.forget(state.instance)

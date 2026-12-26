@@ -247,7 +247,13 @@ defmodule HalC2.Acp.Sessions do
   close; the threads keep their history, and their next message starts the agent again.
   """
   def logout(%{"instanceId" => instance}) do
-    with {:ok, _} <- call(instance, {nil, System.tmp_dir!()}, "logout", %{}, :logout) do
+    result = call(instance, {nil, System.tmp_dir!()}, "logout", %{}, :logout)
+
+    # One that failed on the way may have signed out all the same.
+    unless match?({:error, %{"reason" => "logout_unsupported"}}, result),
+      do: HalC2.Acp.SignIn.forget_login(instance)
+
+    with {:ok, _} <- result do
       HalC2.Acp.Antigravity.stop_sessions(instance)
       HalC2.Acp.forget(instance)
       HalC2.Settings.notify_providers()

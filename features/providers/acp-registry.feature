@@ -919,19 +919,16 @@ Feature: ACP registry agents
       | a method that reads the variable ACME_API_KEY       | Set ACME_API_KEY under this instance's environment variables in provider settings. HAL-C2 will detect it on the next provider refresh.           |
       | the agent-run method "Browser"                      | Sign in in provider settings using "Browser".                                                                                                    |
 
-  @backlog
   Scenario: An agent that answers before sign-in is not called signed in
     Given "acme" lists its models without asking for sign-in
     When the MC checks the instance
     Then the sign-in state of "acme" is shown as unknown
 
-  @backlog
   Scenario: A confirmed sign-in is remembered across a restart
     Given the user signed in to "acme" from HAL-C2
     When the MC restarts
     Then "acme" is shown as signed in before the agent is started again
 
-  @backlog
   Scenario Outline: A remembered sign-in is forgotten when what it was made with changes
     Given the user signed in to "acme" from HAL-C2
     When <change>
@@ -946,7 +943,6 @@ Feature: ACP registry agents
       | the instance's home or profile folder changes                 |
       | a later check finds the agent signed out                      |
 
-  @backlog
   Scenario: Renaming an instance keeps its remembered sign-in
     Given the user signed in to "acme" from HAL-C2
     When the user renames the instance
@@ -2270,7 +2266,6 @@ Feature: ACP registry agents
       | the login terminal cannot be opened                     | starts a terminal sign-in for | Could not open the provider sign-in terminal.          |
       | "acme" refuses a session after a sign-in that succeeded | finishes signing in to        | The provider could not create a session after sign-in. |
 
-  @backlog
   Scenario: Sign-in methods are read once for each version of an agent
     Given the MC read the sign-in methods of version "1.2.0" of "acme"
     When the user opens sign-in for "acme" again
@@ -2723,7 +2718,6 @@ Feature: ACP registry agents
       | and answering it fails inside HAL-C2 | -32603 "ACP extension request handler failed for method 'x/thing'" |
 
   # AcpRegistryAuthenticationState.ts: the corners of a remembered sign-in.
-  @backlog
   Scenario: A damaged record of a confirmed sign-in is treated as not signed in
     Given the user signed in to "acme" from HAL-C2
     And the record of that sign-in on disk can no longer be read

@@ -524,7 +524,7 @@ defmodule HalC2.Acp do
         )
       )
       |> Map.merge(capability_fields(capabilities(id)))
-      |> Map.merge(access(id, base["setup"]))
+      |> Map.merge(access(id, driver, base["setup"]))
       |> then(
         &if(notice = :persistent_term.get({__MODULE__, id, :notice}, nil),
           do: Map.put(&1, "message", notice),
@@ -863,7 +863,9 @@ defmodule HalC2.Acp do
   end
 
   # Whether the agent can be signed in here (`HalC2.ProviderAuth`), and whether it must be.
-  defp access(id, setup) do
+  # A registry agent that answers may still be signed out, so only a sign-in the user
+  # finished here says it is signed in, which holds before the agent is started again.
+  defp access(id, driver, setup) do
     methods = :persistent_term.get({__MODULE__, id, :auth_methods}, 0)
     signed_out = :persistent_term.get({__MODULE__, id, :unauthenticated}, false)
 
@@ -875,7 +877,8 @@ defmodule HalC2.Acp do
           "status" =>
             cond do
               signed_out -> "unauthenticated"
-              capabilities(id) == nil -> "unknown"
+              driver == @registry and not HalC2.Acp.SignIn.confirmed?(id) -> "unknown"
+              driver != @registry and capabilities(id) == nil -> "unknown"
               true -> "authenticated"
             end,
           "canLogout" => is_map(get_in(capabilities(id) || %{}, ["auth", "logout"]))
@@ -1062,7 +1065,12 @@ defmodule HalC2.Acp do
       # Worked out before the lock, which only `:persistent_term` work may run under.
       error = error_message(id, result)
       if error, do: log_read_failure(id, error)
-      locked(id, fn -> publish(id, generation, result, error, kept) end)
+      published = locked(id, fn -> publish(id, generation, result, error, kept) end)
+
+      if result == {:error, :unauthenticated} and published != :superseded,
+        do: HalC2.Acp.SignIn.forget(id)
+
+      published
     catch
       # The agent never answered at all: say so, instead of leaving the
       # instance unchecked until something forgets it. Only a timeout before
@@ -2994,7 +3002,7 @@ defmodule HalC2.Acp do
 
   @doc """
   Forgets an instance that was removed: `forget/1`, and its workspace snapshots,
-  session option values and saved models too.
+  session option values, saved models and remembered sign-in too.
   """
   def drop(id) do
     locked(id, fn ->
@@ -3007,6 +3015,8 @@ defmodule HalC2.Acp do
     end)
 
     HalC2.Acp.SavedModels.delete(id)
+    HalC2.Acp.SignIn.forget(id)
+    HalC2.Acp.SignIn.forget_methods(id)
   end
 
   @typedoc "A refresh of a workspace snapshot, as `workspace_read/1` started it."
