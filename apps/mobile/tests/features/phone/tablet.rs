@@ -510,6 +510,9 @@ pub fn register(steps: &mut Steps) {
         if c[0].starts_with("term-") {
             return crate::phone::terminal::wait_shown(world, &c[0]);
         }
+        if let Some(asks) = crate::phone::question::card_asks(world, &c[0]) {
+            return asks;
+        }
         let title = c[0].clone();
         world.wait_until(
             |w| shown_thread(w) == title,
