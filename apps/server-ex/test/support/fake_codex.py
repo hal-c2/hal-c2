@@ -256,7 +256,8 @@ def answer_from_gate(ctx, turn_id, name="answer"):
     send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
 
 # "stream paragraphs" writes three paragraphs and a code block in pieces; "stream titles"
-# writes section titles and pauses after each; "stream a title last" ends the reply on a
+# writes section titles and pauses after each; "stream inline code" starts a line with
+# inline triple-backtick code; "stream a title last" ends the reply on a
 # title; "stream a reply" writes text while a command runs and the plan changes. Each
 # waits at gates in between.
 def stream_reply(ctx, text):
@@ -264,6 +265,8 @@ def stream_reply(ctx, text):
         parts = ["One.\n\nTw", "o.\n\n```\ncode", "\n```\n\nThree."]
     elif "stream titles" in text:
         parts = ["Intro.\n\n## Plan\n\n", "First step.\nSecond step.\n\n**Risks**\n\n", "None.\n\n", "Done."]
+    elif "stream inline code" in text:
+        parts = ["```npm ci``` installs it.\n\nTw", "o.\n\nThr", "ee."]
     elif "stream a title last" in text:
         parts = ["Done.\n\n## Next steps\n\n"]
     else:
@@ -670,7 +673,7 @@ for line in sys.stdin:
             continue
         if goals.turn(ctx) or fake_codex_images.turn(ctx, text, send) or fake_codex_mcp_apps.play(text, ctx, turn_id, send):
             continue
-        if any(cue in text for cue in ("stream paragraphs", "stream titles", "stream a title last", "stream a reply")):
+        if any(cue in text for cue in ("stream paragraphs", "stream titles", "stream inline code", "stream a title last", "stream a reply")):
             stream_reply(ctx, text)
             continue
         # "print output N" runs a command that prints N bytes (the letters a-z over and over,
