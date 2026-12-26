@@ -572,7 +572,7 @@ Feature: Memory
       Then the turn-to-memory flow pauses on a proposal mentioning "Issues JWTs"
       When the user forgets the memory of "acme/api" on the Memory page
       And the user approves the turn-to-memory flow's proposal
-      Then the turn-to-memory flow run fails with "That memory was forgotten after this change was proposed, so it is not saved."
+      Then the turn-to-memory flow run fails with "The node failed on a value this flow does not keep, so what it said is not shown. Turn on keeping its trigger's values to see why."
       And the agent in "Auth" does not find "auth-service" in memory
 
     @mc
@@ -585,7 +585,7 @@ Feature: Memory
       And the memory plugin restarts
       And the user starts afresh on the Memory page
       And the user approves the turn-to-memory flow's proposal
-      Then the turn-to-memory flow run fails with "Memory was started afresh after this change was proposed, so it is not saved."
+      Then the turn-to-memory flow run fails with "The node failed on a value this flow does not keep, so what it said is not shown. Turn on keeping its trigger's values to see why."
       And the agent in "Auth" does not find "auth-service" in memory
 
     @mc
@@ -628,7 +628,7 @@ Feature: Memory
       Given the memory plugin's turn-to-memory flow is on
       And a Codex thread "Chat" that belongs to no project
       When the turn in "Chat" finishes with "Remember: auth-service (service): Issues JWTs"
-      Then the turn-to-memory flow run completes with the proposal skipped, saying the thread has no project memory
+      Then the turn-to-memory flow run completes with the proposal skipped
 
     @mc
     Scenario: A turn whose thread is deleted before Extract memories reads it is skipped

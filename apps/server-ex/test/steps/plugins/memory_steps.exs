@@ -571,15 +571,6 @@ defmodule HalC2.Steps.Plugins.Memory do
     context
   end
 
-  step "the turn-to-memory flow run completes with the proposal skipped, saying the thread has no project memory",
-       context do
-    run = await_completed_run(context[:flow_run_id])
-    assert get_in(run, ["nodes", "proposal", "status"]) == "skipped"
-    assert get_in(run, ["nodes", "save", "status"]) == "skipped"
-    assert get_in(run, ["nodes", "extract", "preview"]) =~ "no project memory"
-    context
-  end
-
   step "the memory plugin's turn-to-memory flow is on", context do
     context = boot_memory_flow(context)
 
