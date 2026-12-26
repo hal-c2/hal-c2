@@ -1857,6 +1857,100 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
     context
   end
 
+  # Each folder an account's sessions could be kept in holds one session, run in a folder
+  # of its own, so the scan shows which one was read. Only "work" is on: the default
+  # account reads a home of its own beside it.
+  step ~r/^a Claude account with (?<setup>.+)$/, %{args: [setup]} = context do
+    put_env("HOME", context.agent_home)
+
+    for name <- ~w(work-claude env-claude host-claude .claude) do
+      home = mkdir(Path.join(context.agent_home, name))
+      session(context, mkdir(ran_with(context, name)), source: "claude", home: home)
+    end
+
+    in_env = %{"environment" => [%{"name" => "CLAUDE_CONFIG_DIR", "value" => "~/env-claude"}]}
+
+    {account, host} =
+      case setup do
+        ~s(the home folder "~/work-claude" set and CLAUDE_CONFIG_DIR set elsewhere in its environment) ->
+          {Map.put(in_env, "config", %{"homePath" => "~/work-claude"}), "host-claude"}
+
+        ~s(no home folder but CLAUDE_CONFIG_DIR "~/env-claude" in its own environment) ->
+          {in_env, "host-claude"}
+
+        ~s(nothing set and CLAUDE_CONFIG_DIR "~/host-claude" in the MC's environment) ->
+          {%{}, "host-claude"}
+
+        "nothing set anywhere" ->
+          {%{}, nil}
+      end
+
+    put_env("CLAUDE_CONFIG_DIR", host && Path.join(context.agent_home, host))
+
+    World.update_settings(context, %{
+      "providers" => %{"claudeAgent" => %{"enabled" => false}},
+      "providerInstances" => %{
+        "work" => Map.merge(%{"driver" => "claudeAgent", "enabled" => true}, account)
+      }
+    })
+  end
+
+  step "its sessions are looked for under {string}", %{args: ["~/" <> home]} = context do
+    assert Enum.map(context.scan["candidates"], & &1["path"]) == [ran_with(context, home)]
+    context
+  end
+
+  step "the Claude account {string} uses the same home as the default Claude account",
+       %{args: [account]} = context do
+    context = claude_accounts(context, %{account => Path.join(context.agent_home, ".claude")})
+    path = mkdir(dir(context, "~/code/app"))
+    now = System.os_time(:second)
+    ids = for i <- 1..2, do: session(context, path, source: "claude", mtime: now - 60 - i)
+    Map.merge(context, %{folder: path, session_ids: ids})
+  end
+
+  step "each session is offered once", context do
+    path = context.folder
+    assert [%{"path" => ^path, "threadCount" => 2}] = context.scan["candidates"]
+    context
+  end
+
+  step "importing it creates a thread of the default Claude account", context do
+    context = context |> project("demo", context.folder) |> import_sessions("demo")
+    assert counts(context.import) == %{"importedCount" => 2, "skippedCount" => 0}
+    threads = for {id, _row} <- imported(context, "demo"), do: id
+    assert Enum.sort(threads) == Enum.sort(for id <- context.session_ids, do: claude_import(id))
+
+    for id <- threads do
+      thread = HalC2.Streams.read(id, &HalC2.StreamState.get(&1, "thread"))[id]
+      assert %{"providerInstanceId" => "claudeAgent"} = thread
+    end
+
+    context
+  end
+
+  # A cap the accounts shared would take the busy one's 5,000 and nothing of the other.
+  step "the Claude account {string} has 5,000 newer transcripts than the account {string}",
+       %{args: [busy, quiet]} = context do
+    homes = Map.new([busy, quiet], &{&1, mkdir(Path.join(context.agent_home, "#{&1}-claude"))})
+    context = claude_accounts(context, homes)
+    now = System.os_time(:second)
+
+    for {account, count, age} <- [{busy, 5_000, 0}, {quiet, 2, 6_000}],
+        path = mkdir(dir(context, "~/code/#{account}")),
+        i <- 1..count,
+        do: session(context, path, source: "claude", home: homes[account], mtime: now - age - i)
+
+    context
+  end
+
+  step "sessions of {string} are offered as well as those of {string}",
+       %{args: [quiet, busy]} = context do
+    offered = for c <- context.scan["candidates"], do: {c["title"], c["threadCount"]}
+    assert offered == [{busy, 5_000}, {quiet, 2}]
+    context
+  end
+
   # --- Codex chats moved out of its scratch folder -----------------------------------------
 
   step "a Codex chat was started with no project in Codex's scratch folder", context do
@@ -2300,6 +2394,30 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
   defp claude_model, do: %{"instanceId" => "claudeAgent", "model" => "haiku"}
 
   defp dir(context, "~/" <> rest), do: Path.join(context.agent_home, rest)
+
+  # The folder the session kept in the Claude home `name` ran in.
+  defp ran_with(context, name), do: dir(context, "~/code/of-#{String.trim_leading(name, ".")}")
+
+  # Enabled Claude accounts beside the default one, by name, each with its home folder.
+  defp claude_accounts(context, homes) do
+    World.update_settings(context, %{
+      "providerInstances" =>
+        Map.new(homes, fn {account, home} ->
+          {account,
+           %{"driver" => "claudeAgent", "enabled" => true, "config" => %{"homePath" => home}}}
+        end)
+    })
+  end
+
+  defp claude_import(session_id), do: "import:claudeAgent:#{session_id}"
+
+  # Sets an environment variable, or takes it away, for the scenario.
+  defp put_env(name, value) do
+    previous = System.get_env(name)
+    set = &if(&1, do: System.put_env(name, &1), else: System.delete_env(name))
+    set.(value)
+    ExUnit.Callbacks.on_exit(fn -> set.(previous) end)
+  end
 
   defp mkdir(path) do
     File.mkdir_p!(path)

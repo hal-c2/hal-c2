@@ -470,14 +470,14 @@ Feature: Importing history from agents already used on this machine
     Then those sessions are not offered
 
   # Legacy: apps/server/src/project/AgentSessionScanner.ts (selectMetadataTranscripts)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A busy account does not hide another account's sessions from a capped scan
     Given the Claude account "work" has 5,000 newer transcripts than the account "personal"
     When a client scans for agent sessions
     Then sessions of "personal" are offered as well as those of "work"
 
   # Legacy: apps/server/src/project/AgentSessionScanner.ts (collectCandidates: seenHomes, instance order)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: Accounts that share one home are scanned once under the default account
     Given the Claude account "work" uses the same home as the default Claude account
     When a client scans for agent sessions
@@ -485,7 +485,7 @@ Feature: Importing history from agents already used on this machine
     And importing it creates a thread of the default Claude account
 
   # Legacy: apps/server/src/project/AgentSessionScanner.ts (resolveClaudeConfigDir, collectCandidates)
-  @mc @backlog
+  @mc
   Scenario Outline: Where an account's sessions are looked for
     Given a Claude account <setup>
     When a client scans for agent sessions
