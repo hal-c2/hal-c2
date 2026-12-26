@@ -1225,6 +1225,10 @@ defmodule HalC2.Orchestration.TurnWriter do
       end)
   end
 
+  # Whether a run that ended with `status` had its prompt (`confirmed/2`).
+  defp confirms_end?(status, ids),
+    do: status == "completed" and Map.get(ids, :prompt, true)
+
   defp active?(stream, run_id),
     do: (StreamState.get(stream, "run")[run_id] || %{})["status"] in @active_runs
 
@@ -1285,10 +1289,10 @@ defmodule HalC2.Orchestration.TurnWriter do
           &(&1
             |> Map.merge(%{"status" => "idle", "updatedAt" => at})
             |> then(fn thread ->
-              if status == "completed", do: unmark(thread, ids), else: thread
+              if confirms_end?(status, ids), do: unmark(thread, ids), else: thread
             end))
         ),
-      status == "completed" && note_heard(stream, ids),
+      confirms_end?(status, ids) && note_heard(stream, ids),
       status == "interrupted" && interrupt_result(stream, ids, at, opts[:stop_reason]),
       failure && status == "failed" &&
         settle.(
@@ -1380,8 +1384,12 @@ defmodule HalC2.Orchestration.TurnWriter do
   the prompt's command, Muse's `turn/started`); so does anything it says in the turn, or
   the turn completing, for a provider that does not say so. Only the run's own mark and
   note come off: a confirmation that arrives after a newer run marked its handoff leaves
-  that mark.
+  that mark. A run whose `ids` say `prompt: false` sent the provider none (a Codex `/goal`
+  that only looks at the goal), so nothing it does confirms one, and the next run brings
+  what it owed.
   """
+  def confirmed(_stream, %{prompt: false}), do: []
+
   def confirmed(stream, ids) do
     mark =
       case StreamState.get(stream, "provider-thread")[ids.provider_thread] do

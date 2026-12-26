@@ -3233,7 +3233,7 @@ defmodule HalC2.Steps.Threads.MovingBetweenMachines do
 
         nil ->
           {%{"instanceId" => "codex", "model" => "gpt-5.4"},
-           Path.join(Machines.home(context, machine), "codex-inputs.jsonl")}
+           Path.join(Machines.home(context, machine), "codex-inputs.jsonl.whole")}
       end
 
     :ok = :erpc.call(mc, HalC2.Streams, :subscribe, [id, self(), nil])

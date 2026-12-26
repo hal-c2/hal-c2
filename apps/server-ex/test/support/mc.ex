@@ -3108,8 +3108,8 @@ defmodule HalC2.Test.Mc.World do
   What the fake Codex CLI was given as each turn's input, oldest first: one list
   of input items (`%{"type" => "text", "text" => ...}`, ...) per turn.
   """
-  def provider_inputs(context) do
-    case File.read(Path.join(context.mc.home, "codex-inputs.jsonl")) do
+  def provider_inputs(context, log \\ "") do
+    case File.read(Path.join(context.mc.home, "codex-inputs.jsonl" <> log)) do
       {:ok, lines} -> json_lines(lines)
       {:error, :enoent} -> []
     end
@@ -3181,12 +3181,14 @@ defmodule HalC2.Test.Mc.World do
 
   @doc """
   The text of each message a fake provider CLI was given in this scenario, oldest
-  first: `"codex"`, `"claudeAgent"` or `"opencode"` (the fake ACP agent).
+  first: `"codex"`, `"claudeAgent"` or `"opencode"` (the fake ACP agent). A
+  conversation given to Codex as its thread's own history before the message is ahead of
+  it here, as it is for the agent; `provider_inputs/1` has the message alone.
   """
   def provider_prompts(context, driver) do
     case driver do
       "codex" ->
-        for input <- provider_inputs(context),
+        for input <- provider_inputs(context, ".whole"),
             do: Enum.map_join(input, "\n", &(&1["text"] || ""))
 
       driver ->
