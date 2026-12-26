@@ -960,6 +960,20 @@ defmodule HalC2.CheckpointTest do
       end
     end
 
+    # A moved thread's files go into a new worktree of its branch, which wrote the fixture.
+    test "puts a checkpoint's files into a new worktree of a commit that has one", %{dir: dir} do
+      later(nest(dir, "lib/nest.git", :bare))
+      commit!(dir, "lib")
+      File.rm_rf!(Path.join(dir, "lib"))
+      write!(dir, "lib", "the thread's\n")
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
+      worktree = nest(dir, "worktree", :worktree)
+      assert File.exists?(Path.join(worktree, "lib/nest.git/HEAD"))
+
+      assert :ok = Checkpoint.restore_over(worktree, "refs/hal-c2/cp", "HEAD")
+      assert File.read!(Path.join(worktree, "lib")) == "the thread's\n"
+    end
+
     test "is refused when that commit cannot be read", %{dir: dir} do
       written_over(dir, "lib", :file)
       now = everything(dir)
