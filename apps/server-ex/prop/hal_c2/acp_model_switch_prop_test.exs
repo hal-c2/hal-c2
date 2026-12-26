@@ -21,8 +21,8 @@ defmodule HalC2.AcpModelSwitchPropTest do
   that could switch models still takes a change afterwards, on that conversation.
 
   A turn stopped while its session is still opening never reaches the agent: neither
-  its prompt nor a cancel for it is sent, and the next turn runs as if it had not been
-  sent at all.
+  its prompt nor a cancel for it is sent. Its message goes along with the next turn that
+  does, once, as does that of a turn whose model switch failed (hal-c2#4185).
 
   A thread moved to another folder (into a worktree, say) runs its next turn in an
   agent started there, which resumes the thread's session. A turn in the folder the
@@ -133,6 +133,8 @@ defmodule HalC2.AcpModelSwitchPropTest do
       opened: false,
       lost: false,
       model: "acme/fast",
+      # Whether a message the agent never got waits to go along with the next turn.
+      unread: false,
       # The folder the thread works in (`folder/1`), the one the agent was last started
       # in for a turn, and whether nothing but moves happened since a turn was served.
       dir: 0,
@@ -191,6 +193,7 @@ defmodule HalC2.AcpModelSwitchPropTest do
         | model: model,
           opened: true,
           lost: false,
+          unread: false,
           turns: state.turns + 1,
           served: state.dir,
           quiet: true
@@ -202,15 +205,21 @@ defmodule HalC2.AcpModelSwitchPropTest do
   # The refused turn's session is open, in an agent started in the thread's folder; what
   # it was to be handed waits for the next turn.
   defp advance(state, _result, {:call, _, :broken_turn, [_, _]}),
-    do: %{moved(state) | sends: state.sends + 1, opened: true, served: state.dir}
+    do: %{
+      moved(state)
+      | sends: state.sends + 1,
+        opened: true,
+        unread: true,
+        served: state.dir
+    }
 
   defp advance(state, _result, {:call, _, :set_model, [model]}),
     do: if(refused?(state, model), do: state, else: %{state | model: model})
 
-  # The stopped message is never sent, so no later turn is handed it. Its detach had the
-  # agent started again in the thread's folder.
+  # The stopped message is never sent. Its detach had the agent started again in the
+  # thread's folder.
   defp advance(state, _result, {:call, _, :stop_turn, [_, _]}),
-    do: %{state | sends: state.sends + 1, served: state.dir}
+    do: %{state | sends: state.sends + 1, unread: true, served: state.dir}
 
   # Only a session the agent had can be lost.
   defp advance(state, _result, {:call, _, :restart, [true]}),
@@ -233,8 +242,15 @@ defmodule HalC2.AcpModelSwitchPropTest do
   defp moved(state), do: state
 
   def postcondition(state, {:call, _, :turn, [_, model, level]}, result) do
-    # A lost session is handed the thread, even when it holds only a refused turn.
-    handed = if moved(state).lost, do: " with #{state.turns} earlier turns", else: ""
+    # A lost session is handed the thread, even when it holds only a refused turn. One
+    # that goes on is handed only the messages it never got, none of which asked the
+    # model.
+    handed =
+      cond do
+        moved(state).lost -> " with #{state.turns} earlier turns"
+        state.unread -> " with 0 earlier turns"
+        true -> ""
+      end
 
     if refused?(state, model),
       do: result == {:error, @refused},
