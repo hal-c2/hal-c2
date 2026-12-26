@@ -17,7 +17,7 @@ import type {
 import { effectiveScopes } from "./secrets.ts";
 import { environmentOf, errorText, type Machine, plural } from "./shared.ts";
 
-// Settings → Import agent sessions: the Claude Code and Codex projects a machine has
+// Settings → Import agent sessions: the Claude Code, Codex and Pi projects a machine has
 // (`agentSessions.scan`), the ones the user picks, and what importing them did
 // (`agentSessions.import`), as the desktop's welcome wizard does it. What a machine's
 // page holds outlives leaving it, so coming back never starts a second scan or import.
@@ -26,7 +26,11 @@ import { environmentOf, errorText, type Machine, plural } from "./shared.ts";
 const RECENT_MS = 30 * 24 * 60 * 60 * 1000;
 const MIN_THREADS = 3;
 
-const AGENTS: Readonly<Record<string, string>> = { claudeAgent: "Claude Code", codex: "Codex" };
+const AGENTS: Readonly<Record<string, string>> = {
+  claudeAgent: "Claude Code",
+  codex: "Codex",
+  pi: "Pi",
+};
 
 interface Project {
   readonly path: string;
