@@ -103,6 +103,37 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # The launcher sits where Claude's own installer puts its link, and logs what it is asked.
+  step "Claude is run through a launcher script that is not Claude's native install",
+       context do
+    context = World.fake_providers(context)
+    launcher = Path.join(Mc.tmp_dir(context.mc, "claude-launcher"), ".local/bin/claude")
+    log = launcher <> ".log"
+    File.mkdir_p!(Path.dirname(launcher))
+
+    File.write!(launcher, """
+    #!/bin/sh
+    echo "$1" >> #{sh(log)}
+    exec #{sh(context.fakes.claude)} "$@"
+    """)
+
+    File.chmod!(launcher, 0o755)
+    World.put_app_env(:claude_command, [launcher])
+    World.reset_provider_caches()
+    context |> latest("claudeAgent", "9.9.9") |> Map.put(:launcher_log, log)
+  end
+
+  step "Claude's own updater is not offered", context do
+    assert %{"canUpdate" => false, "updateCommand" => nil, "canInstallVersion" => false} =
+             claude(context.providers)["versionAdvisory"]
+
+    # Asked to update all the same, the MC ran nothing.
+    asked = context.launcher_log |> File.read!() |> String.split()
+    assert "--version" in asked
+    refute "update" in asked
+    context
+  end
+
   # --- WinGet, release channels, and who really installed it --------------------------
 
   step "Claude was installed with WinGet", context do
@@ -288,6 +319,28 @@ defmodule HalC2.Steps.Providers.Claude do
     Map.merge(context, %{gated_min: min, gated_from: nil})
   end
 
+  step ~r/^the installed Claude Code CLI is version (?<version>[\d.]+)$/,
+       %{args: [version]} = context do
+    World.fake_providers(context, claude_version: version)
+  end
+
+  # The provider's own notice: clients show it above the models they offer.
+  step ~r/^"(?<name>[^"]+)" is listed under the notice to update Claude Code to v(?<min>[\d.]+) or newer rather than as a selectable model$/,
+       %{args: [name, min]} = context do
+    assert claude(context.providers)["message"] =~
+             "is too old for #{name}. Upgrade to v#{min} or newer to access it."
+
+    refute Enum.any?(context.models, &(&1["name"] == name))
+
+    # From that version on it is an ordinary model, and the notice no longer names it.
+    File.write!(Path.join(context.fakes.dir, "claude.version"), min)
+    World.reset_provider_caches()
+    {providers, context} = World.provider_list(context)
+    assert Enum.any?(claude(providers)["models"], &(&1["name"] == name))
+    refute to_string(claude(providers)["message"]) =~ name
+    context
+  end
+
   step "Claude shows {string} that model", %{args: [prefix]} = context do
     {_min, model} = lowest_gated(context.gated_from)
 
@@ -401,9 +454,9 @@ defmodule HalC2.Steps.Providers.Claude do
 
   # --- models and account ------------------------------------------------------------
 
-  step "the user opens the model picker for Claude", context do
+  step ~r/^the user opens the model picker for (?:Claude|a Claude thread)$/, context do
     {providers, context} = World.provider_list(context)
-    Map.put(context, :models, claude(providers)["models"])
+    Map.merge(context, %{providers: providers, models: claude(providers)["models"]})
   end
 
   step "the manifest's Claude models are offered in its order", context do
@@ -833,6 +886,109 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # --- a status check that fails (#1372) ------------------------------------------------
+
+  step "Claude showed the account's email and its commands", context do
+    World.put_os_env("FAKE_CLAUDE_COMMANDS", ~s(["review-pr"]))
+    World.put_os_env("FAKE_CLAUDE_EXIT_AT_START", nil)
+    # New enough for every model, so the entry has nothing else to say.
+    context = World.fake_providers(context, claude_version: "2.1.400")
+    claude_account(context, "personal", "org-a")
+    context = context |> check_claude() |> shows_last_known()
+    refute claude(context.providers)["message"]
+    Map.put(context, :checked_at, claude_limits_at())
+  end
+
+  step("the next check of Claude's status fails", context, do: fail_claude_check(context))
+
+  step "Claude still shows that account and those commands", context do
+    entry = context |> shows_last_known() |> Map.fetch!(:providers) |> claude()
+    # As last known: from the check before, not as one that just went well.
+    assert entry["status"] == "ready"
+    assert entry["message"] =~ "Claude's last status check failed."
+    assert entry["checkedAt"] == context.checked_at
+    context
+  end
+
+  step "the following refresh checks Claude again", context do
+    before = claude_checks(context)
+    context = context |> check_claude() |> shows_last_known()
+    assert claude_checks(context) > before
+    refute claude(context.providers)["message"]
+    context
+  end
+
+  step "a change of that Claude's home folder, sign-in settings or configured organization drops the old account and shows the failure",
+       context do
+    home = System.get_env("CLAUDE_CONFIG_DIR")
+
+    for change <- [
+          fn -> claude_account(context, "work", "org-a") end,
+          fn -> World.put_os_env("ANTHROPIC_API_KEY", "sk-ant-other") end,
+          fn -> claude_account(context, "personal", "org-b") end
+        ] do
+      change.()
+      entry = context |> fail_claude_check() |> Map.fetch!(:providers) |> claude()
+      assert %{"status" => "unknown"} = auth = entry["auth"]
+      refute Map.has_key?(auth, "email")
+      assert entry["status"] == "warning"
+      assert entry["message"] == "Claude Agent CLI failed while checking account status."
+      refute "review-pr" in Enum.map(entry["slashCommands"], & &1["name"])
+
+      # As it was, for the next change.
+      World.put_os_env("ANTHROPIC_API_KEY", nil)
+      World.put_os_env("CLAUDE_CONFIG_DIR", home)
+      claude_account(context, "personal", "org-a")
+      context |> check_claude() |> shows_last_known()
+    end
+
+    context
+  end
+
+  # A Claude folder of the scenario's own signed in as `who`, of `organization`.
+  defp claude_account(context, who, organization) do
+    folder = Path.join(context.mc.home, "claude-#{who}")
+    File.mkdir_p!(folder)
+    account = %{"emailAddress" => "#{who}@example.com", "organizationUuid" => organization}
+    File.write!(Path.join(folder, ".claude.json"), JSON.encode!(%{"oauthAccount" => account}))
+    World.put_os_env("CLAUDE_CONFIG_DIR", folder)
+    context
+  end
+
+  defp check_claude(context) do
+    Mc.ensure(HalC2.ProviderUsageLimits)
+    :ok = HalC2.ProviderUsageLimits.refresh(["claudeAgent"])
+    # What the check tells arrives as casts; this call lands after them.
+    :sys.get_state(HalC2.ProviderUsageLimits)
+    {providers, context} = World.provider_list(context)
+    Map.put(context, :providers, providers)
+  end
+
+  defp fail_claude_check(context) do
+    World.put_os_env("FAKE_CLAUDE_EXIT_AT_START", "could not check the account")
+    context = check_claude(context)
+    World.put_os_env("FAKE_CLAUDE_EXIT_AT_START", nil)
+    context
+  end
+
+  defp shows_last_known(context) do
+    entry = claude(context.providers)
+    assert %{"email" => "personal@example.com"} = entry["auth"]
+    assert "review-pr" in Enum.map(entry["slashCommands"], & &1["name"])
+    context
+  end
+
+  defp claude_limits_at, do: HalC2.ProviderUsageLimits.get("claudeAgent")["checkedAt"]
+
+  # How many times Claude was asked who is signed in.
+  defp claude_checks(context) do
+    context.fakes.logs["claude"]
+    |> File.stream!()
+    |> Enum.count(
+      &match?(%{"in" => %{"request" => %{"subtype" => "initialize"}}}, JSON.decode!(&1))
+    )
+  end
+
   # --- plan names, sign-in state, custom endpoints ------------------------------------
 
   step "the Claude CLI is signed in with the {string} subscription",
@@ -1027,6 +1183,223 @@ defmodule HalC2.Steps.Providers.Claude do
     :ok = HalC2.ProviderUsageLimits.refresh(["claudeAgent"])
     :sys.get_state(HalC2.ProviderUsageLimits)
     context
+  end
+
+  # Claude Code asks the gateway once it has answered, and lists what it was told from its
+  # next start on; the FIFO reads "saved" once it has the answer.
+  step "Claude Code runs through a gateway with model discovery on, set in Claude's settings",
+       context do
+    context = World.fake_providers(context)
+    config = Mc.tmp_dir(context.mc, "claude-gateway")
+    fifo = Path.join(config, "gateway")
+    {_, 0} = System.cmd("mkfifo", [fifo])
+
+    File.write!(
+      Path.join(config, "settings.json"),
+      JSON.encode!(%{
+        "env" => %{
+          "ANTHROPIC_BASE_URL" => "https://gateway.test",
+          "ANTHROPIC_AUTH_TOKEN" => "[REDACTED]",
+          "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY" => "1"
+        }
+      })
+    )
+
+    effort = &%{"supportsEffort" => true, "supportedEffortLevels" => &1}
+
+    own = [
+      Map.merge(effort.(~w(low medium high)), %{
+        "value" => "default",
+        "displayName" => "Default (recommended)",
+        "resolvedModel" => "claude-relay-1",
+        "supportsFastMode" => true
+      })
+    ]
+
+    gateway = [
+      Map.merge(effort.(~w(low medium high)), %{
+        "value" => "claude-relay-1",
+        "displayName" => "Relay 1",
+        "supportsFastMode" => true
+      }),
+      Map.merge(effort.(~w(low max)), %{"value" => "claude-relay-2", "displayName" => "Relay 2"})
+    ]
+
+    World.put_os_env("CLAUDE_CONFIG_DIR", config)
+    World.put_os_env("FAKE_CLAUDE_MODELS", JSON.encode!(own))
+    World.put_os_env("FAKE_CLAUDE_GATEWAY_MODELS", JSON.encode!(gateway))
+    World.put_os_env("FAKE_CLAUDE_GATEWAY_FIFO", fifo)
+    World.reset_provider_caches()
+    Map.put(context, :gateway, %{config: config, fifo: fifo, rows: gateway})
+  end
+
+  step "Claude Code has never fetched the gateway's models", context do
+    refute File.exists?(Path.join(context.gateway.config, "cache"))
+    context
+  end
+
+  step "the MC checks Claude and then checks it again", %{gateway: gateway} = context do
+    seconds = to_string(div(HalC2.Test.Wait.ms(), 1000))
+    saved = Task.async(fn -> System.cmd("timeout", [seconds, "head", "-c5", gateway.fifo]) end)
+
+    first = refreshed_claude_models()
+    refute Enum.any?(first, &(&1["name"] in ["Relay 1", "Relay 2"]))
+    assert {"saved", 0} = Task.await(saved, :infinity)
+
+    # The second check asks the gateway again; nothing reads what that one is told.
+    World.put_os_env("FAKE_CLAUDE_GATEWAY_FIFO", nil)
+    Map.put(context, :claude_models, refreshed_claude_models())
+  end
+
+  step "the gateway's models the manifest does not know are offered as ordinary models",
+       context do
+    for %{"value" => slug, "displayName" => name} <- context.gateway.rows do
+      assert [%{"slug" => ^slug, "isCustom" => false, "isLegacy" => false}] =
+               Enum.filter(context.claude_models, &(&1["name"] == name))
+    end
+
+    context
+  end
+
+  step "each offers the effort levels Claude Code reports for it, with {string} first and no fast mode",
+       %{args: [first]} = context do
+    for %{"value" => slug, "supportedEffortLevels" => levels} <- context.gateway.rows do
+      model = Enum.find(context.claude_models, &(&1["slug"] == slug))
+      # Effort is all it offers, so no fast mode either.
+      assert [%{"id" => "effort", "options" => [default | rest]}] =
+               model["capabilities"]["optionDescriptors"]
+
+      assert %{"label" => ^first, "isDefault" => true} = default
+      assert Enum.map(rest, & &1["id"]) == levels
+      refute Enum.any?(rest, & &1["isDefault"])
+    end
+
+    context
+  end
+
+  step "Claude Code's {string} pointer is not offered as a model", %{args: [pointer]} = context do
+    refute Enum.any?(context.claude_models, &(&1["slug"] == pointer))
+    # What it points at is the default instead.
+    assert [%{"slug" => "claude-relay-1"}] = Enum.filter(context.claude_models, & &1["isDefault"])
+    context
+  end
+
+  # As Settings' refresh of the providers asks.
+  defp refreshed_claude_models do
+    {:ok, %{"providers" => providers}} =
+      HalC2.Environment.refresh_providers(%{
+        "instanceId" => "claudeAgent",
+        "refreshModels" => true
+      })
+
+    claude(providers)["models"]
+  end
+
+  # --- what a session's MCP servers leave running --------------------------------------
+
+  # Each wrapper starts a child and says so. The child holds a FIFO open, so its end is
+  # read as the FIFO's. One session is closed, another's thread deleted, a third stays,
+  # and the user runs the same server beside HAL-C2.
+  step "a Claude session runs a plugin MCP server through a wrapper that starts a child process",
+       context do
+    context = context |> World.fake_providers() |> World.create_project("Demo")
+    dir = Mc.tmp_dir(context.mc, "plugin-server")
+    wrapper = Path.join(dir, "server.sh")
+
+    File.write!(wrapper, """
+    sleep 300 3>"$1" </dev/null >/dev/null 2>&1 &
+    echo $! >"$1.pid"
+    echo ready
+    exec cat >/dev/null
+    """)
+
+    names = ~w(closed deleted kept users)
+    children = Map.new(names, &{&1, plugin_child(dir, &1)})
+
+    context =
+      Enum.reduce(~w(closed deleted kept), context, fn name, context ->
+        context =
+          context
+          |> World.create_thread(name, "Demo", %{
+            "modelSelection" => %{"instanceId" => "claudeAgent", "model" => "claude-sonnet-4-6"}
+          })
+          |> World.dispatch_message(
+            name,
+            "start plugin server sh #{wrapper} #{children[name].fifo}"
+          )
+
+        assert {:ok, _} = context.reply
+        World.await_runs(context, name, ["completed"])
+        context
+      end)
+
+    port =
+      Port.open({:spawn_executable, System.find_executable("sh")}, [
+        :binary,
+        args: [wrapper, children["users"].fifo]
+      ])
+
+    assert_receive {^port, {:data, "ready" <> _}}, HalC2.Test.Wait.ms()
+
+    children =
+      Map.new(children, fn {name, child} ->
+        pid = (child.fifo <> ".pid") |> File.read!() |> String.trim() |> String.to_integer()
+        refute Orphans.gone?(pid)
+        {name, Map.put(child, :pid, pid)}
+      end)
+
+    # The pids are this test's own, taken as they started.
+    ExUnit.Callbacks.on_exit(fn ->
+      for {_, %{pid: pid}} <- children,
+          not Orphans.gone?(pid),
+          do: System.cmd("kill", ["-KILL", to_string(pid)], stderr_to_stdout: true)
+    end)
+
+    Map.put(context, :plugin_children, children)
+  end
+
+  step "the session is closed or its thread is deleted", context do
+    id = World.thread_id(context, "closed")
+
+    closed =
+      World.command(context, %{
+        "type" => "provider-session.detach",
+        "threadId" => id,
+        "providerSessionId" => "provider-session:claudeAgent:#{id}"
+      })
+
+    assert {:ok, _} = closed.reply
+
+    deleted =
+      World.command(closed, %{
+        "type" => "thread.delete",
+        "threadId" => World.thread_id(context, "deleted")
+      })
+
+    assert {:ok, _} = deleted.reply
+    deleted
+  end
+
+  step "the MCP server's child process stops too", %{plugin_children: children} = context do
+    for name <- ~w(closed deleted) do
+      assert Task.await(children[name].ended, :infinity) == {"", 0},
+             "the child of the #{name} session's server still runs"
+
+      assert Orphans.gone?(children[name].pid)
+    end
+
+    # Another session's server and the user's own are none of theirs.
+    for name <- ~w(kept users), do: refute(Orphans.gone?(children[name].pid), name)
+    context
+  end
+
+  # The FIFO a plugin server's child holds open, and the task that ends as the child does.
+  defp plugin_child(dir, name) do
+    fifo = Path.join(dir, name)
+    {_, 0} = System.cmd("mkfifo", [fifo])
+    # The child has the scenario's turns to start in, and then its time to end.
+    seconds = to_string(div(3 * HalC2.Test.Wait.ms(), 1000))
+    %{fifo: fifo, ended: Task.async(fn -> System.cmd("timeout", [seconds, "cat", fifo]) end)}
   end
 
   step "the MC's own environment sets neither", context do

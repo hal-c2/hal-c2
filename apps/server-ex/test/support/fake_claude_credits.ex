@@ -70,7 +70,8 @@ defmodule HalC2.Test.FakeClaudeCredits do
   end
 
   def stop do
-    for var <- ~w(CLAUDE_CONFIG_DIR FAKE_CLAUDE_REFILLED), do: System.delete_env(var)
+    HalC2.Test.ClaudeEnv.own_folder()
+    System.delete_env("FAKE_CLAUDE_REFILLED")
     Application.put_env(:hal_c2, :claude_reset_credits_url, nil)
     Application.delete_env(:hal_c2, :host_os)
   end

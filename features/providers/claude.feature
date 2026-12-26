@@ -316,7 +316,6 @@ Feature: Claude
 
   # Upstream #30511: Claude behind a gateway listed the gateway's models in Claude Code, but the
   # picker offered only the manifest's, and the probe stopped Claude before it saved the gateway's list.
-  @backlog
   Scenario: Claude behind a gateway offers the gateway's models
     Given Claude Code runs through a gateway with model discovery on, set in Claude's settings
     And Claude Code has never fetched the gateway's models
@@ -419,7 +418,6 @@ Feature: Claude
   # Upstream #21042: a failed Claude status check keeps the last known account and commands
   # for one refresh, is not cached, and is checked again on the next refresh. The account is
   # the last one seen for that Claude instance and the setup that decides it (#1372).
-  @backlog
   Scenario: A failed Claude status check keeps what was last known and tries again
     Given Claude showed the account's email and its commands
     When the next check of Claude's status fails
@@ -2368,7 +2366,6 @@ Feature: Claude
   # Upstream #19322: the claude CLI stops the MCP servers it starts, but not their children.
   # Upstream #21299 later ended a session's background jobs with it too, so the shell job no
   # longer outlives the session (mc/platform/agent-containment.feature).
-  @backlog
   Scenario: Closing a Claude session stops what its MCP servers started
     Given a Claude session runs a plugin MCP server through a wrapper that starts a child process
     When the session is closed or its thread is deleted
@@ -3044,7 +3041,6 @@ Feature: Claude
 
   # Upstream #14170: a Claude behind a plain launcher script offered claude update, which could
   # report success without updating the install that owns it.
-  @backlog
   Scenario: Claude behind a launcher the MC cannot trace can only be updated by hand
     Given Claude is run through a launcher script that is not Claude's native install
     When the user opens the update details for Claude
@@ -3491,7 +3487,7 @@ Feature: Claude
 
   # Upstream #36805: Claude Fable 5.2 requires Claude Code 2.1.321 or newer for its 1M context
   # window and must be gated behind an update notice on older Claude Code binaries.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: Claude Fable 5.2 is offered only from Claude Code 2.1.321 onward
     Given the installed Claude Code CLI is version 2.1.318
     When the user opens the model picker for a Claude thread

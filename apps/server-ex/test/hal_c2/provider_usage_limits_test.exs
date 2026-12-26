@@ -6,6 +6,7 @@ defmodule HalC2.ProviderUsageLimitsTest do
 
   alias HalC2.ProviderUsageLimits, as: Limits
   alias HalC2.ProviderUsageLimits.{Claude, ClaudeResetCredits, Codex}
+  alias HalC2.Test.Env
   alias HalC2.Test.FakeClaudeCredits, as: Credits
   alias HalC2.Test.Mc.World
 
@@ -638,6 +639,182 @@ defmodule HalC2.ProviderUsageLimitsTest do
     Application.put_env(:hal_c2, :codex_command, ["python3", Path.join(dir, "missing.py")])
     :ok = Limits.refresh(["codex"])
     assert Limits.get("codex") == good
+  end
+
+  # hal-c2/hal-c2#1372. The account, commands and limits go by the setup they were read for.
+  describe "a failed Claude check" do
+    setup %{dir: dir} do
+      Env.put_system("CLAUDE_CONFIG_DIR", sign_in(dir, "personal", "org-a"))
+      Env.put_system("FAKE_CLAUDE_COMMANDS", ~s(["compact", "review"]))
+      for name <- ~w(ANTHROPIC_API_KEY FAKE_CLAUDE_EXIT_AT_START), do: Env.delete_system(name)
+      on_exit(fn -> :persistent_term.erase({HalC2.Claude.Provider, :capabilities}) end)
+      start()
+      assert %{"auth" => %{"email" => "personal@example.com"}} = shown()
+      :ok
+    end
+
+    test "keeps the last known account, commands and limits, and says so, until one succeeds" do
+      good = Limits.get("claudeAgent")
+      refute shown()["message"]
+
+      for _ <- 1..2 do
+        fail_check()
+        shown = shown()
+        assert %{"email" => "personal@example.com", "type" => "max"} = shown["auth"]
+        assert ["compact", "review"] = commands(shown)
+        assert shown["status"] == "ready"
+        assert shown["message"] =~ "Claude's last status check failed."
+        assert shown["checkedAt"] == good["checkedAt"]
+        assert Limits.get("claudeAgent") == good
+      end
+
+      # `claude auth status` failing as well says it once.
+      entry = Limits.put(HalC2.Claude.Provider.check_failed(shown(), good["checkedAt"]))
+      assert entry["message"] == shown()["message"]
+      assert Limits.account_checked_at("claudeAgent") == good["checkedAt"]
+
+      :ok = Limits.refresh(["claudeAgent"])
+      refute shown()["message"]
+      assert shown()["checkedAt"] == "now"
+    end
+
+    test "shows only the failure once the setup that decides the account changed", %{dir: dir} do
+      personal = System.get_env("CLAUDE_CONFIG_DIR")
+
+      changes = [
+        home: fn -> System.put_env("CLAUDE_CONFIG_DIR", sign_in(dir, "work", "org-a")) end,
+        key: fn -> System.put_env("ANTHROPIC_API_KEY", "sk-ant-secret") end,
+        organization: fn -> sign_in(dir, "personal", "org-b") end,
+        settings: fn ->
+          File.write!(
+            Path.join(personal, "settings.json"),
+            ~s({"env": {"ANTHROPIC_AUTH_TOKEN": "tok"}})
+          )
+        end
+      ]
+
+      for {what, change} <- changes do
+        change.()
+        fail_check()
+        shown = shown()
+        assert shown["auth"] == %{"status" => "unknown"}, "#{what}"
+        assert shown["status"] == "warning"
+        assert shown["message"] == "Claude Agent CLI failed while checking account status."
+        assert commands(shown) == []
+        assert %{"windows" => [], "unavailable" => %{}} = Limits.get("claudeAgent")
+        refute Limits.account_checked_at("claudeAgent")
+        refute inspect(:ets.tab2list(Limits)) =~ "sk-ant-secret"
+
+        # Undone, and checked again.
+        System.put_env("CLAUDE_CONFIG_DIR", personal)
+        System.delete_env("ANTHROPIC_API_KEY")
+        File.rm(Path.join(personal, "settings.json"))
+        sign_in(dir, "personal", "org-a")
+        :ok = Limits.refresh(["claudeAgent"])
+        assert %{"auth" => %{"email" => "personal@example.com"}} = shown()
+      end
+    end
+
+    test "notices a sign-in variable that changed while Claude's settings set it too" do
+      settings = Path.join(System.get_env("CLAUDE_CONFIG_DIR"), "settings.json")
+      File.write!(settings, ~s({"env": {"ANTHROPIC_API_KEY": "sk-ant-settings"}}))
+      System.put_env("ANTHROPIC_API_KEY", "sk-ant-first")
+      :ok = Limits.refresh(["claudeAgent"])
+      assert Limits.account_checked_at("claudeAgent")
+
+      System.put_env("ANTHROPIC_API_KEY", "sk-ant-second")
+      refute Limits.account_checked_at("claudeAgent")
+    end
+
+    test "keeps what a version before setups were recorded left" do
+      forget({:checked, "claudeAgent"})
+      fail_check()
+      assert %{"status" => "ready", "auth" => %{"email" => "personal@example.com"}} = shown()
+
+      # With no limits left there is nothing to date it by, so it goes.
+      forget("claudeAgent")
+      fail_check()
+      assert %{"status" => "warning", "auth" => %{"status" => "unknown"}} = shown()
+    end
+
+    # The `initialize` read outlives its five minutes; the account it named does not go.
+    test "of `claude auth status` alone keeps the account too, by its setup", %{dir: dir} do
+      claude = Path.join(dir, "claude")
+
+      File.write!(claude, """
+      #!/bin/sh
+      if [ "$1" = auth ]; then exec sleep 60; fi
+      if [ "$1" = --version ]; then echo "2.1.400 (Claude Code)"; exit; fi
+      exec python3 -u '#{@fake_claude}' "$@"
+      """)
+
+      File.chmod!(claude, 0o755)
+      Env.put_app(:claude_command, [claude])
+      Env.put_app(:claude_health_timeout_ms, 300)
+      :ok = HalC2.Claude.Provider.load()
+      :ok = Limits.refresh(["claudeAgent"])
+      :persistent_term.erase({HalC2.Claude.Provider, :capabilities})
+      :ok = HalC2.Settings.watch(self())
+
+      assert %{"auth" => %{"email" => "personal@example.com"}, "status" => "ready"} =
+               await_auth(&(to_string(&1["message"]) =~ "Claude's last status check failed."))
+
+      # Another sign-in: nothing is known of it.
+      sign_in(dir, "personal", "org-b")
+      entry = HalC2.Claude.Provider.entry()
+      assert entry["auth"] == %{"status" => "unknown"}
+      assert entry["message"] =~ "Timed out while running command."
+    end
+
+    # The sign-in is read beside the entry, which changes once it is known.
+    defp await_auth(done?) do
+      entry = Limits.put(HalC2.Claude.Provider.entry())
+
+      if done?.(entry) do
+        entry
+      else
+        assert_receive {:hal_c2_providers_changed, _}
+        await_auth(done?)
+      end
+    end
+
+    # Only the service writes its table.
+    defp forget(key) do
+      :sys.replace_state(Limits, fn state ->
+        :ets.delete(Limits, key)
+        state
+      end)
+    end
+
+    defp fail_check do
+      System.put_env("FAKE_CLAUDE_EXIT_AT_START", "no such account")
+      :ok = Limits.refresh(["claudeAgent"])
+      System.delete_env("FAKE_CLAUDE_EXIT_AT_START")
+    end
+
+    defp shown do
+      :sys.get_state(Limits)
+
+      Limits.put(%{
+        "instanceId" => "claudeAgent",
+        "status" => "ready",
+        "checkedAt" => "now",
+        "auth" => %{"status" => "authenticated"}
+      })
+    end
+
+    defp commands(entry),
+      do: for(%{"name" => name} <- entry["slashCommands"] || [], name != "usage", do: name)
+
+    # A Claude folder signed in as `who`, of `organization`.
+    defp sign_in(dir, who, organization) do
+      folder = Path.join(dir, "claude-#{who}")
+      File.mkdir_p!(folder)
+
+      account = %{"emailAddress" => "#{who}@example.com", "organizationUuid" => organization}
+      File.write!(Path.join(folder, ".claude.json"), JSON.encode!(%{"oauthAccount" => account}))
+      folder
+    end
   end
 
   # A redemption holds the service longer than a refresh waits for it; the refresh used

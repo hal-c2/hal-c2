@@ -497,7 +497,7 @@ defmodule HalC2.ClaudeSessionPropTest do
     System.delete_env("FAKE_CLAUDE_ORPHANED")
     System.delete_env("FAKE_CLAUDE_MCP_REFUSE")
     System.delete_env("FAKE_CLAUDE_MCP_HOLD")
-    System.delete_env("CLAUDE_CONFIG_DIR")
+    HalC2.Test.ClaudeEnv.own_folder()
     System.delete_env("FAKE_CLAUDE_INPUT_LOG")
     Enum.each(~w(FAKE_SESSIONS FAKE_CLAUDE_TRACE FAKE_CLAUDE_USAGE), &System.delete_env/1)
     Application.put_env(:hal_c2, :durable_programs, false)

@@ -12,6 +12,9 @@
 #       GCP project and location in settings.json.
 # Sessions need the method's credentials (else -32000); `logout` removes the login.
 #
+# It also fails on a global skills link in its profile that leads nowhere, as the
+# runtime does when it lists them.
+#
 # config.json keys: account (the login's account), authError (authenticate fails
 # with this error object), authOnStdout.
 import json, os, secrets, sys, urllib.parse
@@ -93,9 +96,19 @@ def browser_sign_in(cfg, send, mid):
         send({"id": mid, "error": {"code": -32603, "message": outcome["error"]}})
 
 
+def broken_skills():
+    """The global skills link of the profile that leads nowhere, if there is one."""
+    home = os.environ.get("GEMINI_HOME", ".")
+    links = [os.path.join(home, *rel) for rel in (("config", "skills"), ("antigravity-cli", "skills"))]
+    return next((l for l in links if os.path.islink(l) and not os.path.exists(l)), None)
+
+
 def handle(msg, cfg, send):
     """Answers `msg` when it is Google's to answer; returns whether it did."""
     m, mid = msg.get("method"), msg.get("id")
+    if m in ("authenticate", "session/new", "session/resume", "session/load") and broken_skills():
+        send({"id": mid, "error": {"code": -32603, "message": "no such folder: " + broken_skills()}})
+        return True
     if m == "authenticate":
         if cfg.get("authError"):
             send({"id": mid, "error": cfg["authError"]})
