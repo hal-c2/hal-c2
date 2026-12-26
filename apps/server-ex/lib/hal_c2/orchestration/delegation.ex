@@ -136,13 +136,15 @@ defmodule HalC2.Orchestration.Delegation do
          {:ok, runtime} <- mode(thread["runtimeMode"], command["runtimeMode"], :runtime),
          {:ok, interaction} <-
            mode(thread["interactionMode"], command["interactionMode"], :interaction),
+         selection = command["modelSelection"] || thread["modelSelection"],
+         {:ok, runtime} <- HalC2.Mcp.Tools.offered(runtime, command["runtimeMode"], selection),
          {:ok, workspace} <- resolve_workspace(thread, command["workspace"]) do
       with {:ok, _task_id} <-
              start(thread, run, %{
                "task" => command["task"],
                "workspace" => workspace,
                "title" => command["title"],
-               "modelSelection" => command["modelSelection"] || thread["modelSelection"],
+               "modelSelection" => selection,
                "runtimeMode" => runtime,
                "interactionMode" => interaction,
                "completionWake" => command["completionWake"] || "settled_only",
@@ -244,6 +246,29 @@ defmodule HalC2.Orchestration.Delegation do
       _ -> nil
     end
   end
+
+  @doc """
+  The thread on this machine that hears how the subagent's thread `thread` ends, now or
+  after a follow-up (`follow_up/5`): the one that delegated to it, while it is here with
+  its task. Nil for any other thread, and once the caller was deleted or moved away.
+  """
+  def reports_to(%{
+        "id" => id,
+        "lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => caller}
+      })
+      when is_binary(caller) do
+    parent = stream(caller)
+
+    tracked? =
+      parent
+      |> StreamState.list("subagent")
+      |> Enum.any?(&(&1["origin"] == "app_owned" and &1["childThreadId"] == id))
+
+    thread = StreamState.get(parent, "thread")[caller]
+    if tracked? and thread["deletedAt"] == nil, do: thread
+  end
+
+  def reports_to(_thread), do: nil
 
   # The caller's run a follow-up hangs on: the one at work, or the last that was when the
   # message came from outside any thread. A task on a rewound run, or on one that never
