@@ -750,7 +750,7 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
   end
 
   # Passing after a failure wakes both; a new commit that passes wakes only a thread whose
-  # agent asked for it.
+  # agent asked for it, which hears of the checks that passed before it asked too.
   step "it wakes the thread when the required checks pass only if the watch asked for that",
        context do
     context =
@@ -761,13 +761,9 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
       |> change("acme/shop#42", "a new commit's checks pass")
       |> none_woken()
       |> subscribe("t1", url("acme/shop#42"), true)
-      |> change("acme/shop#42", "a new commit's checks pass")
-      |> read()
-      |> woken_once("t1", "acme/shop#42")
+      |> passed_for_t1()
 
-    assert context.wake["text"] =~ "All checks passed."
-    assert wakes(context, "t2") == []
-    context
+    context |> change("acme/shop#42", "a new commit's checks pass") |> passed_for_t1()
   end
 
   step "each change is reported once", context do
@@ -1214,6 +1210,14 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
         assert context.wake["text"] =~ line, "the message was:\n#{context.wake["text"]}"
         context
     end
+  end
+
+  # The next read tells "t1" alone that the checks passed.
+  defp passed_for_t1(context) do
+    context = context |> read() |> woken_once("t1", "acme/shop#42")
+    assert context.wake["text"] =~ "All checks passed."
+    assert wakes(context, "t2") == []
+    context
   end
 
   # Another read wakes neither of them.
