@@ -1187,9 +1187,14 @@ defmodule HalC2.Plugins do
   defp adapter_providers(key, adapter, instances) do
     if function_exported?(adapter.module, :providers, 1) do
       case safely(fn -> adapter.module.providers(adapter.settings) end) do
-        list when is_list(list) -> Enum.map(list, &json/1)
-        {:error, message} -> failed_providers(key, instances, could_not_start(key, message))
-        _ -> []
+        list when is_list(list) ->
+          Enum.map(list, &json/1)
+
+        {:error, message} ->
+          failed_providers(key, instances, could_not_start(key, adapter.provider, message))
+
+        _ ->
+          []
       end
     else
       configured =
@@ -1217,8 +1222,14 @@ defmodule HalC2.Plugins do
           |> Map.put("enabled", HalC2.Settings.switch(HalC2.Settings.settings(), id) != false)
   end
 
-  defp could_not_start(driver, message),
-    do: "The provider plugin for \"#{driver}\" could not start: #{HalC2.Redact.text(message)}"
+  # `message` is the plugin's own text, which can quote what its instances are given.
+  defp could_not_start(driver, provider, message, secrets \\ []) do
+    fields = HalC2.Plugins.ProviderSettings.wire(provider[:instance_settings])
+    secrets = secrets ++ HalC2.ProviderSecrets.values(driver, fields)
+
+    "The provider plugin for \"#{driver}\" could not start: " <>
+      HalC2.Redact.values(text(message), secrets)
+  end
 
   defp not_installed(driver),
     do: "The provider plugin for \"#{driver}\" is not installed or not enabled on this MC."
@@ -3344,8 +3355,9 @@ defmodule HalC2.Plugins do
               is_binary(settings[key]),
               do: settings[key]
 
-        failure = HalC2.Redact.values(plugin.last_error || "it stopped", secrets)
-        {driver, %{id: id, failure: could_not_start(driver, failure)}}
+        error = plugin.last_error || "it stopped"
+        failure = could_not_start(driver, plugin.manifest[:provider] || %{}, error, secrets)
+        {driver, %{id: id, failure: failure}}
       end
 
     rows = rows ++ failed
@@ -3366,6 +3378,9 @@ defmodule HalC2.Plugins do
     # A client that read the list before, such as one that connected while the MC
     # started, reads it again.
     if provider_offers() != offers_before, do: HalC2.Settings.notify_providers()
+
+    # A provider whose plugin was not here yet now says which of its settings are secrets.
+    HalC2.Settings.seal_provider_settings()
 
     types =
       for {id, %{sup: sup} = plugin} <- state.plugins,

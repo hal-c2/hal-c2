@@ -287,6 +287,20 @@ defmodule HalC2.Checkpoint.IndexFilesTest do
     refute_received {:swept, _}
   end
 
+  test "a worktree whose git file ends its line as Windows does is of its repository", %{
+    dir: dir,
+    git: git
+  } do
+    git!(dir, ~w(worktree add -q --detach ../crlf))
+    File.write!(Path.join(git, "worktrees/crlf/commondir"), "../..\r\n")
+    name = leave(git, gone_id())
+
+    start_supervised!(IndexFiles)
+    assert :ok = Checkpoint.restore(Path.join(dir, "../crlf"), "HEAD")
+    assert_receive {:swept, %{removed: removed}}, 15_000
+    assert Enum.map(removed, &Path.basename/1) == [Path.basename(name)]
+  end
+
   test "a sweep that fails, or none running, never fails the capture", %{dir: dir, git: git} do
     assert :ok = Checkpoint.capture(dir, "refs/hal-c2/test/none")
 

@@ -212,6 +212,85 @@ defmodule HalC2.PluginsHostProvidersTest do
     assert Map.take(listed(), Map.keys(before)) == before
   end
 
+  # A provider from a package is not there when settings are first read, so what only its
+  # description calls a secret is moved into the secret store once it is.
+  test "a provider that comes later has its secret settings sealed", %{tmp_dir: dir} do
+    config = %{"phrase" => "open sesame", "region" => "eu"}
+    instance = %{"driver" => "acme", "config" => config}
+
+    {:ok, _} =
+      HalC2.Settings.update(&put_in(&1, ["providerInstances", "acme-work"], instance))
+
+    shown = fn -> HalC2.Settings.settings()["providerInstances"]["acme-work"]["config"] end
+    assert shown.() == config
+
+    acme_provider(
+      "{:ok, settings}",
+      "",
+      ~s([%{key: "phrase", type: "secret"}, %{key: "region", type: "text"}])
+    )
+
+    HalC2.Plugins.handle("rescan", %{})
+
+    assert {:ok, _} =
+             HalC2.Plugins.handle("enable", %{"id" => "acme", "acceptPermissions" => []})
+
+    # A call behind what the host told the settings.
+    _ = :sys.get_state(HalC2.Settings)
+    assert shown.() == %{config | "phrase" => "••••••"}
+    refute File.read!(Path.join(dir, "settings.json")) =~ "sesame"
+    assert HalC2.Settings.instance_setting("acme-work", "phrase") == "open sesame"
+  end
+
+  test "why a provider plugin does not work never quotes a secret of its instances" do
+    variable = &%{"name" => &1, "value" => &2, "sensitive" => &3}
+
+    instance = %{
+      "driver" => "acme",
+      # `apiKey` is sealed by its name; only the plugin's own description names `phrase`.
+      "config" => %{"apiKey" => "acme-key", "phrase" => "open sesame", "region" => "eu-1"},
+      "environment" => [
+        variable.("ACME_LOGIN", "acme-login", true),
+        variable.("ACME_STAGE", "staging", false)
+      ]
+    }
+
+    {:ok, _} =
+      HalC2.Settings.update(fn settings ->
+        settings
+        |> put_in(["providerInstances", "acme-work"], instance)
+        |> put_in([Access.key("providers", %{}), "acme"], %{"password" => "acme-password"})
+      end)
+
+    said = "tried acme-key, open sesame, acme-login and acme-password in eu-1 for staging"
+
+    reason = fn ->
+      HalC2.Plugins.handle("rescan", %{})
+      HalC2.Plugins.handle("enable", %{"id" => "acme", "acceptPermissions" => []})
+      HalC2.Plugins.handle("restart", %{"id" => "acme"})
+
+      assert %{"availability" => "unavailable", "unavailableReason" => reason} =
+               HalC2.Plugins.providers() |> Enum.find(&(&1["instanceId"] == "acme-work"))
+
+      reason
+    end
+
+    fields = ~s([%{key: "phrase", type: "secret"}, %{key: "region", type: "text"}])
+
+    for {init, more} <- [
+          {~s|raise "#{said}"|, ""},
+          {"{:ok, settings}", ~s|def providers(_settings), do: raise "#{said}"|}
+        ] do
+      acme_provider(init, more, fields)
+      shown = reason.()
+
+      for secret <- ["acme-key", "open sesame", "acme-login", "acme-password"],
+          do: refute(shown =~ secret)
+
+      assert shown =~ "in eu-1 for staging"
+    end
+  end
+
   test "an instance's environment and settings are not shown" do
     entries = listed()
     encoded = JSON.encode!(entries)
@@ -254,7 +333,7 @@ defmodule HalC2.PluginsHostProvidersTest do
   # A provider plugin of the user's own (not a bundled one), as a file in the
   # plugins directory. Its process holds a start the test armed through
   # `:persistent_term`, once, until the test releases it, and then starts as `init` says.
-  defp acme_provider(init \\ "{:ok, settings}", more \\ "") do
+  defp acme_provider(init \\ "{:ok, settings}", more \\ "", instance_settings \\ "[]") do
     File.mkdir_p!(plugins_dir())
 
     File.write!(Path.join(plugins_dir(), "acme.ex"), """
@@ -273,7 +352,8 @@ defmodule HalC2.PluginsHostProvidersTest do
             driver: "acme",
             name: "Acme",
             capabilities: [],
-            models: [%{slug: "acme-1", name: "Acme One"}]
+            models: [%{slug: "acme-1", name: "Acme One"}],
+            instance_settings: #{instance_settings}
           }
         }
       end

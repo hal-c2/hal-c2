@@ -27,15 +27,15 @@ defmodule HalC2.TextJSON do
 
   @doc """
   `term` as JSON iodata. `context` says in the log what was being encoded when
-  a string had to be repaired.
+  a string had to be repaired; `encode` is what encodes the term.
   """
-  @spec encode_to_iodata!(term, String.t()) :: iodata
-  def encode_to_iodata!(term, context) do
-    JSON.encode_to_iodata!(term)
+  @spec encode_to_iodata!(term, String.t(), (term -> iodata)) :: iodata
+  def encode_to_iodata!(term, context, encode \\ &JSON.encode_to_iodata!/1) do
+    encode.(term)
   rescue
     error in ErlangError ->
       if invalid_text?(error),
-        do: term |> repaired(context) |> JSON.encode_to_iodata!(),
+        do: term |> repaired(context) |> encode.(),
         else: reraise(error, __STACKTRACE__)
   end
 

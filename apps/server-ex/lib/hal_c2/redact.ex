@@ -6,7 +6,10 @@ defmodule HalC2.Redact do
   password, a URL's user info, the token in a signed URL's path (assets, uploads,
   upgrade bundles, published sites), and the token after `Bearer`. A conn's
   credential headers (`authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `dpop`
-  and any header named like a credential) and its cookies are replaced too.
+  and any header named like a credential) and its cookies are replaced too. So are the
+  same headers of a request the MC makes, a token in the environment of a command it runs
+  (both `{name, value}` pairs, as a crash report prints a process's state), and the tokens
+  in a `sourceControlHosts` setting (`HalC2.SourceControl.HostTokens`).
 
   Each sink calls it once, where everything it writes passes: `HalC2.Traces` for trace
   records and the spans it hands to exporters, the primary logger filter (`install/0`) for
@@ -79,16 +82,59 @@ defmodule HalC2.Redact do
   def term(value) when is_binary(value), do: text(value)
   def term(%Plug.Conn{} = conn), do: conn(conn)
 
-  def term(value) when is_map(value), do: :maps.map(fn _key, value -> term(value) end, value)
+  def term(value) when is_map(value) do
+    :maps.map(
+      fn
+        "sourceControlHosts", hosts -> saved_hosts(hosts)
+        _key, value -> term(value)
+      end,
+      value
+    )
+  end
 
   def term([_ | _] = list) do
     if List.improper?(list), do: list, else: Enum.map(list, &term/1)
+  end
+
+  # A header or an environment variable. Other pairs keep their value: a name like `state`
+  # or `code` is a credential in an address only.
+  def term({name, value}) when is_binary(value) or is_list(value) do
+    if carries_credential?(name), do: {name, @marker}, else: {term(name), term(value)}
   end
 
   def term(value) when is_tuple(value),
     do: value |> Tuple.to_list() |> Enum.map(&term/1) |> List.to_tuple()
 
   def term(value), do: value
+
+  @variable ~r/\A[A-Z][A-Z0-9_]*\z/
+
+  defp carries_credential?(name) when is_binary(name) do
+    String.downcase(name) in @headers or (name =~ @variable and credential_name?(name))
+  end
+
+  # A header as `:httpc` takes it.
+  defp carries_credential?([char | _] = name) when is_integer(char),
+    do:
+      not List.improper?(name) and List.ascii_printable?(name) and
+        carries_credential?(List.to_string(name))
+
+  defp carries_credential?(_name), do: false
+
+  defp saved_hosts(%{} = hosts) do
+    Map.new(hosts, fn
+      {host, %{"token" => %{"value" => _} = token} = entry} ->
+        {host, %{term(entry) | "token" => %{term(token) | "value" => @marker}}}
+
+      {host, %{"token" => token} = entry} when is_binary(token) ->
+        {host, %{term(entry) | "token" => @marker}}
+
+      {host, entry} ->
+        {host, term(entry)}
+    end)
+  end
+
+  defp saved_hosts(_hosts), do: @marker
 
   # The parts of a request that hold its address; the rest of a conn is left alone.
   defp conn(conn) do

@@ -46,7 +46,8 @@ pub fn compile(files: &[(&str, &str)], qmldirs: &[(&str, &str)]) -> MapSource {
 /// where the directories are and what they hold (their files' names and
 /// bytes). Where matters because each compiled file has the URL of the file
 /// it came from, so a test that wants to share must compile from the same
-/// place, as `shell_examples` does with its kept copies.
+/// place, as `shell_examples` does with its kept copies. A compile of
+/// directories that are gone, a test's own temporary ones, is let go.
 pub fn compile_roots(roots: &Roots) -> ljos::dev::Compiled {
     use std::collections::HashMap;
     use std::hash::{Hash, Hasher};
@@ -71,7 +72,12 @@ pub fn compile_roots(roots: &Roots) -> ljos::dev::Compiled {
         }
     }
 
-    type Cache = HashMap<u64, (MapSource, Vec<ljos::dev::Diagnostic>)>;
+    struct Kept {
+        dirs: Vec<PathBuf>,
+        source: MapSource,
+        diagnostics: Vec<ljos::dev::Diagnostic>,
+    }
+    type Cache = HashMap<u64, Kept>;
     static COMPILED: Mutex<Option<Cache>> = Mutex::new(None);
 
     let dirs = roots.dirs().unwrap_or_else(|e| panic!("{e}"));
@@ -84,20 +90,23 @@ pub fn compile_roots(roots: &Roots) -> ljos::dev::Compiled {
     // Held while compiling, so that tests that want the same files wait for
     // the one compile instead of each making their own.
     let mut compiled = COMPILED.lock().unwrap_or_else(|e| e.into_inner());
-    let (source, diagnostics) = compiled
-        .get_or_insert_default()
-        .entry(key)
-        .or_insert_with(|| {
-            let snapshot = ljos::engine();
-            hal_c2_shell::register(&snapshot);
-            let paths: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
-            let made =
-                ljos::dev::compile_quiet(&paths, Some(&snapshot)).unwrap_or_else(|e| panic!("{e}"));
-            (made.source, made.diagnostics)
-        });
+    let compiled = compiled.get_or_insert_default();
+    compiled.retain(|_, kept| kept.dirs.iter().all(|dir| dir.exists()));
+    let kept = compiled.entry(key).or_insert_with(|| {
+        let snapshot = ljos::engine();
+        hal_c2_shell::register(&snapshot);
+        let paths: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
+        let made =
+            ljos::dev::compile_quiet(&paths, Some(&snapshot)).unwrap_or_else(|e| panic!("{e}"));
+        Kept {
+            dirs: dirs.clone(),
+            source: made.source,
+            diagnostics: made.diagnostics,
+        }
+    });
     ljos::dev::Compiled {
-        source: source.clone(),
-        diagnostics: diagnostics.clone(),
+        source: kept.source.clone(),
+        diagnostics: kept.diagnostics.clone(),
     }
 }
 
@@ -171,6 +180,12 @@ pub struct FakeMc {
 }
 
 impl FakeMc {
+    /// The MC is gone for good: what it has not answered it never will, and
+    /// lets go of. A reply may hold the client, to ask it the next thing.
+    pub fn gone(&self) {
+        drop(self.replies.take());
+    }
+
     pub fn methods(&self) -> Vec<String> {
         self.calls
             .borrow()

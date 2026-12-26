@@ -553,6 +553,24 @@ Feature: MC authentication and scopes
       | an administrator revokes the client while its socket opens  |
 
   @mc
+  Scenario: A client revoked during a long save is shut out before the revoke is saved
+    Given a paired client has an open socket
+    When an administrator revokes that client during a save that outlasts the wait for it
+    Then the administrator is told that the revoke is not saved yet
+    And the client's socket is closed as revoked
+    And it cannot reconnect with its old session
+    And the client is removed once the save ends
+
+  @mc
+  Scenario: A pairing refused during a long save leaves its link unused
+    Given a pairing link with standard scopes
+    And a paired client has an open socket
+    When a client exchanges it during a save that outlasts the wait for it
+    Then the exchange is refused as busy, to be tried again
+    And the paired client can still open a socket
+    And the link pairs one client once the save ends
+
+  @mc
   Scenario: A token exchange can narrow the scopes it asks for
     Given a pairing link with administrative scopes
     When a client exchanges it asking only for orchestration:read

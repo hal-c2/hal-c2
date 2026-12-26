@@ -287,11 +287,10 @@ defmodule HalC2.Test.Mc do
       {Enum.filter(skipped, shape), client}
     end
 
-    # The ping ends after the subscribe was taken, so its scan is queued; the scan
-    # asked for now is done when the call returns, its change sent before the pong.
+    # The ping ends after the subscribe was taken; the scan asked for now looks after
+    # that, and its change was sent when the call returns, before the pong.
     {early, client} = sync.(client)
-    :erpc.call(mc, Kernel, :send, [HalC2.LocalServers, :scan])
-    :erpc.call(mc, :sys, :get_state, [HalC2.LocalServers])
+    :ok = :erpc.call(mc, HalC2.LocalServers, :scan, [])
     {late, client} = sync.(client)
     {List.last([first | early ++ late]), client}
   end
@@ -1471,19 +1470,28 @@ defmodule HalC2.Test.Mc.World do
   end
 
   @doc """
-  Gives a project an `origin` on "github.com" (a bare repository under the
-  MC's home) with `main` pushed and `origin/HEAD` set, so the MC knows the
-  default branch and asks `gh` about its pull requests. Returns the context.
+  Gives a project `git@github.com:acme/<project id>.git` as its `origin` (served as
+  `github_remote/3` says) with `main` pushed and `origin/HEAD` set, so the MC knows
+  the default branch and asks `gh` about its pull requests. Returns the context.
   """
   def github_origin(context, project \\ nil) do
     %{id: id, root: root} = project(context, project)
-    origin = Path.join([context.mc.home, "github.com", "acme", "#{id}.git"])
-    File.mkdir_p!(Path.dirname(origin))
-    git!(context.mc.home, ["init", "-q", "--bare", "-b", "main", origin])
-    git!(root, ["remote", "add", "origin", origin])
-    git!(root, ~w(push -q origin main))
-    git!(root, ~w(fetch -q origin))
-    git!(root, ~w(remote set-head origin main))
+    context = Map.put_new_lazy(context, :fake_remotes, fn -> fake_remotes(context) end)
+    github_remote(context, root, "acme/#{id}")
+    context
+  end
+
+  @doc """
+  Gives a project an `origin` as `github_origin/2` does, whose default branch is
+  `default`, added by hand: nothing pushed, fetched or known of it. Returns the context.
+  """
+  def github_origin_by_hand(context, default) do
+    %{id: id, root: root} = project(context)
+    context = Map.put_new_lazy(context, :fake_remotes, fn -> fake_remotes(context) end)
+    bare = Path.join(context.fake_remotes, "acme/#{id}.git")
+    File.mkdir_p!(Path.dirname(bare))
+    git!(context.fake_remotes, ["init", "-q", "--bare", "-b", default, bare])
+    git!(root, ["remote", "add", "origin", "git@github.com:acme/#{id}.git"])
     context
   end
 
@@ -1671,6 +1679,8 @@ defmodule HalC2.Test.Mc.World do
     Application.put_env(:hal_c2, :gh_command, "gh")
     System.put_env("FAKE_GH_RULES", rules)
     System.put_env("FAKE_GH_LOG", log)
+    # Which GitLab servers there is a login for is read from here, not from this machine's.
+    put_os_env("GLAB_CONFIG_DIR", dir)
 
     ExUnit.Callbacks.on_exit(fn ->
       System.put_env("PATH", previous.path)
@@ -2987,6 +2997,8 @@ defmodule HalC2.Test.Mc.World do
             id: HalC2.Codex.Supervisor
           ),
           HalC2.Mcp,
+          # Keeps what the watch holds while it is down.
+          HalC2.Heir,
           HalC2.Orchestration.TurnWatch,
           # Holds the marks of sessions to stop once their turn ends; its check
           # runs on a five-minute timer, so only a step that asks for it runs.
@@ -3319,6 +3331,8 @@ defmodule HalC2.Test.Mc.World do
         HalC2.Settings,
         HalC2.Terminal.Hub,
         HalC2.Mcp,
+        # Keeps what the watch holds while it is down.
+        HalC2.Heir,
         HalC2.Orchestration.TurnWatch,
         HalC2.Orchestration.IdleSessions,
         HalC2.Orchestration.CommandTail

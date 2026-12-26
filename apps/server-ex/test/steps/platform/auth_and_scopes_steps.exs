@@ -5,6 +5,7 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
 
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.{Terminal, World}
+  alias HalC2.Test.SlowSave
 
   @standard ~w(orchestration:read orchestration:operate terminal:operate review:write relay:read)
   @admin @standard ++ ~w(access:read access:write relay:write)
@@ -1175,6 +1176,63 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
     assert {401, _, _} =
              Mc.request(context.mc, :post, "/api/auth/websocket-ticket", bearer: context.access)
 
+    context
+  end
+
+  # --- a save that holds the database ---------------------------------------------
+
+  step "an administrator revokes that client during a save that outlasts the wait for it",
+       context do
+    admin = admin!(context)
+    context = Map.put(context, :saving, SlowSave.hold())
+
+    response =
+      Mc.request(context.mc, :post, "/api/auth/clients/revoke",
+        bearer: admin,
+        json: %{"sessionId" => context.device}
+      )
+
+    Map.put(context, :response, response)
+  end
+
+  step "the administrator is told that the revoke is not saved yet", context do
+    waits = HalC2.Auth.describe(:revoke_waits)
+    assert {503, _, %{"message" => ^waits}} = context.response
+    context
+  end
+
+  step "the client is removed once the save ends", context do
+    device = context.device
+    {:ok, _, %{"clientSessions" => clients}} = HalC2.Auth.subscribe(self())
+    assert device in Enum.map(clients, & &1["sessionId"])
+    SlowSave.release(context.saving)
+
+    assert_receive {:hal_c2_auth_access,
+                    %{"type" => "clientRemoved", "payload" => %{"sessionId" => ^device}}},
+                   HalC2.Test.Wait.ms()
+
+    context
+  end
+
+  step "a client exchanges it during a save that outlasts the wait for it", context do
+    context = Map.put(context, :saving, SlowSave.hold())
+    Map.put(context, :result, Mc.exchange(context.mc, context.token))
+  end
+
+  step "the exchange is refused as busy, to be tried again", context do
+    assert {503, %{"error" => "temporarily_unavailable"}} = context.result
+    context
+  end
+
+  step "the paired client can still open a socket", context do
+    World.put_client(context, "again", socket!(context, context.access))
+  end
+
+  step "the link pairs one client once the save ends", context do
+    SlowSave.release(context.saving)
+    assert {200, %{"access_token" => _}} = Mc.exchange(context.mc, context.token)
+    assert {status, _} = Mc.exchange(context.mc, context.token)
+    assert status in 400..499
     context
   end
 

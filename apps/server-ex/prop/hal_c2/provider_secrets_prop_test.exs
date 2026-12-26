@@ -114,7 +114,7 @@ defmodule HalC2.ProviderSecretsPropTest do
     held = get_in(settings, ["providers", "opencode", "serverPassword"])
 
     password_reads =
-      ProviderSecrets.server_password({:provider, "opencode"}, held) == state.password
+      ProviderSecrets.setting({:provider, "opencode"}, "serverPassword", held) == state.password
 
     sealed_clean and token_reads and password_reads
   end

@@ -66,7 +66,9 @@ from then on: new pushes to it are picked up in either mode, and even if you
 later take its repository out of the watched list. While the plugin is set to
 another host, it waits until you switch back. Discarding its review stops
 following it. A re-review is told the previous review's findings, so it can say
-which of them the new commits address instead of raising them again.
+which of them the new commits address instead of raising them again. The
+exception is a review on this machine that follows one in a sandbox: it starts over
+(see **Review trusted pull requests on this machine** below).
 
 ## Who can start a review
 
@@ -88,10 +90,12 @@ says who that is, as anyone can set it. A commit the host verified the signature
 of counts as its signer's. On Forgejo the signer must be the commit's author or
 committer: a commit someone else signed has no known supplier, so its review
 waits even when you trust the signer, and a verified commit whose signer Forgejo
-does not name counts as unsigned. On GitHub a commit GitHub signed for a bot,
-such as Dependabot, has no known supplier either. Any other commit counts as whoever can push to the
-branch: on a branch of the repository itself only people with write access can,
-so it adds no one; on a fork, its owner. A pull request with a commit supplied by
+does not name counts as unsigned. So does one GitHub signed itself: an edit or
+merge made on its website, or a bot's commit, such as Dependabot's. Any other
+commit counts as whoever can push to the branch: on a branch of the repository itself only people with write access can,
+so it adds no one; on a fork, its owner. The owner may have let others push
+there, though, so a pull request with unsigned commits on a fork is always
+reviewed in a sandbox, and its review waits for you to publish it. A pull request with a commit supplied by
 someone the repository does not trust, or by a fork that is gone, is treated like
 one from a stranger, whoever opened it. On GitHub so is one last force-pushed by someone
 untrusted, or by an account that is gone; Forgejo does not say who force-pushed.
@@ -156,38 +160,56 @@ retried: publish it again once the limit resets.
 
 ## Reviews in a sandbox
 
-Every review runs in a sandbox. A sandbox needs [OpenShell on the MC](openshell.md),
-which **Settings › Review sandboxes** installs, and its agent must be Claude or Codex
-with an API key, or **Claude via CLIProxyAPI** or **Codex via CLIProxyAPI** from the
-[CLIProxyAPI plugin](plugins.md#cliproxyapi). Any other agent, a provider that sends
-its agent to a base URL of its own, or an MC without OpenShell fails the review and
-says what to set up. A review never falls back to running on your machine. A sign-in
+Every review runs in a sandbox. **Review sandbox** picks which: the OS sandbox, a
+microVM or OpenShell. The first two are HAL-C2's own
+[agent sandbox](project-settings.md#agent-sandbox), whose agent reaches its model
+through the [CLIProxyAPI plugin](plugins.md#cliproxyapi). Both need
+Linux: a Mac reviews in OpenShell, or leaves the review to a Linux machine of your
+cluster. None of the arguments,
+variables or keys you set for that agent reach the review. Cursor cannot use that
+plugin, so it cannot review in a sandbox. OpenShell needs
+[OpenShell on the MC](openshell.md), which **Settings › Review sandboxes** installs,
+and its agent must be Claude or Codex with an API key, or **Claude via CLIProxyAPI**
+or **Codex via CLIProxyAPI** from that plugin. An agent the chosen sandbox cannot run,
+or an MC that cannot make that sandbox, fails the review and says what to set up. A review never falls back to running on your machine. A sign-in
 to Claude or Codex on this machine does not reach the sandbox, so an agent signed in
 without an API key fails its reviews too: **Settings › Code review** says so when you
 pick it, and names the CLIProxyAPI plugin's provider to pick instead.
 
 **Review trusted pull requests on this machine** opts out for the pull requests
 HAL-C2 trusts: those opened by a member or collaborator of the repository, or by one
-of your **Trusted logins**, unless their commits come from someone else's fork. With
+of your **Trusted logins**, unless their commits come from someone else's fork or are
+unsigned on any fork. A collaborator or organization member counts whatever their access, so on GitHub and
+Forgejo someone who can only read the repository is trusted too. Leave this off where
+you would not run such a person's code yourself. With
 it on, those reviews run here, so the pull request's code and text reach your
 machine, its files and its credentials. The agent still gets only its tool to report
 with, none of HAL-C2's others, and of the review comments already on the pull
 request, HAL-C2 puts only those left by people it trusts in the agent's prompt.
+A review in a sandbox can read what anyone wrote, and repeat it, so its findings are
+not put there either, nor are those an older HAL-C2 posted without saying where the
+review ran.
 The agent runs commands as you, though, so it could still fetch the others with
-your GitHub login. Every other pull request is
+your GitHub login, or post to GitHub with it, whatever **Publishing** says. Every other pull request is
 reviewed in a sandbox either way. The old **Sandbox every review** switch is gone,
 and whatever it was set to, reviews start out sandboxed.
 
-The agent reviews a copy of the pull request's commits and has no access to your
-machine, your GitHub login or HAL-C2's tools. It reaches only its model's requests,
+The agent reviews a copy of the pull request's commits, without those of your other
+pull requests, and has no access to your
+files, your GitHub login or HAL-C2's tools. In the OS sandbox it can read the programs
+installed on your machine and the system's settings in `/etc`, as your account can, so
+it can run them. It cannot read the sign-ins your tools keep, other drives or HAL-C2's
+own files. It reaches only its model's requests,
 on the model's API or on the proxy, and one tool to report with; the key is added to
 those requests on their way out and is never in the sandbox. The first report it sends is the review, and its sandbox
-is deleted then. The Reviews page, the review's thread and its row in the thread
+is deleted then, so its thread takes no more messages: run the review again instead. The Reviews page, the review's thread and its row in the thread
 list say a review runs in a sandbox.
 
-The sandbox brings its own copy of the agent, so the agent doesn't have to be
-installed or signed in on the MC, and the MC's version of it doesn't matter. None
-of the MC's agent settings, skills or task lists reach the sandbox, and what the
+The OS sandbox and the microVM run the agent installed on the MC, or the program its
+settings name, and it doesn't have to be signed in. OpenShell brings its own copy of the
+agent, so there it doesn't have to be installed either, and the MC's version of it
+doesn't matter. None of the MC's other
+agent settings, skills or task lists reach a sandbox, and what the
 review uses counts against its API key, or the accounts signed in to CLIProxyAPI,
 not the MC's own sign-in. The
 settings list an agent's models only when it is installed on the MC, so install
@@ -195,9 +217,16 @@ it there to pick a model.
 
 A sandboxed review is stopped, and its sandbox deleted, when it runs past
 **Sandboxed review time limit** or its agent uses up **Sandboxed review token
-budget**, and when you stop, discard or review it again. The budget counts what
-the agent reports, so a spending limit on the API key is the firm cap. **Stop** on the Reviews page or in the
+budget**, and when you stop, discard or review it again. In OpenShell the
+budget counts what the agent reports, so a spending limit on the API key is the firm
+cap; the built-in sandbox counts what each model call says it used. **Stop** on the Reviews page or in the
 review's thread stops a running review.
+
+HAL-C2 also measures what a review in the OS sandbox or the microVM has written, every
+few seconds to a minute. It stops one that has added more than 5 GiB or 500,000 files to
+this machine's disk, has left the disk with less than 2 GiB free, or cannot be measured
+within two minutes, and removes what it wrote. This is no disk quota: a review can write
+past these limits before the next measurement finds it.
 
 ## The agent and its prompt
 
@@ -256,12 +285,18 @@ repository:
 - **Wait for me to publish** keeps the review until you publish it. Dismiss the
   comments you do not want first.
 - **Post automatically** posts it as soon as the agent is done. A pull request
-  from someone the repository does not trust waits for you to publish instead.
+  from someone the repository does not trust, or with unsigned commits on a fork,
+  waits for you to publish instead.
+
+What a pull request says can sway the agent that reviews it, its verdict included. If
+an approval from your account counts toward merging in a repository, use **Post
+verdicts as comments** with **Post automatically** there, or publish approvals yourself.
 
 **Review heading** sets the first line of every posted review, so readers can tell an agent wrote it; leave it empty to skip the heading.
 
 With **Post verdicts as comments**, a review is posted as a comment rather than
-an approval or a request for changes. On your own pull requests, which GitHub
+an approval or a request for changes. **Verdicts for** a repository overrides it
+there, either way. On your own pull requests, which GitHub
 does not let you approve or request changes on, it always is. If GitHub refuses
 a review, you are told why and the review keeps waiting with its comments. On
 Forgejo, a review is not posted while your account has a pending review of its
@@ -328,4 +363,6 @@ The shipped flow starts off. Pick a repository on its GitHub trigger (and add
 any filters or follow-up steps you want), then turn it on to drive reviews
 through Flows. Every review started from a flow still runs through the plugin's
 own trust checks, approval gate, sandbox, rate limits, `REVIEW.md` loading,
-cluster claims and publishing rules.
+cluster claims and publishing rules. If you let the trigger hear comments
+too, only a comment by someone trusted starts a review. New pushes are followed
+after one that starts with the review command, as without a flow.

@@ -8,6 +8,14 @@ defmodule HalC2.Test.FakeMicroVM do
   one takes nothing.
   """
 
+  @doc "Puts this version's guest program in `image`, which `MicroVM.check/0` asks for."
+  def put_guest(image) do
+    File.cp!(
+      Path.join([:code.priv_dir(:hal_c2), "agent-microvm", "guest_agent.py"]),
+      Path.join(image, "guest_agent.py")
+    )
+  end
+
   @doc "Makes the image in `dir`; returns the `:agent_microvm` settings that use it."
   def image(dir, kind) do
     image = Path.join(dir, "image-#{kind}")
@@ -37,6 +45,8 @@ defmodule HalC2.Test.FakeMicroVM do
       File.write!(path, "#!/bin/sh\n#{launcher}\n")
       File.chmod!(path, 0o755)
     end
+
+    put_guest(image)
 
     # Any file that opens will do for the device.
     [image_dir: image, kvm: Path.join(image, "vmlinux")]
