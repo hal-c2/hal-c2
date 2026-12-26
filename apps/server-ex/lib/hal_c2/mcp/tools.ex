@@ -1468,7 +1468,8 @@ defmodule HalC2.Mcp.Tools do
 
   @doc """
   Sends the message of `sender`, the calling agent's thread row, to a thread of this
-  MC, or of the MC it moved to: `auto` steers a running turn and starts one otherwise.
+  MC, or of the MC it moved to: `auto` steers a running turn and starts one otherwise,
+  and queues a message sent as a fresh session (`freshSession`) behind that turn.
   The thread's modes are checked where it lives, as they are now.
   """
   def deliver(id, sender, args) do
@@ -1511,9 +1512,11 @@ defmodule HalC2.Mcp.Tools do
         else: "message:mcp:" <> HalC2.Environment.uuid4()
 
     active = row["activeRunId"]
+    fresh? = args["freshSession"] == true
 
     mode =
       case {args["mode"] || "auto", active} do
+        {"auto", active} when fresh? and active != nil -> %{"type" => "queue_after_active"}
         {"queue", _} -> %{"type" => "queue_after_active"}
         {"restart", _} -> %{"type" => "restart_active", "targetRunId" => active}
         {"auto", nil} -> %{"type" => "start_immediately"}
@@ -1521,6 +1524,11 @@ defmodule HalC2.Mcp.Tools do
       end
 
     cond do
+      fresh? and args["mode"] == "steer" ->
+        {:error, "invalid_request",
+         "A fresh session starts with a turn of its own, so it cannot steer the running one. " <>
+           "Send with mode \"auto\" or \"queue\" to start it after that turn, or \"restart\" to interrupt the turn."}
+
       mode["type"] in ["steer_active", "restart_active"] and active == nil ->
         {:error, "thread_not_sendable",
          "The thread has no running turn to #{args["mode"]}. " <>
@@ -1546,6 +1554,7 @@ defmodule HalC2.Mcp.Tools do
           "creationSource" => "mcp"
         }
 
+        command = if fresh?, do: Map.put(command, "freshSession", true), else: command
         send = fn -> orchestration(Orchestration.dispatch_once(command)) end
 
         # A send that starts a finished subagent's turn, now or behind one the user

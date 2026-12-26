@@ -44,6 +44,9 @@ defmodule HalC2.Environment do
         # (`HalC2.PullRequests.Sync`, `HalC2.PullRequests.Discovery`), and settle on their own
         # (`HalC2.Orchestration.Settlement`). Stack actions are not served.
         "threadPullRequests" => true,
+        # A message can start a fresh session in its thread
+        # (`HalC2.Orchestration.Handoff.fresh_session/6`).
+        "threadFreshSessions" => true,
         # Stacks merge and rebase as a whole (`HalC2.PullRequests.GitHubStack`).
         "pullRequestStackActions" => true,
         "threadPullRequestLinking" => true,

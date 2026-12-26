@@ -92,6 +92,27 @@ defmodule HalC2.McpTest do
     assert text =~ "invalid_request"
   end
 
+  test "an agent's fresh send waits for the running turn and never steers it" do
+    {caller, tool} = caller("wait for it")
+    steer = %{"message" => "over", "freshSession" => true, "mode" => "steer"}
+
+    assert {:error, text} = tool.("hal_c2_thread_send", steer)
+    assert text =~ "invalid_request"
+    assert text =~ "A fresh session starts with a turn of its own"
+    assert [%{"status" => "running"}] = runs(current(caller))
+
+    {:ok, _} = tool.("hal_c2_thread_send", %{"message" => "over", "freshSession" => true})
+    {:ok, _} = tool.("hal_c2_thread_send", %{"message" => "later", "mode" => "queue"})
+    state = await_statuses(caller, ["running", "queued", "queued"])
+
+    assert [false, true, false] =
+             for(run <- runs(state), do: message(state, run)["freshSession"] == true)
+  end
+
+  test "clients are told that a message can start a fresh session" do
+    assert %{"threadFreshSessions" => true} = HalC2.Environment.descriptor()["capabilities"]
+  end
+
   # Reading a credential never rotates it; preparing a session does, and a
   # revoked credential's sessions go with it. A mid-session access flip must
   # not strand the token a live session still carries.
@@ -1973,6 +1994,8 @@ defmodule HalC2.McpTest do
   end
 
   defp current(thread_id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(thread_id))
+
+  defp message(state, run), do: StreamState.get(state, "message")[run["userMessageId"]]
 
   defp runs(state), do: state |> StreamState.list("run") |> Enum.sort_by(& &1["ordinal"])
 

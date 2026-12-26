@@ -513,6 +513,12 @@ export const OrchestrationV2Run = Schema.Struct({
    * on the MC's own messages, which keep what they name.
    */
   selectionPicked: Schema.optional(Schema.Boolean),
+  /**
+   * The run started a fresh session: its agent was given nothing from before it, and clients
+   * draw a "New session" divider above it. A queued run says nothing yet; its message's
+   * `freshSession` does.
+   */
+  freshSession: Schema.optional(Schema.Boolean),
   requestedAt: Schema.DateTimeUtc,
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -980,6 +986,8 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   streaming: Schema.Boolean,
   // In the running turn, and the provider can still refuse it.
   steer: Schema.optional(Schema.Literal("pending")),
+  /** Sent as a fresh session: the run it starts opens a new provider conversation. */
+  freshSession: Schema.optional(Schema.Boolean),
   // A Resume: the stopped run whose unsent request this message sends again.
   resumedRunId: Schema.optional(RunId),
   createdAt: Schema.DateTimeUtc,
@@ -2801,6 +2809,12 @@ export const OrchestrationV2Command = Schema.Union([
      */
     manualContinuationOfRunId: Schema.optional(RunId),
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
+    /**
+     * Start a new provider conversation in the thread with this message alone: nothing from
+     * before it reaches an agent again. It never steers; it waits for the running turn, ahead
+     * of messages already queued. Only for servers with the `threadFreshSessions` capability.
+     */
+    freshSession: Schema.optional(Schema.Boolean),
     /** Resolve untargeted delivery against the server's serialized thread state. */
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
     delegatedCompletion: Schema.optional(
