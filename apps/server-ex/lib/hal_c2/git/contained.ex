@@ -268,6 +268,8 @@ defmodule HalC2.Git.Contained do
     end
   end
 
+  # The folder of a worktree the MC adds, which `reachable/2` found in reach.
+  # sobelow_skip ["Traversal.FileModule"]
   defp mkdir(path) do
     with {:error, reason} <- File.mkdir_p(path),
          do: {:error, "Could not make #{path}: #{:file.format_error(reason)}"}

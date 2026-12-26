@@ -1260,6 +1260,8 @@ defmodule HalC2.ThreadArchive do
   # keeps a checkpoint (whose history has none of theirs) from carrying the whole checkout. A
   # ref those commits reach whole is left out of such a bundle, so then the refs are
   # bundled with everything they reach.
+  # The folder is beside the archive's own scratch file, at a name made here.
+  # sobelow_skip ["Traversal.FileModule"]
   defp bundle(cwd, refs, have) do
     path = scratch()
     # Made in a folder of its own: a contained git may write nothing else here.

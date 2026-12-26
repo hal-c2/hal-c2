@@ -325,7 +325,6 @@ Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/desktop_upda
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/devices.ex | file
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/plugins.ex | secret_path
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/provider_secrets.ex | path
-Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/review.ex | scratch
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/runtime_record.ex | path
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/scheduled_tasks.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/secrets.ex | file
