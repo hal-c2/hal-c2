@@ -867,7 +867,12 @@ Feature: Agent code review
     as the rule on which machine reviews each commit says. With "Review trusted pull requests on
     this machine" on, a pull request HAL-C2 trusts is reviewed here by an agent that has
     its report tool and none of HAL-C2's others, and whose prompt quotes only the review
-    comments of people HAL-C2 trusts, since anyone may comment; one it does not trust, as the rule on who gets reviews says, is sandboxed whatever
+    comments of people HAL-C2 trusts, since anyone may comment, as long as everyone behind
+    its commits can write to the repository: whoever opened it, supplied or force-pushed its
+    commits or owns the fork they come from, each with the role write, maintain or admin,
+    or as the repository's owner, the user or a trusted login. A member or collaborator who
+    can only read or triage is still reviewed on their own, but in a sandbox, as is anyone
+    whose role the host does not tell. One it does not trust, as the rule on who gets reviews says, is sandboxed whatever
     the setting says, and its review still waits for the user's approval of its head.
     So is one with unsigned commits on a fork: they count as the fork owner's, but anyone
     the owner lets push there may have made them.
@@ -1132,6 +1137,19 @@ Feature: Agent code review
       And "code-review" reviews trusted pull requests on this machine
       When #12 is reviewed
       Then its agent runs in a sandbox, in a checkout of the head of #12, with no credential in its environment
+
+    @mc
+    Scenario Outline: With "Review trusted pull requests on this machine" on, a collaborator who can only <role> is reviewed on their own, in a sandbox
+      Given "code-review" watches "acme/api" automatically
+      And review sandboxes can run on this MC
+      And "code-review" reviews trusted pull requests on this machine
+      When #12 by a collaborator who can only "<role>" is opened on "acme/api"
+      Then its agent runs in a sandbox, in a checkout of the head of #12, with no credential in its environment
+
+      Examples:
+        | role   |
+        | read   |
+        | triage |
 
     @mc
     Scenario: By default a trusted pull request on an MC without OpenShell is not reviewed, saying how to set it up

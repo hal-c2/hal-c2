@@ -938,6 +938,40 @@ fn a_stored_panel_shows_only_the_tabs_it_can() {
 }
 
 #[test]
+fn a_review_tab_kept_by_an_older_version_is_the_one_its_link_opens() {
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let old = "pull-request:github.com/acme/%6dy%20shop#42";
+    let now = "pull-request:github.com/acme/my%20shop#42";
+    std::fs::write(
+        dir.path().join("shell-panel.json"),
+        json!({"threads": [{"threadKey": "env-1:t1", "open": true, "tabs": [old, "previews"],
+            "active": old, "titles": {old: "Tax rules"}}]})
+        .to_string(),
+    )
+    .unwrap();
+    let hub = hub_with(launch(dir.path()), &rows(&["t1"]));
+    let mut link = linked(42, Some("open"));
+    link["repository"] = "acme/my%20shop".into();
+    link["url"] = "https://github.com/acme/my%20shop/pull/42".into();
+    shell_with(
+        &hub,
+        json!({"id": "p1", "title": "P", "workspaceRoot": "/work/p",
+            "repositoryIdentity": {"canonicalKey": "github.com/acme/my%20shop"}}),
+        &[json!({"id": "t1", "pullRequests": [link]})],
+        json!({"threadPullRequests": true}),
+    );
+    open(&hub, "t1");
+    assert_eq!(panel(&hub)["activeId"], now);
+    let tabs = titles(&hub).len();
+    hub.dispatch(
+        "rightPanel.review",
+        json!({"key": &now["pull-request:".len()..]}),
+    );
+    assert_eq!(panel(&hub)["activeId"], now);
+    assert_eq!(titles(&hub).len(), tabs);
+}
+
+#[test]
 fn a_device_takes_the_pickers_place() {
     let hub = hub(&["t1"]);
     open(&hub, "t1");

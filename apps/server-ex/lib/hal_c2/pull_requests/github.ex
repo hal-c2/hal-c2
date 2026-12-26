@@ -3133,7 +3133,8 @@ defmodule HalC2.PullRequests.GitHub do
   not take it. `association` is GitHub's `authorAssociation` (`OWNER`, `MEMBER`,
   `COLLABORATOR`, `CONTRIBUTOR`, `NONE`, ...), known for the author and each
   commenter; `role` is the actor's permission on the repository (`admin`, `maintain`,
-  `write`, `triage`, `read`), read for whoever last added `label`, last asked the
+  `write`, `triage`, `read`), read for an author who is a member or collaborator, as
+  neither says what they can do, and for whoever last added `label`, last asked the
   viewer for a review, last force-pushed the head and supplied its commits, and nil
   where GitHub would not say. `committers` are the distinct accounts that supplied
   the head's commits, never by Git's own author or committer fields: a commit's
@@ -3162,7 +3163,7 @@ defmodule HalC2.PullRequests.GitHub do
     with {:ok, data} <- graphql(ctx, @trust_query, vars(ctx)),
          %{} = pr <- get_in(data, ["repository", "pullRequest"]) do
       viewer = trimmed(get_in(data, ["viewer", "login"]))
-      author = trust_actor(pr["author"], pr["authorAssociation"])
+      author = trust_author(ctx, trust_actor(pr["author"], pr["authorAssociation"]))
       events = get_in(pr, ["timelineItems", "nodes"]) || []
       label = trimmed(label)
       # A full page GitHub does not say is all there is may have left older events out:
@@ -3269,6 +3270,14 @@ defmodule HalC2.PullRequests.GitHub do
     end
   end
 
+  # The author with their role, where their association leaves it open: `OWNER` says it,
+  # and no other association is one of the repository's own people.
+  defp trust_author(ctx, %{"association" => association} = author)
+       when association in ~w(MEMBER COLLABORATOR),
+       do: with_role(author, ctx)
+
+  defp trust_author(_ctx, author), do: author
+
   # How many distinct suppliers of a head have their permission read: each is a call
   # of its own, and one past them keeps no role, which only keeps it untrusted.
   @committer_roles 10
@@ -3355,32 +3364,30 @@ defmodule HalC2.PullRequests.GitHub do
       is_map(author) and actor["type"] == author["type"] and
         same_login?(actor["login"], author["login"])
 
-  # `actor` with its standing in the repository: the author's association when it is
-  # the author, else a user's permission read by login. Only a user's is read, and a
+  # `actor` with its standing in the repository: the author's own when it is the author,
+  # else its permission.
+  defp standing(actor, ctx, author) do
+    if same_account?(actor, author) and match?(%{"isUser" => true}, actor),
+      do: Map.merge(actor, Map.take(author, ~w(association role))),
+      else: with_role(actor, ctx)
+  end
+
+  # `actor` with its permission, read by login. Only a user's is read, and a
   # user goes by no other account's: a bot, a mannequin of an import or any other
   # kind of account may share its login with a user it is not. The permission is
   # read by login, so it is the actor's only when GitHub says it is of the account
   # with the actor's id: the login may have changed hands since the actor was read.
-  defp standing(actor, ctx, author) do
-    cond do
-      same_account?(actor, author) and match?(%{"isUser" => true}, actor) ->
-        %{actor | "association" => author["association"]}
+  defp with_role(%{"isUser" => true, "id" => own} = actor, ctx) do
+    case rest(ctx, "collaborators/#{encode(actor["login"])}/permission") do
+      {:ok, %{"user" => %{"node_id" => ^own}} = answer} when is_binary(own) ->
+        %{actor | "role" => collaborator_role(answer)}
 
-      actor["isUser"] != true ->
+      _ ->
         actor
-
-      true ->
-        own = actor["id"]
-
-        case rest(ctx, "collaborators/#{encode(actor["login"])}/permission") do
-          {:ok, %{"user" => %{"node_id" => ^own}} = answer} when is_binary(own) ->
-            %{actor | "role" => collaborator_role(answer)}
-
-          _ ->
-            actor
-        end
     end
   end
+
+  defp with_role(actor, _ctx), do: actor
 
   @doc """
   The account holding `login` on the pull request's host now, as
