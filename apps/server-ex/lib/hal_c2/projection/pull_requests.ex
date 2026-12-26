@@ -428,8 +428,12 @@ defmodule HalC2.Projection.PullRequests do
           Regex.run(~r{^/([^/]+/[^/]+)/pulls?/([0-9]+)(?:/|\z)}u, path)
 
       cond do
+        # Two servers on one host are told apart by the port, where there is one.
         github ->
-          claim(host, github)
+          with %{} = link <- claim(host, github),
+               server when server != host <- authority(uri),
+               do: Map.put(link, :authority, server),
+               else: (_ -> claim(host, github))
 
         gitcafe ->
           claim(host, gitcafe)
@@ -482,7 +486,12 @@ defmodule HalC2.Projection.PullRequests do
     if port == nil or port == URI.default_port(scheme), do: host, else: "#{host}:#{port}"
   end
 
-  defp canonical_repository_key(key) do
+  @doc """
+  A repository's key (`HalC2.RepositoryKey.of/1`) with Azure DevOps' older addresses
+  written as its `dev.azure.com` one.
+  """
+  @spec canonical_repository_key(String.t()) :: String.t()
+  def canonical_repository_key(key) do
     key
     |> String.replace(
       ~r{^(?:ssh\.dev\.azure\.com|vs-ssh\.visualstudio\.com)/v3/([^/]+)/([^/]+)/([^/]+)\z}u,

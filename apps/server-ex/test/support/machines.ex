@@ -260,13 +260,15 @@ defmodule HalC2.Test.Machines do
 
   @doc """
   A `:thread_move_hook` that holds a move at `stage`: it tells `test` with
-  `{:move_held, pid, stage, thread_id}` and waits for `:release` sent to `pid`.
+  `{:move_held, pid, stage, thread_id}` and waits for `:release` sent to `pid`, or
+  `{:fail, fun}` to run `fun` there.
   """
   def hold_move(test, stage, stage, id) do
     send(test, {:move_held, self(), stage, id})
 
     receive do
       :release -> :ok
+      {:fail, fun} -> fun.()
     end
   end
 

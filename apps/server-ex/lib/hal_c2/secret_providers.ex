@@ -11,13 +11,17 @@ defmodule HalC2.SecretProviders do
       such as Antigravity's `apiKey` or OpenCode's `serverPassword`, in place of the
       value;
     * a credential a plugin keeps through `HalC2.Plugins.Host.secret_references/3`, by
-      the plugin's own name for it, in its entry's `secretReferences`.
+      the plugin's own name for it, in its entry's `secretReferences`;
+    * the token of a source control host, as its `"secret"`
+      (`HalC2.SourceControl.HostTokens`).
 
   `HalC2.SecretResolver` reads the references; this module only checks and shapes the
   settings document. Only kinds this MC knows can be saved, and a kind it does not know
   (from a newer MC) keeps its config from clients (`client_view/1`), which get it back
   on their next write (`store/2`).
   """
+
+  alias HalC2.SourceControl.HostTokens
 
   @kinds %{"one_password" => "1Password"}
   @id ~r/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/
@@ -39,9 +43,12 @@ defmodule HalC2.SecretProviders do
   instance's variables and config fields, and a driver's `providers` fields for its
   built-in instance (whose id is the driver's). One a plugin keeps is
   `{{:plugin, plugin id}, reference}`, left out while the plugin is turned off, so
-  nothing asks a vault for what nobody reads.
+  nothing asks a vault for what nobody reads. A source control host's is
+  `{{:source_control, host}, reference}`.
   """
-  @spec references(map) :: [{String.t() | {:plugin, String.t()}, secret_reference}]
+  @spec references(map) :: [
+          {String.t() | {:plugin | :source_control, String.t()}, secret_reference}
+        ]
   def references(settings) do
     instances =
       for {id, %{} = instance} <- map(settings["providerInstances"]),
@@ -61,7 +68,7 @@ defmodule HalC2.SecretProviders do
           reference?(value),
           do: {{:plugin, id}, value}
 
-    Enum.uniq(instances ++ drivers ++ plugins)
+    Enum.uniq(instances ++ drivers ++ plugins ++ HostTokens.references(settings))
   end
 
   @doc """
@@ -125,7 +132,8 @@ defmodule HalC2.SecretProviders do
   @doc """
   The settings a client sees: a provider of a kind this MC does not know keeps its
   config here, and a variable that reads from a secret provider is sensitive whatever
-  the file says, so its row offers the reference rather than a blank value.
+  the file says, so its row offers the reference rather than a blank value. Of a source
+  control host's token it says only that one is saved, or its reference.
   """
   def client_view(settings) when is_map(settings) do
     settings
@@ -139,6 +147,7 @@ defmodule HalC2.SecretProviders do
       end)
     end)
     |> sensitive_references()
+    |> HostTokens.client_view()
   end
 
   def client_view(settings), do: settings
@@ -148,7 +157,8 @@ defmodule HalC2.SecretProviders do
   an unknown kind that came back without its config (`client_view/1` kept it) gets it
   back, a reference variable is made sensitive, and the fields that read from a provider
   the write removes are cleared: a variable is dropped, a config field unset, a plugin's
-  reference forgotten.
+  reference forgotten. A source control host keeps its reference and says it cannot be
+  read: without it the host would go on with whichever other login there is.
   """
   def store(next, current) do
     next

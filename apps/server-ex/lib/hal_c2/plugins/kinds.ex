@@ -103,7 +103,8 @@ defmodule HalC2.Plugins.ProviderAdapter do
     * `instance_settings`: the fields an instance of it needs, as plugin
       setting fields with form hints (`HalC2.Plugins.ProviderSettings`);
       clients build the Providers form from them and the MC checks a saved
-      instance's `config` against them.
+      instance's `config` against them. A secret one is moved out of the settings
+      document: read it with `HalC2.Settings.instance_setting/2`.
     * `default_enabled`: whether a new instance starts on (default: true);
       an opt-in driver such as Grok says false.
 

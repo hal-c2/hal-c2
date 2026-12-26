@@ -3,7 +3,7 @@ import { OrchestrationDispatchCommandError } from "./orchestration.ts";
 import * as Schema from "effect/Schema";
 import * as Rpc from "effect/unstable/rpc/Rpc";
 import * as RpcGroup from "effect/unstable/rpc/RpcGroup";
-import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { FolderPath, NonNegativeInt } from "./baseSchemas.ts";
 import {
   McpAppCallToolInput,
   McpAppCallToolResult,
@@ -847,7 +847,7 @@ const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProviders, 
      * refreshes.
      */
     instanceId: Schema.optional(ProviderInstanceId),
-    cwd: Schema.optional(TrimmedNonEmptyString),
+    cwd: Schema.optional(FolderPath),
     /** Explicit user request: bypass HAL-C2-owned caches and rediscover models.
      * Background status refreshes must not open agent sessions. */
     refreshModels: Schema.optional(Schema.Boolean),

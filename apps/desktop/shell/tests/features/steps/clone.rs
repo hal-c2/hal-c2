@@ -37,6 +37,9 @@ struct FakeClones {
     calls: Vec<(String, Value)>,
     refuse_start: String,
     refuse_lookup: String,
+    /// The project whose empty folder the next clone goes to, as the MC
+    /// gives it back.
+    reuse: Option<String>,
     /// The source the scenario added a project from, and what the palette
     /// asked on the way ("ask: <placeholder>", "browse: <query>").
     source: String,
@@ -139,10 +142,15 @@ fn extend(mc: &mut FakeMc) {
             mc.refuse(rpc, &refusal);
             return Ok(());
         }
-        let id = text(&rpc.payload["projectId"]);
         let destination = expand_home(&text(&rpc.payload["destinationPath"]));
-        mc.reply(rpc, json!({}));
-        add_project_row(mc, &id, &text(&rpc.payload["title"]), &destination);
+        let reused = fake.reuse.clone();
+        let id = reused
+            .clone()
+            .unwrap_or_else(|| text(&rpc.payload["projectId"]));
+        mc.reply(rpc, json!({"projectId": id}));
+        if reused.is_none() {
+            add_project_row(mc, &id, &text(&rpc.payload["title"]), &destination);
+        }
         let environment = environment_of(mc, &rpc.environment);
         mc.part::<FakeClones>()
             .clones
@@ -751,6 +759,67 @@ pub fn register(steps: &mut Steps) {
         }
         Ok(())
     });
+
+    // A failed clone's folder, cloned into again.
+    steps.step(
+        &format!("a failed clone left the project {Q} with an empty folder"),
+        |world, c, _| {
+            add_project_row(&mut world.mc, &c[0], &c[0], &format!("{HOME}/{}", c[0]));
+            add_project_row(&mut world.mc, "notes", "notes", &format!("{HOME}/notes"));
+            fake(world).reuse = Some(c[0].clone());
+            world.sync()?;
+            // The user is elsewhere, so only the clone can open its project.
+            world.open_draft("notes")
+        },
+    );
+    steps.step("the user clones into that folder again", |world, _, _| {
+        add_from(world, "a Git URL")
+    });
+    steps.step(&format!("the project {Q} opens"), |world, c, _| {
+        let id = c[0].clone();
+        world.wait_for_with(
+            |w| draft_project(w)["id"] == id.as_str(),
+            |w| show(&w.state("route")),
+        )
+    });
+
+    // The icon of a finished clone.
+    steps.step(
+        &format!("a clone of {Q} is running into an empty folder"),
+        |world, c, _| {
+            report_clone(world, &c[0], json!({"phase": "running"}), "")?;
+            world.sync()
+        },
+    );
+    steps.step(
+        "the clone finishes with a favicon in the repository",
+        |world, _, _| {
+            let destination = format!("{HOME}/shop");
+            super::files_identity::add_favicon(&mut world.mc, &destination);
+            report_clone(world, "acme/shop", json!({"phase": "done"}), "")?;
+            // The MC reads the checkout's remote once git is done.
+            let mut row = world.mc.projects[CLONE_PROJECT].clone();
+            row["repositoryIdentity"] = json!({
+                "canonicalKey": "github.com/acme/shop", "rootPath": destination,
+            });
+            world.mc.projects.insert(CLONE_PROJECT.into(), row.clone());
+            world.mc.send_row_of(CLONE_PROJECT, &row, "project");
+            world.sync()
+        },
+    );
+    steps.step(
+        "the project shows the repository's favicon",
+        |world, _, _| {
+            let key = format!("{}:{CLONE_PROJECT}", world.mc.environment_id);
+            world.wait_for_with(
+                |w| {
+                    let icon = &w.state("projectIcons")[&key];
+                    icon["kind"] == "image" && text(&icon["url"]).ends_with("/v1-favicon.svg")
+                },
+                |w| show(&w.state("projectIcons")),
+            )
+        },
+    );
 
     // Clone toasts.
     steps.step(

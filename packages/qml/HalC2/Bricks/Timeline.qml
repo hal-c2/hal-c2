@@ -548,6 +548,31 @@ Item {
         }
     }
 
+    // A way into the turn's diff on a reply's changed files, by pointer or Tab.
+    component DiffAction: Rectangle {
+        id: diffAction
+        readonly property bool hovered: diffActionHover.hovered
+        readonly property bool messageAction: true
+        signal clicked
+        activeFocusOnTab: root.keyboardInside && view.onScreen(diffAction)
+        Keys.onReturnPressed: diffAction.clicked()
+        Keys.onEnterPressed: diffAction.clicked()
+        Keys.onSpacePressed: diffAction.clicked()
+        border.width: diffAction.activeFocus && root.keyboardInside ? 1 : 0
+        border.color: Theme.palette.color("focus", "#3b82f6")
+        radius: Theme.radiusSm
+        color: diffAction.hovered ? root.hoverColor : "transparent"
+        Accessible.role: Accessible.Button
+        Accessible.onPressAction: diffAction.clicked()
+        HoverHandler {
+            id: diffActionHover
+            cursorShape: Qt.PointingHandCursor
+        }
+        TapHandler {
+            onTapped: diffAction.clicked()
+        }
+    }
+
     // A rounded status label.
     component Pill: Rectangle {
         property alias text: pillText.text
@@ -1594,6 +1619,8 @@ Item {
                             additions: 0,
                             deletions: 0
                         })
+                        // Files the turn changed that were not sent, so only its diff has them.
+                        readonly property int missing: totals.count - changed.length
                         readonly property var open: root.foldersOf(row.rowId)
                         readonly property bool nested: ChangedFilesTree.hasFolders(changed)
                         visible: changed.length > 0
@@ -1661,7 +1688,7 @@ Item {
                                         onClicked: root.setFolders(row.rowId, !changedFiles.open.all, Object.create(null))
                                     }
                                     // The turn's whole diff.
-                                    Rectangle {
+                                    DiffAction {
                                         id: openDiff
                                         objectName: "openTurnDiff"
                                         anchors.right: parent.right
@@ -1669,10 +1696,8 @@ Item {
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: openDiffRow.implicitWidth + 2 * Theme.space.sm
                                         height: Theme.control.sm
-                                        radius: Theme.radiusSm
-                                        color: openDiffHover.hovered ? root.hoverColor : "transparent"
-                                        Accessible.role: Accessible.Button
                                         Accessible.name: qsTr("Open diff")
+                                        onClicked: root.fileActivated("", "diff", row.rowId)
                                         RowLayout {
                                             id: openDiffRow
                                             anchors.centerIn: parent
@@ -1680,25 +1705,18 @@ Item {
                                             ShellIcon {
                                                 name: "file-diff"
                                                 size: Theme.icon.sm
-                                                color: openDiffHover.hovered ? root.textColor : root.mutedColor
+                                                color: openDiff.hovered ? root.textColor : root.mutedColor
                                             }
                                             RowText {
                                                 // The web drops the words below 24rem.
                                                 visible: filesCard.width >= 384
                                                 text: qsTr("Open diff")
-                                                color: openDiffHover.hovered ? root.textColor : root.mutedColor
+                                                color: openDiff.hovered ? root.textColor : root.mutedColor
                                                 font.pixelSize: Theme.type.meta.size
                                                 wrapMode: Text.NoWrap
                                             }
                                         }
-                                        HoverHandler {
-                                            id: openDiffHover
-                                            cursorShape: Qt.PointingHandCursor
-                                        }
-                                        TapHandler {
-                                            onTapped: root.fileActivated("", "diff", row.rowId)
-                                        }
-                                        ToolTip.visible: openDiffHover.hovered
+                                        ToolTip.visible: openDiff.hovered
                                         ToolTip.delay: 500
                                         ToolTip.text: qsTr("Open the full diff")
                                     }
@@ -1800,6 +1818,25 @@ Item {
                                                     changedFileMenu.popup(changedFile);
                                                 }
                                             }
+                                        }
+                                    }
+                                    DiffAction {
+                                        objectName: "moreChangedFiles"
+                                        visible: changedFiles.missing > 0
+                                        width: parent.width - 2 * Theme.space.sm
+                                        height: Theme.control.md
+                                        Accessible.name: moreText.text
+                                        onClicked: root.fileActivated("", "diff", row.rowId)
+                                        RowText {
+                                            id: moreText
+                                            x: Theme.space.sm
+                                            width: parent.width - 2 * x
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: changedFiles.missing === 1 ? qsTr("1 more file in the full diff") : qsTr("%1 more files in the full diff").arg(changedFiles.missing)
+                                            color: parent.hovered ? root.textColor : root.mutedColor
+                                            font.pixelSize: Theme.type.meta.size
+                                            wrapMode: Text.NoWrap
+                                            elide: Text.ElideRight
                                         }
                                     }
                                 }

@@ -303,4 +303,26 @@ defmodule HalC2.JsonRpc.ConnectionTest do
     assert Task.await(open) == {:error, error}
     assert_receive {:DOWN, ^ref, :process, ^conn, {:shutdown, {:write_failed, ^error}}}, 5_000
   end
+
+  # hal-c2#4054, hal-c2#4039: only a call the program certainly never got may be made again.
+  test "a call whose write met the program's end is marked unsent, one it read is not" do
+    reads = ~S(read l; echo '{"method":"read"}'; read l)
+
+    {:ok, conn} =
+      GenServer.start(Connection, cmd: ["sh", "-c", reads], handler: self(), program: "Peer")
+
+    ref = Process.monitor(conn)
+    open = Task.async(fn -> Connection.call(conn, "start", %{}) end)
+    assert_receive {:json_rpc, ^conn, {:notification, "read", _}}, 5_000
+
+    os_pid = HalC2.Subprocess.os_pid(:sys.get_state(conn).sub)
+    HalC2.Test.GoneAtSend.at_write(conn, "next", HalC2.Test.GoneAtSend.finish(os_pid))
+
+    assert {:error, %{"ended" => true, "exitCode" => _, "unsent" => true} = error} =
+             Connection.call(conn, "next", %{})
+
+    ended = Map.delete(error, "unsent")
+    assert Task.await(open) == {:error, ended}
+    assert_receive {:DOWN, ^ref, :process, ^conn, {:shutdown, {:ended, ^ended}}}, 5_000
+  end
 end

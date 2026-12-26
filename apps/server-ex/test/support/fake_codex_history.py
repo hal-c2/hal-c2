@@ -1,0 +1,68 @@
+# What a thread of the fake `codex app-server` (fake_codex.py) holds, while
+# FAKE_CODEX_IN_PLACE and FAKE_SESSIONS are set: the thread's rollout is its history, a
+# rewind cuts it there and the thread keeps its id, as Codex does, and what is injected
+# into the thread or steered into its turn is part of it. "where are we" then answers
+# with all of it.
+#
+# - thread/revert cuts it before the turn named, which the thread must have. What was
+#   injected before that turn began stays.
+# - thread/rollback counts the user's messages from the end, a steer being one, and
+#   cuts before the last one counted. More than it holds cuts before the first.
+#
+# FAKE_CODEX_NO_INJECT is an app-server from before thread/inject_items (0.121).
+import json, os
+
+IN_PLACE = bool(os.environ.get("FAKE_CODEX_IN_PLACE") and os.environ.get("FAKE_SESSIONS"))
+
+
+def message(role, text):
+    return {"type": "response_item", "payload": {
+        "type": "message", "role": role, "content": [{"type": "input_text", "text": text}]}}
+
+
+def said(records):
+    return [r["payload"]["content"][0]["text"] for r in records
+            if r.get("type") == "response_item" and r["payload"].get("type") == "message"]
+
+
+def users(records):
+    return [at for at, r in enumerate(records)
+            if r.get("type") == "response_item" and r["payload"].get("role") == "user"]
+
+
+def cut_at(method, params, records):
+    if method == "thread/revert":
+        for at, r in enumerate(records):
+            if r.get("type") == "turn_context" and r["payload"].get("turn_id") == params["beforeTurnId"]:
+                return at
+        return None
+    held = users(records)
+    return held[-min(params["numTurns"], len(held))] if held else len(records)
+
+
+def refused(mid, text):
+    return {"id": mid, "error": {"code": -32600, "message": text}}
+
+
+# The answer to `method` when it reads or changes what the thread holds, or None.
+def answer(mid, method, params, rollout, thread_id):
+    if method == "thread/inject_items" and os.environ.get("FAKE_CODEX_NO_INJECT"):
+        return refused(mid, "Invalid request: unknown variant `thread/inject_items`, expected one of `initialize`, `turn/start`")
+    if not IN_PLACE or method not in ("thread/revert", "thread/rollback", "thread/inject_items"):
+        return None
+    if params["threadId"] != thread_id:
+        return refused(mid, f"thread not found: {params['threadId']}")
+    if method == "thread/inject_items":
+        with open(rollout, "a") as f:
+            for item in params["items"]:
+                f.write(json.dumps({"type": "response_item", "payload": item}) + "\n")
+        return {"id": mid, "result": {}}
+    with open(rollout) as f:
+        records = [json.loads(line) for line in f if line.strip()]
+    at = cut_at(method, params, records)
+    if at is None:
+        return refused(mid, f"turn not found: {params['beforeTurnId']}")
+    with open(rollout, "w") as f:
+        for record in records[:at]:
+            f.write(json.dumps(record) + "\n")
+    return {"id": mid, "result": {"thread": {"id": thread_id, "turns": []}}}

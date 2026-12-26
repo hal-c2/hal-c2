@@ -17,7 +17,8 @@ defmodule HalC2.ServicePropTest do
   clears, and an install while it has no user manager changes nothing and names the
   command that runs the MC in a terminal instead. launchd has neither: an install while
   nobody is logged in at the Mac fails at its last step, and the agent it wrote starts at
-  the next login.
+  the next login. An agent launchd does not stop stops an install, a restart and an
+  uninstall there: it runs on and its plist is as it was.
 
   Each home's `service.env` is the user's: no command changes it, and the MC of that home
   reads from it what they wrote, except what the service sets for itself, so no file moves
@@ -119,6 +120,8 @@ defmodule HalC2.ServicePropTest do
       env: %{}
     }
 
+  @stopping [["install", "--allow-downgrade"], ["restart"], ["uninstall"]]
+
   def command(state) do
     home = oneof([:this, :other])
 
@@ -134,7 +137,8 @@ defmodule HalC2.ServicePropTest do
         :darwin ->
           [
             {1, {:call, __MODULE__, :install_logged_out, [home, boolean(), version()]}},
-            {1, {:call, __MODULE__, :login, [unit_version(state)]}}
+            {1, {:call, __MODULE__, :login, [unit_version(state)]}},
+            {2, {:call, __MODULE__, :will_not_stop, [oneof(@stopping), home]}}
           ]
       end
 
@@ -180,6 +184,16 @@ defmodule HalC2.ServicePropTest do
 
   def precondition(state, {:call, _, :login, [version]}), do: version == unit_version(state)
   def precondition(state, {:call, _, :t3_code, _}), do: state.unit == nil
+
+  # Of a service that runs, by a command that stops it.
+  def precondition(state, {:call, _, :will_not_stop, [[verb | _], home]}) do
+    state.active and
+      if(verb == "install",
+        do: refused(state, home, "1.10.0", true) == nil,
+        else: state.unit.home == home
+      )
+  end
+
   def precondition(_state, _call), do: true
 
   # Why an install is refused, or nil.
@@ -302,6 +316,11 @@ defmodule HalC2.ServicePropTest do
       nil -> match?({:error, "`launchctl bootstrap " <> _}, result)
       reason -> refusal?(reason, state, home, version, result) and calls == []
     end
+  end
+
+  def postcondition(_state, {:call, _, :will_not_stop, _}, {{result, calls}, before, now}) do
+    match?({:error, "`launchctl bootout gui/" <> _}, result) and
+      match?(["launchctl bootout " <> _], calls) and before != nil and before == now
   end
 
   def postcondition(
@@ -505,6 +524,21 @@ defmodule HalC2.ServicePropTest do
       run(home, ["install" | if(lan, do: ["--lan"], else: [])], version)
     after
       Storage.service_state(log, "start-fails", false)
+    end
+  end
+
+  # A command while the agent does not end when launchd is asked to boot it out, with the
+  # agent's plist before and after it.
+  def will_not_stop(args, home) do
+    log = Path.join(case_bin(), "calls.log")
+    Storage.service_state(log, "stop-fails", true)
+    plist = HalC2.Service.status()["unitPath"]
+    before = File.read!(plist)
+
+    try do
+      {run(home, args), before, File.read!(plist)}
+    after
+      Storage.service_state(log, "stop-fails", false)
     end
   end
 
