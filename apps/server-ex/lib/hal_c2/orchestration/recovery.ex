@@ -111,7 +111,7 @@ defmodule HalC2.Orchestration.Recovery do
       for thread_id <- threads,
           {count, what} = settle(thread_id),
           count = count + Map.get(reconciled, thread_id, 0),
-          count > 0,
+          count > 0 or what == :requeued,
           do: {thread_id, what}
 
     # A thread settled again here (its program survived the stop but not the boot)
@@ -254,7 +254,7 @@ defmodule HalC2.Orchestration.Recovery do
           # One still up (a service an update added stops before them) ends its own.
           not HalC2.Orchestration.IdleSessions.live?(thread_id),
           {count, what} = settle(thread_id, :shutdown),
-          count > 0,
+          count > 0 or what == :requeued,
           do: {thread_id, what}
 
     for {thread_id, _} <- settled, do: HalC2.Streams.flush_shell(thread_id)
@@ -442,10 +442,11 @@ defmodule HalC2.Orchestration.Recovery do
             unsent(state) ++ note(state, thread_id, "The server")
 
         requeued? =
-          Enum.any?(
-            StreamState.list(state, "run"),
-            &(unstarted?(state, &1) and not lost_wake?(state, &1) and not unsent?(state, &1))
-          )
+          going_on(state) != [] or
+            Enum.any?(
+              StreamState.list(state, "run"),
+              &(unstarted?(state, &1) and not lost_wake?(state, &1) and not unsent?(state, &1))
+            )
 
         what =
           cond do
@@ -1124,6 +1125,31 @@ defmodule HalC2.Orchestration.Recovery do
       )
   end
 
+  # The queued runs that bring the caller delegated results its newest turn was interrupted
+  # before, by anything but the user's Stop (`Delegation`, hal-c2#3173): they start after
+  # the restart, as they would have without it. A stop an earlier MC recorded does not say
+  # whose it was, and holds them.
+  defp going_on(state) do
+    {queued, begun} =
+      state |> StreamState.list("run") |> Enum.split_with(&(&1["status"] == "queued"))
+
+    newest = Enum.max_by(begun, &(&1["ordinal"] || 0), fn -> %{} end)
+
+    if match?(%{"stopDelegated" => false}, stop_requested(state, newest)) and
+         newest["status"] in ["interrupted" | @active_runs],
+       do:
+         for(
+           run <- queued,
+           run["queueHeld"] != true,
+           match?(
+             %{"delegatedCompletion" => %{}},
+             StreamState.fetch(state, "message", run["userMessageId"])
+           ),
+           do: run["id"]
+         ),
+       else: []
+  end
+
   # A run the user had asked to stop is not continued: the restart only finished the stop.
   defp continuable(state) do
     with %{"status" => "running"} = run <- latest_run(state),
@@ -1136,10 +1162,10 @@ defmodule HalC2.Orchestration.Recovery do
     end
   end
 
-  defp stopped?(state, run),
-    do:
-      StreamState.get(state, "turn-item")["turn-item:run:#{run["id"]}:signal:interrupt-request"] !=
-        nil
+  defp stopped?(state, run), do: stop_requested(state, run) != nil
+
+  defp stop_requested(state, run),
+    do: StreamState.get(state, "turn-item")["turn-item:run:#{run["id"]}:signal:interrupt-request"]
 
   # Whether the user wrote the message `run` was started for (`HalC2.Search.typed?/2`).
   # A message the user sent whose run never reached its provider, which the restart
@@ -1223,6 +1249,8 @@ defmodule HalC2.Orchestration.Recovery do
           into: MapSet.new(),
           do: own
 
+    going_on = going_on(state)
+
     wakes =
       for run <- StreamState.list(state, "run"),
           run["status"] != "cancelled" and lost_wake?(state, run),
@@ -1259,10 +1287,13 @@ defmodule HalC2.Orchestration.Recovery do
             {"run",
              fn run ->
                cond do
-                 # Queued messages wait for the user to resume the queue.
                  run["id"] in wakes ->
                    Map.merge(run, Map.put(cancelled, "queuePosition", nil))
 
+                 run["id"] in going_on ->
+                   nil
+
+                 # Queued messages wait for the user to resume the queue.
                  run["status"] == "queued" ->
                    Map.put(run, "queueHeld", true)
 

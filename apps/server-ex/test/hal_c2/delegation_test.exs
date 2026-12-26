@@ -3870,7 +3870,7 @@ defmodule HalC2.Orchestration.DelegationTest do
       {:ok, _} = HalC2.Streams.commit("p", :thread, wake.("w3", 4, "running"))
       Delegation.finished("c", "cr", "completed")
 
-      :ok = Delegation.stop_wakes("p", "w3")
+      interrupt_caller(%{"runId" => "w3"})
       assert task()["completionDelivery"]["state"] == "pending"
 
       {:ok, _} = HalC2.Streams.commit("p", :thread, [run("w3", 4, "interrupted")])
@@ -3885,9 +3885,126 @@ defmodule HalC2.Orchestration.DelegationTest do
       {:ok, _} = HalC2.Streams.commit("p", :thread, wake.("w3", 4, "running"))
       Delegation.finished("c", "cr", "completed")
 
-      :ok = Delegation.stop_wakes("p", "w3", stop: true)
+      :ok = Delegation.stop_wakes("p", "w3")
       assert task()["completionDelivery"]["state"] == "disposed"
     end
+  end
+
+  describe "what a task still owes as its caller's turn is interrupted (hal-c2#3173)" do
+    defp interrupt_caller(fields),
+      do:
+        HalC2.Orchestration.dispatch(
+          Map.merge(%{"type" => "run.interrupt", "threadId" => "p"}, fields)
+        )
+
+    defp wake_run_of_task,
+      do:
+        "p"
+        |> HalC2.Streams.state()
+        |> StreamState.list("run")
+        |> Enum.find(&(&1["userMessageId"] == "message:delegate-result:task"))
+
+    for {who, fields} <- [
+          {"a client", %{}},
+          {"an agent", %{"requestedBy" => "agent"}},
+          {"the MC cleaning up", %{"holdQueue" => false}}
+        ] do
+      @fields fields
+
+      test "is still sent when #{who} interrupts it as the task works" do
+        delegate("running")
+        interrupt_caller(@fields)
+        assert delivery() == "pending"
+
+        end_child("completed")
+        Delegation.finished("c", "cr", "completed")
+        assert delivery() == "delivered"
+        assert %{"status" => "queued"} = run = wake_run_of_task()
+        refute run["queueHeld"]
+      end
+
+      test "stays queued to go when #{who} interrupts it after the task ended" do
+        delegate("completed")
+        Delegation.finished("c", "cr", "completed")
+        interrupt_caller(@fields)
+
+        assert delivery() == "delivered"
+        assert %{"status" => "queued"} = run = wake_run_of_task()
+        refute run["queueHeld"]
+      end
+    end
+
+    test "is given up at the user's Stop" do
+      delegate("completed")
+      Delegation.finished("c", "cr", "completed")
+      interrupt_caller(%{"stopDelegated" => true, "stopDelegatedBy" => []})
+
+      assert delivery() == "disposed"
+      assert %{"status" => "cancelled"} = wake_run_of_task()
+    end
+
+    test "is given up at the user's Force stop, also after an agent's interrupt" do
+      delegate("completed")
+      Delegation.finished("c", "cr", "completed")
+      interrupt_caller(%{"requestedBy" => "agent"})
+
+      assert {:ok, _} =
+               HalC2.Orchestration.dispatch(%{
+                 "type" => "run.force-stop",
+                 "threadId" => "p",
+                 "runId" => "pr"
+               })
+
+      assert delivery() == "disposed"
+      assert %{"status" => "cancelled"} = wake_run_of_task()
+    end
+
+    test "is given up at the user's Stop of a turn an agent already interrupted" do
+      delegate("running")
+      interrupt_caller(%{"requestedBy" => "agent"})
+      interrupt_caller(%{"stopDelegated" => true, "stopDelegatedBy" => []})
+      assert delivery() == "disposed"
+
+      request =
+        StreamState.get(HalC2.Streams.state("p"), "turn-item")[
+          "turn-item:run:pr:signal:interrupt-request"
+        ]
+
+      assert %{"stopDelegated" => true, "holdQueue" => true} = request
+    end
+
+    # The MC stops between the interrupt and the next turn. What waited is let go only when
+    # the record says it was not the user's Stop, which an earlier MC's does not say.
+    for {who, recorded, held?} <- [
+          {"an agent's interrupt", %{"stopDelegated" => false}, false},
+          {"an interrupt an earlier MC recorded", nil, true}
+        ] do
+      @recorded recorded
+      @held held?
+
+      test "#{if held?, do: "waits in the queue", else: "wakes it"} after a restart that follows #{who}" do
+        working_provider()
+        delegate("completed")
+        Delegation.finished("c", "cr", "completed")
+        interrupt_caller(%{"requestedBy" => "agent"})
+        request = "turn-item:run:pr:signal:interrupt-request"
+        assert %{"stopDelegated" => false} = StreamState.get(caller_state(), "turn-item")[request]
+
+        unless @recorded,
+          do: commit_caller([{"turn-item", request, %{"u" => ["stopDelegated"]}}])
+
+        for id <- ["p", "c"], do: :ok = HalC2.Streams.flush_shell(id)
+        assert "p" in Recovery.run()
+        assert StreamState.get(caller_state(), "run")["pr"]["status"] == "interrupted"
+        Recovery.continue()
+
+        run = wake_run_of_task()
+        assert {run["queueHeld"] == true, run["status"] == "queued"} == {@held, @held}
+        assert delivery() == "delivered"
+      end
+    end
+
+    defp caller_state, do: HalC2.Streams.state("p")
   end
 
   # Review of hal-c2#3718: a wake the caller refused was recorded as delivered, and its

@@ -110,8 +110,8 @@ defmodule HalC2.DelegationProofTest do
         "reading the child's answer in full resolves its delivery, as resolve_delivery/1 does; no part of how the task ends",
       "HalC2.Orchestration.Delegation.stop_tasks/1" =>
         "the disposal stop_wakes does, for every run of the thread; the model has the cancel of what it returns",
-      "HalC2.Orchestration.Delegation.stop_wakes/3" =>
-        "stopping the caller's turn disposes its tasks' deliveries and cancels a queued wake, and the user's Stop on a wake those of the cohort it woke for; disposal is in the model through cancel, and a suppressed wake can only wake less",
+      "HalC2.Orchestration.Delegation.stop_wakes/2" =>
+        "the user's Stop of the caller's turn disposes its tasks' deliveries and cancels a queued wake, and on a wake those of the cohort it woke for; disposal is in the model through cancel, and a suppressed wake can only wake less. No other interrupt changes a task or a delivery, which prop/hal_c2/delegation_wakes_prop_test.exs runs in sequence",
       "HalC2.Orchestration.Delegation.accept_delivery/1" =>
         "the provider reads the message that woke the parent; the model ends at the message",
       "HalC2.Orchestration.Delegation.request_opened/2" =>

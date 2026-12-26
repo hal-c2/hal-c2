@@ -1273,10 +1273,24 @@ Feature: Delegating tasks to subagents
   @mc
   Scenario: Stopping the caller's turn stops its tasks from waking it later
     Given the agent in "parent" delegated tasks "one" and "two" without waiting
-    When the user interrupts the turn of "parent"
-    And "one" and "two" finish afterwards
+    When the user presses Stop on "parent"
     Then "parent" is not woken for either
     And a wake already queued for that turn is cancelled
+
+  # Only the user's Stop gives up what a task still owes. A turn cut off by an agent, by
+  # another message or by an interrupt that is not the user's Stop used to lose it (hal-c2#3173).
+  @mc @priority-high
+  Scenario Outline: A turn cut off by anything but the user's Stop still hears of its tasks
+    Given the agent in "parent" delegated tasks "one" and "two" without waiting
+    When the turn of "parent" is cut off by <what>
+    Then "parent" is woken once for "one"
+    And once "two" finishes, "parent" is woken once for "two"
+
+    Examples:
+      | what                                         |
+      | an agent with hal_c2_thread_interrupt        |
+      | the user's message sent to go in at once     |
+      | a client's interrupt that leaves tasks going |
 
   # Upstream #15331: stopping a wake turn left the tasks it delegated able to wake the caller again;
   # both sets are stopped now.
@@ -1284,10 +1298,9 @@ Feature: Delegating tasks to subagents
   Scenario: Stopping a wake turn also keeps the tasks it delegated from waking the caller
     Given "parent" was woken to hear that task "one" finished
     And during that wake it delegated task "two" without waiting
-    When the user interrupts the turn of "parent"
-    And "two" finishes afterwards
+    When the user presses Stop on "parent"
     Then "parent" is not woken for "two"
-    And the results of "one" and "two" can still be read
+    And the result of "one" can still be read
 
   # Upstream #20310: Stop on the parent cancels a follow-up task left running after its
   # subagent finished, when the subagent has no run, request or background work left.
