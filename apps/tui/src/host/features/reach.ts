@@ -137,6 +137,13 @@ export function createReachFeature(kit: FeatureKit): Feature {
     else kit.status("Select a thread first.", "info");
   };
 
+  const answerComments = () => {
+    const input = kit.state.get("userInput") as
+      | { active?: boolean; comments?: ReadonlyArray<unknown> }
+      | undefined;
+    return input?.active ? (input.comments?.length ?? 0) : 0;
+  };
+
   return {
     commands: () => [
       ...(timelineActions().length > 0
@@ -187,10 +194,9 @@ export function createReachFeature(kit: FeatureKit): Feature {
         keywords: "context menu copy path branch",
         action: "reach.threadMenu",
       },
+      // The rule removal goes by: a set-aside question keeps its comments to itself.
       ...(((kit.state.get("composer") as { contexts?: ReadonlyArray<unknown> } | undefined)
-        ?.contexts?.length ?? 0) > 0 ||
-      ((kit.state.get("userInput") as { comments?: ReadonlyArray<unknown> } | undefined)?.comments
-        ?.length ?? 0) > 0
+        ?.contexts?.length ?? 0) > 0 || answerComments() > 0
         ? [
             {
               id: "reach.context.remove",

@@ -24,7 +24,7 @@ import { createWorkspaceFeature } from "./workspace.ts";
 export interface FeatureOptions extends Partial<EditorOptions>, Partial<PlansOptions> {
   /** This device's theme choice; host passes its own. */
   readonly colourTheme?: ColourThemeStore | undefined;
-  readonly saveKeymap?: ((overrides: Record<string, string | null>) => void) | undefined;
+  readonly saveKeymap?: ((action: string, chord: string) => void) | undefined;
 }
 
 /**
