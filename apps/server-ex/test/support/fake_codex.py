@@ -257,7 +257,8 @@ def answer_from_gate(ctx, turn_id, name="answer"):
     send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
 
 # "stream paragraphs" writes three paragraphs and a code block in pieces; "stream titles"
-# writes section titles and pauses after each; "stream a title last" ends the reply on a
+# writes section titles and pauses after each; "stream inline code" starts a line with
+# inline triple-backtick code; "stream a title last" ends the reply on a
 # title; "stream a reply" writes text while a command runs and the plan changes. Each
 # waits at gates in between.
 def stream_reply(ctx, text):
@@ -265,6 +266,8 @@ def stream_reply(ctx, text):
         parts = ["One.\n\nTw", "o.\n\n```\ncode", "\n```\n\nThree."]
     elif "stream titles" in text:
         parts = ["Intro.\n\n## Plan\n\n", "First step.\nSecond step.\n\n**Risks**\n\n", "None.\n\n", "Done."]
+    elif "stream inline code" in text:
+        parts = ["```npm ci``` installs it.\n\nTw", "o.\n\nThr", "ee."]
     elif "stream a title last" in text:
         parts = ["Done.\n\n## Next steps\n\n"]
     else:
@@ -285,6 +288,14 @@ def stream_reply(ctx, text):
         send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-s", "command": "ls", "status": "completed", "aggregatedOutput": "a.txt\n", "exitCode": 0}}})
     send({"method": "item/completed", "params": {**ctx, "item": {**msg["item"], "text": "".join(parts)}}})
     send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
+
+# Edits a.py and runs the same failing test, `count` times over.
+def loop(ctx, key, count):
+    for i in range(count):
+        change = {"path": "a.py", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-x\n+y\n"}
+        send({"method": "item/completed", "params": {**ctx, "item": {"type": "fileChange", "id": f"loop-edit-{key}-{i}", "status": "completed", "changes": [change]}}})
+        send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": f"loop-test-{key}-{i}", "command": "pytest -q test_a.py", "status": "completed",
+              "aggregatedOutput": "FAILED test_a.py::test_a - AssertionError: assert 1 == 2\n1 failed in 0.02s", "exitCode": 1}}})
 
 def print_output(ctx, turn_id, size):
     item = {"type": "commandExecution", "id": "cmd-print", "command": "make", "status": "inProgress"}
@@ -672,7 +683,7 @@ for line in sys.stdin:
             continue
         if goals.turn(ctx) or fake_codex_images.turn(ctx, text, send) or fake_codex_mcp_apps.play(text, ctx, turn_id, send):
             continue
-        if any(cue in text for cue in ("stream paragraphs", "stream titles", "stream a title last", "stream a reply")):
+        if any(cue in text for cue in ("stream paragraphs", "stream titles", "stream inline code", "stream a title last", "stream a reply")):
             stream_reply(ctx, text)
             continue
         # "print output N" runs a command that prints N bytes (the letters a-z over and over,
@@ -704,6 +715,14 @@ for line in sys.stdin:
                 send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-bg-{PROCESS_TOKEN}", "text": "The dev server is running."}}})
                 send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
                 continue
+        # "loop N and wait": Codex is stuck, N times over editing a.py and running the same
+        # failing test; it goes round again when the gate "loop" opens, and stays running.
+        looping = re.match(r"loop (\d+) and wait$", text)
+        if looping:
+            waiting_ctx = ctx
+            loop(ctx, "first", int(looping.group(1)))
+            threading.Thread(target=lambda ctx=ctx, n=int(looping.group(1)): (gate("loop"), loop(ctx, "again", n)), daemon=True).start()
+            continue
         # "say and wait TEXT" writes partial.txt, answers TEXT, then stays running
         # like "wait", so a test can stop a turn that already said something.
         if text.startswith("say and wait "):

@@ -273,7 +273,7 @@ static DRIVERS: [Driver; 9] = [
             password(
                 "serverPassword",
                 "Server password",
-                "Stored in plain text on disk.",
+                "Kept in the machine's secret store.",
                 "Optional",
             ),
         ],
@@ -312,7 +312,7 @@ static DRIVERS: [Driver; 9] = [
             password(
                 "apiKey",
                 "API key",
-                "Gemini or Vertex AI express key. Stored in plain text.",
+                "Gemini or Vertex AI express key. Kept in the machine's secret store.",
                 "Optional",
             ),
             field(

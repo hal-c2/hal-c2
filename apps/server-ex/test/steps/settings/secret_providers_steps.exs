@@ -301,7 +301,7 @@ defmodule HalC2.Steps.Settings.SecretProviders do
       {"opencode", "serverPassword"} ->
         stored = get_in(HalC2.Settings.settings(), ["providers", "opencode", "serverPassword"])
 
-        assert HalC2.ProviderSecrets.server_password({:provider, "opencode"}, stored) ==
+        assert HalC2.ProviderSecrets.setting({:provider, "opencode"}, "serverPassword", stored) ==
                  context.value
     end
 

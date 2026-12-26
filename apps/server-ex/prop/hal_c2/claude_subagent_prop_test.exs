@@ -333,6 +333,11 @@ defmodule HalC2.ClaudeSubagentPropTest do
         else: [{1, {:call, __MODULE__, :agent_says, [oneof(done), n, boolean()]}}]
     )
     |> Kernel.++(
+      if agents == %{},
+        do: [],
+        else: [{2, {:call, __MODULE__, :replay_start, [oneof(Map.keys(agents))]}}]
+    )
+    |> Kernel.++(
       if completed == [],
         do: [],
         else: [{4, {:call, __MODULE__, :resume_done, [oneof(completed)]}}]
@@ -372,6 +377,9 @@ defmodule HalC2.ClaudeSubagentPropTest do
   def precondition(%{agents: agents}, {:call, _, name, [a | _]})
       when name in [:agent_streams, :agent_runs, :agent_calls, :agent_opens, :fork_note],
       do: match?(%{done: false}, agents[a])
+
+  def precondition(%{agents: agents, open: open}, {:call, _, :replay_start, [a]}),
+    do: is_map_key(agents, a) and open == nil
 
   def precondition(%{agents: agents}, {:call, _, :agent_says, [a, _, _]}),
     do: is_map_key(agents, a)
@@ -549,6 +557,9 @@ defmodule HalC2.ClaudeSubagentPropTest do
   def postcondition(%{agents: agents}, {:call, _, :steer, _}, asked),
     do: asked == for({a, %{done: false, background: false}} <- agents, do: "agent-#{a}")
 
+  def postcondition(_state, {:call, _, :replay_start, [_a]}, {before, now}),
+    do: now == before
+
   def postcondition(state, {:call, _, :check, []}, seen),
     do: known(seen, state) == expected(state)
 
@@ -629,6 +640,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
       %{
         "type" => "system",
         "subtype" => "task_started",
+        "uuid" => "started-#{a}",
         "task_id" => "task-#{a}",
         "tool_use_id" => "agent-#{a}",
         "prompt" => "Do #{a}",
@@ -649,6 +661,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
       %{
         "type" => "system",
         "subtype" => "task_started",
+        "uuid" => "started-#{a}",
         "task_id" => "task-#{a}",
         "tool_use_id" => "agent-#{a}",
         "description" => "Resumed #{a}",
@@ -668,6 +681,7 @@ defmodule HalC2.ClaudeSubagentPropTest do
       %{
         "type" => "system",
         "subtype" => "task_started",
+        "uuid" => "resumed-#{a}-#{System.unique_integer([:positive])}",
         "task_id" => "task-#{a}",
         "tool_use_id" => "agent-#{a}",
         "description" => "Resumed #{a}",
@@ -684,6 +698,28 @@ defmodule HalC2.ClaudeSubagentPropTest do
       same_thread: Enum.all?(subs, &(&1["childThreadId"] == child)),
       status: subs |> Enum.map(& &1["status"]) |> Enum.uniq() |> Enum.join(",")
     }
+  end
+
+  # Claude sends the agent's first start again, whatever the agent did since: nothing
+  # changes, a finished one above all. The subagent before it, and now.
+  def replay_start(a) do
+    sync()
+    before = subagents(a)
+
+    says([
+      %{
+        "type" => "system",
+        "subtype" => "task_started",
+        "uuid" => "started-#{a}",
+        "task_id" => "task-#{a}",
+        "tool_use_id" => "agent-#{a}",
+        "prompt" => "Do #{a}",
+        "task_type" => "local_agent"
+      }
+    ])
+
+    sync()
+    {before, subagents(a)}
   end
 
   # Claude says the resumed agent's task completed.

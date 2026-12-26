@@ -31,7 +31,12 @@ mod pairing_exchange_prop;
 mod pairing_prop;
 #[cfg(test)]
 mod prop;
+mod reach;
 pub mod stream;
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../tests/tls_mc/mod.rs"]
+mod tls_mc;
 
 use std::sync::Arc;
 use std::time::Duration;

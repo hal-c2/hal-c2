@@ -37,6 +37,7 @@ planning/planner.feature
 source-control/agent-code-review.feature
 files/file-viewer-and-editing.feature
 mobile/pairing-and-environments.feature
+connections/pairing.feature:A machine whose certificate is not trusted is not paired with in the clear
 connections/connection-health.feature:An app that starts with its environment*
 connections/connection-health.feature:A network that comes back is tried at once
 connections/connection-health.feature:An environment on this machine is reached without a network

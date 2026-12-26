@@ -90,7 +90,7 @@ defmodule HalC2.Orchestration do
 
   def handle("orchestration.launchThread", input) do
     case reserved_message_id(input["initialMessage"]) do
-      nil -> launch_thread(strip_internal_command_fields(input))
+      nil -> launch_thread(strip_internal_command_fields(input), check_checkout: true)
       id -> {:error, "Message id '#{id}' uses a namespace only the MC writes."}
     end
   end
@@ -3034,9 +3034,11 @@ defmodule HalC2.Orchestration do
   """
   @spec restore_worktree(String.t()) :: :ok | {:error, map}
   def restore_worktree(thread_id) do
-    case HalC2.Shell.row(node(), thread_id) do
-      {"thread", %{"worktreePath" => path}} when is_binary(path) ->
-        HalC2.WorkspaceLease.with_lease(path, fn -> recreate_worktree(thread_id, path) end)
+    # The thread's own stream, not its sidebar row: the row is published afterwards, and
+    # a launch's first run starts before it is there.
+    case StreamState.get(HalC2.Streams.state(thread_id), "thread")[thread_id] do
+      %{"worktreePath" => path} = thread when is_binary(path) ->
+        HalC2.WorkspaceLease.with_lease(path, fn -> recreate(thread_id, thread, path) end)
 
       _ ->
         :ok
@@ -3051,11 +3053,18 @@ defmodule HalC2.Orchestration do
   """
   @spec recreate_worktree(String.t(), String.t()) :: :ok | {:error, map}
   def recreate_worktree(thread_id, folder) do
-    with {"thread", %{"worktreePath" => path, "branch" => branch} = row}
-         when is_binary(path) and is_binary(branch) <- HalC2.Shell.row(node(), thread_id),
+    case HalC2.Shell.row(node(), thread_id) do
+      {"thread", thread} -> recreate(thread_id, thread, folder)
+      _ -> :ok
+    end
+  end
+
+  defp recreate(thread_id, thread, folder) do
+    with %{"worktreePath" => path, "branch" => branch}
+         when is_binary(path) and is_binary(branch) <- thread,
          true <- HalC2.Workspace.within?(Path.expand(path), Path.expand(folder)),
          false <- File.exists?(path),
-         root when is_binary(root) <- project_root(row["projectId"]) do
+         root when is_binary(root) <- project_root(thread["projectId"]) do
       require Logger
       Logger.warning("recreating the missing worktree of #{thread_id} at #{path}")
 
@@ -3308,7 +3317,9 @@ defmodule HalC2.Orchestration do
   delegated task does so its caller is not held by a slow or stuck provider start.
   `base_checked: true` says the caller has asked `HalC2.WorktreeSetup.check_launch/2` and
   `check_remote_base/2`, which are otherwise asked here; `context_checked: true` the same
-  of its first message's context and `HalC2.ComposerContext.check/1`.
+  of its first message's context and `HalC2.ComposerContext.check/1`. `check_checkout: true`
+  refuses an `existing_worktree` that `HalC2.Orchestration.Delegation.check_checkout/3`
+  does, for a path a client or an agent named; a plugin's own launch is not held to it.
   """
   @spec launch_thread(map, keyword) :: {:ok, map} | {:error, String.t()}
   def launch_thread(input, opts \\ []) do
@@ -3327,6 +3338,7 @@ defmodule HalC2.Orchestration do
              :ok <-
                if(opts[:context_checked], do: :ok, else: new_context(input["initialMessage"])),
              :ok <- if(opts[:base_checked], do: :ok, else: check_worktree(input)),
+             :ok <- if(opts[:check_checkout], do: check_checkout(input), else: :ok),
              do: do_launch_thread(input, opts)
     end
   end
@@ -3353,6 +3365,33 @@ defmodule HalC2.Orchestration do
   end
 
   defp check_worktree(_input), do: :ok
+
+  # A thread is launched into a checkout of its project's repository, or where a thread
+  # of the project already works. A launch that asks
+  # nothing new of its thread, a retry or a reuse of the path it holds, is not held to it.
+  defp check_checkout(
+         %{"workspaceStrategy" => %{"type" => "existing_worktree"} = strategy} = input
+       ) do
+    id = input["threadId"]
+    path = strategy["worktreePath"]
+
+    thread =
+      if id not in [nil, ""], do: StreamState.get(HalC2.Streams.state(id), "thread")[id]
+
+    asked? =
+      thread == nil or
+        (input["reuseExistingThread"] == true and thread["worktreePath"] != path)
+
+    case HalC2.Shell.row(node(), input["projectId"]) do
+      {"project", %{"workspaceRoot" => root}} when asked? ->
+        HalC2.Orchestration.Delegation.check_checkout(path, input["projectId"], root)
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp check_checkout(_input), do: :ok
 
   defp pending_upload?(%{"attachments" => attachments}) when is_list(attachments),
     do: Enum.any?(attachments, &match?(%{"id" => "pending-" <> _}, &1))

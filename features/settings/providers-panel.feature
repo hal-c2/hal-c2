@@ -713,7 +713,7 @@ Feature: Providers settings panel
         | make it plain text         |
 
     # Upstream #20446: any provider setting entered like a password is treated as a secret.
-    @backlog @mc @desktop @priority-high
+    @mc @desktop @backlog-desktop @priority-high
     Scenario: A provider setting entered like a password is stored as a secret
       Given a provider offers a setting that is entered like a password
       When the user saves a value for it

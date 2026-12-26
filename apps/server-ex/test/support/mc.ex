@@ -2252,6 +2252,15 @@ defmodule HalC2.Test.Mc.World do
   @doc "Like `codex_requests/2` for the fake ACP agent (only `\"response\"` is logged)."
   def acp_requests(context, method), do: fake_log(context, "acp-requests.log", method)
 
+  @doc "All the fake Codex logged, in order, as `{%{\"method\", \"params\"}, index}`."
+  def codex_log(context) do
+    context.mc.home
+    |> Path.join("codex-requests.log")
+    |> File.stream!()
+    |> Enum.map(&JSON.decode!/1)
+    |> Enum.with_index()
+  end
+
   defp fake_log(context, file, method) do
     case File.read(Path.join(context.mc.home, file)) do
       {:ok, log} ->
@@ -3985,6 +3994,8 @@ defmodule HalC2.Test.Mc.World do
       "FAKE_CLAUDE_GATE" => Path.join(context.mc.home, "gate"),
       "FAKE_CODEX_GATE" => Path.join(context.mc.home, "gate"),
       "FAKE_CODEX_TRACE" => logs["codex"],
+      # Steers are refused while this file exists.
+      "FAKE_CODEX_REJECT_STEER" => Path.join(context.mc.home, "reject-steer"),
       "FAKE_ACP_TRACE" => logs["acp"],
       # OpenCode's sessions, which every fake reads (a fork reads its source's).
       "FAKE_ACP_SESSIONS" => Path.join(dir, "opencode-sessions"),

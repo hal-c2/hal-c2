@@ -189,6 +189,9 @@ blake2 = "=0.10.6"
 tokio = { version = "1.53", features = ["rt", "net", "time", "sync", "macros", "io-util"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# A machine with a certificate of its own (../mc/tests/tls_mc), as hal_c2_mc's
+# tests fake one.
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 
 # CEF where it builds: every desktop. The phone (apps/mobile) on
 # Android shares this crate without it.
