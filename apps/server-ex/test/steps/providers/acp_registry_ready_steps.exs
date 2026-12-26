@@ -357,7 +357,9 @@ defmodule HalC2.Steps.Providers.AcpRegistryReady do
   step "its sign-in state, models and commands follow when the agent has answered", context do
     # Returns once the agent, at its session, reads the line.
     File.write!(context.session_hold, "go\n")
-    {entry, ctx} = await_acme(context, &(offered(&1) != []))
+    # The check before this one found models and no commands, and a frame of it may come late.
+    answered? = &(offered(&1) != [] and &1["slashCommands"] not in [nil, []])
+    {entry, ctx} = await_acme(context, answered?)
     assert %{"status" => "ready", "auth" => %{"status" => "authenticated"}} = entry
     assert offered(entry) == ["acme/fast", "acme/smart"]
     assert [%{"name" => "plan"}] = entry["slashCommands"]

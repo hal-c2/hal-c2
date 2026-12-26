@@ -1605,10 +1605,10 @@ defmodule HalC2.Acp do
 
   defp announced_commands(conn, until) do
     receive do
-      {:json_rpc, ^conn, {:notification, "session/update", %{"update" => %{} = update}}} ->
-        if update["sessionUpdate"] == "available_commands_update",
-          do: update["availableCommands"],
-          else: announced_commands(conn, until)
+      {:json_rpc, ^conn,
+       {:notification, "session/update",
+        %{"update" => %{"sessionUpdate" => "available_commands_update"} = update}}} ->
+        update["availableCommands"]
     after
       left(until) -> nil
     end
