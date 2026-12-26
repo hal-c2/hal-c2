@@ -2,8 +2,7 @@
 # HalC2.Credo.WaitsInChangingCode, by file: {function, :wait | :loop}. Fix one
 # and remove its entry; nothing is added here.
 [
-  {"lib/hal_c2/acp.ex",
-   [grok_version_output: :loop, kill_version: :loop, serve: :loop, serve: :wait]},
+  {"lib/hal_c2/acp.ex", [grok_version_output: :loop, kill_version: :loop, serve: :loop]},
   {"lib/hal_c2/acp/antigravity/auth.ex", [await: :wait]},
   {"lib/hal_c2/acp/antigravity/session.ex", [await: :wait]},
   {"lib/hal_c2/acp/auth.ex", [ask: :wait, await_authenticate: :wait, terminal_loop: :wait]},

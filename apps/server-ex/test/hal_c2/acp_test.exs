@@ -799,6 +799,93 @@ defmodule HalC2.AcpTest do
     assert HalC2.Acp.failed?(instance)
   end
 
+  describe "an automatic check of a registry agent" do
+    setup %{tmp_dir: dir} do
+      now = :atomics.new(1, [])
+      Application.put_env(:hal_c2, :acp_check_clock, fn -> :atomics.get(now, 1) end)
+      on_exit(fn -> Application.delete_env(:hal_c2, :acp_check_clock) end)
+
+      instance = "acpRegistry_reused"
+      starts = Path.join(dir, "starts")
+
+      {reload, release} =
+        held_registry_probe(dir, instance, "reused-agent", """
+        request = json.loads(sys.stdin.readline())
+        model = {"id": "model", "currentValue": "m", "options": [{"value": "m", "name": "M"}]}
+        answer(request, {"sessionId": "s", "configOptions": [model]})
+        """)
+
+      File.write!(release, "go\n")
+      :ok = Task.await(reload, HalC2.Test.Wait.ms())
+
+      # From here on the agent only notes that it was started.
+      File.write!(Path.join(dir, "agent"), "#!/bin/sh\necho started >> '#{starts}'\n")
+
+      %{
+        pass: &:atomics.add(now, 1, :timer.minutes(&1)),
+        started?: fn ->
+          HalC2.Acp.periodic_check([instance], reuse: true)
+          File.exists?(starts)
+        end
+      }
+    end
+
+    test "takes what the agent said in the last 15 minutes", %{pass: pass, started?: started?} do
+      pass.(14)
+      refute started?.()
+      pass.(1)
+      assert started?.()
+    end
+
+    test "starts it at once for another version", %{started?: started?} do
+      refute started?.()
+      {at, [agent]} = :persistent_term.get({HalC2.Acp.Catalog, :index})
+      :persistent_term.put({HalC2.Acp.Catalog, :index}, {at, [%{agent | "version" => "1.0.1"}]})
+      assert started?.()
+    end
+  end
+
+  test "a check waits for the user when the agent asks for a sign-in page", %{tmp_dir: dir} do
+    start_supervised!(HalC2.Acp.UrlAuth)
+    :ok = HalC2.Settings.watch(self())
+    now = :atomics.new(1, [])
+    Application.put_env(:hal_c2, :acp_check_clock, fn -> :atomics.get(now, 1) end)
+    on_exit(fn -> Application.delete_env(:hal_c2, :acp_check_clock) end)
+    instance = "acpRegistry_page"
+    shown = Path.join(dir, "shown")
+    {_, 0} = System.cmd("mkfifo", [shown])
+
+    {reload, release} =
+      held_registry_probe(dir, instance, "page-agent", """
+      request = json.loads(sys.stdin.readline())
+      page = {"mode": "url", "url": "https://login.acme.test/", "elicitationId": "e1", "message": "Sign in"}
+      print(json.dumps({"jsonrpc": "2.0", "id": 9, "method": "elicitation/create", "params": page}), flush=True)
+      open("#{shown}").read()
+      print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {}}}), flush=True)
+      json.loads(sys.stdin.readline())
+      model = {"id": "model", "currentValue": "m", "options": [{"value": "m", "name": "M"}]}
+      answer(request, {"sessionId": "s", "configOptions": [model]})
+      """)
+
+    File.write!(release, "go\n")
+    await_page(instance)
+
+    # The check hears from the agent once more, long after its own limit.
+    :atomics.add(now, 1, :timer.minutes(5))
+    File.write!(shown, "go\n")
+    accepted = %{"instanceId" => instance, "elicitationId" => "e1"}
+    assert {:ok, %{"accepted" => true}} = HalC2.Acp.UrlAuth.accept(accepted)
+    assert :ok = Task.await(reload, HalC2.Test.Wait.ms())
+    assert %{"status" => "ready"} = HalC2.Acp.entry(instance)
+  end
+
+  defp await_page(instance) do
+    unless HalC2.Acp.UrlAuth.action(instance) do
+      assert_receive {:hal_c2_providers_changed, _}, HalC2.Test.Wait.ms()
+      await_page(instance)
+    end
+  end
+
   # Upstream #28018: a completed list replaces the one before it, and only that does.
   test "a Cursor read drops a model only once its list completes", %{tmp_dir: dir} do
     answer = Path.join(dir, "session.json")
