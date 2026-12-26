@@ -111,6 +111,34 @@ defmodule HalC2.SourceControl.EnvTokens do
   end
 
   @doc """
+  The server for a GitLab project named without one, when glab's own default is not it:
+  `{:ok, host}` for the only server the user is signed in to while the default is signed
+  out, `{:ok, nil}` for the default, and an error that names the servers when they are
+  signed in to several others, as nothing says which of them is meant.
+  """
+  @spec gitlab_server() :: {:ok, String.t() | nil} | {:error, String.t()}
+  def gitlab_server do
+    config = config("glab")
+    default = config.default || @gitlab_com
+    named? = gitlab_host() != nil
+    token? = token?("glab") and same?(default, meant("glab", config))
+
+    cond do
+      named? or token? or config.logins == [] -> {:ok, nil}
+      Enum.any?(config.logins, &same?(&1, default)) -> {:ok, nil}
+      only = only(config.logins) -> {:ok, only}
+      true -> {:error, several(config.logins, default)}
+    end
+  end
+
+  defp several(logins, default) do
+    {last, others} = List.pop_at(logins, -1)
+
+    "You are not signed in to #{bare(default)}, but to #{Enum.join(others, ", ")} and #{last}. " <>
+      "Start the name with the one you mean, as in #{hd(logins)}/group/project."
+  end
+
+  @doc """
   The variables whose token gh calls `host` with, the first one set being the one it
   takes.
   """

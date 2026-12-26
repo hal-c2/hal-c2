@@ -9,7 +9,7 @@ defmodule HalC2.SourceControl.Publish do
   """
 
   alias HalC2.{AgentSessions, Git, GitHub, Projects, SourceControl}
-  alias HalC2.SourceControl.{Cli, Forgejo}
+  alias HalC2.SourceControl.{Cli, EnvTokens, Forgejo}
 
   @hosts %{
     "github" => "GitHub",
@@ -91,13 +91,15 @@ defmodule HalC2.SourceControl.Publish do
   end
 
   defp ask("gitlab", cwd, name, visibility) do
-    with {groups, [path]} <- name |> String.split("/", trim: true) |> Enum.split(-1),
-         {:ok, namespace} <- gitlab_namespace(cwd, Enum.join(groups, "/")) do
+    with {:ok, name, host} <- gitlab_project(name),
+         {groups, [path]} <- name |> String.split("/", trim: true) |> Enum.split(-1),
+         opts = [cd: cwd, host: host],
+         {:ok, namespace} <- gitlab_namespace(Enum.join(groups, "/"), opts) do
       fields =
         ["path=#{path}", "name=#{path}", "visibility=#{visibility}" | namespace]
         |> Enum.flat_map(&["--raw-field", &1])
 
-      described("gitlab", Cli.run("glab", ~w(api --method POST projects) ++ fields, cd: cwd))
+      described("gitlab", Cli.run("glab", ~w(api --method POST projects) ++ fields, opts))
     else
       {_, []} -> {:error, "invalid repository name"}
       error -> error
@@ -181,11 +183,20 @@ defmodule HalC2.SourceControl.Publish do
     end
   end
 
-  # The field naming the group a project goes in; none for the user's own namespace.
-  defp gitlab_namespace(_cwd, ""), do: {:ok, []}
+  # The path and the server of `name`, as the lookup of the same name has them: the server
+  # it starts with, else the one the user is signed in to, nil for glab's default.
+  defp gitlab_project(name) do
+    case EnvTokens.gitlab_path(name) do
+      {path, host} -> {:ok, path, host}
+      nil -> with {:ok, host} <- EnvTokens.gitlab_server(), do: {:ok, name, host}
+    end
+  end
 
-  defp gitlab_namespace(cwd, group) do
-    case Cli.run("glab", ["api", "namespaces/#{URI.encode_www_form(group)}"], cd: cwd) do
+  # The field naming the group a project goes in; none for the user's own namespace.
+  defp gitlab_namespace("", _opts), do: {:ok, []}
+
+  defp gitlab_namespace(group, opts) do
+    case Cli.run("glab", ["api", "namespaces/#{URI.encode_www_form(group)}"], opts) do
       {:ok, out, _} ->
         case JSON.decode(out) do
           {:ok, %{"id" => id} = found} when is_integer(id) ->

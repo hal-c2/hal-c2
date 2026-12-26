@@ -109,8 +109,8 @@ defmodule HalC2.SourceControl.EnvTokensTest do
 
       assert [
                %{host: "gl.example.com", tokens: @gitlab, args: [_, _, "group/app" | _]},
-               %{host: "", tokens: [], args: [_, _, "gl.example.com/app" | _]},
-               %{host: "", tokens: [], args: [_, _, "group/sub/app" | _]}
+               %{host: "gl.example.com", args: [_, _, "gl.example.com/app" | _]},
+               %{host: "gl.example.com", args: [_, _, "group/sub/app" | _]}
              ] = TokenClis.calls(dir)
     end
 
@@ -119,6 +119,53 @@ defmodule HalC2.SourceControl.EnvTokensTest do
       TokenClis.configure(dir, "gh", ["github.com", "ghe.example.com:8443"])
       assert held(dir, fn -> lookup("github", "GHE.example.com:8443/a/b") end) == [[]]
       assert held(dir, fn -> lookup("github", "a/b") end) == [[]]
+    end
+  end
+
+  # hal-c2#3895
+  describe "a GitLab name with no server in it" do
+    test "is on the one server signed in to while the default is signed out", %{tmp_dir: dir} do
+      TokenClis.configure(dir, "glab", ["gl.example.com:8443"], ["gitlab.com"])
+      assert EnvTokens.gitlab_server() == {:ok, "gl.example.com:8443"}
+
+      lookup("gitlab", "acme/app")
+
+      assert [%{host: "gl.example.com:8443", tokens: @gitlab, args: [_, _, "acme/app" | _]}] =
+               TokenClis.calls(dir)
+    end
+
+    test "is on the default while signed in there, or nowhere", %{tmp_dir: dir} do
+      # The token of the environment is gitlab.com's when there is no login.
+      assert EnvTokens.gitlab_server() == {:ok, nil}
+      TokenClis.configure(dir, "glab", ["gl.example.com", "gitlab.com"])
+      assert EnvTokens.gitlab_server() == {:ok, nil}
+      TokenClis.configure(dir, "glab", [], ["gitlab.com", "gl.example.com"])
+      for name <- @gitlab, do: delete_system(name)
+      assert EnvTokens.gitlab_server() == {:ok, nil}
+    end
+
+    test "is on the server the environment or glab's own setting names", %{tmp_dir: dir} do
+      TokenClis.configure(dir, "glab", ["one.example", "two.example"])
+      put_system("GITLAB_HOST", "three.example")
+      assert EnvTokens.gitlab_server() == {:ok, nil}
+      delete_system("GITLAB_HOST")
+
+      config = Path.join(dir, "config.yml")
+      File.write!(config, ["host: two.example\n", File.read!(config)])
+      assert EnvTokens.gitlab_server() == {:ok, nil}
+    end
+
+    test "is asked of none among several, which are named", %{tmp_dir: dir} do
+      TokenClis.configure(dir, "glab", ["one.example", "two.example"], ["gitlab.com"])
+      assert {:error, %{"detail" => detail}} = lookup("gitlab", "acme/app")
+      assert detail =~ "not signed in to gitlab.com"
+      assert detail =~ "one.example and two.example"
+      assert detail =~ "one.example/group/project"
+      assert TokenClis.calls(dir) == []
+
+      lookup("gitlab", "two.example/acme/app")
+      lookup("gitlab", "https://gitlab.com/acme/app")
+      assert ["two.example", "gitlab.com"] = for(call <- TokenClis.calls(dir), do: call.host)
     end
   end
 

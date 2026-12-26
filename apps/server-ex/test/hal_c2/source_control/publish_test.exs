@@ -15,6 +15,11 @@ defmodule HalC2.SourceControl.PublishTest do
     # A rewrite of github.com in the user's own git config would win over the ones below,
     # and the pushes here would go to GitHub.
     Env.put_system("GIT_CONFIG_GLOBAL", "/dev/null")
+    # Nor is this machine's own sign-in to a GitLab server one here.
+    for {name, value} <- HalC2.Test.TokenClis.clean_env(dir),
+        name != "HOME",
+        do: if(value, do: Env.put_system(name, value), else: Env.delete_system(name))
+
     cwd = Path.join(dir, "notes")
     File.mkdir_p!(cwd)
     git!(cwd, ~w(init -q -b main))
@@ -66,6 +71,65 @@ defmodule HalC2.SourceControl.PublishTest do
              publish(cwd, provider, repository, more)
 
     detail
+  end
+
+  # hal-c2#3895
+  describe "a GitLab project" do
+    setup context do
+      for {exe, path} <-
+            HalC2.Test.TokenClis.install(context.tmp_dir, """
+            case "$*" in
+              *namespaces/acme*) echo '{"id": 9, "full_path": "acme"}' ;;
+              *projects*) echo '{"message": "has already been taken"}' >&2; exit 1 ;;
+            esac
+            """),
+          do: Env.put_app(:"#{exe}_command", path)
+
+      :ok
+    end
+
+    # Each call's server, with the group it looks up or creates the project in.
+    defp asked(dir) do
+      for call <- HalC2.Test.TokenClis.calls(dir),
+          do: {call.host, Enum.find(call.args, &String.starts_with?(&1, "namespace"))}
+    end
+
+    defp signed_in(dir, hosts),
+      do: HalC2.Test.TokenClis.configure(dir, "glab", hosts, ["gitlab.com"])
+
+    test "is created on the one server signed in to while the default is signed out",
+         %{cwd: cwd, tmp_dir: dir} do
+      signed_in(dir, ["gl.example.test"])
+      assert refusal(cwd, "gitlab", "acme/notes") =~ "already been taken"
+
+      assert asked(dir) == [
+               {"gl.example.test", "namespaces/acme"},
+               {"gl.example.test", "namespace_id=9"}
+             ]
+    end
+
+    test "is created on the server its name starts with", %{cwd: cwd, tmp_dir: dir} do
+      signed_in(dir, ["one.example.test", "two.example.test"])
+      assert refusal(cwd, "gitlab", "two.example.test/acme/notes") =~ "already been taken"
+
+      assert asked(dir) == [
+               {"two.example.test", "namespaces/acme"},
+               {"two.example.test", "namespace_id=9"}
+             ]
+    end
+
+    test "is created nowhere while it could go to several", %{cwd: cwd, tmp_dir: dir} do
+      signed_in(dir, ["one.example.test", "two.example.test"])
+
+      for name <- ["acme/notes", "notes"] do
+        detail = refusal(cwd, "gitlab", name)
+        assert detail =~ "one.example.test and two.example.test"
+        refute detail =~ "may have been created"
+      end
+
+      assert asked(dir) == []
+      assert git!(cwd, ~w(remote)) == ""
+    end
   end
 
   describe "before the host is asked" do

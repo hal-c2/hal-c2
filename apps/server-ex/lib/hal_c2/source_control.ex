@@ -967,8 +967,9 @@ defmodule HalC2.SourceControl do
   defp gitlab_view(repository, input) do
     args = ["repo", "view", repository, "-F", "json"]
 
-    with {:error, said} <- cli("glab", args, cd: input["cwd"], host: input["host"]) do
-      case EnvTokens.signed_out("glab", args, host: input["host"]) do
+    with {:ok, host} <- gitlab_server(input["host"]),
+         {:error, said} <- cli("glab", args, cd: input["cwd"], host: host) do
+      case EnvTokens.signed_out("glab", args, host: host) do
         nil ->
           {:error, said}
 
@@ -979,6 +980,9 @@ defmodule HalC2.SourceControl do
       end
     end
   end
+
+  defp gitlab_server(nil), do: EnvTokens.gitlab_server()
+  defp gitlab_server(host), do: {:ok, host}
 
   # `Cli.run/3` in the shape `repository_error/3` takes.
   defp cli(exe, args, opts) do

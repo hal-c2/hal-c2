@@ -1671,6 +1671,8 @@ defmodule HalC2.Test.Mc.World do
     Application.put_env(:hal_c2, :gh_command, "gh")
     System.put_env("FAKE_GH_RULES", rules)
     System.put_env("FAKE_GH_LOG", log)
+    # Which GitLab servers there is a login for is read from here, not from this machine's.
+    put_os_env("GLAB_CONFIG_DIR", dir)
 
     ExUnit.Callbacks.on_exit(fn ->
       System.put_env("PATH", previous.path)

@@ -394,6 +394,24 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | a working login    |
       | an expired login   |
 
+  # hal-c2#3895: only an address with "github.com" somewhere in it was asked about as GitHub's.
+  @mc @priority-low
+  Scenario: A branch on a GitHub Enterprise server shows its pull request
+    Given the checkout's remote is on "code.example.com", which is not a well-known host
+    And the GitHub CLI lists "code.example.com" with a working login
+    And the checkout's branch has a pull request there
+    When the user looks at the checkout
+    Then that pull request is shown, read from "code.example.com"
+
+  # hal-c2#3895
+  @mc @priority-low
+  Scenario: A server that only has GitHub's name in its address is not asked as GitHub
+    Given the checkout's remote is on "github.com.evil.example", which is not a well-known host
+    And the GitHub CLI lists "github.com" with a working login
+    And the checkout's branch has a pull request there
+    When the user looks at the checkout
+    Then no pull request is shown and GitHub is asked for none
+
   # Legacy: apps/server/src/sourceControl/GitLabSourceControlProvider.test.ts (mixed-case provider hosts), gitLabAuthStatus.ts (ports, single-label names)
   @mc @priority-low
   Scenario Outline: A self-hosted GitLab is recognised however its name is written
@@ -692,6 +710,33 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | GitLab       | notes                  | under the signed-in user's own namespace      |
       | Azure DevOps | shop/notes             | in the Azure DevOps project "shop"            |
       | Azure DevOps | notes                  | in the project the checkout's tool defaults to |
+
+  # hal-c2#3895: both went to gitlab.com whatever the user was signed in to.
+  @mc @priority-low
+  Scenario Outline: A GitLab project named without its server is on the one the user is signed in to
+    Given the project "notes" is a git repository with commits and no remote
+    And the GitLab CLI is signed in to "git.example.org" but not to gitlab.com
+    When the user <asks>
+    Then only "git.example.org" is asked
+
+    Examples:
+      | asks                                         |
+      | looks up "acme/notes" on GitLab              |
+      | publishes "notes" to GitLab as "acme/notes"  |
+
+  # hal-c2#3895
+  @mc @priority-low
+  Scenario Outline: A GitLab project that could be on several servers is on none until one is named
+    Given the project "notes" is a git repository with commits and no remote
+    And the GitLab CLI is signed in to "one.example.org" and "two.example.org" but not to gitlab.com
+    When the user <asks>
+    Then the user is told to name "one.example.org" or "two.example.org"
+    And GitLab is not asked
+
+    Examples:
+      | asks                                         |
+      | looks up "acme/notes" on GitLab              |
+      | publishes "notes" to GitLab as "acme/notes"  |
 
   # Legacy: apps/server/src/sourceControl/GitLabCli.ts (createRepository: namespace lookup fails)
   @mc

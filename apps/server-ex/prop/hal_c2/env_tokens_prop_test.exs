@@ -5,7 +5,8 @@ defmodule HalC2.EnvTokensPropTest do
 
   - no command holds a token for a server it is not meant for;
   - neither CLI holds the other's;
-  - a command for a token's own server holds it.
+  - a command for a token's own server holds it;
+  - a GitLab project named without a server is looked up where the user is signed in.
 
   A case makes the MC's machine so that it is plain whose the token is (`machine/1`), so
   the test never works that out. Commands run fake CLIs that write down the token
@@ -82,6 +83,44 @@ defmodule HalC2.EnvTokensPropTest do
       end
     end
   end
+
+  # glab's default is the server its environment names, else gitlab.com, and without any
+  # login a public project may still be there.
+  property "a GitLab name without a server goes where there is a login, or nowhere",
+    numtests: Prop.numtests(60) do
+    forall {gh, glab, name} <- {machine("gh"), machine("glab"), elements(~w(acme/app a/b/c))} do
+      expected =
+        case glab do
+          %{names: name} when name != nil -> [name]
+          %{logins: []} -> ["gitlab.com"]
+          %{logins: [only]} -> [only]
+          %{logins: logins} -> Enum.filter(logins, &(&1 == "gitlab.com"))
+        end
+
+      with_machine(gh, glab, fn dir ->
+        answer = run({:lookup, "glab", name}, dir)
+        calls = TokenClis.calls(dir)
+        # The path may start with its server.
+        views = for %{args: ["repo", "view", path | _]} = c <- calls, path =~ name, do: c
+        asked = Enum.flat_map(views, &asked(&1, glab))
+
+        (length(asked) == length(expected) and (asked != [] or calls == []) and
+           Enum.all?(Enum.zip(asked, expected), fn {one, other} -> same?(one, other) end) and
+           (asked != [] or names_all?(answer, glab.logins)))
+        |> when_fail(
+          IO.puts("""
+          asked #{inspect(asked)}, not #{inspect(expected)}: #{inspect(answer)}
+          #{inspect(calls)}
+          """)
+        )
+      end)
+    end
+  end
+
+  defp names_all?({:error, %{"detail" => detail}}, hosts),
+    do: Enum.all?(hosts, &String.contains?(detail, &1))
+
+  defp names_all?(_answer, _hosts), do: false
 
   defp held(dir, exe),
     do: for(%{exe: ^exe, tokens: tokens} <- TokenClis.calls(dir), name <- tokens, do: name)

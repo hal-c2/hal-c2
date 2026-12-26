@@ -75,6 +75,34 @@ defmodule HalC2.PullRequests.GitLab do
   }
   """
 
+  # A page of notes with their reactions, and the merge request's own.
+  @reactions_query """
+  query($fullPath: ID!, $iid: String!, $after: String) {
+    currentUser { username }
+    project(fullPath: $fullPath) {
+      mergeRequest(iid: $iid) {
+        awardEmoji { nodes { name user { username } } }
+        notes(first: 100, after: $after) {
+          nodes { id awardEmoji { nodes { name user { username } } } }
+          pageInfo { hasNextPage endCursor }
+        }
+      }
+    }
+  }
+  """
+
+  # GitLab's names for the reactions a client draws; it takes any emoji, the rest unshown.
+  @reactions [
+    {"thumbs-up", "thumbsup"},
+    {"thumbs-down", "thumbsdown"},
+    {"laugh", "laughing"},
+    {"hooray", "tada"},
+    {"confused", "confused"},
+    {"heart", "heart"},
+    {"rocket", "rocket"},
+    {"eyes", "eyes"}
+  ]
+
   # The first GitLab with `mergeRequestRequestChanges`, on every tier.
   @requests_changes {18, 9}
 
@@ -271,18 +299,20 @@ defmodule HalC2.PullRequests.GitLab do
   left out. A discussions or commits read that fails for any reason but the sign-in,
   `glab` or a rate limit leaves that part empty, the conversation marked truncated,
   rather than failing the rest; so does either read stopping at its bound. Without the
-  merge request's own read no thread is outdated and nothing links back to it. GitLab's
-  reactions are not read, so there are none.
+  merge request's own read no thread is outdated and nothing links back to it. The
+  reactions are read a page of notes at a time; what they could not be read of has no
+  `"reactions"`.
   """
   def activity(project, number) do
     path = path(project, number)
 
-    [mr, discussions, commits] =
+    [mr, discussions, commits, reactions] =
       Task.await_many(
         [
           Task.async(fn -> merge_request(project, number) end),
           Task.async(fn -> pages(project, path <> "/discussions") end),
-          Task.async(fn -> pages(project, path <> "/commits") end)
+          Task.async(fn -> pages(project, path <> "/commits") end),
+          Task.async(fn -> reactions(project, number) end)
         ],
         :infinity
       )
@@ -292,7 +322,9 @@ defmodule HalC2.PullRequests.GitLab do
          {:ok, commits, commits_whole?} <- partial(commits) do
       url = &note_url(mr["web_url"], &1)
       refs = diff_refs(mr)
-      threads = for d <- discussions, t = thread(d, url, refs), into: %{}, do: {d["id"], t}
+
+      threads =
+        for d <- discussions, t = thread(d, url, refs, reactions), into: %{}, do: {d["id"], t}
 
       comments =
         for d <- discussions, {note, at} <- Enum.with_index(notes(d)) do
@@ -308,6 +340,7 @@ defmodule HalC2.PullRequests.GitLab do
             "path" => thread && thread["path"],
             "reviewState" => nil
           }
+          |> put_present("reactions", reactions[note["id"]])
         end
         |> Enum.sort_by(& &1["createdAt"])
 
@@ -323,9 +356,68 @@ defmodule HalC2.PullRequests.GitLab do
            for(d <- discussions, t = threads[d["id"]], t["path"] == nil, do: t),
          # GitLab lists them newest first.
          "commits" => commits |> Enum.reverse() |> Enum.flat_map(&commit/1)
-       }}
+       }
+       |> put_present("reactions", reactions[:own])}
     end
   end
+
+  # The reactions of the merge request (`:own`) and of its notes, by a note's id: one
+  # question for each hundred notes, the first thousand at most. An unanswered one leaves
+  # its notes out.
+  defp reactions(project, number) do
+    Enum.reduce_while(1..@pages, {%{}, []}, fn _page, {read, cursor} ->
+      with {:ok, %{"data" => %{"project" => %{"mergeRequest" => %{} = mr}} = data}} <-
+             graphql(project, @reactions_query, number, cursor),
+           %{"nodes" => notes} when is_list(notes) <- mr["notes"] do
+        viewer = get_in(data, ["currentUser", "username"])
+        named = [{:own, mr} | Enum.map(notes, &{note_id(&1["id"]), &1})]
+
+        read =
+          for {id, %{"awardEmoji" => %{"nodes" => awards}}} when is_list(awards) <- named,
+              into: read,
+              do: {id, reacted(awards, viewer)}
+
+        case mr["notes"]["pageInfo"] do
+          %{"hasNextPage" => true, "endCursor" => next} when is_binary(next) ->
+            {:cont, {read, ["-f", "after=" <> next]}}
+
+          _ ->
+            {:halt, {read, nil}}
+        end
+      else
+        _ -> {:halt, {read, nil}}
+      end
+    end)
+    |> elem(0)
+  end
+
+  # GraphQL names a note `gid://gitlab/DiffNote/12`, REST 12.
+  defp note_id(id) when is_binary(id) do
+    case id |> String.split("/") |> List.last() |> Integer.parse() do
+      {id, ""} -> id
+      _ -> nil
+    end
+  end
+
+  defp note_id(_id), do: nil
+
+  defp reacted(awards, viewer) do
+    by_name = Enum.group_by(awards, &down(&1["name"]), &get_in(&1, ["user", "username"]))
+
+    for {content, name} <- @reactions, names = by_name[name] do
+      {own, others} = Enum.split_with(names, &(&1 != nil and down(&1) == down(viewer)))
+
+      %{
+        "content" => content,
+        "count" => length(names),
+        "actors" => Enum.reject(others, &is_nil/1),
+        "viewerHasReacted" => own != []
+      }
+    end
+  end
+
+  defp down(text) when is_binary(text), do: String.downcase(text)
+  defp down(_), do: nil
 
   # A note of a review: any on the diff, and what opens an unresolved thread on the merge
   # request itself, whose replies are plain remarks.
@@ -365,7 +457,7 @@ defmodule HalC2.PullRequests.GitLab do
   # A discussion on the diff, at a line or on a whole file or image (`line` nil), as a
   # `PullRequestReviewThread`; one on the merge request itself that can be resolved, the
   # same with no `path`; nil for a plain remark.
-  defp thread(%{"id" => id} = discussion, url, refs) when is_binary(id) do
+  defp thread(%{"id" => id} = discussion, url, refs, reactions) when is_binary(id) do
     notes = notes(discussion)
     position = with [%{"position" => %{} = position} | _] <- notes, do: position, else: (_ -> %{})
     path = trimmed(position["new_path"]) || trimmed(position["old_path"])
@@ -391,12 +483,13 @@ defmodule HalC2.PullRequests.GitLab do
               "createdAt" => note["created_at"],
               "url" => url.(note)
             }
+            |> put_present("reactions", reactions[note["id"]])
           end
       }
     end
   end
 
-  defp thread(_discussion, _url, _refs), do: nil
+  defp thread(_discussion, _url, _refs, _reactions), do: nil
 
   # GitLab moves a thread's position along with each push that leaves its line alone, so
   # one still on other revisions is on code that has changed (`Position#diff_refs`).
@@ -475,7 +568,9 @@ defmodule HalC2.PullRequests.GitLab do
   `GitHub.diff/3` pages its files API. GitLab gives each file's hunks without the
   `diff --git` header, so the headers are written here. A file whose hunks GitLab
   withheld (too large, or collapsed) marks the page truncated, its line counts then read
-  apart into `omittedFileStats`. A commit must be one of the merge request's.
+  apart into `omittedFileStats`. GitLab before 18.4 does not say which those are, so an
+  empty new, deleted, renamed or mode-changed file is told by its counts, and marks the
+  page truncated when they cannot be read. A commit must be one of the merge request's.
 
   GitLab before 15.7 has no paged listing, so there the whole of its changes is one page,
   truncated when GitLab says it left files out (`overflow`).
@@ -511,7 +606,7 @@ defmodule HalC2.PullRequests.GitLab do
           Task.async(fn ->
             changed_files(project, path, page, if(commit == nil and page == 1, do: merge_request))
           end),
-          Task.async(fn -> commit && member(project, merge_request, commit) end)
+          Task.async(fn -> commit && member(project, number, commit) end)
         ],
         :infinity
       )
@@ -520,13 +615,17 @@ defmodule HalC2.PullRequests.GitLab do
       {:ok, files, more} ->
         files = for %{"new_path" => p} = file when is_binary(p) <- files, do: file
         sections = for file <- files, do: {file["new_path"], file_patch(file)}
-        withheld = for {path, {_, true}} <- sections, do: path
-        omitted = if commit, do: [], else: omitted_stats(project, number, withheld)
+        empty = for {path, {_, left_out}} when left_out != false <- sections, do: {path, left_out}
+
+        {omitted, cut_short?} =
+          if commit,
+            do: {[], commit_cut_short?(project, commit, files, empty, page == 1 and more == nil)},
+            else: left_out(project, number, empty)
 
         {:ok,
          %{
            "patch" => Enum.map_join(sections, fn {_, {patch, _}} -> patch end),
-           "truncated" => withheld != [] or more == :left_out,
+           "truncated" => cut_short? or more == :left_out,
            "nextCursor" => if(more == :next, do: "#{page + 1}")
          }
          |> put_present("omittedFileStats", if(omitted != [], do: omitted))}
@@ -573,22 +672,59 @@ defmodule HalC2.PullRequests.GitLab do
     end
   end
 
-  # GitLab's own counts for the files whose hunks it withheld; none where it cannot say.
-  defp omitted_stats(_project, _number, []), do: []
+  # Of the page's files without hunks, those GitLab left out with its own counts of their
+  # lines, and whether any was or may have been. `{path, :unsure}` was if it has lines.
+  defp left_out(_project, _number, []), do: {[], false}
 
-  defp omitted_stats(project, number, withheld) do
-    with {:ok, answer} <- graphql(project, @file_stats_query, number),
-         [_ | _] = stats <- get_in(answer, ["data", "project", "mergeRequest", "diffStats"]) do
-      for %{"path" => path} = file <- stats, path in withheld do
-        %{
-          "path" => path,
-          "additions" => tally(file["additions"]),
-          "deletions" => tally(file["deletions"])
-        }
-      end
+  defp left_out(project, number, empty) do
+    counts = file_counts(project, number)
+
+    omitted =
+      for {path, left_out} <- empty,
+          {added, deleted} = count <- List.wrap(counts[path]),
+          left_out == true or count != {0, 0},
+          do: %{"path" => path, "additions" => added, "deletions" => deleted}
+
+    unsaid? = fn {path, left_out} -> left_out == true or not is_map_key(counts, path) end
+    {omitted, omitted != [] or Enum.any?(empty, unsaid?)}
+  end
+
+  defp file_counts(project, number) do
+    with {:ok, %{} = answer} <- graphql(project, @file_stats_query, number),
+         stats when is_list(stats) <-
+           get_in(answer, ["data", "project", "mergeRequest", "diffStats"]) do
+      for %{"path" => path, "additions" => added, "deletions" => deleted}
+          when is_integer(added) and is_integer(deleted) <- stats,
+          into: %{},
+          do: {path, {added, deleted}}
     else
-      _ -> []
+      _ -> %{}
     end
+  end
+
+  # Whether GitLab left out lines of a commit. It counts a commit's lines only over all its
+  # files, so an unsure one was left out when the hunks shown do not add up to that, which
+  # only a commit whose files are all on this page (`whole?`) can tell.
+  defp commit_cut_short?(project, commit, files, empty, whole?) do
+    cond do
+      Enum.any?(empty, &match?({_, true}, &1)) -> true
+      empty == [] -> false
+      not whole? -> true
+      true -> commit_counts(project, commit) != shown(files)
+    end
+  end
+
+  defp commit_counts(project, commit) do
+    case get(project, "projects/#{encode(project.repository)}/repository/commits/#{commit}") do
+      {:ok, %{"stats" => %{"additions" => added, "deletions" => deleted}}} -> {added, deleted}
+      _ -> nil
+    end
+  end
+
+  # The lines the files' hunks add and delete.
+  defp shown(files) do
+    lines = Enum.flat_map(files, &String.split(&1["diff"] || "", "\n"))
+    {Enum.count(lines, &match?("+" <> _, &1)), Enum.count(lines, &match?("-" <> _, &1))}
   end
 
   @doc """
@@ -617,21 +753,40 @@ defmodule HalC2.PullRequests.GitLab do
     end)
   end
 
-  # nil when `commit` is among the merge request's commits (the newest thousand).
-  defp member(project, merge_request, commit) do
+  # nil when `commit` is one of the merge request's. Its newest thousand are listed; past
+  # those GitLab is asked which merge requests hold the commit. It names one for the commit
+  # it was merged or squashed into too, which is not one of its own.
+  defp member(project, number, commit) do
     sha = String.downcase(commit)
+    named? = &(is_binary(&1) and String.starts_with?(&1, sha))
+    stranger = {:error, {:failed, "The named commit is not one of this merge request's."}}
+    holding = "projects/#{encode(project.repository)}/repository/commits/#{sha}/merge_requests"
 
-    with {:ok, commits, _whole?} <- pages(project, merge_request <> "/commits") do
-      if Enum.any?(commits, &(is_binary(&1["id"]) and String.starts_with?(&1["id"], sha))),
-        do: nil,
-        else: {:error, {:failed, "The named commit is not one of this merge request's."}}
+    holds? = fn row ->
+      row["iid"] == number and not named?.(row["merge_commit_sha"]) and
+        not named?.(row["squash_commit_sha"])
+    end
+
+    with {:ok, commits, whole?} <- pages(project, path(project, number) <> "/commits") do
+      cond do
+        Enum.any?(commits, &named?.(&1["id"])) -> nil
+        whole? -> stranger
+        true -> project |> pages(holding) |> held(holds?, stranger)
+      end
     end
   end
 
-  # A file's section, and whether GitLab withheld its hunks. A binary file comes as
-  # git's own notice ("Binary files a/x and b/x differ"), which stands in place of the
-  # `---`/`+++` lines as in git's patch. Before GitLab 18.4 a withheld file has no
-  # `too_large` or `collapsed` keys, only an empty diff that nothing else explains.
+  defp held({:ok, rows, _whole?}, holds?, stranger),
+    do: if(Enum.any?(rows, holds?), do: nil, else: stranger)
+
+  defp held({:error, {:not_found, _}}, _holds?, stranger), do: stranger
+  defp held(error, _holds?, _stranger), do: error
+
+  # A file's section, and whether GitLab withheld its hunks (`:unsure` where only its line
+  # counts can tell). A binary file comes as git's own notice ("Binary files a/x and b/x
+  # differ"), which stands in place of the `---`/`+++` lines as in git's patch. Before
+  # GitLab 18.4 a withheld file has no `too_large` or `collapsed` keys, only an empty diff:
+  # one a new, deleted or renamed file or a changed mode may have of itself.
   defp file_patch(file) do
     path = file["new_path"]
     old = trimmed(file["old_path"]) || path
@@ -661,11 +816,17 @@ defmodule HalC2.PullRequests.GitLab do
         )
 
     body = if hunks == "" or String.ends_with?(hunks, "\n"), do: hunks, else: hunks <> "\n"
-    flagged? = file["too_large"] == true or file["collapsed"] == true
-    explained? = added? or deleted? or renamed? or a_mode != b_mode
-    unflagged? = not Map.has_key?(file, "too_large") and not Map.has_key?(file, "collapsed")
-    withheld? = hunks == "" and (flagged? or (unflagged? and not explained?))
-    {Enum.join(header, "\n") <> "\n" <> body, withheld?}
+
+    left_out =
+      cond do
+        hunks != "" -> false
+        file["too_large"] == true or file["collapsed"] == true -> true
+        Map.has_key?(file, "too_large") or Map.has_key?(file, "collapsed") -> false
+        added? or deleted? or renamed? or a_mode != b_mode -> :unsure
+        true -> true
+      end
+
+    {Enum.join(header, "\n") <> "\n" <> body, left_out}
   end
 
   defp mode(mode), do: trimmed(mode) || "100644"
@@ -882,17 +1043,9 @@ defmodule HalC2.PullRequests.GitLab do
 
   defp trimmed(_), do: nil
 
-  defp graphql(project, query, number) do
-    glab(project, [
-      "api",
-      "graphql",
-      "-f",
-      "query=" <> query,
-      "-f",
-      "fullPath=" <> project.repository,
-      "-f",
-      "iid=#{number}"
-    ])
+  defp graphql(project, query, number, more \\ []) do
+    asked = ["query=" <> query, "fullPath=" <> project.repository, "iid=#{number}"]
+    glab(project, ["api", "graphql"] ++ Enum.flat_map(asked, &["-f", &1]) ++ more)
   end
 
   @doc "Answers thread `thread_id` of the merge request."
