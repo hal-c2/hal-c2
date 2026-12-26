@@ -53,9 +53,7 @@ export function sandboxWarnings(
     const sandboxable = openShell
       ? provider.sandboxable !== false
       : provider.agentSandboxable !== false;
-    const fails = trustedHere
-      ? "so reviews of pull requests HAL-C2 does not trust fail"
-      : "so its reviews fail";
+    const fails = trustedHere ? "so reviews that need one fail" : "so its reviews fail";
     if (!sandboxable) {
       notes.push(
         openShell
@@ -69,7 +67,7 @@ export function sandboxWarnings(
     } else if (openShell && provider.sandboxRefusal) {
       notes.push(
         trustedHere
-          ? `Reviews of pull requests HAL-C2 does not trust run in a sandbox, where ${name} fails: ${provider.sandboxRefusal}`
+          ? `Reviews that need a sandbox fail with ${name}: ${provider.sandboxRefusal}`
           : `Every review runs in a sandbox, where ${name} fails: ${provider.sandboxRefusal}`,
       );
     }

@@ -76,7 +76,7 @@ fn id_of(item: &Value) -> String {
 
 /// What a suggestion names: a skill's or command's name, a path, or a
 /// built-in command's word.
-fn name_of(item: &Value) -> String {
+pub fn name_of(item: &Value) -> String {
     let id = id_of(item);
     if let Some(rest) = id.strip_prefix("slash:") {
         return rest.to_owned();
@@ -283,6 +283,25 @@ fn choose(world: &mut World, id: &str) -> Outcome {
         settle_composer(world)?;
     }
     Ok(())
+}
+
+/// Takes the suggestion the last step found offered, or the model picker's
+/// provider-setup offer.
+pub fn choose_offered(world: &mut World) -> Outcome {
+    // The model picker's provider-setup offer is chosen in the same words.
+    if composer_brick_shown(world)
+        && let Some(setup) = composer_part(world, "modelPickerSetup")?
+    {
+        let brick = composer_brick(world)?;
+        if brick.flag(world, setup, "visible") {
+            let (x, y) = brick.at(world, setup, 0.5, 0.5)?;
+            world.click_at(x, y)?;
+            return world.sync();
+        }
+    }
+    let offered = refs(world).offered.clone();
+    expect!(!offered.is_empty(), "nothing was offered to choose");
+    choose(world, &offered)
 }
 
 /// Whether `query`'s letters appear in `value` in order.
@@ -879,22 +898,7 @@ pub fn register(steps: &mut Steps) {
             choose(world, &id_of(&found))
         },
     );
-    steps.step("the user chooses it", |world, _, _| {
-        // The model picker's provider-setup offer is chosen in the same words.
-        if composer_brick_shown(world)
-            && let Some(setup) = composer_part(world, "modelPickerSetup")?
-        {
-            let brick = composer_brick(world)?;
-            if brick.flag(world, setup, "visible") {
-                let (x, y) = brick.at(world, setup, 0.5, 0.5)?;
-                world.click_at(x, y)?;
-                return world.sync();
-            }
-        }
-        let offered = refs(world).offered.clone();
-        expect!(!offered.is_empty(), "nothing was offered to choose");
-        choose(world, &offered)
-    });
+    steps.step("the user chooses it", |world, _, _| choose_offered(world));
     steps.step(
         &format!("the user chooses the built-in command {Q}"),
         |world, c, _| {

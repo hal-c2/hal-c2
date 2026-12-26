@@ -455,12 +455,21 @@ function renderInline(src, ctx, inLink) {
 // padding of spaces (beside a bracket or a full stop they read as stray
 // spaces). It is one run: nowrap keeps its spaces, and as Qt also breaks
 // after punctuation, a word joiner follows each mark (`plain` drops them
-// from copies and citations). A span longer than SHORT_CODE, which may not
-// fit a phone's measure, may still break after a slash or a hyphen.
+// from copies and citations). It is written as JOINER, which no message text
+// comes out as, so find in thread (findText.js) can tell it from a joiner the
+// message has. A span longer than SHORT_CODE, which may not fit a phone's
+// measure, may still break after a slash or a hyphen.
+var JOINER = "&#8288;";
 var SHORT_CODE = 40;
 function codeSpan(code) {
-    var held = code.length > SHORT_CODE ? /([!-,.:-@\[-`{-~])(?=.)/g : /([!-\/:-@\[-`{-~])(?=.)/g;
-    return "<span class=\"c\" style=\"white-space:nowrap\">" + escapeHtml(code.replace(held, "$1\u2060")) + "</span>";
+    var held = code.length > SHORT_CODE ? /[!-,.:-@\[-`{-~](?=.)/g : /[!-\/:-@\[-`{-~](?=.)/g;
+    var html = "";
+    var from = 0;
+    while (held.exec(code) !== null) {
+        html += escapeHtml(code.slice(from, held.lastIndex)) + JOINER;
+        from = held.lastIndex;
+    }
+    return "<span class=\"c\" style=\"white-space:nowrap\">" + html + escapeHtml(code.slice(from)) + "</span>";
 }
 
 // Drawn text as the reader means it: without the word joiners that hold
@@ -471,7 +480,7 @@ function plain(text) {
 
 // The visible text of inline markdown, for CSV copies.
 function inlineText(src, ctx) {
-    return renderInline(src, ctx, true).replace(/<br\/>/g, " ").replace(/<[^>]*>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(/&amp;/g, "&");
+    return renderInline(src, ctx, true).replace(/<br\/>/g, " ").replace(/<[^>]*>/g, "").replace(/&#8288;/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(/&amp;/g, "&");
 }
 
 // ---------------------------------------------------------------------------

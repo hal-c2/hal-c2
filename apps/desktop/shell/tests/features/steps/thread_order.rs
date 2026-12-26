@@ -288,6 +288,7 @@ pub fn register(steps: &mut Steps) {
             composer: true,
             editable: true,
             preview: false,
+            files: false,
         };
         let engine = world.engine().clone();
         let taken =

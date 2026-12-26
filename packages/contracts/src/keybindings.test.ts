@@ -133,6 +133,13 @@ it.effect("parses keybinding rules", () =>
     });
     assert.strictEqual(parsedThreadCopyReference.command, "thread.copyReference");
 
+    const parsedThreadFind = yield* decode(KeybindingRule, {
+      key: "mod+f",
+      command: "thread.find",
+      when: "!terminalFocus",
+    });
+    assert.strictEqual(parsedThreadFind.command, "thread.find");
+
     const parsedPullRequestCopyNumber = yield* decode(KeybindingRule, {
       key: "mod+shift+k",
       command: "pullRequest.copyNumber",

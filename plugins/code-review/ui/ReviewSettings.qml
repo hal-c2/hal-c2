@@ -657,10 +657,10 @@ Column {
             visible: settings.provider !== null && !settings.providerSandboxable
             text: settings.usingOpenShell
                 ? (settings.values.reviewTrustedOnThisMachine === true
-                    ? qsTr("%1 cannot run in an OpenShell sandbox yet, so reviews of pull requests HAL-C2 does not trust fail. Pick Claude or Codex, or switch Review sandbox to OS sandbox or MicroVM.").arg(settings.provider?.name ?? "")
+                    ? qsTr("%1 cannot run in an OpenShell sandbox yet, so reviews that need one fail. Pick Claude or Codex, or switch Review sandbox to OS sandbox or MicroVM.").arg(settings.provider?.name ?? "")
                     : qsTr("Every review runs in an OpenShell sandbox, which %1 cannot run in yet, so its reviews fail. Pick Claude or Codex, or switch Review sandbox to OS sandbox or MicroVM.").arg(settings.provider?.name ?? ""))
                 : (settings.values.reviewTrustedOnThisMachine === true
-                    ? qsTr("%1 cannot run in a sandbox yet, so reviews of pull requests HAL-C2 does not trust fail.").arg(settings.provider?.name ?? "")
+                    ? qsTr("%1 cannot run in a sandbox yet, so reviews that need one fail.").arg(settings.provider?.name ?? "")
                     : qsTr("Every review runs in a sandbox, which %1 cannot run in yet, so its reviews fail.").arg(settings.provider?.name ?? ""))
             color: settings.errorColor
             wrapMode: Text.Wrap
@@ -674,7 +674,7 @@ Column {
             Layout.fillWidth: true
             visible: settings.usingOpenShell && settings.provider !== null && settings.provider.sandboxable !== false && !!settings.provider.sandboxRefusal
             text: settings.values.reviewTrustedOnThisMachine === true
-                ? qsTr("Reviews of pull requests HAL-C2 does not trust run in a sandbox, where %1 fails: %2").arg(settings.provider?.name ?? "").arg(settings.provider?.sandboxRefusal ?? "")
+                ? qsTr("Reviews that need a sandbox fail with %1: %2").arg(settings.provider?.name ?? "").arg(settings.provider?.sandboxRefusal ?? "")
                 : qsTr("Every review runs in a sandbox, where %1 fails: %2").arg(settings.provider?.name ?? "").arg(settings.provider?.sandboxRefusal ?? "")
             color: settings.errorColor
             wrapMode: Text.Wrap
@@ -696,7 +696,7 @@ Column {
         Toggle {
             key: "reviewTrustedOnThisMachine"
             title: qsTr("Review trusted pull requests on this machine")
-            description: qsTr("Off, every review runs in the chosen review sandbox. On, reviews of pull requests HAL-C2 trusts run here, with their tool to report and none of HAL-C2's others: the pull request's code and text then reach this machine, its files and its credentials. A pull request opened by someone who is not a member, collaborator or trusted login, or whose commits come from someone else's fork, is reviewed in a sandbox either way.")
+            description: qsTr("Off, every review runs in the chosen review sandbox. On, reviews of trusted pull requests run here when everyone behind the commit can write to the repository, with their tool to report and none of HAL-C2's others: the pull request's code and text then reach this machine, its files and its credentials. Every other pull request, such as one from a collaborator who can only read, or with unsigned commits on any fork, is reviewed in a sandbox either way.")
         }
 
         // Side by side where they fit, one under the other on a narrow screen.

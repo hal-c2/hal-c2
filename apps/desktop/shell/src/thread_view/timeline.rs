@@ -3297,6 +3297,21 @@ impl Timeline {
         if run_id.is_empty() || !self.kept_open.insert(run_id.to_owned()) {
             return;
         }
+        // The sets hold what differs from how a row starts, and this run's
+        // rows now start open: one opened before (by the user, or by find in
+        // thread) must not read as closed.
+        self.expanded_folds.remove(run_id);
+        let (opened, others) = std::mem::take(&mut self.expanded_groups)
+            .into_iter()
+            .partition::<HashSet<String>, _>(|row| {
+                let first = row.strip_prefix("work:");
+                first.is_some_and(|id| text(self.entity("turn-item", id), "runId") == run_id)
+            });
+        self.expanded_groups = others;
+        // Those read as they did, so they are not drawn again.
+        for row in &mut self.rows {
+            row.starts_open |= opened.contains(&row.id);
+        }
         self.restructure(&HashSet::new());
     }
 
@@ -3342,6 +3357,73 @@ impl Timeline {
             last: row,
             roles: vec![Role::Entries, Role::HiddenCount, Role::Expanded],
         });
+    }
+
+    /// Opens what hides the entry `entry` (a message's id, or the turn item's
+    /// of a plan or a question): its turn's fold, its own, or its group. The
+    /// row it is in then; none while no turn loaded has it.
+    pub fn reveal(&mut self, entry: &str) -> Option<String> {
+        let items = self.entities("turn-item");
+        let id = self
+            .order
+            .iter()
+            .find(|id| {
+                let item = &items[*id];
+                *id == entry || text(item, "messageId") == entry
+            })?
+            .clone();
+        let item = self.entity("turn-item", &id);
+        let run = text(item, "runId").to_owned();
+        let folds = text(item, "type") != "user_message";
+        match self.index_of(&format!("fold:{run}")) {
+            Some(at) if !self.row_of_item.contains_key(&id) => {
+                if self.rows[at].expanded {
+                    return None;
+                }
+                self.toggle(&format!("fold:{run}"));
+            }
+            // A turn still at work must not fold it away once it settles.
+            None if folds && !self.kept_open.contains(&run) => {
+                self.expanded_folds.insert(run);
+            }
+            _ => {}
+        }
+        let row = &self.rows[*self.row_of_item.get(&id)?];
+        let (row_id, kind) = (row.id.clone(), row.kind);
+        match kind {
+            // Cut off by a steer: the reply's row is made once it opens.
+            "fold" => {
+                if !row.expanded {
+                    self.toggle(&row_id);
+                }
+                return Some(id);
+            }
+            "work" if self.expanded_groups.contains(&row_id) == row.starts_open => {
+                self.toggle(&row_id);
+            }
+            "plan" if !self.expanded_groups.contains(&row_id) => self.toggle(&row_id),
+            _ => {}
+        }
+        Some(row_id)
+    }
+
+    /// The first entry at or below row `at`, as find in thread names it.
+    pub fn entry_from(&self, at: usize) -> Option<&str> {
+        self.rows.iter().skip(at).find_map(|row| {
+            let id = match row.items.first() {
+                Some(id) => id,
+                // A turn's fold stands before the turn's items.
+                None => {
+                    let run = row.id.strip_prefix("fold:")?;
+                    self.order.iter().find(|id| {
+                        let item = self.entity("turn-item", id);
+                        text(item, "runId") == run && text(item, "type") != "user_message"
+                    })?
+                }
+            };
+            let message = text(self.entity("turn-item", id), "messageId");
+            Some(if message.is_empty() { id } else { message })
+        })
     }
 
     pub fn index_of(&self, row_id: &str) -> Option<usize> {

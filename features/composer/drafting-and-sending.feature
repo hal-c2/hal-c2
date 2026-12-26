@@ -99,14 +99,14 @@ Feature: Drafting and sending a message
     Then the caret moves on through the code to the end of the line
     And a new line started with Shift+Enter keeps reading right to left
 
-  @desktop @tui @mobile @backlog-mobile @priority-high
+  @desktop @tui @mobile @priority-high
   Scenario: Each thread keeps its own draft
     Given the user has typed "draft for A" in thread A
     When the user switches to thread B and back to thread A
     Then thread A's draft reads "draft for A"
     And thread B's draft is empty
 
-  @desktop @mobile @tui @backlog-mobile @priority-high
+  @desktop @mobile @tui @priority-high
   Scenario: The thread says a message is sending until its MC takes it
     Given the user has typed "Fix the failing test"
     When the user sends it before the MC answers
@@ -168,13 +168,13 @@ Feature: Drafting and sending a message
     Then the message is not sent
     And the user is told the prompt is 10 characters over the limit and to shorten or split it
 
-  @desktop @mobile @backlog-mobile @priority-high
+  @desktop @mobile @priority-high
   Scenario: A message over 120,000 characters is sent whole
     Given the user has typed a prompt 10 characters over the 120,000-character limit
     When the user tries to send it
     Then the whole prompt is sent to the MC
 
-  @desktop @tui @mobile @backlog-mobile @priority-high
+  @desktop @tui @mobile @priority-high
   Scenario: Sending while disconnected keeps the draft
     Given the environment is disconnected
     And the user has typed "are you there"
@@ -182,7 +182,7 @@ Feature: Drafting and sending a message
     Then the user is told the message was not sent because they are not connected
     And the draft still reads "are you there"
 
-  @desktop @tui @mobile @backlog-mobile @priority-high
+  @desktop @tui @mobile @priority-high
   Scenario: A send the MC rejects restores the draft
     Given the user has typed "do the thing"
     When the user sends it and the MC rejects the message

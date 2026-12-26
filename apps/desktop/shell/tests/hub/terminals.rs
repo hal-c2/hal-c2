@@ -23,6 +23,7 @@ const CHROME: Focus = Focus {
     composer: false,
     editable: false,
     preview: false,
+    files: false,
 };
 
 fn ids(hub: &Hub) -> Vec<String> {

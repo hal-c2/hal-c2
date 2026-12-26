@@ -27,6 +27,9 @@ use ljos::prelude::QmlValue;
 use ljos::prelude::{Atom, Cx, Engine, ObjectId, Platform, QmlObject, Value, qml_impl};
 use ljos::prelude::{EngineError, ItemModel, ModelChange, ModelListener, ModelListeners};
 
+use serde_json::json;
+
+use super::find_text;
 use super::timeline::{FLUSH_DELAY_MS, Out, Role, Timeline};
 use crate::json::Json;
 
@@ -479,6 +482,37 @@ impl TimelineModel {
     #[qml(invokable)]
     fn toggle(cx: &Cx, row_id: Atom) {
         TimelineModel::update(cx.engine, cx.this, |t| t.toggle(&row_id));
+    }
+
+    /// Opens what hides an entry find in thread found, for its row to be
+    /// scrolled to: the row's id, "" while no turn loaded has it.
+    #[qml(invokable)]
+    fn reveal(cx: &Cx, entry_id: Atom) -> String {
+        TimelineModel::update(cx.engine, cx.this, |t| t.reveal(&entry_id))
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    /// The first entry at or below row `row`, "" when none is.
+    #[qml(invokable)]
+    fn entry_from(cx: &Cx, row: i32) -> String {
+        let at = usize::try_from(row).unwrap_or(0);
+        TimelineModel::read(cx.engine, cx.this, |t| t.entry_from(at).map(str::to_owned))
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    /// Where `query` is in a text as drawn: [{start, length}], in order.
+    #[qml(invokable)]
+    fn matches_in(&self, text: Atom, query: Atom) -> Value {
+        let found = find_text::matches(&text, &query);
+        Json::Array(
+            found
+                .into_iter()
+                .map(|(start, length)| json!({"start": start, "length": length}))
+                .collect(),
+        )
+        .to_value()
     }
 
     /// The row of `rowId`, or -1.

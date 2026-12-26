@@ -208,6 +208,13 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context |> open(number, %{"author" => %{"login" => author}}) |> refresh()
   end
 
+  step "\#{int} by a collaborator who can only {string} is opened on {string}",
+       %{args: [number, role, _repo]} = context do
+    context
+    |> open(number, %{"authorAssociation" => "COLLABORATOR", "authorRole" => role})
+    |> refresh()
+  end
+
   step "\#{int} changing {int} lines is opened on {string}",
        %{args: [number, lines, _]} = context do
     context
@@ -4483,7 +4490,8 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     }
 
   # GitHub's answers when code review reads who stands behind pull request `pr`: its
-  # author, a user unless `authorType` says, and a member unless `pr` says otherwise (`authorAssociation`), added each of
+  # author, a user unless `authorType` says, and a member unless `pr` says otherwise (`authorAssociation`),
+  # who can write to the repository unless `authorRole` says what they can do, added each of
   # its labels (or `labeledBy` did, or `labelEvents` say who added which) and asked for
   # each of its reviews; its commits come from `headOwner`'s fork when it
   # `isCrossRepository`, and were signed by its author unless `committers` (logins)
@@ -4585,42 +4593,61 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
         end)
       end
 
-    [
-      %{
-        "args" => ["compare/", "...#{pr["headRefOid"]}"],
-        "stdout" => %{"merge_base_commit" => %{"sha" => merge_base}}
-      },
-      %{
-        "args" => ["api graphql"],
-        "stdin" => ["PullRequestTrust", ~s("number":#{pr["number"]},)],
-        "stdout" => %{
-          "data" => %{
-            "viewer" => %{"login" => "monalisa", "id" => "id-monalisa"},
-            "repository" => %{
-              "pullRequest" => %{
-                "author" => author,
-                "authorAssociation" => pr["authorAssociation"] || "MEMBER",
-                "isCrossRepository" => pr["isCrossRepository"] == true,
-                "headRefOid" => pr["headRefOid"],
-                "baseRefName" => base,
-                "baseRef" => %{"target" => %{"oid" => base_sha}},
-                "headRepositoryOwner" =>
-                  if(owner = pr["headOwner"],
-                    do: account(pr, "User", owner),
-                    else: account(pr, "Organization", "acme")
-                  ),
-                "commits" => %{"pageInfo" => %{"hasNextPage" => false}, "nodes" => committers},
-                "comments" => %{"nodes" => comments},
-                "timelineItems" => %{
-                  "pageInfo" => %{"hasPreviousPage" => pr["timelineCut"] == true},
-                  "nodes" => events
+    association = pr["authorAssociation"] || "MEMBER"
+    role = pr["authorRole"] || "write"
+
+    permission =
+      if association in ~w(MEMBER COLLABORATOR),
+        do: [
+          %{
+            "args" => ["collaborators/#{author["login"]}/permission"],
+            "stdout" => %{
+              # GitHub gives triage as `read` here, and by its name only in `role_name`.
+              "permission" => if(role == "triage", do: "read", else: role),
+              "role_name" => role,
+              "user" => %{"login" => author["login"], "node_id" => author["id"]}
+            }
+          }
+        ],
+        else: []
+
+    permission ++
+      [
+        %{
+          "args" => ["compare/", "...#{pr["headRefOid"]}"],
+          "stdout" => %{"merge_base_commit" => %{"sha" => merge_base}}
+        },
+        %{
+          "args" => ["api graphql"],
+          "stdin" => ["PullRequestTrust", ~s("number":#{pr["number"]},)],
+          "stdout" => %{
+            "data" => %{
+              "viewer" => %{"login" => "monalisa", "id" => "id-monalisa"},
+              "repository" => %{
+                "pullRequest" => %{
+                  "author" => author,
+                  "authorAssociation" => association,
+                  "isCrossRepository" => pr["isCrossRepository"] == true,
+                  "headRefOid" => pr["headRefOid"],
+                  "baseRefName" => base,
+                  "baseRef" => %{"target" => %{"oid" => base_sha}},
+                  "headRepositoryOwner" =>
+                    if(owner = pr["headOwner"],
+                      do: account(pr, "User", owner),
+                      else: account(pr, "Organization", "acme")
+                    ),
+                  "commits" => %{"pageInfo" => %{"hasNextPage" => false}, "nodes" => committers},
+                  "comments" => %{"nodes" => comments},
+                  "timelineItems" => %{
+                    "pageInfo" => %{"hasPreviousPage" => pr["timelineCut"] == true},
+                    "nodes" => events
+                  }
                 }
               }
             }
           }
         }
-      }
-    ]
+      ]
   end
 
   # GitHub's answer when pull request `pr` (as `gh pr list --json` gives it) is read on its own.

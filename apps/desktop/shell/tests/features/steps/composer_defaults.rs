@@ -64,6 +64,17 @@ fn last_message(world: &mut World) -> Outcome<Value> {
         .unwrap_or(Value::Null))
 }
 
+/// The MC's default for new threads becomes the model picked on the first
+/// account, on the second account `name`.
+pub fn set_second_default(world: &mut World, name: &str) {
+    save_elsewhere(
+        &mut world.mc,
+        "defaultModelSelection",
+        json!({"instanceId": account_id(name), "model": "kimi-k3.1-pro"}),
+        false,
+    );
+}
+
 fn new_thread(world: &mut World) -> Outcome {
     world.open_draft(PROJECT)?;
     world.wait_for_with(
@@ -580,12 +591,7 @@ fn register_fallbacks(steps: &mut Steps) {
             "the user switches the draft to a second OpenCode instance {Q} without picking a model"
         ),
         |world, c, _| {
-            save_elsewhere(
-                &mut world.mc,
-                "defaultModelSelection",
-                json!({"instanceId": account_id(&c[0]), "model": "kimi-k3.1-pro"}),
-                false,
-            );
+            set_second_default(world, &c[0]);
             new_thread(world)
         },
     );

@@ -176,12 +176,15 @@ to Claude or Codex on this machine does not reach the sandbox, so an agent signe
 without an API key fails its reviews too: **Settings › Code review** says so when you
 pick it, and names the CLIProxyAPI plugin's provider to pick instead.
 
-**Review trusted pull requests on this machine** opts out for the pull requests
-HAL-C2 trusts: those opened by a member or collaborator of the repository, or by one
-of your **Trusted logins**, unless their commits come from someone else's fork or are
-unsigned on any fork. A collaborator or organization member counts whatever their access, so on GitHub and
-Forgejo someone who can only read the repository is trusted too. Leave this off where
-you would not run such a person's code yourself. With
+**Review trusted pull requests on this machine** opts out for trusted pull requests
+where everyone behind the commit can write to the repository: whoever opened it,
+supplied its commits, force-pushed it or owns the fork it comes from. You, the
+repository's owner and your **Trusted logins** count as people who can write. A member
+or collaborator who can only read or triage is still reviewed on their own, but in a
+sandbox, and so is a pull request with unsigned commits on any fork, or one where the
+host does not say what someone can do. Forgejo tells what others can do only to an
+administrator of the repository, so with any other account there, collaborators' pull
+requests stay in the sandbox unless you list them under **Trusted logins**. With
 it on, those reviews run here, so the pull request's code and text reach your
 machine, its files and its credentials. The agent still gets only its tool to report
 with, none of HAL-C2's others, and of the review comments already on the pull

@@ -107,6 +107,28 @@ defmodule HalC2.ReviewTest do
     assert %{"truncated" => false, "files" => [%{"path" => "a.txt"}]} = tracked
   end
 
+  # A listing gets git status's limit, not the minutes the diff itself may take.
+  @tag timeout: 60_000
+  test "untracked files that take too long to list leave the tracked changes, marked incomplete",
+       %{repo: repo, tmp_dir: dir} do
+    File.write!(Path.join(repo, "a.txt"), "one\ntwo\n")
+    script = Path.join(dir, "git-lists-slowly")
+
+    File.write!(script, """
+    #!/bin/sh
+    case " $* " in *" --others "*) exec sleep 120;; esac
+    exec #{System.find_executable("git")} "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    HalC2.Test.Mc.World.put_app_env(:git_command, script)
+    HalC2.Test.Mc.World.put_app_env(:vcs_status_limits, timeout: 500)
+
+    assert {:ok, %{"sources" => [dirty, _branch]}} = Review.diff_preview(%{"cwd" => repo})
+    assert %{"truncated" => true} = dirty
+    assert dirty["diff"] =~ "+two"
+  end
+
   # Upstream #28632: git 2.53 adds a nested repository with no commits and then fails the
   # diff; an older one refuses to add it, and every other untracked file with it.
   test "a nested repository with no commits is left out of the diff", %{repo: repo} do

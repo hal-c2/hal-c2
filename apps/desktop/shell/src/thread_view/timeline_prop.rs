@@ -346,9 +346,12 @@ struct Model {
     live: bool,
     /// The last events frame it was sent.
     last_events: Option<Json>,
-    /// What the user opened, by run and by work group row.
-    folds_open: BTreeSet<String>,
-    groups_toggled: BTreeSet<String>,
+    /// The runs the user stopped here, whose fold and work groups start
+    /// open; every other one starts closed.
+    kept: BTreeSet<String>,
+    /// Whether the user, or find in thread, left a row open, by its id. A
+    /// run being stopped takes back what was chosen for its fold and groups.
+    chosen: BTreeMap<String, bool>,
     /// Phone timeline mode (Thinking live row, phone tool-call filtering).
     phone: bool,
     /// `pendingBackgroundTasks` task ids on this thread's row.
@@ -369,11 +372,23 @@ impl Default for Model {
             floor: None,
             live: false,
             last_events: None,
-            folds_open: BTreeSet::new(),
-            groups_toggled: BTreeSet::new(),
+            kept: BTreeSet::new(),
+            chosen: BTreeMap::new(),
             phone: false,
             background_work: BTreeSet::new(),
         }
+    }
+}
+
+impl Model {
+    /// Whether `row`, a fold or a work group of `run`, is open.
+    fn open(&self, row: &str, run: &str) -> bool {
+        let chosen = self.chosen.get(row).copied();
+        chosen.unwrap_or_else(|| self.kept.contains(run))
+    }
+
+    fn fold_open(&self, run: &str) -> bool {
+        self.open(&format!("fold:{run}"), run)
     }
 }
 
@@ -648,7 +663,7 @@ fn project(model: &Model) -> Vec<Row> {
             continue;
         }
         fold_before.insert(above, (&run.id, hidden.len() as i64));
-        if !model.folds_open.contains(&run.id) {
+        if !model.fold_open(&run.id) {
             folded.extend(hidden);
         }
     }
@@ -668,7 +683,7 @@ fn project(model: &Model) -> Vec<Row> {
                     "Worked".into()
                 },
                 hidden,
-                expanded: model.folds_open.contains(run_id),
+                expanded: model.fold_open(run_id),
                 ..Row::default()
             });
         }
@@ -748,7 +763,7 @@ fn project(model: &Model) -> Vec<Row> {
                 row.summary = summary.text;
                 row.summary_failed = summary.failed;
             }
-            row.expanded = model.groups_toggled.contains(&row.id);
+            row.expanded = model.open(&row.id, &item.run);
             let visible = usize::from(!row.summarized);
             row.hidden = (calls.len() - visible) as i64;
             let on_screen = if row.expanded {
@@ -773,7 +788,10 @@ fn project(model: &Model) -> Vec<Row> {
         };
         match kind {
             "marker" => row.title = notice_of(item),
-            "plan" => row.title = "Proposed plan".into(),
+            "plan" => {
+                row.title = "Proposed plan".into();
+                row.expanded = model.open(&item.id, "");
+            }
             "subagent" => {
                 row.title = "Subagent".into();
                 row.agent_model = thread.agents.get(&item.agent).cloned().unwrap_or_default();
@@ -1239,8 +1257,13 @@ enum Action {
     /// The user scrolls to the top: the runs before the window come as a
     /// page, in `parts` frames; `cut`: the connection drops after the first.
     LoadEarlier { parts: usize, cut: bool },
-    /// The user opens or closes a fold or a work group.
+    /// The user opens or closes a fold, a work group or a plan.
     Toggle(usize),
+    /// The user stops a run here: its fold and work groups start open from
+    /// then on. Stopped again, nothing changes.
+    KeepOpen(usize),
+    /// Find in thread goes to a match in an item, opening what hides it.
+    Reveal(usize),
     /// The app restarts: the thread parks into the cache, and a new model
     /// restores it from there.
     Restart,
@@ -1306,7 +1329,9 @@ fn action() -> impl Strategy<Value = Action> {
         1 => Just(Action::NewLog),
         1 => Just(Action::Duplicate),
         1 => parts().prop_map(|(parts, cut)| Action::LoadEarlier { parts, cut }),
-        1 => any::<usize>().prop_map(Action::Toggle),
+        2 => any::<usize>().prop_map(Action::Toggle),
+        1 => any::<usize>().prop_map(Action::KeepOpen),
+        1 => any::<usize>().prop_map(Action::Reveal),
         1 => Just(Action::Restart),
         1 => (any::<usize>(), any::<bool>()).prop_map(|(agent, opus)| Action::AgentModel { agent, opus }),
         1 => any::<usize>().prop_map(Action::BackgroundWork),
@@ -1815,27 +1840,53 @@ fn step(model: &mut Model, sut: &mut Sut, action: &Action) -> Result<bool, TestC
             sut.check(model)?;
         }
         Action::Toggle(at) => {
-            let ids: Vec<String> = project(model)
+            let rows: Vec<Row> = project(model)
                 .into_iter()
-                .filter(|r| r.kind == "fold" || r.kind == "work")
-                .map(|r| r.id)
+                .filter(|r| matches!(r.kind.as_str(), "fold" | "work" | "plan"))
                 .collect();
-            let Some(row) = pick(&ids, *at) else {
+            let Some(row) = pick(&rows, *at) else {
                 return Ok(false);
             };
-            match row.strip_prefix("fold:") {
-                Some(run) => toggle_in(&mut model.folds_open, run),
-                None => toggle_in(&mut model.groups_toggled, &row),
+            model.chosen.insert(row.id.clone(), !row.expanded);
+            sut.begin();
+            sut.tl.toggle(&row.id);
+            sut.check(model)?;
+        }
+        Action::KeepOpen(at) => {
+            let runs: Vec<String> = model.held.runs.keys().cloned().collect();
+            let Some(run) = pick(&runs, *at) else {
+                return Ok(false);
+            };
+            if model.kept.insert(run.clone()) {
+                let items = &model.held.items;
+                model.chosen.retain(|row, _| {
+                    let group = row.strip_prefix("work:").and_then(|id| items.get(id));
+                    *row != format!("fold:{run}") && group.is_none_or(|item| item.run != run)
+                });
             }
             sut.begin();
-            sut.tl.toggle(&row);
+            sut.tl.keep_open(&run);
             sut.check(model)?;
+        }
+        Action::Reveal(at) => {
+            let ids: Vec<String> = model.held.items.keys().cloned().collect();
+            let Some(id) = pick(&ids, *at) else {
+                return Ok(false);
+            };
+            let shown = reveal(model, &id);
+            sut.begin();
+            let row = sut.tl.reveal(&id);
+            sut.check(model)?;
+            // A subagent may be one of a group, which names no members here.
+            if model.held.items[&id].kind != "subagent" {
+                prop_assert_eq!(row, shown);
+            }
         }
         Action::Restart => {
             model.live = false;
             model.last_events = None;
-            model.folds_open.clear();
-            model.groups_toggled.clear();
+            model.kept.clear();
+            model.chosen.clear();
             if model.offset < 0 {
                 model.held = Thread::default();
             }
@@ -1867,6 +1918,35 @@ fn step(model: &mut Model, sut: &mut Sut, action: &Action) -> Result<bool, TestC
         }
     }
     Ok(true)
+}
+
+/// Opens the turn, group or plan that hides item `id`, and nothing else; the
+/// row that shows it then. A turn not folded yet is left open for when it
+/// settles.
+fn reveal(model: &mut Model, id: &str) -> Option<String> {
+    let item = model.held.items[id].clone();
+    // A closed group names only its latest call, so look with all open.
+    let row_of = |model: &Model| {
+        let mut open = model.clone();
+        for row in project(model).iter().filter(|r| r.kind == "work") {
+            open.chosen.insert(row.id.clone(), true);
+        }
+        let shows = |r: &Row| r.id == id || r.entries.iter().any(|entry| entry == id);
+        project(&open).into_iter().find(shows)
+    };
+    let fold = format!("fold:{}", item.run);
+    let folded = project(model).into_iter().find(|r| r.id == fold);
+    // A subagent never folds away; its group just names no members here.
+    let hidden = folded.is_some() && item.kind != "subagent" && row_of(model).is_none();
+    let unsettled = folded.is_none() && item.kind != "user_message";
+    if hidden || unsettled && !model.kept.contains(&item.run) {
+        model.chosen.insert(fold, true);
+    }
+    let row = row_of(model)?;
+    if row.kind == "work" || row.kind == "plan" {
+        model.chosen.insert(row.id.clone(), true);
+    }
+    Some(row.id)
 }
 
 fn toggle_in(set: &mut BTreeSet<String>, key: &str) {
