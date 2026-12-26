@@ -10,6 +10,7 @@
 #   versionExit  `muse --version`'s exit status (default 0)
 #   models    model/list's models (default one Meta model, fake/one)
 #   modelListExit  exit instead of answering model/list
+#   modelListHeld  model/list is answered once this is gone again
 #   refuseStart {message, data, code}: turn/start is refused with that JSON-RPC error
 #   refuseModels  model ids Muse will not run: session/start opens on fake/one instead,
 #             and session/setModel refuses them
@@ -26,7 +27,8 @@
 # "question", "options"}} (waits for the answer, then says it), {"usage": {...}}
 # (session/tokenUsage), {"contextAfter": {"usedTokens", "windowTokens"}} (session/contextUsage
 # once the turn has completed; with "late": true, as the next turn/start arrives), {"childShell": command} (a workflow child asks, offering
-# no way to approve unless "approvable", for "requirements" approvals), {"todos": [{"text",
+# no way to approve unless "approvable", for "requirements" approvals), {"search": query} (a
+# web_search tool call; with "open": true it is never reported finished), {"todos": [{"text",
 # "status"}]} (session/todoListChanged), {"subagent": {"objective", "role", "progress", "answer",
 # "summary", "status", "failure", "progressStatus"}} (a subagent item: started, updated with
 # "progress" as its fallbackText (in status "progressStatus", default inProgress), and completed
@@ -39,15 +41,15 @@
 # answers an error, with "interruptHangs" it is never answered, and with "interruptIgnored" it is
 # answered and the turn goes on. {"ownTurn": {"id", "steps": [...], "held"}} (a turn Muse starts
 # by itself once this one has completed, with no user text in the history, under an id of its own
-# without "id"; "held" keeps it until SIGUSR2, which starts the oldest one held, or else ends the
+# without "id"; "held" keeps it until SIGCONT, which starts the oldest one held, or else ends the
 # wait of the running turn, which goes on). Without a match the reply names the conversation so
 # far.
 #
 # Turns run one after another: a turn/start that comes while one runs is queued behind it, and
 # interrupted there it ends without having started.
-import json, os, queue, signal, sys, threading, uuid
+import json, os, queue, signal, sys, threading, time, uuid
 
-import fake_death  # dies mid-turn when a step asks it to
+import fake_death  # dies mid-turn when a step asks it to, on SIGUSR2
 
 DIR = os.environ["FAKE_DIR"]
 LOG = os.path.join(DIR, "log.jsonl")
@@ -129,7 +131,7 @@ def put(event):
 
 # From threads: the handlers run on the main thread, which may hold the locks they take.
 signal.signal(signal.SIGUSR1, lambda *_: threading.Thread(target=put, args=(("fail",),)).start())
-signal.signal(signal.SIGUSR2, lambda *_: threading.Thread(target=release).start())
+signal.signal(signal.SIGCONT, lambda *_: threading.Thread(target=release).start())
 # Approvals with requirements still to come: approvalId -> [request, how many].
 requirements = {}
 
@@ -269,6 +271,14 @@ def run_turn(sid, turn, text, steps):
                 break
             log({"tool": {"name": "edit", "approved": approved, "asked": not allow}})
             tool(sid, turn, "edit", {"file_path": step["edit"], "content": "edited"}, "edited", approved)
+        elif "search" in step:
+            it = item(turn, "toolCall", "inProgress", 1, tool="web_search",
+                      args=json.dumps({"query": step["search"]}))
+            emit_item(sid, "item/started", it)
+            if not step.get("open"):
+                emit_item(sid, "item/completed", dict(
+                    it, status="completed", revision=2,
+                    visibleOutput=json.dumps({"results": []})))
         elif "question" in step:
             q = step["question"]
             notify("userInput/requested", {
@@ -401,6 +411,8 @@ def handle(msg):
     elif method == "model/list" and config().get("modelListExit"):
         os._exit(1)
     elif method == "model/list":
+        while config().get("modelListHeld"):
+            time.sleep(0.02)
         models = config().get("models", [{"modelId": "fake/one", "providerId": "meta",
                                           "displayLabel": "Fake One", "isDefault": True}])
         reply({"models": models, "providerId": "meta", "source": "fake"})

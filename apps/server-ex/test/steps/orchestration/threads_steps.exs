@@ -440,6 +440,56 @@ defmodule HalC2.Steps.Orchestration.Threads do
     context
   end
 
+  step "the agent of {string} answers and its turn ends", %{args: [thread]} = context do
+    answer = %{"type" => "agentMessage", "id" => "msg-archived", "text" => "Done all the same."}
+
+    context
+    |> World.codex_notify(thread, "item/started", %{"item" => %{answer | "text" => ""}})
+    |> World.codex_notify(thread, "item/completed", %{"item" => answer})
+    |> World.complete_codex_turn(thread)
+  end
+
+  step "the answer of {string} is kept and its run is completed",
+       %{args: [thread]} = context do
+    running = context.running
+
+    World.await_thread(
+      context,
+      thread,
+      &match?(%{^running => %{"status" => "completed"}}, HalC2.StreamState.get(&1, "run"))
+    )
+
+    assert ["Done all the same."] =
+             for(
+               %{"type" => "assistant_message", "runId" => ^running} = item <-
+                 World.entities(context, thread, "turn-item"),
+               do: item["text"]
+             )
+
+    context
+  end
+
+  step "the provider session of the archived {string} stops with the reason {string}",
+       %{args: [thread, reason]} = context do
+    World.await_thread(
+      context,
+      thread,
+      &match?(
+        [%{"status" => "stopped", "stopReason" => ^reason}],
+        HalC2.StreamState.list(&1, "provider-session")
+      )
+    )
+
+    context
+  end
+
+  step "the message queued in {string} has not started", %{args: [thread]} = context do
+    [queued] = context.queued
+    run = Enum.find(World.entities(context, thread, "run"), &(&1["id"] == queued))
+    assert run["status"] == "queued"
+    context
+  end
+
   step "the queued message starts", context do
     assert {:ok, _} = context.reply
     World.await_latest_run(context, context.thread, "running")

@@ -36,6 +36,7 @@ defmodule HalC2.PullRequests.Checkout do
     Git,
     PullRequests,
     PullRequests.GitHub,
+    RepositoryKey,
     SourceControl,
     TextGeneration
   }
@@ -128,7 +129,7 @@ defmodule HalC2.PullRequests.Checkout do
     with %URI{scheme: scheme, host: name, path: path} when scheme in ["http", "https"] <-
            URI.parse(String.trim(reference)),
          true <- is_binary(name) and checkout != nil,
-         name = String.downcase(name),
+         name = RepositoryKey.host_name(name),
          server = PullRequests.web_server(reference),
          true <- elsewhere?(name, server, checkout, host.url),
          [_, repository, segment] <-
@@ -176,8 +177,11 @@ defmodule HalC2.PullRequests.Checkout do
     end
   end
 
-  defp clone_url(name, _server, repository, true), do: "git@#{name}:#{repository}.git"
-  defp clone_url(_name, server, repository, false), do: "https://#{server}/#{repository}.git"
+  defp clone_url(name, _server, repository, true),
+    do: "git@#{RepositoryKey.url_host(name)}:#{repository}.git"
+
+  defp clone_url(_name, server, repository, false),
+    do: "https://#{RepositoryKey.url_host(server)}/#{repository}.git"
 
   # Another host's repository gets a remote of its own, named after its owner.
   defp host_remote(cwd, %{remote: nil, hostname: _} = host) do
@@ -255,7 +259,10 @@ defmodule HalC2.PullRequests.Checkout do
 
   # The GitLab server the merge request is on: another host's its URL named, else the
   # checkout's primary remote's, so glab does not pick one from the other remotes.
-  defp gitlab_host(host), do: Map.get(host, :hostname) || Map.get(host, :host)
+  defp gitlab_host(host) do
+    host = Map.get(host, :hostname) || Map.get(host, :host)
+    host && RepositoryKey.url_host(host)
+  end
 
   # gh goes to an address's host without its port, so one with a port is given in parts.
   defp viewed(reference) do
@@ -626,16 +633,9 @@ defmodule HalC2.PullRequests.Checkout do
 
   # The pull request's ref from the checkout's remote when its head is not here yet
   # (best effort: `gh` fetches it again).
-  defp fetched_head(cwd, %{remote: remote}, pr) when is_binary(remote) do
+  defp fetched_head(cwd, %{remote: remote} = host, pr) when is_binary(remote) do
     with {:ok, _} <-
-           Git.ok(cwd, [
-             "fetch",
-             "--quiet",
-             "--no-tags",
-             "--",
-             remote,
-             "refs/pull/#{pr["number"]}/head"
-           ]),
+           Git.ok(cwd, ["fetch", "--quiet", "--no-tags", "--", remote, pr_ref(host, pr)]),
          {:ok, sha} <- Git.ok(cwd, ["rev-parse", "--verify", "FETCH_HEAD^{commit}"]) do
       String.trim(sha)
     else
@@ -645,21 +645,19 @@ defmodule HalC2.PullRequests.Checkout do
 
   defp fetched_head(_cwd, _host, _pr), do: nil
 
+  # `gh` and `glab` check out with a git of their own, which a project whose agent runs in
+  # the sandbox does not have run in it.
+  defp contained?(cwd), do: Git.Contained.place(cwd) != nil
+
   defp checkout(cwd, %{kind: "github", hostname: _} = host, pr),
     do: checkout_ref(cwd, host, pr, pr["headRefName"])
 
-  # `gh pr checkout` does not know a remote with a port. As it does, a fork's branch named
-  # like the one it is to be merged into is not put on that one.
+  # `gh pr checkout` does not know a remote with a port.
   defp checkout(cwd, %{kind: "github"} = host, pr) do
-    head = pr["headRefName"]
-
-    if ported?(host) do
-      fork? = pr["isCrossRepository"] and head == pr["baseRefName"]
-      branch = if fork? && pr["headOwner"], do: "#{pr["headOwner"]}/#{head}", else: head
-
-      with :ok <- not_diverged(cwd, host, pr, branch), do: checkout_ref(cwd, host, pr, branch)
+    if ported?(host) or contained?(cwd) do
+      checkout_own(cwd, host, pr)
     else
-      with :ok <- not_diverged(cwd, host, pr, head),
+      with :ok <- not_diverged(cwd, host, pr, pr["headRefName"]),
            {:ok, _} <-
              GitHub.gh(cwd, ["pr", "checkout", "#{pr["number"]}"], timeout: 120_000),
            do: {:ok, nil}
@@ -667,13 +665,17 @@ defmodule HalC2.PullRequests.Checkout do
   end
 
   defp checkout(cwd, %{kind: "gitlab"} = host, pr) do
-    with {:ok, _, _} <-
-           SourceControl.Cli.run("glab", ["mr", "checkout", "#{pr["number"]}"],
-             cd: cwd,
-             host: gitlab_host(host),
-             timeout: 120_000
-           ),
-         do: {:ok, nil}
+    if contained?(cwd) do
+      checkout_own(cwd, host, pr)
+    else
+      with {:ok, _, _} <-
+             SourceControl.Cli.run("glab", ["mr", "checkout", "#{pr["number"]}"],
+               cd: cwd,
+               host: gitlab_host(host),
+               timeout: 120_000
+             ),
+           do: {:ok, nil}
+    end
   end
 
   # Bitbucket publishes no pull request ref: the head branch comes from the repository
@@ -709,7 +711,17 @@ defmodule HalC2.PullRequests.Checkout do
          do: {:ok, branch}
   end
 
-  # A GitHub pull request's ref, onto `branch` when the checkout has none, else onto the
+  # What `gh pr checkout` does, with HAL-C2's own git: a fork's branch named like the one
+  # it is to be merged into is not put on that one.
+  defp checkout_own(cwd, host, pr) do
+    head = pr["headRefName"]
+    fork? = pr["isCrossRepository"] and head == pr["baseRefName"]
+    branch = if fork? && pr["headOwner"], do: "#{pr["headOwner"]}/#{head}", else: head
+
+    with :ok <- not_diverged(cwd, host, pr, branch), do: checkout_ref(cwd, host, pr, branch)
+  end
+
+  # A pull request's own ref (`pr_ref/2`), onto `branch` when the checkout has none, else onto the
   # one it has (`onto_head/2` then moves it forward).
   defp checkout_ref(cwd, host, pr, branch) do
     with {:ok, _} <-

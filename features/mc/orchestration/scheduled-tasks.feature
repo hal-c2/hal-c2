@@ -5,6 +5,7 @@
 #   https://github.com/pingdotgg/t3code/pull/28831
 #   https://github.com/pingdotgg/t3code/pull/23609
 #   https://github.com/hal-c2/hal-c2/issues/2722
+#   https://github.com/hal-c2/hal-c2/issues/2389 (a one-time task cut off by a restart)
 #   https://github.com/pingdotgg/t3code/pull/27098
 #   https://github.com/pingdotgg/t3code/pull/25647
 #   https://github.com/pingdotgg/t3code/pull/17458
@@ -314,6 +315,22 @@ Feature: Scheduled tasks
     And its run count includes the interrupted run
     And it is next due one interval after the restart
 
+  # hal-c2#2389: its only run was cut off, so running it again is the user's to ask for.
+  @mc
+  Scenario Outline: A one-time task cut short by a restart can be run again
+    Given task "a" runs once and was running when the MC stopped
+    When the MC starts and checks its schedule
+    Then task "a" does not run again straight away
+    And task "a" last failed with "The server stopped during this run."
+    Given task "a" is left switched <state>
+    When a client runs task "a" now
+    Then task "a" runs once more and shows that run's result
+
+    Examples:
+      | state |
+      | on    |
+      | off   |
+
   @mc
   Scenario: A task that cannot be read does not stop the others
     Given the stored record of task "a" is corrupt
@@ -417,7 +434,7 @@ Feature: Scheduled tasks
 
   # Dropped: contradicts the passing scenario above (apps/server-ex/lib/hal_c2/mcp/tools.ex
   # takes the first 60 characters). The Node server cut the first line at 80 characters and fell
-  # back to a fixed title; revive this and retire the one above if that is the title we want.
+  # back to a fixed title. We keep what works today (#241).
   @dropped @mc
   Scenario Outline: An agent's task title comes from the first line of its prompt
     When an agent schedules a task without a title and with a prompt that <prompt>
@@ -461,10 +478,22 @@ Feature: Scheduled tasks
     And "Nightly" is kept
 
   @mc
-  Scenario: Agents see and change only their project's tasks
+  Scenario: Agents see and change only their project's tasks and those they made
     Given a task belongs to another project
     When the agent of "caller" lists, updates, deletes or runs it
     Then it is not listed and every change is refused
+
+  @mc
+  Scenario: An agent schedules work in another project
+    When the agent of "caller" schedules a task in project "api" without saying where its runs go
+    Then each run starts a new thread in "api"
+    And the agent of "caller" lists, updates, runs and deletes that task
+
+  @mc
+  Scenario: A task in another project cannot post into the agent's thread
+    When the agent of "caller" schedules a task in project "api" bound to its own thread
+    Then it is refused saying to leave bindToCurrentThread out
+    And no task is saved
 
   @mc
   Scenario: A time that only differs in padding keeps the pending run
@@ -518,8 +547,10 @@ Feature: Scheduled tasks
     Then both calls are refused as invalid requests and the stored tasks are unchanged
 
   # Upstream #34811: a fresh-session schedule refused to fire while an older session of the thread
-  # still had background work running. Blocked on #3220: HAL-C2 has one conversation per thread.
-  @backlog @blocked @mc
+  # still had background work running.
+  # Dropped: a thread has one provider conversation, and a fresh-session run replaces it
+  # (HalC2.Orchestration.Handoff.fresh_session/6), so no older session is left beside it (#3220).
+  @dropped @mc
   Scenario: A fresh-session scheduled task still runs while an older session has background work
     Given a thread has a scheduled task with freshSession turned on
     And an older session of that thread still has a background command running
@@ -551,8 +582,7 @@ Feature: Scheduled tasks
     Then the cancelled queue wrapper does not mark the scheduled task as failed
   # Upstream #34950: the schedule_task tool schema told agents bindToCurrentThread always
   # defaults to true, even when scheduling into another project where omitted starts a new thread.
-  # Blocked on #3221: HAL-C2's schedule_task cannot schedule into another project.
-  @backlog @blocked @mc
+  @mc
   Scenario: The schedule_task tool description states the conditional bindToCurrentThread default
     When an agent inspects the schema of "schedule_task"
     Then the description of "bindToCurrentThread" explains that omitting it binds to the current thread only for the thread's own project and otherwise starts a new thread per run
@@ -593,8 +623,10 @@ Feature: Scheduled tasks
 
   # Upstream #36103: a fresh-session scheduled run reused the thread's conversation session record,
   # making later user messages resume the scheduled run's session instead of the user's thread.
-  # Blocked on #3220: HAL-C2 has one conversation per thread.
-  @backlog @blocked @mc
+  # Dropped: a thread has one provider conversation, and a fresh-session run replaces it
+  # (HalC2.Orchestration.Handoff.fresh_session/6), so the user's next message continues the fresh
+  # one (#3220).
+  @dropped @mc
   Scenario: A fresh-session scheduled run does not take over the thread conversation session
     Given a thread with an existing conversation session has a scheduled task configured to run in a fresh session
     When the scheduled task executes in a fresh session on that thread

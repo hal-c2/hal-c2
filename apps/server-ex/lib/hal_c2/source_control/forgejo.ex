@@ -13,6 +13,7 @@ defmodule HalC2.SourceControl.Forgejo do
   `"ssh_host"`; tea's own login list has the same shape.
   """
 
+  alias HalC2.RepositoryKey
   alias HalC2.SourceControl.{Cli, Http, Probe}
 
   @label "Forgejo / Gitea"
@@ -334,22 +335,23 @@ defmodule HalC2.SourceControl.Forgejo do
 
   @doc """
   A remote or server URL as `%{host, hostname, ssh, path}` (`path` without slashes at
-  either end or `.git`), or nil. SCP-style remotes are SSH.
+  either end or `.git`), or nil. SCP-style remotes are SSH. An IPv6 `host` has brackets
+  only beside a port, as a link's does; `hostname` never.
   """
   def parse_remote(value) when is_binary(value) do
     cond do
       String.match?(value, ~r/^(?:https?|ssh):\/\//i) ->
         case URI.new(value) do
           {:ok, %URI{host: host} = uri} when is_binary(host) and host != "" ->
-            hostname = String.downcase(host)
+            hostname = RepositoryKey.host_name(host)
 
-            port =
+            host =
               if uri.port && uri.port != URI.default_port(uri.scheme),
-                do: ":#{uri.port}",
-                else: ""
+                do: "#{RepositoryKey.url_host(hostname)}:#{uri.port}",
+                else: hostname
 
             %{
-              host: hostname <> port,
+              host: host,
               hostname: hostname,
               ssh: String.downcase(uri.scheme) == "ssh",
               path: (uri.path || "") |> String.trim("/") |> String.replace_suffix(".git", "")
@@ -359,9 +361,11 @@ defmodule HalC2.SourceControl.Forgejo do
             nil
         end
 
-      match = Regex.run(~r/^(?:[^@\/]+@)?([^:\/]+):([^\/].*)$/, value) ->
+      match =
+          Regex.run(~r/^(?:[^@\/]+@)?(\[(?:[0-9a-f.]*:){2,}[0-9a-f.]*\]):([^\/].*)$/i, value) ||
+            Regex.run(~r/^(?:[^@\/]+@)?([^:\/]+):([^\/].*)$/, value) ->
         [_, host, path] = match
-        host = String.downcase(host)
+        host = RepositoryKey.host_name(host)
         %{host: host, hostname: host, ssh: true, path: String.replace_suffix(path, ".git", "")}
 
       true ->
@@ -439,7 +443,7 @@ defmodule HalC2.SourceControl.Forgejo do
       if host && !(remote && remote.ssh) && !(remote && host in [remote.host, remote.hostname]),
         do: %{
           host: host,
-          hostname: host |> String.split(":") |> hd(),
+          hostname: RepositoryKey.host_name(host),
           ssh: false,
           path: (remote && remote.path) || ""
         },

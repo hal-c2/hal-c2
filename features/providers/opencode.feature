@@ -214,10 +214,9 @@ Feature: OpenCode
     Then the title has failed with "OpenCode did not finish generating in time."
 
   # Upstream #23591: a reconnect mid-reply replaced the text already streamed with what came after.
-  # The MC talks to OpenCode over ACP on stdio, which has no event stream to reconnect: its text
-  # chunks only extend the reply. This waits on whether the MC gains upstream's HTTP/SSE
-  # transport for OpenCode (#1299).
-  @backlog @priority-high @blocked
+  # Dropped: the MC drives OpenCode over ACP on stdio, each thread in a process of its own; the
+  # reply comes on that connection, with no event stream to reconnect (#1299).
+  @dropped @priority-high
   Scenario: An OpenCode reply keeps its streamed text across an event stream reconnect
     Given OpenCode has streamed one paragraph and part of a second
     When OpenCode's event stream drops and the MC reconnects
@@ -275,18 +274,19 @@ Feature: OpenCode
     When the user enables OpenCode
     Then OpenCode is shown as too old with the version to upgrade to
 
-  @backlog
+  # Dropped: the MC drives OpenCode over ACP on stdio, each thread in a process of its own, so its
+  # threads cannot run on a server elsewhere (#1299).
+  @dropped
   Scenario: OpenCode can use an external server
     Given the user runs an OpenCode server elsewhere
     When the user sets its URL and password on the OpenCode instance
     Then OpenCode threads run on that server
 
   # Upstream #25230: health checks and session requests left out the configured password.
-  # The MC already checks an external server with its password ("An OpenCode server that
-  # rejects the MC's password is not retried"), but threads only run on the MC's own OpenCode.
-  # This waits on "OpenCode can use an external server", which waits on the transport
-  # decision in #1299.
-  @backlog @priority-high @blocked
+  # Dropped: the MC drives OpenCode over ACP on stdio, each thread in a process of its own, so its
+  # threads cannot run on a server elsewhere. The MC does check one with its password ("An OpenCode
+  # server that rejects the MC's password is not retried") (#1299).
+  @dropped @priority-high
   Scenario: A password-protected OpenCode server is checked and used with its password
     Given the OpenCode instance points at a server that requires the password the user set
     When the user starts an OpenCode thread
@@ -344,7 +344,6 @@ Feature: OpenCode
       | the command not being found | OpenCode CLI (`opencode`) is not installed or not on PATH.                                                                   |
 
   # Upstream #17922: OpenCode starts are retried briefly when the shared database is locked.
-  @backlog
   Scenario: An OpenCode start that finds its database locked is tried again
     Given another OpenCode is holding the shared database
     When an OpenCode session starts and its database is locked
@@ -735,7 +734,9 @@ Feature: OpenCode
 
   # Upstream #30201: a server that accepted the event request but never answered it held the session
   # open for about five minutes, since the 45-second silence limit starts only after an answer.
-  @backlog
+  # Dropped: the MC drives OpenCode over ACP on stdio, each thread in a process of its own, and a
+  # session opens on that connection, with no event stream request to wait for (#1299).
+  @dropped
   Scenario: An OpenCode event stream that is never answered fails within 10 seconds
     Given OpenCode 2 takes the event stream request and never answers it
     When the MC opens an OpenCode session or reconnects its event stream
@@ -747,7 +748,6 @@ Feature: OpenCode
     When OpenCode reports the first prompt idle
     Then the second run is still working
 
-  @backlog
   Scenario: Stopping an OpenCode run stops its descendant processes
     Given an OpenCode run has descendant processes
     When the user stops the run
@@ -770,25 +770,33 @@ Feature: OpenCode
 
   # OpenCodeServerOwner.ts: one lazy local server per instance, shared by status checks,
   # model listing and text generation, stopped 30 seconds after its last user.
-  @backlog
+  # Dropped: the MC drives OpenCode over ACP on stdio, each thread in a process of its own; a status
+  # check or a title starts one of its own, so no server is shared or kept warm (#1299).
+  @dropped
   Scenario: Status checks and title writing share one local OpenCode server
     Given OpenCode runs locally
     When the MC refreshes OpenCode's status and a thread title is written at the same time
     Then both use the same OpenCode server process
 
-  @backlog @priority-low
+  # Dropped: the MC drives OpenCode over ACP on stdio, each thread in a process of its own; a status
+  # check or a title starts one of its own, so no server is shared or kept warm (#1299).
+  @dropped @priority-low
   Scenario: An OpenCode server nobody uses is stopped after 30 seconds
     Given the MC started a local OpenCode server for a status check
     When 30 seconds pass without anything using it
     Then the OpenCode server is stopped
 
-  @backlog @priority-low
+  # Dropped: the MC drives OpenCode over ACP on stdio, each thread in a process of its own; a status
+  # check or a title starts one of its own, so no server is shared or kept warm (#1299).
+  @dropped @priority-low
   Scenario: Using the OpenCode server again keeps it from being stopped
     Given a local OpenCode server is waiting to be stopped as idle
     When a thread title needs it before the 30 seconds pass
     Then the server is kept and used
 
-  @backlog @priority-low
+  # Dropped: the MC drives OpenCode over ACP on stdio, each thread in a process of its own; a status
+  # check or a title starts one of its own, so no server is shared or kept warm (#1299).
+  @dropped @priority-low
   Scenario: A local OpenCode server that exited is started again on next use
     Given the local OpenCode server exited on its own
     When the MC refreshes OpenCode's status
@@ -864,7 +872,6 @@ Feature: OpenCode
     Then several options can be picked
     And no typed answer is offered
 
-  @backlog
   Scenario Outline: Answering an OpenCode request is refused when it cannot be applied
     When a client <answers>
     Then the answer is refused with "<message>"
@@ -882,7 +889,9 @@ Feature: OpenCode
     Then sending the answer is abandoned
     And the user is told the answer did not go through
 
-  @backlog
+  # Dropped: the MC drives OpenCode over ACP on stdio, each thread in a process of its own, and the
+  # user answers on that connection, with no event stream to reconnect and repeat a request (#1299).
+  @dropped
   Scenario: A request answered once is not raised again
     Given the user answered an OpenCode approval
     When OpenCode repeats the same request after its event stream reconnects
@@ -931,7 +940,8 @@ Feature: OpenCode
     When OpenCode compacts its session by itself during a turn
     Then the work log shows "Context compacted" once for that turn
 
-  @backlog
+  # OpenCode 2 reports what a whole turn used. OpenCode 1 reports its last message only, so
+  # the MC calls that partial.
   Scenario Outline: OpenCode's token usage says how complete it is
     When an OpenCode turn finishes and <situation>
     Then the turn's token usage is reported as <completeness>
@@ -939,15 +949,19 @@ Feature: OpenCode
     Examples:
       | situation                                             | completeness |
       | every step reported its tokens                        | complete     |
-      | the event stream reconnected during the turn          | partial      |
       | OpenCode reported no tokens                           | unavailable  |
+
+    # The MC reads no event stream of OpenCode's.
+    @backlog
+    Examples:
+      | situation                                             | completeness |
+      | the event stream reconnected during the turn          | partial      |
 
   @backlog @priority-low
   Scenario: A step's tokens are counted once
     When OpenCode reports the tokens of one step several times
     Then the turn's token usage counts that step once
 
-  @backlog
   Scenario Outline: An OpenCode turn that cannot start says why
     When <attempt>
     Then it is refused with "<message>"
@@ -957,6 +971,10 @@ Feature: OpenCode
       | a turn is sent with no text and no usable attachment                 | OpenCode turns require text or at least one valid attachment                                  |
       | a turn asks for the model "sonnet"                                   | OpenCode model 'sonnet' must use provider/model format                                        |
       | a steer is sent with no text and no attachment                       | OpenCode steering requires text or an attachment                                              |
+
+    @backlog
+    Examples:
+      | attempt                                                              | message                                                                                       |
       | a turn is sent after the event stream ended                          | OpenCode event stream has ended; reconnect the provider session before starting another turn. |
 
   # Upstream #19319: OpenCode passes text files other than plain text to the model API, which refuses them.
@@ -985,7 +1003,9 @@ Feature: OpenCode
       | steers a running OpenCode turn |
 
   # Upstream #16145: external servers and missing or unsupported files keep the path only.
-  @backlog
+  # Dropped: the MC drives OpenCode over ACP on stdio, each thread in a process of its own, so its
+  # threads cannot run on a server elsewhere (#1299).
+  @dropped
   Scenario: An image sent to an external OpenCode server is named by its path only
     Given the OpenCode instance uses an external server
     When the user sends an OpenCode turn with an attached image
@@ -1024,7 +1044,9 @@ Feature: OpenCode
     Then a new OpenCode process gets the message once, in the same conversation
     And the message is answered and no run has failed
 
-  @backlog
+  # Dropped: the MC drives OpenCode over ACP on stdio, each thread in a process of its own, so two
+  # turns never share a server and a failure is always of its own thread (#1299).
+  @dropped
   Scenario: An OpenCode failure that names no session fails every running turn
     Given two OpenCode turns are running on one server
     When OpenCode reports an error without saying which session it belongs to
@@ -1054,7 +1076,8 @@ Feature: OpenCode
     When the user stops the turn and OpenCode reports it aborted
     Then the turn is shown as interrupted
 
-  @backlog
+  # Over ACP a stop is a notification: OpenCode 2.4.5 only logs that it was refused, so its
+  # third row needs OpenCode's own server.
   Scenario Outline: Stopping an OpenCode turn that OpenCode does not stop
     Given an OpenCode turn is running
     When the user stops the turn and <situation>
@@ -1064,6 +1087,10 @@ Feature: OpenCode
       | situation                                             | outcome                                                    |
       | OpenCode says the turn had already finished           | the stop succeeds                                          |
       | OpenCode does not answer the stop within 10 seconds   | the stop fails and the turn is not shown as interrupted    |
+
+    @backlog
+    Examples:
+      | situation                                             | outcome                                                    |
       | OpenCode refuses the stop while the turn still runs   | the stop fails and the turn is not shown as interrupted    |
 
   @backlog @priority-low
@@ -1121,7 +1148,11 @@ Feature: OpenCode
     And a turn under an unchanged name does not retitle the session
     And a title that cannot be written does not fail the turn
 
-  @backlog
+  # Dropped: the MC drives OpenCode over ACP on stdio, each thread in a process of its own, so there
+  # is no external one to leave them out of; a local agent gets them as "An ACP agent that takes
+  # servers over HTTP gets the server with its credential in a header" says
+  # (mc/orchestration/mcp-server.feature) (#1299).
+  @dropped
   Scenario Outline: The HAL-C2 tools are offered only to a local OpenCode
     Given OpenCode runs <where>
     When a thread starts on OpenCode
@@ -1132,7 +1163,9 @@ Feature: OpenCode
       | on the MC's own local server  | added to OpenCode under the name "hal-c2" |
       | on an external server         | not added                                 |
 
-  @backlog
+  # Dropped: the MC drives OpenCode over ACP on stdio, each thread in a process of its own, so its
+  # threads cannot run on a server elsewhere (#1299).
+  @dropped
   Scenario: Closing a thread on an external OpenCode server stops its sessions there
     Given a thread runs on an external OpenCode server
     When the thread's OpenCode session is closed
@@ -1257,7 +1290,8 @@ Feature: OpenCode
     When OpenCode's second to-do has no text
     Then it reads "Todo 2"
 
-  @backlog
+  # OpenCode sends such text over ACP only when a conversation is read back, marked with who it
+  # is for. The MC leaves out what carries the mark whenever it comes.
   Scenario: Text OpenCode marks as not for the user is never shown
     When OpenCode adds text to its conversation that it marks as generated for itself or to be ignored
     Then the thread does not show that text
@@ -1275,16 +1309,19 @@ Feature: OpenCode
     Then the subagent's turn fails with that error
     And the parent thread's OpenCode session is not marked as failed
 
-  @backlog
   Scenario Outline: OpenCode requests that cannot be carried out say why
     When <problem>
     Then the request fails with "<message>"
 
     Examples:
       | problem                                                 | message                                               |
+      | OpenCode answers creating a session with nothing at all | OpenCode session.create returned no response payload. |
+
+    @backlog
+    Examples:
+      | problem                                                 | message                                               |
       | a steer reaches OpenCode after the turn "t1" has ended  | OpenCode turn t1 is not active                        |
       | a turn starts on a session "s1" the MC no longer tracks | OpenCode session s1 is not registered                 |
-      | OpenCode answers creating a session with nothing at all | OpenCode session.create returned no response payload. |
 
   @backlog @priority-low
   Scenario: OpenCode's protocol log records the shape of events, never their content
@@ -1342,7 +1379,9 @@ Feature: OpenCode
     And its turns run that wrapper
 
   # Upstream #13651: OpenCode 2.x prints "server listening on <url>", not the 1.x line.
-  @backlog @mc @plugin-opencode @priority-low
+  # Dropped: the MC drives OpenCode over ACP on stdio, each thread in a process of its own, picks
+  # the port of an OpenCode 1 itself and waits for no listening line (#1299).
+  @dropped @mc @plugin-opencode @priority-low
   Scenario: OpenCode counts as started when it prints either listening line
     Given OpenCode prints "server listening on http://127.0.0.1:4096" when it starts
     When the MC starts an OpenCode server
@@ -1805,7 +1844,7 @@ Feature: OpenCode
 
   # Upstream #21461: a root OpenCode turn could finish while native child continuation events
   # were still queued, closing ingestion early and dropping the child continuation.
-  @backlog @mc
+  @mc
   Scenario: Queued OpenCode native child continuations finish draining before ingestion closes
     Given a root OpenCode turn completes while native child continuation work is still queued in the adapter
     When the MC processes the root turn completion

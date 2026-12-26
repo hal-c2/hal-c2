@@ -836,6 +836,35 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     Map.put(context, :run_count, current(context, name)["runCount"])
   end
 
+  step "task {string} runs once and was running when the MC stopped",
+       %{args: [name]} = context do
+    once = %{"type" => "once", "runAt" => iso(DateTime.add(now(context), @hour, :millisecond))}
+    context = in_flow(context, name, %{"schedule" => once})
+    Map.put(context, :run_count, current(context, name)["runCount"])
+  end
+
+  step "task {string} is left switched {word}", %{args: [name, state]} = context do
+    context = if state == "off", do: set_enabled(context, name, false), else: context
+    assert current(context, name)["enabled"] == (state == "on")
+    context
+  end
+
+  # The cut-off run's own message never reached the thread, so the one there is this run's.
+  step "task {string} runs once more and shows that run's result", %{args: [name]} = context do
+    assert {:ok, %{"task" => task}} = context.reply
+    assert %{"lastRunStatus" => "succeeded", "lastRunError" => nil, "nextRunAt" => nil} = task
+    assert task["lastRunAt"] == iso(context.now)
+    assert task["runCount"] == context.run_count + 2
+
+    tick()
+    assert :sys.get_state(ScheduledTasks).runs == %{}
+    assert current(context, name) == task
+
+    messages = World.entities(context, "t-#{name}", "message")
+    assert [_] = Enum.filter(messages, &(&1["scheduledTaskId"] == context.tasks[name]))
+    context
+  end
+
   # Stopped for three hours, so a next run aimed from the stop is long past.
   step "the MC starts and checks its schedule", context do
     later = DateTime.add(now(context), 3 * @hour, :millisecond)
@@ -871,8 +900,13 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     context
   end
 
+  # The task's flow arms a fresh record in place of the corrupt one, so its schedule is a
+  # day long: the check that finds another task due, an hour on, is not this one's.
   step "the stored record of task {string} is corrupt", %{args: [name]} = context do
-    context |> task(name) |> corrupt(name, %{}) |> restarted_scheduler()
+    context
+    |> task(name, %{"schedule" => every(24)})
+    |> corrupt(name, %{})
+    |> restarted_scheduler()
   end
 
   step "the stored record of task {string} is corrupt and shows it running when the MC stopped",
@@ -889,17 +923,16 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
   # The scheduler that read the corrupt record still answers, and tells nothing of it.
   step "task {string} is skipped without an error to the clients", %{args: [name]} = context do
     assert Process.whereis(ScheduledTasks) == context.scheduler
-    {reply, context} = World.call(context, "scheduledTasks.list")
-    assert {:ok, %{"tasks" => listed}} = reply
     # Its flow still holds the task, and arms a fresh record for it: what clients
     # see of it comes from that, never from the unreadable fields.
-    skipped = Enum.find(listed, &(&1["id"] == task_id(context, name)))
+    await_task(context, name, &(&1["runCount"] == 0 and is_binary(&1["nextRunAt"])))
+    {reply, context} = World.call(context, "scheduledTasks.list")
+    assert {:ok, %{"tasks" => listed}} = reply
 
-    assert skipped == nil or
-             (is_integer(skipped["runCount"]) and
-                (skipped["nextRunAt"] == nil or is_binary(skipped["nextRunAt"]))),
-           inspect(skipped)
+    assert %{"runCount" => 0, "lastRunAt" => nil, "nextRunAt" => next} =
+             Enum.find(listed, &(&1["id"] == task_id(context, name)))
 
+    assert is_binary(next)
     refute Enum.any?(stored(context, name), &(&1["lastRunStatus"] == "running"))
     context
   end
@@ -1583,6 +1616,103 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
     context
   end
 
+  step "the agent of {string} schedules a task in project {string} without saying where its runs go",
+       %{args: [thread, project]} = context do
+    context = schedule_elsewhere(context, thread, project, %{})
+    assert {:ok, %{"task" => %{"id" => id}}} = context.reply
+    put_in(context, [:tasks, "elsewhere"], id)
+  end
+
+  step "the agent of {string} schedules a task in project {string} bound to its own thread",
+       %{args: [thread, project]} = context do
+    schedule_elsewhere(context, thread, project, %{"bindToCurrentThread" => true})
+  end
+
+  step "each run starts a new thread in {string}", %{args: [project]} = context do
+    assert %{"threadId" => nil, "projectId" => in_project} = current(context, "elsewhere")
+    assert in_project == id(context, project)
+    {context, first} = launched_anew(context, "elsewhere")
+    {context, second} = launched_anew(context, "elsewhere")
+    assert first != second
+
+    for thread <- [first, second],
+        do: assert({"thread", %{"projectId" => ^in_project}} = HalC2.Shell.row(node(), thread))
+
+    context
+  end
+
+  step "the agent of {string} lists, updates, runs and deletes that task",
+       %{args: [thread]} = context do
+    id = task_id(context, "elsewhere")
+    before = task_threads(context, "elsewhere")
+
+    assert {:ok, %{"tasks" => listed}} = tool(context, thread, "list_scheduled_tasks", %{})
+    assert id in Enum.map(listed, & &1["id"])
+
+    assert {:ok, %{"prompt" => "Check CI again.", "boundThreadId" => nil}} =
+             tool(context, thread, "update_scheduled_task", %{
+               "scheduledTaskId" => id,
+               "prompt" => "Check CI again."
+             })
+
+    assert {:ok, %{"threadId" => started}} =
+             tool(context, thread, "run_scheduled_task_now", %{"taskId" => id})
+
+    refute started in before
+
+    assert {:ok, %{"deleted" => true}} =
+             tool(context, thread, "delete_scheduled_task", %{"scheduledTaskId" => id})
+
+    refute id in Enum.map(tasks(), & &1["id"])
+    context
+  end
+
+  step "it is refused saying to leave bindToCurrentThread out", context do
+    assert {:error, text} = context.reply
+    assert text =~ "cannot post into this thread. Leave bindToCurrentThread out"
+    context
+  end
+
+  step "no task is saved", context do
+    assert tasks() == []
+    context
+  end
+
+  defp schedule_elsewhere(context, thread, project, fields) do
+    context = context |> pin(now(context)) |> caller(thread, "demo")
+    context = World.create_project(context, project)
+
+    args = %{
+      "title" => "Elsewhere",
+      "prompt" => "Check CI.",
+      "schedule" => every(1),
+      "projectId" => id(context, project)
+    }
+
+    Map.put(context, :reply, tool(context, thread, "schedule_task", Map.merge(args, fields)))
+  end
+
+  step "an agent inspects the schema of {string}", %{args: [name]} = context do
+    context = caller(context, "caller", "demo")
+
+    {200, %{"result" => %{"tools" => tools}}} =
+      World.mcp(context, "caller", "tools/list", %{}, "codex")
+
+    Map.put(context, :tool_schema, Enum.find(tools, &(&1["name"] == name)))
+  end
+
+  step "the description of {string} explains that omitting it binds to the current thread only for the thread's own project and otherwise starts a new thread per run",
+       %{args: [field]} = context do
+    schema = get_in(context.tool_schema, ["inputSchema", "properties", field])
+    assert [%{"description" => text}] = Enum.filter(schema["anyOf"], & &1["description"])
+
+    assert text =~
+             "Omitted, it binds to this thread only when the task is in this thread's own project"
+
+    assert text =~ "in another project each run starts a new thread"
+    context
+  end
+
   # The agent works in "api" too, so only the scope it asks for keeps the task out.
   step "task {string} belongs to project {string}", %{args: [name, project]} = context do
     context = context |> World.create_project(project) |> caller("caller", project)
@@ -2127,8 +2257,8 @@ defmodule HalC2.Steps.Orchestration.ScheduledTasks do
 
   # A bound task that became due and whose run its flow has taken, the flow's
   # message held up in the thread.
-  defp in_flow(context, name) do
-    context = bound(context, name)
+  defp in_flow(context, name, fields \\ %{}) do
+    context = bound(context, name, fields)
     stream = HalC2.Streams.ensure(World.thread_id(context, "t-#{name}"))
     test = self()
 

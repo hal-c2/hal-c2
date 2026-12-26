@@ -554,14 +554,13 @@ defmodule HalC2.OpencodeChildrenPropTest do
       Orchestration.dispatch(
         Map.merge(
           %{
-            "type" => "runtime-request.respond",
             "commandId" => "cmd-#{System.unique_integer([:positive])}",
             "threadId" => @tid,
             "requestId" => id
           },
           if(how == :picked,
-            do: %{"answers" => %{"q0" => ["A"]}},
-            else: %{"dismissed" => true}
+            do: %{"type" => "runtime-request.respond", "answers" => %{"q0" => ["A"]}},
+            else: %{"type" => "thread.user-input.dismiss"}
           )
         )
       )

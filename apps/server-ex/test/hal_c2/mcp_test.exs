@@ -1065,41 +1065,242 @@ defmodule HalC2.McpTest do
     assert [%{"number" => 3}, %{"number" => 4}] = links.()
   end
 
-  test "the pull request tools act on another thread of the project the caller may change" do
+  test "the pull request tools act on the caller's own thread only" do
     {caller, tool} = caller("wait for it")
     {other, _} = caller("wait for it")
     url = "https://github.com/acme/app/pull/7"
-    on = &%{"url" => url, "threadId" => &1}
     numbers = &for(l <- HalC2.Projection.PullRequests.of(thread_row(&1)), do: l["number"])
 
-    assert {:ok, %{"alreadyLinked" => false}} = tool.("link_pull_request", on.(other))
-    assert {numbers.(caller), numbers.(other)} == {[], [7]}
+    for id <- [other, "thread-nowhere"],
+        {name, args} <- [
+          {"link_pull_request", %{"url" => url}},
+          {"link_pull_requests", %{"urls" => [url]}},
+          {"unlink_pull_request", %{"url" => url}},
+          {"unlink_pull_requests", %{"states" => ["merged"]}},
+          {"list_thread_pull_requests", %{}},
+          {"subscribe_pull_request", %{"url" => url}},
+          {"unsubscribe_pull_request", %{"url" => url}},
+          {"list_pull_request_subscriptions", %{}}
+        ] do
+      assert {:error, text} = tool.(name, Map.put(args, "threadId", id)), name
+      assert text =~ "capability_denied"
+      assert text =~ "the pull requests of its own thread only"
+    end
 
-    assert {:ok, %{"pullRequests" => [%{"number" => 7}]}} =
-             tool.("list_thread_pull_requests", %{"threadId" => other})
+    # The thread's own two metadata actions follow the same rule.
+    for action <- ~w(link_pull_request unlink_pull_request) do
+      pr = %{"repository" => "acme/app", "number" => 7, "url" => url}
+      args = %{"action" => action, "pullRequest" => pr}
 
-    assert {:ok, %{"subscriptions" => [%{"number" => 7}]}} =
-             tool.("list_pull_request_subscriptions", %{"threadId" => other})
+      assert {:error, text} =
+               tool.("hal_c2_thread_update", Map.put(args, "threadId", other))
 
-    assert {:ok, %{"events" => [], "wasSubscribed" => true}} =
-             tool.("unsubscribe_pull_request", on.(other))
+      assert text =~ "the pull requests of its own thread only"
+      assert {:ok, _} = tool.("hal_c2_thread_update", Map.put(args, "threadId", caller))
+    end
 
-    assert {:ok, %{"alreadyLinked" => true}} = tool.("subscribe_pull_request", on.(other))
-    assert {:ok, %{"wasLinked" => true}} = tool.("unlink_pull_request", on.(other))
+    # That is the reason given whatever else would refuse the call: another thread's
+    # broader modes, or a caller that is not running.
+    {_, narrow} = caller("wait for it", %{"runtimeMode" => "auto-accept-edits"})
+    idle = launch("hello")
+    await_statuses(idle, ["completed"])
+    await_row(idle)
 
-    assert {:ok, %{"linkedCount" => 1}} =
-             tool.("link_pull_requests", %{"urls" => [url], "threadId" => other})
+    for tool <- [narrow, tool(idle)], action <- ~w(link_pull_request unlink_pull_request) do
+      pr = %{"repository" => "acme/app", "number" => 7, "url" => url}
+      args = %{"action" => action, "pullRequest" => pr, "threadId" => other}
+      assert {:error, text} = tool.("hal_c2_thread_update", args)
+      assert text =~ "the pull requests of its own thread only"
+    end
 
-    assert {numbers.(caller), numbers.(other)} == {[], [7]}
+    assert {numbers.(caller), numbers.(other)} == {[], []}
     # Its own id is the same as none.
-    assert {:ok, %{"alreadyLinked" => false}} = tool.("link_pull_request", on.(caller))
+    assert {:ok, _} = tool.("link_pull_request", %{"url" => url, "threadId" => caller})
+    assert {numbers.(caller), numbers.(other)} == {[7], []}
+  end
+
+  describe "a thread of another project" do
+    setup %{dir: dir} do
+      root = Path.join(dir, "other-work")
+      File.mkdir_p!(root)
+
+      {:ok, _} =
+        HalC2.Projects.mutate(%{
+          "type" => "project.create",
+          "projectId" => "project-other",
+          "title" => "Other",
+          "workspaceRoot" => root
+        })
+
+      await_row("project-other")
+      %{elsewhere: %{"projectId" => "project-other"}}
+    end
+
+    test "is messaged, changed, waited for and stopped as one of its own", %{elsewhere: elsewhere} do
+      target = launch("wait for it", elsewhere)
+      await_statuses(target, ["running"])
+      await_row(target)
+      {_caller, tool} = caller("wait for it")
+      on = &tool.(&1, Map.put(&2, "threadId", target))
+
+      for name <- ~w(hal_c2_thread_configuration hal_c2_thread_transfers
+                     hal_c2_pending_request_list) do
+        assert {:ok, _} = on.(name, %{}), name
+      end
+
+      assert {:ok, %{"runId" => queued}} =
+               on.("hal_c2_thread_send", %{"message" => "say later", "mode" => "queue"})
+
+      await_statuses(target, ["running", "queued"])
+      assert {:ok, %{"items" => [_]}} = on.("hal_c2_queue_list", %{})
+      assert {:ok, _} = on.("hal_c2_queue_cancel", %{"queuedRunId" => queued})
+
+      assert {:ok, %{"title" => "Renamed"}} =
+               on.("hal_c2_thread_update", %{"action" => "rename", "title" => "Renamed"})
+
+      assert {:ok, _} = on.("hal_c2_thread_interrupt", %{})
+      await_statuses(target, ["interrupted", "cancelled"])
+      assert {:ok, %{"status" => _}} = on.("hal_c2_thread_wait", %{"timeoutMs" => 1_000})
+
+      # Moving one to another machine stays with its project's agents.
+      assert {:error, text} = on.("hal_c2_thread_move", %{"machine" => "laptop"})
+      assert text =~ "thread_not_found"
+    end
+
+    test "with broader modes, or for a caller that is not running, stays out of reach", %{
+      elsewhere: elsewhere
+    } do
+      target = launch("hello", elsewhere)
+      await_statuses(target, ["completed"])
+      await_row(target)
+      {_caller, narrow} = caller("wait for it", %{"runtimeMode" => "auto-accept-edits"})
+      idle = launch("hello")
+      await_statuses(idle, ["completed"])
+      await_row(idle)
+
+      for {name, args} <- [
+            {"hal_c2_thread_send", %{"message" => "hi"}},
+            {"hal_c2_thread_interrupt", %{}},
+            {"hal_c2_thread_update", %{"action" => "rename", "title" => "Nope"}},
+            {"hal_c2_queue_resume", %{}}
+          ] do
+        args = Map.put(args, "threadId", target)
+        assert {:error, text} = narrow.(name, args), name
+        assert text =~ "runtime_mode_escalation_denied"
+        assert {:error, text} = tool(idle).(name, args), name
+        assert text =~ "parent_not_active"
+      end
+
+      await_statuses(target, ["completed"])
+      assert thread_row(target)["title"] == "Caller"
+    end
+
+    test "that a plugin started, or a worker of one, is read but not changed", %{
+      elsewhere: elsewhere
+    } do
+      run = launch("hello", elsewhere)
+      worker = launch("hello", elsewhere)
+      mark = %{"id" => "code-review", "kind" => "review", "listed" => true}
+      child = %{"parentThreadId" => run, "relationshipToParent" => "subagent"}
+      ours = launch("hello")
+
+      for {id, fields} <- [
+            {run, %{"plugin" => mark}},
+            {worker, %{"lineage" => child}},
+            {ours, %{"plugin" => mark}}
+          ] do
+        await_statuses(id, ["completed"])
+        {:ok, _} = HalC2.Streams.commit(id, :thread, [{"thread", id, %{"s" => fields}}])
+        :ok = HalC2.Streams.flush_shell(id)
+      end
+
+      {_caller, tool} = caller("wait for it")
+
+      for id <- [run, worker] do
+        assert {:ok, _} = tool.("hal_c2_thread_read", %{"threadId" => id})
+
+        for {name, args} <- [
+              {"hal_c2_thread_send", %{"message" => "hi"}},
+              {"hal_c2_thread_interrupt", %{}},
+              {"hal_c2_thread_update", %{"action" => "rename", "title" => "Nope"}}
+            ] do
+          assert {:error, text} = tool.(name, Map.put(args, "threadId", id)), name
+          assert text =~ "capability_denied"
+          assert text =~ "is a plugin's work in another project"
+        end
+
+        await_statuses(id, ["completed"])
+      end
+
+      # In the caller's own project a plugin's thread is reached as before.
+      assert {:ok, _} = tool.("hal_c2_thread_send", %{"threadId" => ours, "message" => "hi"})
+    end
+
+    test "is out of reach of a sandboxed agent and of a guest given a project", %{
+      elsewhere: elsewhere
+    } do
+      start_supervised!(HalC2.Settings)
+      target = launch("hello", elsewhere)
+      await_statuses(target, ["completed"])
+      await_row(target)
+      {caller, sandboxed} = caller("wait for it")
+      mark = %{"id" => "notes", "kind" => "run", "sandboxed" => true}
+
+      {:ok, _} =
+        HalC2.Streams.commit(caller, :thread, [{"thread", caller, %{"s" => %{"plugin" => mark}}}])
+
+      :ok = HalC2.Streams.flush_shell(caller)
+      guest = &tool_as(HalC2.Mcp.outside(&1, "full-access").authorization, &2, &3)
+
+      for {name, args} <- [
+            {"hal_c2_thread_send", %{"message" => "hi"}},
+            {"hal_c2_thread_interrupt", %{}},
+            {"hal_c2_thread_wait", %{"timeoutMs" => 1}}
+          ],
+          {who, call} <- [sandboxed: sandboxed, guest: &guest.(@project, &1, &2)] do
+        assert {:error, text} = call.(name, Map.put(args, "threadId", target)), "#{who} #{name}"
+        assert text =~ "The thread was not found in the calling project."
+      end
+
+      for name <- ~w(hal_c2_thread_configuration hal_c2_queue_list) do
+        assert {:error, text} = sandboxed.(name, %{"threadId" => target}), name
+        assert text =~ "The thread was not found in the calling project."
+      end
+
+      # A guest without one reaches every project, as before.
+      assert {:ok, _} = guest.(nil, "hal_c2_thread_wait", %{"threadId" => target})
+      await_statuses(target, ["completed"])
+    end
+
+    test "that is deleted, unknown or half named is answered as a read of it is", %{
+      elsewhere: elsewhere
+    } do
+      gone = launch("hello", elsewhere)
+      await_statuses(gone, ["completed"])
+      await_row(gone)
+      {:ok, _} = Orchestration.dispatch(%{"type" => "thread.delete", "threadId" => gone})
+      :ok = HalC2.Streams.flush_shell(gone)
+      {_caller, tool} = caller("wait for it")
+
+      for id <- [gone, "thread-nowhere"] do
+        assert {:error, read} = tool.("hal_c2_thread_read", %{"threadId" => id})
+        assert read =~ "thread_not_found"
+
+        for {name, args} <- [
+              {"hal_c2_thread_send", %{"message" => "hi"}},
+              {"hal_c2_thread_interrupt", %{}},
+              {"hal_c2_thread_configuration", %{}},
+              {"hal_c2_queue_list", %{}}
+            ],
+            do: assert({:error, ^read} = tool.(name, Map.put(args, "threadId", id)), name)
+      end
+    end
   end
 
   test "a bare thread id is answered with the one thread of the caller's reach it matches", %{
     dir: dir
   } do
     {_caller, tool} = caller("wait for it")
-    url = "https://github.com/acme/app/pull/7"
 
     {:ok, %{"id" => elsewhere}} =
       tool.("hal_c2_project_create", %{
@@ -1129,20 +1330,21 @@ defmodule HalC2.McpTest do
       await_row(id)
     end
 
-    link = fn id ->
-      {:error, text} = tool.("link_pull_request", %{"url" => url, "threadId" => id})
+    for {name, args} <- [
+          {"hal_c2_thread_send", %{"message" => "hi"}},
+          {"hal_c2_thread_read", %{}}
+        ],
+        {id, hint} <- [
+          {"ours", "Did you mean `mcp:ours`?"},
+          # The caller reaches the threads of every project, so the hint names those too.
+          {"theirs", "Did you mean `mcp:theirs`?"},
+          # Neither of two that match is named.
+          {"thread:delegated-task:a:b", nil}
+        ] do
+      assert {:error, text} = tool.(name, Map.put(args, "threadId", id))
       assert text =~ "thread_not_found"
-      text
+      if hint, do: assert(text =~ hint), else: refute(text =~ "Did you mean")
     end
-
-    assert link.("ours") =~ "Did you mean `mcp:ours`?"
-    # A thread of another project is not named, and neither is one of two that match.
-    refute link.("theirs") =~ "Did you mean"
-    refute link.("thread:delegated-task:a:b") =~ "Did you mean"
-
-    # Reading reaches every project's threads, so there the hint names it.
-    assert {:error, text} = tool.("hal_c2_thread_read", %{"threadId" => "theirs"})
-    assert text =~ "Did you mean `mcp:theirs`?"
   end
 
   test "an agent subscribes to some of a pull request's news, on GitHub or Forgejo" do
@@ -1205,6 +1407,45 @@ defmodule HalC2.McpTest do
 
       assert text =~ "host must be a string"
     end
+  end
+
+  test "an agent asks to be woken when checks pass, sees that it did, and can take it back" do
+    {caller, tool} = caller("wait for it")
+    url = "https://codeberg.org/acme/shop/pulls/3"
+    subscribe = &tool.("subscribe_pull_request", Map.put(&1, "url", url))
+
+    listed = fn ->
+      {:ok, %{"subscriptions" => [row]}} = tool.("list_pull_request_subscriptions", %{})
+      row["passingChecks"]
+    end
+
+    saved = fn ->
+      [link] =
+        HalC2.Projection.PullRequests.of(StreamState.get(current(caller), "thread")[caller])
+
+      link["notifyPassing"]
+    end
+
+    assert {:ok, %{"passingChecks" => false}} = subscribe.(%{})
+    assert {listed.(), saved.()} == {false, nil}
+
+    assert {:ok, %{"passingChecks" => true}} = subscribe.(%{"passingChecks" => true})
+    assert {listed.(), saved.()} == {true, true}
+
+    # Dropping another kind keeps it; dropping the checks takes it along.
+    {:ok, _} = tool.("unsubscribe_pull_request", %{"url" => url, "events" => ["reviews"]})
+    assert listed.()
+    {:ok, _} = tool.("unsubscribe_pull_request", %{"url" => url, "events" => ["checks"]})
+    assert {listed.(), saved.()} == {false, nil}
+
+    {:ok, _} = subscribe.(%{"events" => ["checks"], "passingChecks" => true})
+    assert listed.()
+    assert {:ok, %{"passingChecks" => false}} = subscribe.(%{"passingChecks" => nil})
+    refute listed.()
+
+    assert {:error, text} = subscribe.(%{"events" => ["reviews"], "passingChecks" => true})
+    assert text =~ "passingChecks needs"
+    refute listed.()
   end
 
   # Nothing would ever wake the thread (upstream #33389).
@@ -1407,6 +1648,31 @@ defmodule HalC2.McpTest do
 
     assert [%{"id" => ^task_id, "childThreadId" => ^child_id}] =
              StreamState.list(current(caller), "subagent")
+  end
+
+  # Codex 0.180 names the calling thread's parent in a subagent's calls alone; a HAL-C2
+  # worker is started with the same `thread_source`, and may delegate (#531).
+  test "a Codex subagent may not delegate, while a worker on Codex may" do
+    {caller, _tool} = caller("wait for it")
+    %{authorization: auth} = HalC2.Mcp.server(caller, "codex")
+
+    delegate = fn metadata ->
+      tool_as(auth, "delegate_task", %{"task" => "hello"}, %{"x-codex-turn-metadata" => metadata})
+    end
+
+    subagent = %{"thread_source" => "subagent", "parent_thread_id" => "native-root"}
+    assert {:error, text} = delegate.(subagent)
+    assert %{"code" => "capability_denied"} = JSON.decode!(text)
+    assert StreamState.list(current(caller), "subagent") == []
+
+    assert {:ok, _} = delegate.(%{"thread_source" => "subagent"})
+    assert {:ok, _} = delegate.(%{"parent_thread_id" => nil})
+    assert {:ok, _} = delegate.("not a map")
+    assert length(StreamState.list(current(caller), "subagent")) == 3
+
+    # Its other tools stay its own.
+    assert {:ok, _} =
+             tool_as(auth, "hal_c2_thread_list", %{}, %{"x-codex-turn-metadata" => subagent})
   end
 
   @doc false
@@ -1852,7 +2118,7 @@ defmodule HalC2.McpTest do
       fake = Path.expand("../support/fake_acp.py", __DIR__)
       Application.put_env(:hal_c2, :acp_commands, %{"opencode" => ["python3", "-u", fake]})
       on_exit(fn -> Application.delete_env(:hal_c2, :acp_commands) end)
-      on_opencode = %{"modelSelection" => %{"instanceId" => "opencode", "model" => "m"}}
+      on_opencode = %{"modelSelection" => %{"instanceId" => "opencode", "model" => "fake/m"}}
 
       for {verdict, outcome, said} <- [
             {"no such repository", "failed", "has failed: "},
@@ -1934,6 +2200,160 @@ defmodule HalC2.McpTest do
     end
   end
 
+  describe "an agent's scheduled task in another project" do
+    setup %{dir: dir} do
+      Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _, _ -> {:ok, %{}} end)
+      on_exit(fn -> Application.delete_env(:hal_c2, :scheduled_tasks_fire) end)
+      start_supervised!(HalC2.ScheduledTasks)
+      start_supervised!(HalC2.Flows.Supervisor)
+      root = Path.join(dir, "other-work")
+      File.mkdir_p!(root)
+
+      {:ok, _} =
+        HalC2.Projects.mutate(%{
+          "type" => "project.create",
+          "projectId" => "project-other",
+          "title" => "Other",
+          "workspaceRoot" => root
+        })
+
+      await_row("project-other")
+
+      %{
+        args: %{
+          "prompt" => "go",
+          "schedule" => %{"type" => "interval", "everyMs" => 3_600_000},
+          "projectId" => "project-other"
+        }
+      }
+    end
+
+    test "starts a thread each run, and is its maker's to manage", %{args: args} do
+      {maker, tool} = caller("wait for it")
+      {_other, stranger} = caller("wait for it")
+      assert {:ok, %{"task" => %{"id" => id} = task}} = tool.("schedule_task", args)
+
+      assert %{"projectId" => "project-other", "threadId" => nil, "createdByThreadId" => ^maker} =
+               task
+
+      assert task["runtimeMode"] == "full-access"
+
+      ids = fn tool ->
+        with {:ok, %{"tasks" => t}} <- tool.("list_scheduled_tasks", %{}), do: t
+      end
+
+      assert [%{"id" => ^id}] = ids.(tool)
+      assert [] = ids.(stranger)
+
+      update = &%{"scheduledTaskId" => id, "title" => &1}
+      assert {:ok, %{"title" => "Mine"}} = tool.("update_scheduled_task", update.("Mine"))
+      # A user's save says nothing of who made it.
+      {:ok, _} =
+        HalC2.ScheduledTasks.upsert(%{"id" => id, "unbindThread" => false, "title" => "U"})
+
+      assert [%{"title" => "U", "createdByThreadId" => ^maker}] = ids.(tool)
+
+      assert {:error, text} =
+               tool.("update_scheduled_task", Map.put(update.("No"), "bindToCurrentThread", true))
+
+      assert text =~ "cannot post into this thread"
+
+      for {name, args} <- [
+            {"update_scheduled_task", update.("Theirs")},
+            {"delete_scheduled_task", %{"scheduledTaskId" => id}},
+            {"run_scheduled_task_now", %{"taskId" => id}}
+          ] do
+        assert {:error, text} = stranger.(name, args), name
+        assert text =~ "was not found in the calling project"
+      end
+
+      # A task the user gave broader modes is not a way past the caller's own.
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "thread.runtime-mode.set",
+          "commandId" => "cmd-narrow",
+          "threadId" => maker,
+          "runtimeMode" => "auto"
+        })
+
+      :ok = HalC2.Streams.flush_shell(maker)
+      assert {:error, text} = tool.("update_scheduled_task", update.("Broader"))
+      assert text =~ "runtime_mode_escalation_denied"
+      assert {:error, text} = tool.("run_scheduled_task_now", %{"taskId" => id})
+      assert text =~ "Scheduled task"
+
+      assert {:ok, %{"deleted" => true}} =
+               tool.("delete_scheduled_task", %{"scheduledTaskId" => id})
+
+      assert [] = ids.(tool)
+    end
+
+    test "is left by a deleted project as a task made in the app is", %{args: args} do
+      Application.delete_env(:hal_c2, :scheduled_tasks_fire)
+      {_caller, tool} = caller("wait for it")
+      {:ok, %{"task" => %{"id" => agents}}} = tool.("schedule_task", args)
+
+      {:ok, %{"task" => %{"id" => apps}}} =
+        args
+        |> Map.merge(%{"title" => "App", "enabled" => true, "runtimeMode" => "full-access"})
+        |> Map.merge(%{
+          "interactionMode" => "default",
+          "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"}
+        })
+        |> HalC2.ScheduledTasks.upsert()
+
+      {:ok, _} =
+        HalC2.Projects.mutate(%{"type" => "project.delete", "projectId" => "project-other"})
+
+      :ok = HalC2.Streams.flush_shell("project-other")
+
+      [left, right] =
+        for id <- [agents, apps] do
+          HalC2.ScheduledTasks.run_now(%{"id" => id})
+          {:ok, %{"tasks" => tasks}} = HalC2.ScheduledTasks.list()
+
+          tasks
+          |> Enum.find(&(&1["id"] == id))
+          |> Map.take(~w(enabled lastRunStatus lastRunError))
+        end
+
+      assert left == right
+
+      # Its maker still finds it and takes it back.
+      assert {:ok, %{"tasks" => [%{"id" => ^agents}]}} = tool.("list_scheduled_tasks", %{})
+
+      assert {:ok, %{"deleted" => true}} =
+               tool.("delete_scheduled_task", %{"scheduledTaskId" => agents})
+    end
+
+    test "is refused when bound to the caller, in no project, or for a kept agent", %{args: args} do
+      {caller, tool} = caller("wait for it")
+
+      for {passed, said} <- [
+            {%{"bindToCurrentThread" => true}, "cannot post into this thread"},
+            {%{"freshSession" => true}, "freshSession needs a task bound to this thread"},
+            {%{"projectId" => "project-nowhere"}, "The project was not found."}
+          ] do
+        assert {:error, text} = tool.("schedule_task", Map.merge(args, passed))
+        assert text =~ said
+      end
+
+      mark = %{"id" => "notes", "kind" => "run", "sandboxed" => true}
+
+      {:ok, _} =
+        HalC2.Streams.commit(caller, :thread, [{"thread", caller, %{"s" => %{"plugin" => mark}}}])
+
+      :ok = HalC2.Streams.flush_shell(caller)
+      assert {:error, text} = tool.("schedule_task", args)
+      assert text =~ "in its own project only"
+      assert {:ok, %{"tasks" => []}} = HalC2.ScheduledTasks.list()
+
+      # Its own project named is the same as none.
+      assert {:ok, %{"task" => %{"threadId" => ^caller}}} =
+               tool.("schedule_task", %{args | "projectId" => @project})
+    end
+  end
+
   # Runs `fun` in a traced process: its result, and what it saved a scheduled task with.
   defp traced_upsert(fun) do
     task =
@@ -1962,22 +2382,23 @@ defmodule HalC2.McpTest do
 
   defp tool(thread_id, instance \\ "codex") do
     %{authorization: auth} = HalC2.Mcp.server(thread_id, instance)
+    &tool_as(auth, &1, &2)
+  end
 
-    fn name, arguments ->
-      request = %{
-        "jsonrpc" => "2.0",
-        "id" => 1,
-        "method" => "tools/call",
-        "params" => %{"name" => name, "arguments" => arguments}
-      }
+  defp tool_as(auth, name, arguments, meta \\ %{}) do
+    request = %{
+      "jsonrpc" => "2.0",
+      "id" => 1,
+      "method" => "tools/call",
+      "params" => %{"name" => name, "arguments" => arguments, "_meta" => meta}
+    }
 
-      case HalC2.Mcp.handle(auth, JSON.encode!(request)) do
-        {200, %{"result" => %{"isError" => true, "content" => [%{"text" => text}]}}} ->
-          {:error, text}
+    case HalC2.Mcp.handle(auth, JSON.encode!(request)) do
+      {200, %{"result" => %{"isError" => true, "content" => [%{"text" => text}]}}} ->
+        {:error, text}
 
-        {200, %{"result" => %{"structuredContent" => result}}} ->
-          {:ok, result}
-      end
+      {200, %{"result" => %{"structuredContent" => result}}} ->
+        {:ok, result}
     end
   end
 

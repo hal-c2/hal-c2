@@ -1293,6 +1293,57 @@ defmodule HalC2.ScheduledTasksFlowsTest do
              await_task("t1", &(&1["lastRunStatus"] == "succeeded"))
   end
 
+  # hal-c2#2389: the MC was killed, so the record was saved still running.
+  test "a one-time task whose only run died with the MC stays failed until it is run by hand",
+       %{dir: dir} do
+    start_mc(dir)
+    test = self()
+
+    Application.put_env(:hal_c2, :scheduled_tasks_fire, fn _record, key ->
+      send(test, {:fired, key})
+      {:ok, %{}}
+    end)
+
+    {:ok, _} =
+      ScheduledTasks.upsert(%{
+        "id" => "t1",
+        "title" => "Release notes",
+        "prompt" => "go",
+        "enabled" => true,
+        "schedule" => %{"type" => "once", "runAt" => "2026-06-01T00:02:00Z"},
+        "projectId" => "p1"
+      })
+
+    [_timer] = await_flow_tasks("t1", 1)
+    :ok = await_boot()
+    :ok = stop_supervised(Flows.Supervisor)
+    :ok = stop_supervised(ScheduledTasks)
+
+    path = Path.join(dir, "scheduled-tasks.json")
+    [record] = path |> File.read!() |> JSON.decode!()
+    File.write!(path, JSON.encode!([Map.put(record, "lastRunStatus", "running")]))
+
+    Application.put_env(:hal_c2, :scheduled_tasks_clock, fn -> ~U[2026-06-01 03:00:00.000Z] end)
+    start_supervised!(ScheduledTasks)
+    {:ok, _} = ScheduledTasks.subscribe(self())
+    start_supervised!(Flows.Supervisor)
+    :ok = await_boot()
+    send(ScheduledTasks, :tick)
+
+    assert %{"lastRunError" => "The server stopped during this run.", "nextRunAt" => nil} =
+             await_task("t1", &(&1["lastRunStatus"] == "failed"))
+
+    refute_received {:fired, _}
+
+    assert {:ok, %{"task" => task}} = ScheduledTasks.run_now(%{"id" => "t1"})
+    assert %{"lastRunStatus" => "succeeded", "lastRunError" => nil, "runCount" => 2} = task
+    assert_received {:fired, _}
+
+    send(ScheduledTasks, :tick)
+    assert :sys.get_state(ScheduledTasks).runs == %{}
+    refute_received {:fired, _}
+  end
+
   # Elixir reads `2099-06-01 09:00:00Z`; the clients' contract does not, and one such
   # task stopped the whole list from decoding on them.
   test "a flow edit's run time is kept in the form a task save keeps", %{dir: dir} do

@@ -147,7 +147,11 @@ defmodule HalC2.SourceControl.RemoteHost do
   end
 
   defp info(%{kind: kind, host: host} = remote),
-    do: %{"kind" => kind, "name" => name(remote), "baseUrl" => "#{scheme(remote)}://#{host}"}
+    do: %{
+      "kind" => kind,
+      "name" => name(remote),
+      "baseUrl" => "#{scheme(remote)}://#{HalC2.RepositoryKey.url_host(host)}"
+    }
 
   defp scheme(%{url: url}), do: if(url =~ ~r/^http:/i, do: "http", else: "https")
 

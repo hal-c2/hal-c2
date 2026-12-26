@@ -216,6 +216,37 @@ defmodule HalC2.Steps.Files.FileExplorer do
     context
   end
 
+  # The submodule as git leaves one: a commit in the index and a repository of its own.
+  step "{string} has the submodule {string}, which ignores its {string} folder",
+       %{args: [project, submodule, ignored]} = context do
+    root = World.project(context, project).root
+    # A name that no git settings of the machine ignore.
+    write(root, ".gitignore", "shop-only/\n")
+    repository(root, submodule, "#{ignored}/\n")
+    write(root, "#{submodule}/#{ignored}/left-pad/index.js")
+    # Ignored by the project around it, which has no say in a submodule.
+    write(root, "#{submodule}/shop-only/kept.txt")
+    World.git!(root, ["add", ".gitignore", submodule])
+    assert World.git!(root, ["ls-files", "--stage", submodule]) =~ ~r/^160000 /
+    context
+  end
+
+  step "a plain clone inside {string} is still judged by the ignore rules of {string}",
+       %{args: [project, project]} = context do
+    assert ignored(context) == ["vendor/ui/node_modules"]
+    assert "vendor/ui/shop-only" in context.listing
+
+    root = World.project(context, project).root
+    repository(root, "tools/kit", "kit-only/\n")
+    write(root, "tools/kit/lib/kit.js")
+    write(root, "tools/kit/shop-only/scratch.txt")
+
+    context = list(context, project, %{"directoryPath" => "tools/kit"})
+    assert "tools/kit/lib" in context.listing
+    assert ignored(context) == ["tools/kit/shop-only"]
+    context
+  end
+
   step "its entries are returned with none marked as ignored", context do
     assert {:ok, %{"entries" => entries}} = context.reply
     assert entries != []
@@ -232,6 +263,24 @@ defmodule HalC2.Steps.Files.FileExplorer do
     end
 
     context
+  end
+
+  defp ignored(context) do
+    {:ok, %{"entries" => entries}} = context.reply
+    for %{"ignored" => true, "path" => path} <- entries, do: path
+  end
+
+  # A repository with one commit at `path` under `root`, ignoring `rules`.
+  defp repository(root, path, rules) do
+    write(root, "#{path}/.gitignore", rules)
+    inside = Path.join(root, path)
+    World.git!(inside, ~w(init -q -b main))
+    World.git!(inside, ~w(add .gitignore))
+
+    World.git!(
+      inside,
+      ~w(-c user.name=Test -c user.email=test@example.com -c commit.gpgsign=false commit -qm init)
+    )
   end
 
   defp elsewhere(root) do

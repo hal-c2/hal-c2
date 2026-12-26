@@ -134,11 +134,16 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context |> delegate(caller, %{"task" => line <> "\nwait for it"}) |> Map.put(:line, line)
   end
 
-  step "the agent in {string} delegates with its prompt under another name",
-       %{args: [caller]} = context do
-    input = %{"prompt" => "Write the migration", "title" => "Migration"}
-    Map.put(context, :mcp_result, World.mcp_tool(context, caller, "delegate_task", input))
+  step "the agent in {string} delegates with a title and no task", %{args: [caller]} = context do
+    delegate_untasked(context, caller, %{"title" => "Migration"})
   end
+
+  step "the agent in {string} delegates with a blank task", %{args: [caller]} = context do
+    delegate_untasked(context, caller, %{"title" => "Migration", "task" => " \n"})
+  end
+
+  defp delegate_untasked(context, caller, input),
+    do: Map.put(context, :mcp_result, World.mcp_tool(context, caller, "delegate_task", input))
 
   # --- a Claude subagent's calls ------------------------------------------------------
 
@@ -2203,6 +2208,47 @@ defmodule HalC2.Steps.Orchestration.Delegation do
   step "the agent in {string} delegates a task to Muse Code without naming an access mode",
        %{args: [caller]} = context do
     context |> with_muse() |> delegate(caller, %{"target" => %{"providerInstanceId" => "muse"}})
+  end
+
+  step "the MC's list of Muse models was read before {string} was added",
+       %{args: [model]} = context do
+    context = with_muse(context)
+    listed = %{"modelId" => "fake/one", "providerId" => "meta", "displayLabel" => "Fake One"}
+    added = %{"modelId" => model, "providerId" => "meta", "displayLabel" => model}
+    HalC2.Test.FakeAcp.configure(context, "muse", &Map.put(&1, "models", [listed, added]))
+    refute model in muse_models()
+    Map.put(context, :muse_reads, muse_reads(context))
+  end
+
+  step "the agent delegates a task to {string}", %{args: [model]} = context do
+    target = %{"providerInstanceId" => "muse", "model" => model}
+    delegate(context, "parent", %{"target" => target})
+  end
+
+  step "the MC reads Muse's models again", context do
+    assert muse_reads(context) == context.muse_reads + 1
+    assert length(muse_models()) == 2
+    context
+  end
+
+  step "the task starts on {string}", %{args: [model]} = context do
+    assert {:ok, %{"taskId" => _}} = context.mcp_result
+
+    assert %{"instanceId" => "muse", "model" => ^model} =
+             World.thread(context, "subagent")["modelSelection"]
+
+    assert [%{"params" => %{"modelId" => ^model}}] =
+             HalC2.Test.FakeAcp.received(context, "session/start", "muse")
+
+    context
+  end
+
+  defp muse_reads(context),
+    do: length(HalC2.Test.FakeAcp.received(context, "model/list", "muse"))
+
+  defp muse_models do
+    muse = Enum.find(HalC2.Environment.providers(), &(&1["instanceId"] == "muse"))
+    Enum.map(muse["models"], & &1["slug"])
   end
 
   step "the tool fails and lists the access modes Muse Code offers", context do
@@ -4689,26 +4735,31 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     {:ok, _} =
       HalC2.Streams.commit(child, :thread, [{"run", wake["id"], %{"s" => %{"queueHeld" => true}}}])
 
-    test = self()
-    World.put_app_env(:delegation_hook, {__MODULE__, :lose_report, [test, child]})
+    losing_report(child, fn ->
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(%{
+          "type" => "run.interrupt",
+          "threadId" => child,
+          "holdQueue" => false
+        })
+    end)
 
-    {:ok, _} =
-      HalC2.Orchestration.dispatch(%{
-        "type" => "run.interrupt",
-        "threadId" => child,
-        "holdQueue" => false
-      })
+    World.await_runs(context, "subagent", ["interrupted", "queued"])
+    context
+  end
 
+  # Runs `fun`, which ends the turn of `child`, and loses the report of that end to its caller.
+  defp losing_report(child, fun) do
+    World.put_app_env(:delegation_hook, {__MODULE__, :lose_report, [self(), child]})
+    fun.()
     assert_receive {:report_lost, reporter}, 15_000
     ref = Process.monitor(reporter)
     Process.exit(reporter, :kill)
     assert_receive {:DOWN, ^ref, _, _, _}
     Application.delete_env(:hal_c2, :delegation_hook)
-    World.await_runs(context, "subagent", ["interrupted", "queued"])
-    context
   end
 
-  # The `:delegation_hook` of the step above: the child's report waits to be killed.
+  # The `:delegation_hook` of `losing_report/2`: the child's report waits to be killed.
   def lose_report(test, child, :reporting, child) do
     send(test, {:report_lost, self()})
     Process.sleep(:infinity)
@@ -4789,7 +4840,7 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
   step "the agent in {string} delegated a task and is waiting on it",
        %{args: [caller]} = context do
-    delegate(context, caller, %{"mode" => "wait"})
+    context |> delegate(caller, %{"mode" => "wait"}) |> await_started()
   end
 
   step "the agent in {string} delegated a task and waits on it", %{args: [caller]} = context do
@@ -5391,7 +5442,7 @@ defmodule HalC2.Steps.Orchestration.Delegation do
   end
 
   step "each attempt to stop it gives up after 30 seconds and is retried", context do
-    assert stop_limits() == List.duplicate(30_000, 5)
+    assert stop_limits(5) == List.duplicate(30_000, 5)
     context
   end
 
@@ -5434,7 +5485,7 @@ defmodule HalC2.Steps.Orchestration.Delegation do
   end
 
   step "the stop fails once its retries run out", context do
-    assert stop_limits() == List.duplicate(30_000, 5)
+    assert stop_limits(5) == List.duplicate(30_000, 5)
     assert task(context)["status"] == "cancelled"
     assert_stop_failed(context)
     context
@@ -5474,19 +5525,25 @@ defmodule HalC2.Steps.Orchestration.Delegation do
   def effects_clock(_test, _ms, {:retry, _} = message), do: send(self(), message)
   def effects_clock(test, ms, message), do: send(test, {:effects_timer, ms, message})
 
-  # The limits the subagent's stop armed, one per try, in order.
-  defp stop_limits(limits \\ []) do
-    receive do
-      {:effects_timer, ms, {:attempt_timeout, _id, _attempt}} -> stop_limits([ms | limits])
-    after
-      0 -> Enum.reverse(limits)
+  # The limits the subagent's stop armed, one per try, in order, once `tries` are armed:
+  # the stop runs beside the scenario.
+  defp stop_limits(tries) do
+    for _ <- 1..tries do
+      assert_receive {:effects_timer, ms, {:attempt_timeout, _id, _attempt}},
+                     HalC2.Test.Wait.ms()
+
+      ms
     end
   end
 
+  # The last try's limit is armed before the stop fails, so its effects end first.
   defp assert_stop_failed(context) do
+    child = World.thread_id(context, "subagent")
+    :ok = HalC2.Orchestration.Effects.drain(child, HalC2.Test.Wait.ms())
+    refute_received {:effects_timer, _ms, {:attempt_timeout, _id, _attempt}}
+
     assert [%{"status" => "failed", "attempts" => 5, "error" => error}] =
-             context
-             |> World.thread_id("subagent")
+             child
              |> HalC2.Orchestration.Effects.effects()
              |> Enum.filter(&(&1["type"] == "provider-turn.interrupt"))
 
@@ -5807,6 +5864,42 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
+  # --- a task left running after its subagent finished (upstream #20310) --------------
+
+  step "the agent in {string} sent a follow-up to the task {string}",
+       %{args: ["parent", name]} = context do
+    context = follow_up(context, "wait for it")
+
+    context
+    |> put_in([:threads, name], World.thread_id(context, "subagent"))
+    |> put_in([:tasks, context.task_id], context.task_id)
+    |> put_in([Access.key(:named_tasks, %{}), name], context.task_id)
+  end
+
+  # Its last turn ends, and the report of that end never reaches the caller.
+  step "the subagent of {string} has finished with nothing running, queued or waiting",
+       %{args: [name]} = context do
+    child = World.thread_id(context, name)
+    losing_report(child, fn -> end_turn(context, "Fixed all 3.") end)
+    World.await_runs(context, name, ["completed", "completed"])
+    assert HalC2.Orchestration.Delegation.quiet?(World.state(context, name))
+    context
+  end
+
+  step "{string} still shows as running on {string}", %{args: [name, parent]} = context do
+    assert context.task_parent == parent
+    assert named_task(context, name)["status"] == "running"
+    context
+  end
+
+  step "the agent in {string} also delegated task {string}, whose subagent is still working",
+       %{args: [parent, name]} = context do
+    context = named_tasks(context, parent, [name])
+    World.await_runs(context, name, ["running"])
+    assert named_task(context, name)["status"] == "running"
+    context
+  end
+
   # The Stop a client's Stop button sends.
   defp press_stop(context, parent) do
     HalC2.Orchestration.dispatch(%{
@@ -5820,13 +5913,16 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
   step "an agent interrupts the run of {string} with hal_c2_thread_interrupt",
        %{args: [parent]} = context do
+    interrupt_by_agent(context, parent)
+    World.await_runs(context, parent, ["completed", "interrupted"])
+    context
+  end
+
+  defp interrupt_by_agent(context, parent) do
     assert {:ok, %{"interrupted" => true}} =
              World.mcp_tool(context, parent, "hal_c2_thread_interrupt", %{
                "threadId" => World.thread_id(context, parent)
              })
-
-    World.await_runs(context, parent, ["completed", "interrupted"])
-    context
   end
 
   step "the subagent of {string} keeps working", %{args: [name]} = context do
@@ -6499,28 +6595,97 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
-  step "the user interrupts the turn of {string}", %{args: [parent]} = context do
+  step "the turn of {string} is cut off by an agent with hal_c2_thread_interrupt",
+       %{args: [parent]} = context do
+    [%{"id" => run_id} | _] =
+      Enum.filter(World.runs(context, parent), &(&1["status"] == "running"))
+
+    interrupt_by_agent(context, parent)
+    await_cut_off(context, parent, run_id)
+  end
+
+  step "the turn of {string} is cut off by the user's message sent to go in at once",
+       %{args: [parent]} = context do
+    [%{"id" => run_id} | _] =
+      Enum.filter(World.runs(context, parent), &(&1["status"] == "running"))
+
+    assert {{:ok, _}, context} =
+             World.dispatch(context, %{
+               "type" => "message.dispatch",
+               "commandId" => "command:urgent",
+               "threadId" => World.thread_id(context, parent),
+               "messageId" => "message:urgent",
+               "text" => "say Turning round",
+               "attachments" => [],
+               "dispatchMode" => %{"type" => "restart_active", "targetRunId" => run_id}
+             })
+
+    await_cut_off(context, parent, run_id)
+  end
+
+  step "the turn of {string} is cut off by a client's interrupt that leaves tasks going",
+       %{args: [parent]} = context do
+    [%{"id" => run_id} | _] =
+      Enum.filter(World.runs(context, parent), &(&1["status"] == "running"))
+
     {:ok, _} =
       HalC2.Orchestration.dispatch(%{
         "type" => "run.interrupt",
         "threadId" => World.thread_id(context, parent)
       })
 
+    await_cut_off(context, parent, run_id)
+  end
+
+  defp await_cut_off(context, parent, run_id) do
+    World.await_state(
+      context,
+      parent,
+      &(StreamState.get(&1, "run")[run_id]["status"] == "interrupted")
+    )
+
     context
   end
 
-  step "{string} and {string} finish afterwards", %{args: [one, two]} = context do
-    context =
-      Enum.reduce([one, two], context, fn name, context ->
-        if named_task(context, name)["status"] == "running",
-          do: complete_named(context, name),
-          else: context
+  step "{string} is woken once for {string}", %{args: [parent, name]} = context do
+    woken_once(context, parent, name)
+  end
+
+  step "once {string} finishes, {string} is woken once for {string}",
+       %{args: [name, parent, name]} = context do
+    context |> complete_named(name) |> woken_once(parent, name)
+  end
+
+  # A turn of the caller's started with the task's result, and no other message has it.
+  defp woken_once(context, parent, name) do
+    task_id = context.named_tasks[name]
+
+    World.await_state(context, parent, fn state ->
+      state
+      |> StreamState.list("run")
+      |> Enum.any?(fn run ->
+        Enum.any?(~w(running completed), &wake_for?(state, run, task_id, &1))
       end)
+    end)
+
+    assert [_] =
+             Enum.filter(
+               wake_messages(context, parent),
+               &(task_id in &1["delegatedCompletion"]["taskIds"])
+             )
 
     context
   end
 
   step "{string} is not woken for either", %{args: [parent]} = context do
+    World.await_state(context, parent, fn state ->
+      tasks = StreamState.get(state, "subagent")
+
+      Enum.all?(context.named_tasks, fn {_name, task_id} ->
+        tasks[task_id]["completionDelivery"]["state"] == "disposed"
+      end)
+    end)
+
     refute Enum.any?(
              World.runs(context, parent),
              &(&1["status"] in ["queued", "running", "completed"] and
@@ -6565,10 +6730,6 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     Map.put(context, :after_interrupt, name)
   end
 
-  step "{string} finishes afterwards", %{args: [name]} = context do
-    complete_named(context, name)
-  end
-
   # An interrupt that is not the user's Stop: the subagents keep working.
   step "the user interrupts the wake turn", context do
     parent = context.task_parent
@@ -6590,7 +6751,7 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     end
   end
 
-  # A later wake carries the result; the interrupt held the queue, so it may wait there.
+  # A later wake carries the result, and starts as the interrupted one ends.
   step "{string} is woken again for {string}", %{args: [parent, name]} = context do
     task_id = context.named_tasks[name]
 
@@ -6608,8 +6769,12 @@ defmodule HalC2.Steps.Orchestration.Delegation do
         &(task_id in (get_in(&1, ["delegatedCompletion", "taskIds"]) || []))
       )
 
-    run = Enum.find(StreamState.list(state, "run"), &(&1["userMessageId"] == message["id"]))
-    assert run["status"] not in ["cancelled", "interrupted", "failed"]
+    World.await_state(context, parent, fn state ->
+      Enum.any?(
+        StreamState.list(state, "run"),
+        &(&1["userMessageId"] == message["id"] and &1["status"] in ~w(running completed))
+      )
+    end)
 
     assert named_task(context, name)["completionDelivery"]["state"] in [
              "delivered",
@@ -6649,19 +6814,19 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
-  step "the results of {string} and {string} can still be read",
+  step "the result of {string} can still be read, and that {string} was cancelled",
        %{args: [one, two]} = context do
-    for name <- [one, two] do
-      {:ok, status} =
-        World.mcp_tool(context, context.task_parent, "task_status", %{
-          "taskId" => context.named_tasks[name]
-        })
+    [finished, stopped] =
+      for name <- [one, two] do
+        input = %{"taskId" => context.named_tasks[name]}
+        {:ok, status} = World.mcp_tool(context, context.task_parent, "task_status", input)
+        status
+      end
 
-      assert status["status"] == "completed"
-      assert status["summary"] =~ "#{name} done"
-      assert status["workState"] == "result_available"
-    end
-
+    assert finished["status"] == "completed"
+    assert finished["summary"] =~ "#{one} done"
+    assert finished["workState"] == "result_available"
+    assert stopped["status"] == "cancelled"
     context
   end
 

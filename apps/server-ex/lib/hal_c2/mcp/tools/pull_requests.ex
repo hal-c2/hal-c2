@@ -2,8 +2,8 @@ defmodule HalC2.Mcp.Tools.PullRequests do
   @moduledoc """
   MCP tools that link the pull requests an agent opens to its own thread, so HAL-C2
   tracks them beside it (`HalC2.Mcp.Tools`). A pull request is named by its URL, or
-  by repository and number on the project's host. `threadId` names another thread of
-  the project instead of the caller's own.
+  by repository and number on the project's host. They act on the caller's own thread
+  only: a `threadId` that names another is refused (`own_thread/2`).
 
   `link_pull_requests` and `unlink_pull_requests` change many links in one write on
   the thread's stream, and the thread's work log says how many changed.
@@ -20,31 +20,37 @@ defmodule HalC2.Mcp.Tools.PullRequests do
       command_id: 0,
       orchestration: 1,
       project_row: 1,
-      project_thread: 2,
-      thread: 1,
-      writable: 2
+      thread: 1
     ]
 
   alias HalC2.Orchestration
   alias HalC2.Projection.PullRequests
   alias HalC2.PullRequests.Wakes
+  alias HalC2.RepositoryKey
   alias HalC2.SourceControl.Cli
 
   @tools ~w(link_pull_request link_pull_requests unlink_pull_request unlink_pull_requests
             list_thread_pull_requests subscribe_pull_request unsubscribe_pull_request
             list_pull_request_subscriptions)
-  @reads ~w(list_thread_pull_requests list_pull_request_subscriptions)
   @states ~w(open merged closed)
 
   def tools, do: @tools
 
-  # Another thread is reached as the thread tools reach it: to change its links it must
-  # be one the caller may write to.
-  def run(name, %{"threadId" => id} = args, %{row: %{"id" => own} = me} = caller)
-      when is_binary(id) and id != own do
-    with {:ok, row} <-
-           if(name in @reads, do: project_thread(me, id), else: writable(caller, id)),
-         do: run(name, Map.delete(args, "threadId"), %{caller | row: row})
+  @doc """
+  Whether a pull request tool may act on the thread `id` for the caller `me`: only on
+  its own (nil or its id). What a delegated worker linked comes to its parent as its
+  task ends (`HalC2.Orchestration.Delegation`), so no agent links for another thread.
+  """
+  def own_thread(%{"id" => own}, id) when id in [nil, own], do: :ok
+
+  def own_thread(_me, _id) do
+    {:error, "capability_denied",
+     "An agent links, watches and lists the pull requests of its own thread only. " <>
+       "Leave threadId out to act on this thread."}
+  end
+
+  def run(name, %{"threadId" => id} = args, %{row: me} = caller) do
+    with :ok <- own_thread(me, id), do: run(name, Map.delete(args, "threadId"), caller)
   end
 
   def run("link_pull_request", args, %{row: me}) do
@@ -59,18 +65,23 @@ defmodule HalC2.Mcp.Tools.PullRequests do
   # already there is read again now, which resumes a watch the host had refused
   # (`HalC2.PullRequests.Sync`). Where the command that reads its host is not installed
   # nothing would ever wake the thread, so the agent is told and nothing is saved
-  # (upstream #33389).
+  # (upstream #33389). `passingChecks` wakes it for checks that pass at all.
   def run("subscribe_pull_request", args, %{row: me}) do
+    passing? = args["passingChecks"] == true
+
     with {:ok, target} <- target(args, me),
          {:ok, notify} <- events(args["events"]),
+         :ok <- checks_asked(passing?, notify),
          :ok <- readable(target),
          {:ok, already?} <- link(target, me, %{"notify" => notify}),
-         {:ok, %{"events" => events}} <- set_notify(target, me, %{"notify" => notify}) do
+         {:ok, %{"events" => events}} <-
+           set_notify(target, me, %{"notify" => notify, "notifyPassing" => passing?}) do
       if already?, do: HalC2.PullRequests.Sync.request(target)
 
       {:ok,
        target
        |> Map.put("events", events)
+       |> Map.put("passingChecks", passing?)
        |> Map.put("alreadyLinked", already?)}
     end
   end
@@ -104,7 +115,8 @@ defmodule HalC2.Mcp.Tools.PullRequests do
              "number" => link["number"],
              "url" => link["url"],
              "state" => (link["snapshot"] || %{})["state"],
-             "events" => events
+             "events" => events,
+             "passingChecks" => Wakes.passing?(link)
            }
          end
      }}
@@ -254,7 +266,17 @@ defmodule HalC2.Mcp.Tools.PullRequests do
     end)
   end
 
-  # `change` is `%{"notify" => events}` or `%{"drop" => events}`.
+  defp checks_asked(true, notify) when is_list(notify) do
+    if "checks" in notify,
+      do: :ok,
+      else:
+        {:error, "invalid_request",
+         "passingChecks needs \"checks\" among the events it goes with."}
+  end
+
+  defp checks_asked(_passing?, _notify), do: :ok
+
+  # `change` is `%{"notify" => events}` (and `"notifyPassing"`) or `%{"drop" => events}`.
   defp set_notify(target, me, change) do
     orchestration(
       Orchestration.dispatch(
@@ -432,22 +454,22 @@ defmodule HalC2.Mcp.Tools.PullRequests do
     end
   end
 
-  # The web URL a host writes for a change request (`changeRequestUrlFor` in
-  # the shared package); a kind this does not know gets the `/pull/` shape.
+  # The web URL a host writes for a change request; a kind this does not know
+  # gets the `/pull/` shape.
   defp url("gitlab", host, repository, number, _remote_url),
-    do: "https://#{host}/#{repository}/-/merge_requests/#{number}"
+    do: "https://#{RepositoryKey.url_host(host)}/#{repository}/-/merge_requests/#{number}"
 
   defp url("forgejo", host, repository, number, remote_url),
     do: "#{forgejo_origin(host, remote_url)}/#{repository}/pulls/#{number}"
 
   defp url("bitbucket", host, repository, number, _remote_url),
-    do: "https://#{host}/#{repository}/pull-requests/#{number}"
+    do: "https://#{RepositoryKey.url_host(host)}/#{repository}/pull-requests/#{number}"
 
   defp url("azure-devops", host, repository, number, _remote_url),
-    do: "https://#{host}/#{repository}/pullrequest/#{number}"
+    do: "https://#{RepositoryKey.url_host(host)}/#{repository}/pullrequest/#{number}"
 
   defp url(_kind, host, repository, number, _remote_url),
-    do: "https://#{host}/#{repository}/pull/#{number}"
+    do: "https://#{RepositoryKey.url_host(host)}/#{repository}/pull/#{number}"
 
   # A Forgejo server's web origin is its remote's, when the remote is on the
   # host being linked: the scheme and port the clone URL carries are the
@@ -456,19 +478,23 @@ defmodule HalC2.Mcp.Tools.PullRequests do
     case remote_url && URI.new(remote_url) do
       {:ok, %URI{scheme: scheme, host: remote_host} = uri}
       when scheme in ["http", "https"] and is_binary(remote_host) ->
-        if String.downcase(remote_host) == host or authority(uri) == host,
-          do: "#{scheme}://#{authority(uri)}",
-          else: "https://#{host}"
+        if RepositoryKey.host_name(remote_host) == host or authority(uri) == host,
+          do: "#{scheme}://#{RepositoryKey.url_host(authority(uri))}",
+          else: "https://#{RepositoryKey.url_host(host)}"
 
       _ ->
-        "https://#{host}"
+        "https://#{RepositoryKey.url_host(host)}"
     end
   end
 
-  # URL#host: the port only when it is not the scheme's default.
+  # The port only when it is not the scheme's default; an IPv6 host has
+  # brackets only beside one.
   defp authority(%URI{host: host, port: port, scheme: scheme}) do
-    host = String.downcase(host)
-    if port == nil or port == URI.default_port(scheme), do: host, else: "#{host}:#{port}"
+    host = RepositoryKey.host_name(host)
+
+    if port == nil or port == URI.default_port(scheme),
+      do: host,
+      else: "#{RepositoryKey.url_host(host)}:#{port}"
   end
 
   defp entry(link, chains) do

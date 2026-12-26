@@ -16,15 +16,21 @@ import {
   type GitPreparePullRequestThreadResult,
   type GitResolvePullRequestResult,
   type PullRequestActionInput,
+  type PullRequestActivity,
   type PullRequestLabelCandidateList,
   type PullRequestLabelChangeInput,
   type PullRequestReviewerCandidateList,
+  type PullRequestReviewerCandidatesInput,
   type PullRequestReviewerRequestInput,
   type PullRequestDetail,
   type PullRequestListEntry,
   type PullRequestListProjectError,
   type PullRequestProviderSummary,
   type PullRequestRef,
+  type PullRequestThreadReplyInput,
+  type PullRequestThreadResolutionInput,
+  type ReviewDiffFileStat,
+  type ReviewDiffPreviewSource,
   type SourceControlPublishRepositoryInput,
   type SourceControlPublishRepositoryResult,
   type ThreadId,
@@ -32,10 +38,14 @@ import {
   type VcsStatusResult,
 } from "@hal-c2/contracts";
 import { deleteProject, updateProject } from "@hal-c2/client-runtime/operations";
+import { EnvironmentSupervisor } from "@hal-c2/client-runtime/connection";
 import { request } from "@hal-c2/client-runtime/rpc";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import type { TuiRuntime } from "./connection.ts";
+import { fetchPullRequestDiff, readPullRequestDiff } from "./pullRequestCode.ts";
 
 /** A listing as the terminal needs it: rows, projects the MC could not read, and hosts it cannot reach. */
 export interface PullRequestListing {
@@ -106,10 +116,23 @@ export interface TuiFeatureClient {
   readonly listPullRequests: (projectId: ProjectId) => Promise<PullRequestListing>;
   /** One pull request with what its host and this viewer allow (`pullRequests.detail`). */
   readonly pullRequestDetail: (ref: PullRequestRef) => Promise<PullRequestDetail>;
+  /** Its changes, every file with its line counts (`POST /api/pull-requests/diff`). */
+  readonly pullRequestDiff: (ref: PullRequestRef) => Promise<ReviewDiff>;
+  /** Its conversation, the review threads in it (`pullRequests.activity`). */
+  readonly pullRequestActivity: (ref: PullRequestRef) => Promise<PullRequestActivity>;
+  /** Answer a review thread (`pullRequests.replyToThread`). */
+  readonly replyToThread: (input: PullRequestThreadReplyInput) => Promise<void>;
+  /** Mark a review thread resolved, or open again (`pullRequests.setThreadResolution`). */
+  readonly setThreadResolution: (input: PullRequestThreadResolutionInput) => Promise<void>;
   /** Merge, close, mark ready, allow maintainer edits… (`pullRequests.runAction`). */
   readonly runPullRequestAction: (input: PullRequestActionInput) => Promise<void>;
-  /** Who may be asked to review, and who already was (`pullRequests.reviewerCandidates`). */
-  readonly reviewerCandidates: (ref: PullRequestRef) => Promise<PullRequestReviewerCandidateList>;
+  /**
+   * Who may be asked to review, and who already was (`pullRequests.reviewerCandidates`): the
+   * host's first page, or everyone a `query` names by login or name.
+   */
+  readonly reviewerCandidates: (
+    input: PullRequestReviewerCandidatesInput,
+  ) => Promise<PullRequestReviewerCandidateList>;
   /** Ask for a review, or take the request back (`pullRequests.requestReviewers`). */
   readonly requestReviewers: (input: PullRequestReviewerRequestInput) => Promise<void>;
   /** The repository's labels and which this pull request wears (`pullRequests.labelCandidates`). */
@@ -130,21 +153,34 @@ export interface TuiFeatureClient {
     cwd: string,
     baseRef: string | null,
     ignoreWhitespace: boolean,
-  ) => Promise<string>;
+  ) => Promise<ReviewDiff>;
 }
 
 const text = (value: string) => TrimmedNonEmptyString.make(value);
+
+/** A checkout's changes as the MC previews them. */
+export interface ReviewDiff extends Pick<ReviewDiffPreviewSource, "diff" | "truncated"> {
+  /**
+   * Every changed file, those a cut `diff` does not reach too. Null when the MC does not know:
+   * it then left untracked files out, too large or too many to read.
+   */
+  readonly files: ReadonlyArray<ReviewDiffFileStat> | null;
+  /** What to say is missing, where the MC's own words for its previews do not fit. */
+  readonly notice?: string;
+}
 
 /**
  * The diff `reviewDiff` asked for from the MC's preview: its commits since the base
  * (`branch-range`), or with no base its uncommitted changes (`working-tree`).
  */
 export const reviewSourceDiff = (
-  sources: ReadonlyArray<{ readonly kind: string; readonly diff: string }>,
+  sources: ReadonlyArray<Pick<ReviewDiffPreviewSource, "kind" | "diff" | "truncated" | "files">>,
   baseRef: string | null,
-): string => {
+): ReviewDiff => {
   const kind = baseRef === null ? "working-tree" : "branch-range";
-  return sources.find((source) => source.kind === kind)?.diff ?? "";
+  const source = sources.find((candidate) => candidate.kind === kind);
+  if (!source) return { diff: "", truncated: false, files: [] };
+  return { diff: source.diff, truncated: source.truncated, files: source.files ?? null };
 };
 
 export function makeFeatureClient(runtime: TuiRuntime): TuiFeatureClient {
@@ -252,10 +288,33 @@ export function makeFeatureClient(runtime: TuiRuntime): TuiFeatureClient {
         ),
       ),
     pullRequestDetail: (ref) => runtime.runPromise(request(WS_METHODS.pullRequestsDetail, ref)),
+    pullRequestDiff: async (ref) => {
+      const prepared = await runtime.runPromise(
+        Effect.flatMap(EnvironmentSupervisor, (supervisor) =>
+          SubscriptionRef.get(supervisor.prepared),
+        ),
+      );
+      if (Option.isNone(prepared)) throw new Error("The MC is not connected.");
+      const { httpBaseUrl, httpAuthorization } = prepared.value;
+      const bearerToken = httpAuthorization?._tag === "Bearer" ? httpAuthorization.token : null;
+      return readPullRequestDiff((cursor) =>
+        fetchPullRequestDiff(
+          { httpBaseUrl, bearerToken },
+          { ...ref, ...(cursor ? { cursor } : {}) },
+        ),
+      );
+    },
+    pullRequestActivity: (ref) => runtime.runPromise(request(WS_METHODS.pullRequestsActivity, ref)),
+    replyToThread: (input) =>
+      runtime.runPromise(request(WS_METHODS.pullRequestsReplyToThread, input).pipe(Effect.asVoid)),
+    setThreadResolution: (input) =>
+      runtime.runPromise(
+        request(WS_METHODS.pullRequestsSetThreadResolution, input).pipe(Effect.asVoid),
+      ),
     runPullRequestAction: (input) =>
       runtime.runPromise(request(WS_METHODS.pullRequestsRunAction, input).pipe(Effect.asVoid)),
-    reviewerCandidates: (ref) =>
-      runtime.runPromise(request(WS_METHODS.pullRequestsReviewerCandidates, ref)),
+    reviewerCandidates: (input) =>
+      runtime.runPromise(request(WS_METHODS.pullRequestsReviewerCandidates, input)),
     requestReviewers: (input) =>
       runtime.runPromise(
         request(WS_METHODS.pullRequestsRequestReviewers, input).pipe(Effect.asVoid),

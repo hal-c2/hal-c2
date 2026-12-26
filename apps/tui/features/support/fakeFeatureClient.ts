@@ -7,6 +7,7 @@ import {
   type GitStackedAction,
   type PreviewSessionSnapshot,
   type PullRequestActionInput,
+  type PullRequestActivity,
   type PullRequestDetail,
   type PullRequestListEntry,
   type ProviderInstanceMutation,
@@ -16,7 +17,7 @@ import {
 } from "@hal-c2/contracts";
 
 import type { OrchestrationShellSnapshot } from "../../src/connection.ts";
-import type { TuiFeatureClient } from "../../src/featureClient.ts";
+import type { ReviewDiff, TuiFeatureClient } from "../../src/featureClient.ts";
 
 /** What the fake MC holds for the feature areas. */
 export interface FakeServer {
@@ -35,8 +36,8 @@ export interface FakeServer {
   previews: PreviewSessionSnapshot[];
   /** The repository's worktrees besides the main checkout. */
   worktrees: Array<{ path: string; refName: string }>;
-  /** The diff against a base, by `<baseRef>:all` or `<baseRef>:no-whitespace`. */
-  readonly reviewDiffs: Map<string, string>;
+  /** The diff against a base, by `<baseRef>:all` or `<baseRef>:no-whitespace`; a text is whole. */
+  readonly reviewDiffs: Map<string, string | ReviewDiff>;
   readonly pullRequestActions: FakePullRequestActions;
   /** Pull requests on the provider, found by number from any reference. */
   pullRequests: Array<{
@@ -81,6 +82,13 @@ export interface FakePullRequestActions {
   readOnly: boolean;
   /** Who may be asked to review; `isRequested` is what the host holds now. */
   reviewers: Array<{ id: string; login: string; kind: "user" | "team"; isRequested: boolean }>;
+  /** How many of them a listing answers without a query; null for all. A query finds any. */
+  reviewerPage: number | null;
+  /** Its changes and its conversation, as the MC reads them from the host. */
+  diff: ReviewDiff | null;
+  activity: PullRequestActivity | null;
+  /** The replies sent, by thread. */
+  replies: Array<{ threadId: string; body: string }>;
   /** The repository's labels; `isApplied` is what the pull request wears now. */
   labels: Array<{ name: string; isApplied: boolean }>;
 }
@@ -162,6 +170,10 @@ export function fakeFeatureClient(shell: FakeShellPort): {
       ran: [],
       readOnly: false,
       reviewers: [],
+      reviewerPage: null,
+      diff: null,
+      activity: null,
+      replies: [],
       labels: [],
     },
     reviewDiffs: new Map(),
@@ -183,10 +195,11 @@ export function fakeFeatureClient(shell: FakeShellPort): {
     Object.assign(new Error(`Pull request operation failed: ${detail}`), { detail });
   const client: TuiFeatureClient = {
     refreshVcsStatus: async () => status(),
-    reviewDiff: async (_cwd, baseRef, ignoreWhitespace) =>
-      server.reviewDiffs.get(
-        `${baseRef ?? "working-tree"}:${ignoreWhitespace ? "no-whitespace" : "all"}`,
-      ) ?? "",
+    reviewDiff: async (_cwd, baseRef, ignoreWhitespace) => {
+      const scope = `${baseRef ?? "working-tree"}:${ignoreWhitespace ? "no-whitespace" : "all"}`;
+      const diff = server.reviewDiffs.get(scope) ?? "";
+      return typeof diff === "string" ? { diff, truncated: false, files: [] } : diff;
+    },
     createRef: async (_cwd, refName) => {
       shell.setVcs({ ...status(), refName, isDefaultRef: false, hasUpstream: false } as never);
       return refName;
@@ -231,6 +244,29 @@ export function fakeFeatureClient(shell: FakeShellPort): {
           remoteRepository !== null ? (repositories[remoteRepository] ?? []) : entry ? [entry] : [],
         errors: listErrors.map((error) => ({ projectId: "p1", ...error })) as never,
         providers: [],
+      };
+    },
+    pullRequestDiff: async () => {
+      const { diff } = server.pullRequestActions;
+      if (!diff) throw hostRefusal("The changes could not be read.");
+      return diff;
+    },
+    pullRequestActivity: async () => {
+      const { activity } = server.pullRequestActions;
+      if (!activity) throw hostRefusal("The conversation could not be read.");
+      return activity;
+    },
+    replyToThread: async ({ threadId, body }) => {
+      server.pullRequestActions.replies.push({ threadId, body });
+    },
+    setThreadResolution: async ({ threadId, resolved }) => {
+      const world = server.pullRequestActions;
+      const settled = <T extends { id: string }>(thread: T): T =>
+        thread.id === threadId ? { ...thread, isResolved: resolved } : thread;
+      world.activity = {
+        ...world.activity!,
+        reviewThreads: world.activity!.reviewThreads.map(settled),
+        overviewThreads: (world.activity!.overviewThreads ?? []).map(settled),
       };
     },
     pullRequestDetail: async () => {
@@ -285,14 +321,19 @@ export function fakeFeatureClient(shell: FakeShellPort): {
         world.maintainerEdits = allow;
       }
     },
-    reviewerCandidates: async () => ({
-      candidates: server.pullRequestActions.reviewers.map((reviewer) => ({
-        ...reviewer,
-        name: null,
-        avatarUrl: null,
-      })) as never,
-      truncated: false,
-    }),
+    reviewerCandidates: async ({ query }) => {
+      // Whoever is asked already leads, as github.ex lists them; a query reaches everyone.
+      const { reviewers, reviewerPage } = server.pullRequestActions;
+      const listed = [
+        ...reviewers.filter((reviewer) => reviewer.isRequested),
+        ...reviewers.filter((reviewer) => !reviewer.isRequested),
+      ].filter((reviewer) => !query || reviewer.login.includes(query));
+      const page = listed.slice(0, reviewerPage ?? listed.length);
+      return {
+        candidates: page.map((reviewer) => ({ ...reviewer, name: null, avatarUrl: null })) as never,
+        truncated: page.length < listed.length,
+      };
+    },
     requestReviewers: async (input) => {
       const world = server.pullRequestActions;
       if (world.readOnly) {

@@ -40,11 +40,6 @@ fn warn(engine: &Engine, what: &str, result: Result<(), EngineError>) {
     }
 }
 
-/// `host/repository#number`.
-fn key_of(target: &Target) -> String {
-    format!("{}/{}#{}", target.host, target.repository, target.number)
-}
-
 // --- Link previews -------------------------------------------------------------
 
 #[derive(Clone, Debug, Default)]
@@ -320,7 +315,7 @@ fn run(engine: &Engine, obj: ObjectId, inner: &Rc<PreviewsInner>, then: Then) {
                 let read = p.entries.get(&url).is_some_and(|e| e.preview.is_some());
                 p.claim(&url)
                     .filter(|_| read)
-                    .map(|(target, _)| key_of(&target))
+                    .map(|(t, _)| pull_requests::key(&t.host, &t.repository, t.number))
             };
             match review {
                 Some(key) => (inner.review)(engine, &key),
@@ -496,19 +491,14 @@ fn links(store: &store::ShellStore, shown: &Shown, id: &str) -> bool {
     if id.is_empty() || shown.number <= 0 {
         return false;
     }
-    let key = format!("{}:{id}", shown.environment);
+    let key = pull_requests::key(&shown.host, &shown.repository, shown.number);
     store
-        .thread_row(&key)
+        .thread_row(&format!("{}:{id}", shown.environment))
         .and_then(|row| row.get("pullRequests"))
         .and_then(Json::as_array)
         .into_iter()
         .flatten()
-        .any(|link| {
-            text(link, "source") != "stack-dismissed"
-                && link.get("number").and_then(Json::as_i64) == Some(shown.number)
-                && text(link, "repository").eq_ignore_ascii_case(&shown.repository)
-                && text(link, "host").eq_ignore_ascii_case(&shown.host)
-        })
+        .any(|link| text(link, "source") != "stack-dismissed" && pull_requests::is(link, &key))
 }
 
 /// What [`ThreadLinks`] shows, read from the store.
@@ -659,10 +649,8 @@ impl ThreadLinks {
         let other = {
             let mut l = inner.state.borrow_mut();
             let s = &l.shown;
-            let other = s.environment != target.environment
-                || s.host != target.host
-                || s.repository != target.repository
-                || s.number != target.number;
+            let key = |t: &Shown| pull_requests::key(&t.host, &t.repository, t.number);
+            let other = s.environment != target.environment || key(s) != key(&target);
             l.shown = target;
             if other {
                 l.generation += 1;

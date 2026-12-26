@@ -1291,6 +1291,11 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     state =
       cond do
+        # Stopped before the CLI took its prompt, which went with the CLI.
+        state.turn && state.interrupted && prompt_unstarted?(state) ->
+          unsent(state, state.turn)
+          end_turn(put_in(state.turn[:unsent], true), "interrupted", nil)
+
         state.turn && state.interrupted ->
           end_turn(state, "interrupted", nil)
 

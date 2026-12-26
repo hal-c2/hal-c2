@@ -26,7 +26,10 @@ defmodule HalC2.Steps.Settings.Updates do
   @latest "9.9.9"
   @drivers %{"Codex" => "codex", "Claude" => "claudeAgent"}
 
-  # A provider CLI: `--version` and Claude's own `update`.
+  @fake_codex Path.expand("../../support/fake_codex.py", __DIR__)
+
+  # A provider CLI: `--version`, Claude's own `update`, and Codex's app-server, which
+  # answers the check after an update.
   @cli """
   #!/bin/sh
   dir=$(dirname "$(readlink -f "$0")")
@@ -36,6 +39,7 @@ defmodule HalC2.Steps.Settings.Updates do
       [ -f "$dir/delay" ] && sleep "$(cat "$dir/delay")"
       if [ -f "$dir/stderr" ]; then cat "$dir/stderr" >&2; exit 1; fi
       echo 9.9.9 > "$dir/version" ;;
+    *) exec python3 -u #{sh(@fake_codex)} "$@" ;;
   esac
   """
 
@@ -742,7 +746,9 @@ defmodule HalC2.Steps.Settings.Updates do
       Path.join(bin, "mise.json"),
       JSON.encode!(%{
         "node" => [%{"install_path" => Path.join(context.mc.home, "mise/installs/node/22.0.0")}],
-        "npm:@openai/codex" => [%{"install_path" => installs}]
+        "npm:@openai/codex" => [
+          %{"install_path" => installs, "active" => true, "requested_version" => "latest"}
+        ]
       })
     )
 
@@ -752,6 +758,7 @@ defmodule HalC2.Steps.Settings.Updates do
     echo "$@" >> "$dir/mise.log"
     case "$1" in
       ls) cat "$dir/mise.json" ;;
+      latest) echo 9.9.9 ;;
       upgrade) echo 9.9.9 > #{sh(Path.join(installs, "bin/version"))} ;;
     esac
     """)

@@ -55,7 +55,8 @@ defmodule HalC2.Subprocess.Sandboxed do
     opts = [
       workdir: Map.get(sandbox, :workdir, ""),
       environment: Map.get(sandbox, :environment, %{}),
-      timeout_seconds: Map.get(sandbox, :timeout_seconds)
+      timeout_seconds: Map.get(sandbox, :timeout_seconds),
+      max_line: Map.get(sandbox, :max_line)
     ]
 
     # The reader starts the stream itself: the gateway calls leave processes linked
@@ -171,6 +172,7 @@ defmodule HalC2.Subprocess.Sandboxed do
   def step({:init, owner, {ref, status}, limit, on_limit, {conn, name, argv, opts}}, :start) do
     # A monitor, not the link: an owner that exits normally leaves a linked reader up.
     monitor = Process.monitor(owner)
+    {max_line, opts} = Keyword.pop(opts, :max_line)
 
     case Client.exec(conn, name, argv, Keyword.put(opts, :owner, self())) do
       {:error, reason} ->
@@ -189,6 +191,7 @@ defmodule HalC2.Subprocess.Sandboxed do
           limit: limit,
           held_limit: @held_limit,
           on_limit: on_limit,
+          max_line: max_line,
           seen: 0,
           partial: "",
           lines: [],
@@ -210,10 +213,20 @@ defmodule HalC2.Subprocess.Sandboxed do
     if s.ended do
       advance(s)
     else
-      {lines, rest} = Subprocess.split_lines(s.partial, data)
-      held = s.held + length(lines)
-      s = %{s | lines: Enum.reverse(lines, s.lines), held: held, partial: rest}
-      advance(if held > s.held_limit, do: limited(s), else: s)
+      case Subprocess.split_capped(s.partial, data, Map.get(s, :max_line)) do
+        {:too_long, lines} ->
+          lines = Enum.reverse(s.lines, lines)
+          if lines != [], do: send(s.owner, {:subprocess_lines, self(), lines})
+          send(s.owner, {:subprocess_too_long, self()})
+          Exec.cancel(s.exec)
+          exit_with(s, 137)
+          {:done, :ok}
+
+        {lines, rest} ->
+          held = s.held + length(lines)
+          s = %{s | lines: Enum.reverse(lines, s.lines), held: held, partial: rest}
+          advance(if held > s.held_limit, do: limited(s), else: s)
+      end
     end
   end
 

@@ -171,6 +171,8 @@ defmodule HalC2.UnrecordedTurnsProofTest do
         "reads the run id that issued an MCP tool call for flow attribution; changes no run",
       "HalC2.Codex.ThreadRuntime handle_call :mcp_resume" =>
         "opens an unloaded native thread again for an MCP app's request; records nothing",
+      "HalC2.Codex.ThreadRuntime handle_call :archive" =>
+        "has Codex archive a finished child's conversation just before its idle session is unloaded, and only between turns; no run changes",
       "HalC2.Codex.ThreadRuntime handle_call :release" =>
         "stops an idle session; turns.maude holds it, and a dry runtime is never idle",
       "HalC2.Codex.ThreadRuntime handle_info {:command_stop, _, _}" =>
@@ -233,39 +235,11 @@ defmodule HalC2.UnrecordedTurnsProofTest do
   ]
 
   for init <- @inits do
-    test "a run's end is recorded once, from #{init}", %{proof: proof} do
-      refute_reachable(proof, unquote(init), "twice", depth: @depth)
-    end
-
-    test "a failure the store refused is recorded at the time it failed, from #{init}",
+    # One search for all of `wrong`, as each property of its own would walk the same states
+    # again. To tell which one a counterexample breaks, reduce each at its last state.
+    test "every run and provider turn is recorded once and as it ended, from #{init}",
          %{proof: proof} do
-      refute_reachable(proof, unquote(init), "late", depth: @depth)
-    end
-
-    test "a run the store failed reads as failed, from #{init}", %{proof: proof} do
-      refute_reachable(proof, unquote(init), "lost", depth: @depth)
-    end
-
-    test "a provider turn's own ending is not overwritten, from #{init}", %{proof: proof} do
-      refute_reachable(proof, unquote(init), "overwritten", depth: @depth)
-    end
-
-    test "a run whose turn the store took fails only for what it heard, from #{init}",
-         %{proof: proof} do
-      refute_reachable(proof, unquote(init), "misfiled", depth: @depth)
-    end
-
-    test "a follow-up never runs alongside a left-over provider turn, from #{init}",
-         %{proof: proof} do
-      refute_reachable(proof, unquote(init), "twoTurns", depth: @depth)
-    end
-
-    test "an active run always has something to end it, from #{init}", %{proof: proof} do
-      refute_reachable(proof, unquote(init), "orphan", depth: @depth)
-    end
-
-    test "a provider turn that ended reads as ended, from #{init}", %{proof: proof} do
-      refute_reachable(proof, unquote(init), "stale", depth: @depth)
+      refute_reachable(proof, unquote(init), "wrong", depth: @depth)
     end
 
     # The longest search by far is a shard, which CI runs as a job of its own.
