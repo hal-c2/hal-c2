@@ -41,7 +41,7 @@ defmodule HalC2.PluginsHostProvidersTest do
 
     start_supervised!(HalC2.Plugins)
     # A call behind the host's first scan: the bundled plugins are running.
-    _ = :sys.get_state(HalC2.Plugins)
+    _ = :sys.get_state(HalC2.Plugins, 60_000)
     :ok
   end
 

@@ -76,7 +76,7 @@ defmodule HalC2.MemoryPropTest do
   @sources %{"f1" => "c1", "f2" => "f1"}
 
   property "memory keeps what the model says, and only from threads it may trust",
-    numtests: HalC2.Prop.numtests(60) do
+    numtests: HalC2.Prop.numtests(150) do
     trap_exit do
       forall cmds <- commands(__MODULE__) do
         HalC2.Prop.explain(
@@ -173,7 +173,7 @@ defmodule HalC2.MemoryPropTest do
         {1, {:call, __MODULE__, :feed_restart, []}},
         {6,
          {:call, __MODULE__, :write,
-          [thread(), scope(), entity(), text(), elements([:ok, :busy])]}},
+          [writer(s), scope(), entity(), text(), frequency([{3, :ok}, {1, :busy}])]}},
         {2, {:call, __MODULE__, :add, [scope(), entity(), text()]}},
         {2, {:call, __MODULE__, :delete, [scope(), entity()]}},
         {1, {:call, __MODULE__, :forget, [scope()]}},
@@ -216,6 +216,15 @@ defmodule HalC2.MemoryPropTest do
           ]
         )
     )
+  end
+
+  # Who writes: mostly the thread whose turn started last, so that what a start decides
+  # is seen before another command changes it.
+  defp writer(%{started: []}), do: thread()
+
+  defp writer(s) do
+    {latest, _run} = List.last(s.started)
+    frequency([{2, latest}, {1, thread()}])
   end
 
   # A run that started, mostly the latest of a thread's conversation the plugin follows.

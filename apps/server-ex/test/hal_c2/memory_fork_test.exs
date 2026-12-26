@@ -124,6 +124,23 @@ defmodule HalC2.MemoryForkTest do
     assert saved?("free")
   end
 
+  test "after a restart a fork waits for what the plugin has heard of its source's delegator since" do
+    thread("parent")
+    thread("source", "parent")
+    ended("source", 1)
+    fork("source", "before", "r1")
+    fork("source", "after", "r1")
+
+    # The source has run no turn since the restart, so the plugin does not follow it.
+    started("parent", "p1")
+    first("before", "b1")
+    assert saved?("before")
+
+    called("parent", "WebFetch")
+    first("after", "a1")
+    assert waits("after") =~ "the conversation it was forked from took in outside content"
+  end
+
   test "a fork waits when the thread that delegated its source is running unheard, or is gone" do
     thread("parent")
     thread("source", "parent")
