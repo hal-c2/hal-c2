@@ -2076,7 +2076,10 @@ export function createHost(options: HostOptions): Host {
     const before = connectionPhase;
     connectionPhase = phase;
     state.set("connection", connectionState(phase));
-    if (phase === "reconnecting") space.connectionLost();
+    if (phase === "reconnecting") {
+      space.connectionLost();
+      threadView.connectionLost();
+    }
     if (before === "connected" && phase === "reconnecting") {
       cancelDropNotice?.();
       cancelDropNotice = after(RECONNECT_GRACE_MS, () => {

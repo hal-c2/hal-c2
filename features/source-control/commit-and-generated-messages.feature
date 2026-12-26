@@ -26,6 +26,7 @@
 #   apps/server-ex/lib/hal_c2/text_generation.ex (pr_content)
 #   apps/web/src/components/GitActionsControl.tsx (commit dialog)
 #   packages/qml/HalC2/Bricks/GitActions.qml (commit dialog)
+#   packages/qml/HalC2/Bricks/js/commitFiles.js (which files a commit takes)
 #   apps/desktop-qt/src/native/GitController.cpp (runs the desktop's actions through gitAction, its toasts)
 #   apps/server-ex/lib/hal_c2/web/socket.ex (a cluster member's requests)
 #   apps/desktop-qt/tests/tst_GitActions.qml
@@ -129,14 +130,14 @@ Feature: Committing with written or generated messages
       | commits it                          |
       | switches to another thread and back |
 
-  @tui
+  @desktop @mobile @tui @backlog-mobile
   Scenario: A file left out stays out while the list of changes moves
     When the user leaves "src/tax.ts" out of the commit and "src/total.ts" changes
     And the user finishes the commit
     Then the commit holds "src/cart.ts" and "src/total.ts"
 
   # The MC lists a folder of very many new files as one row, "new/".
-  @tui
+  @desktop @mobile @tui @backlog-mobile
   Scenario: A file left out stays out when its folder is listed as one row
     When the user leaves "new/key.pem" out of the commit and "new/" is listed as one row
     And the user finishes the commit
@@ -256,7 +257,8 @@ Feature: Committing with written or generated messages
   # model as colored output, and the color codes used up its byte limits.
   @mc @priority-low
   Scenario: Git's color setting never reaches the writer model
-    Given the user's git config sets color.ui to always
+    Given the thread's checkout is on the feature branch "feature/tax"
+    And the user's git config sets color.ui to always
     When the user commits, pushes and opens a pull request without writing any text
     Then the patch, commit log and diff stat the writer model sees hold no color codes
 
@@ -272,7 +274,8 @@ Feature: Committing with written or generated messages
 
   @mc
   Scenario Outline: A generated pull request follows the writing style
-    Given the project's source control writing style is <style>
+    Given the thread's checkout is on the feature branch "feature/tax"
+    And the project's source control writing style is <style>
     When the user commits, pushes and opens a pull request without writing its text
     Then the writer model is told to <instruction> for the pull request title and description
 
@@ -284,6 +287,7 @@ Feature: Committing with written or generated messages
 
   @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A pull request title the writer leaves empty falls back to a generic title
+    Given the thread's checkout is on the feature branch "feature/tax"
     When the writer model answers the pull request title with nothing
     Then the pull request title is "Update project changes"
 
@@ -386,6 +390,7 @@ Feature: Committing with written or generated messages
   @mc
   Scenario Outline: The writer of a <text> is given the source lines, not a text conversion's output
     Given the repository shows "notes.doc" through a text conversion diff driver
+    And the thread's checkout is on the feature branch "feature/tax"
     And the change being written up edits the line "source line" in "notes.doc"
     When <text> is generated
     Then the writer is given "source line" as it is in the file

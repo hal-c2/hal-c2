@@ -87,6 +87,7 @@ defmodule HalC2.ThreadArchive do
          {:ok, meta} <- describe(thread) do
       # What the MC here waits to continue again (`ContinuationRetry`) it continues here or
       # not at all, so the copy neither waits nor says that it is tried again.
+      seq = state.seq
       {withdrawn, _run} = ContinuationRetry.withdrawn(state)
       state = StreamState.with_changes(state, withdrawn)
 
@@ -97,6 +98,8 @@ defmodule HalC2.ThreadArchive do
          "exportedAt" => now(),
          "thread" => meta,
          "updatedAt" => state.updated_at,
+         # How far the thread's history went when it was read (`HalC2.ThreadMove`).
+         "seq" => seq,
          "entities" => entities_file(state),
          "attachments" => attachments(state)
        }}
@@ -1309,12 +1312,18 @@ defmodule HalC2.ThreadArchive do
     root = project["workspaceRoot"]
     specs = for ref <- checkpoints["refs"], do: "+#{ref}:#{ref}"
 
-    on_disk(checkpoints["bundle"], fn bundle ->
-      case HalC2.Git.ok(root, ["fetch", "--no-tags", "-q", bundle | specs]) do
-        {:ok, _} -> {[], true}
-        {:error, _} -> {[checkpoints_note(meta, project, :failed)], false}
-      end
-    end)
+    fetched =
+      on_disk(checkpoints["bundle"], fn bundle ->
+        HalC2.Git.ok(root, ["fetch", "--no-tags", "-q", bundle | specs])
+      end)
+
+    # A fetch that failed may have placed some of them.
+    :ok = Checkpoint.OldSecrets.look_again()
+
+    case fetched do
+      {:ok, _} -> {[], true}
+      {:error, _} -> {[checkpoints_note(meta, project, :failed)], false}
+    end
   end
 
   defp place_checkpoints(%{"thread" => meta}, project, false),

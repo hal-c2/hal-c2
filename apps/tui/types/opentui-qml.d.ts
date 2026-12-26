@@ -20,6 +20,11 @@ export interface PropertyMap {
 export function createPropertyMap(initial?: Record<string, unknown>): PropertyMap;
 export function createStore<T extends object>(initial: T): T;
 /** solid-js's reactive root and computation, as opentui-qml re-exports them. */
+export function createSignal<T>(
+  value: T,
+  options?: { equals?: false | ((previous: T, next: T) => boolean) },
+): [get: () => T, set: (next: (previous: T) => T) => void];
+export function untrack<T>(fn: () => T): T;
 export function createRoot<T>(fn: (dispose: () => void) => T): T;
 export function createComputed(fn: () => void): void;
 
@@ -73,6 +78,38 @@ export interface QmlEngine {
 
 /** A native QML type: a class the engine makes its objects from. */
 export type QmlTypeFactory = new (engine: QmlEngine, typeName: string) => QmlObject;
+
+/** A `delegate` or `Component {}`, ready to make objects from. */
+export interface ComponentObject extends QmlObject {
+  createInstance(options: {
+    parent: QmlObject;
+    index?: number;
+    contextProperties?: Record<string, unknown>;
+  }): QmlObject | null;
+}
+export function toComponentObject(value: unknown): ComponentObject | null;
+export interface ModelEntry {
+  readonly modelData: unknown;
+}
+/** A `model` (a count, an array, a ListModel) as one entry per row; reads are tracked. */
+export function resolveModel(model: unknown): ModelEntry[];
+
+/** The built-in `Repeater`, for a type that changes how its instances are kept. */
+// Merged with the interface below, so a subclass sees what it inherits from QmlObject.
+// oxlint-disable-next-line typescript/no-unsafe-declaration-merging
+export declare class Repeater {
+  constructor(engine: QmlEngine, typeName: string);
+  get instances(): readonly QmlObject[];
+  protected onCompleted(): void;
+}
+export interface Repeater extends QmlObject {
+  trackParent(): QmlObject | null;
+  defineMethod(name: string, method: (...args: any[]) => unknown): void;
+  /** Run `fn` now and again when what it read changes. */
+  watch(fn: () => void): () => void;
+  /** Set a property, a read-only one too. */
+  write(name: string, value: unknown): void;
+}
 
 /** The class of every visual type; it makes its renderable while it is constructed. */
 export declare class Item {

@@ -564,6 +564,71 @@ step("a thread whose agent is working on a turn", async (ctx: ComposerWorld) => 
   expect(composer(ctx).isRunning).toBe(true);
 });
 
+// The MC answers the launch before the thread list has the thread, and another
+// thread's news arrives in between (upstream #27522).
+const MADE = "t-new";
+const PROMPT = "Reply with one word";
+
+const said = (id: string, role: string, text: string, streaming = false) => ({
+  id,
+  role,
+  text,
+  turnId: null,
+  streaming,
+  createdAt: "2026-01-01T00:00:01.000Z",
+  updatedAt: "2026-01-01T00:00:01.000Z",
+});
+
+const madeDetail = (answer: string, streaming: boolean): OrchestrationThread =>
+  ({
+    ...thread(),
+    id: MADE,
+    title: PROMPT,
+    session: { status: streaming ? "running" : "ready" },
+    messages: [said("m1", "user", PROMPT), said("m2", "assistant", answer, streaming)],
+  }) as unknown as OrchestrationThread;
+
+step("the user sends {string} and the agent replies", async (ctx: ComposerWorld, text: string) => {
+  ctx.fake!.override("createThread", async () => MADE as never);
+  await typeIntoPrompt(ctx, text);
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+  expect(callsTo(ctx, "createThread")).toHaveLength(1);
+});
+
+step("the thread shows the agent's reply as it streams", async (ctx: ComposerWorld) => {
+  const list = ctx.fake!.latestShell()!;
+  ctx.fake!.emitShell({ ...list, threads: [...list.threads] });
+  await settle(ctx);
+  ctx.fake!.emitShell({
+    ...list,
+    threads: [...list.threads, { ...list.threads[0]!, id: MADE as never, title: PROMPT as never }],
+  });
+  ctx.fake!.emitThread(madeDetail("Sure", true));
+  await settle(ctx);
+  expect(composer(ctx).target).toBe(`thread:${MADE}`);
+  expect(await snapshot(ctx)).toContain("Sure");
+  ctx.fake!.emitThread(madeDetail("Sure thing", true));
+  await settle(ctx);
+  expect(await snapshot(ctx)).toContain("Sure thing");
+});
+
+step(
+  "the reply is still shown after the user switches to another thread and back",
+  async (ctx: ComposerWorld) => {
+    ctx.fake!.emitThread(madeDetail("Sure thing", false));
+    await settle(ctx);
+    await pressKey(ctx, "Alt+Down");
+    await settle(ctx);
+    expect(composer(ctx).target).toBe("thread:t1");
+    expect(await snapshot(ctx)).not.toContain("Sure thing");
+    await pressKey(ctx, "Alt+Up");
+    await settle(ctx);
+    expect(composer(ctx).target).toBe(`thread:${MADE}`);
+    expect(await snapshot(ctx)).toContain("Sure thing");
+  },
+);
+
 step("the thread's provider is ready", async (ctx: World) => {
   await settle(ctx);
   expect(composer(ctx).selectedModel).not.toBeNull();

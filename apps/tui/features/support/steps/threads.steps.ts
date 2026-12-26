@@ -19,6 +19,7 @@ import {
   type Rect,
 } from "../design.ts";
 import { focusPanel } from "../gitWorld.ts";
+import { deferred } from "../threadWorld.ts";
 import { hasMcPlugins, republish, turnedOff } from "../mcPluginWorld.ts";
 import {
   ENVIRONMENT_ID,
@@ -1365,6 +1366,62 @@ step("the user starts a new thread", async (ctx: World) => {
   await flush(ctx);
 });
 
+interface SettingUp extends World {
+  worktreeReady?: () => void;
+  sentDraft?: string;
+}
+
+// Upstream #14538: the worktree takes a while, and the MC answers once it is made.
+step("the user sent a draft that is still creating its worktree", async (ctx: World) => {
+  env(ctx).defaultThreadEnvMode = "worktree";
+  addThread(ctx, "Current work", { branch: "main" });
+  await ui(ctx);
+  const made = deferred<void>();
+  ctx.fake!.override("createThread", async (input) => {
+    await made.promise;
+    const thread = addThread(ctx, input.title, { session: { status: "starting" } });
+    change(ctx, () => {});
+    return thread.id as never;
+  });
+  (ctx as SettingUp).worktreeReady = () => made.resolve();
+  await pressKey(ctx, "Ctrl+N");
+  await flush(ctx);
+  await typeText(ctx, "Build the cart");
+  await pressKey(ctx, "Enter");
+  await flush(ctx);
+  expect(callsTo(ctx, "createThread")[0]?.args[0]).toMatchObject({ createWorktree: true });
+  (ctx as SettingUp).sentDraft = draft(ctx)!.draftId;
+});
+
+step("a fresh draft opens", async (ctx: World) => {
+  const fresh = ctx.host!.state.get("page") as { kind: string; draftId?: string };
+  expect(fresh.kind).toBe("draft");
+  expect(draft(ctx)!.draftId).not.toBe((ctx as SettingUp).sentDraft);
+  expect(findObject(ctx, "composerInput").get("text")).toBe("");
+  const screen = await snapshot(ctx);
+  expect(screen).toContain("What should we build");
+  expect(screen).not.toContain("Build the cart");
+});
+
+step(
+  "the sent thread keeps setting up and starts when its worktree is ready",
+  async (ctx: World) => {
+    const freshId = draft(ctx)!.draftId;
+    await typeText(ctx, "Then the tests");
+    expect(await snapshot(ctx)).not.toContain("Working (1)");
+    (ctx as SettingUp).worktreeReady!();
+    await ctx.host!.settled();
+    await flush(ctx);
+    expect(callsTo(ctx, "createThread")).toHaveLength(1);
+    // Made and started: it is listed among the working threads.
+    expect(env(ctx).threads.map((thread) => thread.title)).toContain("Build the cart");
+    expect(await snapshot(ctx)).toContain("Working (1)");
+    // Its arrival leaves the user in the draft they moved on to, with what they typed.
+    expect(draft(ctx)!.draftId).toBe(freshId);
+    expect(findObject(ctx, "composerInput").get("text")).toBe("Then the tests");
+  },
+);
+
 step("the user opens the new thread form", async (ctx: World) => {
   await ui(ctx);
   await pressKey(ctx, "Ctrl+N");
@@ -1855,10 +1912,7 @@ step("the list ends with {string} in the dim colour", async (ctx: World, text: s
   }
   await flush(ctx);
   const rows = await regionRows(ctx, list);
-  const last = rows
-    .map((row) => row.trim())
-    .filter((row) => row !== "")
-    .at(-1);
+  const last = rows.map((row) => row.trim()).findLast((row) => row !== "");
   expect(last).toBe(text);
   expectColour((await textWithin(ctx, list, text)).span.fg, THEME.dim);
 });

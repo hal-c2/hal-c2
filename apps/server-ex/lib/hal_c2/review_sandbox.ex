@@ -257,7 +257,8 @@ defmodule HalC2.ReviewSandbox do
         {:error, "The review sandbox needs a checkout directory."}
 
       true ->
-        with :ok <- server({:prepare, thread_id, owner}),
+        with :ok <- own_provider(driver, instance, workspace),
+             :ok <- server({:prepare, thread_id, owner}),
              {:ok, upstream} <- resolve_proxy(instance),
              {:ok, review_home} <- prepare_review_home(driver) do
           gateway_token = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
@@ -314,6 +315,73 @@ defmodule HalC2.ReviewSandbox do
   end
 
   def open(_args), do: {:error, "The review sandbox requires a thread, owner, and provider."}
+
+  # Where Codex's requests go when it stays on a provider a review may run on.
+  @endpoints [
+    ~w(openai_base_url),
+    ~w(chatgpt_base_url),
+    ~w(model_providers openai base_url),
+    ~w(model_providers cliproxyapi base_url)
+  ]
+
+  # Codex reviews here on CLIProxyAPI's models, without its instance's launch arguments. One
+  # whose `--oss`, `--local-provider` or `--profile` names a model provider or an endpoint
+  # was asked to send its prompts there, so it does not review.
+  defp own_provider("codex", instance, cwd) do
+    alias HalC2.Codex.{LaunchArgs, Provider}
+
+    with {:ok, launch} <- Provider.launch_args(instance),
+         {:ok, args} <- Provider.app_server_args(instance, cwd) do
+      config = LaunchArgs.overrides(args)
+      own = LaunchArgs.overrides(launch)
+      provider = config["model_provider"]
+
+      cond do
+        args == launch ->
+          :ok
+
+        provider not in [nil, "openai", "cliproxyapi"] ->
+          elsewhere("run it on the model provider #{provider}")
+
+        endpoint = Enum.find(@endpoints, &endpoint?(&1, config, own, instance)) ->
+          elsewhere("set #{Enum.join(endpoint, ".")}")
+
+        true ->
+          :ok
+      end
+    else
+      {:error, why} -> {:error, "This provider's Codex launch arguments cannot be read: #{why}."}
+    end
+  end
+
+  defp own_provider(_driver, _instance, _cwd), do: :ok
+
+  defp elsewhere(what),
+    do:
+      {:error,
+       "This provider's Codex launch arguments #{what}, and a review sandbox reaches CLIProxyAPI alone. Pick another review agent in Settings › Code review."}
+
+  # Whether the launch arguments' profile sets the endpoint at `path`, and not to the
+  # CLIProxyAPI the review goes to. The user's own overrides (`own`) are not read for it.
+  defp endpoint?(path, config, own, instance) do
+    url = setting(config, path)
+
+    is_binary(url) and url != "" and url != setting(own, path) and not proxy?(url, instance)
+  end
+
+  defp proxy?(url, instance) do
+    case resolve_proxy(instance) do
+      {:ok, %{base: base}} -> base == strip_v1_suffix(url)
+      _ -> false
+    end
+  end
+
+  defp setting(config, path) do
+    Enum.reduce(path, config, fn
+      key, %{} = table -> table[key]
+      _key, _set -> nil
+    end)
+  end
 
   # This MC's review sandboxes are this process's (`start_link/1`), which holds their
   # bindings. While it is not running (not started, or restarting) none opens: `open/1`

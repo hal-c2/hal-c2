@@ -48,6 +48,20 @@ fn text(row: &Json, key: &str) -> String {
         .to_owned()
 }
 
+/// A changed file as the commit review lists it. A renamed one keeps the
+/// path it had, so a file left out stays out under its new name.
+fn changed_file(file: &Json) -> Json {
+    let mut row = json!({
+        "path": text(file, "path"),
+        "insertions": file.get("insertions").and_then(Json::as_i64).unwrap_or(0),
+        "deletions": file.get("deletions").and_then(Json::as_i64).unwrap_or(0),
+    });
+    if let Some(previous) = file.get("previousPath").filter(|p| p.is_string()) {
+        row["previousPath"] = previous.clone();
+    }
+    row
+}
+
 fn count(status: &Status, key: &str) -> i64 {
     status
         .get(key)
@@ -790,18 +804,7 @@ impl Git {
             .get("workingTree")
             .and_then(|w| w.get("files"))
             .and_then(Json::as_array)
-            .map(|files| {
-                files
-                    .iter()
-                    .map(|file| {
-                        json!({
-                            "path": text(file, "path"),
-                            "insertions": file.get("insertions").and_then(Json::as_i64).unwrap_or(0),
-                            "deletions": file.get("deletions").and_then(Json::as_i64).unwrap_or(0),
-                        })
-                    })
-                    .collect()
-            })
+            .map(|files| files.iter().map(changed_file).collect())
             .unwrap_or_default();
         let pending = self.pending.as_ref().map_or(Json::Null, |p| {
             let mut copy = default_branch_copy(&p.action, &p.branch, p.includes_commit, &terms(s));
@@ -1554,6 +1557,17 @@ mod tests {
             let reason = feature_branch_reason(action, "main", true, false).unwrap();
             assert!(reason.starts_with("This action doesn't commit your changes"));
         }
+    }
+
+    #[test]
+    fn a_renamed_file_keeps_its_previous_path() {
+        let renamed = changed_file(&json!({"path": "b.ts", "previousPath": "a.ts"}));
+        assert_eq!(renamed["previousPath"], "a.ts");
+        assert!(
+            changed_file(&json!({"path": "a.ts"}))
+                .get("previousPath")
+                .is_none()
+        );
     }
 
     #[test]

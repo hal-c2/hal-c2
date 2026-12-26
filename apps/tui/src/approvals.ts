@@ -5,7 +5,7 @@ import type {
 } from "@hal-c2/contracts";
 
 import { isStalePendingRequestFailureDetail } from "./staleRequest.ts";
-import { DEFAULT_KEY_NAMES, type KeyNameOf } from "./keymap.ts";
+import { DEFAULT_KEY_NAMES, keyed, type KeyNameOf } from "./keymap.ts";
 
 export interface PendingApproval {
   readonly requestId: string;
@@ -20,6 +20,47 @@ export interface PendingApproval {
   readonly fullAccessOverride?: "provider_check" | "ask_rule";
   /** The provider process that asked is gone: no answer can reach it. */
   readonly notResumable: boolean;
+}
+
+/** What a request says about itself, the same on its timeline row and in the panel. */
+export function describeApproval(
+  approval: PendingApproval,
+  keyName: KeyNameOf = DEFAULT_KEY_NAMES,
+) {
+  const options = approval.options.map((option) => ({
+    decision: option.decision,
+    label: option.label,
+    key: approvalKey(option.decision, keyName),
+    warning: option.warning ?? "",
+  }));
+  const canRespond = !approval.notResumable;
+  /** "^A Approve", or the label alone when no key gives that answer. */
+  const answer = (option: { key: string; label: string }) =>
+    [option.key, option.label].filter(Boolean).join(" ");
+  return {
+    options,
+    // A provider's caution sits on the line of the option it is about.
+    warnings: options
+      .filter((option) => option.warning !== "")
+      .map((option) => ({
+        decision: option.decision,
+        text: `⚠ ${answer(option)}: ${option.warning}`,
+      })),
+    // The provider's reason, and in Full access which check still asked.
+    reason: approval.reason ?? "",
+    why: approval.fullAccessOverride ? fullAccessExplanation(approval.fullAccessOverride) : "",
+    canRespond,
+    problem: canRespond ? "" : PROVIDER_GONE,
+    // The chords that answer it. The prompt's text goes with a decline as the reply.
+    chords: canRespond
+      ? [
+          ...options.map(answer),
+          ...(options.some((option) => option.decision === "decline")
+            ? keyed(keyName("approval.reply"), "Deny with reply")
+            : []),
+        ]
+      : [],
+  };
 }
 
 /** What the web's approval panel says when the request cannot be answered. */
