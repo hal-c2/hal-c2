@@ -12,7 +12,7 @@ use crate::phone::notifications::open_settings_page;
 use crate::phone::source_control::scroll_to;
 use crate::phone::terminal::press;
 use crate::steps::project::FakeProjects;
-use crate::steps::project_settings::{override_of, sandbox_on_row};
+use crate::steps::project_settings::{HISTORY_CLEARED, override_of, sandbox_on_row};
 use crate::world::World;
 use crate::{expect, fail};
 
@@ -605,6 +605,18 @@ pub fn register(steps: &mut Steps) {
         |world, c, _| {
             manage(world, &c[1])?;
             ask_to_remove_checkout(world, &c[0])
+        },
+    );
+    steps.surface_step(
+        "the confirmation says conversation history is cleared permanently",
+        |world, _, _| {
+            let label = world.item("projectRemovalThreads")?;
+            let warning = world.text_of(label, "text");
+            expect!(
+                world.flag(label, "visible") && warning.contains(HISTORY_CLEARED),
+                "the confirmation says {warning:?}"
+            );
+            Ok(())
         },
     );
     steps.surface_step(

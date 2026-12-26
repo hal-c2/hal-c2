@@ -9,6 +9,7 @@ use hal_c2_shell::controllers::settings_scope::SettingsScope;
 use hal_c2_shell::controllers::sidebar;
 use serde_json::{Value, json};
 
+use crate::brick::Brick;
 use crate::harness::{Outcome, Q, Steps, at, show, text};
 use crate::steps::project::FakeProjects;
 use crate::steps::settings::{FakeConfig, document_of, fake_config, publish_providers, save_on};
@@ -17,6 +18,8 @@ use crate::{expect, fail};
 
 const AT: &str = "2026-09-01T09:00:00Z";
 const REMOVED_AT: &str = "2026-09-23T10:00:00Z";
+/// What the removal dialog says of the threads it takes along.
+pub const HISTORY_CLEARED: &str = "conversation history will be cleared permanently";
 
 fn panel(world: &World) -> Value {
     world.state("projectSettings")
@@ -657,13 +660,30 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "the confirmation says conversation history is cleared permanently",
         |world, _, _| {
-            // ProjectRemovalDialog.qml says so of every checkout it removes.
             expect!(
                 removal(world)["kind"] == "checkout",
                 "the confirmation is {}",
                 show(&removal(world))
             );
-            Ok(())
+            let dialog = Brick::new(
+                world,
+                "import QtQuick\nimport HalC2.Bricks\nItem { ProjectRemovalDialog {} }\n",
+                640.0,
+                480.0,
+            )?;
+            let warning = move |w: &World| match dialog.find_visible(w, "projectRemovalThreads") {
+                Ok(Some(label)) => dialog.text_of(w, label, "text"),
+                _ => String::new(),
+            };
+            world.wait_for_with(
+                move |w| warning(w).contains(HISTORY_CLEARED),
+                move |w| {
+                    format!(
+                        "the dialog to say \"{HISTORY_CLEARED}\"; it says {:?}",
+                        warning(w)
+                    )
+                },
+            )
         },
     );
     steps.step(
