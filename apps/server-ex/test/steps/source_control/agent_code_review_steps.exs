@@ -1570,6 +1570,16 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     end)
   end
 
+  step "a member who can only read left the unresolved review comment {string} on \#{int}",
+       %{args: [body, number]} = context do
+    context |> only_reads("reader") |> review_comment(number, "reader", "MEMBER", body)
+  end
+
+  step "a member who can only read replied {string} to the open thread on \#{int}",
+       %{args: [body, number]} = context do
+    context |> only_reads("reader") |> review_reply(number, "reader", "MEMBER", body)
+  end
+
   step "a member replied {string} to the open thread on \#{int}",
        %{args: [body, number]} = context do
     review_reply(context, number, "octocat", "MEMBER", body)
@@ -4817,6 +4827,24 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     result
   end
 
+  # GitHub says `login` can read the repository and no more.
+  defp only_reads(context, login) do
+    World.cli_rules(context, [
+      %{
+        "args" => ["collaborators/#{login}/permission"],
+        "stdout" => %{
+          "permission" => "read",
+          "role_name" => "read",
+          "user" => %{"login" => login, "node_id" => commenter(login)["id"]}
+        }
+      }
+    ])
+  end
+
+  # Who wrote a review comment, as GitHub names them there: with the id a permission read
+  # gives the same account.
+  defp commenter(login), do: account(%{}, "User", login) |> Map.put("avatarUrl", nil)
+
   # GitHub's activity of pull request `number` with one more unresolved review thread,
   # opened by `login` with standing `association` in the repository.
   defp review_comment(context, number, login, association, body) do
@@ -4836,7 +4864,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
         "nodes" => [
           %{
             "id" => "RC#{n}",
-            "author" => %{"__typename" => "User", "login" => login, "avatarUrl" => nil},
+            "author" => commenter(login),
             "authorAssociation" => association,
             "body" => body,
             "createdAt" => "2026-09-03T12:00:00Z",
@@ -4896,7 +4924,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
 
     reply = %{
       "id" => "RC#{n}R",
-      "author" => %{"__typename" => "User", "login" => login, "avatarUrl" => nil},
+      "author" => commenter(login),
       "authorAssociation" => association,
       "body" => body,
       "createdAt" => "2026-09-03T12:30:00Z",

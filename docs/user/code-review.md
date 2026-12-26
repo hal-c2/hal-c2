@@ -188,7 +188,8 @@ requests stay in the sandbox unless you list them under **Trusted logins**. With
 it on, those reviews run here, so the pull request's code and text reach your
 machine, its files and its credentials. The agent still gets only its tool to report
 with, none of HAL-C2's others, and of the review comments already on the pull
-request, HAL-C2 puts only those left by people it trusts in the agent's prompt.
+request, HAL-C2 puts only those left by people who can write to the repository in the
+agent's prompt.
 A review in a sandbox can read what anyone wrote, and repeat it, so its findings are
 not put there either, nor are those an older HAL-C2 posted without saying where the
 review ran.
@@ -278,8 +279,10 @@ comment can say how much it matters (high, medium or low, marked 🔴 🟡 🔵 
 suggested fix, which is posted as a GitHub suggestion you can apply from the
 pull request. HAL-C2 also puts the pull request's description and its
 unresolved review comments in the agent's prompt (on this machine, only the
-comments of people HAL-C2 trusts), so it can judge the change against what it says it does and check whether
-each of them is fixed, still open, or wrong, rather than skip them. Resolved comments are not included.
+comments of people who can write to the repository), so it can judge the
+change against what it says it does and check whether each of them is fixed,
+still open, or wrong, rather than skip them. Resolved comments are not
+included.
 
 **Publishing** decides what reaches GitHub, for every repository or per
 repository:

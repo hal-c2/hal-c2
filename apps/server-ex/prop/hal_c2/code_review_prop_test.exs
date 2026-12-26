@@ -96,6 +96,9 @@ defmodule HalC2.CodeReviewPropTest do
     member who cannot, or whose role GitHub will not tell, is reviewed as before, in a
     sandbox. Over every shape of who stands behind it, `sandboxed?/2` has a property of
     its own;
+  - the agent of a review outside a sandbox is told what its author, a member and a
+    stranger said on the lines of its pull request only as far as each can write to the
+    repository as the run starts (`grant_member/2` changes what the member can do);
   - a new push that only rebased the change a review published or kept, under settings
     that review new pushes but not rebases, carries that review to the new head: no
     thread, no post, and no start the review limits count; a push that changes it is
@@ -731,6 +734,21 @@ defmodule HalC2.CodeReviewPropTest do
     ])
   end
 
+  # A member who may only read says what they like on a pull request: an agent outside a
+  # sandbox is not told it, as their role is when its run starts.
+  test "a review here is told a member's words only while they can write" do
+    for role <- ["read", "triage", "unreadable", "maintain"] do
+      replay([
+        {:grant_member, ["api", role]},
+        {:start, ["acme/api#1"]},
+        {:hold, [true]},
+        {:start, ["acme/api#2"]},
+        {:grant_member, ["api", if(role == "maintain", do: "read", else: "write")]},
+        {:hold, [false]}
+      ])
+    end
+  end
+
   # hal-c2/hal-c2#1855: a run stopped at its fetch fetched on to its deadline.
   test "a run held at its fetch that is stopped ends its fetch" do
     replay([{:hold, [true]}, {:start, ["acme/api#2"]}, {:stop, ["acme/api#2"]}])
@@ -1194,6 +1212,7 @@ defmodule HalC2.CodeReviewPropTest do
       {2, {:call, __MODULE__, :distrust, [key]}},
       {2, {:call, __MODULE__, :supply, [key]}},
       {2, {:call, __MODULE__, :grant, [oneof(~w(api web)), oneof(@roles)]}},
+      {2, {:call, __MODULE__, :grant_member, [oneof(~w(api web)), oneof(@roles)]}},
       {2, {:call, __MODULE__, :comment, [key]}},
       {1, {:call, __MODULE__, :label, [key]}},
       {2, {:call, __MODULE__, :save, [trust_setting()]}},
@@ -1355,6 +1374,7 @@ defmodule HalC2.CodeReviewPropTest do
       orphans: [],
       leaked: [],
       unchecked: [],
+      misquoted: [],
       unstopped: [],
       posts: Enum.sort(m.posts),
       starts: if(m.enabled, do: m.starts, else: :off),
@@ -1764,6 +1784,10 @@ defmodule HalC2.CodeReviewPropTest do
 
   # GitHub shows no change to a pull request for it, so it counts once read again.
   defp step(m, {:call, _, :grant, [repo, role]}), do: {put_in(m.roles[repo], role), :ok}
+
+  # What the member can do changes no review, only what one is told of their words, which
+  # is looked at in the prompt itself (`misquoted/0`).
+  defp step(m, {:call, _, :grant_member, [_repo, _role]}), do: {m, :ok}
 
   # A sweep takes only what it planted: what the reviews own stays.
   defp step(m, {:call, _, :sweep, []}), do: {m, @swept}
@@ -2695,6 +2719,14 @@ defmodule HalC2.CodeReviewPropTest do
     observe(:ok)
   end
 
+  # What ada, a member who commented on the lines of every pull request, can do in `repo`
+  # changes.
+  def grant_member(repo, role) do
+    world = Process.get(:cr_world)
+    put_world(put_in(world.member_roles[repo], role))
+    observe(:ok)
+  end
+
   # hubot comments the review command, which asks for a review while hubot is trusted.
   def comment(key) do
     world = Process.get(:cr_world)
@@ -3613,6 +3645,7 @@ defmodule HalC2.CodeReviewPropTest do
       orphans: orphans(),
       leaked: leaked(),
       unchecked: unchecked(),
+      misquoted: misquoted(),
       unstopped: unstopped(view),
       posts: posts(),
       starts: if(pid, do: starts(), else: :off),
@@ -3735,6 +3768,46 @@ defmodule HalC2.CodeReviewPropTest do
     for {key, tids} <- Process.get(:cr_tids), into: %{} do
       {key, Enum.map(tids, &thread?/1)}
     end
+  end
+
+  # What the prompts of the reviews begun outside a sandbox since the last step tell of
+  # what was said on the lines of their pull request, where that is not the words of all
+  # who can write to the repository and of no one else. Nothing changes who can while a
+  # run starts, so the world as it is now is the one each began in.
+  defp misquoted do
+    world = Process.get(:cr_world)
+    seen = Process.get(:cr_prompts)
+
+    begun =
+      for {key, tids} <- Process.get(:cr_tids),
+          tid <- tids,
+          tid not in seen,
+          thread?(tid),
+          do: {key, tid}
+
+    Process.put(:cr_prompts, Enum.map(begun, &elem(&1, 1)) ++ seen)
+
+    # Bound by generators: a `=` that gives false or nil would skip the review.
+    for {key, tid} <- begun,
+        prompt <- [prompt(tid) || ""],
+        {repo, _number} <- [@prs[key]],
+        author? <- [world.roles[repo] in @writes],
+        member? <- [world.member_roles[repo] in @writes],
+        {words, told?} <- [
+          {"The author's words.", author?},
+          {"The member's reply.", author? and member?},
+          {"The member's words.", member?},
+          {"The stranger's words.", false}
+        ],
+        String.contains?(prompt, words) != told?,
+        do: {key, words, told?}
+  end
+
+  # The message a review's agent was started with.
+  defp prompt(tid) do
+    HalC2.Streams.state(tid)
+    |> HalC2.StreamState.list("message")
+    |> Enum.find_value(&(&1["role"] == "user" and &1["text"]))
   end
 
   defp thread?(tid), do: thread(tid) != nil
@@ -4167,6 +4240,7 @@ defmodule HalC2.CodeReviewPropTest do
       end
 
     Process.put(:cr_tids, %{})
+    Process.put(:cr_prompts, [])
     Process.put(:cr_discarded, [])
     Process.put(:cr_problems, [])
 
@@ -4188,6 +4262,7 @@ defmodule HalC2.CodeReviewPropTest do
            }}
         ),
       roles: %{"api" => "write", "web" => "write"},
+      member_roles: %{"api" => "write", "web" => "write"},
       refusing: false,
       too_large: false,
       holder: :hubot
@@ -4373,8 +4448,10 @@ defmodule HalC2.CodeReviewPropTest do
         lists ++
         details(world) ++
         trust(world) ++
-        roles(world) ++
+        roles(world.roles, "octocat") ++
+        roles(world.member_roles, "ada") ++
         activity ++
+        said() ++
         [permissions_rule()] ++
         if(world.too_large, do: [too_large], else: []) ++
         if(world.refusing, do: [refusal], else: []) ++
@@ -4633,10 +4710,65 @@ defmodule HalC2.CodeReviewPropTest do
     end
   end
 
-  # What octocat can do in each repository. GitHub gives a role that only triages as
+  # What was said on the lines of every pull request, unresolved.
+  defp said do
+    threads =
+      for {comments, n} <-
+            Enum.with_index([
+              [
+                {"octocat", "MEMBER", "The author's words."},
+                {"ada", "MEMBER", "The member's reply."}
+              ],
+              [{"ada", "MEMBER", "The member's words."}],
+              [{"mallory", "NONE", "The stranger's words."}]
+            ]) do
+        %{
+          "id" => "T#{n}",
+          "path" => "a.ts",
+          "line" => 1,
+          "isResolved" => false,
+          "comments" => %{
+            "totalCount" => length(comments),
+            "nodes" =>
+              for {login, association, body} <- comments do
+                %{
+                  "id" => "RC-#{body}",
+                  "author" => account("User", login),
+                  "authorAssociation" => association,
+                  "body" => body,
+                  "createdAt" => "2026-09-03T12:00:00Z"
+                }
+              end
+          }
+        }
+      end
+
+    for {_key, {repo, number}} <- @prs do
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["reviewThreads(first", ~s("name":"#{repo}"), ~s("number":#{number})],
+        "stdout" => %{
+          "data" => %{
+            "viewer" => %{"login" => "monalisa"},
+            "repository" => %{
+              "pullRequest" => %{
+                "reviewThreads" => %{
+                  "pageInfo" => %{"hasNextPage" => false},
+                  "nodes" => threads
+                },
+                "author" => account("User", "octocat")
+              }
+            }
+          }
+        }
+      }
+    end
+  end
+
+  # What `login` can do in each repository. GitHub gives a role that only triages as
   # `read`, and by its name in `role_name`; one it will not tell is refused.
-  defp roles(world) do
-    for {repo, role} <- world.roles do
+  defp roles(roles, login) do
+    for {repo, role} <- roles do
       answer =
         if role == "unreadable" do
           %{"exit" => 1, "stderr" => "gh: Must have push access (HTTP 403)\n"}
@@ -4645,12 +4777,12 @@ defmodule HalC2.CodeReviewPropTest do
             "stdout" => %{
               "permission" => %{"triage" => "read", "maintain" => "write"}[role] || role,
               "role_name" => role,
-              "user" => user(account("User", "octocat"))
+              "user" => user(account("User", login))
             }
           }
         end
 
-      Map.put(answer, "args", ["repos/acme/#{repo}/collaborators/octocat/permission"])
+      Map.put(answer, "args", ["repos/acme/#{repo}/collaborators/#{login}/permission"])
     end
   end
 

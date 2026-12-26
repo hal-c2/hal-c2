@@ -1520,13 +1520,33 @@ defmodule HalC2.PullRequests.Forgejo do
     with {:ok, %{"user" => %{} = user, "permission" => permission}} <-
            get(ctx.cwd, target(ctx), "#{base(ctx)}/collaborators/#{login}/permission"),
          ^own <- account_id(user) do
-      %{actor | "role" => role(permission)}
+      Map.put(actor, "role", role(permission))
     else
       _ -> actor
     end
   end
 
   defp with_role(actor, _ctx), do: actor
+
+  @doc """
+  What `actors` can do in the repository, as `GitHub.roles/2` answers it. Only a
+  collaborator's is read, and Forgejo tells it only to one that administers the
+  repository.
+  """
+  def roles(ctx, actors) do
+    asked =
+      actors
+      |> Enum.filter(&(&1["association"] == "COLLABORATOR"))
+      |> Enum.take(@committer_roles)
+
+    {:ok,
+     for(
+       actor <- asked,
+       %{"id" => id, "role" => role} when is_binary(role) <- [with_role(actor, ctx)],
+       into: %{},
+       do: {id, role}
+     )}
+  end
 
   # Forgejo's access modes by the names GitHub gives the same roles.
   defp role("owner"), do: "admin"

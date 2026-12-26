@@ -406,6 +406,52 @@ defmodule HalC2.PullRequests.ForgejoReviewTest do
     refute Enum.any?(FakeHttp.requests(log), &(&1["path"] =~ "/permission"))
   end
 
+  test "what the authors of comments can do is read for ten collaborators", %{tmp_dir: tmp} do
+    path = &"/api/v1/repos/acme/shop/collaborators/#{&1}/permission"
+    many = for n <- 1..12, do: "m#{n}"
+
+    actor = fn login, id, association ->
+      %{"login" => login, "id" => id, "isUser" => true, "association" => association}
+    end
+
+    writes = &{200, %{"permission" => "write", "user" => %{"id" => &2, "login" => &1}}}
+
+    {base, log} =
+      serve(
+        tmp,
+        routes(
+          "reviewer",
+          Map.new(Enum.with_index(many, 1), fn {login, n} -> {path.(login), writes.(login, n)} end)
+        )
+      )
+
+    actors = for {login, n} <- Enum.with_index(many, 1), do: actor.(login, "#{n}", "COLLABORATOR")
+
+    assert {:ok, roles} = Forgejo.roles(ctx(base), [actor.("passer", "90", "NONE") | actors])
+    assert roles == Map.new(1..10, &{"#{&1}", "write"})
+
+    assert Enum.count(FakeHttp.requests(log), &(&1["path"] =~ "/permission")) == 10
+
+    # Another account's: the login changed hands since the comment was read. And one
+    # Forgejo will not tell of.
+    {base, _} =
+      serve(
+        tmp,
+        routes("reviewer", %{
+          path.("renamed") => writes.("renamed", 9),
+          path.("hidden") => {403, %{"message" => "Only admins can query all permissions"}}
+        })
+      )
+
+    assert {:ok, %{} = none} =
+             Forgejo.roles(ctx(base), [
+               actor.("renamed", "3", "COLLABORATOR"),
+               actor.("hidden", "4", "COLLABORATOR")
+             ])
+
+    assert none == %{}
+  end
+
   test "an account's login is one encoded path segment, so it cannot address another route",
        %{tmp_dir: tmp} do
     {base, log} =
