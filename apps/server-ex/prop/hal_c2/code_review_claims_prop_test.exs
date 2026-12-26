@@ -306,6 +306,20 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     ])
   end
 
+  # The usage limit #1 ran into holds #2, reviewed at its first commit, in the queue as
+  # the laptop hands it here at its second. Withdrawn there, it never starts: the
+  # checkout of its first run goes, as no run comes to replace it.
+  test "a queued review the laptop withdraws leaves no checkout of the run before it" do
+    replay([
+      {:limited, [{"acme/api#1", 1}]},
+      {:refresh, []},
+      {:report, [{"acme/api#2", 1}]},
+      {:push, ["acme/api#2"]},
+      {:taken, ["acme/api#2"]},
+      {:untaken, ["acme/api#2"]}
+    ])
+  end
+
   # A peer whose answer stays unsure across two looks a poll interval apart spends
   # only the one retry a single look would, however many looks come between.
   test "a peer restarting across two looks within a poll interval spends only one retry" do
@@ -2038,9 +2052,12 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     end)
   end
 
-  # A review's checkout stays from its run's launch until its next run starts.
+  # A review's checkout stays from its run's launch until its next run starts, or the
+  # laptop withdraws it.
   defp checkouts(m) do
-    Enum.count(m.reviews, fn {key, r} -> r.run != nil and Enum.at(m.runs[key], r.run - 1) end)
+    Enum.count(m.reviews, fn {key, r} ->
+      r.run != nil and not is_map_key(r, :untaken) and Enum.at(m.runs[key], r.run - 1)
+    end)
   end
 
   # --- commands ---------------------------------------------------------------------------
