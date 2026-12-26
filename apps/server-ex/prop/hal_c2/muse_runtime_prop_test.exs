@@ -1324,9 +1324,17 @@ defmodule HalC2.MuseRuntimePropTest do
   end
 
   # The fake quotes what it was sent. A failed turn of Muse's own, which it was sent
-  # nothing for, is handed to it again before the user's next message.
-  defp without_history(text),
-    do: Regex.replace(~r"<conversation_history>.*?</conversation_history>\n\n"s, text, "")
+  # nothing for, is handed to it again before the user's next message, and a new session is
+  # handed the thread, with what the fake had quoted of an earlier one in it.
+  defp without_history(text) do
+    innermost =
+      ~r"<conversation_history>((?!<conversation_history>).)*?</conversation_history>\n\n"s
+
+    case Regex.replace(innermost, text, "") do
+      ^text -> text
+      less -> without_history(less)
+    end
+  end
 
   defp projection(state) do
     runs = labelled(state, runs(state))
