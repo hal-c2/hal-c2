@@ -260,6 +260,11 @@ defmodule HalC2.Application do
       Supervisor.child_spec({Task, &HalC2.Streams.Migrations.migrate_all/0},
         id: :stream_migrations
       ),
+      # Gigabytes a killed MC's Antigravity left, once its running runtimes are taken over.
+      Supervisor.child_spec(
+        {Task, &HalC2.Acp.Antigravity.SessionFiles.sweep_leftovers/0},
+        id: :antigravity_leftovers
+      ),
       # Turns the restart cut off go on, where the user asked for that.
       Supervisor.child_spec({Task, &HalC2.Orchestration.Recovery.continue/0}, id: :continue),
       # Overrides a project removed with the MC stopped left behind are dropped.

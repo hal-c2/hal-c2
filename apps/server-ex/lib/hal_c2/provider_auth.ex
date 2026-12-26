@@ -25,6 +25,11 @@ defmodule HalC2.ProviderAuth do
   A flow cancelled any other way, or that expires, keeps nothing it wrote either,
   even once its sign-in finished.
 
+  An Antigravity worker also reports `{:auth_started, flow}` once its runtime has
+  answered: a browser sign-in with no Google link 30 seconds after that says Google was
+  not reached, one whose runtime has not answered after 90 seconds says so, and one that
+  expires before its link names which of the two it was.
+
   A module with a `drop/2` signs in beside the instance's login, not over it: only its
   `signed_in/2` puts the new login in place, so a flow that is not kept leaves the
   instance's as it is, one written meanwhile included. Such a flow ends once the
@@ -51,6 +56,16 @@ defmodule HalC2.ProviderAuth do
   # How long an ended flow's programs get to stop: longer than a connection takes to
   # close its program's input, signal it and end its group (`HalC2.Subprocess.stop/2`).
   @stop_ms 10_000
+  # How long an Antigravity sign-in may go without a Google link once its runtime has
+  # answered, and how long that runtime may take to answer, before the user is told.
+  @unreached_ms 30_000
+  @not_started_ms 90_000
+  @antigravity_not_started "Antigravity has not started after 90 seconds. Its runtime may be " <>
+                             "stuck starting on this machine."
+  @antigravity_unreached "Antigravity has not reached Google after 30 seconds. Check this " <>
+                           "machine's network connection. Broken IPv6 is a common cause."
+  @antigravity_never_reached "Antigravity could not reach Google. Check this machine's network " <>
+                               "connection, then start sign-in again."
   @in_progress "Provider setup is already in progress."
   @not_active "This sign-in is no longer active in this client."
 
@@ -552,8 +567,21 @@ defmodule HalC2.ProviderAuth do
      })}
   end
 
+  def handle_info({:auth_started, flow_id}, %{flow: %{id: flow_id}} = state) do
+    hint_after(flow_id, :unreached, @unreached_ms)
+    {:noreply, put_in(state.flow[:started], true)}
+  end
+
+  # Only a sign-in still without its link is told; one whose runtime has answered since
+  # is no longer waiting for it to start.
+  def handle_info({:hint, flow_id, hint}, %{flow: %{id: flow_id} = flow} = state) do
+    if state.auth["phase"] == "starting" and (hint == :unreached or flow[:started] != true),
+      do: {:noreply, publish(state, %{"message" => text(state, hint)})},
+      else: {:noreply, state}
+  end
+
   def handle_info({:expire, flow_id}, %{flow: %{id: flow_id}} = state),
-    do: {:noreply, end_flow(state, "failed", text(state, :expired))}
+    do: {:noreply, end_flow(state, "failed", text(state, expired(state)))}
 
   # The instance signs in another way now: its flow is over, and its idle state
   # names the new way.
@@ -701,6 +729,19 @@ defmodule HalC2.ProviderAuth do
     maybe_stop(state)
   end
 
+  # Why a flow that ran out of time did: an Antigravity one that never got its Google link
+  # did not expire on the user.
+  defp expired(%{flow: %{kind: :antigravity} = flow, auth: %{"phase" => "starting"}}),
+    do: if(flow[:started], do: :never_reached, else: :no_answer)
+
+  defp expired(_state), do: :expired
+
+  defp hint_after(flow_id, hint, ms) do
+    # Shorter in tests, by the hint.
+    ms = Application.get_env(:hal_c2, :provider_auth_hint_ms, %{})[hint] || ms
+    Process.send_after(self(), {:hint, flow_id, hint}, ms)
+  end
+
   # Whether `owner` may act on the running flow `flow_id`: its own, unexpired.
   defp active?(%{flow: %{id: flow_id} = flow}, flow_id, owner),
     do: owns?(flow, owner) and System.system_time(:millisecond) < flow.expires
@@ -732,6 +773,7 @@ defmodule HalC2.ProviderAuth do
     worker = spawn_link(fn -> module.login(instance, method_id, server, flow_id) end)
 
     Process.send_after(self(), {:expire, flow_id}, timeout)
+    if kind == :antigravity, do: hint_after(flow_id, :not_started, @not_started_ms)
 
     flow = %{
       id: flow_id,
@@ -982,6 +1024,11 @@ defmodule HalC2.ProviderAuth do
     case key do
       :starting when browser? -> "Starting Google sign-in."
       :starting -> "Checking credentials."
+      :not_started -> @antigravity_not_started
+      :unreached when browser? -> @antigravity_unreached
+      :unreached -> "Checking credentials."
+      :no_answer -> "Antigravity did not respond. Its runtime may not run on this machine."
+      :never_reached -> @antigravity_never_reached
       :waiting -> "Open the Google sign-in link. If you are remote, paste the redirect URL here."
       :verifying -> "Checking Antigravity access and models."
       :succeeded when browser? -> "Signed in with Google."

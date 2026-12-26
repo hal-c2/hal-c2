@@ -1153,6 +1153,13 @@ defmodule HalC2.TextGeneration do
            do: {:ok, {:error, error}},
            else: (_ -> result)
 
+    # A cause Antigravity's sessions explain, such as a signed-out account, is said so.
+    result =
+      with true <- antigravity,
+           {:ok, {:error, reason}} <- result,
+           do: {:ok, {:error, AntigravitySession.failure(id, reason)}},
+           else: (_ -> result)
+
     case result do
       {:ok, {:ok, text}} ->
         case JSON.decode(json_object(text)) do
@@ -1432,32 +1439,45 @@ defmodule HalC2.TextGeneration do
   # Antigravity signs in with the instance's own login, answers in an empty directory,
   # and leaves neither files there nor its session in the profile.
   defp antigravity(id, dir, model, prompt, caller) do
-    if antigravity_available?(Antigravity.profile(id)) do
-      prompt =
-        "Use only the input below. Do not use tools, read or write files, run commands, or ask questions.\n" <>
-          "Return only the requested JSON object.\n\n" <> prompt
+    cond do
+      # Its settings and its sign-in, in the words Settings has for them.
+      issue = Antigravity.config_issue(Antigravity.config(id)) ->
+        {:error, issue}
 
-      result =
-        HalC2.Acp.with_agent(
-          id,
-          dir,
-          fn conn, _init ->
-            with :ok <- AntigravitySession.authenticate(conn, id),
-                 do: acp_prompt(conn, dir, model, prompt, true, [], caller)
-          end,
-          nil,
-          last_words: true
-        )
+      HalC2.ProviderAuth.changing?(id) ->
+        {:error, "Antigravity sign-in or sign-out is in progress. Try again after it finishes."}
 
-      remove_antigravity_session(id, dir)
+      antigravity_available?(Antigravity.profile(id)) ->
+        antigravity_text(id, dir, model, prompt, caller)
 
-      if antigravity_left_nothing?(dir),
-        do: result,
-        else: {:error, "Antigravity wrote files during text generation."}
-    else
-      {:error,
-       "Antigravity text generation is unavailable for profiles with global hooks or MCP configuration. Select another system model."}
+      true ->
+        {:error,
+         "Antigravity text generation is unavailable for profiles with global hooks or MCP configuration. Select another system model."}
     end
+  end
+
+  defp antigravity_text(id, dir, model, prompt, caller) do
+    prompt =
+      "Use only the input below. Do not use tools, read or write files, run commands, or ask questions.\n" <>
+        "Return only the requested JSON object.\n\n" <> prompt
+
+    result =
+      HalC2.Acp.with_agent(
+        id,
+        dir,
+        fn conn, _init ->
+          with :ok <- AntigravitySession.authenticate(conn, id),
+               do: acp_prompt(conn, dir, model, prompt, true, [], caller)
+        end,
+        nil,
+        last_words: true
+      )
+
+    remove_antigravity_session(id, dir)
+
+    if antigravity_left_nothing?(dir),
+      do: result,
+      else: {:error, "Antigravity wrote files during text generation."}
   end
 
   # The empty skill folders Antigravity makes when its session starts

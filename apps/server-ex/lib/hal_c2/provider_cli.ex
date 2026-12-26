@@ -395,16 +395,23 @@ defmodule HalC2.ProviderCli do
     {List.first(dispatchers), clis}
   end
 
-  defp path_matches(name) do
+  defp path_matches(name),
+    do: for(dir <- path_dirs(), found = found(name, dir), uniq: true, do: found)
+
+  @doc "The folders of the PATH a provider's program is searched in, in order."
+  @spec path_dirs() :: [String.t()]
+  def path_dirs do
     skip = Application.get_env(:hal_c2, :provider_cli_skip_dirs, [])
-    separator = if match?({:win32, _}, :os.type()), do: ";", else: ":"
+
+    separator =
+      if match?({:win32, _}, Application.get_env(:hal_c2, :os_type, :os.type())),
+        do: ";",
+        else: ":"
 
     for dir <- String.split(System.get_env("PATH") || "", separator),
         Path.type(dir) == :absolute,
         dir not in skip,
-        found = found(name, dir),
-        uniq: true,
-        do: found
+        do: dir
   end
 
   # The program `name` on `path`, the MC's PATH when nil.

@@ -68,4 +68,28 @@ defmodule HalC2.AntigravitySessionFilesTest do
     refute File.exists?(first)
     :ok = SessionFiles.release(second)
   end
+
+  # The sweep read which directories were live before it listed them, so one made in
+  # between was listed, not known to be live, and removed under its starting runtime.
+  @tag :tmp_dir
+  test "the start's sweep removes what a killed MC left and nothing a runtime holds",
+       %{tmp_dir: home} do
+    HalC2.Test.Env.put_app(:home, home)
+    profile = Path.join(HalC2.Paths.data_dir(), "providers/antigravity/one")
+    left = Path.join(SessionFiles.temp_dir(profile), "run-1")
+    adopted = Path.join(SessionFiles.temp_dir(profile), "run-2")
+    for dir <- [left, adopted], do: File.mkdir_p!(dir)
+    SessionFiles.keep(adopted)
+
+    launches =
+      for _ <- 1..20, do: Task.async(fn -> {:ok, _} = SessionFiles.runtime_dir(profile) end)
+
+    :ok = SessionFiles.sweep_leftovers()
+    held = for {:ok, dir} <- Task.await_many(launches), do: dir
+
+    refute File.exists?(left)
+    assert Enum.all?([adopted | held], &File.dir?/1)
+    assert Enum.uniq(held) == held
+    Enum.each([adopted | held], &SessionFiles.release/1)
+  end
 end

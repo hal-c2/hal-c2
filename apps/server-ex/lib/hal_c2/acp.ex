@@ -1111,10 +1111,11 @@ defmodule HalC2.Acp do
 
   defp error_message(_id, {:error, {:antigravity_health_failed, %{"message" => ended} = reason}}),
     do:
-      HalC2.Acp.Stderr.last_words(
-        "Antigravity could not complete its local health check. #{ended}.",
-        reason
-      )
+      HalC2.Acp.Antigravity.StartFailure.explain(reason) ||
+        HalC2.Acp.Stderr.last_words(
+          "Antigravity could not complete its local health check. #{ended}.",
+          reason
+        )
 
   defp error_message(_id, {:error, :cursor_catalog_failed}),
     do: "Cursor SDK catalog request failed. Check server logs for details."
@@ -1892,7 +1893,7 @@ defmodule HalC2.Acp do
       id,
       dir,
       fn _conn, init ->
-        stage(id, :version, get_in(init, ["agentInfo", "version"]) || "unknown")
+        stage(id, :version, HalC2.Acp.Antigravity.started(id, init) || "unknown")
         stage(id, :capabilities, init["agentCapabilities"] || %{})
         stage(id, :auth_methods, length(init["authMethods"] || []))
         stage(id, :meta, init["_meta"] || %{})
@@ -2765,6 +2766,8 @@ defmodule HalC2.Acp do
         env: env,
         cli: started,
         contain: opts[:contain],
+        # Antigravity asks for a sign-in there, which it would wait for forever.
+        stderr_prefix: HalC2.Acp.Antigravity.Session.stderr_prefix(id),
         dialect: :v2
       ]
 
@@ -2780,7 +2783,7 @@ defmodule HalC2.Acp do
               Application.get_env(:hal_c2, :acp_initialize_timeout, 30_000)
             end)
 
-          with {:ok, init} <- initialize(conn, last_words, timeout) do
+          with {:ok, init} <- initialize(conn, id, last_words, timeout) do
             HalC2.ProviderCli.worked(started)
 
             if driver(id) == "opencode",
@@ -2805,11 +2808,11 @@ defmodule HalC2.Acp do
   def program(id), do: if(driver(id) == @registry, do: "ACP", else: label(id))
 
   # An agent that dies as it starts stops its connection before the call reaches it.
-  defp initialize(conn, false, timeout),
-    do: call_open(conn, "initialize", initialize_params(), timeout)
+  defp initialize(conn, id, false, timeout),
+    do: call_open(conn, "initialize", initialize_params(id), timeout)
 
-  defp initialize(conn, true, timeout) do
-    Connection.call(conn, "initialize", initialize_params(), timeout)
+  defp initialize(conn, id, true, timeout) do
+    Connection.call(conn, "initialize", initialize_params(id), timeout)
   catch
     :exit, reason -> Connection.gone(conn, reason)
   end
@@ -2818,10 +2821,10 @@ defmodule HalC2.Acp do
   defp trapping(true, fun), do: Connection.trapping(fun)
 
   @doc """
-  `initialize` for management and sign-in connections: the client can show a URL
-  (`elicitation/create`) and run a login command in a terminal.
+  `initialize` for management and sign-in connections to instance `id`'s agent: the client
+  can show a URL (`elicitation/create`) and run a login command in a terminal.
   """
-  def initialize_params do
+  def initialize_params(id) do
     %{
       "protocolVersion" => 1,
       "clientCapabilities" => %{
@@ -2830,8 +2833,15 @@ defmodule HalC2.Acp do
         "auth" => %{"terminal" => true},
         "elicitation" => %{"url" => %{}}
       },
-      "clientInfo" => %{"name" => "hal-c2", "version" => "0.1.0"}
+      "clientInfo" => client_info(id)
     }
+  end
+
+  @doc "The `clientInfo` HAL-C2 names itself with to instance `id`'s agent."
+  def client_info(id) do
+    if driver(id) == "antigravity",
+      do: HalC2.Acp.Antigravity.client_info(id),
+      else: %{"name" => "hal-c2", "version" => "0.1.0"}
   end
 
   @doc "The agent capabilities an instance reported when it was last probed, or `nil`."

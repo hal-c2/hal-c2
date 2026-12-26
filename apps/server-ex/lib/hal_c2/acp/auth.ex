@@ -96,7 +96,7 @@ defmodule HalC2.Acp.Auth do
 
     with {:command, {:ok, command, env}} <- {:command, HalC2.Acp.command(instance)},
          {:ok, conn} <- start(instance, command, env, cwd),
-         {:ok, init} <- call(conn, "initialize", HalC2.Acp.initialize_params()) do
+         {:ok, init} <- call(conn, "initialize", HalC2.Acp.initialize_params(instance)) do
       case Enum.find(init["authMethods"] || [], &(&1["id"] == method_id and known?(&1))) do
         nil ->
           fail("The agent no longer advertises this sign-in method.")
@@ -106,7 +106,7 @@ defmodule HalC2.Acp.Auth do
           terminal(command, env, method, cwd, server, flow_id)
 
           with {:ok, conn} <- start(instance, command, env, cwd),
-               {:ok, _} <- call(conn, "initialize", HalC2.Acp.initialize_params()) do
+               {:ok, _} <- call(conn, "initialize", HalC2.Acp.initialize_params(instance)) do
             verify(conn, cwd, server, flow_id, instance)
           else
             {:error, reason} -> fail("Could not initialize the selected ACP agent.", reason)
