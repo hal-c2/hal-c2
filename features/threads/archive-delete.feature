@@ -365,7 +365,6 @@ Feature: Archiving and deleting threads
     Then the session of "t1" is let go and its MCP credentials no longer work
 
   # Upstream #26078: archive refuses a thread with running delegated tasks.
-  # Backlog on the phone, which has no way to archive a thread yet (#3574).
   @mc @shared @priority-high
   Scenario: Archiving waits for delegated work
     Given an idle thread has a running task delegated through the MC
