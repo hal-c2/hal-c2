@@ -206,6 +206,10 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
       the server instead of showing an empty Secrets page. */
   secretProviderSettings: Schema.optionalKey(Schema.Boolean),
   secretReferences: Schema.optionalKey(Schema.Boolean),
+  /** Server keeps the tokens of `sourceControlHosts` in its secret store. Absent on older
+      servers, which would write one into settings.json and show it to every client: a
+      client must not send the setting to them. */
+  sourceControlHostTokens: Schema.optionalKey(Schema.Boolean),
   /** Server detects `platform.machine` and persists the `environmentIcon`
       setting. Older servers drop the key on write, so clients show the
       picker inert rather than offering a choice that would never stick. */

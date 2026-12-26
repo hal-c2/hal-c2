@@ -343,6 +343,67 @@ defmodule HalC2.Steps.Files.AddingProjects do
     context
   end
 
+  step "the user starts a new worktree draft while a repository is cloning", context do
+    context = gates(context)
+    bare = CloneGate.repo(Mc.tmp_dir(context.mc, "repos"), %{"README.md" => "cart"})
+    World.git!(bare, ~w(branch -m main staging))
+    World.git!(bare, ~w(symbolic-ref HEAD refs/heads/staging))
+    git_env(gate_config(context, %{}))
+    url = CloneGate.transport_url(context.gate_port, "fetch-cart", bare)
+    context = start_clone(context, url, "/home/sam/cart")
+    assert {:ok, _} = context.reply
+    context = Map.put(context, :gate, CloneGate.await("fetch-cart"))
+    # A draft is opened from the project's row in the sidebar.
+    World.await_row(context.clone.id, & &1["workspaceRoot"])
+
+    for spec <- [
+          {Registry, keys: :unique, name: HalC2.Vcs.Registry},
+          {DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one}
+        ],
+        do: Mc.ensure(Supervisor.child_spec(spec, id: elem(spec, 1)[:name]))
+
+    # The draft follows the folder's git status, which has no base to offer yet.
+    %{"local" => local} = HalC2.Vcs.Watch.subscribe(context.clone.dest, self())
+    refute local["refName"] == "staging"
+    context
+  end
+
+  step "the clone finishes with staging as its default branch and the user sends", context do
+    CloneGate.release(context.gate, "ok")
+    dest = context.clone.dest
+
+    # The status the draft follows names the base; the user picks nothing again.
+    assert_receive {:hal_c2_vcs, ^dest, %{"local" => %{"refName" => base}}}
+                   when base == "staging",
+                   10_000
+
+    id = "thread-draft-cart"
+
+    {reply, context} =
+      call(context, "orchestration.launchThread", %{
+        "commandId" => "launch-#{id}",
+        "threadId" => id,
+        "projectId" => context.clone.id,
+        "title" => "Draft",
+        "initialMessage" => %{"text" => "Add a cart", "attachments" => []},
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+        "runtimeMode" => "approval-required",
+        "interactionMode" => "default",
+        "workspaceStrategy" => %{"type" => "worktree", "baseRef" => base}
+      })
+
+    assert {:ok, _} = reply
+    Map.put(context, :draft_thread, id)
+  end
+
+  step "the worktree starts from staging without asking for a base again", context do
+    thread = World.await_row(context.draft_thread, & &1["worktreePath"])
+    worktree = thread["worktreePath"]
+    staging = World.git!(context.clone.dest, ~w(rev-parse refs/heads/staging))
+    assert World.git!(worktree, ~w(rev-parse HEAD)) == staging
+    context
+  end
+
   # --- clones ----------------------------------------------------------------------
 
   step "a client starts cloning {string} into {string}", %{args: [url, dest]} = context do

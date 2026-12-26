@@ -1185,7 +1185,10 @@ defmodule HalC2.StorageCleanup do
 
   defp remote_default(repo, remote) do
     with {:ok, out} <-
-           Git.ok(repo, ["ls-remote", "--symref", "--", remote, "HEAD"], timeout: 20_000),
+           Git.ok(repo, ["ls-remote", "--symref", "--", remote, "HEAD"],
+             timeout: 20_000,
+             unattended: true
+           ),
          [_, branch] <- Regex.run(~r/^ref: refs\/heads\/(.+)\tHEAD\r?$/m, out) do
       branch
     else
@@ -1199,7 +1202,7 @@ defmodule HalC2.StorageCleanup do
     if Map.has_key?(memo, key) do
       memo
     else
-      _ = Git.run(repo, ["fetch", "--", remote, branch])
+      _ = Git.run(repo, ["fetch", "--", remote, branch], unattended: true)
       Map.put(memo, key, true)
     end
   end

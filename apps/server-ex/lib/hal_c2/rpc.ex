@@ -45,18 +45,21 @@ defmodule HalC2.Rpc do
   end
 
   def handle("hal-c2.writeSettings", %{"settings" => %{} = settings, "version" => version}) do
-    stored = HalC2.Settings.settings()
+    {stored, held} = HalC2.Settings.get()
 
     settings =
       settings
       |> HalC2.Settings.KnownKeys.written(stored)
       |> HalC2.Claude.IdleCompaction.written(stored)
 
-    with :ok <- HalC2.Settings.validate(settings),
+    # A client that read an older version is told to read again, never that its settings
+    # are wrong: they may only be so over what another client saved since.
+    with :ok <- if(version == held, do: :ok, else: {:error, :stale}),
+         :ok <- HalC2.Settings.validate(settings, stored),
          {:ok, version} <- HalC2.Settings.put(settings, version) do
       {:ok, %{"version" => version}}
     else
-      {:error, :stale} -> {:error, %{"_tag" => "StaleSettings", "message" => "settings changed"}}
+      {:error, :stale} -> {:error, stale_settings()}
       {:error, %{} = invalid} -> {:error, invalid}
     end
   end
@@ -464,21 +467,38 @@ defmodule HalC2.Rpc do
       when method in ~w(saveSettings call),
       do: HalC2.Plugins.handle(method, payload, scopes)
 
-  def handle_with_scopes(method, payload, scopes) when method in @scoped_methods do
-    # A peer MC from before the scope split sends the grant as written: expanded here.
-    missing =
-      if scopes == :all,
-        do: nil,
-        else:
-          Enum.find(
-            required_scopes(method, payload),
-            &(&1 not in HalC2.Auth.Scopes.effective(scopes))
-          )
+  # What a settings write needs depends on what is saved now, so one over another version
+  # is told to read again, as `handle/2` tells it, before it is refused for settings it has
+  # not seen. The version is read after them: one that is still current was judged by the
+  # settings it changes. `handle/2` decides it again with the write.
+  def handle_with_scopes("hal-c2.writeSettings" = method, %{"version" => _} = payload, scopes) do
+    missing = missing_scope(method, payload, scopes)
+    {_settings, version} = HalC2.Settings.get()
 
-    if missing == nil,
-      do: handle(method, payload),
-      else: {:error, HalC2.Auth.Scopes.required_error(missing)}
+    cond do
+      missing == "settings:write" -> {:error, HalC2.Auth.Scopes.required_error(missing)}
+      payload["version"] != version -> {:error, stale_settings()}
+      missing != nil -> {:error, HalC2.Auth.Scopes.required_error(missing)}
+      true -> handle(method, payload)
+    end
   end
+
+  def handle_with_scopes(method, payload, scopes) when method in @scoped_methods do
+    case missing_scope(method, payload, scopes) do
+      nil -> handle(method, payload)
+      scope -> {:error, HalC2.Auth.Scopes.required_error(scope)}
+    end
+  end
+
+  defp missing_scope(_method, _payload, :all), do: nil
+
+  defp missing_scope(method, payload, scopes) do
+    # A peer MC from before the scope split sends the grant as written: expanded here.
+    granted = HalC2.Auth.Scopes.effective(scopes)
+    Enum.find(required_scopes(method, payload), &(&1 not in granted))
+  end
+
+  defp stale_settings, do: %{"_tag" => "StaleSettings", "message" => "settings changed"}
 
   @doc """
   Handles one of `session_methods/0` for `session`, the caller's session id (`nil` for
@@ -758,7 +778,9 @@ defmodule HalC2.Rpc do
       # URL is where the plugin's adoption would send the sealed key.
       "usageLimitSources" => settings["usageLimitSources"],
       # Where credentials are read from, and with which account.
-      "secretProviders" => settings["secretProviders"] || %{}
+      "secretProviders" => settings["secretProviders"] || %{},
+      # Whom the MC is to a source control host.
+      "sourceControlHosts" => settings["sourceControlHosts"] || %{}
     }
   end
 

@@ -190,6 +190,14 @@ defmodule HalC2.PullRequestsTest do
     assert %{kind: "github"} =
              PullRequests.parse_remote("git@github.example.com:acme/widgets.git")
 
+    # Its web address says the server's port; that of an SSH one is no web port.
+    for {remote, host} <- [
+          {"https://github.example.com:8443/acme/widgets.git", "github.example.com:8443"},
+          {"https://github.example.com:443/acme/widgets.git", "github.example.com"},
+          {"ssh://git@github.example.com:2222/acme/widgets.git", "github.example.com"}
+        ],
+        do: assert(%{kind: "github", host: ^host} = PullRequests.parse_remote(remote))
+
     assert %{kind: "unknown"} =
              PullRequests.parse_remote("git@github.attacker.example:acme/widgets.git")
 

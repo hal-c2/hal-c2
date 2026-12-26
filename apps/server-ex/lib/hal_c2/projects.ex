@@ -222,35 +222,40 @@ defmodule HalC2.Projects do
   end
 
   # A deleted project's settings go with it: a provider it turned on would otherwise
-  # stay checked for a project nobody can open (upstream #17879).
-  defp drop_overrides(id) do
-    if Map.has_key?(HalC2.Settings.settings()["projectSettingsOverrides"] || %{}, id) do
+  # stay checked for a project nobody can open (upstream #17879). Its worktree
+  # cleanup rule stays, for the worktrees it leaves behind (upstream #36649).
+  defp drop_overrides(id), do: retire_overrides([id])
+
+  defp retire_overrides(ids) do
+    overrides = HalC2.Settings.settings()["projectSettingsOverrides"] || %{}
+
+    if without_overrides(overrides, ids) != overrides do
       HalC2.Settings.update(fn settings ->
-        Map.update(settings, "projectSettingsOverrides", %{}, &Map.delete(&1 || %{}, id))
+        Map.update(settings, "projectSettingsOverrides", %{}, &without_overrides(&1 || %{}, ids))
       end)
     end
   end
 
+  defp without_overrides(overrides, ids) do
+    Enum.reduce(ids, overrides, fn id, acc ->
+      case acc[id] do
+        %{"worktreeCleanup" => %{} = rule} -> Map.put(acc, id, %{"worktreeCleanup" => rule})
+        _ -> Map.delete(acc, id)
+      end
+    end)
+  end
+
   @doc """
-  Drops the settings overrides of every project that is deleted. A project removed
-  with the MC stopped (`HalC2.ProjectCommand`, or any other offline route) has no
-  Settings to drop its overrides, so the MC does it as it starts. Overrides of ids
-  that are not projects here are kept.
+  Drops the settings overrides of every project that is deleted, but for its
+  worktree cleanup rule. A project removed with the MC stopped
+  (`HalC2.ProjectCommand`, or any other offline route) has no Settings to drop its
+  overrides, so the MC does it as it starts. Overrides of ids that are not
+  projects here are kept.
   """
   def drop_deleted_overrides do
     ids = Map.keys(HalC2.Settings.settings()["projectSettingsOverrides"] || %{})
-
-    case Enum.filter(ids, &deleted?/1) do
-      [] ->
-        :ok
-
-      gone ->
-        HalC2.Settings.update(fn settings ->
-          Map.update(settings, "projectSettingsOverrides", %{}, &Map.drop(&1 || %{}, gone))
-        end)
-
-        :ok
-    end
+    retire_overrides(Enum.filter(ids, &deleted?/1))
+    :ok
   end
 
   # `fun` answers the project as it is to be, or an error that leaves it as it is.
@@ -600,7 +605,7 @@ defmodule HalC2.Projects do
              local,
            %{"hasUpstream" => true, "aheadCount" => 0, "behindCount" => behind} when behind > 0 <-
              HalC2.Vcs.remote_status(root, fetch: true, fetch_wait: :infinity),
-           {:error, error} <- HalC2.Vcs.pull(%{"cwd" => root}) do
+           {:error, error} <- HalC2.Vcs.pull(%{"cwd" => root}, unattended: true) do
         require Logger
         Logger.warning("automatic pull of #{root} failed: #{inspect(error)}")
       end
@@ -634,6 +639,29 @@ defmodule HalC2.Projects do
   end
 
   def at(_path), do: nil
+
+  @doc """
+  Whether a folder is, or is inside, the folder of a review that runs in a sandbox. The
+  review's agent works there for whoever wrote the pull request, so nothing outside the
+  sandbox may take its configuration from it: no provider is started in it, and none of
+  its settings or skills are read.
+  """
+  @spec sandboxed_review?(String.t()) :: boolean
+  def sandboxed_review?(path) do
+    path = Path.expand(path)
+
+    Enum.any?(
+      HalC2.Shell.query(mc: :local, kind: "thread", present: ["worktreePath", "plugin"]),
+      fn
+        {_key, {"thread", %{"worktreePath" => root, "plugin" => %{"sandboxed" => true}}}}
+        when is_binary(root) ->
+          within?(path, root)
+
+        _ ->
+          false
+      end
+    )
+  end
 
   # `{root, id}` of every live project.
   defp workspaces do

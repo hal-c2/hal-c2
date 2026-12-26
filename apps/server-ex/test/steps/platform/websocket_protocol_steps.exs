@@ -1726,6 +1726,65 @@ defmodule HalC2.Steps.Platform.WebsocketProtocol do
 
   defp stream_pid(stream), do: HalC2.Streams.ensure(stream)
 
+  # --- a large answer on a slow link -----------------------------------------------------
+
+  # How long clients wait for a sign of life before they connect again: the desktop and the
+  # phone, 15 seconds while a connection is set up (`apps/desktop/mc/src/core.rs`).
+  @patience 15
+
+  # The link's speed is reckoned, not waited out: a frame arrives once all its bytes have.
+  step ~r/^a client is connected over a link of (?<rate>[\d,]+) bytes a second$/,
+       %{args: [rate]} = context do
+    rate = rate |> String.replace(",", "") |> String.to_integer()
+    client = Mc.connect(context.mc, "token=#{HalC2.Web.token()}&frameParts=1")
+    context |> Map.put(:rate, rate) |> World.put_client(client)
+  end
+
+  step "the MC answers it with a server config larger than one frame", context do
+    Mc.ensure(HalC2.Settings)
+    instructions = String.duplicate("þ", 60_000)
+    {:ok, _} = HalC2.Settings.update(&Map.put(&1, "threadTitleInstructions", instructions))
+    client = World.client(context)
+    {config, client, heard} = server_config(client)
+
+    context
+    |> Map.merge(%{instructions: instructions, answer: config, heard: heard})
+    |> World.put_client(client)
+  end
+
+  step "the answer arrives in parts and each part keeps the connection alive", context do
+    assert List.keyfind(context.heard, "config", 0) == nil
+    seconds = for {"part", size} <- context.heard, do: size / context.rate
+    assert length(seconds) > 1
+    assert Enum.all?(seconds, &(&1 < @patience))
+    # In one frame the client would have given up on it.
+    assert Enum.sum(seconds) > @patience
+    context
+  end
+
+  step "the client puts the answer together once the last part arrives", context do
+    assert context.answer["settings"]["threadTitleInstructions"] == context.instructions
+    assert World.client(context).parts == %{}
+    context
+  end
+
+  step "a client that cannot take parts is answered in one frame", context do
+    {config, _client, heard} = context.mc |> Mc.connect() |> server_config()
+    assert config["settings"] == context.answer["settings"]
+    assert List.keyfind(heard, "part", 0) == nil
+    assert [size] = for({"config", size} <- heard, do: size)
+    assert size > byte_size(context.instructions)
+    context
+  end
+
+  # The MC's config, and the frames heard meanwhile.
+  defp server_config(client) do
+    before = length(client.heard)
+    client = Mc.sub(client, 1, %{"type" => "config", "mc" => Atom.to_string(node())})
+    {%{"t" => "config", "config" => config}, client} = WsClient.recv(client, 30_000)
+    {config, client, Enum.drop(client.heard, -before)}
+  end
+
   defp shell_clients,
     do: for({pid, :client} <- :ets.tab2list(HalC2.Shell.Subscribers), do: pid)
 

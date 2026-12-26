@@ -23,6 +23,21 @@ defmodule HalC2.Git do
   # `submodule update` fetches and clones its submodules the same way.
   @network ~w(fetch pull push clone ls-remote)
 
+  # What an `:unattended` git is run with, so that nothing it starts can ask. An empty
+  # `GIT_ASKPASS` stops git's terminal, `core.askPass` and `SSH_ASKPASS` prompts alike,
+  # and Git Credential Manager takes `GCM_INTERACTIVE`. ssh sends its password,
+  # passphrase and host key questions to `false`, whatever ssh command git is set to
+  # run. A credential helper still answers; without a display one cannot open a window.
+  @unattended_env [
+    {"GIT_TERMINAL_PROMPT", "0"},
+    {"GIT_ASKPASS", ""},
+    {"SSH_ASKPASS", "false"},
+    {"SSH_ASKPASS_REQUIRE", "force"},
+    {"GCM_INTERACTIVE", "never"}
+  ]
+  @unattended_config ~w(-c credential.interactive=false)
+  @displays ~w(DISPLAY WAYLAND_DISPLAY)
+
   # The commands that run the hooks of a commit, a checkout or a merge.
   @hooked ~w(am checkout cherry-pick commit merge rebase revert switch worktree)
 
@@ -62,7 +77,10 @@ defmodule HalC2.Git do
   @doc """
   Runs `git args` in `cwd`. Options: `:env` (`[{name, value}]`), `:unset` (names of
   variables of the MC's environment git does not see, beside the repository-location
-  ones the MC inherited, which every run drops unless `:env` names them), `:input` (stdin: a binary, or
+  ones the MC inherited, which every run drops unless `:env` names them), `:unattended`
+  (nobody asked for this run or waits to answer it: a remote that needs a password or
+  a host key confirmed fails at once, and nothing is shown on the machine),
+  `:input` (stdin: a binary, or
   an enumerable of binaries streamed to it),
   `:max_bytes` (default 50 MB; bounds stdout, setting `truncated` past it, while
   stderr keeps its own rolling tail of `:max_bytes` without counting against stdout),
@@ -169,7 +187,14 @@ defmodule HalC2.Git do
     # A checkout's own `core.fsmonitor` names a program `git status` would run:
     # repository configuration never picks a program for the MC to execute.
     # `env -u` execs git in its place, so a pid or group taken for git stays git's.
-    unset_names = Enum.uniq((opts[:unset] || []) ++ inherited_overrides(opts[:env] || []))
+    {prompt_env, prompt_config, displays} =
+      if opts[:unattended],
+        do: {@unattended_env, @unattended_config, @displays},
+        else: {[], [], []}
+
+    unset_names =
+      Enum.uniq((opts[:unset] || []) ++ displays ++ inherited_overrides(opts[:env] || []))
+
     unset = Enum.flat_map(unset_names, &["-u", &1])
 
     # A port leaves out a variable whose value is empty, so `env` sets those: git
@@ -181,7 +206,7 @@ defmodule HalC2.Git do
     # system speaks, while the rest of the user's locale still reaches hooks. A
     # caller's own `LANGUAGE` wins.
     {empty, env} =
-      [{"GIT_OPTIONAL_LOCKS", "0"}, {"LANGUAGE", "C"} | opts[:env] || []]
+      ([{"GIT_OPTIONAL_LOCKS", "0"}, {"LANGUAGE", "C"} | opts[:env] || []] ++ prompt_env)
       |> Enum.reverse()
       |> Enum.uniq_by(&elem(&1, 0))
       |> Enum.reverse()
@@ -212,7 +237,7 @@ defmodule HalC2.Git do
           "color.branch=false",
           "-c",
           "color.grep=false"
-          | @diff_format ++ args
+          | @diff_format ++ prompt_config ++ args
         ]
 
     opts = Keyword.put(opts, :env, env)

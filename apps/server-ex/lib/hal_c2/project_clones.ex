@@ -634,6 +634,9 @@ defmodule HalC2.ProjectClones do
           Process.send_after(self(), {:forget, id}, @forget_done_after)
           # The folder was empty when the project was made: now it has its remote.
           HalC2.Streams.Tasks.start(fn -> HalC2.Projects.identify_repository(id) end)
+          # A draft opened during the clone watches the folder: without this it shows
+          # what git had there half way, until the next timed fetch.
+          HalC2.Vcs.Watch.refresh(state.clones[id]["destinationPath"])
           %{"phase" => "done", "stage" => "checkout", "percent" => 100, "endedAt" => now()}
 
         {:error, message} ->

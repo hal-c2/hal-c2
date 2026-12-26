@@ -124,6 +124,47 @@ defmodule HalC2.SourceControl.EnvTokens do
   end
 
   @doc """
+  The environment a `gh` command for `host` runs with when a token is saved for it
+  (`HalC2.SourceControl.HostTokens`): that token, in the variable gh reads for that server,
+  and no other. `GH_HOST` keeps the command on the server, and `GH_DEBUG` would print the
+  request's headers.
+  """
+  @spec saved_gh(String.t(), String.t()) :: [{String.t(), String.t()}]
+  def saved_gh(host, token) do
+    holder = if github?(host), do: "GH_TOKEN", else: "GH_ENTERPRISE_TOKEN"
+
+    [{"GH_HOST", host}, {"GH_DEBUG", ""}, {@repository["gh"], ""}] ++
+      for name <- @github ++ @enterprise ++ @gitlab,
+          do: {name, if(name == holder, do: token, else: "")}
+  end
+
+  @doc "The server gh asks when nothing says which: `GH_HOST`, the only one it knows, or github.com."
+  @spec gh_default() :: String.t()
+  def gh_default do
+    case {value("GH_HOST"), config("gh").hosts} do
+      {nil, [only]} -> only
+      {nil, _none_or_several} -> "github.com"
+      {host, _} -> host
+    end
+  end
+
+  @doc "The servers gh knows, with those a token in the MC's environment is for."
+  @spec gh_hosts() :: [String.t()]
+  def gh_hosts do
+    config = config("gh")
+    github = if Enum.any?(@github, &value/1), do: ["github.com"], else: []
+    other = if token?("gh"), do: List.wrap(meant("gh", config)), else: []
+    Enum.uniq_by(config.hosts ++ github ++ other, &host_key/1)
+  end
+
+  @doc "Whether gh takes a checkout's remote on `host` for one of its servers."
+  @spec gh_knows?(String.t()) :: boolean
+  def gh_knows?(host) do
+    Enum.any?(config("gh").hosts, &same?(&1, host)) or
+      (github?(host) and Enum.any?(@github, &value/1))
+  end
+
+  @doc """
   The server `exe args` names that the user is not signed in to there: neither by a login
   of the CLI's nor by a token meant for it. Nil when it names none, or github.com, which
   gh itself says.
@@ -299,7 +340,9 @@ defmodule HalC2.SourceControl.EnvTokens do
       String.ends_with?(host, [".github.com", ".github.localhost", ".ghe.com"])
   end
 
-  defp same?(one, other) when is_binary(one) and is_binary(other), do: key(one) == key(other)
+  defp same?(one, other) when is_binary(one) and is_binary(other),
+    do: host_key(one) == host_key(other)
+
   defp same?(_one, _other), do: false
 
   @doc """
@@ -317,9 +360,13 @@ defmodule HalC2.SourceControl.EnvTokens do
     end
   end
 
-  # `https://Git.Example.com:443/` and `git.example.com` are one server; another port is
-  # another.
-  defp key(host), do: host |> bare() |> String.downcase() |> String.replace_suffix(":443", "")
+  @doc """
+  A host, or an address with one, as it is compared: `https://Git.Example.com:443/` and
+  `git.example.com` are one server; another port is another.
+  """
+  @spec host_key(String.t()) :: String.t()
+  def host_key(host),
+    do: host |> bare() |> String.downcase() |> String.replace_suffix(":443", "")
 
   # glab's host variables may hold an address.
   defp bare(host) do
