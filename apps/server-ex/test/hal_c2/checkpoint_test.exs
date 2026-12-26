@@ -866,6 +866,283 @@ defmodule HalC2.CheckpointTest do
     end
   end
 
+  # The checkpoint has no repository there, and the restore would put its file in the place of
+  # what one made since keeps: git then has no objects, or another HEAD, and says nothing.
+  describe "a repository's own data where the checkpoint has something else" do
+    for {title, path, entry} <- [
+          {"a file where its objects are", "lib/objects", :file},
+          {"a link where its objects are", "lib/objects", :link},
+          {"a file where its refs are", "lib/refs", :file},
+          {"a file where its branches are", "lib/refs/heads", :file},
+          {"another HEAD", "lib/HEAD", :file},
+          {"a link for a HEAD", "lib/HEAD", :link},
+          {"other packed refs", "lib/packed-refs", :file},
+          {"another config", "lib/config", :file},
+          {"a hook it does not have", "lib/hooks/post-update", :file},
+          {"a folder where its HEAD is", "lib/HEAD/notes.txt", :file},
+          {"a submodule where its HEAD is", "lib/HEAD", :gitlink}
+        ],
+        kind <- [:bare, :separate] do
+      @path path
+      @entry entry
+      @kind kind
+      test "is not restored over: #{title}, #{kind}", %{dir: dir} do
+        write!(dir, "lib/notes.txt", "notes\n")
+        in_the_way(dir, @path, @entry)
+        :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
+        git!(dir, ~w(rm -r -q --cached --ignore-unmatch lib))
+        File.rm_rf!(Path.join(dir, "lib"))
+        later(nest(dir, "lib", @kind))
+        write!(dir, "a.txt", "later\n")
+        assert_part_kept(dir, "lib", @path)
+      end
+    end
+
+    test "is not restored over deeper in the workspace, or in a submodule", %{dir: dir} do
+      sub = submodule(dir, "vendor/lib")
+      write!(sub, "in/store/objects", "a file\n")
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
+      File.rm_rf!(Path.join(sub, "in"))
+      later(nest(sub, "in/store", :bare))
+      write!(dir, "a.txt", "later\n")
+      assert_part_kept(dir, "vendor/lib/in/store", "vendor/lib/in/store/objects")
+    end
+
+    # A repository of the checkpoint's goes back to its older files, never to fewer of the
+    # branches made since.
+    for {title, then, now} <- [
+          {"a branch where others are now", "a", "a/b"},
+          {"a branch below another one of now", "a/b", "a"}
+        ] do
+      @then then
+      @now now
+      test "is not restored over when the checkpoint has the repository, with #{title}",
+           %{dir: dir} do
+        nest = nest(dir, "lib", :bare)
+        git!(nest, ["--git-dir=.", "branch", @then])
+        :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
+        git!(nest, ["--git-dir=.", "branch", "-D", @then])
+        git!(nest, ["--git-dir=.", "branch", @now])
+        assert_part_kept(dir, "lib", "lib/refs/heads/#{@then}")
+      end
+    end
+
+    # Its HEAD, config and branches would be another repository's, with its own commits left
+    # in no branch.
+    for {title, packed} <- [{"", false}, {", its refs packed", true}] do
+      @packed packed
+      test "is not restored over by another repository of the checkpoint's#{title}", %{dir: dir} do
+        nest = nest(dir, "lib", :bare)
+        later(nest)
+        if @packed, do: git!(nest, ~w(--git-dir=. pack-refs --all))
+        :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
+        File.rm_rf!(nest)
+        git!(dir, ~w(init -q --bare -b own lib))
+        # Git knows the empty tree without storing it.
+        tree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+        identity = ~w(--git-dir=. -c user.name=t -c user.email=t@t)
+        commit = String.trim(git!(nest, identity ++ ["commit-tree", "-m", "own", tree]))
+        git!(nest, ["--git-dir=.", "update-ref", "HEAD", commit])
+        before = everything(dir)
+
+        assert {:error, {1, message}} = Checkpoint.restore(dir, "refs/hal-c2/cp")
+        assert message =~ "replace part of the git repository in lib, "
+        assert everything(dir) == before
+      end
+    end
+
+    # Git may have packed all it had since, the branches too.
+    test "goes back to its older state when it was packed since", %{dir: dir} do
+      nest = nest(dir, "lib", :bare)
+      then = later(nest)
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
+      now = later(nest)
+      git!(nest, ~w(--git-dir=. gc -q))
+
+      assert :ok = Checkpoint.restore(dir, "refs/hal-c2/cp")
+      assert git!(nest, ~w(--git-dir=. rev-parse HEAD)) == then <> "\n"
+      assert git!(nest, ["--git-dir=.", "cat-file", "-t", now]) == "commit\n"
+    end
+
+    test "goes back to its older state when its HEAD was emptied since", %{dir: dir} do
+      nest = nest(dir, "lib", :bare)
+      then = later(nest)
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
+      File.write!(Path.join(nest, "HEAD"), "")
+
+      assert :ok = Checkpoint.restore(dir, "refs/hal-c2/cp")
+      assert git!(nest, ~w(--git-dir=. rev-parse HEAD)) == then <> "\n"
+    end
+
+    # Git leaves the folders of a deleted branch behind.
+    test "gives way when it is folders without a file", %{dir: dir} do
+      nest = nest(dir, "lib", :bare)
+      git!(nest, ~w(--git-dir=. branch a))
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
+      File.rm!(Path.join(nest, "refs/heads/a"))
+      File.mkdir_p!(Path.join(nest, "refs/heads/a/b"))
+
+      assert :ok = Checkpoint.restore(dir, "refs/hal-c2/cp")
+      assert git!(nest, ~w(--git-dir=. rev-parse a main)) =~ ~r/\A(\S+)\n\1\n\z/
+    end
+
+    test "stops no other file of its folder", %{dir: dir} do
+      write!(dir, "lib/notes.txt", "notes\n")
+      write!(dir, "lib/src/objects", "a file\n")
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
+      File.rm_rf!(Path.join(dir, "lib"))
+      nest = nest(dir, "lib", :bare)
+      later = later(nest)
+      write!(dir, "lib/notes.txt", "later\n")
+      data = nest |> everything() |> Map.delete("notes.txt")
+
+      assert :ok = Checkpoint.restore(dir, "refs/hal-c2/cp")
+      assert git!(nest, ["--git-dir=.", "cat-file", "-t", later]) == "commit\n"
+
+      assert everything(nest) ==
+               Map.merge(data, %{"notes.txt" => "notes\n", "src/objects" => "a file\n"})
+    end
+
+    test "stops no file of the work tree of a repository made since", %{dir: dir} do
+      write!(dir, "lib/objects", "a file\n")
+      write!(dir, "lib/HEAD", "a file\n")
+      write!(dir, "lib/refs/heads", "a file\n")
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
+      nest = nest(dir, "lib", :own)
+      write!(dir, "lib/objects", "later\n")
+      head = git!(nest, ~w(rev-parse HEAD))
+
+      assert :ok = Checkpoint.restore(dir, "refs/hal-c2/cp")
+      assert File.read!(Path.join(nest, "objects")) == "a file\n"
+      assert git!(nest, ~w(rev-parse HEAD)) == head
+    end
+
+    # What the restore before it wrote is not the user's.
+    for {title, users} <- [
+          {"the user's files", %{"lib/objects" => "a file\n", "lib/HEAD" => "a file\n"}},
+          {"the user's files beside ones git ignores",
+           %{
+             "lib/objects" => "a file\n",
+             "lib/hooks/mine" => "a file\n",
+             "lib/skipped" => "skipped\n"
+           }}
+        ] do
+      @users users
+      test "does not stop putting back #{title}, when a restore just wrote it", %{dir: dir} do
+        write!(dir, ".git/info/exclude", "skipped\n")
+        later(nest(dir, "lib", :bare))
+        :ok = Checkpoint.capture(dir, "refs/hal-c2/target")
+        File.rm_rf!(Path.join(dir, "lib"))
+        for {name, text} <- @users, do: write!(dir, name, text)
+        before = everything(dir)
+        :ok = Checkpoint.capture(dir, "refs/hal-c2/snapshot")
+        assert :ok = Checkpoint.restore(dir, "refs/hal-c2/target")
+        assert File.dir?(Path.join(dir, "lib/objects"))
+        # No repository was in its folder before: what else was there went.
+        refute File.exists?(Path.join(dir, "lib/hooks/mine"))
+
+        assert :ok = Checkpoint.restore_over(dir, "refs/hal-c2/snapshot", "refs/hal-c2/target")
+        assert everything(dir) == before
+      end
+    end
+  end
+
+  # A folder with these three names in it may be anything.
+  describe "a folder with a HEAD, objects and refs" do
+    for {title, files} <- [
+          {"a HEAD of other text",
+           %{"HEAD" => "the head\n", "objects/a" => "a\n", "refs/b" => "b\n"}},
+          {"files for objects and refs",
+           %{"HEAD" => "ref: refs/heads/main\n", "objects" => "a\n", "refs" => "b\n"}},
+          {"a folder for a HEAD", %{"HEAD/a" => "a\n", "objects/a" => "a\n", "refs/b" => "b\n"}}
+        ] do
+      @files files
+      test "goes as other files do when it is no repository: #{title}", %{dir: dir} do
+        :ok = Checkpoint.capture(dir, "refs/hal-c2/none")
+        write!(dir, "lib", "a file\n")
+        :ok = Checkpoint.capture(dir, "refs/hal-c2/file")
+        File.rm!(Path.join(dir, "lib"))
+        for {name, text} <- @files, do: write!(dir, "lib/" <> name, text)
+
+        assert :ok = Checkpoint.restorable(dir, "refs/hal-c2/file")
+        assert :ok = Checkpoint.restore(dir, "refs/hal-c2/none")
+        assert everything(dir) == %{"a.txt" => "one\n"}
+      end
+    end
+
+    # Not sure is no reason to delete it.
+    for {title, change} <- [
+          {"a detached HEAD", :detached},
+          {"a HEAD that is a link", :link},
+          {"a HEAD that is a link to one elsewhere", :link_elsewhere},
+          {"a HEAD that is a link to nothing", :dangling},
+          {"a HEAD that cannot be read", :unreadable},
+          {"an empty HEAD, as a crash leaves", :empty},
+          {"objects that are a link to a folder", :linked_objects}
+        ] do
+      @change change
+      test "is kept when it is a repository, with #{title}", %{dir: dir} do
+        elsewhere = dir <> "-elsewhere"
+        on_exit(fn -> File.rm_rf!(elsewhere) end)
+        File.mkdir_p!(elsewhere)
+        write!(dir, "way", "a file\n")
+        :ok = Checkpoint.capture(dir, "refs/hal-c2/file")
+        File.rm!(Path.join(dir, "way"))
+        :ok = Checkpoint.capture(dir, "refs/hal-c2/none")
+        nest = nest(dir, "way/lib", :bare)
+        later(nest)
+        change(nest, elsewhere, @change)
+        listed = everything_or_unreadable(nest)
+
+        assert {:error, {1, message}} = Checkpoint.restore(dir, "refs/hal-c2/file")
+        assert message =~ "delete the git repository in way/lib, "
+        assert :ok = Checkpoint.restore(dir, "refs/hal-c2/none")
+        assert everything_or_unreadable(nest) == listed
+      end
+    end
+  end
+
+  # Only the folders it went through were timed: a checkpoint of many files with none in the
+  # way had no limit.
+  describe "a look for repositories past its time" do
+    setup do
+      Application.put_env(:hal_c2, :checkpoint_look_timeout_ms, 0)
+      on_exit(fn -> Application.delete_env(:hal_c2, :checkpoint_look_timeout_ms) end)
+    end
+
+    for {title, change} <- [
+          {"a file", :none},
+          {"nothing", :gone},
+          {"a folder", :folder}
+        ] do
+      @change change
+      test "refuses the restore where the checkpoint's file is #{title} now", %{dir: dir} do
+        :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
+        if @change != :none, do: File.rm!(Path.join(dir, "a.txt"))
+        if @change == :folder, do: write!(dir, "a.txt/b.txt", "b\n")
+        write!(dir, "loose.txt", "loose\n")
+        before = everything(dir)
+
+        assert {:error, message} = Checkpoint.restore(dir, "refs/hal-c2/cp")
+        name = if @change == :folder, do: "a.txt", else: "the workspace"
+        assert message =~ "looking for git repositories in #{name} took longer than 0 ms. "
+        assert message =~ ~r/try again, or rewind the conversation without restoring files\.\z/i
+        assert message =~ "Move a.txt out" == (@change == :folder)
+        assert everything(dir) == before
+      end
+    end
+
+    test "refuses the restore of a checkpoint without files", %{dir: dir} do
+      File.rm!(Path.join(dir, "a.txt"))
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
+      write!(dir, "loose.txt", "loose\n")
+
+      assert {:error, message} = Checkpoint.restore(dir, "refs/hal-c2/cp")
+      assert message =~ "looking for git repositories in the workspace took longer than 0 ms. "
+      assert File.exists?(Path.join(dir, "loose.txt"))
+    end
+  end
+
   # A bare repository or a `--separate-git-dir` is untracked files to the git around it, and
   # a clean removed them, with commits nothing else had.
   describe "a git folder of another name than .git" do
@@ -1142,6 +1419,60 @@ defmodule HalC2.CheckpointTest do
     {nest, before}
   end
 
+  # The restore to `refs/hal-c2/cp` is refused as `repository` has its own data at `path`, and
+  # changes nothing.
+  defp assert_part_kept(dir, repository, path) do
+    before = everything(dir)
+    result = Checkpoint.restore(dir, "refs/hal-c2/cp")
+    assert everything(dir) == before
+    assert {:error, {1, message}} = result
+    assert message =~ "replace part of the git repository in #{repository}, "
+    assert message =~ "a file or link at #{path}. "
+    assert message =~ "Move #{repository} out of the workspace and try again"
+    assert message =~ "or rewind the conversation without restoring files"
+    # Known before anything is saved first, too.
+    assert Checkpoint.restorable(dir, "refs/hal-c2/cp") == result
+  end
+
+  # Makes the bare repository `nest` one that is told less easily.
+  defp change(nest, elsewhere, change) do
+    head = Path.join(nest, "HEAD")
+    if change in [:link, :link_elsewhere, :dangling], do: File.rm!(head)
+
+    case change do
+      :detached ->
+        File.write!(head, git!(nest, ~w(--git-dir=. rev-parse HEAD)))
+
+      :link ->
+        File.ln_s!("refs/heads/main", head)
+
+      :link_elsewhere ->
+        write!(elsewhere, "HEAD", "ref: refs/heads/main\n")
+        File.ln_s!(Path.join(elsewhere, "HEAD"), head)
+
+      :dangling ->
+        File.ln_s!(Path.join(elsewhere, "gone"), head)
+
+      :unreadable ->
+        File.chmod!(head, 0)
+
+      :empty ->
+        File.write!(head, "")
+
+      :linked_objects ->
+        File.rename!(Path.join(nest, "objects"), Path.join(elsewhere, "objects"))
+        File.ln_s!(Path.join(elsewhere, "objects"), Path.join(nest, "objects"))
+    end
+  end
+
+  # Every file and link below `dir`, whether or not it can be read.
+  defp everything_or_unreadable(dir) do
+    for path <- Path.wildcard(Path.join(dir, "**"), match_dot: true),
+        {:ok, %{type: type, size: size}} = File.lstat(path),
+        type != :directory,
+        do: {Path.relative_to(path, dir), type, size}
+  end
+
   # A commit in the git folder `nest` that no other one has.
   defp later(nest) do
     identity = ~w(--git-dir=. -c user.name=t -c user.email=t@t)
@@ -1164,6 +1495,15 @@ defmodule HalC2.CheckpointTest do
   defp in_the_way(dir, path, :link) do
     File.mkdir_p!(Path.dirname(Path.join(dir, path)))
     File.ln_s!("packages", Path.join(dir, path))
+  end
+
+  # A submodule that is not filled: `git add` keeps it as long as its folder is there.
+  defp in_the_way(dir, path, :gitlink) do
+    File.mkdir_p!(Path.join(dir, path))
+    link = "160000,#{String.trim(git!(dir, ~w(rev-parse HEAD)))},#{path}"
+    git!(dir, ["update-index", "--add", "--cacheinfo", link])
+    # A capture has a submodule that is not filled only once it is committed.
+    git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m link))
   end
 
   # A repository at `path` below `dir`, with a commit of its own.

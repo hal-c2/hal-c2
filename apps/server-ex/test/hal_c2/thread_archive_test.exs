@@ -475,6 +475,27 @@ defmodule HalC2.ThreadArchiveTest do
     assert File.read!(Path.join(path, "other/lib.txt")) == "lib\n"
   end
 
+  # Which are filled is the branch's to say, as in any new worktree of it: a file the thread
+  # changed left it without its submodules, and nothing said so.
+  for {title, branch, thread, filled} <- [
+        {"the thread turned them off", nil, "none", true},
+        {"the branch has them turned off", "none", "recursive", false}
+      ] do
+    @branch branch
+    @thread thread
+    @filled filled
+    test "a thread's new worktree has its submodules filled as its branch says: #{title}",
+         %{context: context, root: root} do
+      {bundle, source, _lib} = with_submodules(context, root, @branch)
+      File.write!(Path.join(source, "hal-c2.json"), submodules_file(@thread))
+      {path, _ref, notes} = import_at_checkpoint(context, root, bundle)
+
+      assert notes == []
+      assert File.read!(Path.join(path, "hal-c2.json")) == submodules_file(@thread)
+      assert File.exists?(Path.join(path, "other/lib.txt")) == @filled
+    end
+  end
+
   # The archive has the checkpoints of the repository around a submodule, and none of its own.
   for how <- [:uncommitted, :committed] do
     @how how
@@ -493,7 +514,8 @@ defmodule HalC2.ThreadArchiveTest do
       assert File.read!(Path.join(path, "other/lib.txt")) == "lib\n"
 
       assert [note] = notes
-      assert note =~ "What Cart changed in git submodules did not come along to #{path} on "
+      assert note =~ "What Cart had changed in git submodules at its last checkpoint did not "
+      assert note =~ "come along to #{path} on "
       assert note =~ "their branch's commit of them: other."
     end
   end
@@ -543,7 +565,7 @@ defmodule HalC2.ThreadArchiveTest do
     assert [note] = notes
     assert note =~ "The files in the worktree of Cart at #{path} on "
     assert note =~ "are not all as at its last checkpoint: they are those of its branch, or "
-    assert note =~ "looking for git repositories in way took longer than 0 ms."
+    assert note =~ "looking for git repositories in the workspace took longer than 0 ms."
     assert note =~ "It is saved in git as #{ref}. "
     refute note =~ "rewind"
     assert File.read!(Path.join(path, "way/file.txt")) == "the branch's\n"
@@ -968,8 +990,8 @@ defmodule HalC2.ThreadArchiveTest do
   end
 
   # A `feature_bundle/3` with the submodules `lib` and `other`: the bundle, the checkout it
-  # is of, and the repository both are clones of.
-  defp with_submodules(context, root) do
+  # is of, and the repository both are clones of. `mode` is what its hal-c2.json says of them.
+  defp with_submodules(context, root, mode \\ nil) do
     # Local submodules need the file protocol, for the MC's git as much as ours.
     for {key, value} <- [COUNT: "1", KEY_0: "protocol.file.allow", VALUE_0: "always"],
         do: World.put_env("GIT_CONFIG_#{key}", value)
@@ -983,10 +1005,17 @@ defmodule HalC2.ThreadArchiveTest do
       feature_bundle(context, root, fn source ->
         for path <- ["lib", "other"],
             do: World.git!(source, ["submodule", "add", "-q", lib, path])
+
+        if mode do
+          File.write!(Path.join(source, "hal-c2.json"), submodules_file(mode))
+          World.git!(source, ~w(add hal-c2.json))
+        end
       end)
 
     {bundle, Path.join(context.mc.home, "laptop-shop"), lib}
   end
+
+  defp submodules_file(mode), do: JSON.encode!(%{"worktreeSubmodules" => mode})
 
   defp trust(project, trusted) do
     {:ok, _} =

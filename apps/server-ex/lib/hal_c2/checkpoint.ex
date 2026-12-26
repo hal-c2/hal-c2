@@ -595,7 +595,7 @@ defmodule HalC2.Checkpoint do
          {:ok, now, then} <- tracked(cwd, commit, head, opts),
          left_now = LeftOut.present(left, top),
          found = LeftOut.find(top, prefix, untracked),
-         written = written(cwd, over),
+         written = written(cwd, [over], :data),
          # Found before the restore too, which may take away the files that tell one: those
          # git tracks now among them, in a folder whose others it may ignore.
          going = MapSet.difference(now, then),
@@ -605,6 +605,7 @@ defmodule HalC2.Checkpoint do
              git_folders(top, prefix, untracked, written) ++
              git_folders(top, prefix, going, goes?),
          kept = kept(now, then, stay, found),
+         made = repositories_made(top, prefix, then),
          {:ok, tracked} <-
            git(
              cwd,
@@ -618,7 +619,9 @@ defmodule HalC2.Checkpoint do
          {:ok, below} <- restore_submodules(cwd, commit, ref, left, over),
          # Restoring away the last tracked file can remove a nested workspace directory.
          :ok <- File.mkdir_p(cwd),
-         :ok <- clean(cwd, top, prefix, stay, written, opts),
+         # The checkpoint's own files are there by now, whole repositories of it too.
+         written = written(cwd, [over, commit], :data),
+         :ok <- clean(cwd, top, prefix, stay, &(&1 in made or written.(&1)), opts),
          # Cleaning an emptied workspace can take the folder itself with it.
          :ok <- File.mkdir_p(cwd) do
       {:ok, Enum.uniq_by(left_now ++ found ++ below, &elem(&1, 1)) |> Enum.sort_by(&elem(&1, 1))}
@@ -705,22 +708,216 @@ defmodule HalC2.Checkpoint do
   # A checkpoint with a file or link where a folder with a git repository in it now is: git
   # would remove the folder, ignored or not, to write that. `git ls-files --killed` misses a
   # repository the index links to and one deeper in the folder, so each file is looked at.
+  # One where a bare repository above it keeps its own data is as bad: git would write over
+  # that, a folder of it too, and what is left is no repository.
   defp repositories_kept(cwd, commit, over, workspace) do
     with {:ok, out} <- whole(cwd, ["ls-tree", "-r", "-z", commit, "--", "."]) do
-      until = System.monotonic_time(:millisecond) + look_timeout_ms()
-      written = written(cwd, over)
-      written? = &written.(String.replace_prefix(&1, cwd <> "/", ""))
+      entries = entries_listed(out)
+      written = written(cwd, [over], :whole)
 
-      Enum.find_value(files_listed(out), :ok, fn name ->
-        path = cwd <> "/" <> name
+      look = %{
+        cwd: cwd,
+        over: over,
+        entries: Map.new(entries, fn {name, mode, id} -> {name, {mode, id}} end),
+        written?: &written.(String.replace_prefix(&1, cwd <> "/", "")),
+        until: late_at()
+      }
 
-        with true <- kind(path) not in [:other, :none] and not through_link?(cwd, name),
-             found when found != :none <- repository_at(path, written?, until),
-             do: in_the_way(found, Path.relative_to(path, workspace), workspace, over),
-             else: (_nothing -> nil)
+      entries
+      |> Enum.reduce_while(%{"." => {:folder, []}}, fn {name, mode, id}, seen ->
+        {above, seen} = above(Path.dirname(name), seen, look)
+
+        case in_place_of(name, {mode, id}, above, look) do
+          :none -> {:cont, seen}
+          found -> {:halt, {:found, found, name}}
+        end
       end)
+      |> case do
+        {:found, found, name} ->
+          in_the_way(found, Path.relative_to(cwd <> "/" <> name, workspace), workspace, over)
+
+        _seen ->
+          if late?(look.until), do: in_the_way({:error, :late}, nil, workspace, over), else: :ok
+      end
     end
   end
+
+  # What restoring the checkpoint's entry at `name` would delete or write over: the
+  # repository in the folder that is there now (`{:ok, repository}`), or the one a folder
+  # above keeps its data in there (`{:part, repository}`); `:none`, or why that cannot be
+  # told. `above` is what `above/3` says of its folder.
+  defp in_place_of(name, entry, above, look) do
+    path = look.cwd <> "/" <> name
+    now = if above == :gone, do: :none, else: kind(path)
+
+    cond do
+      late?(look.until) and now == :folder -> {:error, :timeout}
+      late?(look.until) -> {:error, :late}
+      match?({:part, _}, above) -> above
+      repository = part_of(name, entry, now, above, look) -> {:part, repository}
+      # A submodule's folder stays as it is.
+      now in [:other, :none] or (now == :folder and submodule?(entry)) -> :none
+      true -> repository_at(path, look.written?, look.until)
+    end
+  end
+
+  # The repository above the checkpoint's entry at `name` that would no longer be what it is
+  # with the entry in place of what is there `now`.
+  defp part_of(_name, _entry, _now, :gone, _look), do: nil
+
+  defp part_of(name, entry, now, {:folder, repositories}, look) do
+    path = look.cwd <> "/" <> name
+
+    lost? = fn {repository, recorded} ->
+      cond do
+        not data?(name, repository) -> false
+        submodule?(entry) -> now not in [:folder, :none]
+        # Its older state, less nothing it has now. Git leaves folders without a file behind.
+        recorded -> now == :folder and not only?(look.cwd, name, MapSet.new(), look.until)
+        true -> not same?(path, entry, now, look.cwd)
+      end
+    end
+
+    # What the restore before this one wrote, or took away, is not the repository's.
+    with {repository, _recorded} <- Enum.find(repositories, lost?),
+         false <- look.over != nil and (now == :none or look.written?.(path)),
+         do: look.cwd <> "/" <> repository,
+         else: (_ -> nil)
+  end
+
+  # What the `folder` a checkpoint's entries are in is now, asked once for each: a folder (or
+  # nothing yet) with the bare repositories it is in, itself included, and whether the
+  # checkpoint has each; `:gone`, a file or link git takes away, and nothing behind it; or
+  # `{:part, repository}`, where that is data of a repository.
+  defp above(folder, seen, look) do
+    case seen do
+      %{^folder => now} ->
+        {now, seen}
+
+      _ ->
+        {above, seen} = above(Path.dirname(folder), seen, look)
+        now = below(above, folder, look)
+        {now, Map.put(seen, folder, now)}
+    end
+  end
+
+  defp below({:folder, repositories}, folder, look) do
+    path = look.cwd <> "/" <> folder
+
+    cond do
+      kind(path) == :other and look.written?.(path) ->
+        :gone
+
+      kind(path) == :other ->
+        case Enum.find(repositories, fn {repository, _} -> data?(folder, repository) end) do
+          {repository, _recorded} -> {:part, look.cwd <> "/" <> repository}
+          nil -> :gone
+        end
+
+      git_folder?(path) ->
+        {:folder, [{folder, recorded?(folder, look)} | repositories]}
+
+      true ->
+        {:folder, repositories}
+    end
+  end
+
+  defp below(gone, _folder, _look), do: gone
+
+  # The start of a repository's HEAD: a branch, or a commit.
+  @head ~r/\A(ref:|[0-9a-f]{40})/i
+
+  # Whether the checkpoint has the bare `repository` that is there now: one git would take for
+  # a repository, whose branches and tags name a commit this one has. It has no `objects` or
+  # `refs` for one that had none in them yet.
+  defp recorded?(repository, %{entries: entries} = look) do
+    at = &entries[repository <> "/" <> &1]
+
+    with {mode, id} when mode != "160000" <- at.("HEAD"),
+         true <- (at.("config") || at.("packed-refs")) != nil,
+         true <- Enum.all?(~w(objects refs), &(match?({"120000", _}, at.(&1)) or !at.(&1))),
+         {:ok, head} <- git(look.cwd, ["cat-file", "blob", id]),
+         true <- if(mode == "120000", do: head =~ ~r/\Arefs\//, else: head =~ @head),
+         {:ok, named} <- commits_named(repository, look) do
+      if named == [],
+        do: not Enum.any?(entries, fn {name, _} -> within?(name, repository <> "/objects") end),
+        else: any_there?(repository, named, look)
+    else
+      _ -> false
+    end
+  end
+
+  # The ids in the checkpoint's HEAD, refs and packed refs of the bare `repository`.
+  defp commits_named(repository, look) do
+    blobs =
+      for {name, {mode, id}} when mode != "160000" <- look.entries,
+          name in [repository <> "/HEAD", repository <> "/packed-refs"] or
+            within?(name, repository <> "/refs"),
+          do: [id, ?\n]
+
+    # The text of each, with a line before it that is no id.
+    with {:ok, text} <- git(look.cwd, ~w(cat-file --batch=-), input: IO.iodata_to_binary(blobs)) do
+      ids = Regex.scan(~r/\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b/, text)
+      {:ok, ids |> List.flatten() |> Enum.uniq()}
+    end
+  end
+
+  # Whether the bare `repository` has any of the objects `ids`. Only its objects are read: its
+  # HEAD may be broken, and no remote is asked.
+  defp any_there?(repository, ids, look) do
+    objects = Path.join([look.cwd, repository, "objects"])
+    env = [{"GIT_OBJECT_DIRECTORY", objects}, {"GIT_NO_LAZY_FETCH", "1"}]
+    input = Enum.map_join(ids, &(&1 <> "\n"))
+
+    case git(look.cwd, ["cat-file", "--batch-check=%(objecttype)"], input: input, env: env) do
+      {:ok, out} -> out |> String.split("\n") |> Enum.any?(&(&1 in ~w(commit tag)))
+      _ -> false
+    end
+  end
+
+  defp within?(name, folder), do: String.starts_with?(name, folder <> "/")
+
+  # Whether the file or link `now` at `path` is what the checkpoint of `cwd` has there, git's
+  # filters and all.
+  defp same?(path, {mode, id}, :other, cwd) do
+    hashed =
+      case :file.read_link_all(path) do
+        {:ok, to} when mode == "120000" ->
+          git(cwd, ~w(hash-object --stdin --no-filters), input: on_disk(to))
+
+        {:error, _} when mode != "120000" ->
+          git(cwd, ["hash-object", "--", path])
+
+        _another_kind ->
+          :another
+      end
+
+    hashed == {:ok, id <> "\n"}
+  end
+
+  defp same?(_path, _entry, _now, _cwd), do: false
+
+  # Whether `name`, below the bare `repository`, is where git keeps that one's data.
+  defp data?(name, repository) do
+    case name do
+      <<^repository::binary, "/", rest::binary>> -> rest |> String.split("/") |> hd() |> data?()
+      _ -> false
+    end
+  end
+
+  # Of the names in a git folder; on a Mac any case of them is the same file.
+  @data ~w(head objects refs packed-refs config config.worktree index logs reftable shallow) ++
+          ~w(worktrees modules hooks info description branches remotes commondir gitdir) ++
+          ~w(lfs annex)
+  defp data?(name) do
+    name = String.downcase(name, :ascii)
+    name in @data or String.ends_with?(name, "_head")
+  end
+
+  defp submodule?({mode, _id}), do: mode == "160000"
+
+  defp late_at, do: System.monotonic_time(:millisecond) + look_timeout_ms()
+  defp late?(until), do: System.monotonic_time(:millisecond) >= until
 
   # How long a look through the folders in a restore's way may take: a git's limit, which
   # does not end it.
@@ -736,19 +933,38 @@ defmodule HalC2.Checkpoint do
         "file or link at #{String.replace_invalid(name)}. #{move_out(repository, over)}"}}
   end
 
-  defp in_the_way({:error, :timeout}, name, _workspace, over) do
-    name = String.replace_invalid(name)
+  defp in_the_way({:part, repository}, name, workspace, over) do
+    repository = repository |> Path.relative_to(workspace) |> String.replace_invalid()
 
     {:error,
-     "looking for git repositories in #{name} took longer than #{look_timeout_ms()} ms. " <>
-       move_out(name, over)}
+     {1,
+      "restoring would replace part of the git repository in #{repository}, as the checkpoint " <>
+        "has a file or link at #{String.replace_invalid(name)}. #{move_out(repository, over)}"}}
   end
+
+  defp in_the_way({:error, :timeout}, name, _workspace, over) do
+    name = String.replace_invalid(name)
+    {:error, late(name) <> move_out(name, over)}
+  end
+
+  # With no one folder to move out.
+  defp in_the_way({:error, :late}, _name, _workspace, nil),
+    do:
+      {:error,
+       late("the workspace") <>
+         "Try again, or rewind the conversation without restoring files."}
+
+  defp in_the_way({:error, :late}, _name, _workspace, _over),
+    do: {:error, String.trim(late("the workspace"))}
 
   defp in_the_way({:error, reason}, name, _workspace, _over),
     do:
       {:error,
        "could not look for git repositories in #{String.replace_invalid(name)}: " <>
          to_string(:file.format_error(reason))}
+
+  defp late(name),
+    do: "looking for git repositories in #{name} took longer than #{look_timeout_ms()} ms. "
 
   # A restore over files just written (`restore_over/3`) is not the user's to try again.
   defp move_out(name, nil),
@@ -763,7 +979,7 @@ defmodule HalC2.Checkpoint do
   # an error for a folder that cannot be read, or once it is `until`: each file is asked, as
   # one folder may hold millions.
   defp repository_at(path, written?, until) do
-    with true <- System.monotonic_time(:millisecond) < until || {:error, :timeout},
+    with true <- not late?(until) || {:error, :timeout},
          :folder <- kind(path),
          false <- there?(path <> "/.git") or (git_folder?(path) and not written?.(path)),
          {:ok, names} <- :file.list_dir_all(path) do
@@ -786,8 +1002,60 @@ defmodule HalC2.Checkpoint do
     do: :unicode.characters_to_binary(name, :unicode, :file.native_name_encoding())
 
   # Whether the folder at `path` is a git folder by another name than `.git`: a bare
-  # repository, a `--separate-git-dir`. To git around it those are files like any other.
-  defp git_folder?(path), do: Enum.all?(~w(HEAD objects refs), &there?(path <> "/" <> &1))
+  # repository, a `--separate-git-dir`. To git around it those are files like any other. An
+  # ordinary folder may have all three names in it; one that only may be a repository is one,
+  # as it could be deleted otherwise.
+  defp git_folder?(path) do
+    there?(path <> "/HEAD") and Enum.all?(~w(objects refs), &folder?(path <> "/" <> &1)) and
+      git_head?(path <> "/HEAD")
+  end
+
+  # Whether a folder is at `path`, or a link to one or to nothing: git follows it, and what it
+  # leads to may be back.
+  defp folder?(path) do
+    case kind(path) do
+      :folder -> true
+      :other -> leads_to(path) in [:directory, nil]
+      _ -> false
+    end
+  end
+
+  # What the file or link at `path` is, itself or behind the link; nil when that cannot be told.
+  defp leads_to(path) do
+    case :file.read_file_info(path, [:raw, time: :posix]) do
+      {:ok, info} -> elem(info, 2)
+      _ -> nil
+    end
+  end
+
+  # Whether the file at `path` names a branch or a commit, as a repository's HEAD does; so
+  # does a link to a branch, of which there may be none yet. One that cannot be read may, and
+  # so may one a crash left empty.
+  defp git_head?(path) do
+    case leads_to(path) do
+      nil -> true
+      :regular -> path |> start_of() |> head?()
+      _ -> false
+    end
+  end
+
+  defp head?(start), do: start in [nil, ""] or String.starts_with?(start, <<0>>) or start =~ @head
+
+  # Enough of a file to tell a HEAD by, however large it is; nil when it cannot be read.
+  defp start_of(path) do
+    with {:ok, file} <- :file.open(path, [:read, :raw, :binary]) do
+      read = :file.read(file, 64)
+      :file.close(file)
+
+      case read do
+        {:ok, text} -> text
+        :eof -> ""
+        _ -> nil
+      end
+    else
+      _ -> nil
+    end
+  end
 
   defp there?(path), do: kind(path) in [:folder, :other]
 
@@ -813,34 +1081,67 @@ defmodule HalC2.Checkpoint do
         do: {:repository, folder}
   end
 
+  # The folders in which a restore of the checkpoint's files (`then`) makes a repository, as
+  # none has any objects now: what else is in them is no repository's.
+  defp repositories_made(top, prefix, then) do
+    for name <- then,
+        Path.basename(name) == "HEAD",
+        folder = Path.dirname(name),
+        String.starts_with?(folder, prefix),
+        not folder?(Path.join([top, folder, "objects"])),
+        into: MapSet.new(),
+        do: String.replace_prefix(folder, prefix, "")
+  end
+
   # Whether git tracks every file in the `folder` of the repository at `top` (`now`): the
   # user's index or HEAD has all of them then, whatever a restore removes.
   defp tracked_whole?(top, folder, now),
-    do: only?(top, folder, now, System.monotonic_time(:millisecond) + look_timeout_ms())
+    do: only?(top, folder, now, late_at())
 
   # A function telling whether the folder of a name in `cwd` has nothing but files and links
-  # of the commit `over` (`restore_over/3`). By name is enough: a commit made there since is a
-  # new file. A submodule of `over` is none of them, whatever is in its folder now. Not when
-  # there is no `over`, git cannot say, or the folder cannot be read, or not in time.
-  defp written(_cwd, nil), do: fn _name -> false end
+  # of `commits`, the first the one just restored (`restore_over/3`'s `over`). By name is
+  # enough: a commit made there since is a new file. A submodule of them is none of them,
+  # whatever is in its folder now. `:data` asks that of what a bare repository there keeps
+  # (`data?/1`) alone. Not when there is no `over`, git cannot say, or the folder cannot be
+  # read, or not in time.
+  defp written(_cwd, [nil | _], _which), do: fn _name -> false end
 
-  defp written(cwd, over) do
+  defp written(cwd, commits, which) do
     fn name ->
-      with commit when commit != nil <- existing(cwd, over),
-           {:ok, out} <- whole(cwd, ["ls-tree", "-r", "-z", commit, "--", ":(literal)" <> name]) do
-        until = System.monotonic_time(:millisecond) + look_timeout_ms()
-        only?(cwd, name, MapSet.new(files_listed(out)), until)
+      with {:ok, files} <- files_of(cwd, commits, name),
+           {:ok, names} <- names_of(cwd, name, which) do
+        until = late_at()
+        Enum.all?(names, &only?(cwd, &1, files, until))
       else
         _ -> false
       end
     end
   end
 
+  defp names_of(_cwd, name, :whole), do: {:ok, [name]}
+
+  defp names_of(cwd, name, :data) do
+    with {:ok, names} <- :file.list_dir_all(cwd <> "/" <> name),
+         do: {:ok, for(at <- Enum.map(names, &on_disk/1), data?(at), do: name <> "/" <> at)}
+  end
+
+  # The files and links the `commits` have in the folder `name` of `cwd`.
+  defp files_of(cwd, commits, name) do
+    Enum.reduce_while(commits, {:ok, MapSet.new()}, fn commit, {:ok, files} ->
+      with commit when commit != nil <- existing(cwd, commit),
+           {:ok, out} <- whole(cwd, ["ls-tree", "-r", "-z", commit, "--", ":(literal)" <> name]) do
+        {:cont, {:ok, MapSet.union(files, MapSet.new(files_listed(out)))}}
+      else
+        _ -> {:halt, :error}
+      end
+    end)
+  end
+
   # Whether what is at `name` in `cwd` is one of `files`, or a folder of nothing else.
   defp only?(cwd, name, files, until) do
     path = cwd <> "/" <> name
 
-    case System.monotonic_time(:millisecond) < until and kind(path) do
+    case not late?(until) and kind(path) do
       :other ->
         name in files
 
@@ -853,12 +1154,6 @@ defmodule HalC2.Checkpoint do
       _gone_or_late ->
         false
     end
-  end
-
-  # Whether a folder above `name` is a link now: git takes that away, not what it leads to.
-  defp through_link?(cwd, name) do
-    folders = name |> Path.split() |> Enum.drop(-1) |> Enum.scan(cwd, &Path.join(&2, &1))
-    Enum.any?(folders, &match?({:ok, _}, :file.read_link_all(&1)))
   end
 
   # A checkpoint with a file where a folder holding the MC's own now is: git would
@@ -917,11 +1212,16 @@ defmodule HalC2.Checkpoint do
   # What an `ls-tree` lists besides folders and submodules, whose folder a restore leaves
   # as it is. Asked for a folder and one inside it, it lists what else the outer one
   # holds too.
-  defp files_listed(out) do
-    for entry <- String.split(out, <<0>>, trim: true),
-        [mode, name] = String.split(entry, "\t", parts: 2),
-        not (mode =~ ~r/ (tree|commit) /),
-        do: name
+  defp files_listed(out),
+    do: for({name, mode, _id} <- entries_listed(out), mode not in ~w(040000 160000), do: name)
+
+  # What an `ls-tree` lists, each with its mode and id.
+  defp entries_listed(out) do
+    for entry <- String.split(out, <<0>>, trim: true) do
+      [about, name] = String.split(entry, "\t", parts: 2)
+      [mode, _type, id] = String.split(about, " ")
+      {name, mode, id}
+    end
   end
 
   # Each populated submodule the checkpoint `commit` records restores to its own

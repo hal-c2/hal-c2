@@ -1822,12 +1822,13 @@ defmodule HalC2.Vcs do
   Fills the submodules of the new worktree at `path` (of the checkout `cwd`) as
   deep as the settings say. Returns `:none` when it has no submodules or they stay
   empty, `:ok` when they were filled, or `{:error, detail}`. One whose place something else
-  has already, or that the worktree's `.gitmodules` does not have, is left out.
+  has already, or that the worktree's `.gitmodules` does not have, is left out. `mode` is
+  what `submodules_mode/2` said, when the worktree's files have changed since.
   """
-  def init_submodules(cwd, path) do
+  def init_submodules(cwd, path, mode \\ nil) do
     args =
       if File.exists?(Path.join(path, ".gitmodules")) do
-        case submodules(cwd, path) do
+        case mode || submodules_mode(cwd, path) do
           "none" -> nil
           "top-level" -> ~w(submodule update --init)
           _recursive -> ~w(submodule update --init --recursive)
@@ -1882,9 +1883,11 @@ defmodule HalC2.Vcs do
     end
   end
 
-  # How deep a new worktree's submodules go: the project's settings, else the
-  # checkout's hal-c2.json, else every level.
-  defp submodules(cwd, worktree) do
+  @doc """
+  How deep the submodules of a new `worktree` of the checkout `cwd` go: the project's
+  settings, else the worktree's hal-c2.json, else every level.
+  """
+  def submodules_mode(cwd, worktree) do
     HalC2.Settings.for_project(HalC2.Projects.at(cwd))["worktreeSubmodules"] ||
       with {:ok, %{"worktreeSubmodules" => mode}} <- HalC2.ProjectFile.load(worktree) do
         mode

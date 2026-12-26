@@ -1381,9 +1381,9 @@ defmodule HalC2.ThreadArchive do
 
   # A new worktree of `project` on the carried branch, put back to the thread's last
   # checkpoint. Its submodules are filled after that: one filled before would be a repository
-  # in the way of a file the checkpoint has in its place. The checkpoint's own `hal-c2.json`
-  # and `.gitmodules` say which, as they did where the thread was. A branch of that name that
-  # has other commits here is left alone.
+  # in the way of a file the checkpoint has in its place. How deep is for the settings here and
+  # the branch to say, as for any new worktree, and not for a file the thread changed. A
+  # branch of that name that has other commits here is left alone.
   defp place_worktree(%{"worktree" => nil}, _project, _same), do: {nil, []}
   defp place_worktree(%{"worktree" => _}, _project, false), do: {nil, []}
 
@@ -1405,8 +1405,9 @@ defmodule HalC2.ThreadArchive do
     with {:ok, _} <- fetched,
          {:ok, %{"worktree" => %{"path" => path}}} <-
            HalC2.Vcs.create_worktree(%{"cwd" => root, "refName" => branch, "submodules" => false}) do
+      mode = HalC2.Vcs.submodules_mode(root, path)
       notes = if ref = last_checkpoint(archive), do: put_back(meta, path, ref), else: []
-      {path, notes ++ submodules_note(meta, path, HalC2.Vcs.init_submodules(root, path))}
+      {path, notes ++ submodules_note(meta, path, HalC2.Vcs.init_submodules(root, path, mode))}
     else
       _ ->
         {nil,
@@ -1430,15 +1431,17 @@ defmodule HalC2.ThreadArchive do
   end
 
   # An archive has the checkpoints of the thread's repository and none of its submodules',
-  # whose files are filled in from where they come from.
+  # whose files are filled in from where they come from. What changed in them after the last
+  # checkpoint nobody here knows of.
   defp submodule_changes_note(_meta, _path, []), do: []
 
   defp submodule_changes_note(meta, path, names) do
     names = Enum.map_join(names, ", ", &String.replace_invalid/1)
 
     [
-      "What #{meta["title"]} changed in git submodules did not come along to #{path} on " <>
-        "#{label()}, where they are at their branch's commit of them: #{names}."
+      "What #{meta["title"]} had changed in git submodules at its last checkpoint did not " <>
+        "come along to #{path} on #{label()}, where they are at their branch's commit of " <>
+        "them: #{names}. Later changes in submodules are not listed here."
     ]
   end
 

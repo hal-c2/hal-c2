@@ -22,6 +22,9 @@ defmodule HalC2.CheckpointPropTest do
   @readme {"README.md", "readme\n"}
   # Where a repository is in the way of one of the paths: at it, or deeper.
   @nests ["a.txt", "src/c.txt", "docs/e.md", "b.txt/in/own", "src/d.txt/own"]
+  # Where a bare repository keeps its own: files and folders it has, and some it may get.
+  @parts ["HEAD", "HEAD/x", "config", "packed-refs", "objects", "objects/info", "objects/x"] ++
+           ["refs", "refs/heads", "refs/heads/main", "refs/heads/main/x", "hooks", "logs"]
   @odd "hal-c2-no-index"
 
   # A cache's tag, files in the cache and beside it, and one that can grow large.
@@ -97,6 +100,12 @@ defmodule HalC2.CheckpointPropTest do
   # is put back over it, but not once a commit was made in it, nor one made where the first
   # has a submodule. No file of the workspace's own changes that, an index of git's (`odd`)
   # least of all.
+  #
+  # Nor may the first checkpoint have a file or a link where a bare repository new since
+  # keeps its own data (`{:bare_part, name}`), nor a repository of its own there
+  # (`:bare_other`): git would write over that and leave the rest.
+  # A folder that only has the names of a repository's in it (`{:alike, how}`) is the user's
+  # like any other: it goes, and comes back.
   @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
   property "restoring a checkpoint never removes a repository inside the workspace",
     numtests: HalC2.Prop.numtests(25) do
@@ -105,10 +114,17 @@ defmodule HalC2.CheckpointPropTest do
                snapshot(),
                snapshot(),
                oneof(["vendor/lib", oneof(@nests)]),
-               oneof(
-                 [:born, :unborn, :ignored, :bare, :bare_hidden, :bare_since] ++
-                   [:bare_first, :bare_again, :bare_linked, :bare_head, :bare_ref, :bare_object]
-               ),
+               frequency([
+                 {12,
+                  oneof(
+                    [:born, :unborn, :ignored, :bare, :bare_hidden, :bare_since] ++
+                      [:bare_first, :bare_again, :bare_linked] ++
+                      [:bare_head, :bare_ref, :bare_object]
+                  )},
+                 {4, {:bare_part, oneof(@parts)}},
+                 {1, :bare_other},
+                 {2, {:alike, oneof([:files, :text, :folder])}}
+               ]),
                boolean(),
                boolean(),
                oneof([:none, :garbage, :index])
@@ -1156,14 +1172,18 @@ defmodule HalC2.CheckpointPropTest do
       git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
 
       way = Enum.find(@paths, &(nest == &1 or String.starts_with?(nest, &1 <> "/")))
-      in_first = kind in [:bare_since, :bare_first, :bare_again]
-      first = if in_first or kind == :bare_linked, do: Map.delete(first, way), else: first
+      in_first = kind in [:bare_since, :bare_first, :bare_again, :bare_other]
+      part = match?({:bare_part, _}, kind)
+      alike = match?({:alike, _}, kind)
+      first = if in_first or part or kind == :bare_linked, do: Map.delete(first, way), else: first
       write_snapshot(dir, first)
       if in_first, do: nest!(dir, nest, :bare)
+      if part, do: part!(dir, nest, elem(kind, 1), linked)
       if kind == :bare_linked, do: link!(dir, nest)
-      in_the_way = Map.has_key?(first, way)
+      way_in_first = Map.has_key?(first, way)
+      in_the_way = part or kind == :bare_other or (way_in_first and not alike)
 
-      if in_the_way and linked do
+      if way_in_first and linked do
         File.rm!(Path.join(dir, way))
         File.ln_s!("elsewhere", Path.join(dir, way))
       end
@@ -1180,13 +1200,17 @@ defmodule HalC2.CheckpointPropTest do
       :ok = Checkpoint.capture(dir, "refs/hal-c2/test/nested-second")
 
       restored = Checkpoint.restore(dir, "refs/hal-c2/test/nested-first")
+      # A link in the way leads nowhere, so no snapshot has it.
+      first =
+        if way_in_first and linked and not in_the_way, do: Map.delete(first, way), else: first
 
       first_back =
         if in_the_way,
           do: match?({:error, _}, restored) and around(dir, nest) == second,
           else: restored == :ok and around(dir, nest) == first
 
-      first_kept = if kind in [:bare_first, :bare_again], do: not own.(), else: own.()
+      gone = alike or kind in [:bare_first, :bare_again]
+      first_kept = if gone, do: not own.(), else: own.()
       own = made_since(dir, nest, kind) || own
       odd_index(dir, odd)
       before = around(dir, nest)
@@ -1214,6 +1238,13 @@ defmodule HalC2.CheckpointPropTest do
     File.mkdir_p!(Path.join(dir, name))
     id = String.trim(git!(dir, ~w(rev-parse HEAD)))
     git!(dir, ["update-index", "--add", "--cacheinfo", "160000,#{id},#{name}"])
+  end
+
+  # A file of the workspace's, or a link, at `part` of the folder `name` below `dir`.
+  defp part!(dir, name, part, linked) do
+    path = Path.join([dir, name, part])
+    File.mkdir_p!(Path.dirname(path))
+    if linked, do: File.ln_s!("elsewhere", path), else: File.write!(path, "the user's\n")
   end
 
   # What someone does at `nest` once the first checkpoint is back: whether that is still there.
@@ -1248,6 +1279,7 @@ defmodule HalC2.CheckpointPropTest do
 
   defp nested_second(dir, second, nest, way, kind) do
     if way && kind != :bare_since, do: File.rm(Path.join(dir, way))
+    if kind == :bare_other or match?({:bare_part, _}, kind), do: File.rm_rf!(Path.join(dir, nest))
     second = Map.delete(second, way)
     write_snapshot(dir, second)
     own = nest!(dir, nest, kind)
@@ -1278,6 +1310,24 @@ defmodule HalC2.CheckpointPropTest do
   end
 
   # A repository at `name` below `dir`; the function given back says whether it is as it was.
+  # Or no repository: a folder with a HEAD, objects and refs of someone's own.
+  defp nest!(dir, name, {:alike, how}) do
+    files =
+      case how do
+        :files -> %{"HEAD" => "ref: refs/heads/main\n", "objects" => "1\n", "refs" => "2\n"}
+        :text -> %{"HEAD" => "a title\n", "objects/a" => "1\n", "refs/b" => "2\n"}
+        :folder -> %{"HEAD/x" => "ref: \n", "objects/a" => "1\n", "refs/b" => "2\n"}
+      end
+
+    for {path, text} <- files, do: write_text(dir, Path.join(name, path), text)
+
+    fn ->
+      Enum.all?(files, fn {path, text} ->
+        File.read(Path.join([dir, name, path])) == {:ok, text}
+      end)
+    end
+  end
+
   defp nest!(dir, name, kind) do
     nest = Path.join(dir, name)
     File.mkdir_p!(nest)
@@ -1295,7 +1345,9 @@ defmodule HalC2.CheckpointPropTest do
     head = Path.join(nest, if(bare, do: "HEAD", else: ".git/HEAD"))
 
     commits =
-      if bare, do: [bare_commit!(nest, kind), Path.join(nest, "refs/heads/main")], else: []
+      if bare,
+        do: [bare_commit!(nest, inspect(kind)), Path.join(nest, "refs/heads/main")],
+        else: []
 
     fn ->
       File.exists?(head) and File.read(Path.join(nest, file)) == {:ok, "lib\n"} and

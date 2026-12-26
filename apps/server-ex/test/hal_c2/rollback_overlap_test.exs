@@ -254,21 +254,21 @@ defmodule HalC2.RollbackOverlapTest do
   # limit the restore is refused, before anything is written.
   test "a look for repositories that takes too long refuses the restore",
        %{context: context, worktree: worktree} do
-    File.write!(Path.join(worktree, "way"), "a file\n")
+    File.write!(Path.join(worktree, "0way"), "a file\n")
     context = rewindable(context, "t1", worktree)
-    File.rm!(Path.join(worktree, "way"))
-    File.mkdir_p!(Path.join(worktree, "way/many"))
-    File.write!(Path.join(worktree, "way/many/file.txt"), "the user's\n")
+    File.rm!(Path.join(worktree, "0way"))
+    File.mkdir_p!(Path.join(worktree, "0way/many"))
+    File.write!(Path.join(worktree, "0way/many/file.txt"), "the user's\n")
     no_time_to_look()
 
     assert {:error, message} = rewind(context, "t1")
-    assert message =~ "looking for git repositories in way took longer than 0 ms"
-    assert message =~ "Move way out of the workspace and try again"
-    assert File.read!(Path.join(worktree, "way/many/file.txt")) == "the user's\n"
+    assert message =~ "looking for git repositories in 0way took longer than 0 ms"
+    assert message =~ "Move 0way out of the workspace and try again"
+    assert File.read!(Path.join(worktree, "0way/many/file.txt")) == "the user's\n"
     assert File.exists?(Path.join(worktree, "run-2.txt"))
   end
 
-  # Git takes the link away and nothing behind it, however much that is.
+  # Git takes the link away and nothing behind it, a repository there neither.
   test "a folder a link leads to is not looked through",
        %{context: context, worktree: worktree} do
     File.mkdir_p!(Path.join(worktree, "src"))
@@ -276,13 +276,13 @@ defmodule HalC2.RollbackOverlapTest do
     context = rewindable(context, "t1", worktree)
     File.rm_rf!(Path.join(worktree, "src"))
     elsewhere = Path.join(context.mc.home, "elsewhere")
-    File.mkdir_p!(Path.join(elsewhere, "way/many"))
+    File.mkdir_p!(Path.join(elsewhere, "way"))
+    World.git!(Path.join(elsewhere, "way"), ~w(init -q))
     File.ln_s!(elsewhere, Path.join(worktree, "src"))
-    no_time_to_look()
 
     assert {:ok, _} = rewind(context, "t1")
     assert File.read!(Path.join(worktree, "src/way")) == "a file\n"
-    assert File.dir?(Path.join(elsewhere, "way/many"))
+    assert File.exists?(Path.join(elsewhere, "way/.git/HEAD"))
   end
 
   # The checkpoint has a bare repository as plain files, a fixture. The restore writes it, and
