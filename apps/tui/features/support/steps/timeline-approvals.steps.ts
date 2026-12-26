@@ -5,9 +5,11 @@ import { expect } from "bun:test";
 
 import { PROVIDER_GONE } from "../../../src/approvals.ts";
 import { step } from "../../steps.ts";
+import { STATUS_ICONS } from "../../../src/icons.ts";
 import { findObject, pressKey, snapshot, typeText } from "../world.ts";
 import {
   approvalResolved,
+  clickText,
   hostState,
   latestTurn,
   questionRequest,
@@ -18,7 +20,7 @@ import {
   type ThreadWorld,
 } from "../threadWorld.ts";
 import { chooseCommand } from "../threadUi.ts";
-import { addItem, settleRun, startRun, turns, type TurnWorld } from "../turnWorld.ts";
+import { addItem, settleRun, startRun, sync, turns, type TurnWorld } from "../turnWorld.ts";
 
 // --- answering an approval -------------------------------------------------------------
 
@@ -317,4 +319,97 @@ step("the user can still answer the question", async (ctx: TurnWorld) => {
   await pressKey(ctx, "Enter");
   await settle();
   expect(recorded(ctx, "respondUserInput")).toEqual([["t1", "request-q", { q1: "SQLite" }]]);
+});
+
+// --- the row of the call an approval waits on ----------------------------------------
+
+/** Where `text` is on screen; nothing shows it twice. */
+async function onlyRow(ctx: ThreadWorld, text: string): Promise<number> {
+  const rows = (await snapshot(ctx)).split("\n");
+  const found = rows.flatMap((row, index) => (row.includes(text) ? [index] : []));
+  expect(found).toHaveLength(1);
+  return found[0]!;
+}
+
+step("the user looks at the thread", async (_ctx: ThreadWorld) => {
+  await settle();
+});
+
+step(
+  "the call's row shows the whole command, says it is waiting for approval and offers Approve and Decline",
+  async (ctx: ThreadWorld) => {
+    const screen = await snapshot(ctx);
+    const rows = screen.split("\n");
+    const command = await onlyRow(ctx, "npm run migrate -- --all");
+    // One row of the thread: the heading, the command, then the answers.
+    expect(rows[command - 1]).toContain("Waiting for approval");
+    expect(rows[command + 1]).toContain("[Approve]  [Decline]");
+    expect(findObject(ctx, "approvals").get("visible")).toBe(false);
+  },
+);
+
+step("the thread shows nothing working while it waits", async (ctx: ThreadWorld) => {
+  expect(hostState(ctx, "timeline").working).toBeNull();
+  expect(await snapshot(ctx)).not.toContain("● Working");
+});
+
+step("the user approves it from the row", async (ctx: TurnWorld) => {
+  // The MC passes the answer to the provider, closes the request and the call runs on.
+  ctx.respond!.approve = async () => {
+    Object.assign(ctx.turns!.requests[0]!, { status: "resolved", decision: "accept" });
+    Object.assign(
+      ctx.turns!.items.find((item) => item.id === "ask-1")!,
+      { status: "completed" },
+    );
+    await sync(ctx);
+  };
+  await clickText(ctx, "[Approve]");
+  expect(recorded(ctx, "approve")).toEqual([["t1", "r1", "accept"]]);
+});
+
+step("the row reads as a running command", async (ctx: ThreadWorld) => {
+  const screen = await snapshot(ctx);
+  expect(screen).not.toContain("Waiting for approval");
+  expect(screen).not.toContain("[Approve]");
+  // The call's one row says it runs.
+  const row = screen.split("\n")[await onlyRow(ctx, "npm run migrate -- --all")]!;
+  expect(row).toContain(`${STATUS_ICONS.progress.glyph} Running`);
+  expect(hostState(ctx, "timeline").working).not.toBeNull();
+});
+
+// --- an approval whose call is not loaded ----------------------------------------------
+
+step(
+  "the agent asks to run {string} in a turn older than the loaded history",
+  async (ctx: TurnWorld, command: string) => {
+    // The MC pages the call out, but a pending request brings its own item with it.
+    await startRun(ctx, 600);
+    await addItem(ctx, "approval_request", {
+      status: "waiting",
+      requestId: "r1",
+      requestKind: "command",
+      prompt: command,
+    });
+    for (const id of ["a", "b"]) {
+      await addItem(ctx, "assistant_message", { id: `reply-${id}`, text: `Reply ${id}` });
+    }
+    ctx.page = { hasMore: true, loadingOlder: false, unreachable: null };
+    await sync(ctx);
+  },
+);
+
+step(
+  "the approval for {string} is shown at the end of the thread",
+  async (ctx: ThreadWorld, command: string) => {
+    const rows = (await snapshot(ctx)).split("\n");
+    const asked = await onlyRow(ctx, command);
+    expect(findObject(ctx, "approvals").get("visible")).toBe(true);
+    expect(asked).toBeGreaterThan(rows.findIndex((row) => row.includes("Reply b")));
+    expect(rows.findIndex((row) => row.includes("Approval required"))).toBeLessThan(asked);
+  },
+);
+
+step("the user can answer it there", async (ctx: ThreadWorld) => {
+  await pressKey(ctx, "Ctrl+A");
+  expect(recorded(ctx, "approve")).toEqual([["t1", "r1", "accept"]]);
 });

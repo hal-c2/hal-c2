@@ -1,10 +1,11 @@
 //! The resets Claude banks by kind, used in any order against the MC's
 //! answers and reads: a confirmation sends at most one reset, with the credit
 //! and the environment of the row the user was asked about, an account has one
-//! under way at a time, and what came of a reset stays readable until the
-//! page closes (features/providers/usage-limits.feature, "Each kind of Claude
-//! reset is used on its own"). The user is asked first, so a read can change
-//! or take away the row between the question and the answer.
+//! under way at a time and none from an answer until its limits are read, and
+//! what came of a reset stays readable until the page closes
+//! (features/providers/usage-limits.feature, "Each kind of Claude reset is
+//! used on its own"). The user is asked first, so a read can change or take
+//! away the row between the question and the answer.
 
 use hal_c2_shell::json::Json;
 use hal_c2_shell::mc::McError;
@@ -38,6 +39,9 @@ enum Op {
     Answer(Answer),
     /// The environment's MC reads its limits again.
     Read(usize),
+    /// The MC answers the read the page asked the environment for, or fails
+    /// to.
+    Refreshed(usize, bool),
     /// A credit used or granted elsewhere: the kind's count and next credit
     /// change, for the next read to bring.
     Elsewhere(usize, usize, u8),
@@ -56,6 +60,8 @@ fn op() -> impl Strategy<Value = Op> {
             1 => Just(Answer::Fails),
         ].prop_map(Op::Answer),
         3 => (0usize..2).prop_map(Op::Read),
+        2 => (0usize..2, prop::bool::weighted(0.75))
+            .prop_map(|(e, ok)| Op::Refreshed(e, ok)),
         2 => (0usize..2, 0usize..3, 0u8..3).prop_map(|(e, k, n)| Op::Elsewhere(e, k, n)),
         1 => Just(Op::Reopen),
     ]
@@ -90,6 +96,10 @@ struct Model {
     using: [Option<(usize, bool)>; 2],
     sent: Vec<(String, Json)>,
     waiting: Vec<usize>,
+    /// The accounts whose reset was answered and whose limits were not read
+    /// since, and the environments the page waits for a read of.
+    settling: [bool; 2],
+    refreshing: [bool; 2],
     /// What each row last said.
     said: [[String; 3]; 2],
 }
@@ -109,7 +119,11 @@ impl World {
         open(&hub, "limits");
         let mut world = World {
             hub,
-            model: Model::default(),
+            model: Model {
+                // The page asks each as it opens.
+                refreshing: [true; 2],
+                ..Model::default()
+            },
         };
         for environment in 0..2 {
             for kind in 0..3 {
@@ -120,9 +134,44 @@ impl World {
         world
     }
 
-    /// The environment's MC publishes its limits; an account always has its
-    /// 5-hour window.
+    /// The environment's MC publishes its limits.
     fn read(&mut self, environment: usize) {
+        let providers = self.providers(environment);
+        self.hub.mc.frame(
+            &self.hub.engine,
+            "config",
+            ENVIRONMENTS[environment],
+            json!({"t": "config.providers", "providers": providers}),
+        );
+        self.model.read[environment] = self.model.banked[environment];
+        self.model.settling[environment] = false;
+    }
+
+    /// The read the page asked the environment for is answered.
+    fn refreshed(&mut self, environment: usize, ok: bool) {
+        let pending = self
+            .hub
+            .mc
+            .pending_on(ENVIRONMENTS[environment], "server.refreshProviders");
+        assert_eq!(pending.is_some(), self.model.refreshing[environment]);
+        let Some(index) = pending else {
+            return;
+        };
+        let answer = if ok {
+            Ok(json!({"providers": self.providers(environment)}))
+        } else {
+            Err(McError::new("Offline"))
+        };
+        self.hub.mc.reply(&self.hub.engine, index, answer);
+        if ok {
+            self.model.read[environment] = self.model.banked[environment];
+        }
+        self.model.refreshing[environment] = false;
+        self.model.settling[environment] = false;
+    }
+
+    /// What the environment's account has; it always has its 5-hour window.
+    fn providers(&self, environment: usize) -> Json {
         let banked = self.model.banked[environment];
         let options: Vec<Json> = (0..3)
             .filter(|kind| banked[*kind].left > 0)
@@ -136,22 +185,16 @@ impl World {
             })
             .collect();
         let total: u8 = banked.iter().map(|b| b.left).sum();
-        self.hub.mc.frame(
-            &self.hub.engine,
-            "config",
-            ENVIRONMENTS[environment],
-            json!({"t": "config.providers", "providers": [{
-                "driver": "claudeAgent", "instanceId": format!("claude-{environment}"),
-                "auth": {"email": format!("{environment}@x.io")},
-                "usageLimits": {
-                    "checkedAt": "2026-03-10T11:00:00Z",
-                    "resetCredits": {"availableCount": total, "options": options},
-                    "windows": [{"kind": "session", "id": "5h", "label": "Session",
-                        "usedPercent": 50.0, "resetsAt": "2026-03-10T15:00:00Z"}],
-                },
-            }]}),
-        );
-        self.model.read[environment] = banked;
+        json!([{
+            "driver": "claudeAgent", "instanceId": format!("claude-{environment}"),
+            "auth": {"email": format!("{environment}@x.io")},
+            "usageLimits": {
+                "checkedAt": "2026-03-10T11:00:00Z",
+                "resetCredits": {"availableCount": total, "options": options},
+                "windows": [{"kind": "session", "id": "5h", "label": "Session",
+                    "usedPercent": 50.0, "resetsAt": "2026-03-10T15:00:00Z"}],
+            },
+        }])
     }
 
     fn rows(&self) -> Vec<Json> {
@@ -179,7 +222,7 @@ impl World {
         );
         let m = &mut self.model;
         let (e, k) = (question.environment, question.kind);
-        if m.using[e].is_some() {
+        if m.using[e].is_some() || m.settling[e] {
             return;
         }
         let now = m.read[e][k];
@@ -227,7 +270,13 @@ impl World {
             Answer::NoCredit => (Ok(json!({"outcome": "noCredit"})), "No reset credit left."),
             Answer::Fails => (Err(McError::new("Offline")), "Offline"),
         };
+        let answered = reply.is_ok();
         self.hub.mc.reply(&self.hub.engine, index, reply);
+        if !closed && answered {
+            // Every environment is asked, those already being read aside.
+            self.model.refreshing = [true; 2];
+            self.model.settling[environment] = true;
+        }
         if !closed {
             self.model.said[environment][kind] = said.into();
         }
@@ -261,13 +310,15 @@ impl World {
             }
             Op::ConfirmAgain => {
                 if let Some(question) = self.model.confirmed.clone()
-                    && self.model.using[question.environment].is_some()
+                    && (self.model.using[question.environment].is_some()
+                        || self.model.settling[question.environment])
                 {
                     self.confirm(&question);
                 }
             }
             Op::Answer(answer) => self.answer(*answer),
             Op::Read(environment) => self.read(*environment),
+            Op::Refreshed(environment, ok) => self.refreshed(*environment, *ok),
             Op::Elsewhere(environment, kind, left) => {
                 let banked = &mut self.model.banked[*environment][*kind];
                 banked.left = *left;
@@ -326,7 +377,10 @@ impl World {
                 );
                 prop_assert_eq!(&row["status"], said);
                 prop_assert_eq!(&row["busy"], using == Some(kind));
-                prop_assert_eq!(&row["waiting"], using.is_some_and(|used| used != kind));
+                prop_assert_eq!(
+                    &row["waiting"],
+                    m.settling[environment] || using.is_some_and(|used| used != kind)
+                );
             }
         }
         Ok(())
