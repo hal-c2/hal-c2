@@ -1675,7 +1675,7 @@ Feature: Tool calls and file changes
     Then the fallback text colour gives at least 3:1 contrast against each background
 
   # Upstream #30290: file changes with an empty list keep their file name.
-  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: An empty change list keeps the reported filename
     Given the provider reports a file change for "report.md" with an empty list of changes
     Then the work log and handoff history both name "report.md"

@@ -3,7 +3,11 @@ import { extractTerminalLinks } from "@hal-c2/shared/terminalLinks";
 /** Match the terminal link payload bound and avoid rescanning pathological messages. */
 const TIMELINE_LINK_MAX_CHARS = 4 * 1024;
 const TIMELINE_LINK_SCAN_MAX_CHARS = 256 * 1024;
-const FENCE_PATTERN = /^[ \t]{0,3}(`{3,}|~{3,})/;
+/**
+ * The line that opens or closes a code block. Backticks later in the line make it inline
+ * code instead: "```npm ci``` installs it."
+ */
+export const FENCE_PATTERN = /^[ \t]{0,3}(`{3,}(?!.*`)|~{3,})/;
 const INDENTED_CODE_PATTERN = /^(?: {4}|\t)/;
 const REFERENCE_DEFINITION_PATTERN = /^[ \t]{0,3}\[[^\]]+\]:/;
 
@@ -62,12 +66,18 @@ function protectedInlineRanges(line: string): ReadonlyArray<Range> {
 function linkifyLine(line: string): string {
   if (REFERENCE_DEFINITION_PATTERN.test(line)) return line;
   const protectedRanges = protectedInlineRanges(line);
-  const matches = extractTerminalLinks(line).filter(
-    (match) =>
-      match.kind === "url" &&
-      match.text.length <= TIMELINE_LINK_MAX_CHARS &&
-      !protectedRanges.some((range) => overlaps(match, range)),
-  );
+  const matches = extractTerminalLinks(line)
+    .map((match) => {
+      // Stars that end an address close the bold or italics around it: `**https://x.dev**`.
+      const text = match.text.replace(/\*+$/, "");
+      return { ...match, text, end: match.start + text.length };
+    })
+    .filter(
+      (match) =>
+        match.kind === "url" &&
+        match.text.length <= TIMELINE_LINK_MAX_CHARS &&
+        !protectedRanges.some((range) => overlaps(match, range)),
+    );
   if (matches.length === 0) return line;
 
   let result = line;
