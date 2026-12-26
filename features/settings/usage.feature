@@ -768,6 +768,13 @@ Feature: Usage and limits
       When the user starts to use the reset credit but cancels
       Then the credit is still banked
 
+    # A tablet shows the desktop's layout, whose Usage page asks under the phone's Back.
+    @mobile
+    Scenario: Back closes the reset question on a tablet
+      Given Codex has a reset credit banked
+      When the user starts to use the reset credit on a tablet and presses Back
+      Then the credit is still banked
+
     @shared
     Scenario Outline: A reset credit that cannot be used says why
       Given Codex has a reset credit banked

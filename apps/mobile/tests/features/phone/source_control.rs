@@ -41,10 +41,7 @@ fn control(world: &World, row: &str, name: &str) -> Option<ObjectId> {
         return Some(row);
     }
     world.find_under(row, |engine, item| {
-        engine
-            .to_js_string(&engine.read_by_name(item, "objectName"))
-            .to_string()
-            == name
+        engine.to_js_string(&engine.read_by_name(item, "objectName")) == name
     })
 }
 
@@ -52,10 +49,7 @@ fn control(world: &World, row: &str, name: &str) -> Option<ObjectId> {
 pub(crate) fn scroll_to(world: &mut World, page: &str, item: ObjectId) -> Outcome {
     let page = world.item(page)?;
     let Some(flick) = world.find_under(page, |engine, item| {
-        engine
-            .to_js_string(&engine.read_by_name(item, "objectName"))
-            .to_string()
-            == "scroll"
+        engine.to_js_string(&engine.read_by_name(item, "objectName")) == "scroll"
     }) else {
         fail!("the page does not scroll");
     };
@@ -158,7 +152,7 @@ fn switch_writer(world: &mut World) -> Outcome {
 pub(crate) fn told(world: &mut World, title: &str) -> Outcome {
     let wanted = title.to_owned();
     world.wait_until(
-        |w| w.texts().iter().any(|line| *line == wanted),
+        |w| w.texts().contains(&wanted),
         |w| format!("to be told {wanted}; the screen says: {}", said(w)),
     )?;
     // A refused writer model has to leave the choice showing the one that holds.
@@ -364,7 +358,7 @@ pub fn register(steps: &mut Steps) {
     steps.surface_step(&format!("the panel explains {Q}"), |world, c, _| {
         let said_so = c[0].clone();
         world.wait_until(
-            |w| w.texts().iter().any(|line| *line == said_so),
+            |w| w.texts().contains(&said_so),
             |w| format!("{said_so}; the screen says: {}", said(w)),
         )
     });

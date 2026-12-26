@@ -468,6 +468,7 @@ mobile/pairing-and-environments.feature: An environment kept beside itself is ke
 mobile/pairing-and-environments.feature: An environment running an incompatible version is explained
 mobile/pairing-and-environments.feature: An environment the phone cannot connect to can still be removed
 mobile/pairing-and-environments.feature: An unreachable address reports that the environment cannot be reached
+mobile/pairing-and-environments.feature: Back answers the question to forget an environment with no
 mobile/pairing-and-environments.feature: Backing out of pairing with another environment keeps the current one
 mobile/pairing-and-environments.feature: Cancelling removal keeps the environment
 mobile/pairing-and-environments.feature: Denied camera access explains how to recover
@@ -794,6 +795,7 @@ settings/licenses.feature: Each notice names its version, license and where it i
 settings/licenses.feature: Opening an entry shows its full notice text
 settings/projects.feature: A project name cannot be empty
 settings/projects.feature: A rename that fails on one environment names that environment
+settings/projects.feature: Back closes the removal question and stays on the panel
 settings/projects.feature: Removing a project everywhere removes every checkout
 settings/projects.feature: Removing one checkout keeps the others
 settings/projects.feature: Renaming a project renames every checkout
@@ -893,6 +895,7 @@ settings/usage.feature: A reset credit that cannot be used says why [the credit 
 settings/usage.feature: An environment on a newer usage format is left out and the app is named as behind
 settings/usage.feature: An environment on an older server is left out of the totals
 settings/usage.feature: An environment that cannot report usage is named
+settings/usage.feature: Back closes the reset question on a tablet
 settings/usage.feature: Leaving usage stops following limits
 settings/usage.feature: Limits are pooled per provider with one share per account
 settings/usage.feature: Opening limits checks them at most every five minutes

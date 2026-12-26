@@ -16,8 +16,6 @@ Rectangle {
     // UsageScreen): no title or connection notice here, controls a finger
     // high, one column, and no model prices, whose table needs a wide window.
     property bool touch: false
-    // Whether the reset question is up, as ShellWindow's `asking`.
-    readonly property bool asking: resetDialog.opened
     readonly property real controlHeight: touch ? 44 : Theme.control.md
     readonly property var model: Shell.state.usage ?? null
     readonly property string metric: model ? model.metric : "limits"
@@ -893,7 +891,9 @@ Rectangle {
             onActivated: resetDialog.reject()
         }
 
-        Overlay.modal: ShellScrim {}
+        Overlay.modal: ShellScrim {
+            answersBack: true
+        }
         background: ShellPopoverSurface {}
         header: Label {
             text: resetDialog.title

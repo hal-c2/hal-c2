@@ -38,7 +38,9 @@ Dialog {
     onRemovalChanged: removal !== null ? open() : close()
     onRejected: Shell.dispatch("project.remove.cancel")
 
-    Overlay.modal: ShellScrim {}
+    Overlay.modal: ShellScrim {
+        answersBack: true
+    }
     background: ShellPopoverSurface {}
     header: Label {
         text: dialog.title

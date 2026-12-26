@@ -75,10 +75,7 @@ fn says(world: &World, words: &str) -> bool {
 
 fn named(world: &World, item: ObjectId, name: &str) -> Option<ObjectId> {
     world.find_under(item, |engine, item| {
-        engine
-            .to_js_string(&engine.read_by_name(item, "objectName"))
-            .to_string()
-            == name
+        engine.to_js_string(&engine.read_by_name(item, "objectName")) == name
     })
 }
 
@@ -123,10 +120,7 @@ fn choose(world: &mut World, row: &str, name: &str, wanted: &str) -> Outcome {
     };
     let found = |w: &World| match w.read(popup, "contentItem") {
         Js::Object(list) => w.find_under(list, |engine, item| {
-            engine
-                .to_js_string(&engine.read_by_name(item, "text"))
-                .to_string()
-                == wanted
+            engine.to_js_string(&engine.read_by_name(item, "text")) == wanted
         }),
         _ => None,
     };
@@ -209,10 +203,7 @@ fn deleted(world: &mut World) -> Vec<String> {
 fn checkout(world: &World, environment: &str) -> Option<ObjectId> {
     let list = control(world, "", "checkouts")?;
     let label = world.find_under(list, |engine, item| {
-        engine
-            .to_js_string(&engine.read_by_name(item, "text"))
-            .to_string()
-            == environment
+        engine.to_js_string(&engine.read_by_name(item, "text")) == environment
     })?;
     match world.read(label, "parent") {
         Js::Object(row) => Some(row),
@@ -563,6 +554,35 @@ pub fn register(steps: &mut Steps) {
             tap(world, "removal", "control")?;
             asked(world)?;
             confirm(world)
+        },
+    );
+    steps.surface_step(
+        &format!("the user asks to remove {Q} everywhere and presses Back"),
+        |world, c, _| {
+            manage(world, &c[0])?;
+            tap(world, "removal", "control")?;
+            asked(world)?;
+            world.back()?;
+            world.sync()?;
+            world.let_popups_settle()
+        },
+    );
+    steps.surface_step(
+        &format!("the question closes and the Projects settings still manage {Q}"),
+        |world, c, _| {
+            world.wait_until(
+                |w| w.find("projectRemovalConfirm").is_none(),
+                |w| format!("Back to close the question; the screen says: {}", said(w)),
+            )?;
+            expect!(
+                shown(world, "name", "control").as_deref() == Some(c[0].as_str()),
+                "Back to stay on {}; the screen says: {}",
+                c[0],
+                said(world)
+            );
+            let sent = deleted(world);
+            expect!(sent.is_empty(), "the MC was asked to delete {sent:?}");
+            Ok(())
         },
     );
     steps.surface_step(

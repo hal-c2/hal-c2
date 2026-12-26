@@ -5,8 +5,8 @@ use ljos::prelude::{ObjectId, Value as Js};
 use serde_json::json;
 
 use crate::harness::{Outcome, Q, Steps, at, show, text};
-use crate::phone::PhoneWorld;
 use crate::phone::home::home_more;
+use crate::phone::{PhoneWorld, set_size};
 use crate::steps::turn::user_told;
 use crate::steps::usage::{
     before_limits, before_refresh, covers_window, ensure_connected, environment_row, expect_shown,
@@ -73,12 +73,16 @@ fn back_home(world: &mut World) -> Outcome {
 fn open_usage(world: &mut World) -> Outcome {
     ensure_connected(world)?;
     world.open()?;
-    if world.find("usageScreen").is_none() {
-        back_home(world)?;
-        home_more(world, "usage")?;
+    if world.find("usageRefresh").is_none() {
+        if ready(world, "footerUsageButton") {
+            tap(world, "footerUsageButton")?;
+        } else {
+            back_home(world)?;
+            home_more(world, "usage")?;
+        }
     }
     world.wait_until(
-        |w| w.find("usagePage").is_some() && usage(w)["open"] == json!(true),
+        |w| w.find("usageRefresh").is_some() && usage(w)["open"] == json!(true),
         |w| format!("the Usage screen; the screen says: {}", said(w)),
     )?;
     world.let_popups_settle()
@@ -442,6 +446,47 @@ pub fn register(steps: &mut Steps) {
             expect!(
                 !ready(world, "confirm"),
                 "the question to close; the screen says: {}",
+                said(world)
+            );
+            Ok(())
+        },
+    );
+    steps.surface_step(
+        "the user starts to use the reset credit on a tablet and presses Back",
+        |world, _, _| {
+            // Wide enough for the desktop's layout, whose sidebar leads to Usage.
+            set_size(world, 960.0, 600.0)?;
+            ensure_connected(world)?;
+            world.open()?;
+            world.wait_until(
+                |w| text(&w.state("onboarding")["gate"]) != "pending",
+                |w| format!("the first-run gate; the screen says: {}", said(w)),
+            )?;
+            // The Background's environment has nothing to set up.
+            if text(&world.state("onboarding")["gate"]) == "wizard" {
+                world.dispatch("onboarding.skip", json!({}))?;
+                world.sync()?;
+            }
+            // Usage reached from somewhere else, so the shell has a step back
+            // that competes with the question's.
+            world.dispatch("settings.navigate", json!({"to": "/settings/general"}))?;
+            world.dispatch("usage.open", json!({}))?;
+            world.wait_until(
+                |w| w.state("route")["canGoBack"] == json!(true),
+                |w| format!("a step back; the route is {}", show(&w.state("route"))),
+            )?;
+            ask_for_reset(world)?;
+            expect!(
+                world.find("usageScreen").is_none(),
+                "the desktop's layout; the screen says: {}",
+                said(world)
+            );
+            world.back()?;
+            world.sync()?;
+            world.let_popups_settle()?;
+            expect!(
+                !ready(world, "confirm") && world.find("usageRefresh").is_some(),
+                "Back to close only the question; the screen says: {}",
                 said(world)
             );
             Ok(())

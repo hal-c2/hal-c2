@@ -7,8 +7,6 @@ import HalC2.Bricks
 ColumnLayout {
     id: screen
 
-    readonly property bool asking: usage.asking
-
     signal backRequested
 
     objectName: "usageScreen"

@@ -477,6 +477,12 @@ Feature: Pairing a phone with environments
     Then "My MacBook" is still listed
 
   @mobile
+  Scenario: Back answers the question to forget an environment with no
+    Given the phone is paired with "My MacBook"
+    When the user starts to remove "My MacBook" but presses Back
+    Then "My MacBook" is still listed
+
+  @mobile
   Scenario: An environment the phone cannot connect to can still be removed
     Given an environment runs a server version the app does not support
     When the user removes it from the connection notice and confirms

@@ -1056,6 +1056,17 @@ pub fn register(steps: &mut Steps) {
         },
     );
 
+    steps.step(
+        &format!("the user starts to remove {Q} but presses Back"),
+        |world, c, _| {
+            show_environment(world, &c[0])?;
+            ask_to_forget(world, &c[0])?;
+            world.let_popups_settle()?;
+            world.back()?;
+            world.sync()
+        },
+    );
+
     steps.step(&format!("{Q} is no longer listed"), |world, c, _| {
         let name = c[0].clone();
         if has_another(world) {

@@ -91,8 +91,6 @@ ShellWindow {
     // layout has no such screen, and ends where the route has nothing before it.
     readonly property bool canStepBack: scanning || adding || (paired && (popupOpen || (roomy ? route !== null && route.canGoBack === true : routeKind !== "home" || pluginTab)))
 
-    // The Usage screen while it shows, which asks a question of its own.
-    property Item usageScreen: null
     // The phone layout's thread screen while it shows, which can have a tab
     // of the right panel over the thread.
     property Item threadScreen: null
@@ -162,7 +160,7 @@ ShellWindow {
     // wizard) is its drag handle or carries its buttons.
     framesWindow: false
     contextMenus: layout === "desktop"
-    touchDialogs: true
+    touch: true
     onLayoutChanged: {
         Shell.dispatch("layout.desktop", { shown: layout === "desktop" });
         if (layout !== "phone")
@@ -215,7 +213,7 @@ ShellWindow {
         sequences: ["Back"]
         // Ljós leaves this one its keys while a popup of a window built on
         // ShellWindow is open, so it yields to a question's own back.
-        enabled: root.canStepBack && !root.asking && !(root.usageScreen?.asking ?? false)
+        enabled: root.canStepBack && !root.asking
         onActivated: root.stepBack()
     }
 
@@ -340,7 +338,6 @@ ShellWindow {
                             Loader {
                                 anchors.fill: parent
                                 active: root.screen === "usage"
-                                onItemChanged: root.usageScreen = item
                                 sourceComponent: UsageScreen {
                                     onBackRequested: root.stepBack()
                                 }

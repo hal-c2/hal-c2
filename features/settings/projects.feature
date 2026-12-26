@@ -148,6 +148,11 @@ Feature: Projects settings panel
     Then "shop" is no longer listed on "laptop" or "server"
     And no files are deleted on either machine
 
+  @mobile
+  Scenario: Back closes the removal question and stays on the panel
+    When the user asks to remove "shop" everywhere and presses Back
+    Then the question closes and the Projects settings still manage "shop"
+
   # Upstream #21409
   @desktop @mobile
   Scenario: The removal confirmation names what will be cleared
