@@ -85,16 +85,25 @@ export function createEditorFeature(kit: FeatureKit, options: EditorOptions): Fe
     });
   };
 
-  const edit = (path: string, line: number | null) => {
+  /**
+   * Edits the workspace's file; one it does not have is taken from the first of
+   * `checkouts` that does, and saved back there.
+   */
+  const edit = (path: string, line: number | null, checkouts: ReadonlyArray<string> = []) => {
     const workspace = kit.workspace();
     if (!workspace) {
       kit.status("Open a thread to edit its files.", "warning");
       return;
     }
-    const { cwd } = workspace;
     void kit.track(
       (async () => {
-        const read = await client.readFile(cwd, path);
+        let { cwd } = workspace;
+        let read = await client.readFile(cwd, path);
+        for (const checkout of checkouts) {
+          if (read !== null) break;
+          cwd = checkout;
+          read = await client.readFile(cwd, path);
+        }
         if (read === null) {
           kit.status(`Could not read ${path}.`, "error");
           return;
@@ -171,7 +180,13 @@ export function createEditorFeature(kit: FeatureKit, options: EditorOptions): Fe
       if (action !== "file.edit") return false;
       const path = payloadField(payload, "path");
       const line = payloadField(payload, "line");
-      if (typeof path === "string") edit(path, typeof line === "number" ? line : null);
+      const checkouts = payloadField(payload, "checkouts");
+      if (typeof path === "string")
+        edit(
+          path,
+          typeof line === "number" ? line : null,
+          Array.isArray(checkouts) ? checkouts.filter((entry) => typeof entry === "string") : [],
+        );
       return true;
     },
   };

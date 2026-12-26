@@ -1,9 +1,14 @@
 // Scenarios of features/timeline that stand alone on the terminal client: a reply line
 // that starts with inline triple-backtick code (markdown.feature), an edit the provider
-// lists no changes for (tool-calls.feature).
+// lists no changes for (tool-calls.feature), a file cited from a checkout the agent
+// entered (scrolling-and-links.feature).
 import { expect } from "bun:test";
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 
 import { step } from "../../steps.ts";
+import { project } from "../fakeClient.ts";
+import { chooseCommand } from "../threadUi.ts";
 import { plain } from "../threadWorld.ts";
 import {
   addItem,
@@ -14,7 +19,7 @@ import {
   turns,
   type TurnWorld,
 } from "../turnWorld.ts";
-import { snapshot } from "../world.ts";
+import { pressKey, settle, snapshot } from "../world.ts";
 
 // --- markdown.feature: a line that starts with inline triple-backtick code ----------------
 
@@ -50,8 +55,8 @@ step(
 
 /** The reply's own lines, without the blank ones between its paragraphs. */
 const replyLines = (ctx: ReplyWorld) =>
-  (lastOf(ctx, "message").lines as { text: never }[])
-    .map((entry) => plain(entry.text).trim())
+  lastOf(ctx, "message")
+    .lines.map((entry) => plain(entry.text).trim())
     .filter((text) => text !== "");
 
 step("that line is not treated as an opening code fence", (ctx: ReplyWorld) => {
@@ -61,10 +66,8 @@ step("that line is not treated as an opening code fence", (ctx: ReplyWorld) => {
 step("subsequent paragraphs continue streaming incrementally as they arrive", (ctx: ReplyWorld) => {
   expect(ctx.replies).toEqual([AS_READ.slice(0, 1), AS_READ.slice(0, 2), AS_READ]);
   // Prose, not the inside of a code block: its address is a link.
-  const links = (
-    lastOf(ctx, "message").lines as { text: { chunks: { link?: { url: string } }[] } }[]
-  )
-    .flatMap((entry) => entry.text.chunks)
+  const links = lastOf(ctx, "message")
+    .lines.flatMap((entry) => entry.text.chunks as ReadonlyArray<{ link?: { url: string } }>)
     .flatMap((part) => (part.link ? [part.link.url] : []));
   expect(links).toEqual(["https://example.com/two"]);
 });
@@ -86,5 +89,67 @@ step(
   async (ctx: TurnWorld, name: string) => {
     expect(linesOf(lastOf(ctx, "work"))).toEqual([`✎ Changed ${name} ✓  ${name}`]);
     expect(await snapshot(ctx)).toContain(name);
+  },
+);
+
+// --- scrolling-and-links.feature: a citation in the checkout the agent entered -------------
+
+const CHECKOUT = "/home/sam/elsewhere";
+const PLAN = "# The plan\n";
+
+/** `opened`: the files `$EDITOR` was given, once a scenario cites one. */
+export type CiteWorld = TurnWorld & { opened?: { file: string; content: string }[] };
+
+/** Host options for a scenario that may open a cited file, set before it boots. */
+export const recordingEditor = (ctx: CiteWorld): NonNullable<CiteWorld["hostOptions"]> => ({
+  env: { EDITOR: "vim" },
+  runEditor: async (_command, file) => {
+    const content = NodeFS.readFileSync(file, "utf8");
+    ctx.opened?.push({ file: NodePath.basename(file), content });
+  },
+});
+
+step(
+  "the agent changed into another checkout and cited a relative file found only there",
+  async (ctx: CiteWorld) => {
+    ctx.opened = [];
+    await turns(ctx);
+    // As the MC's `projects.readFile`: it reads any folder it is asked for, and the
+    // client's call answers null for a file that is not there.
+    ctx.fake!.override("readFile", async (cwd: string, path: string) =>
+      cwd === CHECKOUT && path === "notes/plan.md" ? { contents: PLAN, truncated: false } : null,
+    );
+    await startRun(ctx, 5);
+    await addItem(ctx, "command_execution", {
+      id: "enter",
+      input: `cd ${CHECKOUT} && cat notes/plan.md`,
+      output: PLAN,
+      exitCode: 0,
+    });
+    await addItem(ctx, "assistant_message", {
+      id: "cite",
+      text: "See [the plan](notes/plan.md).",
+      streaming: false,
+    });
+    const { projects } = ctx.fake!.latestShell();
+    expect(projects.map((entry) => entry.workspaceRoot)).not.toContain(CHECKOUT);
+  },
+);
+
+/** "the user follows the citation" (timeline-links.steps.ts) when the reply cites a file. */
+export async function followFile(ctx: CiteWorld) {
+  await chooseCommand(ctx, "Open a file reference in $EDITOR…");
+  await pressKey(ctx, "Enter");
+  await settle(ctx);
+}
+
+step(
+  "the file opens from that checkout even if it is not registered as a project",
+  (ctx: CiteWorld) => {
+    expect(ctx.opened).toEqual([{ file: "plan.md", content: PLAN }]);
+    // The thread's own workspace was asked first: its copy wins when it has one.
+    const asked = ctx.fake!.calls.filter((call) => call.method === "readFile");
+    expect(asked.at(-1)!.args[0]).toBe(CHECKOUT);
+    expect(asked[0]!.args[0]).toBe(project.workspaceRoot);
   },
 );

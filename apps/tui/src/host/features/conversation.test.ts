@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { createConversationFeature, filePaths } from "./conversation.ts";
+import { createConversationFeature, filePaths, fileReferences } from "./conversation.ts";
 import type { FeatureKit, FeatureWorkspace } from "./kit.ts";
 
 describe("filePaths", () => {
@@ -12,6 +12,25 @@ describe("filePaths", () => {
 
   it("leaves out URLs and paths that climb out of the project", () => {
     expect(filePaths("Read https://example.com/a.md and ../other/notes.md")).toEqual([]);
+  });
+});
+
+describe("fileReferences", () => {
+  it("takes links and paths with a line, and a link without one", () => {
+    expect(
+      fileReferences(
+        "See [the plan](./notes/plan.md), [the cart](src/cart.ts#L42), [it](a.ts:3) and b.ts:7.",
+      ),
+    ).toEqual([
+      { path: "notes/plan.md", line: null },
+      { path: "src/cart.ts", line: 42 },
+      { path: "a.ts", line: 3 },
+      { path: "b.ts", line: 7 },
+    ]);
+  });
+
+  it("leaves out URLs and bare paths without a line", () => {
+    expect(fileReferences("Read [it](https://example.com/a.md) and README.md")).toEqual([]);
   });
 });
 
