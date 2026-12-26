@@ -148,3 +148,34 @@ describe("reply turn model selection", () => {
     expect(turn.modelSelection).toEqual(modelSelection);
   });
 });
+
+describe("a file the MC could not read", () => {
+  const readRefusedWith = (error: unknown) =>
+    makeTuiClient({ runPromise: () => Promise.reject(error) } as unknown as TuiRuntime).readFile(
+      "/repo",
+      "a.md",
+    );
+  const refused = (failure: string, message: string) =>
+    Object.assign(new Error(message), { _tag: "ProjectReadFileError", failure });
+
+  it.each([
+    ["operation_failed", "Could not read '/repo/a.md': enoent"],
+    ["operation_failed", "Could not read '/repo/a.md/b': enotdir"],
+  ])("Given %s, %s, when read, then there is no such file", async (failure, message) => {
+    expect(await readRefusedWith(refused(failure, message))).toBeNull();
+  });
+
+  it.each([
+    ["operation_failed", "Could not read '/repo/a.md': eacces"],
+    ["operation_failed", "Could not read '/repo/a.md'."],
+    ["path_not_file", "'odd: enoent' is not a file."],
+    ["workspace_path_outside_root", "'../a.md' is outside the workspace."],
+  ])("Given %s, %s, when read, then it says so", async (failure, message) => {
+    await expect(readRefusedWith(refused(failure, message))).rejects.toThrow(message);
+  });
+
+  it("Given its machine cannot be reached, when read, then it says so", async () => {
+    const reason = "MC unavailable: noconnection";
+    await expect(readRefusedWith(new Error(reason))).rejects.toThrow(reason);
+  });
+});

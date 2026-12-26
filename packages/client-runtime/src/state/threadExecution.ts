@@ -3,7 +3,10 @@ import {
   threadErrorSummary,
 } from "@hal-c2/shared/orchestrationV2ThreadError";
 import type { OrchestrationV2ThreadProjection } from "@hal-c2/contracts";
-import { derivePendingBackgroundWork } from "@hal-c2/shared/orchestrationV2PendingBackgroundWork";
+import {
+  derivePendingBackgroundWork,
+  holdingBackgroundWork,
+} from "@hal-c2/shared/orchestrationV2PendingBackgroundWork";
 import * as DateTime from "effect/DateTime";
 
 import {
@@ -110,14 +113,18 @@ export function deriveThreadRuntime(
   if (latestRun === null && projection.thread.activeProviderThreadId === null) return null;
   const activeRunId =
     latestMatchingRun(projection, (run) => INTERRUPTIBLE_RUN_STATUSES.has(run.status))?.id ?? null;
+  // Only what holds the thread, as on its row in the thread list: a dev server left running
+  // does not hide how the run ended.
   const hasPendingBackgroundTasks =
-    derivePendingBackgroundWork({
-      latestRun: latestRunProjection,
-      providerThreads: projection.providerThreads,
-      turnItems: projection.turnItems,
-      activeProviderThreadId: projection.thread.activeProviderThreadId,
-      runs: projection.runs,
-    }).length > 0;
+    holdingBackgroundWork(
+      derivePendingBackgroundWork({
+        latestRun: latestRunProjection,
+        providerThreads: projection.providerThreads,
+        turnItems: projection.turnItems,
+        activeProviderThreadId: projection.thread.activeProviderThreadId,
+        runs: projection.runs,
+      }),
+    ).length > 0;
   return {
     status: hasPendingBackgroundTasks ? "idle" : (activityRun?.status ?? "idle"),
     activeRunId,
