@@ -365,6 +365,7 @@ defmodule HalC2.ProviderSecrets do
   end
 
   # `serverPassword` keeps the name it had when it was the only setting sealed.
+  # The other names join two encoded parts with a dot, which the encoding never writes.
   defp setting_path(scope, key) do
     encode = &Base.url_encode64(&1, padding: false)
 
@@ -377,7 +378,7 @@ defmodule HalC2.ProviderSecrets do
     file =
       if key == "serverPassword",
         do: "server-password-#{name}.bin",
-        else: "provider-setting-#{name}-#{encode.(key)}.bin"
+        else: "provider-setting-#{name}.#{encode.(key)}.bin"
 
     Path.join([HalC2.Paths.data_dir(), "secrets", file])
   end
