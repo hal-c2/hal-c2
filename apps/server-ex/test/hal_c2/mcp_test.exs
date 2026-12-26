@@ -1099,6 +1099,20 @@ defmodule HalC2.McpTest do
       assert {:ok, _} = tool.("hal_c2_thread_update", Map.put(args, "threadId", caller))
     end
 
+    # That is the reason given whatever else would refuse the call: another thread's
+    # broader modes, or a caller that is not running.
+    {_, narrow} = caller("wait for it", %{"runtimeMode" => "auto-accept-edits"})
+    idle = launch("hello")
+    await_statuses(idle, ["completed"])
+    await_row(idle)
+
+    for tool <- [narrow, tool(idle)], action <- ~w(link_pull_request unlink_pull_request) do
+      pr = %{"repository" => "acme/app", "number" => 7, "url" => url}
+      args = %{"action" => action, "pullRequest" => pr, "threadId" => other}
+      assert {:error, text} = tool.("hal_c2_thread_update", args)
+      assert text =~ "the pull requests of its own thread only"
+    end
+
     assert {numbers.(caller), numbers.(other)} == {[], []}
     # Its own id is the same as none.
     assert {:ok, _} = tool.("link_pull_request", %{"url" => url, "threadId" => caller})

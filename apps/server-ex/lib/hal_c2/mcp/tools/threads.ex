@@ -199,9 +199,9 @@ defmodule HalC2.Mcp.Tools.Threads do
   end
 
   def run("hal_c2_thread_update", %{"action" => action} = args, caller) do
-    with {:ok, row} <- writable(caller, args["threadId"]),
-         {:ok, command} <- metadata_command(action, args, row),
-         :ok <- if(action in @links, do: own_thread(caller.row, row["id"]), else: :ok) do
+    with :ok <- if(action in @links, do: own_thread(caller.row, args["threadId"]), else: :ok),
+         {:ok, row} <- writable(caller, args["threadId"]),
+         {:ok, command} <- metadata_command(action, args, row) do
       id = "command:mcp:thread-update:#{action}:" <> (args["clientRequestId"] || command_id())
 
       with {:ok, %{"sequence" => sequence}} <-
