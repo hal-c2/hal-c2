@@ -2373,7 +2373,6 @@ Feature: Claude
   # Upstream #19322: the claude CLI stops the MCP servers it starts, but not their children.
   # Upstream #21299 later ended a session's background jobs with it too, so the shell job no
   # longer outlives the session (mc/platform/agent-containment.feature).
-  @backlog
   Scenario: Closing a Claude session stops what its MCP servers started
     Given a Claude session runs a plugin MCP server through a wrapper that starts a child process
     When the session is closed or its thread is deleted

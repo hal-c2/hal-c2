@@ -513,6 +513,22 @@ defmodule HalC2.TextGenerationTest do
       assert after_flag(second["argv"], "--effort") == "low"
     end
 
+    test "a gateway model's default effort asks Claude Code for none", %{repo: repo, log: log} do
+      install([:claude])
+
+      settings!(%{
+        "textGenerationModelSelection" => %{
+          "instanceId" => "claudeAgent",
+          "model" => "claude-relay-1",
+          "options" => [%{"id" => "effort", "value" => "default"}]
+        }
+      })
+
+      assert {:ok, %{"branch" => _}} = TextGeneration.branch_name(repo, "Add login")
+      assert [%{"argv" => argv}] = calls(log)
+      refute "--effort" in argv
+    end
+
     test "a writer on a disabled provider falls back to the text generation model", %{
       repo: repo,
       log: log

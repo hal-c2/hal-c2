@@ -1292,6 +1292,113 @@ defmodule HalC2.Steps.Providers.Claude do
     claude(providers)["models"]
   end
 
+  # --- what a session's MCP servers leave running --------------------------------------
+
+  # Each wrapper starts a child and says so. The child holds a FIFO open, so its end is
+  # read as the FIFO's. One session is closed, another's thread deleted, a third stays,
+  # and the user runs the same server beside HAL-C2.
+  step "a Claude session runs a plugin MCP server through a wrapper that starts a child process",
+       context do
+    context = context |> World.fake_providers() |> World.create_project("Demo")
+    dir = Mc.tmp_dir(context.mc, "plugin-server")
+    wrapper = Path.join(dir, "server.sh")
+
+    File.write!(wrapper, """
+    sleep 300 3>"$1" </dev/null >/dev/null 2>&1 &
+    echo $! >"$1.pid"
+    echo ready
+    exec cat >/dev/null
+    """)
+
+    names = ~w(closed deleted kept users)
+    children = Map.new(names, &{&1, plugin_child(dir, &1)})
+
+    context =
+      Enum.reduce(~w(closed deleted kept), context, fn name, context ->
+        context =
+          context
+          |> World.create_thread(name, "Demo", %{
+            "modelSelection" => %{"instanceId" => "claudeAgent", "model" => "claude-sonnet-4-6"}
+          })
+          |> World.dispatch_message(
+            name,
+            "start plugin server sh #{wrapper} #{children[name].fifo}"
+          )
+
+        assert {:ok, _} = context.reply
+        World.await_runs(context, name, ["completed"])
+        context
+      end)
+
+    port =
+      Port.open({:spawn_executable, System.find_executable("sh")}, [
+        :binary,
+        args: [wrapper, children["users"].fifo]
+      ])
+
+    assert_receive {^port, {:data, "ready" <> _}}, HalC2.Test.Wait.ms()
+
+    children =
+      Map.new(children, fn {name, child} ->
+        pid = (child.fifo <> ".pid") |> File.read!() |> String.trim() |> String.to_integer()
+        refute Orphans.gone?(pid)
+        {name, Map.put(child, :pid, pid)}
+      end)
+
+    # The pids are this test's own, taken as they started.
+    ExUnit.Callbacks.on_exit(fn ->
+      for {_, %{pid: pid}} <- children,
+          not Orphans.gone?(pid),
+          do: System.cmd("kill", ["-KILL", to_string(pid)], stderr_to_stdout: true)
+    end)
+
+    Map.put(context, :plugin_children, children)
+  end
+
+  step "the session is closed or its thread is deleted", context do
+    id = World.thread_id(context, "closed")
+
+    closed =
+      World.command(context, %{
+        "type" => "provider-session.detach",
+        "threadId" => id,
+        "providerSessionId" => "provider-session:claudeAgent:#{id}"
+      })
+
+    assert {:ok, _} = closed.reply
+
+    deleted =
+      World.command(closed, %{
+        "type" => "thread.delete",
+        "threadId" => World.thread_id(context, "deleted")
+      })
+
+    assert {:ok, _} = deleted.reply
+    deleted
+  end
+
+  step "the MCP server's child process stops too", %{plugin_children: children} = context do
+    for name <- ~w(closed deleted) do
+      assert Task.await(children[name].ended, :infinity) == {"", 0},
+             "the child of the #{name} session's server still runs"
+
+      assert Orphans.gone?(children[name].pid)
+    end
+
+    # Another session's server and the user's own are none of theirs.
+    for name <- ~w(kept users), do: refute(Orphans.gone?(children[name].pid), name)
+    context
+  end
+
+  # The FIFO a plugin server's child holds open, and the task that ends as the child does.
+  defp plugin_child(dir, name) do
+    fifo = Path.join(dir, name)
+    {_, 0} = System.cmd("mkfifo", [fifo])
+    # The child has the scenario's turns to start in, and then its time to end.
+    seconds = to_string(div(3 * HalC2.Test.Wait.ms(), 1000))
+    %{fifo: fifo, ended: Task.async(fn -> System.cmd("timeout", [seconds, "cat", fifo]) end)}
+  end
+
   step "the MC's own environment sets neither", context do
     World.put_os_env("ANTHROPIC_BASE_URL", nil)
     World.put_os_env("ANTHROPIC_AUTH_TOKEN", nil)

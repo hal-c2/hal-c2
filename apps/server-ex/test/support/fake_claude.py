@@ -147,6 +147,7 @@ def abort_compaction():
               "compact_error": "API Error: Request was aborted.", "session_id": session, "uuid": str(uuid.uuid4())})
         compacting = False
 
+plugin_servers = []
 told = []
 
 def gateway_models():
@@ -1141,6 +1142,15 @@ for line in sys.stdin:
         if pending_elicit:
             send(base)
             continue
+    # "start plugin server COMMAND": COMMAND runs as a plugin's stdio MCP server until this
+    # process ends, which stops the server and nothing the server started, as Claude Code does.
+    # The turn answers once the server has printed a line.
+    if text.startswith("start plugin server "):
+        server = subprocess.Popen(text.split()[3:], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        server.stdout.readline()
+        plugin_servers.append(server)
+        send({"type": "result", "subtype": "success", "is_error": False, "result": "done", "session_id": session})
+        continue
     if text in ("which tools", "run env") or text.startswith("run git "):
         if text == "which tools":
             answer = "tools: " + (", ".join(sorted(mcp_servers)) or "none")
@@ -1336,5 +1346,8 @@ for line in sys.stdin:
 # Its stdin closed, the process says so in its trace and, with FAKE_CLAUDE_EXIT_DELAY
 # (seconds), lingers that long before it exits, as one finishing its work does.
 trace({"eof": os.getpid()})
+for server in plugin_servers:
+    server.terminate()
+    server.wait()
 if os.environ.get("FAKE_CLAUDE_EXIT_DELAY"):
     time.sleep(float(os.environ["FAKE_CLAUDE_EXIT_DELAY"]))
