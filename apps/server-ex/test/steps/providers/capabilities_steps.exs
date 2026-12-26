@@ -469,4 +469,59 @@ defmodule HalC2.Steps.Providers.Capabilities do
     |> Enum.filter(&String.ends_with?(&1, "where are we"))
     |> List.last()
   end
+
+  # --- a folder's skills ------------------------------------------------------------------
+
+  step "Codex's health check fails", context do
+    context = World.fake_providers(context)
+    World.put_env("FAKE_CODEX_PROBE_ERROR", "the account service is down")
+    HalC2.Codex.Provider.load()
+    assert %{"status" => "error"} = HalC2.Codex.Provider.entry()
+    System.delete_env("FAKE_CODEX_PROBE_ERROR")
+    context
+  end
+
+  step "Codex's skill scan of folder {string} finds the skill {string}",
+       %{args: [folder, skill]} = context do
+    World.put_env(
+      "FAKE_CODEX_SKILLS",
+      Jason.encode!([
+        %{"name" => skill, "path" => "/skills/#{skill}/SKILL.md", "enabled" => true}
+      ])
+    )
+
+    World.create_project(context, folder)
+  end
+
+  # Opening the composer asks for the thread's folder to be scanned.
+  step "the user opens the composer for a thread working in {string}",
+       %{args: [folder]} = context do
+    root = World.project(context, folder).root
+
+    {result, context} =
+      World.call!(context, "server.refreshProviders", %{"instanceId" => "codex", "cwd" => root})
+
+    codex = Enum.find(result["providers"], &(&1["instanceId"] == "codex"))
+    Map.merge(context, %{composer_codex: codex, composer_cwd: root})
+  end
+
+  # The menus list the folder's snapshot (`workspaceSnapshots`): `$` its skills, `/` its
+  # commands.
+  step "the dollar and slash menus offer {string}", %{args: [skill]} = context do
+    assert [snapshot] =
+             Enum.filter(
+               context.composer_codex["workspaceSnapshots"],
+               &(&1["cwd"] == context.composer_cwd)
+             )
+
+    assert skill in Enum.map(snapshot["skills"], & &1["name"])
+    assert Enum.map(snapshot["slashCommands"], & &1["name"]) != []
+    context
+  end
+
+  step "Codex still shows its health problem", context do
+    assert %{"status" => "error", "message" => message} = context.composer_codex
+    assert message =~ "the account service is down"
+    context
+  end
 end

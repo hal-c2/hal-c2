@@ -255,7 +255,6 @@ Feature: Provider capabilities
 
   # Upstream #18309: a folder's skill scan is published even while the provider's health
   # check fails; commands it cannot read keep the last known ones instead of going empty.
-  @backlog
   Scenario: Skills stay offered while the provider's health check fails
     Given Codex's health check fails
     And Codex's skill scan of folder "api" finds the skill "deploy"
