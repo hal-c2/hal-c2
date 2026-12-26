@@ -96,6 +96,8 @@ defmodule HalC2.StreamsProofTest do
       "HalC2.Streams.state/1" => @read,
       "HalC2.Streams.unrecorded/2" =>
         "drops one process's commits to a stream whose store refused its turn, so nothing is appended or sent; unrecorded_turns.maude models it",
+      "HalC2.Streams.unrecorded_with/2" =>
+        "drops one process's commits to another stream along with those; nothing is appended or sent",
       "HalC2.Streams.take_unrecorded_ends/1" =>
         "reads what one process's dropped commits ended; nothing is appended or sent",
       "HalC2.Streams.forget_unrecorded/0" =>

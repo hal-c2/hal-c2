@@ -443,6 +443,8 @@ defmodule HalC2.Test.Storage do
   `start-fails` makes the gateway's restart (or its agent's bootstrap) fail,
   `reap-start-fails` makes the reaper's start (or its agent's bootstrap) fail, and
   `not-loaded` makes systemd answer a stop as a unit it does not have,
+  `no-unit` makes it answer a disable likewise, `boot-out-esrch` makes launchctl's bootout
+  of a loaded agent exit 3 as if it had none,
   `start-limit-hit` makes systemd refuse to start a unit it throttled until
   `reset-failed`, and `linger-fails` makes `loginctl enable-linger` fail as for a user
   who may not. launchctl's
@@ -458,6 +460,7 @@ defmodule HalC2.Test.Storage do
     state=#{sh(bin)}
     case "$2" in
       show-environment) [ -f "$state/no-user-manager" ] && exit 1; exit 0 ;;
+      show) case "$*" in *podman.socket*) ;; *LoadState*) [ -f "$state/no-unit" ] && echo not-found || echo loaded; exit 0 ;; esac ;;
       is-enabled) [ -f "$state/enabled" ] && { echo enabled; exit 0; }; echo disabled; exit 1 ;;
       is-active) [ -f "$state/no-user-manager" ] && exit 1
                  [ -f "$state/active" ] && { echo active; exit 0; }
@@ -509,6 +512,7 @@ defmodule HalC2.Test.Storage do
         [ -f "$state/not-loaded" ] && [ ! -f "$state/active" ] && { echo "Unit $3 not loaded."; exit 5; }
         rm -f "$state/active" ;;
       disable)
+        [ -f "$state/no-unit" ] && { echo "Failed to disable unit: Unit $4 does not exist."; exit 1; }
         [ -f "$state/disable-fails" ] && exit 1
         rm -f "$state/enabled" "$state/active" ;;
     esac
@@ -551,6 +555,7 @@ defmodule HalC2.Test.Storage do
           rm -f "$state/reap-loaded"; exit 0
         fi
         [ -f "$state/loaded" ] || { echo "Boot-out failed: 3: No such process"; exit 3; }
+        [ -f "$state/boot-out-esrch" ] && { echo "Boot-out failed: 3: No such process"; exit 3; }
         [ -f "$state/stop-fails" ] && { echo "Boot-out failed: 5: Input/output error"; exit 5; }
         rm -f "$state/loaded" ;;
       bootstrap)

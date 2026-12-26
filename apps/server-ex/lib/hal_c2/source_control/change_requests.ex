@@ -92,7 +92,7 @@ defmodule HalC2.SourceControl.ChangeRequests do
     end
   end
 
-  def for_branch(_cwd, %{kind: "bitbucket", repository: repository}, branch, _opts) do
+  def for_branch(_cwd, %{kind: "bitbucket", repository: repository} = remote, branch, _opts) do
     states = Enum.map_join(@bitbucket_states, " OR ", &~s(state = "#{&1}"))
     source = ~s(source.branch.name = "#{String.replace(branch, "\"", "\\\"")}")
 
@@ -105,7 +105,8 @@ defmodule HalC2.SourceControl.ChangeRequests do
     with [workspace, slug] <- repository |> String.split("/") |> Enum.take(-2),
          %{"values" => [%{"id" => number} = pr | _]} <-
            SourceControl.bitbucket_get(
-             "/repositories/#{URI.encode(workspace)}/#{URI.encode(slug)}/pullrequests?#{query}"
+             "/repositories/#{URI.encode(workspace)}/#{URI.encode(slug)}/pullrequests?#{query}",
+             host: remote[:host]
            ) do
       change_request(
         number,

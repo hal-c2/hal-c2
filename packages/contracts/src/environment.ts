@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 
 import {
   EnvironmentId,
+  FolderPath,
   ForwardCompatibleOptional,
   ProjectId,
   ThreadId,
@@ -179,6 +180,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
       shaping and validation when this is absent. */
   serverResolvedCommandContext: Schema.optionalKey(Schema.Boolean),
   threadPullRequests: Schema.optionalKey(Schema.Boolean),
+  /** Messages can be sent as a fresh session (`freshSession` on `message.dispatch`). */
+  threadFreshSessions: Schema.optionalKey(Schema.Boolean),
   pullRequestStackActions: Schema.optionalKey(Schema.Boolean),
   /** The update path clients should offer for this server. Absent on
       servers that must be relaunched manually (dev checkouts, Windows
@@ -206,6 +209,10 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
       the server instead of showing an empty Secrets page. */
   secretProviderSettings: Schema.optionalKey(Schema.Boolean),
   secretReferences: Schema.optionalKey(Schema.Boolean),
+  /** Server keeps the tokens of `sourceControlHosts` in its secret store. Absent on older
+      servers, which would write one into settings.json and show it to every client: a
+      client must not send the setting to them. */
+  sourceControlHostTokens: Schema.optionalKey(Schema.Boolean),
   /** Server detects `platform.machine` and persists the `environmentIcon`
       setting. Older servers drop the key on write, so clients show the
       picker inert rather than offering a choice that would never stick. */
@@ -248,7 +255,7 @@ export const RepositoryIdentity = Schema.Struct({
   locator: RepositoryIdentityLocator,
   /** Repository browser URL resolved from the server's configured hosting account. */
   webUrl: Schema.optionalKey(TrimmedNonEmptyString),
-  rootPath: Schema.optionalKey(TrimmedNonEmptyString),
+  rootPath: Schema.optionalKey(FolderPath),
   displayName: Schema.optionalKey(TrimmedNonEmptyString),
   provider: Schema.optionalKey(TrimmedNonEmptyString),
   owner: Schema.optionalKey(TrimmedNonEmptyString),

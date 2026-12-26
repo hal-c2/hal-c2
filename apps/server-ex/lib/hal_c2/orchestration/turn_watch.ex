@@ -35,6 +35,12 @@ defmodule HalC2.Orchestration.TurnWatch do
   as the MC, so a restart of the streams alone does not lose it, and it is gone before
   they are when the MC stops. The next MC watches the Stop again
   (`HalC2.Orchestration.rewatch_stops/1`).
+
+  What it holds outlives a crash of its own (#1370), as the runtimes and the streams go
+  on: its state is kept in a table the MC's root heir (`HalC2.Heir`) holds meanwhile, and
+  so is each request until it is handled, so one that came while it was down, or that it
+  had yet to come to, is handled as it starts again (`restore/2`). Nothing is written to
+  disk: an MC that stops is the next boot's to settle.
   """
 
   use GenServer
@@ -45,6 +51,8 @@ defmodule HalC2.Orchestration.TurnWatch do
   alias HalC2.Orchestration.TurnWriter
 
   @endings __MODULE__.Endings
+  # `{:state, state}`, and `{key, request}` for each request not handled yet (`post/1`).
+  @kept __MODULE__.Kept
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
@@ -52,7 +60,11 @@ defmodule HalC2.Orchestration.TurnWatch do
   The calling process drives run `run_id` of `thread_id` until `release/1`. Returns
   once the claim is in place, so a stop that sees the run running sees it driven.
   """
-  def claim(thread_id, run_id), do: call({:claim, self(), thread_id, run_id}, :ok)
+  def claim(thread_id, run_id) do
+    # The run starts from no end of its own.
+    ended(run_id)
+    ask({:claim, self(), thread_id, run_id}, :ok)
+  end
 
   @doc """
   The supervisor `sup` stops with the plugin it runs (turned off, restarted,
@@ -61,7 +73,7 @@ defmodule HalC2.Orchestration.TurnWatch do
   saying `failure`, as at a crash. Nothing would end it otherwise, and the turn
   queued behind it would wait for good. Returns once those processes are marked.
   """
-  def stopping(sup, failure), do: call({:stopping, sup, failure}, :ok)
+  def stopping(sup, failure), do: ask({:stopping, sup, failure}, :ok)
 
   @doc """
   The processes that drive running turns, as `{run_id, thread_id, pid}`: Force stop
@@ -70,7 +82,7 @@ defmodule HalC2.Orchestration.TurnWatch do
   def drivers, do: call(:drivers, [])
 
   @doc "Run `run_id` ended; its process no longer drives it."
-  def release(run_id), do: GenServer.cast(__MODULE__, {:release, run_id})
+  def release(run_id), do: tell({:release, run_id})
 
   @doc """
   Whether a live process drives run `run_id`. An MC upgraded in place, where this
@@ -88,7 +100,7 @@ defmodule HalC2.Orchestration.TurnWatch do
   (`TurnWriter.abandon/5`). Recorded once, as soon as the store takes it.
   """
   def unrecorded(thread_id, run_id, %{at: _, failure: _, provider_turn: _} = ending),
-    do: GenServer.cast(__MODULE__, {:unrecorded, thread_id, run_id, ending})
+    do: tell({:unrecorded, thread_id, run_id, ending})
 
   @doc """
   The calling runtime left provider turn `id` of `thread_id` running past its stop.
@@ -96,15 +108,14 @@ defmodule HalC2.Orchestration.TurnWatch do
   (`leftover_ended/3`) is tried here until it records, and a runtime that crashes
   first ends it as interrupted. Returns once it is watched.
   """
-  def watch_leftover(thread_id, id), do: call({:watch_leftover, self(), thread_id, id}, :ok)
+  def watch_leftover(thread_id, id), do: ask({:watch_leftover, self(), thread_id, id}, :ok)
 
   @doc "Left-over provider turn `id` ended `status`, but the store refused it: tried here."
   def leftover_ended(thread_id, id, status),
-    do: GenServer.cast(__MODULE__, {:leftover_ended, thread_id, id, status})
+    do: tell({:leftover_ended, thread_id, id, status})
 
   @doc "Left-over provider turn `id`'s end recorded: no longer watched."
-  def leftover_recorded(thread_id, id),
-    do: GenServer.cast(__MODULE__, {:leftover_recorded, thread_id, id})
+  def leftover_recorded(thread_id, id), do: tell({:leftover_recorded, thread_id, id})
 
   @doc """
   Marks the Stop of run `run_id` of `thread_id` unanswered in `after_ms`, if the run is
@@ -112,7 +123,7 @@ defmodule HalC2.Orchestration.TurnWatch do
   streams take it. `:stopped` when this process is not running, and nothing will.
   """
   def watch_stop(thread_id, run_id, after_ms),
-    do: call({:watch_stop, thread_id, run_id, after_ms}, :stopped)
+    do: ask({:watch_stop, thread_id, run_id, after_ms}, :stopped)
 
   @doc """
   The end run `run_id` takes, `{status, failure, at}`: the first one asked for since
@@ -152,6 +163,33 @@ defmodule HalC2.Orchestration.TurnWatch do
   def attempted(run_id, timeout \\ 5_000),
     do: GenServer.call(__MODULE__, {:attempted, run_id}, timeout)
 
+  # A request that changes what the watch holds: kept in its table until it is handled, so
+  # a watch that is down, or crashes first, handles it as it starts again. With no table
+  # (an MC upgraded in place whose watch has not made it yet, or one with no watch) it is
+  # sent bare, and `default` stands for a watch that is not there.
+  defp ask(request, default) do
+    case post(request) do
+      nil -> call(request, default)
+      key -> call({:posted, key, request}, :ok)
+    end
+  end
+
+  defp tell(request) do
+    case post(request) do
+      nil -> GenServer.cast(__MODULE__, request)
+      key -> GenServer.cast(__MODULE__, {:posted, key, request})
+    end
+  end
+
+  # In the order asked, which `restore/2` keeps.
+  defp post(request) do
+    key = :erlang.unique_integer([:monotonic])
+    :ets.insert(@kept, {key, request})
+    key
+  rescue
+    ArgumentError -> nil
+  end
+
   # The watch answers every call at once (ending a run runs in a task of its own), so a
   # call waits as long as its queue does: one that gave up behind a long queue would read
   # as answered when it was not, a claim as held (#3526). A watch that is not running,
@@ -164,11 +202,27 @@ defmodule HalC2.Orchestration.TurnWatch do
 
   @impl true
   def init(nil) do
-    endings()
-    {:ok, %{claims: %{}, pending: %{}, waiters: %{}, leftovers: %{}, stopping: %{}}}
+    HalC2.Heir.claim([HalC2.Heir], [@endings, @kept])
+    tables()
+
+    {:ok, %{claims: %{}, pending: %{}, waiters: %{}, leftovers: %{}, stopping: %{}, stops: %{}},
+     {:continue, :restore}}
   end
 
   @impl true
+  def handle_continue(:restore, state) do
+    # Read once: a request posted after this is in the mailbox too, and handled from there.
+    posted = Enum.sort(for {key, _} = row when is_integer(key) <- :ets.tab2list(@kept), do: row)
+    state = restore(state, posted)
+    keep(state)
+    for {key, _request} <- posted, do: :ets.delete(@kept, key)
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_cast({:posted, key, request}, state),
+    do: once(key, {:noreply, state}, fn -> handle_cast(request, state) end)
+
   # A run whose end is held keeps its runtime watched until the end records
   # (`recorded/3`): the try that ends it releases it before its answer is heard, and a
   # runtime that goes in between takes its work with it.
@@ -202,8 +256,11 @@ defmodule HalC2.Orchestration.TurnWatch do
     do: {:noreply, forget_leftover(state, {thread_id, id})}
 
   @impl true
+  def handle_call({:posted, key, request}, from, state),
+    do: once(key, {:reply, :ok, state}, fn -> handle_call(request, from, state) end)
+
   def handle_call({:claim, pid, thread_id, run_id}, _from, state) do
-    state = forget(state, run_id)
+    state = unwatch(state, run_id)
     {:reply, :ok, put_in(state.claims[run_id], {Process.monitor(pid), pid, thread_id})}
   end
 
@@ -237,7 +294,7 @@ defmodule HalC2.Orchestration.TurnWatch do
   def handle_call({:watch_leftover, pid, thread_id, id}, _from, state) do
     key = {thread_id, id}
     state = forget_leftover(state, key)
-    leftover = %{ref: Process.monitor(pid), status: nil, failures: 0, trying: false}
+    leftover = %{ref: Process.monitor(pid), pid: pid, status: nil, failures: 0, trying: false}
     {:reply, :ok, put_in(state.leftovers[key], leftover)}
   end
 
@@ -245,7 +302,14 @@ defmodule HalC2.Orchestration.TurnWatch do
   # the same VM (hal-c2#3636).
   def handle_call({:watch_stop, thread_id, run_id, after_ms}, _from, state) do
     Process.send_after(self(), {:stop_due, thread_id, run_id, 0}, after_ms)
-    {:reply, :ok, state}
+    due = now() + after_ms
+
+    # The time of a Stop asked again is the first one's.
+    {:reply, :ok,
+     update_in(state.stops[{thread_id, run_id}], fn
+       %{due: first} = stop when first <= due -> stop
+       _ -> %{due: due, failures: 0}
+     end)}
   end
 
   def handle_call({:attempted, run_id}, from, state) do
@@ -314,7 +378,7 @@ defmodule HalC2.Orchestration.TurnWatch do
         {waiters, state} = pop_in(state.waiters[run_id])
         for from <- waiters || [], do: GenServer.reply(from, {:unrecorded, ending.at})
         Process.send_after(self(), {:retry, run_id}, retry_delay(failures))
-        ending = %{ending | failures: failures, trying: false}
+        ending = Map.delete(%{ending | failures: failures, trying: false}, :restarts)
         {:noreply, put_in(state.pending[run_id], ending)}
 
       _ ->
@@ -333,7 +397,8 @@ defmodule HalC2.Orchestration.TurnWatch do
         failures = leftover.failures + 1
         Logger.warning("left-over turn #{elem(key, 1)}'s end is not recorded yet: #{error}")
         Process.send_after(self(), {:retry_leftover, key}, retry_delay(failures))
-        {:noreply, put_in(state.leftovers[key], %{leftover | failures: failures, trying: false})}
+        leftover = Map.delete(%{leftover | failures: failures, trying: false}, :restarts)
+        {:noreply, put_in(state.leftovers[key], leftover)}
 
       _ ->
         {:noreply, state}
@@ -346,38 +411,55 @@ defmodule HalC2.Orchestration.TurnWatch do
     mark = fn -> HalC2.Orchestration.stop_unanswered(thread_id, run_id) end
 
     case HalC2.Streams.Tasks.start(mark) do
-      {:ok, pid} -> Process.monitor(pid, tag: {:stop_tried, thread_id, run_id, failures})
-      :stopped -> retry_stop(thread_id, run_id, failures)
-    end
+      {:ok, pid} ->
+        Process.monitor(pid, tag: {:stop_tried, thread_id, run_id, failures})
+        {:noreply, state}
 
-    {:noreply, state}
+      :stopped ->
+        {:noreply, retry_stop(state, thread_id, run_id, failures)}
+    end
   end
 
-  def handle_info({{:stop_tried, _, _, _}, _ref, :process, _pid, :normal}, state),
-    do: {:noreply, state}
+  def handle_info({{:stop_tried, thread_id, run_id, _}, _ref, :process, _pid, :normal}, state),
+    do: {:noreply, %{state | stops: Map.delete(state.stops, {thread_id, run_id})}}
 
   # A try over before it was monitored (`:noproc`) may have failed: marking twice is safe.
-  def handle_info({{:stop_tried, thread_id, run_id, failures}, _ref, :process, _, _}, state) do
-    retry_stop(thread_id, run_id, failures)
-    {:noreply, state}
-  end
+  def handle_info({{:stop_tried, thread_id, run_id, failures}, _ref, :process, _, _}, state),
+    do: {:noreply, retry_stop(state, thread_id, run_id, failures)}
 
-  # An MC upgraded in place carries the claims alone.
+  # A table the heir gave back (`init/1`).
+  def handle_info({:"ETS-TRANSFER", _table, _heir, _data}, state), do: {:noreply, state}
+
+  # What each message changed is kept as it returns, for a watch started after a crash.
+  defoverridable handle_cast: 2, handle_call: 3, handle_info: 2
+
+  @impl true
+  def handle_cast(message, state), do: message |> super(state) |> kept(state)
+  @impl true
+  def handle_call(message, from, state), do: message |> super(from, state) |> kept(state)
+  @impl true
+  def handle_info(message, state), do: message |> super(state) |> kept(state)
+
+  # An MC upgraded in place carries what its version kept: the claims alone, or no times
+  # of Stops, whose timers go on (one the watch crashes before is not marked). Its
+  # endings' table names no heir and there is none for the state.
   @impl true
   def code_change(_old, %{claims: _} = state, _extra) do
-    endings()
+    state =
+      state
+      |> Map.delete(:endings)
+      |> Map.put_new(:leftovers, %{})
+      |> Map.put_new(:stopping, %{})
+      |> Map.put_new(:stops, %{})
 
-    {:ok,
-     state
-     |> Map.delete(:endings)
-     |> Map.put_new(:leftovers, %{})
-     |> Map.put_new(:stopping, %{})}
+    tables()
+    for heir <- HalC2.Heir.option([HalC2.Heir]), do: :ets.setopts(@endings, heir)
+    keep(state)
+    {:ok, state}
   end
 
-  def code_change(_old, claims, _extra) do
-    endings()
-    {:ok, %{claims: claims, pending: %{}, waiters: %{}, leftovers: %{}, stopping: %{}}}
-  end
+  def code_change(old, claims, extra),
+    do: code_change(old, %{claims: claims, pending: %{}, waiters: %{}}, extra)
 
   defp under?(pid, sup, depth \\ 16)
   defp under?(_pid, _sup, 0), do: false
@@ -390,10 +472,109 @@ defmodule HalC2.Orchestration.TurnWatch do
     end
   end
 
-  defp endings do
-    if :ets.whereis(@endings) == :undefined,
-      do: :ets.new(@endings, [:named_table, :public, :set])
+  # Held by the root heir while this process is down; gone with it where none runs.
+  defp tables do
+    for table <- [@endings, @kept], :ets.whereis(table) == :undefined do
+      :ets.new(table, [:named_table, :public, :set] ++ HalC2.Heir.option([HalC2.Heir]))
+    end
   end
+
+  # A posted request is handled once: here, or by `restore/2`, which takes it from the
+  # table first.
+  defp once(key, handled, handle) do
+    if :ets.member(@kept, key) do
+      result = handle.()
+      :ets.delete(@kept, key)
+      result
+    else
+      handled
+    end
+  end
+
+  # Those waiting on a try (`attempted/2`) wait no more once this process is gone.
+  defp keep(state), do: :ets.insert(@kept, {:state, Map.delete(state, :waiters)})
+
+  defp kept(result, before) do
+    state = elem(result, tuple_size(result) - 1)
+    if state != before, do: keep(state)
+    result
+  end
+
+  # What a watch that crashed held, taken up again: each runtime is watched, one that went
+  # meanwhile heard as gone; each end is tried, and each Stop marked at the time it was
+  # due; then the requests it had not handled. An entry that cannot be taken up is dropped,
+  # and said so, and one whose tries keep crashing the watch waits longer each time
+  # (`:restarts`), so neither runs its supervisor out of restarts.
+  defp restore(state, posted) do
+    last =
+      case :ets.lookup(@kept, :state) do
+        [{_, %{} = last}] -> last
+        _ -> %{}
+      end
+
+    kept =
+      for kind <- [:stopping, :claims, :pending, :leftovers, :stops],
+          %{} = entries <- [last[kind]],
+          entry <- entries,
+          do: {kind, entry}
+
+    state = Enum.reduce(kept, state, &taken(&2, &1, fn state -> take(&1, state) end))
+
+    Enum.reduce(posted, state, fn {_key, request} = row, state ->
+      taken(state, row, fn state -> handle_posted(request, state) end)
+    end)
+  end
+
+  defp take({:stopping, {pid, failure}}, state) when is_pid(pid),
+    do: put_in(state.stopping[pid], failure)
+
+  defp take({:claims, {run_id, {_ref, pid, thread_id}}}, state),
+    do: put_in(state.claims[run_id], {Process.monitor(pid), pid, thread_id})
+
+  defp take({:pending, {run_id, %{thread: _, at: _, failure: _} = ending}}, state) do
+    ending = again(ending, {:retry, run_id})
+    put_in(state.pending[run_id], Map.delete(ending, :tried_lost))
+  end
+
+  defp take({:leftovers, {{_thread_id, _id} = key, %{status: _} = leftover}}, state) do
+    ref = if leftover.ref && leftover[:pid], do: Process.monitor(leftover.pid)
+    put_in(state.leftovers[key], %{again(leftover, {:retry_leftover, key}) | ref: ref})
+  end
+
+  defp take({:stops, {{thread_id, run_id} = key, %{due: due, failures: n} = stop}}, state) do
+    Process.send_after(self(), {:stop_due, thread_id, run_id, n}, max(due - now(), 0))
+    put_in(state.stops[key], stop)
+  end
+
+  # Tried at once, or, while the watch crashed before each answer, after a wait.
+  defp again(%{failures: failures} = entry, retry) when is_integer(failures) do
+    restarts = entry[:restarts] || 0
+    Process.send_after(self(), retry, if(restarts == 0, do: 0, else: retry_delay(restarts)))
+    Map.merge(entry, %{trying: false, restarts: restarts + 1})
+  end
+
+  # The callers of the requests posted to a watch that crashed have gone on.
+  defp handle_posted(request, state) do
+    case elem(request, 0) do
+      call when call in [:claim, :stopping, :watch_leftover, :watch_stop] ->
+        {:reply, :ok, state} = handle_call(request, nil, state)
+        state
+
+      _ ->
+        {:noreply, state} = handle_cast(request, state)
+        state
+    end
+  end
+
+  defp taken(state, entry, take) do
+    take.(state)
+  catch
+    kind, reason ->
+      Logger.error("the turn watch dropped #{inspect(entry)}: #{Exception.format(kind, reason)}")
+      state
+  end
+
+  defp now, do: System.monotonic_time(:millisecond)
 
   defp recorded(state, run_id, ending) do
     {waiters, state} = pop_in(state.waiters[run_id])
@@ -444,9 +625,11 @@ defmodule HalC2.Orchestration.TurnWatch do
     end
   end
 
-  defp retry_stop(thread_id, run_id, failures) do
+  defp retry_stop(state, thread_id, run_id, failures) do
     failures = failures + 1
-    Process.send_after(self(), {:stop_due, thread_id, run_id, failures}, retry_delay(failures))
+    delay = retry_delay(failures)
+    Process.send_after(self(), {:stop_due, thread_id, run_id, failures}, delay)
+    put_in(state.stops[{thread_id, run_id}], %{due: now() + delay, failures: failures})
   end
 
   defp retry_delay(failures) do
@@ -508,11 +691,14 @@ defmodule HalC2.Orchestration.TurnWatch do
     %{state | leftovers: leftovers}
   end
 
-  # A run claimed again, or released once it ended, starts from no end of its own.
   defp forget(state, run_id) do
+    ended(run_id)
+    unwatch(state, run_id)
+  end
+
+  defp unwatch(state, run_id) do
     {claim, claims} = Map.pop(state.claims, run_id)
     if claim, do: Process.demonitor(elem(claim, 0), [:flush])
-    :ets.delete(@endings, run_id)
     %{state | claims: claims}
   end
 

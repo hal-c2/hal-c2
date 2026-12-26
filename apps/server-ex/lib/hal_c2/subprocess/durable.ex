@@ -176,6 +176,7 @@ defmodule HalC2.Subprocess.Durable do
   # helper that reads the output from its start too: a program the spawner could not
   # exec has written its line before any helper attached. A shim that had ended before
   # its start time was read comes with no pid (`launch/3`): it may be another's by now.
+  # `deaf` holds how `cat` failed, which says whether the pipe refused it (`undelivered?/1`).
   @helper ~S"""
   dir=$1; offset=$2; prefix=$3; shim=$4; ready=
   if [ -e "$dir/alive" ]; then ready=1; fi
@@ -201,7 +202,7 @@ defmodule HalC2.Subprocess.Durable do
   beat=$!
   if [ -n "$ready" ]; then exec 4<>"$dir/in"; fi
   exec 3>"$dir/in" 4<&-
-  cat >&3 || : >"$dir/deaf"
+  cat >&3 || printf '%s' "$?" >"$dir/deaf"
   kill "$out" $err "$beat" 2>/dev/null
   """
 
@@ -444,6 +445,16 @@ defmodule HalC2.Subprocess.Durable do
 
   @doc "Whether a helper of `dir` found the program's stdin closed when it wrote to it."
   def deaf?(dir), do: File.exists?(Path.join(dir, "deaf"))
+
+  @doc """
+  Whether a helper of `dir` failed to pass on the end of what it was given, because
+  nothing read `in` any more: `cat` ended by SIGPIPE (141) or on the failed write (1). The
+  program is the only reader, so one that goes once never comes back. A `cat` ended any
+  other way, and the empty `deaf` an earlier release's helper leaves, say nothing of it.
+  """
+  # Reads only the fixed `deaf` name in a program dir the MC made.
+  # sobelow_skip ["Traversal.FileModule"]
+  def undelivered?(dir), do: File.read(Path.join(dir, "deaf")) in [{:ok, "1"}, {:ok, "141"}]
 
   @doc """
   A runtime heard a checkpoint from its connection or session; returns its state. What

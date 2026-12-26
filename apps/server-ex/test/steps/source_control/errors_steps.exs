@@ -2,6 +2,7 @@ defmodule HalC2.Steps.SourceControl.Errors do
   @moduledoc "Steps for `features/source-control/errors.feature`."
   use Cucumber.StepDefinition
   import ExUnit.Assertions
+  import HalC2.Test.Shell, only: [sh: 1]
   import ExUnit.CaptureLog, only: [with_log: 1]
 
   alias HalC2.Steps.SourceControl.Shared
@@ -44,6 +45,82 @@ defmodule HalC2.Steps.SourceControl.Errors do
     assert message =~ "pr create failed"
     assert message =~ "Base branch is protected"
     context
+  end
+
+  # --- a remote that wants a password -------------------------------------------------
+
+  # A server that answers 401, and fakes for every way git could ask: each notes in
+  # `asked` that it was run. The machine's own git settings and helpers are left out.
+  step "the remote of {string} needs a password that git has not stored", context do
+    {url, requests} =
+      HalC2.Test.FakeHttp.start(%{
+        "/shop.git/info/refs" => fn conn ->
+          conn
+          |> Plug.Conn.put_resp_header("www-authenticate", ~s(Basic realm="git"))
+          |> Plug.Conn.send_resp(401, "")
+        end
+      })
+
+    bin = HalC2.Test.Mc.tmp_dir(context.mc, "askpass")
+    asked = Path.join(bin, "asked")
+    askpass = Path.join(bin, "askpass")
+    File.write!(askpass, "#!/bin/sh\necho askpass >> #{sh(asked)}\necho secret\n")
+
+    # A helper with a window of its own, which it opens when it may and can.
+    helper = Path.join(bin, "helper")
+
+    File.write!(helper, """
+    #!/bin/sh
+    if [ "$GCM_INTERACTIVE" != never ] || [ -n "$DISPLAY$WAYLAND_DISPLAY" ]; then
+      echo window >> #{sh(asked)}
+    fi
+    """)
+
+    Enum.each([askpass, helper], &File.chmod!(&1, 0o755))
+
+    put_env(%{
+      "GIT_CONFIG_GLOBAL" => "/dev/null",
+      "GIT_ASKPASS" => askpass,
+      "SSH_ASKPASS" => askpass,
+      "DISPLAY" => ":99"
+    })
+
+    World.git!(context.cwd, ["config", "core.askPass", askpass])
+    World.git!(context.cwd, ["config", "credential.helper", helper])
+    World.git!(context.cwd, ["remote", "remove", "origin"])
+    World.git!(context.cwd, ["remote", "add", "origin", url <> "/shop.git"])
+    Map.merge(context, %{asked: asked, requests: requests})
+  end
+
+  step "the MC fetches the remote in the background", context do
+    Map.put(context, :fetched, HalC2.Vcs.Fetches.fetch(context.cwd, "origin", :infinity))
+  end
+
+  step "the fetch fails at once with the authentication failure", context do
+    assert {:error, message} = context.fetched
+    # git 2.46 gives up on `credential.interactive`, an older one on the terminal prompt.
+    assert message =~
+             ~r/unable to get password from user|could not read Username.*terminal prompts disabled/
+
+    assert HalC2.Test.FakeHttp.requests(context.requests) != []
+    context
+  end
+
+  step "no password prompt is shown on the machine", context do
+    refute File.exists?(context.asked), "something asked: #{File.read(context.asked) |> inspect}"
+    context
+  end
+
+  defp put_env(values) do
+    previous = Map.new(values, fn {name, _} -> {name, System.get_env(name)} end)
+    System.put_env(values)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      Enum.each(previous, fn
+        {name, nil} -> System.delete_env(name)
+        {name, value} -> System.put_env(name, value)
+      end)
+    end)
   end
 
   # --- a code host's refusal, named --------------------------------------------------

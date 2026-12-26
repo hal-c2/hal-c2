@@ -8,6 +8,7 @@ defmodule HalC2.LocalServers.Host do
   has no `/proc`, answers each question about any number of processes with one `ps`.
   """
 
+  alias HalC2.Command
   alias HalC2.LocalServers.Owner
   alias HalC2.Subprocess
   alias HalC2.Subprocess.Orphans
@@ -187,17 +188,13 @@ defmodule HalC2.LocalServers.Host do
 
   defp proc?, do: File.dir?("/proc/self")
 
-  # Nothing where `ps` cannot run, which every reader takes for "cannot tell". The locale
-  # and the time zone are pinned, or a process would start at another time after either
-  # changed.
-  # Reviewed: a constant program, constant options and integer process ids.
-  # sobelow_skip ["CI.System"]
+  # Nothing where `ps` cannot run or does not end, which every reader takes for "cannot
+  # tell". The locale and the time zone are pinned, or a process would start at another
+  # time after either changed.
   defp ps(args) do
-    {out, _status} =
-      System.cmd("ps", args, stderr_to_stdout: false, env: [{"LC_ALL", "C"}, {"TZ", "UTC"}])
-
-    out
-  rescue
-    _ -> ""
+    case Command.run("ps", args, timeout: 10_000, env: [{"LC_ALL", "C"}, {"TZ", "UTC"}]) do
+      {:ok, %{stdout: out}} -> out
+      {:error, _} -> ""
+    end
   end
 end

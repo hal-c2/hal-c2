@@ -1,5 +1,6 @@
 # Sources:
 #   https://github.com/pingdotgg/t3code/pull/35893
+#   https://github.com/hal-c2/hal-c2/issues/4039 (a message to an idle agent that had just exited failed)
 #   https://github.com/pingdotgg/t3code/pull/36526
 #   https://github.com/pingdotgg/t3code/pull/36430
 #   https://github.com/pingdotgg/t3code/pull/36386
@@ -1015,6 +1016,13 @@ Feature: OpenCode
       | is killed with SIGABRT                                  | was terminated by SIGABRT              |
       | exits with code 3                                       | exited with code 3                     |
       | prints "bad key sk-test-12345678" and exits with code 1 | exited with code 1: bad key [redacted] |
+
+  # hal-c2#4039: the exit was not yet known when the message came, which failed at once.
+  Scenario: A message sent to an idle OpenCode agent that has just exited is answered
+    Given OpenCode has answered a message and is idle
+    When its process exits as the user sends another message
+    Then a new OpenCode process gets the message once, in the same conversation
+    And the message is answered and no run has failed
 
   @backlog
   Scenario: An OpenCode failure that names no session fails every running turn
