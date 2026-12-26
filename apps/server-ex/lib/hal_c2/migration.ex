@@ -18,7 +18,9 @@ defmodule HalC2.Migration do
   Everything is copied into `<dir>.migrating-<pid>` beside each directory and moved
   into place only when the whole copy succeeded, the database last. A copy that fails
   leaves nothing behind, logs a warning and the MC starts fresh; one cut short by a
-  crash leaves a staging directory the next start removes before copying again.
+  crash leaves a staging directory the next start removes before copying again. Only
+  one whose MC is surely gone: its pid has no process now, or one that is no MC. A copy
+  that cannot be removed is logged and left.
 
   `<state>/migrated-from.json` records the source, when it ran and what was copied, so
   the migration runs once. `HAL_C2_NO_MIGRATE=1` records a skipped migration instead.
@@ -28,6 +30,7 @@ defmodule HalC2.Migration do
 
   alias Exqlite.Sqlite3
   alias HalC2.Paths
+  alias HalC2.Subprocess.Orphans
 
   @config ~w(settings.json keybindings.json themes)
   @data ~w(environment-id access-token secrets attachments provider-auth plugins cluster
@@ -75,9 +78,7 @@ defmodule HalC2.Migration do
     kinds = [config: @config, state: @state, data: @data]
 
     # A copy an earlier start was cut off in is never used.
-    for {kind, _} <- kinds,
-        stale <- Path.wildcard(dirs[kind] <> ".migrating-*"),
-        do: File.rm_rf!(stale)
+    for {kind, _} <- kinds, do: remove_unfinished(dirs[kind])
 
     stagings = for {kind, _} <- kinds, into: %{}, do: {kind, "#{dirs[kind]}.#{stage}"}
 
@@ -112,6 +113,56 @@ defmodule HalC2.Migration do
         reason = Exception.message(error)
         Logger.warning("Migrating from #{source} failed, starting fresh: #{reason}")
         {:failed, source, reason}
+    end
+  end
+
+  # The copies earlier starts left beside `dir`, named as `migrate/4` names them. Any
+  # other file or folder there is not the MC's to remove, a link least of all.
+  # `dir` is one of the MC's own directories, never a caller's input.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp remove_unfinished(dir) do
+    parent = Path.dirname(dir)
+
+    name =
+      Regex.compile!("\\A" <> Regex.escape(Path.basename(dir)) <> "\\.migrating-([1-9]\\d*)\\z")
+
+    for entry <- ls(parent),
+        [_, pid] <- [Regex.run(name, entry)],
+        copy = Path.join(parent, entry),
+        match?({:ok, %{type: :directory}}, File.lstat(copy)),
+        owner_gone?(pid),
+        {:error, reason, path} <- [File.rm_rf(copy)] do
+      # What it says of a folder with something in it that could not be removed.
+      why = if reason == :eexist, do: "it could not be emptied", else: :file.format_error(reason)
+      Logger.warning("Could not remove the unfinished copy #{copy}: #{path}: #{why}")
+    end
+  end
+
+  defp ls(dir) do
+    case File.ls(dir) do
+      {:ok, names} -> names
+      {:error, _} -> []
+    end
+  end
+
+  # This MC has copied nothing yet, so a copy under its own pid is an earlier start's (in
+  # a container every start may get the same pid). A process that runs under the pid now
+  # is the owner only if it is an Erlang VM; one that cannot be read may be.
+  defp owner_gone?(pid) do
+    pid == System.pid() or Orphans.gone?(String.to_integer(pid)) or
+      command(pid) not in [nil, "beam"]
+  end
+
+  # "beam" for any build of the VM (`beam.smp`, `beam.debug.smp`), nil when unreadable.
+  # `ps` runs with fixed arguments and a pid of digits, never through a shell.
+  # sobelow_skip ["CI.System"]
+  defp command(pid) do
+    with ps when ps != nil <- System.find_executable("ps"),
+         {out, 0} <- System.cmd(ps, ["-o", "comm=", "-p", pid], stderr_to_stdout: true),
+         [name | _] <- out |> String.trim() |> Path.basename() |> String.split(".", parts: 2) do
+      if name != "", do: name
+    else
+      _ -> nil
     end
   end
 

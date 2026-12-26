@@ -189,6 +189,67 @@ defmodule HalC2.Import.V2Test do
     assert [{"thread", "thread-2", _, 0}] = changes(path, "thread-2")
   end
 
+  # Upstream #30823: every reader of a thread's times would have to survive them.
+  @tag :tmp_dir
+  test "a thread's own times that cannot be read are its event's, and named", %{tmp_dir: dir} do
+    source = Path.join(dir, "node.sqlite")
+    at = "2026-09-01T12:00:00.000Z"
+    good = "2026-08-01T12:00:00.000Z"
+
+    thread = %{
+      "id" => "thread-1",
+      "projectId" => "p",
+      "createdAt" => good,
+      "updatedAt" => "yesterday",
+      "archivedAt" => 7,
+      "pinnedAt" => nil
+    }
+
+    old = %{"threadId" => "thread-2", "projectId" => "p", "createdAt" => "?", "updatedAt" => good}
+
+    write_node_log(source, [
+      {"thread", "thread-1", "thread.created", thread, at: at},
+      # Named once, for its own time.
+      {"thread", "thread-1", "thread.metadata-updated", %{thread | "archivedAt" => nil}, at: "?"},
+      # Only a thread's times are read so: a message's is as it was.
+      {"thread", "thread-1", "message.sent", %{"id" => "m1", "createdAt" => "yesterday"}, at: at},
+      {"thread", "thread-2", "thread.created", old, at: at, version: 1},
+      # One moved to v2 without the details of its version 1 events.
+      {"thread", "thread-3", "thread.created", %{old | "threadId" => "thread-3"},
+       at: at, version: 1},
+      {"thread", "thread-3", "thread.snoozed",
+       %{"threadId" => "thread-3", "snoozedUntil" => "soon", "snoozedAt" => good},
+       at: at, version: 1},
+      {"thread", "thread-3", "thread.created",
+       %{"id" => "thread-3", "projectId" => "p", "createdAt" => good}, at: at}
+    ])
+
+    store = start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite"), name: nil})
+    assert {:ok, %{unreadable: [], retimed: retimed}} = HalC2.Import.V2.run(source, store)
+
+    assert for(e <- retimed, do: {e.stream, e.sequence, e.reason}) == [
+             {"thread-1", 1, "its updatedAt and archivedAt cannot be read"},
+             {"thread-1", 2, "its time cannot be read"},
+             {"thread-2", 4, "its createdAt cannot be read"},
+             {"thread-3", 5, "its createdAt cannot be read"},
+             {"thread-3", 6, "its snoozedUntil cannot be read"}
+           ]
+
+    load = &HalC2.StreamState.load(HalC2.Store.path(store), &1)
+
+    assert load.("thread-1").entities["thread"]["thread-1"] ==
+             %{thread | "updatedAt" => at, "archivedAt" => nil}
+
+    assert %{"m1" => %{"createdAt" => "yesterday"}} =
+             HalC2.StreamState.get(load.("thread-1"), "message")
+
+    assert %{"createdAt" => ^at, "updatedAt" => ^good} =
+             load.("thread-2").entities["thread"]["thread-2"]
+
+    assert %{"createdAt" => ^good, "snoozedUntil" => ^at, "snoozedAt" => ^good} =
+             load.("thread-3").entities["thread"]["thread-3"]
+  end
+
   # Every later event of a version 1 thread is ignored without its `thread.created`.
   @tag :tmp_dir
   test "a version 1 thread whose events' times cannot be read is imported whole",

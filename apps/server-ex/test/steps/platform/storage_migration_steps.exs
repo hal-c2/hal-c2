@@ -12,8 +12,10 @@ defmodule HalC2.Steps.Platform.StorageMigration do
   use Cucumber.StepDefinition
   import ExUnit.Assertions
 
+  alias HalC2.Import.PreviousInstall
   alias HalC2.Paths
   alias HalC2.Test.Storage
+  alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
   # --- old homes -----------------------------------------------------------------------
@@ -281,6 +283,150 @@ defmodule HalC2.Steps.Platform.StorageMigration do
     File.mkdir_p!(staging)
     File.write!(Path.join(staging, "environment-id"), "partial")
     Map.put(context, :unfinished, staging)
+  end
+
+  step "two starts were stopped partway through copying from the old home", context do
+    Map.put(context, :unfinished_copies, for(pid <- [99_999_998, 99_999_999], do: copy_by(pid)))
+  end
+
+  # The other HAL-C2 is a process with an MC's name: nothing else tells whose a copy is.
+  # One more copy is of a gone start too, with a folder in it that nothing can be removed from.
+  step "another HAL-C2 that is still running is making a copy of its own", context do
+    beam = Path.join(Mc.tmp_dir(context.mc, "other-mc"), "beam.smp")
+    File.write!(beam, "#!/bin/sh\necho up\nread _\n")
+    File.chmod!(beam, 0o755)
+    port = Port.open({:spawn_executable, beam}, [:binary])
+    assert_receive {^port, {:data, "up\n"}}, 10_000
+    {:os_pid, pid} = Port.info(port, :os_pid)
+
+    stuck = copy_by(99_999_997)
+    locked = Path.join(stuck, "secrets")
+    File.mkdir_p!(locked)
+    File.write!(Path.join(locked, "token"), "x")
+    File.chmod!(locked, 0o500)
+    ExUnit.Callbacks.on_exit(fn -> File.chmod(locked, 0o700) end)
+
+    # What is there as the first file is copied.
+    test = self()
+
+    context =
+      put_in(context, [:mc, :migration],
+        copy_file: fn from, to ->
+          send(test, {:copying, Enum.filter(context.unfinished_copies, &File.exists?/1)})
+          Storage.copy(from, to)
+        end
+      )
+
+    Map.merge(context, %{running_copy: copy_by(pid), stuck_copy: stuck})
+  end
+
+  # --- times that cannot be read -------------------------------------------------------
+
+  @no_time "2026-13-45Tnot a time"
+  @legacy "t3-legacy"
+
+  # Both databases an old home may hold: the MC's own, which a start copies, and T3 Code's
+  # log and read model of version 1 threads, which the user picks threads from.
+  step "an existing legacy database contains a thread row with a malformed timestamp", context do
+    context =
+      Storage.seed_mc(context, Path.join(context.old_home, "elixir"), fn ctx ->
+        times = %{"createdAt" => @no_time, "updatedAt" => @no_time, "archivedAt" => nil}
+        World.patch_thread(ctx, "Old work", times)
+      end)
+
+    root = Mc.tmp_dir(context.mc, "legacy-shop")
+    dir = Path.join(context.old_home, "userdata")
+    File.mkdir_p!(dir)
+    {:ok, db} = Exqlite.Sqlite3.open(Path.join(dir, "state.sqlite"))
+    at = "2026-09-01T11:00:00.000Z"
+    thread = %{"threadId" => @legacy, "projectId" => "p1", "title" => "Legacy work"}
+    message = %{"messageId" => "m1", "threadId" => @legacy, "role" => "user", "text" => "Hello"}
+
+    :ok =
+      Exqlite.Sqlite3.execute(db, """
+      CREATE TABLE orchestration_events (
+        sequence INTEGER PRIMARY KEY AUTOINCREMENT, aggregate_kind TEXT, stream_id TEXT,
+        event_type TEXT, payload_json TEXT, occurred_at TEXT, application_event_version INTEGER);
+      CREATE TABLE projection_projects (
+        project_id TEXT, title TEXT, workspace_root TEXT, scripts_json TEXT);
+      CREATE TABLE projection_threads (
+        thread_id TEXT, project_id TEXT, title TEXT, updated_at TEXT);
+      INSERT INTO projection_projects VALUES ('p1', 'legacy shop', '#{root}', '[]');
+      INSERT INTO projection_threads VALUES ('#{@legacy}', 'p1', 'Legacy work', '#{@no_time}');
+      INSERT INTO orchestration_events
+        (aggregate_kind, stream_id, event_type, payload_json, occurred_at, application_event_version)
+      VALUES
+        ('thread', '#{@legacy}', 'thread.created',
+         '#{JSON.encode!(Map.merge(thread, %{"createdAt" => @no_time, "updatedAt" => @no_time}))}',
+         '#{at}', 1),
+        ('thread', '#{@legacy}', 'thread.message-sent',
+         '#{JSON.encode!(Map.merge(message, %{"createdAt" => at, "updatedAt" => at}))}',
+         '#{@no_time}', 1);
+      """)
+
+    :ok = Exqlite.Sqlite3.close(db)
+    Map.put(context, :legacy_install, dir)
+  end
+
+  step "the MC starts up and migrates legacy records", context do
+    context = Storage.first_start(context)
+    source = context.legacy_install
+    {:ok, %{"threads" => offered}} = PreviousInstall.scan(%{"source" => source})
+    assert [%{"id" => @legacy, "title" => "Legacy work"}] = offered
+    input = %{"source" => source, "threadIds" => [@legacy]}
+    {:ok, answer} = PreviousInstall.import_threads(input)
+    context = put_in(context, [:threads, "Legacy work"], @legacy)
+    Map.put(context, :legacy_import, answer)
+  end
+
+  step "startup succeeds without crashing on the malformed timestamp", context do
+    assert record!()["source"] == context.old_home
+    assert World.thread(context, "Old work")["title"] == "Old work"
+    assert World.row(context, "Old work")["title"] == "Old work"
+
+    # The rest of the row and the thread's messages came along, with times that can be read.
+    assert %{"imported" => [@legacy], "failed" => []} = context.legacy_import
+    thread = World.thread(context, "Legacy work")
+    assert thread["title"] == "Legacy work"
+
+    for key <- ["createdAt", "updatedAt"],
+        do: assert({:ok, _, 0} = DateTime.from_iso8601(thread[key]))
+
+    messages = HalC2.Streams.read(@legacy, &HalC2.StreamState.list(&1, "message"))
+    assert Enum.map(messages, & &1["text"]) == ["Hello"]
+
+    # The log names the thread and what of it could not be read.
+    assert [line] = Enum.filter(logged(context), &(&1 =~ "with another time: "))
+
+    assert line =~
+             "#{@legacy}, event 1 (thread.created): its createdAt and updatedAt cannot be read"
+
+    assert line =~ "#{@legacy}, event 2 (thread.message-sent): its time cannot be read"
+    context
+  end
+
+  step "both unfinished copies are removed before it copies again", context do
+    assert_received {:copying, []}
+    for copy <- context.unfinished_copies, do: refute(File.exists?(copy))
+    context
+  end
+
+  step "the running HAL-C2's copy is kept", context do
+    assert File.read!(Path.join(context.running_copy, "environment-id")) == "partial"
+    context
+  end
+
+  step "a copy that cannot be removed is logged and the start goes on", context do
+    assert File.exists?(context.stuck_copy)
+
+    assert [line] =
+             Enum.filter(logged(context), &(&1 =~ "Could not remove the unfinished copy "))
+
+    assert line =~ context.stuck_copy <> ": "
+    assert line =~ "it could not be emptied"
+    assert record!()["source"] == context.old_home
+    assert File.read!(Path.join(Paths.data_dir(), "environment-id")) == env_id(context.old_home)
+    context
   end
 
   # --- what happened -------------------------------------------------------------------
@@ -630,9 +776,54 @@ defmodule HalC2.Steps.Platform.StorageMigration do
     context
   end
 
+  # --- another home's service (upstream #35684) ------------------------------------------
+
+  step "a background service is installed for a different HAL-C2 home", context do
+    context = Storage.user(context)
+    other = Storage.path(context, "/srv/another-hal-c2")
+    context = Storage.service(context, ["install", "--base-dir", other])
+    assert context.service_output =~ ~r/^Background service installed\. Logs: /
+    unit = Storage.unit_path(context, :systemd, "hal-c2.service")
+    File.rm!(context.service_tools)
+    Map.merge(context, %{other_home: other, other_unit: {unit, File.read!(unit)}})
+  end
+
+  step "the user runs uninstall targeting this HAL-C2 home", context do
+    this = Storage.path(context, "/srv/hal-c2")
+    Storage.service(context, ["uninstall", "--base-dir", this])
+  end
+
+  step "the other home's background service is left installed", context do
+    {unit, text} = context.other_unit
+    assert File.read!(unit) == text
+    # Nothing was asked of the service manager, so it still runs and starts by itself.
+    assert Storage.service_calls(context.service_tools) == []
+
+    assert Storage.service(context, ["status", "--base-dir", context.other_home]).service_output =~
+             ~r/\ABackground service: installed\n/
+
+    context
+  end
+
+  step "the output names that other home and tells the user to pass {string} to remove it",
+       %{args: [flag]} = context do
+    assert context.service_output =~ "The background service serves another HAL-C2 home"
+    assert context.service_output =~ "`hal-c2-mc uninstall #{flag} #{context.other_home}`"
+    context
+  end
+
   # --- helpers -------------------------------------------------------------------------
 
   # A home from before holding an MC's marker files, so a copy says where it came from.
+  # What a start with `pid` that crashed mid-copy leaves.
+  defp copy_by(pid) do
+    data = Paths.mc_dirs(nil, System.get_env(), Paths.user_home()).data
+    copy = "#{data}.migrating-#{pid}"
+    File.mkdir_p!(copy)
+    File.write!(Path.join(copy, "environment-id"), "partial")
+    copy
+  end
+
   defp marker_home(context, home) do
     root = Storage.path(context, home)
     dir = Path.join(root, "elixir")

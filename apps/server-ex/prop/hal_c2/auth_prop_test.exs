@@ -10,7 +10,9 @@ defmodule HalC2.AuthPropTest do
   it reports is noted after; while a save holds the store (`during_save/3`), what is asked
   of Auth is done in turn once it is over, or refused and never done, everyone else's
   questions are answered, and a revoked session is refused at once and for good, whether or
-  not Auth crashes meanwhile; a session's grant decides what it does with a terminal
+  not Auth crashes meanwhile; a client that follows the access list while pairing links and
+  sessions change has, from its snapshot and the changes after it, the list as it is; a
+  session's grant decides what it does with a terminal
   (watching one takes `terminal:read`, and the attach keeps its controls only with
   `terminal:operate`, as every other change does); what expired is rejected, and
   `prune/0` drops it. Time is a fixed clock the commands advance. Restarting
@@ -249,6 +251,7 @@ defmodule HalC2.AuthPropTest do
             {2, {:call, __MODULE__, :connect, [seen, report()]}},
             {1, {:call, __MODULE__, :connect_during_save, [seen, resize(3, list(report()))]}},
             {3, {:call, __MODULE__, :during_save, [n, save_steps(state), save_ending()]}},
+            {3, {:call, __MODULE__, :follow, [n, requests(state), requests(state)]}},
             {4, {:call, __MODULE__, :terminal_access, [seen, terminal_action()]}},
             {4, {:call, __MODULE__, :make_proof, [n, seen, key(), variant(), offset()]}}
           ]
@@ -293,17 +296,7 @@ defmodule HalC2.AuthPropTest do
   # right after (`:gone`), and Auth crashing (its tables survive) or the MC restarting.
   defp save_steps(state) do
     session = pick(Map.keys(state.sessions), state.sessions_seen)
-    link = pick(Map.keys(state.links), state.links_seen)
-
-    request =
-      frequency([
-        {4, let(lh <- link, do: {:exchange, lh, get_in(state.links, [lh, :bound])})},
-        {2, {:renew, session}},
-        {3, {:revoke_client, session}},
-        {1, {:revoke_others, session}},
-        {2, {:revoke_link, link}},
-        {1, :mint}
-      ])
+    request = request(state)
 
     step =
       frequency([
@@ -315,6 +308,22 @@ defmodule HalC2.AuthPropTest do
       ])
 
     let({first, more} <- {step, resize(5, list(step))}, do: [first | more])
+  end
+
+  defp requests(state), do: resize(3, list(request(state)))
+
+  defp request(state) do
+    session = pick(Map.keys(state.sessions), state.sessions_seen)
+    link = pick(Map.keys(state.links), state.links_seen)
+
+    frequency([
+      {4, let(lh <- link, do: {:exchange, lh, get_in(state.links, [lh, :bound])})},
+      {2, {:renew, session}},
+      {3, {:revoke_client, session}},
+      {1, {:revoke_others, session}},
+      {2, {:revoke_link, link}},
+      {1, :mint}
+    ])
   end
 
   # The save is over while everyone still waits, or only after they were told it is not
@@ -406,6 +415,15 @@ defmodule HalC2.AuthPropTest do
 
   def precondition(state, {:call, _, :during_save, [_, steps, _]}),
     do: Enum.all?(steps, &step?(state, &1))
+
+  # A client paired in between keeps its session until the end, which names its handle.
+  def precondition(state, {:call, _, :follow, [_, before, later]}) do
+    requests = before ++ later
+    since_pairing = Enum.drop_while(requests, &(not match?({:exchange, _, _}, &1)))
+
+    Enum.all?(requests, &step?(state, &1)) and
+      not Enum.any?(since_pairing, &match?({:revoke_others, _}, &1))
+  end
 
   def precondition(state, {:call, _, :issue_ticket, [_, :session, h, _]}),
     do: valid?(state, h)
@@ -553,6 +571,9 @@ defmodule HalC2.AuthPropTest do
     state
   end
 
+  def next_state(state, _r, {:call, _, :follow, [n, before, later]}),
+    do: state |> in_turn(n, before ++ later) |> elem(0)
+
   def next_state(state, _r, {:call, _, :disconnect, [h]}),
     do: %{state | sockets: Map.update!(state.sockets, h, &(&1 - 1))}
 
@@ -650,6 +671,16 @@ defmodule HalC2.AuthPropTest do
 
     {state, answers} = Enum.reduce(queue, {held, answers}, &finish(&1, &2, ending))
     {%{state | next: n + length(steps)}, judged, answers}
+  end
+
+  # The state after `requests`, made one after the other, and the answer due to each.
+  defp in_turn(state, n, requests) do
+    {done, answers} =
+      requests
+      |> Enum.with_index(n)
+      |> Enum.reduce({state, %{}}, fn {op, i}, acc -> finish({i, op}, acc, :in_time) end)
+
+    {%{done | next: n + length(requests)}, answers}
   end
 
   defp step(:crash, _i, held, queue, _before),
@@ -939,6 +970,16 @@ defmodule HalC2.AuthPropTest do
       Enum.all?(due, fn {i, answer} -> answered?(answer, answers[i], state) end)
   end
 
+  def postcondition(state, {:call, _, :follow, [n, before, later]}, result) do
+    {held, due} = in_turn(state, n, before ++ later)
+    closed = for {h, c} <- state.sockets, c > 0, not is_map_key(held.sockets, h), do: h
+
+    Enum.all?(due, fn {i, answer} -> answered?(answer, result.answers[i], state) end) and
+      result.closed == Enum.sort(closed) and result.rising? and
+      postcondition(held, {:call, __MODULE__, :pairing_links, []}, result.links) and
+      postcondition(held, {:call, __MODULE__, :clients, []}, {result.clients, true})
+  end
+
   def postcondition(_state, {:call, _, :disconnect, _}, result), do: result == :ok
 
   def postcondition(state, {:call, _, :bearer_request, [h]}, result) do
@@ -1090,8 +1131,10 @@ defmodule HalC2.AuthPropTest do
 
   defp link_ids, do: for(l <- Auth.pairing_links(), do: l["id"])
 
-  def pairing_links do
-    Auth.pairing_links()
+  def pairing_links, do: summarize_links(Auth.pairing_links())
+
+  defp summarize_links(rows) do
+    rows
     |> Enum.map(fn l ->
       {:link, h} = Reg.get({:id, l["id"]})
       {h, l["scopes"], Enum.sort(l["permissions"]), ms(l["expiresAt"])}
@@ -1435,6 +1478,56 @@ defmodule HalC2.AuthPropTest do
     :ok = Exqlite.Sqlite3.close(save)
     work_off()
     {judged, Map.new(asked, fn {i, step, request} -> {i, answer(i, step, request)} end)}
+  end
+
+  # Follows the access list with `before` asked of Auth just before and `later` just after,
+  # all of it waiting for Auth at once: the list the snapshot and the changes after it
+  # make, and whether each change came after the last.
+  def follow(n, before, later) do
+    :ok = :sys.suspend(Auth)
+    ask = fn steps -> for {op, i} <- steps, do: {i, op, take_step(op)} end
+    {before, later} = (before ++ later) |> Enum.with_index(n) |> Enum.split(length(before))
+    asked = ask.(before)
+    snapshot = :gen_server.send_request(Auth, {:subscribe, self(), nil})
+    asked = asked ++ ask.(later)
+    :ok = :sys.resume(Auth)
+
+    {:reply, {:ok, revision, listed}} = :gen_server.receive_response(snapshot, 5_000)
+    answers = Map.new(asked, fn {i, op, request} -> {i, answer(i, op, request)} end)
+    closed = closed_sockets()
+    _ = :sys.get_state(Auth)
+    Auth.unsubscribe(self())
+    changes = drain_changes([])
+    revisions = [revision | Enum.map(changes, & &1["revision"])]
+
+    links = Map.new(listed["pairingLinks"], &{&1["id"], &1})
+    clients = Map.new(listed["clientSessions"], &{&1["sessionId"], &1})
+    {links, clients} = Enum.reduce(changes, {links, clients}, &changed/2)
+
+    %{
+      answers: answers,
+      closed: closed,
+      rising?: revisions == revisions |> Enum.sort() |> Enum.dedup(),
+      links: links |> Map.values() |> summarize_links(),
+      clients: clients |> Map.values() |> summarize(true)
+    }
+  end
+
+  defp drain_changes(acc) do
+    receive do
+      {:hal_c2_auth_access, change} -> drain_changes([change | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
+  defp changed(%{"type" => type, "payload" => payload}, {links, clients}) do
+    case type do
+      "pairingLinkUpserted" -> {Map.put(links, payload["id"], payload), clients}
+      "pairingLinkRemoved" -> {Map.delete(links, payload["id"]), clients}
+      "clientUpserted" -> {links, Map.put(clients, payload["sessionId"], payload)}
+      "clientRemoved" -> {links, Map.delete(clients, payload["sessionId"])}
+    end
   end
 
   defp take_step(:crash), do: crash()
@@ -1895,7 +1988,7 @@ defmodule HalC2.AuthOlderMemberPropTest do
 
   # What each call needs of the caller, and what a member from before the split asks for
   # it. None changes the member's settings or plugins, so every case finds it the same: a
-  # write names a version it has left behind, an instance no driver, a plugin nobody's.
+  # write holds snooze options no MC keeps, an instance no driver, a plugin nobody's.
   @calls [
     {:settings, @settings, ~w(orchestration:operate)},
     {:usage_source, @settings ++ @shell, ~w(orchestration:operate terminal:operate)},
@@ -2043,12 +2136,15 @@ defmodule HalC2.AuthOlderMemberPropTest do
   defp call(:plugin_settings, _peer),
     do: {"plugins.saveSettings", %{"id" => "nobody", "settings" => %{}}, &match?({:error, _}, &1)}
 
-  # The member's settings changed by `change`, over a version it has left behind.
+  # The member's settings changed by `change`, over the version it has: a stale write is
+  # answered as stale before its scopes are judged. The snooze options have the member
+  # refuse the write once it is past the scopes.
   defp write(peer, change) do
-    {settings, _version} = :erpc.call(peer, HalC2.Settings, :get, [])
+    {settings, version} = :erpc.call(peer, HalC2.Settings, :get, [])
+    settings = settings |> change.() |> Map.put("snoozeOptions", "none")
 
-    {"hal-c2.writeSettings", %{"settings" => change.(settings), "version" => -1},
-     &match?({:error, %{"_tag" => "StaleSettings"}}, &1)}
+    {"hal-c2.writeSettings", %{"settings" => settings, "version" => version},
+     &match?({:error, %{"_tag" => "ServerSettingsError"}}, &1)}
   end
 
   defp file(cwd, path) do

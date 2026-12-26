@@ -860,7 +860,7 @@ Feature: MC authentication and scopes
     Then the session cookie is restricted to secure connections
 
   # Upstream #35640: subscribing to the authorized clients access list loaded the snapshot before subscribing to change events, dropping concurrent grant or session updates.
-  @backlog @mc
+  @mc
   Scenario: Access list subscriptions keep grant and session changes made while the snapshot loads
     Given a client subscribes to the authorized clients access list
     When a pairing grant or session changes while the initial snapshot is still loading

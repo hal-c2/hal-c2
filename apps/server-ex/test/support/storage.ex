@@ -447,8 +447,13 @@ defmodule HalC2.Test.Storage do
   of a loaded agent exit 3 as if it had none,
   `start-limit-hit` makes systemd refuse to start a unit it throttled until
   `reset-failed`, and `linger-fails` makes `loginctl enable-linger` fail as for a user
-  who may not. launchctl's
-  agent is `loaded` between a bootstrap and a bootout. The reaper's state is its
+  who may not. `start-fails-once` makes the service's next start (or its agent's
+  bootstrap) fail, and `no-session` makes logind not know the user until lingering is on.
+  A `runtime-dir` file makes systemd answer only a call whose XDG_RUNTIME_DIR is what it
+  holds, and `main-pid` holds the process the service runs as. launchctl's
+  agent is `loaded` between a bootstrap and a bootout, and a job it is given (`submit`)
+  runs at once. With `ends-caller`, a bootout from outside such a job is the last call that
+  counts: it stops the agent and the terminal that asked, whose later calls fail. The reaper's state is its
   own, `reap-active` (systemd's timer, from `enable --now` or `start` to a stop or disable) and
   `reap-loaded` (launchd's agent).
   """
@@ -458,9 +463,11 @@ defmodule HalC2.Test.Storage do
     File.write!(Path.join(bin, "systemctl"), """
     #!/bin/sh
     state=#{sh(bin)}
+    [ -f "$state/runtime-dir" ] && [ "${XDG_RUNTIME_DIR-}" != "$(cat "$state/runtime-dir")" ] &&
+      { echo "Failed to connect to user scope bus via local transport"; exit 1; }
     case "$2" in
       show-environment) [ -f "$state/no-user-manager" ] && exit 1; exit 0 ;;
-      show) case "$*" in *podman.socket*) ;; *LoadState*) [ -f "$state/no-unit" ] && echo not-found || echo loaded; exit 0 ;; esac ;;
+      show) case "$*" in *MainPID*) cat "$state/main-pid" 2>/dev/null || echo 0; exit 0 ;; *podman.socket*) ;; *LoadState*) [ -f "$state/no-unit" ] && echo not-found || echo loaded; exit 0 ;; esac ;;
       is-enabled) [ -f "$state/enabled" ] && { echo enabled; exit 0; }; echo disabled; exit 1 ;;
       is-active) [ -f "$state/no-user-manager" ] && exit 1
                  [ -f "$state/active" ] && { echo active; exit 0; }
@@ -505,6 +512,7 @@ defmodule HalC2.Test.Storage do
       enable) touch "$state/enabled" ;;
       reset-failed) rm -f "$state/start-limit-hit" ;;
       restart|start) [ -f "$state/start-fails" ] && exit 1
+                     [ -f "$state/start-fails-once" ] && { rm "$state/start-fails-once" "$state/active"; echo "Job failed."; exit 1; }
                      [ -f "$state/start-limit-hit" ] && { echo "Job for $4 failed: start-limit-hit."; exit 1; }
                      touch "$state/active" ;;
       stop)
@@ -525,12 +533,14 @@ defmodule HalC2.Test.Storage do
     case "$1" in
       show-user)
         [ -f "$state/no-logind" ] && exit 1
+        [ -f "$state/no-session" ] && [ ! -f "$state/linger" ] && exit 1
         [ -f "$state/linger" ] && echo yes || echo no
         exit 0 ;;
     esac
     echo "loginctl $*" >> #{sh(log)}
     case "$1" in
-      enable-linger) [ -f "$state/linger-fails" ] && { echo "Access denied"; exit 1; }
+      enable-linger) [ -f "$state/no-logind" ] && { echo "Could not enable linger: Connection refused"; exit 1; }
+                     [ -f "$state/linger-fails" ] && { echo "Access denied"; exit 1; }
                      touch "$state/linger" ;;
     esac
     exit 0
@@ -542,9 +552,11 @@ defmodule HalC2.Test.Storage do
     #!/bin/sh
     state=#{sh(bin)}
     agent=loaded
+    [ -f "$state/caller-ended" ] && [ -z "${FAKE_LAUNCHD_JOB-}" ] && exit 1
     case "$*" in *.reap|*.reap.plist) agent=reap-loaded ;; esac
     case "$1" in
-      print) [ -f "$state/$agent" ] && exit 0; echo "Could not find service"; exit 113 ;;
+      print) [ -f "$state/$agent" ] && {
+               [ -f "$state/main-pid" ] && printf '\\tpid = %s\\n' "$(cat "$state/main-pid")"; exit 0; }; echo "Could not find service"; exit 113 ;;
     esac
     echo "launchctl $*" >> #{sh(log)}
     case "$1" in
@@ -557,8 +569,11 @@ defmodule HalC2.Test.Storage do
         [ -f "$state/loaded" ] || { echo "Boot-out failed: 3: No such process"; exit 3; }
         [ -f "$state/boot-out-esrch" ] && { echo "Boot-out failed: 3: No such process"; exit 3; }
         [ -f "$state/stop-fails" ] && { echo "Boot-out failed: 5: Input/output error"; exit 5; }
-        rm -f "$state/loaded" ;;
+        rm -f "$state/loaded"
+        [ -f "$state/ends-caller" ] && [ -z "${FAKE_LAUNCHD_JOB-}" ] && touch "$state/caller-ended" ;;
+      submit) shift 4; FAKE_LAUNCHD_JOB=1 "$@" ;;
       bootstrap)
+        [ "$agent" = loaded ] && [ -f "$state/start-fails-once" ] && { rm "$state/start-fails-once"; echo "Bootstrap failed: 5: Input/output error"; exit 5; }
         [ "$agent" = loaded ] && [ -f "$state/start-fails" ] && { echo "Bootstrap failed: 5: Input/output error"; exit 5; }
         [ "$agent" = reap-loaded ] && [ -f "$state/reap-start-fails" ] && { echo "Bootstrap failed: 5: Input/output error"; exit 5; }
         touch "$state/$agent" ;;
@@ -580,6 +595,7 @@ defmodule HalC2.Test.Storage do
       /Create) touch "$state/task" ;;
       /Run) [ -f "$state/task" ] || { echo "$missing"; exit 1; }
             [ -f "$state/start-fails" ] && { echo "ERROR: Access is denied."; exit 1; }
+            [ -f "$state/start-fails-once" ] && { rm "$state/start-fails-once"; echo "ERROR: Access is denied."; exit 1; }
             touch "$state/active" ;;
       /End) [ -f "$state/active" ] || { echo "ERROR: The task is not running."; exit 1; }
             rm -f "$state/active" ;;

@@ -1553,6 +1553,33 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     context
   end
 
+  # Upstream #35617: the probe's own `env` was looked for on the PATH the profile left.
+  step "the user's login shell profile replaces PATH with a custom path that omits {string}",
+       %{args: [omitted]} = context do
+    tools = login_tools(context)
+    refute omitted in String.split(tools, ":")
+
+    context
+    |> World.capture_log()
+    |> with_login_shell("""
+    export PATH="#{tools}"
+    export JAVA_HOME=/opt/profile-java
+    """)
+    |> Map.put(:login_tools, tools)
+  end
+
+  step "the MC probes the login shell for environment variables", context do
+    Map.put(context, :booted, Launch.boot(context.launch))
+  end
+
+  step "the exported variables are still captured instead of failing to invoke system utilities",
+       context do
+    assert hd(search_path(context.booted)) == context.login_tools
+    assert context.booted["JAVA_HOME"] == "/opt/profile-java"
+    refute World.logged(context) =~ "could not read the environment of login shell"
+    context
+  end
+
   # The shell writes its own pid and its child's, then waits on a child forever with
   # the stop signals ignored. The MC's limit is set small for the scenario.
   step "the user's login shell startup ignores being asked to stop and never finishes",
@@ -1726,7 +1753,7 @@ defmodule HalC2.Steps.Platform.NodeStartup do
   end
 
   # A stand-in for Nushell, which takes `-l -c` and not `-i`, running the three commands
-  # of the MC's probe (`print`, `print -n`, `^env`) the way Nushell would.
+  # of the MC's probe (`print`, `print -n`, `^"<program>"`) the way Nushell would.
   step "the user's login shell is Nushell and its configuration adds {string} to the PATH",
        %{args: ["~/" <> rest]} = context do
     nu = Path.join(Mc.tmp_dir(context.mc, "nushell"), "nu")
@@ -1738,7 +1765,7 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     command=$(printf '%s' "$3" | sed \
       -e 's/print -n "\\([^"]*\\)"/printf %s "\\1"/g' \
       -e 's/print "\\([^"]*\\)"/printf "%s\\\\n" "\\1"/g' \
-      -e 's/\\^env/env/g')
+      -e 's/\\^"/"/g')
     eval "$command"
     """)
 

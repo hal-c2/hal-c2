@@ -221,7 +221,10 @@ defmodule HalC2.Service do
     case install(home, opts) do
       {:ok, result} ->
         verb = if result["previouslyInstalled"], do: "updated", else: "installed"
-        {:ok, "Background service #{verb}. Logs: #{result["logPath"]}#{waiting(result, home)}"}
+        under_way = if result["underWay"], do: "\n" <> under_way(), else: ""
+
+        {:ok,
+         "Background service #{verb}. Logs: #{result["logPath"]}#{waiting(result, home)}#{under_way}"}
 
       {:error, message} ->
         {:error, message <> foreground(message, home, opts[:lan])}
@@ -231,8 +234,10 @@ defmodule HalC2.Service do
   defp run_command("status", home, _flags), do: {:ok, format_status(status(home), home)}
 
   defp run_command("restart", home, _flags) do
-    case restart(home) do
-      {:ok, true} -> {:ok, "Background service restarted."}
+    inside = inside?()
+
+    case restart(home, inside) do
+      {:ok, true} -> {:ok, if(inside, do: under_way(), else: "Background service restarted.")}
       {:ok, false} -> {:ok, "Background service: not installed"}
       error -> error
     end
@@ -240,6 +245,11 @@ defmodule HalC2.Service do
 
   defp run_command("uninstall", _home, _flags) do
     with :ok <- uninstall(), do: {:ok, "Background service removed."}
+  end
+
+  # The restart ends the terminal this was run in, so it cannot be waited for there.
+  defp under_way do
+    "The restart is under way. This terminal belongs to the service, so it closes when the service stops; `hal-c2-mc status` says how the service is doing."
   end
 
   # How an install that left the service running ends (upstream #29901).
@@ -471,6 +481,10 @@ defmodule HalC2.Service do
   `start: false` writes and enables the unit without starting it: a service still
   running is marked as waiting for a restart (`mark_restart_pending/1`), and the result's
   `"stillRunning"` says what it runs until then (nil when nothing was left running).
+  `"underWay"` says that it was run from inside the service, whose restart follows.
+
+  An install that fails puts back the definition of a service that was running, and
+  starts that service again when it had stopped it. One the user had stopped stays stopped.
 
   Refused before anything changes while an update restarts this home's service, and,
   unless `allow_downgrade: true`, when that service last ran a newer version than this one.
@@ -491,15 +505,22 @@ defmodule HalC2.Service do
       path = unit_path(manager)
       running = start == false and running?(manager, name(manager))
       still = if running, do: still_running(manager)
+      inside = start and inside?()
+      units = units(manager)
+
+      {unload, activate} =
+        cond do
+          not start -> {[], register(manager, path)}
+          inside -> restart_steps(manager, path, true)
+          true -> {unload(manager), activate(manager, path)}
+        end
 
       # A unit from before the rename is replaced by this one.
       result =
         with :ok <- remove(manager, Enum.reject(installed(manager), &(elem(&1, 1) == path))),
-             :ok <- run_all(if(start, do: unload(manager), else: [])) do
-          File.mkdir_p!(Path.dirname(path))
-          File.mkdir_p!(Path.dirname(log_path()))
-          File.write!(path, render(manager, home, lan))
-          run_all(if(start, do: activate(manager, path), else: register(manager, path)))
+             :ok <- run_all(unload),
+             :ok <- write_unit(path, render(manager, home, lan)) do
+          run_all(activate)
         end
 
       case result do
@@ -514,14 +535,91 @@ defmodule HalC2.Service do
           {:ok,
            Map.merge(status(home), %{
              "previouslyInstalled" => before["installed"],
-             "stillRunning" => still
+             "stillRunning" => still,
+             "underWay" => inside
            })}
 
-        error ->
-          error
+        {:error, message} ->
+          {:error, message <> put_back(manager, units)}
       end
     end
   end
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp write_unit(path, text) do
+    with :ok <- File.mkdir_p(Path.dirname(path)),
+         :ok <- File.mkdir_p(Path.dirname(log_path())),
+         :ok <- File.write(path, text) do
+      :ok
+    else
+      {:error, reason} -> {:error, "Could not write #{path}: #{:file.format_error(reason)}"}
+    end
+  end
+
+  # The installed units with their text, and whether each is running and starts by itself.
+  # The paths are ones `installed/1` built under the user's home, never a caller's.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp units(manager) do
+    for {name, path} <- installed(manager) do
+      %{
+        name: name,
+        path: path,
+        text: File.read(path),
+        running: running?(manager, name),
+        enabled: manager == :systemd and enabled?(name)
+      }
+    end
+  end
+
+  # After an install that failed: `units/1` from before it, as they were, the ones that
+  # were running started again if they stopped. What the error then adds.
+  defp put_back(manager, units) do
+    path = unit_path(manager)
+
+    case Enum.filter(units, & &1.running) do
+      [] ->
+        ""
+
+      running ->
+        # The definition written beside an older one that is put back would run a second MC.
+        if not Enum.any?(units, &(&1.path == path)) and File.exists?(path),
+          do: remove(manager, [{name(manager), path}])
+
+        Enum.map_join(running, &put_back_unit(manager, &1))
+    end
+  end
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp put_back_unit(manager, %{name: name, path: path, text: text} = unit) do
+    if File.read(path) != text do
+      with {:ok, text} <- text, do: write_unit(path, text)
+      run_all(read_again(manager, unit))
+    end
+
+    # A task that ended still counts as running, and one that runs ignores a second start.
+    if manager != :schtasks and running?(manager, name) do
+      ""
+    else
+      case run_all(resume(manager, name, path)) do
+        :ok ->
+          "\nThe service that was running before was started again."
+
+        {:error, message} ->
+          "\nThe service that was running before did not start again: #{message}"
+      end
+    end
+  end
+
+  # What the service manager is told of a definition that is back as it was.
+  defp read_again(:systemd, unit) do
+    [{"systemctl", ["--user", "daemon-reload"], :ignore}] ++
+      if unit.enabled, do: [{"systemctl", ["--user", "enable", unit.name], :ignore}], else: []
+  end
+
+  defp read_again(:launchd, _unit), do: []
+
+  defp read_again(:schtasks, unit),
+    do: [{"schtasks", ["/Create", "/F", "/TN", unit.name, "/XML", unit.path], :ignore}]
 
   defp take_start do
     with {:error, reason} <- HalC2.Upgrade.take_start(),
@@ -587,7 +685,9 @@ defmodule HalC2.Service do
   service from before the rename, T3 Code's say, runs a program that is not this MC, so it
   is left alone and the message says how to replace it, for `home` as `install/2` takes it.
   """
-  def restart(home \\ nil) do
+  def restart(home \\ nil), do: restart(home, inside?())
+
+  defp restart(home, inside) do
     with {:ok, manager} <- manager_or_unsupported() do
       path = unit_path(manager)
 
@@ -596,7 +696,9 @@ defmodule HalC2.Service do
           {:ok, false}
 
         [{_name, ^path} | _] ->
-          with :ok <- run_all(unload(manager) ++ activate(manager, path)) do
+          {unload, activate} = restart_steps(manager, path, inside)
+
+          with :ok <- run_all(unload ++ activate) do
             clear_restart_pending()
             {:ok, true}
           end
@@ -608,6 +710,70 @@ defmodule HalC2.Service do
       end
     end
   end
+
+  # What stops the service and starts it from the unit at `path`. systemd does both by
+  # itself once asked. launchd is asked twice, and a caller `inside?/0` the service is gone
+  # after the first, so there a job of launchd's own asks (upstream #14361). The agent may
+  # still be on its way down, so the job asks again until launchd takes it.
+  defp restart_steps(:launchd, path, true) do
+    script = """
+    "$1" bootout "gui/$2/$3"
+    tries=0
+    until "$1" bootstrap "gui/$2" "$4" || [ "$tries" -ge #{@stop_timeout + 30} ]; do
+      tries=$((tries + 1))
+      sleep 1
+    done
+    "$1" remove "$5"
+    """
+
+    job = @label <> ".restart"
+    launchctl = executable("launchctl") || "launchctl"
+    argv = ["/bin/sh", "-c", script, "restart", launchctl, uid(), @label, path, job]
+    {[], [{"launchctl", ["submit", "-l", job, "--" | argv]}]}
+  end
+
+  defp restart_steps(manager, path, _inside), do: {unload(manager), activate(manager, path)}
+
+  # Whether this command runs in something the service started and ends with it, one of its
+  # terminals say. A program that left it, tmux's server or a kept agent, has another parent.
+  # `ps` runs with fixed arguments, never through a shell.
+  # sobelow_skip ["CI.System"]
+  defp inside? do
+    with manager when manager != nil <- manager(),
+         pid when pid != nil <- service_pid(manager),
+         ps when ps != nil <- System.find_executable("ps"),
+         {out, 0} <- System.cmd(ps, ["-eo", "pid=,ppid="]) do
+      parents =
+        for line <- String.split(out, "\n", trim: true),
+            [child, parent] <- [String.split(line)],
+            into: %{},
+            do: {child, parent}
+
+      System.pid() |> Stream.iterate(&parents[&1]) |> Enum.find(&(&1 in [nil, "0", "1", pid])) ==
+        pid
+    else
+      _ -> false
+    end
+  end
+
+  # The process the service manager runs the service as; nil when it runs none, or does not say.
+  defp service_pid(:systemd) do
+    case probe("systemctl", ["--user", "show", "--property=MainPID", "--value", @unit]) do
+      {:ok, pid} when pid not in ["", "0"] -> pid
+      _ -> nil
+    end
+  end
+
+  defp service_pid(:launchd) do
+    with {:ok, out} <- probe("launchctl", ["print", "gui/#{uid()}/#{@label}"]),
+         [_, pid] <- Regex.run(~r/^\s*pid = (\d+)$/m, out) do
+      pid
+    else
+      _ -> nil
+    end
+  end
+
+  defp service_pid(:schtasks), do: nil
 
   @doc """
   Runs `fun` with this home's service stopped, when it is running, and starts it
@@ -826,12 +992,20 @@ defmodule HalC2.Service do
 
   defp remove(_manager, []), do: :ok
 
+  # The paths are ones `installed/1` or `unit_path/1` built, never a caller's.
+  # sobelow_skip ["Traversal.FileModule"]
   defp remove(manager, units) do
     result =
       Enum.reduce_while(units, :ok, fn {name, path}, :ok ->
-        case run_all(deactivate(manager, name)) do
-          :ok -> {:cont, File.rm!(path)}
-          error -> {:halt, error}
+        with :ok <- run_all(deactivate(manager, name)),
+             :ok <- File.rm(path) do
+          {:cont, :ok}
+        else
+          {:error, reason} when is_atom(reason) ->
+            {:halt, {:error, "Could not remove #{path}: #{:file.format_error(reason)}"}}
+
+          error ->
+            {:halt, error}
         end
       end)
 
@@ -870,9 +1044,7 @@ defmodule HalC2.Service do
 
     service =
       if unit != nil and manager_up do
-        enabled = probe("systemctl", ["--user", "is-enabled", unit])
-
-        if(enabled == {:ok, "enabled"}, do: [], else: ["service-disabled"]) ++
+        if(enabled?(unit), do: [], else: ["service-disabled"]) ++
           if(active?(unit), do: [], else: ["service-stopped"])
       else
         []
@@ -881,8 +1053,11 @@ defmodule HalC2.Service do
     if(manager_up, do: [], else: ["user-manager-unavailable"]) ++ linger ++ service
   end
 
-  # A systemd that cannot run user services, or cannot say whether this user may
-  # linger, is refused; lingering that is only switched off is switched on. The
+  defp enabled?(unit), do: probe("systemctl", ["--user", "is-enabled", unit]) == {:ok, "enabled"}
+
+  # A systemd that cannot run user services is refused. Lingering that is switched off is
+  # switched on, and so is that of a user logind does not know, who has no login session
+  # (upstream #29923); one it still cannot answer for is refused. The
   # OpenShell gateway's unit (`HalC2.OpenShell.Service`) needs the same.
   @doc false
   def prerequisites(manager) when manager in [:launchd, :schtasks], do: :ok
@@ -894,8 +1069,8 @@ defmodule HalC2.Service do
       problems == [] ->
         :ok
 
-      problems != ["linger-disabled"] ->
-        refuse(problems -- ["linger-disabled"])
+      "user-manager-unavailable" in problems ->
+        refuse(problems)
 
       run("loginctl", ["enable-linger", "--no-ask-password", uid()]) == :ok ->
         refuse(systemd_problems(nil))
@@ -915,7 +1090,7 @@ defmodule HalC2.Service do
   # sobelow_skip ["CI.System"]
   defp active?(unit) do
     with path when is_binary(path) <- executable("systemctl"),
-         {out, _status} <- System.cmd(path, ["--user", "is-active", unit]) do
+         {out, _status} <- System.cmd(path, ["--user", "is-active", unit], env: manager_env()) do
       String.trim(out) in ~w(active activating reloading)
     end
   end
@@ -925,7 +1100,7 @@ defmodule HalC2.Service do
   @doc false
   def probe(exe, args) do
     with path when is_binary(path) <- executable(exe),
-         {out, 0} <- System.cmd(path, args) do
+         {out, 0} <- System.cmd(path, args, env: manager_env()) do
       {:ok, String.trim(out)}
     else
       _ -> :error
@@ -1073,6 +1248,15 @@ defmodule HalC2.Service do
   defp unit_vars(home, lan),
     do: unit_home(home) ++ if(lan, do: [{"HAL_C2_MC_HOST", "0.0.0.0"}], else: [])
 
+  # The installer's own search path, then the folders providers' installers use, for a tool
+  # installed later or one only the user's shell profile adds.
+  defp search_path do
+    HalC2.LoginShell.merge_path(
+      System.get_env("PATH", ""),
+      user_home() |> HalC2.LoginShell.provider_folders() |> Enum.join(":")
+    )
+  end
+
   defp render(:systemd, home, lan) do
     {argv, cwd} = program(home)
     log = unit_value(log_path(), :path)
@@ -1095,7 +1279,7 @@ defmodule HalC2.Service do
           {name, value} <- unit_vars(home, lan),
           do: "Environment=#{name}=#{unit_value(value, :env)}"
         ),
-        "Environment=PATH=#{unit_value(System.get_env("PATH", ""), :env)}",
+        "Environment=PATH=#{unit_value(search_path(), :env)}",
         "Environment=HAL_C2_WAIT_FOR_HOME=1",
         "ExecStart=#{Enum.map_join(argv, " ", &unit_value(&1, :exec))}",
         # The provider programs outlive a restart (`HalC2.Subprocess.Durable`), so a stop
@@ -1192,7 +1376,7 @@ defmodule HalC2.Service do
     log = x.(log_path())
 
     env =
-      [{"PATH", System.get_env("PATH", "")}, {"HAL_C2_WAIT_FOR_HOME", "1"} | unit_vars(home, lan)]
+      [{"PATH", search_path()}, {"HAL_C2_WAIT_FOR_HOME", "1"} | unit_vars(home, lan)]
       |> Enum.map_join("\n", fn {k, v} ->
         "    <key>#{k}</key>\n    <string>#{x.(v)}</string>"
       end)
@@ -1336,6 +1520,33 @@ defmodule HalC2.Service do
     end
   end
 
+  # `systemctl --user` finds the user's manager under XDG_RUNTIME_DIR, which only a login
+  # session sets (upstream #29923). Root under sudo is not who the service is for, so its
+  # manager is not looked for.
+  defp manager_env do
+    if manager() == :systemd and not (System.get_env("SUDO_USER") != nil and uid() == "0"),
+      do: runtime_env(),
+      else: []
+  end
+
+  @doc """
+  XDG_RUNTIME_DIR for a Linux program when this MC has none, as `[{name, value}]`: the
+  user's own /run/user/<uid>. Its root is `config :hal_c2, :runtime_dir_root` in tests.
+  """
+  def runtime_env do
+    root = Application.get_env(:hal_c2, :runtime_dir_root, "/run/user")
+
+    with nil <- System.get_env("XDG_RUNTIME_DIR"),
+         uid = uid(),
+         dir = Path.join(root, uid),
+         {:ok, %File.Stat{type: :directory, uid: owner}} <- File.stat(dir),
+         true <- Integer.to_string(owner) == uid do
+      [{"XDG_RUNTIME_DIR", dir}]
+    else
+      _ -> []
+    end
+  end
+
   defp executable(exe),
     do: System.find_executable(Application.get_env(:hal_c2, :"#{exe}_command", exe))
 
@@ -1356,7 +1567,7 @@ defmodule HalC2.Service do
         {:error, "#{exe} is not available on this machine."}
 
       path ->
-        {out, status} = System.cmd(path, args, stderr_to_stdout: true)
+        {out, status} = System.cmd(path, args, stderr_to_stdout: true, env: manager_env())
         {:exit, status, out}
     end
   end

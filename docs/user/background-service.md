@@ -31,7 +31,10 @@ older version may not read what a newer one saved. To move back anyway, run
 
 Uninstalling the service leaves your projects, threads, and settings intact.
 Running `<mc> install` again repairs a service that `<mc> status` reports as
-broken.
+broken. If the repair fails, the service that ran before it is started again.
+
+You can run `<mc> restart` and `<mc> install` from a terminal or an agent inside
+HAL-C2 too. The restart closes that terminal, so check `<mc> status` in a new one.
 
 A service installed by T3 Code or an earlier HAL-C2 release still shows up in
 `<mc> status` and can be removed with `<mc> uninstall`. `status` cannot tell whether
@@ -59,7 +62,9 @@ match a remote client's version.
 
 ### Environment variables for the service
 
-The service takes little more than its `PATH` from your login shell. Give it other
+The service takes little more than its `PATH` from your login shell, and adds the folders
+on the `PATH` of the terminal you install it from. If it does not find an agent's command,
+run `<mc> install` again in a terminal that does. Give it other
 variables, such as a proxy, in a file named `service.env` in HAL-C2's config folder:
 `~/.config/hal-c2/elixir/service.env`, or `<dir>/config/service.env` with
 `--home-dir <dir>`. Installing and updating leave the file alone, and a change takes
@@ -173,6 +178,10 @@ that session open.
 | `user-manager-unavailable`              | Run `systemctl --user status` in a login session for the service user; check your distribution's systemd user-session support. |
 | `service-disabled` or `service-stopped` | Read the log and `systemctl --user status hal-c2.service`, then use the repair command printed by HAL-C2.                      |
 | `restart-pending`                       | A newer version is installed but the service still runs the previous one. Run `<mc> restart`.                                  |
+
+When less than 64 MiB is free where HAL-C2 keeps its data, the service waits for space
+before it starts the MC, and its log says so. Free some and it starts within half a
+minute.
 
 On Linux, a service that stays `activating` is waiting for another MC that uses
 the same files, such as the desktop app's or a previous one still stopping.
