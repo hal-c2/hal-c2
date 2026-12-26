@@ -86,6 +86,7 @@ import {
   type StyledText,
   wrapChunks,
 } from "./styledText.ts";
+import { keyed, type KeyNameOf } from "../keymap.ts";
 
 /** Rows the pane's border and header take. */
 export const SPACE_CHROME_ROWS = 3;
@@ -168,6 +169,8 @@ export interface TuiSpaceState {
 }
 
 export interface SpaceControllerOptions {
+  /** The keys as they are bound now; defaults to none named. */
+  readonly keyName?: KeyNameOf;
   readonly client: Pick<
     TuiClient,
     "mcCall" | "subscribeMcStream" | "subscribeSpacePresence" | "uploadToMc"
@@ -265,7 +268,7 @@ const HINTS: Record<TuiSpaceView, string> = {
   spaces: "  ⏎ open · n new · e rename · d delete · esc close",
   pages:
     "  ⏎ open, expand a project · / search · b links · K dead links · n new · s new deck · S deck from page · a subpage · e rename · m move · d trash · r restore · D delete · p present a deck, publish a page · i import · t from thread · h history · v images · esc back",
-  page: "  ^P write · ⏎ edit · / search · b links · K dead links · n add · g chart · c comment · x tick/resolve · m move · d delete · l link · u update · y copy · S deck · p publish · h history · v images · A ask an agent · f its file · esc back",
+  page: "  ⏎ edit · / search · b links · K dead links · n add · g chart · c comment · x tick/resolve · m move · d delete · l link · u update · y copy · S deck · p publish · h history · v images · A ask an agent · f its file · esc back",
   deck: "  ⏎ edit · n add · m move · d delete · p present · r restore · v images · esc back",
   present: "  → next · ← back · pgup/pgdn scroll · esc leave",
   images: "  n generate · i add a file · d trash · r restore · D delete · esc back",
@@ -1640,7 +1643,12 @@ export function createSpaceController(options: SpaceControllerOptions): SpaceCon
       open: true,
       view,
       title: titleText(),
-      hint: HINTS[view],
+      hint:
+        view === "page"
+          ? (keyed(options.keyName?.("space.prompt", "space") ?? null, "write")
+              .map((part) => `  ${part} · ${HINTS.page.trimStart()}`)
+              .at(0) ?? HINTS.page)
+          : HINTS[view],
       status,
       viewers,
       message,

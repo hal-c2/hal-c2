@@ -8,6 +8,10 @@ const ACTIONS: Record<string, string> = {
   "command palette": "palette.open",
   "filter threads": "sidebar.filter.focus",
   "toggle terminal": "terminal.toggle",
+  "implement the plan": "plan.implement",
+  approve: "approval.approve",
+  "reopen the question": "userInput.reopen",
+  "open the editor": "composer.editor.open",
 };
 
 /** The host action a feature file's action name stands for; null for anything else. */

@@ -4,7 +4,12 @@ import type { ShellSettingsState } from "@hal-c2/contracts/shell";
 import { composerControls, interactionModeLabel, runtimeModeLabel } from "../controls.ts";
 import { clip } from "../format.ts";
 import { unchangedTreeText } from "../gitActions.logic.ts";
-import { KEYBINDING_GROUPS } from "../keymap.ts";
+import {
+  KEYBINDING_GROUPS,
+  DEFAULT_KEY_NAMES,
+  type KeyNameOf,
+  type KeyBindingGroup,
+} from "../keymap.ts";
 import { loadPreferenceForWeight } from "../loadBalancing.ts";
 import { THEME } from "../theme.ts";
 import { LOCAL_ONLY_HINT, type TuiClusterState } from "./clusterState.ts";
@@ -76,7 +81,7 @@ const wrappedRows = (label: string, value: string, width: number): TuiSettingsRo
   return rows;
 };
 
-function clusterRows(cluster: TuiClusterState, width: number): TuiSettingsRow[] {
+function clusterRows(cluster: TuiClusterState, width: number, palette: string): TuiSettingsRow[] {
   const status = cluster.status;
   const rows: TuiSettingsRow[] = [];
   if (cluster.error !== null) rows.push(row("status", cluster.error, width));
@@ -90,7 +95,7 @@ function clusterRows(cluster: TuiClusterState, width: number): TuiSettingsRow[] 
       rows.push(row(member.label, other ? `${state}, on ${member.version}` : state, width));
     }
     if (status.members.length === 0) {
-      rows.push(row("members", "none yet: invite a machine from the palette (^K)", width));
+      rows.push(row("members", `none yet: invite a machine from the palette${palette}`, width));
     }
   }
   const invite = cluster.invite;
@@ -103,7 +108,11 @@ function clusterRows(cluster: TuiClusterState, width: number): TuiSettingsRow[] 
 }
 
 /** Whether new threads are balanced, then how often each machine gets them. */
-function loadBalancingRows(balancing: TuiLoadBalancingState, width: number): TuiSettingsRow[] {
+function loadBalancingRows(
+  balancing: TuiLoadBalancingState,
+  width: number,
+  palette: string,
+): TuiSettingsRow[] {
   const { settings } = balancing;
   if (settings === null) return [row("balance load", balancing.error ?? "reading…", width)];
   return [
@@ -111,7 +120,7 @@ function loadBalancingRows(balancing: TuiLoadBalancingState, width: number): Tui
     ...balancing.machines.map((machine) =>
       row(machine.label, loadPreferenceForWeight(settings.weights[machine.id]).label, width),
     ),
-    row("", "change these from the palette (^K)", width),
+    row("", `change these from the palette${palette}`, width),
   ];
 }
 
@@ -132,8 +141,13 @@ export function buildTuiSettingsState(input: {
   readonly width: number;
   /** Groups other areas list after the cluster: label and value per row, wrapped to the pane. */
   readonly extra?: ReadonlyArray<TuiSettingsExtraGroup>;
+  /** The keys as they are bound now, and the reference as it reads with them. */
+  readonly keyName?: KeyNameOf;
+  readonly keyGroups?: ReadonlyArray<KeyBindingGroup>;
 }): TuiSettingsState {
   const width = input.width;
+  const paletteKey = (input.keyName ?? DEFAULT_KEY_NAMES)("palette.open");
+  const palette = paletteKey === null ? "" : ` (${paletteKey})`;
   const controls = composerControls(input.detail);
   const status = input.vcsStatus;
   const pr = status?.pr ?? null;
@@ -169,9 +183,14 @@ export function buildTuiSettingsState(input: {
           ),
         ],
       },
-      { title: "Cluster", rows: clusterRows(input.cluster, width) },
+      { title: "Cluster", rows: clusterRows(input.cluster, width, palette) },
       ...(input.loadBalancing
-        ? [{ title: "Load balancing", rows: loadBalancingRows(input.loadBalancing, width) }]
+        ? [
+            {
+              title: "Load balancing",
+              rows: loadBalancingRows(input.loadBalancing, width, palette),
+            },
+          ]
         : []),
       {
         title: "Agent sessions",
@@ -181,7 +200,7 @@ export function buildTuiSettingsState(input: {
         title: group.title,
         rows: group.rows.flatMap(([label, value]) => wrappedRows(label, value || "—", width)),
       })),
-      ...KEYBINDING_GROUPS.map((group) => ({
+      ...(input.keyGroups ?? KEYBINDING_GROUPS).map((group) => ({
         title: group.title,
         rows: group.bindings.map((binding) => keyRow(binding.keys, binding.description, width)),
       })),

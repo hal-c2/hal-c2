@@ -31,16 +31,16 @@ export function detailCommands(input: {
     {
       id: "panel",
       title: input.panelOpen ? "Hide source-control panel" : "Show source-control panel",
-      hint: "^L",
+      keyOf: "rightPanel.toggle",
       keywords: "git",
       action: "rightPanel.toggle",
     },
     {
       id: "agents",
       title: input.agentsOpen ? "Hide agents panel" : "Show agents panel",
-      hint: "^X a",
+      keyOf: "agents.toggle",
       keywords: "workers subagents delegated tasks",
-      // Hiding closes the panel; ^X a's toggle would focus a panel that shows without the keys.
+      // Hiding closes the panel; the key's toggle would focus a panel that shows without the keys.
       // Showing opens it with the keys, also when the file browser or a page hides it.
       action: input.agentsOpen ? "agents.close" : "agents.show",
     },

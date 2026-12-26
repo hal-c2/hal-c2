@@ -34,10 +34,14 @@ Item {
             }
         }
     }
-    Text {
-        objectName: "gitHint"
+    Item {
         visible: list.git.selectedHint !== null
-        text: list.git.selectedHint ?? ""
-        color: list.git.actions[list.git.selectedIndex]?.disabled ? Theme.colors.warning : Theme.colors.dim
+        flexDirection: "column"
+        paddingLeft: 2
+        Text {
+            objectName: "gitHint"
+            text: list.git.selectedHint ?? ""
+            color: list.git.actions[list.git.selectedIndex]?.disabled ? Theme.colors.warning : Theme.colors.dim
+        }
     }
 }

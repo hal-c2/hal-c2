@@ -9,6 +9,8 @@ import {
   KEYBINDING_GROUPS,
   KEYMAP_LAYERS,
   KEYMAP_PARITY,
+  keyNameOf,
+  rebindLayers,
 } from "./keymap.ts";
 
 describe("keymap reference", () => {
@@ -85,6 +87,22 @@ describe("effectiveChord", () => {
   it("spells a chord for the hint row", () => {
     expect(chordHint("ctrl+t")).toBe("^T");
     expect(chordHint("f2")).toBe("F2");
+  });
+});
+
+describe("keyNameOf", () => {
+  it("names a rebound action's new key, after it named the old one", () => {
+    let layers = KEYMAP_LAYERS as Parameters<typeof rebindLayers>[0];
+    const keyName = keyNameOf(() => layers);
+    expect(keyName("palette.open")).toBe("^K");
+    layers = rebindLayers(layers, "palette.open", "ctrl+t");
+    expect(keyName("palette.open")).toBe("^T");
+  });
+
+  it("keeps the names of an action's modes apart", () => {
+    const keyName = keyNameOf(() => KEYMAP_LAYERS);
+    expect(keyName("palette.open")).toBe("^K");
+    expect(keyName("palette.open", "terminal")).toBeNull();
   });
 });
 
