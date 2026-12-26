@@ -529,7 +529,8 @@ defmodule HalC2.ProviderCli do
   defp check(path, id), do: recall(:check, path, id) || run_check(path, id)
 
   defp run_check(path, id) do
-    opts = [timeout: @probe_ms, input: "", output: :truncate, env: @probe_env] ++ at_home()
+    env = @probe_env ++ HalC2.Subprocess.Env.probe_vars()
+    opts = [timeout: @probe_ms, input: "", output: :truncate, env: env] ++ at_home()
 
     result =
       case HalC2.Command.run(path, ["--version"], opts) do

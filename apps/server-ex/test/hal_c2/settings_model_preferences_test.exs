@@ -110,4 +110,30 @@ defmodule HalC2.Settings.ModelPreferencesTest do
     assert {:error, _} = ModelPreferences.parse([hide("", true)])
     assert {:error, _} = ModelPreferences.parse(%{"type" => "favorite"})
   end
+
+  test "removing a custom model drops its favourite, and no other" do
+    fav = &%{"provider" => "claudeAgent", "model" => &1}
+
+    stored = %{
+      "providers" => %{"claudeAgent" => %{"customModels" => ["mine", %{"slug" => "too"}]}}
+    }
+
+    written = %{
+      "providers" => %{"claudeAgent" => %{"customModels" => ["mine"]}},
+      "favorites" => [fav.("mine"), fav.("too"), fav.("opus")]
+    }
+
+    assert ModelPreferences.forget_removed(written, stored)["favorites"] ==
+             [fav.("mine"), fav.("opus")]
+
+    # Moving the list into the instance's own config removes nothing.
+    moved = %{
+      "providerInstances" => %{
+        "claudeAgent" => %{"config" => %{"customModels" => ["mine", "too"]}}
+      },
+      "favorites" => [fav.("too")]
+    }
+
+    assert ModelPreferences.forget_removed(moved, stored) == moved
+  end
 end

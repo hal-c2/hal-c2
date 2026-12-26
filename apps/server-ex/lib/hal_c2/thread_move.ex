@@ -5,8 +5,9 @@ defmodule HalC2.ThreadMove do
   links and forks that name it still find it (`locate/1`).
 
   `move/3` runs on the thread's MC. It refuses a thread that is running, waiting for
-  an answer, already moving, or waiting for a task it delegated (`told/2`), asks the destination whether it can take it (`fit/1`:
-  the agent, the project, the space), and returns what does not come along for the
+  an answer, already moving, waiting for a task it delegated (`told/2`), or a subagent
+  whose caller is on this machine (`untracked/2`), asks the destination whether it can
+  take it (`fit/1`: the agent, the project, the space), and returns what does not come along for the
   user to confirm. The thread is then marked `moving` and read-only, sent as a
   `HalC2.ThreadArchive`, and the destination stages it before importing it
   (`accept/3`). The files it carries (the agent's session, the git bundles, the
@@ -67,7 +68,7 @@ defmodule HalC2.ThreadMove do
     with {:ok, id} <- thread_id(ref),
          thread = thread(id),
          :ok <- movable(state(id), thread),
-         :ok <- unawaited(state(id), thread, awaited?(thread)),
+         :ok <- untracked(thread, reports_to(thread)),
          :ok <- told_here(id, thread),
          {:ok, dest} <- destination(to, thread),
          :ok <- online(dest, thread),
@@ -105,6 +106,7 @@ defmodule HalC2.ThreadMove do
     with {:ok, id} <- thread_id(ref),
          thread = thread(id),
          :ok <- movable(state(id), thread, true),
+         :ok <- untracked(thread, reports_to(thread)),
          :ok <- told_here(id, thread),
          {:ok, dest} <- destination(to, thread),
          :ok <- online(dest, thread) do
@@ -294,36 +296,20 @@ defmodule HalC2.ThreadMove do
     end
   end
 
-  # A subagent whose task waits for its usage limit to reset (`LimitRecovery.will_resume?/1`)
-  # or for its continuation to be tried again (`ContinuationRetry.waiting?/1`) stays, as one
-  # still running does: its caller would hear of its end from nobody.
-  defp unawaited(state, thread, true) do
-    goes_on =
-      cond do
-        Orchestration.LimitRecovery.will_resume?(state) -> "once its usage limit resets"
-        Orchestration.ContinuationRetry.waiting?(state) -> "when HAL-C2 continues it again"
-        true -> nil
-      end
+  # A subagent's end is told in its caller's stream by the machine both are on, whether it
+  # still works, waits for its usage limit to reset, or is given a follow-up later
+  # (hal-c2#3160): on another machine its caller would hear of none of it. Nor does its
+  # caller keep it for good: once that thread moved, the subagent can follow it.
+  defp untracked(_thread, nil), do: :ok
 
-    if goes_on,
-      do:
-        error(
-          :thread_not_movable,
-          "#{thread["title"]} goes on with its task #{goes_on}. Stop it before moving it."
-        ),
-      else: :ok
+  defp untracked(thread, caller) do
+    error(
+      :thread_not_movable,
+      "#{thread["title"]} is a subagent of #{caller["title"]}, which hears its results only while both are on the same machine. Move #{caller["title"]} first, then #{thread["title"]} to the same machine."
+    )
   end
 
-  defp unawaited(_state, _thread, false), do: :ok
-
-  defp awaited?(%{
-         "id" => id,
-         "lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => caller}
-       })
-       when is_binary(caller),
-       do: Orchestration.Delegation.working_task?(caller, id)
-
-  defp awaited?(_thread), do: false
+  defp reports_to(thread), do: Orchestration.Delegation.reports_to(thread)
 
   # `told/2`, once the tasks nothing else ends have ended: those of a Stop that is still
   # cancelling them ("stop it and move it" is one step to the user), and those whose
@@ -483,15 +469,16 @@ defmodule HalC2.ThreadMove do
     # that finds the move finds its mover too (`mover?/1`).
     watch(id, move)
     hook(:marking, id)
-    # Read first: the thread's stream does not wait on its caller's.
-    awaited? = awaited?(thread(id))
+    # Read first: the thread's stream does not wait on its caller's. A caller has its task
+    # from before the subagent's thread is there, so none starts to wait for it meanwhile.
+    caller = reports_to(thread(id))
 
     marked =
       Streams.transact(id, :thread, fn state ->
         thread = StreamState.get(state, "thread")[id]
 
         with :ok <- movable(state, thread),
-             :ok <- unawaited(state, thread, awaited?),
+             :ok <- untracked(thread, caller),
              :ok <- told(state, thread) do
           moving = %{
             "id" => move,

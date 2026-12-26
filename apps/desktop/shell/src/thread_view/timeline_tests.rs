@@ -1582,6 +1582,132 @@ fn earlier_turns_load_above_the_window() {
     assert_eq!(&w.view.ids[2..], &held[..]);
 }
 
+// threads/search.feature: "A match in earlier, unloaded history is revealed in
+// the thread".
+#[test]
+fn revealing_an_entry_opens_what_hides_it_and_only_that() {
+    let mut w = World::new();
+    w.open();
+    let asked = format!("message:{}", w.start_run(Some(0), "running"));
+    let comment = w.add_item(
+        "assistant_message",
+        json!({"text": "Looking.", "messageId": "m-comment"}),
+    );
+    w.add_command(1, "completed");
+    let answer = w.add_item("assistant_message", json!({"text": "Done."}));
+    w.settle("completed", 30);
+    let fold = w.tl.row_id(w.last_of("fold")).unwrap().to_owned();
+
+    // What is on screen opens nothing.
+    assert_eq!(w.tl.reveal(&asked), Some(asked.clone()));
+    assert_eq!(w.tl.reveal(&answer), Some(answer.clone()));
+    w.drain();
+    assert_eq!(w.role(w.row(&fold), Role::Expanded), false);
+
+    assert_eq!(w.tl.reveal("m-comment"), Some(comment.clone()));
+    w.drain();
+    assert_eq!(w.role(w.row(&fold), Role::Expanded), true);
+    assert_eq!(w.role(w.row(&comment), Role::Text), "Looking.");
+    // A second match in the turn leaves it open.
+    assert_eq!(w.tl.reveal("m-comment"), Some(comment));
+    w.drain();
+    assert_eq!(w.role(w.row(&fold), Role::Expanded), true);
+
+    assert_eq!(w.tl.reveal("not loaded"), None);
+}
+
+#[test]
+fn a_turn_revealed_at_work_stays_open_once_it_settles() {
+    let mut w = World::new();
+    w.open();
+    let run = w.start_run(Some(0), "running");
+    let comment = w.add_item("assistant_message", json!({"text": "Looking."}));
+    w.add_command(1, "completed");
+    assert_eq!(w.tl.reveal(&comment), Some(comment.clone()));
+    w.add_item("assistant_message", json!({"text": "Done."}));
+    w.settle("completed", 30);
+    assert_eq!(w.role(w.last_of("fold"), Role::Expanded), true);
+    // Kept open for its plan or questions too: still open, not closed twice.
+    w.tl.keep_open(&run);
+    w.drain();
+    assert_eq!(w.role(w.last_of("fold"), Role::Expanded), true);
+    assert!(w.tl.index_of(&comment).is_some());
+}
+
+#[test]
+fn a_work_group_opened_before_its_run_is_stopped_stays_open() {
+    let mut w = World::new();
+    w.open();
+    let run = w.start_run(Some(0), "running");
+    let first = w.add_command(1, "completed");
+    w.add_command(2, "completed");
+    let group = w.tl.reveal(&first).expect("the group's row");
+    w.drain();
+    assert_eq!(w.role(w.row(&group), Role::Expanded), true);
+
+    // The user stops the run here, and it settles.
+    w.view.redrawn.clear();
+    w.tl.keep_open(&run);
+    w.drain();
+    assert_eq!(w.role(w.row(&group), Role::Expanded), true);
+    assert!(
+        !w.view.redrawn.iter().any(|(id, _)| *id == group),
+        "open as it was: {:?}",
+        w.view.redrawn
+    );
+    w.settle("interrupted", 30);
+    assert_eq!(w.role(w.row(&group), Role::Expanded), true);
+
+    // Closed by the user, it stays closed when the run is stopped again.
+    w.tl.toggle(&group);
+    w.drain();
+    assert_eq!(w.role(w.row(&group), Role::Expanded), false);
+    w.tl.keep_open(&run);
+    w.drain();
+    assert_eq!(w.role(w.row(&group), Role::Expanded), false);
+}
+
+#[test]
+fn a_plan_revealed_shows_all_of_it() {
+    let mut w = World::new();
+    w.open();
+    w.start_run(Some(0), "running");
+    let steps: Vec<String> = (1..60).map(|n| format!("- Step {n}")).collect();
+    let plan = w.add_item(
+        "proposed_plan",
+        json!({"markdown": format!("# Ship it\n\n{}", steps.join("\n"))}),
+    );
+    w.settle("completed", 30);
+    let row = w.tl.reveal(&plan).expect("the plan's row");
+    w.drain();
+    assert_eq!(w.role(w.row(&row), Role::Expanded), true);
+    assert_eq!(w.tl.reveal(&plan), Some(row.clone()));
+    w.drain();
+    assert_eq!(w.role(w.row(&row), Role::Expanded), true);
+}
+
+// threads/search.feature: "Finding text in the open thread starts at what the
+// user is reading".
+#[test]
+fn the_entry_read_is_the_first_at_or_below_a_row() {
+    let mut w = World::new();
+    w.open();
+    let asked = format!("message:{}", w.start_run(Some(0), "running"));
+    w.add_item(
+        "assistant_message",
+        json!({"text": "Looking.", "messageId": "m-comment"}),
+    );
+    w.add_command(1, "completed");
+    let answer = w.add_item("assistant_message", json!({"text": "Done."}));
+    w.settle("completed", 30);
+    let entry = |w: &World, row: usize| w.tl.entry_from(row).map(str::to_owned);
+    assert_eq!(entry(&w, w.row(&asked)), Some(asked.clone()));
+    // A closed fold stands for the first thing in it.
+    assert_eq!(entry(&w, w.last_of("fold")), Some("m-comment".into()));
+    assert_eq!(entry(&w, w.row(&answer)), Some(answer.clone()));
+    assert_eq!(entry(&w, w.tl.row_count()), None);
+}
+
 #[test]
 fn a_dropped_stream_stops_loading_earlier() {
     let mut w = World::new();

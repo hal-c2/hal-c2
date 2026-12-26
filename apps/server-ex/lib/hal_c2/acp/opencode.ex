@@ -24,6 +24,9 @@ defmodule HalC2.Acp.OpenCode do
   # went (`learn/2`, `refused?/1`).
   @asked {__MODULE__, :asked}
 
+  # How OpenCode 1 names a configuration it cannot start with (its `FormatError`).
+  @misconfigured ~r/Configuration is invalid|Config file at .+ is not valid JSON/
+
   @type server :: %{
           required(:url) => String.t(),
           required(:password) => String.t(),
@@ -76,17 +79,76 @@ defmodule HalC2.Acp.OpenCode do
   end
 
   @doc """
+  Whether a session update carries text OpenCode keeps from the user: text it generated
+  for its model (its `synthetic`), or text it ignores. Both versions mark it, in their
+  `content.ts`, with an audience of one: `["assistant"]` for the first and `["user"]` for
+  the second, which elsewhere in ACP would mean the opposite.
+  """
+  @spec hidden?(map) :: boolean
+  def hidden?(%{"content" => %{"annotations" => %{"audience" => [audience]}}}),
+    do: audience in ["assistant", "user"]
+
+  def hidden?(_update), do: false
+
+  @doc """
+  A turn's token usage (`TurnTokenUsage` in the contracts, less `hasSubagents`) from the
+  `usage` of the prompt's reply, by the OpenCode `major` that replied and how the turn
+  ended. OpenCode 2 adds up every step that ended, so a completed turn's is complete and
+  another's lacks the step it was in. OpenCode 1 reports its last message only, which is
+  part of a turn that used tools. Either reports none for a turn no step of which counted.
+  Both leave the cache out of the input and the reasoning out of the output.
+  """
+  @spec turn_usage(term, pos_integer | nil, String.t()) :: map
+  def turn_usage(%{"inputTokens" => input, "outputTokens" => output} = usage, major, status)
+      when is_integer(input) and input >= 0 and is_integer(output) and output >= 0 do
+    count = &if(is_integer(usage[&1]) and usage[&1] >= 0, do: usage[&1], else: 0)
+    {read, written} = {count.("cachedReadTokens"), count.("cachedWriteTokens")}
+
+    %{
+      "usageScope" => "main_agent",
+      "usageStatus" => if(major == 2 and status == "completed", do: "complete", else: "partial"),
+      "inputTokens" => input + read + written,
+      "cachedInputTokens" => read,
+      "cacheCreationTokens" => written,
+      "outputTokens" => output + count.("thoughtTokens"),
+      "reasoningTokens" => count.("thoughtTokens")
+    }
+  end
+
+  def turn_usage(_usage, _major, _status),
+    do: %{"usageScope" => "main_agent", "usageStatus" => "unavailable"}
+
+  @doc """
   Whether the program this process started died, with `reason`, of being asked for a
   server (`serve/2`), as far as can be told, so that it is to be started again without.
-  Its words do not matter: a wrapper may hide them. From then on its command is known to
-  have no server, until it says a version that does.
+  Its words need not say so, as a wrapper may hide them, but they may name something else
+  it died of: OpenCode 1's configuration, which no start without a server mends. From then
+  on its command is known to have no server, until it says a version that does.
   """
   @spec refused?(term) :: boolean
   def refused?(reason) do
     command = Process.delete(@asked)
-    refused? = command != nil and HalC2.ProviderCli.died(reason) != nil
+    said = HalC2.ProviderCli.died(reason)
+    refused? = command != nil and said != nil and not (said =~ @misconfigured)
     if refused?, do: keep(command, false)
     refused?
+  end
+
+  @doc """
+  Whether the program this process started died, with `reason`, of finding its database
+  locked by another OpenCode. It has opened no session then, so it is safe to start again,
+  and it says nothing of the program or its server.
+
+  Only OpenCode 1 says so: it opens the database itself before it answers `initialize`, and
+  prints SQLite's error as it exits. OpenCode 2's is opened by the server its `acp` starts,
+  whose error output it drops: that `acp` fails with "Standalone server exited before
+  reporting readiness" whatever the cause, which is not tried again.
+  """
+  @spec locked?(term) :: boolean
+  def locked?(reason) do
+    locked? = (HalC2.ProviderCli.died(reason) || "") =~ ~r/SQLITE_BUSY|database is locked/i
+    if locked?, do: Process.delete(@asked)
+    locked?
   end
 
   # Written only when it changes: a persistent term's change is paid by every process.
@@ -106,6 +168,38 @@ defmodule HalC2.Acp.OpenCode do
     {command ++ ["--port", "#{port}", "--hostname", "127.0.0.1"],
      [{"OPENCODE_SERVER_USERNAME", "opencode"}, {"OPENCODE_SERVER_PASSWORD", password} | env],
      %{url: "http://127.0.0.1:#{port}", password: password}}
+  end
+
+  @doc """
+  What a turn needs before instance `turn.ids.driver` is started for it, when that is an
+  OpenCode: something to say (`says?/1`), and a model it could have. OpenCode names each
+  model by its provider; none, or the default, leaves the choice to it.
+  """
+  @spec check_turn(map) :: :ok | {:error, String.t()}
+  def check_turn(turn) do
+    model = Map.get(turn, :model)
+
+    cond do
+      HalC2.Acp.driver(turn.ids.driver) != "opencode" ->
+        :ok
+
+      not says?(turn) ->
+        {:error, "OpenCode turns require text or at least one valid attachment"}
+
+      model in [nil, "", "default"] or model =~ ~r{^[^/]+/.} ->
+        :ok
+
+      true ->
+        {:error, "OpenCode model '#{model}' must use provider/model format"}
+    end
+  end
+
+  @doc "Whether `message` gives OpenCode anything: text, or a file the MC still has."
+  @spec says?(map) :: boolean
+  def says?(message) do
+    said = if HalC2.ComposerContext.wordless?(message.text), do: "", else: message.text
+    text = HalC2.Attachments.prompt_text(said, Map.get(message, :attachments, []))
+    String.trim(text) != ""
   end
 
   @doc "The session's messages (`limit`: the newest that many), oldest first."

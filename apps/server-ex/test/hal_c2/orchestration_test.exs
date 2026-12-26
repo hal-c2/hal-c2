@@ -55,7 +55,10 @@ defmodule HalC2.OrchestrationTest do
         "threadId" => thread_id,
         "projectId" => "project-1",
         "title" => "Try codex",
-        "modelSelection" => %{"instanceId" => instance, "model" => "gpt-5.4"},
+        "modelSelection" => %{
+          "instanceId" => instance,
+          "model" => if(instance == "opencode", do: "fake/one", else: "gpt-5.4")
+        },
         "runtimeMode" => mode,
         "interactionMode" => interaction,
         "workspaceStrategy" => %{"type" => "root"},
@@ -906,7 +909,10 @@ defmodule HalC2.OrchestrationTest do
     _ = await_statuses(thread_id, ["completed", "completed", "completed"])
 
     [_hello, _work, [%{"text" => compact} | _]] =
-      inputs |> File.read!() |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!/1)
+      (inputs <> ".whole")
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&Jason.decode!/1)
 
     assert compact =~ "work was here"
     assert String.ends_with?(compact, "/compact")
@@ -944,7 +950,11 @@ defmodule HalC2.OrchestrationTest do
     _ = await_statuses(thread_id, ["completed", "failed", "completed"])
 
     [%{"text" => last} | _] =
-      inputs |> File.read!() |> String.split("\n", trim: true) |> List.last() |> Jason.decode!()
+      (inputs <> ".whole")
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> List.last()
+      |> Jason.decode!()
 
     assert last =~ "hello"
     assert String.ends_with?(last, "say done")
@@ -983,7 +993,11 @@ defmodule HalC2.OrchestrationTest do
     _ = await_statuses(thread_id, ["completed", "completed", "completed"])
 
     [%{"text" => last} | _] =
-      inputs |> File.read!() |> String.split("\n", trim: true) |> List.last() |> Jason.decode!()
+      (inputs <> ".whole")
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> List.last()
+      |> Jason.decode!()
 
     assert last =~ "hello"
     assert String.ends_with?(last, "say done")
@@ -7066,7 +7080,9 @@ defmodule HalC2.OrchestrationTest do
       Application.put_env(:hal_c2, :claude_command, claude)
 
       fn agent ->
-        for line <- agent |> log.() |> File.read!() |> String.split("\n", trim: true) do
+        log = if agent == "codex", do: log.(agent) <> ".whole", else: log.(agent)
+
+        for line <- log |> File.read!() |> String.split("\n", trim: true) do
           case Jason.decode!(line) do
             [%{"text" => text} | _] -> text
             text -> text

@@ -116,6 +116,7 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["h
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 minisign-verify = "=0.3.0"
 blake2 = "=0.10.6"
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 
 # The activity's host (src/android.rs): GameActivity's glue and the
 # shell's Android loop, which it calls itself until `ljos::run_android`

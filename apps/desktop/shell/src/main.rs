@@ -661,6 +661,7 @@ fn pair(link: &str) -> Result<Session, String> {
         pairing::Outcome::Unreachable => {
             return Err(format!("no MC answered at {}", result.origin));
         }
+        pairing::Outcome::Untrusted => return Err(pairing::untrusted(&result.origin)),
         pairing::Outcome::NotMc => return Err(format!("{} is not an MC", result.origin)),
         pairing::Outcome::Incompatible => {
             return Err(format!(

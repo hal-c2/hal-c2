@@ -90,7 +90,7 @@ defmodule HalC2.Orchestration do
 
   def handle("orchestration.launchThread", input) do
     case reserved_message_id(input["initialMessage"]) do
-      nil -> launch_thread(strip_internal_command_fields(input))
+      nil -> launch_thread(strip_internal_command_fields(input), check_checkout: true)
       id -> {:error, "Message id '#{id}' uses a namespace only the MC writes."}
     end
   end
@@ -1286,7 +1286,8 @@ defmodule HalC2.Orchestration do
       if request && HalC2.Orchestration.TurnWriter.message_request?(request) do
         answer_with_message(thread_id, request, command)
       else
-        with :ok <- answer_within_limits(command),
+        with :ok <- answer_given(request, command),
+             :ok <- answer_within_limits(command),
              {:ok, response} <- response(thread_id, command) do
           case respond(thread_id, command["requestId"], response) do
             # An answer nobody took (a retry of one already taken) gives its copies back.
@@ -1637,6 +1638,29 @@ defmodule HalC2.Orchestration do
   end
 
   defp answers_shape?(_answers), do: false
+
+  # OpenCode is told nothing the client left out: a question needs answers (closing one is
+  # `thread.user-input.dismiss`) and an approval a decision, as in T3 Code's OpenCode
+  # adapter. Any other provider's approval without a decision is declined (`response/2`).
+  defp answer_given(
+         %{"id" => "runtime-request:opencode:" <> _ = id, "status" => "pending"} = request,
+         command
+       ) do
+    cond do
+      request["kind"] == "user_input" ->
+        if is_map(command["answers"]),
+          do: :ok,
+          else: {:error, "OpenCode question request #{id} requires answers"}
+
+      command["decision"] == nil and command["feedback"] == nil ->
+        {:error, "OpenCode approval request #{id} requires a decision"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp answer_given(_request, _command), do: :ok
 
   # Options chosen in Codex's own shape are the same answer as their list, which is
   # what every runtime, the transcript and the recorded answer are given.
@@ -2413,34 +2437,53 @@ defmodule HalC2.Orchestration do
   defp respond_now(thread_id, request_id, response) do
     # A Pi thread answers for itself: its refusal names the request, where the
     # generic answer would only say there is none.
-    if pi_thread?(thread_id) do
-      case session_call(
-             fn -> HalC2.Pi.ThreadRuntime.respond(thread_id, request_id, response) end,
-             :gone
-           ) do
-        :ok -> :ok
-        {:error, message} -> {:error, message}
-        _gone -> {:error, "No pending Pi extension request #{request_id}"}
-      end
-    else
-      Enum.find_value(
-        runtimes(:respond, 3),
-        {:error, "no pending request"},
-        fn runtime ->
-          if session_call(fn -> runtime.respond(thread_id, request_id, response) end, :gone) ==
-               :ok,
-             do: :ok
+    case thread_driver(thread_id) do
+      "pi" ->
+        case session_call(
+               fn -> HalC2.Pi.ThreadRuntime.respond(thread_id, request_id, response) end,
+               :gone
+             ) do
+          :ok -> :ok
+          {:error, message} -> {:error, message}
+          _gone -> {:error, "No pending Pi extension request #{request_id}"}
         end
-      )
+
+      "opencode" ->
+        ask_runtimes(
+          thread_id,
+          request_id,
+          response,
+          "No pending OpenCode request #{request_id}"
+        )
+
+      _ ->
+        ask_runtimes(thread_id, request_id, response, "no pending request")
     end
   end
 
-  defp pi_thread?(thread_id) do
+  # The one runtime that waits on the request takes the answer, or says why it cannot;
+  # `none` when no runtime waits on it.
+  defp ask_runtimes(thread_id, request_id, response, none) do
+    Enum.reduce_while(runtimes(:respond, 3), {:error, none}, fn runtime, refused ->
+      case session_call(fn -> runtime.respond(thread_id, request_id, response) end, :gone) do
+        :ok ->
+          {:halt, :ok}
+
+        {:error, message} when is_binary(message) ->
+          if message =~ ~r/^no pending /i, do: {:cont, refused}, else: {:halt, {:error, message}}
+
+        _ ->
+          {:cont, refused}
+      end
+    end)
+  end
+
+  defp thread_driver(thread_id) do
     thread =
       HalC2.Streams.read(thread_id, &StreamState.get(&1, "thread")[thread_id]) || %{}
 
     instance = thread["providerInstanceId"] || get_in(thread, ["modelSelection", "instanceId"])
-    is_binary(instance) and HalC2.Acp.driver(instance) == "pi"
+    if is_binary(instance), do: HalC2.Acp.driver(instance)
   end
 
   # The checkout is ready and its baseline taken before the runtime starts the turn.
@@ -3034,9 +3077,11 @@ defmodule HalC2.Orchestration do
   """
   @spec restore_worktree(String.t()) :: :ok | {:error, map}
   def restore_worktree(thread_id) do
-    case HalC2.Shell.row(node(), thread_id) do
-      {"thread", %{"worktreePath" => path}} when is_binary(path) ->
-        HalC2.WorkspaceLease.with_lease(path, fn -> recreate_worktree(thread_id, path) end)
+    # The thread's own stream, not its sidebar row: the row is published afterwards, and
+    # a launch's first run starts before it is there.
+    case StreamState.get(HalC2.Streams.state(thread_id), "thread")[thread_id] do
+      %{"worktreePath" => path} = thread when is_binary(path) ->
+        HalC2.WorkspaceLease.with_lease(path, fn -> recreate(thread_id, thread, path) end)
 
       _ ->
         :ok
@@ -3051,11 +3096,18 @@ defmodule HalC2.Orchestration do
   """
   @spec recreate_worktree(String.t(), String.t()) :: :ok | {:error, map}
   def recreate_worktree(thread_id, folder) do
-    with {"thread", %{"worktreePath" => path, "branch" => branch} = row}
-         when is_binary(path) and is_binary(branch) <- HalC2.Shell.row(node(), thread_id),
+    case HalC2.Shell.row(node(), thread_id) do
+      {"thread", thread} -> recreate(thread_id, thread, folder)
+      _ -> :ok
+    end
+  end
+
+  defp recreate(thread_id, thread, folder) do
+    with %{"worktreePath" => path, "branch" => branch}
+         when is_binary(path) and is_binary(branch) <- thread,
          true <- HalC2.Workspace.within?(Path.expand(path), Path.expand(folder)),
          false <- File.exists?(path),
-         root when is_binary(root) <- project_root(row["projectId"]) do
+         root when is_binary(root) <- project_root(thread["projectId"]) do
       require Logger
       Logger.warning("recreating the missing worktree of #{thread_id} at #{path}")
 
@@ -3308,7 +3360,9 @@ defmodule HalC2.Orchestration do
   delegated task does so its caller is not held by a slow or stuck provider start.
   `base_checked: true` says the caller has asked `HalC2.WorktreeSetup.check_remote_base/2`,
   which is otherwise asked here; `context_checked: true` the same of its first message's
-  context and `HalC2.ComposerContext.check/1`.
+  context and `HalC2.ComposerContext.check/1`. `check_checkout: true` refuses an
+  `existing_worktree` that `HalC2.Orchestration.Delegation.check_checkout/3` does, for a
+  path a client or an agent named; a plugin's own launch is not held to it.
   """
   @spec launch_thread(map, keyword) :: {:ok, map} | {:error, String.t()}
   def launch_thread(input, opts \\ []) do
@@ -3327,6 +3381,7 @@ defmodule HalC2.Orchestration do
              :ok <-
                if(opts[:context_checked], do: :ok, else: new_context(input["initialMessage"])),
              :ok <- if(opts[:base_checked], do: :ok, else: check_remote_base(input)),
+             :ok <- if(opts[:check_checkout], do: check_checkout(input), else: :ok),
              do: do_launch_thread(input, opts)
     end
   end
@@ -3352,6 +3407,33 @@ defmodule HalC2.Orchestration do
   end
 
   defp check_remote_base(_input), do: :ok
+
+  # A thread is launched into a checkout of its project's repository, or where a thread
+  # of the project already works. A launch that asks
+  # nothing new of its thread, a retry or a reuse of the path it holds, is not held to it.
+  defp check_checkout(
+         %{"workspaceStrategy" => %{"type" => "existing_worktree"} = strategy} = input
+       ) do
+    id = input["threadId"]
+    path = strategy["worktreePath"]
+
+    thread =
+      if id not in [nil, ""], do: StreamState.get(HalC2.Streams.state(id), "thread")[id]
+
+    asked? =
+      thread == nil or
+        (input["reuseExistingThread"] == true and thread["worktreePath"] != path)
+
+    case HalC2.Shell.row(node(), input["projectId"]) do
+      {"project", %{"workspaceRoot" => root}} when asked? ->
+        HalC2.Orchestration.Delegation.check_checkout(path, input["projectId"], root)
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp check_checkout(_input), do: :ok
 
   defp pending_upload?(%{"attachments" => attachments}) when is_list(attachments),
     do: Enum.any?(attachments, &match?(%{"id" => "pending-" <> _}, &1))
@@ -8950,6 +9032,7 @@ defmodule HalC2.Orchestration do
               )
               |> Map.merge(if(quiet?, do: %{"lastRunOrdinal" => 0}, else: %{}))
               |> Map.merge(Map.take(continued, ["nativeThreadRef", "pluginShape"]))
+              |> Map.merge(if(handoff.new_conversation, do: replaced, else: %{}))
               |> marked.()
             )
           ]

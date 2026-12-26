@@ -684,6 +684,18 @@ threads/search.feature:Searching spans every connected environment
 threads/search.feature:An offline environment is left out of the search
 threads/search.feature:Moving through search results with the keyboard
 threads/search.feature:Leaving a search
+threads/search.feature:Finding text in the open thread*
+threads/search.feature:Going back from the first match*
+threads/search.feature:Several quick presses of next*
+threads/search.feature:Find in thread is offered*
+threads/search.feature:Find in thread explains*
+threads/search.feature:A match in earlier*
+threads/search.feature:Matches follow the text*
+threads/search.feature:New matches before*
+threads/search.feature:Closing the find bar*
+threads/search.feature:Switching to a thread while finding*
+threads/search.feature:Find starts afresh*
+mc/orchestration/search.feature:Scanning messages*
 threads/menu-and-selection.feature:Selecting several threads*
 threads/menu-and-selection.feature:Clearing a selection
 threads/menu-and-selection.feature:Changing the project filter clears the selection

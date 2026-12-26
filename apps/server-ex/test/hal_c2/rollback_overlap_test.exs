@@ -250,6 +250,97 @@ defmodule HalC2.RollbackOverlapTest do
     end
   end
 
+  # A folder walk ends by itself only once it has seen every file, however many: past a git's
+  # limit the restore is refused, before anything is written.
+  test "a look for repositories that takes too long refuses the restore",
+       %{context: context, worktree: worktree} do
+    File.write!(Path.join(worktree, "0way"), "a file\n")
+    context = rewindable(context, "t1", worktree)
+    File.rm!(Path.join(worktree, "0way"))
+    File.mkdir_p!(Path.join(worktree, "0way/many"))
+    File.write!(Path.join(worktree, "0way/many/file.txt"), "the user's\n")
+    no_time_to_look()
+
+    assert {:error, message} = rewind(context, "t1")
+    assert message =~ "looking for git repositories in 0way took longer than 0 ms"
+    assert message =~ "Move 0way out of the workspace and try again"
+    assert File.read!(Path.join(worktree, "0way/many/file.txt")) == "the user's\n"
+    assert File.exists?(Path.join(worktree, "run-2.txt"))
+  end
+
+  # Git takes the link away and nothing behind it, a repository there neither.
+  test "a folder a link leads to is not looked through",
+       %{context: context, worktree: worktree} do
+    File.mkdir_p!(Path.join(worktree, "src"))
+    File.write!(Path.join(worktree, "src/way"), "a file\n")
+    context = rewindable(context, "t1", worktree)
+    File.rm_rf!(Path.join(worktree, "src"))
+    elsewhere = Path.join(context.mc.home, "elsewhere")
+    File.mkdir_p!(Path.join(elsewhere, "way"))
+    World.git!(Path.join(elsewhere, "way"), ~w(init -q))
+    File.ln_s!(elsewhere, Path.join(worktree, "src"))
+
+    assert {:ok, _} = rewind(context, "t1")
+    assert File.read!(Path.join(worktree, "src/way")) == "a file\n"
+    assert File.exists?(Path.join(elsewhere, "way/.git/HEAD"))
+  end
+
+  # The checkpoint has a bare repository as plain files, a fixture. The restore writes it, and
+  # the undo took it for a repository to protect: the user's files stayed away.
+  test "a rewind the provider fails puts back a file where the checkpoint has a bare repository",
+       %{context: context, worktree: worktree, root: root} do
+    {context, _bare} = failing_over_fixture(context, worktree, root)
+
+    assert {:error, message} = rewind(context, "t1")
+    assert message =~ "legacy history"
+    refute message =~ "Your files may not all be back"
+    assert File.read!(Path.join(worktree, "fixtures")) == "the user's\n"
+    assert File.exists?(Path.join(worktree, "run-2.txt"))
+  end
+
+  # Told of git's own command alone, the user deleted with it the repository the undo had
+  # just kept.
+  test "a rewind that keeps a repository in its files' way says how to get them back",
+       %{context: context, worktree: worktree, root: root} do
+    {context, bare} = failing_over_fixture(context, worktree, root)
+    since = Path.join(bare, "objects/since")
+    # A commit made in the repository as soon as the rewind has written it.
+    fake_git(context, """
+    [ ! -d #{sh(Path.join(bare, "objects"))} ] || echo made > #{sh(since)}
+    """)
+
+    assert {:error, message} = rewind(context, "t1")
+    assert message =~ "Your files may not all be back as they were."
+    assert message =~ "restoring would delete the git repository in fixtures/bare.git, "
+    assert message =~ "Move fixtures/bare.git out of the workspace first."
+    refute message =~ "try again"
+    [command, ref] = Regex.run(~r/`git restore --source=(\S+) -- \.` in /, message)
+    [_, after_command] = String.split(message, command)
+    assert after_command =~ "deletes a git repository standing where one of those files was"
+    assert after_command =~ "Files the rewind added stay."
+    assert File.read!(since) == "made\n"
+    assert File.exists?(Path.join(bare, "HEAD"))
+    assert git(worktree, ["show", "#{ref}:fixtures"]) == "the user's\n"
+  end
+
+  # Which files the checkpoint has is what a restore asks to keep the repositories inside the
+  # checkout (`HalC2.Checkpoint.restorable/2`): with no answer, nothing is restored.
+  test "is not restored when git cannot list the checkpoint's files",
+       %{context: context, worktree: worktree} do
+    context = rewindable(context, "t1", worktree)
+
+    fake_git(context, """
+    case "$*" in *"ls-tree -r -z "*)
+      echo "fatal: unable to read tree" >&2
+      exit 128;;
+    esac
+    """)
+
+    assert {:error, message} = rewind(context, "t1")
+    assert message =~ "unable to read tree"
+    assert File.exists?(Path.join(worktree, "run-2.txt"))
+  end
+
   # Cleaning up what came after the checkpoint removes a repository's folder that is not
   # named `.git`, and then every linked worktree of it.
   test "a worktree of a bare repository inside the checkout is not cleaned away",
@@ -436,6 +527,12 @@ defmodule HalC2.RollbackOverlapTest do
     pid
   end
 
+  # Past its time a look for repositories refuses the first folder it is to go through.
+  defp no_time_to_look do
+    Application.put_env(:hal_c2, :checkpoint_look_timeout_ms, 0)
+    on_exit(fn -> Application.delete_env(:hal_c2, :checkpoint_look_timeout_ms) end)
+  end
+
   # Every git of the MC runs `script` first.
   defp fake_git(context, script) do
     path = Path.join(context.mc.home, "fake-git")
@@ -473,6 +570,24 @@ defmodule HalC2.RollbackOverlapTest do
     end
 
     context
+  end
+
+  # A thread whose checkpoint has a bare repository as plain files where the user now has a
+  # file, and whose provider refuses to rewind.
+  defp failing_over_fixture(context, worktree, root) do
+    # Codex refuses to rewind a thread of its older versions.
+    before = Application.fetch_env!(:hal_c2, :codex_command)
+    refusing = ~w(env FAKE_CODEX_LEGACY=1 FAKE_CODEX_NO_ROLLBACK=1) ++ before
+    Application.put_env(:hal_c2, :codex_command, refusing)
+    on_exit(fn -> Application.put_env(:hal_c2, :codex_command, before) end)
+    bare = Path.join(worktree, "fixtures/bare.git")
+    git(root, ["clone", "-q", "--bare", root, bare])
+    # A ref in a file of its own, so that the checkpoint has the folder `refs`.
+    git(bare, ~w(--git-dir=. update-ref refs/heads/own HEAD))
+    context = rewindable(context, "t1", worktree)
+    File.rm_rf!(Path.join(worktree, "fixtures"))
+    File.write!(Path.join(worktree, "fixtures"), "the user's\n")
+    {context, bare}
   end
 
   # The fake keeps a turn whose message says "wait" running until it is stopped.

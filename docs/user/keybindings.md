@@ -98,9 +98,10 @@ Join modifiers and a key with `+`, such as `mod+shift+d` or `ctrl+l`.
 
 Available context keys are `terminalFocus`, `terminalOpen`, `previewFocus`,
 `previewOpen`, `modelPickerOpen`, `composerFocus`, `composerDraft`,
-`turnRunning`, `editableFocus`, and `isDesktop`.
+`turnRunning`, `editableFocus`, `filesFocus`, and `isDesktop`.
 `editableFocus` is true while a text field, the composer, or another editor has
-the keyboard. `isDesktop` is true in the desktop app. Unknown keys evaluate to `false`.
+the keyboard. `filesFocus` is true while the diff or the files beside a thread have it.
+`isDesktop` is true in the desktop app. Unknown keys evaluate to `false`.
 
 `mod+1` through `mod+9` jump to the first nine threads, and to models while the
 model picker is open.

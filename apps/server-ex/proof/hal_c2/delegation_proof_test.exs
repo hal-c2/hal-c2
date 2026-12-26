@@ -84,6 +84,8 @@ defmodule HalC2.DelegationProofTest do
         "a message sent to a child whose task ended records a second task on it; the model's task is one and ends once, and prop/hal_c2/delegation_follow_up_prop_test.exs runs the follow-up in sequence",
       "HalC2.Orchestration.Delegation.task_status/3" =>
         "reads a task; the agent's read of an ended one resolves its delivery, as resolve_delivery/1 does; no part of how the task ends",
+      "HalC2.Orchestration.Delegation.check_checkout/3" =>
+        "reads whether a folder is a checkout of the project or one a thread of it works in, before a task or a thread is made there; changes nothing",
       "HalC2.Orchestration.Delegation.task_id/2" =>
         "reads which of the caller's tasks a name the agent gave means; changes nothing",
       "HalC2.Orchestration.Delegation.running_next/0" =>
@@ -122,6 +124,8 @@ defmodule HalC2.DelegationProofTest do
         "reads whether a thread has a task that has not ended or a result it was not given, for its sidebar row; changes nothing",
       "HalC2.Orchestration.Delegation.owed_tasks/1" =>
         "reads those tasks and results, for a move of the thread to refuse (thread_move.maude); changes nothing",
+      "HalC2.Orchestration.Delegation.reports_to/1" =>
+        "reads which thread here a subagent reports to, for a move of the subagent to refuse (thread_move.maude); changes nothing",
       "HalC2.Orchestration.Delegation.end_lost/2" =>
         "ends a task whose child left this MC or was deleted, or that is marked to stop, before the thread moves (`end_lost/1`) or once it arrived; the model has one MC and its children stay",
       "HalC2.Orchestration.Delegation.stale_notices/1" =>

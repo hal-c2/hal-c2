@@ -70,6 +70,7 @@ pub mod terminals;
 pub mod text_generation;
 pub mod theme;
 pub mod thread_error;
+pub mod thread_find;
 pub mod thread_lineage;
 pub mod thread_menu;
 pub mod thread_notice;
@@ -314,6 +315,7 @@ pub fn registrations() -> Vec<Registration> {
             &["threadError"],
             Scope::Window,
         ),
+        Registration::new::<thread_find::ThreadFind>("threadFind", &["threadFind"], Scope::Window),
         Registration::new::<thread_lineage::ThreadLineage>(
             "threadLineage",
             &["lineage"],

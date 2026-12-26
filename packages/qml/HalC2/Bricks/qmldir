@@ -109,6 +109,8 @@ ThreadNotice 1.0 ThreadNotice.qml
 NoticeStackPeek 1.0 NoticeStackPeek.qml
 ProviderUpdateNotice 1.0 ProviderUpdateNotice.qml
 ThreadLineage 1.0 ThreadLineage.qml
+FindBar 1.0 FindBar.qml
+FindMarks 1.0 FindMarks.qml
 CentreHost 1.0 CentreHost.qml
 RouteView 1.0 RouteView.qml
 ThreadView 1.0 ThreadView.qml

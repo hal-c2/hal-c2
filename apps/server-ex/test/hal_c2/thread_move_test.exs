@@ -467,9 +467,72 @@ defmodule HalC2.ThreadMoveTest do
     assert_heard(context, id, "look", moved)
   end
 
-  # hal-c2#3188: its caller waits for it to go on at the reset, and would hear of its end
-  # from no machine once it moved.
-  test "a subagent whose task waits for its usage limit to reset stays until it is stopped", %{
+  # hal-c2#3160: a follow-up its caller sent it on another machine was no task of the
+  # caller's, which was never woken with its result.
+  test "a finished subagent stays with its caller, which hears a follow-up to it", %{
+    context: context
+  } do
+    {context, caller} = plan(context, ["desktop"])
+    child = delegate(context, caller, "look", "Look")
+    end_task(child)
+    World.await_stream(caller, &idle?/1)
+
+    message =
+      "Look is a subagent of Plan, which hears its results only while both are on the same machine. Move Plan first, then Look to the same machine."
+
+    for refused <- [
+          HalC2.ThreadMove.move(child, "desktop", confirmed: true),
+          HalC2.ThreadMove.after_turn(child, "desktop")
+        ],
+        do: assert({:error, %{"code" => "thread_not_movable", "message" => ^message}} = refused)
+
+    assert holders(context, child) == ["laptop"]
+
+    assert {{:ok, _}, more} =
+             HalC2.Orchestration.Delegation.follow_up(nil, child, "more", "More.", fn ->
+               {:ok, :sent}
+             end)
+
+    run = %{"id" => "more", "threadId" => child, "ordinal" => 2, "userMessageId" => "more"}
+    ended = %{"status" => "completed", "completedAt" => Entities.now()}
+
+    {:ok, _} =
+      HalC2.Streams.commit(child, :thread, [{"run", "more", %{"s" => Map.merge(run, ended)}}])
+
+    HalC2.Orchestration.Delegation.finished(child, "more", "completed")
+    assert heard?(HalC2.Streams.state(caller), more)
+  end
+
+  test "a subagent follows the caller that moved, and reports to it there", %{context: context} do
+    {context, caller} = plan(context, ["desktop"])
+    child = delegate(context, caller, "look", "Look")
+    end_task(child)
+    World.await_stream(caller, &idle?/1)
+
+    for id <- [caller, child] do
+      assert {:ok, %{"status" => "moved"}} =
+               HalC2.ThreadMove.move(id, "desktop", confirmed: true)
+    end
+
+    thread = Machines.on(context, "desktop", HalC2.ThreadArchive, :local_thread, [child])
+
+    assert %{"id" => ^caller} =
+             Machines.on(context, "desktop", HalC2.Orchestration.Delegation, :reports_to, [thread])
+  end
+
+  test "a subagent whose caller was deleted moves", %{context: context} do
+    {context, caller} = plan(context, ["desktop"])
+    child = delegate(context, caller, "look", "Look")
+    end_task(child)
+    gone = %{"deletedAt" => Entities.now()}
+    {:ok, _} = HalC2.Streams.commit(caller, :thread, [{"thread", caller, %{"s" => gone}}])
+
+    assert {:ok, %{"status" => "moved"}} =
+             HalC2.ThreadMove.move(child, "desktop", confirmed: true)
+  end
+
+  # hal-c2#3188: its caller waits for it to go on at the reset.
+  test "a subagent whose task waits for its usage limit to reset stays, as does its caller", %{
     context: context
   } do
     Mc.ensure(HalC2.ThreadMove)
@@ -482,105 +545,9 @@ defmodule HalC2.ThreadMoveTest do
     limited_child(caller, id)
 
     assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(id, "desktop")
-    assert message =~ "Look goes on with its task once its usage limit resets."
+    assert message =~ "Look is a subagent of Plan"
     assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(caller, "desktop")
     assert message =~ "Plan waits for the task"
-
-    {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => id})
-    assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(id, "desktop")
-    assert message =~ "no machine desktop"
-  end
-
-  # As one that waits for a reset does: HAL-C2 tries its refused continuation again.
-  test "a subagent whose continuation is tried again stays until it is stopped", %{
-    context: context
-  } do
-    Mc.ensure(HalC2.ThreadMove)
-    root = Path.join(context.mc.home, "shop")
-    Machines.shop_checkout(root)
-    context = World.create_project(context, "shop", %{"workspaceRoot" => root})
-    context = World.create_thread(context, "Plan", "shop")
-    context = World.create_thread(context, "Look", "shop")
-    [caller, id] = Enum.map(["Plan", "Look"], &World.thread_id(context, &1))
-    limited_child(caller, id, nil)
-    # Its latest run is the continuation, and no limit stopped that one.
-    wait = %{"runId" => "again", "dueAt" => "2099-01-01T07:00:00.000Z", "hint" => "Later."}
-    again = %{"id" => "again", "ordinal" => 2, "status" => "failed", "rootNodeId" => "again"}
-
-    {:ok, _} =
-      HalC2.Streams.commit(id, :thread, [
-        {"run", "again", %{"s" => again}},
-        {"thread", id, %{"s" => %{"continuationRetry" => wait}}}
-      ])
-
-    assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(id, "desktop")
-    assert message =~ "Look goes on with its task when HAL-C2 continues it again."
-    assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(caller, "desktop")
-    assert message =~ "Plan waits for the task"
-
-    {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => id})
-    assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(id, "desktop")
-    assert message =~ "no machine desktop"
-  end
-
-  # Review of #3842: until the next sweep arms it, a child that just stopped reads as one
-  # nothing resumes.
-  test "a subagent stays from the moment its limit ends its run, when the settings resume it",
-       %{context: context} do
-    Mc.ensure(HalC2.ThreadMove)
-    Mc.ensure(HalC2.Settings)
-    root = Path.join(context.mc.home, "shop")
-    Machines.shop_checkout(root)
-    context = World.create_project(context, "shop", %{"workspaceRoot" => root})
-    context = World.create_thread(context, "Plan", "shop")
-    context = World.create_thread(context, "Look", "shop")
-    [caller, id] = Enum.map(["Plan", "Look"], &World.thread_id(context, &1))
-    limited_child(caller, id, nil)
-
-    for {resume, snooze, answer} <- [
-          {false, true, "no machine desktop"},
-          {true, false, "Look goes on with its task once its usage limit resets."}
-        ] do
-      resume_limited(resume, snooze)
-      assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(id, "desktop")
-      assert message =~ answer
-    end
-
-    # A resume the user gave up stays given up, and a task that ended waits for nothing.
-    {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => id})
-    assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(id, "desktop")
-    assert message =~ "no machine desktop"
-  end
-
-  test "a subagent the settings come to resume as it is taken away stays", %{context: context} do
-    {context, id} = plan(context, ["desktop"])
-    Mc.ensure(HalC2.Settings)
-    context = World.create_thread(context, "Boss", "shop")
-    caller = World.thread_id(context, "Boss")
-    limited_child(caller, id, nil)
-    # Past the first check, which let the thread go, and before it is marked.
-    Env.put_app(:streams_hook, {__MODULE__, :resume_when_marking, [self(), caller]})
-
-    assert {:error, %{"message" => message}} =
-             HalC2.ThreadMove.move(id, "desktop", confirmed: true)
-
-    assert message =~ "Plan goes on with its task once its usage limit resets."
-    refute StreamState.get(HalC2.Streams.state(id), "thread")[id]["moving"]
-  end
-
-  # A `:streams_hook`: turns the setting on as the mover reads the caller a second time.
-  def resume_when_marking(test, caller, :ensured, caller) when test == self() do
-    reads = Process.get(:caller_reads, 0) + 1
-    Process.put(:caller_reads, reads)
-    if reads == 2, do: resume_limited(true, false)
-  end
-
-  def resume_when_marking(_test, _caller, _stage, _id), do: :ok
-
-  defp resume_limited(resume, snooze) do
-    {settings, version} = HalC2.Settings.get()
-    change = %{"autoResumeLimitedThreads" => resume, "snoozeLimitedThreads" => snooze}
-    {:ok, _} = HalC2.Settings.put(Map.merge(settings, change), version)
   end
 
   @armed %{
@@ -590,9 +557,8 @@ defmodule HalC2.ThreadMoveTest do
     "snooze" => false
   }
 
-  # `id` works on a task of `caller`, stopped on a usage limit it has `recovery` for: by
-  # default it resumes.
-  defp limited_child(caller, id, recovery \\ @armed) do
+  # `id` works on a task of `caller`, stopped on a usage limit it resumes from.
+  defp limited_child(caller, id) do
     at = Entities.now()
     reset = @armed["resetAt"]
     limit = %{"class" => "usage_limit", "message" => "Limit", "resetAt" => reset}
@@ -615,7 +581,7 @@ defmodule HalC2.ThreadMoveTest do
          %{
            "s" => %{
              "lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => caller},
-             "limitRecovery" => recovery
+             "limitRecovery" => @armed
            }
          }},
         {"run", "run",
@@ -1340,6 +1306,42 @@ defmodule HalC2.ThreadMoveTest do
     World.put_app_env(:home, Path.join(sub, "mc-home"))
     assert World.git!(root, ~w(status --porcelain)) =~ "lib"
     assert {:ok, %{"status" => "moved", "notes" => []}} = HalC2.ThreadMove.move(id, "desktop")
+  end
+
+  # What an import could not put back was thrown away: the thread went on over its branch's
+  # files as if they were its own.
+  test "a move says that the thread's files could not be put back", %{context: context} do
+    {context, id} = plan(context, ["desktop"])
+    root = World.project(context, "shop").root
+    World.commit!(root, %{"way/file.txt" => "the branch's\n"}, "way")
+    work = Path.join(context.mc.home, "work")
+    World.git!(root, ["worktree", "add", "-q", "-b", "feature", work])
+    File.rm_rf!(Path.join(work, "way"))
+    File.write!(Path.join(work, "way"), "the thread's\n")
+    ref = "refs/hal-c2/orchestration-v2/checkpoints/#{id}/ordinal/1"
+    :ok = HalC2.Checkpoint.capture(work, ref)
+    checkpoint = %{"id" => "c1", "ref" => ref, "status" => "ready", "appRunOrdinal" => 1}
+
+    {:ok, _} =
+      HalC2.Streams.commit(id, :thread, [
+        {"thread", id, %{"s" => %{"worktreePath" => work, "branch" => "feature"}}},
+        {"checkpoint", "c1", %{"s" => checkpoint}}
+      ])
+
+    limit = [:hal_c2, :checkpoint_look_timeout_ms, 0]
+    Machines.on(context, "desktop", Application, :put_env, limit)
+
+    assert {:ok, %{"status" => "moved", "notes" => notes}} =
+             HalC2.ThreadMove.move(id, "desktop", confirmed: true)
+
+    assert [note] = Enum.filter(notes, &(&1 =~ "are not all as at its last checkpoint"))
+    assert note =~ "It is saved in git as #{ref}. "
+
+    [path] =
+      Regex.run(~r/The files in the worktree of Plan at (\S+) on /, note, capture: :all_but_first)
+
+    show = ["show", "#{ref}:way"]
+    assert Machines.on(context, "desktop", World, :git!, [path, show]) == "the thread's"
   end
 
   # The refusal used to be in the source machine's log alone.

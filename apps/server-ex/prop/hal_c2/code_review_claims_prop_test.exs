@@ -3427,7 +3427,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
         }
       ] ++
         details ++
-        trust(world) ++
+        [permission_rule() | trust(world)] ++
         activity ++
         [permissions, post_rule(Process.get(:cr_hiccup))]
 
@@ -3452,6 +3452,18 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       "exit" => 1,
       "stderr" => "gh: unexpected end of JSON input\n"
     }
+
+  # octocat can write to the repository, so its pull requests may be reviewed here.
+  defp permission_rule do
+    %{
+      "args" => ["collaborators/octocat/permission"],
+      "stdout" => %{
+        "permission" => "write",
+        "role_name" => "write",
+        "user" => %{"node_id" => "id-octocat"}
+      }
+    }
+  end
 
   # Who stands behind each pull request: octocat, a member of the repository, who
   # also supplied its commits. Each trust read compares the base with the head too,

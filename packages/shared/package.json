@@ -67,10 +67,6 @@
       "types": "./src/keybindings.ts",
       "import": "./src/keybindings.ts"
     },
-    "./threadPullRequests": {
-      "types": "./src/threadPullRequests.ts",
-      "import": "./src/threadPullRequests.ts"
-    },
     "./composerContextReferences": {
       "types": "./src/composerContextReferences.ts",
       "import": "./src/composerContextReferences.ts"
