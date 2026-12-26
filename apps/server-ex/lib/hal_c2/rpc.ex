@@ -164,7 +164,7 @@ defmodule HalC2.Rpc do
   def handle("hal-c2.pairingLinks", _input), do: {:ok, HalC2.Auth.pairing_links()}
 
   def handle("hal-c2.revokePairingLink", %{"id" => id}),
-    do: {:ok, %{"revoked" => HalC2.Auth.revoke_pairing_link(id)}}
+    do: revoked("revoked", HalC2.Auth.revoke_pairing_link(id))
 
   def handle("hal-c2.revokePairingLink", _input), do: {:error, "a pairing link id is required"}
 
@@ -519,10 +519,10 @@ defmodule HalC2.Rpc do
        }}
 
   def handle("hal-c2.revokeClient", %{"sessionId" => id}, _session),
-    do: {:ok, %{"revoked" => HalC2.Auth.revoke_client(id)}}
+    do: revoked("revoked", HalC2.Auth.revoke_client(id))
 
   def handle("hal-c2.revokeOtherClients", _input, session),
-    do: {:ok, %{"revokedCount" => HalC2.Auth.revoke_other_clients(session)}}
+    do: revoked("revokedCount", HalC2.Auth.revoke_other_clients(session))
 
   def handle("hal-c2.revokeClient", _input, _session), do: {:error, "a sessionId is required"}
 
@@ -547,9 +547,13 @@ defmodule HalC2.Rpc do
       {:ok, Map.merge(link, reached)}
     else
       {:error, :invalid_scope} -> {:error, "invalid pairing link scopes"}
+      {:error, :busy} -> {:error, HalC2.Auth.describe(:busy)}
       {:error, {:tailscale, message}} -> {:error, message}
     end
   end
+
+  defp revoked(_key, {:error, reason}), do: {:error, HalC2.Auth.describe(reason)}
+  defp revoked(key, answer), do: {:ok, %{key => answer}}
 
   # The managed installer of the instance's driver.
   defp installer(%{"instanceId" => instance}) do

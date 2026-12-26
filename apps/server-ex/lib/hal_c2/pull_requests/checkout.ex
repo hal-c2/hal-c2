@@ -795,7 +795,7 @@ defmodule HalC2.PullRequests.Checkout do
         else: head
 
     with {:ok, root} <- Git.ok(cwd, ~w(rev-parse --show-toplevel)),
-         root = String.trim(root),
+         root = Git.path(root),
          # Before any worktree is taken for it, whether it is fetched anew or reused.
          true <- fetchable?(host, pr) || {:error, {:failed, unfetchable(pr)}},
          worktrees = worktrees(cwd) do

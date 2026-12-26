@@ -229,7 +229,7 @@ defmodule HalC2.Vcs do
   # Another git holds the index while its `index.lock` exists.
   defp index_locked?(cwd, timeout) do
     case Git.ok(cwd, ~w(rev-parse --git-path index.lock), timeout: timeout) do
-      {:ok, path} -> File.exists?(Path.expand(String.trim(path), cwd))
+      {:ok, path} -> File.exists?(Path.expand(Git.path(path), cwd))
       _ -> false
     end
   end
@@ -682,9 +682,16 @@ defmodule HalC2.Vcs do
   @host_wait 10_000
 
   defp host_pull_request(cwd, url, branch, head, fresh) do
-    if String.contains?(url, "github.com"),
-      do: github_pull_request(cwd, url, branch, head, fresh),
-      else: other_host_change_request(cwd, url, branch, head, fresh)
+    case HalC2.SourceControl.RemoteHost.remote(url) do
+      %{kind: "github"} ->
+        github_pull_request(cwd, url, branch, head, fresh)
+
+      %{} = remote ->
+        other_host_change_request(cwd, Map.put(remote, :url, url), branch, head, fresh)
+
+      nil ->
+        nil
+    end
   end
 
   # Asked once for every reader of the branch (`HalC2.PullRequests.Branches`).
@@ -759,27 +766,24 @@ defmodule HalC2.Vcs do
   # standing, as an unreachable GitHub does; an answer replaces it. A Forgejo list read
   # stops half a second short with what it has, so that answer is in before the wait
   # ends. A hand refresh asks Forgejo past a failure's wait.
-  defp other_host_change_request(cwd, url, branch, head, fresh) do
-    with %{} = remote <- HalC2.PullRequests.parse_remote(url) do
-      remote = Map.put(remote, :url, url)
-      deadline = System.monotonic_time(:millisecond) + @host_wait - 500
-      opts = [fresh: fresh, deadline: deadline]
+  defp other_host_change_request(cwd, remote, branch, head, fresh) do
+    deadline = System.monotonic_time(:millisecond) + @host_wait - 500
+    opts = [fresh: fresh, deadline: deadline]
 
-      task =
-        Task.async(fn ->
-          HalC2.SourceControl.ChangeRequests.for_branch(cwd, remote, branch, opts)
-        end)
+    task =
+      Task.async(fn ->
+        HalC2.SourceControl.ChangeRequests.for_branch(cwd, remote, branch, opts)
+      end)
 
-      answer =
-        case Task.yield(task, @host_wait) || Task.shutdown(task, :brutal_kill) do
-          {:ok, answer} -> answer
-          nil -> :unknown
-        end
+    answer =
+      case Task.yield(task, @host_wait) || Task.shutdown(task, :brutal_kill) do
+        {:ok, answer} -> answer
+        nil -> :unknown
+      end
 
-      with %{} = change_request <-
-             HalC2.PullRequests.Branches.settle(cwd, branch, answer, head.identity),
-           do: Map.delete(change_request, "headIdentity")
-    end
+    with %{} = change_request <-
+           HalC2.PullRequests.Branches.settle(cwd, branch, answer, head.identity),
+         do: Map.delete(change_request, "headIdentity")
   end
 
   @doc "The `VcsStatusRemoteResult` of a branch nothing was read of: no upstream, no counts."
@@ -951,7 +955,7 @@ defmodule HalC2.Vcs do
              cwd,
              ~w(for-each-ref --format=%\(refname\)%09%\(committerdate:unix\)%09%\(symref\) refs/heads refs/remotes)
            ) do
-      root = String.trim(root)
+      root = Git.path(root)
       remotes = remotes(cwd)
       primary = Git.primary_remote(cwd)
       default = default_branch(cwd, @host_default_wait)
@@ -1809,7 +1813,7 @@ defmodule HalC2.Vcs do
   # The git directory every worktree of a repository shares.
   defp common_dir(cwd) do
     case Git.ok(cwd, ~w(rev-parse --path-format=absolute --git-common-dir)) do
-      {:ok, dir} -> String.trim(dir)
+      {:ok, dir} -> Git.path(dir)
       _ -> nil
     end
   end

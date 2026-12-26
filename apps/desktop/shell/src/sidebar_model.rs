@@ -1019,14 +1019,17 @@ fn trim_trailing_separators(value: &str) -> String {
     }
 }
 
-/// A workspace path in the form two paths compare in: trimmed, without
-/// trailing separators, and Windows paths case- and separator-folded.
+/// A workspace path in the form two paths compare in: without trailing
+/// separators, and Windows paths case- and separator-folded. The spaces after
+/// it are the folder's own, but on Windows, where no name ends in one.
 pub fn normalize_path(path: &str) -> String {
-    let normalized = trim_trailing_separators(path.trim());
-    if is_windows_drive_path(&normalized) || normalized.starts_with("\\\\") {
-        normalized.replace('/', "\\").to_lowercase()
+    let path = path.trim_start();
+    if is_windows_drive_path(path) || path.starts_with("\\\\") {
+        trim_trailing_separators(path.trim_end())
+            .replace('/', "\\")
+            .to_lowercase()
     } else {
-        normalized
+        trim_trailing_separators(path)
     }
 }
 
@@ -1043,7 +1046,7 @@ pub fn physical_key(project: &Project) -> String {
 /// or nothing when it is outside it.
 fn repository_relative_path(project: &Project) -> Nullable {
     let identity = project.repository_identity.as_ref()?;
-    let root_path = identity.root_path.as_deref().unwrap_or("").trim();
+    let root_path = identity.root_path.as_deref().unwrap_or("");
     if root_path.is_empty() {
         return None;
     }

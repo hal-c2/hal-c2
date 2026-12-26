@@ -24,7 +24,8 @@ defmodule HalC2.LocalServersTest do
       FakeHost.stop()
       Application.put_env(:hal_c2, :home, home)
 
-      for key <- ~w(local_servers_stop_ms local_servers_listeners local_servers_probe os_type)a,
+      for key <- ~w(local_servers_stop_ms local_servers_listeners local_servers_probe
+                    local_servers_listing_ms os_type)a,
           do: Application.delete_env(:hal_c2, key)
     end)
 
@@ -44,7 +45,7 @@ defmodule HalC2.LocalServersTest do
   end
 
   defp scan do
-    send(LocalServers, :scan)
+    LocalServers.scan()
     :sys.get_state(LocalServers).base["servers"]
   end
 
@@ -313,6 +314,364 @@ defmodule HalC2.LocalServersTest do
     refute is_map_key(found, "threadId")
     assert refused(stop(found, %{"threadId" => "t1", "processStart" => "s"})) == "unsupported"
     assert FakeHost.now().signals == []
+  end
+
+  # --- a scan that takes its time or fails -----------------------------------------------
+
+  # Has each listing wait until the test says what it finds: `{:listing, pid}` comes here,
+  # and `found/2` goes back.
+  defp hold_listings do
+    test = self()
+
+    listen(fn ->
+      send(test, {:listing, self()})
+
+      receive do
+        {:found, what} -> what
+      end
+    end)
+
+    Application.put_env(:hal_c2, :local_servers_probe, fn _ -> "http" end)
+  end
+
+  defp listing do
+    assert_receive {:listing, pid}, 5_000
+    pid
+  end
+
+  defp found(pid, ports),
+    do: send(pid, {:found, for(port <- ports, do: {port, FakeHost.own(), "node", false})})
+
+  defp ports(%{"servers" => servers}), do: Enum.map(servers, & &1["port"])
+
+  defp told(ref) do
+    assert_receive {:hal_c2_watched, refs, {:hal_c2_local_servers, _, list}}, 5_000
+    assert ref in refs
+    ports(list)
+  end
+
+  # Waits until everything sent to the service so far was handled.
+  defp handled, do: :sys.get_state(LocalServers)
+
+  # The listeners here are no thread's: processes of a made up machine.
+  defp nobodys do
+    FakeHost.stop()
+    FakeHost.start()
+
+    for pid <- [4_000_001 | Enum.to_list(11..21)],
+        do: FakeHost.change(&FakeHost.put(&1, pid, FakeHost.process(:stranger)))
+  end
+
+  test "a client is answered with the last list while a scan runs, and told what it finds" do
+    nobodys()
+    hold_listings()
+    {:ok, first} = LocalServers.subscribe(self(), :a)
+    assert ports(first) == []
+    found(listing(), [5173])
+    assert told(:a) == [5173]
+
+    LocalServers.rescan()
+    slow = listing()
+    assert {:ok, last} = LocalServers.subscribe(self(), :b)
+    assert ports(last) == [5173]
+    found(slow, [5173, 5174])
+    assert told(:a) == [5173, 5174]
+  end
+
+  test "a scan asked for during one starts when that has finished, once" do
+    nobodys()
+    hold_listings()
+    {:ok, _} = LocalServers.subscribe(self(), :a)
+    slow = listing()
+    for _ <- 1..3, do: LocalServers.rescan()
+    handled()
+    refute_received {:listing, _}
+
+    # What the first saw before the change is told, then what there is now.
+    found(slow, [5173])
+    assert told(:a) == [5173]
+    found(listing(), [])
+    assert told(:a) == []
+    handled()
+    refute_received {:listing, _}
+  end
+
+  test "a client that leaves during a scan is told nothing, the one that stays is" do
+    nobodys()
+    hold_listings()
+    test = self()
+
+    {leaver, ref} =
+      spawn_monitor(fn ->
+        send(test, {:joined, LocalServers.subscribe(self(), :gone)})
+        receive do: (:leave -> :ok)
+      end)
+
+    assert_receive {:joined, {:ok, _}}
+    slow = listing()
+    send(leaver, :leave)
+    assert_receive {:DOWN, ^ref, _, _, _}
+    {:ok, _} = LocalServers.subscribe(self(), :a)
+    {:ok, _} = LocalServers.subscribe(self(), :b)
+    LocalServers.unsubscribe(self(), :b)
+    found(slow, [5173])
+    found(listing(), [5173])
+    assert told(:a) == [5173]
+    assert Map.keys(handled().watchers) == [self()]
+  end
+
+  test "what a scan finds after the last client left is dropped" do
+    nobodys()
+    hold_listings()
+    {:ok, _} = LocalServers.subscribe(self(), :a)
+    slow = listing()
+    LocalServers.unsubscribe(self(), :a)
+    handled()
+    ref = Process.monitor(slow)
+    found(slow, [5173])
+    assert_receive {:DOWN, ^ref, _, _, _}
+    assert %{base: nil, timer: nil, watchers: watchers} = handled()
+    assert watchers == %{}
+    refute_received {:hal_c2_watched, _, _}
+    refute_received {:listing, _}
+  end
+
+  test "a scan that outlives the service it ran for does the next one no harm" do
+    nobodys()
+    hold_listings()
+    {:ok, _} = LocalServers.subscribe(self(), :a)
+    slow = listing()
+    :ok = stop_supervised!(LocalServers)
+    start_supervised!(LocalServers)
+    {:ok, _} = LocalServers.subscribe(self(), :b)
+    current = listing()
+    ref = Process.monitor(slow)
+    found(slow, [5173])
+    assert_receive {:DOWN, ^ref, _, _, _}
+    assert handled().base == nil
+    found(current, [5174])
+    assert told(:b) == [5174]
+  end
+
+  test "a scan that fails or crashes leaves the list as it was, and the next one runs" do
+    nobodys()
+    Application.put_env(:hal_c2, :local_servers_probe, fn _ -> "http" end)
+    listen([{5173, FakeHost.own(), "node", false}])
+    {:ok, _} = LocalServers.subscribe(self(), :a)
+    assert [%{"port" => 5173}] = scan()
+    assert told(:a) == [5173]
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        listen({:error, "'lsof' timed out after 10000 ms"})
+        assert [%{"port" => 5173}] = scan()
+        assert [%{"port" => 5173}] = scan()
+        listen(fn -> exit(:kaboom) end)
+        assert [%{"port" => 5173}] = scan()
+      end)
+
+    assert log =~ "local servers stay as last found, a scan failed: 'lsof' timed out"
+    # Once, however long it goes on.
+    assert length(String.split(log, "stay as last found")) == 2
+    refute_received {:hal_c2_watched, _, _}
+
+    listen([])
+    assert scan() == []
+    assert told(:a) == []
+  end
+
+  # --- an upgrade in place ---------------------------------------------------------------
+
+  # The state the version before scans ran on their own had, with its next scan due.
+  defp older(state) do
+    Map.drop(state, [:scan, :again, :waiting, :failing])
+  end
+
+  test "a service upgraded in place keeps its watchers and list, and goes on scanning" do
+    nobodys()
+    Application.put_env(:hal_c2, :local_servers_probe, fn _ -> "http" end)
+    listen([{5173, FakeHost.own(), "node", false}])
+    {:ok, _} = LocalServers.subscribe(self(), :a)
+    scan()
+    assert told(:a) == [5173]
+
+    :sys.suspend(LocalServers)
+    :sys.replace_state(LocalServers, &older/1)
+    assert is_reference(:sys.get_state(LocalServers).timer)
+    :ok = :sys.change_code(LocalServers, LocalServers, "1", [])
+    :sys.resume(LocalServers)
+
+    assert {:ok, last} = LocalServers.subscribe(self(), :b)
+    assert ports(last) == [5173]
+    listen([{5174, FakeHost.own(), "node", false}])
+    assert [%{"port" => 5174}] = scan()
+    assert told(:a) == [5174]
+  end
+
+  test "a service taken back to the older version during a scan has its next one due" do
+    nobodys()
+    hold_listings()
+    {:ok, _} = LocalServers.subscribe(self(), :a)
+    slow = listing()
+
+    :sys.suspend(LocalServers)
+    :ok = :sys.change_code(LocalServers, LocalServers, {:down, "1"}, [])
+    state = :sys.get_state(LocalServers)
+    assert state == older(state)
+    assert is_reference(state.timer)
+    Process.exit(slow, :kill)
+  end
+
+  # --- the programs that list ------------------------------------------------------------
+
+  # Puts `programs`, shell scripts by name, first on the PATH, with nothing else on it for
+  # `only: true`, and has the listening ports asked of them.
+  defp programs(dir, os, programs, opts \\ []) do
+    bin = Path.join(dir, "bin")
+    File.rm_rf!(bin)
+    File.mkdir_p!(bin)
+
+    for {name, script} <- programs do
+      File.write!(Path.join(bin, name), "#!/bin/sh\n" <> script)
+      File.chmod!(Path.join(bin, name), 0o755)
+    end
+
+    path = System.get_env("PATH")
+    on_exit(fn -> System.put_env("PATH", path) end)
+    System.put_env("PATH", if(opts[:only], do: bin, else: bin <> ":" <> path))
+    nobodys()
+    Application.put_env(:hal_c2, :os_type, os)
+    Application.put_env(:hal_c2, :local_servers_probe, fn _ -> "http" end)
+    Application.delete_env(:hal_c2, :local_servers_listeners)
+  end
+
+  # A script that writes `lines`.
+  defp lines(lines), do: Enum.map_join(lines, "\n", &"printf '%s\\n' '#{&1}'")
+
+  @linux {:unix, :linux}
+  @macos {:unix, :darwin}
+  @node ["p#{4_000_001}", "cnode", "n127.0.0.1:5173"]
+
+  test "an lsof that does not end is stopped at its deadline, and the list stays", %{tmp_dir: dir} do
+    programs(dir, @macos, %{"lsof" => lines(@node)})
+    {:ok, _} = LocalServers.subscribe(self(), :a)
+    assert [%{"port" => 5173, "processName" => "node"}] = scan()
+
+    pid_file = Path.join(dir, "pid")
+    Application.put_env(:hal_c2, :local_servers_listing_ms, 300)
+    programs(dir, @macos, %{"lsof" => "echo $$ > '#{pid_file}'\nexec sleep 600"})
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn -> assert [%{"port" => 5173}] = scan() end)
+
+    assert log =~ "timed out after 300 ms"
+    pid = pid_file |> File.read!() |> String.trim() |> String.to_integer()
+    assert Host.started([pid]) == %{}
+  end
+
+  @tag :capture_log
+  test "an lsof that failed is told from one that found nothing", %{tmp_dir: dir} do
+    programs(dir, @macos, %{"lsof" => lines(@node)})
+    {:ok, _} = LocalServers.subscribe(self(), :a)
+    assert [%{"port" => 5173}] = scan()
+
+    programs(dir, @macos, %{"lsof" => "echo 'lsof: no pwd entry' >&2\nexit 1"})
+    assert [%{"port" => 5173}] = scan()
+    assert LocalServers.holders(5173) == []
+
+    # What it listed counts, whatever else it complains of.
+    programs(dir, @macos, %{"lsof" => lines(@node) <> "\necho 'lsof: no pwd entry' >&2\nexit 1"})
+    assert [%{"port" => 5173}] = scan()
+    assert LocalServers.holders(5173) == [4_000_001]
+
+    programs(dir, @macos, %{"lsof" => "exit 1"})
+    assert scan() == []
+  end
+
+  @ss [
+    ~s|LISTEN 0 511 127.0.0.1:3001 0.0.0.0:* users:(("node",pid=11,fd=18))|,
+    ~s|LISTEN 0 511 [::1]:3002 [::]:* users:(("node",pid=12,fd=18))|,
+    ~s|LISTEN 0 511 0.0.0.0:3003 0.0.0.0:* users:(("npm run dev",pid=13,fd=18))|,
+    ~s|LISTEN 0 511 [::]:3004 [::]:* users:(("node",pid=14,fd=18))|,
+    ~s|LISTEN 0 511 *:3005 *:* users:(("master",pid=15,fd=6),("worker",pid=16,fd=6),("worker",pid=16,fd=7))|,
+    ~s|LISTEN 0 511 127.0.0.1%lo:3006 0.0.0.0:* users:(("node",pid=17,fd=18))|,
+    ~s|LISTEN 0 511 [::1]%lo:3007 [::]:* users:(("node",pid=18,fd=18))|,
+    ~s|LISTEN 0 511 [::ffff:127.0.0.1]:3008 *:* users:(("java",pid=19,fd=18))|,
+    # An address of one interface, one of the network and one of another user.
+    ~s|LISTEN 0 4096 127.0.0.53%lo:3009 0.0.0.0:* users:(("resolved",pid=20,fd=18))|,
+    ~s|LISTEN 0 4096 192.168.1.5:3010 0.0.0.0:* users:(("node",pid=21,fd=18))|,
+    ~s|LISTEN 0 4096 127.0.0.1:3011 0.0.0.0:* |
+  ]
+  # The same as `lsof` has it.
+  @lsof ~w(p11 cnode n127.0.0.1:3001 p12 cnode n[::1]:3002 p13 cnpm\\x20run\\x20dev n*:3003
+           p14 cnode n*:3004 p15 cmaster n*:3005 p16 cworker n*:3005 n*:3005
+           p17 cnode n127.0.0.1:3006 p18 cnode n[::1]:3007 p19 cjava n127.0.0.1:3008
+           p20 cresolved n127.0.0.53:3009 p21 cnode n192.168.1.5:3010)
+
+  # What the scan would ask, as `{port, pid, name, ipv6?}`, one for each port.
+  defp asked do
+    test = self()
+    ref = make_ref()
+
+    Application.put_env(:hal_c2, :local_servers_probe, fn {:listener, listener} ->
+      send(test, {ref, listener})
+      "http"
+    end)
+
+    # A service of its own has asked nothing yet.
+    :ok = stop_supervised!(LocalServers)
+    start_supervised!(LocalServers)
+    {:ok, _} = LocalServers.subscribe(self(), :a)
+    LocalServers.scan()
+    asked(ref) |> Enum.sort()
+  end
+
+  defp asked(ref) do
+    receive do
+      {^ref, listener} -> [listener | asked(ref)]
+    after
+      0 -> []
+    end
+  end
+
+  test "Linux lists with ss, and what it says is what lsof says", %{tmp_dir: dir} do
+    programs(dir, @linux, %{"ss" => lines(@ss), "lsof" => "echo 'not me' >&2; exit 1"})
+    by_ss = asked()
+
+    assert by_ss == [
+             {3001, 11, "node", false},
+             {3002, 12, "node", true},
+             {3003, 13, "npm run dev", false},
+             {3004, 14, "node", false},
+             {3005, 16, "worker", false},
+             {3006, 17, "node", false},
+             {3007, 18, "node", true},
+             {3008, 19, "java", false}
+           ]
+
+    assert Enum.sort(LocalServers.holders(3005)) == [15, 16]
+    assert LocalServers.holders(3011) == []
+
+    # An `ss` too old for `-H` leaves it to `lsof`, and so does none at all.
+    programs(dir, @linux, %{"ss" => "echo usage >&2; exit 255", "lsof" => lines(@lsof)})
+    unescaped = for {port, pid, name, v6} <- asked(), do: {port, pid, unescape(name), v6}
+    assert unescaped == by_ss
+    assert Enum.sort(LocalServers.holders(3005)) == [15, 16]
+
+    programs(dir, @linux, %{"lsof" => lines(@lsof)}, only: true)
+    assert LocalServers.holders(3001) == [11]
+    programs(dir, @linux, %{}, only: true)
+    assert LocalServers.holders(3001) == []
+  end
+
+  # `lsof` writes a space in a program's name as `\\x20`.
+  defp unescape(name), do: String.replace(name, "\\x20", " ")
+
+  test "this machine's own listing has a listener of this VM", %{tmp_dir: _dir} do
+    {:ok, socket} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+    {:ok, port} = :inet.port(socket)
+    Application.delete_env(:hal_c2, :local_servers_listeners)
+    assert LocalServers.holders(port) == [String.to_integer(System.pid())]
   end
 
   # --- what the system says --------------------------------------------------------------

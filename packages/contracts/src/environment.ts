@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 
 import {
   EnvironmentId,
+  FolderPath,
   ForwardCompatibleOptional,
   ProjectId,
   ThreadId,
@@ -179,6 +180,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
       shaping and validation when this is absent. */
   serverResolvedCommandContext: Schema.optionalKey(Schema.Boolean),
   threadPullRequests: Schema.optionalKey(Schema.Boolean),
+  /** Messages can be sent as a fresh session (`freshSession` on `message.dispatch`). */
+  threadFreshSessions: Schema.optionalKey(Schema.Boolean),
   pullRequestStackActions: Schema.optionalKey(Schema.Boolean),
   /** The update path clients should offer for this server. Absent on
       servers that must be relaunched manually (dev checkouts, Windows
@@ -252,7 +255,7 @@ export const RepositoryIdentity = Schema.Struct({
   locator: RepositoryIdentityLocator,
   /** Repository browser URL resolved from the server's configured hosting account. */
   webUrl: Schema.optionalKey(TrimmedNonEmptyString),
-  rootPath: Schema.optionalKey(TrimmedNonEmptyString),
+  rootPath: Schema.optionalKey(FolderPath),
   displayName: Schema.optionalKey(TrimmedNonEmptyString),
   provider: Schema.optionalKey(TrimmedNonEmptyString),
   owner: Schema.optionalKey(TrimmedNonEmptyString),

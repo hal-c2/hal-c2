@@ -11,6 +11,11 @@ defmodule HalC2.HandoffDeltaPropTest do
   other provider thread or refused on its own (Upstream #16287), and none it read. A
   message taken out of the queue is handed to nobody.
 
+  A run may be sent as a fresh session (`Handoff.fresh_session/6`), which is handed nothing
+  and starts a new conversation. No run after it is handed anything from before it, and a
+  provider thread whose conversation began before it starts a new one, which is handed all
+  since. One taken out of the queue started none.
+
   The stream is kept in memory (`HalC2.StreamState`); the plan is a pure read of it.
   """
 
@@ -40,20 +45,33 @@ defmodule HalC2.HandoffDeltaPropTest do
 
   # --- model ----------------------------------------------------------------------
 
-  # runs: `{ordinal, provider, outcome}` newest first.
-  def initial_state, do: %{runs: []}
+  # runs: `{ordinal, provider, outcome}` newest first; fresh: the runs that started a
+  # fresh session, newest first.
+  def initial_state, do: %{runs: [], fresh: []}
 
   def command(state) do
     {:call, __MODULE__, :run,
-     [length(state.runs) + 1, oneof([:claude, :codex]), oneof(@outcomes)]}
+     [
+       length(state.runs) + 1,
+       oneof([:claude, :codex]),
+       oneof(@outcomes),
+       frequency([{4, false}, {1, true}])
+     ]}
   end
 
-  def precondition(state, {:call, _, :run, [n, _, _]}), do: n == length(state.runs) + 1
+  def precondition(state, {:call, _, :run, [n, _, _, _]}), do: n == length(state.runs) + 1
 
-  def next_state(state, _result, {:call, _, :run, [n, provider, outcome]}),
-    do: %{state | runs: [{n, provider, outcome} | state.runs]}
+  def next_state(state, _result, {:call, _, :run, [n, provider, outcome, fresh?]}) do
+    fresh = if fresh? and outcome != :unqueued, do: [n | state.fresh], else: state.fresh
+    %{state | runs: [{n, provider, outcome} | state.runs], fresh: fresh}
+  end
 
-  def postcondition(state, {:call, _, :run, [_n, provider, _]}, context) do
+  def postcondition(_state, {:call, _, :run, [_n, _, _, true]}, plan),
+    do: plan.context == nil and plan.new_conversation and plan.refusal == nil
+
+  def postcondition(state, {:call, _, :run, [_n, provider, _, false]}, plan) do
+    fresh = List.first(state.fresh, 0)
+
     seen =
       Enum.find_value(state.runs, 0, fn {m, p, outcome} ->
         if p == provider and outcome not in @unread, do: m
@@ -61,20 +79,29 @@ defmodule HalC2.HandoffDeltaPropTest do
 
     expected =
       for {m, p, outcome} <- state.runs,
-          m > seen,
+          m > seen and m >= fresh,
           outcome != :unqueued,
           p != provider or outcome == :refused,
           do: m
 
-    handed = for {m, _, _} <- state.runs, String.contains?(context || "", text(m)), do: m
-    Enum.sort(handed) == Enum.sort(expected)
+    handed = for {m, _, _} <- state.runs, String.contains?(plan.context || "", text(m)), do: m
+
+    # The provider's conversation is the one its latest fresh session, or run after that,
+    # began: this run leaves any from before.
+    left? =
+      fresh > 0 and
+        not Enum.any?(state.runs, fn {m, p, o} ->
+          m >= fresh and p == provider and o != :unqueued
+        end)
+
+    Enum.sort(handed) == Enum.sort(expected) and plan.new_conversation == left?
   end
 
   # --- commands -------------------------------------------------------------------
 
-  # Run `n` starts on `provider`: its plan is read, then the run finishes as `outcome`.
-  # Returns the context it was handed.
-  def run(n, provider, outcome) do
+  # Run `n` starts on `provider`, sent as a fresh session when `fresh?`: its plan is read,
+  # then the run finishes as `outcome`. Returns the plan.
+  def run(n, provider, outcome, fresh?) do
     stream = Process.get(:stream)
     thread = @providers[provider]
 
@@ -86,15 +113,13 @@ defmodule HalC2.HandoffDeltaPropTest do
       provider_thread: thread
     }
 
+    provider_thread = StreamState.get(stream, "provider-thread")[thread]
+    message = %{text: text(n), attachments: []}
+
     plan =
-      Handoff.plan(
-        stream,
-        StreamState.get(stream, "provider-thread")[thread],
-        ids,
-        n,
-        at(n),
-        %{text: text(n), attachments: []}
-      )
+      if fresh?,
+        do: Handoff.fresh_session(stream, provider_thread, ids, n, at(n), message),
+        else: Handoff.plan(stream, provider_thread, ids, n, at(n), message)
 
     run = %{
       "id" => "run-#{n}",
@@ -103,7 +128,8 @@ defmodule HalC2.HandoffDeltaPropTest do
       "providerThreadId" => thread,
       "userMessageId" => "message:user-#{n}",
       "startedAt" => if(outcome != :unqueued, do: at(n)),
-      "completedAt" => at(n)
+      "completedAt" => at(n),
+      "freshSession" => fresh? and outcome != :unqueued
     }
 
     message = %{
@@ -121,8 +147,14 @@ defmodule HalC2.HandoffDeltaPropTest do
         do: [],
         else: [{"provider-thread", %{"id" => thread, "lastRunOrdinal" => n}}]
 
-    Process.put(:stream, put(stream, [{"run", run}, {"message", message}] ++ seen))
-    plan.context
+    # A new conversation begins with the run, which names it.
+    began =
+      if plan.new_conversation and outcome != :unqueued,
+        do: [{"provider-thread", %{"id" => thread, "nativeSinceRunOrdinal" => n}}],
+        else: []
+
+    Process.put(:stream, put(stream, [{"run", run}, {"message", message}] ++ began ++ seen))
+    plan
   end
 
   # --- helpers --------------------------------------------------------------------

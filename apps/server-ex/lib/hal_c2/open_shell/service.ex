@@ -350,7 +350,7 @@ defmodule HalC2.OpenShell.Service do
   end
 
   defp shutdown(:systemd), do: stop_unit(name(:systemd))
-  defp shutdown(:launchd), do: bootout(name(:launchd))
+  defp shutdown(:launchd), do: Service.bootout(name(:launchd))
 
   # The reaper, timer first so it starts no run while its service stops. A service
   # that then does not stop gets its timer back, as the gateway still runs.
@@ -363,7 +363,7 @@ defmodule HalC2.OpenShell.Service do
     end
   end
 
-  defp shutdown_reaper(:launchd), do: bootout(reap_name(:launchd))
+  defp shutdown_reaper(:launchd), do: Service.bootout(reap_name(:launchd))
 
   defp disable_reaper(:systemd) do
     if Enum.any?(reaper_paths(:systemd), &File.exists?/1),
@@ -383,31 +383,6 @@ defmodule HalC2.OpenShell.Service do
       {:exit, 5, _} -> :ok
       {:exit, _, out} -> {:error, Service.failure("systemctl", args, out)}
       error -> error
-    end
-  end
-
-  defp bootout(label) do
-    target = "gui/#{Service.uid()}/#{label}"
-    args = ["bootout", target]
-
-    case Service.command("launchctl", args) do
-      {:exit, 0, _} ->
-        :ok
-
-      # launchctl exits with the errno it failed on: ESRCH (3, "No such process") for
-      # an agent the domain does not have; some releases answer 113 ("Could not find
-      # service"). Any other status (EIO, EINPROGRESS for one still exiting, a domain
-      # it cannot reach) is an agent that may still run. `print` has to agree.
-      {:exit, code, out} when code in [3, 113] ->
-        if Service.probe("launchctl", ["print", target]) != :error,
-          do: {:error, Service.failure("launchctl", args, out)},
-          else: :ok
-
-      {:exit, _, out} ->
-        {:error, Service.failure("launchctl", args, out)}
-
-      error ->
-        error
     end
   end
 

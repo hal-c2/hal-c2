@@ -1495,7 +1495,7 @@ Feature: Plans and subagents
     Then the lineage shows it finished 3 minutes after it was queued, when it last reported progress
     And a member that is retried does not keep its first attempt's finish time
 
-  @backlog @mc @plugin-claude @priority-high
+  @mc @plugin-claude @priority-high
   Scenario: A finished Claude subagent does not read as running again
     Given a Claude subagent has finished
     When Claude replays an older start of that subagent

@@ -59,7 +59,7 @@
         "key": "apiKey",
         "label": "API key",
         "type": "secret",
-        "description": "Gemini or Vertex AI express key. Stored in plain text.",
+        "description": "Gemini or Vertex AI express key. Kept in the machine's secret store.",
         "placeholder": "Optional",
         "clearWhenEmpty": "omit",
         "order": 1

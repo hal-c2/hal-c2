@@ -9,19 +9,12 @@ defmodule HalC2.Steps.Timeline.Streaming do
   import ExUnit.Assertions
 
   alias HalC2.StreamState
+  alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
   step ~r/^the project streams responses by (?<mode>paragraph|turn)$/,
        %{args: [mode]} = context do
-    HalC2.Test.Mc.ensure(HalC2.Settings)
-    {settings, version} = HalC2.Settings.get()
-    project = World.project(context).id
-    overrides = %{project => %{"responseStreamingMode" => mode}}
-
-    {:ok, _} =
-      HalC2.Settings.put(Map.put(settings, "projectSettingsOverrides", overrides), version)
-
-    context
+    stream_responses_by(context, mode)
   end
 
   step "the agent writes a reply of three paragraphs", context do
@@ -51,6 +44,67 @@ defmodule HalC2.Steps.Timeline.Streaming do
         String.contains?(text, "```\ncode"),
         do: assert(String.contains?(text, "code\n```"))
 
+    context
+  end
+
+  # --- the MC's clock --------------------------------------------------------------------
+  # The client's half (reading the clock, painting the time) is each client's own; here a
+  # client an hour behind counts with nothing but what the MC sent it.
+
+  step "the client's clock is an hour behind the MC", context do
+    # The MC is this test's own process, so its clock is the test's.
+    clock = fn -> DateTime.add(DateTime.utc_now(), -1, :hour) end
+    Mc.ensure(HalC2.Settings)
+
+    client =
+      World.client(context)
+      |> Mc.sub(9, %{"type" => "config", "environment" => context.mc.environment})
+
+    {frame, client} = Mc.await_config(client, 9)
+    {:ok, mc_time, 0} = DateTime.from_iso8601(frame["config"]["serverTime"])
+    ahead = DateTime.diff(mc_time, clock.(), :millisecond)
+
+    context
+    |> World.put_client(client)
+    |> Map.put(:mc_now, fn -> DateTime.add(clock.(), ahead, :millisecond) end)
+  end
+
+  step "a turn has been running for thirty seconds on the MC", context do
+    World.numbered_run(context, World.current(context), 1, "running", %{
+      "startedAt" => World.iso_from_now(-30_000)
+    })
+  end
+
+  step "the thread shows thirty seconds of work and keeps counting", context do
+    [run] = World.entities(context, World.current(context), "run")
+    {:ok, started, 0} = DateTime.from_iso8601(run["startedAt"])
+    first = DateTime.diff(context.mc_now.(), started, :millisecond)
+
+    # Thirty seconds and what the scenario itself took, never an hour more or less.
+    assert first in 29_000..90_000
+    assert DateTime.diff(context.mc_now.(), started, :millisecond) >= first
+    context
+  end
+
+  # --- timeline/markdown.feature: a line that starts with inline triple-backtick code ---
+
+  step "response streaming is set to paragraph mode", context do
+    stream_responses_by(context, "paragraph")
+  end
+
+  step "an assistant streams a paragraph whose line starts with inline triple-backtick code followed by more paragraphs",
+       context do
+    Map.put(context, :texts, follow_releasing(context, "stream inline code"))
+  end
+
+  step "that line is not treated as an opening code fence", context do
+    assert hd(context.texts) == "```npm ci``` installs it.\n\n"
+    context
+  end
+
+  step "subsequent paragraphs continue streaming incrementally as they arrive", context do
+    first = "```npm ci``` installs it.\n\n"
+    assert context.texts == [first, first <> "Two.\n\n", first <> "Two.\n\nThree."]
     context
   end
 
@@ -117,6 +171,18 @@ defmodule HalC2.Steps.Timeline.Streaming do
   step "tool calls and plans still appear as they happen", context do
     # Seen while the command ran and the plan was set: the reply had no text yet.
     assert Map.fetch!(context.texts, :during_tool) in [nil, ""]
+    context
+  end
+
+  defp stream_responses_by(context, mode) do
+    HalC2.Test.Mc.ensure(HalC2.Settings)
+    {settings, version} = HalC2.Settings.get()
+    project = World.project(context).id
+    overrides = %{project => %{"responseStreamingMode" => mode}}
+
+    {:ok, _} =
+      HalC2.Settings.put(Map.put(settings, "projectSettingsOverrides", overrides), version)
+
     context
   end
 

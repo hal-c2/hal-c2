@@ -1580,7 +1580,13 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     |> gitlab_conversation()
     |> gl_listing("discussions", [[gl_discussion("d1", [gl_note(1, "Looks good")])]])
     |> gl_listing("commits", [[gl_commit("c1c1c1c", "Add totals", 5)]])
-    |> gl_refuse(["/merge_requests/5/#{what}"], "glab: 500 Internal Server Error\n")
+    |> gl_refuse(
+      if(what == "reactions",
+        do: ["api graphql", "awardEmoji"],
+        else: ["/merge_requests/5/#{what}"]
+      ),
+      "glab: 500 Internal Server Error\n"
+    )
     |> Map.put(:unread, what)
   end
 
@@ -1605,6 +1611,87 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
   step "no commits are listed", context do
     assert context.activity["commits"] == []
     assert context.activity["commentsTruncated"] == true
+    context
+  end
+
+  step "the comments are shown without reactions", context do
+    activity = context.activity
+    assert [%{"body" => "Looks good"} = comment] = activity["comments"]
+    refute Map.has_key?(comment, "reactions") or Map.has_key?(activity, "reactions")
+    refute activity["commentsTruncated"]
+    assert [_] = World.cli_calls(context, "awardEmoji")
+    context
+  end
+
+  # A heart from the user on the odd comments, a rocket from somebody else on the rest.
+  step "a GitLab merge request with 150 comments that people reacted to", context do
+    award = fn name, by -> %{"name" => name, "user" => %{"username" => by}} end
+    awards = &%{"awardEmoji" => %{"nodes" => &1, "pageInfo" => %{"hasNextPage" => false}}}
+
+    given = fn n ->
+      Map.put(
+        awards.([if(rem(n, 2) == 1, do: award.("heart", "mona"), else: award.("rocket", "bo"))]),
+        "id",
+        "gid://gitlab/Note/#{n}"
+      )
+    end
+
+    page = fn args, notes, next ->
+      mr =
+        Map.put(awards.([award.("thumbsup", "bo")]), "notes", %{
+          "nodes" => Enum.map(notes, given),
+          "pageInfo" => %{"hasNextPage" => next != nil, "endCursor" => next}
+        })
+
+      %{
+        "cmd" => "glab",
+        "args" => ["api graphql", "awardEmoji", "iid=5" | args],
+        "stdout" => %{
+          "data" => %{
+            "currentUser" => %{"username" => "mona"},
+            "project" => %{"mergeRequest" => mr}
+          }
+        }
+      }
+    end
+
+    discussions = for n <- 1..150, do: gl_discussion("d#{n}", [gl_note(n, "Remark #{n}")])
+
+    context
+    |> gitlab_conversation()
+    |> gl_listing("discussions", Enum.chunk_every(discussions, 100))
+    |> World.cli_rules([page.(["after=older"], 101..150, nil), page.([], 1..100, "older")])
+  end
+
+  step "each comment has its reactions, and the merge request its own", context do
+    comments = context.activity["comments"]
+
+    assert for(c <- comments, do: {c["body"], for(r <- c["reactions"], do: r["content"])}) ==
+             for(
+               n <- 1..150,
+               do: {"Remark #{n}", [if(rem(n, 2) == 1, do: "heart", else: "rocket")]}
+             )
+
+    assert [%{"content" => "thumbs-up", "count" => 1, "actors" => ["bo"]}] =
+             context.activity["reactions"]
+
+    context
+  end
+
+  step "the user's own reactions are marked as theirs", context do
+    for %{"reactions" => [reaction]} <- context.activity["comments"] do
+      own? = reaction["content"] == "heart"
+      assert %{"count" => 1, "viewerHasReacted" => ^own?} = reaction
+      assert reaction["actors"] == if(own?, do: [], else: ["bo"])
+    end
+
+    context
+  end
+
+  # A page of a hundred comments with their reactions is one question.
+  step "GitLab was not asked about each comment", context do
+    assert [_, _] = World.cli_calls(context, "awardEmoji")
+    assert World.cli_calls(context, "award_emoji") == []
     context
   end
 
@@ -1741,6 +1828,9 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
 
   step "a GitLab merge request changes {int} files, the first one new and the second renamed",
        %{args: [count]} = context do
+    # As GitLab says of a file it withheld nothing of, one with no changed lines too.
+    whole = %{"too_large" => false, "collapsed" => false}
+
     files =
       for i <- 1..count do
         path = "src/file_#{i}.ts"
@@ -1750,6 +1840,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
           2 -> gl_file(path, "", %{"old_path" => "src/old_2.ts", "renamed_file" => true})
           _ -> gl_file(path, "@@ -1 +1 @@\n-old\n+new\n")
         end
+        |> Map.merge(whole)
       end
 
     context
@@ -1807,6 +1898,45 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     context
     |> gitlab_conversation()
     |> gl_listing("commits", [[gl_commit(String.pad_trailing(sha, 40, "0"), "Add tax", 5)]])
+    |> gl_commit_changes(sha)
+  end
+
+  step "a GitLab merge request has more commits than are listed, {string} among the older ones",
+       %{args: [sha]} = context do
+    context
+    |> gitlab_conversation()
+    |> gl_listing("commits", thousand_commits())
+    |> gl_holding(sha, %{"stdout" => [%{"iid" => 9}, %{"iid" => 5}]})
+    |> gl_commit_changes(sha)
+  end
+
+  step ~r/^a GitLab merge request has more commits than are listed, and "(?<sha>[0-9a-f]+)" (?<where>.+)$/,
+       %{args: [sha, where]} = context do
+    failed = &%{"exit" => 1, "stderr" => "glab: #{&1}\n"}
+
+    answer =
+      case where do
+        "belongs to another merge request" -> %{"stdout" => [%{"iid" => 9}]}
+        "is no commit of the project" -> failed.("404 Commit Not Found (HTTP 404)")
+        "is one GitLab fails to answer about" -> failed.("500 Internal Server Error (HTTP 500)")
+      end
+
+    # GitLab shows the changes of any commit it has: the refusal is the MC's.
+    context
+    |> gitlab_conversation()
+    |> gl_listing("commits", thousand_commits())
+    |> gl_holding(sha, answer)
+    |> gl_commit_changes(sha)
+  end
+
+  # What GitLab answers when it is asked which merge requests hold the commit `sha`.
+  defp gl_holding(context, sha, answer) do
+    rule = %{"cmd" => "glab", "args" => ["/repository/commits/#{sha}/merge_requests"]}
+    World.cli_rules(context, Map.merge(rule, answer))
+  end
+
+  defp gl_commit_changes(context, sha) do
+    context
     |> World.cli_rules(%{
       "cmd" => "glab",
       "args" => ["/repository/commits/#{sha}/diff?per_page=100&page=1"],
@@ -1853,6 +1983,60 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     ])
   end
 
+  step ~r/^a GitLab merge request from before GitLab 18.4 has two (?<kind>new|deleted|renamed|mode-changed) files, one empty and one too large to show$/,
+       %{args: [kind]} = context do
+    file = fn path ->
+      gl_file(
+        path,
+        "",
+        case kind do
+          "new" -> %{"new_file" => true, "a_mode" => "0"}
+          "deleted" -> %{"deleted_file" => true, "b_mode" => "0"}
+          "renamed" -> %{"renamed_file" => true, "old_path" => "old/#{path}"}
+          "mode-changed" -> %{"b_mode" => "100755"}
+        end
+      )
+    end
+
+    counts = [
+      %{"path" => "docs/empty.md", "additions" => 0, "deletions" => 0},
+      %{"path" => "db/seed.sql", "additions" => 9000, "deletions" => 12}
+    ]
+
+    context
+    |> gitlab_conversation()
+    |> gl_listing("diffs", [[file.("docs/empty.md"), file.("db/seed.sql")]])
+    |> World.cli_rules(%{
+      "cmd" => "glab",
+      "args" => ["api graphql", "diffStats"],
+      "stdout" => %{"data" => %{"project" => %{"mergeRequest" => %{"diffStats" => counts}}}}
+    })
+  end
+
+  step "the large file is said to be left out, with how many lines it changes", context do
+    assert [%{"truncated" => true} = slice] = context.slices
+    assert {"db/seed.sql", {9000, 12}} in omitted(slice)
+    assert [_] = World.cli_calls(context, "diffStats")
+    context
+  end
+
+  step "nothing is said to be left out of the empty file", context do
+    assert [%{"patch" => patch} = slice] = context.slices
+    assert {"docs/empty.md", {0, 0}} in patch_counts(patch)
+    refute List.keymember?(omitted(slice), "docs/empty.md", 0)
+    context
+  end
+
+  step "a GitLab merge request from before GitLab 18.4 adds a file with nothing to show",
+       context do
+    added = gl_file("docs/notes.md", "", %{"new_file" => true, "a_mode" => "0"})
+    context |> gitlab_conversation() |> gl_listing("diffs", [[added]])
+  end
+
+  step "GitLab cannot say how many lines its files change", context do
+    gl_refuse(context, ["api graphql", "diffStats"], "glab: 500 Internal Server Error\n")
+  end
+
   step "the withheld file is listed without its lines", context do
     assert [%{"patch" => patch}] = context.slices
 
@@ -1891,16 +2075,17 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
   end
 
   step "a GitLab merge request with ten full pages of commits", context do
-    # Newest first, as GitLab lists them: commit 1100 down to 101 of 1100.
-    pages =
-      for page <- 1..10 do
-        for i <- 1..100 do
-          n = 1101 - ((page - 1) * 100 + i)
-          gl_commit("c#{n}", "Commit #{n}", n)
-        end
-      end
+    context |> gitlab_conversation() |> gl_listing("commits", thousand_commits())
+  end
 
-    context |> gitlab_conversation() |> gl_listing("commits", pages)
+  # Newest first, as GitLab lists them: commit 1100 down to 101 of 1100.
+  defp thousand_commits do
+    for page <- 1..10 do
+      for i <- 1..100 do
+        n = 1101 - ((page - 1) * 100 + i)
+        gl_commit("c#{n}", "Commit #{n}", n)
+      end
+    end
   end
 
   step "the newest thousand commits are listed oldest first", context do
@@ -2178,7 +2363,8 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
   step "only that commit's changes are shown", context do
     assert [%{"patch" => patch, "nextCursor" => nil}] = context.slices
     assert patch_counts(patch) == [{"src/tax.ts", {1, 0}}]
-    assert [_] = World.cli_calls(context, "commits/#{context.commit}")
+    # Its changes are read once; GitLab may be asked whose commit it is as well.
+    assert [_] = World.cli_calls(context, ~r"commits/#{context.commit}(/diff)?\?")
     assert World.cli_calls(context, "pr diff") == []
     context
   end

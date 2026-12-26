@@ -157,7 +157,12 @@ defmodule HalC2.Acp.ThreadRuntime do
   # backlog alone; `HalC2.RuntimeSteer` owns which timeout means held.
   defp steer_call(pid, run_id, message) do
     timeout = Application.get_env(:hal_c2, :acp_steer_timeout_ms, 30_000)
-    HalC2.RuntimeSteer.call(pid, run_id, message, timeout)
+
+    # The agent had ended, and the runtime hears so ahead of the second call: the turn has
+    # ended with it, or its unsent prompt went to a new agent, which takes the steer too.
+    with :agent_ended <- HalC2.RuntimeSteer.call(pid, run_id, message, timeout),
+         :agent_ended <- HalC2.RuntimeSteer.call(pid, run_id, message, timeout),
+         do: {:error, "the agent has exited"}
   end
 
   @spec respond(String.t(), String.t(), map) :: :ok | {:error, String.t()}
@@ -413,63 +418,28 @@ defmodule HalC2.Acp.ThreadRuntime do
 
     state = Map.put(state, :unapplied, [])
 
-    with :ok <- Antigravity.check_turn(turn),
-         :ok <- check_signed_in(state, driver),
-         {:ok, state} <- ensure_session(state, turn),
-         {state, turn} = settle_carried(state, turn),
-         state = %{state | turn: turn},
-         {:ok, state} <- check_model(state, driver, turn.model),
-         {:ok, state} <- select_model(state, turn.model),
-         state = set_options(state, turn),
-         {:ok, state} <- set_session_options(state, turn),
-         state = set_parameters(state, turn),
-         :ok <- applied(state) do
-      state = AppliedModel.record(state, state.model)
+    case ready_once_more(ready(state, turn), state, turn) do
+      {:ok, ready, sent} ->
+        # The agent it goes on with may have ended unheard of here: the turn as it came is
+        # kept, to be sent to another (`resend/2`).
+        kept? = state.conn != nil and ready.conn == state.conn
+        {ready, sent} = handed(ready, sent)
+        sent = if kept?, do: Map.put(sent, :resend, turn), else: sent
+        ready = %{ready | turn: sent}
 
-      # A session the agent no longer had starts afresh with the whole thread, once
-      # nothing stands between the turn and the agent: a turn the session would not
-      # switch models for leaves that to the next.
-      {state, turn} = HalC2.Orchestration.Handoff.fresh_start(state, turn)
-      state = %{state | turn: turn}
+        # A run that ended while the session opened never reaches the agent, nor does
+        # the thread it was to hand a new session.
+        case started(ready) do
+          :ok -> {:reply, :ok, prompt(ready, sent)}
+          :ended -> {:reply, :ok, %{unsent_fresh(ready, sent) | turn: nil}}
+        end
 
-      # A run that ended while the session opened never reaches the agent, nor does
-      # the thread it was to hand a new session.
-      case started(state) do
-        :ok -> {:reply, :ok, prompt(state, turn)}
-        :ended -> {:reply, :ok, %{unsent_fresh(state, turn) | turn: nil}}
-      end
-    else
-      {:error, message} when is_binary(message) ->
-        finish(ContinuationRetry.refused(state), "failed", message)
+      {:stopped, state} ->
+        :ended = started(state)
         {:reply, :ok, %{state | turn: nil}}
 
-      # Refused before the agent heard of it, in words that need no agent's name.
-      {:refused, message, state} ->
-        finish(state, "failed", message)
-        {:reply, :ok, %{state | turn: nil}}
-
-      {:error, reason, state} ->
-        state = ContinuationRetry.refused(state, reason)
-        reason = Antigravity.failure(driver, reason)
-        Logger.warning("#{driver} turn failed to start: #{redacted(reason)}")
-        label = HalC2.Acp.label(driver)
-
-        failure =
-          cond do
-            reason == :closed ->
-              reason
-
-            HalC2.Subprocess.Priority.not_started?(reason) ->
-              HalC2.Subprocess.Priority.binary_hint(label)
-
-            true ->
-              format(reason)
-          end
-
-        # An agent that died starting adds what it last printed.
-        failure = HalC2.Acp.Stderr.last_words(start_failure(label, failure), reason)
-        finish(state, "failed", failure)
-        {:reply, :ok, %{state | turn: nil}}
+      refused ->
+        {:reply, :ok, not_ready(state, refused)}
     end
   end
 
@@ -546,15 +516,18 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   def handle_call({:steer, run_id, message}, _from, %{prompt: p} = state)
       when p != nil and not state.interrupted and state.turn.ids.run == run_id do
-    if opencode?(state) do
-      {:ok, prompt} =
-        acp_prompt(Map.put(message, :ids, state.turn.ids), state.capabilities, nil, state.trusted)
+    cond do
+      not opencode?(state) ->
+        {:reply, {:error, "this agent cannot be steered now"}, state}
 
-      params = %{"sessionId" => state.session_id, "prompt" => prompt}
-      prompts = Connection.request(state.conn, "session/prompt", params, :steer, state.prompts)
-      {:reply, :ok, %{state | prompts: prompts}}
-    else
-      {:reply, {:error, "this agent cannot be steered now"}, state}
+      # It ended, unheard of here: what came of its turn is handled before the steer is
+      # asked for again (`steer_call/3`).
+      not Process.alive?(state.conn) ->
+        hear_end(state.conn)
+        {:reply, :agent_ended, state}
+
+      true ->
+        {:reply, :ok, steer_sent(state, message)}
     end
   end
 
@@ -1084,6 +1057,17 @@ defmodule HalC2.Acp.ThreadRuntime do
     answer(state, :prompt, result)
   end
 
+  # The connection's exit can be ahead of what it says of the turn's prompt, which says
+  # whether the agent can have it.
+  def handle_info({:EXIT, conn, _reason} = exit, %{conn: conn, turn: %{}, prompt: true} = state) do
+    met = prompt_met(state.prompts)
+    state = %{state | prompts: :gen_server.reqids_new()}
+
+    if unsent?(met) and (resends?(state) or stopping?(state)),
+      do: {:noreply, resend(state, met)},
+      else: handle_info(exit, %{state | prompt: nil})
+  end
+
   def handle_info({:EXIT, conn, reason}, %{conn: conn} = state) do
     log_ending(state, reason)
 
@@ -1188,16 +1172,140 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   def handle_info(message, state) do
     case :gen_server.check_response(message, state.prompts, true) do
-      {{:reply, result}, label, prompts} ->
-        answer(%{state | prompts: prompts}, label, result)
+      {met, label, prompts} ->
+        state = %{state | prompts: prompts}
 
-      # The connection went away before answering.
-      {{:error, _}, label, prompts} ->
-        answer(%{state | prompts: prompts}, label, {:error, :closed})
+        if label == :prompt and unsent?(met) and (resends?(state) or stopping?(state)),
+          do: {:noreply, resend(state, met)},
+          else: answer(state, label, met_with(met))
 
       _ ->
         {:noreply, state}
     end
+  end
+
+  # What the turn's prompt met on a connection that has ended: nil when it was answered
+  # before. Steers sent after it got no further than it did.
+  defp prompt_met(prompts) do
+    # The end of a process that has gone is on its way: only a bound.
+    case :gen_server.receive_response(prompts, 1_000, true) do
+      {met, :prompt, _prompts} -> met
+      {_met, _label, prompts} -> prompt_met(prompts)
+      _none -> nil
+    end
+  end
+
+  # Whether the agent certainly never got a prompt. Two things prove that: its connection
+  # says that the prompt's line never got into the program (`"unsent"`), or it stopped
+  # before it took the prompt up, as it answers all it has taken up before it stops
+  # (`Connection.gone/2`). Any other end may have come after the agent read it.
+  defp unsent?({:reply, {:error, %{"unsent" => true}}}), do: true
+  defp unsent?({:error, {:noproc, _conn}}), do: true
+
+  defp unsent?({:error, {{:shutdown, {kind, _error}}, _conn}})
+       when kind in [:ended, :write_failed],
+       do: true
+
+  defp unsent?(_met), do: false
+
+  defp met_with({:reply, result}), do: result
+  defp met_with({:error, {{:shutdown, {_kind, %{} = error}}, _conn}}), do: {:error, error}
+  # The connection went away before answering.
+  defp met_with({:error, _reason}), do: {:error, :closed}
+
+  # Whether the turn may go to a new agent: once, and only one that went on with an agent
+  # that was there before it (`:resend`; a runtime upgraded in place kept none). An agent
+  # started for the turn that ends at once would do so again.
+  defp resends?(state), do: is_map_key(state.turn, :resend) and starts_again?(state)
+
+  # No new agent as the MC goes down, which ends them all, nor in the middle of an update
+  # of the agent's CLI.
+  defp starts_again?(state) do
+    not HalC2.Orchestration.Recovery.stopping?() and
+      not HalC2.ProviderUpdates.running?(HalC2.Acp.driver(state.agent))
+  end
+
+  # A stop that was sent, or that is behind the agent's end in the mailbox.
+  defp stopping?(state), do: state.interrupted or stop_requested?(state)
+
+  # The agent ended without the turn's prompt, so the turn goes to a new one, with the
+  # steers that followed it. A turn the user stopped meanwhile ends instead.
+  defp resend(%{turn: %{resend: turn} = sent} = state, met) do
+    {:error, reason} = met_with(met)
+
+    if stopping?(state) or run_ended?(state) do
+      {:noreply, state} =
+        answered(%{unsent_fresh(state, sent) | interrupted: true}, met_with(met))
+
+      state
+    else
+      Logger.info("#{state.agent} ended before run #{turn.ids.run} was sent; starts another")
+      {steers, turn} = Map.pop(turn, :steers, [])
+
+      state =
+        state
+        |> unsent_fresh(sent)
+        |> agent_gone(reason)
+        |> Map.merge(%{turn: turn, answer: nil, unapplied: []})
+
+      case ready(state, turn) do
+        {:ok, state, turn} ->
+          {state, turn} = handed(state, turn)
+          state = %{state | turn: turn}
+
+          # The start may have taken long enough for a stop, or for the thread's delete.
+          if stopping?(state) or run_ended?(state) do
+            end_turn(unsent_fresh(state, turn), "interrupted", nil)
+          else
+            state = prompt(state, turn)
+            if state.turn, do: Enum.reduce(steers, state, &steer_sent(&2, &1)), else: state
+          end
+
+        refused ->
+          not_ready(state, refused)
+      end
+    end
+  end
+
+  # A stopped turn whose agent was started for it.
+  defp resend(state, met) do
+    {:noreply, state} = answered(%{state | interrupted: true}, met_with(met))
+    state
+  end
+
+  # The agent ended between turns, unheard of here until this one: it is let go of as when
+  # its exit is heard then.
+  defp agent_gone(state, reason) do
+    log_ending(state, reason)
+    dropped(end_work(state, "failed"))
+  end
+
+  # Waits for the exit of a connection that has ended, and leaves it to be handled next.
+  defp hear_end(conn) do
+    receive do
+      {:EXIT, ^conn, _reason} = message -> send(self(), message)
+    after
+      # The link's exit is on its way: only a bound.
+      1_000 -> :ok
+    end
+  end
+
+  # A second `session/prompt`, which OpenCode's running loop takes in. A turn that may yet
+  # go to a new agent keeps it, to go there too (`resend/2`).
+  defp steer_sent(state, message) do
+    {:ok, prompt} =
+      acp_prompt(Map.put(message, :ids, state.turn.ids), state.capabilities, nil, state.trusted)
+
+    params = %{"sessionId" => state.session_id, "prompt" => prompt}
+    prompts = Connection.request(state.conn, "session/prompt", params, :steer, state.prompts)
+
+    turn =
+      with %{resend: turn} <- state.turn do
+        steers = Map.get(turn, :steers, []) ++ [message]
+        %{state.turn | resend: Map.put(turn, :steers, steers)}
+      end
+
+    %{state | prompts: prompts, turn: turn}
   end
 
   defp cancel_timed_out(state, run) do
@@ -1851,6 +1959,91 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # --- session -------------------------------------------------------------------
 
+  # Everything a turn needs before its prompt: its session open, on the model and the
+  # options picked.
+  defp ready(state, turn) do
+    driver = turn.ids.driver
+
+    with :ok <- Antigravity.check_turn(turn),
+         :ok <- check_signed_in(state, driver),
+         {:ok, state} <- ensure_session(state, turn),
+         {state, turn} = settle_carried(state, turn),
+         state = %{state | turn: turn},
+         {:ok, state} <- check_model(state, driver, turn.model),
+         {:ok, state} <- select_model(state, turn.model),
+         state = set_options(state, turn),
+         {:ok, state} <- set_session_options(state, turn),
+         state = set_parameters(state, turn),
+         :ok <- applied(state),
+         do: {:ok, state, turn}
+  end
+
+  # The agent the turn was to go on with can turn out to have ended at any call that leads
+  # to the prompt. Nothing was sent, so the turn starts once more, on a new agent; one
+  # started for the turn that ends fails it. A stop that came meanwhile starts no agent.
+  defp ready_once_more({:error, reason, %{conn: conn} = state}, %{conn: conn}, turn)
+       when conn != nil and not is_binary(reason) do
+    cond do
+      not ended?({:error, reason}) or not starts_again?(state) ->
+        {:error, reason, state}
+
+      stopping?(state) or run_ended?(state) ->
+        {:stopped, agent_gone(state, reason)}
+
+      true ->
+        Logger.info("#{state.agent} ended before run #{turn.ids.run} was sent; starts another")
+        ready(Map.merge(agent_gone(state, reason), %{turn: turn, unapplied: []}), turn)
+    end
+  end
+
+  defp ready_once_more(readied, _began, _turn), do: readied
+
+  # A session the agent no longer had starts afresh with the whole thread, once
+  # nothing stands between the turn and the agent: a turn the session would not
+  # switch models for leaves that to the next.
+  defp handed(state, turn) do
+    state
+    |> AppliedModel.record(state.model)
+    |> HalC2.Orchestration.Handoff.fresh_start(turn)
+  end
+
+  # Fails the turn `ready/2` refused, the runtime's state before it `state`.
+  defp not_ready(state, {:error, message}) when is_binary(message) do
+    finish(ContinuationRetry.refused(state), "failed", message)
+    %{state | turn: nil}
+  end
+
+  # Refused before the agent heard of it, in words that need no agent's name.
+  defp not_ready(_state, {:refused, message, state}) do
+    finish(state, "failed", message)
+    %{state | turn: nil}
+  end
+
+  defp not_ready(_state, {:error, reason, state}) do
+    driver = state.turn.ids.driver
+    state = ContinuationRetry.refused(state, reason)
+    reason = Antigravity.failure(driver, reason)
+    Logger.warning("#{driver} turn failed to start: #{redacted(reason)}")
+    label = HalC2.Acp.label(driver)
+
+    failure =
+      cond do
+        reason == :closed ->
+          reason
+
+        HalC2.Subprocess.Priority.not_started?(reason) ->
+          HalC2.Subprocess.Priority.binary_hint(label)
+
+        true ->
+          format(reason)
+      end
+
+    # An agent that died starting adds what it last printed.
+    failure = HalC2.Acp.Stderr.last_words(start_failure(label, failure), reason)
+    finish(state, "failed", failure)
+    %{state | turn: nil}
+  end
+
   # A signed-out registry agent is not started for a thread: it could only refuse the
   # session, and the thread says why instead.
   defp check_signed_in(%{conn: conn}, _instance) when conn != nil, do: :ok
@@ -1939,10 +2132,13 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
-  # An agent that dies at once can stop its connection before this call reaches it;
-  # the call then fails with how the agent ended (`Connection.gone/2`).
-  defp initialize(conn, params) do
-    Connection.call(conn, "initialize", params)
+  # An agent that dies, as it starts or later, can stop its connection before a call
+  # reaches it; the call then fails with how the agent ended (`Connection.gone/2`). One it
+  # does not answer in time exits.
+  defp native_call(conn, method, params, timeout \\ nil) do
+    if timeout,
+      do: Connection.call(conn, method, params, timeout),
+      else: Connection.call(conn, method, params)
   catch
     :exit, reason -> Connection.gone(conn, reason)
   end
@@ -2026,7 +2222,7 @@ defmodule HalC2.Acp.ThreadRuntime do
             ), cli},
          {:started, {:ok, init}, _cli} <-
            {:started,
-            initialize(conn, %{
+            native_call(conn, "initialize", %{
               "protocolVersion" => 1,
               "clientCapabilities" =>
                 %{
@@ -2272,7 +2468,7 @@ defmodule HalC2.Acp.ThreadRuntime do
            "mcpServers" => mcp_servers(state, turn)
          },
          {:ok, %{"sessionId" => id}} when is_binary(id) <-
-           Connection.call(state.conn, "session/fork", params, 60_000),
+           native_call(state.conn, "session/fork", params, 60_000),
          true <- latest?.() do
       {:ok, %{turn | native_thread_id: id}}
     else
@@ -2302,9 +2498,9 @@ defmodule HalC2.Acp.ThreadRuntime do
         fresh_session(state, turn)
 
       is_map(get_in(caps, ["sessionCapabilities", "resume"])) ->
-        case Connection.call(state.conn, "session/resume", params, 60_000) do
+        case native_call(state.conn, "session/resume", params, 60_000) do
           {:ok, result} -> {:ok, native, opened(state, result, turn, false, servers)}
-          {:error, _} -> fresh_session(state, turn)
+          {:error, reason} -> not_reopened(state, turn, reason)
         end
 
       caps["loadSession"] == true ->
@@ -2312,9 +2508,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
         case result do
           {:ok, result} -> {:ok, native, opened(state, result || %{}, turn, false, servers)}
-          # A fresh session needs a live connection; this one is gone.
-          {:error, :closed} -> {:error, :closed, state}
-          {:error, _} -> fresh_session(state, turn)
+          {:error, reason} -> not_reopened(state, turn, reason)
         end
 
       true ->
@@ -2323,6 +2517,13 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   defp open_session(state, turn), do: new_session(state, turn)
+
+  # An agent that ended says nothing of the session: the next one opens it.
+  defp not_reopened(state, turn, reason) do
+    if ended?({:error, reason}),
+      do: {:error, reason, state},
+      else: fresh_session(state, turn)
+  end
 
   # A session started in another directory than the turn's (its thread moved into a
   # worktree since) names where it was started, for an agent whose sessions are kept by
@@ -2354,9 +2555,16 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       # A connection killed without a goodbye ends the wait at once; the exit goes back
       # to the mailbox so `handle_info({:EXIT, ...})` still ends the turn and the work.
-      {:EXIT, ^conn, _} = exit ->
+      {:EXIT, ^conn, reason} = exit ->
         send(self(), exit)
-        {{:error, :closed}, %{state | replaying: false}}
+
+        error =
+          case reason do
+            {:shutdown, {_kind, %{} = error}} -> error
+            _ -> :closed
+          end
+
+        {{:error, error}, %{state | replaying: false}}
     after
       max(deadline - System.monotonic_time(:millisecond), 0) ->
         {{:error, :timeout}, %{state | replaying: false}}
@@ -2386,7 +2594,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp new_session(state, turn) do
     servers = mcp_servers(state, turn)
 
-    case Connection.call(
+    case native_call(
            state.conn,
            "session/new",
            %{"cwd" => turn.cwd, "mcpServers" => servers},
@@ -2766,7 +2974,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       model = if turn.model in [nil, ""], do: state.model || "default", else: turn.model
 
-      case Connection.call(state.conn, "session/set_config_option", %{
+      case native_call(state.conn, "session/set_config_option", %{
              "sessionId" => state.session_id,
              "configId" => "model",
              "value" => model,
@@ -2871,7 +3079,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       HalC2.Acp.put_option(state.agent, "mode", value, state.agent_id)
       state
     else
-      case Connection.call(state.conn, "session/set_mode", %{
+      case native_call(state.conn, "session/set_mode", %{
              "sessionId" => state.session_id,
              "modeId" => value
            }) do
@@ -2897,7 +3105,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       HalC2.Acp.put_option(state.agent, id, value, state.agent_id)
       state
     else
-      case Connection.call(
+      case native_call(
              state.conn,
              "session/set_config_option",
              %{"sessionId" => state.session_id, "configId" => id, "value" => value}
@@ -2920,7 +3128,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # A model OpenCode no longer offers fails the turn, as OpenCode's own prompt does, so
   # the user can pick another; other agents keep their session's model.
   defp opencode_model(state, model) do
-    case Connection.call(state.conn, "session/set_config_option", %{
+    case native_call(state.conn, "session/set_config_option", %{
            "sessionId" => state.session_id,
            "configId" => "model",
            "value" => model
@@ -2935,9 +3143,12 @@ defmodule HalC2.Acp.ThreadRuntime do
          |> offer_models(result["configOptions"])}
 
       {:error, reason} ->
-        {:error,
-         "the model #{model} is no longer offered (#{format(reason)}). Pick another model and try again.",
-         unsure_model(state)}
+        if ended?({:error, reason}),
+          do: {:error, reason, unsure_model(state)},
+          else:
+            {:error,
+             "the model #{model} is no longer offered (#{format(reason)}). Pick another model and try again.",
+             unsure_model(state)}
     end
   end
 
@@ -3035,7 +3246,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         params =
           if effort, do: Map.put(params, "_meta", %{"reasoningEffort" => effort}), else: params
 
-        case Connection.call(state.conn, "session/set_model", params) do
+        case native_call(state.conn, "session/set_model", params) do
           {:ok, _} ->
             %{on_model(state, target) | model_method: "session/set_model"}
             |> Map.put(:reasoning, effort)
@@ -3098,7 +3309,8 @@ defmodule HalC2.Acp.ThreadRuntime do
 
           {:error, reason} ->
             Logger.warning("could not select #{model}: #{redacted(reason)}")
-            unapplied(unsure_model(state), "the model #{model}", first)
+            reason = if ended?({:error, reason}), do: reason, else: first
+            unapplied(unsure_model(state), "the model #{model}", reason)
         end
 
       {:error, reason} ->
@@ -3118,16 +3330,23 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp unsure_model(state), do: Map.put(state, :unsure_model, true)
 
   # A model or option the turn picked that the agent would not switch to: the turn is
-  # refused (`applied/1`) rather than run on what the session had before.
+  # refused (`applied/1`) rather than run on what the session had before. An agent that
+  # ended refused nothing.
   defp unapplied(state, what, reason),
     do: Map.update(state, :unapplied, [{what, reason}], &(&1 ++ [{what, reason}]))
 
   defp applied(state) do
-    case Map.get(state, :unapplied, []) do
-      [] ->
+    unapplied = Map.get(state, :unapplied, [])
+    ended = Enum.find(unapplied, fn {_what, reason} -> ended?({:error, reason}) end)
+
+    case {ended, unapplied} do
+      {{_what, reason}, _} ->
+        {:error, reason, state}
+
+      {nil, []} ->
         :ok
 
-      [{what, reason} | _] ->
+      {nil, [{what, reason} | _]} ->
         {:refused,
          "Could not switch to #{what} (#{format(reason)}), so the turn was not sent. " <>
            "Try again, or pick another.", state}
@@ -3136,14 +3355,14 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp select_model(state, "session/set_model", model),
     do:
-      Connection.call(state.conn, "session/set_model", %{
+      native_call(state.conn, "session/set_model", %{
         "sessionId" => state.session_id,
         "modelId" => model
       })
 
   defp select_model(state, method, model) do
     params = %{"sessionId" => state.session_id, "configId" => "model", "value" => model}
-    Connection.call(state.conn, method, params)
+    native_call(state.conn, method, params)
   end
 
   # The session the thread resumes from now on, and the directory it was opened in

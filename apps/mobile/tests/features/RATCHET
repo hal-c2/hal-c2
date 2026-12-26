@@ -116,6 +116,7 @@ connections/connection-health.feature: What the environment answers decides whet
 connections/connection-health.feature: What the environment answers decides whether the client keeps trying [the environment rejects the authentication request, stops retrying, The environment rejected the authentication request.]
 connections/connection-health.feature: What the environment answers decides whether the client keeps trying [the environment says the credential is invalid, stops retrying, The environment credential is invalid.]
 files/adding-projects.feature: A clone on another machine of the cluster shows its progress too
+files/adding-projects.feature: A clone that finishes shows the repository's icon without a restart
 files/adding-projects.feature: A failed or cancelled clone offers to remove the project it created
 files/adding-projects.feature: A finished clone offers to open its project
 files/adding-projects.feature: A folder the environment refuses to add says why
@@ -864,6 +865,7 @@ source-control/push-pull-and-default-branch.feature: A tracked branch honours it
 source-control/push-pull-and-default-branch.feature: Create PR publishes to a separate push address
 source-control/push-pull-and-default-branch.feature: Push and create PR checks the configured destination
 source-control/push-pull-and-default-branch.feature: The default-branch confirmation on the terminal client and phone
+source-control/repository-discovery-clone-publish.feature: A clone given an earlier clone's project opens that project
 source-control/review-diffs.feature: Choosing what to compare against
 source-control/review-diffs.feature: Commenting on lines adds review context to the composer
 source-control/review-diffs.feature: Switching between stacked and split views on the desktop and phone
@@ -1451,6 +1453,7 @@ timeline/tool-calls.feature: A tool of another server with the same name is not 
 timeline/tool-calls.feature: A turn that failed says why in the activity log [at a provider usage limit that resets at 17:00, "Usage limit reached. Retry after" that time, without the message]
 timeline/tool-calls.feature: A turn that failed says why in the activity log [at a provider usage limit with no reset time, "Usage limit reached." alone]
 timeline/tool-calls.feature: A turn that failed says why in the activity log [with an error, the error's title, its message and when it happened]
+timeline/tool-calls.feature: A turn's changed files say how many more are only in the full diff
 timeline/tool-calls.feature: A turn's failure cannot be opened for more detail
 timeline/tool-calls.feature: A usage limit is not marked as a failed call
 timeline/tool-calls.feature: An ACP agent's read, search and fetch tools keep their meaning [fetch, a web search]

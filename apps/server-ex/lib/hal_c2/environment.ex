@@ -44,6 +44,9 @@ defmodule HalC2.Environment do
         # (`HalC2.PullRequests.Sync`, `HalC2.PullRequests.Discovery`), and settle on their own
         # (`HalC2.Orchestration.Settlement`). Stack actions are not served.
         "threadPullRequests" => true,
+        # A message can start a fresh session in its thread
+        # (`HalC2.Orchestration.Handoff.fresh_session/6`).
+        "threadFreshSessions" => true,
         # Stacks merge and rebase as a whole (`HalC2.PullRequests.GitHubStack`).
         "pullRequestStackActions" => true,
         "threadPullRequestLinking" => true,
@@ -416,6 +419,9 @@ defmodule HalC2.Environment do
 
   The editors and SSH names are what `HalC2.HostDiscovery` found: `:read` runs it again
   in the background, `:cached` (a config pushed after a run) does not.
+
+  `serverTime` is this machine's clock as it answers, so a client whose own clock is off
+  can still count a running turn from the times this MC recorded.
   """
   @spec server_config(:read | :cached) :: map
   def server_config(discovery \\ :read) do
@@ -452,7 +458,8 @@ defmodule HalC2.Environment do
           |> put_url("otlpMetricsUrl", status["metricsUrl"])
           |> put_url("otlpLogsUrl", status["logsUrl"])
         end),
-      "settings" => HalC2.SecretProviders.client_view(HalC2.Settings.settings())
+      "settings" => HalC2.SecretProviders.client_view(HalC2.Settings.settings()),
+      "serverTime" => DateTime.to_iso8601(DateTime.utc_now(:millisecond))
     }
   end
 

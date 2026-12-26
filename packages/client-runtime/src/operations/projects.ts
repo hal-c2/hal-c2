@@ -271,14 +271,14 @@ export function resolveAddProjectPath(input: {
   readonly currentProjectCwd?: string | null;
   readonly platform: string;
 }): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly error: string } {
-  const rawPath = input.rawPath.trim();
+  const rawPath = input.rawPath.trimStart();
   if (rawPath.length === 0) {
     return { ok: false, error: "Enter a project path." };
   }
   if (isUnsupportedWindowsProjectPath(rawPath, input.platform)) {
     return { ok: false, error: "Windows-style paths are only supported on Windows environments." };
   }
-  if (isExplicitRelativeProjectPath(rawPath) && !input.currentProjectCwd) {
+  if (isExplicitRelativeProjectPath(rawPath.trimEnd()) && !input.currentProjectCwd) {
     return { ok: false, error: "Relative paths require an active project in this environment." };
   }
   const path = resolveProjectPathForDispatch(rawPath, input.currentProjectCwd);
@@ -296,6 +296,18 @@ export function findExistingAddProject(input: {
       input.path,
     ) ?? null
   );
+}
+
+/**
+ * The project a refused `project.create` names as the folder's own: the MC finds it for a path
+ * written another way than the project's, such as one pasted with a space after it.
+ */
+export function refusedFolderOwner(error: unknown): string | null {
+  const detail = (error as { cause?: { detail?: unknown } } | null)?.cause?.detail;
+  const owner = detail as { _tag?: unknown; projectId?: unknown } | null | undefined;
+  return owner?._tag === "WorkspaceInUse" && typeof owner.projectId === "string"
+    ? owner.projectId
+    : null;
 }
 
 export function buildProjectCreateCommand(input: {
