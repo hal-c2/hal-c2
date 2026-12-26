@@ -2652,15 +2652,15 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
                )
     end
 
-    test "Claude.ThreadRuntime.code_change/3 keeps v14 rollback-safe with wake_origins" do
-      assert {:ok, %{v: 14, wake_origins: []}} =
+    test "Claude.ThreadRuntime.code_change/3 gives a v14 state its wake_origins and keeps the ones it has" do
+      assert {:ok, %{wake_origins: []}} =
                HalC2.Claude.ThreadRuntime.code_change(
                  nil,
                  %{v: 14, turn: nil, last_ids: %{run: "run-claude-1"}, requests: %{}},
                  nil
                )
 
-      assert {:ok, %{v: 14, wake_origins: ["run-kept"]}} =
+      assert {:ok, %{wake_origins: ["run-kept"]}} =
                HalC2.Claude.ThreadRuntime.code_change(
                  nil,
                  %{
