@@ -2510,7 +2510,9 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
   end
 
   step "the turn ends", context do
-    World.run_turn(context, context.thread_title, "write notes.md")
+    if context[:counted_provider],
+      do: HalC2.Steps.Providers.TurnUsage.end_turn(context),
+      else: World.run_turn(context, context.thread_title, "write notes.md")
   end
 
   step "the latest local ahead and behind counts appear immediately", context do

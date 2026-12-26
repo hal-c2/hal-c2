@@ -25,7 +25,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   import HalC2.Orchestration.TurnWriter
 
-  alias HalC2.Codex.{GeneratedImages, Goals}
+  alias HalC2.Codex.{GeneratedImages, Goals, TurnUsage}
   alias HalC2.Orchestration
 
   alias HalC2.Orchestration.{
@@ -42,7 +42,7 @@ defmodule HalC2.Codex.ThreadRuntime do
   alias HalC2.ProviderEnding
   alias HalC2.Subprocess.Durable
 
-  @state_version 3
+  @state_version 4
 
   # The steer's two budgets, one source so their ordering cannot drift: the
   # handler's nested `turn/steer` call (`steer_call_timeout/0`, passed
@@ -431,7 +431,9 @@ defmodule HalC2.Codex.ThreadRuntime do
        failure_code: nil,
        # Images Codex generates, per native turn, until they join its reply
        # (`HalC2.Codex.GeneratedImages`); kept past the turn for late ones.
-       images: %{}
+       images: %{},
+       # What the conversation's turns used (`HalC2.Codex.TurnUsage`).
+       turn_usage: TurnUsage.new()
      }}
   end
 
@@ -763,7 +765,9 @@ defmodule HalC2.Codex.ThreadRuntime do
            end),
          {fresh, state} = Map.pop(state, :fresh_start, false),
          {:ok, %{"thread" => %{"id" => id}}} <- rewind(state, plan, fresh) do
-      {:reply, {:ok, rewound(id, plan)}, %{state | native_thread_id: id}}
+      # Codex may count the conversation's tokens from an earlier total now.
+      {:reply, {:ok, rewound(id, plan)},
+       %{state | native_thread_id: id, turn_usage: TurnUsage.new()}}
     else
       {:error, reason, state} -> {:reply, {:error, rpc_message(reason)}, state}
       {:error, reason} -> {:reply, {:error, rpc_message(reason)}, state}
@@ -1364,12 +1368,23 @@ defmodule HalC2.Codex.ThreadRuntime do
      |> Map.put_new(:overload, nil)
      |> Map.put_new(:failure_code, nil)
      |> Map.put_new(:images, %{})
+     |> Map.put_new_lazy(:turn_usage, fn -> uncounted_usage(state) end)
      |> Map.put(:instance, instance)
      |> Map.put_new(:conn_instance, :unknown)
      |> Map.put_new(:conn_binary, :unknown)
      |> Map.put_new(:launch_tables, [])
      |> Map.put(:v, @state_version)}
   end
+
+  # A turn an MC that did not count started has used tokens no one counted.
+  defp uncounted_usage(%{
+         native_thread_id: thread,
+         turn: %{native_turn_id: native, ids: %{run: run}}
+       })
+       when is_binary(thread) and is_binary(native),
+       do: TurnUsage.begin(TurnUsage.new(), thread, native, run, false)
+
+  defp uncounted_usage(_state), do: TurnUsage.new()
 
   # The message, with where its files are, and its images inline.
   defp codex_input(turn) do
@@ -1689,6 +1704,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     # call never raises or waits on a missing store, so it cannot keep the commit below
     # from landing.
     if tier = service_tier(turn), do: HalC2.Usage.asked_codex_tier(native_turn, tier)
+    state = begin_usage(state, native_turn, ids.run)
 
     commit_active(state, ids.run, fn stream ->
       [
@@ -1697,6 +1713,7 @@ defmodule HalC2.Codex.ThreadRuntime do
           ids.provider_turn,
           state
           |> provider_turn(ids, native_turn, turn.run_ordinal, at)
+          |> Map.merge(turn_tokens(state, stream, native_turn, false))
           |> Map.merge(if turn[:given_history], do: %{"givenHistory" => true}, else: %{})
         ),
         Orchestration.upsert(
@@ -2628,7 +2645,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     case result do
       {:ok, %{"thread" => %{"id" => id}} = reply} ->
         state = opened(state, id, reply)
-        {:ok, if(turn.native_thread_id, do: state, else: Map.put(state, :unused, id))}
+        {:ok, if(turn.native_thread_id, do: state, else: started_thread(state, id))}
 
       {:error, reason} when turn.native_thread_id != nil ->
         resume_failed(state, params, reason)
@@ -2649,6 +2666,10 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     open_native(state, "thread/start", params)
   end
+
+  # Conversation `id` has run nothing.
+  defp started_thread(state, id),
+    do: Map.merge(state, %{unused: id, turn_usage: TurnUsage.started(id)})
 
   # The conversation a fork's first turn opened holds the thread up to the fork point
   # whatever becomes of the turn: kept at once, so the run after one Codex refused, or
@@ -2714,7 +2735,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       recoverable_resume?(reason) ->
         case start_native(state, params) do
           {:ok, %{"thread" => %{"id" => id}} = reply} ->
-            {:ok, Map.merge(opened(state, id, reply), %{fresh_start: true, unused: id})}
+            {:ok, state |> opened(id, reply) |> started_thread(id) |> Map.put(:fresh_start, true)}
 
           {:error, reason} ->
             {:error, step_failure(:open_session, reason), state}
@@ -3654,7 +3675,7 @@ defmodule HalC2.Codex.ThreadRuntime do
          state
        )
        when is_binary(native) and is_integer(used),
-       do: record_usage(state, params, "provider-turn:codex:#{native}")
+       do: record_usage(state, params, "provider-turn:codex:#{native}", native)
 
   # An image Codex generates joins its turn's reply, also one it finishes after
   # the turn ended (`HalC2.Codex.GeneratedImages`).
@@ -3959,7 +3980,13 @@ defmodule HalC2.Codex.ThreadRuntime do
          state
        )
        when is_integer(used),
-       do: record_usage(state, params, Map.get(state.turn.ids, :provider_turn))
+       do:
+         record_usage(
+           state,
+           params,
+           Map.get(state.turn.ids, :provider_turn),
+           state.turn.native_turn_id
+         )
 
   defp notification("error", %{"error" => error} = params, state) do
     # What a turn that ends failed with no error of its own failed with
@@ -4103,8 +4130,9 @@ defmodule HalC2.Codex.ThreadRuntime do
   # (`HalC2.Orchestration.Handoff.room/3`); the provider thread is the one that turn ran
   # on, or the running turn's. A report from another conversation than the runtime's says
   # nothing of either; one of a turn the MC never recorded (one whose run ended as Codex
-  # started it) says nothing of the provider thread's.
-  defp record_usage(state, %{"tokenUsage" => %{"last" => last} = usage} = params, turn) do
+  # started it) says nothing of the provider thread's. The same report says what Codex's
+  # turn `native` used itself (`TurnUsage`).
+  defp record_usage(state, %{"tokenUsage" => %{"last" => last} = usage} = params, turn, native) do
     counts =
       for {key, field} <- [
             {"inputTokens", "inputTokens"},
@@ -4121,12 +4149,16 @@ defmodule HalC2.Codex.ThreadRuntime do
     snapshot =
       if is_integer(window) and window > 0, do: Map.put(counts, "maxTokens", window), else: counts
 
-    if params["threadId"] in [nil, state.native_thread_id],
-      do: put_usage(state, turn, snapshot),
-      else: state
+    if params["threadId"] in [nil, state.native_thread_id] do
+      state
+      |> Map.update!(:turn_usage, &TurnUsage.add(&1, state.native_thread_id, native, usage))
+      |> put_usage(turn, native, snapshot)
+    else
+      state
+    end
   end
 
-  defp put_usage(state, turn, snapshot) do
+  defp put_usage(state, turn, native, snapshot) do
     commit(state, fn stream ->
       stored = turn && HalC2.StreamState.fetch(stream, "provider-turn", turn)
 
@@ -4155,13 +4187,55 @@ defmodule HalC2.Codex.ThreadRuntime do
             stream,
             "provider-turn",
             turn,
-            &Map.put(&1, "tokenUsage", Map.put(snapshot, "updatedAt", Entities.now()))
+            &(&1
+              |> Map.put("tokenUsage", Map.put(snapshot, "updatedAt", Entities.now()))
+              |> Map.merge(turn_tokens(state, stream, native, &1["status"] == "completed")))
           )
       ]
     end)
 
     state
   end
+
+  defp begin_usage(state, native, run) do
+    usage = TurnUsage.begin(state.turn_usage, state.native_thread_id, native, run)
+    %{state | turn_usage: usage}
+  end
+
+  # What Codex's turn `native` used itself, as its provider turn has it; nothing to
+  # change for a turn the runtime no longer counts.
+  defp turn_tokens(state, stream, native, completed) do
+    case TurnUsage.run(state.turn_usage, native) do
+      nil ->
+        %{}
+
+      run ->
+        subagents = HalC2.Orchestration.NativeSubagent.ran?(stream, run)
+        usage = TurnUsage.report(state.turn_usage, native, completed, subagents)
+        %{"turnTokenUsage" => usage}
+    end
+  end
+
+  # The turn's own usage as it ends `status`, before its provider turn does.
+  defp usage_ended(%{turn: %{native_turn_id: native, ids: %{provider_turn: id}}} = state, status)
+       when is_binary(native) do
+    commit(state, fn stream ->
+      [
+        HalC2.StreamState.get(stream, "provider-turn")[id] &&
+          Orchestration.upsert(
+            stream,
+            "provider-turn",
+            id,
+            &Map.merge(&1, turn_tokens(state, stream, native, status == "completed"))
+          )
+      ]
+    end)
+
+    %{state | turn_usage: TurnUsage.ended(state.turn_usage)}
+  end
+
+  # A goal's run that ends between Codex's turns, whose last one ended already.
+  defp usage_ended(state, _status), do: state
 
   # The instance quota is published under, resolved once: a turn's own
   # instance when settings here know it, or the driver when they do not (a
@@ -4456,7 +4530,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     state = hear_unfinished_images(state)
     state = GeneratedImages.turn_ended(state, status, stream)
-    state = close_open_items(state, status, @unconfirmed)
+    state = state |> close_open_items(status, @unconfirmed) |> usage_ended(status)
     finish(state, status, failure)
 
     run_id = state.turn.ids.run
@@ -4979,7 +5053,11 @@ defmodule HalC2.Codex.ThreadRuntime do
       Enum.reduce(Map.keys(state.requests), state, &resolve_request(&2, &1, nil, "cancelled"))
 
     state =
-      state |> to_background() |> to_persistent() |> close_open_items("completed", @unconfirmed)
+      state
+      |> to_background()
+      |> to_persistent()
+      |> close_open_items("completed", @unconfirmed)
+      |> usage_ended("completed")
 
     %{ids: ids} = turn = state.turn
     at = Entities.now()
@@ -5044,13 +5122,16 @@ defmodule HalC2.Codex.ThreadRuntime do
     %{ids: ids} = turn = state.turn
     ids = Map.put(ids, :provider_turn, "provider-turn:codex:#{native}")
     at = Entities.now()
+    state = begin_usage(state, native, ids.run)
 
     commit_active(state, ids.run, fn stream ->
       [
         Orchestration.create(
           "provider-turn",
           ids.provider_turn,
-          provider_turn(state, ids, native, turn.run_ordinal, at)
+          state
+          |> provider_turn(ids, native, turn.run_ordinal, at)
+          |> Map.merge(turn_tokens(state, stream, native, false))
         ),
         Orchestration.upsert(
           stream,
@@ -5195,6 +5276,7 @@ defmodule HalC2.Codex.ThreadRuntime do
           persistent: Map.drop(Map.get(state, :persistent, %{}), Map.keys(items))
       }
       |> close_open_items("failed")
+      |> usage_ended("failed")
 
     message = if is_map(failure), do: failure["message"], else: failure
 

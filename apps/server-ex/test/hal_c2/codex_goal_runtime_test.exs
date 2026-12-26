@@ -127,6 +127,43 @@ defmodule HalC2.CodexGoalRuntimeTest do
     assert is_binary(at)
   end
 
+  # A goal's run is several of Codex's turns: each records what it used itself.
+  test "each of a goal's turns records its own tokens", %{work: work} do
+    thread_id = "thread-goal-turn-usage"
+    start_goal_run(thread_id, work)
+
+    [{pid, _}] = await(fn -> Registry.lookup(HalC2.Codex.Registry, thread_id) end)
+    %{conn: conn, native_thread_id: native} = await_state(pid, &(&1.goal_hold != nil))
+
+    notify = fn method, params ->
+      send(pid, {:json_rpc, conn, {:notification, method, Map.put(params, "threadId", native)}})
+    end
+
+    for {id, total} <- [{"goal-turn-1", 700}, {"goal-turn-2", 1000}] do
+      notify.("turn/started", %{"turn" => %{"id" => id, "status" => "inProgress"}})
+
+      notify.("thread/tokenUsage/updated", %{
+        "turnId" => id,
+        "tokenUsage" => %{
+          "total" => %{"inputTokens" => total, "outputTokens" => 50},
+          "last" => %{"totalTokens" => total + 50}
+        }
+      })
+
+      GenServer.call(pid, :settle)
+
+      assert %{"turnTokenUsage" => %{"usageStatus" => "partial"}} = attempt_turn(thread_id)
+      notify.("turn/completed", %{"turn" => %{"id" => id, "status" => "completed"}})
+      GenServer.call(pid, :settle)
+      used = %{"goal-turn-1" => {700, 50}, "goal-turn-2" => {300, 0}}[id]
+
+      assert %{"turnTokenUsage" => %{"usageStatus" => "complete"} = usage} =
+               attempt_turn(thread_id)
+
+      assert {usage["inputTokens"], usage["outputTokens"]} == used
+    end
+  end
+
   # Codex names the turn and thread each usage report is of. A report of another turn
   # (one that ended before the running turn's start was answered, say) or of a thread
   # that is not the conversation's is not the running turn's to keep, nor the meter's.

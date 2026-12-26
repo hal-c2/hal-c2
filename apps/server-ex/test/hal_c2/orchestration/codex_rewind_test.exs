@@ -76,6 +76,25 @@ defmodule HalC2.Orchestration.CodexRewindTest do
     end
   end
 
+  # Codex may count a rewound conversation from an earlier total: what the total rose by
+  # since the last one the MC saw is not what the next turn used.
+  test "the turn after a rewind is not counted from the total before it", context do
+    id = thread(context, [])
+    send_message(id, "one", %{})
+    [first] = native_turns(id)
+    report_total(id, first, 9_000)
+    assert %{"usageStatus" => "complete", "inputTokens" => 9_000} = usage(id, first)
+
+    assert {:ok, _} = rewind(id, 0)
+    send_message(id, "two", %{})
+    turn = List.last(native_turns(id))
+    report_total(id, turn, 11_000)
+    assert %{"usageStatus" => "unavailable"} = usage(id, turn)
+
+    report_total(id, turn, 11_400)
+    assert %{"usageStatus" => "partial", "inputTokens" => 400} = usage(id, turn)
+  end
+
   describe "a Codex that drops turns by count" do
     test "is not told to drop again what an earlier rewind took back", context do
       id = thread(context, @by_count)
@@ -231,6 +250,28 @@ defmodule HalC2.Orchestration.CodexRewindTest do
   defp current(id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
   defp runs(id), do: id |> current() |> StreamState.list("run") |> Enum.sort_by(& &1["ordinal"])
   defp statuses(id), do: Enum.map(runs(id), & &1["status"])
+
+  # Codex reports the running total of the conversation `turn` ran in, naming it.
+  defp report_total(id, turn, input) do
+    [{pid, _}] = Registry.lookup(HalC2.Codex.Registry, id)
+    total = %{"inputTokens" => input, "outputTokens" => 5, "totalTokens" => input + 5}
+
+    params = %{
+      "threadId" => turn.thread,
+      "turnId" => turn.turn,
+      "tokenUsage" => %{"total" => total, "last" => total}
+    }
+
+    message = {:notification, "thread/tokenUsage/updated", params}
+    send(pid, {:json_rpc, :sys.get_state(pid).conn, message})
+    :ok = GenServer.call(pid, :settle)
+  end
+
+  defp usage(id, %{turn: native}),
+    do:
+      StreamState.get(current(id), "provider-turn")["provider-turn:codex:#{native}"][
+        "turnTokenUsage"
+      ]
 
   # The turns Codex ran, oldest first, each with the native thread it ran in.
   defp native_turns(id) do
