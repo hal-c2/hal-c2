@@ -245,6 +245,31 @@ pub fn reviewed_of(key: &str) -> (String, String, i32) {
     }
 }
 
+/// Tab `id` as a tab opened now is named: a review tab kept by an older
+/// version spells its repository's escapes another way.
+fn current(id: &str) -> String {
+    match id.strip_prefix(REVIEW_TAB).map(reviewed_of) {
+        Some((host, repository, number)) if number > 0 => {
+            let key = pull_requests::key(&host, &repository, number.into());
+            format!("{REVIEW_TAB}{key}")
+        }
+        _ => id.to_owned(),
+    }
+}
+
+/// A stored panel, its tabs named as [`current`] does wherever it has them.
+fn migrated(stored: &Json) -> Json {
+    match stored {
+        Json::String(id) => current(id).into(),
+        Json::Array(all) => all.iter().map(migrated).collect(),
+        Json::Object(all) => all
+            .iter()
+            .map(|(key, value)| (current(key), migrated(value)))
+            .collect(),
+        other => other.clone(),
+    }
+}
+
 /// A device tab's host and device: "device:<host>:<device>", each
 /// percent-encoded (ThreadDevices::targetOf). None for any other id.
 pub fn device_target_of(id: &str) -> Option<(String, String)> {
@@ -1539,6 +1564,8 @@ impl RightPanel {
         if !self.on_thread || id.is_empty() {
             return;
         }
+        let id = current(id);
+        let id = id.as_str();
         let groups = self.terminal_groups(engine).unwrap_or_default();
         let allowed = match kind_of(id) {
             "terminal" => groups.iter().any(|g| *g == id[TERMINAL_TAB.len()..]),
@@ -2511,8 +2538,10 @@ impl RightPanel {
         let threads = stored
             .get("threads")
             .and_then(Json::as_array)
-            .cloned()
-            .unwrap_or_default();
+            .into_iter()
+            .flatten()
+            .map(migrated)
+            .collect::<Vec<_>>();
         for thread in &threads {
             let thread_key = thread.get("threadKey").and_then(Json::as_str).unwrap_or("");
             if thread_key.is_empty() {

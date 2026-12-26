@@ -65,6 +65,23 @@ defmodule HalC2.SourceControl.ForgejoTest do
       assert %{"name" => "b"} = Forgejo.match_login(@logins, remote)
     end
 
+    test "an IPv6 server matches by its host and port over HTTP, by its host over SSH" do
+      login = %{"name" => "v6", "url" => "http://[2001:db8::1]:3000", "default" => "false"}
+
+      for {remote, host, found} <- [
+            {"http://[2001:db8::1]:3000/acme/shop.git", "[2001:db8::1]:3000", login},
+            {"https://[2001:DB8::1]/acme/shop.git", "2001:db8::1", nil},
+            {"git@[2001:db8::1]:acme/shop.git", "2001:db8::1", login}
+          ] do
+        assert %{host: ^host, hostname: "2001:db8::1", path: "acme/shop"} =
+                 parsed = Forgejo.parse_remote(remote)
+
+        assert Forgejo.match_login([login | @logins], parsed) == found
+        other = %{login | "url" => "http://[2001:db8::2]:3000"}
+        assert Forgejo.match_login([other | @logins], parsed) == nil
+      end
+    end
+
     test "two accounts on one server resolve to its default, else to none" do
       second = %{"name" => "c", "url" => "https://codeberg.org", "default" => "false"}
       remote = Forgejo.parse_remote("https://codeberg.org/acme/shop")

@@ -36,6 +36,11 @@ defmodule HalC2.SourceControl.RemoteHostTest do
     assert %{"kind" => "github"} = RemoteHost.of_checkout([{"origin", nil}, hub])
   end
 
+  test "an IPv6 server's address has its brackets" do
+    assert %{"baseUrl" => "https://[2001:db8::1]"} =
+             RemoteHost.of_checkout([{"origin", "git@[2001:db8::1]:a/b.git"}])
+  end
+
   test "a server on a port keeps it, and http stays http" do
     assert RemoteHost.of_checkout([{"origin", "http://localhost:8080/a/b.git"}]) ==
              %{

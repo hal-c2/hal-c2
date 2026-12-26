@@ -28,6 +28,7 @@ defmodule HalC2.Mcp.Tools.PullRequests do
   alias HalC2.Orchestration
   alias HalC2.Projection.PullRequests
   alias HalC2.PullRequests.Wakes
+  alias HalC2.RepositoryKey
   alias HalC2.SourceControl.Cli
 
   @tools ~w(link_pull_request link_pull_requests unlink_pull_request unlink_pull_requests
@@ -432,22 +433,22 @@ defmodule HalC2.Mcp.Tools.PullRequests do
     end
   end
 
-  # The web URL a host writes for a change request (`changeRequestUrlFor` in
-  # the shared package); a kind this does not know gets the `/pull/` shape.
+  # The web URL a host writes for a change request; a kind this does not know
+  # gets the `/pull/` shape.
   defp url("gitlab", host, repository, number, _remote_url),
-    do: "https://#{host}/#{repository}/-/merge_requests/#{number}"
+    do: "https://#{RepositoryKey.url_host(host)}/#{repository}/-/merge_requests/#{number}"
 
   defp url("forgejo", host, repository, number, remote_url),
     do: "#{forgejo_origin(host, remote_url)}/#{repository}/pulls/#{number}"
 
   defp url("bitbucket", host, repository, number, _remote_url),
-    do: "https://#{host}/#{repository}/pull-requests/#{number}"
+    do: "https://#{RepositoryKey.url_host(host)}/#{repository}/pull-requests/#{number}"
 
   defp url("azure-devops", host, repository, number, _remote_url),
-    do: "https://#{host}/#{repository}/pullrequest/#{number}"
+    do: "https://#{RepositoryKey.url_host(host)}/#{repository}/pullrequest/#{number}"
 
   defp url(_kind, host, repository, number, _remote_url),
-    do: "https://#{host}/#{repository}/pull/#{number}"
+    do: "https://#{RepositoryKey.url_host(host)}/#{repository}/pull/#{number}"
 
   # A Forgejo server's web origin is its remote's, when the remote is on the
   # host being linked: the scheme and port the clone URL carries are the
@@ -456,19 +457,23 @@ defmodule HalC2.Mcp.Tools.PullRequests do
     case remote_url && URI.new(remote_url) do
       {:ok, %URI{scheme: scheme, host: remote_host} = uri}
       when scheme in ["http", "https"] and is_binary(remote_host) ->
-        if String.downcase(remote_host) == host or authority(uri) == host,
-          do: "#{scheme}://#{authority(uri)}",
-          else: "https://#{host}"
+        if RepositoryKey.host_name(remote_host) == host or authority(uri) == host,
+          do: "#{scheme}://#{RepositoryKey.url_host(authority(uri))}",
+          else: "https://#{RepositoryKey.url_host(host)}"
 
       _ ->
-        "https://#{host}"
+        "https://#{RepositoryKey.url_host(host)}"
     end
   end
 
-  # URL#host: the port only when it is not the scheme's default.
+  # The port only when it is not the scheme's default; an IPv6 host has
+  # brackets only beside one.
   defp authority(%URI{host: host, port: port, scheme: scheme}) do
-    host = String.downcase(host)
-    if port == nil or port == URI.default_port(scheme), do: host, else: "#{host}:#{port}"
+    host = RepositoryKey.host_name(host)
+
+    if port == nil or port == URI.default_port(scheme),
+      do: host,
+      else: "#{RepositoryKey.url_host(host)}:#{port}"
   end
 
   defp entry(link, chains) do
