@@ -524,6 +524,242 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     context
   end
 
+  # --- a Claude that mise installed -----------------------------------------------------
+
+  # A fake mise holding Claude 2.1.0 at `requested`, whose latest is 2.4.0, while npm says
+  # 9.9.9. The one program is `mise` itself and, under another name, its shim and command
+  # wrapper. Claude logs a run of its own updater; mise logs every call.
+  defp mise_claude(context, requested, reach) do
+    ctx = Acp.ready(context)
+    World.put_app_env(:provider_compatibility, [])
+    root = Mc.tmp_dir(ctx.mc, "mise-claude")
+    bin = Path.join(root, "bin")
+    install = Path.join(root, "mise/installs/claude/2.1.0")
+    claude = Path.join(install, "bin/claude")
+    version = Path.join(root, "version")
+    mise = Path.join(bin, "mise")
+    native_log = Path.join(root, "claude-update.log")
+    mise_log = Path.join(root, "mise.log")
+    for dir <- [bin, Path.dirname(claude)], do: File.mkdir_p!(dir)
+    File.write!(version, "2.1.0")
+
+    File.write!(claude, """
+    #!/bin/sh
+    if [ "$1" = "--version" ]; then echo "$(cat #{sh(version)}) (Claude Code)"; exit 0; fi
+    if [ "$1" = "update" ]; then echo ran >> #{sh(native_log)}; exit 0; fi
+    exec python3 -u #{sh(Path.expand("../../support/fake_claude.py", __DIR__))} "$@"
+    """)
+
+    File.write!(Path.join(root, "mise.json"), """
+    {"claude": [{"install_path": #{JSON.encode!(install)}, "active": true,
+                 "requested_version": "#{requested}"}]}
+    """)
+
+    File.write!(mise, """
+    #!/bin/sh
+    if [ "$(basename "$0")" = claude ]; then exec #{sh(claude)} "$@"; fi
+    echo "$*" >> #{sh(mise_log)}
+    case "$1" in
+      which) echo #{sh(claude)} ;;
+      ls) cat #{sh(Path.join(root, "mise.json"))} ;;
+      latest) echo 2.4.0 ;;
+      upgrade) echo 2.4.0 > #{sh(version)} ;;
+      x) shift 3; exec #{sh(claude)} "$@" ;;
+    esac
+    """)
+
+    File.write!(Path.join(bin, "npm"), "#!/bin/sh\necho '\"9.9.9\"'\n")
+    for file <- [claude, mise, Path.join(bin, "npm")], do: File.chmod!(file, 0o755)
+
+    World.put_app_env(:claude_command, [reach_mise(root, mise, reach)])
+    World.put_os_env("PATH", bin <> ":" <> System.get_env("PATH"))
+    World.put_app_env(:provider_update_checks, true)
+    World.reset_provider_caches()
+    :ok = HalC2.Settings.watch(self())
+    Acp.provider("claudeAgent")
+    mise_read_ended()
+    Map.merge(ctx, %{mise_log: mise_log, native_log: native_log})
+  end
+
+  # Listing the providers asks mise in the background; the scenario looks once it has said.
+  defp mise_read_ended do
+    reading? =
+      Enum.any?(:persistent_term.get(), fn
+        {{HalC2.ProviderUpdates, :mise_tool, _, :reading}, reading} -> reading
+        _ -> false
+      end)
+
+    if reading? do
+      assert_receive {:hal_c2_providers_changed, _}, 15_000
+      mise_read_ended()
+    end
+  end
+
+  defp link_to(target, link) do
+    File.mkdir_p!(Path.dirname(link))
+    File.ln_s!(target, link)
+    link
+  end
+
+  defp reach_mise(root, mise, "a mise shim"),
+    do: link_to(mise, Path.join(root, "mise/shims/claude"))
+
+  defp reach_mise(root, mise, "a mise command wrapper"),
+    do: link_to(mise, Path.join(root, "mise/command-wrappers/claude"))
+
+  # Where Claude's own installer puts `claude`, here a link to mise's shim.
+  defp reach_mise(root, mise, "its native install location"),
+    do:
+      link_to(
+        reach_mise(root, mise, "a mise shim"),
+        Path.join(root, "home/.local/bin/claude")
+      )
+
+  defp reach_mise(root, _mise, "a \"mise x\" wrapper script") do
+    script = Path.join(root, "home/.local/bin/claude")
+    File.mkdir_p!(Path.dirname(script))
+
+    File.write!(script, """
+    #!/bin/sh
+    PATH=#{sh(Path.join(root, "bin"))}:"$PATH" exec mise x claude@latest -- claude "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    script
+  end
+
+  step "Claude's launcher sits in its native install location but is owned by mise", context do
+    mise_claude(context, "latest", "its native install location")
+  end
+
+  step "an update for Claude is available", context do
+    {providers, ctx} = opened_providers(context)
+    claude = Enum.find(providers, &(&1["instanceId"] == "claudeAgent"))
+    assert %{"status" => "behind_latest", "latestVersion" => "2.4.0"} = claude["versionAdvisory"]
+    Map.put(ctx, :claude, claude)
+  end
+
+  step "the update is offered through mise", context do
+    assert %{"updateCommand" => "mise upgrade claude", "canUpdate" => true} =
+             context.claude["versionAdvisory"]
+
+    context
+  end
+
+  step "the native updater is not run", context do
+    updated_through_mise(context)
+  end
+
+  step ~r/^Claude was installed by mise (?<how>as "latest"|pinned to a version) and is reached through (?<path>.+)$/,
+       %{args: [how, path]} = context do
+    mise_claude(context, if(how == "pinned to a version", do: "2.1.0", else: "latest"), path)
+  end
+
+  step "the update runs \"mise upgrade claude\" to mise's latest version", context do
+    assert %{
+             "updateCommand" => "mise upgrade claude",
+             "canUpdate" => true,
+             "latestVersion" => "2.4.0"
+           } = context.claude["versionAdvisory"]
+
+    updated_through_mise(context)
+  end
+
+  defp updated_through_mise(context) do
+    {reply, context} =
+      World.call(context, "server.updateProvider", %{"provider" => "claudeAgent"})
+
+    assert {:ok, %{"providers" => providers}} = reply
+    claude = Enum.find(providers, &(&1["instanceId"] == "claudeAgent"))
+    assert claude["version"] == "2.4.0"
+    assert %{"status" => "succeeded"} = claude["updateState"]
+
+    lines = context.mise_log |> File.read!() |> String.split("\n", trim: true)
+    assert Enum.filter(lines, &String.starts_with?(&1, "upgrade")) == ["upgrade claude"]
+    refute File.exists?(context.native_log)
+    context
+  end
+
+  # --- where an own installer puts a CLI -----------------------------------------------
+
+  step "Codex was installed by its own installer", context do
+    real = "codex-home/packages/standalone/releases/0.1.0/bin/codex"
+    context = codex_at(context, real, "bin-link/codex")
+    home = Path.join(context.mc.home, "codex-home")
+
+    File.write!(Path.join(context.mc.home, real), """
+    #!/bin/sh
+    dir=$(dirname "$(readlink -f "$0")")
+    if [ "$1" = update ]; then echo "$CODEX_HOME" > #{sh(Path.join(home, "updated"))}; echo 9.9.9 > "$dir/version"; exit 0; fi
+    if [ -f "$dir/version" ]; then v=$(cat "$dir/version"); else v=0.1.0; fi
+    echo "codex-cli $v"
+    """)
+
+    # The release channel has answered; nothing asks it over the network.
+    key = {HalC2.ProviderUpdates, :codex_channel, "latest"}
+    :persistent_term.put(key, {"9.9.9", System.monotonic_time(:millisecond)})
+    ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase(key) end)
+    Map.put(context, :codex_home, home)
+  end
+
+  step "this Codex instance uses its own provider home", context do
+    World.merge_settings(%{"providers" => %{"codex" => %{"homePath" => context.codex_home}}})
+    context
+  end
+
+  step "Codex's updater runs against that home and not the default one", context do
+    assert File.read!(Path.join(context.codex_home, "updated")) == context.codex_home <> "\n"
+    context
+  end
+
+  step ~r/^OpenCode's executable is (?<location>.+)$/, %{args: [location]} = context do
+    ctx = Acp.ready(context)
+    root = Mc.tmp_dir(ctx.mc, "opencode-install")
+
+    {real, link} =
+      case location do
+        "in OpenCode's own install folder" ->
+          {"home/.opencode/bin/opencode", "home/bin/opencode"}
+
+        "a launcher script no installer claims" ->
+          {"tools/opencode-launcher", "bin/opencode"}
+
+        "a distribution package the MC cannot identify" ->
+          {"usr/lib/opencode/opencode", "usr/bin/opencode"}
+      end
+
+    [real, link] = Enum.map([real, link], &Path.join(root, &1))
+    for path <- [real, link], do: File.mkdir_p!(Path.dirname(path))
+
+    # The curl installer leaves a program, a launcher is a script.
+    program =
+      if location == "in OpenCode's own install folder",
+        do: <<0, 1, 2, 3>>,
+        else: "#!/bin/sh\necho 1.0.0\n"
+
+    File.write!(real, program)
+    File.chmod!(real, 0o755)
+    File.ln_s!(real, link)
+    Map.put(ctx, :opencode, link)
+  end
+
+  step "the user opens OpenCode's update details", context do
+    advisory = HalC2.ProviderUpdates.advisory("opencode", context.opencode, "1.0.0")
+    Map.put(context, :advisory, advisory)
+  end
+
+  step "the update command runs OpenCode's own upgrade", context do
+    assert context.advisory["updateCommand"] == "#{context.opencode} upgrade --method curl"
+    assert context.advisory["canUpdate"]
+    context
+  end
+
+  step "no update command is offered for OpenCode", context do
+    assert context.advisory["updateCommand"] == nil
+    assert context.advisory["canUpdate"] == false
+    context
+  end
+
   # --- sign-in -----------------------------------------------------------------------
 
   step "the user tries to sign in to Codex from HAL-C2", context do
