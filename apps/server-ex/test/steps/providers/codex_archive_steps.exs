@@ -25,7 +25,10 @@ defmodule HalC2.Steps.Providers.CodexArchive do
       |> World.launch_on(@parent, "codex", "wait for it")
       |> finished_child(@told)
 
-    # The result waits in the parent's queue until its turn ends, then has a turn of its own.
+    # The result waits in the parent's queue until its turn ends, then has a turn of its
+    # own, in which the fake asks a question (it reads "ask" in the result's `taskId`).
+    World.complete_codex_turn(context, @parent)
+    World.await_request(context, @parent)
     World.complete_codex_turn(context, @parent)
     World.await_runs(context, @parent, ["completed", "completed"])
     context

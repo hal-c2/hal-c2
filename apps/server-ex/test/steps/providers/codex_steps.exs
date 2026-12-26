@@ -1062,13 +1062,35 @@ Red"} <- StreamState.get(state, "message")[message],
 
   step "Codex updates its plan", context do
     context =
-      World.launch_on(context, @thread, "codex", "make a plan", %{"interactionMode" => "plan"})
+      World.launch_on(context, @thread, "codex", "wait for me", %{"interactionMode" => "plan"})
 
-    World.await_runs(context, @thread, ["completed"])
+    World.await_running(context, @thread)
+    {pid, runtime} = World.codex_runtime(context, @thread)
+    turn = %{"threadId" => runtime.native_thread_id, "turnId" => runtime.turn.native_turn_id}
+    plan = %{"type" => "plan", "id" => "plan-1", "text" => "# Plan\n- do it"}
+
+    for {method, params} <- [
+          {"turn/plan/updated",
+           %{
+             "explanation" => "Two steps",
+             "plan" => [
+               %{"step" => "Read the code", "status" => "completed"},
+               %{"step" => "Write the plan", "status" => "inProgress"}
+             ]
+           }},
+          {"item/started", %{"item" => %{plan | "text" => ""}}},
+          {"item/completed", %{"item" => plan}}
+        ],
+        do: World.codex_notify(context, @thread, method, Map.merge(turn, params))
+
+    :ok = GenServer.call(pid, :settle)
     context
   end
 
+  # Read while the turn still runs: at its end no step stays marked as running.
   step "the task list shows each step and its status", context do
+    [%{"status" => "running"}] = World.runs(context, @thread)
+
     [todo] =
       for p <- StreamState.list(World.stream(context, @thread), "plan"),
           p["kind"] == "todo_list",
@@ -1084,6 +1106,9 @@ Red"} <- StreamState.get(state, "message")[message],
   end
 
   step "the finished plan is shown as a proposed plan", context do
+    World.complete_codex_turn(context, @thread)
+    World.await_runs(context, @thread, ["completed"])
+
     assert [%{"markdown" => "# Plan\n- do it", "status" => "active"}] =
              for(
                p <- StreamState.list(World.stream(context, @thread), "plan"),

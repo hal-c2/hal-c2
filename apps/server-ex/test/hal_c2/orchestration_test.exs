@@ -1824,7 +1824,7 @@ defmodule HalC2.OrchestrationTest do
                Enum.find(items, &(&1["type"] == "proposed_plan"))
 
       assert %{
-               "steps" => [%{"status" => "completed"}, %{"status" => "running"}],
+               "steps" => [%{"status" => "completed"}, %{"status" => "completed"}],
                "explanation" => "Two steps"
              } =
                Enum.find(items, &(&1["type"] == "todo_list"))

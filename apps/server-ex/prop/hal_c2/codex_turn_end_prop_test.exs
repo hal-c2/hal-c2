@@ -299,21 +299,22 @@ defmodule HalC2.CodexTurnEndPropTest do
         "dispatchMode" => %{"type" => "start_immediately"}
       })
 
-    await_turn(nil)
+    await_turn("m1")
   end
 
-  # Waits for the thread's next Codex turn after run `previous`, and takes it as the
-  # turn the commands play.
-  defp await_turn(previous) do
+  # Waits for the Codex turn of message `message`, and takes it as the turn the commands
+  # play. A subagent that finished between turns may have woken the thread first: the
+  # wake's turn is not the one.
+  defp await_turn(message) do
     await_until(
       fn ->
         case runtime() do
           {_,
            %{
-             turn: %{native_turn_id: turn, ids: %{run: run} = ids},
+             turn: %{native_turn_id: turn, ids: %{run: run, message: ^message} = ids},
              native_thread_id: thread
            }}
-          when is_binary(turn) and is_binary(thread) and run != previous ->
+          when is_binary(turn) and is_binary(thread) ->
             Process.put(:native_thread, thread)
             Process.put(:native_turn, turn)
             Process.put(:run, run)
@@ -1520,8 +1521,7 @@ defmodule HalC2.CodexTurnEndPropTest do
   # own on the same app-server, left open. Its message is not a follow-up (`m<n>`).
   def next_turn(n) do
     {_, %{conn: conn}} = runtime()
-    previous = Process.get(:run)
-    Process.put(:earlier, Process.get(:earlier) ++ [previous])
+    Process.put(:earlier, Process.get(:earlier) ++ [Process.get(:run)])
     selection = %{"instanceId" => "codex", "model" => "gpt-5.4"}
 
     {:ok, _} =
@@ -1535,7 +1535,7 @@ defmodule HalC2.CodexTurnEndPropTest do
         "dispatchMode" => %{"type" => "start_immediately"}
       })
 
-    await_turn(previous)
+    await_turn("next-#{n}")
     settle_runtime()
     {_, runtime} = runtime()
     Map.put(observed(), :restarted, runtime.conn != conn)

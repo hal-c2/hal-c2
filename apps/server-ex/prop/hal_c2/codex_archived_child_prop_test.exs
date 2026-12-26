@@ -129,14 +129,14 @@ defmodule HalC2.CodexArchivedChildPropTest do
   def precondition(state, {:call, _, _, [n | _]}), do: n == state.n and n > 0
 
   def next_state(_state, _result, {:call, _, :delegate, [n, ending]}),
-    do: %{initial_state() | n: n, live: true, failed: ending == :failed}
+    do: tasked(%{initial_state() | n: n}, ending)
 
   def next_state(state, _result, {:call, _, :read, _}), do: %{state | read: true}
 
   def next_state(state, _result, {:call, _, :follow_up, [_, ending]}),
-    do: %{turned(state) | read: false, failed: state.failed or ending == :failed}
+    do: tasked(state, ending)
 
-  def next_state(state, _result, {:call, _, :raced, _}), do: %{turned(state) | read: false}
+  def next_state(state, _result, {:call, _, :raced, _}), do: tasked(state, :completed)
 
   def next_state(state, _result, {:call, _, :user, [_, act]}) do
     case act do
@@ -149,6 +149,10 @@ defmodule HalC2.CodexArchivedChildPropTest do
 
   def next_state(state, _result, {:call, _, :unload, _}),
     do: %{state | live: false, archived: state.archived or done_with?(state)}
+
+  # The session of a child whose task failed is stopped at once.
+  defp tasked(state, :completed), do: %{turned(state) | read: false}
+  defp tasked(state, :failed), do: %{turned(state) | read: false, live: false, failed: true}
 
   # A turn needs the session up and its conversation out of the archive.
   defp turned(state), do: %{state | live: true, archived: false}
@@ -217,7 +221,7 @@ defmodule HalC2.CodexArchivedChildPropTest do
     lineage = %{"relationshipToParent" => "subagent", "parentThreadId" => caller(n)}
     commit(child(n), [{"thread", child(n), %{"s" => %{"lineage" => lineage}}}])
     {:ok, _} = message(n, message_id(), caller(n), text(ending))
-    ended(n)
+    ended(n, ending)
   end
 
   # The caller's queue moves on: it has read what it was told.
@@ -244,7 +248,7 @@ defmodule HalC2.CodexArchivedChildPropTest do
     send = fn -> message(n, id, caller(n), text(ending)) end
     {{:ok, _}, task} = Delegation.follow_up(caller(n), child(n), id, text(ending), send)
     true = is_binary(task)
-    ended(n)
+    ended(n, ending)
   end
 
   # A follow-up between the archiving and the end of the process that asked for it.
@@ -257,7 +261,7 @@ defmodule HalC2.CodexArchivedChildPropTest do
 
   def user(n, :write) do
     {:ok, _} = message(n, message_id(), nil, text(:completed))
-    ended(n)
+    ended(n, :completed)
   end
 
   def user(n, act) do
@@ -301,8 +305,8 @@ defmodule HalC2.CodexArchivedChildPropTest do
 
   # --- observing -----------------------------------------------------------------
 
-  # The turn is over, and the caller told of every task.
-  defp ended(n) do
+  # The turn is over, the caller told of every task, and a failed one's session stopped.
+  defp ended(n, ending) do
     sent = "message-#{Process.get(:sent)}"
 
     await(fn ->
@@ -315,6 +319,13 @@ defmodule HalC2.CodexArchivedChildPropTest do
           &(&1["status"] != "running" and &1["completionDelivery"]["state"] == "delivered")
         )
     end)
+
+    if ending == :failed do
+      for {pid, _} <- Registry.lookup(HalC2.Codex.Registry, child(n)) do
+        ref = Process.monitor(pid)
+        assert_receive {:DOWN, ^ref, _, _, _}, @wait_ms
+      end
+    end
 
     observed(n)
   end
