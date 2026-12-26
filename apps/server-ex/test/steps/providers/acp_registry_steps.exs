@@ -6683,28 +6683,40 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     ctx
   end
 
-  step "the MC advertised only URL requests to an ACP agent", context do
+  step "the MC advertised form and URL requests to an ACP agent", context do
     acme(context)
   end
 
-  step "the agent requests a form response", context do
-    ask_answer(context, "elicitation/create", %{
-      "mode" => "form",
-      "message" => "Your name?",
-      "requestedSchema" => %{
-        "type" => "object",
-        "properties" => %{"name" => %{"type" => "string"}}
-      }
-    })
+  step "the agent requests a response in a mode the MC did not advertise", context do
+    ask_answer(context, "elicitation/create", %{"mode" => "voice", "message" => "Your name?"})
   end
 
   step "the request fails with invalid parameters \\(-32602\\) without asking the user",
        context do
     [%{"params" => init} | _] = Acp.requests(context, "acme", "initialize")
-    assert init["clientCapabilities"]["elicitation"] == %{"url" => %{}}
+    assert init["clientCapabilities"]["elicitation"] == %{"url" => %{}, "form" => %{}}
+    assert_voice_refused(context)
+  end
 
+  step "{string} asks the user for input in a way that is neither a form nor an address to open",
+       %{args: [_]} = context do
+    ask_answer(context, "elicitation/create", %{"mode" => "voice", "message" => "Your name?"})
+  end
+
+  step "{string} is told the request is invalid parameters \\(-32602\\) and the user is asked nothing",
+       %{args: [_]} = context do
+    assert_voice_refused(context)
+  end
+
+  step "{string} goes on with its turn", %{args: [_]} = context do
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(context), 1)
+    assert Acp.assistant_text(thread(context)) =~ "-32602"
+    context
+  end
+
+  defp assert_voice_refused(context) do
     assert %{"code" => -32602, "message" => message} = context.answer["error"]
-    assert message =~ "'form' was not advertised"
+    assert message =~ "'voice' was not advertised"
     assert HalC2.StreamState.list(Acp.stream(thread(context)), "runtime-request") == []
     assert HalC2.Acp.UrlAuth.action("acme") == nil
     context

@@ -1708,11 +1708,11 @@ Feature: ACP registry agents
     Then the user is asked one question with those options and a free answer
     And Droid receives the chosen option, or the user's own words as another answer
 
-  @backlog
-  Scenario: A request for input of a kind HAL-C2 does not know is declined
+  # ACP answers a mode the client did not offer with an error; "declined" is the user's own answer.
+  Scenario: A request for input of a kind HAL-C2 does not know is refused
     When "acme" asks the user for input in a way that is neither a form nor an address to open
-    Then "acme" is told the request was declined
-    And the turn carries on
+    Then "acme" is told the request is invalid parameters (-32602) and the user is asked nothing
+    And "acme" goes on with its turn
 
   Scenario Outline: An agent asking to approve a tool of an MCP server follows the thread's mode
     Given the thread runs "acme" in <mode>
@@ -3054,12 +3054,13 @@ Feature: ACP registry agents
     When a Command Code session starts
     Then the agent can use HAL-C2 tools over HTTP
 
-  # Upstream #35839: reject elicitation modes the client did not advertise. T3 Code advertised
-  # forms; the MC advertises only URL requests, so a form is the mode it did not advertise.
+  # Upstream #35839: reject elicitation modes the client did not advertise. The MC advertises
+  # forms and URL requests to an agent running a thread, and only URL requests while it checks
+  # an agent or signs in to it.
   @priority-high
   Scenario: ACP refuses an unadvertised elicitation mode
-    Given the MC advertised only URL requests to an ACP agent
-    When the agent requests a form response
+    Given the MC advertised form and URL requests to an ACP agent
+    When the agent requests a response in a mode the MC did not advertise
     Then the request fails with invalid parameters (-32602) without asking the user
 
   Scenario: ACP refuses an unadvertised elicitation mode while checking an agent
