@@ -8,6 +8,14 @@ defmodule HalC2.ProviderInstancesTest do
   alias HalC2.{Environment, ModelRefresh, ProviderSecrets, Redact, Settings}
   alias HalC2.Codex.Provider
 
+  defmodule Sealer do
+    # A provider plugin whose secret setting has to match a pattern.
+    def manifest do
+      phrase = %{key: "phrase", label: "Pass phrase", type: "secret", pattern: "^open-"}
+      %{id: "sealer", provider: %{driver: "sealer", instance_settings: [phrase]}}
+    end
+  end
+
   @moduletag :tmp_dir
   @fake_codex Path.expand("../support/fake_codex.py", __DIR__)
   @fake_claude Path.expand("../support/fake_claude.py", __DIR__)
@@ -107,6 +115,108 @@ defmodule HalC2.ProviderInstancesTest do
 
       assert %{"enabled" => false, "status" => "disabled", "availability" => "unavailable"} =
                listed("work")
+    end
+  end
+
+  describe "a secret setting that has to match a pattern" do
+    setup do
+      bundled = Application.fetch_env(:hal_c2, :bundled_plugins)
+      modules = HalC2.Plugins.Bundled.modules() ++ [__MODULE__.Sealer]
+      Application.put_env(:hal_c2, :bundled_plugins, modules)
+
+      on_exit(fn ->
+        case bundled do
+          {:ok, modules} -> Application.put_env(:hal_c2, :bundled_plugins, modules)
+          :error -> Application.delete_env(:hal_c2, :bundled_plugins)
+        end
+      end)
+    end
+
+    defp sealer(id, phrase),
+      do: instance(id, %{"driver" => "sealer", "config" => %{"phrase" => phrase}})
+
+    defp secret_files(dir), do: Path.wildcard(Path.join(dir, "**/secrets/provider-setting-*"))
+
+    # How many of the secret files `fun` reads, and what it returns.
+    defp secret_reads(fun) do
+      test = self()
+      ref = make_ref()
+
+      hook = fn
+        state, {:in, {:"$gen_call", {^test, _}, {:read_file, path}}}, _ ->
+          if IO.chardata_to_string(path) =~ "provider-setting-", do: send(test, ref)
+          state
+
+        state, _, _ ->
+          state
+      end
+
+      :ok = :sys.install(:file_server_2, {ref, hook, []})
+
+      try do
+        {fun.(), length(received(ref))}
+      after
+        :sys.remove(:file_server_2, ref)
+      end
+    end
+
+    defp received(ref) do
+      receive do
+        ^ref -> [ref | received(ref)]
+      after
+        0 -> []
+      end
+    end
+
+    test "is judged by the value stored, not by what stands for it" do
+      sealer("work", "open-1")
+      assert Settings.settings()["providerInstances"]["work"]["config"]["phrase"] == "••••••"
+      assert Settings.config_problem("work") == nil
+
+      sealer("work", "shut-1")
+      reason = Settings.config_problem("work")
+      assert reason =~ ~s(the setting "Pass phrase")
+      refute reason =~ "shut-1"
+      refute reason =~ "••••••"
+    end
+
+    test "is judged where it is kept, the instance's own before its driver's" do
+      put(%{"providers" => %{"sealer" => %{"phrase" => "open-1"}}})
+      assert Settings.config_problem("sealer") == nil
+
+      sealer("sealer", "shut-1")
+      assert Settings.config_problem("sealer") =~ "Pass phrase"
+
+      put(%{"providers" => %{"sealer" => %{"phrase" => "shut-1"}}})
+      sealer("sealer", "open-1")
+      assert Settings.config_problem("sealer") == nil
+
+      instance("sealer", %{"driver" => "sealer"})
+      assert Settings.config_problem("sealer") =~ "Pass phrase"
+    end
+
+    test "is not called wrong when it cannot be read", %{tmp_dir: dir} do
+      sealer("work", "open-1")
+      assert [file] = secret_files(dir)
+      File.chmod!(file, 0o000)
+      assert Settings.config_problem("work") == nil
+      File.rm!(file)
+      assert Settings.config_problem("work") == nil
+    end
+
+    test "may name a secret provider instead" do
+      sealer("work", %{"provider" => "vault", "reference" => "op://vault/item/field"})
+      assert Settings.config_problem("work") == nil
+    end
+
+    test "is read once, and no other secret is" do
+      sealer("work", "open-1")
+      assert {nil, 1} = secret_reads(fn -> Settings.config_problem("work") end)
+
+      # Antigravity's key has no pattern to be judged by.
+      instance("agy", %{"driver" => "antigravity", "config" => %{"apiKey" => "some-key"}})
+      assert Settings.settings()["providerInstances"]["agy"]["config"]["apiKey"] == "••••••"
+      assert {nil, 0} = secret_reads(fn -> Settings.config_problem("agy") end)
     end
   end
 

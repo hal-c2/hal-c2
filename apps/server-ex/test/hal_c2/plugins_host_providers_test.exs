@@ -242,6 +242,35 @@ defmodule HalC2.PluginsHostProvidersTest do
     assert HalC2.Settings.instance_setting("acme-work", "phrase") == "open sesame"
   end
 
+  test "an instance whose sealed setting matches the plugin's pattern is available" do
+    acme_provider(
+      "{:ok, settings}",
+      "",
+      ~S([%{key: "phrase", label: "Pass phrase", type: "secret", pattern: "^open"}])
+    )
+
+    HalC2.Plugins.handle("rescan", %{})
+
+    assert {:ok, _} =
+             HalC2.Plugins.handle("enable", %{"id" => "acme", "acceptPermissions" => []})
+
+    save = fn phrase ->
+      instance = %{"driver" => "acme", "config" => %{"phrase" => phrase}}
+      {:ok, _} = HalC2.Settings.update(&put_in(&1, ["providerInstances", "acme-work"], instance))
+      config = HalC2.Settings.settings()["providerInstances"]["acme-work"]["config"]
+      assert config == %{"phrase" => "••••••"}
+      Enum.find(HalC2.Environment.providers(), &(&1["instanceId"] == "acme-work"))
+    end
+
+    assert %{"availability" => "available"} = save.("open sesame")
+
+    assert %{"availability" => "unavailable", "unavailableReason" => reason} =
+             save.("shut sesame")
+
+    assert reason =~ "Pass phrase"
+    refute reason =~ "sesame"
+  end
+
   test "why a provider plugin does not work never quotes a secret of its instances" do
     variable = &%{"name" => &1, "value" => &2, "sensitive" => &3}
 

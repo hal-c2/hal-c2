@@ -61,8 +61,19 @@ defmodule HalC2.SettingsPropTest do
   used: the MC names what is wrong with the broken one alone and never its value
   (`Settings.config_problem/2`), a client's save that breaks one is refused, one that
   leaves a broken one as it was is not, and an instance of a driver this version does not
-  know is kept as written.
+  know is kept as written. A driver whose secret setting has a pattern has it typed in
+  well or badly, read from a secret provider, or its file made unreadable, for the driver
+  and for its instances: the stored text is what is judged, not what stands for it in the
+  document, and one that cannot be read is not called wrong.
   """
+
+  defmodule Sealer do
+    @moduledoc "A provider plugin whose secret setting has to match a pattern."
+    def manifest do
+      phrase = %{key: "phrase", label: "Pass phrase", type: "secret", pattern: "^open-"}
+      %{id: "sealer", provider: %{driver: "sealer", instance_settings: [phrase]}}
+    end
+  end
 
   defmodule Client do
     @moduledoc """
@@ -116,9 +127,20 @@ defmodule HalC2.SettingsPropTest do
   # (the runtime reads "0300000" as 300000), and a change to one it refuses.
   @legacy_provider %{"providers" => %{"claudeAgent" => %{"autoCompactWindow" => "0300000"}}}
   @changed_provider %{"autoCompactWindow" => "0400000"}
-  # Claude's own instance, which `providers.claudeAgent` is under, another of Claude's, and
-  # one whose driver this version does not know.
-  @instances %{"claudeAgent" => "claudeAgent", "claude_work" => "claudeAgent", "acme" => "acme"}
+  # Claude's own instance, which `providers.claudeAgent` is under, another of Claude's, one
+  # whose driver this version does not know, and the same two of `Sealer`'s.
+  @instances %{
+    "claudeAgent" => "claudeAgent",
+    "claude_work" => "claudeAgent",
+    "acme" => "acme",
+    "sealer" => "sealer",
+    "sealer_work" => "sealer"
+  }
+  # Where `Sealer`'s pass phrase is kept.
+  @phrases [{:provider, "sealer"}, {:instance, "sealer"}, {:instance, "sealer_work"}]
+  @good_phrases ["open-1", "open-2"]
+  @bad_phrase "shut-1"
+  @sealed "••••••"
   @windows ["300000", "", "0300000", "0400000"]
   @bad_windows ["0300000", "0400000"]
   # Overrides of two projects: every client knows the first, and each client some more.
@@ -134,8 +156,20 @@ defmodule HalC2.SettingsPropTest do
   setup do
     previous = :persistent_term.get({HalC2.Environment, :id}, nil)
     HalC2.PersistentTerm.put({HalC2.Environment, :id}, @own)
+    bundled = Application.fetch_env(:hal_c2, :bundled_plugins)
+
+    Application.put_env(
+      :hal_c2,
+      :bundled_plugins,
+      HalC2.Plugins.Bundled.modules() ++ [__MODULE__.Sealer]
+    )
 
     on_exit(fn ->
+      case bundled do
+        {:ok, modules} -> Application.put_env(:hal_c2, :bundled_plugins, modules)
+        :error -> Application.delete_env(:hal_c2, :bundled_plugins)
+      end
+
       if previous,
         do: HalC2.PersistentTerm.put({HalC2.Environment, :id}, previous),
         else: :persistent_term.erase({HalC2.Environment, :id})
@@ -338,7 +372,9 @@ defmodule HalC2.SettingsPropTest do
   # ran: the agents threads ran on, and whether a sidebar row says so yet. kept: the
   # agents threads used have been carried over. tokens: the last token saved for each host,
   # `:lost` once a document without it was taken up. strays: the MC started on no document
-  # it could read, so token files nothing names stay until it starts on one.
+  # it could read, so token files nothing names stay until it starts on one. phrases: the
+  # pass phrase stored for each of `@phrases` the document has sealed, `:unreadable` once
+  # its file is.
   def initial_state,
     do: %{
       doc: %{},
@@ -362,7 +398,8 @@ defmodule HalC2.SettingsPropTest do
       ran: %{},
       kept: false,
       tokens: %{},
-      strays: false
+      strays: false,
+      phrases: %{}
     }
 
   def command(state) do
@@ -415,6 +452,8 @@ defmodule HalC2.SettingsPropTest do
             {5, {:call, __MODULE__, :save_instance, [instance_id(), instance_config()]}},
             {3, {:call, __MODULE__, :break_instance, [instance_id(), instance_config()]}},
             {2, {:call, __MODULE__, :remove_instance, [instance_id()]}},
+            {4, {:call, __MODULE__, :save_phrase, [oneof(@phrases), phrase()]}},
+            {3, {:call, __MODULE__, :break_phrase, [oneof(@phrases), oneof(["", phrase()])]}},
             {4, {:call, __MODULE__, :problems, []}},
             {1, {:call, __MODULE__, :put_provider_changed, []}},
             {2, {:call, __MODULE__, :saved, []}},
@@ -454,7 +493,7 @@ defmodule HalC2.SettingsPropTest do
           ] ++
             after_hand_edit(state) ++
             after_settings_edit(state) ++
-            after_host_save(state) ++ after_break(state)
+            after_host_save(state) ++ after_break(state) ++ after_phrase(state)
         end
     )
   end
@@ -511,7 +550,7 @@ defmodule HalC2.SettingsPropTest do
 
   # A broken instance is looked at, repaired, saved as it is or removed, and others are used.
   defp after_break(state) do
-    case for {id, _driver} <- @instances, problem(state.doc, id), do: id do
+    case for {id, _driver} <- @instances, problem(state, id), do: id do
       [] ->
         []
 
@@ -525,6 +564,24 @@ defmodule HalC2.SettingsPropTest do
         ]
     end
   end
+
+  # A stored pass phrase is judged, becomes unreadable, or is typed in again.
+  defp after_phrase(state) do
+    case sealed_phrases(state.doc) do
+      [] ->
+        []
+
+      sealed ->
+        [
+          {15, {:call, __MODULE__, :problems, []}},
+          {5, {:call, __MODULE__, :lose_phrase, [oneof(sealed)]}},
+          {5, {:call, __MODULE__, :save_phrase, [oneof(sealed), phrase()]}}
+        ]
+    end
+  end
+
+  defp phrase,
+    do: frequency([{4, oneof(@good_phrases)}, {2, @bad_phrase}, {1, :reference}])
 
   defp instance_id, do: oneof(Map.keys(@instances))
 
@@ -918,6 +975,8 @@ defmodule HalC2.SettingsPropTest do
              :save_instance,
              :break_instance,
              :remove_instance,
+             :save_phrase,
+             :break_phrase,
              :put_provider_changed,
              :add_instance,
              :add_labelled,
@@ -930,6 +989,9 @@ defmodule HalC2.SettingsPropTest do
              :remove_host
            ],
       do: state.file in [state.seen, :missing] and not state.held
+
+  def precondition(state, {:call, _, :lose_phrase, [scope]}),
+    do: scope in sealed_phrases(state.doc)
 
   # A shrunk sequence can leave a version that is no longer stale.
   def precondition(%{parallel: false} = state, {:call, _, :put_stale, [version, _]}),
@@ -1083,6 +1145,21 @@ defmodule HalC2.SettingsPropTest do
 
   defp advance(state, _result, {:call, _, :remove_instance, [id]}),
     do: accepted(state, without_instance(state.doc, id))
+
+  defp advance(state, _result, {:call, _, :save_phrase, [_scope, @bad_phrase]}), do: state
+
+  defp advance(state, result, {:call, _, :save_phrase, args}),
+    do: advance(state, result, {:call, __MODULE__, :break_phrase, args})
+
+  defp advance(state, _result, {:call, _, :break_phrase, [scope, phrase]}) do
+    text? = is_binary(phrase) and phrase != ""
+    shown = if text?, do: @sealed, else: phrase
+    state = accepted(state, with_phrase(state.doc, scope, shown))
+    if text?, do: put_in(state.phrases[scope], phrase), else: state
+  end
+
+  defp advance(state, _result, {:call, _, :lose_phrase, [scope]}),
+    do: put_in(state.phrases[scope], :unreadable)
 
   defp advance(state, _result, {:call, _, :drop, [keys]}),
     do: accepted(state, Map.drop(state.doc, keys))
@@ -1570,7 +1647,8 @@ defmodule HalC2.SettingsPropTest do
         version: state.version + 1,
         pending: if(state.watching, do: [doc | state.pending], else: state.pending),
         records: stamp(state.records, doc, @stamped),
-        tokens: tokens_left(state.tokens, doc)
+        tokens: tokens_left(state.tokens, doc),
+        phrases: Map.take(state.phrases, sealed_phrases(doc))
     }
   end
 
@@ -1587,6 +1665,26 @@ defmodule HalC2.SettingsPropTest do
   defp without_instance(doc, id),
     do: Map.put(doc, "providerInstances", Map.delete(instances(doc), id))
 
+  defp with_phrase(doc, scope, :reference),
+    do: doc |> Map.put("secretProviders", @vault) |> with_phrase(scope, reference())
+
+  defp with_phrase(doc, {:instance, id}, phrase),
+    do: with_instance(doc, id, %{"phrase" => phrase})
+
+  defp with_phrase(doc, {:provider, driver}, phrase),
+    do: Map.put(doc, "providers", Map.put(providers(doc), driver, %{"phrase" => phrase}))
+
+  defp providers(doc), do: if(is_map(doc["providers"]), do: doc["providers"], else: %{})
+
+  defp phrase_of(doc, {:provider, driver}), do: providers(doc)[driver]["phrase"]
+
+  defp phrase_of(doc, {:instance, id}) do
+    config = instances(doc)[id]["config"]
+    if is_map(config), do: config["phrase"]
+  end
+
+  defp sealed_phrases(doc), do: Enum.filter(@phrases, &(phrase_of(doc, &1) == @sealed))
+
   # A save is refused for a value its instance's driver cannot take, unless it was there.
   defp breaks?(doc, id, config) do
     held = instances(doc)[id]["config"]
@@ -1601,17 +1699,25 @@ defmodule HalC2.SettingsPropTest do
   end
 
   # What is wrong with an instance: its `config`, or a setting in it. Claude's own has
-  # what `providers.claudeAgent` says under it.
-  defp problem(doc, id) do
+  # what `providers.claudeAgent` says under it, and `Sealer`'s what `providers.sealer` does.
+  defp problem(%{doc: doc} = state, id) do
     config = instances(doc)[id]["config"]
     shared = if id == "claudeAgent" and is_map(doc["providers"]), do: doc["providers"][id]
 
     cond do
       config != nil and not is_map(config) -> :config
+      @instances[id] == "sealer" -> if(bad_phrase?(state, id), do: :phrase)
       @instances[id] != "claudeAgent" -> nil
       Map.merge(shared || %{}, config || %{})["autoCompactWindow"] in @bad_windows -> :setting
       true -> nil
     end
+  end
+
+  # Its own pass phrase, empty or not, hides the one under it.
+  defp bad_phrase?(state, id) do
+    own = {:instance, id}
+    scope = if phrase_of(state.doc, own) == nil, do: {:provider, id}, else: own
+    phrase_of(state.doc, scope) == @sealed and state.phrases[scope] == @bad_phrase
   end
 
   # A document with `nest`'s two objects, which the edits work inside.
@@ -1709,7 +1815,8 @@ defmodule HalC2.SettingsPropTest do
              :save_host,
              :remove_host,
              :break_instance,
-             :remove_instance
+             :remove_instance,
+             :break_phrase
            ],
       do: result == {:ok, state.version + 1}
 
@@ -1719,14 +1826,23 @@ defmodule HalC2.SettingsPropTest do
       else: result == {:ok, state.version + 1}
   end
 
+  def postcondition(_state, {:call, _, :save_phrase, [_scope, @bad_phrase]}, result),
+    do:
+      match?({:error, %{"_tag" => "ServerSettingsError"}}, result) and
+        not quoted?(inspect(result))
+
+  def postcondition(state, {:call, _, :save_phrase, _}, result),
+    do: result == {:ok, state.version + 1}
+
   # Each instance is as broken as it is, whatever the others are, and says why without the
   # value.
   def postcondition(state, {:call, _, :problems, _}, result) do
     Enum.all?(result, fn {id, reason} ->
-      case problem(state.doc, id) do
+      case problem(state, id) do
         nil -> reason == nil
         :config -> reason =~ "not a set of settings" and not quoted?(reason)
         :setting -> reason =~ ~s("Auto-compact after") and not quoted?(reason)
+        :phrase -> reason =~ ~s("Pass phrase") and not quoted?(reason)
       end
     end) and Enum.map(result, &elem(&1, 0)) == Map.keys(@instances)
   end
@@ -1933,7 +2049,8 @@ defmodule HalC2.SettingsPropTest do
 
   def postcondition(_state, _call, result), do: result in [:ok, true]
 
-  defp quoted?(text), do: Enum.any?(["not-settings" | @bad_windows], &(text =~ &1))
+  defp quoted?(text),
+    do: Enum.any?(["not-settings", @bad_phrase, @sealed | @bad_windows], &(text =~ &1))
 
   defp given?(state, config) do
     config.rules == rules_of(state.taken) and
@@ -2014,6 +2131,21 @@ defmodule HalC2.SettingsPropTest do
   end
 
   def problems, do: for(id <- Map.keys(@instances), do: {id, Settings.config_problem(id)})
+
+  # A client's save of a pass phrase, and the same past the checks.
+  def save_phrase(scope, phrase) do
+    {doc, _version} = Settings.get()
+    put_on_read(with_phrase(doc, scope, phrase))
+  end
+
+  def break_phrase(scope, phrase), do: Settings.update(&with_phrase(&1, scope, phrase))
+
+  # The file of a stored pass phrase can no longer be read.
+  def lose_phrase({kind, id}) do
+    encode = &Base.url_encode64(&1, padding: false)
+    name = "provider-setting-#{encode.("#{kind}-#{id}")}.#{encode.("phrase")}.bin"
+    File.chmod(Path.join(secrets_dir(), name), 0o000)
+  end
 
   # An add under the id the user confirmed: refused when the document has it, else
   # added at the version read; a stale write reads and checks again.

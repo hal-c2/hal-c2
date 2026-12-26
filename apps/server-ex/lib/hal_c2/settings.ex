@@ -400,21 +400,26 @@ defmodule HalC2.Settings do
   instance the driver's `providers.<driver>` under it, has a value the fields its
   driver's plugin declares cannot take. nil when it has none. A document written by
   hand or by another version gets here; a client's save is refused first
-  (`validate/1`). The reason names the setting, never its value: it may be a secret.
+  (`validate/1`). The reason names the setting, never its value: it may be a secret. A
+  sealed secret is judged by the value stored for it, and not at all while that cannot be
+  read.
   """
   def config_problem(settings \\ settings(), instance) do
     entry = map(map(settings["providerInstances"])[instance])
     driver = entry["driver"] || instance
     fields = HalC2.Plugins.instance_settings(driver)
     shared = if driver == instance, do: map(map(settings["providers"])[driver]), else: %{}
+    own = instance_config(settings, instance)
+    scope = &if(is_map_key(own, &1), do: {:instance, instance}, else: {:provider, driver})
 
     config =
       shared
-      |> Map.merge(instance_config(settings, instance))
+      |> Map.merge(own)
       # Left empty, a setting is unset.
       |> Map.reject(fn {_key, value} ->
         value == nil or (is_binary(value) and String.trim(value) == "")
       end)
+      |> HalC2.ProviderSecrets.unseal_patterned(fields, scope)
 
     with true <- entry["config"] == nil or is_map(entry["config"]),
          :ok <- HalC2.Plugins.ProviderSettings.validate(fields, config) do

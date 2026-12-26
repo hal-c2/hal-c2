@@ -274,6 +274,21 @@ defmodule HalC2.ProviderSecrets do
 
   def setting(_scope, _key, _value), do: nil
 
+  @doc """
+  `config` as the patterns of `fields` are to judge it: a sealed setting that has one is
+  read back from `scope_of.(key)`, and left out where it cannot be read. No other secret
+  is read.
+  """
+  def unseal_patterned(config, fields, scope_of) do
+    for %{"key" => key, "pattern" => _} <- fields, config[key] == @marker, reduce: config do
+      config ->
+        case setting(scope_of.(key), key, @marker) do
+          nil -> Map.delete(config, key)
+          value -> Map.put(config, key, value)
+        end
+    end
+  end
+
   # The `{scope, key}` of every provider setting that is a secret: those its provider
   # declares, set or not, and any other the document holds that is sealed or named as one.
   defp secret_settings(settings) do
