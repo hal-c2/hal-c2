@@ -319,29 +319,26 @@ defmodule HalC2.Acp.Antigravity do
     settings = HalC2.Settings.settings()
     entry = (settings["providerInstances"] || %{})[instance]
 
-    raw =
+    {scope, raw} =
       case entry do
-        %{"config" => %{} = config} -> config
-        _ -> get_in(settings, ["providers", "antigravity"]) || %{}
+        %{"config" => %{} = config} ->
+          {{:instance, instance}, config}
+
+        _ ->
+          {{:provider, "antigravity"}, get_in(settings, ["providers", "antigravity"]) || %{}}
       end
 
     method = raw["authMethod"]
 
     %{
       "authMethod" => if(method in @methods, do: method, else: "oauth-personal"),
-      "apiKey" => api_key(raw["apiKey"]),
+      # Until a key kept in a secret provider is read the instance shows why
+      # (`HalC2.Environment.providers/0`).
+      "apiKey" => trim(HalC2.ProviderSecrets.setting(scope, "apiKey", raw["apiKey"])),
       "gcpProject" => trim(raw["gcpProject"]),
       "gcpLocation" => trim(raw["gcpLocation"]),
       "binaryPath" => trim(raw["binaryPath"])
     }
-  end
-
-  # A key read from a secret provider is the value `HalC2.SecretResolver` holds; until
-  # it is read the instance shows why (`HalC2.Environment.providers/0`).
-  defp api_key(value) do
-    if HalC2.SecretProviders.reference?(value),
-      do: trim(HalC2.SecretResolver.value(value)),
-      else: trim(value)
   end
 
   @doc "What a sign-in method still needs from the settings, or nil."
