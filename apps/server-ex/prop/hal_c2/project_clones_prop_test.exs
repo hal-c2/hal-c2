@@ -76,6 +76,8 @@ defmodule HalC2.ProjectClonesPropTest do
     "src/lib/util.txt" => "util\n",
     "zz.txt" => "last\n"
   }
+  # The phases of the clones the server goes on with after an upgrade in place.
+  @kept [:running, :stopping, :failed, :cancelled]
   @lines [
     {"remote: Counting objects:  40% (4/10)", "counting"},
     {"Receiving objects:  45% (45/100)", "receiving"},
@@ -168,6 +170,7 @@ defmodule HalC2.ProjectClonesPropTest do
   # still works.
   # made: the folders that exist; user: slot => the user's and helpers' files in it;
   # wrote: slot => what of the clone's is in it.
+  # upgraded: whether the MC was upgraded in place yet.
   def initial_state,
     do: %{
       next: 1,
@@ -179,7 +182,8 @@ defmodule HalC2.ProjectClonesPropTest do
       user: Map.new(@slots, &{&1, []}),
       wrote: Map.new(@slots, &{&1, []}),
       files: 0,
-      threads: 0
+      threads: 0,
+      upgraded: false
     }
 
   def command(state) do
@@ -191,6 +195,8 @@ defmodule HalC2.ProjectClonesPropTest do
     # Steered to a clone into the folder a forgotten one left empty.
     left = Enum.any?(state.clones, fn {_, c} -> c.phase in [:failed, :cancelled] end)
     restarts = if left, do: 6, else: 1
+    # Steered to runs that go on from what the version before kept.
+    upgrades = if state.upgraded, do: 1, else: 25
     reusable = for slot <- @slots, owner(state, slot), start_outcome(state, slot) == :ok, do: slot
     held_up = for slot <- @slots, match?({:helper, _}, start_outcome(state, slot)), do: slot
     helpers = Map.keys(state.helpers)
@@ -254,7 +260,7 @@ defmodule HalC2.ProjectClonesPropTest do
         some.(6, emptied, &{:call, __MODULE__, :delete, [&1]}) ++
         some.(3, emptied, &{:call, __MODULE__, :retry, [&1]}) ++
         if(restartable?(state), do: [{restarts, {:call, __MODULE__, :restart, []}}], else: []) ++
-        if(upgradable?(state), do: [{3, {:call, __MODULE__, :upgrade, []}}], else: []) ++
+        if(upgradable?(state), do: [{upgrades, {:call, __MODULE__, :upgrade, []}}], else: []) ++
         some.(8, reusable, &{:call, __MODULE__, :start, ["p#{state.next}", &1]}) ++
         some.(16, held_up, &{:call, __MODULE__, :start, ["p#{state.next}", &1]}) ++
         some.(12, in_use, &{:call, __MODULE__, :start, ["p#{state.next}", &1]}) ++
@@ -395,7 +401,7 @@ defmodule HalC2.ProjectClonesPropTest do
         {id, if(clone.asked == :auto, do: %{clone | asked: :ssh}, else: clone)}
       end)
 
-    %{state | clones: clones}
+    %{state | clones: clones, upgraded: true}
   end
 
   def next_state(state, result, {:call, _, :helper_writes, [id, name]}) do
@@ -528,8 +534,7 @@ defmodule HalC2.ProjectClonesPropTest do
   defp answer?(_state, {:call, _, :restart, _}, result), do: result == []
   # Every clone is shown whole; the server is the one it was.
   defp answer?(state, {:call, _, :upgrade, _}, result) do
-    kept = [:running, :stopping, :failed, :cancelled]
-    known = for {id, %{phase: phase}} <- state.clones, phase in kept, into: %{}, do: {id, false}
+    known = for {id, %{phase: phase}} <- state.clones, phase in @kept, into: %{}, do: {id, false}
     result == {:ok, known}
   end
 
@@ -655,7 +660,7 @@ defmodule HalC2.ProjectClonesPropTest do
   # The version before had no clone that is, or may yet be, over HTTPS.
   defp upgradable?(state),
     do:
-      state.clones != %{} and
+      Enum.any?(state.clones, fn {_, clone} -> clone.phase in @kept end) and
         not Enum.any?(state.clones, fn {_, clone} ->
           clone.via == :https or
             (clone.asked == :auto and clone.phase in [:running, :stopping])
