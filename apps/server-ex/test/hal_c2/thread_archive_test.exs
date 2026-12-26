@@ -725,6 +725,50 @@ defmodule HalC2.ThreadArchiveTest do
              Plug.Conn.get_resp_header(served, "content-security-policy")
   end
 
+  # Codex keeps an old session's rollout compressed (#4194).
+  test "an archive carries a session Codex compressed as what it unpacks to, or says why not",
+       %{context: context, codex: codex} do
+    context = World.create_thread(context, "Compressed")
+    id = World.thread_id(context, "Compressed")
+
+    :ok =
+      HalC2.Streams.transact(id, :thread, fn state ->
+        thread = %{"id" => "pt", "driver" => "codex", "nativeThreadRef" => %{"nativeId" => "abc"}}
+
+        {[
+           Orchestration.upsert(state, "provider-thread", "pt", fn _ -> thread end),
+           Orchestration.upsert(state, "thread", id, &Map.put(&1, "activeProviderThreadId", "pt"))
+         ], :ok}
+      end)
+
+    name = "sessions/2026/09/26/rollout-2026-09-26T10-00-00-abc.jsonl"
+    text = ~s({"type":"session_meta","payload":{"id":"abc"}}\n)
+    packed = Path.join(codex, name <> ".zst")
+    whole = IO.iodata_to_binary(:zstd.compress(text))
+    File.mkdir_p!(Path.dirname(packed))
+    File.write!(packed, whole)
+
+    file = &Path.join(context.mc.home, &1 <> ".hal-c2-thread")
+    assert {:ok, %{session: true}} = ThreadArchive.export_file(id, file.("whole"))
+
+    assert %{"session" => %{"files" => [carried]}} =
+             JSON.decode!(File.read!(file.("whole")))
+
+    assert %{"fileName" => ^name, "dataBase64" => data} = carried
+    assert Base.decode64!(data) == text
+
+    File.write!(packed, binary_part(whole, 0, byte_size(whole) - 1))
+    assert {:ok, %{session: false}} = ThreadArchive.export_file(id, file.("cut"))
+
+    assert %{"session" => nil, "sessionNote" => note} = JSON.decode!(File.read!(file.("cut")))
+    assert note =~ "Codex's session could not be read on "
+    assert note =~ "its compressed file is damaged"
+
+    # What it was unpacked to is gone, and Codex's own file is as it was.
+    assert Path.wildcard(Path.join(HalC2.Paths.cache_dir(), "thread-bundles/*")) == []
+    assert File.read!(packed) == binary_part(whole, 0, byte_size(whole) - 1)
+  end
+
   test "an archive carries files attached to question answers (#1364)", %{context: context} do
     context = World.create_thread(context, "QuestionAnswer")
     id = World.thread_id(context, "QuestionAnswer")

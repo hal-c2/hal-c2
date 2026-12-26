@@ -32,10 +32,9 @@ instead of shortening your request. Compact the target conversation or select a 
 model before trying again.
 
 Server operators can set `HAL_C2_CONTEXT_HANDOFF_TOKEN_CAP` to change the initial history allowance
-(default 16,000; clamped to 1,024–64,000). This is an upper bound, not a provider context-window
-guarantee. Text accounting conservatively charges one token per UTF-8 byte, including attribution
-and JSON escaping. Imported history has a separate 64,000-byte ceiling; your current input and
-attachment payloads do not consume that ceiling.
+(default 15,000; clamped to 1,024–64,000). This is an upper bound, not a provider context-window
+guarantee. Text counts one token for every four characters, attribution included. Imported history
+has a separate ceiling of 32,000 characters; your current input and attachments do not take from it.
 
 HAL-C2 uses available capacity information for your selected model and options, together with
 provider context telemetry. Starting a fresh provider conversation clears prior usage, while keeping
