@@ -2090,20 +2090,25 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp too_old(turn, instance), do: Provider.too_old(turn.model, instance)
 
   # A sandboxed review's CLI has a home of its own in the sandbox, so this machine's
-  # Claude settings say nothing about it.
+  # Claude settings say nothing about it. The one of the built-in sandbox still sees the
+  # organisation's policy, and nothing else: the checkout's settings are the pull request's.
   defp bypass_policy(%{sandbox: true} = turn), do: turn
 
   defp bypass_policy(turn) do
     if permission_mode(turn) == "bypassPermissions" and turn.launch[:permission_override] == nil do
       instance = Entities.instance(turn.ids)
-      config_dir = HalC2.Claude.Provider.config_dir(instance, turn.cwd)
+
+      {config_dir, cwd} =
+        if Map.get(turn, :review_sandbox) == true,
+          do: {nil, nil},
+          else: {HalC2.Claude.Provider.config_dir(instance, turn.cwd), turn.cwd}
 
       # The switches that turn bypass off are read from the `--settings` launch
       # argument too: it is merged into the settings the session runs with.
       bypass =
         if HalC2.Claude.Skills.bypass_disabled_in?(turn.launch.settings),
           do: :disabled,
-          else: HalC2.Claude.Skills.bypass_permissions(config_dir, turn.cwd)
+          else: HalC2.Claude.Skills.bypass_permissions(config_dir, cwd)
 
       case bypass do
         :allowed ->
@@ -2112,7 +2117,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         :disabled ->
           auto_off =
             HalC2.Claude.Skills.auto_disabled_in?(turn.launch.settings) or
-              HalC2.Claude.Skills.auto_mode(config_dir, turn.cwd) != :allowed
+              HalC2.Claude.Skills.auto_mode(config_dir, cwd) != :allowed
 
           Map.put(turn, :bypass_limited, if(auto_off, do: :disabled, else: :auto))
 

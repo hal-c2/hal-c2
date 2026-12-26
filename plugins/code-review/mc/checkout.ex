@@ -6,6 +6,11 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   The clone is fetched over HTTP(S), which a service can where it may have no SSH
   agent: from GitHub with gh's credentials, from Forgejo with the token the MC reads
   it with.
+
+  Every review of the repository shares that clone, with the commits of every pull
+  request and the submodules this machine could fetch. A review in a sandbox that shows
+  its agent the repository gets a worktree of a repository of its own instead, holding
+  its own pull request's history alone (`prepare/8`'s `own`).
   """
 
   # The attempts whose refs a process holds: `{clone, attempt}` to its pid.
@@ -18,6 +23,8 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   @submodules_ms 15 * 60_000
   @git_ms 2 * 60_000
   @git_bytes 8 * 1024 * 1024
+  # The list of every file of a checkout (`keep_out/1`), which is not held.
+  @listing_bytes 1024 * 1024 * 1024
   # What one review's host-side git may write on disk, on top of what is there: a
   # fetch into the shared clone, the worktree it checks out and its submodules.
   # Generous, as the deadlines are, so a large repository still gets through; a
@@ -26,6 +33,10 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # application settings.
   @fetch_bytes 20 * 1024 * 1024 * 1024
   @checkout_bytes 20 * 1024 * 1024 * 1024
+  # A clone past this is made anew once nothing uses it (`renew/2`), as nothing in it is
+  # ever removed. A clone just made never is: one review writes no more. Tests name
+  # their own as `:code_review_clone_bytes`.
+  @clone_bytes @fetch_bytes + @checkout_bytes
   # A `.gitmodules` past this is not read to decide what may be fetched, so
   # nothing of it is.
   @gitmodules_bytes 1024 * 1024
@@ -37,6 +48,8 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   @diff_bytes 8 * 1024 * 1024
   # The git commands that start programs of their own, which a deadline kills with them.
   @starting ~w(fetch submodule worktree)
+  # How much of a refused head's history is told (`bound_head/4`), within `@git_bytes`.
+  @refused_commits 100_000
   # `same_patch?/4` reads the whole change as one diff, bigger than `@git_bytes` covers.
   @patch_bytes 50_000_000
 
@@ -53,8 +66,10 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   head and base in the clone until `release/0`.
 
   `only` is the head the checkout must be at, or `:any`: a head fetched at another
-  commit answers `{:error, {:head, sha}}` before the worktree is made, with no ref
-  published and nothing checked out (`only` nil refuses every head). It may instead
+  commit answers `{:error, {:head, sha, history}}` before the worktree is made, with
+  nothing of it in the clone, no ref published and nothing checked out (`only` nil
+  refuses every head). `history` is the ids of its commits the base branch does not
+  have, `sha` included. It may instead
   bind the merge-base too, as `%{"headSha", "mergeBase"}`: a base fetched whose
   merge-base with that head is another commit, or none, answers
   `{:error, {:merge_base, sha}}` the same way, and a binding with no merge-base in
@@ -71,22 +86,57 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   worktree, `@git_ms` for the rest), a cap on what it may write back and one on
   what it may write on disk, and is killed past any of them with the programs it
   started; the review then fails saying which bound it ran past.
+
+  With `own`, a list of commits, the worktree is of a bare repository beside `path` that
+  has the history of the head and base alone, and of those of `own` the clone has: the
+  answer's `"repository"`. It goes with the checkout (`remove/2`).
   """
-  def prepare(clone, path, %{"url" => url} = remote, number, base, only, head \\ nil) do
+  def prepare(clone, path, %{"url" => url} = remote, number, base, only, head \\ nil, own \\ nil) do
     # Each attempt fetches into refs of its own: a stopped review's fetch may still
     # finish, and must not move the head or base this one reads.
     attempt = "refs/hal-c2/code-review/#{number}/attempt-#{System.unique_integer([:positive])}"
 
-    with :ok <- hold(clone, attempt) do
-      case prepare_attempt(clone, path, remote, url, {number, head}, base, attempt, only) do
-        {:ok, checkout} ->
-          {:ok,
-           Map.merge(checkout, %{"headRef" => "#{attempt}/head", "baseRef" => "#{attempt}/base"})}
+    # Held before it is let go of `alone/2`, so no other run renews the clone under it.
+    opened =
+      alone(clone, fn ->
+        with :ok <- hold(clone, attempt) do
+          renew(clone, attempt)
+          init(clone, url)
+        end
+      end)
 
-        error ->
-          release()
-          error
-      end
+    pull = {number, head}
+
+    with :ok <- opened,
+         {:ok, checkout} <-
+           prepare_attempt(clone, {path, own}, remote, url, pull, base, attempt, only) do
+      {:ok,
+       Map.merge(checkout, %{"headRef" => "#{attempt}/head", "baseRef" => "#{attempt}/base"})}
+    else
+      error ->
+        release()
+        error
+    end
+  end
+
+  # Removes a clone grown past its bound, the store of submodules in it too, while no
+  # run but `attempt`'s holds it and no checkout is a worktree of it: it is a cache, which
+  # the next fetch fills again.
+  # Removes only the plugin's own clone.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp renew(clone, attempt) do
+    max = Application.get_env(:hal_c2, :code_review_clone_bytes, @clone_bytes)
+
+    held =
+      for [other] <- :ets.match(@held, {{clone, :"$1"}, :_}),
+          other != attempt and held?(clone, other),
+          do: other
+
+    if held == [] and File.dir?(clone) and HalC2.Git.tree_bytes(clone) > max do
+      git(clone, ["worktree", "prune"])
+
+      if File.ls(Path.join(clone, "worktrees")) in [{:ok, []}, {:error, :enoent}],
+        do: File.rm_rf(clone)
     end
   end
 
@@ -144,33 +194,107 @@ defmodule HalC2Plugins.CodeReview.Checkout do
     :ok
   end
 
-  defp prepare_attempt(clone, path, remote, url, {number, _} = pull, base, attempt, only) do
+  # Removes only the review's own repository (`own_repository/1`).
+  # sobelow_skip ["Traversal.FileModule"]
+  defp prepare_attempt(clone, {path, own}, remote, url, {number, _} = pull, base, attempt, only) do
     head_ref = "refs/hal-c2/code-review/#{number}/head"
     base_ref = "refs/hal-c2/code-review/#{number}/base"
 
-    with :ok <- alone(clone, fn -> init(clone, url) end),
-         {:ok, {credentials, env}} <- credentials(clone, remote, url),
-         {:ok, _} <- fetch_attempt(clone, credentials, env, url, pull, base, attempt),
-         {:ok, head} <- git(clone, ["rev-parse", "#{attempt}/head"]),
-         :ok <- bound(only, :head, head),
-         {:ok, base_sha} <- git(clone, ["rev-parse", "#{attempt}/base"]),
-         merge_base <- common(clone, base_sha, head),
-         :ok <- bound(only, :merge_base, merge_base),
-         :ok <- publish(clone, [{head_ref, head}, {base_ref, base_sha}]),
-         :ok <- alone(clone, fn -> place(clone, path, head) end) do
-      {:ok,
-       %{"path" => path, "headSha" => head, "baseSha" => base_sha, "mergeBase" => merge_base}}
+    with {:ok, {credentials, env}} <- credentials(clone, remote, url),
+         {:ok, {head, base_sha, merge_base}} <-
+           fetch_attempt(clone, credentials, env, url, pull, base, attempt, only),
+         refs = [{head_ref, head}, {base_ref, base_sha}],
+         :ok <- publish(clone, refs),
+         {:ok, repository} <- repository(clone, path, refs, own),
+         :ok <- alone(repository, fn -> place(repository, path, head) end),
+         :ok <- if(own, do: keep_out(path), else: :ok) do
+      checkout = %{
+        "path" => path,
+        "headSha" => head,
+        "baseSha" => base_sha,
+        "mergeBase" => merge_base
+      }
+
+      {:ok, if(own, do: Map.put(checkout, "repository", repository), else: checkout)}
+    else
+      error ->
+        if own, do: for(made <- [path, own_repository(path)], do: File.rm_rf(made))
+        error
     end
+  end
+
+  # The repository the worktree at `path` is made of: the shared clone, or with `own` one
+  # of the review's own, with the clone's `refs` and what of `own` it has. Fetched from the
+  # clone as from any other repository, so git sends what those commits reach and nothing
+  # else of it; asked for by id, which git's protocol 2 allows for any commit.
+  defp repository(clone, _path, _refs, nil), do: {:ok, clone}
+
+  # Named for the review's checkout (`own_repository/1`).
+  # sobelow_skip ["Traversal.FileModule"]
+  defp repository(clone, path, refs, own) do
+    repository = own_repository(path)
+    File.rm_rf(repository)
+    File.mkdir_p!(Path.dirname(repository))
+
+    known =
+      for sha <- Enum.uniq(own),
+          is_binary(sha) and Regex.match?(@sha, sha),
+          match?({:ok, _}, git(clone, ["cat-file", "-e", sha <> "^{commit}"])),
+          do: {"refs/hal-c2/code-review/reviewed/#{sha}", sha}
+
+    with {:ok, _} <-
+           git(Path.dirname(repository), ["init", "-q", "--bare", "--template=", repository]),
+         {:ok, _} <-
+           git(
+             repository,
+             [
+               "-c",
+               "protocol.version=2",
+               "-c",
+               "gc.auto=0",
+               "-c",
+               "maintenance.auto=false",
+               "-c",
+               "fetch.unpackLimit=1",
+               "fetch",
+               "-q",
+               "--no-tags",
+               "--no-write-fetch-head",
+               clone
+             ] ++ for({ref, sha} <- refs ++ known, do: "+#{sha}:#{ref}"),
+             [{"GIT_ALLOW_PROTOCOL", "file"}],
+             timeout: @checkout_ms,
+             watch: repository,
+             max_write_bytes: Application.get_env(:hal_c2, :code_review_fetch_bytes, @fetch_bytes)
+           ),
+         do: {:ok, repository}
+  end
+
+  # Beside the checkout and named for it, as a hidden file: what lists the checkouts
+  # passes over it, and `remove/2` and the sweep know whose it is.
+  defp own_repository(path),
+    do: Path.join(Path.dirname(path), ".#{Path.basename(path)}.git")
+
+  @doc """
+  The repositories of their own (`prepare/8`) in the pull request's folder `dir`, each as
+  the path of the checkout it was made for.
+  """
+  def own_checkouts(dir) do
+    for repository <- Path.wildcard(Path.join(dir, ".*.git"), match_dot: true),
+        do: Path.join(dir, repository |> Path.basename(".git") |> String.trim_leading("."))
   end
 
   # Serialises fetches into one clone's object store, so concurrent reviews do not
   # inflate each other's write-bound measurements. The fetch goes into a repository of
   # its own (`incoming/2`) that borrows the clone's objects, so it downloads only what
   # is new and nothing in the clone names what it wrote until it has finished: then its
-  # packs are moved into the clone and the attempt refs set. A failed fetch is removed
-  # by removing that repository, leaving the clone, and whatever an agent's own git
-  # wrote into it meanwhile, as it was.
-  defp fetch_attempt(clone, credentials, env, url, {number, known}, base, attempt) do
+  # packs are moved into the clone and the attempt refs set. A failed fetch, and one of
+  # a head or base `only` refuses, is removed by removing that repository, leaving the
+  # clone, and whatever an agent's own git wrote into it meanwhile, as it was. Answers
+  # `{:ok, {head, base, merge_base}}`.
+  # Removes only folders of the plugin's own clone.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp fetch_attempt(clone, credentials, env, url, {number, known}, base, attempt, only) do
     fetching(clone, fn ->
       sweep(clone, number)
       # Fetches are serialised, so any incoming repository left now is one whose fetch
@@ -188,9 +312,12 @@ defmodule HalC2Plugins.CodeReview.Checkout do
           with {:ok, _} <- fetch_head(fetch, number, known),
                {:ok, head} <- git(incoming, ["rev-parse", "refs/head"]),
                {:ok, base_sha} <- git(incoming, ["rev-parse", "refs/base"]),
+               :ok <- bound_head(incoming, only, head, base_sha),
+               merge_base <- common(incoming, base_sha, head),
+               :ok <- bound(only, :merge_base, merge_base),
                :ok <- absorb(incoming, clone),
                :ok <- publish(clone, [{"#{attempt}/head", head}, {"#{attempt}/base", base_sha}]) do
-            {:ok, head}
+            {:ok, {head, base_sha, merge_base}}
           else
             error ->
               drop(clone, attempt)
@@ -265,6 +392,8 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # A bare repository under `clone` for `attempt`'s fetch, with the clone's objects as
   # its alternate: git sends what the clone has (its refs included) as what it need not
   # download. Made with no template, so it starts with no hooks.
+  # The attempt's name is the MC's, never the pull request's.
+  # sobelow_skip ["Traversal.FileModule"]
   defp incoming(clone, attempt) do
     incoming = Path.join([clone, "hal-c2-incoming", Path.basename(attempt)])
     File.mkdir_p!(Path.dirname(incoming))
@@ -290,6 +419,8 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # a pack by its index, so another git in the clone never sees an index without its
   # pack. The two are on one filesystem, so each move is a rename. A `.keep` left by a
   # fetch cut short stays behind, to be removed with `incoming`.
+  # Both are folders of the plugin's own clone.
+  # sobelow_skip ["Traversal.FileModule"]
   defp absorb(incoming, clone) do
     from = Path.join([incoming, "objects", "pack"])
     to = Path.join([clone, "objects", "pack"])
@@ -327,19 +458,18 @@ defmodule HalC2Plugins.CodeReview.Checkout do
     end
   end
 
-  @doc """
-  Whether `sha` is `head` or in its history, as the bare clone at `clone` has them: not
-  when it has no such commit, as it has all of the history of a head it fetched.
-  """
-  def ancestor?(clone, sha, head) do
-    Regex.match?(@sha, sha) and
-      match?(
-        {:ok, _},
-        git(clone, ["merge-base", "--is-ancestor", sha, head], [], timeout: @checkout_ms)
-      )
+  # `bound/3` of the head, with what it adds to the base (`prepare/8`): nothing of a
+  # refused head is kept to ask later.
+  defp bound_head(incoming, only, head, base) do
+    with {:error, {:head, sha}} <- bound(only, :head, head),
+         {:ok, commits} <-
+           git(incoming, ["rev-list", "--max-count=#{@refused_commits}", sha, "^" <> base], [],
+             timeout: @checkout_ms
+           ),
+         do: {:error, {:head, sha, Enum.uniq([sha | String.split(commits, "\n", trim: true)])}}
   end
 
-  # Whether what was fetched is what `only` binds (`prepare/7`): its head, and its
+  # Whether what was fetched is what `only` binds (`prepare/8`): its head, and its
   # merge-base where one is bound.
   defp bound(:any, _what, _sha), do: :ok
 
@@ -406,7 +536,7 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   @doc """
   Checks out the submodules of the worktree at `path`, of the bare clone at `clone`,
   at the commits its head pins, nested ones included; `remote` signs in as for
-  `prepare/7`, and `base` is the base branch's commit as fetched, or nil. Answers
+  `prepare/8`, and `base` is the base branch's commit as fetched, or nil. Answers
   `:ok` at once when the head has no `.gitmodules`, else `:ok` or
   `{:error, reason}`: a checkout missing some submodules is still reviewed.
 
@@ -494,7 +624,18 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # `depth`: `{:ok, skipped}` with the paths, relative to `dir`, that were not
   # fetched, or git's error. One level at a time rather than git's `--recursive`,
   # so every address is decided on before anything is fetched from it.
+  #
+  # Only an entry whose path HEAD pins a commit at is a submodule. `.gitmodules` can
+  # name any folder, and one the pull request committed as files can hold a bare
+  # repository, whose config would run programs of its choosing once git read it.
   defp fetch_level(dir, entries, base_by_path, approved, parent_host, fetch, depth) do
+    with {:ok, pinned} <- pinned(dir, entries) do
+      entries = Enum.filter(entries, &MapSet.member?(pinned, &1.path))
+      fetch_pinned(dir, entries, base_by_path, approved, parent_host, fetch, depth)
+    end
+  end
+
+  defp fetch_pinned(dir, entries, base_by_path, approved, parent_host, fetch, depth) do
     {trusted, skipped} =
       Enum.split_with(entries, &trusted?(&1, base_by_path, approved, parent_host))
 
@@ -548,6 +689,22 @@ defmodule HalC2Plugins.CodeReview.Checkout do
       else
         {:ok, initial}
       end
+    end
+  end
+
+  # The paths of `entries` that HEAD of the repository at `dir` pins a commit at.
+  defp pinned(_dir, []), do: {:ok, MapSet.new()}
+
+  defp pinned(dir, entries) do
+    args = ["ls-tree", "-z", "HEAD", "--" | Enum.map(entries, & &1.path)]
+
+    with {:ok, listed} <- raw_git(dir, args, [{"GIT_LITERAL_PATHSPECS", "1"}]) do
+      {:ok,
+       for(
+         "160000 commit " <> rest <- String.split(listed, <<0>>),
+         into: MapSet.new(),
+         do: rest |> String.split("\t", parts: 2) |> List.last()
+       )}
     end
   end
 
@@ -796,20 +953,30 @@ defmodule HalC2Plugins.CodeReview.Checkout do
     :ok
   end
 
-  @doc "Removes the worktree at `path` from the repository at `root`, if it is there."
+  @doc """
+  Removes the worktree at `path` from the repository at `root`, if it is there, and the
+  repository of its own it may have (`prepare/8`). With `root` nil, the clone went with
+  its project and the checkout is files alone.
+  """
+  # As in `place/3`, and the repository beside it.
+  # sobelow_skip ["Traversal.FileModule"]
   def remove(root, path) do
-    alone(root, fn ->
-      git(root, ["worktree", "remove", "--force", path])
-      File.rm_rf(path)
-      git(root, ["worktree", "prune"])
-    end)
+    if root do
+      alone(root, fn ->
+        git(root, ["worktree", "remove", "--force", path])
+        HalC2.Paths.remove_tree(path)
+        git(root, ["worktree", "prune"])
+      end)
+    end
 
+    HalC2.Paths.remove_tree(path)
+    File.rm_rf(own_repository(path))
     :ok
   end
 
   @doc """
   Whether the change `old_base`..`old_head` in the repository at `clone` is the change
-  between a checkout's (`prepare/7`'s answer) `"mergeBase"` and `"headSha"`: the same
+  between a checkout's (`prepare/8`'s answer) `"mergeBase"` and `"headSha"`: the same
   `git patch-id --stable` of the diff from the merge base, as after a rebase that only
   moved the change. False when either range is empty, a commit is missing (a force-push
   took the old head away and it was never fetched) or git fails.
@@ -1078,6 +1245,8 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # Each review gets a worktree of its own, so whatever is left at `path` goes, and so
   # does what an add that failed or ran out of time wrote: the next attempt is at a
   # path of its own and would never clear it.
+  # `path` is the review's checkout in the plugin's store, named by the MC.
+  # sobelow_skip ["Traversal.FileModule"]
   defp place(root, path, sha) do
     File.rm_rf(path)
     git(root, ["worktree", "prune"])
@@ -1100,6 +1269,42 @@ defmodule HalC2Plugins.CodeReview.Checkout do
         File.rm_rf(path)
         git(root, ["worktree", "prune"])
         error
+    end
+  end
+
+  # Marks the submodules of the checkout at `path` as not checked out (`skip-worktree`),
+  # so no git run in it, the MC's or the user's, looks into their folders. They are empty
+  # and the sandboxed agent can write in them: a repository it makes there names programs in
+  # its own config (`filter.<name>.clean`), which a `git status` of the checkout runs
+  # outside the sandbox. The mark is in the index, which the agent can only read, and holds
+  # whatever its `.gitmodules` says. The listing is read as it arrives, as it names every file.
+  defp keep_out(path) do
+    {:ok, agent} = Agent.start_link(fn -> {[], ""} end)
+
+    feed = fn chunk ->
+      Agent.update(agent, fn {links, partial} ->
+        {entries, [partial]} = Enum.split(String.split(partial <> chunk, <<0>>), -1)
+        {for("160000 " <> entry <- entries, do: entry) ++ links, partial}
+      end)
+    end
+
+    listed =
+      raw_git(path, ~w(ls-files --stage -z), [], on_stdout: feed, max_bytes: @listing_bytes)
+
+    {links, _} = Agent.get(agent, & &1)
+    Agent.stop(agent)
+
+    with {:ok, _} <- listed,
+         [_ | _] <- links,
+         names = for(link <- links, do: [link |> String.split("\t", parts: 2) |> List.last(), 0]),
+         {:ok, _} <-
+           git(path, ~w(update-index -z --skip-worktree --stdin), [],
+             input: IO.iodata_to_binary(names)
+           ) do
+      :ok
+    else
+      [] -> :ok
+      error -> error
     end
   end
 
@@ -1147,6 +1352,8 @@ defmodule HalC2Plugins.CodeReview.Checkout do
 
   # Run each time, as `git init` leaves a clone alone and finishes one it was cut short making.
   # `origin` is for the agent's git in a checkout; the plugin fetches `url` itself.
+  # The clone's own folder in the plugin's store.
+  # sobelow_skip ["Traversal.FileModule"]
   defp init(clone, url) do
     File.mkdir_p!(Path.dirname(clone))
 

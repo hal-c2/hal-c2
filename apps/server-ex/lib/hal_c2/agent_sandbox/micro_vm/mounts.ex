@@ -27,7 +27,10 @@ defmodule HalC2.AgentSandbox.MicroVM.Mounts do
             &{&1, :rw, nil, false}
           ) ++
           Enum.map(Map.get(spec, :no_delete, []), &{&1, :rw_no_delete, nil, false}) ++
-          Enum.map(spec.readable ++ launch_paths(argv, lookup, home), &{&1, :ro, nil, false}) ++
+          Enum.map(
+            spec.readable ++ launch_paths(argv, lookup, home, spec),
+            &{&1, :ro, nil, false}
+          ) ++
           Enum.map(spec.protected, &{&1, :ro, nil, false})
 
       entries
@@ -39,8 +42,11 @@ defmodule HalC2.AgentSandbox.MicroVM.Mounts do
         end
       end)
       |> case do
-        {:ok, mounts} -> {:ok, mounts |> Enum.reverse() |> prune() |> group_home(home) |> order()}
-        error -> error
+        {:ok, mounts} ->
+          {:ok, mounts |> Enum.reverse() |> prune() |> group_home(home, spec) |> order()}
+
+        error ->
+          error
       end
     else
       nil -> {:error, "The agent microVM found a symlink loop in #{workspace}."}
@@ -48,9 +54,9 @@ defmodule HalC2.AgentSandbox.MicroVM.Mounts do
     end
   end
 
-  defp launch_paths(argv, lookup, home) do
+  defp launch_paths(argv, lookup, home, spec) do
     argv
-    |> Paths.for_launch(lookup)
+    |> Paths.for_launch(lookup, Map.get(spec, :review, false))
     |> Enum.filter(&AgentSandbox.within?(&1, home))
   end
 
@@ -114,8 +120,12 @@ defmodule HalC2.AgentSandbox.MicroVM.Mounts do
   end
 
   # One daemon can carry every read-only path under home. The guest mounts that
-  # share only in a root-only staging directory and binds each selected source.
-  defp group_home(mounts, home) do
+  # share only in a root-only staging directory and binds each selected source. A
+  # review runs a stranger's code, so not even its guest's root is given home: each
+  # of its few paths is shared by itself.
+  defp group_home(mounts, _home, %{review: true}), do: mounts
+
+  defp group_home(mounts, home, _spec) do
     Enum.map(mounts, fn mount ->
       if mount.mode == :ro and AgentSandbox.within?(mount.host, home) do
         Map.merge(mount, %{share: home, source: Path.relative_to(mount.host, home)})
