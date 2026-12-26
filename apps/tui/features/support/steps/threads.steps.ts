@@ -71,6 +71,7 @@ import {
   type World,
 } from "../world.ts";
 import type { TuiPluginTabsState } from "../../../src/host/pluginParts.ts";
+import { select } from "./controls.steps.ts";
 
 interface ThreadsWorld extends World {
   /** The thread a scenario is about when a step does not name it. */
@@ -532,7 +533,13 @@ step("only {string} is listed", async (ctx: World, title: string) => {
   expect(listedTitles(ctx)).toEqual([title]);
 });
 
-step("{string} is listed", (ctx: World, title: string) => expectListed(ctx, title));
+/** A thread in the sidebar, or a row of the picker open over it (a branch). */
+step("{string} is listed", async (ctx: World, name: string) => {
+  const picker = select(ctx);
+  if (!picker.open) return expectListed(ctx, name);
+  expect(picker.options.map((option) => option.label)).toContain(name);
+  expect(await snapshot(ctx)).toContain(name);
+});
 
 step("{string} and {string} are listed", async (ctx: World, a: string, b: string) => {
   await expectListed(ctx, a);

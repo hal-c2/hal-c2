@@ -31,6 +31,8 @@ defmodule HalC2.ThreadArchive do
   alias HalC2.Checkpoint.LeftOut
   alias HalC2.Orchestration.ContinuationRetry
 
+  require Logger
+
   @format "hal-c2-thread-export"
   @version 2
   @extension ".hal-c2-thread"
@@ -1063,9 +1065,15 @@ defmodule HalC2.ThreadArchive do
       try do
         {:ok, report} = HalC2.Import.V2.run(source, store, only: [id])
 
-        # An archive is whole or damaged: nothing of a damaged one is imported.
-        with [damaged | _] <- report.unreadable ++ report.retimed,
+        # An archive is whole or damaged: nothing of a damaged one is imported. A thread
+        # whose own times could not be read was archived with them so.
+        {own_times, damaged} = Enum.split_with(report.retimed, & &1[:own_time])
+
+        with [damaged | _] <- report.unreadable ++ damaged,
              do: raise(HalC2.Import.V2.describe(damaged))
+
+        for event <- own_times,
+            do: Logger.warning("Imported with another time: #{HalC2.Import.V2.describe(event)}")
 
         for {kind, eid, entity} <- StreamState.rows(StreamState.load(folded, id)) do
           if kind == "provider-thread" and is_map(entity["nativeThreadRef"]),
@@ -1260,19 +1268,38 @@ defmodule HalC2.ThreadArchive do
   # keeps a checkpoint (whose history has none of theirs) from carrying the whole checkout. A
   # ref those commits reach whole is left out of such a bundle, so then the refs are
   # bundled with everything they reach.
+  # The folder is beside the archive's own scratch file, at a name made here.
+  # sobelow_skip ["Traversal.FileModule"]
   defp bundle(cwd, refs, have) do
     path = scratch()
+    # Made in a folder of its own: a contained git may write nothing else here.
+    own = path <> ".making"
+    File.mkdir_p!(own)
+
+    try do
+      with {:ok, made} <- bundle(cwd, refs, have, Path.join(own, "bundle"), write: own),
+           :ok <- File.rename(made, path),
+           do: {:ok, path}
+    after
+      File.rm_rf(own)
+    end
+  end
+
+  defp bundle(cwd, refs, have, path, own) do
     without = have ++ Enum.map(have, &(&1 <> "^{tree}"))
 
     with [_ | _] <- have,
-         {:ok, _} <- HalC2.Git.ok(cwd, ["bundle", "create", path] ++ refs ++ ["--not" | without]),
-         {:ok, heads} <- HalC2.Git.ok(cwd, ["bundle", "list-heads", path]),
+         {:ok, _} <-
+           HalC2.Git.ok(cwd, ["bundle", "create", path] ++ refs ++ ["--not" | without], own),
+         {:ok, heads} <- HalC2.Git.ok(cwd, ["bundle", "list-heads", path], own),
          true <- length(String.split(heads, "\n", trim: true)) == length(refs) do
       {:ok, path}
     else
       _ ->
         File.rm(path)
-        with {:ok, _} <- HalC2.Git.ok(cwd, ["bundle", "create", path | refs]), do: {:ok, path}
+
+        with {:ok, _} <- HalC2.Git.ok(cwd, ["bundle", "create", path | refs], own),
+             do: {:ok, path}
     end
   end
 

@@ -143,6 +143,7 @@ mod windows_prop;
 mod workspace;
 mod workspace_files;
 mod workspace_open_here_prop;
+mod workspace_rename_prop;
 mod workspace_trust_prop;
 mod worktree_setup;
 

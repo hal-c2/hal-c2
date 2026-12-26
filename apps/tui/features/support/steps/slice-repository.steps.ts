@@ -220,7 +220,7 @@ step("the workspace becomes a git repository", async (ctx: World) => {
 const some = <T>(value: T) => ({ _id: "Option", _tag: "Some", value }) as never;
 const none = { _id: "Option", _tag: "None" } as never;
 
-function serveProviders(ctx: World) {
+export function serveProviders(ctx: World) {
   ctx.fake!.override(
     "discoverSourceControl",
     async () =>

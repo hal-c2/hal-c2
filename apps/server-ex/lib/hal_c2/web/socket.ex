@@ -1859,7 +1859,7 @@ defmodule HalC2.Web.Socket do
         end
       )
 
-    %{state | by_terminal: by_terminal, v: 8}
+    %{state | by_terminal: by_terminal, v: 8} |> migrate()
   end
 
   # Version 10: a terminal subscription may acknowledge its output.

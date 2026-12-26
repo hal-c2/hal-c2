@@ -155,6 +155,15 @@ defmodule HalC2.LoginShell do
     |> Enum.join(":")
   end
 
+  @doc "Where providers' installers put their programs on Linux and macOS, under `home` first."
+  def provider_folders(home) do
+    Enum.map(
+      ~w(.local/bin .opencode/bin .grok/bin .bun/bin .npm-global/bin .volta/bin
+         .local/share/pnpm .local/share/mise/shims),
+      &Path.join(home, &1)
+    ) ++ ~w(/opt/homebrew/bin /usr/local/bin)
+  end
+
   @doc """
   The search path naming `first`'s folders then `rest`'s, each once, as this OS writes
   one: `merge_path/2`, or `merge_windows_path/1` on Windows, whose folders hold a `:`.
@@ -477,15 +486,20 @@ defmodule HalC2.LoginShell do
     end
   end
 
-  # Nushell takes neither `-i` with `-c` nor POSIX syntax; `^env` is the program. Any
+  # Nushell takes neither `-i` with `-c` nor POSIX syntax; `^` runs a program. Any
   # other shell `exec`s `sh`, which prints the markers it is given, split in two by
   # quotes so no command the shell echoes holds one whole, around its environment.
+  # `env` goes by its full path: the profile may leave its folder out of the PATH
+  # (upstream #35617).
   defp args(shell, sh) do
+    env = System.find_executable("env") || "env"
+
     if Path.basename(shell) in ["nu", "nushell"] do
-      ["-l", "-c", ~s(print "#{@start}"; ^env -0; print -n "#{@end_marker}")]
+      ["-l", "-c", ~s(print "#{@start}"; ^"#{env}" -0; print -n "#{@end_marker}")]
     else
-      script = ~s(printf "%s\\n" "$1"; env -0; printf "%s" "$2")
-      ["-ilc", "exec #{sh_word(sh)} -c '#{script}' sh #{halves(@start)} #{halves(@end_marker)}"]
+      script = ~s(printf "%s\\n" "$1"; "$3" -0; printf "%s" "$2")
+      words = Enum.join([halves(@start), halves(@end_marker), sh_word(env)], " ")
+      ["-ilc", "exec #{sh_word(sh)} -c '#{script}' sh #{words}"]
     end
   end
 

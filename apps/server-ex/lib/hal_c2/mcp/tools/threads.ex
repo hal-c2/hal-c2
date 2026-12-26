@@ -10,21 +10,22 @@ defmodule HalC2.Mcp.Tools.Threads do
   @max_batch_threads 20
   @capability_models 25
   @short_list 8
+  # The metadata actions that change a thread's pull request.
+  @links ~w(link_pull_request unlink_pull_request)
   @runtime_modes ~w(approval-required auto-accept-edits auto full-access)
 
   import HalC2.Mcp.Tools,
     only: [
       command_id: 0,
       live: 1,
-      mc_thread: 2,
       message_run: 2,
       mode: 3,
+      named_thread: 3,
       no_escalation: 2,
       offered: 3,
       orchestration: 1,
       machines: 0,
       project_row: 1,
-      project_thread: 2,
       stream: 1,
       text_page: 3,
       thread: 1,
@@ -32,6 +33,8 @@ defmodule HalC2.Mcp.Tools.Threads do
       unrestricted: 2,
       writable: 2
     ]
+
+  import HalC2.Mcp.Tools.PullRequests, only: [own_thread: 2]
 
   alias HalC2.{Orchestration, StreamState, ThreadMove}
   alias HalC2.Settings.ModelPreferences
@@ -196,7 +199,8 @@ defmodule HalC2.Mcp.Tools.Threads do
   end
 
   def run("hal_c2_thread_update", %{"action" => action} = args, caller) do
-    with {:ok, row} <- writable(caller, args["threadId"]),
+    with :ok <- if(action in @links, do: own_thread(caller.row, args["threadId"]), else: :ok),
+         {:ok, row} <- writable(caller, args["threadId"]),
          {:ok, command} <- metadata_command(action, args, row) do
       id = "command:mcp:thread-update:#{action}:" <> (args["clientRequestId"] || command_id())
 
@@ -257,7 +261,7 @@ defmodule HalC2.Mcp.Tools.Threads do
   end
 
   def run("hal_c2_thread_configuration", args, %{row: me}) do
-    with {:ok, row} <- project_thread(me, args["threadId"]) do
+    with {:ok, row} <- named_thread(me, args["threadId"], :read) do
       thread = thread(row["id"]) || row
 
       {:ok,
@@ -274,7 +278,7 @@ defmodule HalC2.Mcp.Tools.Threads do
   # Any thread of this MC, like `hal_c2_thread_read`: the snoozed threads
   # `hal_c2_thread_list` finds with `allProjects` can be woken from one thread.
   def run("hal_c2_thread_organize", %{"action" => action} = args, %{row: me} = caller) do
-    with {:ok, row} <- mc_thread(me, args["threadId"]),
+    with {:ok, row} <- named_thread(me, args["threadId"], :look),
          :ok <- live(caller),
          :ok <- no_escalation(me, row),
          {:ok, command} <- organize_command(action, args),
@@ -300,7 +304,7 @@ defmodule HalC2.Mcp.Tools.Threads do
   end
 
   def run("hal_c2_thread_transfers", args, %{row: me}) do
-    with {:ok, row} <- project_thread(me, args["threadId"]) do
+    with {:ok, row} <- named_thread(me, args["threadId"], :read) do
       transfers =
         for transfer <- StreamState.list(stream(row["id"]), "context-transfer"),
             do: Map.take(transfer, ~w(id sourceThreadId targetThreadId status))
@@ -382,7 +386,7 @@ defmodule HalC2.Mcp.Tools.Threads do
     own? = args["threadId"] in [nil, me["id"]]
     opts = if args["projectId"], do: [project: args["projectId"]], else: []
 
-    with {:ok, row} <- project_thread(me, args["threadId"]),
+    with {:ok, row} <- named_thread(me, args["threadId"], :move),
          :ok <-
            if(own?,
              do: :ok,
@@ -404,7 +408,7 @@ defmodule HalC2.Mcp.Tools.Threads do
     do: {:error, "invalid_request", "machine names the machine to move to."}
 
   def run("hal_c2_thread_move_destinations", args, %{row: me}) do
-    with {:ok, row} <- project_thread(me, args["threadId"]) do
+    with {:ok, row} <- named_thread(me, args["threadId"], :move) do
       with {:ok, machines} <- ThreadMove.destinations(row["id"]),
            do: move_result({:ok, %{"threadId" => row["id"], "machines" => machines}}),
            else: (error -> move_result(error))

@@ -114,13 +114,13 @@ Feature: The thread list
     Then the settled threads of "shop" and "docs" are listed
     And the list stays still
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Settled threads are listed by when they settled
     Given "Alpha" settled after "Beta"
     When the user looks at the settled section
     Then "Alpha" is listed above "Beta"
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: A settled thread's age counts from when it settled
     Given "Alpha" settled after "Beta"
     And "Beta" was renamed since
@@ -363,7 +363,7 @@ Feature: The thread list
     When the user looks at the projects
     Then "shop" is listed once for each environment
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Threads started by other agents are not listed
     Given the agent in "Alpha" started a helper agent thread
     When the user looks at the thread list
@@ -392,21 +392,21 @@ Feature: The thread list
     When the user lets go
     Then the row shows its status and hover actions again
 
-  @desktop @mobile @backlog-mobile @priority-high
+  @desktop @mobile @priority-high
   Scenario: The list catches up after a reconnect
     Given the client was disconnected while two threads were created
     When the client reconnects
     Then both threads are listed without reloading the whole list
     And the MC sent only the two new threads
 
-  @desktop @mobile @backlog-mobile @priority-high
+  @desktop @mobile @priority-high
   Scenario: The list starts over when its MC restarted
     Given the client was disconnected while its MC restarted and lost a thread
     When the client reconnects
     Then the MC sent its whole list
     And the lost thread is no longer listed
 
-  @desktop @mobile @backlog-mobile @priority-high
+  @desktop @mobile @priority-high
   Scenario: Threads on an offline environment are still listed
     Given the environment "work" is offline
     When the user looks at the thread list
@@ -919,7 +919,7 @@ Feature: The thread list
     And its second line reads "shop · feature/cart"
 
   # #3715: at large text the time covered the end of the title.
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: A thread row's time keeps clear of a long title at large text
     Given the interface text is as large as it goes
     And the thread "Keep the terminal's scrollback when it reopens" in "shop" was last worked on 11 months ago
@@ -1122,7 +1122,7 @@ Feature: The thread list
     Then releasing applies the action to every row swept in that section
     And Escape or losing focus cancels it, and a plain click keeps its single-row action
 
-  @shared @backlog-mobile
+  @shared
   Scenario: A thread's status has a spoken name
     When a screen reader reaches a thread's status marker
     Then it announces Working, Needs answer or Needs approval

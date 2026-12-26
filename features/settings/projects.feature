@@ -222,14 +222,14 @@ Feature: Projects settings panel
     And a new thread opens in it
 
   # Upstream #14527: start a new project from just a name
-  @backlog @mc
+  @mc
   Scenario: A taken project folder gets a numeric suffix
     Given a new project "Pinball Stats" already exists
     When the user creates another new project named "Pinball Stats"
     Then its folder is "pinball-stats-2"
 
   # Upstream #14527: start a new project from just a name
-  @backlog @mc
+  @mc
   Scenario: A new project survives a failed first commit
     Given Git has no user name or email
     When the user creates a new project

@@ -31,6 +31,13 @@ Rectangle {
         text: viewer.diff.message
         color: viewer.diff.status === "error" ? Theme.colors.error : Theme.colors.dim
     }
+    Text {
+        objectName: "diffNotice"
+        visible: viewer.diff.notice !== ""
+        flexShrink: 0
+        text: viewer.diff.notice
+        color: Theme.colors.warning
+    }
     ScrollView {
         id: body
         objectName: "diffScroll"
@@ -42,6 +49,27 @@ Rectangle {
         Item {
             flexDirection: "column"
             flexShrink: 0
+            Item {
+                objectName: "diffUnshown"
+                visible: viewer.diff.unshown.length > 0
+                flexDirection: "column"
+                flexShrink: 0
+                marginBottom: 1
+                Repeater {
+                    model: viewer.diff.unshown
+                    delegate: Item {
+                        flexDirection: "row"
+                        flexShrink: 0
+                        Text { text: modelData.path; font.bold: true }
+                        Text { text: modelData.label; color: Theme.colors.dim }
+                    }
+                }
+                Text {
+                    visible: viewer.diff.unshownMore !== ""
+                    text: viewer.diff.unshownMore
+                    color: Theme.colors.dim
+                }
+            }
             Repeater {
                 model: viewer.diff.files
                 delegate: Item {

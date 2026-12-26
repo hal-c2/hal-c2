@@ -44,9 +44,10 @@ defmodule HalC2.Acp.UrlAuth do
   end
 
   @doc """
-  The answer to an `elicitation/create` in a mode HAL-C2 did not advertise: its
-  clients advertise only `url`, so any other mode (a form, say) is refused as
-  invalid parameters and never reaches the user.
+  The answer to an `elicitation/create` in a mode HAL-C2 did not advertise, which is
+  refused as invalid parameters and never reaches the user. An agent running a thread is
+  offered `url` and `form`, one being checked or signed in to `url` alone, and one in a
+  sandboxed review neither.
   """
   @spec unadvertised(term) :: {:error, map}
   def unadvertised(params) do

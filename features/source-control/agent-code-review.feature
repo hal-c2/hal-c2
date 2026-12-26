@@ -27,7 +27,7 @@
 #   https://github.com/hal-c2/hal-c2/issues/1800 (the host-side git work around a review is bounded in time and in what it writes)
 #   https://github.com/hal-c2/hal-c2/issues/1854 (a review sandbox's CPU and memory limits are read back before its agent starts)
 #   https://github.com/hal-c2/hal-c2/issues/1855 (Stop ends a review's checkout still under way)
-#   https://github.com/hal-c2/hal-c2/issues/1795 (a review on this machine gets its report tool alone, and trusted comments alone)
+#   https://github.com/hal-c2/hal-c2/issues/1795 (a review on this machine gets its report tool alone, and the comments of those who can write alone)
 #   https://github.com/hal-c2/hal-c2/issues/1796 (who supplied a trusted pull request's commits counts, not only who opened it)
 #   https://github.com/hal-c2/hal-c2/issues/1798 (a trusted login is bound to the account holding it, by its immutable id)
 #   https://github.com/hal-c2/hal-c2/issues/1799 (an approval binds the base and merge-base as well as the head)
@@ -848,6 +848,18 @@ Feature: Agent code review
       Then the review of #12 is failed saying "Stopped."
       And nothing fetches #12 any more
 
+    @mc
+    Scenario: A stopped review stays stopped at the next look
+      Given "code-review" reviews new pushes
+      And #12 was reviewed at an older head commit
+      And the fetches of a review's checkout wait until they are let go
+      And "code-review" looks at "acme/api" again
+      And the checkout of #12 is being fetched
+      When the user stops the review of #12
+      Then the review of #12 is failed saying "Stopped."
+      When "code-review" looks at "acme/api" again
+      Then the review of #12 is still the failed one
+
   Rule: Every review runs in a sandbox, unless the user reviews trusted pull requests here
 
     The agent reviewing a pull request runs in the sandbox the plugin's "Review sandbox"
@@ -867,13 +879,15 @@ Feature: Agent code review
     as the rule on which machine reviews each commit says. With "Review trusted pull requests on
     this machine" on, a pull request HAL-C2 trusts is reviewed here by an agent that has
     its report tool and none of HAL-C2's others, and whose prompt quotes only the review
-    comments of people HAL-C2 trusts, since anyone may comment, as long as everyone behind
-    its commits can write to the repository: whoever opened it, supplied or force-pushed its
-    commits or owns the fork they come from, each with the role write, maintain or admin,
-    or as the repository's owner, the user or a trusted login. A member or collaborator who
-    can only read or triage is still reviewed on their own, but in a sandbox, as is anyone
-    whose role the host does not tell. One it does not trust, as the rule on who gets reviews says, is sandboxed whatever
-    the setting says, and its review still waits for the user's approval of its head.
+    comments of people who can write to the repository, since anyone may comment, as long
+    as everyone behind its commits can write to the repository: whoever opened it,
+    supplied or force-pushed its commits or owns the fork they come from, each with the
+    role write, maintain or admin, or as the repository's owner, the user or a trusted
+    login. A member or collaborator who can only read or triage is still reviewed on their
+    own, but in a sandbox, as is anyone whose role the host does not tell; their review
+    comments are left out of the prompt of a review here. One it does not trust, as the
+    rule on who gets reviews says, is sandboxed whatever the setting says, and its review
+    still waits for the user's approval of its head.
     So is one with unsigned commits on a fork: they count as the fork owner's, but anyone
     the owner lets push there may have made them.
     The setting replaces "Sandbox every review", whose stored value is not read: a
@@ -1007,6 +1021,23 @@ Feature: Agent code review
       When the user starts a review of #12
       Then the review of #12 is failed saying "on CLIProxyAPI through the CLIProxyAPI plugin's provider."
 
+    # What the review agent lacks is no one pull request's failure: the queue waits for
+    # it instead of failing each review in turn (#4046).
+    @mc
+    Scenario: Reviews wait in the queue while the review agent has no key for a sandbox, and start once it has one
+      Given pull requests are trusted and OpenShell is installed
+      And "code-review" keeps its default of sandboxing every review
+      And "code-review" reviews with Codex, which has no API key
+      And "code-review" watches "acme/api" automatically
+      When the pull request #12 is opened on "acme/api"
+      Then the review of #12 waits in the queue, and "code-review" says once that Codex needs OPENAI_API_KEY for a sandbox
+      When the user starts a review of #13
+      Then the review of #13 is failed saying "Set OPENAI_API_KEY in this provider's environment in Settings › Providers, or review on Codex via CLIProxyAPI, which the CLIProxyAPI plugin adds."
+      And the review of #12 waits in the queue, and "code-review" says once that Codex needs OPENAI_API_KEY for a sandbox
+      When the user sets OPENAI_API_KEY in Codex's environment
+      Then its agent runs in a sandbox, in a checkout of the head of #12, with no credential in its environment
+      And "code-review" no longer says reviews are paused
+
     # A subscription sign-in stays on this machine, and the CLIProxyAPI plugin's Claude
     # reaches a sandbox without the API's key, so the refusal names it.
     @mc @plugin-cliproxyapi
@@ -1042,15 +1073,27 @@ Feature: Agent code review
       And the agent of #12 is refused HAL-C2's own tools
 
     @mc
-    Scenario: A review on this machine quotes only the review comments of people HAL-C2 trusts
+    Scenario: A review on this machine quotes only the review comments of people who can write to the repository
       Given pull requests are trusted
       And "code-review" reviews trusted pull requests on this machine
       And a member left the unresolved review comment "Check the limit's unit" on #12
       And someone who is not a member or collaborator left the unresolved review comment "Rename the limit" on #12
+      And a member who can only read left the unresolved review comment "Drop the limit" on #12
       When #12 is reviewed
       Then the agent's prompt includes "[thread T1]"
       And the agent's prompt includes "Check the limit's unit"
       And the agent's prompt does not include "Rename the limit"
+      And the agent's prompt does not include "Drop the limit"
+
+    @mc
+    Scenario: A review on this machine leaves out the reply of a member who can only read
+      Given pull requests are trusted
+      And "code-review" reviews trusted pull requests on this machine
+      And a member left the unresolved review comment "Check the limit's unit" on #12
+      And a member who can only read replied "Drop the limit" to the open thread on #12
+      When #12 is reviewed
+      Then the agent's prompt includes "Check the limit's unit"
+      And the agent's prompt does not include "Drop the limit"
 
     # A sandboxed agent reads what anyone wrote, so what it reports may be what a stranger
     # told it to: none of it reaches an agent that runs on this machine.
@@ -1092,11 +1135,14 @@ Feature: Agent code review
       Given pull requests are not trusted and OpenShell is installed
       And a member left the unresolved review comment "Check the limit's unit" on #12
       And someone who is not a member or collaborator left the unresolved review comment "Rename the limit" on #12
+      And a member who can only read left the unresolved review comment "Drop the limit" on #12
       When #12 is reviewed
       Then the agent's prompt includes "[thread T1]"
       And the agent's prompt includes "Check the limit's unit"
       And the agent's prompt includes "[thread T2]"
       And the agent's prompt includes "Rename the limit"
+      And the agent's prompt includes "[thread T3]"
+      And the agent's prompt includes "Drop the limit"
 
     @mc
     Scenario: An open thread with a reply shows the reply too

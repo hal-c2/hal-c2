@@ -6,6 +6,7 @@ import {
   type PullRequestAction,
   type PullRequestDetail,
   type PullRequestLabelChangeInput,
+  type PullRequestReviewerCandidate,
   type PullRequestReviewerRequestInput,
   type PullRequestListEntry,
   type PullRequestMergeMethod,
@@ -18,6 +19,7 @@ import { errorText, type Feature, type FeatureKit, type FeatureWorkspace } from 
 import { sigil } from "../../linkNames.ts";
 import type { DraftCheckout } from "../composerState.ts";
 import { projectKey } from "../sidebarState.ts";
+import { hasReviewThreads, reviewThreadsMenu } from "./reviewThreads.ts";
 
 const NEW = "__new__";
 
@@ -410,43 +412,84 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
 
   /**
    * One candidate per press, the menu read again and opened again after each so several are
-   * chosen in turn and the marks always show what the host holds. Escape leaves it. A refusal
-   * is shown as the host words it, and the menu is not reopened over it.
+   * chosen in turn and the marks always show what the host holds. `asked` is the one the last
+   * press was about, under the cursor again. Escape leaves it. A refusal is shown as the host
+   * words it, and the menu is not reopened over it.
    */
-  const reviewerMenu = (entry: PullRequestListEntry, index = 0, told?: string) => {
+  const reviewerMenu = (entry: PullRequestListEntry, asked?: string, told?: string) => {
     kit.status("Reading who may review…", "busy");
     void kit.track(
       client.reviewerCandidates(refOf(entry)).then(
-        ({ candidates, truncated }) => {
-          if (candidates.length === 0) {
+        ({ candidates: loaded, truncated }) => {
+          if (loaded.length === 0) {
             kit.status("Nobody else has access to this repository.", "info");
             return;
           }
           kit.status(
             told ??
               (truncated
-                ? "This repository has more people with access than are listed here. Ask for the rest on the host."
+                ? "This repository has more people with access than are listed here: type a name to look for the rest."
                 : `Reviewers of ${sigil(entry.url)}${entry.number}: choose one to ask, or again to take the request back.`),
             told ? "success" : "info",
           );
-          kit.menu({
-            title: `${sigil(entry.url)}${entry.number} reviewers`,
-            searchable: true,
-            index,
-            options: candidates.map((candidate) => ({
+          // A person and a team may share a name.
+          const keyOf = (candidate: PullRequestReviewerCandidate) =>
+            `${candidate.kind}:${candidate.id}`;
+          const known = new Map(loaded.map((candidate) => [keyOf(candidate), candidate]));
+          const options = () =>
+            [...known].map(([value, candidate]) => ({
               label: `${candidate.isRequested ? "[x]" : "[ ]"} ${candidate.login}`,
               description: [candidate.kind === "team" ? "team" : "", candidate.name ?? ""]
                 .filter(Boolean)
                 .join(" · "),
-              // A person and a team may share a name.
-              value: `${candidate.kind}:${candidate.id}`,
-            })),
-            noMatchText: "Nobody with access matches that.",
+              value,
+            }));
+
+          // The host is asked for what was typed, past the page it listed, one search at a
+          // time: what is typed meanwhile is asked for next, and only the last of it.
+          const wanted = { typed: "" };
+          let searching = false;
+          const search = async () => {
+            if (searching) return;
+            searching = true;
+            try {
+              for (let sent = ""; wanted.typed !== "" && wanted.typed !== sent;) {
+                sent = wanted.typed;
+                kit.status(`Looking for "${sent}" on the host…`, "busy");
+                const found = await client.reviewerCandidates({ ...refOf(entry), query: sent });
+                const more = found.candidates.filter((candidate) => !known.has(keyOf(candidate)));
+                // They follow the loaded ones; the menu narrows them all.
+                for (const candidate of more) known.set(keyOf(candidate), candidate);
+                update({ options: options() });
+                kit.status(
+                  `${more.length > 0 ? `${more.length} more` : "Nobody else"} with access found for "${sent}".`,
+                );
+              }
+            } catch (error) {
+              kit.status(`The search for more people failed: ${reasonText(error)}`, "error");
+            } finally {
+              searching = false;
+            }
+          };
+
+          const update = kit.menu({
+            title: `${sigil(entry.url)}${entry.number} reviewers`,
+            searchable: true,
+            index: Math.max(0, asked ? [...known.keys()].indexOf(asked) : 0),
+            options: options(),
+            noMatchText: truncated
+              ? "Nobody listed here matches that."
+              : "Nobody with access matches that.",
+            ...(truncated
+              ? {
+                  onSearch: (query: string) => {
+                    wanted.typed = query.trim();
+                    void kit.track(search());
+                  },
+                }
+              : {}),
             onChoose: (value) => {
-              const at = candidates.findIndex(
-                (candidate) => `${candidate.kind}:${candidate.id}` === value,
-              );
-              const candidate = candidates[at];
+              const candidate = known.get(value);
               if (!candidate) return;
               const requested = !candidate.isRequested;
               kit.status("Asking the host…", "busy");
@@ -461,7 +504,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
                     () =>
                       reviewerMenu(
                         entry,
-                        at,
+                        value,
                         `${requested ? "Asked" : "Took back the request to"} ${candidate.login} for ${sigil(entry.url)}${entry.number}.`,
                       ),
                     (error: unknown) => kit.status(reasonText(error), "error"),
@@ -548,6 +591,24 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
     const options: Array<{ label: string; description: string; value: string }> = [];
     const offer = (action: PullRequestAction, label: string, description: string) =>
       options.push({ label, description, value: action });
+    // A host that counts nothing (Azure DevOps) sends zeros; "0 files" would be untrue.
+    const lines = detail.changedFiles > 0 ? `+${detail.additions} -${detail.deletions}` : "";
+    if (detail.capabilities.diff) {
+      options.push({
+        label: "Read the changes",
+        description: lines
+          ? `${lines} in ${detail.changedFiles} file${detail.changedFiles === 1 ? "" : "s"}.`
+          : "Its files, line by line.",
+        value: "code",
+      });
+    }
+    if (hasReviewThreads(detail)) {
+      options.push({
+        label: "Review threads…",
+        description: "Read them, answer them, and resolve them.",
+        value: "threads",
+      });
+    }
     if (open && can("merge")) offer("merge", "Merge…", "Choose how it is merged.");
     if (open && detail.isDraft && can("ready")) {
       offer("ready", "Mark ready for review", "It stops being a draft.");
@@ -612,6 +673,13 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
       title: `${sigil(entry.url)}${entry.number} ${detail.title}`,
       options,
       onChoose: (value) => {
+        if (value === "code") {
+          return kit.showDiff({
+            label: [`${sigil(entry.url)}${entry.number}`, lines].filter(Boolean).join(" · "),
+            load: () => client.pullRequestDiff(refOf(entry)),
+          });
+        }
+        if (value === "threads") return reviewThreadsMenu(kit, entry, detail, reasonText);
         if (value === "reviewers") return reviewerMenu(entry);
         if (value === "labels") return labelMenu(entry);
         const action = value as PullRequestAction;

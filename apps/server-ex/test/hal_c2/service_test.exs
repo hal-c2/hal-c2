@@ -71,7 +71,8 @@ defmodule HalC2.ServiceTest do
     Storage.service_state(log, "no-logind", true)
     assert {:error, "[linger-unavailable] " <> _} = Service.install()
 
-    assert Storage.service_calls(log) == []
+    # Lingering is asked for before giving up on logind (upstream #29923).
+    assert ["loginctl enable-linger" <> _] = Storage.service_calls(log)
     refute Service.status()["installed"]
   end
 
@@ -100,7 +101,7 @@ defmodule HalC2.ServiceTest do
               "Background services are supported on Linux (systemd), macOS and Windows only." <>
                 run <> "HAL_C2_MC_HOST=0.0.0.0 hal-c2-mc --home-dir #{home}`."}
 
-    assert Storage.service_calls(log) == []
+    assert ["loginctl enable-linger" <> _] = Storage.service_calls(log)
     refute File.exists?(home)
   end
 
@@ -709,6 +710,213 @@ defmodule HalC2.ServiceTest do
         assert SystemdUnit.path(Service.unit_value(value, :path)) == value
       end
     end
+  end
+
+  # Upstream #29923: only a login session sets XDG_RUNTIME_DIR, and logind knows no user
+  # without one until they linger.
+  describe "a Linux host whose user has no login session" do
+    setup %{tmp_dir: dir, log: log} do
+      runtime = Path.join([dir, "run", uid()])
+      File.mkdir_p!(runtime)
+      put_app_env(:runtime_dir_root, Path.join(dir, "run"))
+      put_env("XDG_RUNTIME_DIR", nil)
+      put_env("SUDO_USER", nil)
+      Storage.service_state(log, "no-session", true)
+      File.write!(Path.join([dir, "bin", "runtime-dir"]), runtime)
+      %{runtime: runtime}
+    end
+
+    test "gets the service, with lingering on", %{log: log} do
+      assert {:ok, %{"current" => true, "problems" => []}} = Service.install()
+      assert ["loginctl enable-linger" <> _ | calls] = Storage.service_calls(log)
+      assert List.last(calls) == "systemctl --user restart --no-block hal-c2.service"
+    end
+
+    test "keeps the XDG_RUNTIME_DIR it was given", %{runtime: runtime} do
+      put_env("XDG_RUNTIME_DIR", runtime <> "-other")
+      assert Service.runtime_env() == []
+      assert {:error, "[user-manager-unavailable] " <> _} = Service.install()
+    end
+
+    test "is refused with no user manager's folder there", %{runtime: runtime} do
+      File.rmdir!(runtime)
+      assert Service.runtime_env() == []
+      assert {:error, "[user-manager-unavailable] " <> _} = Service.install()
+    end
+  end
+
+  describe "an install that fails" do
+    for {platform, unit} <- [linux: "hal-c2.service", darwin: "io.github.halc2.service.plist"] do
+      test "starts the service that ran before again, on #{platform}", %{log: log} = context do
+        on_platform(unquote(platform), context)
+        {:ok, %{"unitPath" => path}} = Service.install()
+        assert Path.basename(path) == unquote(unit)
+        File.write!(path, File.read!(path) <> "\n<!-- as it was -->")
+        before = File.read!(path)
+
+        Storage.service_state(log, "start-fails-once", true)
+        assert {:error, message} = Service.install()
+        assert message =~ "failed: "
+        assert message =~ "The service that was running before was started again."
+        assert File.read!(path) == before
+        assert "service-stopped" not in Service.status()["problems"]
+        assert running?(unquote(platform), log)
+      end
+
+      test "leaves a service the user had stopped stopped, on #{platform}",
+           %{log: log} = context do
+        on_platform(unquote(platform), context)
+        {:ok, _} = Service.install()
+        for state <- ~w(active loaded), do: Storage.service_state(log, state, false)
+
+        Storage.service_state(log, "start-fails-once", true)
+        assert {:error, message} = Service.install()
+        refute message =~ "running before"
+        refute running?(unquote(platform), log)
+      end
+    end
+
+    test "says so when the service does not start again either", %{log: log} = context do
+      on_platform(:darwin, context)
+      {:ok, _} = Service.install()
+      Storage.service_state(log, "start-fails", true)
+      assert {:error, message} = Service.install()
+      assert message =~ "The service that was running before did not start again: `launchctl"
+    end
+
+    test "puts back an older service it had replaced", %{log: log, tmp_dir: tmp} do
+      path = older_unit(:linux, ".config/systemd/user", "t3code.service", log, tmp)
+      Storage.service_state(log, "enabled", true)
+      Storage.service_state(log, "start-fails-once", true)
+
+      assert {:error, message} = Service.install()
+      assert message =~ "The service that was running before was started again."
+      assert File.read!(path) == "ExecStart=/usr/bin/t3 serve\n"
+      # Two definitions would run two servers on one home.
+      refute File.exists?(Path.join(Path.dirname(path), "hal-c2.service"))
+
+      assert Enum.take(Storage.service_calls(log), -3) == [
+               "systemctl --user daemon-reload",
+               "systemctl --user enable t3code.service",
+               "systemctl --user start --no-block t3code.service"
+             ]
+    end
+
+    test "runs the task again on Windows", %{log: log} = context do
+      on_platform(:win32, context)
+      {:ok, _} = Service.install()
+      Storage.service_state(log, "start-fails-once", true)
+      assert {:error, message} = Service.install()
+      assert message =~ "The service that was running before was started again."
+      assert running?(:win32, log)
+    end
+
+    test "says why when the definition cannot be written", %{tmp_dir: dir} do
+      File.mkdir_p!(Path.join(dir, "user/.config/systemd"))
+      File.write!(Path.join(dir, "user/.config/systemd/user"), "")
+      assert {:error, "Could not write " <> _} = Service.install()
+    end
+  end
+
+  # Upstream #14361.
+  describe "from inside the service" do
+    setup %{tmp_dir: dir} do
+      # The command's own process stands in for the one the service manager runs.
+      File.write!(Path.join([dir, "bin", "main-pid"]), System.pid())
+      :ok
+    end
+
+    test "a restart says it is under way", %{log: log} do
+      assert {:ok, installed} = Service.command(["install"])
+      assert installed =~ "The restart is under way."
+      File.rm!(log)
+      assert {:ok, "The restart is under way." <> _} = Service.command(["restart"])
+
+      assert List.last(Storage.service_calls(log)) ==
+               "systemctl --user restart --no-block hal-c2.service"
+    end
+
+    test "launchd restarts it from a job that outlives the caller", %{log: log} = context do
+      on_platform(:darwin, context)
+      {:ok, _} = Service.install(nil, start: false)
+      Storage.service_state(log, "loaded", true)
+      Storage.service_state(log, "ends-caller", true)
+      File.rm(log)
+
+      assert {:ok, "The restart is under way." <> _} = Service.command(["restart"])
+
+      assert ["launchctl submit " <> _, bootout, bootstrap, "launchctl remove " <> job] =
+               log |> Storage.service_calls() |> Enum.filter(&(&1 =~ ~r/^launchctl /))
+
+      assert bootout =~ ~r{bootout gui/\d+/io.github.halc2.service$}
+      assert bootstrap =~ "bootstrap gui/"
+      assert job == "io.github.halc2.service.restart"
+      assert running?(:darwin, log)
+    end
+
+    test "another process's service is restarted as from any terminal", %{log: log, tmp_dir: dir} do
+      {:ok, _} = Service.install()
+      # A program of the service's that this command does not run under.
+      port = Port.open({:spawn_executable, "/bin/sh"}, args: ["-c", "read _"])
+      {:os_pid, pid} = Port.info(port, :os_pid)
+      File.write!(Path.join([dir, "bin", "main-pid"]), "#{pid}")
+      assert {:ok, "Background service restarted."} = Service.command(["restart"])
+      Port.close(port)
+      assert running?(:linux, log)
+    end
+  end
+
+  test "the service searches the installer's PATH, then where providers are installed",
+       %{tmp_dir: dir} = context do
+    put_env("PATH", Path.join(dir, "tools") <> ":" <> System.get_env("PATH"))
+    first = Path.join(dir, "tools")
+    home = Path.join(dir, "user")
+
+    for platform <- [:linux, :darwin] do
+      on_platform(platform, context)
+      {:ok, %{"unitPath" => path}} = Service.install()
+
+      [_, folders] =
+        Regex.run(~r{(?:PATH=|<key>PATH</key>\s*<string>)"?([^"\n<]+)}, File.read!(path))
+
+      folders = String.split(folders, ":")
+      assert hd(folders) == first
+      assert HalC2.LoginShell.provider_folders(home) -- folders == []
+      assert folders == Enum.uniq(folders)
+    end
+  end
+
+  defp on_platform(:win32, context), do: on_platform({:win32, :nt}, "schtasks", context)
+  defp on_platform(:darwin, context), do: on_platform({:unix, :darwin}, "launchctl", context)
+  defp on_platform(:linux, context), do: on_platform({:unix, :linux}, "systemctl", context)
+
+  defp on_platform(platform, tool, %{tmp_dir: dir}) do
+    put_app_env(:service_platform, platform)
+    put_app_env(:"#{tool}_command", Path.join([dir, "bin", tool]))
+  end
+
+  defp running?(:darwin, log), do: File.exists?(Path.join(Path.dirname(log), "loaded"))
+  defp running?(_, log), do: File.exists?(Path.join(Path.dirname(log), "active"))
+
+  defp uid, do: "id" |> System.cmd(["-u"]) |> elem(0) |> String.trim()
+
+  defp put_app_env(key, value) do
+    previous = Application.fetch_env(:hal_c2, key)
+    Application.put_env(:hal_c2, key, value)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, key, value)
+        :error -> Application.delete_env(:hal_c2, key)
+      end
+    end)
+  end
+
+  defp put_env(name, value) do
+    previous = System.get_env(name)
+    set = &if(&1, do: System.put_env(name, &1), else: System.delete_env(name))
+    set.(value)
+    on_exit(fn -> set.(previous) end)
   end
 
   describe "a launchd agent that does not stop" do

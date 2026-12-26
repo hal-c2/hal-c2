@@ -1827,7 +1827,7 @@ defmodule HalC2.OrchestrationTest do
                Enum.find(items, &(&1["type"] == "proposed_plan"))
 
       assert %{
-               "steps" => [%{"status" => "completed"}, %{"status" => "running"}],
+               "steps" => [%{"status" => "completed"}, %{"status" => "completed"}],
                "explanation" => "Two steps"
              } =
                Enum.find(items, &(&1["type"] == "todo_list"))
@@ -2574,7 +2574,7 @@ defmodule HalC2.OrchestrationTest do
 
     assert Enum.map(read["items"], & &1["type"]) == ["user_message", "assistant_message"]
 
-    # An idle caller cannot change things, and other projects are out of reach.
+    # An idle caller cannot change things.
     {200, %{"result" => %{"isError" => true, "content" => [%{"text" => denied}]}}} =
       rpc.(%{
         "method" => "tools/call",
@@ -6512,6 +6512,7 @@ defmodule HalC2.OrchestrationTest do
       source_id = launch("hello")
       [run] = runs(await_statuses(source_id, ["completed"]))
       link = %{"host" => "github.com", "repository" => "hal-c2/code", "number" => 7}
+      link = Map.merge(link, %{"notify" => ["checks"], "notifyPassing" => true})
 
       {:ok, _} =
         HalC2.Streams.commit(source_id, :thread, [
@@ -6520,8 +6521,10 @@ defmodule HalC2.OrchestrationTest do
 
       fork_id = ExUnit.CaptureLog.with_log(fn -> fork(source_id, run["id"]) end) |> elem(0)
 
-      assert [%{"number" => 7, "notify" => []}] =
+      assert [%{"number" => 7, "notify" => []} = copy] =
                StreamState.get(current(fork_id), "thread")[fork_id]["pullRequests"]
+
+      refute Map.has_key?(copy, "notifyPassing")
     end
 
     test "a fork's first turn does not replace the reply it inherited" do

@@ -2046,6 +2046,47 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     context
   end
 
+  # ACP's tool kinds; `nil` is a tool whose agent names none.
+  @described %{
+    "running something" => ["execute"],
+    "editing, deleting or moving" => ["edit", "delete", "move"],
+    "reading or searching" => ["read", "search"],
+    "fetching" => ["fetch"],
+    "anything else, or nothing" => ["think", "switch_mode", "other", "mystery", nil]
+  }
+
+  @shown %{
+    "a command" => "command_execution",
+    "a file change" => "file_change",
+    "a file search" => "file_search",
+    "a web search" => "web_search",
+    "a tool call" => "dynamic_tool"
+  }
+
+  step ~r/^"acme" runs a tool it describes as (.+)$/, %{args: [described]} = context do
+    kinds = Map.fetch!(@described, described)
+
+    updates =
+      for {kind, n} <- Enum.with_index(kinds) do
+        call = %{"title" => "Tool #{n}", "status" => "completed", "rawInput" => %{}}
+        tool_call("t#{n}", if(kind, do: Map.put(call, "kind", kind), else: call))
+      end
+
+    context |> send_updates(updates) |> Map.put(:tools, Enum.map(updates, & &1["toolCallId"]))
+  end
+
+  step ~r/^the thread shows it as (a command|a file change|a file search|a web search|a tool call)$/,
+       %{args: [as]} = context do
+    shown =
+      for item <- HalC2.StreamState.list(Acp.stream(thread(context)), "turn-item"),
+          id = get_in(item, ["nativeItemRef", "nativeId"]),
+          id in context.tools,
+          do: {id, item["type"]}
+
+    assert Enum.sort(shown) == Enum.map(context.tools, &{&1, Map.fetch!(@shown, as)})
+    context
+  end
+
   defp run_command(context, input, title \\ "Run") do
     call = %{"title" => title, "kind" => "execute", "status" => "completed"}
     call = if input, do: Map.put(call, "rawInput", input), else: call
@@ -5058,12 +5099,12 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     ctx
   end
 
-  step "{string} lists a session whose id is empty and one whose folder is padded with spaces",
+  step "{string} lists a session whose id is empty and one whose folder is only spaces",
        %{args: [_]} = context do
     acme(context, %{
       "sessions" => [
         session(1, %{"sessionId" => ""}),
-        session(2, %{"cwd" => " /work/s-2 "}),
+        session(2, %{"cwd" => "  "}),
         session(3, %{"title" => String.duplicate("t", 2000)}),
         session(4)
       ]
@@ -6184,28 +6225,539 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     context
   end
 
-  step "the MC advertised only URL requests to an ACP agent", context do
+  # --- forms -------------------------------------------------------------------------
+
+  defp form(properties, fields \\ %{}) do
+    Map.merge(
+      %{
+        "mode" => "form",
+        "message" => "Set up the project",
+        "requestedSchema" => %{"type" => "object", "properties" => properties}
+      },
+      fields
+    )
+  end
+
+  # A turn of "acme" that asks `params` of the user, up to where it waits on them:
+  # `:request` is the thread's pending request and `:questions` what it asks.
+  defp ask_form(context, params) do
+    text = "ask elicitation/create #{JSON.encode!(params)}"
+
+    ctx =
+      if Map.has_key?(context.threads, "Acme"),
+        do: Acp.follow_up(context, "Acme", text),
+        else: context |> acme() |> run_on_acme(text)
+
+    request =
+      Acp.await_stream(thread(ctx), fn state ->
+        Enum.find(HalC2.StreamState.list(state, "runtime-request"), &(&1["status"] == "pending"))
+      end)
+
+    item = form_item(ctx, request)
+    assert %{"type" => "user_input_request", "status" => "waiting"} = item
+    Map.merge(ctx, %{request: request, questions: item["questions"]})
+  end
+
+  defp form_item(ctx, request) do
+    Acp.stream(thread(ctx))
+    |> HalC2.StreamState.list("turn-item")
+    |> Enum.find(&(&1["requestId"] == request["id"]))
+  end
+
+  # Answers the open form; `:answers` is every answer "acme" got to what it asked, in order.
+  defp answer_form(ctx, answers) do
+    respond_form(ctx, %{"type" => "runtime-request.respond", "answers" => answers})
+  end
+
+  defp respond_form(ctx, command) do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(
+        Map.merge(command, %{
+          "commandId" => "cmd-#{System.unique_integer([:positive])}",
+          "threadId" => thread(ctx),
+          "requestId" => ctx.request["id"]
+        })
+      )
+
+    form_answers(ctx)
+  end
+
+  # The turn carries on with the answer, and ends.
+  defp form_answers(ctx) do
+    runs = Acp.await_runs(thread(ctx), length(Acp.runs(thread(ctx))))
+    assert Enum.all?(runs, &(&1["status"] == "completed"))
+
+    answers =
+      for %{"event" => "response", "id" => "ask-" <> _} = answer <- Acp.log(ctx, "acme"),
+          do: answer["result"] || answer["error"]
+
+    assert length(answers) == length(runs)
+    Map.put(ctx, :answers, answers)
+  end
+
+  defp request_status(ctx, request),
+    do: HalC2.StreamState.get(Acp.stream(thread(ctx)), "runtime-request")[request["id"]]["status"]
+
+  step "{string} asks the user for a form with a text field, a choice and a yes-or-no field",
+       %{args: [_]} = context do
+    ask_form(
+      context,
+      form(%{
+        "a_name" => %{"type" => "string", "title" => "Name", "description" => "Its name?"},
+        "b_base" => %{
+          "type" => "string",
+          "oneOf" => [
+            %{"const" => "pg", "title" => "PostgreSQL", "description" => "A server"},
+            %{"const" => "sq", "title" => "SQLite"}
+          ]
+        },
+        "c_seed" => %{"type" => "boolean", "title" => "Seed it"}
+      })
+    )
+  end
+
+  step "the user is asked one question per field", context do
+    [%{"params" => init} | _] = Acp.requests(context, "acme", "initialize")
+    assert init["clientCapabilities"]["elicitation"] == %{"url" => %{}, "form" => %{}}
+
+    assert [
+             %{"id" => "a_name", "header" => "Name", "question" => "Its name?", "options" => []},
+             %{"id" => "b_base", "question" => "Set up the project", "multiSelect" => false},
+             %{"id" => "c_seed", "header" => "Seed it"}
+           ] = context.questions
+
+    assert Enum.map(context.questions, & &1["allowCustomAnswer"]) == [true, false, false]
+    context
+  end
+
+  step "the choice offers the form's options and the yes-or-no field offers {string} and {string}",
+       %{args: [yes, no]} = context do
+    [_, choice, seed] = context.questions
+
+    assert choice["options"] == [
+             %{"label" => "PostgreSQL", "description" => "A server"},
+             %{"label" => "SQLite", "description" => "SQLite"}
+           ]
+
+    assert Enum.map(seed["options"], & &1["label"]) == [yes, no]
+    context
+  end
+
+  step "a field without a title is headed by its position, such as {string}",
+       %{args: [header]} = context do
+    assert Enum.at(context.questions, 1)["header"] == header
+    context
+  end
+
+  step "{string} asked the user to fill a form", %{args: [_]} = context do
+    ask_form(
+      context,
+      form(%{
+        "base" => %{"type" => "string", "oneOf" => [%{"const" => "pg", "title" => "PostgreSQL"}]},
+        "name" => %{"type" => "string", "title" => "Name"}
+      })
+    )
+  end
+
+  step "the user answers every question", context do
+    ctx = answer_form(context, %{"base" => "PostgreSQL", "name" => "acme-db"})
+    Map.put(ctx, :accepted, %{"base" => "pg", "name" => "acme-db"})
+  end
+
+  step "the user dismisses every question", context do
+    respond_form(context, %{"type" => "thread.user-input.dismiss"})
+  end
+
+  step "{string} is told the form was accepted, with the answers", %{args: [_]} = context do
+    assert context.answers == [%{"action" => "accept", "content" => context.accepted}]
+    assert request_status(context, context.request) == "resolved"
+    context
+  end
+
+  step "{string} is told the form was cancelled", %{args: [_]} = context do
+    assert context.answers == [%{"action" => "cancel"}]
+    assert request_status(context, context.request) == "cancelled"
+    context
+  end
+
+  step "{string} is told the form was declined", %{args: [_]} = context do
+    ctx = form_answers(context)
+    assert ctx.answers == [%{"action" => "decline"}]
+    assert HalC2.StreamState.list(Acp.stream(thread(ctx)), "runtime-request") == []
+    ctx
+  end
+
+  step "{string} asks the user for a form with a multi-select of {string} and {string}, a yes-or-no field and a number field",
+       %{args: [_ | names]} = context do
+    values = for name <- names, do: %{"const" => String.downcase(name), "title" => name}
+
+    ask_form(
+      context,
+      form(%{
+        "bases" => %{"type" => "array", "title" => "Databases", "items" => %{"anyOf" => values}},
+        "seeded" => %{"type" => "boolean", "title" => "Seed it"},
+        "version" => %{"type" => "number", "title" => "Version"}
+      })
+    )
+  end
+
+  step "the multi-select is one question that takes several of its options", context do
+    assert [%{"id" => "bases", "multiSelect" => true, "options" => options}, _, _] =
+             context.questions
+
+    assert Enum.map(options, & &1["label"]) == ["PostgreSQL", "SQLite"]
+    context
+  end
+
+  step "{string} is sent a list for the multi-select, true or false for the yes-or-no field and a number for the number field",
+       %{args: [_]} = context do
+    ctx =
+      answer_form(context, %{
+        "bases" => ["PostgreSQL", "SQLite"],
+        "seeded" => "No",
+        "version" => "16.5"
+      })
+
+    assert ctx.answers == [
+             %{
+               "action" => "accept",
+               "content" => %{
+                 "bases" => ["postgresql", "sqlite"],
+                 "seeded" => false,
+                 "version" => 16.5
+               }
+             }
+           ]
+
+    ctx
+  end
+
+  # In a turn of its own, each option picked by the name it is shown under.
+  step "options whose values differ only by spaces or quotes stay apart", context do
+    values = [" a", "a", ~s("a")]
+    items = %{"type" => "string", "enum" => values}
+    ctx = ask_form(context, form(%{"which" => %{"type" => "array", "items" => items}}))
+
+    assert [%{"options" => options}] = ctx.questions
+    labels = Enum.map(options, & &1["label"])
+    assert length(labels) == 3 and Enum.uniq_by(labels, &String.trim/1) == labels
+
+    ctx = answer_form(ctx, %{"which" => labels})
+    assert %{"action" => "accept", "content" => %{"which" => ^values}} = List.last(ctx.answers)
+    ctx
+  end
+
+  step "{string} asked the user to fill a form and the user left a required number invalid",
+       %{args: [_]} = context do
+    params = form(%{"port" => %{"type" => "integer", "title" => "Port"}})
+    params = put_in(params["requestedSchema"]["required"], ["port"])
+    context |> ask_form(params) |> answer_form(%{"port" => "the usual one"})
+  end
+
+  step "{string} asked the user to fill a form with a field kind no question can show",
+       %{args: [_]} = context do
+    fields = %{"name" => %{"type" => "string"}, "place" => %{"type" => "object"}}
+    ask = "ask elicitation/create #{JSON.encode!(form(fields))}"
+    context |> acme() |> run_on_acme(ask)
+  end
+
+  @databases [
+    %{"const" => "pg", "title" => "PostgreSQL", "description" => "A server"},
+    %{"const" => "sq", "title" => "SQLite", "description" => "One file"}
+  ]
+  @database_options [
+    %{"label" => "PostgreSQL", "description" => "A server"},
+    %{"label" => "SQLite", "description" => "One file"}
+  ]
+
+  defp database(fields \\ %{}) do
+    Map.merge(
+      %{
+        "type" => "string",
+        "title" => "Database",
+        "description" => "Which database should it use?",
+        "oneOf" => @databases
+      },
+      fields
+    )
+  end
+
+  # The content "acme" got for `answers` to the form it asked last, or asks anew.
+  defp form_content(ctx, answers, fields \\ %{}) do
+    ctx = if ctx[:answers], do: ask_form(ctx, ctx.asked), else: ctx
+
+    ctx =
+      respond_form(
+        ctx,
+        Map.merge(%{"type" => "runtime-request.respond", "answers" => answers}, fields)
+      )
+
+    assert %{"action" => "accept", "content" => content} = List.last(ctx.answers)
+    {content, ctx}
+  end
+
+  # As droid 0.90 asks (upstream #20417): the choice is required, and its last option
+  # stands for the text beside it.
+  step "Factory Droid asks the user a question with options and a field for another answer",
+       context do
+    other = %{"const" => "other", "title" => "Other"}
+
+    params =
+      form(%{
+        "question_1" => database(%{"oneOf" => @databases ++ [other]}),
+        "question_1_other" => %{"type" => "string", "title" => "Your own answer"}
+      })
+
+    params = put_in(params["requestedSchema"]["required"], ["question_1"])
+    context |> ask_form(params) |> Map.put(:asked, params)
+  end
+
+  step "the user is asked one question with those options and a free answer", context do
+    assert [
+             %{
+               "id" => "question_1",
+               "header" => "Database",
+               "question" => "Which database should it use?",
+               "options" => @database_options,
+               "multiSelect" => false,
+               "allowCustomAnswer" => true
+             }
+           ] = context.questions
+
+    context
+  end
+
+  step "Droid receives the chosen option, or the user's own words as another answer", context do
+    {content, ctx} = form_content(context, %{"question_1" => "SQLite"})
+    assert content == %{"question_1" => "sq"}
+    {content, ctx} = form_content(ctx, %{"question_1" => "Oracle, on the old host"})
+
+    assert content == %{
+             "question_1" => "other",
+             "question_1_other" => "Oracle, on the old host"
+           }
+
+    ctx
+  end
+
+  step "an OpenCode ACP agent sends an elicitation form with a {string} {string} choice property and a matching {string} free-form property",
+       %{args: [choice, "oneOf", own]} = context do
+    Map.put(
+      context,
+      :asked,
+      form(%{choice => database(), own => %{"type" => "string", "title" => "Or your own"}})
+    )
+  end
+
+  # Its question is in the title and the heading in the description (upstream #24012).
+  step "an OMP ACP agent sends a single-choice elicitation form pairing {string} with {string}",
+       %{args: [choice, own]} = context do
+    question =
+      database(%{"title" => "Which database should it use?", "description" => "Database"})
+
+    typed = %{"type" => "string", "title" => "Other (type your own)"}
+    Map.put(context, :asked, form(%{choice => question, own => typed}))
+  end
+
+  step "the MC converts the elicitation form into a pending user-input request", context do
+    ctx = ask_form(context, context.asked)
+    assert %{"kind" => "user_input", "status" => "pending"} = ctx.request
+    ctx
+  end
+
+  step "the request contains a single question with the advertised choices and a custom-answer option",
+       context do
+    assert [%{"id" => "q0", "options" => @database_options, "allowCustomAnswer" => true}] =
+             context.questions
+
+    context
+  end
+
+  step "the request presents one question keeping the original header, question text and choice labels and descriptions",
+       context do
+    assert [
+             %{
+               "id" => "q0",
+               "header" => "Database",
+               "question" => "Which database should it use?",
+               "options" => @database_options,
+               "allowCustomAnswer" => true
+             }
+           ] = context.questions
+
+    context
+  end
+
+  step "a custom answer routes back through {string} while preserving cancellation and attachment references",
+       %{args: [own]} = context do
+    {content, ctx} = form_content(context, %{"q0" => "Oracle"})
+    assert content == %{own => "Oracle"}
+
+    {:ok, %{"attachmentId" => id, "relativeUrl" => "/api/attachments/upload/" <> token}} =
+      HalC2.Attachments.create_upload_url(%{
+        "type" => "file",
+        "name" => "schema.sql",
+        "mimeType" => "text/plain",
+        "sizeBytes" => 6
+      })
+
+    :ok = HalC2.Attachments.store(token, "tables")
+    file = %{"type" => "file", "id" => id, "name" => "schema.sql", "sizeBytes" => 6}
+    attached = %{"attachmentsByQuestionId" => %{"q0" => [file]}}
+    {content, ctx} = form_content(ctx, %{"q0" => "Oracle"}, attached)
+    assert [^own] = Map.keys(content)
+
+    assert [_, path] =
+             Regex.run(~r/\AOracle\n\nAttached file "schema.sql": (".+")\z/, content[own])
+
+    assert File.read!(JSON.decode!(path)) == "tables"
+
+    ctx =
+      ctx |> ask_form(ctx.asked) |> respond_form(%{"type" => "thread.user-input.dismiss"})
+
+    assert List.last(ctx.answers) == %{"action" => "cancel"}
+    ctx
+  end
+
+  step "an ACP agent asks a form containing a single-choice field and its free-text {string} companion",
+       %{args: [suffix]} = context do
+    typed = %{"type" => "string", "title" => "Another"}
+    Map.put(context, :asked, form(%{"base" => database(), ("base" <> suffix) => typed}))
+  end
+
+  step "the form is presented to the user", context do
+    ask_form(context, context.asked)
+  end
+
+  step "the pair is folded into one question step with a custom text choice", context do
+    assert [%{"id" => "base", "options" => @database_options, "allowCustomAnswer" => true}] =
+             context.questions
+
+    {content, ctx} = form_content(context, %{"base" => "Oracle"})
+    assert content == %{"base__other" => "Oracle"}
+    ctx
+  end
+
+  step "a multi-select field with a {string} companion still keeps both fields so options and custom text are both returned",
+       %{args: [suffix]} = context do
+    own = "bases" <> suffix
+
+    params =
+      form(%{
+        "bases" => %{
+          "type" => "array",
+          "title" => "Databases",
+          "items" => %{"anyOf" => @databases}
+        },
+        own => %{"type" => "string", "title" => "Another"}
+      })
+
+    ctx = context |> ask_form(params) |> Map.drop([:answers])
+
+    assert [
+             %{"id" => "bases", "multiSelect" => true, "allowCustomAnswer" => false},
+             %{"id" => ^own, "options" => [], "allowCustomAnswer" => true}
+           ] = ctx.questions
+
+    {content, ctx} = form_content(ctx, %{"bases" => ["PostgreSQL", "SQLite"], own => "Oracle"})
+    assert content == %{"bases" => ["pg", "sq"], own => "Oracle"}
+    ctx
+  end
+
+  step "the thread runs {string} in full access", %{args: [_]} = context do
+    context |> acme() |> Map.put(:mode, "full-access")
+  end
+
+  step "the thread runs {string} in approval required", %{args: [_]} = context do
+    context |> acme() |> Map.put(:mode, "approval-required")
+  end
+
+  @tool_call "Allow the docs MCP server to run tool \"search\"?"
+
+  # As Codex asks over ACP: nothing to fill in, and marked as the approval it is.
+  step "{string} asks through a form whether it may call a tool of an MCP server",
+       %{args: [_]} = context do
+    params =
+      form(%{}, %{
+        "message" => @tool_call,
+        "_meta" => %{"codex_approval_kind" => "mcp_tool_call"}
+      })
+
+    ask = "ask elicitation/create #{JSON.encode!(params)}"
+    context |> Map.put(:asked, ask) |> run_on_acme(ask, mode: context.mode)
+  end
+
+  step "the call is approved without asking", context do
+    ctx = form_answers(context)
+    assert ctx.answers == [%{"action" => "accept", "content" => %{}}]
+    assert HalC2.StreamState.list(Acp.stream(thread(ctx)), "runtime-request") == []
+    ctx
+  end
+
+  step "the user is asked to approve the call", context do
+    ctx = decide_call(context, "accept")
+    assert ctx.answers == [%{"action" => "accept", "content" => %{}}]
+
+    ctx = ctx |> Acp.follow_up("Acme", ctx.asked) |> decide_call("decline")
+    assert List.last(ctx.answers) == %{"action" => "decline"}
+    ctx
+  end
+
+  # Decides the call the user is asked about, which is an approval like any other.
+  defp decide_call(ctx, decision) do
+    request =
+      Acp.await_stream(thread(ctx), fn state ->
+        Enum.find(HalC2.StreamState.list(state, "runtime-request"), &(&1["status"] == "pending"))
+      end)
+
+    assert request["kind"] == "permission"
+
+    assert %{"type" => "approval_request", "prompt" => @tool_call, "status" => "waiting"} =
+             form_item(ctx, request)
+
+    ctx = Map.put(ctx, :request, request)
+    ctx = respond_form(ctx, %{"type" => "runtime-request.respond", "decision" => decision})
+
+    decided = HalC2.StreamState.get(Acp.stream(thread(ctx)), "runtime-request")[request["id"]]
+    assert %{"status" => "resolved", "decision" => ^decision} = decided
+    assert %{"status" => "completed"} = form_item(ctx, request)
+    ctx
+  end
+
+  step "the MC advertised form and URL requests to an ACP agent", context do
     acme(context)
   end
 
-  step "the agent requests a form response", context do
-    ask_answer(context, "elicitation/create", %{
-      "mode" => "form",
-      "message" => "Your name?",
-      "requestedSchema" => %{
-        "type" => "object",
-        "properties" => %{"name" => %{"type" => "string"}}
-      }
-    })
+  step "the agent requests a response in a mode the MC did not advertise", context do
+    ask_answer(context, "elicitation/create", %{"mode" => "voice", "message" => "Your name?"})
   end
 
   step "the request fails with invalid parameters \\(-32602\\) without asking the user",
        context do
     [%{"params" => init} | _] = Acp.requests(context, "acme", "initialize")
-    assert init["clientCapabilities"]["elicitation"] == %{"url" => %{}}
+    assert init["clientCapabilities"]["elicitation"] == %{"url" => %{}, "form" => %{}}
+    assert_voice_refused(context)
+  end
 
+  step "{string} asks the user for input in a way that is neither a form nor an address to open",
+       %{args: [_]} = context do
+    ask_answer(context, "elicitation/create", %{"mode" => "voice", "message" => "Your name?"})
+  end
+
+  step "{string} is told the request is invalid parameters \\(-32602\\) and the user is asked nothing",
+       %{args: [_]} = context do
+    assert_voice_refused(context)
+  end
+
+  step "{string} goes on with its turn", %{args: [_]} = context do
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(context), 1)
+    assert Acp.assistant_text(thread(context)) =~ "-32602"
+    context
+  end
+
+  defp assert_voice_refused(context) do
     assert %{"code" => -32602, "message" => message} = context.answer["error"]
-    assert message =~ "'form' was not advertised"
+    assert message =~ "'voice' was not advertised"
     assert HalC2.StreamState.list(Acp.stream(thread(context)), "runtime-request") == []
     assert HalC2.Acp.UrlAuth.action("acme") == nil
     context

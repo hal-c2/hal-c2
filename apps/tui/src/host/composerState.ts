@@ -558,6 +558,11 @@ export interface PickRequest {
   readonly leaves?: (query: string) => boolean;
   /** What the list reads when a search leaves nothing ("nothing to choose" unless given). */
   readonly noMatchText?: string;
+  /**
+   * Told each search as typed, for a list that holds only part of what can be found: the
+   * asker adds the rest with the menu's `PickUpdate`.
+   */
+  readonly onSearch?: (query: string) => void;
   /** Listed last while the search field is empty, and never found by a search. */
   readonly trailing?: PickRequest["options"][number];
 }
@@ -1913,6 +1918,7 @@ export function createComposer(options: ComposerOptions): Composer {
           : 0,
       status: matches.length > 0 ? "ready" : "empty",
     };
+    spec.onSearch?.(query);
     publish();
   };
 

@@ -556,6 +556,33 @@ defmodule HalC2.PluginsTurnHooksTest do
     assert two["tokenUsage"] == nil
   end
 
+  test "an image a Codex subagent makes is a tool call of its own thread, heard as the subagent's",
+       %{work: work} do
+    grant(%{"listener" => ["turns:observe"]})
+    feed("listener")
+    thread_id = create_thread(work, "codex", "gpt-5.4")
+    {:ok, _} = send_message(thread_id, "m1", "spawn a subagent that draws")
+
+    assert_receive {:observed,
+                    %{"type" => "turn.item", "itemType" => "image_generation"} = image},
+                   5_000
+
+    assert %{"threadId" => ^thread_id, "subagent" => true, "status" => "completed"} = image
+    await_statuses(thread_id, ["completed"])
+
+    [%{"childThreadId" => child}] = thread_id |> state() |> StreamState.list("subagent")
+
+    assert [%{"status" => "completed", "input" => %{"prompt" => "a fox"}, "output" => [shown]}] =
+             for(
+               item <- child |> state() |> StreamState.list("turn-item"),
+               item["type"] == "dynamic_tool",
+               do: item
+             )
+
+    assert %{"type" => "image", "path" => path} = shown
+    assert Path.basename(path) == "child-drawing.png"
+  end
+
   test "a plugin hears Codex use the tools no thread shows, its subagents' too, and the thread shows them no more than before",
        %{work: work} do
     grant(%{"listener" => ["turns:observe"]})
@@ -594,7 +621,7 @@ defmodule HalC2.PluginsTurnHooksTest do
     await_statuses(thread_id, ["completed", "completed"])
 
     shown = thread_id |> state() |> StreamState.list("turn-item") |> Enum.map(& &1["type"])
-    assert Enum.all?(~w(image_view image_generation collab_tool_call), &(&1 not in shown))
+    assert Enum.all?(~w(image_view collab_tool_call), &(&1 not in shown))
   end
 
   test "a Codex subagent started before an update in place sets its goal without crashing its thread",
