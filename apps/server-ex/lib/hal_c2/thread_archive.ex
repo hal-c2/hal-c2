@@ -87,6 +87,7 @@ defmodule HalC2.ThreadArchive do
          {:ok, meta} <- describe(thread) do
       # What the MC here waits to continue again (`ContinuationRetry`) it continues here or
       # not at all, so the copy neither waits nor says that it is tried again.
+      seq = state.seq
       {withdrawn, _run} = ContinuationRetry.withdrawn(state)
       state = StreamState.with_changes(state, withdrawn)
 
@@ -97,6 +98,8 @@ defmodule HalC2.ThreadArchive do
          "exportedAt" => now(),
          "thread" => meta,
          "updatedAt" => state.updated_at,
+         # How far the thread's history went when it was read (`HalC2.ThreadMove`).
+         "seq" => seq,
          "entities" => entities_file(state),
          "attachments" => attachments(state)
        }}

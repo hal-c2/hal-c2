@@ -104,12 +104,266 @@ defmodule HalC2.ThreadMoveTest do
     World.await_stream(id, &told?/1)
   end
 
+  # An MC from before hal-c2#3758 lets a thread leave with either.
   test "a thread that arrives hears the task that ended before it left", %{context: context} do
-    {context, id, mover} = hold_move(context, :sending, ["desktop"], &owe_result/1)
-    send(mover, :release)
-    assert_receive {:moved, {:ok, %{"status" => "moved"}}}, 30_000
+    {context, id} = plan(context, ["desktop"])
+    owe_result(id)
+    move_from_older(context, id)
     :ok = Machines.on(context, "desktop", HalC2.Streams, :subscribe, [id, self(), nil])
     await_told(context, "desktop", id)
+  end
+
+  test "a thread that arrives with a task going on elsewhere is told its result is lost", %{
+    context: context
+  } do
+    {context, id} = plan(context, ["desktop"])
+    delegate(context, id, "look", "Look")
+    move_from_older(context, id)
+    assert await_heard_on(context, "desktop", id, "look")
+
+    assert %{
+             "status" => "failed",
+             "result" => "The subagent's thread is not on this machine" <> _
+           } =
+             Machines.on(context, "desktop", HalC2.Streams, :get, [id, "subagent", "look"])
+  end
+
+  # What a message told is started where the thread is, not left queued: the turn ended as
+  # it was sent, and a moving thread starts nothing.
+  test "a thread that arrives starts what its queue holds", %{context: context} do
+    {context, id} = plan(context, ["desktop"])
+    queue_wake(id, "first")
+    assert {:ok, %{"status" => "moved"}} = HalC2.ThreadMove.move(id, "desktop", confirmed: true)
+
+    :ok = Machines.on(context, "desktop", HalC2.Streams, :subscribe, [id, self(), nil])
+    await_wake_started(context, id)
+  end
+
+  # hal-c2#3758: the child's end is told in the caller's stream on the machine it was
+  # started on, so a caller that left before it never heard of it.
+  test "a thread does not move while a task it delegated goes on", %{context: context} do
+    {context, id} = plan(context, ["desktop"])
+    child = delegate(context, id, "look", "Look")
+
+    assert {:error, %{"code" => "thread_not_movable", "message" => message}} =
+             HalC2.ThreadMove.move(id, "desktop", confirmed: true)
+
+    assert message ==
+             "Plan waits for the task \"Look\" it delegated. Stop it or wait for it before moving Plan."
+
+    # It hears the result here, as before.
+    end_task(child)
+    assert heard?(HalC2.Streams.state(id), "look")
+    assert holders(context, id) == ["laptop"]
+  end
+
+  test "an agent, a client and the thread's own agent are refused the same way", %{
+    context: context
+  } do
+    {context, id} = plan(context, ["desktop"])
+    context = World.create_thread(context, "Boss", "shop")
+    World.add_run(context, "Boss", "running")
+    delegate(context, id, "look", "Look")
+    delegate(context, id, "read", "Read")
+
+    message =
+      "Plan waits for the tasks \"Look\" and \"Read\" it delegated. Stop them or wait for them before moving Plan."
+
+    to = %{"machine" => "desktop"}
+
+    assert {:error, "thread_not_movable", ^message} =
+             World.mcp_tool(context, "Boss", "hal_c2_thread_move", Map.put(to, "threadId", id))
+
+    assert {:error, %{"code" => "thread_not_movable", "message" => ^message}} =
+             HalC2.Rpc.handle("hal-c2.moveThread", Map.put(to, "threadId", id))
+
+    World.add_run(context, "Plan", "running", nil, %{"id" => "asked"})
+
+    assert {:error, "thread_not_movable", ^message} =
+             World.mcp_tool(context, "Plan", "hal_c2_thread_move", to)
+  end
+
+  test "a thread does not move before it heard the result of a task it delegated", %{
+    context: context
+  } do
+    {_context, id} = plan(context, ["desktop"])
+    owe_result(id)
+
+    message =
+      "Plan has not heard the result of the task \"Child\" it delegated yet. Move Plan once the result has arrived."
+
+    for refused <- [
+          HalC2.ThreadMove.move(id, "desktop", confirmed: true),
+          HalC2.ThreadMove.after_turn(id, "desktop")
+        ],
+        do: assert({:error, %{"message" => ^message}} = refused)
+
+    HalC2.Orchestration.Delegation.flush_pending(id)
+    assert told?(HalC2.Streams.state(id))
+  end
+
+  test "a task that starts as its caller is marked keeps the caller here", %{context: context} do
+    {context, id} = plan(context, ["desktop"])
+    moved = move_until(id, :marking, fn -> delegate(context, id, "look", "Look") end)
+    assert {:error, %{"message" => "Plan waits for the task \"Look\" it delegated." <> _}} = moved
+    refute World.thread(context, "Plan")["moving"]
+  end
+
+  test "a task that starts and ends as its caller is marked is told where the caller lives", %{
+    context: context
+  } do
+    {context, id} = plan(context, ["desktop"])
+
+    moved =
+      move_until(id, :marking, fn -> end_task(delegate(context, id, "look", "Look")) end)
+
+    assert_heard(context, id, "look", moved)
+  end
+
+  # Its result would come back to a thread that is not here any more.
+  test "a thread that is moving is given no new task", %{context: context} do
+    {context, id} = plan(context, ["desktop"])
+    child = delegate(context, id, "look", "Look")
+    World.add_run(context, "Plan", "completed", nil, %{"id" => "asked"})
+    end_task(child)
+    World.await_stream(id, &idle?/1)
+    test = self()
+
+    follow_up = fn ->
+      sent =
+        HalC2.Orchestration.Delegation.follow_up(nil, child, "more", "More.", fn -> :sent end)
+
+      send(test, {:followed_up, sent})
+    end
+
+    assert {:ok, %{"status" => "moved"}} = move_until(id, :sending, follow_up)
+    assert_received {:followed_up, {:sent, nil}}
+
+    assert [%{"id" => "look"}] =
+             Machines.on(context, "desktop", Machines, :entities, [id, "subagent"])
+  end
+
+  # The user went on with it: that turn is no task of the thread's.
+  test "a subagent that works on after its task ended does not keep its caller", %{
+    context: context
+  } do
+    {context, id} = plan(context, ["desktop"])
+    child = delegate(context, id, "look", "Look")
+    end_task(child)
+    by_hand = %{"id" => "by hand", "threadId" => child, "ordinal" => 2, "status" => "running"}
+    {:ok, _} = HalC2.Streams.commit(child, :thread, [{"run", "by hand", %{"s" => by_hand}}])
+    World.await_stream(id, &idle?/1)
+    assert {:ok, %{"status" => "moved"}} = HalC2.ThreadMove.move(id, "desktop", confirmed: true)
+  end
+
+  test "a task whose subagent is gone does not keep its caller", %{context: context} do
+    {context, id} = plan(context, ["desktop"])
+    ended = %{"status" => "interrupted", "completedAt" => Entities.now()}
+
+    for {task, gone} <- [
+          {"deleted", %{"deletedAt" => Entities.now()}},
+          {"left", %{"movedTo" => %{"label" => "desktop", "at" => Entities.now()}}}
+        ] do
+      child = delegate(context, id, task, task)
+
+      {:ok, _} =
+        HalC2.Streams.commit(child, :thread, [
+          {"run", "run:" <> child, %{"s" => ended}},
+          {"thread", child, %{"s" => gone}}
+        ])
+    end
+
+    assert {:ok, %{"status" => "moved"}} = HalC2.ThreadMove.move(id, "desktop", confirmed: true)
+
+    assert ["failed", "failed"] =
+             for(
+               task <- Machines.on(context, "desktop", Machines, :entities, [id, "subagent"]),
+               do: task["status"]
+             )
+  end
+
+  # Stop and move is one step in the clients: the move follows as soon as the turn is over.
+  test "a thread the user stopped moves, and the tasks it delegated are stopped", %{
+    context: context
+  } do
+    {context, id} = plan(context, ["desktop"])
+    Mc.ensure(HalC2.Orchestration.TurnWatch)
+    World.add_run(context, "Plan", "running", nil, %{"id" => "asked"})
+    child = delegate(context, id, "look", "Look")
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => id,
+        "runId" => "asked",
+        "stopDelegated" => true
+      })
+
+    World.await_stream(id, &idle?/1)
+    assert {:ok, %{"status" => "moved"}} = HalC2.ThreadMove.move(id, "desktop", confirmed: true)
+
+    assert %{"status" => "cancelled"} =
+             Machines.on(context, "desktop", HalC2.Streams, :get, [id, "subagent", "look"])
+
+    World.await_stream(child, &idle?/1)
+  end
+
+  # The Stop marks its tasks at once and cancels each in a process of its own, which may
+  # not have come to it when the move does.
+  test "a move finishes the Stop that marked a task", %{context: context} do
+    {context, id} = plan(context, ["desktop"])
+    Mc.ensure(HalC2.Orchestration.TurnWatch)
+    child = delegate(context, id, "look", "Look", %{"stopRequestedAt" => Entities.now()})
+    assert {:ok, %{"status" => "moved"}} = HalC2.ThreadMove.move(id, "desktop", confirmed: true)
+    World.await_stream(child, &idle?/1)
+
+    assert %{"status" => "cancelled"} =
+             Machines.on(context, "desktop", HalC2.Streams, :get, [id, "subagent", "look"])
+  end
+
+  # The agent was told its thread moves when the turn ends, then delegated a task.
+  test "a thread that stays after its turn, for a task started since, says why", %{
+    context: context
+  } do
+    {context, id} = plan(context, ["desktop"])
+    World.add_run(context, "Plan", "running", nil, %{"id" => "asked"})
+    assert {:ok, %{"status" => "scheduled"}} = HalC2.ThreadMove.after_turn(id, "desktop")
+    delegate(context, id, "look", "Look")
+    ended = %{"status" => "completed", "completedAt" => Entities.now()}
+    {:ok, _} = HalC2.Streams.commit(id, :thread, [{"run", "asked", %{"s" => ended}}])
+
+    World.await_stream(id, fn state ->
+      Enum.any?(
+        StreamState.list(state, "turn-item"),
+        &(&1["type"] == "system_notice" and &1["runId"] == "asked" and
+            &1["title"] == "Thread not moved" and
+            &1["message"] =~ "Plan waits for the task \"Look\" it delegated.")
+      )
+    end)
+
+    assert holders(context, id) == ["laptop"]
+  end
+
+  # hal-c2#3758: the end came after the archive was built, and went with what the thread
+  # left behind.
+  test "a task that ends as its caller would be sent is told where the caller lives", %{
+    context: context
+  } do
+    {context, id} = plan(context, ["desktop"])
+    child = delegate(context, id, "look", "Look")
+    moved = move_until(id, :sending, fn -> end_task(child) end)
+    assert_heard(context, id, "look", moved)
+  end
+
+  # hal-c2#3758: the result joined the queued message of the copy left behind.
+  test "a result that joins a queued one as its caller would be sent is told", %{
+    context: context
+  } do
+    {context, id} = plan(context, ["desktop"])
+    queue_wake(id, "first")
+    child = delegate(context, id, "look", "Look")
+    moved = move_until(id, :sending, fn -> end_task(child) end)
+    assert_heard(context, id, "look", moved)
   end
 
   # hal-c2#3188: its caller waits for it to go on at the reset, and would hear of its end
@@ -128,6 +382,8 @@ defmodule HalC2.ThreadMoveTest do
 
     assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(id, "desktop")
     assert message =~ "Look goes on with its task once its usage limit resets."
+    assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(caller, "desktop")
+    assert message =~ "Plan waits for the task"
 
     {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => id})
     assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(id, "desktop")
@@ -158,6 +414,8 @@ defmodule HalC2.ThreadMoveTest do
 
     assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(id, "desktop")
     assert message =~ "Look goes on with its task when HAL-C2 continues it again."
+    assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(caller, "desktop")
+    assert message =~ "Plan waits for the task"
 
     {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => id})
     assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(id, "desktop")
@@ -283,6 +541,160 @@ defmodule HalC2.ThreadMoveTest do
            }
          }}
       ])
+  end
+
+  # Gives the thread `caller` the open task `task` for a new thread `title`, whose first
+  # turn runs. Returns the child's id.
+  defp delegate(context, caller, task, title, fields \\ %{}) do
+    context = World.create_thread(context, title, "shop")
+    child = World.thread_id(context, title)
+
+    open = %{
+      "id" => task,
+      "origin" => "app_owned",
+      "childThreadId" => child,
+      "title" => title,
+      "status" => "running",
+      "runId" => "asked",
+      "completionWake" => "always",
+      "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil},
+      "startedAt" => Entities.now()
+    }
+
+    {:ok, _} =
+      HalC2.Streams.commit(caller, :thread, [
+        {"subagent", task, %{"s" => Map.merge(open, fields)}},
+        {"node", task, %{"s" => %{"id" => task, "kind" => "subagent", "status" => "running"}}}
+      ])
+
+    lineage = %{"relationshipToParent" => "subagent", "parentThreadId" => caller}
+
+    {:ok, _} =
+      HalC2.Streams.commit(child, :thread, [{"thread", child, %{"s" => %{"lineage" => lineage}}}])
+
+    World.add_run(context, title, "running", nil, %{"id" => "run:" <> child})
+    child
+  end
+
+  # The child's turn ends, and with it its task, as its provider reports it.
+  defp end_task(child) do
+    ended = %{"status" => "completed", "completedAt" => Entities.now()}
+    {:ok, _} = HalC2.Streams.commit(child, :thread, [{"run", "run:" <> child, %{"s" => ended}}])
+    HalC2.Orchestration.Delegation.finished(child, "run:" <> child, "completed")
+  end
+
+  # The result of the ended task `task` waits in the queue of `id`.
+  defp queue_wake(id, task) do
+    message = "message:delegate-result:" <> task
+
+    {:ok, _} =
+      HalC2.Streams.commit(id, :thread, [
+        {"message", message,
+         %{
+           "s" => %{
+             "id" => message,
+             "threadId" => id,
+             "role" => "user",
+             "text" => "Done.",
+             "runId" => "wake",
+             "delegatedCompletion" => %{"parentRunId" => "asked", "taskIds" => [task]}
+           }
+         }},
+        {"run", "wake",
+         %{
+           "s" => %{
+             "id" => "wake",
+             "threadId" => id,
+             "ordinal" => 1,
+             "status" => "queued",
+             "queuePosition" => 1,
+             "userMessageId" => message,
+             "requestedAt" => Entities.now()
+           }
+         }}
+      ])
+  end
+
+  # Moves `id` to "desktop" and runs `meanwhile` once the move is at `stage`, or was
+  # refused before it. Returns how the move ended.
+  defp move_until(id, stage, meanwhile) do
+    Env.put_app(:thread_move_hook, {Machines, :hold_move, [self(), stage]})
+    test = self()
+    spawn(fn -> send(test, {:moved, HalC2.ThreadMove.move(id, "desktop", confirmed: true)}) end)
+
+    receive do
+      {:move_held, mover, ^stage, ^id} ->
+        meanwhile.()
+        send(mover, :release)
+        assert_receive {:moved, moved}, 30_000
+        moved
+
+      {:moved, moved} ->
+        meanwhile.()
+        moved
+    after
+      30_000 -> flunk("the move neither reached #{stage} nor ended")
+    end
+  end
+
+  # Moves `id` to "desktop" as an MC that looks at no task does: marked, sent and taken.
+  defp move_from_older(context, id) do
+    moving = %{"id" => "older", "label" => "desktop", "at" => Entities.now()}
+
+    {:ok, _} =
+      HalC2.Streams.commit(id, :thread, [{"thread", id, %{"s" => %{"moving" => moving}}}])
+
+    {:ok, archive} = HalC2.ThreadArchive.build(id, session: false)
+    data = HalC2.ThreadArchive.encode(archive)
+    opts = [project: "shop", move: "older"]
+    {:ok, _} = Machines.on(context, "desktop", HalC2.ThreadMove, :accept, [data, node(), opts])
+  end
+
+  defp idle?(state),
+    do: not Enum.any?(StreamState.list(state, "run"), &(&1["status"] in ~w(starting running)))
+
+  # The queue's wake is a turn on "desktop", however that ended there.
+  defp await_wake_started(context, id) do
+    if Machines.on(context, "desktop", HalC2.Streams, :get, [id, "run", "wake"])["status"] in [
+         nil,
+         "queued"
+       ] do
+      assert_receive {:hal_c2_stream, ^id, _}, 30_000
+      await_wake_started(context, id)
+    end
+  end
+
+  # The one machine that holds `id` has, or gets, a message with the result of `task`.
+  defp assert_heard(context, id, task, moved) do
+    assert [machine] = holders(context, id)
+
+    assert await_heard_on(context, machine, id, task),
+           "#{task} was not told on #{machine}, where the thread is after #{inspect(moved)}"
+  end
+
+  defp await_heard_on(context, machine, id, task) do
+    :ok = Machines.on(context, machine, HalC2.Streams, :subscribe, [id, self(), nil])
+    await_heard(context, machine, id, task)
+  end
+
+  defp await_heard(context, machine, id, task) do
+    if heard?(Machines.on(context, machine, HalC2.Streams, :state, [id]), task) do
+      true
+    else
+      receive do
+        {:hal_c2_stream, ^id, _} -> await_heard(context, machine, id, task)
+      after
+        5_000 -> false
+      end
+    end
+  end
+
+  # Whether the result of `task` is in a message of the thread.
+  defp heard?(state, task) do
+    Enum.any?(
+      StreamState.list(state, "message"),
+      &(task in (get_in(&1, ["delegatedCompletion", "taskIds"]) || []))
+    )
   end
 
   # A task of the thread that ended while the thread took no message.
