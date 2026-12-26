@@ -678,6 +678,9 @@ defmodule HalC2.Web.Socket do
           :revoked
       end
     end
+  rescue
+    # The store cannot be read now, which says nothing of this session: ask again later.
+    HalC2.Auth.Unavailable -> {:ok, state}
   end
 
   @mc_scoped_methods HalC2.Rpc.scoped_methods()
@@ -861,6 +864,9 @@ defmodule HalC2.Web.Socket do
 
       :error, {:erpc, reason} ->
         {:error, "MC unavailable: #{reason}"}
+
+      :error, {:exception, %HalC2.Auth.Unavailable{} = unavailable, _} ->
+        {:error, Exception.message(unavailable)}
 
       kind, reason ->
         # The log gets the reason and the client plain words: a crash term in a toast
