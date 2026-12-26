@@ -112,8 +112,9 @@ defmodule HalC2.AcpModelSwitchTest do
 
     assert {"failed", ""} = turn("m1", "acme/taken", "try the taken model", nil)
 
+    # The session goes on and has read m0; only m1, which it never got, goes along.
     assert turn("m2", "acme/fast", "which model", nil) ==
-             {"completed", "model: acme/fast at medium"}
+             {"completed", "model: acme/fast at medium with 0 earlier turns"}
   end
 
   # The prompt that was to hand the new session the thread never reached it: the agent

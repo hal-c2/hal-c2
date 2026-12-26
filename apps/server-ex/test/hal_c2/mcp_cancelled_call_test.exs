@@ -4,7 +4,7 @@ defmodule HalC2.McpCancelledCallTest do
   # result reaches the caller as a message then, and only then.
   use ExUnit.Case, async: false
 
-  alias HalC2.{Orchestration.Delegation, StreamState, Streams}
+  alias HalC2.{Mcp.OverAcp, Orchestration.Delegation, StreamState, Streams}
 
   @moduletag :tmp_dir
   @project "project-cancelled-call"
@@ -145,6 +145,29 @@ defmodule HalC2.McpCancelledCallTest do
     assert results() == 0
   end
 
+  # An agent that outlives an MC goes on with the connections it has, without initializing
+  # them again, and the next MC numbers the requests of each from the start.
+  test "a cancel on one of an agent's kept connections leaves the call of another's",
+       %{auth: auth} do
+    bridge = kept_connections(auth, ["one", "other"])
+    call = Task.async(fn -> OverAcp.message(bridge, "one", "tools/call", delegation()) end)
+    {waiter, task_id} = held()
+    end_child(task_id)
+    release(waiter)
+
+    assert {:ok, %{"structuredContent" => %{"summary" => "all green"}}} =
+             Task.await(call, wait())
+
+    cancelled = %{"requestId" => 1, "reason" => "interrupted"}
+    :ok = OverAcp.notification(bridge, "other", "notifications/cancelled", cancelled)
+    assert delivery(task_id)["state"] == "acknowledged"
+    assert results() == 0
+
+    :ok = OverAcp.notification(bridge, "one", "notifications/cancelled", cancelled)
+    assert delivery(task_id)["state"] == "delivered"
+    assert results() == 1
+  end
+
   test "a result its call returned is not sent again when the caller moves on and asks again",
        %{auth: auth} do
     call = delegate(auth, 1)
@@ -176,19 +199,42 @@ defmodule HalC2.McpCancelledCallTest do
         post(auth, @session, %{
           "id" => id,
           "method" => "tools/call",
-          "params" => %{
-            "name" => "delegate_task",
-            "arguments" => %{
-              "task" => "Check the build",
-              "mode" => "wait",
-              "timeoutMs" => 600_000,
-              "clientRequestId" => "job"
-            }
-          }
+          "params" => delegation()
         })
 
       answer
     end)
+  end
+
+  defp delegation do
+    %{
+      "name" => "delegate_task",
+      "arguments" => %{
+        "task" => "Check the build",
+        "mode" => "wait",
+        "timeoutMs" => 600_000,
+        "clientRequestId" => "job"
+      }
+    }
+  end
+
+  # The bridge of an MC that goes on with an agent's open connections, over this MC's own
+  # MCP server.
+  defp kept_connections(auth, ids) do
+    post = fn _endpoint, headers, body, emit ->
+      {status, headers, payload} = HalC2.Mcp.handle_request(auth, headers, body)
+      if payload, do: emit.(payload)
+      {:ok, status, headers}
+    end
+
+    start_supervised!(
+      {OverAcp,
+       endpoint: "http://mc.invalid/mcp",
+       authorization: auth,
+       post: post,
+       delete: fn _endpoint, _headers -> {:ok, 200} end,
+       connections: ids}
+    )
   end
 
   defp cancel(auth, id, session \\ @session) do

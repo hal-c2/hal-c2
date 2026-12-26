@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { clip, clipMiddle, padClip, wrapCells } from "./format.ts";
+import { breakCells, clip, clipMiddle, padClip, wrapCells } from "./format.ts";
 
 describe("clip", () => {
   it("Given text shorter than the width, when clipped, then returns it unchanged", () => {
@@ -96,5 +96,24 @@ describe("clipMiddle", () => {
   it("Given a width of one or none, then it is an ellipsis or empty", () => {
     expect(clipMiddle("feature/cart", 1)).toBe("…");
     expect(clipMiddle("feature/cart", 0)).toBe("");
+  });
+});
+
+describe("breakCells", () => {
+  it("Given a line wider than the width, then its rows joined are the line, spaces and all", () => {
+    const line = '{"a":  "b c",   "漢字":1}';
+    const rows = breakCells(line, 7, 100);
+    expect(rows.join("")).toBe(line);
+    for (const row of rows) expect(Bun.stringWidth(row)).toBeLessThanOrEqual(7);
+  });
+
+  it("Given a line that fits exactly, then it is one row", () => {
+    expect(breakCells("1234567", 7, 100)).toEqual(["1234567"]);
+    expect(breakCells("", 7, 100)).toEqual([""]);
+  });
+
+  it("Given more rows than the cap, then the last one kept says there is more", () => {
+    expect(breakCells("abcdefghij", 3, 2)).toEqual(["abc", "de…"]);
+    expect(breakCells("abcdef", 3, 2)).toEqual(["abc", "def"]);
   });
 });

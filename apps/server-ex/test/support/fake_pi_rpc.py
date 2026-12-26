@@ -31,6 +31,8 @@
 #   lateFollowUps    a followUp prompt is queued but not answered until an
 #                    `answerFollowUps` step (or the run's end): the work Pi was at goes on
 #                    in between, as it can before Pi's answer reaches the MC
+#   rejectPrompts    a prompt that starts with one of these is rejected (logged as
+#                    `rejected`), as Pi rejects one it has no model or key for
 #   rejectWhileCompacting  as Pi 1.4: every prompt, steers included, sent while Pi
 #                    compacts is rejected (logged as `rejected`); a prompt Pi takes up
 #                    is logged as `accepted`, and compaction events as `compaction`
@@ -81,6 +83,7 @@
 import json, os, select, sys, threading, time, urllib.request, uuid
 
 import fake_death  # dies mid-turn when a step asks it to
+import fake_hal_c2_call  # calls a HAL-C2 tool when the prompt asks for it
 
 DIR = os.environ["FAKE_DIR"]
 LOG = os.path.join(DIR, "log.jsonl")
@@ -380,6 +383,11 @@ def rejected(msg, compacting=False):
         log({"rejected": msg.get("message")})
         respond(msg, error=COMPACTING_ERROR)
         return True
+    if msg.get("type") == "prompt" and not steer(msg) and any(
+            msg.get("message", "").startswith(p) for p in config().get("rejectPrompts") or []):
+        log({"rejected": msg.get("message")})
+        respond(msg, error="No model selected.")
+        return True
     return False
 
 
@@ -630,6 +638,9 @@ def serve_while(busy):
 
 
 def run_turn(text, wake=None):
+    if os.environ.get("HAL_C2_MCP_URL"):
+        fake_hal_c2_call.begin(text, os.environ["HAL_C2_MCP_URL"],
+                               "Bearer " + os.environ["HAL_C2_MCP_BEARER_TOKEN"])
     aborted[0] = False
     running[0] = True
     cfg = config()

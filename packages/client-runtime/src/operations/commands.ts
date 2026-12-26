@@ -797,7 +797,8 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
 
 /**
  * The run `interruptThreadTurn` stops when it is given no run: the thread's
- * active run, else the latest run whose background work is still pending.
+ * active run, else the latest run whose background work still runs, awaited or not:
+ * Stop is how the user ends a dev server the agent left behind.
  * `undefined` when the thread has nothing to interrupt.
  */
 export const interruptibleThreadRun = Effect.fn("EnvironmentCommands.interruptibleThreadRun")(

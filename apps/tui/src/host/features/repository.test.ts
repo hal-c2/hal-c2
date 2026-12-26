@@ -211,6 +211,20 @@ describe("pull request actions", () => {
   });
 });
 
+it("says why publishing stops when the checkout's machine cannot say who is signed in", async () => {
+  const statuses: unknown[] = [];
+  const kit = {
+    client: { discoverSourceControl: () => Promise.reject(new Error("studio is away")) },
+    store: { getState: () => ({ vcsStatus: null }) },
+    workspace: () => ({ projectId: "p1", cwd: "/repo" }),
+    status: (text: string, kind: string) => statuses.push([text, kind]),
+    track: <T>(promise: Promise<T>) => promise,
+  } as unknown as FeatureKit;
+  createRepositoryFeature(kit).dispatch("repo.publish", null);
+  await Promise.resolve().then(() => {});
+  expect(statuses).toEqual([["Could not read providers: studio is away", "error"]]);
+});
+
 describe("a pull request's review threads", () => {
   const thread = (id: string, over: Record<string, unknown> = {}) => ({
     id,

@@ -470,7 +470,7 @@ defmodule HalC2.ContinuationDeliveryPropTest do
       ])
     end
 
-    opts = if how == :refused, do: [unsent: false], else: []
+    opts = if how == :refused, do: [unsent: :refused], else: []
     TurnWriter.abandon(@thread, id, "failed", "The provider went away.", opts)
     outcome()
   end

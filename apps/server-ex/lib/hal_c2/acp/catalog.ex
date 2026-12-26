@@ -16,6 +16,8 @@ defmodule HalC2.Acp.Catalog do
 
   require Logger
 
+  alias HalC2.Acp.{Download, InstallLock}
+
   @url "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json"
   @max_index_bytes 1_048_576
   @max_agents 512
@@ -27,6 +29,15 @@ defmodule HalC2.Acp.Catalog do
   # search-reuse scenario allows before a search tries again).
   @failed_fetch_backoff_ms 30_000
   @install_timeout 20 * 60 * 1000
+  # How large a download may be and how long it may take, and how long a client's install
+  # or uninstall waits on another that gets no further. `:acp_install_limits` lowers
+  # them in tests.
+  @limits %{
+    max_bytes: 1024 * 1024 * 1024,
+    answer_ms: @install_timeout,
+    read_ms: @install_timeout,
+    lock_ms: 30_000
+  }
   # The most an archive's listing may be: past it, not every entry can be checked.
   @listing_limit 1024 * 1024
   @id ~r/^[a-z0-9][a-z0-9._-]{0,127}$/
@@ -73,7 +84,7 @@ defmodule HalC2.Acp.Catalog do
   def prepare(%{"agentId" => id}) do
     with {:ok, agent} <- agent(id, true),
          {:ok, dist} <- pick(agent, "auto"),
-         {:ok, _exe} <- install(agent, dist) do
+         {:ok, _exe} <- install(agent, dist, patience: limits().lock_ms, prepared: true) do
       {:ok,
        %{
          "agentId" => id,
@@ -86,7 +97,7 @@ defmodule HalC2.Acp.Catalog do
 
   @doc """
   `server.uninstallAcpRegistryManagedBinary`: removes an agent's installs, unless a
-  provider instance still uses it.
+  provider instance still uses it or a client prepared it since this was asked.
   """
   def uninstall(%{"agentId" => id}) do
     cond do
@@ -100,7 +111,15 @@ defmodule HalC2.Acp.Catalog do
         {:ok, %{"agentId" => id, "removed" => false}}
 
       true ->
-        {:ok, %{"agentId" => id, "removed" => remove_binaries(Path.join(tools_dir(), id))}}
+        prepares = InstallLock.prepares(id)
+
+        locked(id, limits().lock_ms, fn ->
+          removed? =
+            InstallLock.prepares(id) == prepares and not referenced?(id) and
+              remove_binaries(Path.join(tools_dir(), id))
+
+          {:ok, %{"agentId" => id, "removed" => removed?}}
+        end)
     end
   end
 
@@ -143,33 +162,60 @@ defmodule HalC2.Acp.Catalog do
 
   @doc """
   The command and environment that start an `acpRegistry` instance's agent, from its
-  settings `config`, installing the agent's current version first when needed.
+  settings `config` and the variables `env` set on it (`{name, value}` pairs), installing
+  the agent's current version first when needed. Commands are looked up on the instance's
+  own `PATH` when it sets one.
   """
-  def command(%{} = config) do
-    with {:ok, agent} <- agent(config["agentId"], false),
+  def command(%{} = config, env \\ []) do
+    path = path_in(env)
+
+    with {:ok, id} <- chosen(config),
+         {:ok, agent} <- agent(id, false),
          {:ok, dist} <- pick(agent, config["distribution"] || "auto"),
-         {:ok, exe} <- executable(agent, dist, config["commandPath"]) do
+         {:ok, exe} <- executable(agent, dist, config["commandPath"], path) do
       # The installed command's own folder leads its PATH, so helpers the
       # package installed beside it win over same-named commands elsewhere.
-      rest = dist.env["PATH"] || HalC2.Subprocess.Env.clean()["PATH"] || ""
+      rest = path || dist.env["PATH"] || HalC2.Subprocess.Env.clean()["PATH"] || ""
 
       env =
-        Map.put(
-          dist.env,
-          "PATH",
-          Enum.join(Enum.reject([Path.dirname(exe), rest], &(&1 == "")), ":")
-        )
+        dist.env
+        |> Map.merge(Map.new(env))
+        |> Map.put("PATH", Enum.join(Enum.reject([Path.dirname(exe), rest], &(&1 == "")), ":"))
 
       {:ok, [exe | dist.args], Enum.to_list(env)}
     end
   end
 
-  defp executable(agent, _dist, path) when is_binary(path) and path != "" do
-    case System.find_executable(path) do
+  defp chosen(%{"agentId" => id}) when is_binary(id) do
+    if String.trim(id) == "", do: chosen(%{}), else: {:ok, id}
+  end
+
+  defp chosen(_config),
+    do: error("agent_not_found", "ACP Registry provider requires a registry agent ID.")
+
+  defp path_in(env) do
+    case List.keyfind(env, "PATH", 0) do
+      {_, path} when is_binary(path) and path != "" -> path
+      _ -> nil
+    end
+  end
+
+  # On the instance's own PATH, or the MC's when it sets none.
+  defp find(name, nil), do: System.find_executable(name)
+
+  defp find(name, path) do
+    case :os.find_executable(to_charlist(name), to_charlist(path)) do
+      false -> nil
+      exe -> to_string(exe)
+    end
+  end
+
+  defp executable(agent, _dist, command, path) when is_binary(command) and command != "" do
+    case find(command, path) do
       nil ->
         error(
           "runner_unavailable",
-          "ACP Registry agent #{agent["id"]} requires '#{path}', but it is not available on this provider instance's PATH."
+          "ACP Registry agent #{agent["id"]} requires '#{command}', but it is not available on this provider instance's PATH."
         )
 
       exe ->
@@ -177,25 +223,74 @@ defmodule HalC2.Acp.Catalog do
     end
   end
 
-  defp executable(agent, dist, _path), do: install(agent, dist)
+  # A thread's start waits as long as an install may take.
+  defp executable(agent, dist, _command, path),
+    do: install(agent, dist, patience: @install_timeout, path: path)
 
   @doc """
-  Why an instance's registry agent (`config`) cannot run on this MC yet, or `:ok`.
-  A registry that cannot be read says nothing here: starting the agent says why.
+  The folders that hold the commands of the installed agents, the newest installed
+  version of each, for a terminal's `PATH`. It reads what is on disk, and the registry
+  only from the copy the MC holds.
   """
-  def readiness(%{} = config) do
+  def command_dirs do
+    agents =
+      case current_cache() do
+        {_, agents, _} -> Map.new(agents, &{&1["id"], HalC2.Acp.Kimi.registry_entry(&1)})
+        nil -> %{}
+      end
+
+    for id <- Enum.sort(list_dir(tools_dir())), dir = command_dir(id, agents[id]), do: dir
+  end
+
+  defp command_dir(id, agent) do
+    root = Path.join(tools_dir(), id)
+
+    found =
+      for version <- list_dir(root),
+          dir <- version_command_dirs(Path.join(root, version), version, agent),
+          {:ok, %{mtime: mtime}} <- [File.stat(dir, time: :posix)],
+          do: {mtime, version, dir}
+
+    with {_, _, dir} <- Enum.max(found, fn -> nil end), do: dir
+  end
+
+  defp version_command_dirs(dir, version, agent) do
+    packages =
+      for folder <- ["npm", "python"],
+          bin = Path.join([dir, folder, "bin"]),
+          list_dir(bin) != [],
+          do: bin
+
+    binary =
+      with %{} <- agent,
+           %{kind: "binary"} = dist <- distribution(agent, "binary"),
+           agent = %{agent | "version" => URI.decode_www_form(version)},
+           {:ok, exe} <- installed(agent, dist) do
+        [Path.dirname(exe)]
+      else
+        _ -> []
+      end
+
+    packages ++ binary
+  end
+
+  @doc """
+  Why an instance's registry agent (`config`, with the variables `env` set on the
+  instance) cannot run on this MC yet, or `:ok`.
+  """
+  def readiness(%{} = config, env \\ []) do
     id = config["agentId"]
 
     if is_binary(id) and String.trim(id) != "" do
       case agent(id, false) do
         {:ok, agent} ->
-          runnable(agent, config)
+          runnable(agent, config, path_in(env))
 
         {:error, %{"reason" => "agent_not_found"}} ->
           {:error, "ACP Registry does not contain agent '#{id}'."}
 
-        {:error, _} ->
-          :ok
+        {:error, %{"message" => message}} ->
+          {:error, "Could not inspect ACP Registry agent: #{message}"}
       end
     else
       {:error, "Select an ACP Registry agent before starting a thread."}
@@ -203,9 +298,11 @@ defmodule HalC2.Acp.Catalog do
   end
 
   # An executable override runs whatever the registry publishes.
-  defp runnable(_agent, %{"commandPath" => path}) when is_binary(path) and path != "", do: :ok
+  defp runnable(_agent, %{"commandPath" => command}, _path)
+       when is_binary(command) and command != "",
+       do: :ok
 
-  defp runnable(agent, config) do
+  defp runnable(agent, config, path) do
     case distribution(agent, config["distribution"] || "auto") do
       nil ->
         {:error,
@@ -215,7 +312,7 @@ defmodule HalC2.Acp.Catalog do
       %{kind: kind} when kind in ["npx", "uvx"] ->
         manager = if kind == "npx", do: "npm", else: "uv"
 
-        if System.find_executable(manager),
+        if find(manager, path),
           do: :ok,
           else:
             {:error,
@@ -625,35 +722,36 @@ defmodule HalC2.Acp.Catalog do
 
   # --- installs --------------------------------------------------------------------
 
-  # One install per agent at a time; a second caller waits and finds it done.
-  defp install(agent, %{kind: "binary", target: target} = dist) do
+  # One install per agent at a time; a second caller waits and finds it done. `opts`:
+  # `:patience`, how long it waits on an install that gets no further, `:path`, where the
+  # instance looks for commands, and `:prepared`, when a client asked for it.
+  defp install(agent, dist, opts) do
     # Refused before anything is downloaded.
-    if relative_segments(target["cmd"]) do
-      locked_install(agent, dist)
+    if dist.kind != "binary" or relative_segments(dist.target["cmd"]) do
+      locked(agent["id"], opts[:patience], fn ->
+        with {:ok, _exe} = result <- installed(agent, dist) || do_install(agent, dist, opts) do
+          if opts[:prepared], do: InstallLock.prepared(agent["id"])
+          result
+        end
+      end)
     else
       error(
         "archive_invalid",
-        "ACP Registry agent #{agent["id"]} declares an unsafe command path '#{target["cmd"]}'."
+        "ACP Registry agent #{agent["id"]} declares an unsafe command path '#{dist.target["cmd"]}'."
       )
     end
   end
 
-  defp install(agent, dist), do: locked_install(agent, dist)
-
-  defp locked_install(agent, dist) do
-    lock = {{__MODULE__, agent["id"]}, self()}
-
-    :global.trans(
-      lock,
-      fn ->
-        case installed(agent, dist) do
-          nil -> do_install(agent, dist)
-          result -> result
-        end
-      end,
-      [node()]
-    )
+  defp locked(id, patience, fun) do
+    with :timeout <- InstallLock.run(id, patience, fun),
+         do: error("install_failed", "Timed out waiting for ACP Registry install lock #{id}.")
   end
+
+  @doc """
+  How large (`:max_bytes`) and how slow an agent's download may be, and how long a client
+  waits on another install that makes no progress (`:lock_ms`).
+  """
+  def limits, do: Map.merge(@limits, Application.get_env(:hal_c2, :acp_install_limits, %{}))
 
   defp version_dir(agent),
     do: Path.join([tools_dir(), agent["id"], URI.encode_www_form(agent["version"])])
@@ -802,7 +900,7 @@ defmodule HalC2.Acp.Catalog do
 
   defp archive_error(message), do: error("archive_invalid", message)
 
-  defp do_install(agent, %{kind: "binary", target: target} = dist) do
+  defp do_install(agent, %{kind: "binary", target: target} = dist, _opts) do
     root = binary_root(agent, dist)
     tmp = "#{root}.tmp-#{System.unique_integer([:positive])}"
     archive = Path.join(tmp <> ".download", archive_name(target["archive"]))
@@ -814,7 +912,7 @@ defmodule HalC2.Acp.Catalog do
       with :ok <- download(agent, target["archive"], archive),
            :ok <- verify(archive, target["sha256"]),
            :ok <- check_archive(agent, archive),
-           :ok <- extract(archive, tmp, target["cmd"]),
+           :ok <- extract(agent, archive, tmp, target["cmd"]),
            :ok <- check_links(tmp),
            exe = Path.join([tmp | relative_segments(target["cmd"])]),
            :ok <- check_command(agent, tmp, exe, target["cmd"]) do
@@ -835,16 +933,18 @@ defmodule HalC2.Acp.Catalog do
     end
   end
 
-  defp do_install(agent, %{kind: kind, package: package} = dist) do
+  defp do_install(agent, %{kind: kind, package: package} = dist, opts) do
     {manager, args} =
       if kind == "npx",
         do: {"npm", ["install", "--global", package]},
         else: {"uv", ["tool", "install", "--force", package]}
 
-    with {:ok, path} <- runner(manager, agent),
+    env = if path = opts[:path], do: [{"PATH", path}], else: []
+
+    with {:ok, runner} <- runner(manager, agent, opts[:path]),
          dir = package_dir(agent, kind),
          :ok <- File.mkdir_p(dir),
-         {:ok, _} <- run([path | args], package_env(agent, kind)) do
+         {:ok, _} <- run([runner | args], env ++ package_env(agent, kind), agent["id"]) do
       case package_executable(agent, dist) do
         {:ok, exe} ->
           {:ok, exe}
@@ -858,23 +958,23 @@ defmodule HalC2.Acp.Catalog do
     end
   end
 
-  defp runner("uv", agent) do
-    case System.find_executable("uv") do
+  defp runner("uv", agent, path) do
+    case find("uv", path) do
       nil ->
         error(
           "runner_unavailable",
           "ACP Registry agent #{agent["id"]} requires 'uv', but it is not available on this environment's PATH."
         )
 
-      path ->
-        {:ok, path}
+      exe ->
+        {:ok, exe}
     end
   end
 
-  defp runner(manager, _agent) do
-    case System.find_executable(manager) do
+  defp runner(manager, _agent, path) do
+    case find(manager, path) do
       nil -> error("runner_unavailable", "Install #{manager} to use this agent.")
-      path -> {:ok, path}
+      exe -> {:ok, exe}
     end
   end
 
@@ -889,10 +989,10 @@ defmodule HalC2.Acp.Catalog do
           end
 
         "agent.zip" ->
-          if windows?(), do: tar_list(["-tf", archive]), else: zip_list(archive)
+          if windows?(), do: tar_list(agent, ["-tf", archive]), else: zip_list(archive)
 
         "agent.tar.bz2" ->
-          tar_list(["-tjf", archive])
+          tar_list(agent, ["-tjf", archive])
 
         _ ->
           []
@@ -922,8 +1022,8 @@ defmodule HalC2.Acp.Catalog do
 
   # An archive's entries as tar lists them, nil when it cannot, or the error when the
   # listing runs past what can be checked.
-  defp tar_list(args) do
-    case run([tar() | args], [], @listing_limit) do
+  defp tar_list(agent, args) do
+    case run([tar() | args], [], agent["id"], @listing_limit) do
       {:ok, out} -> String.split(out, ["\r\n", "\n"], trim: true)
       {:error, %{"reason" => "archive_invalid"}} = too_long -> too_long
       {:error, _} -> nil
@@ -1053,7 +1153,7 @@ defmodule HalC2.Acp.Catalog do
   # lands at `cmd`, whose segments relative_segments/1 has already checked
   # (no absolute path, drive letter, `.` or `..`), so it stays inside `dir`.
   # sobelow_skip ["Traversal.FileModule"]
-  defp extract(archive, dir, cmd) do
+  defp extract(agent, archive, dir, cmd) do
     result =
       case Path.basename(archive) do
         "agent.tar.gz" ->
@@ -1061,7 +1161,7 @@ defmodule HalC2.Acp.Catalog do
 
         "agent.zip" ->
           if windows?() do
-            with {:ok, _} <- run([tar(), "-xf", archive, "-C", dir], []), do: :ok
+            with {:ok, _} <- run([tar(), "-xf", archive, "-C", dir], [], agent["id"]), do: :ok
           else
             with {:ok, _} <- :zip.extract(to_charlist(archive), cwd: to_charlist(dir)), do: :ok
           end
@@ -1097,9 +1197,9 @@ defmodule HalC2.Acp.Catalog do
 
   # Unlinked and monitored, so the caller's exit trapping and mailbox are
   # never touched, however the install ends.
-  # Output past `limit` bytes stops the command, as an invalid archive: only listings
-  # are limited.
-  defp run(cmd, env, limit \\ nil) do
+  # What the command prints counts as the install of agent `id` getting further. Output
+  # past `limit` bytes stops it, as an invalid archive: only listings are limited.
+  defp run(cmd, env, id, limit \\ nil) do
     me = self()
     ref = make_ref()
 
@@ -1118,6 +1218,7 @@ defmodule HalC2.Acp.Catalog do
 
               data, {out, size, status} when is_binary(data) ->
                 size = size + byte_size(data)
+                InstallLock.progress(id)
 
                 if limit && size > limit,
                   do: {:halt, :too_much},
@@ -1200,19 +1301,26 @@ defmodule HalC2.Acp.Catalog do
   end
 
   defp download(agent, url, path) do
-    case :httpc.request(:get, {to_charlist(url), headers()}, http_options(@install_timeout),
-           stream: to_charlist(path)
-         ) do
-      {:ok, :saved_to_file} ->
+    limits = limits()
+    progress = fn -> InstallLock.progress(agent["id"]) end
+    name = "ACP Registry agent #{agent["id"]}"
+
+    case Download.save(url, path, headers(), http_options(:infinity), limits, progress) do
+      :ok ->
         :ok
 
-      other ->
-        Logger.warning("ACP agent download failed: #{inspect(other)}")
+      {:error, :too_large} ->
+        error("archive_invalid", "#{name} archive exceeds #{limits.max_bytes} bytes.")
 
-        error(
-          "download_failed",
-          "Could not download ACP Registry agent #{agent["id"]} #{agent["version"]}."
-        )
+      {:error, :no_answer} ->
+        error("download_failed", "Timed out downloading #{name} #{agent["version"]}.")
+
+      {:error, :stalled} ->
+        error("download_failed", "Timed out reading #{name} download.")
+
+      {:error, reason} ->
+        Logger.warning("ACP agent download failed: #{inspect(reason)}")
+        error("download_failed", "Could not download #{name} #{agent["version"]}.")
     end
   end
 

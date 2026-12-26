@@ -48,6 +48,7 @@ defmodule HalC2.ProviderRoutesTest do
 
     on_exit(fn ->
       CodexProvider.record_models("codex", saved_codex_models)
+      CodexProvider.record_check("codex", nil)
 
       if saved_sys_codex_args != nil,
         do: System.put_env("HAL_C2_CODEX_LAUNCH_ARGS", saved_sys_codex_args),

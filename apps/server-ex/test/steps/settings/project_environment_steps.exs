@@ -87,6 +87,49 @@ defmodule HalC2.Steps.Settings.ProjectEnvironment do
     context
   end
 
+  # The sandboxed fake Codex can write its trace in the checkout, not in the MC's home.
+  step "the checkout of {string} has an .envrc that writes in the checkout and outside it",
+       %{args: [title]} = context do
+    %{root: root} = World.project(context, title)
+    outside = Path.join(context.mc.home, "envrc-ran")
+    trace = Path.join(root, "trace.jsonl")
+
+    File.write!(Path.join(root, ".envrc"), """
+    { echo x > #{sh(outside)}; } 2>/dev/null
+    echo x > envrc-ran
+    export FAKE_CODEX_TRACE=#{sh(trace)}
+    """)
+
+    # The real direnv may not be installed.
+    direnv = Path.join(context.mc.home, "fake-direnv")
+
+    File.write!(direnv, """
+    #!/bin/sh
+    . ./.envrc
+    printf '{"FAKE_CODEX_TRACE":"%s"}' "$FAKE_CODEX_TRACE"
+    """)
+
+    File.chmod!(direnv, 0o755)
+    World.put_app_env(:project_environment_commands, %{"direnv" => direnv})
+
+    Map.put(context, :envrc, %{
+      inside: Path.join(root, "envrc-ran"),
+      outside: outside,
+      trace: trace
+    })
+  end
+
+  step "the .envrc wrote in the checkout and nowhere else", context do
+    assert File.exists?(context.envrc.inside)
+    refute File.exists?(context.envrc.outside)
+    context
+  end
+
+  step "the Codex session had the variables the .envrc set", context do
+    assert File.exists?(context.envrc.trace)
+    context
+  end
+
   step ~r/^an? (?<provider>Codex|Claude|OpenCode|Grok|Cursor|Pi|Muse Code) thread in "(?<project>[^"]+)" runs a turn$/,
        %{args: [provider, _project]} = context do
     context

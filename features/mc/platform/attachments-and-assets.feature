@@ -823,6 +823,15 @@ Feature: Attachments and assets served by the MC
       | .wav   | recording.wav | application/octet-stream  | "attachment"       | a download of its own type      |
       | .mp4   | demo.mp4      | video/mp4; codecs="avc1"  | no disposition     | "video/mp4", shown inline       |
 
+  # Issue #2440. A project's files run no scripts ("HTML and SVG files served from a project
+  # are sandboxed"), nor does an SVG.
+  @mc
+  Scenario: A page sent as an attachment runs its own scripts and reaches nothing outside
+    Given a thread attachment stored as ".html"
+    When the client asks for its URL with the name "report.html", the claimed type "text/html" and "inline"
+    Then the page's own scripts may run in an origin of its own
+    And it can load nothing by address, send nothing, and open or save nothing
+
   # Legacy: apps/server/src/assets/AssetAccess.test.ts (keeps inline requests for other attachment
   #   types as downloads)
   @mc @priority-low

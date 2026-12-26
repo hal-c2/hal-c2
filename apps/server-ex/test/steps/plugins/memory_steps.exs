@@ -690,17 +690,15 @@ defmodule HalC2.Steps.Plugins.Memory do
     context
   end
 
+  # Nor the candidate found in it, which says what the turn said.
   step "the turn-to-memory flow's run keeps none of the turn's text", context do
     run_id = context.flow_run_id
+    outputs = Flows.State.outputs(@flow_id, run_id)
+    kept = JSON.encode!([outputs, Flows.State.checkpoint(@flow_id, run_id)])
 
-    kept =
-      JSON.encode!([
-        Flows.State.outputs(@flow_id, run_id),
-        Flows.State.checkpoint(@flow_id, run_id)
-      ])
-
-    assert kept =~ "auth-service", "expected the run to keep its candidate: #{kept}"
-    refute kept =~ context.turn_text, "the run kept the turn's text: #{kept}"
+    assert outputs["extract"]["candidate"]["kept"] == false, "the run kept its candidate"
+    refute kept =~ "auth-service", "the run kept its candidate"
+    refute kept =~ context.turn_text, "the run kept the turn's text"
     context
   end
 

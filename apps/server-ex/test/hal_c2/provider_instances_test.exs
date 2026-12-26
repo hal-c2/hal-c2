@@ -252,6 +252,47 @@ defmodule HalC2.ProviderInstancesTest do
     refute message =~ "plain-looking"
   end
 
+  # A registry agent whose check failed may still run: a warning, not an error.
+  test "a warning that quotes one of the instance's secrets is shown without it",
+       %{tmp_dir: dir} do
+    agent = Path.join(dir, "agent")
+
+    File.write!(agent, """
+    #!/usr/bin/env python3
+    import json, os, sys
+    request = json.loads(sys.stdin.readline())
+    said = "refused " + os.environ["WORK_KEY"] + " in north"
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32603, "message": said}}), flush=True)
+    """)
+
+    File.chmod!(agent, 0o755)
+    Application.put_env(:hal_c2, :acp_commands, %{"work" => [agent]})
+    build = %{HalC2.Acp.Catalog.platform() => %{"archive" => "", "cmd" => "./agent"}}
+    listed = %{"id" => "agent", "version" => "1.0.0", "distribution" => %{"binary" => build}}
+    index = {System.system_time(:millisecond), [Map.put(listed, "name", "Agent")]}
+    :persistent_term.put({HalC2.Acp.Catalog, :index}, index)
+
+    on_exit(fn ->
+      HalC2.Acp.forget("work")
+      Application.delete_env(:hal_c2, :acp_commands)
+      :persistent_term.erase({HalC2.Acp.Catalog, :index})
+    end)
+
+    instance("work", %{
+      "driver" => "acpRegistry",
+      "config" => %{"agentId" => "agent"},
+      "environment" => [
+        %{"name" => "WORK_KEY", "value" => "plain-looking words", "sensitive" => true}
+      ]
+    })
+
+    :ok = HalC2.Acp.reload("work")
+    assert %{"status" => "warning", "message" => message} = listed("work")
+    assert message =~ "refused"
+    assert message =~ "north"
+    refute message =~ "plain-looking"
+  end
+
   test "secret values are taken out of a text whole, a longer one before one it holds" do
     text = Redact.values("said abc-long and abc", ["abc", "", " ", "abc-long"])
     refute text =~ "abc"
