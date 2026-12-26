@@ -21,6 +21,10 @@ defmodule HalC2.Orchestration.IdleSessions do
   (`HalC2.Orchestration.release_instances/2`), stopped by the turn's end or by the
   next turn's start, whichever comes first. A mark names the thread's runtimes as
   they were; it carries no secret.
+
+  As it unloads the Codex session of a delegated task that finished and that the user
+  never took up, it has Codex archive the conversation, so these do not pile up among
+  Codex's recent ones (`HalC2.Orchestration.Delegation.laid_aside?/1`).
   """
 
   use GenServer
@@ -250,17 +254,25 @@ defmodule HalC2.Orchestration.IdleSessions do
         thread_id <- Registry.select(registry, [{{:"$1", :_, :_}, [], [:"$1"]}]),
         row <- [HalC2.Shell.row(node(), thread_id)],
         idle?(row, now, idle_ms, pinned_ms),
-        release(thread_id, row, now - pinned_ms) == :ok,
+        unload(registry, thread_id, row, now - pinned_ms) == :ok,
         uniq: true,
         do: thread_id
   end
 
   # The row does not say when a subagent the thread's process still runs last reported, so
   # a thread that is otherwise due is asked, as its release commits: one that reported
-  # after `since` is still at work, however late the report came. One too busy to answer
-  # is left to the next check.
-  defp release(thread_id, row, since) do
+  # after `since` is still at work, however late the report came (and is not laid aside:
+  # it owes that work). One too busy to answer is left to the next check.
+  defp unload(registry, thread_id, row, since) do
     reported? = if at_work?(row), do: &(last_report(&1) > since), else: fn _state -> false end
+
+    if registry == HalC2.Codex.Registry do
+      guarded(thread_id, fn ->
+        if HalC2.Orchestration.Delegation.laid_aside?(thread_id),
+          do: HalC2.Codex.ThreadRuntime.archive(thread_id)
+      end)
+    end
+
     HalC2.Orchestration.release_session(thread_id, nil, reported?)
   catch
     :exit, _ -> :busy

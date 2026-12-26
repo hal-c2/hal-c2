@@ -1211,6 +1211,22 @@ defmodule HalC2.Plugins.Host do
   end
 
   @doc """
+  Why no OpenShell review sandbox could run provider instance `instance`'s agent now
+  (`HalC2.OpenShell.Review.route/1`: no API key, a proxy the sandbox cannot reach), or
+  nil. An MC without OpenShell has no such sandbox to say it of (`sandboxes_ready?/2`).
+  A `providers.changed` event says when to ask again.
+  """
+  def sandbox_refusal(id, instance) do
+    with :ok <- permit(id, "threads:create"),
+         false <- HalC2.OpenShell.endpoint() == {:error, :not_installed},
+         {:error, message} <- HalC2.OpenShell.Review.route(instance) do
+      message
+    else
+      _ -> nil
+    end
+  end
+
+  @doc """
   Machine readiness for every review sandbox backend (`"os"`, `"microvm"`, `"openshell"`),
   for plugin settings UIs.
   """

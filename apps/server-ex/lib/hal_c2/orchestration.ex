@@ -1287,7 +1287,8 @@ defmodule HalC2.Orchestration do
       if request && HalC2.Orchestration.TurnWriter.message_request?(request) do
         answer_with_message(thread_id, request, command)
       else
-        with :ok <- answer_within_limits(command),
+        with :ok <- answer_given(request, command),
+             :ok <- answer_within_limits(command),
              {:ok, response} <- response(thread_id, command) do
           case respond(thread_id, command["requestId"], response) do
             # An answer nobody took (a retry of one already taken) gives its copies back.
@@ -1638,6 +1639,29 @@ defmodule HalC2.Orchestration do
   end
 
   defp answers_shape?(_answers), do: false
+
+  # OpenCode is told nothing the client left out: a question needs answers (closing one is
+  # `thread.user-input.dismiss`) and an approval a decision, as in T3 Code's OpenCode
+  # adapter. Any other provider's approval without a decision is declined (`response/2`).
+  defp answer_given(
+         %{"id" => "runtime-request:opencode:" <> _ = id, "status" => "pending"} = request,
+         command
+       ) do
+    cond do
+      request["kind"] == "user_input" ->
+        if is_map(command["answers"]),
+          do: :ok,
+          else: {:error, "OpenCode question request #{id} requires answers"}
+
+      command["decision"] == nil and command["feedback"] == nil ->
+        {:error, "OpenCode approval request #{id} requires a decision"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp answer_given(_request, _command), do: :ok
 
   # Options chosen in Codex's own shape are the same answer as their list, which is
   # what every runtime, the transcript and the recorded answer are given.
@@ -2418,34 +2442,53 @@ defmodule HalC2.Orchestration do
   defp respond_now(thread_id, request_id, response) do
     # A Pi thread answers for itself: its refusal names the request, where the
     # generic answer would only say there is none.
-    if pi_thread?(thread_id) do
-      case session_call(
-             fn -> HalC2.Pi.ThreadRuntime.respond(thread_id, request_id, response) end,
-             :gone
-           ) do
-        :ok -> :ok
-        {:error, message} -> {:error, message}
-        _gone -> {:error, "No pending Pi extension request #{request_id}"}
-      end
-    else
-      Enum.find_value(
-        runtimes(:respond, 3),
-        {:error, "no pending request"},
-        fn runtime ->
-          if session_call(fn -> runtime.respond(thread_id, request_id, response) end, :gone) ==
-               :ok,
-             do: :ok
+    case thread_driver(thread_id) do
+      "pi" ->
+        case session_call(
+               fn -> HalC2.Pi.ThreadRuntime.respond(thread_id, request_id, response) end,
+               :gone
+             ) do
+          :ok -> :ok
+          {:error, message} -> {:error, message}
+          _gone -> {:error, "No pending Pi extension request #{request_id}"}
         end
-      )
+
+      "opencode" ->
+        ask_runtimes(
+          thread_id,
+          request_id,
+          response,
+          "No pending OpenCode request #{request_id}"
+        )
+
+      _ ->
+        ask_runtimes(thread_id, request_id, response, "no pending request")
     end
   end
 
-  defp pi_thread?(thread_id) do
+  # The one runtime that waits on the request takes the answer, or says why it cannot;
+  # `none` when no runtime waits on it.
+  defp ask_runtimes(thread_id, request_id, response, none) do
+    Enum.reduce_while(runtimes(:respond, 3), {:error, none}, fn runtime, refused ->
+      case session_call(fn -> runtime.respond(thread_id, request_id, response) end, :gone) do
+        :ok ->
+          {:halt, :ok}
+
+        {:error, message} when is_binary(message) ->
+          if message =~ ~r/^no pending /i, do: {:cont, refused}, else: {:halt, {:error, message}}
+
+        _ ->
+          {:cont, refused}
+      end
+    end)
+  end
+
+  defp thread_driver(thread_id) do
     thread =
       HalC2.Streams.read(thread_id, &StreamState.get(&1, "thread")[thread_id]) || %{}
 
     instance = thread["providerInstanceId"] || get_in(thread, ["modelSelection", "instanceId"])
-    is_binary(instance) and HalC2.Acp.driver(instance) == "pi"
+    if is_binary(instance), do: HalC2.Acp.driver(instance)
   end
 
   # The checkout is ready and its baseline taken before the runtime starts the turn.
@@ -5063,13 +5106,17 @@ defmodule HalC2.Orchestration do
   end
 
   def decide_dispatch(state, thread_id, command) do
+    began = System.os_time(:millisecond)
+
     case decide_message(state, thread_id, command) do
       {[], {:ok, :sent}} = sent ->
         sent
 
       {changes, {:ok, decided} = result} ->
         saved = if steered?(command, decided), do: steered_selection(state, thread_id, command)
-        {Enum.reject([woken(state, thread_id, command) | changes] ++ [saved], &is_nil/1), result}
+
+        {Enum.reject([woken(state, thread_id, command, began) | changes] ++ [saved], &is_nil/1),
+         result}
 
       refused ->
         refused
@@ -5223,7 +5270,7 @@ defmodule HalC2.Orchestration do
   # A message brings a settled or snoozed thread back to the active list: it is neither settled nor held active by hand any more.
   # A message wakes the thread. One from the user also drops a settle its agent asked
   # for during its turn (`requested_settle/5`): the user wants more work.
-  defp woken(state, thread_id, command) do
+  defp woken(state, thread_id, command, began) do
     thread = StreamState.get(state, "thread")[thread_id]
 
     unsettled =
@@ -5253,7 +5300,7 @@ defmodule HalC2.Orchestration do
     # until the user opens the thread (a /compact or /logout starts no conversation).
     watermark =
       if thread["lastVisitedAt"] == nil and maintenance(command) == nil,
-        do: %{"lastVisitedAt" => JS.iso(System.os_time(:millisecond) - 1)},
+        do: %{"lastVisitedAt" => JS.iso(began - 1)},
         else: %{}
 
     upsert(

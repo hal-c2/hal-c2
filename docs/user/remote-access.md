@@ -143,7 +143,10 @@ choices and plugin settings.
 Choose **Move to another machine** in a thread's menu or the command palette, then the
 machine. The thread keeps its conversation, attachments and checkpoints, and continues in
 that machine's checkout of the same repository; a thread working in a worktree gets a
-worktree there. HAL-C2 asks which project to use when several fit, and tells you what
+worktree there. Changes in git submodules only come along when they are pushed and the
+thread's branch has the new submodule commit. A note in the thread names the submodules that
+had other changes at its last checkpoint, the end of its last turn, but not what you changed
+in one after that. HAL-C2 asks which project to use when several fit, and tells you what
 stays behind when none is the same repository.
 
 A thread whose agent is working is stopped first, if you agree, and so are the tasks it

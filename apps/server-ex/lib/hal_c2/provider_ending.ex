@@ -62,6 +62,9 @@ defmodule HalC2.ProviderEnding do
   def exited(_name, :oom_killed), do: UserFacingErrors.turn_failure(:oom_killed)
   def exited(name, %{"ended" => true, "oom" => true}), do: exited(name, :oom_killed)
 
+  def exited(name, %{"ended" => true, "tooLarge" => true}),
+    do: "#{name} sent a message too large to read."
+
   def exited(name, %{"ended" => true, "exitCode" => status} = error) when is_integer(status),
     do: exited(name, {:exited, status, error["stderr"]})
 

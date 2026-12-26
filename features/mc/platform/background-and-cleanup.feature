@@ -243,7 +243,7 @@ Feature: Background work and storage cleanup on the MC
     Then cleanup still follows the project's override for those worktrees
 
   # Upstream #25241: worktree storage cleanup could delete clean outer worktrees containing nested independent git repositories or unreadable subdirectories.
-  @backlog @mc
+  @mc
   Scenario: Worktree cleanup retains worktrees containing nested git repositories or unreadable directories
     Given an idle managed worktree looks clean at its root but contains a nested git repository, a bare repository layout, or an unreadable subdirectory
     When storage cleanup scans managed worktrees

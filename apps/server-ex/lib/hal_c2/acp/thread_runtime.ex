@@ -294,8 +294,9 @@ defmodule HalC2.Acp.ThreadRuntime do
        agent_cancelled: false,
        # Updates `session/load` replays are history, not this turn.
        replaying: false,
-       # Open prompts: request id -> {:permission, rpc id, options, {kind, prompt}}
-       # or {:question, rpc id, params} ({rpc id, options} before v4), or OpenCode's
+       # Open prompts: request id -> {:permission, rpc id, options, {kind, prompt}} with
+       # {:form, params} for the options of an approval asked as a form (`approve_form/5`),
+       # or {:question, rpc id, params} ({rpc id, options} before v4), or
        # {:form, rpc id, params, the ids it is shown with}.
        requests: %{},
        # Tools the user allowed for the session: {request kind, prompt}.
@@ -527,6 +528,9 @@ defmodule HalC2.Acp.ThreadRuntime do
       not opencode?(state) ->
         {:reply, {:error, "this agent cannot be steered now"}, state}
 
+      not OpenCode.says?(message) ->
+        {:reply, {:error, "OpenCode steering requires text or an attachment"}, state}
+
       # It ended, unheard of here: what came of its turn is handled before the steer is
       # asked for again (`steer_call/3`).
       not Process.alive?(state.conn) ->
@@ -655,33 +659,32 @@ defmodule HalC2.Acp.ThreadRuntime do
          resolve_request(%{state | requests: requests}, request_id, response, status)}
 
       {{:form, rpc_id, params, ids}, requests} ->
-        dismissed = response["dismissed"] || !is_map(response["answers"])
-        content = if dismissed, do: %{}, else: Form.content(params, response["answers"])
+        content =
+          if response["dismissed"] || !is_map(response["answers"]),
+            do: :dismissed,
+            else: Form.content(params, response["answers"])
 
-        if content do
+        if content == :no_option do
+          {:reply, {:error, "the answer does not match the question's options"}, state}
+        else
+          # What does not fit the form is never sent as if it did.
           {answer, status} =
-            if dismissed,
-              do: {%{"action" => "cancel"}, "cancelled"},
-              else: {%{"action" => "accept", "content" => content}, "resolved"}
+            case content do
+              {:ok, content} -> {%{"action" => "accept", "content" => content}, "resolved"}
+              _ -> {%{"action" => "cancel"}, "cancelled"}
+            end
 
           Connection.respond(state.conn, rpc_id, {:ok, answer})
           state = %{state | requests: requests}
 
           {:reply, :ok,
            shown_with(state, ids, &resolve_request(&1, request_id, response, status))}
-        else
-          {:reply, {:error, "the answer does not match the question's options"}, state}
         end
 
       {{:permission, rpc_id, options, tool}, requests} ->
         decision = response["decision"] || "decline"
 
-        outcome =
-          if Antigravity.antigravity?(state.agent),
-            do: antigravity_outcome(options, decision),
-            else: outcome(options, decision)
-
-        Connection.respond(state.conn, rpc_id, {:ok, %{"outcome" => outcome}})
+        Connection.respond(state.conn, rpc_id, {:ok, decided(state, options, decision)})
         state = %{state | requests: requests} |> remember_allowed(tool, decision)
         {:reply, :ok, resolve_request(state, request_id, decision)}
 
@@ -723,6 +726,9 @@ defmodule HalC2.Acp.ThreadRuntime do
 
     cond do
       state.replaying and update["sessionUpdate"] in @replayed ->
+        {:noreply, state}
+
+      OpenCode.hidden?(update) and HalC2.Acp.driver(state.agent) == "opencode" ->
         {:noreply, state}
 
       child_session?(params["sessionId"], state) ->
@@ -856,15 +862,17 @@ defmodule HalC2.Acp.ThreadRuntime do
     {:noreply, state}
   end
 
-  # HAL-C2 advertises only URL elicitations, and forms to OpenCode; any other mode is
-  # invalid params.
+  def handle_info(
+        {:json_rpc, conn, {:request, id, "elicitation/create", %{"mode" => "form"} = params}},
+        state
+      ) do
+    {:noreply, ask_form(conn, id, params, state)}
+  end
+
+  # A mode `launch/4` did not advertise is invalid params.
   def handle_info({:json_rpc, conn, {:request, id, "elicitation/create", params}}, state) do
-    if params["mode"] == "form" and opencode?(state) do
-      {:noreply, ask_form(conn, id, params, state)}
-    else
-      Connection.respond(conn, id, HalC2.Acp.UrlAuth.unadvertised(params))
-      {:noreply, state}
-    end
+    Connection.respond(conn, id, HalC2.Acp.UrlAuth.unadvertised(params))
+    {:noreply, state}
   end
 
   # Grok's questions for the user.
@@ -1552,7 +1560,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     # A run the agent itself cancelled (not the user's stop) cancels its subagents.
     cancelled = not state.interrupted and match?({:ok, %{"stopReason" => "cancelled"}}, result)
     state = record_turn(%{state | prompt: nil, agent_cancelled: cancelled})
-    state = prompt_usage(state, result)
+    state = state |> prompt_usage(result) |> turn_usage(result, status)
     state = compacted(state, status)
     state = end_turn(state, status, failure)
     # A turn that did not complete takes its background work, and earlier turns', down.
@@ -1602,6 +1610,33 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   defp prompt_usage(state, _result), do: state
+
+  # What an OpenCode turn used, with how much of the turn that counts. Subagents, this
+  # turn's and those still working from an earlier one, are named but not counted.
+  defp turn_usage(%{turn: %{ids: ids}} = state, result, status) do
+    if HalC2.Acp.driver(state.agent) == "opencode" do
+      reported = with {:ok, %{"usage" => usage}} <- result, do: usage
+
+      usage =
+        reported
+        |> OpenCode.turn_usage(Map.get(state, :opencode), status)
+        |> Map.put("hasSubagents", state.subagents != %{})
+
+      commit(state, fn stream ->
+        [
+          HalC2.StreamState.get(stream, "provider-turn")[ids[:provider_turn]] &&
+            Orchestration.upsert(
+              stream,
+              "provider-turn",
+              ids.provider_turn,
+              &Map.put(&1, "turnTokenUsage", usage)
+            )
+        ]
+      end)
+    end
+
+    state
+  end
 
   # The connection failed the call because the agent ended (`HalC2.JsonRpc.Connection`
   # marks those errors `"ended"`): it is on its way out, and the next message starts
@@ -1974,6 +2009,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     driver = turn.ids.driver
 
     with :ok <- Antigravity.check_turn(turn),
+         :ok <- OpenCode.check_turn(turn),
          :ok <- check_signed_in(state, driver),
          {:ok, state} <- ensure_session(state, turn),
          {state, turn} = settle_carried(state, turn),
@@ -2236,8 +2272,9 @@ defmodule HalC2.Acp.ThreadRuntime do
               "clientCapabilities" =>
                 %{
                   # A sign-in page the agent asks for shows on the provider
-                  # (`HalC2.Acp.UrlAuth`).
-                  "elicitation" => %{"url" => %{}},
+                  # (`HalC2.Acp.UrlAuth`), a form as questions in the thread
+                  # (`HalC2.Acp.Form`).
+                  "elicitation" => %{"url" => %{}, "form" => %{}},
                   # Antigravity edits workspace files through HAL-C2 in chat
                   # sessions, an agent in a sandbox does so itself, and no agent
                   # gets a terminal.
@@ -2277,7 +2314,9 @@ defmodule HalC2.Acp.ThreadRuntime do
            capabilities: init["agentCapabilities"] || %{}
        }
        |> Map.put(:plan_prefixes, HalC2.Acp.GrokPlan.prefixes(env))
-       |> Map.put(:review, review?)}
+       |> Map.put(:review, review?)
+       # OpenCode's major version, nil until known (a runtime an upgrade carried has none).
+       |> Map.put(:opencode, OpenCode.major(get_in(init, ["agentInfo", "version"])))}
     else
       # An OpenCode 1 taken for a 2 (its program was put back since) starts again, with
       # its server.
@@ -2285,11 +2324,16 @@ defmodule HalC2.Acp.ThreadRuntime do
         Connection.stop(conn)
         launch(state, instance, mode, Map.put(context, :server_asked, true))
 
-      # Another installed copy takes the place of one that died as it started.
+      # Another installed copy takes the place of one that died as it started; an
+      # OpenCode whose database was locked is tried again.
       {:started, {:error, reason}, cli} ->
-        if HalC2.Acp.failover(instance, cli, reason) == :next,
-          do: launch(state, instance, mode, context),
-          else: {:error, reason, state}
+        again = Map.get(context, :again, 0)
+
+        case HalC2.Acp.failover(instance, cli, reason, again) do
+          :next -> launch(state, instance, mode, context)
+          :again -> launch(state, instance, mode, Map.put(context, :again, again + 1))
+          :none -> {:error, reason, state}
+        end
 
       {:error, reason} ->
         {:error, reason, state}
@@ -2613,7 +2657,10 @@ defmodule HalC2.Acp.ThreadRuntime do
         {:ok, id, opened(state, result, turn, true, servers)}
 
       {:ok, other} ->
-        {:error, {:unexpected, other}, state}
+        # `session/new` is OpenCode's own `session.create`.
+        if other == nil and opencode?(state),
+          do: {:error, "OpenCode session.create returned no response payload.", state},
+          else: {:error, {:unexpected, other}, state}
 
       {:error, reason} ->
         {:error, reason, state}
@@ -5014,16 +5061,12 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp reported_session(_raw), do: nil
 
-  # OpenCode asks for its child sessions' own reports (`opencode_child/2`) and, as
-  # OpenCode 2 does, its questions as forms (`HalC2.Acp.Form`); Copilot
+  # OpenCode asks for its child sessions' own reports (`opencode_child/2`); Copilot
   # sends the session events it is asked for (`copilot_event/2`).
   defp own_capabilities(instance) do
     cond do
       HalC2.Acp.driver(instance) == "opencode" ->
-        %{
-          "_meta" => %{"opencode/child-session-updates" => true},
-          "elicitation" => %{"url" => %{}, "form" => %{}}
-        }
+        %{"_meta" => %{"opencode/child-session-updates" => true}}
 
       HalC2.Acp.copilot?(instance) ->
         %{"_meta" => %{"github.com/copilot" => %{"events" => @copilot_events}}}
@@ -5682,24 +5725,45 @@ defmodule HalC2.Acp.ThreadRuntime do
       announced_ask(state, call) ||
         {request_kind(HalC2.Acp.driver(state.agent), call), permission_prompt(call)}
 
-    if allowed?(state, kind, call, prompt) do
-      outcome =
-        if Antigravity.antigravity?(state.agent),
-          do: antigravity_outcome(options, "accept"),
-          else: outcome(options, "accept")
+    # An Antigravity approval offers only the choices Antigravity gives.
+    choices =
+      if Antigravity.antigravity?(state.agent),
+        do: HalC2.Acp.Antigravity.Protocol.approval_options(params)
 
-      Connection.respond(conn, id, {:ok, %{"outcome" => outcome}})
+    approval(
+      state,
+      {conn, id, options},
+      call,
+      {kind, prompt},
+      &open_request(&1, "#{id}", kind, prompt, choices)
+    )
+  end
+
+  # Goes ahead with a tool the thread's mode or the user's earlier answer allows, and asks
+  # about any other with `open`.
+  defp approval(state, {conn, id, options}, call, {kind, prompt} = tool, open) do
+    if allowed?(state, kind, call, prompt) do
+      Connection.respond(conn, id, {:ok, decided(state, options, "accept")})
       state
     else
-      # An Antigravity approval offers only the choices Antigravity gives.
-      choices =
-        if Antigravity.antigravity?(state.agent),
-          do: HalC2.Acp.Antigravity.Protocol.approval_options(params)
-
-      {state, request_id} = open_request(flush(state), "#{id}", kind, prompt, choices)
-      request = {:permission, id, options, {kind, prompt}}
+      {state, request_id} = state |> flush() |> open.()
+      request = {:permission, id, options, tool}
       %{state | requests: Map.put(state.requests, request_id, request)}
     end
+  end
+
+  # What the agent is told of a `ProviderApprovalDecision`: one of the options it gave, or
+  # for a form that asks for approval, what became of the form.
+  defp decided(_state, {:form, params}, decision),
+    do: HalC2.Codex.Elicitation.response(params, decision)
+
+  defp decided(state, options, decision) do
+    outcome =
+      if Antigravity.antigravity?(state.agent),
+        do: antigravity_outcome(options, decision),
+        else: outcome(options, decision)
+
+    %{"outcome" => outcome}
   end
 
   # Devin asks by tool call id alone (upstream #26647): what is asked is then what the
@@ -5894,8 +5958,8 @@ defmodule HalC2.Acp.ThreadRuntime do
           {:antigravity_question, rpc_id, _params} ->
             {rpc_id, %{"outcome" => %{"outcome" => "cancelled"}}}
 
-          {:permission, rpc_id, _options, _tool} ->
-            {rpc_id, %{"outcome" => %{"outcome" => "cancelled"}}}
+          {:permission, rpc_id, options, _tool} ->
+            {rpc_id, decided(state, options, "cancel")}
 
           {rpc_id, _options} ->
             {rpc_id, %{"outcome" => %{"outcome" => "cancelled"}}}
@@ -5909,28 +5973,61 @@ defmodule HalC2.Acp.ThreadRuntime do
     end)
   end
 
-  # OpenCode 2's questions for the user. It also asks between HAL-C2's turns, in a turn
-  # its own background work woke it for; nothing marks where that one starts, so the
-  # question is shown with the thread's last turn. A stopped turn asks nothing more.
+  # An agent's questions for the user. OpenCode 2 also asks between HAL-C2's turns, in a
+  # turn its own background work woke it for; nothing marks where that one starts, so the
+  # question is shown with the thread's last turn. A stopped turn asks nothing more, and a
+  # form no question can show is declined. A form may also ask for approval.
   defp ask_form(conn, id, params, state) do
-    ids = if state.turn, do: state.turn.ids, else: state.last_ids
-    questions = Form.questions(params)
+    ids =
+      cond do
+        state.turn == nil -> if opencode?(state), do: state.last_ids
+        not state.interrupted -> state.turn.ids
+        true -> nil
+      end
 
-    if ids == nil or questions == nil or (state.turn != nil and state.interrupted) do
-      Connection.respond(conn, id, {:ok, %{"action" => "cancel"}})
-      state
-    else
-      state =
-        if state.turn,
-          do: state |> flush() |> went_on() |> asked(params["toolCallId"]),
-          else: state
+    approval = Form.approval(id, params)
+    questions = if approval == nil, do: Form.questions(params)
 
-      {state, request_id} =
-        shown_with(state, ids, &open_question(&1, "form:#{ids.run}:#{id}", questions))
+    cond do
+      ids == nil or (approval != nil and state.turn == nil) ->
+        Connection.respond(conn, id, {:ok, %{"action" => "cancel"}})
+        state
 
-      request = {:form, id, params, ids}
-      %{state | requests: Map.put(state.requests, request_id, request)}
+      approval != nil ->
+        approve_form(conn, id, params, approval, state)
+
+      questions == nil ->
+        Connection.respond(conn, id, {:ok, %{"action" => "decline"}})
+        state
+
+      true ->
+        state = if state.turn, do: state |> flush() |> went_on(), else: state
+
+        # OpenCode's tool call that asks says nothing the question does not.
+        state =
+          if state.turn && opencode?(state),
+            do: asked(state, params["toolCallId"]),
+            else: state
+
+        {state, request_id} =
+          shown_with(state, ids, &open_question(&1, "form:#{ids.run}:#{id}", questions))
+
+        request = {:form, id, params, ids}
+        %{state | requests: Map.put(state.requests, request_id, request)}
     end
+  end
+
+  # An approval like any other (`permission/4`), answered as the form it came in.
+  defp approve_form(conn, id, params, {prompt, message}, state) do
+    native = "form:#{state.turn.ids.run}:#{id}"
+
+    approval(
+      state,
+      {conn, id, {:form, params}},
+      %{},
+      {"permission", message},
+      &open_request(&1, native, "permission", prompt)
+    )
   end
 
   # An OpenCode with a server (1.x) is to have its subagents' permission asks answered:
