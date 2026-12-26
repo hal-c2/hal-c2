@@ -533,10 +533,9 @@ defmodule HalC2.Orchestration.Recovery do
   end
 
   # What the run left running in the background, as the continuation names it: a
-  # command by its command line, other work as `%{"kind", "label"}`. Monitors that run
-  # for the life of the session (`persistent`) are not waited on, so not named, and a
-  # task the thread delegated runs on in its own thread. A provider subagent's is of the
-  # run that drives it now (`NativeSubagent.run/1`), which may have resumed it from a
+  # command by its command line, other work as `%{"kind", "label"}`. A task the thread
+  # delegated runs on in its own thread, so it is not named. A provider subagent's is of
+  # the run that drives it now (`NativeSubagent.run/1`), which may have resumed it from a
   # cold run.
   defp ended_work(state, run), do: state |> ended_items(run) |> Enum.map(&work/1)
 
@@ -559,7 +558,6 @@ defmodule HalC2.Orchestration.Recovery do
         type in @background and item["status"] in @active and
           Map.get(driven, {"turn-item", item["id"]}, item["runId"]) == run_id,
         item["nodeId"] not in delegated,
-        not match?(%{"persistent" => true}, item["input"]),
         do: item
   end
 
