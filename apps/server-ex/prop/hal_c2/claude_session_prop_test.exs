@@ -84,7 +84,8 @@ defmodule HalC2.ClaudeSessionPropTest do
 
   A turn's usage (`turnTokenUsage`, `HalC2.Claude.TurnUsage`) adds what every result in
   it reports: each part a steer cut short, the turn of its own a resumed process ran
-  first, and the last. It is counted once, across an MC that goes down in the turn too,
+  first, and the last, also when several steers reach Claude at once, each cutting a part
+  short: the turn goes on to its last answer then too. It is counted once, across an MC that goes down in the turn too,
   and is complete only once the turn completed with all of it counted: partial while the
   turn runs, when Claude's process dies or the user stops it before the last result, and
   when an MC from before the parts were counted (v14) left the turn running.
@@ -445,7 +446,7 @@ defmodule HalC2.ClaudeSessionPropTest do
   end
 
   # Checked by the model on every run, however PropEr draws the steers and the ending.
-  for how <- [:result, :exit, :stop, :current, :older] do
+  for how <- [:result, :quick, :exit, :stop, :current, :older] do
     test "a steered turn counts every part's usage once (#{how})" do
       parts = [{100, 2000, 300, 40, 10}, {7, 5000, 60, 20, 5}, {3, 9000, 1, 600, 200}]
 
@@ -679,7 +680,7 @@ defmodule HalC2.ClaudeSessionPropTest do
     let(more <- oneof([[part], [part, part]]), do: [part | more])
   end
 
-  defp ending, do: oneof([:result, :exit, :stop, :current, :older])
+  defp ending, do: oneof([:result, :quick, :exit, :stop, :current, :older])
 
   # What cuts off background work while it runs is drawn often then, rare as it is.
   # Force stop runs a turn on the selection the process up runs, so it reuses it.
@@ -1058,7 +1059,7 @@ defmodule HalC2.ClaudeSessionPropTest do
     # A process that resumes the session first reports in a turn of its own.
     own = if reused?(state, model, fast) or fresh?(state), do: [], else: [{1000, 0, 0, 50, 0}]
 
-    status = %{result: "completed", current: "completed", older: "completed"}
+    status = Map.new([:result, :quick, :current, :older], &{&1, "completed"})
     status = Map.get(status, how, if(how == :stop, do: "interrupted", else: "failed"))
     # Claude died before it reported the last part; an older MC did not count the parts
     # that ended before it went down, all but the last two.
@@ -1070,7 +1071,8 @@ defmodule HalC2.ClaudeSessionPropTest do
       end
 
     seen.status == status and Enum.all?(seen.running, &(&1 == "partial")) and
-      seen.usage["usageStatus"] == if(how in [:result, :current], do: "complete", else: "partial") and
+      seen.usage["usageStatus"] ==
+        if(how in [:result, :quick, :current], do: "complete", else: "partial") and
       seen.usage["hasSubagents"] == false and counts(seen.usage) == total(counted)
   end
 
@@ -1229,7 +1231,8 @@ defmodule HalC2.ClaudeSessionPropTest do
   # A turn steered between each two of `parts`, each part reporting its tokens, that ends
   # as `how` says: on Claude's last result, on the exit of its process or the user's
   # stop before it, or on the last result after an MC adopted the turn in its second
-  # part (`adopt/1`). `running` is its usage's status after each steer.
+  # part (`adopt/1`). `running` is its usage's status after each steer; none when they are
+  # `:quick`, all sent before Claude reads the first.
   def steered(n, model, fast, [first | steers], how) do
     runs = ended_runs()
     traced = length(trace())
@@ -1243,6 +1246,8 @@ defmodule HalC2.ClaudeSessionPropTest do
     # The last steer is answered at once, unless the turn ends another way.
     last = length(steers)
 
+    if how == :quick, do: signal_claude("-STOP")
+
     running =
       for {part, i} <- Enum.with_index(steers, 1) do
         before = usage(current(@tid), %{"id" => id})
@@ -1252,7 +1257,7 @@ defmodule HalC2.ClaudeSessionPropTest do
         if i == last and how in [:current, :older], do: adopt(how)
         steer("m#{n}-#{i}", id, open <> spending(part))
 
-        if open != "" do
+        if open != "" and how != :quick do
           usage = fn state -> usage(state, %{"id" => id}) end
 
           await(&if(usage.(&1) != before, do: usage.(&1)), "the part went uncounted")[
@@ -1265,6 +1270,7 @@ defmodule HalC2.ClaudeSessionPropTest do
 
     case how do
       :exit -> kill_claude()
+      :quick -> signal_claude("-CONT")
       :stop -> :ok = ThreadRuntime.interrupt(@tid, nil)
       _ -> :ok
     end
@@ -1497,9 +1503,11 @@ defmodule HalC2.ClaudeSessionPropTest do
     %{ended: settled(running)}
   end
 
-  defp kill_claude do
+  defp kill_claude, do: signal_claude("-9")
+
+  defp signal_claude(signal) do
     [pid | _] = for %{"argv" => _, "pid" => pid} <- Enum.reverse(trace()), do: pid
-    {_, 0} = System.cmd("kill", ["-9", to_string(pid)])
+    {_, 0} = System.cmd("kill", [signal, to_string(pid)])
   end
 
   # Claude's runtime dies without its terminate/2 (killed) while the background work
