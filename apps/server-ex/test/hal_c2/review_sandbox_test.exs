@@ -443,10 +443,7 @@ defmodule HalC2.ReviewSandboxTest do
         File.chmod!(Path.join(image, name), 0o755)
       end
 
-      File.cp!(
-        Path.join([:code.priv_dir(:hal_c2), "agent-microvm", "guest_agent.py"]),
-        Path.join(image, "guest_agent.py")
-      )
+      HalC2.Test.FakeMicroVM.put_guest(image)
 
       kvm = Path.join(tmp, "kvm")
       File.write!(kvm, "")

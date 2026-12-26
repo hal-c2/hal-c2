@@ -7445,7 +7445,8 @@ defmodule HalC2.CodeReviewTest do
       assert_received {:open_at_answer, true}
       assert HalC2.ReviewSandbox.binding(thread_id) == nil
       assert HalC2.ReviewSandbox.ended(thread_id) == "reported"
-      assert_receive {:stopped, %{cleared: true}}, Wait.ms()
+      # An agent that ignores its stop is not waited for: a plugin's own stop waits 15 s.
+      assert_receive {:stopped, %{cleared: true}}, 10_000
       assert_receive {^program, {:exit_status, 0}}, Wait.ms()
 
       assert %{"status" => "waiting", "verdict" => "approve", "error" => nil} = review()

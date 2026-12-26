@@ -53,6 +53,8 @@ defmodule HalC2.ReviewSandbox do
   # More than an agent and its subagents have open together, and few enough that the
   # calls let in before one is charged cannot take a review far past its token budget.
   @max_model_calls 16
+  # How long a review's agent may take over a polite stop before its programs are killed.
+  @stop_ms 2_000
 
   # Every built-in driver whose runtime honours `:contain` (`HalC2.Orchestration.session_registry/1`)
   # and can reach its model through the gateway, which Cursor cannot.
@@ -1222,11 +1224,12 @@ defmodule HalC2.ReviewSandbox do
   # sobelow_skip ["Traversal.FileModule"]
   defp stop_review(thread_id, owner, reason, review_home) do
     Task.start(fn ->
-      # The turn's stop is best effort (an MC still starting has no streams to ask); the
-      # kill below ends its programs either way, and only that keeps or frees the lease.
+      # The turn's stop is best effort (an MC still starting has no streams to ask), and
+      # short: an agent that ignores it works on until the kill below, which ends its
+      # programs either way, and only that keeps or frees the lease.
       if is_binary(owner) and reason in ~w(reported time tokens storage disk restart) do
         try do
-          _ = HalC2.Orchestration.stop_plugin_thread(thread_id, owner)
+          _ = HalC2.Orchestration.stop_plugin_thread(thread_id, owner, @stop_ms)
         rescue
           _ -> :ok
         catch

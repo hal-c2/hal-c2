@@ -362,10 +362,7 @@ defmodule HalC2.AgentMicroVMTest do
       File.chmod!(path, 0o755)
     end
 
-    File.cp!(
-      Path.join([:code.priv_dir(:hal_c2), "agent-microvm", "guest_agent.py"]),
-      Path.join(image, "guest_agent.py")
-    )
+    HalC2.Test.FakeMicroVM.put_guest(image)
   end
 
   defp restore(key, {:ok, value}), do: Application.put_env(:hal_c2, key, value)

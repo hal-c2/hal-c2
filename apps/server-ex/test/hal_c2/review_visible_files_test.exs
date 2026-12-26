@@ -140,6 +140,9 @@ defmodule HalC2.ReviewVisibleFilesTest do
 
   describe "bubblewrap's arguments" do
     test "start a review from an empty root, and a project's agent from the machine's", context do
+      # A machine with bubblewrap and socat, whatever this one has: neither runs here.
+      Env.put_app(:os_type, {:unix, :linux})
+      Env.put_app(:bwrap_paths, %{"bwrap" => "/bin/true", "socat" => "/bin/true"})
       spec = spec(context)
       triples = ["/bin/true"] |> Bubblewrap.arguments([], spec) |> Enum.chunk_every(3, 1)
       refute ["--ro-bind", "/", "/"] in triples

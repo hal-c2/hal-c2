@@ -90,6 +90,8 @@ defmodule HalC2.Test.FakeBwrap do
       File.chmod!(path, 0o755)
     end
 
+    HalC2.Test.FakeMicroVM.put_guest(image)
+
     # Outside the checkout too, which a sandbox shows.
     [run, scratch] =
       for name <- ~w(v s),

@@ -498,11 +498,11 @@ for line in sys.stdin:
                             break
                         time.sleep(0.1)
             continue
-        asked = re.fullmatch(r"ask (\S+) (\{.*\})", text)
-        if asked:
+        request = re.fullmatch(r"ask (\S+) (\{.*\})", text)
+        if request:
             # "ask <method> <params>": one request to the client, whose answer ends the turn.
             pending = (mid, sid)
-            send({"id": "ask", "method": asked.group(1), "params": dict(json.loads(asked.group(2)), sessionId=sid)})
+            send({"id": "ask", "method": request.group(1), "params": dict(json.loads(request.group(2)), sessionId=sid)})
         elif "Return JSON with keys title and needsRefinement." in text and os.environ.get("FAKE_TEXT_LOG"):
             # A title writer that tries a command and a file read first.
             titling = {"pid": mid, "sid": sid, "text": text, "answers": {}, "images": prompt_images}

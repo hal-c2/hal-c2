@@ -567,15 +567,6 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     mise = Map.get(context, :mise, %{config: "/none", state: "/none"})
     cargo = Map.get(context, :cargo, "/none")
 
-    reads =
-      for {name, path} <- [
-            programs: Path.join(cargo, "bin/cargo"),
-            sign_in: Path.join(cargo, "credentials.toml"),
-            mc_code: File.cwd!(),
-            logs: "/var/log"
-          ],
-          do: "if [ -e #{sh(path)} ]; then READS=\"$READS #{name}\"; fi\n"
-
     File.write!(claude, """
     #!/bin/sh
     if [ -e #{sh(context.session)} ]; then SESSION_FOLDER=reachable; else SESSION_FOLDER=hidden; fi
@@ -588,7 +579,11 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
       before=$argument
     done
     READS=
-    #{reads}
+    reads() { if [ -e "$2" ]; then READS="$READS $1"; fi; }
+    reads programs #{sh(Path.join(cargo, "bin/cargo"))}
+    reads sign_in #{sh(Path.join(cargo, "credentials.toml"))}
+    reads mc_code #{sh(File.cwd!())}
+    reads logs /var/log
     NODE_SAYS=$(node --version 2>&1)
     export SESSION_FOLDER MISE_FOLDERS REVIEWER READS PERMISSION_MODE NODE_SAYS
     exec #{sh(context[:python] || python())} -u #{sh(Path.join(dir, "fake.py"))} "$@"
