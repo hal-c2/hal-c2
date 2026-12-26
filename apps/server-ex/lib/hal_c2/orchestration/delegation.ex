@@ -4167,7 +4167,7 @@ defmodule HalC2.Orchestration.Delegation do
 
   defp common_dir(cwd) do
     case HalC2.Git.ok(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"]) do
-      {:ok, dir} -> String.trim(dir)
+      {:ok, dir} -> HalC2.Git.path(dir)
       _ -> nil
     end
   end

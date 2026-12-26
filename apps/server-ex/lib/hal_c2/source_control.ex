@@ -970,7 +970,7 @@ defmodule HalC2.SourceControl do
   (two minutes by default, as long as a client waits).
   """
   def clone(%{"destinationPath" => dest} = input, timeout \\ nil) do
-    dest = Path.expand(dest)
+    dest = dest |> HalC2.Projects.typed_folder() |> Path.expand()
     timeout = timeout || Application.get_env(:hal_c2, :clone_timeout, @clone_timeout)
 
     existed? = File.exists?(dest)

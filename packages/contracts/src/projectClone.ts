@@ -1,6 +1,12 @@
 import * as Schema from "effect/Schema";
 
-import { IsoDateTime, NonNegativeInt, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  FolderPath,
+  IsoDateTime,
+  NonNegativeInt,
+  ProjectId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 import {
   SourceControlCloneProtocol,
   SourceControlProviderKind,
@@ -34,7 +40,7 @@ export type ProjectClonePhase = typeof ProjectClonePhase.Type;
 export const ProjectCloneSnapshot = Schema.Struct({
   projectId: ProjectId,
   remoteUrl: TrimmedNonEmptyString,
-  destinationPath: TrimmedNonEmptyString,
+  destinationPath: FolderPath,
   repository: Schema.NullOr(SourceControlRepositoryInfo),
   phase: ProjectClonePhase,
   stage: ProjectCloneStage,
@@ -64,14 +70,14 @@ export const ProjectCloneStartInput = Schema.Struct({
   provider: Schema.optional(SourceControlProviderKind),
   repository: Schema.optional(TrimmedNonEmptyString),
   remoteUrl: Schema.optional(TrimmedNonEmptyString),
-  destinationPath: TrimmedNonEmptyString,
+  destinationPath: FolderPath,
   protocol: Schema.optional(SourceControlCloneProtocol),
 });
 export type ProjectCloneStartInput = typeof ProjectCloneStartInput.Type;
 
 export const ProjectCloneStartResult = Schema.Struct({
   projectId: ProjectId,
-  cwd: TrimmedNonEmptyString,
+  cwd: FolderPath,
   remoteUrl: TrimmedNonEmptyString,
   repository: Schema.NullOr(SourceControlRepositoryInfo),
 });

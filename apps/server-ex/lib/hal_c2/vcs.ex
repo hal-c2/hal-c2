@@ -229,7 +229,7 @@ defmodule HalC2.Vcs do
   # Another git holds the index while its `index.lock` exists.
   defp index_locked?(cwd, timeout) do
     case Git.ok(cwd, ~w(rev-parse --git-path index.lock), timeout: timeout) do
-      {:ok, path} -> File.exists?(Path.expand(String.trim(path), cwd))
+      {:ok, path} -> File.exists?(Path.expand(Git.path(path), cwd))
       _ -> false
     end
   end
@@ -955,7 +955,7 @@ defmodule HalC2.Vcs do
              cwd,
              ~w(for-each-ref --format=%\(refname\)%09%\(committerdate:unix\)%09%\(symref\) refs/heads refs/remotes)
            ) do
-      root = String.trim(root)
+      root = Git.path(root)
       remotes = remotes(cwd)
       primary = Git.primary_remote(cwd)
       default = default_branch(cwd, @host_default_wait)
@@ -1813,7 +1813,7 @@ defmodule HalC2.Vcs do
   # The git directory every worktree of a repository shares.
   defp common_dir(cwd) do
     case Git.ok(cwd, ~w(rev-parse --path-format=absolute --git-common-dir)) do
-      {:ok, dir} -> String.trim(dir)
+      {:ok, dir} -> Git.path(dir)
       _ -> nil
     end
   end

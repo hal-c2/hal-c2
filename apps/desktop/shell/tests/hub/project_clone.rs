@@ -188,7 +188,8 @@ fn starting_a_clone_names_the_project_by_its_folder_and_opens_its_draft_once_the
     let call = hub.mc.calls.borrow()[index].clone();
     assert_eq!(call.0, "env-1");
     assert_eq!(call.2["title"], "app");
-    assert_eq!(call.2["destinationPath"], "/w/dev/app/");
+    // The space after it is for the MC to judge: a folder may have it.
+    assert_eq!(call.2["destinationPath"], "/w/dev/app/ ");
     assert_eq!(call.2["remoteUrl"], "https://github.com/o/app.git");
     let project_id = call.2["projectId"].as_str().unwrap().to_owned();
     // One start at a time.

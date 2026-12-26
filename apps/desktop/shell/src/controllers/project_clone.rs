@@ -844,7 +844,8 @@ pub fn start(engine: &Engine, chosen: &Chosen, input: &str) {
     if controller::with::<ProjectClone, _>(engine, |c, _| c.busy).unwrap_or(true) {
         return;
     }
-    let mut destination = input.trim().to_owned();
+    // The spaces after it may be the folder's own: the MC takes stray ones off.
+    let mut destination = input.trim_start().to_owned();
     if destination.is_empty() {
         return;
     }
@@ -861,8 +862,7 @@ pub fn start(engine: &Engine, chosen: &Chosen, input: &str) {
         return;
     }
     // A relative path is under the project the window shows.
-    if destination == "."
-        || destination == ".."
+    if matches!(destination.trim_end(), "." | "..")
         || destination.starts_with("./")
         || destination.starts_with("../")
     {
@@ -898,10 +898,12 @@ pub fn start(engine: &Engine, chosen: &Chosen, input: &str) {
         destination = clean_path(&format!("{root}/{destination}"));
     }
     let title = destination
+        .trim_end()
         .trim_end_matches(['/', '\\'])
         .rsplit(['/', '\\'])
         .next()
         .unwrap_or_default()
+        .trim()
         .to_owned();
     let Some(mc) = controller::mc(engine) else {
         return;

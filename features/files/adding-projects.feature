@@ -124,6 +124,25 @@ Feature: Adding projects
       Then the project is titled "shop"
       And its workspace folder is the expanded home path ending in "code/shop"
 
+    # hal-c2#3971
+    @mc
+    Scenario: A folder whose name ends in a space is worked in, not the one beside it
+      Given the repositories "~/code/notes " and "~/code/notes" side by side
+      When a client creates a project at "~/code/notes " without a title
+      Then the project's folder is exactly "~/code/notes "
+      When the agent writes "today.md" in a thread of that project
+      Then the changes of "~/code/notes " are "today.md"
+      When the user commits the changes of "~/code/notes "
+      Then the last commit of "~/code/notes " holds "today.md"
+      And "~/code/notes" is as it was
+
+    # hal-c2#3971
+    @mc
+    Scenario: A path pasted with stray spaces finds the folder that is there
+      Given the repositories "~/code/notes" and "~/code/shop" side by side
+      When a client creates a project at "~/code/notes  " without asking to create the folder
+      Then the project's folder is exactly "~/code/notes"
+
     @mc
     Scenario Outline: A relative path is refused as a project folder
       When a client creates a project at "<path>" without a title

@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 
 import {
   EnvironmentId,
+  FolderPath,
   ForwardCompatibleOptional,
   ProjectId,
   ThreadId,
@@ -254,7 +255,7 @@ export const RepositoryIdentity = Schema.Struct({
   locator: RepositoryIdentityLocator,
   /** Repository browser URL resolved from the server's configured hosting account. */
   webUrl: Schema.optionalKey(TrimmedNonEmptyString),
-  rootPath: Schema.optionalKey(TrimmedNonEmptyString),
+  rootPath: Schema.optionalKey(FolderPath),
   displayName: Schema.optionalKey(TrimmedNonEmptyString),
   provider: Schema.optionalKey(TrimmedNonEmptyString),
   owner: Schema.optionalKey(TrimmedNonEmptyString),

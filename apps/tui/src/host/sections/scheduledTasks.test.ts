@@ -99,6 +99,15 @@ describe("saving a task's destination", () => {
     return "input" in saved ? (saved.input as Record<string, unknown>) : {};
   };
 
+  it("sends the checkout as typed, and asks for one when it is blank", () => {
+    const worktree = { ...taskToDraft(task), workspaceMode: "existing_worktree" as const };
+    const typed = inputOf({ ...worktree, checkoutPath: "/work/notes " });
+    expect(typed.workspaceStrategy).toMatchObject({ worktreePath: "/work/notes " });
+    expect(draftToUpsert({ ...worktree, checkoutPath: "  " })).toMatchObject({
+      problem: { title: "Checkout path is required" },
+    });
+  });
+
   it("sends the mode but not the thread it was read with", () => {
     const input = inputOf(taskToDraft(task));
     expect(input.threadMode).toBe("continue");
