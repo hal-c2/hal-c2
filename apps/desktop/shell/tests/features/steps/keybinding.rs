@@ -537,6 +537,8 @@ fn show_thread(world: &mut World) -> Outcome {
         .mc
         .threads
         .insert("t1".into(), thread_row("t1", "p1", "One"));
+    // A shell that connected before this hears of them now.
+    world.mc.send_snapshot();
     ensure_shell(world)?;
     world.dispatch("thread.open", json!({"key": "env-a:t1"}))?;
     world.wait_for("the thread's terminal drawer", terminals_available)
@@ -659,6 +661,7 @@ const COMPOSER: Focus = Focus {
     composer: true,
     editable: true,
     preview: false,
+    files: false,
 };
 
 const TERMINAL: Focus = Focus {
@@ -666,6 +669,7 @@ const TERMINAL: Focus = Focus {
     composer: false,
     editable: false,
     preview: false,
+    files: false,
 };
 
 const PREVIEW: Focus = Focus {
@@ -673,6 +677,7 @@ const PREVIEW: Focus = Focus {
     composer: false,
     editable: false,
     preview: true,
+    files: false,
 };
 
 /// The rule as keybindings.json holds it when the command has a default:
@@ -748,11 +753,19 @@ pub fn register(steps: &mut Steps) {
             } else {
                 Focus::default()
             };
+            // The terminal is a thread's, and so is what runs beside it.
+            if c[0] == "outside a terminal" {
+                show_thread(world)?;
+            }
             set_focus(world, focus, c[0] == "with the model picker open")
         },
     );
+    steps.step("the native chrome has keyboard focus", |world, _, _| {
+        show_thread(world)?;
+        set_focus(world, Focus::default(), false)
+    });
     steps.step(
-        "(?:the native chrome has keyboard focus|the user is in the desktop app|anything|the terminal is closed)",
+        "(?:the user is in the desktop app|anything|the terminal is closed)",
         |world, _, _| set_focus(world, Focus::default(), false),
     );
     steps.step("the user is trying another layout", |world, _, _| {

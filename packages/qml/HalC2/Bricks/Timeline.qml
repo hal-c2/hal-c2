@@ -4,6 +4,7 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import HalC2.Shell
 import "js/changedFilesTree.js" as ChangedFilesTree
+import "js/findText.js" as FindText
 
 // A thread's timeline: the rows of a TimelineModel (Threads.timeline), or any
 // model with its roles (rowId, kind, author, text, streaming, title, status,
@@ -167,6 +168,94 @@ Item {
         return failure;
     }
 
+    // What find in thread looks for (Shell.state.threadFind): {query, entryId,
+    // occurrence, reveal}, null while it is closed. Every match on screen is
+    // marked, and the selected one is gone to each time `reveal` changes: what
+    // hides it opens, and earlier turns load, one page after another, until
+    // the one it is in is there or the user moves the view themselves.
+    property var find: null
+    readonly property string findQuery: (root.find?.query ?? "").trim()
+    readonly property int findReveal: root.find?.reveal ?? 0
+    readonly property string foundEntry: root.find?.entryId ?? ""
+    readonly property bool matchSelected: root.foundEntry.length > 0
+    // For each new query, where the user is reading: how many of its matches
+    // in this entry are above the first line in view.
+    signal findReading(string query, string entryId, int occurrence)
+    // {entryId, text, at}: where the user was reading when they began to
+    // type. The view goes to a match with each letter, so it is measured once.
+    property var readingAt: null
+    // Whether the match to come is the first of a query.
+    property bool queryNew: false
+    // The entry being loaded for, "" once it is in view or given up.
+    property string seeking: ""
+    // The row the selected match is held in view in, and how far under the
+    // view's top; until the user moves the view.
+    property string foundRow: ""
+    property real foundOffset: 0
+
+    onFindQueryChanged: {
+        root.seeking = "";
+        root.queryNew = true;
+        if (root.findQuery.length === 0) {
+            root.readingAt = null;
+            return;
+        }
+        if (!root.model || typeof root.model.matchesIn !== "function")
+            return;
+        root.readingAt ??= view.reading();
+        const from = root.readingAt;
+        if (from)
+            root.findReading(root.find.query, from.entryId, root.model.matchesIn(from.text, root.findQuery).filter(match => match.start < from.at).length);
+    }
+    onFindRevealChanged: {
+        // From `find` itself: what else reads it may not have heard yet.
+        const entry = root.find?.entryId ?? "";
+        if (entry.length === 0)
+            return;
+        if (!root.queryNew)
+            root.readingAt = null;
+        root.queryNew = false;
+        view.dropFound();
+        root.seeking = entry;
+        view.following = false;
+        Qt.callLater(root.seek);
+    }
+    onMatchSelectedChanged: {
+        if (root.matchSelected)
+            return;
+        // Closed, or looking for something else: the view stays where it is,
+        // and follows again only where it already shows the latest output.
+        root.seeking = "";
+        view.dropFound();
+        if (view.nearEnd())
+            view.following = true;
+    }
+    onLoadingEarlierChanged: Qt.callLater(root.seek)
+    // A thread that was still loading, or whose connection came back.
+    readonly property bool live: root.model !== null && root.model.status === "live"
+    onLiveChanged: Qt.callLater(root.seek)
+
+    // The user has moved the view themselves.
+    function letGo() {
+        root.seeking = "";
+        view.dropFound();
+        root.readingAt = null;
+    }
+
+    function seek() {
+        if (root.seeking.length === 0 || !root.model)
+            return;
+        const rowId = root.model.reveal(root.seeking);
+        if (rowId.length > 0) {
+            root.seeking = "";
+            view.show(rowId);
+        } else if (root.model.hasEarlier === true) {
+            root.loadEarlier();
+        } else if (root.live) {
+            root.seeking = "";
+        }
+    }
+
     function toggle(rowId) {
         if (root.model && typeof root.model.toggle === "function")
             root.model.toggle(rowId);
@@ -174,8 +263,12 @@ Item {
     }
 
     function scrollToEnd() {
+        root.letGo();
         view.following = true;
         view.stick();
+        // It goes there, and stays with the match find in thread is at.
+        if (root.matchSelected)
+            view.following = false;
     }
 
     // A page up (-1) or down (1), less a few lines of the page before so the
@@ -185,6 +278,7 @@ Item {
         const top = view.originY - view.topMargin;
         const bottom = view.originY + view.contentHeight + view.bottomMargin - view.height;
         const target = Math.max(top, Math.min(Math.max(top, bottom), view.contentY + direction * Math.max(0, view.height - 48)));
+        root.letGo();
         view.settlingIndex = -1;
         view.positioning = true;
         view.contentY = target;
@@ -193,7 +287,7 @@ Item {
             root.scrollToEnd();
             return;
         }
-        view.following = view.nearEnd();
+        view.following = view.nearEnd() && !root.matchSelected;
         if (target <= top)
             root.loadEarlier();
     }
@@ -204,6 +298,7 @@ Item {
             root.scrollToEnd();
             return;
         }
+        root.letGo();
         view.settlingIndex = -1;
         view.positioning = true;
         // The start is where the list guessed until its first rows are made;
@@ -212,7 +307,7 @@ Item {
         view.forceLayout();
         view.contentY = view.originY - view.topMargin;
         view.positioning = false;
-        view.following = view.nearEnd();
+        view.following = view.nearEnd() && !root.matchSelected;
         root.loadEarlier();
     }
 
@@ -665,6 +760,7 @@ Item {
         // Another thread's rows open at their latest output, however far
         // the last thread was scrolled.
         function restart() {
+            root.letGo();
             heights = {};
             heldIndex = -1;
             settlingIndex = -1;
@@ -710,7 +806,7 @@ Item {
             heldIndex = following ? -1 : indexAt(width / 2, contentY + topMargin + 1);
             const item = heldIndex >= 0 ? itemAtIndex(heldIndex) : null;
             if (item)
-                heldOffset = item.y - contentY;
+                heldOffset = heldY(item) - contentY;
             else
                 heldIndex = -1;
         }
@@ -724,7 +820,7 @@ Item {
             positionViewAtIndex(index, ListView.Beginning);
             const item = itemAtIndex(index);
             if (item)
-                contentY = item.y - heldOffset;
+                contentY = heldY(item) - heldOffset;
             positioning = false;
             // The rows just made above it are still finding their heights.
             settlingIndex = index;
@@ -738,13 +834,72 @@ Item {
             if (settlingIndex < 0 || following || moving || dragging || scrollBar.pressed)
                 return;
             const item = itemAtIndex(settlingIndex);
-            if (!item || Math.abs(item.y - settlingOffset - contentY) < 0.5)
+            if (!item || Math.abs(heldY(item) - settlingOffset - contentY) < 0.5)
                 return;
             positioning = true;
-            contentY = item.y - settlingOffset;
+            contentY = heldY(item) - settlingOffset;
             positioning = false;
         }
+        // What of a row is held to its place: its top, or the match in it.
+        function heldY(item) {
+            return item.y + (root.foundRow.length > 0 && item.rowId === root.foundRow ? Math.max(0, item.matchY) : 0);
+        }
+        // Brings the match selected in row `rowId` into view, a third down
+        // where it is not in it already, and holds it there.
+        function show(rowId) {
+            const index = root.model.indexOf(rowId);
+            if (index < 0)
+                return;
+            cancelFlick();
+            // Rows just loaded above no longer hold what was on screen.
+            heldIndex = -1;
+            root.showFull(rowId, true);
+            positioning = true;
+            if (!itemAtIndex(index))
+                positionViewAtIndex(index, ListView.Beginning);
+            forceLayout();
+            const item = itemAtIndex(index);
+            if (item) {
+                item.findMatches();
+                root.foundRow = rowId;
+                const at = heldY(item);
+                const room = height - jump.height - 2 * Theme.space.sm;
+                if (at < contentY || at + Theme.control.md > contentY + room) {
+                    const end = originY + contentHeight + bottomMargin - height;
+                    contentY = Math.max(originY - topMargin, Math.min(at - height / 3, end));
+                }
+                root.foundOffset = at - contentY;
+                holdFound();
+            }
+            positioning = false;
+        }
+        function holdFound() {
+            if (root.foundRow.length === 0)
+                return;
+            settlingIndex = root.model.indexOf(root.foundRow);
+            settlingOffset = root.foundOffset;
+            settle();
+        }
+        function dropFound() {
+            // It was the match that was held, not its row's top.
+            if (root.foundRow.length > 0)
+                settlingIndex = -1;
+            root.foundRow = "";
+        }
+        // Where the first line in view is: {entryId, text, at}.
+        function reading() {
+            const index = indexAt(width / 2, contentY + topMargin + 1);
+            if (index < 0)
+                return null;
+            const from = itemAtIndex(index)?.lineAt(contentY) ?? null;
+            return {
+                entryId: root.model.entryFrom(index),
+                text: from?.text ?? "",
+                at: from?.at ?? 0
+            };
+        }
         onMovementStarted: {
+            root.letGo();
             settlingIndex = -1;
             movedFrom = contentY;
         }
@@ -838,10 +993,11 @@ Item {
         property real movedFrom: 0
         property real lastY: 0
         function userScrolled(from) {
-            following = nearEnd() && (following || contentY > from);
+            following = nearEnd() && !root.matchSelected && (following || contentY > from);
         }
         onContentYChanged: {
             if (!positioning && (moving || dragging || scrollBar.pressed)) {
+                root.letGo();
                 userScrolled(lastY);
                 if (atYBeginning)
                     root.loadEarlier();
@@ -851,6 +1007,8 @@ Item {
         onMovementEnded: {
             userScrolled(movedFrom);
             settleAway();
+            // A match gone to while the view still moved is held from now on.
+            holdFound();
             if (atYBeginning)
                 root.loadEarlier();
             else
@@ -865,6 +1023,9 @@ Item {
         onCountChanged: {
             // Another row list: what was held is no longer at that index.
             settlingIndex = -1;
+            Qt.callLater(root.seek);
+            if (root.foundRow.length > 0)
+                Qt.callLater(holdFound);
             if (following) {
                 Qt.callLater(stick);
                 Qt.callLater(keepRead);
@@ -935,6 +1096,40 @@ Item {
                 id: rowHover
             }
 
+            // What find in thread finds here: how far down the selected match
+            // is (-1 when it is not here or not drawn).
+            readonly property Item prose: body.item?.prose ?? null
+            readonly property string aboveProse: body.item?.aboveProse ?? ""
+            readonly property real matchY: marks.item?.selectedY ?? -1
+            // Held where the user sees it, whatever above it grows.
+            readonly property real foundAt: row.rowId === root.foundRow ? row.y + row.matchY : -1
+            onFoundAtChanged: if (row.foundAt >= 0)
+                Qt.callLater(view.holdFound)
+            function findMatches() {
+                marks.item?.draw();
+            }
+            // The first line at or under `y` of the list, in what is drawn here.
+            function lineAt(y) {
+                if (!row.prose)
+                    return null;
+                const drawing = FindText.drawn(row.aboveProse, row.prose.texts());
+                return {
+                    text: drawing.text,
+                    at: FindText.lineAt(drawing, row, y - row.y)
+                };
+            }
+            Loader {
+                id: marks
+                active: root.findQuery.length > 0 && row.prose !== null
+                sourceComponent: FindMarks {
+                    source: row.prose
+                    above: row.aboveProse
+                    query: root.findQuery
+                    selected: root.matchSelected && (row.messageId === root.foundEntry || row.rowId === root.foundEntry) ? root.find.occurrence : -1
+                    matchesIn: (text, query) => root.model.matchesIn(text, query)
+                }
+            }
+
             width: ListView.view.width
             height: madeHeight > 0 ? madeHeight : laidHeight
             readonly property real laidHeight: body.item ? (body.item as Item).implicitHeight + row.gap : 0
@@ -1001,6 +1196,7 @@ Item {
                 // on the same left edge.
                 Item {
                     id: userRoot
+                    readonly property Item prose: userText
                     // Its time and actions keep a line under the block only
                     // where they always show, and are read there; on hover
                     // they float on its edge. Nothing at its foot is blank.
@@ -1342,6 +1538,7 @@ Item {
             Component {
                 id: assistantMessage
                 Column {
+                    readonly property Item prose: replyText
                     // What it keeps blank at its foot: its actions' line, while
                     // they wait for the pointer.
                     readonly property real tail: bottomPadding + (replyMeta.visible && !root.alwaysShowMeta ? replyMeta.height : 0)
@@ -1351,6 +1548,7 @@ Item {
                     // Before a divider, its actions' line is the space over it.
                     bottomPadding: row.beforeMarker && replyMeta.visible ? 0 : Theme.space.xxs
                     Markdown {
+                        id: replyText
                         // Over the row's files and actions, for "Cite".
                         z: 1
                         width: parent.width - 2 * Theme.space.xs
@@ -2307,6 +2505,8 @@ Item {
                 Rectangle {
                     // The card's padding (p-4, sm:p-5).
                     readonly property int pad: root.width >= 640 ? Theme.space.xl : Theme.space.lg
+                    readonly property Item prose: planText
+                    readonly property string aboveProse: row.title ?? ""
                     implicitHeight: planBody.implicitHeight + pad * 2 + 2 * Theme.space.xxs
                     color: "transparent"
                     // ProposedPlanCard, inset by its px-1 py-0.5 wrapper.
@@ -2354,6 +2554,7 @@ Item {
                         }
                         // A long plan shows its first lines until it is opened.
                         Markdown {
+                            id: planText
                             readonly property string preview: row.model.preview ?? ""
                             width: parent.width
                             text: row.expanded || preview.length === 0 ? (row.text ?? "") : preview

@@ -228,6 +228,10 @@ MenuBar {
         }
         MenuSeparator {}
         CommandItem {
+            text: qsTr("Find in Thread…")
+            command: "thread.find"
+        }
+        CommandItem {
             text: qsTr("Find in Project…")
             command: "projectSearch.toggle"
         }

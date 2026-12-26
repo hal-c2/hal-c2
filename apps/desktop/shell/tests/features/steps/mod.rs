@@ -176,6 +176,7 @@ pub mod theme;
 pub mod theme_editor;
 pub mod theme_library;
 pub mod thread_create;
+pub mod thread_find;
 pub mod thread_fork;
 pub mod thread_limit;
 pub mod thread_list;
@@ -370,6 +371,7 @@ pub fn register(steps: &mut Steps) {
     theme_editor::register(steps);
     theme_library::register(steps);
     thread_create::register(steps);
+    thread_find::register(steps);
     thread_fork::register(steps);
     thread_limit::register(steps);
     claude_cooldown::register(steps);

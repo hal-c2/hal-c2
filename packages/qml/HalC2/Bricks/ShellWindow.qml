@@ -74,6 +74,8 @@ Window {
     readonly property bool editableFocused: root.activeFocusItem !== null && "cursorPosition" in root.activeFocusItem
     // A browser tab's page has it (BrowserPanel), not its address field.
     readonly property bool previewFocused: !editableFocused && hasAncestor(root.activeFocusItem, "browserPage")
+    // The diff or the files have it, beside the thread.
+    readonly property bool filesFocused: ["diffPanel", "filesPanel", "pullRequestReviewPanel"].some(name => hasAncestor(root.activeFocusItem, name))
     // The composer's own field has it.
     readonly property bool composerFocused: editableFocused && "composerInput" in root.activeFocusItem
 
@@ -271,7 +273,8 @@ Window {
                     terminal: root.terminalFocused,
                     composer: root.composerFocused,
                     editable: root.editableFocused,
-                    preview: root.previewFocused
+                    preview: root.previewFocused,
+                    files: root.filesFocused
                 })
             }
         }

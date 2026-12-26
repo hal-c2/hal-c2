@@ -34,7 +34,7 @@
 #   composer.mode, composer.workspace, composer.previousWorktree, composer.branch, chat.new,
 #   chat.newLocal, editor.openFavorite, modelPicker.toggle, modelPicker.previousProvider,
 #   modelPicker.nextProvider, modelPicker.jump.1-9, thread.stop, thread.forceStop, thread.steerQueuedMessage,
-#   thread.editQueuedMessage, thread.previous, thread.next, thread.copyReference,
+#   thread.editQueuedMessage, thread.previous, thread.next, thread.copyReference, thread.find,
 #   thread.settle, thread.pin, thread.undo, thread.jump.1-9, script.<id>.run,
 #   stage.moveTab, stage.toggleFocus, stage.nextPane, stage.dismiss, stage.layout.* (desktop only)
 #   apps/web/src/routes/_chat.tsx (thread shortcuts wait for the command palette; one project needs no chooser)
@@ -96,6 +96,7 @@ Feature: Keybindings
         | thread.previous              | mod+shift+[         | anywhere                   | aligned |
         | thread.next                  | mod+shift+]         | anywhere                   | aligned |
         | thread.copyReference         | mod+shift+c         | outside a terminal         | aligned |
+        | thread.find                  | mod+f               | outside a terminal         | aligned |
         | thread.settle                | mod+shift+s         | outside a terminal         | aligned |
         | thread.pin                   | mod+shift+p         | outside a terminal         | aligned |
         | modelPicker.previousProvider | mod+shift+arrowup   | with the model picker open | aligned |
@@ -322,6 +323,7 @@ Feature: Keybindings
         | modelPicker.toggle        | mod+shift+m | aligned | the shell toggles the composer's picker   |
         | editor.openFavorite       | mod+o       | aligned | the shell opens the preferred editor      |
         | thread.copyReference      | mod+shift+c | aligned | the shell copies the thread's reference   |
+        | thread.find               | mod+f       | aligned | the shell opens the thread's find bar     |
         | thread.settle             | mod+shift+s | aligned | the shell settles the thread              |
         | thread.pin                | mod+shift+p | aligned | the shell pins the thread                 |
         | thread.jump.1             | mod+1       | aligned | the shell opens the sidebar's first       |

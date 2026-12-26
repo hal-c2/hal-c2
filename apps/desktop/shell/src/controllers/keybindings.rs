@@ -120,10 +120,12 @@ pub struct Focus {
     pub composer: bool,
     pub editable: bool,
     pub preview: bool,
+    /// The diff or the files, beside the thread.
+    pub files: bool,
 }
 
 impl Focus {
-    /// `{terminal, composer, editable, preview}`, as the window passes it.
+    /// `{terminal, composer, editable, preview, files}`, as the window passes it.
     pub fn from_json(value: &Json) -> Focus {
         let flag = |key: &str| value.get(key).and_then(Json::as_bool).unwrap_or(false);
         Focus {
@@ -131,6 +133,7 @@ impl Focus {
             composer: flag("composer"),
             editable: flag("editable"),
             preview: flag("preview"),
+            files: flag("files"),
         }
     }
 }
@@ -606,6 +609,7 @@ impl Keymap {
         [
             ("previewOpen", s.preview_open),
             ("previewFocus", focus.preview),
+            ("filesFocus", focus.files),
             ("modelPickerOpen", s.model_picker_open),
             ("composerDraft", draft),
             ("terminalFocus", focus.terminal),

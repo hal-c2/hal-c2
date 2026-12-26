@@ -863,6 +863,7 @@ fn picker_steps(steps: &mut Steps) {
                 composer: false,
                 editable: true,
                 preview: false,
+                files: false,
             },
         )
     });
@@ -907,6 +908,7 @@ fn picker_steps(steps: &mut Steps) {
                 composer: true,
                 editable: true,
                 preview: false,
+                files: false,
             },
         )
     });

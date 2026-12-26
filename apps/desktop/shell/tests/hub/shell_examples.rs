@@ -2793,6 +2793,7 @@ fn every_toolbar_command_is_in_the_menu_bar() {
         "thread.pin",
         "thread.settle",
         "thread.copyReference",
+        "thread.find",
     ] {
         assert!(commands.contains(command), "no menu item runs {command}");
     }

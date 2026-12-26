@@ -374,30 +374,35 @@ const FOCUSES: [Focus; 5] = [
         composer: false,
         editable: false,
         preview: false,
+        files: false,
     },
     Focus {
         terminal: false,
         composer: true,
         editable: true,
         preview: false,
+        files: false,
     },
     Focus {
         terminal: false,
         composer: false,
         editable: true,
         preview: false,
+        files: false,
     },
     Focus {
         terminal: true,
         composer: false,
         editable: false,
         preview: false,
+        files: false,
     },
     Focus {
         terminal: false,
         composer: false,
         editable: false,
         preview: true,
+        files: false,
     },
 ];
 const CYCLING: [&str; 3] = [
@@ -541,6 +546,7 @@ impl Model {
             ("composerFocus", focus.composer),
             ("editableFocus", focus.editable),
             ("previewFocus", focus.preview),
+            ("filesFocus", focus.files),
             ("isDesktop", true),
         ]
         .into_iter()
@@ -1179,6 +1185,7 @@ impl MenuModel {
         [
             ("previewOpen", self.preview),
             ("previewFocus", focus.preview),
+            ("filesFocus", focus.files),
             ("modelPickerOpen", false),
             ("composerDraft", self.draft),
             ("terminalFocus", focus.terminal),
