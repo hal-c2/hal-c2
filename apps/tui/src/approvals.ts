@@ -21,6 +21,41 @@ export interface PendingApproval {
   readonly notResumable: boolean;
 }
 
+/** What a request says about itself, the same on its timeline row and in the panel. */
+export function describeApproval(approval: PendingApproval) {
+  const options = approval.options.map((option) => ({
+    decision: option.decision,
+    label: option.label,
+    key: approvalKey(option.decision),
+    warning: option.warning ?? "",
+  }));
+  const canRespond = !approval.notResumable;
+  return {
+    options,
+    // A provider's caution sits on the line of the option it is about.
+    warnings: options
+      .filter((option) => option.warning !== "")
+      .map((option) => ({
+        decision: option.decision,
+        text: `⚠ ${option.key} ${option.label}: ${option.warning}`,
+      })),
+    // The provider's reason, and in Full access which check still asked.
+    reason: approval.reason ?? "",
+    why: approval.fullAccessOverride ? fullAccessExplanation(approval.fullAccessOverride) : "",
+    canRespond,
+    problem: canRespond ? "" : PROVIDER_GONE,
+    // The chords that answer it. The prompt's text goes with a decline as the reply.
+    chords: canRespond
+      ? [
+          ...options.map((option) => `${option.key} ${option.label}`),
+          ...(options.some((option) => option.decision === "decline")
+            ? ["Alt+R Deny with reply"]
+            : []),
+        ]
+      : [],
+  };
+}
+
 /** What the web's approval panel says when the request cannot be answered. */
 export const PROVIDER_GONE = "Provider process is gone — interrupt or restart the run to respond.";
 
