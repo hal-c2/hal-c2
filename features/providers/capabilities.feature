@@ -287,7 +287,7 @@ Feature: Provider capabilities
     Then the skills of the folder are asked for at most 3 times
 
   # Upstream #28633: skills from Claude Code plugins synced from claude.ai were missing from the skill list.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: Skills from plugins synced from claude.ai are listed
     Given Claude Code has plugins synced from the user's claude.ai account
     When HAL-C2 lists available skills for a Claude thread

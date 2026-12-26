@@ -9732,6 +9732,50 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # An installed `acme` plugin, and a `notes` plugin as Claude syncs one from claude.ai:
+  # under the signed-in account's folder, listed by its manifest and marked in use.
+  step "Claude Code has plugins synced from the user's claude.ai account", context do
+    {context, home} = skills_home(context)
+    World.put_os_env("CLAUDE_CODE_OAUTH_TOKEN", nil)
+    org = "11111111-1111-4111-8111-111111111111"
+    account = "22222222-2222-4222-8222-222222222222"
+    synced = Path.join([home, "plugins", "synced"])
+    bucket = Path.join(synced, "#{org}_#{account}")
+    local = Path.join([home, "plugins", "cache", "market", "acme", "1.0.0"])
+
+    write_skill_file(Path.join(local, "skills"), "review", "Review it.\n")
+    write_skill_file(Path.join([bucket, "notes", "skills"]), "digest", "Sum it up.\n")
+
+    for {path, json} <- [
+          {Path.join(home, ".claude.json"),
+           %{"oauthAccount" => %{"organizationUuid" => org, "accountUuid" => account}}},
+          {Path.join(home, "settings.json"), %{"enabledPlugins" => %{"acme@market" => true}}},
+          {Path.join([home, "plugins", "installed_plugins.json"]),
+           %{
+             "version" => 2,
+             "plugins" => %{"acme@market" => [%{"scope" => "user", "installPath" => local}]}
+           }},
+          {Path.join(bucket, "manifest.json"),
+           %{"plugins" => [%{"pluginId" => "p1", "name" => "notes"}]}}
+        ],
+        do: File.write!(path, JSON.encode!(json))
+
+    File.write!(Path.join(synced, ".bucket-#{org}_#{account}"), "")
+    context
+  end
+
+  step "HAL-C2 lists available skills for a Claude thread", context do
+    context |> World.fake_providers() |> open_skill_list()
+  end
+
+  step "skills from those synced plugins are offered alongside locally installed plugin skills",
+       context do
+    for name <- ["notes:digest", "acme:review"],
+        do: assert(%{"scope" => "plugin", "enabled" => true} = offered(context, name))
+
+    context
+  end
+
   step ~r/^"(?<name>[a-z0-9_-]+:[a-z0-9_-]+)" is offered$/, %{args: [name]} = context do
     assert %{"scope" => "plugin", "enabled" => true} = offered(context, name)
     context
