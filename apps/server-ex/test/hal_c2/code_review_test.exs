@@ -761,6 +761,28 @@ defmodule HalC2.CodeReviewTest do
     send(run, :stop)
   end
 
+  # The facts of a pull request read without its head must not pass for those of a
+  # commit the run did not name: both are nil.
+  test "a claim that names no reviewed commit is vouched for by nobody", context do
+    {_thread_id, run} = stand_in_run(context)
+
+    claim = %{
+      "checkout" => Path.join(context.dir, "claimed"),
+      "reviewedSha" => nil,
+      "headSha" => "h",
+      "sandboxed" => false,
+      "trust" => %{"headSha" => nil, "committersInferred" => false}
+    }
+
+    send(run, {:claim, claim})
+    assert_receive {:claimed, :ok}, Wait.ms()
+
+    assert %{"claimed" => true, "reviewedTrust" => nil} =
+             :sys.get_state(@server).reviews[@key]
+
+    send(run, :stop)
+  end
+
   # #2139: a run that ended inside its claim's lock, its claim asked for and not yet
   # answered (a `GenServer.call` that timed out, say), began when the server answered,
   # so its exit was dropped and its review stayed running with no agent. Its lock goes
