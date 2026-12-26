@@ -7,16 +7,21 @@
 //! for the socket) into a [`DiffModel`] of its own.
 //!
 //! What it changes on the host (a comment, a review, a merge, a stack merge
-//! or rebase, a thread resolved) is sent once, then the pull request is read
-//! again; marking a file viewed shows at once and is taken back if the host
-//! refuses it.
+//! or rebase, a thread resolved) is sent once, one at a time, then the pull
+//! request is read again, also when it was refused; marking a file viewed
+//! shows at once and is taken back if the host refuses it.
+//!
+//! A merge, a review and a viewed mark name the commit of the code on screen
+//! (with none up, the detail's), so the MC refuses one of a commit the user
+//! has not seen. The code is asked once the detail is in, which says what
+//! commit it is of: the MC keeps no code older than the detail it answers.
 //!
 //! [`Review`] is the core: it takes the MC's replies and says what to ask of
 //! the MC and of its diff as [`Effect`]s. [`PullRequestReview`] is the object
 //! QML binds (`Panel.review`); the right panel points it at the review tab
 //! shown.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use ljos::prelude::EngineError;
@@ -91,6 +96,24 @@ fn viewer_may_merge(detail: &Json) -> bool {
         && permissions.is_none_or(|p| offers_merge(p.get("actions")))
 }
 
+/// The verdicts a review can carry here: the host's, narrowed to the
+/// viewer's. One that says nothing takes them all.
+fn verdicts(detail: &Json) -> Vec<&'static str> {
+    let offered = [
+        detail.pointer("/capabilities/review/verdicts"),
+        detail.pointer("/viewerPermissions/verdicts"),
+    ];
+    ["comment", "approve", "request-changes"]
+        .into_iter()
+        .filter(|verdict| {
+            offered
+                .iter()
+                .filter_map(|o| o.and_then(Json::as_array))
+                .all(|o| o.iter().any(|v| v.as_str() == Some(verdict)))
+        })
+        .collect()
+}
+
 /// What the review shows of `detail` (`pullRequests.detail`'s answer).
 pub fn detail_of(detail: &Json) -> Json {
     let state = text(detail, "state");
@@ -135,7 +158,29 @@ pub fn detail_of(detail: &Json) -> Json {
         "checks": checks,
         "canMerge": state == "open" && !draft && viewer_may_merge(detail),
         "mergeMethods": merge_methods(detail),
+        "verdicts": verdicts(detail),
     })
+}
+
+/// The pull request a change is of: its environment, project and key.
+pub type Place = (String, String, String);
+
+/// A file marked (or unmarked) viewed since the marks were last read.
+#[derive(Debug)]
+struct Mark {
+    viewed: bool,
+    press: u64,
+    /// The host has not answered it.
+    out: bool,
+}
+
+/// The re-read a refused mark asks for, while the MC forgets what it kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Forgetting {
+    No,
+    Asked,
+    /// Another was refused since: ask once more.
+    AskedAndAgain,
 }
 
 /// What runs once a change lands.
@@ -149,7 +194,8 @@ pub enum Done {
 }
 
 /// What a reply is for. A generation is the pull request's read: a reply
-/// for one read before is dropped.
+/// for one read before is dropped. A change is answered whatever was read
+/// since, and says what it was of.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Then {
     Detail {
@@ -164,19 +210,29 @@ pub enum Then {
     Stack {
         generation: u64,
     },
-    /// A slice of the code; `patch` is the slices before it.
+    /// A slice of the code's `read`th read, at the commit `head` or a newer
+    /// one; `patch` is the slices before it.
     Code {
-        generation: u64,
+        read: u64,
+        head: String,
         patch: String,
     },
     /// A file marked (or unmarked) viewed, to take back on a refusal.
     Viewed {
-        generation: u64,
+        place: Place,
         path: String,
         viewed: bool,
+        press: u64,
     },
+    /// The MC forgot what it kept of the pull request.
+    Forgotten {
+        place: Place,
+    },
+    /// A change of the pull request `name`; `text` is what the user wrote.
     Change {
-        generation: u64,
+        place: Place,
+        name: String,
+        text: String,
         failure: String,
         done: Done,
     },
@@ -216,6 +272,9 @@ pub enum Effect {
     Expand { path: String, expanded: bool },
     /// The diff folds every file marked viewed.
     FoldViewed,
+    /// The host has this comment or review of the pull request `key`: its
+    /// field empties.
+    Posted { key: String, body: String },
 }
 
 /// What changed besides the diff.
@@ -223,7 +282,7 @@ pub enum Effect {
 pub enum Note {
     /// key, number.
     Target,
-    /// online, status, message, busy, problem.
+    /// online, status, message, busy, problem, verdict.
     State,
     /// detail, conversation, reviewThreads.
     Detail,
@@ -264,9 +323,24 @@ pub struct Review {
     stack_method: String,
     code_status: &'static str,
     code_message: String,
+    /// The detail's commit; "" where the host gives none.
+    head: String,
+    /// The commit of the code on screen, and of the last code asked.
+    code_head: String,
+    code_asked: String,
+    /// The code's reads so far: only the last one counts.
+    code_read: u64,
+    /// The code is to be read once the detail is in.
+    code_due: bool,
     viewed: BTreeSet<String>,
-    busy: usize,
+    marks: BTreeMap<String, Mark>,
+    presses: u64,
+    forgetting: Forgetting,
+    /// The pull requests a change is on its way for.
+    changing: BTreeSet<Place>,
     problem: String,
+    /// The verdict of the review sent last, until the host has it.
+    verdict: String,
     notes: Vec<Note>,
     effects: Vec<Effect>,
 }
@@ -297,9 +371,18 @@ impl Default for Review {
             stack_method: String::new(),
             code_status: "idle",
             code_message: String::new(),
+            head: String::new(),
+            code_head: String::new(),
+            code_asked: String::new(),
+            code_read: 0,
+            code_due: false,
             viewed: BTreeSet::new(),
-            busy: 0,
+            marks: BTreeMap::new(),
+            presses: 0,
+            forgetting: Forgetting::No,
+            changing: BTreeSet::new(),
             problem: String::new(),
+            verdict: String::new(),
             notes: Vec::new(),
             effects: Vec::new(),
         }
@@ -318,6 +401,10 @@ impl Review {
         } else {
             String::new()
         }
+    }
+
+    fn place(&self) -> Place {
+        (self.environment.clone(), self.project.clone(), self.key())
     }
 
     pub fn number(&self) -> i64 {
@@ -389,11 +476,15 @@ impl Review {
     }
 
     pub fn busy(&self) -> bool {
-        self.busy > 0
+        self.changing.contains(&self.place())
     }
 
     pub fn problem(&self) -> &str {
         &self.problem
+    }
+
+    pub fn verdict(&self) -> &str {
+        &self.verdict
     }
 
     pub fn is_viewed(&self, path: &str) -> bool {
@@ -443,7 +534,15 @@ impl Review {
         self.conversation.clear();
         self.threads.clear();
         self.viewed.clear();
+        self.marks.clear();
+        self.forgetting = Forgetting::No;
         self.problem.clear();
+        self.verdict.clear();
+        self.head.clear();
+        self.code_head.clear();
+        self.code_asked.clear();
+        self.code_read += 1;
+        self.code_due = false;
         self.effects.push(Effect::Clear);
         self.set_status("idle", "");
         self.set_code("idle", "");
@@ -491,6 +590,18 @@ impl Review {
             "repository": self.repository,
             "number": self.number,
         })
+    }
+
+    /// `fields` with the commit the user is looking at as `field`: the
+    /// code's, else the detail's. A host that gives none goes by its own.
+    fn at_shown_commit(&self, field: &str, mut fields: Json) -> Json {
+        let shown = [&self.code_head, &self.head]
+            .into_iter()
+            .find(|head| !head.is_empty());
+        if let Some(shown) = shown {
+            fields[field] = json!(shown);
+        }
+        self.with_reference(fields)
     }
 
     fn with_reference(&self, fields: Json) -> Json {
@@ -561,16 +672,21 @@ impl Review {
             return;
         }
         self.loaded = true;
-        self.generation += 1;
-        self.read_detail();
+        self.code_read += 1;
+        self.code_due = true;
         if self.code_status != "ready" {
             self.set_code("loading", "");
         }
-        self.read_code("", String::new());
+        self.read_detail();
     }
 
+    /// Reads all but the code, which follows when the detail says it is of
+    /// another commit.
     fn read_detail(&mut self) {
+        self.generation += 1;
         let generation = self.generation;
+        // What the host has answered is in what it says next.
+        self.marks.retain(|_, mark| mark.out);
         if self.status != "ready" {
             self.set_status("loading", "");
         }
@@ -592,6 +708,14 @@ impl Review {
         );
     }
 
+    /// Reads the code of the commit the detail is of.
+    fn read_new_code(&mut self) {
+        self.code_due = false;
+        self.code_read += 1;
+        self.code_asked.clone_from(&self.head);
+        self.read_code("", String::new());
+    }
+
     /// Slices are whole files, so a first read shows each one as it lands.
     fn read_code(&mut self, cursor: &str, patch: String) {
         let body = if cursor.is_empty() {
@@ -603,10 +727,17 @@ impl Review {
             path: DIFF_PATH,
             body,
             then: Then::Code {
-                generation: self.generation,
+                read: self.code_read,
+                head: self.code_asked.clone(),
                 patch,
             },
         });
+    }
+
+    /// Puts `patch` on screen, the code at `head`.
+    fn show_code(&mut self, patch: String, head: String) {
+        self.code_head = head;
+        self.effects.push(Effect::Patch(patch));
     }
 
     fn read_stack(&mut self) {
@@ -626,6 +757,26 @@ impl Review {
         }
     }
 
+    /// Has the MC forget what it kept of the pull request, then reads it
+    /// again. (It forgets by itself on any other change, refused or not.)
+    fn forget_and_read(&mut self) {
+        if !self.online {
+            return;
+        }
+        if self.forgetting != Forgetting::No {
+            self.forgetting = Forgetting::AskedAndAgain;
+            return;
+        }
+        self.forgetting = Forgetting::Asked;
+        self.call(
+            "pullRequests.invalidate",
+            json!({"reference": self.reference()}),
+            Then::Forgotten {
+                place: self.place(),
+            },
+        );
+    }
+
     /// Marks `path` viewed or not on the host; shown at once, taken back
     /// if the host refuses it.
     pub fn set_viewed(&mut self, path: &str, viewed: bool) {
@@ -642,14 +793,26 @@ impl Review {
             expanded: !viewed,
         });
         self.notes.push(Note::Viewed);
-        let input = self.with_reference(json!({"files": [{"path": path, "viewed": viewed}]}));
+        self.presses += 1;
+        let press = self.presses;
+        let mark = Mark {
+            viewed,
+            press,
+            out: true,
+        };
+        self.marks.insert(path.to_owned(), mark);
+        let input = self.at_shown_commit(
+            "expectedHeadSha",
+            json!({"files": [{"path": path, "viewed": viewed}]}),
+        );
         self.call(
             "pullRequests.setFilesViewed",
             input,
             Then::Viewed {
-                generation: self.generation,
+                place: self.place(),
                 path: path.to_owned(),
                 viewed,
+                press,
             },
         );
     }
@@ -797,7 +960,7 @@ impl Review {
     /// Runs what the user confirmed, on the heads they saw: the host
     /// refuses a stack that moved since.
     pub fn confirm_stack(&mut self) {
-        if self.confirmation.as_object().is_none_or(|c| c.is_empty()) {
+        if self.busy() || self.confirmation.as_object().is_none_or(|c| c.is_empty()) {
             return;
         }
         let merging = text(&self.confirmation, "action") == "merge";
@@ -846,6 +1009,7 @@ impl Review {
         self.change(
             "pullRequests.runAction",
             input,
+            "",
             "Stack operation did not complete",
             done,
         );
@@ -873,10 +1037,11 @@ impl Review {
         } else {
             json!({"action": "merge", "mergeMethod": chosen})
         };
-        let input = self.with_reference(fields);
+        let input = self.at_shown_commit("expectedHeadSha", fields);
         self.change(
             "pullRequests.runAction",
             input,
+            "",
             "Could not merge the pull request",
             Done::Merged,
         )
@@ -891,6 +1056,7 @@ impl Review {
         self.change(
             "pullRequests.comment",
             input,
+            body,
             "Could not comment",
             Done::Nothing,
         )
@@ -906,13 +1072,26 @@ impl Review {
             self.set_problem("A review needs a summary or at least one comment.");
             return false;
         }
-        let input = self.with_reference(json!({"verdict": verdict, "body": body, "comments": []}));
-        self.change(
+        let offered = self.detail.get("verdicts").and_then(Json::as_array);
+        if offered.is_some_and(|o| !o.iter().any(|v| v.as_str() == Some(verdict))) {
+            self.set_problem("This pull request does not take that kind of review from you.");
+            return false;
+        }
+        let input = self.at_shown_commit(
+            "commitId",
+            json!({"verdict": verdict, "body": body, "comments": []}),
+        );
+        let sent = self.change(
             "pullRequests.submitReview",
             input,
+            body,
             "Could not submit the review",
             Done::Reviewed(verdict.to_owned()),
-        )
+        );
+        if sent {
+            verdict.clone_into(&mut self.verdict);
+        }
+        sent
     }
 
     pub fn set_thread_resolved(&mut self, thread_id: &str, resolved: bool) {
@@ -925,15 +1104,24 @@ impl Review {
         self.change(
             "pullRequests.setThreadResolution",
             input,
+            "",
             failure,
             Done::Nothing,
         );
     }
 
-    /// Sends a change; once it lands `done` runs and the pull request is
-    /// read again.
-    fn change(&mut self, method: &'static str, input: Json, failure: &str, done: Done) -> bool {
-        if self.number <= 0 {
+    /// Sends a change, one at a time; once it is answered the pull request is
+    /// read again, and `done` says so where it landed. `text` is what the
+    /// user wrote.
+    fn change(
+        &mut self,
+        method: &'static str,
+        input: Json,
+        text: &str,
+        failure: &str,
+        done: Done,
+    ) -> bool {
+        if self.number <= 0 || self.busy() {
             return false;
         }
         if !self.online {
@@ -941,10 +1129,12 @@ impl Review {
             return false;
         }
         self.set_problem("");
-        self.busy += 1;
+        self.changing.insert(self.place());
         self.notes.push(Note::State);
         let then = Then::Change {
-            generation: self.generation,
+            place: self.place(),
+            name: self.name(),
+            text: text.to_owned(),
             failure: failure.to_owned(),
             done,
         };
@@ -976,9 +1166,15 @@ impl Review {
                 }
                 let detail = match result {
                     Ok(detail) => detail,
-                    // What was read before stays, with why it is not newer.
-                    Err(e) if self.status == "ready" => return self.set_status("ready", &e),
-                    Err(e) => return self.set_status("error", &e),
+                    Err(e) => {
+                        // What was read before stays, with why it is not newer.
+                        let ready = self.status == "ready";
+                        self.set_status(if ready { "ready" } else { "error" }, &e);
+                        if self.code_due {
+                            self.read_new_code();
+                        }
+                        return;
+                    }
                 };
                 self.detail = detail_of(&detail);
                 // A permission the host says nothing of is granted.
@@ -988,6 +1184,10 @@ impl Review {
                     .is_none_or(|p| p.get("stackRebase").and_then(Json::as_bool).unwrap_or(true));
                 self.set_status("ready", "");
                 self.notes.extend([Note::Detail, Note::Stack]);
+                text(&detail, "headSha").clone_into(&mut self.head);
+                if self.code_due || self.head != self.code_asked {
+                    self.read_new_code();
+                }
             }
             Then::Activity { generation } => {
                 let Ok(activity) = result.as_ref() else {
@@ -1038,6 +1238,14 @@ impl Review {
                     .filter(|f| text(f, "state") == "viewed")
                     .map(|f| text(f, "path").to_owned())
                     .collect();
+                // A file marked since this was asked shows as marked.
+                for (path, mark) in &self.marks {
+                    if mark.viewed {
+                        self.viewed.insert(path.clone());
+                    } else {
+                        self.viewed.remove(path);
+                    }
+                }
                 self.effects.push(Effect::FoldViewed);
                 self.notes.push(Note::Viewed);
             }
@@ -1057,93 +1265,138 @@ impl Review {
                 }
                 self.notes.push(Note::Stack);
             }
-            Then::Code { generation, patch } => {
-                if generation != self.generation {
+            Then::Code { read, head, patch } => {
+                if read != self.code_read {
                     return;
                 }
                 let slice = match result {
                     Ok(slice) => slice,
-                    // The code read before stays until a whole newer read replaces it.
-                    Err(e) if self.code_status == "ready" => return self.set_code("ready", &e),
-                    Err(e) => return self.set_code("error", &e),
+                    Err(e) => {
+                        // The code read before stays until a whole newer read
+                        // replaces it, which the next detail asks for.
+                        self.code_due = true;
+                        let ready = self.code_status == "ready";
+                        return self.set_code(if ready { "ready" } else { "error" }, &e);
+                    }
                 };
-                let mut whole = patch;
+                // Azure starts over at a newer commit: what came before goes.
+                let mut whole = if flag(&slice, "restarted") {
+                    String::new()
+                } else {
+                    patch
+                };
                 if !whole.is_empty() && !whole.ends_with('\n') {
                     whole.push('\n');
                 }
                 whole.push_str(text(&slice, "patch"));
                 let next = text(&slice, "nextCursor");
                 if next.is_empty() {
-                    self.effects.push(Effect::Patch(whole));
+                    self.show_code(whole, head);
                     self.set_code("ready", "");
                     return;
                 }
                 // Code on screen waits for the last slice of its refresh.
                 if self.code_status != "ready" {
-                    self.effects.push(Effect::Patch(whole.clone()));
+                    self.show_code(whole.clone(), head);
                     self.set_code("loading", "");
                 }
-                let next = next.to_owned();
-                self.read_code(&next, whole);
+                self.read_code(next, whole);
             }
             Then::Viewed {
-                generation,
+                place,
                 path,
                 viewed,
+                press,
             } => {
+                let shown = place == self.place();
+                let last = shown && self.marks.get(&path).is_some_and(|m| m.press == press);
                 let Err(e) = result else {
+                    if let (true, Some(mark)) = (last, self.marks.get_mut(&path)) {
+                        mark.out = false;
+                    }
                     return;
                 };
-                if generation != self.generation {
+                // One pressed again since shows what was pressed last.
+                if last {
+                    self.marks.remove(&path);
+                    if viewed {
+                        self.viewed.remove(&path);
+                    } else {
+                        self.viewed.insert(path.clone());
+                    }
+                    self.effects.push(Effect::Expand {
+                        path,
+                        expanded: viewed,
+                    });
+                    self.notes.push(Note::Viewed);
+                }
+                self.notify("error", "Could not mark the file viewed", e);
+                if shown {
+                    self.forget_and_read();
+                }
+            }
+            Then::Forgotten { place } => {
+                if place != self.place() {
                     return;
                 }
-                if viewed {
-                    self.viewed.remove(&path);
-                } else {
-                    self.viewed.insert(path.clone());
+                let again = self.forgetting == Forgetting::AskedAndAgain;
+                self.forgetting = Forgetting::No;
+                if again {
+                    self.forget_and_read();
+                } else if self.online {
+                    self.read_detail();
                 }
-                self.effects.push(Effect::Expand {
-                    path,
-                    expanded: viewed,
-                });
-                self.notes.push(Note::Viewed);
-                self.notify("error", "Could not mark the file viewed", e);
             }
             Then::Change {
-                generation,
+                place,
+                name,
+                text,
                 failure,
                 done,
             } => {
-                self.busy = self.busy.saturating_sub(1);
+                self.changing.remove(&place);
                 self.notes.push(Note::State);
-                if generation != self.generation {
-                    return;
-                }
-                if let Err(e) = result {
-                    self.set_problem(&e);
-                    self.notify("error", failure, e);
-                    return;
-                }
-                let number = self.name();
-                match done {
-                    Done::Nothing => {}
-                    Done::StackMerged => self.notify(
-                        "success",
-                        "Stack merge request completed",
-                        "GitHub merged the stack or added it to its merge queue.",
-                    ),
-                    Done::StackRebased => self.notify("success", "Stack rebased", ""),
-                    Done::Merged => self.notify("success", "Merged", number),
-                    Done::Reviewed(verdict) => {
-                        let title = match verdict.as_str() {
-                            "approve" => "Approved",
-                            "request-changes" => "Changes requested",
-                            _ => "Review submitted",
-                        };
-                        self.notify("success", title, number);
+                let shown = place == self.place();
+                match result {
+                    Err(e) => {
+                        if shown {
+                            self.set_problem(&e);
+                        }
+                        self.notify("error", failure, e);
                     }
+                    Ok(_) => self.landed(done, place.2, name, text, shown),
                 }
-                self.read_detail();
+                if shown && self.online {
+                    self.read_detail();
+                }
+            }
+        }
+    }
+
+    /// The host took a change of the pull request `name`.
+    fn landed(&mut self, done: Done, key: String, name: String, text: String, shown: bool) {
+        if !text.is_empty() {
+            self.effects.push(Effect::Posted { key, body: text });
+        }
+        match done {
+            Done::Nothing => {}
+            Done::StackMerged => self.notify(
+                "success",
+                "Stack merge request completed",
+                "GitHub merged the stack or added it to its merge queue.",
+            ),
+            Done::StackRebased => self.notify("success", "Stack rebased", ""),
+            Done::Merged => self.notify("success", "Merged", name),
+            Done::Reviewed(verdict) => {
+                if shown {
+                    self.verdict.clear();
+                }
+                let title = match verdict.as_str() {
+                    "approve" => "Approved",
+                    "request-changes" => "Changes requested",
+                    _ => "Review submitted",
+                };
+                self.notify("success", title, name);
             }
         }
     }
@@ -1204,8 +1457,8 @@ pub struct PullRequestReview {
     #[qml(readonly, notify)]
     message: Atom,
     /// {title, body, url, author, state, stateLabel, branches, labels,
-    /// reviewers, mergeability, behindBy, checks, canMerge, mergeMethods};
-    /// {} before it is read.
+    /// reviewers, mergeability, behindBy, checks, canMerge, mergeMethods,
+    /// verdicts}; {} before it is read.
     #[qml(readonly, notify)]
     detail: Value,
     /// [{id, kind, author, body, createdAt, reviewState, path}]
@@ -1237,6 +1490,9 @@ pub struct PullRequestReview {
     /// Why the last change was refused, or could not be sent.
     #[qml(readonly, notify)]
     problem: Atom,
+    /// The verdict of the review on its way or refused last; "" with none.
+    #[qml(readonly, notify)]
+    verdict: Atom,
     /// The threads that link it: a PullRequestThreadLinks.
     #[qml(readonly, notify)]
     threads: Value,
@@ -1300,6 +1556,7 @@ impl PullRequestReview {
             viewed_count: 0,
             busy: false,
             problem: Atom::new(""),
+            verdict: Atom::new(""),
             threads: Value::Null,
             inner,
         };
@@ -1400,7 +1657,7 @@ fn tell(engine: &Engine, obj: ObjectId, notes: &[Note]) {
                     })
             }
             Note::State => {
-                let (online, status, message, busy, problem) = {
+                let (online, status, message, busy, problem, verdict) = {
                     let r = inner.review.borrow();
                     (
                         r.online(),
@@ -1408,6 +1665,7 @@ fn tell(engine: &Engine, obj: ObjectId, notes: &[Note]) {
                         r.message().to_owned(),
                         r.busy(),
                         r.problem().to_owned(),
+                        r.verdict().to_owned(),
                     )
                 };
                 engine
@@ -1421,6 +1679,9 @@ fn tell(engine: &Engine, obj: ObjectId, notes: &[Note]) {
                     .and_then(|()| engine.set_internal(obj, PullRequestReview::BUSY, busy))
                     .and_then(|()| {
                         engine.set_internal(obj, PullRequestReview::PROBLEM, Atom::new(&problem))
+                    })
+                    .and_then(|()| {
+                        engine.set_internal(obj, PullRequestReview::VERDICT, Atom::new(&verdict))
                     })
             }
             Note::Detail => {
@@ -1539,24 +1800,41 @@ fn run(engine: &Engine, obj: ObjectId, inner: &Inner, effect: Effect) {
             });
         }
         Effect::FoldViewed => fold_viewed(engine, obj),
+        Effect::Posted { key, body } => {
+            warn(
+                engine,
+                PullRequestReview::emit_posted(
+                    &Cx::new(engine, obj),
+                    Atom::new(&key),
+                    Atom::new(&body),
+                ),
+            );
+        }
     }
 }
 
 #[qml_impl]
 impl PullRequestReview {
+    /// The host has the comment or the review of the pull request `key` that
+    /// said `body`: a field that still holds it can be emptied.
+    #[qml(signal)]
+    fn posted(key: Atom, body: Atom);
+
     /// Reads it all again.
     #[qml(invokable)]
     fn reload(cx: &Cx) {
         PullRequestReview::update(cx.engine, cx.this, Review::reload);
     }
 
-    /// Comments on the pull request; false when it was not sent.
+    /// Comments on the pull request; false when it was not sent. `posted`
+    /// says the host has it.
     #[qml(invokable)]
     fn comment(cx: &Cx, body: Atom) -> bool {
         PullRequestReview::update(cx.engine, cx.this, |r| r.comment(&body)).unwrap_or(false)
     }
 
     /// Submits a review: `verdict` is comment, approve or request-changes.
+    /// `posted` says the host has what it wrote.
     #[qml(invokable)]
     fn submit_review(cx: &Cx, verdict: Atom, body: Atom) -> bool {
         PullRequestReview::update(cx.engine, cx.this, |r| r.submit_review(&verdict, &body))
@@ -1624,6 +1902,9 @@ impl PullRequestReview {
     }
 }
 
+#[cfg(test)]
+#[path = "pull_request_review_commit_prop.rs"]
+mod commit_prop;
 #[cfg(test)]
 #[path = "pull_request_review_prop.rs"]
 mod prop;

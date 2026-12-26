@@ -815,11 +815,18 @@ source-control/agent-code-review.feature: The reviews page starts a queued revie
 source-control/agent-code-review.feature: The settings offer each source control host
 source-control/agent-code-review.feature: The user starts a review from the reviews page
 source-control/commit-and-generated-messages.feature: Commit finishes a merge resolved entirely in favour of the current branch
+source-control/pull-request-actions.feature: Merging a pull request that was pushed to since the user read it is refused [Azure DevOps]
+source-control/pull-request-actions.feature: Merging a pull request that was pushed to since the user read it is refused [Forgejo]
+source-control/pull-request-actions.feature: Merging a pull request that was pushed to since the user read it is refused [GitHub]
 source-control/pull-request-review.feature: A finger resting on a link on the phone is not offered a Ctrl-click
 source-control/pull-request-review.feature: A finger resting on a pull request link on the phone brings up no hover card
 source-control/pull-request-review.feature: A link in a pull request's text shows where it goes before it opens
+source-control/pull-request-review.feature: A review is of the commit the user read
+source-control/pull-request-review.feature: A review the host refuses keeps what the user wrote
 source-control/pull-request-review.feature: A very long link address keeps the confirm buttons on screen
 source-control/pull-request-review.feature: A very long link host keeps the confirm buttons on screen
+source-control/pull-request-review.feature: Files a failed batch did mark viewed on GitHub show as viewed
+source-control/pull-request-review.feature: Files marked viewed from an older diff are marked on GitHub only where nothing changed
 source-control/pull-request-review.feature: On the phone a held link a browser would refuse offers no Open link ["https:// example.com/", disabled]
 source-control/pull-request-review.feature: On the phone a held link a browser would refuse offers no Open link ["https://exa mple.com/", disabled]
 source-control/pull-request-review.feature: On the phone a held link a browser would refuse offers no Open link ["https://example.com/", enabled]
@@ -838,6 +845,7 @@ source-control/pull-request-review.feature: On the phone a tapped link names the
 source-control/pull-request-review.feature: On the phone a tapped link names the host it goes to ["https://example.com/docs", "example.com"]
 source-control/pull-request-review.feature: On the phone a tapped link names the host it goes to ["https://example.com@evil.test/", "evil.test"]
 source-control/pull-request-review.feature: On the phone a tapped link names the host it goes to ["https://аpple.com/", "xn--pple-43d.com"]
+source-control/pull-request-review.feature: Requesting changes is not offered where the host does not take it
 source-control/pull-request-review.feature: The review page
 source-control/pull-request-threads.feature: A pull request from another repository on a host a project reads
 source-control/pull-request-threads.feature: A pull request on a host no project can read

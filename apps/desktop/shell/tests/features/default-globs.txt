@@ -776,6 +776,7 @@ source-control/commit-and-generated-messages.feature:Leaving every file out*
 source-control/commit-and-generated-messages.feature:Cancelling the commit*
 source-control/commit-and-generated-messages.feature:Committing on the default branch carries*
 source-control/commit-and-generated-messages.feature:Commit finishes a merge resolved*
+source-control/commit-and-generated-messages.feature:A file left out stays out*
 source-control/errors.feature:A failed git action stays*
 source-control/errors.feature:A failure a *
 source-control/status-and-changes.feature

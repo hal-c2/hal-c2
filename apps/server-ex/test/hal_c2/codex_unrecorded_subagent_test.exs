@@ -489,8 +489,9 @@ defmodule HalC2.CodexUnrecordedSubagentTest do
   end
 
   # The subagent an earlier run left running is ended by the run's end however long
-  # ago that run settled: its item and node, in cold storage by then, end with it.
-  test "a run the store failed ends an earlier run's subagent whose item went cold",
+  # ago that run settled: its item, which stays in memory while it runs, and its node,
+  # in cold storage by then, end with it.
+  test "a run the store failed ends an earlier run's subagent whose node went cold",
        %{work: work} do
     Application.put_env(:hal_c2, :stream_hot_items, 1)
     on_exit(fn -> Application.delete_env(:hal_c2, :stream_hot_items) end)
@@ -516,7 +517,9 @@ defmodule HalC2.CodexUnrecordedSubagentTest do
     end
 
     :ok = GenServer.call(pid, :settle)
-    refute item(@tid, "subagent"), "the earlier run's subagent item is still in memory"
+    assert %{"id" => ^item_id, "status" => "running"} = item(@tid, "subagent")
+    state = @tid |> HalC2.Streams.ensure() |> HalC2.Streams.Server.state()
+    refute StreamState.get(state, "node")[node_id], "the subagent's node is still in memory"
 
     Application.put_env(:hal_c2, :store_hook, {__MODULE__, :refuse_every, []})
     message = %{"type" => "agentMessage", "id" => "msg-2", "text" => ""}

@@ -3079,6 +3079,8 @@ source-control/checkpoint-diffs.feature: The diff opens on all changes when the 
 source-control/commit-and-generated-messages.feature: A blank message is written by the writer model
 source-control/commit-and-generated-messages.feature: A commit offers to push it
 source-control/commit-and-generated-messages.feature: A failed action is reported
+source-control/commit-and-generated-messages.feature: A file left out stays out when its folder is listed as one row
+source-control/commit-and-generated-messages.feature: A file left out stays out while the list of changes moves
 source-control/commit-and-generated-messages.feature: A git action on another machine of the cluster runs there
 source-control/commit-and-generated-messages.feature: Cancelling the commit leaves everything as it was
 source-control/commit-and-generated-messages.feature: Commit finishes a merge resolved entirely in favour of the current branch
@@ -3150,6 +3152,9 @@ source-control/issue-tracker.feature: The queue can be ordered by activity or by
 source-control/issue-tracker.feature: The queue lists the highest priority first
 source-control/issue-tracker.feature: The queue shows every triage run and how it stands
 source-control/issue-tracker.feature: The summarising agent summarises an issue and names its duplicates
+source-control/pull-request-actions.feature: Merging a pull request that was pushed to since the user read it is refused [Azure DevOps]
+source-control/pull-request-actions.feature: Merging a pull request that was pushed to since the user read it is refused [Forgejo]
+source-control/pull-request-actions.feature: Merging a pull request that was pushed to since the user read it is refused [GitHub]
 source-control/pull-request-actions.feature: Merging from the review
 source-control/pull-request-list.feature: A list the MC cannot read can be retried
 source-control/pull-request-list.feature: A pull request list beside the thread
@@ -3168,9 +3173,14 @@ source-control/pull-request-list.feature: The page's filters narrow the list [me
 source-control/pull-request-list.feature: The pull requests page names a GitLab merge request as GitLab writes it
 source-control/pull-request-list.feature: The pull requests page with its filters
 source-control/pull-request-review.feature: A GitLab merge request's number is copied as GitLab writes it
+source-control/pull-request-review.feature: A review is of the commit the user read
+source-control/pull-request-review.feature: A review the host refuses keeps what the user wrote
 source-control/pull-request-review.feature: A viewed mark the host refuses is taken back
 source-control/pull-request-review.feature: Commenting and reviewing from the review page
 source-control/pull-request-review.feature: Copying the number of the reviewed pull request
+source-control/pull-request-review.feature: Files a failed batch did mark viewed on GitHub show as viewed
+source-control/pull-request-review.feature: Files marked viewed from an older diff are marked on GitHub only where nothing changed
+source-control/pull-request-review.feature: Requesting changes is not offered where the host does not take it
 source-control/pull-request-review.feature: Resolving and reopening a thread from the review page
 source-control/pull-request-review.feature: The pull request number cannot be copied
 source-control/pull-request-review.feature: The review page

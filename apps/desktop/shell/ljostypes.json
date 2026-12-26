@@ -7154,6 +7154,18 @@
               "notify": "problemChanged"
             },
             {
+              "name": "verdict",
+              "type": "string",
+              "kind": "value",
+              "list": false,
+              "readonly": true,
+              "final": true,
+              "required": false,
+              "constant": false,
+              "group": false,
+              "notify": "verdictChanged"
+            },
+            {
               "name": "threads",
               "type": "var",
               "kind": "value",
@@ -7166,7 +7178,21 @@
               "notify": "threadsChanged"
             }
           ],
-          "signals": [],
+          "signals": [
+            {
+              "name": "posted",
+              "parameters": [
+                {
+                  "name": "key",
+                  "type": "string"
+                },
+                {
+                  "name": "body",
+                  "type": "string"
+                }
+              ]
+            }
+          ],
           "methods": [
             {
               "name": "reload",
