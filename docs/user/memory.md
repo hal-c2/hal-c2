@@ -31,8 +31,8 @@ HAL-C2 to watch finished turns and suggest memories automatically:
    `## Facts`), redacts secrets, and skips turns that have no candidates,
    came from a thread that took in outside content, or, with its `project`
    scope, came from a thread in no project. It also skips a turn when the
-   thread has started another conversation since, or was deleted or moved to
-   another machine.
+   thread has started a new conversation since that was not handed the earlier
+   one, or was deleted or moved to another machine.
 3. **Approve memories** (`proposal`) pauses and shows you the extracted
    summary before anything is stored. What you see is what gets saved: when
    the summary is too long to show, the facts left out are not saved either.

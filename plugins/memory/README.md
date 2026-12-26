@@ -124,7 +124,8 @@ reads. Nothing of a turn is kept.
 - Rewinding a thread takes outside content out of its own conversation, not out of
   the threads it had reached. So a merged fork and a thread that delegated are
   judged by the turns they dropped too, which the MC keeps
-  (`Host.history/3`, `dropped: true`). A fork keeps the turns it copied.
+  (`Host.history/3`, `dropped: true`, which names their calls without what those
+  were asked or answered). A fork keeps the turns it copied.
 - A tool is judged by its name only. A shell command that downloads a page
   (`curl` in `Bash`) is not seen as outside content, and neither is what a
   file in the repository says.

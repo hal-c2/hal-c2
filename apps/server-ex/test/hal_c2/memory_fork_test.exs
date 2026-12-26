@@ -269,6 +269,27 @@ defmodule HalC2.MemoryForkTest do
     assert saved?("back")
   end
 
+  test "a flow still reads a finished run once a new conversation is handed it, judged as that is" do
+    thread("clean")
+    started("clean", "r1")
+    ended("clean", 1)
+    first("clean", "r2")
+    assert {:ok, %{"provider" => "codex", "model" => "gpt-5.4"}} = read_by_flow("clean", "r1")
+
+    thread("outside")
+    started("outside", "r1")
+    called("outside", "WebFetch")
+    ended("outside", 1, [call("WebFetch")])
+    first("outside", "r2")
+    assert {:skip, reason} = read_by_flow("outside", "r1")
+    assert reason =~ "it called WebFetch"
+
+    # One handed nothing is another conversation.
+    started("clean", "r3")
+    assert {:skip, reason} = read_by_flow("clean", "r1")
+    assert reason =~ "has not followed this run's conversation"
+  end
+
   test "after a restart a thread handed its own transcript is judged by the turns it ran" do
     for {name, items} <- [{"outside", [call("WebFetch")]}, {"quiet", []}] do
       thread(name)
@@ -858,6 +879,10 @@ defmodule HalC2.MemoryForkTest do
     assert {:ok, %{"pending" => _, "message" => message}} = write(thread)
     message
   end
+
+  # Whether `memory.extract` may read the run (`Memory.inspect_thread/2`).
+  defp read_by_flow(thread, run),
+    do: GenServer.call(Memory, {:inspect_thread, thread, run, :ok})
 
   defp write(thread) do
     entity = "e#{System.unique_integer([:positive])}"

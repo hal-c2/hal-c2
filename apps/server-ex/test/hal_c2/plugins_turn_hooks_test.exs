@@ -1207,7 +1207,14 @@ defmodule HalC2.PluginsTurnHooksTest do
 
     assert ran.(thread_id, []) == [first["id"], third["id"]]
     assert ran.(thread_id, dropped: true) == [second["id"]]
-    assert {:ok, [%{"items" => [_ | _]}]} = Host.history("reader", thread_id, dropped: true)
+
+    # Which calls they made, without what the rewind took out of the conversation.
+    assert {:ok, [%{"items" => [_ | _] = items}]} =
+             Host.history("reader", thread_id, dropped: true)
+
+    for item <- items,
+        do: assert(Enum.sort(Map.keys(item)) == ~w(itemId itemType ordinal status tool))
+
     assert ran.(thread_id, dropped: true, before: second["id"]) == []
 
     # The fork taken before has it still; one taken since never did, nor has its own fork.

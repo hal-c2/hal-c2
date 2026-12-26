@@ -1655,6 +1655,8 @@ defmodule HalC2.Plugins.Host do
   end
 
   @ended ~w(completed interrupted failed cancelled)
+  # What a plugin reads of an item in a turn a rewind dropped: which call it was.
+  @named ~w(itemId itemType tool status ordinal)
 
   @doc """
   The turns `thread_id` ran, oldest first, the newest `limit` (50 when left out) of
@@ -1692,12 +1694,18 @@ defmodule HalC2.Plugins.Host do
   `dropped: true` reads, instead of those turns, the ones a rewind dropped from this
   thread's conversation (`"status"` `"rolled_back"`), which the MC keeps: what they
   brought in may have reached another thread before, by a fork merged back or by
-  delegating. A fork has its source's dropped turns too, but leaves out those dropped
-  before it was taken, which its own conversation never had.
+  delegating. Their items say which calls they were (`"itemId"`, `"itemType"`, `"tool"`,
+  `"status"`, `"ordinal"`) and nothing of what those were asked or answered, which the
+  user took out of the conversation. A fork has its source's dropped turns too, but
+  leaves out those dropped before it was taken, which its own conversation never had.
   """
   def history(id, thread_id, opts \\ []) do
     limit = Keyword.get(opts, :limit, 50)
-    ran? = if opts[:dropped], do: &dropped?/1, else: &(&1["status"] in @ended)
+
+    {ran?, heard} =
+      if opts[:dropped],
+        do: {&dropped?/1, &Map.take(&1, @named)},
+        else: {&(&1["status"] in @ended), & &1}
 
     cut =
       if Keyword.has_key?(opts, :after),
@@ -1710,7 +1718,7 @@ defmodule HalC2.Plugins.Host do
           nil -> {:error, {:gone, "There is no thread #{thread_id}."}}
           %{"deletedAt" => at} when at != nil -> {:error, {:gone, "#{thread_id} was deleted."}}
           %{"movedTo" => %{}} -> {:error, {:away, "#{thread_id} is on another machine."}}
-          _thread -> {:ok, turns(stream, limit, cut, ran?)}
+          _thread -> {:ok, turns(stream, limit, cut, ran?, heard)}
         end
       end)
     end
@@ -1902,7 +1910,7 @@ defmodule HalC2.Plugins.Host do
   # `HalC2.Orchestration.Fork` marks the copied run of a turn its source had dropped.
   defp dropped?(run), do: run["status"] == "rolled_back" and run["droppedBeforeFork"] != true
 
-  defp turns(stream, limit, cut, ran?) do
+  defp turns(stream, limit, cut, ran?, heard) do
     alias HalC2.StreamState
 
     attempts = StreamState.get(stream, "run-attempt")
@@ -1952,7 +1960,7 @@ defmodule HalC2.Plugins.Host do
         "items" =>
           (items[run["id"]] || [])
           |> Enum.sort_by(& &1["ordinal"])
-          |> Enum.map(&HalC2.Orchestration.TurnWriter.observed_item/1),
+          |> Enum.map(&heard.(HalC2.Orchestration.TurnWriter.observed_item(&1))),
         # A thread it delegated to (`"app_owned"`) makes its calls in turns of its own.
         "subagents" =>
           Enum.any?(

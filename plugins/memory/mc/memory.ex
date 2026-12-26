@@ -129,6 +129,7 @@ defmodule HalC2Plugins.Memory do
   # follows now, untainted, for flow extraction, waiting first for the synchronous turn
   # feed to catch up (`Host.await_feed/1`). A run of an earlier conversation, or one the
   # plugin did not hear start, is skipped: the thread's record is another conversation's.
+  # One handed the earlier conversation goes on with it, and with what that took in.
   # Answers that run's provider and model, and the mark of memory now (`flow_save/6`).
   def inspect_thread(thread_id, run_id)
       when is_binary(thread_id) and thread_id != "" and is_binary(run_id) and run_id != "" do
