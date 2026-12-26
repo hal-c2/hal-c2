@@ -3765,7 +3765,7 @@ defmodule HalC2.Codex.ThreadRuntime do
   # A usage report naming its turn lands on that turn, running or not: it can come
   # after `turn/completed`, between a goal's turns, or before the next run starts. One of
   # another thread than the conversation's (subagents and memory threads routed above
-  # aside) is neither its turn's nor the meter's (`record_usage/3`).
+  # aside) is neither its turn's nor the meter's (`record_usage/4`).
   defp notification(
          "thread/tokenUsage/updated",
          %{"turnId" => native, "tokenUsage" => %{"last" => %{"totalTokens" => used}}} = params,
