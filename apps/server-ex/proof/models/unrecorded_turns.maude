@@ -592,6 +592,11 @@ mod UNRECORDED-TURNS is
   ceq stale({ rpt(R, running) pt(R, gone) C }) = true if not ending(C, R) .
   eq stale({ C }) = false [owise] .
 
+  --- Any of the above.
+  op wrong : Sys -> Bool .
+  eq wrong(T:Sys) = twice(T:Sys) or late(T:Sys) or overwritten(T:Sys) or lost(T:Sys)
+    or misfiled(T:Sys) or twoTurns(T:Sys) or orphan(T:Sys) or stale(T:Sys) .
+
   --- What will record a provider turn's end: its run's, the turn's end itself, a try
   --- at it, boot recovery.
   op ending : Conf Rid -> Bool .

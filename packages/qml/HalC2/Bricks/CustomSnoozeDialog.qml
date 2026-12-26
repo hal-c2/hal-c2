@@ -10,6 +10,8 @@ import HalC2.Shell
 Dialog {
     id: dialog
 
+    // Under a finger its controls are a finger high.
+    property bool touch: false
     readonly property var request: Shell.state.customSnooze ?? null
     property string mode: "date"
 
@@ -80,6 +82,7 @@ Dialog {
                 spacing: Theme.space.sm
 
                 ShellButton {
+                    Layout.minimumHeight: dialog.touch ? 44 : 0
                     objectName: "customSnoozeDateMode"
                     Layout.fillWidth: true
                     text: qsTr("Date and time")
@@ -87,6 +90,7 @@ Dialog {
                     onClicked: dialog.mode = "date"
                 }
                 ShellButton {
+                    Layout.minimumHeight: dialog.touch ? 44 : 0
                     objectName: "customSnoozeDurationMode"
                     Layout.fillWidth: true
                     text: qsTr("Duration")
@@ -101,6 +105,7 @@ Dialog {
                 spacing: 8
 
                 ShellTextField {
+                    Layout.minimumHeight: dialog.touch ? 44 : 0
                     id: dateField
 
                     objectName: "customSnoozeDate"
@@ -110,6 +115,7 @@ Dialog {
                     onAccepted: dialog.submit()
                 }
                 ShellTextField {
+                    Layout.minimumHeight: dialog.touch ? 44 : 0
                     id: timeField
 
                     objectName: "customSnoozeTime"
@@ -126,6 +132,7 @@ Dialog {
                 spacing: 8
 
                 ShellTextField {
+                    Layout.minimumHeight: dialog.touch ? 44 : 0
                     id: amountField
 
                     objectName: "customSnoozeAmount"
@@ -135,6 +142,7 @@ Dialog {
                     onAccepted: dialog.submit()
                 }
                 ShellComboBox {
+                    Layout.minimumHeight: dialog.touch ? 44 : 0
                     id: unitBox
 
                     objectName: "customSnoozeUnit"
@@ -164,10 +172,12 @@ Dialog {
                     Layout.fillWidth: true
                 }
                 ShellButton {
+                    Layout.minimumHeight: dialog.touch ? 44 : 0
                     text: qsTr("Cancel")
                     onClicked: dialog.reject()
                 }
                 ShellButton {
+                    Layout.minimumHeight: dialog.touch ? 44 : 0
                     objectName: "customSnoozeAccept"
                     text: qsTr("Snooze")
                     primary: true

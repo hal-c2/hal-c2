@@ -595,7 +595,7 @@ Feature: Committing with written or generated messages
     Then the message they wrote is still available
 
   # Upstream #36716: first commit dialog shows net file changes.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: The first commit shows net changes
     Given the user staged a new one-line file and replaced that line without staging again
     When the user prepares the first commit with all changes
@@ -609,7 +609,7 @@ Feature: Committing with written or generated messages
     Then the commit is refused before staging the file
 
   # Upstream #36938: conventional commit subjects start lowercase.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Generated Conventional Commit descriptions start lowercase
     Given the user chose Conventional Commits for generated messages
     When the writer proposes "fix(api): Retry failed calls"

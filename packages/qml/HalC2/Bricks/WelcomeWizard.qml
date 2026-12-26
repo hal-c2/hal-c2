@@ -796,6 +796,14 @@ Item {
                 driverKind: "codex"
                 size: Theme.icon.sm
             }
+            // Pi's column is there only for a user of Pi.
+            ProviderIcon {
+                objectName: "onboardingProjectPi"
+                visible: metaRoot.icons && !!wizard.importState.pi
+                opacity: metaRoot.item.pi ? 1 : 0
+                driverKind: "pi"
+                size: Theme.icon.sm
+            }
             Label {
                 Layout.preferredWidth: metaRoot.columnWidth
                 horizontalAlignment: Text.AlignRight
@@ -945,7 +953,9 @@ Item {
                         }
                         Detail {
                             Layout.topMargin: Theme.space.sm
-                            text: qsTr("Import projects and conversations from Claude Code and Codex on your selected computers.")
+                            text: wizard.importState.pi
+                                ? qsTr("Import projects and conversations from Claude Code, Codex and Pi on your selected computers.")
+                                : qsTr("Import projects and conversations from Claude Code and Codex on your selected computers.")
                         }
 
                         RowLayout {

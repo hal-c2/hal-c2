@@ -4,8 +4,10 @@ defmodule HalC2.AgentSessions do
   setup wizard (`agentSessions.scan` and `agentSessions.import`).
 
   Claude Code and Codex keep one JSONL transcript per session
-  (`~/.claude/projects/*/*.jsonl`, `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`) in
-  each account's home, and each records the directory it ran in. A scan groups the
+  (`~/.claude/projects/*/*.jsonl`, `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, an
+  old one of Codex's compressed as `.jsonl.zst`) in each account's home, as Pi does in
+  its sessions folder once Pi is enabled, and each records the directory it ran in. A
+  scan groups the
   newest transcripts by that directory into project candidates, a linked worktree's
   under its repository's main checkout. An import turns a project's transcripts from
   the last 30 days into settled threads holding their visible user and assistant
@@ -16,7 +18,10 @@ defmodule HalC2.AgentSessions do
   directory, line length (huge tool results such as screenshots are skipped unread),
   and messages per thread. An import reads one transcript at a time across clients,
   within an overall byte budget; a transcript past its own size, record, nesting or
-  history budget, or one that changes while it is read, is skipped whole.
+  history budget, or one that changes while it is read, is skipped whole. Of a Claude
+  session only the messages its thread keeps count against the history budget, so a
+  long one is imported. A thread that leaves messages out starts with a notice of how
+  many.
   """
 
   require Logger
@@ -38,6 +43,9 @@ defmodule HalC2.AgentSessions do
   @max_imports 100
   # Screenshot-heavy transcripts reach GiBs; lines past @max_line are skipped unread.
   @max_import_bytes 4 * 1024 * 1024 * 1024
+  # What a compressed transcript may unpack to: less than an import's whole budget, so
+  # one made to unpack without end cannot take it from every other session.
+  @max_unpacked_bytes 1024 * 1024 * 1024
   @max_messages 200
   # One import's reads, all transcripts together.
   @max_import_total_bytes 4 * 1024 * 1024 * 1024
@@ -45,12 +53,19 @@ defmodule HalC2.AgentSessions do
   @max_records 100_000
   @max_depth 128
   @max_history_bytes 32 * 1024 * 1024
-  @default_models %{"codex" => "gpt-6-astra", "claudeAgent" => "claude-fable-5-1"}
+  # Pi's `default` is the model Pi itself is set to.
+  @default_models %{
+    "codex" => "gpt-6-astra",
+    "claudeAgent" => "claude-fable-5-1",
+    "pi" => "default"
+  }
   @claude_session ~r/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+  # A Pi session's id, which names its thread; Pi's own are UUIDs.
+  @pi_session ~r/\A[A-Za-z0-9._-]{1,128}\z/
   # A Codex rollout's file name ends in its thread's id (and a fork's, after `_`).
-  @codex_rollout ~r/-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_[0-9a-f-]{36})?\.jsonl$/i
+  @codex_rollout ~r/-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_[0-9a-f-]{36})?\.jsonl(?:\.zst)?$/i
   # The rollout's own id: its thread's, or for one a rewind wrote, the id after `_`.
-  @codex_rollout_id ~r/[-_]([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i
+  @codex_rollout_id ~r/[-_]([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(?:\.zst)?$/i
   # Setup Codex writes as user text ahead of the request: left out of a title only.
   @codex_preamble ~r/^(?:\s*(?:<(recommended_plugins|environment_context|user_instructions|INSTRUCTIONS|in-app-browser-context|external_codex_apps_open_page)(?:\s[^>]*)?>[\s\S]*?<\/\1>|# AGENTS\.md instructions\b[^\n]*|## My request for Codex:))+/
   # The project roots of Codex's chats, newest chat first, in Codex's state database.
@@ -126,7 +141,7 @@ defmodule HalC2.AgentSessions do
     end
   end
 
-  # Transcripts of every account of both agents, newest first, capped per home, each
+  # Transcripts of every account of every agent, newest first, capped per home, each
   # with the account (`instance`) and `home` it is from. Each home's header reads share
   # one byte budget (`budget`, an atomics counter).
   defp transcripts do
@@ -147,21 +162,27 @@ defmodule HalC2.AgentSessions do
     end
   end
 
-  # `{driver, instance, home}` of every enabled account of both agents, the default one
-  # first: accounts that share a home are that home's first enabled account. A disabled
-  # account's home is never read.
+  # `{driver, instance, home}` of every enabled account of every agent, the default one
+  # first: accounts that share a home, by whatever links, are that home's first enabled
+  # account. A disabled account's home is never read. Pi's home is the folder it keeps
+  # its sessions in.
   defp homes do
-    for driver <- ["claudeAgent", "codex"],
+    for driver <- ["claudeAgent", "codex", "pi"],
         {instance, home} <-
           [driver | HalC2.Settings.instances_of(driver)]
-          |> Enum.filter(&HalC2.Settings.instance_enabled?(&1, driver))
+          |> Enum.filter(&account_enabled?(driver, &1))
           |> Enum.map(&{&1, Path.expand(agent_home(driver, &1))})
-          |> Enum.uniq_by(&elem(&1, 1)),
+          |> Enum.uniq_by(fn {_instance, home} -> real_path(home) end),
         do: {driver, instance, home}
   end
 
+  # Pi is off until the user turns it on.
+  defp account_enabled?("pi", instance), do: HalC2.Acp.enabled?(instance)
+  defp account_enabled?(driver, instance), do: HalC2.Settings.instance_enabled?(instance, driver)
+
   defp agent_home("claudeAgent", instance), do: HalC2.PortableSessions.claude_home(instance)
   defp agent_home("codex", instance), do: HalC2.PortableSessions.codex_home(instance)
+  defp agent_home("pi", instance), do: HalC2.PortableSessions.pi_sessions(instance)
 
   # Whose agent history this is; a test points it at a fixture home.
   defp user_home, do: Application.get_env(:hal_c2, :agent_sessions_home) || System.user_home!()
@@ -178,8 +199,21 @@ defmodule HalC2.AgentSessions do
   defp session_files("claudeAgent", home),
     do: Path.wildcard(Path.join([home, "projects", "*", "*.jsonl"]))
 
-  defp session_files("codex", home),
-    do: Path.wildcard(Path.join([home, "sessions", "*", "*", "*", "rollout-*.jsonl"]))
+  # Codex compresses an old rollout beside it and then removes it: while both are there,
+  # the plain one is the session.
+  defp session_files("codex", home) do
+    rollouts = Path.join([home, "sessions", "*", "*", "*", "rollout-*.jsonl"])
+    plain = Path.wildcard(rollouts)
+    held = MapSet.new(plain)
+    packed = Path.wildcard(rollouts <> ".zst")
+    plain ++ Enum.reject(packed, &(String.trim_trailing(&1, ".zst") in held))
+  end
+
+  # Pi keeps a folder per project, or, told where to keep them, all in that one.
+  defp session_files("pi", home),
+    do: Path.wildcard(Path.join(home, "*.jsonl")) ++ Path.wildcard(Path.join(home, "*/*.jsonl"))
+
+  defp compressed?(path), do: String.ends_with?(path, ".zst")
 
   defp stat(source, path) do
     case File.stat(path, time: :posix) do
@@ -300,14 +334,15 @@ defmodule HalC2.AgentSessions do
       budget: transcript[:budget]
     }
 
-    initial = %{cwd: nil, session_id: nil, child: false, history_base: nil}
+    initial = %{cwd: nil, session_id: nil, child: false, history_base: nil, parent: nil}
 
     case each_record(path, initial, read, fn record, acc ->
            acc = %{
              acc
              | session_id: acc.session_id || session_id(record),
                history_base: if(acc.session_id, do: acc.history_base, else: rollout_base(record)),
-               child: acc.child or child?(record)
+               child: acc.child or child?(record),
+               parent: acc.parent || pi_parent(record)
            }
 
            if cwd = cwd(record), do: {:halt, %{acc | cwd: cwd}}, else: {:cont, acc}
@@ -339,8 +374,18 @@ defmodule HalC2.AgentSessions do
   defp session_id(%{"type" => "session_meta", "payload" => %{} = p}),
     do: trimmed(p["id"]) || trimmed(p["session_id"])
 
+  defp session_id(%{"type" => "session", "id" => id}), do: pi_session_id(id)
   defp session_id(%{"sessionId" => id}), do: trimmed(id)
   defp session_id(_), do: nil
+
+  defp pi_session_id(id), do: if(is_binary(id) and Regex.match?(@pi_session, id), do: id)
+
+  # The file of the session a Pi session was forked from.
+  defp pi_parent(%{"type" => "session", "parentSession" => path})
+       when is_binary(path) and path != "",
+       do: path
+
+  defp pi_parent(_record), do: nil
 
   defp cwd(%{"cwd" => cwd}) when is_binary(cwd) and cwd != "", do: absolute(cwd)
   defp cwd(%{"payload" => %{"cwd" => cwd}}) when is_binary(cwd) and cwd != "", do: absolute(cwd)
@@ -809,7 +854,7 @@ defmodule HalC2.AgentSessions do
     # Other threads' sessions only matter to a session without its import row.
     owned =
       if Enum.any?(recent, &(not import_row?(&1, project_id))),
-        do: MapSet.union(moved_sessions(), owned_sessions(project_id)),
+        do: MapSet.union(moved_sessions(), owned_sessions(project_id)) |> with_rewound(recent),
         else: MapSet.new()
 
     by_state = Enum.group_by(recent, &session_state(&1, project_id, owned))
@@ -910,10 +955,9 @@ defmodule HalC2.AgentSessions do
        do: %{run | skipped: run.skipped + 1}
 
   defp import_unseen(transcript, run, project_id, root) do
-    run = %{run | left: run.left - transcript.size}
     links = %{rollouts: run.rollouts, left: run.left}
-    {parsed, inherited} = read_transcript(transcript, root, links)
-    run = %{run | left: run.left - inherited}
+    {parsed, read} = read_transcript(transcript, root, links)
+    run = %{run | left: run.left - read}
 
     case parsed do
       # Never used: no prompt or reply at all, so neither imported nor failed.
@@ -1079,7 +1123,9 @@ defmodule HalC2.AgentSessions do
         :continued
 
       _ ->
-        if MapSet.member?(owned, "#{source}:#{id}"), do: :owned, else: :new
+        if MapSet.member?(owned, session_key(source, transcript[:path], id)),
+          do: :owned,
+          else: :new
     end
   end
 
@@ -1121,16 +1167,38 @@ defmodule HalC2.AgentSessions do
   defp import_row?(_transcript, _project_id), do: false
 
   # The sessions that other threads of the project run, archived and deleted ones
-  # included, as "source:id". Only those threads' streams are read, once per import.
+  # included, by `session_key/3`. Only those threads' streams are read, once per import.
+  # An imported Pi thread that ran since may run another file than the one imported: a
+  # rewind made it one.
   defp owned_sessions(project_id) do
-    for {{_mc, id}, {"thread", %{"projectId" => ^project_id}}} <-
+    for {{_mc, id}, {"thread", %{"projectId" => ^project_id} = row}} <-
           HalC2.Shell.query(mc: :local, kind: "thread", where: %{"projectId" => project_id}),
-        not String.starts_with?(id, "import:"),
+        imported <- [String.starts_with?(id, "import:")],
+        not imported or row["latestRunId"] != nil,
         pt <- HalC2.Streams.read(id, &StreamState.list(&1, "provider-thread")),
         %{"driver" => driver, "nativeId" => native} <- [pt["nativeThreadRef"]],
-        is_binary(native),
+        is_binary(native) and (not imported or driver == "pi"),
         into: MapSet.new(),
-        do: "#{driver}:#{native}"
+        do: session_key(driver, native, native)
+  end
+
+  # What a thread names the session it runs by: Pi's by its file, any other by its id.
+  defp session_key("pi", path, _id), do: "pi:#{real_path(path)}"
+  defp session_key(source, _path, id), do: "#{source}:#{id}"
+
+  # `owned` with the Pi sessions among `transcripts` that those were forked from: a
+  # thread rewound here goes on in a fork, and the file it left is still its own.
+  defp with_rewound(owned, transcripts) do
+    forks =
+      for %{source: "pi", parent: parent, path: path} when parent != nil <- transcripts,
+          do: {session_key("pi", path, nil), session_key("pi", parent, nil)}
+
+    with_parents(owned, forks)
+  end
+
+  defp with_parents(owned, forks) do
+    parents = for {fork, parent} <- forks, fork in owned, into: owned, do: parent
+    if parents == owned, do: owned, else: with_parents(parents, forks)
   end
 
   # The names the user saved for Codex conversations in every Codex account,
@@ -1174,7 +1242,7 @@ defmodule HalC2.AgentSessions do
           HalC2.Shell.query(mc: :local, kind: "thread", present: "movedTo"),
         session <- sessions,
         into: MapSet.new(),
-        do: session
+        do: with("pi:" <> path <- session, do: session_key("pi", path, nil))
   end
 
   # Creates the thread (`:created`), certified for the transcript it was read from,
@@ -1215,7 +1283,7 @@ defmodule HalC2.AgentSessions do
     provider_thread =
       Entities.provider_thread(provider_thread_id, thread_id, nil, nil, created, driver, instance)
       |> Map.merge(%{
-        "nativeThreadRef" => Entities.provider_ref(thread.session_id, driver),
+        "nativeThreadRef" => Entities.provider_ref(thread.native_id, driver),
         "status" => "idle",
         "firstRunOrdinal" => nil,
         "lastRunOrdinal" => nil,
@@ -1227,6 +1295,7 @@ defmodule HalC2.AgentSessions do
     # the session was active rather than when it was imported.
     changes =
       [{"thread", thread_id, Patch.diff(nil, app_thread), ms(created)}] ++
+        omitted_notice(thread_id, thread.omitted, created) ++
         (thread.messages
          |> Enum.with_index()
          |> Enum.flat_map(fn {message, index} ->
@@ -1254,6 +1323,25 @@ defmodule HalC2.AgentSessions do
     end)
   catch
     _, _ -> :error
+  end
+
+  # What an import left out, said ahead of its first message (whose ordinal is 1).
+  defp omitted_notice(_thread_id, 0, _at), do: []
+
+  defp omitted_notice(thread_id, omitted, at) do
+    id = import_item_id("#{thread_id}:omitted")
+    ids = %{thread: thread_id, run: nil, root_node: nil, provider_thread: nil}
+
+    were =
+      if omitted == 1, do: "1 older message was", else: "#{omitted} older messages were"
+
+    message =
+      were <> " left out of this import, which keeps the first prompt and the latest messages."
+
+    item =
+      Entities.turn_item(ids, id, "system_notice", 0, "completed", at, %{"message" => message})
+
+    [{"turn-item", id, Patch.diff(nil, item), ms(at)}]
   end
 
   defp certify(_state, %{"latestRunId" => run}, _thread, _provider_thread) when run != nil,
@@ -1427,29 +1515,42 @@ defmodule HalC2.AgentSessions do
   def parse(transcript, root),
     do: transcript |> read_transcript(real_path(root), nil) |> elem(0)
 
-  # `{parse/2's result, bytes read from the rollouts it builds on}`. With `links`
-  # (`rollouts` by `{home, id}`, and the bytes the import has `left`), a rollout a
-  # Codex rewind wrote is read after the history it inherits.
+  # `{parse/2's result, bytes read}`: the transcript's own size, or for a compressed one
+  # what it unpacked to, and those of the rollouts it builds on. With `links` (`rollouts`
+  # by `{home, id}`, and the bytes the import has `left`), a rollout a Codex rewind wrote
+  # is read after the history it inherits.
   defp read_transcript(%{source: source, path: path, mtime: mtime} = transcript, root, links) do
-    with {:ok, acc} <- fold_transcript(source, transcript, parse_initial(source, path), :infinity),
+    unpacked = :counters.new(1, [])
+    left = if links, do: links.left, else: :infinity
+
+    max =
+      if compressed?(path),
+        do: min(max_unpacked_bytes(), left),
+        else: :infinity
+
+    limits = %{max_unpacked: max, unpacked: unpacked}
+    parsed = fold_transcript(source, transcript, parse_initial(source, path), limits)
+    own = if compressed?(path), do: :counters.get(unpacked, 1), else: transcript[:size] || 0
+
+    with {:ok, acc} <- parsed,
          true <- unchanged?(transcript),
          true <- ran_in?(transcript, acc.cwd, root) do
-      {acc, inherited} = inherit(acc, transcript, root, links)
-      {thread(source, mtime, transcript, acc), inherited}
+      links = links && %{links | left: left - own}
+      {acc, inherited} = acc |> active_branch(iso(mtime)) |> inherit(transcript, root, links)
+      {thread(source, mtime, transcript, acc), own + inherited}
     else
-      _ -> {nil, 0}
+      _ -> {nil, own}
     end
   end
 
-  # The first `max_bytes` of a transcript's records folded into `acc`.
-  defp fold_transcript(source, %{path: path, mtime: mtime}, acc, max_bytes) do
+  # A transcript's records folded into `acc`, within `limits` of `each_record/4`'s.
+  defp fold_transcript(source, %{path: path, mtime: mtime}, acc, limits) do
     read = %{
-      max_bytes: max_bytes,
       max_records: config(:agent_sessions_max_records, @max_records),
       on_open: fn -> :telemetry.execute([:hal_c2, :agent_sessions, :read], %{}, %{path: path}) end
     }
 
-    each_record(path, acc, read, &parse_record(source, &1, &2, iso(mtime)))
+    each_record(path, acc, Map.merge(read, limits), &parse_record(source, &1, &2, iso(mtime)))
   end
 
   # The rollouts of every Codex account by `{home, rollout id}`.
@@ -1507,16 +1608,21 @@ defmodule HalC2.AgentSessions do
       rollout == nil or MapSet.member?(chain.visited, id) ->
         {:broken, read}
 
-      offset > rollout.size or offset > max_import_bytes() or offset > chain.left - read ->
+      # The offset counts a compressed rollout's bytes as they were before.
+      offset > if(compressed?(rollout.path), do: max_unpacked_bytes(), else: rollout.size) or
+        offset > max_import_bytes() or offset > chain.left - read ->
         {:broken, read}
 
       true ->
         initial = %{parse_initial("codex", rollout.path) | history: history}
         read = read + offset
         chain = %{chain | visited: MapSet.put(chain.visited, id)}
-        fold = &fold_transcript("codex", &1, initial, offset)
+        unpacked = :counters.new(1, [])
+        limits = %{max_bytes: offset, unpacked: unpacked}
+        fold = &fold_transcript("codex", &1, initial, limits)
 
         with [{:ok, {:ok, prefix}}] <- isolated([rollout], fold),
+             true <- :counters.get(unpacked, 1) == offset,
              true <- unchanged?(rollout),
              true <- prefix.session_id == chain.session_id,
              true <- ran_in?(chain.transcript, prefix.cwd, chain.root) do
@@ -1537,6 +1643,7 @@ defmodule HalC2.AgentSessions do
       | messages: Enum.take(acc.messages ++ older.messages, 2 * @max_messages + 1),
         first_user: older.first_user || acc.first_user,
         first_prompt: older.first_prompt || acc.first_prompt,
+        visible: older.visible + acc.visible,
         model: acc.model || older.model
     }
   end
@@ -1555,6 +1662,7 @@ defmodule HalC2.AgentSessions do
       | messages: for(m <- acc.messages, not m.codex_response_user, do: plain.(m)),
         first_user: first,
         first_prompt: first,
+        visible: acc.visible - acc.response_users,
         codex_events: false
     }
   end
@@ -1579,27 +1687,81 @@ defmodule HalC2.AgentSessions do
   defp parse_record(source, record, acc, fallback) do
     acc = %{acc | cwd: acc.cwd || cwd(record)}
     acc = record(source, record, acc, fallback)
+    acc = if acc.history < 0 and source == "claudeAgent", do: window(acc), else: acc
 
     if acc.history >= 0,
       do: {:cont, acc},
       else: throw({:transcript_limit, :history})
   end
 
+  # `acc` holding only what its thread would keep if the session ended here, with the
+  # history budget charged for that alone.
+  defp window(acc) do
+    kept = acc.messages |> Enum.reverse() |> kept(acc.first_user)
+    bytes = for %{text: text} <- kept, reduce: 0, do: (sum -> sum + byte_size(text))
+    history = max_history_bytes() - bytes
+    %{acc | messages: Enum.reverse(kept), count: length(kept), history: history}
+  end
+
+  # What a thread keeps of `messages`, oldest first: the latest ones, the `first` prompt
+  # in the place of the oldest when it is not among them.
+  defp kept(messages, first) do
+    latest = Enum.take(messages, -@max_messages)
+
+    if first == nil or first in latest,
+      do: latest,
+      else: [first | Enum.take(latest, 1 - @max_messages)]
+  end
+
+  defp max_unpacked_bytes, do: config(:agent_sessions_max_unpacked_bytes, @max_unpacked_bytes)
+  defp max_history_bytes, do: config(:agent_sessions_max_history_bytes, @max_history_bytes)
+
   defp parse_initial(source, path) do
     %{
       session_id: if(source == "claudeAgent", do: Path.basename(path, ".jsonl"), else: nil),
       cwd: nil,
-      history: config(:agent_sessions_max_history_bytes, @max_history_bytes),
+      history: max_history_bytes(),
       title: nil,
       custom_title: nil,
       model: nil,
       messages: [],
       count: 0,
+      # All the messages the session shows, those not kept too, and how many of them
+      # are Codex response items by the user.
+      visible: 0,
+      response_users: 0,
       first_user: nil,
       first_prompt: nil,
       codex_events: false,
-      history_base: nil
+      history_base: nil,
+      entries: %{},
+      leaf: nil
     }
+  end
+
+  # A Pi session is a tree of entries, and the conversation the user was in is the way
+  # from its last entry back to the root: its messages and model, as another agent's
+  # transcript gives them. An entry is taken off the tree as it is passed, so a file
+  # whose entries loop ends too.
+  defp active_branch(%{leaf: nil} = acc, _fallback), do: acc
+
+  defp active_branch(acc, fallback) do
+    acc.leaf
+    |> branch(acc.entries, [])
+    |> Enum.reduce(%{acc | entries: %{}}, fn entry, acc ->
+      acc = put_if(acc, :model, entry.model)
+
+      if entry.text == "",
+        do: acc,
+        else: add_message(acc, entry.role, entry.text, entry.at, fallback)
+    end)
+  end
+
+  defp branch(id, entries, newer) do
+    case Map.pop(entries, id) do
+      {nil, _entries} -> newer
+      {entry, entries} -> branch(entry.parent, entries, [entry | newer])
+    end
   end
 
   defp thread(source, mtime, transcript, acc) do
@@ -1611,13 +1773,8 @@ defmodule HalC2.AgentSessions do
       acc.messages
       |> Enum.reverse()
       |> Enum.reject(&(typed_only and &1.codex_response_user))
-      |> Enum.map(&Map.delete(&1, :codex_response_user))
 
-    first_user =
-      case if(typed_only, do: acc.first_prompt, else: acc.first_user) do
-        nil -> nil
-        message -> Map.delete(message, :codex_response_user)
-      end
+    first_user = if typed_only, do: acc.first_prompt, else: acc.first_user
 
     cond do
       messages == [] ->
@@ -1630,11 +1787,8 @@ defmodule HalC2.AgentSessions do
         nil
 
       true ->
-        kept =
-          case Enum.take(messages, -@max_messages) do
-            [^first_user | _] = kept -> kept
-            kept -> [first_user | Enum.take(kept, 1 - @max_messages)]
-          end
+        kept = kept(messages, first_user)
+        visible = if typed_only, do: acc.visible - acc.response_users, else: acc.visible
 
         derived =
           [first_user | messages]
@@ -1644,6 +1798,8 @@ defmodule HalC2.AgentSessions do
         %{
           source: source,
           session_id: acc.session_id,
+          # What the agent resumes the session by: Pi by its file.
+          native_id: if(source == "pi", do: transcript.path, else: acc.session_id),
           title:
             transcript[:saved_name] || acc.custom_title || acc.title ||
               if(derived == "", do: "Imported thread", else: derived),
@@ -1655,7 +1811,8 @@ defmodule HalC2.AgentSessions do
           # session by that path when the thread resumes it.
           worktree: transcript[:worktree] && Path.expand(transcript.cwd),
           branch: transcript[:worktree] && worktree_branch(transcript[:worktree]),
-          messages: kept
+          messages: Enum.map(kept, &Map.take(&1, [:role, :text, :created_at])),
+          omitted: visible - length(kept)
         }
     end
   end
@@ -1732,7 +1889,52 @@ defmodule HalC2.AgentSessions do
     end
   end
 
+  defp record("pi", %{"type" => "session"} = r, acc, _),
+    do: %{acc | session_id: acc.session_id || pi_session_id(r["id"])}
+
+  # An entry of the tree, which `active_branch/2` reads once all are here. Pi's first
+  # format gave them no ids: each follows the one before.
+  defp record("pi", %{"type" => type} = r, acc, _) when is_binary(type) do
+    {id, parent} =
+      case r["id"] do
+        id when is_binary(id) -> {:binary.copy(id), r["parentId"]}
+        _ -> {map_size(acc.entries), acc.leaf}
+      end
+
+    parent = if is_binary(parent), do: :binary.copy(parent), else: parent
+    entry = Map.merge(%{parent: parent, role: nil, text: "", at: nil, model: nil}, pi_entry(r))
+    held = for value <- [id | Map.values(entry)], is_binary(value), do: byte_size(value)
+
+    acc = if type == "session_info", do: %{acc | custom_title: trimmed(r["name"])}, else: acc
+
+    %{
+      acc
+      | entries: Map.put(acc.entries, id, entry),
+        leaf: id,
+        history: acc.history - Enum.sum(held)
+    }
+  end
+
   defp record(_source, _record, acc, _fallback), do: acc
+
+  defp pi_entry(%{"type" => "message", "message" => %{"role" => role} = message} = r)
+       when role in ["user", "assistant"] do
+    %{
+      role: role,
+      text: message["content"] |> text() |> :binary.copy(),
+      at: if(is_binary(r["timestamp"]), do: :binary.copy(r["timestamp"])),
+      model: pi_model(message["provider"], message["model"])
+    }
+  end
+
+  defp pi_entry(%{"type" => "model_change"} = r),
+    do: %{model: pi_model(r["provider"], r["modelId"])}
+
+  defp pi_entry(_record), do: %{}
+
+  # As HAL-C2 names a model of Pi's.
+  defp pi_model(provider, id),
+    do: if(trimmed(provider) && trimmed(id), do: "#{trimmed(provider)}/#{trimmed(id)}")
 
   defp history_base(%{"thread_id" => id, "end_byte_offset" => offset})
        when is_binary(id) and is_integer(offset) and offset >= 0,
@@ -1744,8 +1946,11 @@ defmodule HalC2.AgentSessions do
   # and for Codex the first one typed (an event rather than a response item).
   defp add_message(acc, role, text, timestamp, fallback, codex_response_user \\ false) do
     message = %{
+      # Tells it from another message that says the same at the same time.
+      ref: make_ref(),
       role: role,
-      text: text,
+      # A copy: a part of its line would keep all of that line in memory.
+      text: :binary.copy(text),
       created_at: timestamp(timestamp, fallback),
       codex_response_user: codex_response_user
     }
@@ -1761,6 +1966,8 @@ defmodule HalC2.AgentSessions do
       acc
       | messages: messages,
         count: count,
+        visible: acc.visible + 1,
+        response_users: acc.response_users + if(codex_response_user, do: 1, else: 0),
         history: acc.history - byte_size(text),
         first_user: acc.first_user || if(user?, do: message),
         first_prompt: acc.first_prompt || if(user? and not codex_response_user, do: message)
@@ -1825,22 +2032,29 @@ defmodule HalC2.AgentSessions do
   # acc}` when the shared `budget` (atomics) ran out first, or `{:error, reason}` for
   # a transcript past `max_records` or nested past #{@max_depth} levels, or one `fun`
   # threw `{:transcript_limit, reason}` for. Reads at most `max_bytes`, `chunk` at a
-  # time; lines longer than @max_line are skipped without being held in memory.
+  # time; lines longer than @max_line are skipped without being held in memory. A
+  # compressed file (`.zst`) is read as what it unpacks to: that is what `max_bytes`,
+  # `chunk` and `budget` count, one that unpacks to more than `max_unpacked` is
+  # `{:error, :bytes}`, and a damaged one `{:error, :damaged}`. `unpacked` (counters)
+  # gains the bytes read.
   defp each_record(path, acc, opts, fun) do
     read = %{
       max: Map.get(opts, :max_bytes, :infinity),
       chunk: Map.get(opts, :chunk, 64 * 1024),
       budget: opts[:budget],
-      records: Map.get(opts, :max_records, :infinity)
+      records: Map.get(opts, :max_records, :infinity),
+      max_unpacked: Map.get(opts, :max_unpacked, :infinity),
+      unpacked: opts[:unpacked]
     }
 
     case File.open(path, [:read, :binary]) do
       {:ok, file} ->
         try do
           if on_open = opts[:on_open], do: on_open.()
-          read_records(file, "", false, 0, read, acc, fun)
+          read_records(reader(path, file), "", false, 0, read, acc, fun)
         catch
           {:transcript_limit, reason} -> {:error, reason}
+          :error, {:zstd_error, _message} -> {:error, :damaged}
         after
           File.close(file)
         end
@@ -1850,7 +2064,54 @@ defmodule HalC2.AgentSessions do
     end
   end
 
-  defp read_records(file, buffer, skipping, read, opts, acc, fun) do
+  defp reader(path, file) do
+    if compressed?(path) do
+      {:ok, context} = :zstd.context(:decompress)
+      {:zstd, file, context, "", ""}
+    else
+      {:plain, file}
+    end
+  end
+
+  # The next bytes of a reader, at most `want`, or `:eof`. A compressed file unpacks a
+  # piece at a time (`packed` is what was read of it and not unpacked yet, `out` what
+  # was unpacked and not taken yet), so no more than a piece is ever held.
+  defp take({:plain, file} = reader, want) do
+    case IO.binread(file, want) do
+      data when is_binary(data) -> {data, reader}
+      _ -> :eof
+    end
+  end
+
+  defp take({:zstd, file, context, packed, out}, want) when out != "" do
+    size = min(want, byte_size(out))
+    <<data::binary-size(^size), out::binary>> = out
+    {data, {:zstd, file, context, packed, out}}
+  end
+
+  defp take({:zstd, file, context, "", ""}, want) do
+    case IO.binread(file, want) do
+      data when is_binary(data) ->
+        take({:zstd, file, context, data, ""}, want)
+
+      _ ->
+        {:done, out} = :zstd.finish(context, "")
+        out = IO.iodata_to_binary(out)
+        if out == "", do: :eof, else: take({:zstd, file, context, "", out}, want)
+    end
+  end
+
+  defp take({:zstd, file, context, packed, ""}, want) do
+    {packed, out} =
+      case :zstd.stream(context, packed) do
+        {:continue, out} -> {"", out}
+        {:continue, packed, out} -> {IO.iodata_to_binary(packed), out}
+      end
+
+    take({:zstd, file, context, packed, IO.iodata_to_binary(out)}, want)
+  end
+
+  defp read_records(reader, buffer, skipping, read, opts, acc, fun) do
     want = if opts.max == :infinity, do: opts.chunk, else: min(opts.chunk, opts.max - read)
 
     cond do
@@ -1861,8 +2122,11 @@ defmodule HalC2.AgentSessions do
         {:out_of_budget, acc}
 
       true ->
-        case IO.binread(file, want) do
-          data when is_binary(data) ->
+        case take(reader, want) do
+          {data, reader} ->
+            size = byte_size(data)
+            if opts.unpacked, do: :counters.add(opts.unpacked, 1, size)
+            if read + size > opts.max_unpacked, do: throw({:transcript_limit, :bytes})
             {lines, rest} = split_lines(buffer <> data)
 
             {lines, skipping} =
@@ -1876,10 +2140,10 @@ defmodule HalC2.AgentSessions do
                 {:ok, acc}
 
               {:cont, acc, opts} ->
-                read_records(file, rest, skipping, read + byte_size(data), opts, acc, fun)
+                read_records(reader, rest, skipping, read + size, opts, acc, fun)
             end
 
-          _ ->
+          :eof ->
             if skipping or buffer == "",
               do: {:ok, acc},
               else: {:ok, elem(fold_lines([buffer], acc, fun, opts), 1)}

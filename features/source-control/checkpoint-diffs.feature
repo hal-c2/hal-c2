@@ -212,7 +212,7 @@ Feature: What each turn changed
 
   # Upstream #29852: under diff.submodule=log or diff a moved submodule pointer was listed in the
   # turn's files but had no entry in its diff.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: A turn's diff shows a moved submodule when git is set to log submodule changes
     Given the user set git to show submodule changes as a log of their commits
     And turn 3 moved the submodule "vendor/ui" to another commit
@@ -228,27 +228,27 @@ Feature: What each turn changed
     Then the file appears as a single file entry rather than splitting at the backslash into nested folders
 
   # Upstream #36606: changed root files with a leading space open in the diff panel.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A leading space in a changed file's name survives selection
     When the user opens the change to " leading.ts" at the repository root from a turn
     Then the diff reveals " leading.ts" including its leading space
 
   # Upstream #36343: a turn diff follows a branch switch.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A turn diff follows a branch switch
     Given the previous turn added a file on branch A
     When the agent switches to branch B and edits a file there
     Then the diff compares the edit with B and omits the disappearance of A's file
 
   # Upstream #36332: fast-forwarding past upstream changes excludes them from the turn diff.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Fast-forwarding past upstream changes excludes them from the turn diff
     Given a turn fetches and fast-forwards to an upstream commit
     When the user opens the turn diff
     Then the upstream commit's files do not appear as agent edits
 
   # Upstream #36332: publishing a turn's own commit preserves its diff.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Publishing a turn's own commit preserves its diff
     Given the agent commits a new file and pushes it
     When the agent fetches a remote branch containing that commit in the same turn
