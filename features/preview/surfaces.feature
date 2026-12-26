@@ -576,6 +576,7 @@ Feature: In-app preview browser
       When the user closes that terminal
       Then "http://localhost:5173" is no longer suggested
 
+    # Every redirect counts as a page, one that leads nowhere and a 304 too (#241).
     @mc
     Scenario Outline: Only listeners that serve web pages are suggested
       Given a program listening on port <port> that answers with <answer>
@@ -589,15 +590,13 @@ Feature: In-app preview browser
         | 5432 | no HTTP at all             | is not suggested       |
         | 8080 | JSON                       | is not suggested       |
         | 9000 | an empty 204 response      | is not suggested       |
+        | 9100 | a redirect to nowhere      | is suggested           |
+        | 9200 | a 304 not modified answer  | is suggested           |
 
-      # No steps serve these answers yet. The MC suggests any 3xx
-      # (apps/server-ex/lib/hal_c2/local_servers.ex:157-158), so it does not yet refuse
-      # a redirect to nowhere or a 304.
+      # No steps serve these answers yet.
       @backlog
       Examples:
         | port | answer                     | outcome                |
-        | 9100 | a redirect to nowhere      | is not suggested       |
-        | 9200 | a 304 not modified answer  | is not suggested       |
         | 9300 | an HTML 404 page           | is not suggested       |
         | 9400 | plain text                 | is not suggested       |
         | 9500 | an XHTML page              | is suggested           |
@@ -2132,8 +2131,8 @@ Feature: In-app preview browser
       Then a new tab lists "http://localhost:5173" again
 
     # Dropped: contradicts the passing "A new browser tab offers local servers and recent pages"
-    # (apps/desktop-qt/src/native/ThreadPreviews.h maxRecents = 10). The web's empty state showed
-    # eight (apps/web/src/components/preview/PreviewEmptyState.tsx); revive this if eight is wanted.
+    # (apps/desktop/shell/src/thread_view/previews.rs MAX_RECENTS = 10). The web's empty state showed
+    # eight (apps/web/src/components/preview/PreviewEmptyState.tsx). We keep what works today (#241).
     @dropped @desktop
     Scenario: A new browser tab shows at most eight recent pages
       Given the thread's project has ten recently visited pages

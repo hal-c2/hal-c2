@@ -4689,26 +4689,31 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     {:ok, _} =
       HalC2.Streams.commit(child, :thread, [{"run", wake["id"], %{"s" => %{"queueHeld" => true}}}])
 
-    test = self()
-    World.put_app_env(:delegation_hook, {__MODULE__, :lose_report, [test, child]})
+    losing_report(child, fn ->
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(%{
+          "type" => "run.interrupt",
+          "threadId" => child,
+          "holdQueue" => false
+        })
+    end)
 
-    {:ok, _} =
-      HalC2.Orchestration.dispatch(%{
-        "type" => "run.interrupt",
-        "threadId" => child,
-        "holdQueue" => false
-      })
+    World.await_runs(context, "subagent", ["interrupted", "queued"])
+    context
+  end
 
+  # Runs `fun`, which ends the turn of `child`, and loses the report of that end to its caller.
+  defp losing_report(child, fun) do
+    World.put_app_env(:delegation_hook, {__MODULE__, :lose_report, [self(), child]})
+    fun.()
     assert_receive {:report_lost, reporter}, 15_000
     ref = Process.monitor(reporter)
     Process.exit(reporter, :kill)
     assert_receive {:DOWN, ^ref, _, _, _}
     Application.delete_env(:hal_c2, :delegation_hook)
-    World.await_runs(context, "subagent", ["interrupted", "queued"])
-    context
   end
 
-  # The `:delegation_hook` of the step above: the child's report waits to be killed.
+  # The `:delegation_hook` of `losing_report/2`: the child's report waits to be killed.
   def lose_report(test, child, :reporting, child) do
     send(test, {:report_lost, self()})
     Process.sleep(:infinity)
@@ -5807,6 +5812,42 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
+  # --- a task left running after its subagent finished (upstream #20310) --------------
+
+  step "the agent in {string} sent a follow-up to the task {string}",
+       %{args: ["parent", name]} = context do
+    context = follow_up(context, "wait for it")
+
+    context
+    |> put_in([:threads, name], World.thread_id(context, "subagent"))
+    |> put_in([:tasks, context.task_id], context.task_id)
+    |> put_in([Access.key(:named_tasks, %{}), name], context.task_id)
+  end
+
+  # Its last turn ends, and the report of that end never reaches the caller.
+  step "the subagent of {string} has finished with nothing running, queued or waiting",
+       %{args: [name]} = context do
+    child = World.thread_id(context, name)
+    losing_report(child, fn -> end_turn(context, "Fixed all 3.") end)
+    World.await_runs(context, name, ["completed", "completed"])
+    assert HalC2.Orchestration.Delegation.quiet?(World.state(context, name))
+    context
+  end
+
+  step "{string} still shows as running on {string}", %{args: [name, parent]} = context do
+    assert context.task_parent == parent
+    assert named_task(context, name)["status"] == "running"
+    context
+  end
+
+  step "the agent in {string} also delegated task {string}, whose subagent is still working",
+       %{args: [parent, name]} = context do
+    context = named_tasks(context, parent, [name])
+    World.await_runs(context, name, ["running"])
+    assert named_task(context, name)["status"] == "running"
+    context
+  end
+
   # The Stop a client's Stop button sends.
   defp press_stop(context, parent) do
     HalC2.Orchestration.dispatch(%{
@@ -6565,10 +6606,6 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     Map.put(context, :after_interrupt, name)
   end
 
-  step "{string} finishes afterwards", %{args: [name]} = context do
-    complete_named(context, name)
-  end
-
   # An interrupt that is not the user's Stop: the subagents keep working.
   step "the user interrupts the wake turn", context do
     parent = context.task_parent
@@ -6649,19 +6686,19 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context
   end
 
-  step "the results of {string} and {string} can still be read",
+  step "the result of {string} can still be read, and that {string} was cancelled",
        %{args: [one, two]} = context do
-    for name <- [one, two] do
-      {:ok, status} =
-        World.mcp_tool(context, context.task_parent, "task_status", %{
-          "taskId" => context.named_tasks[name]
-        })
+    [finished, stopped] =
+      for name <- [one, two] do
+        input = %{"taskId" => context.named_tasks[name]}
+        {:ok, status} = World.mcp_tool(context, context.task_parent, "task_status", input)
+        status
+      end
 
-      assert status["status"] == "completed"
-      assert status["summary"] =~ "#{name} done"
-      assert status["workState"] == "result_available"
-    end
-
+    assert finished["status"] == "completed"
+    assert finished["summary"] =~ "#{one} done"
+    assert finished["workState"] == "result_available"
+    assert stopped["status"] == "cancelled"
     context
   end
 

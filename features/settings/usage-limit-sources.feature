@@ -236,7 +236,8 @@ Feature: Usage limit sources
 
     # Dropped: contradicts the passing "The user adds a hub" (a hub with no label is listed under
     # its host name, the label plugins/cliproxyapi/mc/usage_limits.ex gives it). The web
-    # showed the full URL (apps/web/src/components/settings/UsageProviderSettings.tsx).
+    # showed the full URL (apps/web/src/components/settings/UsageProviderSettings.tsx). We keep what
+    # works today (#241).
     @dropped
     Examples:
       | state                        | title                           | detail               |

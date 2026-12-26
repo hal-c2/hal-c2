@@ -435,6 +435,36 @@ defmodule HalC2.Steps.Settings.BackgroundService do
     context
   end
 
+  # The MC keeps its files where an installed one does, under the scenario's own user home.
+  step "the background service runs an MC with a thread and changed settings", context do
+    context =
+      context
+      |> Storage.first_start()
+      |> World.create_project("shop")
+      |> World.create_thread("Fix checkout", "shop")
+      |> World.update_settings(%{"backgroundActivity" => %{"profile" => "performance"}})
+      |> Storage.service("install")
+
+    assert context.service_output =~ ~r/^Background service installed\. Logs: /
+    assert service_state?(context, "active")
+    context
+  end
+
+  step "the background service is stopped and removed", context do
+    assert context.service_output == "Background service removed."
+    refute File.exists?(unit_path(context))
+    refute service_state?(context, "enabled")
+    refute service_state?(context, "active")
+    context
+  end
+
+  step "the user's threads and settings are kept", context do
+    context = Storage.restart(context)
+    assert %{"title" => "Fix checkout"} = World.thread(context, "Fix checkout")
+    assert BackgroundPolicy.settings()["profile"] == "performance"
+    context
+  end
+
   step "the server no longer starts at login", context do
     refute File.exists?(unit_path(context))
     refute service_state?(context, "enabled")

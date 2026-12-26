@@ -16,6 +16,7 @@
 #   apps/server/src/cli (hal-c2, hal-c2 serve, hal-c2 update, hal-c2 uninstall, hal-c2 app)
 #   apps/server/src/bin.ts
 #   apps/server-ex/rel/overlays/bin/hal-c2-service
+#   apps/server-ex/lib/hal_c2/service.ex (uninstall)
 #   scripts/install.sh, scripts/install.ps1 (checksum, channels, platform checks, shim, progress)
 #   scripts/install.test.ts (download progress and failure behaviour)
 #   packages/shared/src/cliRelease.ts (platform keys, channel of a version, mirror variable)
@@ -26,9 +27,9 @@ Feature: Installing and uninstalling
   keeps it current from the command line, and can remove it without losing
   their data.
 
-  # Blocked: how does a release reach the user's machine? The install script and the
-  # `hal-c2 update` and `hal-c2 uninstall` commands belong to the legacy CLI.
-  @backlog @blocked @mc
+  # Dropped: a release is one executable that installs its own service (docs/user/install.md); the
+  # install script is gone (#241).
+  @dropped @mc
   Scenario Outline: The install script puts hal-c2 on the machine
     When the user runs the install script <options>
     Then hal-c2 <result> is installed in the user's local bin folder
@@ -63,9 +64,10 @@ Feature: Installing and uninstalling
       | hal-c2 serve        | without opening anything       |
       | npx hal-c2@latest   | without installing it          |
 
-  # Blocked: how does a release reach the user's machine? The install script and the
-  # `hal-c2 update` and `hal-c2 uninstall` commands belong to the legacy CLI.
-  @backlog @blocked @mc
+  # Dropped: a release is one executable that installs its own service (docs/user/install.md); the
+  # MC is updated from a client (docs/user/updating.md) and the `hal-c2 update` command is gone
+  # (#241).
+  @dropped @mc
   Scenario Outline: The user updates from the command line
     When the user runs "<command>"
     Then <result>
@@ -77,9 +79,10 @@ Feature: Installing and uninstalling
       | hal-c2 update 1.2.0 --allow-downgrade  | the server moves back to version 1.2.0             |
       | hal-c2 update --channel preview        | the user is asked to confirm the preview channel   |
 
-  # Blocked: how does a release reach the user's machine? The install script and the
-  # `hal-c2 update` and `hal-c2 uninstall` commands belong to the legacy CLI.
-  @backlog @blocked @mc
+  # Dropped: a release is one executable that installs its own service (docs/user/install.md); the
+  # MC is updated from a client (docs/user/updating.md) and the `hal-c2 update` command is gone
+  # (#241).
+  @dropped @mc
   Scenario: Declining the restart leaves the old server running
     When the user runs "hal-c2 update" and declines the restart
     Then the old version keeps running until the user restarts the service
@@ -94,18 +97,18 @@ Feature: Installing and uninstalling
     When setup fails to update the service, or the user declines its restart
     Then the command it says to run next names the HAL-C2 home "/srv/sandbox"
 
-  # Blocked: how does a release reach the user's machine? The install script and the
-  # `hal-c2 update` and `hal-c2 uninstall` commands belong to the legacy CLI.
-  @backlog @blocked @mc
+  # The legacy `hal-c2 uninstall` listed what it would remove and asked first; the MC's own command
+  # removes only its service (#241).
+  @mc
   Scenario: Uninstalling keeps the user's data
-    When the user runs "hal-c2 uninstall"
-    Then the user is shown everything that will be removed and asked once
-    And after confirming hal-c2 and its service are removed
+    Given the background service runs an MC with a thread and changed settings
+    When the user runs "hal-c2-mc uninstall"
+    Then the background service is stopped and removed
     But the user's threads and settings are kept
 
-  # Blocked: how does a release reach the user's machine? The install script and the
-  # `hal-c2 update` and `hal-c2 uninstall` commands belong to the legacy CLI.
-  @backlog @blocked @mc @priority-low
+  # Dropped: a release is one executable that installs its own service (docs/user/install.md); the
+  # install script that said this is gone, and the guide lists the platforms with a build (#241).
+  @dropped @mc @priority-low
   Scenario: An Intel Mac has no prebuilt server
     Given an Intel Mac
     When the user runs the install script

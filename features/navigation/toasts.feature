@@ -80,7 +80,9 @@ Feature: Toasts
     And 1 second passes
     Then the toast "Failed to settle thread" is gone
 
-  @backlog @desktop @mobile
+  # Dropped: contradicts the passing "Newer toasts do not push older ones out"; every toast stays in
+  # view, as today (#241).
+  @dropped @desktop @mobile
   Scenario: Only the newest three toasts show while the stack is collapsed
     When the user settles "env-a:t1"
     And the user settles "env-a:t2"

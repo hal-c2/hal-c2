@@ -648,6 +648,8 @@ defmodule HalC2.Steps.Preview.Surfaces do
         "no HTTP at all" -> :none
         "JSON" -> :json
         "an empty 204 response" -> :empty
+        "a redirect to nowhere" -> :redirect_nowhere
+        "a 304 not modified answer" -> :not_modified
       end
 
     serve(context, port, kind)
@@ -1675,6 +1677,11 @@ defmodule HalC2.Steps.Preview.Surfaces do
 
   defp response(:redirect),
     do: "HTTP/1.1 302 Found\r\nlocation: /login\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+
+  defp response(:redirect_nowhere),
+    do: "HTTP/1.1 302 Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+
+  defp response(:not_modified), do: "HTTP/1.1 304 Not Modified\r\nconnection: close\r\n\r\n"
 
   defp response(:json),
     do:

@@ -91,7 +91,8 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
   # Upstream #25511: a second instance showed the default instance's draft model, whose slug its
   # own catalog lacks, so its effort control vanished and sending asked for a model it had disabled.
   # The TUI's picker chooses an instance and its model together, so it cannot switch only the instance.
-  @shared @backlog-mobile @backlog-tui
+  # So this is not for a terminal (#1343, #2532).
+  @desktop @mobile @backlog-mobile
   Scenario: A second instance with no draft model of its own uses its own default
     Given the draft picked "Kimi K3.1 Pro" on the default OpenCode instance
     When the user switches the draft to a second OpenCode instance "Kimi" without picking a model
@@ -106,7 +107,8 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
   # Upstream #24205: the model button repeated what the provider icon says ("Claude Opus 5.5" beside
   # the Claude icon), and aggregator catalogs added a vendor ("NVIDIA: Nemotron 3 Super").
   # The TUI's model control reads the short name and its picker the full one, but it has no tooltips.
-  @shared @backlog-mobile @backlog-tui
+  # So this is not for a terminal (#1343, #2532).
+  @desktop @mobile @backlog-mobile
   Scenario Outline: The model button shows the name the user would say
     When the user chooses the <provider> model "<full>"
     Then the model button reads "<short>"
@@ -500,11 +502,10 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     When the user chooses "Auto balance" as the machine a new thread runs on
     Then the thread starts on the machine with the most room when the first message is sent
 
-  # Waits for a maintainer decision: HAL-C2's MC places a balanced thread when its first
-  # message is sent (settings/load-balancing.feature, "The MC chooses, not the client"), so
-  # the composer has no checking, failing or "no room" state to show before the send.
-  # Carrying this means asking the MC while the draft is open and holding the send on it (#1344).
-  @backlog @desktop @priority-low @blocked
+  # Dropped: the MC picks the machine when the first message is sent
+  # (settings/load-balancing.feature, "The MC chooses, not the client"), so the composer has no
+  # checking, failing or "no room" state to show before the send (#1344).
+  @dropped @desktop @priority-low
   Scenario: Auto balance says when it cannot check the machines
     Given the user chose "Auto balance" for a new thread
     When checking the machines' free resources fails
@@ -517,21 +518,19 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     And the user sends the first message
     Then the thread starts on "laptop"
 
-  # Waits for a maintainer decision: HAL-C2's MC places a balanced thread when its first
-  # message is sent (settings/load-balancing.feature, "The MC chooses, not the client"), so
-  # the composer has no checking, failing or "no room" state to show before the send.
-  # Carrying this means asking the MC while the draft is open and holding the send on it (#1344).
-  @backlog @desktop @priority-low @blocked
+  # Dropped: the MC picks the machine when the first message is sent
+  # (settings/load-balancing.feature, "The MC chooses, not the client"), so the composer has no
+  # checking, failing or "no room" state to show before the send (#1344).
+  @dropped @desktop @priority-low
   Scenario: Auto balance says it is checking until a machine is picked
     Given the user chose "Auto balance" for a new thread
     When the machines' free resources are still being checked
     Then the picker shows "Checking machines…"
 
-  # Waits for a maintainer decision: HAL-C2's MC places a balanced thread when its first
-  # message is sent (settings/load-balancing.feature, "The MC chooses, not the client"), so
-  # the composer has no checking, failing or "no room" state to show before the send.
-  # Carrying this means asking the MC while the draft is open and holding the send on it (#1344).
-  @backlog @desktop @blocked
+  # Dropped: the MC picks the machine when the first message is sent
+  # (settings/load-balancing.feature, "The MC chooses, not the client"), so the composer has no
+  # checking, failing or "no room" state to show before the send (#1344).
+  @dropped @desktop
   Scenario Outline: A first message waits for Auto balance to pick a machine
     Given the user chose "Auto balance" for a new thread
     And <situation>
@@ -596,9 +595,9 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
     Then the machine "laptop" is shown
     And it cannot be changed
 
-  # Waits for a maintainer decision with the Auto balance scenarios above, and for each
-  # machine's update status to reach the composer (#1344).
-  @backlog @desktop @priority-low @blocked
+  # Dropped: the MC picks the machine when the first message is sent, so the composer does not
+  # follow the balanced machines or their updates before the send (#1344).
+  @dropped @desktop @priority-low
   Scenario Outline: Updates for every balanced machine are gathered in one notice
     Given the user chose "Auto balance" for a new thread
     And <state>
@@ -676,6 +675,13 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
       | age               | mark                  |
       | six days ago      | is marked as new      |
       | eight days ago    | is not marked as new  |
+
+  # A model whose provider gives no release date, as Codex does, gets no mark (#1335).
+  @mc @desktop @backlog-desktop
+  Scenario: A model with no release date is not marked as new
+    Given "gpt-6" has no release date in the model manifest
+    When the user looks through the manifest's models
+    Then "gpt-6" is not marked as new
 
   @desktop @priority-high
   Scenario Outline: A provider that cannot be used says why in the model picker
@@ -873,7 +879,9 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
 
   # Choosing them hands the keyboard back to the prompt: the next keys typed write the prompt,
   # not choose other permissions.
-  @shared @backlog-tui
+  # Not for a terminal: the TUI's permissions are a modal picker, whose filter takes what is typed
+  # (#2532).
+  @desktop @mobile
   Scenario: Typing after choosing a new thread's permissions writes the prompt
     Given the default permissions are Full access
     When the user starts a new thread
@@ -885,7 +893,8 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
 
   # Upstream #28057: the model and its effort were two touching targets that read as one label;
   # now one control opens the model list with the chosen model's efforts beside it.
-  @shared @backlog-mobile @backlog-tui
+  # Not for a terminal: the TUI has a model picker and an effort picker, not one control (#2532).
+  @desktop @mobile @backlog-mobile
   Scenario: One control chooses the model and then its effort
     When the user opens the model control in the composer
     Then the models are listed with the chosen model's efforts beside them, and speed and permissions below
@@ -906,7 +915,8 @@ Feature: Choosing the model, effort, permissions and workspace for a turn
       | mod+shift+a | the permissions        |
 
   # Upstream #28076: picks kept closing the picker at odd times; a pick now leaves it open.
-  @shared @backlog-mobile @backlog-tui @priority-low
+  # Not for a terminal: the TUI has a model picker and an effort picker, not one control (#2532).
+  @desktop @mobile @backlog-mobile @priority-low
   Scenario: The model control stays open until the user leaves it
     Given the user opened the model control
     When the user picks an effort, turns fast mode on or changes the permissions

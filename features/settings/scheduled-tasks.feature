@@ -1130,7 +1130,8 @@ Feature: Scheduled tasks
       And deliveries that ran are not pushed out of the log
 
     # Upstream #26070: a logged body cut inside a multibyte character ended in a replacement character the sender never sent.
-    @backlog @mc @priority-low
+    # Dropped: the MC keeps no webhook bodies, since they can hold private data (#2357).
+    @dropped @mc @priority-low
     Scenario: A truncated delivery body ends at the last whole character
       Given a webhook task
       When a delivery arrives whose body is 65,535 bytes of "a" followed by "€"
