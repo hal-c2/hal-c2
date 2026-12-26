@@ -218,15 +218,17 @@ defmodule HalC2.MuseTest do
   @tag :tmp_dir
   test "a subagent a v6 runtime had seen end stays ended", %{tmp_dir: dir} do
     start_streams(dir)
-    {:ok, state} = ThreadRuntime.code_change(6, v6(subagent_item(%{"revision" => 2})), nil)
+    old = v6(subagent_item(%{"revision" => 2}))
+    NativeSubagent.finish(old.subs["sa"].sub, "completed", "Done.")
+    {:ok, state} = ThreadRuntime.code_change(6, old, nil)
     assert state.subs == %{}
-    shown = fn -> "thread-1" |> HalC2.Streams.state() |> StreamState.list("subagent") end
-    ended = shown.()
 
     late = %{"revision" => 3, "status" => "inProgress", "result" => nil}
     {:noreply, _state} = item_event(state, "item/updated", late)
-    assert [_] = ended
-    assert shown.() == ended
+    stream = HalC2.Streams.Server.state(HalC2.Streams.ensure("thread-1"))
+
+    assert [%{"status" => "completed", "result" => "Done."}] =
+             StreamState.list(stream, "subagent")
   end
 
   @tag :tmp_dir
