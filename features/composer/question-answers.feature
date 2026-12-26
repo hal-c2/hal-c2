@@ -286,7 +286,7 @@ Feature: Answering the agent's questions from the composer
 
   # The web's primary button read "Next question" until the last question and then
   # "Submit answers"; an "Answer" button that stayed off gave no hint a question still waited.
-  @desktop @mobile @tui @backlog-mobile @priority-high
+  @desktop @mobile @tui @priority-high
   Scenario: The answer button moves on while a question still waits
     Given the agent asked "Which database?" and "Which cache?" in one request
     When the user types "MySQL" as the answer to "Which database?"
@@ -295,7 +295,7 @@ Feature: Answering the agent's questions from the composer
     Then "Which cache?" is shown
     And the answer button reads "Submit answers"
 
-  @desktop @mobile @tui @backlog-mobile @priority-high
+  @desktop @mobile @tui @priority-high
   Scenario: The answer button on the last question goes back to one left unanswered
     Given the agent asked "Which database?" and "Which cache?" in one request
     And the user went on to "Which cache?" without answering "Which database?"
