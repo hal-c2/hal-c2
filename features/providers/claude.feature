@@ -417,14 +417,15 @@ Feature: Claude
       | max                         | Claude Max Subscription   |
 
   # Upstream #21042: a failed Claude status check keeps the last known account and commands
-  # for one refresh, is not cached, and is checked again on the next refresh.
+  # for one refresh, is not cached, and is checked again on the next refresh. The account is
+  # the last one seen for that Claude instance and the setup that decides it (#1372).
   @backlog
   Scenario: A failed Claude status check keeps what was last known and tries again
     Given Claude showed the account's email and its commands
     When the next check of Claude's status fails
     Then Claude still shows that account and those commands
     And the following refresh checks Claude again
-    But a change of the configured organization drops the old account and shows the failure
+    But a change of that Claude's home folder, sign-in settings or configured organization drops the old account and shows the failure
 
   Scenario: A Claude turn streams its answer and its thinking
     When the user sends a message to Claude
