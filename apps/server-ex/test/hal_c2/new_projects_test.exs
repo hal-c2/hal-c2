@@ -38,6 +38,47 @@ defmodule HalC2.NewProjectsTest do
     assert File.read!(Path.join(folder, "assets/icon.svg")) =~ ">PS</text>"
   end
 
+  # The MC's own files, which no client gets at, are around the new projects.
+  test "a client lists, reads and writes a new project's files, and nothing else there" do
+    call = &HalC2.Rpc.handle("projects." <> &1, &2)
+    assert {:ok, %{"workspaceRoot" => folder}} = call.("createNew", %{"name" => "shop"})
+
+    for input <- [%{}, %{"directoryPath" => ""}] do
+      assert {:ok, %{"entries" => entries}} =
+               call.("listEntries", Map.put(input, "cwd", folder))
+
+      assert "README.md" in Enum.map(entries, & &1["path"])
+    end
+
+    readme = %{"cwd" => folder, "relativePath" => "README.md"}
+    assert {:ok, %{"contents" => "" <> contents}} = call.("readFile", readme)
+    assert contents =~ "# shop"
+    assert {:ok, _} = call.("writeFile", Map.put(readme, "contents", "# mine\n"))
+    assert File.read!(Path.join(folder, "README.md")) == "# mine\n"
+
+    # A folder beside it that is no project.
+    other = Path.join(NewProjects.root(), "other")
+    secret = Path.join(other, "secret.txt")
+    File.mkdir!(other)
+    File.write!(secret, "secret")
+
+    for cwd <- [other, NewProjects.root()],
+        do: assert({:error, %{"_tag" => _}} = call.("listEntries", %{"cwd" => cwd}))
+
+    for {cwd, path} <- [
+          {other, "secret.txt"},
+          {NewProjects.root(), "other/secret.txt"},
+          {folder, "../other/secret.txt"},
+          {folder, secret}
+        ] do
+      input = %{"cwd" => cwd, "relativePath" => path}
+      assert {:error, %{"_tag" => _}} = call.("readFile", input)
+      assert {:error, %{"_tag" => _}} = call.("writeFile", Map.put(input, "contents", "x"))
+    end
+
+    assert File.read!(secret) == "secret"
+  end
+
   test "the first branch is the one the user's git starts with", %{tmp_dir: dir} do
     git_config(dir, @identity <> "[init]\n\tdefaultBranch = trunk\n")
     assert {:ok, %{"workspaceRoot" => folder}} = NewProjects.create(%{"name" => "shop"})

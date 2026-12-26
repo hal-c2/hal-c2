@@ -45,6 +45,12 @@ defmodule HalC2.ProjectClonesPropTest do
   git last spoke is over: a timer that git, a second try, a retry or an end overtook does
   nothing (`stall/1`, `overtaken_stall/2`, `late_stall/1`).
 
+  The MC can be upgraded in place from the version before clones could be stalled
+  (`HalC2.Test.CloneUpgrade`), often before anything else: every clone goes on, ended ones
+  can be retried, and each is shown and timed as if this version had started it. That
+  version never tried HTTPS, so there is no upgrade while a clone may, and a clone that
+  ended before one stays on SSH when it is retried.
+
   The folder the clones' folders are in stands in for a Windows drive, which refuses to be
   made even though it is there: the MC never tries to make it.
   """
@@ -54,7 +60,7 @@ defmodule HalC2.ProjectClonesPropTest do
   use PropCheck.StateM
 
   alias HalC2.ProjectClones
-  alias HalC2.Test.CloneGate
+  alias HalC2.Test.{CloneGate, CloneUpgrade}
 
   @moduletag timeout: :infinity
   @moduletag capture_log: true
@@ -248,6 +254,7 @@ defmodule HalC2.ProjectClonesPropTest do
         some.(6, emptied, &{:call, __MODULE__, :delete, [&1]}) ++
         some.(3, emptied, &{:call, __MODULE__, :retry, [&1]}) ++
         if(restartable?(state), do: [{restarts, {:call, __MODULE__, :restart, []}}], else: []) ++
+        if(upgradable?(state), do: [{3, {:call, __MODULE__, :upgrade, []}}], else: []) ++
         some.(8, reusable, &{:call, __MODULE__, :start, ["p#{state.next}", &1]}) ++
         some.(16, held_up, &{:call, __MODULE__, :start, ["p#{state.next}", &1]}) ++
         some.(12, in_use, &{:call, __MODULE__, :start, ["p#{state.next}", &1]}) ++
@@ -291,6 +298,8 @@ defmodule HalC2.ProjectClonesPropTest do
     do: phase(state, id) not in [nil, :running, :stopping]
 
   def precondition(state, {:call, _, :restart, []}), do: restartable?(state)
+
+  def precondition(state, {:call, _, :upgrade, []}), do: upgradable?(state)
 
   def precondition(state, {:call, _, :start_moved, [id, slot, to]}),
     do:
@@ -375,6 +384,15 @@ defmodule HalC2.ProjectClonesPropTest do
     clones =
       Map.new(state.clones, fn {id, clone} ->
         {id, if(clone.phase == :deleted, do: clone, else: %{clone | phase: :forgotten})}
+      end)
+
+    %{state | clones: clones}
+  end
+
+  def next_state(state, _result, {:call, _, :upgrade, []}) do
+    clones =
+      Map.new(state.clones, fn {id, clone} ->
+        {id, if(clone.asked == :auto, do: %{clone | asked: :ssh}, else: clone)}
       end)
 
     %{state | clones: clones}
@@ -508,6 +526,13 @@ defmodule HalC2.ProjectClonesPropTest do
 
   defp answer?(_state, {:call, _, :trust, _}, result), do: result == :ok
   defp answer?(_state, {:call, _, :restart, _}, result), do: result == []
+  # Every clone is shown whole; the server is the one it was.
+  defp answer?(state, {:call, _, :upgrade, _}, result) do
+    kept = [:running, :stopping, :failed, :cancelled]
+    known = for {id, %{phase: phase}} <- state.clones, phase in kept, into: %{}, do: {id, false}
+    result == {:ok, known}
+  end
+
   defp answer?(_state, {:call, _, :user_writes, _}, result), do: result == :ok
 
   defp answer?(_state, {:call, _, :stall, _}, result), do: result == true
@@ -626,6 +651,15 @@ defmodule HalC2.ProjectClonesPropTest do
     do:
       state.clones != %{} and
         not Enum.any?(state.clones, fn {_, clone} -> clone.phase == :stopping end)
+
+  # The version before had no clone that is, or may yet be, over HTTPS.
+  defp upgradable?(state),
+    do:
+      state.clones != %{} and
+        not Enum.any?(state.clones, fn {_, clone} ->
+          clone.via == :https or
+            (clone.asked == :auto and clone.phase in [:running, :stopping])
+        end)
 
   defp retry_outcome(state, id) do
     helper = at_work(state, slot(state, id))
@@ -800,6 +834,19 @@ defmodule HalC2.ProjectClonesPropTest do
 
     {:ok, clones} = ProjectClones.subscribe(self())
     {clones, listing()}
+  end
+
+  # The upgrade, whether the server outlived it, and which clones it then says are stalled.
+  def upgrade do
+    server = Process.whereis(ProjectClones)
+    upgraded = CloneUpgrade.run()
+    {:ok, clones} = ProjectClones.subscribe(self())
+    # A done one goes by itself after a while.
+    clones = Enum.reject(clones, &(&1["phase"] == "done" and &1["stalled"] == false))
+    stalled = Map.new(clones, &{&1["projectId"], &1["stalled"]})
+
+    {{if(Process.whereis(ProjectClones) == server, do: upgraded, else: :died), stalled},
+     listing()}
   end
 
   def user_writes(slot, name) do

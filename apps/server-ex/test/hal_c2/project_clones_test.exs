@@ -2,7 +2,7 @@ defmodule HalC2.ProjectClonesTest do
   use ExUnit.Case, async: false
 
   alias HalC2.SourceControl.HttpsInstead
-  alias HalC2.Test.{CallTrace, CloneGate, SshHost}
+  alias HalC2.Test.{CallTrace, CloneGate, CloneUpgrade, SshHost}
 
   @moduletag :tmp_dir
 
@@ -502,6 +502,227 @@ defmodule HalC2.ProjectClonesTest do
       state = :sys.get_state(HalC2.ProjectClones)
       assert %{"stalled" => false, "phase" => "cancelled"} = state.clones["shop"]
       assert state.runs["shop"].stall == nil
+    end
+  end
+
+  # A release upgrade updates the server in place, with the clones as the version before
+  # kept them: without a stall timer, or what a retry is started from.
+  describe "an MC upgraded in place" do
+    test "goes on with a running clone, which is stalled like any other",
+         %{origin: origin, dir: dir} do
+      {:ok, []} = HalC2.ProjectClones.subscribe(self())
+      gate = gated_clone(origin, "shop", origin, Path.join(dir, "shop"))
+      server = Process.whereis(HalC2.ProjectClones)
+      env(:clone_stall_after, 50)
+      assert :ok = CloneUpgrade.run()
+
+      assert_receive {:hal_c2_project_clones, _, [%{"stalled" => true, "phase" => "running"}]},
+                     10_000
+
+      env(:clone_stall_after, 60_000)
+      progress = HalC2.ProjectClones.progress("Receiving objects:  25% (25/100)")
+      send(HalC2.ProjectClones, {:clone_progress, "shop", progress})
+
+      assert_receive {:hal_c2_project_clones, _,
+                      [%{"stalled" => false, "stage" => "receiving", "percent" => 25}]}
+
+      CloneGate.release(gate, "ok")
+      assert %{"phase" => "done", "stalled" => false} = settled("shop")
+      assert File.read!(Path.join(dir, "shop/README.md")) == "hello\n"
+      assert Process.whereis(HalC2.ProjectClones) == server
+    end
+
+    test "still stops a running clone, and takes away its files", %{origin: origin, dir: dir} do
+      gates(origin)
+      dests = for id <- ["cancelled", "deleted"], do: Path.join(dir, id)
+      for dest <- dests, do: {:ok, _} = start(Path.basename(dest), origin, dest)
+      gates = for dest <- dests, do: CloneGate.await(Path.basename(dest))
+      assert :ok = CloneUpgrade.run()
+
+      assert {:ok, %{"applied" => true}} =
+               HalC2.ProjectClones.cancel(%{"projectId" => "cancelled"})
+
+      assert :ok = HalC2.ProjectClones.discard("deleted")
+      assert Enum.map(dests, &File.ls!/1) == [[], []]
+      for gate <- gates, do: :gen_tcp.close(gate)
+      assert [{"cancelled", "cancelled"}] = phases()
+    end
+
+    test "retries the clones that had failed or were cancelled, and keeps the others",
+         %{origin: origin, dir: dir} do
+      gates(origin)
+      dest = &Path.join(dir, &1)
+      {:ok, []} = HalC2.ProjectClones.subscribe(self())
+      {:ok, _} = start("failed", dest.("nowhere"), dest.("failed"))
+      assert %{"phase" => "failed", "error" => error} = settled("failed")
+      {:ok, _} = start("cancelled", origin, dest.("cancelled"))
+      gate = CloneGate.await("cancelled")
+      {:ok, _} = HalC2.ProjectClones.cancel(%{"projectId" => "cancelled"})
+      :gen_tcp.close(gate)
+      {:ok, _} = start("running", origin, dest.("running"))
+      running = CloneGate.await("running")
+      server = Process.whereis(HalC2.ProjectClones)
+      assert :ok = CloneUpgrade.run()
+
+      flush_clones()
+
+      for id <- ["failed", "cancelled"],
+          do:
+            assert({:ok, %{"applied" => true}} = HalC2.ProjectClones.retry(%{"projectId" => id}))
+
+      assert %{"phase" => "failed", "error" => ^error} = settled("failed")
+      CloneGate.release(CloneGate.await("cancelled"), "ok")
+      assert %{"phase" => "done", "remoteUrl" => ^origin} = settled("cancelled")
+      assert File.read!(dest.("cancelled/README.md")) == "hello\n"
+
+      CloneGate.release(running, "ok")
+      assert %{"phase" => "done"} = settled("running")
+      assert Process.whereis(HalC2.ProjectClones) == server
+    end
+
+    test "retries a clone whose key the host refused over SSH only", %{origin: origin, dir: dir} do
+      host = host(dir, "git@gitlab.example.com: Permission denied (publickey).")
+      File.mkdir_p!(Path.join(dir, "hosted/acme"))
+      File.rename!(origin, Path.join(dir, "hosted/acme/shop.git"))
+      {:ok, []} = HalC2.ProjectClones.subscribe(self())
+      {:ok, _} = clone_hosted(Path.join(dir, "shop"), %{"protocol" => "ssh"})
+      assert %{"phase" => "failed", "error" => error, "repository" => found} = settled("shop")
+      assert :ok = CloneUpgrade.run()
+
+      # The user may have asked for SSH, which the version before did not keep.
+      assert {:ok, %{"applied" => true}} = HalC2.ProjectClones.retry(%{"projectId" => "shop"})
+
+      assert %{"phase" => "failed", "error" => ^error, "repository" => ^found} = settled("shop")
+      assert SshHost.connections(host) == 2
+    end
+
+    test "understands what the workers from before it say", %{dir: dir} do
+      # This process stands in for one, which goes on in the code it was started with.
+      {:ok, []} = HalC2.ProjectClones.subscribe(self())
+      server = Process.whereis(HalC2.ProjectClones)
+      ids = ~w(done failed stopping)
+
+      assert :ok =
+               CloneUpgrade.run(
+                 &%{&1 | clones: clones_before(ids, dir), runs: runs_before(ids, dir)}
+               )
+
+      for id <- ids do
+        send(server, {:clone_git, self(), id, %{pid: self()}, nil})
+        progress = %{"stage" => "resolving", "percent" => 100, "detail" => nil}
+        send(server, {:clone_progress, id, progress})
+      end
+
+      state = :sys.get_state(server)
+
+      for id <- ids do
+        assert %{"stage" => "resolving", "stalled" => false} = state.clones[id]
+        assert {%{pid: _}, nil} = state.runs[id].git
+        assert :erlang.read_timer(state.runs[id].stall) in 1..20_000
+      end
+
+      stop = Task.async(fn -> HalC2.ProjectClones.cancel(%{"projectId" => "stopping"}) end)
+      assert_receive :clone_stop, 10_000
+      send(server, {:clone_finished, self(), "stopping", {:error, "git clone stopped"}})
+      assert {:ok, %{"applied" => true}} = Task.await(stop)
+
+      send(server, {:clone_finished, self(), "failed", {:error, "fatal: no"}})
+      assert %{"phase" => "failed", "error" => "fatal: no"} = settled("failed")
+      send(server, {:clone_finished, self(), "done", :ok})
+      assert %{"phase" => "done", "percent" => 100} = settled("done")
+
+      state = :sys.get_state(server)
+      assert %{"phase" => "cancelled"} = state.clones["stopping"]
+      assert for({_, %{stall: timer}} <- state.runs, timer != nil, do: timer) == []
+      assert Process.whereis(HalC2.ProjectClones) == server
+    end
+
+    test "answers a cancel that was under way", %{dir: dir} do
+      {:ok, []} = HalC2.ProjectClones.subscribe(self())
+      server = Process.whereis(HalC2.ProjectClones)
+
+      :ok =
+        CloneUpgrade.run(
+          &%{&1 | clones: clones_before(["shop"], dir), runs: runs_before(["shop"], dir)}
+        )
+
+      stop = Task.async(fn -> HalC2.ProjectClones.cancel(%{"projectId" => "shop"}) end)
+      assert_receive :clone_stop, 10_000
+      assert :ok = CloneUpgrade.run()
+
+      send(server, {:clone_finished, self(), "shop", {:error, "git clone stopped"}})
+      assert {:ok, %{"applied" => true}} = Task.await(stop)
+      assert [%{"phase" => "cancelled", "stalled" => false}] = clones()
+      assert Process.whereis(HalC2.ProjectClones) == server
+    end
+
+    test "shows and keeps its clones as it does new ones, and an upgrade after it changes nothing",
+         %{origin: origin, dir: dir} do
+      gates(origin)
+      {:ok, _} = start("before", origin, Path.join(dir, "before"))
+      before = CloneGate.await("before")
+      assert :ok = CloneUpgrade.run()
+      {:ok, _} = start("after", origin, Path.join(dir, "after"))
+      later = CloneGate.await("after")
+
+      state = :sys.get_state(HalC2.ProjectClones)
+      keys = fn clones, of -> clones |> of.() |> Map.keys() |> Enum.sort() end
+      for of <- [& &1["before"], & &1["after"]], do: assert(of.(state.clones)["stalled"] == false)
+      assert keys.(state.clones, & &1["before"]) == keys.(state.clones, & &1["after"])
+      assert keys.(state.runs, & &1["before"]) == keys.(state.runs, & &1["after"])
+
+      assert keys.(state.runs, & &1["before"].clone) == keys.(state.runs, & &1["after"].clone)
+
+      assert HalC2.ProjectClones.code_change(nil, state, []) == {:ok, state}
+      for gate <- [before, later], do: CloneGate.release(gate, "ok")
+    end
+  end
+
+  # What the version before stall timers kept of running clones whose worker is this process.
+  defp clones_before(ids, dir) do
+    Map.new(ids, fn id ->
+      {id,
+       %{
+         "projectId" => id,
+         "remoteUrl" => "https://example.com/#{id}.git",
+         "destinationPath" => Path.join(dir, id),
+         "repository" => nil,
+         "phase" => "running",
+         "stage" => "connecting",
+         "percent" => nil,
+         "detail" => nil,
+         "error" => nil,
+         "startedAt" => "2026-09-23T00:00:00.000Z",
+         "endedAt" => nil,
+         "sequence" => 0
+       }}
+    end)
+  end
+
+  defp runs_before(ids, dir) do
+    Map.new(ids, fn id ->
+      dest = Path.join(dir, id)
+
+      {id,
+       %{
+         url: "https://example.com/#{id}.git",
+         dest: dest,
+         real: dest,
+         worker: self(),
+         git: nil,
+         removing: nil,
+         waiters: []
+       }}
+    end)
+  end
+
+  defp clones, do: Map.values(:sys.get_state(HalC2.ProjectClones).clones)
+
+  defp flush_clones do
+    receive do
+      {:hal_c2_project_clones, _, _} -> flush_clones()
+    after
+      0 -> :ok
     end
   end
 

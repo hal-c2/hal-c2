@@ -412,6 +412,33 @@ defmodule HalC2.ProjectClones do
 
   def handle_info(_other, state), do: {:noreply, state}
 
+  # A server updated in place by a release upgrade from before clones could be stalled kept
+  # neither that, nor the clone as it was asked for. Its workers go on in the code they were
+  # started with. Whether the user asked for SSH is not known, so a retry stays on SSH.
+  @impl true
+  def code_change(_old, state, _extra) do
+    clones =
+      Map.new(state.clones, fn {id, shown} -> {id, Map.put_new(shown, "stalled", false)} end)
+
+    runs =
+      Map.new(state.runs, fn {id, run} ->
+        repository = clones[id]["repository"]
+
+        asked = %{
+          project_id: id,
+          url: run.url,
+          dest: run.dest,
+          repository: repository,
+          https: nil
+        }
+
+        run = Map.put_new(run, :clone, asked)
+        {id, Map.put_new_lazy(run, :stall, fn -> if run.worker, do: stall_timer(id) end)}
+      end)
+
+    {:ok, %{state | clones: clones, runs: runs}}
+  end
+
   # --- clones ------------------------------------------------------------------
 
   # Gives `clone` to the project its empty folder belongs to, which is one whose clone
@@ -497,8 +524,12 @@ defmodule HalC2.ProjectClones do
   # git spoke, or is being started: it has until the timer to speak again.
   defp heard(state, id) do
     state = calm(state, id)
+    put_in(state.runs[id].stall, stall_timer(id))
+  end
+
+  defp stall_timer(id) do
     wait = Application.get_env(:hal_c2, :clone_stall_after, @stall_after)
-    put_in(state.runs[id].stall, :erlang.start_timer(wait, self(), {:stalled, id}))
+    :erlang.start_timer(wait, self(), {:stalled, id})
   end
 
   # Not stalled, nor to be found so.
