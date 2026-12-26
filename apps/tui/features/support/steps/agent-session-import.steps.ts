@@ -3,19 +3,15 @@
 // Codex homes are fixtures and whose Claude is the MC tests' fake. What the page says is
 // checked against the page; what the import left behind, against the MC.
 import { expect } from "bun:test";
-import { fetchRemoteEnvironmentDescriptor } from "@hal-c2/client-runtime/environment";
-import { remoteHttpClientLayer } from "@hal-c2/client-runtime/rpc";
-import * as Effect from "effect/Effect";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { buildTuiRuntime, makeTuiClient, type TuiClient } from "../../../src/connection.ts";
+import type { TuiClient } from "../../../src/connection.ts";
 import { threadKey } from "../../../src/host/sidebarState.ts";
-import { makeHttpSocketTicketMinter } from "../../../src/socketTicket.ts";
 import { step } from "../../steps.ts";
-import { startRealMc, type RealMc } from "../realMc.ts";
+import { connected, connectRealMc, elixir, startRealMc, type RealMc } from "../realMc.ts";
 import { chooseRow, pageText, sectionState } from "../settingsWorld.ts";
 import { boot, pressKey, settle, type World } from "../world.ts";
 
@@ -115,8 +111,6 @@ function session(
 
 // ── The MC ────────────────────────────────────────────────────────────────────
 
-const elixir = (value: string) => `Base.decode64!("${Buffer.from(value).toString("base64")}")`;
-
 interface ImportedThread {
   readonly id: string;
   readonly worktreePath: string | null;
@@ -197,26 +191,7 @@ step("Claude Code and Codex transcripts exist on this machine", async (ctx: Impo
     true
   `);
 
-  const descriptor = await Effect.runPromise(
-    fetchRemoteEnvironmentDescriptor({ httpBaseUrl: mc.origin }).pipe(
-      Effect.provide(remoteHttpClientLayer(globalThis.fetch)),
-    ),
-  );
-  const real = makeTuiClient(
-    buildTuiRuntime({
-      origin: mc.origin,
-      bearerToken: mc.accessToken,
-      mintSocketUrl: makeHttpSocketTicketMinter({
-        origin: mc.origin,
-        bearerToken: mc.accessToken,
-      }),
-      logPath: NodePath.join(mc.home, "client.log"),
-      reconnectDelay: "10 millis",
-      environmentId: descriptor.environmentId,
-      orchestrationProtocolVersion: descriptor.orchestrationProtocolVersion,
-    }),
-    mc.origin,
-  );
+  const real = await connectRealMc(mc);
   ctx.cleanups.push(() => real.dispose());
   ctx.real = real;
   ctx.hostClient = real;
@@ -227,13 +202,7 @@ step("Claude Code and Codex transcripts exist on this machine", async (ctx: Impo
 /** Settings, then `i`, as a user gets there; resolves once the scan answered. */
 async function openImport(ctx: ImportWorld) {
   await boot(ctx);
-  let unsubscribe = () => {};
-  await new Promise<void>((resolve) => {
-    unsubscribe = ctx.real.subscribeConnection((phase) => {
-      if (phase === "connected") resolve();
-    });
-  });
-  unsubscribe();
+  await connected(ctx.real);
   await settle(ctx);
   ctx.host!.dispatch("settings.open");
   await settle(ctx);

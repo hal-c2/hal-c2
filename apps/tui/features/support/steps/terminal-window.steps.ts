@@ -4,20 +4,18 @@
 // Waits end on the next frame that makes them true; the runner's timeout fails what never comes.
 import { expect } from "bun:test";
 import type { TerminalAttachStreamEvent, ThreadId } from "@hal-c2/contracts";
-import { remoteHttpClientLayer } from "@hal-c2/client-runtime/rpc";
-import { fetchRemoteEnvironmentDescriptor } from "@hal-c2/client-runtime/environment";
 import * as Effect from "effect/Effect";
 import * as NodePath from "node:path";
 
 import { withProtocol } from "../../../../../packages/client-runtime/src/v3/clusterSocket.ts";
-import { buildTuiRuntime, makeTuiClient, type TuiClient } from "../../../src/connection.ts";
+import type { TuiClient } from "../../../src/connection.ts";
 import {
   createTerminalController,
   type TerminalController,
 } from "../../../src/host/terminalState.ts";
 import { makeHttpSocketTicketMinter } from "../../../src/socketTicket.ts";
 import type { Store } from "../../../src/store.ts";
-import { startRealMc, type RealMc } from "../realMc.ts";
+import { connectRealMc, startRealMc, type RealMc } from "../realMc.ts";
 import { step, type StepContext } from "../../steps.ts";
 
 /** `HalC2.Terminal.OutputWindow.limit/0`. */
@@ -161,27 +159,11 @@ step("a running terminal whose shell prints continuously", async (ctx: WindowWor
     waiting: new Set(),
   });
 
-  const descriptor = await Effect.runPromise(
-    fetchRemoteEnvironmentDescriptor({ httpBaseUrl: mc.origin }).pipe(
-      Effect.provide(remoteHttpClientLayer(globalThis.fetch)),
-    ),
-  );
   const mintSocketUrl = makeHttpSocketTicketMinter({
     origin: mc.origin,
     bearerToken: mc.accessToken,
   });
-  const real = makeTuiClient(
-    buildTuiRuntime({
-      origin: mc.origin,
-      bearerToken: mc.accessToken,
-      mintSocketUrl,
-      logPath: NodePath.join(mc.home, "client.log"),
-      reconnectDelay: "10 millis",
-      environmentId: descriptor.environmentId,
-      orchestrationProtocolVersion: descriptor.orchestrationProtocolVersion,
-    }),
-    mc.origin,
-  );
+  const real = await connectRealMc(mc, mintSocketUrl);
   onCleanup(ctx, () => real.dispose());
   ctx.client = real;
 
