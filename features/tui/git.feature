@@ -72,7 +72,7 @@ Feature: Source control from the terminal
     Given the checkout has diverged from its upstream
     And the terminal is 200 columns wide
     When the user opens the source-control panel
-    Then the panel shows all of "Branch has diverged from upstream. Rebase/merge first."
+    Then the client shows all of "Branch has diverged from upstream. Rebase/merge first."
 
   @tui
   Scenario: Without git status the panel in the conversation's place says so, indented

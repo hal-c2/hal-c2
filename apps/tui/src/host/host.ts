@@ -17,12 +17,12 @@ import { buildRows, nextSidebarRefreshAt, SIDEBAR_SETTLED_SECTION_ID } from "../
 import {
   chordHint,
   effectiveChord,
-  KEYMAP_LAYERS,
   KEYMAP_PARITY,
   type KeyBindingGroup,
   type KeymapLayer,
   keyNameOf,
   liveGroups,
+  reboundLayers,
   type KeyNameOf,
 } from "../keymap.ts";
 import { PROJECT_ACTION_RUN_PREFIX, projectActionKeymap } from "../projectActions.ts";
@@ -380,10 +380,12 @@ export function createHost(options: HostOptions): Host {
     return true;
   };
 
+  // keymap.json's entries; a rebind in the client changes this copy with the file.
+  const keymapOverrides: Record<string, unknown> = { ...options.keymapOverrides };
   // What every text that names a key asks: the binding in effect right now.
   const keyName: KeyNameOf = keyNameOf(
     () => (state.get("keybindings") as { layers: Record<string, KeymapLayer> }).layers,
-    options.keymapOverrides,
+    keymapOverrides,
   );
   const state = createPropertyMap({
     mode,
@@ -391,9 +393,10 @@ export function createHost(options: HostOptions): Host {
     theme: tuiThemeState(),
     notifications: { items: [] },
     keybindings: {
-      layers: KEYMAP_LAYERS,
-      groups: liveGroups(KEYMAP_LAYERS, options.keymapOverrides),
+      layers: reboundLayers(keymapOverrides),
+      groups: liveGroups(reboundLayers(keymapOverrides), keymapOverrides),
       parity: KEYMAP_PARITY,
+      retired: [] as string[],
     },
     projectActionKeys: {},
     paneScroll,
@@ -855,7 +858,7 @@ export function createHost(options: HostOptions): Host {
     composerWidth: () => (layout ? layout.chatWidth - 4 : 76),
     commitKey: (action) => {
       const layers = (state.get("keybindings") as { layers: Record<string, KeymapLayer> }).layers;
-      const chord = effectiveChord(layers, options.keymapOverrides, "commit", action);
+      const chord = effectiveChord(layers, keymapOverrides, "commit", action);
       return chord === null ? null : chordHint(chord);
     },
     copyToClipboard: options.copyToClipboard,
@@ -1232,7 +1235,7 @@ export function createHost(options: HostOptions): Host {
     popover: () => popoverViewport(),
     selectKey: (action) => {
       const layers = (state.get("keybindings") as { layers: Record<string, KeymapLayer> }).layers;
-      const chord = effectiveChord(layers, options.keymapOverrides, "select", action);
+      const chord = effectiveChord(layers, keymapOverrides, "select", action);
       return chord === null ? null : chordHint(chord);
     },
     question: () => threadView.question(),
@@ -1924,7 +1927,7 @@ export function createHost(options: HostOptions): Host {
       ask: (spec) => ask.ask(spec),
       status: (text, kind) => store.setStatus(text, kind),
       keyName,
-      keymapOverrides: options.keymapOverrides,
+      keymapOverrides: keymapOverrides,
       copy: (text) => options.copyToClipboard?.(text) === true,
       workspace: () => {
         const workspace = selectedWorkspace();
@@ -1988,7 +1991,7 @@ export function createHost(options: HostOptions): Host {
       const page = state.get("page") as { kind: string } | undefined;
       const layers = (state.get("keybindings") as { layers: Record<string, KeymapLayer> }).layers;
       const paletteChord = (inMode: string) =>
-        effectiveChord(layers, options.keymapOverrides, inMode, "palette.open");
+        effectiveChord(layers, keymapOverrides, inMode, "palette.open");
       state.set(
         "statusRow",
         buildStatusRow({
@@ -2045,6 +2048,7 @@ export function createHost(options: HostOptions): Host {
         features.sync();
         palette.sync();
         updateNotice.check();
+        if (settingsOpen) publishSettings();
       });
     });
     return dispose;

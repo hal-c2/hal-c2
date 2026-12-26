@@ -3,12 +3,63 @@
 // reference grouped by context that the Settings overlay lists. Every chord a
 // layer binds must appear in the reference (`chords`); keymap.test.ts checks it.
 
+/** The keys that can follow the leader (^X), and the host action each runs. */
+export const LEADER_ACTIONS: ReadonlyArray<{
+  readonly key: string;
+  readonly title: string;
+  /** What the reference's one-line list of them calls it. */
+  readonly short: string;
+  readonly action: string;
+}> = [
+  { key: "n", short: "new", title: "New thread", action: "thread.new" },
+  { key: "k", short: "commands", title: "Command palette", action: "palette.open" },
+  { key: "f", short: "filter", title: "Filter threads", action: "sidebar.filter.focus" },
+  { key: "l", short: "panel", title: "Source-control panel", action: "rightPanel.toggle" },
+  { key: "a", short: "agents", title: "Agents panel", action: "agents.toggle" },
+  { key: "e", short: "terminal", title: "Terminal", action: "terminal.toggle" },
+  { key: "s", short: "settings", title: "Settings", action: "settings.open" },
+  { key: "b", short: "files", title: "Browse files", action: "files.open" },
+  { key: "p", short: "Spaces", title: "Spaces", action: "space.open" },
+  { key: "o", short: "flows", title: "Flows", action: "flows.open" },
+  { key: "q", short: "resume queue", title: "Resume the queue", action: "composer.queue.resume" },
+  {
+    key: "g",
+    short: "send now",
+    title: "Send a queued message now",
+    action: "composer.queue.sendNow",
+  },
+  { key: "m", short: "edit", title: "Edit a queued message", action: "composer.queue.edit" },
+  {
+    key: "d",
+    short: "remove queued",
+    title: "Remove a queued message",
+    action: "composer.queue.remove",
+  },
+  { key: "i", short: "stop the turn", title: "Stop the turn", action: "composer.interrupt" },
+  { key: "x", short: "force stop", title: "Force stop", action: "composer.forceStop" },
+  { key: "r", short: "resume", title: "Resume", action: "composer.run.resume" },
+  {
+    key: "w",
+    short: "allow host",
+    title: "Allow the refused host",
+    action: "composer.notice.allowHost",
+  },
+];
+
+/** The reference's line for the leader, naming each of `actions` by the key that follows it now. */
+const leaderLine = (actions: ReadonlyArray<readonly [key: string | undefined, short: string]>) =>
+  `Leader: ${actions.flatMap(([key, short]) => (key === undefined ? [] : [`${key} ${short}`])).join(" · ")}`;
+
 export interface KeyBinding {
   /** How the reference shows the chord. */
   readonly keys: string;
   readonly description: string;
   /** The Keymap chords this entry documents (opentui-qml key strings). */
   readonly chords?: ReadonlyArray<string>;
+  /** The one layer this entry is about, where its chords mean something else in another. */
+  readonly mode?: string;
+  /** The line that lists the leader's letters, rebuilt from the live layer. */
+  readonly leader?: boolean;
   /** Actions this entry describes, for a chord several entries share (← in Files and the planner). */
   readonly actions?: ReadonlyArray<string>;
 }
@@ -37,8 +88,8 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       {
         keys: "^X …",
-        description:
-          "Leader: n new · k commands · f filter · l panel · a agents · e terminal · s settings · b files · p Spaces · o flows · q resume queue · g send now · m edit · d remove queued · i stop the turn · x force stop · r resume · w allow host",
+        description: leaderLine(LEADER_ACTIONS.map((entry) => [entry.key, entry.short])),
+        leader: true,
         chords: [
           "ctrl+x",
           "n",
@@ -121,11 +172,17 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         chords: ["ctrl+s", "ctrl+x"],
       },
       { keys: "^U", description: "Reopen a pending question", chords: ["ctrl+u"] },
-      { keys: "Space", description: "Question: toggle an option", chords: ["space"] },
+      {
+        keys: "Space",
+        description: "Question: toggle an option",
+        chords: ["space"],
+        mode: "userInput",
+      },
       {
         keys: "Tab · Shift+Tab",
         description: "Question: next / previous question, answered or not",
         chords: ["tab", "shift+tab"],
+        mode: "userInput",
       },
       { keys: "Esc", description: "Clear the draft / stop the turn", chords: ["escape"] },
       {
@@ -325,32 +382,6 @@ export type KeymapLayer = Readonly<Record<string, string>>;
 const THREAD_JUMPS: KeymapLayer = Object.fromEntries(
   Array.from({ length: 9 }, (_, index) => [`alt+${index + 1}`, `thread.jump.${index + 1}`]),
 );
-
-/** The keys that can follow the leader (^X), and the host action each runs. */
-export const LEADER_ACTIONS: ReadonlyArray<{
-  readonly key: string;
-  readonly title: string;
-  readonly action: string;
-}> = [
-  { key: "n", title: "New thread", action: "thread.new" },
-  { key: "k", title: "Command palette", action: "palette.open" },
-  { key: "f", title: "Filter threads", action: "sidebar.filter.focus" },
-  { key: "l", title: "Source-control panel", action: "rightPanel.toggle" },
-  { key: "a", title: "Agents panel", action: "agents.toggle" },
-  { key: "e", title: "Terminal", action: "terminal.toggle" },
-  { key: "s", title: "Settings", action: "settings.open" },
-  { key: "b", title: "Browse files", action: "files.open" },
-  { key: "p", title: "Spaces", action: "space.open" },
-  { key: "o", title: "Flows", action: "flows.open" },
-  { key: "q", title: "Resume the queue", action: "composer.queue.resume" },
-  { key: "g", title: "Send a queued message now", action: "composer.queue.sendNow" },
-  { key: "m", title: "Edit a queued message", action: "composer.queue.edit" },
-  { key: "d", title: "Remove a queued message", action: "composer.queue.remove" },
-  { key: "i", title: "Stop the turn", action: "composer.interrupt" },
-  { key: "x", title: "Force stop", action: "composer.forceStop" },
-  { key: "r", title: "Resume", action: "composer.run.resume" },
-  { key: "w", title: "Allow the refused host", action: "composer.notice.allowHost" },
-];
 
 const LEADER_LAYER: KeymapLayer = {
   ...Object.fromEntries(LEADER_ACTIONS.map((entry) => [entry.key, `leader.run.${entry.key}`])),
@@ -734,30 +765,107 @@ export function describeAction(action: string, mode: string): string {
 
 /**
  * Give `action` the chord `chord` in every layer that binds it, in place of
- * the chords it had there (`freed`, for the layers the prompt uses).
+ * the chords it had there. Other actions on those old chords keep them.
  */
 export function rebindLayers(
   layers: Record<string, KeymapLayer>,
   action: string,
   chord: string,
-): { readonly layers: Record<string, KeymapLayer>; readonly freed: string[] } {
-  const freed = new Set<string>();
-  const next: Record<string, KeymapLayer> = {};
-  for (const [name, layer] of Object.entries(layers)) {
-    const bound = Object.entries(layer).filter(([, candidate]) => candidate === action);
-    if (bound.length === 0) {
-      next[name] = layer;
+): Record<string, KeymapLayer> {
+  return Object.fromEntries(
+    Object.entries(layers).map(([name, layer]) => {
+      const others = Object.entries(layer).filter(([, candidate]) => candidate !== action);
+      return others.length === Object.keys(layer).length
+        ? [name, layer]
+        : [name, { ...Object.fromEntries(others), [chord]: action }];
+    }),
+  );
+}
+
+/** keymap.json's section for the keys given in the client: action → chord. */
+const REBOUND = "rebound";
+
+/** A section of keymap.json (for a named keymap, or `rebound`), not a binding. */
+const isSection = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !("action" in value);
+
+/** True when some layer binds `action` without a keymap.json. */
+const boundByDefault = (action: string) =>
+  Object.values(KEYMAP_LAYERS).some((layer) => Object.values(layer).includes(action as never));
+
+/**
+ * `layers` with one command moved to `chord`. One that only keymap.json binds has
+ * no layer of its own: it goes in every mode, as the file's top-level entry does.
+ */
+export function moveKey(
+  layers: Record<string, KeymapLayer>,
+  action: string,
+  chord: string,
+): Record<string, KeymapLayer> {
+  if (boundByDefault(action)) return rebindLayers(layers, action, chord);
+  return Object.fromEntries(
+    Object.entries(layers).map(([name, layer]) => {
+      // The thread list takes its own section of the file, never a top-level entry.
+      if (name === "list") return [name, layer];
+      const others = Object.entries(layer).filter(([, candidate]) => candidate !== action);
+      return [name, { ...Object.fromEntries(others), [chord]: action }];
+    }),
+  );
+}
+
+/** The default layers with the keys keymap.json's `rebound` section moved. */
+export function reboundLayers(
+  overrides: Record<string, unknown> | undefined,
+): Record<string, KeymapLayer> {
+  const rebound = overrides?.[REBOUND];
+  let layers: Record<string, KeymapLayer> = KEYMAP_LAYERS;
+  if (!isSection(rebound)) return layers;
+  for (const [action, text] of Object.entries(rebound)) {
+    const chord = typeof text === "string" ? normalizeChord(text) : null;
+    if (chord !== null) layers = rebindLayers(layers, action, chord);
+  }
+  return layers;
+}
+
+/**
+ * keymap.json after the user gives `action` the key `chord` in the client. A
+ * default command is recorded under `rebound`, which frees its old keys for that
+ * command alone (a top-level null would take them from every command). One the
+ * file alone binds stays a top-level entry.
+ */
+export function rebindFile(
+  file: Record<string, unknown>,
+  action: string,
+  chord: string,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(file)) {
+    if (isSection(value)) {
+      next[key] = value;
       continue;
     }
-    for (const [old] of bound) for (const part of splitChords(old)) freed.add(part);
-    next[name] = {
-      ...Object.fromEntries(Object.entries(layer).filter(([, candidate]) => candidate !== action)),
-      [chord]: action,
-    };
+    if (actionOf(value) === action) continue;
+    const parts = splitChords(key);
+    const rest = parts.filter((part) => normalizeChord(part) !== chord);
+    if (rest.length === parts.length) next[key] = value;
+    else if (rest.length > 0) next[rest.join(", ")] = value;
   }
-  freed.delete(chord);
-  return { layers: next, freed: [...freed] };
+  if (!boundByDefault(action)) {
+    next[chord] = action;
+    return next;
+  }
+  const rebound = isSection(next[REBOUND]) ? next[REBOUND] : {};
+  // Deleted first so the latest move is applied last at the next start.
+  const { [action]: _moved, ...others } = rebound;
+  next[REBOUND] = { ...others, [action]: chord };
+  return next;
 }
+
+/** Every "chord action" pair keymap.json's top-level entries bind. */
+export const boundPairs = (overrides: Record<string, unknown>): string[] =>
+  mergedLayer({}, overrides).flatMap(([chords, action]) =>
+    splitChords(chords).map((chord) => `${chord} ${action}`),
+  );
 
 const chordId = (chords: string) =>
   splitChords(chords)
@@ -781,12 +889,12 @@ export function mergedLayer(
   );
   for (const [chords, value] of Object.entries(overrides ?? {})) {
     // A section for a named keymap, not a binding.
-    if (value && typeof value === "object" && !("action" in value)) continue;
+    if (isSection(value)) continue;
     merged.set(chordId(chords), value);
   }
   return [...merged].flatMap(([chords, value]): Array<[string, string]> => {
     const action = actionOf(value);
-    return typeof action === "string" ? [[chords, action]] : [];
+    return typeof action === "string" ? [[[...new Set(chords.split(","))].join(","), action]] : [];
   });
 }
 
@@ -919,11 +1027,22 @@ export function liveGroups(
   const keyName = keyNameOf(() => layers, overrides);
   const boundIn = (mode: string, chord: string, bindings: Array<[string, string]>) =>
     bindings.find(([chords]) => splitChords(chords).includes(chord))?.[1];
+  const currentLeaderLine = () => {
+    const then = mergedLayer(layers.leader ?? {}, overrides);
+    return leaderLine(
+      LEADER_ACTIONS.map((entry) => {
+        const chord = then.find(([, action]) => action === `leader.run.${entry.key}`)?.[0];
+        const first = chord === undefined ? undefined : splitChords(chord)[0]!;
+        return [first && (first.length === 1 ? first : chordLabel(first)), entry.short];
+      }),
+    );
+  };
   return KEYBINDING_GROUPS.map((group) => {
-    const modes = GROUP_MODES[group.title] ?? Object.keys(KEYMAP_LAYERS);
+    const groupModes = GROUP_MODES[group.title] ?? Object.keys(KEYMAP_LAYERS);
     return {
       title: group.title,
       bindings: group.bindings.map((binding) => {
+        const modes = binding.mode === undefined ? groupModes : [binding.mode];
         let moved = false;
         const keys = (binding.chords ?? []).flatMap((chord) => {
           for (const mode of modes) {
@@ -938,8 +1057,9 @@ export function liveGroups(
           }
           return [];
         });
-        if (!moved) return binding;
-        return { ...binding, keys: [...new Set(keys)].join(" · ") || "unbound" };
+        const read = binding.leader ? { ...binding, description: currentLeaderLine() } : binding;
+        if (!moved) return read;
+        return { ...read, keys: [...new Set(keys)].join(" · ") || "unbound" };
       }),
     };
   });

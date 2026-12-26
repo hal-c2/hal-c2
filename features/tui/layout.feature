@@ -191,5 +191,11 @@ Feature: Terminal layout at every size
   Scenario: With no projects, an opened Space shows in place of the invitation
     Given the environment has no projects or threads
     When the user lists their Spaces
-    Then the Spaces pane shows where the invitation to add a project was
-    And leaving Spaces brings the invitation back
+    Then the client shows the list of Spaces where the invitation to add a project was
+
+  @tui
+  Scenario: Leaving Spaces with no projects brings the invitation back
+    Given the environment has no projects or threads
+    And the user lists their Spaces
+    When the user leaves Spaces
+    Then the client shows the invitation to add a project

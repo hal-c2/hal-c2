@@ -1,4 +1,5 @@
 import {
+  boundPairs,
   chordLabel,
   describeAction,
   KEYMAP_LAYERS,
@@ -6,9 +7,10 @@ import {
   LEADER_ACTIONS,
   liveGroups,
   mergedLayer,
+  moveKey,
   normalizeChord,
-  rebindLayers,
-  type KeymapLayer,
+  rebindFile,
+  reboundLayers,
 } from "../../keymap.ts";
 import type { TuiMode } from "../layoutState.ts";
 import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
@@ -21,16 +23,27 @@ import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
 export function createKeysFeature(
   kit: FeatureKit,
   options: {
-    /** Persist a rebind (`{ chord: action | null }`) to the user's keymap.json. */
-    readonly saveKeymap?: ((overrides: Record<string, string | null>) => void) | undefined;
+    /** Persist a rebind to the user's keymap.json. */
+    readonly saveKeymap?: ((action: string, chord: string) => void) | undefined;
   },
 ): Feature {
-  let layers: Record<string, KeymapLayer> = KEYMAP_LAYERS;
+  // What the engine was started with: it keeps these, whatever the file says later.
+  const atStart = { ...kit.keymapOverrides };
+  let layers = reboundLayers(kit.keymapOverrides);
+  /** The "chord action" pairs the engine still holds that have since been moved away. */
+  const retired = () => {
+    const kept = new Set([
+      ...boundPairs(kit.keymapOverrides),
+      ...Object.values(layers).flatMap((layer) => boundPairs(layer)),
+    ]);
+    return boundPairs(atStart).filter((pair) => !kept.has(pair));
+  };
   const publish = () =>
     kit.state.set("keybindings", {
       layers,
       groups: liveGroups(layers, kit.keymapOverrides),
       parity: KEYMAP_PARITY,
+      retired: retired(),
     });
 
   /** The chords live in `mode`: its layer, over the global one everywhere but the terminal. */
@@ -80,10 +93,14 @@ export function createKeysFeature(
     if (entry) kit.dispatch(entry.action);
   };
 
-  /** Every action the prompt's chords run, with what the reference calls it. */
+  /** Every action the prompt's chords run, or ran before the file took its key. */
   const rebindable = () => {
     const actions = new Map<string, string>();
-    for (const [, action] of chordsFor("compose")) {
+    for (const [, action] of [
+      ...chordsFor("compose"),
+      ...Object.entries(KEYMAP_LAYERS.global),
+      ...Object.entries(KEYMAP_LAYERS.compose),
+    ]) {
       if (!actions.has(action)) actions.set(action, describeAction(action, "compose"));
     }
     return [...actions].map(([action, title]) => ({ action, title }));
@@ -119,13 +136,15 @@ export function createKeysFeature(
       );
       return;
     }
-    const result = rebindLayers(layers, action, chord);
-    layers = result.layers;
+    // An override the engine started with on this chord would drop or take a
+    // binding spelled the same way; a repeated chord is one it does not know.
+    const taken = chord in atStart && !boundPairs(atStart).includes(`${chord} ${action}`);
+    const file = rebindFile(kit.keymapOverrides, action, chord);
+    for (const key of Object.keys(kit.keymapOverrides)) delete kit.keymapOverrides[key];
+    Object.assign(kit.keymapOverrides, file);
+    layers = moveKey(layers, action, taken ? `${chord}, ${chord}` : chord);
     publish();
-    options.saveKeymap?.({
-      ...Object.fromEntries(result.freed.map((old) => [old, null])),
-      [chord]: action,
-    });
+    options.saveKeymap?.(action, chord);
     kit.status(`${title} → ${chordLabel(chord)}`, "success");
   };
 
@@ -135,7 +154,7 @@ export function createKeysFeature(
       title: "rebind",
       options: rebindable().map((entry) => ({
         label: entry.title,
-        description: chordsOf(entry.action),
+        description: chordsOf(entry.action) || "unbound",
         value: entry.action,
       })),
       onChoose: (action) =>

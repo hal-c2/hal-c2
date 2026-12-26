@@ -814,24 +814,86 @@ step("{string} is on a machine that runs only {string}", async (ctx: World) => {
   await settle(ctx);
 });
 
-step("{string} is on a machine that has not said what it runs", async (ctx: World) => {
+/** The questions about what a machine runs, oldest first, each still to be answered. */
+type Asked = World & {
+  asks?: Array<PromiseWithResolvers<ReadonlyArray<ServerProvider>>>;
+  placements?: Array<(placement?: { environmentId: string; projectId: string }) => void>;
+};
+
+step("{string} is on a machine that has not said what it runs", async (ctx: Asked) => {
   const [shop, docs] = DEFAULTS_PROJECTS;
   ctx.fake!.emitShell(shell(undefined, [shop, { ...docs, machineId: "laptop" }] as never));
-  const answer = Promise.withResolvers<ReadonlyArray<ServerProvider>>();
-  (ctx as { answerProviders?: typeof answer.resolve }).answerProviders = answer.resolve;
+  const asks = (ctx.asks = []) as NonNullable<Asked["asks"]>;
   // The host is not idle while that question is out: don't wait for it to be.
   ctx.held = 1;
-  ctx.cleanups.push(() => answer.resolve([]));
+  ctx.cleanups.push(() => asks.forEach((ask) => ask.resolve([])));
   ctx.fake!.override("getServerConfig", async () => {
-    return { settings: DEFAULT_SERVER_SETTINGS, providers: await answer.promise } as never;
+    const ask = Promise.withResolvers<ReadonlyArray<ServerProvider>>();
+    asks.push(ask);
+    return { settings: DEFAULT_SERVER_SETTINGS, providers: await ask.promise } as never;
   });
   await settle(ctx);
 });
 
-step("that machine says it runs only {string}", async (ctx: World) => {
-  (ctx as { answerProviders?: (providers: unknown) => void }).answerProviders!(
-    PROVIDERS.filter((provider) => provider.instanceId === "claude"),
-  );
+const runsOnly = (instanceId: string) =>
+  PROVIDERS.filter((provider) => provider.instanceId === instanceId);
+
+step("that machine says it runs only {string}", async (ctx: Asked) => {
+  ctx.asks!.at(-1)!.resolve(runsOnly("claude"));
+  ctx.held = 0;
+  await settle(ctx);
+});
+
+step("the first question about that machine is answered late", async (ctx: Asked) => {
+  expect(ctx.asks!.length).toBeGreaterThan(1);
+  ctx.asks![0]!.resolve(runsOnly("claude"));
+  await settle(ctx);
+});
+
+step("asking that machine what it runs fails", async (ctx: Asked) => {
+  ctx.asks!.at(-1)!.reject(new Error("the laptop is unreachable"));
+  await settle(ctx);
+});
+
+step(
+  "each project is on its own machine, and the MC has yet to place a new thread",
+  async (ctx: Asked) => {
+    const [shop, docs] = DEFAULTS_PROJECTS;
+    ctx.fake!.emitShell({
+      ...shell(undefined, [
+        { ...shop, machineId: "main" },
+        { ...docs, machineId: "laptop" },
+      ] as never),
+      machines: ["main", "laptop"].map((id) => ({ id, label: id, online: true })),
+    } as never);
+    const placements = (ctx.placements = []) as NonNullable<Asked["placements"]>;
+    ctx.cleanups.push(() => placements.forEach((answer) => answer()));
+    ctx.fake!.override("placeThread", (asked) => {
+      ctx.held = 1;
+      return new Promise((resolve) => placements.push((placement) => resolve(placement ?? asked)));
+    });
+    await settle(ctx);
+  },
+);
+
+step("the user starts another new thread while that one is being made", async (ctx: World) => {
+  await pressKey(ctx, "Ctrl+N");
+  await settle(ctx);
+  expect((ctx.host!.state.get("newThread") as TuiNewThreadState).projectName).toBe("shop");
+});
+
+step("the MC places the thread where the user asked", async (ctx: Asked) => {
+  ctx.placements!.shift()!();
+  ctx.held = 0;
+  await settle(ctx);
+});
+
+step("the MC places the thread in {string}", async (ctx: Asked, title: string) => {
+  const placed = DEFAULTS_PROJECTS.find((candidate) => candidate.title === title)!;
+  ctx.placements!.shift()!({
+    environmentId: title === "shop" ? "main" : "laptop",
+    projectId: placed.id,
+  });
   ctx.held = 0;
   await settle(ctx);
 });
@@ -896,8 +958,15 @@ step(
   (ctx: World, title: string, model: string, access: string) => {
     const created = callsTo(ctx, "createThread");
     expect(created).toHaveLength(1);
-    const slugs: Record<string, string> = { Opus: "opus", "GPT-5 Codex": "gpt-5-codex" };
-    const modes: Record<string, string> = { Supervised: "approval-required" };
+    const slugs: Record<string, string> = {
+      Opus: "opus",
+      "GPT-5": "gpt-5",
+      "GPT-5 Codex": "gpt-5-codex",
+    };
+    const modes: Record<string, string> = {
+      Supervised: "approval-required",
+      "Full access": "full-access",
+    };
     expect(created[0]!.args[0]).toMatchObject({
       projectId: DEFAULTS_PROJECTS.find((candidate) => candidate.title === title)!.id,
       modelSelection: { model: slugs[model] },

@@ -5,19 +5,27 @@ import { expect } from "bun:test";
 import type { OrchestrationThread } from "@hal-c2/contracts";
 
 import { step } from "../../steps.ts";
-import { KEYMAP_LAYERS, LEADER_ACTIONS, chordLabel } from "../../../src/keymap.ts";
+import {
+  chordLabel,
+  describeAction,
+  KEYMAP_LAYERS,
+  LEADER_ACTIONS,
+  type KeyBindingGroup,
+} from "../../../src/keymap.ts";
 import type { TuiSelectState } from "../../../src/host/composerState.ts";
-import { readUserConfig } from "../../../src/host/userConfig.ts";
+import { readUserConfig, saveKeymapRebind } from "../../../src/host/userConfig.ts";
 import { objectRows } from "../design.ts";
 import { actionNamed } from "../keyNames.ts";
 import { configDir, writeFile, type PluginWorld } from "../pluginWorld.ts";
 import { boot, findObject, pressKey, settle, snapshot, typeText, type World } from "../world.ts";
 import { composer, openOnThread, type ComposerWorld } from "./composer.steps.ts";
+import { thread } from "../fakeClient.ts";
+import type { ThreadWorld } from "../threadWorld.ts";
 import { waitingThread } from "./keymap.steps.ts";
 
 interface KeysWorld extends ComposerWorld, PluginWorld {
   keymapConflicts?: string[];
-  savedKeymap?: Array<Record<string, string | null>>;
+  savedKeymap?: Array<[action: string, chord: string]>;
   modeBeforeHelp?: string;
 }
 
@@ -38,8 +46,15 @@ const sawAction = (ctx: World, action: string) =>
  * directory: read it (which checks it), hand the warnings to the host and the
  * bindings to the QML engine.
  */
-async function startWithKeymap(ctx: KeysWorld, detail?: OrchestrationThread): Promise<void> {
-  writeFile(ctx, "config/keymap.json", JSON.stringify(ctx.keymapFile ?? {}, null, 2));
+async function startWithKeymap(
+  ctx: KeysWorld,
+  detail?: OrchestrationThread,
+  { restart = false } = {},
+): Promise<void> {
+  // A restart reads what the client itself left in the file.
+  if (!restart) {
+    writeFile(ctx, "config/keymap.json", JSON.stringify(ctx.keymapFile ?? {}, null, 2));
+  }
   const warnings: string[] = [];
   const config = readUserConfig({
     configDir: configDir(ctx),
@@ -54,6 +69,10 @@ async function startWithKeymap(ctx: KeysWorld, detail?: OrchestrationThread): Pr
       ...ctx.hostOptions,
       startupWarnings: warnings,
       keymapOverrides: config.keymap,
+      features: {
+        ...ctx.hostOptions?.features,
+        saveKeymap: (action, chord) => saveKeymapRebind(configDir(ctx), action, chord),
+      },
     };
   };
   await openOnThread(ctx, detail);
@@ -228,11 +247,14 @@ step("both actions keep their default chords", async (ctx: World) => {
 // --- Rebinding from settings ----------------------------------------------------
 
 step("the user rebinds {string} from settings", async (ctx: KeysWorld, name: string) => {
-  const saved: Array<Record<string, string | null>> = (ctx.savedKeymap = []);
+  const saved: Array<[string, string]> = (ctx.savedKeymap = []);
   ctx.prepare = () => {
     ctx.hostOptions = {
       ...ctx.hostOptions,
-      features: { ...ctx.hostOptions?.features, saveKeymap: (entry) => saved.push(entry) },
+      features: {
+        ...ctx.hostOptions?.features,
+        saveKeymap: (action, chord) => saved.push([action, chord]),
+      },
     };
   };
   await openOnThread(ctx);
@@ -259,7 +281,7 @@ step("the user rebinds {string} from settings", async (ctx: KeysWorld, name: str
 
 step("the new chord takes effect immediately", async (ctx: KeysWorld) => {
   expect(status(ctx)).toEqual({ kind: "success", text: "Show / hide the terminal → Ctrl+T" });
-  expect(ctx.savedKeymap).toEqual([{ "ctrl+e": null, "ctrl+t": "terminal.toggle" }]);
+  expect(ctx.savedKeymap).toEqual([["terminal.toggle", "ctrl+t"]]);
   // Back in settings; leave it and use the chord at the prompt.
   await pressKey(ctx, "Esc");
   await settle(ctx);
@@ -318,7 +340,12 @@ step("the client's screen reads {string}", async (ctx: World, text: string) => {
   expect(await snapshot(ctx)).toContain(text);
 });
 
-step("the key hint row does not promise {string}", async (ctx: World, hint: string) => {
+step("the client shows the hint {string}", async (ctx: World, hint: string) => {
+  await settle(ctx);
+  expect((ctx.host!.state.get("statusRow") as { hint: string }).hint).toContain(hint);
+});
+
+step("the client shows no hint for {string}", async (ctx: World, hint: string) => {
   await settle(ctx);
   expect((ctx.host!.state.get("statusRow") as { hint: string }).hint).not.toContain(hint);
 });
@@ -327,4 +354,132 @@ step("the help lists {string} for {string}", async (ctx: World, chord, descripti
   await settle(ctx);
   const row = select(ctx).options.find((option) => option.label === chord);
   expect(row?.description).toBe(description);
+});
+
+// --- Rebinding through keymap.json and a restart ---------------------------------
+
+const commandNamed = (name: string): string => actionNamed(name) ?? name;
+
+step("the user's keymap file is empty", (ctx: KeysWorld) => {
+  ctx.keymapFile = {};
+});
+
+step(
+  "the user gives {string} the key {string} from the client's rebind list",
+  async (ctx: KeysWorld, name: string, chord: string) => {
+    await settle(ctx);
+    ctx.host!.dispatch("keymap.rebind.open");
+    await settle(ctx);
+    const titles = new Set([name, describeAction(commandNamed(name), "compose")]);
+    const index = select(ctx).options.findIndex((option) => titles.has(option.label));
+    expect(index).toBeGreaterThanOrEqual(0);
+    for (let i = select(ctx).index; i < index; i += 1) await pressKey(ctx, "Down");
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+    await typeText(ctx, chord);
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+    expect(status(ctx).kind).toBe("success");
+  },
+);
+
+step("the user restarts the terminal client", async (ctx: KeysWorld) => {
+  await ctx.app!.destroy();
+  ctx.host!.destroy();
+  delete ctx.app;
+  delete ctx.host;
+  delete ctx.qml?.keymap;
+  delete ctx.prepare;
+  await startWithKeymap(ctx, undefined, { restart: true });
+  // The thread on screen, for later steps that change it.
+  (ctx as ThreadWorld).thread = thread();
+});
+
+async function pressed(ctx: World, key: string): Promise<boolean> {
+  ctx.dispatched!.length = 0;
+  await pressKey(ctx, key);
+  await settle(ctx);
+  return true;
+}
+
+step("{string} focuses the thread filter", async (ctx: World, key: string) => {
+  await pressed(ctx, key);
+  expect(sawAction(ctx, "sidebar.filter.focus")).toBe(true);
+});
+
+step(
+  "only {string} of {string} and {string} asks for more effort",
+  async (ctx: World, live: string, first: string, second: string) => {
+    for (const key of [first, second]) {
+      await pressed(ctx, key);
+      expect([key, sawAction(ctx, "composer.increaseEffort")]).toEqual([key, key === live]);
+    }
+  },
+);
+
+const interactionMode = (ctx: World) =>
+  (ctx.host!.state.get("composer") as { interactionMode: string }).interactionMode;
+
+step("{string} does not switch plan mode", async (ctx: World, key: string) => {
+  const before = interactionMode(ctx);
+  await pressed(ctx, key);
+  expect(interactionMode(ctx)).toBe(before);
+});
+
+step("{string} switches plan mode", async (ctx: World, key: string) => {
+  const before = interactionMode(ctx);
+  await pressed(ctx, key);
+  expect(interactionMode(ctx)).not.toBe(before);
+});
+
+const referenceEntry = (ctx: World, starts: string) => {
+  const { groups } = ctx.host!.state.get("keybindings") as {
+    groups: ReadonlyArray<KeyBindingGroup>;
+  };
+  const entry = groups
+    .flatMap((group) => group.bindings)
+    .find((binding) => binding.description.startsWith(starts));
+  expect(entry).toBeDefined();
+  return entry!;
+};
+
+step(
+  "the keybinding reference lists {string} for going back a question",
+  (ctx: World, key: string) => {
+    expect(referenceEntry(ctx, "Question: next / previous").keys).toContain(key);
+  },
+);
+
+step("{string} goes back a question", async (ctx: World, key: string) => {
+  const question = () => (ctx.host!.state.get("userInput") as { question: string }).question;
+  await settle(ctx);
+  const first = question();
+  await pressKey(ctx, "Tab");
+  await settle(ctx);
+  expect(question()).not.toBe(first);
+  await pressKey(ctx, key);
+  await settle(ctx);
+  expect(question()).toBe(first);
+});
+
+step("the reference's leader line reads {string}", (ctx: World, text: string) => {
+  expect(referenceEntry(ctx, "Leader:").description).toContain(text);
+});
+
+step("the reference's leader line does not read {string}", (ctx: World, text: string) => {
+  expect(referenceEntry(ctx, "Leader:").description).not.toContain(text);
+});
+
+step("the open settings list {string} for the terminal", async (ctx: World, key: string) => {
+  await settle(ctx);
+  expect(mode(ctx)).toBe("settings");
+  expect(JSON.stringify(ctx.host!.state.get("settings"))).toContain(key);
+});
+
+step("the keybinding reference is open in settings", async (ctx: World) => {
+  await settle(ctx);
+  ctx.host!.dispatch("settings.open");
+  await settle(ctx);
+  expect(mode(ctx)).toBe("settings");
+  expect(JSON.stringify(ctx.host!.state.get("settings"))).not.toContain("^T");
 });

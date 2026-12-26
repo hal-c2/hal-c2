@@ -203,22 +203,30 @@ Feature: Keyboard map of the terminal client
     And both actions keep their default chords
 
   @tui
-  Scenario: The key hints name the keys a keymap file gives
+  Scenario: The key hints name a chord a keymap file gives
     Given a keymap file that binds "new thread" to "Ctrl+T"
-    And a keymap file that sets "toggle terminal" to null
     When the user starts the terminal client with that keymap file
     And the terminal is 160 columns wide
-    Then the key hint row promises "^T new"
-    And the key hint row promises "^X e term"
+    Then the client shows the hint "^T new"
 
   @tui
-  Scenario: A command without a key is not promised one
-    Given a keymap file that sets "open the editor" to null
-    And a keymap file that sets "command palette" to null
+  Scenario: The key hints fall back to the leader for the terminal
+    Given a keymap file that sets "toggle terminal" to null
     When the user starts the terminal client with that keymap file
     And the terminal is 160 columns wide
-    Then the key hint row does not promise "editor"
-    And the key hint row does not promise "commands"
+    Then the client shows the hint "^X e term"
+
+  @tui
+  Scenario Outline: A command without a key is not promised one
+    Given a keymap file that sets "<command>" to null
+    When the user starts the terminal client with that keymap file
+    And the terminal is 160 columns wide
+    Then the client shows no hint for "<hint>"
+
+    Examples:
+      | command         | hint     |
+      | open the editor | editor   |
+      | command palette | commands |
 
   @tui
   Scenario: The terminal drawer names the keys a keymap file gives
@@ -233,7 +241,7 @@ Feature: Keyboard map of the terminal client
     Given a keymap file that binds "<action>" to "Ctrl+T"
     When the user starts the terminal client with that keymap file on a thread with <waiting>
     And the terminal is 160 columns wide
-    Then the key hint row promises "<hint>"
+    Then the client shows the hint "<hint>"
     And the client's screen reads "<text>"
 
     Examples:
@@ -247,7 +255,7 @@ Feature: Keyboard map of the terminal client
     Given the thread has a proposed plan
     And the terminal is 160 columns wide
     When the user rebinds "implement the plan" to "Ctrl+T" in the client
-    Then the key hint row promises "^T implement"
+    Then the client shows the hint "^T implement"
     And the client's screen reads "proposed plan · ^T implement"
 
   @tui
@@ -262,3 +270,54 @@ Feature: Keyboard map of the terminal client
     When the user rebinds "toggle terminal" from settings
     Then the new chord takes effect immediately
     And a chord already in use is refused with the action that owns it
+
+  @tui
+  Scenario Outline: A command whose key was removed can be given one from the client
+    Given a keymap file that sets "filter threads" to null
+    When the user starts the terminal client with that keymap file
+    And the user gives "filter threads" the key "<key>" from the client's rebind list
+    Then "<key>" focuses the thread filter
+
+    Examples:
+      | key    |
+      | Ctrl+T |
+      | Ctrl+F |
+
+  @tui
+  Scenario: A key only a keymap file gives can be moved from the client
+    Given a keymap file that binds "ctrl+t" to "composer.increaseEffort"
+    When the user starts the terminal client with that keymap file
+    And the user gives "composer.increaseEffort" the key "Ctrl+V" from the client's rebind list
+    Then only "Ctrl+V" of "Ctrl+T" and "Ctrl+V" asks for more effort
+    When the user restarts the terminal client
+    Then only "Ctrl+V" of "Ctrl+T" and "Ctrl+V" asks for more effort
+
+  @tui
+  Scenario: Moving a key off one command leaves it to the others that use it
+    Given the user's keymap file is empty
+    When the user starts the terminal client with that keymap file
+    And the user gives "Toggle plan / build mode" the key "Ctrl+T" from the client's rebind list
+    And the user restarts the terminal client
+    Then "Shift+Tab" does not switch plan mode
+    And "Ctrl+T" switches plan mode
+    And the keybinding reference lists "Shift+Tab" for going back a question
+    When the agent asks two questions in one request
+    Then "Shift+Tab" goes back a question
+
+  @tui
+  Scenario: The keybinding reference names the letters that follow the leader now
+    Given a keymap file that sets "n" to null
+    And a keymap file that binds "y" to "leader.run.k"
+    And a keymap file that sets "k" to null
+    When the user starts the terminal client with that keymap file
+    Then the reference's leader line reads "y commands"
+    And the reference's leader line does not read "k commands"
+    And the reference's leader line does not read "n new"
+
+  @tui
+  Scenario: An open keybinding reference follows a rebind
+    Given the user's keymap file is empty
+    When the user starts the terminal client with that keymap file
+    And the keybinding reference is open in settings
+    And the user rebinds "toggle terminal" to "Ctrl+T" in the client
+    Then the open settings list "^T" for the terminal

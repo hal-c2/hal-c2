@@ -320,15 +320,21 @@ step("the environment has no projects or threads", (ctx: SpaceWorld) => {
   env(ctx).threads.length = 0;
 });
 
-step("the Spaces pane shows where the invitation to add a project was", async (ctx: World) => {
-  const screen = await settle(ctx);
-  expect(screen).toContain("Personal");
-  expect(screen).not.toContain("What should we work on?");
-});
+step(
+  "the client shows the list of Spaces where the invitation to add a project was",
+  async (ctx: World) => {
+    const screen = await settle(ctx);
+    expect(screen).toContain("Personal");
+    expect(screen).not.toContain("What should we work on?");
+  },
+);
 
-step("leaving Spaces brings the invitation back", async (ctx: World) => {
+step("the user leaves Spaces", async (ctx: World) => {
   for (let presses = 0; presses < 5 && pane(ctx).open; presses += 1) await pressKey(ctx, "Esc");
   expect(pane(ctx).open).toBe(false);
+});
+
+step("the client shows the invitation to add a project", async (ctx: World) => {
   expect(await settle(ctx)).toContain("What should we work on?");
 });
 

@@ -46,7 +46,8 @@ export interface FeatureKit {
   /** The keys as they are bound now, for the text that names one. */
   readonly keyName: KeyNameOf;
   /** keymap.json's entries, which sit over every layer. */
-  readonly keymapOverrides: Record<string, unknown> | undefined;
+  /** keymap.json as it stands: a rebind changes it in place. */
+  readonly keymapOverrides: Record<string, unknown>;
   /** Put text on the clipboard; false when the terminal cannot. */
   readonly copy: (text: string) => boolean;
   readonly workspace: () => FeatureWorkspace | null;

@@ -465,7 +465,7 @@ interface NewDraft {
    * The accounts of the project's machine, asked of a cluster member; null while
    * the answer is out, unset where this machine's own list holds.
    */
-  readonly providersThere?: ReadonlyArray<ServerProvider> | null | undefined;
+  readonly providersThere?: ReadonlyArray<ServerProvider> | null | "unasked" | undefined;
   readonly interactionMode: ProviderInteractionMode;
   readonly workspaceMode: NewThreadWorkspaceMode;
   readonly branch: string | null;
@@ -1148,8 +1148,8 @@ export function createComposer(options: ComposerOptions): Composer {
   };
   /** Whether the draft's project's machine can run a picked model. */
   const runsThere = (draft: NewDraft, selection: ModelSelection): boolean => {
-    if (!draft.providersThere) return true;
-    const account = draft.providersThere.find(
+    if (!Array.isArray(draft.providersThere)) return true;
+    const account = (draft.providersThere as ReadonlyArray<ServerProvider>).find(
       (provider) => provider.instanceId === selection.instanceId,
     );
     return (
@@ -1177,10 +1177,14 @@ export function createComposer(options: ComposerOptions): Composer {
   };
   const draftRuntime = (draft: NewDraft): RuntimeMode =>
     draft.pickedRuntime ?? newThreadRuntime(draft.projectId, newProject());
+  /** Only the newest question counts: an earlier one may be answered after it was asked again. */
+  let providerAsks = 0;
   /** Asks a cluster member's project which accounts its machine has. */
   const askProviders = (draftId: string, project: ReturnType<typeof projects>[number]) => {
     if (!project.machineId) return;
-    const answered = (there: ReadonlyArray<ServerProvider> | undefined) => {
+    const ask = ++providerAsks;
+    const answered = (there: NewDraft["providersThere"]) => {
+      if (ask !== providerAsks) return;
       if (newDraft?.draftId !== draftId || newDraft.projectId !== project.id) return;
       newDraft = { ...newDraft, providersThere: there };
       publish();
@@ -1188,8 +1192,9 @@ export function createComposer(options: ComposerOptions): Composer {
     void track(
       client.getServerConfig(project.workspaceRoot).then(
         (config) => answered(config.providers),
-        // Unanswered, the pick goes as made and the MC has the last word.
-        () => answered(undefined),
+        // The MC refuses an account a machine lacks, but not a model: the thread
+        // would be made and its run fail. A pick is not sent until this is known.
+        () => answered("unasked"),
       ),
     );
   };
@@ -1214,9 +1219,13 @@ export function createComposer(options: ComposerOptions): Composer {
     );
   };
   /** The access new threads in a project start with: the owning MC's word, else the settings here. */
-  const newThreadRuntime = (projectId: string | null, project: ProjectRow | null | undefined) =>
+  const newThreadRuntime = (
+    projectId: string | null,
+    project: ProjectRow | null | undefined,
+    from: ServerSettings = settings,
+  ) =>
     project?.newThreadRuntimeMode ??
-    resolveProjectSettings(settings, projectId as never, project).settings.defaultRuntimeMode;
+    resolveProjectSettings(from, projectId as never, project).settings.defaultRuntimeMode;
   /**
    * The owning MC names whether containment is on, its tier, and why it cannot
    * be made. An MC that names nothing never sandboxes; an older one means `os`.
@@ -2953,6 +2962,16 @@ export function createComposer(options: ComposerOptions): Composer {
       store.setStatus(`Still asking ${project?.title}'s machine what it can run.`, "info");
       return;
     }
+    if (project && draft.pickedModel && draft.providersThere === "unasked") {
+      newDraft = { ...draft, providersThere: null };
+      askProviders(draft.draftId, project);
+      store.setStatus(
+        `Not sent: ${project.title}'s machine did not say what it can run. Asking it again.`,
+        "error",
+      );
+      publish();
+      return;
+    }
     const sent = draftFor(NEW_TARGET);
     const { text, images } = sent;
     const typed = text.trim();
@@ -2971,6 +2990,10 @@ export function createComposer(options: ComposerOptions): Composer {
       return;
     }
     if (!project || !modelSelection) return;
+    // Everything the request says is settled now: while the thread is placed, the
+    // user may open another draft or change a setting.
+    const atSubmit = settings;
+    const runtimeMode = draftRuntime(draft);
     newDraft = { ...draft, sending: true };
     // The user may have started another draft since: this one's answer leaves it alone.
     const stillShown = () => newDraft?.draftId === draft.draftId;
@@ -2992,6 +3015,8 @@ export function createComposer(options: ComposerOptions): Composer {
       placing
         .then((placed) => {
           const elsewhere = placed.id !== project.id;
+          // Placed in another checkout, the thread gets no more access than either allows.
+          const there = elsewhere ? newThreadRuntime(placed.id, placed, atSubmit) : runtimeMode;
           return client
             .createThread({
               projectId: placed.id,
@@ -3000,14 +3025,17 @@ export function createComposer(options: ComposerOptions): Composer {
               modelSelection,
               firstMessage: message,
               attachments: images.map((image) => image.upload),
-              runtimeMode: draftRuntime(draft),
+              runtimeMode:
+                RUNTIME_MODES.indexOf(there) < RUNTIME_MODES.indexOf(runtimeMode)
+                  ? there
+                  : runtimeMode,
               interactionMode: draft.interactionMode,
               // The branch this machine's checkout is on says nothing of another's;
               // a new worktree's base branch is the repository's on either.
               branch: elsewhere && !createWorktree ? null : draft.branch,
               worktreePath: createWorktree ? null : draft.worktreePath,
               createWorktree,
-              startFromOrigin: createWorktree && settings.newWorktreesStartFromOrigin,
+              startFromOrigin: createWorktree && atSubmit.newWorktreesStartFromOrigin,
             })
             .then((threadId) => ({ threadId, placed, elsewhere }));
         })

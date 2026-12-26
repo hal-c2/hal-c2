@@ -130,7 +130,7 @@ step("the user's terminal does not support OSC 52", (ctx: World) => {
 // --- the panel ---
 
 /** The text may wrap: the panel's own rows, read as one line. */
-step("the panel shows all of {string}", async (ctx: World, text: string) => {
+step("the client shows all of {string}", async (ctx: World, text: string) => {
   const screen = await settle(ctx);
   const { width } = geometry(findObject(ctx, "sourceControlPanel"));
   const lines = screen.split("\n");

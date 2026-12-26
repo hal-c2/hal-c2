@@ -95,7 +95,7 @@ describe("keyNameOf", () => {
     let layers = KEYMAP_LAYERS as Parameters<typeof rebindLayers>[0];
     const keyName = keyNameOf(() => layers);
     expect(keyName("palette.open")).toBe("^K");
-    layers = rebindLayers(layers, "palette.open", "ctrl+t").layers;
+    layers = rebindLayers(layers, "palette.open", "ctrl+t");
     expect(keyName("palette.open")).toBe("^T");
   });
 
