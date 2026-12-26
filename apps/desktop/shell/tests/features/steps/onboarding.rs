@@ -1369,7 +1369,12 @@ pub fn register(steps: &mut Steps) {
                 };
                 [shown(0), shown(1), shown(2)] == [Some(true), Some(false), None]
             },
-            |w| format!("Pi's icon on its row alone; the wizard is {}", show(&onboarding(w))),
+            |w| {
+                format!(
+                    "Pi's icon on its row alone; the wizard is {}",
+                    show(&onboarding(w))
+                )
+            },
         )
     });
     steps.step(

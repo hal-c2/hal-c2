@@ -1697,24 +1697,20 @@ defmodule HalC2.AgentSessions do
   # `acc` holding only what its thread would keep if the session ended here, with the
   # history budget charged for that alone.
   defp window(acc) do
-    {latest, held} = acc.messages |> Enum.reverse() |> kept(acc.first_user)
-    bytes = for %{text: text} <- held, reduce: 0, do: (sum -> sum + byte_size(text))
-    messages = Enum.reverse(latest)
-    %{acc | messages: messages, count: length(messages), history: max_history_bytes() - bytes}
+    kept = acc.messages |> Enum.reverse() |> kept(acc.first_user)
+    bytes = for %{text: text} <- kept, reduce: 0, do: (sum -> sum + byte_size(text))
+    history = max_history_bytes() - bytes
+    %{acc | messages: Enum.reverse(kept), count: length(kept), history: history}
   end
 
-  # What a thread keeps of `messages`, oldest first: `{latest, held}`, the latest ones,
-  # and each message in its history once, the `first` prompt ahead of them unless it is
-  # among them. The latest are one fewer when that prompt is not the oldest of them.
+  # What a thread keeps of `messages`, oldest first: the latest ones, the `first` prompt
+  # in the place of the oldest when it is not among them.
   defp kept(messages, first) do
-    case Enum.take(messages, -@max_messages) do
-      [^first | _] = latest ->
-        {latest, latest}
+    latest = Enum.take(messages, -@max_messages)
 
-      latest ->
-        latest = Enum.take(latest, 1 - @max_messages)
-        {latest, if(first in latest, do: latest, else: [first | latest])}
-    end
+    if first == nil or first in latest,
+      do: latest,
+      else: [first | Enum.take(latest, 1 - @max_messages)]
   end
 
   defp max_unpacked_bytes, do: config(:agent_sessions_max_unpacked_bytes, @max_unpacked_bytes)
@@ -1791,8 +1787,7 @@ defmodule HalC2.AgentSessions do
         nil
 
       true ->
-        {latest, held} = kept(messages, first_user)
-        kept = if hd(latest) == first_user, do: latest, else: [first_user | latest]
+        kept = kept(messages, first_user)
         visible = if typed_only, do: acc.visible - acc.response_users, else: acc.visible
 
         derived =
@@ -1817,7 +1812,7 @@ defmodule HalC2.AgentSessions do
           worktree: transcript[:worktree] && Path.expand(transcript.cwd),
           branch: transcript[:worktree] && worktree_branch(transcript[:worktree]),
           messages: Enum.map(kept, &Map.take(&1, [:role, :text, :created_at])),
-          omitted: visible - length(held)
+          omitted: visible - length(kept)
         }
     end
   end

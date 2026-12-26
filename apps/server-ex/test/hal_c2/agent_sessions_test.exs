@@ -978,6 +978,30 @@ defmodule HalC2.AgentSessionsTest do
       assert notice(state) =~ "500 older messages were left out"
     end
 
+    # As a session does that Claude opened with a word of its own.
+    test "holds its first prompt once when a reply comes before it", %{app: app} = context do
+      claude = Path.join([context.tmp_dir, "claude", "projects", "-work-app"])
+      text = &String.pad_trailing("message #{&1} ", 100, "x")
+
+      jsonl(Path.join(claude, "#{@claude_session}.jsonl"), [
+        %{"type" => "system", "cwd" => app, "sessionId" => @claude_session}
+        | for(
+            n <- 1..200,
+            do: %{
+              "type" => if(rem(n, 2) == 0, do: "user", else: "assistant"),
+              "timestamp" => "2026-09-20T10:00:00.000Z",
+              "message" => %{"content" => text.(n)}
+            }
+          )
+      ])
+
+      limit(:agent_sessions_max_history_bytes, 200 * 100)
+      import_all(app, 2)
+      state = thread("import:claudeAgent:#{@claude_session}")
+      assert sorted_texts(state) == for(n <- 1..200, do: text.(n))
+      assert notice(state) == nil
+    end
+
     test "is skipped when even the messages it keeps are past the limit", %{app: app} do
       limit(:agent_sessions_max_history_bytes, 25)
       project("p1", app)
