@@ -1360,14 +1360,14 @@ pub fn register(steps: &mut Steps) {
         world.wait_for_with(
             |w| {
                 // Every row holds the icon's place, Pi's first and then Codex's.
-                let shown = |n| {
+                let opacity = |n| {
                     let icon = brick
                         .find_visible_nth(w, "onboardingProjectPi", n)
                         .ok()
                         .flatten()?;
-                    Some(brick.read(w, icon, "opacity").to_number() == 1.0)
+                    Some(brick.read(w, icon, "opacity").to_number())
                 };
-                [shown(0), shown(1), shown(2)] == [Some(true), Some(false), None]
+                [opacity(0), opacity(1), opacity(2)] == [Some(1.0), Some(0.0), None]
             },
             |w| {
                 format!(
