@@ -84,7 +84,10 @@ defmodule HalC2.ThreadMoveProofTest do
       "HalC2.Orchestration.Handoff.latest_run?/2" => @handoff,
       "HalC2.Orchestration.Handoff.fresh_start/2" => @handoff,
       "HalC2.Orchestration.Handoff.background?/3" => @handoff,
-      "HalC2.Orchestration.Handoff.left_busy/2" => @handoff
+      "HalC2.Orchestration.Handoff.left_busy/2" => @handoff,
+      "HalC2.Orchestration.Handoff.restart_busy/3" => @handoff,
+      "HalC2.Orchestration.Handoff.settings_busy/4" => @handoff,
+      "HalC2.Orchestration.Handoff.left_busy_refusal/0" => @handoff
     },
     environment: %{
       "crash" => "an MC stops: its processes die, its store stays, its links break",

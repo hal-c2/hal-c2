@@ -263,6 +263,74 @@ defmodule HalC2.StreamsColdTest do
     assert Enum.sort(cold.(:erlang.term_to_binary(legacy))) == Enum.sort(rows)
   end
 
+  # What still runs in the background decides what may happen to the thread, and
+  # `StreamState.list/2`, which decides it, reads memory only.
+  test "work still running in the background stays in memory until it ends", %{path: path} do
+    work = [
+      {"command_execution", "running"},
+      {"dynamic_tool", "waiting"},
+      {"subagent", "pending"}
+    ]
+
+    {:ok, _} =
+      Streams.commit("th", :thread, [
+        {"run", "r0", %{"s" => %{"id" => "r0", "ordinal" => 0, "status" => "running"}}},
+        item("r0", "ended", %{"type" => "command_execution", "status" => "completed"}),
+        # Never settled, and nothing that runs on by itself.
+        item("r0", "said", %{"type" => "assistant_message", "status" => "running"})
+        | for({type, status} <- work, do: item("r0", type, %{"type" => type, "status" => status}))
+      ])
+
+    {:ok, _} =
+      Streams.commit("th", :thread, [{"run", "r0", %{"s" => %{"status" => "completed"}}}])
+
+    for i <- 1..8, do: run("th", i, 3)
+    state = Streams.state("th")
+
+    held = fn state ->
+      for %{"runId" => "r0"} = i <- StreamState.list(state, "turn-item"), do: i["type"]
+    end
+
+    assert state.floor > 0
+    assert Enum.sort(held.(state)) == ~w(command_execution dynamic_tool subagent)
+    assert rows(state) == whole(path, "th")
+    assert StreamState.item_counts(state)["r0"] == 5
+
+    # The stream loads as it was left, and an older MC's snapshot the same way.
+    stop("th")
+    assert Enum.sort(held.(StreamState.load(path, "th"))) == Enum.sort(held.(state))
+    legacy = legacy(path, "th", nil)
+    blob = :erlang.term_to_binary(legacy, [:compressed])
+    {hot, plan} = StreamState.Legacy.hot(blob, StreamState.hot_items(), MapSet.new())
+    {demoted, rows} = StreamState.demote(StreamState.migrate(legacy), StreamState.hot_items())
+    assert Enum.sort(held.(hot)) == Enum.sort(held.(state))
+
+    assert {hot.entities, hot.floor, hot.tally, hot.created, hot.changed} ==
+             {demoted.entities, demoted.floor, demoted.tally, demoted.created, demoted.changed}
+
+    test = self()
+    :ok = StreamState.Legacy.cold(blob, plan, 1_000, &send(test, {:rows, &1}))
+    assert_received {:rows, cold}
+    assert Enum.sort(cold) == Enum.sort(rows)
+
+    # Ended, it goes to disk with the rest of its run.
+    {:ok, _} =
+      Streams.commit(
+        "th",
+        :thread,
+        for(
+          {type, _} <- work,
+          do: {"turn-item", "r0-#{type}", %{"s" => %{"status" => "completed"}}}
+        )
+      )
+
+    for i <- 9..16, do: run("th", i, 3)
+    state = Streams.state("th")
+    assert held.(state) == []
+    assert rows(state) == whole(path, "th")
+    assert StreamState.item_counts(state)["r0"] == 5
+  end
+
   test "a long one serves at once and writes its cold part in the background", %{path: path} do
     previous = Application.get_env(:hal_c2, :stream_max_legacy_bytes)
     Application.put_env(:hal_c2, :stream_max_legacy_bytes, 1)
