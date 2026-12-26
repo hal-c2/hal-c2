@@ -16,7 +16,7 @@ Rectangle {
     // UsageScreen): no title or connection notice here, controls a finger
     // high, one column, and no model prices, whose table needs a wide window.
     property bool touch: false
-    readonly property real controlHeight: touch ? 44 : Theme.control.md
+    readonly property real controlHeight: touch ? Math.max(44, Theme.control.md) : Theme.control.md
     readonly property var model: Shell.state.usage ?? null
     readonly property string metric: model ? model.metric : "limits"
     readonly property bool limitsShown: metric === "limits"

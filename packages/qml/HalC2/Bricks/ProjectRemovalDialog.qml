@@ -116,13 +116,13 @@ Dialog {
                 Item { Layout.fillWidth: true }
                 ShellButton {
                     objectName: "projectRemovalCancel"
-                    implicitHeight: dialog.touch ? 44 : Theme.control.md
+                    implicitHeight: dialog.touch ? Math.max(44, Theme.control.md) : Theme.control.md
                     text: qsTr("Cancel")
                     onClicked: dialog.reject()
                 }
                 ShellButton {
                     objectName: "projectRemovalConfirm"
-                    implicitHeight: dialog.touch ? 44 : Theme.control.md
+                    implicitHeight: dialog.touch ? Math.max(44, Theme.control.md) : Theme.control.md
                     text: dialog.checkout ? qsTr("Remove checkout") : qsTr("Remove project")
                     tint: Theme.palette.color("errorForeground", "#ef4444")
                     onClicked: Shell.dispatch("project.remove.confirm")
