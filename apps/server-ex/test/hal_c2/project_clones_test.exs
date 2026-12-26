@@ -602,10 +602,8 @@ defmodule HalC2.ProjectClonesTest do
       server = Process.whereis(HalC2.ProjectClones)
       ids = ~w(done failed stopping)
 
-      assert :ok =
-               CloneUpgrade.run(
-                 &%{&1 | clones: clones_before(ids, dir), runs: runs_before(ids, dir)}
-               )
+      before = %{clones: clones_before(ids, dir), runs: runs_before(ids, dir)}
+      assert :ok = CloneUpgrade.run(&Map.merge(&1, before))
 
       for id <- ids do
         send(server, {:clone_git, self(), id, %{pid: self()}, nil})
@@ -641,10 +639,8 @@ defmodule HalC2.ProjectClonesTest do
       {:ok, []} = HalC2.ProjectClones.subscribe(self())
       server = Process.whereis(HalC2.ProjectClones)
 
-      :ok =
-        CloneUpgrade.run(
-          &%{&1 | clones: clones_before(["shop"], dir), runs: runs_before(["shop"], dir)}
-        )
+      before = %{clones: clones_before(["shop"], dir), runs: runs_before(["shop"], dir)}
+      assert :ok = CloneUpgrade.run(&Map.merge(&1, before))
 
       stop = Task.async(fn -> HalC2.ProjectClones.cancel(%{"projectId" => "shop"}) end)
       assert_receive :clone_stop, 10_000

@@ -195,13 +195,21 @@ defmodule HalC2.NewProjects do
     line && line |> UserFacingErrors.sanitize_failure() |> String.slice(0, @max_error)
   end
 
+  # The folder is inside the MC's own, where clients get at registered projects alone, which
+  # are read from the shell: it has this one before the client is told of it.
   defp project(folder, name) do
-    Projects.mutate_for_client(%{
-      "type" => "project.create",
-      "projectId" => HalC2.Environment.uuid4(),
-      "title" => name,
-      "workspaceRoot" => folder
-    })
+    id = HalC2.Environment.uuid4()
+
+    with {:ok, project} <-
+           Projects.mutate_for_client(%{
+             "type" => "project.create",
+             "projectId" => id,
+             "title" => name,
+             "workspaceRoot" => folder
+           }) do
+      HalC2.Streams.flush_shell(id)
+      {:ok, project}
+    end
   end
 
   # The repository and the starter files as they were written; a folder that holds
