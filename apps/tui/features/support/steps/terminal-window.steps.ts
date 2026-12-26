@@ -4,8 +4,6 @@
 // Waits end on the next frame that makes them true; the runner's timeout fails what never comes.
 import { expect } from "bun:test";
 import type { TerminalAttachStreamEvent, ThreadId } from "@hal-c2/contracts";
-import * as Effect from "effect/Effect";
-import * as NodePath from "node:path";
 
 import { withProtocol } from "../../../../../packages/client-runtime/src/v3/clusterSocket.ts";
 import type { TuiClient } from "../../../src/connection.ts";

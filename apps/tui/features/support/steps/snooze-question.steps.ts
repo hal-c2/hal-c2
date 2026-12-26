@@ -9,14 +9,7 @@ import { step } from "../../steps.ts";
 import { change, flush, threadNamed, ui } from "../environment.ts";
 import { thread as baseThread } from "../fakeClient.ts";
 import { at, hostState, questionRequest, recorded } from "../threadWorld.ts";
-import {
-  chooseMenuItem,
-  contextMenu,
-  listedRow,
-  openMenu,
-  selectThread,
-  sidebar,
-} from "../threadUi.ts";
+import { chooseMenuItem, contextMenu, listedRow, openMenu, selectThread } from "../threadUi.ts";
 import { pressKey, settle, snapshot, type World } from "../world.ts";
 import { ago, rowFromMc } from "./threads-lifecycle.steps.ts";
 
