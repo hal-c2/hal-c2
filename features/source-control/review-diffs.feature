@@ -154,7 +154,7 @@ Feature: Reviewing working tree and branch changes
 
   # Upstream #29579: under diff.suppressBlankEmpty git writes a blank context line as an empty line,
   # which the clients' parser dropped, shifting every later line number in the hunk.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A repository set to write blank context lines empty still shows them in the review
     Given the user set git to suppress blank context lines in "shop"
     And "src/cart.ts" changed a line that follows a blank line
@@ -162,7 +162,7 @@ Feature: Reviewing working tree and branch changes
     Then the blank line is shown as context and the changed line keeps its line number
 
   # Upstream #29852: under diff.submodule=log or diff a moved submodule had no entry in the review.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario: The review shows a moved submodule when git is set to log submodule changes
     Given the user set git to show submodule changes as a log of their commits in "shop"
     And the submodule "vendor/ui" now points at another commit
@@ -807,14 +807,14 @@ Feature: Reviewing working tree and branch changes
     Then the diff fails with a rate limit error instead of showing an empty file change
 
   # Upstream #36302: review omits oversized untracked files before reading them.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Review omits oversized untracked files before reading them
     Given a checkout has tracked edits and both small and oversized untracked files
     When the user reviews changes
     Then the ordinary changes appear with an omission notice for the oversized file
 
   # Upstream #33310: diff file tree shows added and deleted files before their patches load.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: The file list shows change types before individual patches arrive
     Given changes include an untracked file and a deleted file
     When the user opens Changes before either patch loads

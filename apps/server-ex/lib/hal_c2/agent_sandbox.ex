@@ -23,7 +23,7 @@ defmodule HalC2.AgentSandbox do
   tier, Cloud Hypervisor on KVM for the Linux microVM tier.
   """
 
-  alias HalC2.AgentSandbox.Proxy
+  alias HalC2.AgentSandbox.{Carried, Proxy}
 
   @typedoc """
   What a contained launch needs: the `driver`, the checkout (`workspace`), the folders
@@ -451,7 +451,8 @@ defmodule HalC2.AgentSandbox do
   same proxy (unless `spec.ssh` is false), and a private temp folder where `env`'s is
   hidden. Review sandboxes also clear forge/SSH credentials and host git config, and
   blank every variable inherited from the MC that `env` does not set and that is not
-  on the review's short list of what a runtime needs (`@review_inherited`).
+  on the review's short list of what a runtime needs (`@review_inherited`). A project's own
+  variables stay hidden in it until the program starts (`HalC2.AgentSandbox.Carried`).
   """
   @spec env([{String.t(), String.t()}], spec) :: [{String.t(), String.t()}]
   def env(env, spec) do
@@ -604,6 +605,7 @@ defmodule HalC2.AgentSandbox do
   defp private_tmp(env, spec) do
     lookup = lookup(env)
     writable = [spec.workspace | spec.writable] ++ provider_dirs_for(spec, lookup)
+    env = Carried.settle(env, fn dir -> Enum.any?(writable, &inside?(dir, &1)) end)
 
     Enum.reduce(~w(TMPDIR TMP TEMP CLAUDE_CODE_TMPDIR), env, fn name, env ->
       case lookup.(name) do
@@ -790,6 +792,31 @@ defmodule HalC2.AgentSandbox do
         :error -> System.get_env(name)
       end
     end
+  end
+
+  # The value of a project's variable, which may be no path at all.
+  defp inside?(path, dir), do: Path.type(path) == :absolute and within?(path, dir)
+
+  # Where a provider's sign-in, settings and sessions are (`provider_dirs/2`), and the
+  # user's SSH agent.
+  @sign_in_vars ~w(HOME CODEX_HOME CLAUDE_CONFIG_DIR GROK_HOME GEMINI_HOME GEMINI_CLI_HOME
+                   PI_CODING_AGENT_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME
+                   XDG_STATE_HOME SSH_AUTH_SOCK)
+
+  @doc """
+  A project's own variables `env` as an agent in `spec` gets them, and the names of those
+  it does not: one that says a sign-in is in a folder the sandbox does not show, which the
+  project does not get to have shown.
+  """
+  @spec carry([{String.t(), String.t()}], spec) :: {[{String.t(), String.t()}], [String.t()]}
+  def carry(env, spec) do
+    {refused, kept} =
+      Enum.split_with(env, fn {name, value} ->
+        name in @sign_in_vars and
+          not Enum.any?([spec.workspace | spec.writable], &inside?(value, &1))
+      end)
+
+    {Carried.hide(kept), Enum.map(refused, &elem(&1, 0))}
   end
 
   @doc "Whether `path` is `dir` or inside it."

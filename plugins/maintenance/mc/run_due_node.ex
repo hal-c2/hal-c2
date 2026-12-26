@@ -35,6 +35,9 @@ defmodule HalC2Plugins.Maintenance.RunDueNode do
   end
 
   @impl true
+  def own_outputs, do: ["count"]
+
+  @impl true
   def run(inputs, _config, _ctx) do
     event = if is_map(inputs["event"]), do: inputs["event"], else: %{}
 

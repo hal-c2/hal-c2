@@ -23,7 +23,16 @@ defmodule HalC2.SubprocessEnvPropTest do
                GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_CONFIG_GLOBAL GIT_EDITOR
                GIT_TERMINAL_PROMPT GIT_TRACE GIT_DIRECTORY HOME LANG)
   # What a release exports or rewrites, next to them.
-  @release ~w(RELEASE_ROOT RELEASE_COOKIE ROOTDIR BINDIR MIX_HOME ERL_AFLAGS PATH)
+  @release ~w(RELEASE_ROOT RELEASE_COOKIE ROOTDIR BINDIR MIX_HOME ERL_AFLAGS PATH
+              ELIXIR_ERL_OPTIONS)
+  # Flags the release boots with, and the user's next to them.
+  @boot_flags [
+    "-proto_dist inet_tls",
+    "-ssl_dist_optfile /d/ssl_dist.conf",
+    "-shutdown_time 120000",
+    "+zhft 5000"
+  ]
+  @user_flags ["+sbwt none", "-shutdown_time 5", "-kernel shell_history enabled", "+zhft 50001"]
 
   property "a program is told of no repository, and keeps every other setting",
     numtests: HalC2.Prop.numtests(200) do
@@ -45,6 +54,18 @@ defmodule HalC2.SubprocessEnvPropTest do
       (spawned(env, overlay) == env |> Env.clean(root) |> spawned(caller) and
          Enum.uniq_by(overlay, &elem(&1, 0)) == overlay)
       |> when_fail(IO.inspect({env, caller, root, overlay}, label: "env, caller, root, overlay"))
+    end
+  end
+
+  property "the user's Erlang flags reach a program in their order, and none of the release's",
+    numtests: HalC2.Prop.numtests(200) do
+    forall flags <- list(oneof(@boot_flags ++ @user_flags)) do
+      theirs = Enum.filter(flags, &(&1 in @user_flags))
+      cleaned = Env.clean(%{"ELIXIR_ERL_OPTIONS" => Enum.join(flags, " ")}, @root)
+
+      (cleaned |> Map.get("ELIXIR_ERL_OPTIONS", "") |> String.split() ==
+         Enum.flat_map(theirs, &String.split/1))
+      |> when_fail(IO.inspect({flags, cleaned}, label: "flags, cleaned"))
     end
   end
 

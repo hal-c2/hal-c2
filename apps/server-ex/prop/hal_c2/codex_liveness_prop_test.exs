@@ -306,11 +306,16 @@ defmodule HalC2.CodexLivenessPropTest do
   defp seen(run),
     do: %{status: run["status"], failure: run["failure"] || "", strays: strays()}
 
-  # How many times Codex was sent the message `text`.
+  # How many times Codex was sent the message `text`: alone, or last, after what its
+  # conversation missed (`HalC2.Orchestration.Handoff.prompt/2`), such as a run that failed
+  # before Codex got it.
   defp sent(text) do
     Enum.count(read_lines(Process.get(:log)), fn request ->
       request["method"] == "turn/start" and
-        Enum.any?(request["params"]["input"], &(&1["text"] == text))
+        Enum.any?(
+          request["params"]["input"],
+          &(&1["text"] == text or String.ends_with?(&1["text"] || "", "\n\n" <> text))
+        )
     end)
   end
 

@@ -1,19 +1,25 @@
-import type {
-  ProjectId,
-  PullRequestAction,
-  PullRequestDetail,
-  PullRequestLabelChangeInput,
-  PullRequestReviewerRequestInput,
-  PullRequestListEntry,
-  PullRequestMergeMethod,
-  PullRequestUpdateMethod,
-  SourceControlProviderKind,
+import * as NodeCrypto from "node:crypto";
+
+import {
   ThreadId,
+  type ProjectId,
+  type PullRequestAction,
+  type PullRequestDetail,
+  type PullRequestLabelChangeInput,
+  type PullRequestReviewerCandidate,
+  type PullRequestReviewerRequestInput,
+  type PullRequestListEntry,
+  type PullRequestMergeMethod,
+  type PullRequestUpdateMethod,
+  type SourceControlProviderKind,
 } from "@hal-c2/contracts";
 import * as Option from "effect/Option";
 
-import { errorText, type Feature, type FeatureKit } from "./kit.ts";
+import { errorText, type Feature, type FeatureKit, type FeatureWorkspace } from "./kit.ts";
 import { sigil } from "../../linkNames.ts";
+import type { DraftCheckout } from "../composerState.ts";
+import { projectKey } from "../sidebarState.ts";
+import { hasReviewThreads, reviewThreadsMenu } from "./reviewThreads.ts";
 
 const NEW = "__new__";
 
@@ -235,9 +241,43 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
 
   // --- pull requests -----------------------------------------------------------
 
+  /**
+   * Checks the pull request out for a thread that does not exist yet, then opens the draft
+   * that starts it: the MC links the two when the thread is launched with that id.
+   */
+  const startThreadOn = (workspace: FeatureWorkspace, projectId: string, reference: string) => {
+    const threadId = ThreadId.make(NodeCrypto.randomUUID());
+    kit.status("Checking out the pull request…", "busy");
+    void kit.track(
+      client
+        .preparePullRequest(
+          { cwd: workspace.cwd, reference, mode: "worktree", threadId },
+          projectId,
+        )
+        .then(
+          (prepared) => {
+            kit.dispatch("thread.new", {
+              projectKey: projectKey(projectId),
+              checkout: {
+                threadId,
+                branch: prepared.branch,
+                worktreePath: prepared.worktreePath,
+              } satisfies DraftCheckout,
+            });
+            kit.status(
+              `${sigil(prepared.pullRequest.url)}${prepared.pullRequest.number} is on ${prepared.branch}${prepared.isOnPullRequestHead ? "." : " (behind the pull request: local changes kept)."} Send a message to start the thread.`,
+              "success",
+            );
+          },
+          (error: unknown) => kit.status(`Checkout failed: ${errorText(error)}`, "error"),
+        ),
+    );
+  };
+
   const checkOutPullRequest = () => {
     const workspace = kit.workspace();
     if (!workspace) return;
+    const { projectId } = workspace;
     kit.ask({
       label: "pull request",
       placeholder: "A URL, #42, or a gh pr checkout line",
@@ -245,7 +285,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
         if (reference === "") return;
         kit.status("Resolving the pull request…", "busy");
         void kit.track(
-          client.resolvePullRequest(workspace.cwd, reference).then(
+          client.resolvePullRequest(workspace.cwd, reference, projectId).then(
             (pullRequest) => {
               kit.status(
                 `${sigil(pullRequest.url)}${pullRequest.number} ${pullRequest.title}`,
@@ -265,19 +305,36 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
                     description: "Leave this checkout as it is.",
                     value: "worktree",
                   },
+                  ...(projectId === null
+                    ? []
+                    : [
+                        {
+                          label: "Start a thread on it",
+                          description: "In a worktree of its own, linked to the pull request.",
+                          value: "thread",
+                        },
+                      ]),
                 ],
-                onChoose: (mode) =>
+                onChoose: (mode) => {
+                  if (mode === "thread" && projectId !== null) {
+                    startThreadOn(workspace, projectId, reference);
+                    return;
+                  }
                   void report(
-                    client.preparePullRequest({
-                      cwd: workspace.cwd,
-                      reference,
-                      mode: mode as "local" | "worktree",
-                      threadId: workspace.threadId as ThreadId,
-                    }),
+                    client.preparePullRequest(
+                      {
+                        cwd: workspace.cwd,
+                        reference,
+                        mode: mode as "local" | "worktree",
+                        threadId: workspace.threadId as ThreadId,
+                      },
+                      projectId,
+                    ),
                     (prepared) =>
                       `${sigil(prepared.pullRequest.url)}${prepared.pullRequest.number} is on ${prepared.branch}${prepared.worktreePath ? ` in ${prepared.worktreePath}` : ""}${prepared.isOnPullRequestHead ? "." : " (behind the pull request: local changes kept)."}`,
                     "Checkout failed",
-                  ),
+                  );
+                },
               });
             },
             (error: unknown) =>
@@ -355,43 +412,84 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
 
   /**
    * One candidate per press, the menu read again and opened again after each so several are
-   * chosen in turn and the marks always show what the host holds. Escape leaves it. A refusal
-   * is shown as the host words it, and the menu is not reopened over it.
+   * chosen in turn and the marks always show what the host holds. `asked` is the one the last
+   * press was about, under the cursor again. Escape leaves it. A refusal is shown as the host
+   * words it, and the menu is not reopened over it.
    */
-  const reviewerMenu = (entry: PullRequestListEntry, index = 0, told?: string) => {
+  const reviewerMenu = (entry: PullRequestListEntry, asked?: string, told?: string) => {
     kit.status("Reading who may review…", "busy");
     void kit.track(
       client.reviewerCandidates(refOf(entry)).then(
-        ({ candidates, truncated }) => {
-          if (candidates.length === 0) {
+        ({ candidates: loaded, truncated }) => {
+          if (loaded.length === 0) {
             kit.status("Nobody else has access to this repository.", "info");
             return;
           }
           kit.status(
             told ??
               (truncated
-                ? "This repository has more people with access than are listed here. Ask for the rest on the host."
+                ? "This repository has more people with access than are listed here: type a name to look for the rest."
                 : `Reviewers of ${sigil(entry.url)}${entry.number}: choose one to ask, or again to take the request back.`),
             told ? "success" : "info",
           );
-          kit.menu({
-            title: `${sigil(entry.url)}${entry.number} reviewers`,
-            searchable: true,
-            index,
-            options: candidates.map((candidate) => ({
+          // A person and a team may share a name.
+          const keyOf = (candidate: PullRequestReviewerCandidate) =>
+            `${candidate.kind}:${candidate.id}`;
+          const known = new Map(loaded.map((candidate) => [keyOf(candidate), candidate]));
+          const options = () =>
+            [...known].map(([value, candidate]) => ({
               label: `${candidate.isRequested ? "[x]" : "[ ]"} ${candidate.login}`,
               description: [candidate.kind === "team" ? "team" : "", candidate.name ?? ""]
                 .filter(Boolean)
                 .join(" · "),
-              // A person and a team may share a name.
-              value: `${candidate.kind}:${candidate.id}`,
-            })),
-            noMatchText: "Nobody with access matches that.",
+              value,
+            }));
+
+          // The host is asked for what was typed, past the page it listed, one search at a
+          // time: what is typed meanwhile is asked for next, and only the last of it.
+          const wanted = { typed: "" };
+          let searching = false;
+          const search = async () => {
+            if (searching) return;
+            searching = true;
+            try {
+              for (let sent = ""; wanted.typed !== "" && wanted.typed !== sent;) {
+                sent = wanted.typed;
+                kit.status(`Looking for "${sent}" on the host…`, "busy");
+                const found = await client.reviewerCandidates({ ...refOf(entry), query: sent });
+                const more = found.candidates.filter((candidate) => !known.has(keyOf(candidate)));
+                // They follow the loaded ones; the menu narrows them all.
+                for (const candidate of more) known.set(keyOf(candidate), candidate);
+                update({ options: options() });
+                kit.status(
+                  `${more.length > 0 ? `${more.length} more` : "Nobody else"} with access found for "${sent}".`,
+                );
+              }
+            } catch (error) {
+              kit.status(`The search for more people failed: ${reasonText(error)}`, "error");
+            } finally {
+              searching = false;
+            }
+          };
+
+          const update = kit.menu({
+            title: `${sigil(entry.url)}${entry.number} reviewers`,
+            searchable: true,
+            index: Math.max(0, asked ? [...known.keys()].indexOf(asked) : 0),
+            options: options(),
+            noMatchText: truncated
+              ? "Nobody listed here matches that."
+              : "Nobody with access matches that.",
+            ...(truncated
+              ? {
+                  onSearch: (query: string) => {
+                    wanted.typed = query.trim();
+                    void kit.track(search());
+                  },
+                }
+              : {}),
             onChoose: (value) => {
-              const at = candidates.findIndex(
-                (candidate) => `${candidate.kind}:${candidate.id}` === value,
-              );
-              const candidate = candidates[at];
+              const candidate = known.get(value);
               if (!candidate) return;
               const requested = !candidate.isRequested;
               kit.status("Asking the host…", "busy");
@@ -406,7 +504,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
                     () =>
                       reviewerMenu(
                         entry,
-                        at,
+                        value,
                         `${requested ? "Asked" : "Took back the request to"} ${candidate.login} for ${sigil(entry.url)}${entry.number}.`,
                       ),
                     (error: unknown) => kit.status(reasonText(error), "error"),
@@ -493,6 +591,24 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
     const options: Array<{ label: string; description: string; value: string }> = [];
     const offer = (action: PullRequestAction, label: string, description: string) =>
       options.push({ label, description, value: action });
+    // A host that counts nothing (Azure DevOps) sends zeros; "0 files" would be untrue.
+    const lines = detail.changedFiles > 0 ? `+${detail.additions} -${detail.deletions}` : "";
+    if (detail.capabilities.diff) {
+      options.push({
+        label: "Read the changes",
+        description: lines
+          ? `${lines} in ${detail.changedFiles} file${detail.changedFiles === 1 ? "" : "s"}.`
+          : "Its files, line by line.",
+        value: "code",
+      });
+    }
+    if (hasReviewThreads(detail)) {
+      options.push({
+        label: "Review threads…",
+        description: "Read them, answer them, and resolve them.",
+        value: "threads",
+      });
+    }
     if (open && can("merge")) offer("merge", "Merge…", "Choose how it is merged.");
     if (open && detail.isDraft && can("ready")) {
       offer("ready", "Mark ready for review", "It stops being a draft.");
@@ -557,6 +673,13 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
       title: `${sigil(entry.url)}${entry.number} ${detail.title}`,
       options,
       onChoose: (value) => {
+        if (value === "code") {
+          return kit.showDiff({
+            label: [`${sigil(entry.url)}${entry.number}`, lines].filter(Boolean).join(" · "),
+            load: () => client.pullRequestDiff(refOf(entry)),
+          });
+        }
+        if (value === "threads") return reviewThreadsMenu(kit, entry, detail, reasonText);
         if (value === "reviewers") return reviewerMenu(entry);
         if (value === "labels") return labelMenu(entry);
         const action = value as PullRequestAction;

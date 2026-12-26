@@ -60,7 +60,9 @@ defmodule HalC2.SettingsSharedProofTest do
       "HalC2.Settings handle_cast :providers_changed" => @watch,
       "HalC2.Settings handle_info :providers_changed" => @watch,
       "HalC2.Settings handle_cast :seal_provider_settings" =>
-        "moves providers' secrets out of the document; provider settings are never shared",
+        "moves providers' secrets out of the document and deletes those it no longer names; provider settings are never shared",
+      "HalC2.Settings handle_info :seal_provider_settings" =>
+        "tries that again; provider settings are never shared",
       "HalC2.Settings handle_cast {:usage_limit_sources_changed, _}" => @watch,
       "HalC2.Settings handle_cast {:upgraded, _}" => @watch,
       "HalC2.Settings handle_cast :themes_changed" => @watch,
@@ -77,6 +79,8 @@ defmodule HalC2.SettingsSharedProofTest do
         "the hash of the file last taken up, which the check and a merge compare and every write goes over; put stands for an edit being taken up",
       "HalC2.Settings state :gone" =>
         "whether the last check found settings.json missing, which the next one takes up; the model's edits are whole",
+      "HalC2.Settings state :missing" =>
+        "whether there has been no settings.json since the start, which is when no provider secret is deleted; provider settings are never shared",
       "HalC2.Settings state :keybindings" =>
         "what was last taken up of keybindings.json: its hash, which the check compares, the rules and issues clients are given, and whether the last check found it unusable or empty; the model's one document and its hold stand for that file too",
       "HalC2.Settings state :document_at" =>

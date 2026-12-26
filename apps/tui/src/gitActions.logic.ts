@@ -4,6 +4,7 @@ import type {
   VcsStatusLocalResult,
   VcsStatusRemoteResult,
   VcsStatusResult,
+  VcsStatusStreamEvent,
 } from "@hal-c2/contracts";
 import { resolveChangeRequestPresentation } from "@hal-c2/shared/sourceControl";
 
@@ -41,6 +42,21 @@ export function mergeVcsStatus(
       ? { aheadOfDefaultCount: remote.aheadOfDefaultCount }
       : {}),
   } as VcsStatusResult;
+}
+
+/**
+ * Folds the status stream's events, which carry the checkout's own half and its remote's
+ * half apart, into the status the panel shows: each event replaces its half and leaves the
+ * other. Null until the first local half arrives.
+ */
+export function vcsStatusFold(): (event: VcsStatusStreamEvent) => VcsStatusResult | null {
+  let local: VcsStatusLocalResult | null = null;
+  let remote: VcsStatusRemoteResult | null = null;
+  return (event) => {
+    if (event._tag !== "remoteUpdated") local = event.local;
+    if (event._tag !== "localUpdated") remote = event.remote;
+    return mergeVcsStatus(local, remote);
+  };
 }
 
 // Pure git quick-action + menu logic, ported from the web's

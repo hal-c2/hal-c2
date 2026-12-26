@@ -14,6 +14,10 @@
 #     HAL_C2_* variable or one the launch removes.
 #   - The working directory is the thread's: a worktree thread loads its worktree's configuration.
 #   - mise's `mise trust` and direnv's `direnv allow` still apply; HAL-C2 reports them, never bypasses them.
+#   - A project whose agent runs in the sandbox (agent-sandbox.feature) loads its environment in the
+#     OS sandbox: that agent writes the files that declare it. Its variables reach the agent inside
+#     the sandbox and nothing that starts it, and cannot point a sign-in at a folder the sandbox
+#     does not show (apps/server-ex/lib/hal_c2/agent_sandbox/carried.ex).
 
 Feature: Loading a project's environment into agent sessions
   A project can give the agents it starts the variables a terminal in its checkout would have:
@@ -69,6 +73,15 @@ Feature: Loading a project's environment into agent sessions
     When a Codex thread in "shop" runs a turn
     Then the session starts anyway and the turn completes
     And the thread shows the project environment was not loaded and to run "direnv allow"
+
+  @mc
+  Scenario: A sandboxed project's configuration runs in the sandbox
+    Given "shop" runs its agents in a sandbox
+    And "shop" loads its environment from mise and direnv
+    And the checkout of "shop" has an .envrc that writes in the checkout and outside it
+    When a Codex thread in "shop" runs a turn
+    Then the .envrc wrote in the checkout and nowhere else
+    And the Codex session had the variables the .envrc set
 
   # Each client draws the notice as any system notice in its timeline; the desktop and phone
   # runners do not drive a provider turn in an untrusted project yet.

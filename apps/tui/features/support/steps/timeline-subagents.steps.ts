@@ -440,7 +440,13 @@ const answerWith = (ctx: TurnWorld, answer: (requestId: string) => Promise<void>
   };
 };
 
-step("the user answers it", async (ctx: TurnWorld) => {
+interface AnsweringWorld extends TurnWorld {
+  /** Set by a scenario whose "it" is a question of its own (opencode-turns.steps.ts). */
+  answerIt?: () => Promise<void>;
+}
+
+step("the user answers it", async (ctx: AnsweringWorld) => {
+  if (ctx.answerIt) return ctx.answerIt();
   // The MC hands the answer to the subagent and closes the request.
   answerWith(ctx, async (requestId) => {
     await setRequest(ctx, requestId, { status: "resolved", resolvedAt: time(NOW_MS) });

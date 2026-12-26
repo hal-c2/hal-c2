@@ -24,6 +24,15 @@ describe("AgentSessionScanResult", () => {
     expect(result.candidates[0]?.git).toBeUndefined();
   });
 
+  it("decodes a project Pi has worked in", () => {
+    const result = decodeScanResult({
+      candidates: [{ ...candidate, sources: ["codex", "pi"] }],
+      scannedAt: "2026-08-22T12:00:00.000Z",
+    });
+
+    expect(result.candidates[0]?.sources).toEqual(["codex", "pi"]);
+  });
+
   it("preserves reported git identity", () => {
     const git = { remoteKey: "github.com/hal-c2/hal-c2", repository: "hal-c2/hal-c2" };
     const result = decodeScanResult({

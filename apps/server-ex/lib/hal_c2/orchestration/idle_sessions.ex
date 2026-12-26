@@ -1,10 +1,11 @@
 defmodule HalC2.Orchestration.IdleSessions do
   @moduledoc """
   Stops provider processes (Codex app-servers, Claude and ACP agents) that have sat
-  idle: after 30 minutes without a turn,
-  or up to 4 hours while the provider still has background tasks running. The
-  session is marked stopped and the next run starts it again, resuming the
-  provider's thread (`HalC2.Orchestration.release_session/1`).
+  idle: after 30 minutes without a turn, or up to 4 hours while the provider still has
+  background tasks running, counted from the last progress a subagent (or a Claude
+  workflow, recorded as one) reported. The session is marked stopped and the next run
+  starts it again, resuming the provider's thread
+  (`HalC2.Orchestration.release_session/3`).
 
   A check runs every few minutes over the threads that have a live process. The same
   check ends a started run that no process drives any more (its provider's session
@@ -251,13 +252,20 @@ defmodule HalC2.Orchestration.IdleSessions do
     for registry <- @registries,
         Process.whereis(registry) != nil,
         thread_id <- Registry.select(registry, [{{:"$1", :_, :_}, [], [:"$1"]}]),
-        idle?(HalC2.Shell.row(node(), thread_id), now, idle_ms, pinned_ms),
-        unload(registry, thread_id) == :ok,
+        row <- [HalC2.Shell.row(node(), thread_id)],
+        idle?(row, now, idle_ms, pinned_ms),
+        unload(registry, thread_id, row, now - pinned_ms) == :ok,
         uniq: true,
         do: thread_id
   end
 
-  defp unload(registry, thread_id) do
+  # The row does not say when a subagent the thread's process still runs last reported, so
+  # a thread that is otherwise due is asked, as its release commits: one that reported
+  # after `since` is still at work, however late the report came (and is not laid aside:
+  # it owes that work). One too busy to answer is left to the next check.
+  defp unload(registry, thread_id, row, since) do
+    reported? = if at_work?(row), do: &(last_report(&1) > since), else: fn _state -> false end
+
     if registry == HalC2.Codex.Registry do
       guarded(thread_id, fn ->
         if HalC2.Orchestration.Delegation.laid_aside?(thread_id),
@@ -265,7 +273,9 @@ defmodule HalC2.Orchestration.IdleSessions do
       end)
     end
 
-    HalC2.Orchestration.release_session(thread_id)
+    HalC2.Orchestration.release_session(thread_id, nil, reported?)
+  catch
+    :exit, _ -> :busy
   end
 
   # A mark whose runtimes are all gone has nothing left to stop.
@@ -282,22 +292,44 @@ defmodule HalC2.Orchestration.IdleSessions do
 
   defp idle?({"thread", row}, now, idle_ms, pinned_ms) do
     quiet = now - last_activity(row)
-    # Work the agent left running in the process, held or not (a dev server, say); a
-    # row stored before `runningBackgroundTasks` listed all of it as pending.
-    background = (row["runningBackgroundTasks"] || row["pendingBackgroundTasks"] || []) != []
 
     row["activeRunId"] == nil and row["pendingRuntimeRequest"] == nil and
-      quiet >= if(background, do: pinned_ms, else: idle_ms)
+      quiet >= if(at_work?({"thread", row}), do: pinned_ms, else: idle_ms)
   end
 
   # A process with no thread row (a deleted thread) has nothing to wait for.
   defp idle?(nil, _now, _idle_ms, _pinned_ms), do: true
   defp idle?(_other, _now, _idle_ms, _pinned_ms), do: false
 
+  # Work the agent left running in the process of a thread, held or not (a dev server,
+  # say); a row stored before `runningBackgroundTasks` listed all of it as pending.
+  defp at_work?({"thread", %{"deletedAt" => deleted}}) when is_binary(deleted), do: false
+
+  defp at_work?({"thread", row}),
+    do: (row["runningBackgroundTasks"] || row["pendingBackgroundTasks"] || []) != []
+
+  defp at_work?(nil), do: false
+
   defp last_activity(row) do
     ~w(createdAt latestUserMessageAt latestRunRequestedAt latestRunStartedAt latestRunCompletedAt)
-    |> Enum.flat_map(fn key ->
-      with at when is_binary(at) <- row[key],
+    |> Enum.map(&row[&1])
+    |> latest()
+  end
+
+  # When a subagent the thread's process still runs last reported, 0 with none.
+  defp last_report(state) do
+    for(
+      %{"origin" => "provider_native", "status" => "running", "updatedAt" => at} <-
+        HalC2.StreamState.list(state, "subagent"),
+      do: at
+    )
+    |> latest()
+  end
+
+  defp latest(times) do
+    times
+    |> Enum.flat_map(fn at ->
+      with at when is_binary(at) <- at,
            {:ok, time, _} <- DateTime.from_iso8601(at) do
         [DateTime.to_unix(time, :millisecond)]
       else

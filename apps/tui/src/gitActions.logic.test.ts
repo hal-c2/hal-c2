@@ -6,6 +6,7 @@ import {
   buildGitPanelActions,
   featureBranchUnavailableReason,
   mergeVcsStatus,
+  vcsStatusFold,
   resolveGitQuickAction,
 } from "./gitActions.logic.ts";
 
@@ -139,6 +140,22 @@ describe("mergeVcsStatus", () => {
   it("Given a named upstream, then its name comes with the counts", () => {
     const named = { ...(remote as object), upstreamRef: "main" } as never;
     expect(mergeVcsStatus(local, named)).toMatchObject({ upstreamRef: "main", aheadCount: 3 });
+  });
+
+  it("Given each half on its own, then the other half stays as it was", () => {
+    const fold = vcsStatusFold();
+    expect(fold({ _tag: "remoteUpdated", remote })).toBeNull();
+    expect(fold({ _tag: "localUpdated", local })).toMatchObject({ aheadCount: 3 });
+    const clean = { ...(local as object), hasWorkingTreeChanges: false } as never;
+    expect(fold({ _tag: "localUpdated", local: clean })).toMatchObject({
+      hasWorkingTreeChanges: false,
+      aheadCount: 3,
+    });
+    expect(fold({ _tag: "remoteUpdated", remote: null })).toMatchObject({
+      refName: "feature/x",
+      hasWorkingTreeChanges: false,
+      hasUpstream: false,
+    });
   });
 });
 

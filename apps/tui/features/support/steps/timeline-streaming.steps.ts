@@ -300,7 +300,7 @@ step("the agent reasoned in Markdown", async (ctx: StreamWorld) => {
 // --- the working timer -----------------------------------------------------------------
 
 /** The working row as the host publishes it, and as it is on screen. */
-async function workingRow(ctx: StreamWorld): Promise<string> {
+export async function workingRow(ctx: StreamWorld): Promise<string> {
   const working = hostState(ctx, "timeline").working;
   expect(working).not.toBeNull();
   const text = plain(working.text);

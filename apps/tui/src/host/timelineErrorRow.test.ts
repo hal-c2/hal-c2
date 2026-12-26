@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import type { OrchestrationThread } from "@hal-c2/contracts";
 
 import { THEME } from "../theme.ts";
-import { buildTimelineState, EMPTY_TIMELINE_VIEW } from "./timelineState.ts";
+import { buildTimelineState, EMPTY_TIMELINE_VIEW, tailLines } from "./timelineState.ts";
 
 const ROOT_REFUSAL =
   "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons";
@@ -85,4 +85,13 @@ describe("an error row's detail", () => {
     expect(rows.filter((row) => row.startsWith("    ")).length).toBe(41);
     expect(rows.at(-1)?.trim()).toBe("… more lines");
   });
+});
+
+it("an opened command shows at most 200 rows, however its last lines wrap", () => {
+  const short = Array.from({ length: 199 }, (_, at) => `line ${at}`);
+  const rows = tailLines(["first", "x".repeat(4000), ...short].join("\n"), 20);
+  expect(rows).toHaveLength(201);
+  expect(rows[0]).toBe("… 1 earlier lines");
+  expect(rows[1]).toEndWith("…");
+  expect(rows.at(-1)).toBe("line 198");
 });
