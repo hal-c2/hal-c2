@@ -3,8 +3,8 @@ defmodule HalC2.ProviderSecretsPropTest do
   One provider instance's sensitive variable and one OpenCode server
   password (`HalC2.ProviderSecrets`) against a model of the secret files,
   through the real `HalC2.Settings` writes a client makes: type both, save
-  the redacted document back, clear them, make the variable plain, or drop
-  them, and any of those refused because settings.json cannot be written.
+  the redacted document back, add an empty row of the variable's name, clear
+  them, make the variable plain, or drop them, and any of those refused because settings.json cannot be written.
   Whatever happens, the document holds neither while it redacts them, and
   both read back as the model says: a refused save changes no secret
   (hal-c2/hal-c2#1905).
@@ -64,6 +64,7 @@ defmodule HalC2.ProviderSecretsPropTest do
     do:
       oneof([
         :as_read,
+        :duplicate,
         {:type, oneof(@tokens)},
         :blank,
         {:plain, oneof(@tokens)},
@@ -75,6 +76,7 @@ defmodule HalC2.ProviderSecretsPropTest do
   def next_state(state, _result, {:call, _, :restart, []}), do: state
   def next_state(state, _result, {:call, _, :refused_save, [_edit]}), do: state
   def next_state(state, _result, {:call, _, :save, [:as_read]}), do: state
+  def next_state(state, _result, {:call, _, :save, [:duplicate]}), do: state
 
   def next_state(_state, _result, {:call, _, :save, [{:type, token}]}),
     do: %{present: true, token: token, sensitive: true, password: "pw-" <> token}
@@ -149,6 +151,17 @@ defmodule HalC2.ProviderSecretsPropTest do
       case edit do
         :as_read ->
           settings
+
+        # An empty row of a name another row holds changes nothing.
+        :duplicate ->
+          if settings["providerInstances"][@instance],
+            do:
+              update_in(
+                settings,
+                ["providerInstances", @instance, "environment"],
+                &(&1 ++ [%{"name" => "TOKEN", "value" => "", "sensitive" => true}])
+              ),
+            else: settings
 
         :remove ->
           settings |> Map.delete("providerInstances") |> Map.delete("providers")

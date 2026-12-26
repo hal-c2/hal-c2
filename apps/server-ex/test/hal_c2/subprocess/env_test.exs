@@ -99,6 +99,20 @@ defmodule HalC2.Subprocess.EnvTest do
       assert cleaned["MIX_ENV"] == "test"
     end
 
+    test "takes the release's own flags out of ELIXIR_ERL_OPTIONS and keeps the user's" do
+      ours = release_flags!("/home/me/.local/share/hal-c2/elixir")
+      # Every flag the release's env script adds, not only the ones known here.
+      assert ours =~ "-proto_dist inet_tls" and ours =~ "+zhft"
+
+      clean = &Env.clean(%{"ELIXIR_ERL_OPTIONS" => &1}, @root)
+      assert clean.(ours) == %{}
+      assert clean.("+sbwt none " <> ours) == %{"ELIXIR_ERL_OPTIONS" => "+sbwt none"}
+
+      theirs = "-shutdown_time 5 +zhft 50001 -proto_dist inet6_tls"
+      assert clean.(theirs) == %{"ELIXIR_ERL_OPTIONS" => theirs}
+      assert Env.clean(%{"ELIXIR_ERL_OPTIONS" => ours}, nil) == %{"ELIXIR_ERL_OPTIONS" => ours}
+    end
+
     test "a sibling of the release root is not inside it" do
       env = %{"MIX_HOME" => "#{@root}-old/.mix", "PATH" => "#{@root}-old/bin:/usr/bin"}
       assert Env.clean(env, @root) == env
@@ -264,6 +278,16 @@ defmodule HalC2.Subprocess.EnvTest do
 
       assert lines(sub) == [git_dir]
     end
+  end
+
+  # What `rel/env.sh.eex` leaves in ELIXIR_ERL_OPTIONS, for an MC with its data in `data`.
+  defp release_flags!(data) do
+    script = File.read!(Path.expand("../../../rel/env.sh.eex", __DIR__))
+
+    ~r/ELIXIR_ERL_OPTIONS="\$\{ELIXIR_ERL_OPTIONS:-\}([^"]*)"/
+    |> Regex.scan(script, capture: :all_but_first)
+    |> Enum.join()
+    |> String.replace("$hal_c2_data", data)
   end
 
   # A new repository at `path`, answered with its links resolved, as git prints it.
