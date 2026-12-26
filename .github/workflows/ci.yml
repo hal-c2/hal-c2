@@ -168,6 +168,9 @@ jobs:
       - name: A stalled hub test run is ended and named
         run: python3 .github/scripts/stall-watch.test.py
 
+      - name: Every hub test runs in exactly one part
+        run: python3 .github/scripts/hub-in-parts.test.py
+
       # Fail fast (the header): on a pull request the run's other jobs stop and their
       # runners go back to the queue. From the workspace, so it runs when checkout failed.
       - name: Fail fast

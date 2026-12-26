@@ -39,6 +39,7 @@ on:
       - ".github/workflows/desktop.yml"
       - ".github/scripts/desktop-changes.sh"
       - ".github/scripts/stall-watch.sh"
+      - ".github/scripts/hub-in-parts.sh"
   # ci.yml's main check.
   workflow_call:
   workflow_dispatch:
@@ -525,7 +526,12 @@ jobs:
       # stall-watch.sh logs the memory left, and ends a run that goes silent
       # with the tests still running and their stacks (#3747). Its 300s is six
       # times the longest silence between tests in passing runs (47s).
+      #
+      # hub-in-parts.sh runs the hub tests as a few processes, one after
+      # another: in one they outgrow the runner's memory (#3747).
       - run: '"$GITHUB_WORKSPACE"/.github/scripts/stall-watch.sh cargo test --no-fail-fast --features hal_c2_shell/dylib'
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ github.workspace }}/.github/scripts/hub-in-parts.sh
 
       - *cef-strip
       - *cef-save
