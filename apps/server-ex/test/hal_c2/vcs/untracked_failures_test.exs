@@ -10,14 +10,14 @@ defmodule HalC2.Vcs.UntrackedFailuresTest do
 
   test "past 256 checkouts the one soonest to retry is forgotten" do
     # The first checkout failed twice, so it waits longest; the second is the soonest.
-    UntrackedFailures.failed("/c/0", ["a/"], 0)
-    UntrackedFailures.failed("/c/0", ["a/"], 0)
-    for n <- 1..256, do: UntrackedFailures.failed("/c/#{n}", ["a/"], n)
+    UntrackedFailures.failed("/c/0", ["a/"], [], 0)
+    UntrackedFailures.failed("/c/0", ["a/"], [], 0)
+    for n <- 1..256, do: UntrackedFailures.failed("/c/#{n}", ["a/"], [], n)
 
-    assert UntrackedFailures.held("/c/0", 257) == ["a/"]
+    assert UntrackedFailures.held("/c/0", 257) == {["a/"], []}
     assert UntrackedFailures.held("/c/1", 257) == nil
-    assert UntrackedFailures.held("/c/2", 257) == ["a/"]
-    assert UntrackedFailures.held("/c/256", 257) == ["a/"]
+    assert UntrackedFailures.held("/c/2", 257) == {["a/"], []}
+    assert UntrackedFailures.held("/c/256", 257) == {["a/"], []}
   end
 
   test "a checkout with nothing remembered reads without the server" do
