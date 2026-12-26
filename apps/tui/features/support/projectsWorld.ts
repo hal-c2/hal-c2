@@ -54,7 +54,8 @@ function install(ctx: ProjectsWorld, mc: ProjectsMc): void {
   });
   fake.override("readFile", (async (cwd: string, relativePath: string) => {
     const path = `${cwd}/${relativePath}`;
-    if (mc.unreadable.has(path)) return null;
+    const unreadable = mc.unreadable.get(path);
+    if (unreadable !== undefined) throw new Error(unreadable);
     const contents = mc.files.get(path);
     return contents === undefined ? null : { contents, truncated: false };
   }) as never);

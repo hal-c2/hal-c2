@@ -31,6 +31,8 @@
 #   lateFollowUps    a followUp prompt is queued but not answered until an
 #                    `answerFollowUps` step (or the run's end): the work Pi was at goes on
 #                    in between, as it can before Pi's answer reaches the MC
+#   rejectPrompts    a prompt that starts with one of these is rejected (logged as
+#                    `rejected`), as Pi rejects one it has no model or key for
 #   rejectWhileCompacting  as Pi 1.4: every prompt, steers included, sent while Pi
 #                    compacts is rejected (logged as `rejected`); a prompt Pi takes up
 #                    is logged as `accepted`, and compaction events as `compaction`
@@ -380,6 +382,11 @@ def rejected(msg, compacting=False):
             end_compaction_in(turn["compactAfter"])
         log({"rejected": msg.get("message")})
         respond(msg, error=COMPACTING_ERROR)
+        return True
+    if msg.get("type") == "prompt" and not steer(msg) and any(
+            msg.get("message", "").startswith(p) for p in config().get("rejectPrompts") or []):
+        log({"rejected": msg.get("message")})
+        respond(msg, error="No model selected.")
         return True
     return False
 

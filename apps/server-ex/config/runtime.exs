@@ -49,6 +49,12 @@ if host = present.("HAL_C2_MC_HOST") || present.("HAL_C2_HOST"),
 if System.get_env("HAL_C2_MC_NO_AUTO_ACTIONS") in ~w(1 true),
   do: config(:hal_c2, auto_actions: false)
 
+# The most tokens of history a handoff takes (`HalC2.Orchestration.Handoff`), which keeps it
+# within 1,024 to 64,000. A value that is no whole number leaves the MC's own.
+with cap when is_binary(cap) <- present.("HAL_C2_CONTEXT_HANDOFF_TOKEN_CAP"),
+     {tokens, ""} <- Integer.parse(cap),
+     do: config(:hal_c2, handoff_token_cap: tokens)
+
 # The local trace file (`HalC2.Traces`). Sending client spans on to a collector
 # is the observability plugin's job, configured in its settings, not here.
 if System.get_env("HAL_C2_TRACE") in ~w(1 true), do: config(:hal_c2, trace: true)

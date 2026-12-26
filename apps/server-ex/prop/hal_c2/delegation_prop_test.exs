@@ -878,13 +878,13 @@ defmodule HalC2.DelegationPropTest do
 
   # Nothing of the task changes, its delivery included: the caller is still woken for it.
   # A cancel cascading from the interrupt would show here, or in the checks of the
-  # commands after it (the task settled while its child works). With its provider off, the
-  # wake queued behind the interrupted turn comes up and is refused (below).
-  def postcondition(%{off: false}, {:call, _, :interrupt_caller, []}, {before, task, _child}) do
+  # commands after it (the task settled while its child works). With the caller's provider
+  # off, what waited for its turn to end comes up now and is refused, so it is owed again.
+  def postcondition(state, {:call, _, :interrupt_caller, []}, {before, task, _child}) do
     agree?(task) and unmarked?(task) and delivered_once?() and has_result?(task) and
       pending_has_wake?() and
       wakes_agree?() and
-      before == task
+      (before == task or (state.off and owed_again?(before, task)))
   end
 
   # The read changes nothing but an ended task's delivery, which it acknowledges, and
@@ -915,8 +915,7 @@ defmodule HalC2.DelegationPropTest do
   # The end of a move, the provider coming back or a wake that could not start changes
   # nothing of the task but what its caller is owed, which it is sent once it can take it.
   def postcondition(state, {:call, _, call, args}, {before, task, child})
-      when (call == :move and args == [false]) or
-             call in [:provider, :wake_refused, :interrupt_caller] do
+      when (call == :move and args == [false]) or call in [:provider, :wake_refused] do
     agree?(task) and unmarked?(task) and delivered_once?() and has_result?(task) and
       pending_has_wake?() and wakes_agree?() and
       held_told?(call, task, child, waits?(state, child)) and
@@ -990,6 +989,17 @@ defmodule HalC2.DelegationPropTest do
       ["subagent"],
       &Map.drop(&1, ~w(completionDelivery heldNoticeOwed refusedWakeRunId updatedAt))
     )
+  end
+
+  # Nothing of the task changed but that its caller, told before, is owed it again: its
+  # result, or the notice of the message its child was left with.
+  defp owed_again?(before, task) do
+    result = {delivery(before), delivery(task)} == {"delivered", "pending"} and results() == []
+    notice = task["subagent"]["heldNoticeOwed"] != nil and notices() == []
+
+    untold(before) == untold(task) and (result or delivery(before) == delivery(task)) and
+      (notice or before["subagent"]["heldNoticeOwed"] == task["subagent"]["heldNoticeOwed"]) and
+      (result or notice)
   end
 
   # A caller hears once of the message its child was left with (`hold_message/1`): at
@@ -1742,12 +1752,16 @@ defmodule HalC2.DelegationPropTest do
   def step(:called_wait, :start), do: Delegation.begin_wait(@parent, @task, 30_000, @call)
   def step(state, event), do: Delegation.step(state, event)
 
-  # The child's provider session is released between turns, ending the work it ran.
+  # The child's provider session is released between turns, ending the work it ran. A stop
+  # that found the task ended left the child's run going, which the model has as ended
+  # (`next_state/3` of `cancel`): only then is the session still busy, and kept.
   def session_ends do
     observe(fn ->
       # What a stopped session left running is read off the child's row.
       HalC2.Streams.flush_shell(@child)
-      :ok = HalC2.Orchestration.release_session(@child)
+      released = HalC2.Orchestration.release_session(@child)
+      busy? = Enum.any?(runs(stream(@child)), &(&1["status"] in ~w(starting running)))
+      assert released == if(busy? and settled?(task()), do: :busy, else: :ok)
     end)
   end
 

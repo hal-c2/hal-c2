@@ -1528,7 +1528,11 @@ defmodule HalC2.ThreadArchive do
     case PortableSessions.export(state, thread, cwd) do
       %{"files" => files} = session ->
         files = for {name, source} <- files, do: session_file(name, source)
-        {%{session | "files" => files}, nil}
+
+        case List.keyfind(files, :refused, 0) do
+          nil -> {%{session | "files" => files}, nil}
+          {:refused, note} -> {nil, note}
+        end
 
       {:refused, note} ->
         {nil, note}
@@ -1546,7 +1550,26 @@ defmodule HalC2.ThreadArchive do
     made(name, path)
   end
 
+  # A rollout Codex compressed, the only file of its session, goes unpacked.
+  defp session_file(name, {:compressed, path}) do
+    to = scratch()
+
+    case HalC2.AgentSessions.unpack(path, to) do
+      :ok ->
+        made(name, to)
+
+      {:error, reason} ->
+        Logger.warning("Codex's session at #{path} was not carried: #{inspect(reason)}")
+        {:refused, "Codex's session could not be read on #{label()}: #{unreadable(reason)}."}
+    end
+  end
+
   defp session_file(name, path), do: carried(name, path)
+
+  defp unreadable(:bytes), do: "it is too large to unpack"
+  defp unreadable(:damaged), do: "its compressed file is damaged"
+  defp unreadable(:changed), do: "it changed while it was read"
+  defp unreadable(_reason), do: "its compressed file could not be unpacked"
 
   defp place_session(%{"session" => session} = archive, root, project, opts) do
     cond do

@@ -6,7 +6,8 @@ defmodule HalC2.ModelRefresh do
 
   Every `:model_refresh_ms` (15 minutes) Codex's and Claude's lists are read again
   and every ACP agent gets the status read it gets at boot (`HalC2.Acp.load/1`,
-  which launches no Antigravity runtime). Each keeps what it had when a read
+  which launches no Antigravity runtime), but for a registry agent that answered since
+  the tick before (`HalC2.Acp.periodic_check/2`). Each keeps what it had when a read
   fails, so a refresh never loses a model. Codex and Claude tell clients only of
   a change; each ACP read tells them as boot's does. A Codex check or ACP read
   that failed is retried sooner, a minute after, then backing off to the
@@ -216,7 +217,7 @@ defmodule HalC2.ModelRefresh do
     codex = codex_check(due(action, held, codex_ids, &codex_failing?/1))
     if action == :full, do: HalC2.Claude.Provider.load()
     agents = due(action, held, HalC2.Acp.instances(), &acp_failing?/1)
-    acp = HalC2.Acp.periodic_check(agents)
+    acp = HalC2.Acp.periodic_check(agents, reuse: true)
 
     failing? =
       Enum.any?(codex_ids, &codex_failing?/1) or
