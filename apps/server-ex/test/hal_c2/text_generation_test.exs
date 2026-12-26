@@ -903,6 +903,27 @@ defmodule HalC2.TextGenerationTest do
                ~w(--local-provider=ollama -p local -p=x)
 
       assert args.("--profile --oss -c a=b --strict-config") == ~w(--oss -c a=b --strict-config)
+      assert args.("-plocal -ca=b --strict-config") == ~w(-p local -c a=b --strict-config)
+    end
+
+    # Left out, they would have the prompt go to another provider than theirs.
+    test "launch arguments that cannot be read write nothing, and say so", %{repo: repo, log: log} do
+      install([:codex])
+
+      settings!(%{
+        "textGenerationModelSelection" => %{"instanceId" => "codex", "model" => "gpt-text"},
+        "providers" => %{"codex" => %{"launchArgs" => "--oss -c 'model=gpt"}}
+      })
+
+      assert {:error, "Codex could not start: " <> _} =
+               TextGeneration.thread_title(repo, "Fix it")
+
+      assert calls(log) == []
+
+      assert {:error, :failed, "Codex could not start: " <> _} =
+               HalC2.Space.ImageGeneration.generate("A boat", %{"instanceId" => "codex"})
+
+      assert calls(log) == []
     end
 
     test "a connected ChatGPT account whose MCP servers cannot be listed keeps its own login",

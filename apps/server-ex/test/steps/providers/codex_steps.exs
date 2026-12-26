@@ -1131,6 +1131,113 @@ Red"} <- StreamState.get(state, "message")[message],
     context
   end
 
+  # The scenario's own (`World.provider_homes/1`), never the machine's.
+  defp codex_home do
+    home = System.fetch_env!("CODEX_HOME")
+    File.mkdir_p!(home)
+    home
+  end
+
+  step "Codex has a profile {string} on the model provider {string}",
+       %{args: [profile, provider]} = context do
+    File.write!(
+      Path.join(codex_home(), "#{profile}.config.toml"),
+      ~s(model_provider = "#{provider}"\n)
+    )
+
+    context
+  end
+
+  step "Codex's own local provider is {string}", %{args: [provider]} = context do
+    File.write!(
+      Path.join(codex_home(), "config.toml"),
+      ~s(oss_provider = "#{provider}"\n)
+    )
+
+    context
+  end
+
+  # The fake refuses the options of `codex exec` alone, as Codex's app-server does. Codex
+  # goes by the last override of a key.
+  step "the Codex thread runs on the model provider {string}",
+       %{args: [provider]} = context do
+    World.await_runs(context, @thread, ["completed"])
+    argvs = for %{"argv" => argv} <- World.provider_log(context, "codex"), do: argv
+    assert argvs != []
+
+    for argv <- argvs do
+      chosen =
+        for [flag, "model_provider=" <> value] <- Enum.chunk_every(argv, 2, 1),
+            flag in ~w(-c --config),
+            do: String.trim(value, "\"")
+
+      assert List.last(chosen) == provider
+    end
+
+    context
+  end
+
+  # --- MCP servers in the launch arguments (upstream #15839) ---------------------------------
+
+  step "the Codex instance's launch arguments add the MCP server {string}",
+       %{args: [name]} = context do
+    context = World.fake_providers(context)
+    # HAL-C2's own tools, which the fakes do without.
+    Mc.ensure(HalC2.Mcp)
+
+    World.put_settings(context, %{
+      "providers" => %{
+        "codex" => %{"launchArgs" => ~s(-c 'mcp_servers.#{name}={command="#{name}-mcp"}')}
+      }
+    })
+  end
+
+  # Resumed for the rollback, as its app-server ended with the MC.
+  step "a Codex thread starts, resumes, forks or is rolled back", context do
+    context = World.run_turns(context, @thread, "codex", ["hello", "hello again"])
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+    context = World.rollback(context, @thread, 1, %{"restoreFiles" => false})
+    assert {:ok, _} = context.reply
+    context = World.fork(context, @thread, 1, "fork")
+    assert {:ok, _} = context.reply
+    context = World.post_message(context, "fork", "where are we")
+
+    for method <- ~w(thread/revert thread/fork),
+        do: World.await_provider_log(context, "codex", &(get_in(&1, ["in", "method"]) == method))
+
+    context
+  end
+
+  # What the thread's own config makes of the launch arguments (`fake_codex_launch.py`).
+  step "Codex has both {string} and HAL-C2's tools", %{args: [name]} = context do
+    opened =
+      for %{"in" => %{"method" => method}, "opened" => opened} <-
+            World.provider_log(context, "codex"),
+          do: {method, opened["mcp_servers"]}
+
+    assert opened |> Enum.map(&elem(&1, 0)) |> Enum.uniq() |> Enum.sort() ==
+             ~w(thread/fork thread/resume thread/start)
+
+    for {method, servers} <- opened do
+      assert get_in(servers, [name, "command"]) == name <> "-mcp",
+             "#{method}: #{inspect(servers)}"
+
+      assert get_in(servers, ["hal-c2", "url"]), "#{method}: #{inspect(servers)}"
+    end
+
+    context
+  end
+
+  step "the turn fails before Codex starts, naming {string} and {string}",
+       %{args: [argument, remedy]} = context do
+    state = World.await_runs(context, @thread, ["failed"])
+    assert [%{"lastError" => error}] = StreamState.list(state, "provider-session")
+    assert error =~ argument
+    assert error =~ remedy
+    assert World.provider_log(context, "codex") == []
+    context
+  end
+
   step "a Codex session starts", context do
     context = context |> World.fake_providers() |> World.launch_on(@thread, "codex", "hello")
     World.await_runs(context, @thread, ["completed"])
@@ -1213,8 +1320,16 @@ Red"} <- StreamState.get(state, "message")[message],
   end
 
   step "Codex is started with its subagent features turned off", context do
-    assert get_in(codex_thread_config(context), ["features"]) ==
+    assert codex_thread_features(context) ==
              %{"multi_agent" => false, "multi_agent_v2" => false}
+
+    context
+  end
+
+  step "Codex is started with {string} on and its subagent features turned off",
+       %{args: [feature]} = context do
+    assert codex_thread_features(context) ==
+             %{feature => true, "multi_agent" => false, "multi_agent_v2" => false}
 
     context
   end
@@ -1261,15 +1376,24 @@ Red"} <- StreamState.get(state, "message")[message],
     end
   end
 
-  defp codex_thread_config(context) do
-    start =
-      World.await_provider_log(
-        context,
-        "codex",
-        &(get_in(&1, ["in", "method"]) == "thread/start")
-      )
+  defp codex_thread_config(context),
+    do: get_in(codex_thread_start(context), ["in", "params", "config"]) || %{}
 
-    get_in(start, ["in", "params", "config"]) || %{}
+  # The features the thread ends up with, its launch arguments' included when it has any
+  # (`fake_codex_launch.py`).
+  defp codex_thread_features(context) do
+    case codex_thread_start(context) do
+      %{"opened" => %{"features" => features}} -> features
+      %{"in" => %{"params" => params}} -> params["config"]["features"]
+    end
+  end
+
+  defp codex_thread_start(context) do
+    World.await_provider_log(
+      context,
+      "codex",
+      &(get_in(&1, ["in", "method"]) == "thread/start")
+    )
   end
 
   step "a Codex thread with three turns", context do

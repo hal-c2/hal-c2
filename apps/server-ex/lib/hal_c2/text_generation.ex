@@ -838,15 +838,9 @@ defmodule HalC2.TextGeneration do
 
       # The instance's config overrides, provider and profile apply to the Codex that
       # writes text too, but for the MCP servers they define: it runs with none.
-      launch =
-        case HalC2.Codex.Provider.launch_args(selection["instanceId"]) do
-          {:ok, args} -> args |> HalC2.Codex.Provider.exec_args() |> without_mcp_overrides()
-          {:error, _} -> []
-        end
-
-      launch = launch ++ HalC2.Codex.Provider.untrusted_args(cwd)
-
-      with {:ok, isolation, env} <-
+      with {:ok, launch} <- codex_exec_args(selection["instanceId"]),
+           launch = without_mcp_overrides(launch) ++ HalC2.Codex.Provider.untrusted_args(cwd),
+           {:ok, isolation, env} <-
              codex_isolation(selection["instanceId"], launch, cwd, dir, contain) do
         args =
           ["exec"] ++
@@ -885,6 +879,18 @@ defmodule HalC2.TextGeneration do
         end
       end
     end)
+  end
+
+  @doc """
+  The launch arguments of a Codex instance that `codex exec` takes. Ones that cannot be
+  read are an error: without them the run could go to another provider than theirs.
+  """
+  @spec codex_exec_args(String.t() | nil) :: {:ok, [String.t()]} | {:error, String.t()}
+  def codex_exec_args(instance) do
+    case HalC2.Codex.Provider.launch_args(instance) do
+      {:ok, args} -> {:ok, HalC2.Codex.Provider.exec_args(args)}
+      {:error, why} -> {:error, "Codex could not start: #{why}."}
+    end
   end
 
   # The instance's variables, minus its `CODEX_HOME` when the run has a scratch home of its own.
