@@ -1208,7 +1208,6 @@ Feature: ACP registry agents
     When the user opens the provider list
     Then no update is offered for "acme"
 
-  @backlog
   Scenario Outline: The sign-in method an instance is set to use must be one the agent can run unattended
     Given the instance of "acme" is set to the sign-in method "<method>"
     When a thread starts a session on it
@@ -1219,7 +1218,6 @@ Feature: ACP registry agents
       | gone     | ACP agent did not advertise configured authentication method "gone"                                                        |
       | terminal | ACP authentication method "terminal" requires terminal authentication, which cannot run inside a headless provider session |
 
-  @backlog
   Scenario: A session refused for sign-in is retried once after the agent signs in by itself
     Given "acme" can sign in by itself without the user
     When "acme" refuses a new session saying sign-in is required

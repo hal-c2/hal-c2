@@ -934,13 +934,8 @@ defmodule HalC2.ProviderAuth do
   defp maybe_stop(state), do: {:noreply, release(state)}
 
   # The instance's configured method, else the first one the agent listed.
-  defp default_method(instance, methods) do
-    configured =
-      get_in(HalC2.Settings.settings(), ["providerInstances", instance, "config", "authMethodId"])
-
-    if(is_binary(configured) and configured != "", do: configured) ||
-      (List.first(methods) || %{})["id"]
-  end
+  defp default_method(instance, methods),
+    do: HalC2.Acp.SessionSignIn.configured(instance) || (List.first(methods) || %{})["id"]
 
   defp antigravity?(instance), do: HalC2.Acp.driver(instance) == "antigravity"
 

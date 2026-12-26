@@ -41,6 +41,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Acp.Form
   alias HalC2.Acp.Kimi
   alias HalC2.Acp.OpenCode
+  alias HalC2.Acp.SessionSignIn
 
   @state_version 25
   @registry HalC2.Acp.Registry
@@ -2093,11 +2094,12 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   # A signed-out registry agent is not started for a thread: it could only refuse the
-  # session, and the thread says why instead.
+  # session, and the thread says why instead. One set to a sign-in method is: it may sign in
+  # with it by itself (`open_signed_in/2`).
   defp check_signed_in(%{conn: conn}, _instance) when conn != nil, do: :ok
 
   defp check_signed_in(_state, instance) do
-    if HalC2.Acp.signed_out?(instance),
+    if HalC2.Acp.signed_out?(instance) and SessionSignIn.configured(instance) == nil,
       do:
         {:error,
          "#{HalC2.Acp.label(instance)} is not signed in. Sign in to it in the provider's settings, then send the message again."},
@@ -2136,7 +2138,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     with {:ok, state} <- launch(state, driver, turn.runtime_mode, turn) do
       with :ok <- authenticate(state, driver),
            {:ok, forked} <- fork_first(state, turn),
-           {:ok, session_id, state} <- open_session(state, forked) do
+           {:ok, session_id, state} <- open_signed_in(state, forked) do
         state = orphaned_subagents(state, session_id)
 
         # A session in place of a lost one is the thread's once it has been handed the
@@ -2156,9 +2158,9 @@ defmodule HalC2.Acp.ThreadRuntime do
       else
         # The credential minted for a session that failed to open is revoked:
         # nothing live holds it, and it must not outlive the attempt.
-        {:error, reason, state} ->
+        {failed, reason, state} when failed in [:error, :refused] ->
           HalC2.Mcp.revoke(state.thread_id, Entities.instance(turn.ids))
-          {:error, reason, state}
+          {failed, reason, state}
       end
     else
       {:error, reason, state} ->
@@ -2319,6 +2321,7 @@ defmodule HalC2.Acp.ThreadRuntime do
        }
        |> Map.put(:plan_prefixes, HalC2.Acp.GrokPlan.prefixes(env))
        |> Map.put(:review, review?)
+       |> Map.put(:auth_methods, init["authMethods"])
        # OpenCode's major version, nil until known (a runtime an upgrade carried has none).
        |> Map.put(:opencode, OpenCode.major(get_in(init, ["agentInfo", "version"])))}
     else
@@ -2535,6 +2538,31 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   defp fork_first(_state, turn), do: {:ok, turn}
+
+  # A session refused for want of a sign-in is opened once more, after the agent signed in
+  # by itself: a second refusal is the turn's failure.
+  defp open_signed_in(state, turn) do
+    with {:error, %{"code" => -32000} = refusal, state} <-
+           open_session(state, turn),
+         {:ok, state} <- sign_in(state, refusal),
+         do: open_session(state, turn)
+  end
+
+  # An agent that could not sign in may still be waiting on it, so it is stopped.
+  defp sign_in(state, refusal) do
+    case SessionSignIn.run(state.conn, state.agent, Map.get(state, :auth_methods), refusal) do
+      :ok ->
+        {:ok, state}
+
+      {:error, reason} ->
+        {:error, reason, state}
+
+      {:refused, message} ->
+        Connection.stop(state.conn)
+        state = released(%{state | conn: nil, session_id: nil, server: nil})
+        {:refused, message, ContinuationRetry.refused(state)}
+    end
+  end
 
   # Continue the recorded session when the agent can; otherwise start a new one, handed
   # the thread (`fresh_session/2`), as an agent that cannot reopen sessions at all is

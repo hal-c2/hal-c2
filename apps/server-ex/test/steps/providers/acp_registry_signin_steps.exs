@@ -711,4 +711,76 @@ defmodule HalC2.Steps.Providers.AcpRegistrySignIn do
     assert context.methods["acme-linked"]["link"] == "https://acme.test/keys"
     context
   end
+
+  # --- a session the agent refuses for want of a sign-in ---------------------------------
+
+  # What was asked of the agent since `ctx.asked`, the length of its log then.
+  defp asked_since(ctx, method) do
+    ctx
+    |> Acp.log("acme")
+    |> Enum.drop(ctx.asked)
+    |> Enum.filter(&(&1["event"] == "request" and &1["method"] == method))
+  end
+
+  defp thread_on_acme(ctx, title) do
+    ctx = Map.put(ctx, :asked, length(Acp.log(ctx, "acme")))
+    ctx = Acp.launch(ctx, title, "acme", "hello")
+    [run] = Acp.await_runs(ctx.threads[title], 1)
+    Map.put(ctx, :run, run)
+  end
+
+  step "the instance of {string} is set to the sign-in method {string}",
+       %{args: ["acme", method]} = context do
+    terminal = %{@terminal | "id" => "terminal"}
+    ctx = acme(context, %{"auth" => "file", "methods" => [@browser, terminal]})
+    ctx = set(ctx, ["config", "authMethodId"], method)
+    assert Acp.check("acme")["auth"]["status"] == "unauthenticated"
+    ctx
+  end
+
+  step "a thread starts a session on it", context do
+    thread_on_acme(context, "Acme")
+  end
+
+  step ~r/^the session fails with '(?<message>.+)'$/, %{args: [message]} = context do
+    assert %{"status" => "failed", "failure" => ^message} = context.run
+    sessions = HalC2.StreamState.list(Acp.stream(context.threads["Acme"]), "provider-session")
+    assert Enum.map(sessions, & &1["lastError"]) == [message]
+    # Nor was the agent asked to sign in another way.
+    assert asked_since(context, "authenticate") == []
+    assert asked_since(context, "session/prompt") == []
+    context
+  end
+
+  step "{string} can sign in by itself without the user", %{args: ["acme"]} = context do
+    alone = %{"id" => "acme-alone", "name" => "Use this machine's login", "type" => "agent"}
+    control = %{"auth" => "file", "methods" => [@terminal, alone], "signsInAlone" => true}
+    acme(context, control)
+  end
+
+  # The agent was signed in when it was last checked, and no longer is.
+  step "{string} refuses a new session saying sign-in is required",
+       %{args: ["acme"]} = context do
+    File.write!(auth_file(context), "signed in")
+    assert Acp.check("acme")["status"] == "ready"
+    File.rm!(auth_file(context))
+    thread_on_acme(context, "Acme")
+  end
+
+  step "the MC asks {string} to sign in and tries the session once more",
+       %{args: ["acme"]} = context do
+    assert %{"status" => "completed"} = context.run
+    assert [%{"params" => %{"methodId" => "acme-alone"}}] = asked_since(context, "authenticate")
+    assert [_, _] = asked_since(context, "session/new")
+
+    # Once: an agent that says it signed in and refuses again is not asked again.
+    File.rm!(auth_file(context))
+    Acp.control(context, "acme", %{"signsInAlone" => "forgets"})
+    again = thread_on_acme(context, "Again")
+    assert %{"status" => "failed", "failure" => failure} = again.run
+    assert failure =~ "Authentication required"
+    assert [_] = asked_since(again, "authenticate")
+    assert [_, _] = asked_since(again, "session/new")
+    context
+  end
 end

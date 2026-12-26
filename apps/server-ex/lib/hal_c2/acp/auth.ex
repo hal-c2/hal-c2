@@ -681,6 +681,13 @@ defmodule HalC2.Acp.Auth do
     end
   end
 
+  @doc """
+  `fixed`, then the agent's `reason` for it as a user may be told it: without secrets, and
+  left out whole when it holds a sign-in address or a device code.
+  """
+  @spec explained(String.t(), String.t(), term) :: String.t()
+  def explained(instance, fixed, reason), do: with_reason(fixed, redacted(instance, reason))
+
   # An agent's reason as the MC's log keeps it: the log is no place for its secrets, nor
   # for those set on its instance. The instance's own go first, whole, as a pattern can
   # stop inside one.

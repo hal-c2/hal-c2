@@ -581,6 +581,11 @@ for line in sys.stdin:
         failure = CONTROL.get("authenticateError")
         if failure:
             send({"id": mid, "error": {"code": -32000, "message": failure}})
+        elif CONTROL.get("signsInAlone"):
+            # Without asking the user anything; "forgets" says it did and is still signed out.
+            if CONTROL["signsInAlone"] != "forgets":
+                open(AUTH_FILE, "w").write("signed in")
+            send({"id": mid, "result": {}})
         else:
             authenticating = mid
             send({"id": "auth-url", "method": "elicitation/create", "params": {"mode": "url",
