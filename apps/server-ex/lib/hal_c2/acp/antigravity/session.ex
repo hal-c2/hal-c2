@@ -41,52 +41,6 @@ defmodule HalC2.Acp.Antigravity.Session do
   defp pasted_only?(attachment),
     do: get_in(attachment, [Access.key(:source), "_tag"]) == "pasted-text"
 
-  # Antigravity reports a spent quota as the turn's whole reply, not as an error.
-  @reply_limit 1024
-  @quota ~r/\A\s*Usage Limit Reached\s+(You have reached your current quota\b.*?)\s*\z/s
-  @reset_in ~r/(\d+)\s+(day|hour|minute|second)s?\b/
-  @unit_ms %{"day" => 86_400_000, "hour" => 3_600_000, "minute" => 60_000, "second" => 1000}
-
-  @doc "Keeps the start of an Antigravity turn's reply, where `usage_limit/2` looks."
-  def reply(turn, text) do
-    if antigravity?(turn.ids.driver) do
-      reply = Map.get(turn, :reply, "")
-      if byte_size(reply) > @reply_limit, do: turn, else: Map.put(turn, :reply, reply <> text)
-    else
-      turn
-    end
-  end
-
-  @doc """
-  The `usage_limit` failure of a turn whose whole reply was Antigravity's quota notice,
-  resetting after the time it names from `now_ms`; nil for any other reply.
-  """
-  def usage_limit(turn, now_ms) do
-    with reply when is_binary(reply) and byte_size(reply) <= @reply_limit <- turn[:reply],
-         [_, message] <- Regex.run(@quota, reply) do
-      reset_ms =
-        case Regex.run(~r/reset in ([^.]*)/, message) do
-          [_, after_] ->
-            for [_, n, unit] <- Regex.scan(@reset_in, after_),
-                reduce: 0,
-                do: (ms -> ms + String.to_integer(n) * @unit_ms[unit])
-
-          nil ->
-            0
-        end
-
-      %{
-        "class" => "usage_limit",
-        "message" => message,
-        "code" => "quota_exhausted",
-        "retryable" => nil,
-        "resetAt" => if(reset_ms > 0, do: HalC2.Projection.JS.iso(now_ms + reset_ms))
-      }
-    else
-      _ -> nil
-    end
-  end
-
   @doc "The stderr lines a thread's agent connection passes on: Antigravity's sign-in link."
   def stderr_prefix(instance), do: if(antigravity?(instance), do: Antigravity.auth_prefix())
 
@@ -201,6 +155,7 @@ defmodule HalC2.Acp.Antigravity.Session do
   """
   def check_model(instance, model, models) do
     slugs = for %{"slug" => slug} <- models || [], do: slug
+    {model, _level} = model_and_level(instance, model, models)
 
     if antigravity?(instance) and is_binary(model) and not default_alias?(model) and
          slugs != [] and model not in slugs,
@@ -209,6 +164,52 @@ defmodule HalC2.Acp.Antigravity.Session do
           "Antigravity model '#{model}' is unavailable for this Google account. Select an available model."},
        else: :ok
   end
+
+  @levels ~w(minimal low medium high)
+
+  @doc """
+  The model and thinking level the thread's `model` asks for: `{model, level | nil}`.
+  Antigravity once listed each level of a model as a model of its own
+  ("gemini-3.8-flash-low"), and threads were saved with those ids. It now lists the model
+  and takes the level as a session option, so an id it no longer lists that is a listed
+  model and a level is read as the two. Every other id is a model as it stands.
+  """
+  def model_and_level(instance, model, models) do
+    if antigravity?(instance),
+      do: split_level(model, for(%{"slug" => slug} <- models || [], do: slug)),
+      else: {model, nil}
+  end
+
+  @doc "`model_and_level/3` for an Antigravity model, `offered` the ids the account lists."
+  def split_level(model, offered) do
+    with true <- is_binary(model) and model not in offered,
+         level when level != nil <- Enum.find(@levels, &String.ends_with?(model, "-" <> &1)),
+         family = String.replace_suffix(model, "-" <> level, ""),
+         true <- family in offered,
+         do: {family, level},
+         else: (_ -> {model, nil})
+  end
+
+  @doc """
+  The session option and value that set thinking `level`, among a session's `options`:
+  `{id, value}`, or nil when it offers no such level or none is asked for.
+  """
+  def level_option(options, level) do
+    with true <- is_binary(level),
+         %{"id" => id} = option <-
+           Enum.find(options || [], &(&1["category"] == "thought_level")),
+         choices = Enum.flat_map(List.wrap(option["options"]), &(&1["options"] || [&1])),
+         %{"value" => value} <- Enum.find(choices, &level?(&1, level)),
+         do: {id, value},
+         else: (_ -> nil)
+  end
+
+  defp level?(choice, level),
+    do:
+      Enum.any?(
+        [choice["value"], choice["name"]],
+        &(is_binary(&1) and String.downcase(&1) == level)
+      )
 
   @doc """
   The model a turn on the default alias runs on: HAL-C2's preferred model

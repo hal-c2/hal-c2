@@ -658,6 +658,53 @@ defmodule HalC2.Orchestration.TurnWriterTest do
       end
     end
 
+    # hal-c2#4185: decided from what the runtime says of the prompt, or from a run that has
+    # no start in a runtime that records it before it sends, never from the status alone.
+    test "a run that ends unfinished keeps that its prompt never reached the agent" do
+      started = %{"startedAt" => "2026-10-01T10:02:00Z"}
+
+      for {status, driver, start, said, unsent} <- [
+            {"failed", "codex", %{}, true, true},
+            {"failed", "codex", started, :refused, true},
+            {"failed", "codex", %{}, nil, nil},
+            {"failed", "pi", %{}, nil, true},
+            {"failed", "pi", started, nil, nil},
+            {"interrupted", "codex", %{}, :refused, true},
+            {"interrupted", "pi", started, nil, nil}
+          ] do
+        id = "t-#{System.unique_integer([:positive])}"
+
+        run =
+          Map.merge(
+            %{
+              "id" => "run-1",
+              "threadId" => id,
+              "status" => "starting",
+              "ordinal" => 1,
+              "providerInstanceId" => driver,
+              "rootNodeId" => "node-root",
+              "activeAttemptId" => "attempt-1"
+            },
+            start
+          )
+
+        {:ok, _} =
+          HalC2.Streams.commit(id, :thread, [
+            {"run", "run-1", %{"s" => run}},
+            {"run-attempt", "attempt-1",
+             %{
+               "s" => %{"id" => "attempt-1", "runId" => "run-1", "providerInstanceId" => driver}
+             }}
+          ])
+
+        assert :ok = TurnWriter.abandon(id, "run-1", status, "It went", unsent: said)
+        ended = HalC2.StreamState.get(HalC2.Streams.state(id), "run")["run-1"]
+
+        assert {status, driver, start, said, ended["status"], ended["unsent"]} ==
+                 {status, driver, start, said, status, unsent}
+      end
+    end
+
     # An abandoned turn held no start or model of its own, so its metric said it took no
     # time and named no model: both are what its attempt and run recorded.
     defp abandoned_turn_metric(run_fields, attempt_fields) do

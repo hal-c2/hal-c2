@@ -2,13 +2,14 @@ defmodule HalC2.AntigravityBackgroundPropTest do
   @moduledoc """
   A state machine over the commands Antigravity leaves running after its turn
   (`HalC2.Acp.ThreadRuntime`): a turn either finishes its command or leaves it
-  running, Antigravity later reports such a command ended (or reports one the MC
+  running, the user stops a turn whose command runs, Antigravity later reports such a command ended (or reports one the MC
   does not hold), the user stops the thread between turns, the MC goes down and
   the next one adopts the program, which runs durable, and a turn in another
   runtime mode replaces the program with a new one.
 
-  The promise: the thread shows as running exactly the commands left running and
-  not reported ended since, across any number of restarts; a report for a command
+  The promise: the thread shows as running exactly the commands left running, by a
+  turn that finished or one the user stopped, and not reported ended since, across
+  any number of restarts; a report for a command
   the MC does not hold ends nothing; a stop ends every one and closes the
   program; and a new program ends those the old one left running.
 
@@ -69,7 +70,10 @@ defmodule HalC2.AntigravityBackgroundPropTest do
 
   def command(state) do
     frequency(
-      [{4, {:call, __MODULE__, :prompt, [state.next, boolean()]}}] ++
+      [
+        {4, {:call, __MODULE__, :prompt, [state.next, boolean()]}},
+        {2, {:call, __MODULE__, :cancel, [state.next]}}
+      ] ++
         if(state.open != [],
           do: [
             {3, {:call, __MODULE__, :report, [oneof(state.open), oneof(~w(completed failed))]}},
@@ -89,6 +93,7 @@ defmodule HalC2.AntigravityBackgroundPropTest do
   end
 
   def precondition(state, {:call, _, :prompt, [n, _]}), do: n == state.next
+  def precondition(state, {:call, _, :cancel, [n]}), do: n == state.next
   def precondition(state, {:call, _, :report, [:stray, _]}), do: state.live
   def precondition(state, {:call, _, :report, [n, _]}), do: n in state.open
   def precondition(state, {:call, _, :stop, []}), do: state.open != []
@@ -103,6 +108,9 @@ defmodule HalC2.AntigravityBackgroundPropTest do
         live: true,
         next: n + 1
     }
+
+  def next_state(state, _result, {:call, _, :cancel, [n]}),
+    do: %{state | open: state.open ++ [n], live: true, next: n + 1}
 
   def next_state(state, _result, {:call, _, :report, [n, _]}),
     do: %{state | open: List.delete(state.open, n)}
@@ -122,17 +130,29 @@ defmodule HalC2.AntigravityBackgroundPropTest do
   # --- commands ------------------------------------------------------------------
 
   def prompt(n, leave?) do
+    send_message(n, if(leave?, do: "leave-#{n}-please", else: "finish-#{n}-please"))
+    await_until(fn -> runs_settled?(n) end)
+    seen()
+  end
+
+  defp send_message(n, text) do
     {:ok, _} =
       Orchestration.dispatch(%{
         "type" => "message.dispatch",
         "threadId" => @tid,
         "messageId" => "m#{n}",
-        "text" => if(leave?, do: "leave-#{n}-please", else: "finish-#{n}-please"),
+        "text" => text,
         "attachments" => [],
         "modelSelection" => @model,
         "dispatchMode" => %{"type" => "start_immediately"}
       })
+  end
 
+  # The user stops a turn while its command runs; Antigravity confirms the stop.
+  def cancel(n) do
+    send_message(n, "cancel-#{n}-please")
+    await_until(fn -> n in open() end)
+    {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
     await_until(fn -> runs_settled?(n) end)
     seen()
   end
@@ -255,8 +275,9 @@ defmodule HalC2.AntigravityBackgroundPropTest do
     end
   end
 
-  # A turn runs its command: one it finishes, or one left running as it answers.
-  defp turn(n, leave?) do
+  # A turn runs its command: one it finishes, or one left running as it answers or as
+  # the user stops it.
+  defp turn(n, how) do
     call = %{
       "sessionUpdate" => "tool_call",
       "toolCallId" => "cmd-#{n}",
@@ -272,11 +293,14 @@ defmodule HalC2.AntigravityBackgroundPropTest do
       "status" => "completed"
     }
 
-    steps =
-      if leave?, do: [%{"update" => call}], else: [%{"update" => call}, %{"update" => finish}]
+    rest =
+      case how do
+        "finish" -> [%{"update" => finish}, %{"text" => "done #{n}"}]
+        "leave" -> [%{"text" => "done #{n}"}]
+        "cancel" -> [%{"waitCancel" => true}]
+      end
 
-    word = if leave?, do: "leave", else: "finish"
-    %{"match" => "#{word}-#{n}-please", "steps" => steps ++ [%{"text" => "done #{n}"}]}
+    %{"match" => "#{how}-#{n}-please", "steps" => [%{"update" => call} | rest]}
   end
 
   defp start_case do
@@ -290,7 +314,7 @@ defmodule HalC2.AntigravityBackgroundPropTest do
 
     fake = Path.join(home, "fake")
     File.mkdir_p!(fake)
-    turns = for n <- 1..@turns, leave? <- [true, false], do: turn(n, leave?)
+    turns = for n <- 1..@turns, how <- ~w(finish leave cancel), do: turn(n, how)
 
     File.write!(
       Path.join(fake, "config.json"),

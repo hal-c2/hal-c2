@@ -185,8 +185,9 @@ defmodule HalC2.Acp do
         {:ok, command, own_env}
 
       {@registry, entry} ->
-        with {:ok, [exe | rest], env} <- HalC2.Acp.Catalog.command(entry["config"] || %{}),
-             do: {:ok, [exe | routed.(rest)], env ++ own_env}
+        with {:ok, [exe | rest], env} <-
+               HalC2.Acp.Catalog.command(entry["config"] || %{}, own_env),
+             do: {:ok, [exe | routed.(rest)], env}
 
       {"cursor", _entry} ->
         migrate_cursor_credentials(instance)
@@ -354,7 +355,7 @@ defmodule HalC2.Acp do
   def installed?(id) when is_binary(id) do
     case instance(id) do
       {@registry, entry} ->
-        HalC2.Acp.Catalog.readiness(entry["config"] || %{}) == :ok
+        registry_readiness(id, entry) == :ok
 
       {"pi", entry} ->
         System.find_executable(binary(id, "pi", entry, "pi")) != nil
@@ -463,6 +464,8 @@ defmodule HalC2.Acp do
         do: entry
   end
 
+  @registry_checking "Checking ACP authentication, models, and commands in the background..."
+
   def entry(id) do
     with {driver, instance} <- instance(id),
          {:ok, base} <- base_entry(id, driver, instance) do
@@ -487,7 +490,10 @@ defmodule HalC2.Acp do
           "status" =>
             cond do
               not checked? -> "disabled"
-              unready or failure -> "error"
+              unready -> "error"
+              # An installed registry agent whose check failed may still run a thread.
+              failure && driver == @registry && not unauthenticated?(id) -> "warning"
+              failure -> "error"
               empty_catalog?(driver, models) -> "warning"
               true -> "ready"
             end,
@@ -503,6 +509,12 @@ defmodule HalC2.Acp do
           "skills" => []
         },
         base
+      )
+      |> then(
+        &if(driver == @registry and checked? and models == nil and not unready,
+          do: Map.put(&1, "message", @registry_checking),
+          else: &1
+        )
       )
       |> then(&if(failure, do: Map.put(&1, "message", failure), else: &1))
       |> then(
@@ -671,9 +683,12 @@ defmodule HalC2.Acp do
   def cursor_credentials(id),
     do: Path.join([HalC2.Paths.data_dir(), "provider-auth", id, "cursor.json"])
 
+  defp registry_readiness(id, instance),
+    do: HalC2.Acp.Catalog.readiness(instance["config"] || %{}, instance_env(id))
+
   # A registry agent that cannot run yet is listed with why, and never started.
   defp base_entry(id, @registry, instance) do
-    case HalC2.Acp.Catalog.readiness(instance["config"] || %{}) do
+    case registry_readiness(id, instance) do
       :ok ->
         registry_entry(id, instance)
 
@@ -895,12 +910,15 @@ defmodule HalC2.Acp do
   make a ready agent unavailable. It is held back, the agent keeps everything it showed,
   and its id is returned, to be checked again soon: a second failure is shown, unless a
   read of any kind published something in between. An agent that says it is signed out
-  always shows it.
+  always shows it. With `reuse: true` a registry agent that answered in the last 15
+  minutes (`check_limits/0`) is not started again, unless the registry has another
+  version of it since.
   """
-  @spec periodic_check([String.t()]) :: [String.t()]
-  def periodic_check(ids) do
+  @spec periodic_check([String.t()], reuse: boolean) :: [String.t()]
+  def periodic_check(ids, opts \\ []) do
     ids
     |> Enum.filter(&(enabled?(&1) and ready?(&1)))
+    |> Enum.reject(&(opts[:reuse] == true and reusable?(&1)))
     |> Task.async_stream(
       fn id ->
         Process.put(:acp_hold_failure, true)
@@ -910,6 +928,45 @@ defmodule HalC2.Acp do
       max_concurrency: 4
     )
     |> Enum.flat_map(fn {:ok, {id, result}} -> if result == :held, do: [id], else: [] end)
+  end
+
+  @doc """
+  How long a check of a registry agent may take, in milliseconds: `session_ms` to
+  install it, start it and open the test session, `commands_ms` for its commands after
+  that; and for how long (`reuse_ms`) an automatic check takes what it answered.
+  """
+  def check_limits do
+    Map.merge(
+      %{session_ms: 60_000, commands_ms: 500, reuse_ms: :timer.minutes(15)},
+      Application.get_env(:hal_c2, :acp_check_limits, %{})
+    )
+  end
+
+  # `:read` is when the read that stands began and the version the registry had then.
+  # Whatever makes it stale forgets it: a sign-in, a sign-out, a settings change.
+  defp reusable?(id) do
+    with {@registry, instance} <- instance(id),
+         {began, version} <- :persistent_term.get({__MODULE__, id, :read}, nil) do
+      not failed?(id) and not unauthenticated?(id) and
+        not :persistent_term.get({__MODULE__, id, :held}, false) and
+        check_clock() - began < check_limits().reuse_ms and
+        version == registry_version(instance)
+    else
+      _ -> false
+    end
+  end
+
+  defp registry_version(instance) do
+    with %{version: version} <- HalC2.Acp.Catalog.describe(instance["config"]["agentId"]),
+         do: version
+  end
+
+  defp check_clock do
+    clock =
+      Application.get_env(:hal_c2, :acp_check_clock) ||
+        fn -> System.monotonic_time(:millisecond) end
+
+    clock.()
   end
 
   # An agent enabled after boot is read in the background, once: not while another
@@ -1012,9 +1069,11 @@ defmodule HalC2.Acp do
       # the session work began is the probe's own; a held session is not.
       :exit, {:timeout, _} ->
         reason =
-          if Process.get(read_stage_key(id)) == :session,
-            do: :read_timeout,
-            else: :probe_timeout
+          cond do
+            driver(id) == @registry -> :check_timeout
+            Process.get(read_stage_key(id)) == :session -> :read_timeout
+            true -> :probe_timeout
+          end
 
         error = error_message(id, {:error, reason})
         Logger.warning("reading #{label(id)} (#{id}) failed: #{error}")
@@ -1065,6 +1124,12 @@ defmodule HalC2.Acp do
 
   defp error_message(id, {:error, :probe_timeout}),
     do: "#{label(id)} CLI version probe timed out."
+
+  defp error_message(_id, {:error, :check_timeout}),
+    do:
+      "The ACP agent did not resolve and create a test session within 60 seconds. " <>
+        "Package installation or agent startup may be slow; this check retries on the " <>
+        "next provider refresh."
 
   defp error_message(id, {:error, :read_timeout}),
     do: "#{label(id)} did not answer in time."
@@ -1189,10 +1254,14 @@ defmodule HalC2.Acp do
 
   # A probe's call, answering the agent meanwhile: a sign-in page it asks for waits
   # for a user (`HalC2.Acp.UrlAuth`), so the call may take as long as that allows.
-  defp call_serving(conn, id, method, params) do
+  # `until` (on `check_clock/0`) ends the wait sooner, for an agent that asks for none.
+  defp call_serving(conn, id, method, params, until \\ :infinity) do
     task = Task.async(fn -> call_open(conn, method, params, :timer.minutes(11)) end)
-    serve(conn, id, task)
+    serve(conn, id, task, until)
   end
+
+  defp left(:infinity), do: :infinity
+  defp left(until), do: max(until - check_clock(), 0)
 
   # An agent that dies at once (an OpenCode macOS refuses) can stop its connection
   # before a call reaches it; that call has met a closed connection, not a crash.
@@ -1205,7 +1274,7 @@ defmodule HalC2.Acp do
     :exit, {{:shutdown, {:ended, error}}, _} -> {:error, error}
   end
 
-  defp serve(conn, id, task) do
+  defp serve(conn, id, task, until) do
     receive do
       {ref, result} when ref == task.ref ->
         Process.demonitor(ref, [:flush])
@@ -1216,15 +1285,15 @@ defmodule HalC2.Acp do
           Connection.respond(conn, rpc_id, {:ok, HalC2.Acp.UrlAuth.request(id, params)})
         end)
 
-        serve(conn, id, task)
+        serve(conn, id, task, :infinity)
 
       {:json_rpc, ^conn, {:request, rpc_id, "elicitation/create", params}} ->
         Connection.respond(conn, rpc_id, HalC2.Acp.UrlAuth.unadvertised(params))
-        serve(conn, id, task)
+        serve(conn, id, task, until)
 
       {:json_rpc, ^conn, {:request, rpc_id, method, _params}} ->
         Connection.respond(conn, rpc_id, {:error, %{"code" => -32601, "message" => method}})
-        serve(conn, id, task)
+        serve(conn, id, task, until)
 
       {:json_rpc, ^conn, {:notification, "session/update", params}} ->
         # A server still starting settles its model list with a config update
@@ -1234,14 +1303,21 @@ defmodule HalC2.Acp do
           "config_option_update" ->
             Process.put({__MODULE__, :settled, id}, params["update"]["configOptions"])
 
+          "available_commands_update" ->
+            Process.put({__MODULE__, :announced, id}, params["update"]["availableCommands"])
+
           _ ->
             :ok
         end
 
-        serve(conn, id, task)
+        serve(conn, id, task, until)
 
       {:json_rpc, ^conn, _notification} ->
-        serve(conn, id, task)
+        serve(conn, id, task, until)
+    after
+      left(until) ->
+        Task.shutdown(task, :brutal_kill)
+        {:error, :check_timeout}
     end
   end
 
@@ -1442,6 +1518,30 @@ defmodule HalC2.Acp do
     end
   end
 
+  # Waits no longer than a check may take (`check_limits/0`). An install still under way
+  # then goes on, and the next check finds what it installed.
+  defp read_agent(id, dir, @registry, entry) do
+    stage(id, :read, {check_clock(), registry_version(entry)})
+    until = check_clock() + check_limits().session_ms
+
+    install =
+      Task.async(fn ->
+        try do
+          check_installed(id)
+        catch
+          # The task is linked: `read/4` is to see this, not to end with it.
+          kind, reason -> {:raised, kind, reason, __STACKTRACE__}
+        end
+      end)
+
+    case Task.yield(install, left(until)) || Task.ignore(install) do
+      {:ok, :ok} -> probe_session(id, dir, @registry, until)
+      {:ok, {:error, _} = error} -> error
+      {:ok, {:raised, kind, reason, trace}} -> :erlang.raise(kind, reason, trace)
+      nil -> {:error, :check_timeout}
+    end
+  end
+
   defp read_agent(id, dir, driver, entry) do
     with :ok <- check_version(id, driver, entry),
          :ok <- check_installed(id) do
@@ -1449,7 +1549,9 @@ defmodule HalC2.Acp do
     end
   end
 
-  defp probe_session(id, dir, driver) do
+  defp probe_session(id, dir, driver, until \\ :infinity) do
+    limit = if(until == :infinity, do: [], else: [initialize_timeout: left(until)])
+
     with_agent(
       id,
       dir,
@@ -1470,7 +1572,7 @@ defmodule HalC2.Acp do
         # (`HalC2.Acp.Antigravity.account/1`); a probe session would need a Google login.
         case if(driver == "antigravity",
                do: {:ok, %{}},
-               else: new_probe_session(conn, id, dir, driver)
+               else: new_probe_session(conn, id, dir, driver, until)
              ) do
           {:ok, session} ->
             session =
@@ -1479,6 +1581,7 @@ defmodule HalC2.Acp do
                 _ -> session
               end
 
+            if driver == @registry, do: end_probe_session(conn, id, init, session)
             stage(id, :config, session_config(session))
             # Whether Cursor's model list failed: its session then offers Auto alone.
             catalog_error = driver == "cursor" && get_in(session, ["_meta", "catalogError"])
@@ -1506,7 +1609,7 @@ defmodule HalC2.Acp do
         end
       end,
       nil,
-      last_words: true
+      [last_words: true] ++ limit
     )
     |> case do
       {:error, reason} -> {:error, start_failure(id, reason)}
@@ -1514,12 +1617,47 @@ defmodule HalC2.Acp do
     end
   end
 
+  # What is left to do in a registry agent's test session: its commands come after it
+  # opened, if at all, and the agent keeps no session of a check in its history (upstream
+  # #25397), where it can delete one.
+  defp end_probe_session(conn, id, init, session) do
+    until = check_clock() + check_limits().commands_ms
+    announced = Process.delete({__MODULE__, :announced, id})
+
+    with commands when is_list(commands) <- announced || announced_commands(conn, until) do
+      {slash, skills} = commands_and_skills(commands)
+      stage(id, :commands, slash)
+      stage(id, :skills, skills)
+    end
+
+    if is_map(get_in(init, ["agentCapabilities", "sessionCapabilities", "delete"])),
+      do: delete_probe_session(conn, session["sessionId"])
+  end
+
+  defp announced_commands(conn, until) do
+    receive do
+      {:json_rpc, ^conn,
+       {:notification, "session/update",
+        %{"update" => %{"sessionUpdate" => "available_commands_update"} = update}}} ->
+        update["availableCommands"]
+    after
+      left(until) -> nil
+    end
+  end
+
+  # Best effort: a check that read what it came for does not fail over this.
+  defp delete_probe_session(conn, session) do
+    call_open(conn, "session/delete", %{"sessionId" => session}, 2_000)
+  catch
+    :exit, _ -> :ok
+  end
+
   @catalog_asks 3
   @catalog_wait_ms 15_000
 
   # Grok may refresh an expired sign-in inside the probe that first reports it
   # signed out, so that answer is checked once more before it stands.
-  defp new_probe_session(conn, id, dir, driver) do
+  defp new_probe_session(conn, id, dir, driver, until) do
     # A Cursor probe says so in `_meta`: its sidecar then also reads who the key
     # belongs to (and may fail saying it cannot), which a real thread's session
     # must never wait on or fail for.
@@ -1530,7 +1668,7 @@ defmodule HalC2.Acp do
 
     asked = System.monotonic_time(:millisecond)
 
-    case call_serving(conn, id, "session/new", params) do
+    case call_serving(conn, id, "session/new", params, until) do
       {:error, %{"code" => -32000}} = first when driver == "grok" ->
         case call_serving(conn, id, "session/new", params) do
           {:ok, _} = ok -> ok
@@ -2814,7 +2952,7 @@ defmodule HalC2.Acp do
 
   defp ready?(id) do
     case instance(id) do
-      {@registry, instance} -> HalC2.Acp.Catalog.readiness(instance["config"] || %{}) == :ok
+      {@registry, instance} -> registry_readiness(id, instance) == :ok
       _ -> true
     end
   end
@@ -2931,7 +3069,8 @@ defmodule HalC2.Acp do
           :pi_checked,
           :pi_signed_out,
           :muse_signed_out,
-          :models_saved
+          :models_saved,
+          :read
         ],
         do: :persistent_term.erase({__MODULE__, id, key})
 

@@ -37,7 +37,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, NativeSubagent}
-  alias HalC2.Acp.Antigravity.ClientFiles
+  alias HalC2.Acp.Antigravity.{ClientFiles, Reads, Silence, TurnRecord}
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
   alias HalC2.Acp.{ClientAccess, ClientDisplay, ClientPolicy}
   alias HalC2.Acp.Form
@@ -395,7 +395,9 @@ defmodule HalC2.Acp.ThreadRuntime do
         )
 
       answer_cut_off(state.conn, snapshot.channel)
-      {:reply, :ok, state |> ClientAccess.gone() |> answer_children() |> resend_stop()}
+
+      {:reply, :ok,
+       state |> Silence.watch() |> ClientAccess.gone() |> answer_children() |> resend_stop()}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -619,6 +621,8 @@ defmodule HalC2.Acp.ThreadRuntime do
     do: handle_call({:respond, request_id, %{"decision" => decision}}, from, state)
 
   def handle_call({:respond, request_id, response}, _from, state) do
+    state = Silence.heard(state)
+
     case state.requests[request_id] do
       {:antigravity_question, rpc_id, params} ->
         antigravity_answer(state, request_id, rpc_id, params, response)
@@ -731,10 +735,11 @@ defmodule HalC2.Acp.ThreadRuntime do
         state
       ) do
     # Antigravity's tool data is bounded before anything of it is stored.
-    update =
+    {update, state} =
       if Antigravity.antigravity?(state.agent),
-        do: HalC2.Acp.Antigravity.Protocol.normalize_update(update),
-        else: update
+        do:
+          {HalC2.Acp.Antigravity.Protocol.normalize_update(update), Silence.heard(state, update)},
+        else: {update, state}
 
     cond do
       state.replaying and update["sessionUpdate"] in @replayed ->
@@ -940,7 +945,10 @@ defmodule HalC2.Acp.ThreadRuntime do
       end
 
     Connection.respond(conn, id, reply)
-    {:noreply, state}
+
+    if Antigravity.antigravity?(state.agent) and match?({:ok, _}, reply),
+      do: {:noreply, Reads.served(state, params["path"])},
+      else: {:noreply, state}
   end
 
   # MCP over the ACP connection (`HalC2.Mcp.OverAcp`): the agent connects to
@@ -1101,9 +1109,11 @@ defmodule HalC2.Acp.ThreadRuntime do
     met = prompt_met(state.prompts)
     state = %{state | prompts: :gen_server.reqids_new()}
 
-    if unsent?(met) and (resends?(state) or stopping?(state)),
-      do: {:noreply, resend(state, met)},
-      else: handle_info(exit, %{state | prompt: nil})
+    cond do
+      not unsent?(met) -> handle_info(exit, %{state | prompt: nil})
+      resends?(state) or stopping?(state) -> {:noreply, resend(state, met)}
+      true -> handle_info(exit, never_got(%{state | prompt: nil}))
+    end
   end
 
   def handle_info({:EXIT, conn, reason}, %{conn: conn} = state) do
@@ -1179,19 +1189,26 @@ defmodule HalC2.Acp.ThreadRuntime do
   # turn: stop its process and say so.
   def handle_info({:antigravity_cancel_timeout, run}, state) do
     if state.turn && state.turn.ids.run == run && state.interrupted && state.conn do
-      Connection.stop(state.conn)
-
-      state =
-        end_turn(
-          %{state | prompt: nil},
-          "failed",
-          "The ACP agent did not finish cancellation. Its process was stopped."
-        )
-
-      {:noreply,
-       released(%{stop_work(state, "failed") | conn: nil, session_id: nil, prompt: nil})}
+      message = "The ACP agent did not finish cancellation. Its process was stopped."
+      {:noreply, stopped_agent(state, message)}
     else
       {:noreply, state}
+    end
+  end
+
+  # An Antigravity turn went silent (`HalC2.Acp.Antigravity.Silence`): its process is
+  # stopped, so the next message starts another. An error it recorded says why.
+  def handle_info({:antigravity_silence, run}, state) do
+    case Silence.check(state, run) do
+      :stalled ->
+        failure =
+          TurnRecord.failure(state.turn[:record], nil) ||
+            "Antigravity stopped responding, so HAL-C2 stopped it. Send a message to continue."
+
+        {:noreply, stopped_agent(state, failure)}
+
+      state ->
+        {:noreply, state}
     end
   end
 
@@ -1213,13 +1230,22 @@ defmodule HalC2.Acp.ThreadRuntime do
       {met, label, prompts} ->
         state = %{state | prompts: prompts}
 
-        if label == :prompt and unsent?(met) and (resends?(state) or stopping?(state)),
-          do: {:noreply, resend(state, met)},
-          else: answer(state, label, met_with(met))
+        cond do
+          label != :prompt or not unsent?(met) -> answer(state, label, met_with(met))
+          resends?(state) or stopping?(state) -> {:noreply, resend(state, met)}
+          true -> answer(never_got(state), label, met_with(met))
+        end
 
       _ ->
         {:noreply, state}
     end
+  end
+
+  # Stops the agent's process with the turn it would not end, which fails.
+  defp stopped_agent(state, failure) do
+    Connection.stop(state.conn)
+    state = end_turn(%{state | prompt: nil}, "failed", failure)
+    released(%{stop_work(state, "failed") | conn: nil, session_id: nil, prompt: nil})
   end
 
   # What the turn's prompt met on a connection that has ended: nil when it was answered
@@ -1273,7 +1299,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
     if stopping?(state) or run_ended?(state) do
       {:noreply, state} =
-        answered(%{unsent(unsent_fresh(state, sent)) | interrupted: true}, met_with(met))
+        answered(%{never_got(state) | interrupted: true}, met_with(met))
 
       state
     else
@@ -1293,7 +1319,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
           # The start may have taken long enough for a stop, or for the thread's delete.
           if stopping?(state) or run_ended?(state) do
-            end_turn(unsent(unsent_fresh(state, turn)), "interrupted", nil)
+            end_turn(never_got(state), "interrupted", nil)
           else
             state = prompt(state, turn)
             if state.turn, do: Enum.reduce(steers, state, &steer_sent(&2, &1)), else: state
@@ -1307,12 +1333,14 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # A stopped turn whose agent was started for it.
   defp resend(state, met) do
-    {:noreply, state} = answered(%{unsent(state) | interrupted: true}, met_with(met))
+    {:noreply, state} = answered(%{never_got(state) | interrupted: true}, met_with(met))
     state
   end
 
-  # The turn as one whose prompt the agent never got, which its run then records.
-  defp unsent(state), do: put_in(state.turn[:unsent], true)
+  # The turn as one whose prompt the agent never got, which its run then records, nor the
+  # thread that a new session was to be handed with it.
+  defp never_got(state),
+    do: state |> unsent_fresh(state.turn) |> put_in([:turn, :unsent], true)
 
   # The agent ended between turns, unheard of here until this one: it is let go of as when
   # its exit is heard then.
@@ -1579,20 +1607,29 @@ defmodule HalC2.Acp.ThreadRuntime do
           {"failed", format(reason)}
       end
 
-    {status, failure} =
-      with "completed" <- status,
-           %{} = limit <- Antigravity.usage_limit(state.turn, System.system_time(:millisecond)),
-           do: {"failed", limit},
-           else: (_ -> {status, failure})
+    # Antigravity answers a turn an error ended like any other, but records the error.
+    recorded =
+      if match?({:ok, _}, result) and status != "interrupted",
+        do: TurnRecord.failure(state.turn[:record], System.system_time(:millisecond))
+
+    {status, failure} = if recorded, do: {"failed", recorded}, else: {status, failure}
 
     # A run the agent itself cancelled (not the user's stop) cancels its subagents.
     cancelled = not state.interrupted and match?({:ok, %{"stopReason" => "cancelled"}}, result)
     state = record_turn(%{state | prompt: nil, agent_cancelled: cancelled})
     state = state |> prompt_usage(result) |> turn_usage(result, status)
     state = compacted(state, status)
+
+    # Cancelling an Antigravity turn does not reach a command it left in the background.
+    keeps_work? =
+      status == "completed" or
+        (status == "interrupted" and antigravity_turn?(state) and not ended?(result))
+
+    state = if keeps_work?, do: keep_work(state), else: state
     state = end_turn(state, status, failure)
-    # A turn that did not complete takes its background work, and earlier turns', down.
-    state = if status == "completed", do: state, else: stop_work(state, status)
+    # Any other turn that did not complete takes its background work, and earlier
+    # turns', down.
+    state = if keeps_work?, do: state, else: stop_work(state, status)
     {:noreply, if(ended?(result), do: dropped(state), else: state)}
   end
 
@@ -2082,7 +2119,8 @@ defmodule HalC2.Acp.ThreadRuntime do
     |> HalC2.Orchestration.Handoff.fresh_start(turn)
   end
 
-  # Fails the turn `ready/2` refused, the runtime's state before it `state`.
+  # Fails the turn `ready/2` refused, the runtime's state before it `state`. The agent was
+  # not sent its prompt, whether the run had started (`resend/2`) or not.
   defp not_ready(state, {:error, message}) when is_binary(message) do
     finish(ContinuationRetry.refused(state), "failed", message)
     %{state | turn: nil}
@@ -2090,13 +2128,13 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # Refused before the agent heard of it, in words that need no agent's name.
   defp not_ready(_state, {:refused, message, state}) do
-    finish(state, "failed", message)
+    finish(never_got(state), "failed", message)
     %{state | turn: nil}
   end
 
   defp not_ready(_state, {:error, reason, state}) do
     driver = state.turn.ids.driver
-    state = ContinuationRetry.refused(state, reason)
+    state = state |> never_got() |> ContinuationRetry.refused(reason)
     reason = Antigravity.failure(driver, reason)
     Logger.warning("#{driver} turn failed to start: #{redacted(reason)}")
     label = HalC2.Acp.label(driver)
@@ -2956,6 +2994,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         :choices,
         Map.new(options, &{&1["id"], Enum.map(flat_choices(&1), fn c -> c["value"] end)})
       )
+      |> Map.put(:session_options, options)
 
     %{
       state
@@ -3294,7 +3333,23 @@ defmodule HalC2.Acp.ThreadRuntime do
         _ -> {:ok, state}
       end
     else
-      {:ok, set_model(state, model)}
+      {model, level} = Antigravity.model_and_level(state.agent, model, state.options)
+      {:ok, state |> set_model(model) |> set_level(level)}
+    end
+  end
+
+  # The thinking level a saved model id names (`Antigravity.model_and_level/3`), when the
+  # session offers it for the model it is now on. One it does not offer leaves the model
+  # at its own level, and the thread says what it runs on (`AppliedModel`).
+  defp set_level(state, level) do
+    case Antigravity.level_option(Map.get(state, :session_options), level) do
+      {id, value} ->
+        state = set_config(state, id, value)
+        # The saved id is what this turn runs, by its new name.
+        %{state | turn: Map.put(state.turn, :launch, %{model: state.model})}
+
+      nil ->
+        state
     end
   end
 
@@ -3853,9 +3908,17 @@ defmodule HalC2.Acp.ThreadRuntime do
     {kind, fields} = tool_shape(call, state)
 
     state =
-      state |> next_segment(id) |> flush() |> ensure_item(id, kind, fields) |> note_kill(id, call)
+      state
+      |> next_segment(id)
+      |> flush()
+      |> ensure_item(id, kind, fields)
+      |> note_kill(id, call)
+      |> note_read(id, call)
 
     cond do
+      Reads.served?(state, id) ->
+        state
+
       batch?(state, id) ->
         batch_update(state, id, call)
 
@@ -3869,6 +3932,9 @@ defmodule HalC2.Acp.ThreadRuntime do
         state
     end
   end
+
+  defp note_read(state, id, call),
+    do: if(antigravity_turn?(state), do: Reads.announced(state, id, call), else: state)
 
   # A cancelled item is left out rather than left pending, so the list can finish;
   # an item with no text is numbered, as OpenCode numbers its to-dos. An empty list
@@ -3962,9 +4028,12 @@ defmodule HalC2.Acp.ThreadRuntime do
             tool_shape(call, state)
           )
 
-    state = note_kill(state, id, call)
+    state = state |> note_kill(id, call) |> note_read(id, call)
 
     cond do
+      Reads.served?(state, id) ->
+        state
+
       batch?(state, id) ->
         batch_update(state, id, call)
 
@@ -5177,9 +5246,6 @@ defmodule HalC2.Acp.ThreadRuntime do
     # and the later text keep their order.
     key = message_key(state.turn, kind, u["messageId"])
 
-    state =
-      if kind == :assistant, do: %{state | turn: Antigravity.reply(state.turn, text)}, else: state
-
     if Map.has_key?(state.items, key) or String.trim(text) != "",
       do: state |> ensure_item(key, kind) |> buffer(key, "text", text),
       else: state
@@ -6118,12 +6184,12 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp shown_with(state, _ids, write), do: write.(state)
 
-  # `/compact` alone in an Antigravity, OpenCode 1, Cursor or Grok thread compacts its
+  # `/compact` alone in an OpenCode 1, Cursor or Grok thread compacts its
   # conversation, and none of them says so; the work log does, when the turn completes.
   defp compacted(state, "completed") do
     turn = state.turn
 
-    if turn && Entities.driver(turn.ids) in ["antigravity", "opencode", "cursor", "grok"] &&
+    if turn && Entities.driver(turn.ids) in ["opencode", "cursor", "grok"] &&
          String.trim(turn.text || "") == "/compact" &&
          Map.get(turn, :attachments, []) == [],
        do: compaction(state),
@@ -6149,29 +6215,28 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
+  # The turn's background tasks go on without it.
+  defp keep_work(state) do
+    state = state |> flush() |> antigravity_open_commands()
+
+    {tasks, items} =
+      Enum.reduce(state.tasks, {state.tasks, state.items}, fn
+        {task, id}, {tasks, items} when is_binary(id) and is_map_key(items, id) ->
+          {Map.put(tasks, task, Map.take(items[id], [:id, :node])), Map.delete(items, id)}
+
+        _, acc ->
+          acc
+      end)
+
+    %{state | tasks: tasks, items: items}
+  end
+
+  # A turn whose background work goes on has had `keep_work/1` first.
   defp end_turn(state, status, failure) do
-    state = state |> ClientAccess.end_turn() |> flush()
-    state = if status == "completed", do: antigravity_open_commands(state), else: state
-
-    # A completed turn's background tasks go on without it.
-    state =
-      if status == "completed" do
-        {tasks, items} =
-          Enum.reduce(state.tasks, {state.tasks, state.items}, fn
-            {task, id}, {tasks, items} when is_binary(id) and is_map_key(items, id) ->
-              {Map.put(tasks, task, Map.take(items[id], [:id, :node])), Map.delete(items, id)}
-
-            _, acc ->
-              acc
-          end)
-
-        %{state | tasks: tasks, items: items}
-      else
-        state
-      end
-
     state =
       state
+      |> ClientAccess.end_turn()
+      |> flush()
       |> close_batches(status)
       |> close_open_items(status)
       |> end_turn_subagents(status)
@@ -6328,22 +6393,30 @@ defmodule HalC2.Acp.ThreadRuntime do
             {%{"sessionId" => state.session_id, "prompt" => prompt}, state}
           end
 
+        state = recorded_from(state)
         prompts = Connection.request(state.conn, "session/prompt", params, :prompt, state.prompts)
         state = Map.put(state, :copilot_started, false)
 
-        %{
+        Silence.watch(%{
           handed_fresh(state, turn)
           | announce: false,
             announced: if(announce?, do: current, else: state.announced),
             prompt: true,
             prompts: prompts
-        }
+        })
 
       # An attachment changed under the turn since it was checked; the typed
       # text is not sent without it, nor is the thread a new session was to be handed.
       {:error, message} ->
-        end_turn(unsent_fresh(state, turn), "failed", message)
+        end_turn(never_got(state), "failed", message)
     end
+  end
+
+  # Where Antigravity's record of the session stands before the prompt (`TurnRecord`).
+  defp recorded_from(state) do
+    if antigravity_turn?(state),
+      do: put_in(state.turn[:record], TurnRecord.mark(state.agent, state.session_id)),
+      else: state
   end
 
   # A read, never a preparation: a prompt must not rotate the credential the

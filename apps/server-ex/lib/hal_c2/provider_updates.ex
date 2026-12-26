@@ -1257,11 +1257,7 @@ defmodule HalC2.ProviderUpdates do
       driver == "claudeAgent" and chocolatey?(real) ->
         nil
 
-      # Claude's own installer puts `claude` in the user's `.local/bin`, linked to
-      # the version it keeps under `.local/share/claude`; it updates itself.
-      driver == "claudeAgent" and
-          (String.contains?(real, "/claude/") or
-             String.ends_with?(path, "/.local/bin/claude")) ->
+      driver == "claudeAgent" and native_claude?(path, real) ->
         [path, "update"]
 
       driver == "codex" and standalone_codex?(path) ->
@@ -1277,6 +1273,15 @@ defmodule HalC2.ProviderUpdates do
       true ->
         nil
     end
+  end
+
+  # Whether Claude Code's own installer put it there, which then updates itself: a link in
+  # the user's `.local/bin` to a version under `claude/versions` in the data folder, or on
+  # Windows the program itself. Any other file at that path is a launcher: `claude update`
+  # says it worked and leaves the Claude it starts as it was (upstream #14170).
+  defp native_claude?(path, real) do
+    String.contains?(real, ["/claude/versions/", "/.local/share/claude/"]) or
+      path |> String.replace("\\", "/") |> String.ends_with?("/.local/bin/claude.exe")
   end
 
   # Reads two bytes of the provider's own program.

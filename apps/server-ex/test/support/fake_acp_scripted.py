@@ -77,6 +77,8 @@
 # {"writeFile": name} (leaves a file in the working folder), {"writeDir": name}
 # (leaves an empty folder there), {"writeSession": true}
 # (records a conversation for the working folder in $GEMINI_HOME, as Antigravity keeps one),
+# {"recordSteps": [[type, text]]} (appends steps of those types to that conversation's
+# database, as Antigravity keeps what a turn did: 14 the user's message, 17 an error),
 # {"kimiWire": {"agent": "main" | subagent id, "records": [record]}} (appends to an
 # agent's record as Kimi Code keeps it:
 # $KIMI_CODE_HOME/sessions/<workspace id>/<session id>/agents/<agent>/wire.jsonl).
@@ -91,7 +93,7 @@
 # {"reply": {session, permission, reply, message}}. `asksFail` ({endpoint: status, or a list
 # with one status a request, from the start of the program and again of each turn}) fails
 # requests to it.
-import json, os, queue, subprocess, sys, threading, time
+import json, os, queue, sqlite3, subprocess, sys, threading, time
 
 sys.dont_write_bytecode = True  # its own modules leave no __pycache__ in the tree
 import fake_death  # dies mid-turn when a step asks it to
@@ -297,6 +299,21 @@ def take_first(cfg):
     return answer
 
 
+def record_steps(sid, steps):
+    """Appends steps to the conversation's database in Antigravity's profile."""
+    conversations = os.path.join(os.environ["GEMINI_HOME"], "antigravity-acp", "conversations")
+    os.makedirs(conversations, exist_ok=True)
+    db = sqlite3.connect(os.path.join(conversations, sid + ".db"))
+    db.execute("PRAGMA journal_mode = WAL")
+    db.execute("CREATE TABLE IF NOT EXISTS steps "
+               "(idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)")
+    first = db.execute("SELECT COALESCE(MAX(idx), -1) + 1 FROM steps").fetchone()[0]
+    db.executemany("INSERT INTO steps VALUES (?, ?, ?)",
+                   [(first + n, kind, text.encode()) for n, (kind, text) in enumerate(steps)])
+    db.commit()
+    db.close()
+
+
 def user_request(text):
     """What the prompt asks of the agent: inside `<user_request>` when HAL-C2's
     injected instructions wrap it, else the whole prompt."""
@@ -410,6 +427,8 @@ def run_turn(mid, sid, text):
             with open(base + ".meta", "w") as f:
                 json.dump({"cwd": os.getcwd()}, f)
             open(base + ".db", "w").close()
+        elif "recordSteps" in step:
+            record_steps(sid, step["recordSteps"])
         elif "send" in step:
             send(dict(step["send"]))
         elif "answer" in step:

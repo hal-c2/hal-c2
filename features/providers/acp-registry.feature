@@ -183,7 +183,6 @@ Feature: ACP registry agents
     Then "acme" is shown with its registry icon, as in the composer
 
   # Upstream #23684: one shared lock made every registry agent wait on another agent's install.
-  @backlog
   Scenario: Installing one registry agent does not hold up the others
     Given the registry agent "acme" is installed
     And the registry agent "beta" is still downloading
@@ -765,7 +764,6 @@ Feature: ACP registry agents
     When the user installs "acme"
     Then "acme" is installed
 
-  @backlog
   Scenario Outline: A download that is too large or too slow is given up
     When the download of "acme" <problem>
     Then adding "acme" fails with "<message>"
@@ -809,7 +807,6 @@ Feature: ACP registry agents
     Then "acme" is downloaded and installed once
     And the second client finds the finished install
 
-  @backlog
   Scenario: An install does not wait forever on another install
     Given another install of "acme" holds the install lock and makes no progress
     When the user installs "acme" and 30 seconds pass
@@ -844,7 +841,6 @@ Feature: ACP registry agents
     When the MC checks the instance
     Then the instance is ready and its version is unknown
 
-  @backlog
   Scenario: Runners are looked up in the instance's own environment
     Given npx is only on the path set in the environment variables of the "acme" instance
     When the MC checks the instance
@@ -861,45 +857,38 @@ Feature: ACP registry agents
     When the MC is asked to uninstall "acme"
     Then the uninstall succeeds and nothing changes
 
-  @backlog
   Scenario: An agent another client just prepared is not removed by a waiting uninstall
     Given one client is uninstalling "acme"
     When another client prepares "acme" before the uninstall runs
     Then the files prepared for "acme" are kept
 
-  @backlog
   Scenario: Installed agents can be run from HAL-C2's terminals
     Given the registry agent "acme" is installed
     When the user opens a terminal in HAL-C2
     Then the command of "acme" is found on the terminal's path
 
-  @backlog
   Scenario: An installed agent is usable while its sign-in, models and commands are still being read
     Given the registry agent "acme" is installed
     When the MC checks the instance
     Then the instance is listed as ready at once with "Checking ACP authentication, models, and commands in the background..."
     And its sign-in state, models and commands follow when the agent has answered
 
-  @backlog
   Scenario: A check that fails on an installed agent is a warning, not an error
     Given the registry agent "acme" is installed
     When the test session the MC opens to read its models fails
     Then the instance stays usable and shows the failure as a warning
 
-  @backlog
   Scenario: An agent that does not start a test session in 60 seconds is reported
     Given "acme" takes more than 60 seconds to start
     When the MC checks the instance
     Then the instance shows "The ACP agent did not resolve and create a test session within 60 seconds. Package installation or agent startup may be slow; this check retries on the next provider refresh."
 
-  @backlog
   Scenario: What an agent reported is reused for 15 minutes
     Given the MC read the models and commands of "acme" five minutes ago
     When the MC checks the instance again
     Then "acme" is not started for the check
     And a check that failed or found the user signed out is never reused
 
-  @backlog
   Scenario Outline: What an agent reported is read again after a change
     Given the MC read the models and commands of "acme" five minutes ago
     When <change>
@@ -2170,7 +2159,6 @@ Feature: ACP registry agents
       | the agent's error speaks of credentials or of logging in  | The ACP agent could not complete authentication. |
       | the agent exits or fails for any other reason             | The ACP agent could not create a test session.   |
 
-  @backlog
   Scenario: A check waits half a second for the agent's commands
     Given "acme" announces its commands shortly after a session starts
     When the MC checks the instance
@@ -2330,7 +2318,6 @@ Feature: ACP registry agents
     When the user installs "acme"
     Then the archive is listed and unpacked with the system's tar
 
-  @backlog
   Scenario: An archive that lists more files than can be checked is rejected
     Given the listing of the archive downloaded for "acme" is larger than 1 MB
     When the user installs "acme"
@@ -2443,7 +2430,6 @@ Feature: ACP registry agents
       | "acme" while its install folder cannot be read | Could not inspect the managed binary cache for ACP Registry agent acme. |
       | "acme" while its files cannot be deleted       | Could not remove managed binaries for ACP Registry agent acme.          |
 
-  @backlog
   Scenario: A session asked of an instance with no agent chosen is refused
     Given a registry instance has no agent chosen
     When a thread starts a session on that instance
@@ -2818,7 +2804,6 @@ Feature: ACP registry agents
     And if the history cannot be read, the thread is still usable and Settings offers the import again
   # Upstream #25397: each health check of a registry agent left an empty session in the agent's
   # own history.
-  @backlog
   Scenario: Checking a registry agent leaves no session in its history
     Given the agent "acme" keeps a history of its sessions
     When the MC checks "acme"
@@ -2851,7 +2836,7 @@ Feature: ACP registry agents
     Then the message reads "First. Second." in its first place in the thread
 
   # Upstream #34246: Refresh kept serving the agent's models from before it added one.
-  @backlog @mc @plugin-acp-registry @priority-low
+  @mc @plugin-acp-registry @priority-low
   Scenario: Refreshing an ACP Registry agent lists a model it added since
     Given the ACP Registry agent "devin" has added a model since HAL-C2 last read its models
     When the user refreshes the provider

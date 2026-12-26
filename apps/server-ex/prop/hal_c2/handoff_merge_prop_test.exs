@@ -4,7 +4,8 @@ defmodule HalC2.HandoffMergePropTest do
   fork's work and the thread's own history are and how big the provider's window is: what
   `Handoff.plan/6` hands over fits the window beside the message and the reserve, the fork
   is in it once with what the user asked of it, and whole when it fits the half of the
-  room that is its.
+  room that is its. Neither it nor the history takes more than the operator's cap allows,
+  whatever number that is.
   """
 
   use ExUnit.Case, async: false
@@ -20,14 +21,16 @@ defmodule HalC2.HandoffMergePropTest do
     home = HalC2.Prop.scratch_home("handoff-merge")
     start_supervised!({HalC2.Store, path: Path.join(home, "hal-c2.sqlite")})
     start_supervised!(Streams)
+    on_exit(fn -> Application.delete_env(:hal_c2, :handoff_token_cap) end)
     :ok
   end
 
   property "a fork merged back shares one budget with the thread's own history",
     numtests: HalC2.Prop.numtests(60),
     max_size: 20 do
-    forall {window, own, size} <-
-             {window(), size(), size()} do
+    forall {window, own, size, cap} <-
+             {window(), size(), size(), cap()} do
+      Application.put_env(:hal_c2, :handoff_token_cap, cap)
       id = fork(size)
       state = thread(window, own, id)
       provider_thread = StreamState.get(state, "provider-thread")["pt"]
@@ -40,6 +43,14 @@ defmodule HalC2.HandoffMergePropTest do
       [merged] =
         Regex.run(~r{<merged_work>\n(.*)\n</merged_work>}s, plan.context, capture: :all_but_first)
 
+      [history] =
+        Regex.run(
+          ~r{<conversation_history>\n(.*)\n</conversation_history>}s,
+          plan.context,
+          capture: :all_but_first
+        )
+
+      most = if cap, do: 4 * (cap |> max(1_024) |> min(64_000)), else: 60_000 + 400
       its = div((room.window - room.reserve - room.message) * 4, 2)
 
       whole? = merged =~ "#{id}-start #{filler(size)} #{id}-end"
@@ -48,7 +59,8 @@ defmodule HalC2.HandoffMergePropTest do
         fits: plan.sent_tokens + room.reserve <= room.window,
         once: Regex.scan(~r/User: ask (\S+)$/m, merged) |> Enum.map(&List.last/1) == [id],
         # Beside the 1,000 characters at most that a transcript puts around the answer.
-        whole_when_it_fits: whole? or size + 1_000 > min(its, 60_000),
+        whole_when_it_fits: whole? or size + 1_000 > min(its, most - 400),
+        within_the_cap: String.length(merged) <= most and String.length(history) <= most,
         history: plan.context =~ "User: own request"
       ]
 
@@ -59,6 +71,9 @@ defmodule HalC2.HandoffMergePropTest do
       |> collect(if whole?, do: :whole, else: :cut)
     end
   end
+
+  # Any whole number, as the operator may set any: often one the cap's bounds hold back.
+  defp cap, do: oneof([nil, between(-5, 1_100), between(1_024, 20_000), between(20_000, 90_000)])
 
   # As often one the fork's work alone can fill as a bigger one.
   defp window, do: oneof([between(12_000, 40_000), between(40_000, 200_000)])

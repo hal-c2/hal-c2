@@ -9,8 +9,13 @@ import type { OrchestrationShellSnapshot, TuiClient } from "../../../src/connect
 import { LOCAL_ONLY_HINT } from "../../../src/host/clusterState.ts";
 import type { TuiClusterState } from "../../../src/host/clusterState.ts";
 import type { TuiSettingsState } from "../../../src/host/settingsState.ts";
-import { fakeClient, project, shell, type FakeCluster } from "../fakeClient.ts";
-import { runPaletteCommand } from "./controls.steps.ts";
+import { fakeClient, project, shell, thread, type FakeCluster } from "../fakeClient.ts";
+import { vcsStatus } from "../gitWorld.ts";
+import { chooseRow, fillField } from "../settingsWorld.ts";
+import { chooseCommand, selectThread, sidebar } from "../threadUi.ts";
+import { runPaletteCommand, select } from "./controls.steps.ts";
+import { openPullRequest } from "./pull-request-actions.steps.ts";
+import { answer, pick, serveProviders } from "./slice-repository.steps.ts";
 import {
   boot,
   findObject,
@@ -350,3 +355,277 @@ step(
     expect(reads("This machine")).toBe(0);
   },
 );
+
+// --- Acting on a project of another machine, through the whole terminal ---
+
+/** The terminal over this machine and one more, each with one project of the same id. */
+interface TwoMachinesWorld extends World {
+  there?: ReturnType<typeof fakeClient>;
+}
+
+const projectTitles = (machine: ReturnType<typeof fakeClient>) =>
+  machine.latestShell().projects.map((entry) => entry.title);
+
+const statusLine = (ctx: World) => ctx.host!.state.get("status") as { kind: string; text: string };
+
+const workOn = (title: string) => `Work on ${title}`;
+
+const twoMachines = async (
+  ctx: TwoMachinesWorld,
+  [here, label, theirs]: readonly [here: string, label: string, theirs: string],
+  id: string,
+  root: (title: string) => string,
+  threadHere = false,
+) => {
+  const owned = (title: string) => ({ ...project, id, title, workspaceRoot: root(title) });
+  const row = (threadId: string, title: string) => ({
+    id: threadId,
+    projectId: id,
+    title: workOn(title),
+    updatedAt: "2026-07-13T00:00:00.000Z",
+    session: { status: "idle" },
+    latestTurn: null,
+  });
+  const there = fakeClient({
+    vcsStatus: vcsStatus({ hasPrimaryRemote: false, hasUpstream: false }),
+    shellSnapshot: shell([row("remote-1", theirs)] as never, [owned(theirs)] as never),
+  });
+  ctx.there = there;
+  const home = useClient(ctx, {
+    shellSnapshot: shell(
+      (threadHere ? [row("local-1", here)] : []) as never,
+      [owned(here)] as never,
+    ),
+  });
+  home.cluster.members = [member(label, true)];
+  ctx.hostClient = makeClusterClient(home.client, () => there.client);
+  await boot(ctx);
+  home.connect();
+  there.connect();
+  await settle(ctx);
+};
+
+step(
+  "this machine has the project {string} and {string} of its cluster the project {string}, both with the id {string}",
+  (ctx: TwoMachinesWorld, here: string, label: string, theirs: string, id: string) =>
+    twoMachines(ctx, [here, label, theirs], id, (title) => `/home/sam/${title}`),
+);
+
+step(
+  "this machine has the project {string} and {string} of its cluster the project {string}, both at {string}",
+  (ctx: TwoMachinesWorld, here: string, label: string, theirs: string, root: string) =>
+    twoMachines(ctx, [here, label, theirs], "p1", () => root, true),
+);
+
+/** Open the other machine's thread, as its MC tells it. */
+const openTheirs = async (ctx: TwoMachinesWorld, title: string) => {
+  await selectThread(ctx, workOn(title));
+  ctx.there!.emitThread({ ...thread(), id: "remote-1", title: workOn(title) } as never);
+  await settle(ctx);
+};
+
+step(
+  "the user renames {string} to {string} in the terminal",
+  async (ctx: World, from: string, to: string) => {
+    await chooseCommand(ctx, "Projects");
+    await settle(ctx);
+    await chooseRow(ctx, from);
+    await chooseRow(ctx, "Name");
+    await fillField(ctx, to);
+    expect(statusLine(ctx)).toEqual({ kind: "success", text: `Project renamed to ${to}.` });
+    ctx.host!.dispatch("section.close");
+    await settle(ctx);
+  },
+);
+
+step(
+  "{string} has the project {string} and this machine still has {string}",
+  (ctx: TwoMachinesWorld, _label: string, theirs: string, here: string) => {
+    expect(projectTitles(ctx.there!)).toEqual([theirs]);
+    expect(projectTitles(ctx.fake!)).toEqual([here]);
+  },
+);
+
+const askToRemove = async (ctx: World, title: string) => {
+  await chooseCommand(ctx, `Remove project ${title}…`);
+  await settle(ctx);
+  expect(select(ctx)).toMatchObject({
+    open: true,
+    title: `remove ${title}? its files on disk are kept`,
+  });
+};
+
+step("the user removes {string} in the terminal", async (ctx: World, title: string) => {
+  await askToRemove(ctx, title);
+  await pick(ctx, `Remove ${title}`);
+});
+
+step(
+  "{string} has no projects and this machine still has {string}",
+  (ctx: TwoMachinesWorld, _label: string, here: string) => {
+    expect(projectTitles(ctx.there!)).toEqual([]);
+    expect(projectTitles(ctx.fake!)).toEqual([here]);
+  },
+);
+
+step(
+  "the pull request {int} of {string} is open",
+  (ctx: TwoMachinesWorld, number: number, _title: string) => {
+    openPullRequest({ fake: ctx.there! } as World, number);
+    ctx.there!.server.pullRequestActions.viewerActions = ["close"];
+  },
+);
+
+step(
+  "the user closes the pull request {int} of {string} in the terminal",
+  async (ctx: TwoMachinesWorld, number: number, title: string) => {
+    await openTheirs(ctx, title);
+    await chooseCommand(ctx, "Pull request actions…");
+    await settle(ctx);
+    await pick(ctx, `#${number} Add tax to the cart`);
+    await pick(ctx, "Close");
+    await settle(ctx);
+  },
+);
+
+/** What a machine was asked about pull requests: the method and the project it was asked for. */
+const pullRequestCalls = (machine: ReturnType<typeof fakeClient>) =>
+  machine.calls.flatMap(({ method, args }) => {
+    if (!/pullRequest/i.test(method)) return [];
+    const about = args[0] as string | { readonly projectId: string };
+    return [`${method} ${typeof about === "string" ? about : about.projectId}`];
+  });
+
+step(
+  "{string} is asked to list, read and close it as its project {string}",
+  (ctx: TwoMachinesWorld, _label: string, id: string) => {
+    expect(new Set(pullRequestCalls(ctx.there!))).toEqual(
+      new Set([`listPullRequests ${id}`, `pullRequestDetail ${id}`, `runPullRequestAction ${id}`]),
+    );
+    expect(ctx.there!.server.pullRequestActions.ran).toEqual([
+      expect.objectContaining({ projectId: id, number: 42, action: "close" }),
+    ]);
+  },
+);
+
+step("this machine is asked about no pull request", (ctx: World) => {
+  expect(pullRequestCalls(ctx.fake!)).toEqual([]);
+});
+
+step("the user is asked in the terminal whether to remove {string}", askToRemove);
+
+/** The other machine leaves: its projects left the list; the question that was open still stands. */
+const theyLeave = async (ctx: World) => {
+  ctx.fake!.cluster.members = [];
+  ctx.fake!.emitCluster();
+  await settle(ctx);
+  expect(sidebar(ctx).projects.map((entry) => entry.displayName)).toEqual(["site"]);
+};
+
+step(
+  "{string} leaves the cluster and the user confirms",
+  async (ctx: TwoMachinesWorld, _label: string) => {
+    await theyLeave(ctx);
+    await pick(ctx, "Remove shop");
+  },
+);
+
+step("the terminal says {string} cannot be reached", async (ctx: World, label: string) => {
+  const screen = await settle(ctx);
+  expect(statusLine(ctx)).toEqual({
+    kind: "error",
+    text: `Failed to remove project: This project's MC cannot be reached: ${label} has left the cluster.`,
+  });
+  expect(screen).toContain("Failed to remove project");
+});
+
+step("this machine still has {string}", (ctx: World, title: string) => {
+  expect(projectTitles(ctx.fake!)).toEqual([title]);
+});
+
+step(
+  "the user is asked in the terminal how to publish {string}",
+  async (ctx: TwoMachinesWorld, title: string) => {
+    serveProviders({ fake: ctx.there! } as World);
+    await openTheirs(ctx, title);
+    await chooseCommand(ctx, "Publish repository…");
+    await settle(ctx);
+    await answer(ctx, `acme/${title}`);
+    await pick(ctx, "Private");
+    expect(select(ctx)).toMatchObject({ open: true, title: "remote protocol" });
+  },
+);
+
+step(
+  "{string} leaves the cluster and the user answers",
+  async (ctx: TwoMachinesWorld, _label: string) => {
+    await theyLeave(ctx);
+    await pick(ctx, "SSH");
+  },
+);
+
+step(
+  "the terminal says publishing failed because {string} cannot be reached",
+  (ctx: World, label: string) => {
+    expect(statusLine(ctx)).toEqual({
+      kind: "error",
+      text: `Publish failed: This project's MC cannot be reached: ${label} has left the cluster.`,
+    });
+  },
+);
+
+const asked = (machine: ReturnType<typeof fakeClient>, method: string) =>
+  machine.calls.filter((call) => call.method === method);
+
+step("this machine publishes nothing", (ctx: World) => {
+  expect(asked(ctx.fake!, "publishRepository")).toEqual([]);
+});
+
+const MATCH = {
+  path: "src/cart.ts",
+  lineNumber: 3,
+  lineContent: "const total = 1",
+  matchRanges: [{ start: 6, end: 11 }],
+};
+
+step(
+  "the user searched the contents of {string} in the terminal",
+  async (ctx: TwoMachinesWorld, title: string) => {
+    ctx.fake!.settings.on("projects.searchContents", () => ({
+      matches: [MATCH],
+      truncated: false,
+    }));
+    await openTheirs(ctx, title);
+    await chooseCommand(ctx, "Search project contents");
+    await fillField(ctx, "total");
+    await settle(ctx);
+  },
+);
+
+step(
+  "the user moves to the thread of {string} and opens the match",
+  async (ctx: World, title: string) => {
+    const row = sidebar(ctx).rows.findIndex(
+      (entry) => entry.kind === "thread" && entry.thread.title === workOn(title),
+    );
+    const theirs = sidebar(ctx).rows.findIndex(
+      (entry) => entry.kind === "thread" && entry.thread.title !== workOn(title),
+    );
+    // The key that moves between threads leaves the search open.
+    ctx.host!.dispatch(row < theirs ? "thread.previous" : "thread.next");
+    await settle(ctx);
+    await chooseRow(ctx, MATCH.lineContent);
+  },
+);
+
+step("the terminal says to open a thread of the searched project", (ctx: World) => {
+  expect(statusLine(ctx)).toEqual({
+    kind: "warning",
+    text: "Open a thread of this project to read the file.",
+  });
+});
+
+step("no file is read", (ctx: TwoMachinesWorld) => {
+  expect(asked(ctx.fake!, "readFile")).toEqual([]);
+  expect(asked(ctx.there!, "readFile")).toEqual([]);
+});

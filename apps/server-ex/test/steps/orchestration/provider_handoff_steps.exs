@@ -1508,6 +1508,12 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
   end
 
   step "the background command keeps running", context do
+    if context[:antigravity_command],
+      do: HalC2.Steps.Providers.AntigravityRest.command_kept(context),
+      else: codex_command_kept(context)
+  end
+
+  defp codex_command_kept(context) do
     pid = context[:codex_pid] || elem(context.live, 1)
     refute_received {:DOWN, _, :process, ^pid, _}
     assert Process.alive?(pid)
@@ -2421,7 +2427,7 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     context
   end
 
-  # --- a message its agent never got (hal-c2#4060) -----------------------------------
+  # --- a message its agent never got (hal-c2#4060, #4185) ----------------------------
 
   # Codex is held at opening the thread, so it is not asked to start the turn yet.
   step "the user sent {string} to {string} and stopped it before Codex got it",
@@ -2461,6 +2467,23 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     context
   end
 
+  # Codex refuses to open the thread, so it is never asked to start the turn.
+  step "the user sent {string} to {string} and its run failed before Codex got it",
+       %{args: [text, thread]} = context do
+    {runtime, _} = World.codex_runtime(context, thread)
+    :ok = GenServer.call(runtime, :release)
+    refusal = Path.join(context.mc.home, "refuse-open")
+    File.write!(refusal, "Invalid request: unknown variant `x`")
+    World.put_os_env("FAKE_CODEX_REFUSE_OPEN", refusal)
+
+    World.dispatch_message(context, thread, text)
+    World.await_latest_run(context, thread, "failed", 30_000)
+    refute Enum.any?(World.provider_inputs(context), &(JSON.encode!(&1) =~ text))
+
+    File.rm!(refusal)
+    context
+  end
+
   step ~r/^the user sends "(?<text>[^"]+)" to "(?<thread>[^"]+)" for (?<agent>the same agent|another account of Codex|another agent)$/,
        %{args: [text, thread, agent]} = context do
     instance =
@@ -2487,6 +2510,11 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
 
   step "it is told that the user stopped that run", context do
     assert prompt(context) =~ "the user stopped this run, and its agent never got this message"
+    context
+  end
+
+  step "it is told that the run failed before it began", context do
+    assert prompt(context) =~ "failed before it began: its agent never got this message"
     context
   end
 

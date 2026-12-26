@@ -854,7 +854,7 @@ defmodule HalC2.Steps.Settings.Updates do
     :ok
   end
 
-  defp claude_dir(context), do: Path.join(context.mc.home, "claude/bin")
+  defp claude_dir(context), do: Path.join(context.mc.home, "claude/versions")
 
   # --- desktop app helpers -------------------------------------------------------------------
 
@@ -1026,7 +1026,7 @@ defmodule HalC2.Steps.Settings.Updates do
 
         {"Claude", "its own updater"} ->
           {:claude_command,
-           cli(context, "claude/bin/claude", "local/bin/claude", "%s (Claude Code)")}
+           cli(context, "claude/versions/claude", "local/bin/claude", "%s (Claude Code)")}
       end
 
     World.put_app_env(key, [path])
