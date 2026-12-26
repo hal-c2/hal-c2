@@ -13,6 +13,7 @@ import {
 import type { TuiSelectState } from "../../../src/host/composerState.ts";
 import { threadKey } from "../../../src/host/sidebarState.ts";
 import { step } from "../../steps.ts";
+import { followFile, type CiteWorld } from "./timeline-singles.steps.ts";
 import { ENVIRONMENT_ID } from "../environment.ts";
 import { chooseCommand, statusText } from "../threadUi.ts";
 import {
@@ -320,7 +321,9 @@ async function followQuote(ctx: LinkWorld) {
   if (ctx.olderFails) await answerPage(ctx, [], { hasMore: true, error: "boom" });
 }
 
-step("the user follows the citation", followQuote);
+step("the user follows the citation", (ctx: LinkWorld & CiteWorld) =>
+  ctx.opened ? followFile(ctx) : followQuote(ctx),
+);
 
 /** The text drawn as the followed quote. */
 const highlighted = (ctx: LinkWorld) =>

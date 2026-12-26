@@ -109,6 +109,22 @@ export function settledTimestamp(thread: OrchestrationThreadShell): string {
   return latest;
 }
 
+/**
+ * When a listed thread last had a message or run activity, which its row's age counts
+ * from. Pinning, snoozing and renaming move `updatedAt` but are not activity.
+ */
+export function activityTimestamp(thread: OrchestrationThreadShell): string {
+  return [
+    thread.latestUserMessageAt,
+    thread.latestTurn?.requestedAt,
+    thread.latestTurn?.startedAt,
+    thread.latestTurn?.completedAt,
+  ].reduce<string>(
+    (latest, at) => (at != null && timestampMs(at) > timestampMs(latest) ? at : latest),
+    thread.createdAt,
+  );
+}
+
 /** Earliest clock boundary that can change sidebar partitioning or timestamps. */
 export function nextSidebarRefreshAt(
   shell: OrchestrationShellSnapshot | null,
@@ -232,7 +248,7 @@ export function buildRows(
     thread,
     section,
     projectTitle: projectTitleById.get(thread.projectId as string) ?? thread.projectId,
-    timestamp: section === "settled" ? settledTimestamp(thread) : thread.updatedAt,
+    timestamp: section === "settled" ? settledTimestamp(thread) : activityTimestamp(thread),
   });
 
   const rows: Row[] = [];

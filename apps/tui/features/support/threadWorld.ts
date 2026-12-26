@@ -140,6 +140,8 @@ export interface QuestionFixture {
   readonly multiSelect?: boolean;
   /** A text edit's current text (Pi's editor dialog). */
   readonly initialAnswer?: string;
+  /** False for a question that takes only its options. */
+  readonly allowCustomAnswer?: boolean;
 }
 
 export function questionRequest(
@@ -160,6 +162,9 @@ export function questionRequest(
         multiSelect: entry.multiSelect ?? false,
         options: entry.options.map((label) => ({ label, description: "" })),
         ...(entry.initialAnswer === undefined ? {} : { initialAnswer: entry.initialAnswer }),
+        ...(entry.allowCustomAnswer === undefined
+          ? {}
+          : { allowCustomAnswer: entry.allowCustomAnswer }),
       })),
     },
   });
@@ -246,13 +251,14 @@ export async function openThread(
       shellSnapshot: shell(undefined, [{ ...project, title: projectTitle }] as never),
     }),
     // The Background's MC says which environment it is: thread links name one.
-    ...(environment !== undefined && {
-      getServerConfig: async () =>
-        ({
-          settings: DEFAULT_SERVER_SETTINGS,
-          environment: { environmentId: ENVIRONMENT_ID },
-        }) as never,
-    }),
+    ...(environment !== undefined &&
+      options.getServerConfig === undefined && {
+        getServerConfig: async () =>
+          ({
+            settings: DEFAULT_SERVER_SETTINGS,
+            environment: { environmentId: ENVIRONMENT_ID },
+          }) as never,
+      }),
     approve: (...args) => (respond.approve ?? (async () => {}))(...args),
     respondUserInput: (...args) => (respond.respondUserInput ?? (async () => {}))(...args),
     implementPlan: (...args) => (respond.implementPlan ?? (async () => {}))(...args),

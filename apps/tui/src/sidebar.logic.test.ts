@@ -102,6 +102,30 @@ describe("Sidebar V2 row model", () => {
     );
   });
 
+  it("Given a thread pinned just now, then its age counts from its last message or run", () => {
+    const at = (turn: object | null) =>
+      build(
+        shell([
+          thread("pinned", "p1", {
+            createdAt: "2026-07-28T07:00:00.000Z",
+            latestUserMessageAt: "2026-07-28T08:00:00.000Z",
+            latestTurn: turn as OrchestrationThreadShell["latestTurn"],
+            pinnedAt: NOW,
+            updatedAt: NOW,
+          }),
+        ]),
+      )[0];
+
+    expect(at(null)).toMatchObject({ timestamp: "2026-07-28T08:00:00.000Z" });
+    expect(
+      at({
+        requestedAt: "2026-07-28T08:00:00.000Z",
+        startedAt: "2026-07-28T08:00:01.000Z",
+        completedAt: "2026-07-28T08:30:00.000Z",
+      }),
+    ).toMatchObject({ timestamp: "2026-07-28T08:30:00.000Z" });
+  });
+
   it("Given active threads, then it is flat and stable by creation time", () => {
     const rows = build(
       shell([

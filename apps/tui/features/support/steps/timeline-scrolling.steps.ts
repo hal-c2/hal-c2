@@ -5,6 +5,7 @@ import { expect } from "bun:test";
 import type { OrchestrationThread } from "@hal-c2/contracts";
 
 import { step } from "../../steps.ts";
+import { recordingEditor } from "./timeline-singles.steps.ts";
 import { thread } from "../fakeClient.ts";
 import { threadKey } from "../../../src/host/sidebarState.ts";
 import {
@@ -99,6 +100,7 @@ const detailOf = (id: string, title: string, messages: OrchestrationThread["mess
 // --- following -------------------------------------------------------------------------
 
 step("the user is looking at a long thread in {string}", async (ctx: ScrollWorld) => {
+  ctx.hostOptions = { ...ctx.hostOptions, ...recordingEditor(ctx) };
   await openThread(ctx, { ...thread(), messages: replies(LONG) } as never);
   await render(ctx);
   expect(Number(timelineView(ctx).get("contentHeight"))).toBeGreaterThan(

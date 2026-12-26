@@ -96,18 +96,31 @@ export interface ThreadSnoozeShell extends QueuedThreadShell {
   readonly snoozedAt?: string | null;
   readonly hasPendingApprovals: boolean;
   readonly hasPendingUserInput: boolean;
+  /** When the pending question was asked; without it the question counts as new. */
+  readonly pendingUserInputAt?: string | null;
+}
+
+/**
+ * Whether the thread waits on a question the user has not snoozed over: one asked before
+ * the snooze waits in the snoozed thread, a newer one wakes it (the MC's
+ * `Settlement.snoozed?/2`).
+ */
+function hasNewQuestion(shell: ThreadSnoozeShell): boolean {
+  if (!shell.hasPendingUserInput) return false;
+  if (shell.snoozedAt == null || shell.pendingUserInputAt == null) return true;
+  return !(Date.parse(shell.pendingUserInputAt) <= Date.parse(shell.snoozedAt));
 }
 
 /**
  * A snoozed thread "raises its hand" when something happens that outranks
- * the user's snooze: the agent is blocked on them (approval / user input),
- * the session failed, or a run completed after the snooze was set — the
+ * the user's snooze: the agent is blocked on them (an approval, or a question
+ * asked since), the session failed, or a run completed after the snooze was set — the
  * v1 taste of event-based snooze ("something happened" wakes early).
  * Raising a hand never clears the server-side snooze fields; it only stops
  * the thread from classifying as snoozed.
  */
 export function threadRaisedHandWhileSnoozed(shell: ThreadSnoozeShell): boolean {
-  if (shell.hasPendingApprovals || shell.hasPendingUserInput) return true;
+  if (shell.hasPendingApprovals || hasNewQuestion(shell)) return true;
   const runtime = shell.runtime ?? shell.session ?? null;
   const latestRun = shell.latestRun ?? shell.latestTurn ?? null;
   // Only a FRESH failure raises the hand: a thread snoozed while already
@@ -133,18 +146,17 @@ export function threadRaisedHandWhileSnoozed(shell: ThreadSnoozeShell): boolean 
 }
 
 /**
- * A thread may be snoozed unless the agent is blocked on the user: hiding a
- * pending approval or user-input request defeats the request, and a queued
- * turn start (a message no turn has adopted yet) is invisible pending work
- * the same way it is for settle. A running session IS snoozable — snooze
- * only affects visibility, never the agent. Client-side twin of the server
+ * A thread may be snoozed unless an approval waits on the user (hiding it
+ * defeats the request) or a turn start is queued (a message no turn has
+ * adopted yet is invisible pending work the same way it is for settle). A
+ * question may be snoozed over: it waits in the thread. So may a running
+ * session: snooze only affects visibility, never the agent. Client-side twin of the server
  * invariants so the UI can reject before a round trip.
  */
 export function canSnooze(
   shell: Pick<
     ThreadSnoozeShell,
     | "hasPendingApprovals"
-    | "hasPendingUserInput"
     | "latestUserMessageAt"
     | "latestTurn"
     | "latestRun"
@@ -153,7 +165,7 @@ export function canSnooze(
   >,
   options: { readonly now: string },
 ): boolean {
-  if (shell.hasPendingApprovals || shell.hasPendingUserInput) return false;
+  if (shell.hasPendingApprovals) return false;
   if (hasQueuedTurnStart(shell, options)) return false;
   return true;
 }
