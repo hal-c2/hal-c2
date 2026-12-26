@@ -39,7 +39,7 @@ const rowsOf = (ctx: ThreadWorld, text: string) =>
   itemsOf(ctx, "message").filter((item) => linesOf(item).some((row) => row.includes(text)));
 
 /** The MC takes a message into the open turn as a steer (what its follow-up setting says). */
-async function steerInto(ctx: TurnWorld, text: string, runId: string) {
+export async function steerInto(ctx: TurnWorld, text: string, runId: string) {
   const fixture = await turns(ctx);
   const id = `steer:${text}`;
   const at = time(NOW_MS + 1000);
@@ -66,7 +66,7 @@ async function steerInto(ctx: TurnWorld, text: string, runId: string) {
 }
 
 /** The MC queues a message as a run of its own, `position` in line. */
-async function queueRun(ctx: TurnWorld, text: string, position: number, secondsAgo: number) {
+export async function queueRun(ctx: TurnWorld, text: string, position: number, secondsAgo: number) {
   const id = await startRun(ctx, secondsAgo, "queued");
   const fixture = await turns(ctx);
   fixture.runs.find((run) => run.id === id)!.queuePosition = position;

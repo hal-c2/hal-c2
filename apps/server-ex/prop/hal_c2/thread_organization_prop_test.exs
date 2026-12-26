@@ -821,6 +821,12 @@ defmodule HalC2.ThreadOrganizationPropTest do
         do: [{tid, released?(tid, before[tid], now[tid], "Thread archived.")} | checks],
         else: checks
 
+    # So does an archived thread sent a message, once that turn ends.
+    checks =
+      if fun == :interrupt and state.threads[tid].status == :archived,
+        do: [{tid, released?(tid, before[tid], now[tid], "Thread archived.")} | checks],
+        else: checks
+
     # So does one settled, by the user or the MC: its live session stops saying why,
     # and the session's stop, an outcome only, leaves it settled.
     checks =
@@ -1502,7 +1508,7 @@ defmodule HalC2.ThreadOrganizationPropTest do
     statuses = for run <- StreamState.list(state, "run"), do: run["status"]
     moving = if ending?, do: @active, else: ~w(preparing starting)
 
-    if Enum.any?(statuses, &(&1 in moving)) do
+    if Enum.any?(statuses, &(&1 in moving)) or (ending? and releasing?(tid, state, deadline)) do
       receive do
         {:hal_c2_stream, ^tid, _} -> organization(tid, ending?, deadline)
       after
@@ -1543,6 +1549,24 @@ defmodule HalC2.ThreadOrganizationPropTest do
             updated_at: state.updated_at
           }
       end
+    end
+  end
+
+  # Whether an archived thread whose turn ended still has a session to stop. The release
+  # runs off the turn's end: it records the sessions stopped, then its runtime goes.
+  defp releasing?(tid, state, deadline) do
+    if (StreamState.get(state, "thread")[tid] || %{})["archivedAt"] do
+      up? = Enum.any?(StreamState.list(state, "provider-session"), &(&1["status"] != "stopped"))
+
+      unless up? do
+        for {pid, _} <- Registry.lookup(HalC2.Codex.Registry, tid) do
+          ref = Process.monitor(pid)
+          left = max(deadline - System.monotonic_time(:millisecond), 0)
+          assert_receive {:DOWN, ^ref, _, _, _}, left
+        end
+      end
+
+      up?
     end
   end
 

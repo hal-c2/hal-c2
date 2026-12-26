@@ -27,7 +27,8 @@
 # "question", "options"}} (waits for the answer, then says it), {"usage": {...}}
 # (session/tokenUsage), {"contextAfter": {"usedTokens", "windowTokens"}} (session/contextUsage
 # once the turn has completed; with "late": true, as the next turn/start arrives), {"childShell": command} (a workflow child asks, offering
-# no way to approve unless "approvable", for "requirements" approvals), {"todos": [{"text",
+# no way to approve unless "approvable", for "requirements" approvals), {"search": query} (a
+# web_search tool call; with "open": true it is never reported finished), {"todos": [{"text",
 # "status"}]} (session/todoListChanged), {"subagent": {"objective", "role", "progress", "answer",
 # "summary", "status", "failure", "progressStatus"}} (a subagent item: started, updated with
 # "progress" as its fallbackText (in status "progressStatus", default inProgress), and completed
@@ -49,6 +50,7 @@
 import json, os, queue, signal, sys, threading, time, uuid
 
 import fake_death  # dies mid-turn when a step asks it to, on SIGUSR2
+import fake_hal_c2_call  # calls a HAL-C2 tool when the prompt asks for it
 
 DIR = os.environ["FAKE_DIR"]
 LOG = os.path.join(DIR, "log.jsonl")
@@ -196,6 +198,9 @@ def start_turn(sid, turn, text, steps=None):
 
 def begin(sid, turn, text, steps):
     state["turn"] = turn
+    if "hal-c2" in state.get("servers", {}):
+        server = state["servers"]["hal-c2"]
+        fake_hal_c2_call.begin(text, server["url"], server["headers"]["Authorization"])
     threading.Thread(target=run_turn, args=(sid, turn, text, steps), daemon=True).start()
 
 
@@ -270,6 +275,14 @@ def run_turn(sid, turn, text, steps):
                 break
             log({"tool": {"name": "edit", "approved": approved, "asked": not allow}})
             tool(sid, turn, "edit", {"file_path": step["edit"], "content": "edited"}, "edited", approved)
+        elif "search" in step:
+            it = item(turn, "toolCall", "inProgress", 1, tool="web_search",
+                      args=json.dumps({"query": step["search"]}))
+            emit_item(sid, "item/started", it)
+            if not step.get("open"):
+                emit_item(sid, "item/completed", dict(
+                    it, status="completed", revision=2,
+                    visibleOutput=json.dumps({"results": []})))
         elif "question" in step:
             q = step["question"]
             notify("userInput/requested", {
@@ -410,6 +423,7 @@ def handle(msg):
     elif method == "session/start":
         sid = params["sessionId"]
         state["session"] = sid
+        state["servers"] = (params.get("config") or {}).get("mcpServers") or {}
         model = params.get("modelId")
         model = "fake/one" if not model or model in config().get("refuseModels", []) else model
         save_session(sid, {"history": [], "approvalMode": params.get("approvalMode"), "modelId": model})

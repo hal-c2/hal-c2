@@ -1180,7 +1180,7 @@ defmodule HalC2.TextGeneration do
 
         cond do
           # A sandbox stop is retried unsandboxed; a usage limit is said plainly.
-          is_binary(message) and cursor_sandbox_retry?(selection, retried, message) ->
+          cursor_sandbox_retry?(retried, reason) ->
             acp(selection, prompt, label, attachments, "text-generation-unsandboxed")
 
           is_binary(message) and String.contains?(String.downcase(message), "usage limit") ->
@@ -1192,21 +1192,12 @@ defmodule HalC2.TextGeneration do
         end
 
       {:ok, {:error, reason}} when is_binary(reason) ->
-        if cursor_sandbox_retry?(selection, retried, reason),
-          do: acp(selection, prompt, label, attachments, "text-generation-unsandboxed"),
-          else: {:error, reason}
+        {:error, reason}
 
       {:ok, {:error, %{"message" => message} = error}} ->
-        cond do
-          cursor_sandbox_retry?(selection, retried, message) ->
-            acp(selection, prompt, label, attachments, "text-generation-unsandboxed")
-
-          driver(id) == "opencode" ->
-            {:error, opencode_failure(error)}
-
-          true ->
-            {:error, "#{label} request failed: #{message}"}
-        end
+        if driver(id) == "opencode",
+          do: {:error, opencode_failure(error)},
+          else: {:error, "#{label} request failed: #{message}"}
 
       {:ok, {:error, %{} = error}} ->
         if driver(id) == "opencode",
@@ -1226,12 +1217,12 @@ defmodule HalC2.TextGeneration do
     end
   end
 
-  # Only Cursor's first, sandboxed attempt is retried, and only when its
-  # sandbox is what stopped it.
-  defp cursor_sandbox_retry?(selection, retried, message) do
-    retried == nil && driver(selection["instanceId"]) == "cursor" &&
-      String.contains?(String.downcase(message), "sandbox")
-  end
+  # Only Cursor's first, sandboxed attempt is retried, and only when the bridge
+  # (`packages/cursor-acp`) marked the failure as Cursor's own sandbox refusing to start.
+  # The words say nothing: a host name or a model's answer can mention a sandbox too, and
+  # a retry then drops the sandbox for no reason.
+  defp cursor_sandbox_retry?(retried, reason),
+    do: retried == nil and match?(%{"data" => %{"sandboxRefused" => true}}, reason)
 
   # How an agent that died ended (`HalC2.Acp.with_agent/5`'s `last_words`): the failure
   # its calls met, or the exit of a call that found its connection already stopped.

@@ -100,18 +100,25 @@ export interface TuiFeatureClient {
   /** Remove a worktree's folder; its branch stays (`vcs.removeWorktree`). */
   readonly removeWorktree: (cwd: string, path: string) => Promise<void>;
   readonly initRepository: (cwd: string) => Promise<void>;
-  /** A pull request from a URL, a `gh pr checkout` line or `#number` (`git.resolvePullRequest`). */
+  /**
+   * A pull request from a URL, a `gh pr checkout` line or `#number` (`git.resolvePullRequest`).
+   * `projectId` says whose machine `cwd` is on: two can have the same path.
+   */
   readonly resolvePullRequest: (
     cwd: string,
     reference: string,
+    projectId: string | null,
   ) => Promise<GitResolvePullRequestResult["pullRequest"]>;
   /** Check the pull request out here or in a worktree (`git.preparePullRequestThread`). */
-  readonly preparePullRequest: (input: {
-    readonly cwd: string;
-    readonly reference: string;
-    readonly mode: "local" | "worktree";
-    readonly threadId?: ThreadId;
-  }) => Promise<GitPreparePullRequestThreadResult>;
+  readonly preparePullRequest: (
+    input: {
+      readonly cwd: string;
+      readonly reference: string;
+      readonly mode: "local" | "worktree";
+      readonly threadId?: ThreadId;
+    },
+    projectId: string | null,
+  ) => Promise<GitPreparePullRequestThreadResult>;
   /** The project's open pull requests (`pullRequests.list`), with what the MC could not read. */
   readonly listPullRequests: (projectId: ProjectId) => Promise<PullRequestListing>;
   /** One pull request with what its host and this viewer allow (`pullRequests.detail`). */

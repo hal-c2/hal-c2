@@ -55,6 +55,24 @@ describe("derivePendingUserInputs", () => {
     expect(pending[0]!.questions[0]!.initialAnswer).toBe("  a\n\n");
   });
 
+  it("keeps that a question takes only its options, and drops one with none to pick", () => {
+    const pending = derivePendingUserInputs([
+      activity(
+        "user-input.requested",
+        requestPayload("r1", [
+          question({ allowCustomAnswer: false }),
+          question({ id: "q2", options: [], allowCustomAnswer: false }),
+          question({ id: "q3", allowCustomAnswer: true }),
+        ]),
+      ),
+    ]);
+    const kept = pending[0]!.questions;
+    expect(kept.map((entry) => [entry.id, entry.allowCustomAnswer !== false])).toEqual([
+      ["q1", false],
+      ["q3", true],
+    ]);
+  });
+
   it("Given a later user-input.resolved, then the request is closed", () => {
     const pending = derivePendingUserInputs([
       activity("user-input.requested", requestPayload("r1", [question()])),

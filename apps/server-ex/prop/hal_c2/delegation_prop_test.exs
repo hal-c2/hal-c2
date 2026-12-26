@@ -95,8 +95,8 @@ defmodule HalC2.DelegationPropTest do
     (hal-c2#514); its work state says `interrupted` for a task that ended so, whose
     summary is not an answer (hal-c2#619), and `result_available` for any other end;
   - an interrupt of the caller's run that is not the user's Stop (an agent's
-    `hal_c2_thread_interrupt`, a scheduled prompt's clean-up) leaves the task and its
-    child as they were: only its result stops waking that run;
+    `hal_c2_thread_interrupt`, a scheduled prompt's clean-up) leaves the task, the
+    delivery of its result and its child as they were (hal-c2#3173);
   - the child carries a pull request from the start, and a settled task's result
     names it for the caller to watch (upstream #19801), also when a handover
     (`hand_over_pull_requests/1`, as `HalC2.PullRequests.Wakes` calls it on PR news
@@ -876,18 +876,14 @@ defmodule HalC2.DelegationPropTest do
     postcondition(state, {:call, module, call, []}, {before, task, child})
   end
 
-  # Nothing of the task changes but its delivery, which the interrupted run no longer
-  # waits on. A cancel cascading from it would show here, or in the checks of the
+  # Nothing of the task changes, its delivery included: the caller is still woken for it.
+  # A cancel cascading from the interrupt would show here, or in the checks of the
   # commands after it (the task settled while its child works).
   def postcondition(_state, {:call, _, :interrupt_caller, []}, {before, task, _child}) do
-    unwaited = fn task ->
-      update_in(task, ["subagent"], &Map.drop(&1, ["completionDelivery", "updatedAt"]))
-    end
-
     agree?(task) and unmarked?(task) and delivered_once?() and has_result?(task) and
       pending_has_wake?() and
       wakes_agree?() and
-      unwaited.(before) == unwaited.(task)
+      before == task
   end
 
   # The read changes nothing but an ended task's delivery, which it acknowledges, and
@@ -1042,11 +1038,14 @@ defmodule HalC2.DelegationPropTest do
       HalC2.Settings.provider_off("project-1", "codex") != nil
   end
 
-  # Whether a stop would cut the child's work short.
-  defp cut_short?(state),
-    do:
-      Enum.any?(state.runs, &(&1.status in ~w(preparing running))) or
-        Enum.any?(state.commands, & &1.open)
+  # Whether a stop would cut the child's work short. A command is given up with the run
+  # that started it, once that is rolled back.
+  defp cut_short?(state) do
+    given_up = for %{status: "rolled_back", id: id} <- state.runs, do: id
+
+    Enum.any?(state.runs, &(&1.status in ~w(preparing running))) or
+      Enum.any?(state.commands, &(&1.open and &1.run not in given_up))
+  end
 
   # The caller of a task whose child a restart cut short, with nothing continuing it, is
   # sent the result it still waited for (hal-c2#3649).
