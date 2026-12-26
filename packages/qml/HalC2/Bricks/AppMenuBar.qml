@@ -28,9 +28,8 @@ MenuBar {
 
     readonly property bool systemBar: Qt.platform.os === "osx"
     readonly property var entries: Keybindings.menu ?? ({})
-    // Which of an entry's per-place keys applies now, as ShellWindow's shortcuts
-    // choose.
-    readonly property string keyFocus: !window || window.popupHoldsKeys ? "" : window.terminalFocused ? "terminal" : window.previewFocused ? "preview" : window.composerFocused ? "composer" : window.editableFocused ? "editable" : "chrome"
+    // Which of an entry's per-place keys applies now.
+    readonly property string keyFocus: window?.keyFocus ?? ""
     // The text field the Edit menu acts on (hand-forwarded until Ljós gives
     // menu items the standard edit roles, ljos-ui#1286): the focused one, or,
     // while the bar or one of its menus in the window has the keyboard, the

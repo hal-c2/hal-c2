@@ -2885,6 +2885,95 @@ fn the_menus_show_in_the_window_off_macos_only_when_the_theme_asks() {
     }
 }
 
+/// The window and the menu bar follow the keyboard into the diff and the
+/// files: the thread's find opens from the composer and not from there, and
+/// a rule on `filesFocus` runs there only.
+#[test]
+fn the_diff_and_the_files_are_places_of_their_own_for_the_keys() {
+    use ljos::keys::Modifiers;
+
+    let mut example = with_thread_open_and(1280.0, &[MENUS_IN_THE_WINDOW]);
+    let engine = example.engine.clone();
+    let keymap = hal_c2_shell::controllers::keybindings::Keymap::of(&engine);
+    keymap.set_mac(&engine, false);
+    let ran = Rc::new(std::cell::Cell::new(0));
+    let count = ran.clone();
+    hal_c2_shell::commands::Commands::of(&engine).add(
+        &engine,
+        "script.files.run",
+        "Files",
+        move |_| count.set(count.get() + 1),
+    );
+    example.mc.clone().unwrap().frame(
+        &engine,
+        "config",
+        "env-1",
+        serde_json::json!({"t": "config.keybindings", "rules": [
+            {"key": "mod+shift+y", "command": "script.files.run", "when": "filesFocus"},
+        ]}),
+    );
+    example.window.settle().unwrap();
+    let bar = menu_bar(&example);
+    let composer = find_where(&engine, example.root, &|obj| {
+        engine.read_by_name(obj, "composerInput") == Value::Bool(true)
+    })
+    .expect("the composer's input");
+    let finding = || {
+        !Bridge::of(&engine)
+            .published(&engine, "threadFind")
+            .unwrap_or_default()
+            .is_null()
+    };
+    let press = |example: &mut Example, key: i32, modifiers: Modifiers| {
+        example
+            .window
+            .key(&KeyEvent::press(key).with_modifiers(modifiers));
+        example
+            .window
+            .key(&KeyEvent::release(key).with_modifiers(modifiers));
+        example.window.settle().unwrap();
+    };
+    let shifted = Modifiers::CONTROL | Modifiers::SHIFT;
+
+    let open = |example: &mut Example, tab: &str| {
+        Bridge::of(&engine).dispatch(&engine, "panel.open", serde_json::json!({"tab": tab}));
+        example.window.settle().unwrap();
+    };
+    open(&mut example, "diff");
+    let diff = example.item("diffPanel");
+    open(&mut example, "files");
+    let files = example.item("filesPanel");
+    let search = example.item("filesSearch");
+    for (tab, item, place) in [
+        ("diff", diff, "files"),
+        ("files", files, "files"),
+        ("files", search, "filesEditable"),
+    ] {
+        open(&mut example, tab);
+        call(&engine, item, "forceActiveFocus", &[]);
+        example.window.settle().unwrap();
+        assert_eq!(text(&engine, example.root, "keyFocus"), place, "in {tab}");
+        assert_eq!(text(&engine, bar, "keyFocus"), place, "the menu in {tab}");
+        press(&mut example, i32::from(b'F'), Modifiers::CONTROL);
+        assert!(
+            !finding(),
+            "Ctrl+F in {place} leaves the thread's find shut"
+        );
+        let before = ran.get();
+        press(&mut example, i32::from(b'Y'), shifted);
+        assert_eq!(ran.get(), before + 1, "the user's own key in {place}");
+    }
+
+    call(&engine, composer, "forceActiveFocus", &[]);
+    example.window.settle().unwrap();
+    assert_eq!(text(&engine, bar, "keyFocus"), "composer");
+    let before = ran.get();
+    press(&mut example, i32::from(b'Y'), shifted);
+    assert_eq!(ran.get(), before, "the user's own key is the files' only");
+    press(&mut example, i32::from(b'F'), Modifiers::CONTROL);
+    assert!(finding(), "Ctrl+F in the composer opens the thread's find");
+}
+
 /// The Edit menu in the window takes the keyboard as it opens, as the bar
 /// does when it is clicked: its items still act on the field the user was
 /// in.

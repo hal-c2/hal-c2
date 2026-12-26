@@ -96,7 +96,6 @@ Feature: Keybindings
         | thread.previous              | mod+shift+[         | anywhere                   | aligned |
         | thread.next                  | mod+shift+]         | anywhere                   | aligned |
         | thread.copyReference         | mod+shift+c         | outside a terminal         | aligned |
-        | thread.find                  | mod+f               | outside a terminal         | aligned |
         | thread.settle                | mod+shift+s         | outside a terminal         | aligned |
         | thread.pin                   | mod+shift+p         | outside a terminal         | aligned |
         | modelPicker.previousProvider | mod+shift+arrowup   | with the model picker open | aligned |
@@ -144,6 +143,11 @@ Feature: Keybindings
         | composer.sendBackground   | mod+alt+enter   | in the composer of a new thread   | aligned |
         | thread.undo               | mod+z           | outside text fields and terminals | aligned |
         | shellLayout.back          | mod+alt+shift+b | trying another layout             | aligned |
+
+      # Terminals, the page in the preview, the diff and the files have a find of their own.
+      Examples: Run only where nothing else finds
+        | command     | key   | context                                                                                     | status  |
+        | thread.find | mod+f | outside terminals, the preview, the diff and files, and text fields other than the composer | aligned |
 
       # preview.refresh, focusUrl and the zoom keys act on the page in the in-app browser
       # (BrowserPanel), so only while it has the keyboard; elsewhere mod+= zooms the app.

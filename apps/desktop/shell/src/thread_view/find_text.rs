@@ -2,12 +2,11 @@
 //! and its `TextFold`): any case, without accents, curly apostrophes as
 //! straight ones and every run of whitespace as one space. The MC says which
 //! match of a message it is; [`matches`] says where that is in the text drawn.
+//! What the drawing added comes as a combining grapheme joiner
+//! (`js/findText.js`), which folds away as an accent does.
 
 use unicode_general_category::{GeneralCategory, get_general_category};
 use unicode_normalization::char::decompose_canonical;
-
-/// Held into inline code by `js/markdown.js` to keep it on one line.
-const WORD_JOINER: char = '\u{2060}';
 
 /// `text` folded, and for each folded char the UTF-16 units of `text` it is.
 fn fold(text: &str) -> (Vec<char>, Vec<(usize, usize)>) {
@@ -16,10 +15,6 @@ fn fold(text: &str) -> (Vec<char>, Vec<(usize, usize)>) {
     let mut at = 0;
     for c in text.chars() {
         let end = at + c.len_utf16();
-        if c == WORD_JOINER {
-            at = end;
-            continue;
-        }
         let first = chars.len();
         decompose_canonical(c, |part| {
             if get_general_category(part) == GeneralCategory::NonspacingMark {
@@ -112,7 +107,19 @@ mod tests {
     #[test]
     fn places_are_utf16_and_skip_what_the_drawing_added() {
         assert_eq!(matches("🚀🚀 go", "go"), [(5, 2)]);
-        assert_eq!(found("run a-\u{2060}b", "a-b"), ["a-\u{2060}b"]);
+        assert_eq!(found("run a-\u{34f}b", "a-b"), ["a-\u{34f}b"]);
+    }
+
+    /// One the drawing added is seen through; one the message has is a letter
+    /// of it, as to the MC.
+    #[test]
+    fn a_word_joiner_of_the_message_counts() {
+        assert_eq!(matches("ta\u{2060}x tax", "tax"), [(5, 3)]);
+        assert_eq!(found("ta\u{2060}x tax", "ta\u{2060}x"), ["ta\u{2060}x"]);
+        assert_eq!(
+            found("a-\u{34f}b a-\u{2060}b a-\u{34f}\u{2060}b", "a-b"),
+            ["a-\u{34f}b"]
+        );
     }
 
     #[test]

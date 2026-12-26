@@ -16,8 +16,13 @@
 //!
 //! Command: `thread.find`, while a thread is open. No capability says whether
 //! an MC can find; one that cannot refuses the call by name, so the bar asks
-//! once when it opens. Such an MC is not asked again on that connection, and
-//! the palette leaves the command out.
+//! when it opens and, while it is open, on each new connection: the MC may
+//! have been updated. One that cannot is not asked again on that connection,
+//! and the palette leaves the command out.
+//!
+//! The bar waits for one search at a time. One it gave up on (another query,
+//! a closed bar, no answer in time) is not cancelled: the MC finishes it, in
+//! one pass over the thread, and nobody hears its answer.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -79,8 +84,8 @@ struct Out {
     reveals: bool,
 }
 
-/// What the find bar knows. At most one search of a query is out; an answer
-/// to any other is dropped. Everything that sends one returns it.
+/// What the find bar knows. It waits for one search at most, and drops the
+/// answer to any other. Everything that sends one returns it.
 #[derive(Debug, Default)]
 pub struct Find {
     open: bool,
@@ -89,6 +94,8 @@ pub struct Find {
     text: String,
     found: Option<Found>,
     error: String,
+    /// The last search came to nothing, with an error to show or without.
+    failed: bool,
     out: Option<Out>,
     /// Typed, and not searched for yet.
     waiting: bool,
@@ -224,6 +231,17 @@ impl Find {
         Some(self.ask(start, 0, false))
     }
 
+    /// The MC may answer now what it did not before: that is asked again,
+    /// staying on the selected match if there is one.
+    pub fn again(&mut self) -> Option<Ask> {
+        let answered = self.found.is_some() && !self.failed;
+        if !self.searches() || self.waiting || self.out.is_some() || answered {
+            return None;
+        }
+        let start = self.selected().or_else(|| self.reading.clone());
+        Some(self.ask(start, 0, self.found.is_none()))
+    }
+
     /// The window shows `thread`. The search goes on in another thread of the
     /// same environment, from its end, where it opens; it does not follow
     /// into another environment.
@@ -244,6 +262,7 @@ impl Find {
     pub fn answered(&mut self, number: u64, answer: Result<Found, String>) -> Option<Ask> {
         let out = self.out.filter(|out| out.number == number)?;
         self.out = None;
+        self.failed = answer.is_err();
         match answer {
             Ok(found) => {
                 self.error.clear();
@@ -280,6 +299,7 @@ impl Find {
     fn forget(&mut self) {
         self.found = None;
         self.error.clear();
+        self.failed = false;
         self.out = None;
         self.waiting = false;
         self.presses = 0;
@@ -351,6 +371,9 @@ pub struct ThreadFind {
     /// Environments whose MC was asked whether it finds, by the connection
     /// it was asked on.
     known: HashMap<String, (u64, bool)>,
+    /// The connection the bar was last published for, and whether it said
+    /// that connection's MC cannot find.
+    shown: (u64, bool),
     /// Where the shown thread's stream was when it was last looked at.
     offset: i64,
     observed: HashSet<ObjectId>,
@@ -388,18 +411,25 @@ impl ThreadFind {
             });
             commands.set_terms(COMMAND, &["search conversation text messages"]);
         }
+        let connection = Self::connection(engine, environment(&shown));
         let outdated = self.outdated(engine, environment(&shown));
         commands.set_listed(engine, COMMAND, !outdated);
-        if self.find.is_open() && self.find.thread() != shown {
+        if !self.find.is_open() {
+            return;
+        }
+        let switched = self.find.thread() != shown;
+        if switched {
             schedule::clear(engine, &mut self.typing);
-            let moved = environment(self.find.thread()) != environment(&shown);
             let ask = self.find.switched(&shown);
             self.rest(engine);
             self.observe(engine);
             self.send(engine, ask);
-            if moved {
-                self.probe(engine);
-            }
+        }
+        // Another environment's, or the same one's MC back, maybe updated.
+        if connection != self.shown.0 {
+            self.probe(engine);
+        }
+        if switched || (connection, outdated) != self.shown {
             self.publish(engine);
         }
     }
@@ -417,11 +447,8 @@ impl ThreadFind {
     fn probe(&mut self, engine: &Engine) {
         let environment = environment(self.find.thread()).to_owned();
         let connection = Self::connection(engine, &environment);
-        if self
-            .known
-            .get(&environment)
-            .is_some_and(|k| k.0 == connection)
-        {
+        let known = self.known.get(&environment);
+        if connection == 0 || known.is_some_and(|k| k.0 == connection) {
             return;
         }
         let me = self.me.clone();
@@ -447,7 +474,10 @@ impl ThreadFind {
         self.known
             .insert(environment.to_owned(), (connection, serves));
         self.refresh(engine);
-        self.publish(engine);
+        if serves && environment == self::environment(self.find.thread()) {
+            let ask = self.find.again();
+            self.send(engine, ask);
+        }
     }
 
     fn open(&mut self, engine: &Engine) {
@@ -586,12 +616,15 @@ impl ThreadFind {
             payload(&ask),
             Box::new(move |engine, answer| {
                 me.run_after(engine, move |c, engine| {
-                    if let Err(error) = &answer
-                        && unserved(&error.message)
-                    {
-                        c.learned(engine, &of, connection, false);
-                    }
-                    let answer = answer.map(|a| found(&a)).map_err(|e| e.message);
+                    let answer = match answer {
+                        Ok(answer) => Ok(found(&answer)),
+                        // The bar says so itself, as long as it is so.
+                        Err(error) if unserved(&error.message) => {
+                            c.learned(engine, &of, connection, false);
+                            Err(String::new())
+                        }
+                        Err(error) => Err(error.message),
+                    };
                     c.answered(engine, number, answer);
                 });
             }),
@@ -613,7 +646,7 @@ impl ThreadFind {
         }
     }
 
-    fn publish(&self, engine: &Engine) {
+    fn publish(&mut self, engine: &Engine) {
         if !self.active {
             return;
         }
@@ -624,6 +657,7 @@ impl ThreadFind {
         }
         let environment = environment(find.thread());
         let outdated = self.outdated(engine, environment);
+        self.shown = (Self::connection(engine, environment), outdated);
         let place = find.found().and_then(|found| found.place.as_ref());
         self.bridge.publish(
             engine,
@@ -658,6 +692,7 @@ impl Controller for ThreadFind {
             find: Find::default(),
             focus: 0,
             known: HashMap::new(),
+            shown: (0, false),
             offset: 0,
             observed: HashSet::new(),
             typing: None,

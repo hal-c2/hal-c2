@@ -44,6 +44,9 @@ use crate::{expect, fail};
 struct Keys {
     /// All false: the native chrome.
     focus: Focus,
+    /// The scenario names the places the key works in: that its command runs
+    /// is checked in the composer too, and that it does not in the others.
+    composer_or_chrome_only: bool,
     mac: bool,
     picker_open: bool,
     /// The engine whose commands are followed.
@@ -241,6 +244,12 @@ fn focus_name(focus: Focus) -> &'static str {
         "terminal"
     } else if focus.composer {
         "composer"
+    } else if focus.preview {
+        "preview"
+    } else if focus.files {
+        "diff or files"
+    } else if focus.editable {
+        "text field"
     } else {
         "window"
     }
@@ -347,6 +356,10 @@ fn press_sequence(world: &mut World, sequence: &str) -> Outcome {
         "preview"
     } else if focus.composer {
         "composer"
+    } else if focus.files && focus.editable {
+        "filesEditable"
+    } else if focus.files {
+        "files"
     } else if focus.editable {
         "editable"
     } else {
@@ -653,6 +666,7 @@ fn set_focus(world: &mut World, focus: Focus, picker_open: bool) -> Outcome {
     let mut s = state.borrow_mut();
     s.focus = focus;
     s.picker_open = picker_open;
+    s.composer_or_chrome_only = false;
     Ok(())
 }
 
@@ -679,6 +693,53 @@ const PREVIEW: Focus = Focus {
     preview: true,
     files: false,
 };
+
+/// The diff, or a file read in the files.
+const FILES: Focus = Focus {
+    terminal: false,
+    composer: false,
+    editable: false,
+    preview: false,
+    files: true,
+};
+
+/// A file edited, or the field that searches them.
+const FILES_EDITABLE: Focus = Focus {
+    editable: true,
+    ..FILES
+};
+
+/// A text field that is not the composer's.
+const TEXT_FIELD: Focus = Focus {
+    terminal: false,
+    composer: false,
+    editable: true,
+    preview: false,
+    files: false,
+};
+
+/// Presses the last key again with the keyboard in the composer, where
+/// `command` runs, and in each place outside it and the chrome, where it
+/// does not.
+fn expect_composer_or_chrome_only(world: &mut World, command: &str) -> Outcome {
+    let state = keys(world);
+    let sequence = state.borrow().sequence.clone();
+    for (focus, runs) in [
+        (COMPOSER, true),
+        (TERMINAL, false),
+        (PREVIEW, false),
+        (FILES, false),
+        (FILES_EDITABLE, false),
+        (TEXT_FIELD, false),
+    ] {
+        state.borrow_mut().focus = focus;
+        press_sequence(world, &sequence)?;
+        let state = state.borrow();
+        expect!(ran(&state, command) == runs, "{}", describe_press(&state));
+    }
+    state.borrow_mut().focus = Focus::default();
+    Ok(())
+}
 
 /// The rule as keybindings.json holds it when the command has a default:
 /// its condition.
@@ -758,6 +819,15 @@ pub fn register(steps: &mut Steps) {
                 show_thread(world)?;
             }
             set_focus(world, focus, c[0] == "with the model picker open")
+        },
+    );
+    steps.step(
+        "the user is outside terminals, the preview, the diff and files, and text fields other than the composer",
+        |world, _, _| {
+            show_thread(world)?;
+            set_focus(world, Focus::default(), false)?;
+            keys(world).borrow_mut().composer_or_chrome_only = true;
+            Ok(())
         },
     );
     steps.step("the native chrome has keyboard focus", |world, _, _| {
@@ -922,7 +992,11 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     }
     steps.step(&format!("the command {Q} runs"), |world, c, _| {
-        expect_ran(world, &c[0], true)
+        expect_ran(world, &c[0], true)?;
+        if keys(world).borrow().composer_or_chrome_only {
+            expect_composer_or_chrome_only(world, &c[0])?;
+        }
+        Ok(())
     });
     steps.step(
         &format!("{Q} behaves as it does in the web app"),

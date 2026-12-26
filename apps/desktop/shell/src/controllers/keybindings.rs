@@ -138,6 +138,62 @@ impl Focus {
     }
 }
 
+/// The places the window tells apart, by the name `shortcuts` and `menu` have
+/// each under; ShellWindow's `keyFocus` says which one the keyboard is in.
+/// `files` is the diff or the files, and `filesEditable` a text field there.
+pub const PLACES: [(&str, Focus); 7] = {
+    const CHROME: Focus = Focus {
+        terminal: false,
+        composer: false,
+        editable: false,
+        preview: false,
+        files: false,
+    };
+    const EDITABLE: Focus = Focus {
+        editable: true,
+        ..CHROME
+    };
+    [
+        ("chrome", CHROME),
+        (
+            "composer",
+            Focus {
+                composer: true,
+                ..EDITABLE
+            },
+        ),
+        ("editable", EDITABLE),
+        (
+            "terminal",
+            Focus {
+                terminal: true,
+                ..CHROME
+            },
+        ),
+        (
+            "preview",
+            Focus {
+                preview: true,
+                ..CHROME
+            },
+        ),
+        (
+            "files",
+            Focus {
+                files: true,
+                ..CHROME
+            },
+        ),
+        (
+            "filesEditable",
+            Focus {
+                files: true,
+                ..EDITABLE
+            },
+        ),
+    ]
+};
+
 /// The sidebar's thread keys, top to bottom, or `None` while it is not the
 /// active one.
 pub type Threads = Rc<dyn Fn(&Engine) -> Option<Vec<String>>>;
@@ -583,10 +639,9 @@ impl Keymap {
         self.0.state.borrow().rows.clone()
     }
 
-    /// [{sequence, autoRepeat, chrome, composer, editable, terminal}]: every
-    /// sequence the keymap binds, whether its shortcut is the shell's while
-    /// the chrome, the composer's field, another text field or a terminal
-    /// has focus, and whether holding it down repeats it.
+    /// [{sequence, autoRepeat, and each of PLACES}]: every sequence the
+    /// keymap binds, whether its shortcut is the shell's with the keyboard in
+    /// each place, and whether holding it down repeats it.
     pub fn shortcuts(&self) -> Vec<Json> {
         self.0.state.borrow().shortcuts.clone()
     }
@@ -692,27 +747,7 @@ impl Keymap {
     fn refresh_shortcuts(&self, engine: &Engine) {
         self.refresh_menu(engine);
         let commands = Commands::of(engine);
-        let focuses = [
-            Focus::default(),
-            Focus {
-                composer: true,
-                editable: true,
-                ..Focus::default()
-            },
-            Focus {
-                editable: true,
-                ..Focus::default()
-            },
-            Focus {
-                terminal: true,
-                ..Focus::default()
-            },
-            Focus {
-                preview: true,
-                ..Focus::default()
-            },
-        ];
-        let contexts = focuses.map(|focus| self.context(engine, focus));
+        let contexts = PLACES.map(|(place, focus)| (place, self.context(engine, focus)));
         let sequences: Vec<String> = {
             let s = self.0.state.borrow();
             s.sequences
@@ -730,20 +765,18 @@ impl Keymap {
             if sequence.is_empty() || !seen.insert(sequence.clone()) {
                 continue;
             }
-            let [chrome, composer, editable, terminal, preview] =
-                contexts.each_ref().map(|c| self.resolve_in(&sequence, c));
-            shortcuts.push(json!({
-                "sequence": sequence,
-                // Held down, a toggle that cycles must not spin through its
-                // states.
-                "autoRepeat": !CYCLING.contains(&chrome.as_str())
-                    && !CYCLING.contains(&composer.as_str()),
-                "chrome": native(&chrome),
-                "composer": native(&composer),
-                "editable": native(&editable),
-                "terminal": native(&terminal),
-                "preview": native(&preview),
-            }));
+            let mut row = serde_json::Map::new();
+            // Held down, a toggle that cycles must not spin through its
+            // states.
+            let mut repeats = true;
+            for (place, context) in &contexts {
+                let command = self.resolve_in(&sequence, context);
+                repeats &= !CYCLING.contains(&command.as_str());
+                row.insert((*place).to_owned(), json!(native(&command)));
+            }
+            row.insert("sequence".to_owned(), json!(sequence));
+            row.insert("autoRepeat".to_owned(), json!(repeats));
+            shortcuts.push(Json::Object(row));
         }
         {
             let mut s = self.0.state.borrow_mut();
@@ -774,52 +807,25 @@ impl Keymap {
         });
     }
 
-    /// `{command: {title, enabled, chrome, composer, editable, terminal,
-    /// preview}}` for every command in the registry, as the app menu bar
-    /// (AppMenuBar) shows it: each focus's entry is the key that runs the
-    /// command with the keyboard there, or empty. An item carries the key of
-    /// the focus it is in only, so the system's menu, which hears a key
-    /// before the window does, never takes one the focused control or
-    /// another command owns.
+    /// `{command: {title, enabled, and each of PLACES}}` for every command in
+    /// the registry, as the app menu bar (AppMenuBar) shows it: each place's
+    /// entry is the key that runs the command with the keyboard there, or
+    /// empty. An item carries the key of the place it is in only, so the
+    /// system's menu, which hears a key before the window does, never takes
+    /// one the focused control or another command owns.
     fn build_menu(&self, engine: &Engine) {
-        let focuses = [
-            Focus::default(),
-            Focus {
-                composer: true,
-                editable: true,
-                ..Focus::default()
-            },
-            Focus {
-                editable: true,
-                ..Focus::default()
-            },
-            Focus {
-                terminal: true,
-                ..Focus::default()
-            },
-            Focus {
-                preview: true,
-                ..Focus::default()
-            },
-        ];
-        let keys = focuses.map(|focus| self.menu_keys(&self.context(engine, focus)));
+        let keys =
+            PLACES.map(|(place, focus)| (place, self.menu_keys(&self.context(engine, focus))));
         let mut menu = serde_json::Map::new();
         for row in Commands::of(engine).rows() {
-            let [chrome, composer, editable, terminal, preview] = keys
-                .each_ref()
-                .map(|keys| keys.get(&row.command).cloned().unwrap_or_default());
-            menu.insert(
-                row.command.clone(),
-                json!({
-                    "title": row.title,
-                    "enabled": row.enabled,
-                    "chrome": chrome,
-                    "composer": composer,
-                    "editable": editable,
-                    "terminal": terminal,
-                    "preview": preview,
-                }),
-            );
+            let mut entry = serde_json::Map::new();
+            for (place, keys) in &keys {
+                let key = keys.get(&row.command).cloned().unwrap_or_default();
+                entry.insert((*place).to_owned(), json!(key));
+            }
+            entry.insert("title".to_owned(), json!(row.title));
+            entry.insert("enabled".to_owned(), json!(row.enabled));
+            menu.insert(row.command.clone(), Json::Object(entry));
         }
         let menu = Json::Object(menu);
         {

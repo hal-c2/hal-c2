@@ -3297,8 +3297,21 @@ impl Timeline {
         if run_id.is_empty() || !self.kept_open.insert(run_id.to_owned()) {
             return;
         }
-        // Not twice, which would close it.
+        // The sets hold what differs from how a row starts, and this run's
+        // rows now start open: one opened before (by the user, or by find in
+        // thread) must not read as closed.
         self.expanded_folds.remove(run_id);
+        let (opened, others) = std::mem::take(&mut self.expanded_groups)
+            .into_iter()
+            .partition::<HashSet<String>, _>(|row| {
+                let first = row.strip_prefix("work:");
+                first.is_some_and(|id| text(self.entity("turn-item", id), "runId") == run_id)
+            });
+        self.expanded_groups = others;
+        // Those read as they did, so they are not drawn again.
+        for row in &mut self.rows {
+            row.starts_open |= opened.contains(&row.id);
+        }
         self.restructure(&HashSet::new());
     }
 

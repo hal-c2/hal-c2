@@ -5,13 +5,15 @@
 // Timeline).
 
 // {text, parts: [{edit, start, length}]}: `above` and the texts of `edits`,
-// a line each. Only the edits' have a part.
+// a line each. Only the edits' have a part. The word joiners js/markdown.js
+// put in are left as marks, which nothing is told apart by: a joiner the
+// message has counts, as it does in the MC's search.
 function drawn(above, edits) {
     const lines = above.length > 0 ? [above] : [];
     const parts = [];
     let start = above.length > 0 ? above.length + 1 : 0;
     for (const edit of edits) {
-        const text = edit.getText(0, edit.length);
+        const text = withoutHeld(edit.getText(0, edit.length), edit.html ?? "");
         parts.push({
             edit: edit,
             start: start,
@@ -24,6 +26,16 @@ function drawn(above, edits) {
         text: lines.join("\n"),
         parts: parts
     };
+}
+
+// `text`, drawn from `html`, with a combining grapheme joiner, as long, in
+// place of each word joiner written there as markdown.js's JOINER.
+function withoutHeld(text, html) {
+    if (!text.includes("\u2060"))
+        return text;
+    const held = (html.match(/<[^>]*>|&#8288;|\u2060/g) ?? []).filter(part => part[0] !== "<").map(part => part !== "\u2060");
+    let at = 0;
+    return text.replace(/\u2060/g, joiner => held[at++] ? "\u034f" : joiner);
 }
 
 // Where a match {start, length} of the text is drawn: [{edit, x, y, width,

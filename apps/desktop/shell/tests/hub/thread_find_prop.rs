@@ -1,9 +1,11 @@
 //! Find in thread as a state machine: typing, next and previous, the MC's
 //! answers and refusals in any order, earlier pages, other threads and
-//! another environment, and messages arriving before and after the match.
-//! The number shown belongs to the text in the field and the thread on
-//! screen, n presses of next land n matches further, one search is out at a
-//! time, and nothing is asked once the bar is closed.
+//! another environment, messages arriving before and after the match, and an
+//! MC that comes back able to find or not. The number shown belongs to the
+//! text in the field and the thread on screen, n presses of next land n
+//! matches further, one search is waited for at a time, only the answer to
+//! what the user asked moves the timeline, and nothing is asked once the bar
+//! is closed.
 
 use std::collections::HashSet;
 
@@ -20,9 +22,18 @@ use crate::Hub;
 
 const FIND: &str = "orchestration.searchThread";
 const THREADS: [(&str, &str); 3] = [("env-1", "t1"), ("env-1", "t2"), ("env-2", "t3")];
+/// Each environment and its MC.
+const ENVIRONMENTS: [(&str, &str); 2] = [("env-1", "a"), ("env-2", "b")];
 const TEXTS: [&str; 7] = ["", "  ", "deploy", "deploy ", "Deploy", "wait", "nothing"];
 /// Short of the five minutes after which a thread left is closed.
 const LONGEST: u64 = 280_000;
+
+/// The environment of `thread`, by its place among them.
+fn environment_of(thread: usize) -> usize {
+    let of = THREADS[thread].0;
+    let at = ENVIRONMENTS.iter().position(|(id, _)| *id == of);
+    at.expect("an environment of ours")
+}
 
 fn key(thread: usize) -> String {
     format!("{}:{}", THREADS[thread].0, THREADS[thread].1)
@@ -110,6 +121,14 @@ enum Op {
     },
     /// The timeline asks for earlier turns and gets them.
     Page,
+    /// The MC of an environment goes, failing what it was asked, and comes
+    /// back: updated to one that finds, or one that does not. `seen`: the
+    /// app gets to look at it in between.
+    Reconnect {
+        environment: usize,
+        finds: bool,
+        seen: bool,
+    },
     Pass(u64),
 }
 
@@ -127,19 +146,22 @@ fn op() -> impl Strategy<Value = Op> {
         3 => (0..THREADS.len(), any::<bool>(), 0u64..3, 0u64..3)
             .prop_map(|(thread, first, deploy, wait)| Op::Write { thread, first, deploy, wait }),
         1 => Just(Op::Page),
+        2 => (0..ENVIRONMENTS.len(), any::<bool>(), any::<bool>())
+            .prop_map(|(environment, finds, seen)| Op::Reconnect { environment, finds, seen }),
         6 => Just(Op::Pass(TYPING.as_millis() as u64)),
         2 => Just(Op::Pass(RECOUNT.as_millis() as u64)),
         1 => Just(Op::Pass(TIMEOUT.as_millis() as u64)),
     ]
 }
 
-/// A search on its way: its call, where it starts and how many presses it
-/// carries.
+/// A search on its way: its call, where it starts, how many presses it
+/// carries, and whether its answer moves the timeline.
 #[derive(Clone, Debug)]
 struct Out {
     call: usize,
     start: Option<Place>,
     presses: i64,
+    reveals: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -163,7 +185,13 @@ struct Model {
     presses: i64,
     /// total, index, place.
     found: Option<(u64, u64, Option<Place>)>,
+    /// The last search came back with an error to show.
     failed: bool,
+    /// The last search was not answered, by an error or by an MC that
+    /// cannot find.
+    unanswered: bool,
+    /// Matches the timeline was sent to.
+    reveal: u64,
     changed: bool,
     now: u64,
     /// When each timer is due, in the order they were set.
@@ -192,6 +220,7 @@ impl Model {
         self.presses = 0;
         self.found = None;
         self.failed = false;
+        self.unanswered = false;
         self.changed = false;
     }
 
@@ -221,6 +250,8 @@ impl Model {
 struct World {
     hub: Hub,
     mc: [Thread; 3],
+    /// Whether each environment's MC finds.
+    finds: [bool; 2],
     model: Model,
     /// The stream subscriptions sent their thread.
     served: HashSet<SubId>,
@@ -270,6 +301,7 @@ impl World {
         let mut world = World {
             hub,
             mc: [thread(0), thread(1), thread(2)],
+            finds: [true; 2],
             model: Model::default(),
             served: HashSet::new(),
             asked: 0,
@@ -325,13 +357,19 @@ impl World {
             (0..calls.len()).filter(looks).collect()
         };
         for look in looks {
-            self.hub.mc.reply(
-                &self.hub.engine,
-                look,
-                Err(McError::new(
-                    "Invalid find: the query must be 1 to 200 characters, and its place a match's.",
-                )),
-            );
+            if !self.hub.mc.is_pending(look) {
+                continue;
+            }
+            let asked = self.hub.mc.calls.borrow()[look].0.clone();
+            let at = ENVIRONMENTS.iter().position(|(id, _)| *id == asked);
+            let refusal = if self.finds[at.expect("an environment of ours")] {
+                "Invalid find: the query must be 1 to 200 characters, and its place a match's."
+            } else {
+                "orchestration.searchThread is not served by this MC yet"
+            };
+            let refusal = Err(McError::new(refusal));
+            self.hub.mc.reply(&self.hub.engine, look, refusal);
+            self.hub.advance(0);
         }
         let calls = self.hub.mc.calls.borrow();
         (0..calls.len())
@@ -339,8 +377,24 @@ impl World {
             .collect()
     }
 
-    /// The search that must have gone out just now, and only it.
-    fn sent(&mut self, start: Option<Place>, presses: i64) {
+    /// The bar says its MC cannot find.
+    fn outdated(&self) -> bool {
+        self.model.open && !self.finds[environment_of(self.model.thread)]
+    }
+
+    /// The search that must have gone out just now, and only it; to an MC
+    /// that cannot find, none.
+    fn sent(&mut self, start: Option<Place>, presses: i64, reveals: bool) {
+        if self.outdated() {
+            self.model.changed = false;
+            self.model.waiting = false;
+            self.model.unset(Timer::Typing);
+            self.model.unset(Timer::Timeout);
+            self.model.failed = false;
+            self.model.unanswered = true;
+            self.model.presses = 0;
+            return;
+        }
         let searches = self.searches();
         assert_eq!(searches.len(), self.asked + 1, "one search went out");
         self.asked += 1;
@@ -357,14 +411,15 @@ impl World {
             call,
             start,
             presses,
+            reveals,
         });
     }
 
     fn send_presses(&mut self) {
         let presses = std::mem::take(&mut self.model.presses);
         match self.model.selected() {
-            Some(place) => self.sent(Some(place), presses),
-            None => self.sent(self.model.reading.clone(), 0),
+            Some(place) => self.sent(Some(place), presses, true),
+            None => self.sent(self.model.reading.clone(), 0, true),
         }
     }
 
@@ -382,7 +437,7 @@ impl World {
         }
         if self.model.waiting {
             let start = self.model.reading.clone();
-            self.sent(start, by);
+            self.sent(start, by, true);
             return;
         }
         self.model.presses += by;
@@ -469,11 +524,13 @@ impl World {
         let out = self.model.out.take().expect("a search is out");
         self.model.unset(Timer::Timeout);
         self.model.failed = !ok;
+        self.model.unanswered = !ok;
         if ok {
             // Where the presses lead by the thread as it is now.
             let found =
                 self.mc[self.model.thread].find(&self.model.text, out.start.as_ref(), out.presses);
             let none = found.0 == 0;
+            self.model.reveal += u64::from(out.reveals && !none);
             self.model.found = Some(found);
             if none {
                 self.model.presses = 0;
@@ -505,7 +562,7 @@ impl World {
         }
         if self.model.searches() {
             // Its last match, by where the thread opens.
-            self.sent(None, -1);
+            self.sent(None, -1, true);
         }
     }
 
@@ -561,12 +618,12 @@ impl World {
             match timer {
                 Timer::Typing => {
                     let start = self.model.reading.clone();
-                    self.sent(start, 0);
+                    self.sent(start, 0, true);
                 }
                 Timer::Recount => {
                     if self.model.changed && self.model.out.is_none() && !self.model.waiting {
                         let start = self.model.selected().or(self.model.reading.clone());
-                        self.sent(start, 0);
+                        self.sent(start, 0, false);
                     }
                 }
                 Timer::Timeout => self.answered(false),
@@ -594,6 +651,53 @@ impl World {
         self.hub.advance(0);
     }
 
+    fn reconnect(&mut self, environment: usize, finds: bool, seen: bool) {
+        let (id, name) = ENVIRONMENTS[environment];
+        let calls = self.searches();
+        let lost: Vec<usize> = calls
+            .into_iter()
+            .filter(|call| self.hub.mc.is_pending(*call))
+            .filter(|call| self.hub.mc.calls.borrow()[*call].0 == id)
+            .collect();
+        for call in lost {
+            let error = Err(McError::new("The connection was lost"));
+            self.hub.mc.reply(&self.hub.engine, call, error);
+            self.hub.advance(0);
+            if self.model.out.as_ref().is_some_and(|out| out.call == call) {
+                self.answered(false);
+            }
+        }
+        for online in [false, true] {
+            self.hub.mc.frame(
+                &self.hub.engine,
+                "shell",
+                "",
+                json!({"t": "shell.mc", "mc": name, "online": online}),
+            );
+            if seen {
+                self.hub.advance(0);
+            }
+        }
+        self.finds[environment] = finds;
+        self.hub.advance(0);
+        self.serve();
+        // The look at what the MC does now is answered here.
+        self.searches();
+        let ours = self.model.open && environment_of(self.model.thread) == environment;
+        let answered = self.model.found.is_some() && !self.model.unanswered;
+        if ours
+            && finds
+            && self.model.searches()
+            && !self.model.waiting
+            && self.model.out.is_none()
+            && !answered
+        {
+            let start = self.model.selected().or(self.model.reading.clone());
+            let reveals = self.model.found.is_none();
+            self.sent(start, 0, reveals);
+        }
+    }
+
     fn step(&mut self, op: Op) {
         match op {
             Op::Open => {
@@ -619,6 +723,11 @@ impl World {
                 wait,
             } => self.write(thread, first, deploy, wait),
             Op::Page => self.page(),
+            Op::Reconnect {
+                environment,
+                finds,
+                seen,
+            } => self.reconnect(environment, finds, seen),
             Op::Pass(ms) => self.pass(ms),
         }
     }
@@ -632,7 +741,11 @@ impl World {
         }
         prop_assert_eq!(&bar["threadKey"], &json!(key(self.model.thread)));
         prop_assert_eq!(&bar["query"], &json!(self.model.text));
-        prop_assert_eq!(bar["error"] != "", self.model.failed, "{}", bar);
+        let outdated = self.outdated();
+        prop_assert_eq!(&bar["outdated"], &json!(outdated), "{}", bar);
+        let failed = self.model.failed && !outdated;
+        prop_assert_eq!(bar["error"] != "", failed, "{}", bar);
+        prop_assert_eq!(&bar["reveal"], &json!(self.model.reveal), "{}", bar);
         let found = self.model.found.clone();
         prop_assert_eq!(&bar["total"], &json!(found.as_ref().map(|f| f.0)));
         let (index, entry, occurrence) = match found {

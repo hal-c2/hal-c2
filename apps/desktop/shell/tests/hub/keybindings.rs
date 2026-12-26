@@ -61,6 +61,16 @@ const COMPOSER: Focus = Focus {
     files: false,
 };
 
+/// The diff or the files, and a text field there.
+const FILES: Focus = Focus {
+    files: true,
+    ..CHROME
+};
+const FILES_EDITABLE: Focus = Focus {
+    editable: true,
+    ..FILES
+};
+
 /// A shell whose chords read as Linux ones ("Ctrl+…").
 fn hub() -> (Hub, Keymap) {
     linux(Hub::new())
@@ -209,7 +219,8 @@ fn a_default_binding_runs_its_native_command() {
     assert_eq!(
         shortcut(&keymap, "Ctrl+B"),
         json!({"sequence": "Ctrl+B", "autoRepeat": true, "chrome": true,
-               "composer": true, "editable": true, "terminal": true, "preview": true})
+               "composer": true, "editable": true, "terminal": true, "preview": true,
+               "files": true, "filesEditable": true})
     );
     assert!(keymap.press(&hub.engine, "Ctrl+B", CHROME));
     assert_eq!(*log.borrow(), ["sidebar.toggle"]);
@@ -401,6 +412,75 @@ fn the_menu_bar_gets_each_commands_key_and_where_it_runs() {
     let menu = keymap.menu();
     assert_eq!(menu["settings.open"]["chrome"], "");
     assert_eq!(menu["thread.next"]["chrome"], "Ctrl+,");
+}
+
+/// The diff and the files are places of their own, a text field there
+/// another: the thread's find leaves its key to them, and a rule on
+/// `filesFocus` runs there only, from the window and from the menu.
+#[test]
+fn the_diff_and_the_files_have_keys_of_their_own() {
+    let (hub, keymap) = linux(on_thread("main", None));
+    let find = shortcut(&keymap, "Ctrl+F");
+    let menu = keymap.menu();
+    for (place, runs) in [
+        ("chrome", true),
+        ("composer", true),
+        ("editable", false),
+        ("terminal", false),
+        ("preview", false),
+        ("files", false),
+        ("filesEditable", false),
+    ] {
+        assert_eq!(find[place], runs, "the window's Ctrl+F in {place}");
+        assert_eq!(
+            menu["thread.find"][place],
+            if runs { "Ctrl+F" } else { "" },
+            "the menu's in {place}"
+        );
+    }
+
+    let log = Log::default();
+    native(&hub, &log, "script.files.run");
+    native(&hub, &log, "script.field.run");
+    push(
+        &hub,
+        json!([
+            {"key": "mod+shift+y", "command": "script.files.run", "when": "filesFocus && !editableFocus"},
+            {"key": "mod+shift+u", "command": "script.field.run",
+             "when": "filesFocus && editableFocus"},
+        ]),
+    );
+    for (sequence, command, own, focus) in [
+        ("Ctrl+Shift+Y", "script.files.run", "files", FILES),
+        (
+            "Ctrl+Shift+U",
+            "script.field.run",
+            "filesEditable",
+            FILES_EDITABLE,
+        ),
+    ] {
+        let row = shortcut(&keymap, sequence);
+        let entry = keymap.menu()[command].clone();
+        for place in [
+            "chrome",
+            "composer",
+            "editable",
+            "terminal",
+            "preview",
+            "files",
+            "filesEditable",
+        ] {
+            assert_eq!(row[place], place == own, "{sequence} in {place}");
+            assert_eq!(
+                entry[place],
+                if place == own { sequence } else { "" },
+                "the menu's {command} in {place}"
+            );
+        }
+        assert!(keymap.press(&hub.engine, sequence, focus));
+        assert!(!keymap.press(&hub.engine, sequence, CHROME));
+    }
+    assert_eq!(*log.borrow(), ["script.files.run", "script.field.run"]);
 }
 
 #[test]

@@ -345,6 +345,7 @@ Item {
                 { tag: "the user scrolls", stop: () => mouseWheel(timeline, 300, 100, 0, 60) },
                 { tag: "the bar closes", stop: () => test.show(null) },
                 { tag: "the query changes", stop: () => test.show({ query: "other", total: null, index: null, entryId: null }) },
+                { tag: "a space is typed after the query", stop: () => test.show({ query: "wanted " }) },
                 { tag: "another thread opens", stop: () => timeline.model = null }
             ];
         }
@@ -417,6 +418,59 @@ Item {
             // Nor does it go anywhere as the agent goes on.
             const long = rows.indexOf("long");
             rows.setProperty(long, "text", rows.get(long).text + "\n\nAnd more.");
+            wait(100);
+            compare(view.contentY, at);
+        }
+
+        // Another letter unselects the match for a moment: output that comes
+        // then, or after, moves nothing until the bar closes.
+        function test_editing_the_query_near_the_end_does_not_follow_again() {
+            test.reset(30);
+            wait(50);
+            const view = rowsView();
+            const more = id => {
+                rows.append(test.row("assistant", id, "More.\n\nAnd more.\n\nAnd more."));
+                wait(100);
+            };
+            test.show({ query: "one of 29", total: 1, index: 1, entryId: "answer29", occurrence: 0, reveal: 1 });
+            tryVerify(() => marks("findMatchSelected").length === 1);
+            wait(50);
+            verify(view.nearEnd());
+            const at = view.contentY;
+            test.show({ query: "one of 29.", total: null, index: null, entryId: null });
+            more("new0");
+            compare(view.contentY, at);
+            test.show({ query: "", total: null });
+            more("new1");
+            compare(view.contentY, at);
+            // The user may go to the end at any time, and is followed there.
+            timeline.scrollToEnd();
+            wait(50);
+            verify(view.contentY > at);
+            more("new2");
+            verify(view.nearEnd(), "followed after Scroll to end");
+            // Closed near the end, it follows as it did before.
+            test.show({ query: "more", total: 1, index: 1, entryId: "new2", occurrence: 0, reveal: 2 });
+            tryVerify(() => marks("findMatchSelected").length === 1);
+            wait(50);
+            test.show({ query: "more!", total: 0, index: null, entryId: null });
+            verify(view.nearEnd());
+            test.show(null);
+            more("new3");
+            verify(view.nearEnd(), "followed once the bar closed");
+        }
+
+        // One the user left a little above the end stays where they left it.
+        function test_closing_a_bar_that_found_nothing_changes_nothing() {
+            test.reset(30);
+            wait(50);
+            const view = rowsView();
+            view.following = false;
+            verify(view.nearEnd());
+            const at = view.contentY;
+            test.show({ query: "nowhere", total: 0 });
+            test.show(null);
+            rows.append(test.row("assistant", "new", "More."));
             wait(100);
             compare(view.contentY, at);
         }

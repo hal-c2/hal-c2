@@ -1381,7 +1381,6 @@ navigation/keybindings.feature: A default binding runs its command [terminal.tog
 navigation/keybindings.feature: A default binding runs its command [theme.select, mod+alt+a, outside a terminal, aligned]
 navigation/keybindings.feature: A default binding runs its command [thread.copyReference, mod+shift+c, outside a terminal, aligned]
 navigation/keybindings.feature: A default binding runs its command [thread.editQueuedMessage, alt+arrowup, in the composer, aligned]
-navigation/keybindings.feature: A default binding runs its command [thread.find, mod+f, outside a terminal, aligned]
 navigation/keybindings.feature: A default binding runs its command [thread.jump.1, mod+1, anywhere, aligned]
 navigation/keybindings.feature: A default binding runs its command [thread.jump.2, mod+2, anywhere, aligned]
 navigation/keybindings.feature: A default binding runs its command [thread.jump.3, mod+3, anywhere, aligned]

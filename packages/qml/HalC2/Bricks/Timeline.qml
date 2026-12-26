@@ -172,9 +172,13 @@ Item {
     // occurrence, reveal}, null while it is closed. Every match on screen is
     // marked, and the selected one is gone to each time `reveal` changes: what
     // hides it opens, and earlier turns load, one page after another, until
-    // the one it is in is there or the user moves the view themselves.
+    // the one it is in is there, the user moves the view themselves or the
+    // query is edited at all. Once a match was gone to, the view follows new
+    // output again only when the user goes to the end or closes the bar.
     property var find: null
-    readonly property string findQuery: (root.find?.query ?? "").trim()
+    readonly property bool finding: (root.find ?? null) !== null
+    readonly property string findText: root.find?.query ?? ""
+    readonly property string findQuery: root.findText.trim()
     readonly property int findReveal: root.find?.reveal ?? 0
     readonly property string foundEntry: root.find?.entryId ?? ""
     readonly property bool matchSelected: root.foundEntry.length > 0
@@ -186,15 +190,20 @@ Item {
     property var readingAt: null
     // Whether the match to come is the first of a query.
     property bool queryNew: false
-    // The entry being loaded for, "" once it is in view or given up.
+    // The entry being loaded for, "" once it is in view or given up, and the
+    // query, as typed, it is a match of.
     property string seeking: ""
+    property string seekingText: ""
+    // Whether a match was gone to since the bar opened.
+    property bool foundOnce: false
     // The row the selected match is held in view in, and how far under the
     // view's top; until the user moves the view.
     property string foundRow: ""
     property real foundOffset: 0
 
+    onFindTextChanged: if (root.findText !== root.seekingText)
+        root.seeking = ""
     onFindQueryChanged: {
-        root.seeking = "";
         root.queryNew = true;
         if (root.findQuery.length === 0) {
             root.readingAt = null;
@@ -217,18 +226,24 @@ Item {
         root.queryNew = false;
         view.dropFound();
         root.seeking = entry;
+        root.seekingText = root.find.query;
+        root.foundOnce = true;
         view.following = false;
         Qt.callLater(root.seek);
     }
     onMatchSelectedChanged: {
         if (root.matchSelected)
             return;
-        // Closed, or looking for something else: the view stays where it is,
-        // and follows again only where it already shows the latest output.
+        // Closed, or looking for something else: the view stays where it is.
         root.seeking = "";
         view.dropFound();
-        if (view.nearEnd())
+    }
+    onFindingChanged: {
+        // Closed: it follows again only where it already shows the latest
+        // output.
+        if (!root.finding && root.foundOnce && view.nearEnd())
             view.following = true;
+        root.foundOnce = false;
     }
     onLoadingEarlierChanged: Qt.callLater(root.seek)
     // A thread that was still loading, or whose connection came back.

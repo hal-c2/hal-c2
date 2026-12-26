@@ -1635,6 +1635,39 @@ fn a_turn_revealed_at_work_stays_open_once_it_settles() {
 }
 
 #[test]
+fn a_work_group_opened_before_its_run_is_stopped_stays_open() {
+    let mut w = World::new();
+    w.open();
+    let run = w.start_run(Some(0), "running");
+    let first = w.add_command(1, "completed");
+    w.add_command(2, "completed");
+    let group = w.tl.reveal(&first).expect("the group's row");
+    w.drain();
+    assert_eq!(w.role(w.row(&group), Role::Expanded), true);
+
+    // The user stops the run here, and it settles.
+    w.view.redrawn.clear();
+    w.tl.keep_open(&run);
+    w.drain();
+    assert_eq!(w.role(w.row(&group), Role::Expanded), true);
+    assert!(
+        !w.view.redrawn.iter().any(|(id, _)| *id == group),
+        "open as it was: {:?}",
+        w.view.redrawn
+    );
+    w.settle("interrupted", 30);
+    assert_eq!(w.role(w.row(&group), Role::Expanded), true);
+
+    // Closed by the user, it stays closed when the run is stopped again.
+    w.tl.toggle(&group);
+    w.drain();
+    assert_eq!(w.role(w.row(&group), Role::Expanded), false);
+    w.tl.keep_open(&run);
+    w.drain();
+    assert_eq!(w.role(w.row(&group), Role::Expanded), false);
+}
+
+#[test]
 fn a_plan_revealed_shows_all_of_it() {
     let mut w = World::new();
     w.open();
