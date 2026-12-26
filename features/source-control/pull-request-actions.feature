@@ -419,7 +419,7 @@ Feature: Acting on a pull request
 
   # Upstream #22489: the reviewer menu filtered only its first page of 100 people, so others on a
   # larger repository could not be asked.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario Outline: The reviewer menu on <host> finds people past its first page
     Given a pull request on <host> whose repository has 300 people who may be asked to review
     And "zed" is not among the first 100 the menu loaded

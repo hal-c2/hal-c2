@@ -18,6 +18,8 @@ import HalC2.Bricks
 ShellWindow {
     id: root
 
+    touch: true
+
     readonly property var pairing: Shell.state.pairing ?? null
     // `connection` still says connecting once an environment is forgotten, so
     // whether there is one is always `pairing`'s to say.

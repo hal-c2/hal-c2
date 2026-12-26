@@ -17,7 +17,8 @@ import {
   type PendingApproval,
 } from "../approvals.ts";
 import type { TuiClient } from "../connection.ts";
-import { splitUnifiedDiff } from "../diffSplit.ts";
+import { isCutDiff, splitUnifiedDiff, withoutCut, type DiffChange } from "../diffSplit.ts";
+import type { ReviewDiff } from "../featureClient.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import type { Store, StoreState } from "../store.ts";
 import { printable } from "../controlCharacters.ts";
@@ -211,6 +212,8 @@ interface DiffState {
   readonly view: "unified" | "split";
   readonly status: DiffStatus;
   readonly text: string;
+  /** What the MC knows of the changes beyond their lines; null for a checkpoint's. */
+  readonly preview?: Omit<ReviewDiff, "diff"> | null;
   /** A diff another area asked for (a base ref compare) instead of a checkpoint's. */
   readonly review?: DiffReview | null;
 }
@@ -219,8 +222,24 @@ interface DiffState {
 export interface DiffReview {
   /** The scope as the title names it: "main…feature/tax · no whitespace". */
   readonly label: string;
-  readonly load: () => Promise<string>;
+  readonly load: () => Promise<ReviewDiff>;
 }
+
+/** The files a cut diff names without their lines; the rest are counted. */
+const UNSHOWN_FILES_CAP = 12;
+
+const CHANGE_TYPES: Readonly<Record<string, DiffChange>> = {
+  new: "added",
+  deleted: "deleted",
+  "rename-pure": "renamed",
+  "rename-changed": "renamed",
+};
+
+const fileLabel = (...parts: ReadonlyArray<string | null | undefined>) =>
+  parts
+    .filter(Boolean)
+    .map((part) => `  · ${part}`)
+    .join("");
 
 const CLOSED_DIFF: DiffState = {
   open: false,
@@ -1582,11 +1601,31 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       : diff.index === 0
         ? "all changes"
         : `turn ${checkpoint?.checkpointTurnCount ?? "?"}`;
-    const allFiles = diff.status === "ready" ? splitUnifiedDiff(diff.text) : [];
+    const shown = diff.status === "ready";
+    const cut = shown && isCutDiff(diff.text);
+    const allFiles = shown ? splitUnifiedDiff(withoutCut(diff.text)) : [];
     const focused = diff.focusPath ? allFiles.filter((file) => file.path === diff.focusPath) : [];
     const files = focused.length > 0 ? focused : allFiles;
+    const listed = new Set(allFiles.map((file) => file.path));
+    // The files past the cut: what happened to them is known before their lines are.
+    const unshown = cut ? (diff.preview?.files ?? []).filter((file) => !listed.has(file.path)) : [];
+    const omitted = shown && diff.preview?.truncated === true && diff.preview.files === null;
+    const notice = [
+      shown ? (diff.preview?.notice ?? "") : "",
+      cut ? "Too large to show whole: the last changes have no lines." : "",
+      omitted ? "Some untracked files are left out (too large, or too many)." : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    // The MC's own counts hold where the patch lacks some of a file's lines.
+    const counted = new Map((diff.preview?.files ?? []).map((file) => [file.path, file]));
+    const lineCounts = (file: { path: string; additions: number; deletions: number }) => {
+      const { additions, deletions } = counted.get(file.path) ?? file;
+      return additions + deletions > 0 ? `+${additions} -${deletions}` : "";
+    };
+    const count = files.length + unshown.length;
     const status: DiffStatus =
-      diff.status === "ready" && files.length === 0 ? "empty" : diff.status;
+      diff.status === "ready" && count === 0 && notice === "" ? "empty" : diff.status;
     state.set("diff", {
       open: diff.open,
       scopeLabel,
@@ -1594,7 +1633,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       view: diff.view,
       focusPath: focused.length > 0 ? diff.focusPath : null,
       title: `diff · ${scopeLabel}`,
-      header: `  ${files.length} file${files.length === 1 ? "" : "s"} · ${diff.view} · ↑/↓ view · s ${
+      header: `  ${count} file${count === 1 ? "" : "s"} · ${diff.view} · ↑/↓ view · s ${
         diff.view === "unified" ? "split" : "stacked"
       } · PgUp/PgDn scroll · Esc close`,
       message:
@@ -1603,12 +1642,21 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           : status === "error"
             ? `failed to load diff${diff.text ? `: ${diff.text}` : ""}`
             : status === "empty"
-              ? "no changes in this turn"
+              ? diff.review
+                ? "no changes"
+                : "no changes in this turn"
               : "",
+      notice,
+      unshown: unshown.slice(0, UNSHOWN_FILES_CAP).map((file) => ({
+        path: file.path,
+        label: fileLabel(CHANGE_TYPES[file.changeType ?? ""], lineCounts(file)),
+      })),
+      unshownMore:
+        unshown.length > UNSHOWN_FILES_CAP ? `+${unshown.length - UNSHOWN_FILES_CAP} more` : "",
       files: files.map((file) => ({
         path: file.path,
         filetype: file.filetype ?? "",
-        label: file.filetype ? `  · ${file.filetype}` : "",
+        label: fileLabel(file.change, file.filetype, lineCounts(file)),
         body: file.body,
       })),
     });
@@ -1637,9 +1685,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     if (!request) return;
     const id = ++diffRequest;
     request.then(
-      (text) => {
+      (answer) => {
         if (id !== diffRequest || !diff.open) return;
-        diff = { ...diff, text, status: text.trim().length > 0 ? "ready" : "empty" };
+        const { diff: text, ...preview } =
+          typeof answer === "string" ? { diff: answer, truncated: false, files: null } : answer;
+        const empty = text.trim().length === 0 && !preview.truncated;
+        diff = { ...diff, text, preview, status: empty ? "empty" : "ready" };
         publishDiff();
       },
       (error) => {
@@ -2102,7 +2153,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           | undefined;
         const text = change?.diff;
         if (typeof text !== "string") return true;
-        showReview({ label: change?.data?.item?.path ?? "change", load: async () => text });
+        showReview({
+          label: change?.data?.item?.path ?? "change",
+          load: async () => ({ diff: text, truncated: false, files: null }),
+        });
         return true;
       }
       case "diff.all":

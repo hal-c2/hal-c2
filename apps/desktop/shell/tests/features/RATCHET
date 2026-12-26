@@ -1627,6 +1627,7 @@ navigation/toasts.feature: Toasts wait while the user looks them over
 navigation/welcome-wizard.feature: A bad invite link is reported
 navigation/welcome-wizard.feature: A failed history import is reported
 navigation/welcome-wizard.feature: A new installation starts with the wizard
+navigation/welcome-wizard.feature: A project Pi worked in is shown as Pi's
 navigation/welcome-wizard.feature: A step's actions stay in reach in a small window [640, 400, 16]
 navigation/welcome-wizard.feature: A step's actions stay in reach in a small window [640, 480, 32]
 navigation/welcome-wizard.feature: A workspace that cannot be confirmed yet says it is still connecting

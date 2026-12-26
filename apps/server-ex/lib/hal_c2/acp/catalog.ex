@@ -135,8 +135,7 @@ defmodule HalC2.Acp.Catalog do
     HalC2.Settings.settings()
     |> Map.get("providerInstances", %{})
     |> Enum.any?(fn {_, instance} ->
-      is_map(instance) and instance["driver"] == "acpRegistry" and
-        get_in(instance, ["config", "agentId"]) == id
+      match?(%{"driver" => "acpRegistry", "config" => %{"agentId" => ^id}}, instance)
     end)
   end
 
