@@ -144,7 +144,10 @@ step("the tool waits for the user's answer", async (ctx: ClaudeWorld) => {
   await settle();
   expect(recorded(ctx, "approve")).toEqual([]);
   expect(approvals(ctx).count).toBe(1);
-  expect(await snapshot(ctx)).toContain("● Working");
+  const screen = await snapshot(ctx);
+  expect(screen).toContain("Needs approval");
+  // Nothing works while the user is asked.
+  expect(screen).not.toContain("● Working");
 });
 
 // --- why Full access still asked -------------------------------------------------------------
@@ -248,9 +251,7 @@ step("the user is asked for permission", async (ctx: ClaudeWorld) => {
 });
 
 step("the thread says Claude's settings limited Full access", async (ctx: ClaudeWorld) => {
-  // The approval after it leads the turn's work, so the notice is the one previous entry;
-  // its row clips its tail, so its lead is what the screen must carry.
-  await clickText(ctx, "+1 previous tool call");
+  // Its row clips its tail, so its lead is what the screen must carry.
   expect(await snapshot(ctx)).toContain("Claude's settings turn off bypassing");
 });
 

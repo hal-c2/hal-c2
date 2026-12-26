@@ -3080,6 +3080,8 @@ source-control/checkpoint-diffs.feature: The diff opens on all changes when the 
 source-control/commit-and-generated-messages.feature: A blank message is written by the writer model
 source-control/commit-and-generated-messages.feature: A commit offers to push it
 source-control/commit-and-generated-messages.feature: A failed action is reported
+source-control/commit-and-generated-messages.feature: A file left out stays out when its folder is listed as one row
+source-control/commit-and-generated-messages.feature: A file left out stays out while the list of changes moves
 source-control/commit-and-generated-messages.feature: A git action on another machine of the cluster runs there
 source-control/commit-and-generated-messages.feature: Cancelling the commit leaves everything as it was
 source-control/commit-and-generated-messages.feature: Commit finishes a merge resolved entirely in favour of the current branch

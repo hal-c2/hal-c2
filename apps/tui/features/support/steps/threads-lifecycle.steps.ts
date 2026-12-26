@@ -1,12 +1,22 @@
 // The @tui scenarios of features/threads/ that came off the backlog: the empty
 // new-thread draft, what an offline environment refuses, and snoozing.
 import { expect } from "bun:test";
+import type { OrchestrationV2ThreadShell } from "@hal-c2/contracts";
+import * as DateTime from "effect/DateTime";
 
 import type { TuiNewThreadState } from "../../../src/host/composerState.ts";
+import { presentTuiThreadShell } from "../../../src/orchestrationV2Adapter.ts";
 import { step } from "../../steps.ts";
 import { addThread, change, flush, threadNamed, ui } from "../environment.ts";
-import { contextMenu, listedTitles, openMenu, sidebar, statusText } from "../threadUi.ts";
-import { pressKey, snapshot, type World } from "../world.ts";
+import {
+  chooseMenuItem,
+  contextMenu,
+  listedTitles,
+  openMenu,
+  sidebar,
+  statusText,
+} from "../threadUi.ts";
+import { pressKey, settle, snapshot, type World } from "../world.ts";
 
 const status = (ctx: World) => ctx.host!.state.get("status") as { kind: string; text: string };
 const statusLabel = (ctx: World) => (ctx.host!.state.get("statusRow") as { label: string }).label;
@@ -101,4 +111,67 @@ step("snoozing is unavailable", async (ctx: World) => {
   await flush(ctx);
   expect(contextMenu(ctx)?.requestId).toBe(menu.requestId);
   expect(callsTo(ctx, "snoozeThread")).toEqual([]);
+});
+
+// Steering a queued message cancels the queued run and hands the message to the running
+// one, so the MC's row keeps that run as its latest, under a message sent after it
+// started (HalC2.Projection.Shell). The row goes through the TUI's own adapter.
+function steeredRow(ctx: World, completedSecondsAgo: number | null): void {
+  const ago = (seconds: number) => DateTime.makeUnsafe(new Date(ctx.nowMs! - seconds * 1000));
+  const status = completedSecondsAgo === null ? "running" : "completed";
+  change(ctx, () => {
+    const thread = threadNamed(ctx, "Refactor cart");
+    const row = presentTuiThreadShell({
+      id: thread.id,
+      projectId: thread.projectId,
+      title: thread.title,
+      providerInstanceId: "codex",
+      runtimeMode: "full-access",
+      pullRequests: [],
+      activeProviderThreadId: "provider-thread-1",
+      latestRunId: "run-1",
+      latestRunRequestedAt: ago(60),
+      latestRunStartedAt: ago(59),
+      latestRunCompletedAt: completedSecondsAgo === null ? null : ago(completedSecondsAgo),
+      activeRunId: completedSecondsAgo === null ? "run-1" : null,
+      activityRunStatus: completedSecondsAgo === null ? status : null,
+      status,
+      pendingRuntimeRequest: null,
+      latestUserMessageAt: ago(20),
+      hasActionableProposedPlan: false,
+      createdAt: ago(3600),
+      updatedAt: ago(completedSecondsAgo ?? 20),
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: null,
+    } as unknown as OrchestrationV2ThreadShell);
+    Object.assign(thread, {
+      latestTurn: row.latestTurn,
+      latestUserMessageAt: row.latestUserMessageAt,
+      session: row.session,
+    });
+  });
+}
+
+step("the user steered a running turn with a queued message", (ctx: World) => {
+  steeredRow(ctx, null);
+});
+
+step("the turn finishes", (ctx: World) => {
+  steeredRow(ctx, 2);
+});
+
+step("the user can snooze the thread immediately", async (ctx: World) => {
+  await openMenu(ctx, "Refactor cart");
+  expect(contextMenu(ctx)!.rows).toContainEqual(
+    expect.objectContaining({ id: "snooze", disabled: false }),
+  );
+  await chooseMenuItem(ctx, "Snooze");
+  await settle(ctx);
+  const times = contextMenu(ctx)!;
+  expect(times.rows[0]).toMatchObject({ label: "Snooze Refactor cart until" });
+  const first = times.rows.slice(1).find((row) => row.kind === "item")!;
+  await chooseMenuItem(ctx, (first as { label: string }).label);
+  await settle(ctx);
+  expect(callsTo(ctx, "snoozeThread")).toHaveLength(1);
 });
