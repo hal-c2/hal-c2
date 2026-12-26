@@ -351,7 +351,22 @@ describe("makeClusterClient", () => {
     laptop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/site" }], []));
     desktop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], []));
 
-    await client.preparePullRequest({ cwd: "/src/shop", reference: "#42", mode: "worktree" });
+    await client.preparePullRequest({ cwd: "/src/shop", reference: "#42", mode: "worktree" }, null);
+
+    expect(desktop.calls).toEqual(["preparePullRequest /src/shop #42"]);
+    expect(laptop.calls).toEqual([]);
+  });
+
+  it("Given two machines with a project at the same path, when a pull request is checked out for a thread of one, then a draft in the other's does not take it", async () => {
+    const { laptop, desktop, client } = await clustered();
+    laptop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], []));
+    desktop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], []));
+    client.viewProject("p1");
+
+    await client.preparePullRequest(
+      { cwd: "/src/shop", reference: "#42", mode: "worktree" },
+      "env-desktop:p1",
+    );
 
     expect(desktop.calls).toEqual(["preparePullRequest /src/shop #42"]);
     expect(laptop.calls).toEqual([]);

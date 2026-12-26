@@ -314,7 +314,7 @@ step(
     await pasteText(ctx, link);
     await pressKey(ctx, "Enter");
     await settle(ctx);
-    expect(callsTo(ctx, "resolvePullRequest")).toEqual([[CWD, link]]);
+    expect(callsTo(ctx, "resolvePullRequest")).toEqual([[CWD, link, "p1"]]);
   },
 );
 
@@ -336,7 +336,7 @@ step(
     // Nothing was checked out to show it.
     expect(callsTo(ctx, "preparePullRequest")).toEqual([]);
     await pick(ctx, "Check out in a worktree");
-    expect(callsTo(ctx, "preparePullRequest")).toMatchObject([[{ mode: "worktree" }]]);
+    expect(callsTo(ctx, "preparePullRequest")).toMatchObject([[{ mode: "worktree" }, "p1"]]);
   },
 );
 

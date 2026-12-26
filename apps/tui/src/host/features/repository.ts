@@ -247,23 +247,28 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
     const threadId = ThreadId.make(NodeCrypto.randomUUID());
     kit.status("Checking out the pull request…", "busy");
     void kit.track(
-      client.preparePullRequest({ cwd: workspace.cwd, reference, mode: "worktree", threadId }).then(
-        (prepared) => {
-          kit.dispatch("thread.new", {
-            projectKey: projectKey(projectId),
-            checkout: {
-              threadId,
-              branch: prepared.branch,
-              worktreePath: prepared.worktreePath,
-            } satisfies DraftCheckout,
-          });
-          kit.status(
-            `${sigil(prepared.pullRequest.url)}${prepared.pullRequest.number} is on ${prepared.branch}${prepared.isOnPullRequestHead ? "." : " (behind the pull request: local changes kept)."} Send a message to start the thread.`,
-            "success",
-          );
-        },
-        (error: unknown) => kit.status(`Checkout failed: ${errorText(error)}`, "error"),
-      ),
+      client
+        .preparePullRequest(
+          { cwd: workspace.cwd, reference, mode: "worktree", threadId },
+          projectId,
+        )
+        .then(
+          (prepared) => {
+            kit.dispatch("thread.new", {
+              projectKey: projectKey(projectId),
+              checkout: {
+                threadId,
+                branch: prepared.branch,
+                worktreePath: prepared.worktreePath,
+              } satisfies DraftCheckout,
+            });
+            kit.status(
+              `${sigil(prepared.pullRequest.url)}${prepared.pullRequest.number} is on ${prepared.branch}${prepared.isOnPullRequestHead ? "." : " (behind the pull request: local changes kept)."} Send a message to start the thread.`,
+              "success",
+            );
+          },
+          (error: unknown) => kit.status(`Checkout failed: ${errorText(error)}`, "error"),
+        ),
     );
   };
 
@@ -278,7 +283,7 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
         if (reference === "") return;
         kit.status("Resolving the pull request…", "busy");
         void kit.track(
-          client.resolvePullRequest(workspace.cwd, reference).then(
+          client.resolvePullRequest(workspace.cwd, reference, projectId).then(
             (pullRequest) => {
               kit.status(
                 `${sigil(pullRequest.url)}${pullRequest.number} ${pullRequest.title}`,
@@ -314,12 +319,15 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
                     return;
                   }
                   void report(
-                    client.preparePullRequest({
-                      cwd: workspace.cwd,
-                      reference,
-                      mode: mode as "local" | "worktree",
-                      threadId: workspace.threadId as ThreadId,
-                    }),
+                    client.preparePullRequest(
+                      {
+                        cwd: workspace.cwd,
+                        reference,
+                        mode: mode as "local" | "worktree",
+                        threadId: workspace.threadId as ThreadId,
+                      },
+                      projectId,
+                    ),
                     (prepared) =>
                       `${sigil(prepared.pullRequest.url)}${prepared.pullRequest.number} is on ${prepared.branch}${prepared.worktreePath ? ` in ${prepared.worktreePath}` : ""}${prepared.isOnPullRequestHead ? "." : " (behind the pull request: local changes kept)."}`,
                     "Checkout failed",

@@ -183,9 +183,9 @@ step(
   "the pull request is resolved and a local checkout or worktree is prepared",
   (ctx: PullRequestWorld) => {
     // Whatever the user typed goes to the server as typed; it finds the pull request.
-    expect(callsTo(ctx, "resolvePullRequest")).toEqual([[CWD, ctx.reference]]);
+    expect(callsTo(ctx, "resolvePullRequest")).toEqual([[CWD, ctx.reference, "p1"]]);
     expect(callsTo(ctx, "preparePullRequest")).toEqual([
-      [{ cwd: CWD, reference: ctx.reference, mode: ctx.mode, threadId: "t1" }],
+      [{ cwd: CWD, reference: ctx.reference, mode: ctx.mode, threadId: "t1" }, "p1"],
     ]);
     expect(statusText(ctx)).toBe(
       ctx.mode === "worktree"

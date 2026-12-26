@@ -98,6 +98,24 @@ describe("a draft in a project that is still being cloned", () => {
     });
   });
 
+  it("still waits for a clone tried again while the failed one's folder was being read", async () => {
+    const { ctx, clone, asked, draft } = await draftWhileCloning();
+    let refuse = (_error: Error) => {};
+    ctx.fake!.override("listRefs", () => new Promise((_resolve, reject) => (refuse = reject)));
+    clone.end("failed", null);
+    clone.retry();
+    refuse(new Error("the folder is gone"));
+    await settle(ctx);
+    expect(draft()).toMatchObject({ refsStatus: "loading", workspaceMode: "new-worktree" });
+    await typeIntoPrompt(ctx, "Build it");
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+    expect(asked).toEqual([]);
+    expect(ctx.host!.state.get("status")).toMatchObject({
+      text: "Not sent: Project one is still being cloned.",
+    });
+  });
+
   it("is a plain folder's once the clone failed", async () => {
     const { ctx, clone, draft } = await draftWhileCloning();
     clone.end("failed", null);

@@ -2859,6 +2859,8 @@ export function createComposer(options: ComposerOptions): Composer {
       if (next === phase) return;
       phase = next;
       if (next === "running") {
+        // What a load begun before this clone finds says nothing about it.
+        refsLoad += 1;
         newDraft = {
           ...newDraft,
           ...asRepository(newDraft),
@@ -2872,13 +2874,22 @@ export function createComposer(options: ComposerOptions): Composer {
     });
   };
 
+  /** The refs load whose answer the draft waits for; an earlier one's is out of date. */
+  let refsLoad = 0;
+
   // A draft can move to another project (draftId stays), so a load belongs to a draft
   // only while the draft is still in the project it asked for.
-  const loadRefs = (draftId: string, projectId: string, cwd: string) =>
-    track(
+  const loadRefs = (draftId: string, projectId: string, cwd: string) => {
+    const load = ++refsLoad;
+    return track(
       client.listRefs(cwd).then(
         (result) => {
-          if (newDraft?.draftId !== draftId || newDraft.projectId !== projectId) return;
+          if (
+            load !== refsLoad ||
+            newDraft?.draftId !== draftId ||
+            newDraft.projectId !== projectId
+          )
+            return;
           newDraft = { ...newDraft, cloning: false };
           // A clone writes its branches before it checks one out.
           if (!result.refs.some((ref) => ref.current)) followClone(draftId, projectId, cwd);
@@ -2919,12 +2930,18 @@ export function createComposer(options: ComposerOptions): Composer {
           publish();
         },
         () => {
-          if (newDraft?.draftId !== draftId || newDraft.projectId !== projectId) return;
+          if (
+            load !== refsLoad ||
+            newDraft?.draftId !== draftId ||
+            newDraft.projectId !== projectId
+          )
+            return;
           newDraft = { ...newDraft, cloning: false, refsStatus: "error" };
           publish();
         },
       ),
     );
+  };
 
   /** The workspace of a draft opened on a checked out pull request. */
   const onCheckout = (checkout: DraftCheckout) => ({

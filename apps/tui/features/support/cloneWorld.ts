@@ -58,5 +58,10 @@ export function cloning(fake: ReturnType<typeof fakeClient>, projectId: string, 
       snapshot = { ...snapshot, phase, sequence: snapshot.sequence + 1 };
       for (const watcher of watchers) watcher([snapshot]);
     },
+    /** The user has the MC clone it again. */
+    retry() {
+      snapshot = { ...snapshot, phase: "running", sequence: snapshot.sequence + 1 };
+      for (const watcher of watchers) watcher([snapshot]);
+    },
   };
 }
