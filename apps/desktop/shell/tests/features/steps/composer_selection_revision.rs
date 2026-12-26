@@ -51,7 +51,6 @@ fn peer_key() -> String {
     format!("{PEER_ENVIRONMENT}:{PEER_THREAD}")
 }
 
-/// The catalogue of the Background: Codex's models, and Claude's.
 /// The composer keeps `model` on the turned-off `account` and asks for a pick.
 pub fn shows_off_account(world: &mut World, model: &str, account: &str) -> Outcome {
     expect_on(world, &account_id(account), model)?;
@@ -66,6 +65,8 @@ pub fn shows_off_account(world: &mut World, model: &str, account: &str) -> Outco
     )
 }
 
+/// The instance that offers `model` in the Background's catalogue: Codex's
+/// models, and Claude's.
 pub fn instance_for(model: &str) -> &'static str {
     if model.starts_with("claude") {
         "claudeAgent"
