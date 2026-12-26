@@ -796,6 +796,38 @@ fn browsing_lists_folders_and_enter_adds_the_path_typed() {
     assert_eq!(prop(&hub, "open"), Value::Bool(false));
 }
 
+/// A folder whose name ends in a space is not the one beside it; a stray
+/// space after a name no folder has still finds the folder.
+#[test]
+fn a_name_ending_in_a_space_is_its_own_folder() {
+    for (typed, folder) in [
+        ("~/notes ", "/home/me/notes "),
+        ("~/notes", "/home/me/notes"),
+        ("~/code ", "/home/me/code"),
+    ] {
+        let (hub, _dir) = hub(&[]);
+        let added = browsing(&hub, BrowseOptions::default());
+        type_query(&hub, typed);
+        hub.advance(SEARCH_DELAY_MS);
+        let index = hub.mc.pending("filesystem.browse").expect("asked");
+        assert_eq!(
+            hub.mc.calls.borrow()[index].2,
+            json!({"partialPath": typed})
+        );
+        hub.mc.reply(
+            &hub.engine,
+            index,
+            Ok(json!({"parentPath": "/home/me", "entries": [
+                {"name": "code", "fullPath": "/home/me/code"},
+                {"name": "notes", "fullPath": "/home/me/notes"},
+                {"name": "notes ", "fullPath": "/home/me/notes "}]})),
+        );
+        assert_eq!(prop_text(&hub, "submitLabel"), "Add");
+        assert_eq!(invoke(&hub, "runHighlighted", &[]), Value::Bool(true));
+        assert_eq!(*added.borrow(), [folder]);
+    }
+}
+
 #[test]
 fn a_relative_path_needs_a_project() {
     let (hub, _dir) = hub(&[]);

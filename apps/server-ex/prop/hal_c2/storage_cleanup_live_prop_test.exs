@@ -10,11 +10,13 @@ defmodule HalC2.StorageCleanupLivePropTest do
   has not come, snoozed past a reset that has, or set to resume after a reset that came
   since it stopped, which is resumed only within a day of it; or be armed to do neither,
   with the user's own snooze (which waits for the reset like the recovery's) or awake.
+  The host may answer the branch's pull request merged at its head: in the remote's own
+  repository, or in another with the same branches and commits.
 
   A worktree is removed only when a rule applies, nothing is open or running, the
   choice counts nothing in it, no usage limit's reset waits to resume it, and its
   thread did not settle in the last minute; the unchanged rule waits for the thread to
-  settle;
+  settle; the merged rule believes the remote's own repository only;
   with no rule on nothing happens; every kept worktree carries a reason; the
   thread's branch survives a removal.
   """
@@ -66,9 +68,11 @@ defmodule HalC2.StorageCleanupLivePropTest do
   end
 
   # A limited thread mostly has nothing else that keeps its worktree, so what the limit
-  # says decides.
+  # says decides. So does the host's answer where there is one: mostly nothing else keeps
+  # the worktree or lets it go.
   defp scenario do
-    let {activity, settled, status, open, kinds, commit, rules, choice, limit, only_limit?} <-
+    let {activity, settled, status, open, kinds, commit, rules, choice, limit, only_limit?,
+         answer, only_answer?} <-
           {oneof([5, 2 * @day, 10 * @day]), oneof([nil, 10, 3 * @day]),
            frequency([{4, "idle"}, {1, "running"}]),
            frequency([{4, nil}, {1, :terminal}, {1, :session}]), subset(@kinds), boolean(),
@@ -82,8 +86,11 @@ defmodule HalC2.StorageCleanupLivePropTest do
              {3, :by_hand},
              {1, :by_hand_over},
              {1, :awake}
-           ]), frequency([{3, true}, {1, false}])} do
-      only_limit? = limit != nil and only_limit?
+           ]), frequency([{3, true}, {1, false}]), frequency([{2, nil}, {1, :own}, {1, :other}]),
+           frequency([{3, true}, {1, false}])} do
+      only_answer? = answer != nil and only_answer?
+      limit = if only_answer?, do: nil, else: limit
+      only_limit? = only_answer? or (limit != nil and only_limit?)
 
       %{
         activity: activity,
@@ -92,9 +99,10 @@ defmodule HalC2.StorageCleanupLivePropTest do
         open: if(only_limit?, do: nil, else: open),
         kinds: if(only_limit?, do: [], else: kinds),
         commit: commit,
-        rules: rules,
+        rules: if(only_answer?, do: {nil, nil, true, false}, else: rules),
         choice: choice,
-        limit: limit
+        limit: limit,
+        answer: answer
       }
     end
   end
@@ -117,7 +125,7 @@ defmodule HalC2.StorageCleanupLivePropTest do
 
   # :untouched, :kept or :removed
   defp expected(s) do
-    {idle, settled, _merged, unchanged} = s.rules
+    {idle, settled, merged, unchanged} = s.rules
     last = if s.settled, do: min(s.settled, s.activity)
 
     cond do
@@ -131,6 +139,7 @@ defmodule HalC2.StorageCleanupLivePropTest do
       settled != nil and last != nil and last >= settled * @day -> :removed
       # Upstream #35941: the unchanged rule waits for the thread to settle.
       unchanged and not s.commit and last != nil -> :removed
+      merged and s.answer == :own -> :removed
       true -> :kept
     end
   end
@@ -173,6 +182,9 @@ defmodule HalC2.StorageCleanupLivePropTest do
       Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Vcs.Registry},
         id: :vcs_registry
       ),
+      {HalC2.PullRequests.Branches,
+       fetch: fn cwd, branch -> {:ok, answer(s.answer, cwd, branch)} end,
+       fetch_open: fn _cwd, _host, _repository -> {:ok, %{pulls: [], complete: true}} end},
       HalC2.StorageCleanup
     ])
 
@@ -187,6 +199,8 @@ defmodule HalC2.StorageCleanupLivePropTest do
     git(seed, ~w(-c user.name=t -c user.email=t@t commit -q -m first))
     git(seed, ["push", "-q", origin, "main"])
     git(home, ["clone", "-q", origin, repo])
+    git(repo, ~w(remote set-url origin git@github.com:acme/repo.git))
+    serve(home, origin)
 
     {:ok, _} =
       HalC2.Projects.mutate(%{
@@ -241,6 +255,32 @@ defmodule HalC2.StorageCleanupLivePropTest do
     {_, branch} = System.cmd("git", ~w(rev-parse --verify -q refs/heads/hal-c2/t), cd: repo)
 
     %{exists: File.dir?(path), entry: entry, branch: branch == 0}
+  end
+
+  # Every ssh address is served from `origin`, so nothing leaves this machine.
+  defp serve(home, origin) do
+    ssh = Path.join(home, "fake-ssh")
+    File.write!(ssh, "#!/bin/sh\nexec git upload-pack '#{origin}'\n")
+    File.chmod!(ssh, 0o755)
+    System.put_env("GIT_SSH_COMMAND", ssh)
+  end
+
+  defp answer(nil, _cwd, _branch), do: nil
+
+  defp answer(whose, cwd, branch) do
+    {head, 0} = System.cmd("git", ~w(rev-parse HEAD), cd: cwd)
+    repository = if whose == :own, do: "acme/repo", else: "other/repo"
+
+    %{
+      "number" => 4,
+      "title" => "t",
+      "url" => "https://github.com/#{repository}/pull/4",
+      "state" => "merged",
+      "baseRef" => "main",
+      "headRef" => branch,
+      "headSha" => String.trim(head),
+      "isDraft" => false
+    }
   end
 
   defp open(nil, _path), do: :ok
@@ -406,6 +446,7 @@ defmodule HalC2.StorageCleanupLivePropTest do
     if pid = Process.delete(:hub), do: Process.exit(pid, :kill)
     HalC2.Prop.stop_services()
     Application.delete_env(:hal_c2, :storage_cleanup_first_ms)
+    System.delete_env("GIT_SSH_COMMAND")
   end
 
   defp git(cwd, args), do: {_, 0} = System.cmd("git", args, cd: cwd, stderr_to_stdout: true)

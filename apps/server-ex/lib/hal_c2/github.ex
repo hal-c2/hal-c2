@@ -17,7 +17,7 @@ defmodule HalC2.GitHub do
   """
 
   alias HalC2.GitHub.Limits
-  alias HalC2.SourceControl.EnvTokens
+  alias HalC2.SourceControl.{EnvTokens, HostTokens}
 
   @timeout 30_000
   @asked {__MODULE__, :asked}
@@ -41,6 +41,10 @@ defmodule HalC2.GitHub do
   (`odd_host?/1`). With `:signed_in`, so is one naming a server the user is not signed in
   to. A token in the MC's environment reaches gh only for its own server
   (`HalC2.SourceControl.EnvTokens`).
+
+  A token saved in Settings for the server the call goes to
+  (`HalC2.SourceControl.HostTokens`) is used instead of every other sign-in. When it
+  cannot be read the call fails with the reason, and gh is not started.
   """
   def gh(cwd, args, opts \\ []) do
     pin = pin()
@@ -52,12 +56,23 @@ defmodule HalC2.GitHub do
       odd_host?(args) ->
         {:error, {:failed, "The repository's host is not a plain host name."}}
 
-      host = opts[:signed_in] && pin == nil && EnvTokens.signed_out("gh", args) ->
+      true ->
+        with {:ok, opts} <- if(pin, do: {:ok, opts}, else: login(cwd, args, opts)),
+             do: signed_in(cwd, args, opts, pin)
+    end
+  end
+
+  defp signed_in(cwd, args, opts, pin) do
+    ask? = opts[:signed_in] && pin == nil && not Keyword.has_key?(opts, :saved)
+    path = System.find_executable(Application.get_env(:hal_c2, :gh_command, "gh"))
+
+    cond do
+      host = ask? && EnvTokens.signed_out("gh", args) ->
         {:error,
          {:unauthenticated,
           "You are not signed in to #{host}. Run `gh auth login --hostname #{host}` to sign in."}}
 
-      path = System.find_executable(Application.get_env(:hal_c2, :gh_command, "gh")) ->
+      path ->
         bucket = if asked?(), do: nil, else: bucket(args)
         host = bucket && (opts[:host] || named_host(args) || remote_host(cwd) || "github.com")
         gated(path, cwd, args, opts, host, bucket)
@@ -65,6 +80,69 @@ defmodule HalC2.GitHub do
       true ->
         {:error, {:missing, "gh is not installed."}}
     end
+  end
+
+  # The options with the login a call runs with once a token is saved for any GitHub host
+  # (`HalC2.SourceControl.HostTokens`): `:env`, and `:saved` when it is a saved token.
+  # The server is worked out first and gh is then kept on it, so the login is always that
+  # server's. The environment is a function: no crash report that prints the options
+  # shows the token.
+  defp login(cwd, args, opts) do
+    if match?(["config" | _], args) or HostTokens.hosts("github") == [] do
+      {:ok, opts}
+    else
+      case servers(cwd, args, opts) do
+        [host] ->
+          with {:ok, login} <- login_to(host, args),
+               do: {:ok, [host: host, repository: repository(cwd, args, host)] ++ login ++ opts}
+
+        several ->
+          if Enum.all?(several, &(HostTokens.fetch("github", &1) == :none)),
+            do: {:ok, opts},
+            else: {:error, {:failed, "The GitHub command names more than one server."}}
+      end
+    end
+  end
+
+  defp login_to(host, args) do
+    case HostTokens.fetch("github", host) do
+      {:ok, %{token: token}} ->
+        if match?(["api" | _], args) and Enum.any?(args, &(&1 =~ ~r/\Ahttp:/i)),
+          do: {:error, {:failed, "A saved token is not sent over plain http."}},
+          else: {:ok, [saved: true, env: fn -> EnvTokens.saved_gh(host, token) end]}
+
+      {:error, message} ->
+        {:error, {:failed, message}}
+
+      :none ->
+        {:ok, [env: fn -> EnvTokens.env("gh", args, host: host) ++ [{"GH_HOST", host}] end]}
+    end
+  end
+
+  # The servers a call goes to: those it names, else the caller's `:host`, else the one gh
+  # would pick.
+  defp servers(cwd, args, opts) do
+    case named_hosts(args) do
+      [] -> [opts[:host] || picked(cwd, args)]
+      hosts -> hosts |> Enum.map(&(&1 || EnvTokens.gh_default())) |> Enum.uniq()
+    end
+  end
+
+  # gh goes by the checkout's remotes only for what is about a repository, and only to
+  # servers it knows; one a token is saved for counts as known.
+  defp picked(_cwd, [command | _]) when command in ~w(api auth search),
+    do: EnvTokens.gh_default()
+
+  defp picked(cwd, _args) do
+    hosts =
+      if System.get_env("GH_HOST", "") == "",
+        do: for({host, _} <- remotes(cwd), do: host),
+        else: []
+
+    Enum.find(
+      hosts,
+      &(HostTokens.fetch("github", &1) != :none or EnvTokens.gh_knows?(&1))
+    ) || List.first(hosts) || EnvTokens.gh_default()
   end
 
   @doc """
@@ -86,11 +164,23 @@ defmodule HalC2.GitHub do
     end
   end
 
-  @doc "The token gh holds for `host` (`gh auth token`), or nil when it has none."
+  @doc """
+  The token the MC calls `host` with: the one saved for it, else the one gh holds
+  (`gh auth token`); nil when there is none, or the saved one cannot be read.
+  """
   def token(cwd, host) do
-    case gh(cwd, ["auth", "token", "--hostname", host]) do
-      {:ok, out} -> if String.trim(out) != "", do: String.trim(out)
-      _ -> nil
+    case pin() == nil && HostTokens.fetch("github", host) do
+      {:ok, %{token: token}} ->
+        token
+
+      {:error, _message} ->
+        nil
+
+      _none_or_pinned ->
+        case gh(cwd, ["auth", "token", "--hostname", host]) do
+          {:ok, out} -> if String.trim(out) != "", do: String.trim(out)
+          _ -> nil
+        end
     end
   end
 
@@ -105,6 +195,9 @@ defmodule HalC2.GitHub do
       end
     end)
   end
+
+  defp login_env(args, nil), do: EnvTokens.env("gh", args)
+  defp login_env(_args, env), do: env.()
 
   # gh reads its token for a host from these before its own sign-in; GH_DEBUG would
   # print the request headers.
@@ -240,7 +333,7 @@ defmodule HalC2.GitHub do
       :ok ->
         case answer(path, cwd, args, opts) do
           {{:error, {:rate_limited, _}}, head} ->
-            {scope, reset} = resume(head, bucket, now()) || budget(path, cwd, host, bucket)
+            {scope, reset} = resume(head, bucket, now()) || budget(path, cwd, opts, host, bucket)
             until = Limits.limited(account, scope, now(), reset)
             {:error, {:rate_limited, paused(host, until)}}
 
@@ -329,8 +422,10 @@ defmodule HalC2.GitHub do
 
   # Which budget ran out: the bucket, until its reset, when it has nothing left;
   # otherwise a secondary limit, on the whole host.
-  defp budget(path, cwd, host, bucket) do
-    case run(path, cwd, ["api", "rate_limit", "--hostname", host], timeout: 10_000) do
+  defp budget(path, cwd, opts, host, bucket) do
+    opts = [timeout: 10_000] ++ Keyword.take(opts, [:env])
+
+    case run(path, cwd, ["api", "rate_limit", "--hostname", host], opts) do
       {:ok, out} ->
         case JSON.decode(out) do
           {:ok, %{"resources" => %{^bucket => %{"remaining" => 0, "reset" => reset}}}}
@@ -399,7 +494,9 @@ defmodule HalC2.GitHub do
 
   @doc """
   The account `gh` calls `host` as, `{host, who}`, read without running gh so it costs
-  nothing per call: who is a digest of the token the MC's environment gives gh for the
+  nothing per call: who is a digest of the token saved for the host
+  (`HalC2.SourceControl.HostTokens`), "unreadable" when that cannot be read, else a digest
+  of the token the MC's environment gives gh for the
   host (`HalC2.SourceControl.EnvTokens.github_names/1`), else the user gh's hosts file
   has active on it, which `gh auth login` and `gh auth switch` change, else "".
   """
@@ -407,16 +504,25 @@ defmodule HalC2.GitHub do
     host = String.downcase(host)
 
     who =
-      case Enum.find_value(EnvTokens.github_names(host), &set/1) do
-        token when is_binary(token) ->
-          "token:" <> (:crypto.hash(:sha256, token) |> binary_part(0, 12) |> Base.encode16())
+      case HostTokens.fetch("github", host) do
+        {:ok, %{token: token}} ->
+          digest(token)
 
-        _ ->
-          hosts_user(host) || ""
+        {:error, _message} ->
+          "unreadable"
+
+        :none ->
+          case Enum.find_value(EnvTokens.github_names(host), &set/1) do
+            token when is_binary(token) -> digest(token)
+            _ -> hosts_user(host) || ""
+          end
       end
 
     {host, who}
   end
+
+  defp digest(token),
+    do: "token:" <> (:crypto.hash(:sha256, token) |> binary_part(0, 12) |> Base.encode16())
 
   defp set(name), do: with("" <- System.get_env(name, ""), do: nil)
 
@@ -444,20 +550,45 @@ defmodule HalC2.GitHub do
 
   # A call that names no host asks the one gh picks from `cwd`'s remotes: `upstream`,
   # then `github`, then `origin`, then any.
-  defp remote_host(cwd) when is_binary(cwd) do
-    with true <- File.dir?(cwd),
-         remotes = HalC2.Git.listed_remotes(cwd),
-         {_, url, _} <-
-           Enum.find_value(~w(upstream github origin), &List.keyfind(remotes, &1, 0)) ||
-             List.first(remotes),
-         %{host: host} <- HalC2.PullRequests.parse_remote(url) do
-      host
+  defp remote_host(cwd) do
+    with [url | _] <- remote_urls(cwd),
+         %{} = remote <- HalC2.PullRequests.parse_remote(url) do
+      HalC2.PullRequests.web_server(url) || remote.host
     else
       _ -> nil
     end
   end
 
-  defp remote_host(_), do: nil
+  # `{server, repository}` of `cwd`'s remotes in that order: a web address with its port,
+  # which is part of whose token it is, and an SSH alias as the server it stands for.
+  defp remotes(cwd) do
+    for url <- remote_urls(cwd),
+        %{} = remote <- [HalC2.PullRequests.parse_remote(url)] do
+      {HalC2.PullRequests.web_server(url) || HalC2.PullRequests.resolve_ssh_alias(remote).host,
+       remote.repository}
+    end
+  end
+
+  # The repository of `cwd`'s remote on `host`, for a call that names none, when the server
+  # has a port: gh knows such a server but not a checkout's remote on it, and goes by
+  # `GH_REPO`. Else nil.
+  defp repository(cwd, args, host) do
+    with [] <- named_hosts(args),
+         true <- String.contains?(host, ":"),
+         {_host, repository} <- List.keyfind(remotes(cwd), host, 0),
+         do: "#{host}/#{repository}",
+         else: (_ -> nil)
+  end
+
+  defp remote_urls(cwd) do
+    if is_binary(cwd) and File.dir?(cwd) do
+      remotes = HalC2.Git.listed_remotes(cwd)
+      first = Enum.flat_map(~w(upstream github origin), &List.wrap(List.keyfind(remotes, &1, 0)))
+      for {_name, url, _use} <- Enum.uniq(first ++ remotes), do: url
+    else
+      []
+    end
+  end
 
   defp host_entry(lines, host) do
     lines
@@ -509,7 +640,7 @@ defmodule HalC2.GitHub do
         ignore_epipe: true,
         env:
           HalC2.Subprocess.Env.overlay([
-            {"GH_PROMPT_DISABLED", "1"} | pin_env() || EnvTokens.env("gh", args)
+            {"GH_PROMPT_DISABLED", "1"} | aimed(args, opts)
           ])
       ] ++
         if(cwd && File.dir?(cwd), do: [cd: cwd], else: []) ++
@@ -523,7 +654,7 @@ defmodule HalC2.GitHub do
     # Output past `:max_bytes` is dropped rather than held, and the answer refused.
     task =
       Task.async(fn ->
-        [path | args]
+        [path | unported(args)]
         |> Exile.stream(exile)
         |> Enum.reduce({[], [], 0, nil}, fn
           {:stdout, data}, {out, err, size, status} when size < max ->
@@ -567,6 +698,29 @@ defmodule HalC2.GitHub do
   rescue
     error -> {{:error, {:failed, Exception.message(error)}}, nil}
   end
+
+  # The login and the server a call runs with. gh refuses a port in `--hostname`, so an API
+  # call that names one there (`unported/1`) gets it in GH_HOST, which gh takes.
+  defp aimed(args, opts) do
+    env = pin_env() || login_env(args, opts[:env])
+    host = if unported(args) != args, do: hd(named_hosts(args))
+
+    for {name, value} <- [{"GH_HOST", host}, {"GH_REPO", opts[:repository]}],
+        value != nil,
+        reduce: env,
+        do: (env -> List.keystore(env, name, 0, {name, value}))
+  end
+
+  defp unported(["api" | _] = args) do
+    with at when is_integer(at) <- Enum.find_index(args, &(&1 == "--hostname")),
+         true <- args |> Enum.at(at + 1, "") |> String.contains?(":") do
+      Enum.take(args, at) ++ Enum.drop(args, at + 2)
+    else
+      _ -> args
+    end
+  end
+
+  defp unported(args), do: args
 
   # With `:partial`, a GraphQL answer that carries `data` next to its `errors` (gh exits 1
   # for it) is returned as the answer, for a caller that reads the errors per field.

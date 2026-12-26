@@ -1,6 +1,8 @@
 // The requests the feature areas (src/host/features) make, next to the
 // client's core in connection.ts. Each is one RPC from packages/contracts.
 import {
+  ExactPath,
+  FolderPath,
   TrimmedNonEmptyString,
   WS_METHODS,
   type PreviewSessionSnapshot,
@@ -150,8 +152,8 @@ export function makeFeatureClient(runtime: TuiRuntime): TuiFeatureClient {
     writeFile: (cwd, relativePath, contents) =>
       runtime.runPromise(
         request(WS_METHODS.projectsWriteFile, {
-          cwd: TrimmedNonEmptyString.make(cwd),
-          relativePath: TrimmedNonEmptyString.make(relativePath),
+          cwd: FolderPath.make(cwd),
+          relativePath: ExactPath.make(relativePath),
           contents,
         }).pipe(Effect.asVoid),
       ),
@@ -194,11 +196,11 @@ export function makeFeatureClient(runtime: TuiRuntime): TuiFeatureClient {
         request(WS_METHODS.previewClose, { threadId, tabId: tabId as never }).pipe(Effect.asVoid),
       ),
     refreshVcsStatus: (cwd) =>
-      runtime.runPromise(request(WS_METHODS.vcsRefreshStatus, { cwd: text(cwd) })),
+      runtime.runPromise(request(WS_METHODS.vcsRefreshStatus, { cwd: FolderPath.make(cwd) })),
     createRef: (cwd, refName) =>
       runtime.runPromise(
         request(WS_METHODS.vcsCreateRef, {
-          cwd: text(cwd),
+          cwd: FolderPath.make(cwd),
           refName: text(refName),
           switchRef: true,
         }).pipe(Effect.map((result) => result.refName as string)),
@@ -206,7 +208,7 @@ export function makeFeatureClient(runtime: TuiRuntime): TuiFeatureClient {
     createWorktree: (cwd, baseRef, newRef) =>
       runtime.runPromise(
         request(WS_METHODS.vcsCreateWorktree, {
-          cwd: text(cwd),
+          cwd: FolderPath.make(cwd),
           refName: text(baseRef),
           newRefName: text(newRef),
           path: null,
@@ -214,23 +216,26 @@ export function makeFeatureClient(runtime: TuiRuntime): TuiFeatureClient {
       ),
     removeWorktree: (cwd, path) =>
       runtime.runPromise(
-        request(WS_METHODS.vcsRemoveWorktree, { cwd: text(cwd), path: text(path) }).pipe(
-          Effect.asVoid,
-        ),
+        request(WS_METHODS.vcsRemoveWorktree, {
+          cwd: FolderPath.make(cwd),
+          path: FolderPath.make(path),
+        }).pipe(Effect.asVoid),
       ),
     initRepository: (cwd) =>
-      runtime.runPromise(request(WS_METHODS.vcsInit, { cwd: text(cwd) }).pipe(Effect.asVoid)),
+      runtime.runPromise(
+        request(WS_METHODS.vcsInit, { cwd: FolderPath.make(cwd) }).pipe(Effect.asVoid),
+      ),
     resolvePullRequest: (cwd, reference) =>
       runtime.runPromise(
         request(WS_METHODS.gitResolvePullRequest, {
-          cwd: text(cwd),
+          cwd: FolderPath.make(cwd),
           reference: text(reference),
         }).pipe(Effect.map((result) => result.pullRequest)),
       ),
     preparePullRequest: (input) =>
       runtime.runPromise(
         request(WS_METHODS.gitPreparePullRequestThread, {
-          cwd: text(input.cwd),
+          cwd: FolderPath.make(input.cwd),
           reference: text(input.reference),
           mode: input.mode,
           ...(input.threadId ? { threadId: input.threadId } : {}),
@@ -264,7 +269,7 @@ export function makeFeatureClient(runtime: TuiRuntime): TuiFeatureClient {
     reviewDiff: (cwd, baseRef, ignoreWhitespace) =>
       runtime.runPromise(
         request(WS_METHODS.reviewGetDiffPreview, {
-          cwd: text(cwd),
+          cwd: FolderPath.make(cwd),
           ...(baseRef === null ? {} : { baseRef: text(baseRef) }),
           ignoreWhitespace,
         }).pipe(Effect.map(({ sources }) => reviewSourceDiff(sources, baseRef))),

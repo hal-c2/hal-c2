@@ -13,14 +13,57 @@ defmodule HalC2.AgentSandbox.Paths do
                  .npm-global .nvm .volta .local/share/pnpm .local/share/fnm go .deno .pyenv
                  .rbenv .asdf .local/share/uv .local/lib)
 
-  # Holds the user's `[env]`, tokens included. A review starts no shim that would read it
-  # (`HalC2.AgentSandbox.Shim`).
-  @mise_config ".config/mise"
-
-  # User git settings: exposed in project sandboxes (so commits carry the user's author
-  # identity), omitted in untrusted code-review sandboxes (which may point to credential
-  # helpers or host git hooks).
+  # User git settings, so a project's agent commits as the user.
   @git_config ~w(.gitconfig .config/git)
+
+  # The parts of those toolchains a review sees: the ones that hold programs. The folders
+  # around them hold sign-ins (`.cargo/credentials.toml`, `.local/share/uv/credentials`)
+  # and downloaded packages, private ones included. A part ending in `*` stands for every
+  # name that starts so.
+  @review_toolchains ~w(
+    .local/share/mise/installs .local/share/mise/shims
+    .local/share/rtx/installs .local/share/rtx/shims
+    .cargo/bin .rustup/toolchains .rustup/settings.toml
+    .bun/bin .bun/install/global
+    .npm-global/bin .npm-global/lib
+    .nvm/versions .nvm/alias
+    .volta/bin .volta/tools
+    .local/share/pnpm/bin .local/share/pnpm/global .local/share/pnpm/.tools
+    .local/share/pnpm/nodejs .local/share/pnpm/store/*/links
+    .local/share/fnm/node-versions .local/share/fnm/aliases
+    go/bin go/pkg/mod/golang.org/toolchain@*
+    .deno/bin
+    .pyenv/bin .pyenv/libexec .pyenv/shims .pyenv/versions .pyenv/version
+    .rbenv/bin .rbenv/libexec .rbenv/shims .rbenv/versions .rbenv/version
+    .asdf/bin .asdf/lib .asdf/installs .asdf/plugins .asdf/shims .asdf/asdf.sh
+    .local/share/uv/python .local/share/uv/tools
+    .local/lib/node_modules .local/lib/python*
+  )
+
+  # Where `npm config set --global` writes a registry's token: beside the programs of the
+  # Node it belongs to.
+  @review_npmrc ~w(
+    .local/share/mise/installs/node/*/etc/npmrc
+    .local/share/rtx/installs/node/*/etc/npmrc
+    .nvm/versions/node/*/etc/npmrc
+    .volta/tools/image/node/*/etc/npmrc
+    .local/share/pnpm/nodejs/*/etc/npmrc
+    .local/share/fnm/node-versions/*/installation/etc/npmrc
+    .local/share/fnm/aliases/*/etc/npmrc
+    .asdf/installs/nodejs/*/etc/npmrc .asdf/installs/nodejs/*/.npm/etc/npmrc
+  )
+
+  # The same file of a Node the system has.
+  @system_npmrc ~w(/etc/npmrc /usr/etc/npmrc /usr/local/etc/npmrc
+                   /home/linuxbrew/.linuxbrew/etc/npmrc)
+
+  # The system a review sees, where a project's agent sees all of `/`: programs, their
+  # libraries and settings. Not other users' homes, mounted drives, `/var` or `/srv`.
+  @review_system ~w(/usr /bin /sbin /lib /lib32 /lib64 /libx32 /etc /opt /nix /gnu /var/guix
+                    /var/lib/ca-certificates /home/linuxbrew/.linuxbrew)
+
+  # Names of folders that hold programs and nothing else.
+  @program_dirs ~w(bin sbin .bin shims)
 
   @doc """
   The folders every sandboxed agent may read under the hidden home folder: toolchains,
@@ -47,27 +90,68 @@ defmodule HalC2.AgentSandbox.Paths do
   end
 
   @doc """
-  The read-only folders a code-review sandbox shows under the hidden home folder:
-  toolchains and the MC's own code/sidecars, without the user's mise config (its
-  `[env]`), git config (credential helpers), other threads' attachments, or other
-  providers' managed folders (the reviewing agent's own provider folders are mounted
-  explicitly).
+  What a code-review sandbox shows read-only under the hidden home folder: the parts of
+  the toolchains that hold programs. Not their sign-ins and downloaded packages, the
+  user's mise and git settings, nor anything of the MC's: its code (a checkout's `.env`
+  and scratch homes, a release's cluster cookie), attachments or providers' folders. What
+  the review starts is shown by `for_launch/3`.
   """
   @spec readable_for_review() :: [String.t()]
   def readable_for_review do
     home = HalC2.Paths.user_home()
+    npmrc = Enum.flat_map(@review_npmrc, &named(home, Path.split(&1)))
 
-    mc =
-      [
-        :code.root_dir() |> to_string(),
-        checkout_root()
-      ]
-
-    (Enum.map(@toolchains -- [@mise_config], &Path.join(home, &1)) ++ mc)
-    |> Enum.reject(&is_nil/1)
-    |> Enum.map(&Path.expand/1)
-    |> Enum.filter(&File.exists?/1)
+    @review_toolchains
+    |> Enum.flat_map(&named(home, Path.split(&1)))
+    |> Enum.flat_map(&without(&1, npmrc))
     |> Enum.uniq()
+  end
+
+  @doc "The system folders a code-review sandbox shows read-only, those that exist."
+  @spec system_for_review() :: [String.t()]
+  def system_for_review, do: Enum.filter(@review_system, &File.exists?/1)
+
+  @doc "The files among those that may hold a registry's token, which a review must not read."
+  @spec hidden_system_for_review() :: [String.t()]
+  def hidden_system_for_review, do: Enum.filter(@system_npmrc, &File.exists?/1)
+
+  @doc """
+  What a review sees of the tool installed in `dir`: the folder, or what is in it but for
+  a registry's token (`etc/npmrc`).
+  """
+  @spec install_for_review(String.t()) :: [String.t()]
+  def install_for_review(dir), do: without(dir, named(dir, ["etc", "npmrc"]))
+
+  # The paths under `dir` that `parts` names, those that exist.
+  defp named(dir, []), do: if(File.exists?(dir), do: [dir], else: [])
+
+  defp named(dir, [part | rest]) do
+    if String.ends_with?(part, "*") do
+      start = String.trim_trailing(part, "*")
+      for name <- ls(dir), String.starts_with?(name, start), do: Path.join(dir, name)
+    else
+      [Path.join(dir, part)]
+    end
+    |> Enum.flat_map(&named(&1, rest))
+  end
+
+  # `path` without the files `hidden` inside it: the path itself when there are none, else
+  # what is beside them.
+  defp without(path, hidden) do
+    case Enum.filter(hidden, &AgentSandbox.within?(&1, path)) do
+      [] -> [path]
+      inside -> if path in inside, do: [], else: children(path, inside)
+    end
+  end
+
+  defp children(dir, hidden),
+    do: dir |> ls() |> Enum.flat_map(&without(Path.join(dir, &1), hidden))
+
+  defp ls(dir) do
+    case File.ls(dir) do
+      {:ok, names} -> Enum.sort(names)
+      {:error, _} -> []
+    end
   end
 
   @doc """
@@ -110,9 +194,41 @@ defmodule HalC2.AgentSandbox.Paths do
   The read-only folders a launch adds for `argv` and its `PATH`: the PATH entries under
   the home folder, and where the program and the absolute paths in its arguments
   resolve to.
+
+  For a review (`review?`) only what it runs: of the PATH the folders named for programs
+  (`bin`), the program's own folder, a path in the arguments alone, and for a script of an
+  npm package the packages it loads. Never a folder that holds the user's other files.
   """
-  @spec for_launch([String.t()], (String.t() -> String.t() | nil)) :: [String.t()]
-  def for_launch([program | args], lookup) do
+  @spec for_launch([String.t()], (String.t() -> String.t() | nil), boolean) :: [String.t()]
+  def for_launch(argv, lookup, review? \\ false)
+
+  def for_launch(argv, lookup, true) do
+    home = HalC2.Paths.user_home()
+    {program, args} = command(argv)
+
+    path =
+      for dir <- String.split(lookup.("PATH") || "", ":", trim: true), program_dir?(dir), do: dir
+
+    programs =
+      for found <- List.wrap(program && find(program, lookup)),
+          file <- [found, resolve(found)],
+          shown <- beside(file, home),
+          do: shown
+
+    named =
+      for "/" <> _ = arg <- args, path <- [arg, resolve(arg)], do: packages(path) || path
+
+    (programs ++ path ++ named)
+    |> Enum.map(&Path.expand/1)
+    # Never the home folder, nor one it is in.
+    |> Enum.reject(
+      &(AgentSandbox.within?(home, &1) or AgentSandbox.within?(real(home), real(&1)))
+    )
+    |> Enum.filter(&File.exists?/1)
+    |> Enum.uniq()
+  end
+
+  def for_launch([program | args], lookup, false) do
     home = HalC2.Paths.user_home()
 
     path_dirs =
@@ -141,7 +257,65 @@ defmodule HalC2.AgentSandbox.Paths do
     |> Enum.uniq()
   end
 
-  def for_launch([], _lookup), do: []
+  def for_launch([], _lookup, false), do: []
+
+  # The program of `argv` and its arguments, past an `env` that only changes variables.
+  # A microVM's launch names the guest's own `env` by its path.
+  defp command([env | rest]) when env in ["env", "/usr/bin/env"], do: command_in_env(rest)
+  defp command([program | args]), do: {program, args}
+  defp command([]), do: {nil, []}
+
+  defp command_in_env(["-u", _name | rest]), do: command_in_env(rest)
+
+  defp command_in_env([word | rest] = argv),
+    do: if(word =~ ~r/\A\w+=/, do: command_in_env(rest), else: command(argv))
+
+  defp command_in_env([]), do: {nil, []}
+
+  # A program with what it loads and starts from beside it: its folder. Of one that holds
+  # more than the program (`shared?/2`), only the programs.
+  defp beside(file, home) do
+    dir = Path.dirname(file)
+
+    cond do
+      packages = packages(file) -> [packages]
+      program_dir?(dir) or not shared?(dir, home) -> [dir]
+      true -> [file | for(name <- ls(dir), path = Path.join(dir, name), program?(path), do: path)]
+    end
+  end
+
+  # The home folder or one above it, a folder right inside it (a project, or a program's
+  # settings and sign-in), or the top of a drive.
+  defp shared?(dir, home) do
+    real = real(dir)
+
+    AgentSandbox.within?(home, dir) or AgentSandbox.within?(real(home), real) or
+      Path.dirname(dir) == home or Path.dirname(real) == real(home) or
+      device(real) != device(Path.dirname(real))
+  end
+
+  defp device(dir) do
+    case File.stat(dir) do
+      {:ok, stat} -> stat.major_device
+      {:error, _} -> nil
+    end
+  end
+
+  # The outermost `node_modules` that `path` is in, or nil.
+  defp packages(path) do
+    case path |> Path.split() |> Enum.split_while(&(&1 != "node_modules")) do
+      {_, []} -> nil
+      {above, _} -> Path.join(above ++ ["node_modules"])
+    end
+  end
+
+  defp program_dir?(dir),
+    do: Path.type(dir) == :absolute and Path.basename(dir) in @program_dirs
+
+  defp program?(path),
+    do:
+      match?({:ok, %{type: :regular}}, File.stat(path)) and
+        HalC2.ProviderInstall.executable?(path)
 
   # A file's folder, unless that is the home folder or above it: then the file alone.
   defp shown(path, home) do

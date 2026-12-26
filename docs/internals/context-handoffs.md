@@ -30,6 +30,11 @@ took part. Fork merge-back handoffs carry the child's eligible work, prepared wh
 Neither path reconstructs provider-native session state, tool state, approvals, or text a condensed
 transcript left out.
 
+A run that started a fresh session (`freshSession` on the run) bounds all of it: for every later
+run, "the whole thread" begins there, and a conversation from before it is not gone back to, on
+any provider. The rewind of that run is the one way back, so a new path that hands history over
+or resumes a conversation has to ask `Handoff.plan/6`, not the provider thread.
+
 "Took part" means the provider was seen to take the prompt, not that a prompt was sent. A run
 that hands history over marks its provider thread until the provider confirms that same run:
 it says it started the turn (Codex answering `turn/start`, Claude starting the prompt's

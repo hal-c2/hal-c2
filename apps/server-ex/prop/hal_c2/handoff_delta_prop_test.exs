@@ -15,6 +15,11 @@ defmodule HalC2.HandoffDeltaPropTest do
   left for a new one, which gets the whole thread. A message taken out of the queue is
   handed to nobody.
 
+  A run may be sent as a fresh session (`Handoff.fresh_session/6`), which is handed nothing
+  and starts a new conversation. No run after it is handed anything from before it, and a
+  provider thread whose conversation began before it starts a new one, which is handed all
+  since. One taken out of the queue started none.
+
   What each conversation holds is kept beside the stream, from what each run was handed.
   The stream is kept in memory (`HalC2.StreamState`); the plan is a pure read of it.
   """
@@ -27,10 +32,9 @@ defmodule HalC2.HandoffDeltaPropTest do
   alias HalC2.StreamState
 
   @outcomes [:completed, :failed, :cancelled, :unsure, :refused, :unqueued]
-  # A conversation: the runs it surely holds, whether what it was last handed may not have
-  # arrived, and whether an account left it for a new one.
-  @empty %{runs: [], unsure?: false, left?: false}
-  @unread [:refused, :unqueued]
+  # A conversation: the run it began with, the runs it surely holds, whether what it was
+  # last handed may not have arrived, and whether an account left it for a new one.
+  @empty %{since: 0, runs: [], unsure?: false, left?: false}
   @providers %{
     claude: {"claudeAgent", "provider-thread:claudeAgent:t"},
     work: {"claudeAgent", "provider-thread:claude-work:t"},
@@ -53,41 +57,56 @@ defmodule HalC2.HandoffDeltaPropTest do
 
   # --- model ----------------------------------------------------------------------
 
-  # runs: `{ordinal, outcome}` newest first.
-  def initial_state, do: %{runs: []}
+  # runs: `{ordinal, outcome}` newest first; fresh: the latest run that started a fresh
+  # session, 0 for none.
+  def initial_state, do: %{runs: [], fresh: 0}
 
   def command(state) do
     {:call, __MODULE__, :run,
-     [length(state.runs) + 1, oneof(Map.keys(@providers)), oneof(@outcomes)]}
+     [
+       length(state.runs) + 1,
+       oneof(Map.keys(@providers)),
+       oneof(@outcomes),
+       frequency([{4, false}, {1, true}])
+     ]}
   end
 
-  def precondition(state, {:call, _, :run, [n, _, _]}), do: n == length(state.runs) + 1
+  def precondition(state, {:call, _, :run, [n, _, _, _]}), do: n == length(state.runs) + 1
 
-  def next_state(state, _result, {:call, _, :run, [n, _provider, outcome]}),
-    do: %{state | runs: [{n, outcome} | state.runs]}
+  def next_state(state, _result, {:call, _, :run, [n, _provider, outcome, fresh?]}) do
+    fresh = if fresh? and outcome != :unqueued, do: n, else: state.fresh
+    %{state | runs: [{n, outcome} | state.runs], fresh: fresh}
+  end
 
-  def postcondition(state, {:call, _, :run, _}, {context, new?, held}) do
-    told = for {m, outcome} <- state.runs, outcome != :unqueued, do: m
-    handed = for {m, _} <- state.runs, String.contains?(context || "", text(m)), do: m
+  # A provider thread without a conversation starts one without having to leave any.
+  def postcondition(_state, {:call, _, :run, [_n, _, _, true]}, {plan, found}),
+    do: plan.context == nil and plan.refusal == nil and (plan.new_conversation or found == nil)
+
+  def postcondition(state, {:call, _, :run, [_n, _, _, false]}, {plan, found}) do
+    told = for {m, outcome} <- state.runs, m >= state.fresh, outcome != :unqueued, do: m
+    handed = for {m, _} <- state.runs, String.contains?(plan.context || "", text(m)), do: m
+    whole? = Enum.sort(handed) == Enum.sort(told)
 
     cond do
-      new? -> held.unsure? and Enum.sort(handed) == Enum.sort(told)
-      held.left? -> (told -- held.runs) -- handed == []
-      true -> Enum.sort(handed) == Enum.sort(told -- held.runs)
+      found == nil -> whole?
+      found.since < state.fresh -> plan.new_conversation and whole?
+      plan.new_conversation -> found.unsure? and whole?
+      found.left? -> (told -- found.runs) -- handed == []
+      true -> Enum.sort(handed) == Enum.sort(told -- found.runs)
     end
   end
 
   # --- commands -------------------------------------------------------------------
 
-  # Run `n` starts on `provider`: its plan is read, then the run finishes as `outcome`.
-  # Returns the context it was handed, whether in a new conversation, and what the one it
-  # found surely held.
-  def run(n, provider, outcome) do
+  # Run `n` starts on `provider`, sent as a fresh session when `fresh?`: its plan is read,
+  # then the run finishes as `outcome`. Returns the plan, and what the conversation it found
+  # surely held, nil when it found none.
+  def run(n, provider, outcome, fresh?) do
     stream = Process.get(:stream)
     {driver, thread} = @providers[provider]
     record = StreamState.get(stream, "provider-thread")[thread]
     native = record["nativeThreadRef"]["nativeId"]
-    found = Map.get(Process.get(:held), native, @empty)
+    found = if native, do: Map.get(Process.get(:held), native, @empty)
 
     ids = %{
       driver: driver,
@@ -97,7 +116,12 @@ defmodule HalC2.HandoffDeltaPropTest do
       provider_thread: thread
     }
 
-    plan = Handoff.plan(stream, record, ids, n, at(n), %{text: text(n), attachments: []})
+    message = %{text: text(n), attachments: []}
+
+    plan =
+      if fresh?,
+        do: Handoff.fresh_session(stream, record, ids, n, at(n), message),
+        else: Handoff.plan(stream, record, ids, n, at(n), message)
 
     run = %{
       "id" => "run-#{n}",
@@ -106,7 +130,8 @@ defmodule HalC2.HandoffDeltaPropTest do
       "providerThreadId" => thread,
       "userMessageId" => "message:user-#{n}",
       "startedAt" => if(outcome != :unqueued, do: at(n)),
-      "completedAt" => at(n)
+      "completedAt" => at(n),
+      "freshSession" => fresh? and outcome != :unqueued
     }
 
     message = %{
@@ -122,35 +147,57 @@ defmodule HalC2.HandoffDeltaPropTest do
     # confirmed, as `HalC2.Orchestration` does.
     unsure? = outcome == :unsure and plan.context != nil
 
+    new? = plan.new_conversation or found == nil
+
     seen =
-      if outcome in @unread do
-        []
-      else
-        if plan.new_conversation, do: hold(native, %{found | left?: true})
+      cond do
+        outcome == :unqueued ->
+          []
 
-        {native, before} =
-          if plan.new_conversation, do: {"native-#{n}", @empty}, else: {native, found}
+        # The run had left its conversation before the provider refused it: the next one
+        # finds none, with nothing sent there.
+        outcome == :refused and new? ->
+          [
+            {"provider-thread",
+             %{
+               "id" => thread,
+               "nativeThreadRef" => nil,
+               "nativeSinceRunOrdinal" => n,
+               "lastRunOrdinal" => 0
+             }}
+          ]
 
-        # A conversation holds what each run was handed once the provider answered it.
-        hold(
-          native,
-          if(unsure?, do: %{before | unsure?: true}, else: %{before | runs: Enum.to_list(1..n)})
-        )
+        outcome == :refused ->
+          []
 
-        moved = %{
-          "lastRunOrdinal" => n,
-          "nativeThreadRef" => %{"driver" => driver, "nativeId" => native},
-          "nativeSinceRunOrdinal" =>
-            if(plan.new_conversation, do: n, else: record["nativeSinceRunOrdinal"]),
-          "unconfirmedRunId" => if(unsure?, do: "run-#{n}"),
-          "unconfirmedSince" => if(unsure?, do: plan.unconfirmed_since)
-        }
+        true ->
+          {native, before} =
+            if new?, do: {"native-#{n}", %{@empty | since: n}}, else: {native, found}
 
-        [{"provider-thread", Map.put(moved, "id", thread)}]
+          # A conversation holds what each run was handed once the provider answered it.
+          hold(
+            native,
+            if(unsure?, do: %{before | unsure?: true}, else: %{before | runs: Enum.to_list(1..n)})
+          )
+
+          [
+            {"provider-thread",
+             %{
+               "id" => thread,
+               "lastRunOrdinal" => n,
+               "nativeThreadRef" => %{"driver" => driver, "nativeId" => native},
+               "nativeSinceRunOrdinal" => if(new?, do: n, else: record["nativeSinceRunOrdinal"]),
+               "unconfirmedRunId" => if(unsure?, do: "run-#{n}"),
+               "unconfirmedSince" => if(unsure?, do: plan.unconfirmed_since)
+             }}
+          ]
       end
 
+    if new? and found != nil and outcome != :unqueued,
+      do: hold(native, %{found | left?: true})
+
     Process.put(:stream, put(stream, [{"run", run}, {"message", message}] ++ seen))
-    {plan.context, plan.new_conversation, found}
+    {plan, found}
   end
 
   defp hold(native, held), do: Process.put(:held, Map.put(Process.get(:held), native, held))
