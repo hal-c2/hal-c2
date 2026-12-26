@@ -60,6 +60,12 @@ Feature: Agent code review on Forgejo
     When the user asks for a review of Forgejo pull request #7
     Then the user is told to approve Forgejo pull request #7 on the Reviews page first
 
+  @mc
+  Scenario: A Forgejo pull request from a collaborator who can only read is reviewed only in a sandbox
+    Given Forgejo pull request #7 is opened by a collaborator who can only "read" "acme/shop"
+    When the user asks for a review of Forgejo pull request #7
+    Then the review of Forgejo pull request #7 fails, saying "Review sandboxes are not running on this MC."
+
   # A commit's email names no one. A commit Forgejo verified the signature of is its
   # signer's; any other is supplied by whoever can push to the head repository.
   @mc

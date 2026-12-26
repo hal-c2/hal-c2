@@ -370,6 +370,7 @@ static COMMANDS: LazyLock<Vec<String>> = LazyLock::new(|| {
             "thread.previous",
             "thread.next",
             "thread.copyReference",
+            "thread.find",
             "thread.settle",
             "thread.pin",
             "thread.undo",
@@ -501,6 +502,11 @@ static DEFAULTS: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ("mod+shift+[", "thread.previous", ""),
         ("mod+shift+]", "thread.next", ""),
         ("mod+shift+c", "thread.copyReference", not_terminal),
+        (
+            "mod+f",
+            "thread.find",
+            "!terminalFocus && !previewFocus && !filesFocus && (composerFocus || !editableFocus)",
+        ),
         ("mod+shift+s", "thread.settle", not_terminal),
         ("mod+shift+p", "thread.pin", not_terminal),
         ("mod+alt+p", "space.open", not_terminal),
@@ -810,14 +816,27 @@ fn wrapped(when: &When) -> String {
     }
 }
 
-/// The condition as keybindings.json spells it; empty for none.
+/// The condition as keybindings.json spells it; empty for none. A chain of one
+/// operator needs no brackets: it is read from the left.
 pub fn when_text(when: Option<&When>) -> String {
     match when {
         None => String::new(),
         Some(When::Identifier(name)) => name.clone(),
         Some(When::Not(inner)) => format!("!{}", wrapped(inner)),
-        Some(When::And(l, r)) => format!("{} && {}", wrapped(l), wrapped(r)),
-        Some(When::Or(l, r)) => format!("{} || {}", wrapped(l), wrapped(r)),
+        Some(When::And(l, r)) => {
+            let left = match **l {
+                When::And(..) => when_text(Some(l)),
+                _ => wrapped(l),
+            };
+            format!("{left} && {}", wrapped(r))
+        }
+        Some(When::Or(l, r)) => {
+            let left = match **l {
+                When::Or(..) => when_text(Some(l)),
+                _ => wrapped(l),
+            };
+            format!("{left} || {}", wrapped(r))
+        }
     }
 }
 
@@ -829,6 +848,7 @@ fn when_phrase(name: &str) -> Option<(&'static str, &'static str)> {
         "editableFocus" => ("in a text field", "outside text fields"),
         "composerFocus" => ("in the composer", "outside the composer"),
         "previewFocus" => ("in a preview", "outside previews"),
+        "filesFocus" => ("in the diff or files", "outside the diff and files"),
         "terminalOpen" => ("terminal open", "terminal closed"),
         "previewOpen" => ("preview open", "no preview open"),
         "modelPickerOpen" => ("model picker open", "model picker closed"),
@@ -928,6 +948,7 @@ pub fn command_label(command: &str) -> String {
         "thread.steerQueuedMessage" => "Queue: Send First Queued Message as Steer",
         "thread.editQueuedMessage" => "Queue: Edit Last Queued Message",
         "thread.copyReference" => "Pull Request: Copy Link or Thread ID",
+        "thread.find" => "Thread: Find in Thread",
         "space.open" => "Space: Open",
         "space.agent.focus" => "Space: Ask an Agent About the Page",
         "space.search.focus" => "Space: Search",
@@ -1115,6 +1136,15 @@ mod tests {
         assert_eq!(when_text(Some(&when)), "a && !(b || c)");
         let context: Context = [("a".to_owned(), true)].into();
         assert!(evaluate(Some(&when), &context));
+        // Brackets stand only where the condition would read otherwise.
+        for (typed, printed) in [
+            ("(a && !b) && c && (d || !e)", "a && !b && c && (d || !e)"),
+            ("((a || b) || c) && d", "(a || b || c) && d"),
+            ("a && (b && c)", "a && (b && c)"),
+            ("a && b || c", "(a && b) || c"),
+        ] {
+            assert_eq!(when_text(parse_when(typed).as_ref()), printed);
+        }
         assert!(parse_when("a &&").is_none());
         assert!(parse_when("").is_none());
         assert!(parse_when("a & b").is_none());
@@ -1250,7 +1280,8 @@ mod tests {
         for binding in bindings {
             let key = key_text(&binding.shortcut);
             assert!(
-                !reserved.contains(&key.as_str()),
+                // ⌘F is reserved for finding, which this is.
+                !reserved.contains(&key.as_str()) || binding.command == "thread.find",
                 "macOS default `{}` on `{key}` collides with HIG reserved shortcut",
                 binding.command
             );

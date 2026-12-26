@@ -552,9 +552,7 @@ defmodule HalC2.Steps.Orchestration.Migration do
     {{:ok, _}, context} = World.send_message(context, "Legacy work", "repeat all done")
     World.await_runs(context, "Legacy work", ["completed", "completed", "completed"])
 
-    assert [_, %{"input" => [%{"text" => prompt} | _]}] =
-             World.codex_requests(context, "turn/start")
-
+    assert [_, prompt] = World.provider_prompts(context, "codex")
     assert prompt =~ "User: repeat rounding is done"
     refute prompt =~ "rounding is next"
     refute prompt =~ "Fix the cart"
@@ -985,7 +983,7 @@ defmodule HalC2.Steps.Orchestration.Migration do
 
   # The imported history ahead of the message the provider got.
   defp imported_history(context) do
-    [%{"input" => [%{"text" => prompt} | _]}] = World.codex_requests(context, "turn/start")
+    [prompt] = World.provider_prompts(context, "codex")
 
     assert [_, summary] =
              Regex.run(
@@ -1011,7 +1009,7 @@ defmodule HalC2.Steps.Orchestration.Migration do
   # The imported history each turn the provider was asked to start carried, oldest
   # first: nil for one that carried none.
   defp imported_histories(context) do
-    for %{"input" => [%{"text" => prompt} | _]} <- World.codex_requests(context, "turn/start") do
+    for prompt <- World.provider_prompts(context, "codex") do
       case Regex.run(~r/\A<imported_history>\n(.*?)\n<\/imported_history>\n\n/s, prompt) do
         [_, summary] -> summary
         nil -> nil

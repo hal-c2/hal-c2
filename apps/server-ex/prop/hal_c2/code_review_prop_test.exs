@@ -91,6 +91,11 @@ defmodule HalC2.CodeReviewPropTest do
     user as a draft does; a pull ref that
     lags is no push, and its run is checked out at the head GitHub lists under the same
     rule (#3714);
+  - a review runs outside a sandbox only while everyone behind its commit can write to
+    the repository, as last read (`grant/2` changes what the author can do there): a
+    member who cannot, or whose role GitHub will not tell, is reviewed as before, in a
+    sandbox. Over every shape of who stands behind it, `sandboxed?/2` has a property of
+    its own;
   - a new push that only rebased the change a review published or kept, under settings
     that review new pushes but not rebases, carries that review to the new head: no
     thread, no post, and no start the review limits count; a push that changes it is
@@ -245,6 +250,91 @@ defmodule HalC2.CodeReviewPropTest do
           fn -> %{cmds: cmds} end
         )
       end
+    end
+  end
+
+  @writes ~w(write maintain admin)
+  @roles @writes ++ ~w(triage read none unreadable)
+
+  # With reviews of trusted pull requests on this machine, one runs outside a sandbox
+  # exactly when everyone who stands behind its commit can write to the repository.
+  property "a review runs outside a sandbox only when everyone behind its commit can write" do
+    # The plugin's module is there once a case has enabled it.
+    begin_case()
+    end_case()
+
+    forall trust <- behind() do
+      settings = %{
+        "reviewTrustedOnThisMachine" => true,
+        "trustedLogins" => ["named"],
+        "trustedBindings" => %{"github.com" => %{"named" => %{"id" => "id-named"}}}
+      }
+
+      fork =
+        if trust["isCrossRepository"] and trust["headOwner"] != trust["author"]["login"] do
+          Enum.find(trust["committers"], &(&1["id"] == trust["headOwnerId"])) ||
+            %{"id" => trust["headOwnerId"]}
+        end
+
+      pushers = if p = trust["pusher"], do: [p | p["tied"]], else: []
+
+      write? =
+        [trust["author"] | trust["committers"]]
+        |> Enum.concat(pushers)
+        |> Enum.concat(List.wrap(fork))
+        |> Enum.all?(
+          &(&1["id"] in ["id-me", "id-named"] or &1["association"] == "OWNER" or
+              &1["role"] in @writes)
+        )
+
+      known? = trust["committersComplete"] and not trust["committersInferred"]
+      here? = not apply(@server, :sandboxed?, [settings, %{"trust" => trust}])
+
+      (here? == (write? and known?))
+      |> when_fail(IO.inspect(trust, label: "here? #{here?}"))
+      |> aggregate([if(here?, do: :here, else: :sandboxed)])
+    end
+  end
+
+  # Who stands behind a pull request, mostly people who can write, so that both answers
+  # come up.
+  defp behind do
+    let {author, committers, pusher, tied, fork, complete, inferred} <-
+          {person(), resize(3, list(person())), oneof([nil, person()]), resize(2, list(person())),
+           oneof([nil, person()]), often(true), often(false)} do
+      %{
+        "host" => "github.com",
+        "viewer" => "me",
+        "viewerId" => "id-me",
+        "author" => author,
+        "isCrossRepository" => fork != nil,
+        "headOwner" => (fork || %{"login" => "acme"})["login"],
+        "headOwnerId" => (fork || %{"id" => "id-acme"})["id"],
+        "headOwnerType" => "User",
+        "committers" => committers,
+        "committersComplete" => complete,
+        "committersInferred" => inferred,
+        "pusher" => pusher && Map.put(pusher, "tied", tied)
+      }
+    end
+  end
+
+  defp often(value), do: frequency([{9, value}, {1, not value}])
+
+  defp person do
+    let {login, association, role} <-
+          {oneof(~w(ann bob cid me named)),
+           oneof([nil, "OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR", "NONE"]),
+           frequency([{8, oneof(@writes)}, {1, oneof([nil, "triage", "read", "none"])}])} do
+      %{
+        "login" => login,
+        "id" => "id-" <> login,
+        "type" => "User",
+        "isUser" => true,
+        "isBot" => false,
+        "association" => association,
+        "role" => role
+      }
     end
   end
 
@@ -621,6 +711,26 @@ defmodule HalC2.CodeReviewPropTest do
     ])
   end
 
+  # A member counts as trusted whatever they can do: one who can only read is reviewed
+  # without asking, in a sandbox (which fails on this MC, which has none), also when a
+  # look reads so while its run fetches.
+  test "a member who cannot write is never reviewed here" do
+    for role <- ~w(triage read unreadable) do
+      replay([{:grant, ["api", role]}, {:start, ["acme/api#1"]}, {:refresh, []}])
+    end
+
+    replay([
+      {:hold, [true]},
+      {:start, ["acme/api#1"]},
+      {:grant, ["api", "read"]},
+      {:push, ["acme/api#1"]},
+      {:refresh, []},
+      {:hold, [false]},
+      {:grant, ["api", "maintain"]},
+      {:retry, ["acme/api#1"]}
+    ])
+  end
+
   # hal-c2/hal-c2#1855: a run stopped at its fetch fetched on to its deadline.
   test "a run held at its fetch that is stopped ends its fetch" do
     replay([{:hold, [true]}, {:start, ["acme/api#2"]}, {:stop, ["acme/api#2"]}])
@@ -938,6 +1048,8 @@ defmodule HalC2.CodeReviewPropTest do
              edits: 0
            }}
         ),
+      # What octocat, who opens every pull request, can do in each repository.
+      roles: %{"api" => "write", "web" => "write"},
       tick: 0,
       reviews: %{},
       runs: %{},
@@ -1081,6 +1193,7 @@ defmodule HalC2.CodeReviewPropTest do
       {2, {:call, __MODULE__, :rebase, [key]}},
       {2, {:call, __MODULE__, :distrust, [key]}},
       {2, {:call, __MODULE__, :supply, [key]}},
+      {2, {:call, __MODULE__, :grant, [oneof(~w(api web)), oneof(@roles)]}},
       {2, {:call, __MODULE__, :comment, [key]}},
       {1, {:call, __MODULE__, :label, [key]}},
       {2, {:call, __MODULE__, :save, [trust_setting()]}},
@@ -1649,6 +1762,9 @@ defmodule HalC2.CodeReviewPropTest do
   defp step(m, {:call, _, :supply, [key]}),
     do: {update_pr(m, key, &%{&1 | supplied: not &1.supplied, edits: &1.edits + 1}), :ok}
 
+  # GitHub shows no change to a pull request for it, so it counts once read again.
+  defp step(m, {:call, _, :grant, [repo, role]}), do: {put_in(m.roles[repo], role), :ok}
+
   # A sweep takes only what it planted: what the reviews own stays.
   defp step(m, {:call, _, :sweep, []}), do: {m, @swept}
 
@@ -1695,6 +1811,7 @@ defmodule HalC2.CodeReviewPropTest do
       m.reviews[key]
       | trusted: m.prs[key].trusted and m.prs[key].supplied,
         guessed: guessed?(m.prs[key]),
+        writes: writes?(m, key),
         read: m.prs[key].head,
         trust_label: m.settings.label,
         actor: acting(m)
@@ -1837,6 +1954,9 @@ defmodule HalC2.CodeReviewPropTest do
       # `guessed`: whether its commits were put down to its author with no signature.
       trusted: m.prs[key].trusted and m.prs[key].supplied,
       guessed: guessed?(m.prs[key]),
+      # Whether its author, who supplied its commits where it is trusted, can write to
+      # the repository, as read with them.
+      writes: writes?(m, key),
       read: m.prs[key].head,
       approved: nil,
       launched: nil,
@@ -1932,8 +2052,12 @@ defmodule HalC2.CodeReviewPropTest do
   # author's fork: unsigned ones, on some edits (`trust/1`).
   defp guessed?(pr), do: pr.supplied and rem(pr.edits, 6) in [4, 5]
 
+  # Whether the author of `key` can write to its repository.
+  defp writes?(m, key), do: m.roles[elem(@prs[key], 0)] in @writes
+
   # Whether `r` is reviewed on this machine once trusted, as things are now.
-  defp here?(m, r), do: m.settings.here and r[:sandbox] != true and not r.guessed
+  defp here?(m, r),
+    do: m.settings.here and r[:sandbox] != true and not r.guessed and r.writes
 
   # What a look learns of who stands behind `key`, read for the label `read_label` and
   # applied under the settings as they are: whether it read GitHub again and what it
@@ -1945,12 +2069,21 @@ defmodule HalC2.CodeReviewPropTest do
     facts =
       cond do
         read_label != m.settings.label ->
-          %{trusted: false, guessed: false, read: nil, seen_at: nil, trust_label: nil, actor: nil}
+          %{
+            trusted: false,
+            guessed: false,
+            writes: false,
+            read: nil,
+            seen_at: nil,
+            trust_label: nil,
+            actor: nil
+          }
 
         read? ->
           %{
             trusted: pr.trusted and pr.supplied,
             guessed: guessed?(pr),
+            writes: writes?(m, key),
             read: pr.head,
             seen_at: pr.edits,
             trust_label: read_label,
@@ -1958,7 +2091,7 @@ defmodule HalC2.CodeReviewPropTest do
           }
 
         true ->
-          Map.take(known, [:trusted, :guessed, :read, :seen_at, :trust_label, :actor])
+          Map.take(known, [:trusted, :guessed, :writes, :read, :seen_at, :trust_label, :actor])
       end
 
     # hubot's command asks once it is trusted, if it came after the review last started.
@@ -2552,6 +2685,13 @@ defmodule HalC2.CodeReviewPropTest do
   def supply(key) do
     world = Process.get(:cr_world)
     put_world(update_in(world.prs[key], &%{&1 | supplied: not &1.supplied, edits: &1.edits + 1}))
+    observe(:ok)
+  end
+
+  # What octocat, who opens every pull request, can do in `repo` changes.
+  def grant(repo, role) do
+    world = Process.get(:cr_world)
+    put_world(put_in(world.roles[repo], role))
     observe(:ok)
   end
 
@@ -4047,6 +4187,7 @@ defmodule HalC2.CodeReviewPropTest do
              comment: nil
            }}
         ),
+      roles: %{"api" => "write", "web" => "write"},
       refusing: false,
       too_large: false,
       holder: :hubot
@@ -4232,6 +4373,7 @@ defmodule HalC2.CodeReviewPropTest do
         lists ++
         details(world) ++
         trust(world) ++
+        roles(world) ++
         activity ++
         [permissions_rule()] ++
         if(world.too_large, do: [too_large], else: []) ++
@@ -4488,6 +4630,27 @@ defmodule HalC2.CodeReviewPropTest do
           "data" => %{"repository" => %{"viewerPermission" => "WRITE", "pullRequest" => pr}}
         }
       }
+    end
+  end
+
+  # What octocat can do in each repository. GitHub gives a role that only triages as
+  # `read`, and by its name in `role_name`; one it will not tell is refused.
+  defp roles(world) do
+    for {repo, role} <- world.roles do
+      answer =
+        if role == "unreadable" do
+          %{"exit" => 1, "stderr" => "gh: Must have push access (HTTP 403)\n"}
+        else
+          %{
+            "stdout" => %{
+              "permission" => %{"triage" => "read", "maintain" => "write"}[role] || role,
+              "role_name" => role,
+              "user" => user(account("User", "octocat"))
+            }
+          }
+        end
+
+      Map.put(answer, "args", ["repos/acme/#{repo}/collaborators/octocat/permission"])
     end
   end
 

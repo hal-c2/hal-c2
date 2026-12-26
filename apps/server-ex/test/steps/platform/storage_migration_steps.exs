@@ -653,7 +653,9 @@ defmodule HalC2.Steps.Platform.StorageMigration do
     old = Path.join(context.old_home, "elixir")
     refute File.read!(Path.join(Paths.data_dir(), "environment-id")) == env_id(context.old_home)
 
+    # Every MC writes the same marker into its own directories, so the fresh one's is no copy.
     for {rel, {:regular, _, hash}} <- Storage.snapshot(old),
+        rel != HalC2.HomeMarker.name(),
         not String.ends_with?(rel, [".sqlite", "-wal", "-shm"]),
         dir <- [Paths.config_dir(), Paths.data_dir(), Paths.state_dir()],
         copy = Path.join(dir, rel),
