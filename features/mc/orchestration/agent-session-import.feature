@@ -180,7 +180,7 @@ Feature: Importing history from agents already used on this machine
     Then its thread holds the first user prompt followed by the latest messages, 200 in all
 
   # Upstream #27743: long imports dropped their older messages without saying so.
-  @mc @backlog
+  @mc
   Scenario Outline: An imported thread says how many older messages it left out
     Given a session has <count> visible messages
     When it is imported

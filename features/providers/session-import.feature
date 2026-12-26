@@ -69,7 +69,7 @@ Feature: Importing native agent sessions
     And the session from two months ago is not imported
 
   # Upstream #19161: tool and hidden records used up the history budget and skipped the session.
-  @backlog @plugin-claude
+  @plugin-claude
   Scenario: A long Claude session that is mostly tool records is imported
     Given a Claude session of "shop" whose records are mostly tool calls and attachments
     And its visible conversation fits the import's history limit
@@ -151,7 +151,7 @@ Feature: Importing native agent sessions
       | Antigravity |
 
   # Upstream #27515: Pi's terminal sessions could not be imported; the scan only knew Claude Code and Codex.
-  @backlog @plugin-pi
+  @plugin-pi
   Scenario Outline: Pi's sessions are found where that Pi instance keeps them
     Given an enabled Pi instance whose environment sets <setting>
     When the MC scans for agent history
@@ -164,7 +164,7 @@ Feature: Importing native agent sessions
       | neither                                 | "~/.pi/agent/sessions" |
 
   # Upstream #27515: importing a Pi session uses only its active branch (the last entry back to the root) as the thread.
-  @backlog @plugin-pi
+  @plugin-pi
   Scenario: An imported Pi session with branches becomes the thread of its active branch
     Given a Pi session whose history branched after a rewind
     When the user imports it
@@ -179,7 +179,7 @@ Feature: Importing native agent sessions
 
   # Upstream #29183: a long Claude session went past the import's memory budget and was skipped,
   # though only its first and latest messages are shown.
-  @backlog @plugin-claude
+  @plugin-claude
   Scenario: A Claude session too long to hold in memory is still imported
     Given a Claude session of "shop" whose transcript is larger than the import's memory budget
     When the user imports "shop"

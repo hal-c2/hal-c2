@@ -470,6 +470,21 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
     context
   end
 
+  step ~r/^its thread starts with a notice that (?<n>\d+) messages were left out, before the first prompt$/,
+       %{args: [n]} = context do
+    assert [%{"type" => "system_notice", "message" => notice}, first | _] = timeline(context)
+    assert notice =~ "#{n} older messages were left out"
+    assert %{"type" => "user_message", "text" => "message 1"} = first
+    context
+  end
+
+  step "its thread starts with no notice", context do
+    items = timeline(context)
+    assert %{"type" => "user_message", "text" => "message 1"} = hd(items)
+    refute Enum.any?(items, &(&1["type"] == "system_notice"))
+    context
+  end
+
   step ~r/^a session (?<source>has (?:a title|no title).*)$/, %{args: [source]} = context do
     long = String.duplicate("word ", 30)
 
@@ -2480,6 +2495,15 @@ defmodule HalC2.Steps.Orchestration.AgentSessionImport do
     HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
     |> HalC2.StreamState.list("message")
     |> Enum.sort_by(& &1["id"])
+  end
+
+  # The one imported thread's timeline items, as a client orders them.
+  defp timeline(context) do
+    [{id, _}] = imported(context, "demo")
+
+    HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
+    |> HalC2.StreamState.list("turn-item")
+    |> Enum.sort_by(&{&1["ordinal"], &1["id"]})
   end
 
   defp epoch_s(iso) do

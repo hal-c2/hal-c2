@@ -10,9 +10,11 @@ defmodule HalC2.AgentSessionsImportPropTest do
   older rollouts outside the import's window: whole (`:chain`), with the rollout it
   names missing (`:missing`), looping back on itself (`:cycle`), holding more
   history than the budget leaves (`:over`), or naming a rollout that ran in another
-  folder (`:foreign`) or is of another session (`:stranger`). The commands write a
+  folder (`:foreign`) or is of another session (`:stranger`). Others are Pi's, of the
+  same kinds, an `:ok` one with a branch the user left (`:branch`). The commands write a
   transcript; continue one in the
-  agent's own CLI (a new prompt); drop the record that certifies an import thread
+  agent's own CLI (a new prompt); compress a Codex one, as Codex does to an old one,
+  which continuing unpacks beside it; drop the record that certifies an import thread
   (an import cut short, or one from before the record); import the project; import
   it while one transcript changes as it is read; import it while one transcript's
   header read crashes or hangs; run two imports at once, as two clients would; and
@@ -22,13 +24,16 @@ defmodule HalC2.AgentSessionsImportPropTest do
   - every `:ok` transcript not changed during this read is imported, never as a
     second thread; a whole rewind chain's thread holds the history the newest rollout
     builds on ahead of its own, and a broken one (missing, looping, past the history
-    budget, or another folder's or session's) holds the newest rollout's alone; each import its thread is certified after counts it imported, and
-    the import that made the thread counts it created too, never again;
+    budget, or another folder's or session's) holds the newest rollout's alone, as a
+    branched one's holds the branch its last entry is on; each import its thread is
+    certified after counts it imported, and the import that made the thread counts it
+    created too, never again;
   - an `:empty` transcript is no thread and counts neither way, and takes no slot;
   - an import thread is certified for its transcript as it is on disk only while it
     holds every message the transcript has, each once: one continued since it was
     imported counts as skipped and is left as it is, and one whose record went
-    missing is certified again by the next import that reads it unchanged;
+    missing, or that was compressed, is certified again by the next import that reads
+    the same messages;
   - every transcript past a budget, and the one that changed, counts as skipped and
     is no thread;
   - a transcript whose header read crashed or hung is dropped from that import,
@@ -73,6 +78,8 @@ defmodule HalC2.AgentSessionsImportPropTest do
             File.mkdir_p!(Path.join(agents, ".codex/sessions"))
             HalC2.Prop.put_system_env("CLAUDE_CONFIG_DIR", Path.join(agents, ".claude"))
             HalC2.Prop.put_system_env("CODEX_HOME", Path.join(agents, ".codex"))
+            HalC2.Prop.put_system_env("PI_CODING_AGENT_DIR", Path.join(agents, ".pi/agent"))
+            HalC2.Prop.put_system_env("PI_CODING_AGENT_SESSION_DIR", Path.join(agents, ".pi/s"))
             HalC2.Prop.put_env(:agent_sessions_home, agents)
             HalC2.Prop.put_env(:agent_sessions_max_records, @max_records)
             HalC2.Prop.put_env(:agent_sessions_max_history_bytes, @max_history)
@@ -81,8 +88,11 @@ defmodule HalC2.AgentSessionsImportPropTest do
             HalC2.Prop.start_services([
               {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
               HalC2.Streams,
-              HalC2.Shell
+              HalC2.Shell,
+              HalC2.Settings
             ])
+
+            HalC2.Settings.update(&Map.put(&1, "providers", %{"pi" => %{"enabled" => true}}))
 
             {:ok, _} =
               HalC2.Projects.mutate(%{
@@ -112,7 +122,8 @@ defmodule HalC2.AgentSessionsImportPropTest do
     end
   end
 
-  # The model: each transcript written, by number, with its kind, its prompts
+  # The model: each transcript written, by number, with its agent, whether it is
+  # compressed with no plain file beside it (`packed`), its kind, its prompts
   # (`messages`), whether an import took it (`imported`), how many prompts its thread
   # holds (`held`), whether the thread is certified for the file as it is now, and
   # whether an import remembers its header for the file as it is now (`remembered`).
@@ -125,8 +136,14 @@ defmodule HalC2.AgentSessionsImportPropTest do
       [
         {3,
          let(
-           {kind, base} <- oneof([{elements(@kinds), :none}, {:ok, elements(@bases)}]),
-           do: {:call, __MODULE__, :write, [map_size(m.transcripts), kind, base]}
+           {agent, kind, base} <-
+             oneof([
+               {:codex, elements(@kinds), :none},
+               {:codex, :ok, elements(@bases)},
+               {:pi, elements(@kinds), :none},
+               {:pi, :ok, :branch}
+             ]),
+           do: {:call, __MODULE__, :write, [map_size(m.transcripts), agent, kind, base]}
          )},
         {2, {:call, __MODULE__, :import, []}},
         {1, {:call, __MODULE__, :import_twice, []}},
@@ -140,6 +157,7 @@ defmodule HalC2.AgentSessionsImportPropTest do
                n <- elements(numbers),
                do: {:call, __MODULE__, :continue, [n, m.transcripts[n].messages]}
              )},
+            {1, {:call, __MODULE__, :compress, [elements(numbers)]}},
             {1, {:call, __MODULE__, :uncertify, [elements(numbers)]}},
             {1, {:call, __MODULE__, :import_changing, [elements(numbers)]}},
             {1,
@@ -150,12 +168,21 @@ defmodule HalC2.AgentSessionsImportPropTest do
     )
   end
 
-  def precondition(m, {:call, _, :write, [n, kind, base]}),
-    do: n == map_size(m.transcripts) and (base == :none or kind == :ok)
+  def precondition(m, {:call, _, :write, [n, agent, kind, base]}),
+    do:
+      n == map_size(m.transcripts) and (base == :none or kind == :ok) and
+        (base == :none or agent == :pi == (base == :branch))
+
+  def precondition(m, {:call, _, :compress, [n]}),
+    do: match?(%{agent: :codex, packed: false}, m.transcripts[n])
 
   def precondition(m, {:call, _, :continue, [n, k]}), do: m.transcripts[n][:messages] == k
   def precondition(m, {:call, _, :uncertify, [n]}), do: m.transcripts[n][:imported] == true
-  def precondition(m, {:call, _, :import_changing, [n]}), do: Map.has_key?(m.transcripts, n)
+
+  # Nothing writes to a compressed transcript.
+  def precondition(m, {:call, _, :import_changing, [n]}),
+    do: match?(%{packed: false}, m.transcripts[n])
+
   def precondition(m, {:call, _, :import_unreadable, [n, _]}), do: Map.has_key?(m.transcripts, n)
   def precondition(m, {:call, _, :import_capped, [cap]}), do: cap == new_count(m)
   def precondition(_m, _call), do: true
@@ -170,15 +197,19 @@ defmodule HalC2.AgentSessionsImportPropTest do
   defp new_count(m),
     do: Enum.count(m.transcripts, fn {_n, t} -> not t.imported and t.kind != :empty end)
 
-  # A whole rewind chain adds the two prompts its older rollouts keep.
-  def next_state(m, _result, {:call, _, :write, [n, kind, base]}),
+  # A whole rewind chain adds the two prompts its older rollouts keep, and a branch the
+  # one it goes on with.
+  def next_state(m, _result, {:call, _, :write, [n, agent, kind, base]}),
     do:
       put_in(m, [:transcripts, n], %{
+        agent: agent,
+        packed: false,
         kind: kind,
         messages:
           cond do
             kind == :empty -> 0
             base == :chain -> 3
+            base == :branch -> 2
             true -> 1
           end,
         imported: false,
@@ -196,9 +227,18 @@ defmodule HalC2.AgentSessionsImportPropTest do
           &1
           | kind: if(&1.kind == :empty, do: :ok, else: &1.kind),
             messages: &1.messages + 1,
+            packed: false,
             certified: false,
             remembered: false
         }
+      )
+
+  def next_state(m, _result, {:call, _, :compress, [n]}),
+    do:
+      update_in(
+        m,
+        [:transcripts, n],
+        &%{&1 | packed: true, certified: false, remembered: false}
       )
 
   def next_state(m, _result, {:call, _, :uncertify, [n]}),
@@ -214,6 +254,7 @@ defmodule HalC2.AgentSessionsImportPropTest do
 
   def postcondition(_m, {:call, _, :write, _}, _result), do: true
   def postcondition(_m, {:call, _, :continue, _}, _result), do: true
+  def postcondition(_m, {:call, _, :compress, _}, _result), do: true
   def postcondition(_m, {:call, _, :uncertify, _}, _result), do: true
 
   def postcondition(m, {:call, _, :import, []}, result), do: result == expected(m, nil)
@@ -298,12 +339,15 @@ defmodule HalC2.AgentSessionsImportPropTest do
   # Commands.
 
   @doc false
-  def write(n, kind, base) do
+  def write(n, agent, kind, base) do
     %{agents: agents, app: app} = Process.get(:case)
-    prompt = event("Task #{n}")
+    prompt = prompt(agent, 0, "Task #{n}")
 
     records =
       case kind do
+        :ok when base == :branch ->
+          [prompt, %{prompt(:pi, 1, "Left #{n}") | "id" => "l"}, prompt(:pi, 1, "Kept #{n}")]
+
         :ok ->
           [prompt]
 
@@ -314,7 +358,7 @@ defmodule HalC2.AgentSessionsImportPropTest do
           [prompt | List.duplicate(reasoning(), @max_records)]
 
         :history ->
-          [prompt, event(String.duplicate("h", @max_history))]
+          [prompt, prompt(agent, 1, String.duplicate("h", @max_history))]
 
         :deep ->
           [
@@ -324,26 +368,31 @@ defmodule HalC2.AgentSessionsImportPropTest do
           ]
       end
 
-    payload = %{"id" => "s#{n}", "cwd" => app}
-
-    payload =
-      case history_base(agents, app, n, base) do
-        nil -> payload
-        history_base -> Map.put(payload, "history_base", history_base)
-      end
-
-    meta = %{"type" => "session_meta", "payload" => payload}
-    path = path(agents, n)
+    path = new_path(agents, agent, n)
     File.mkdir_p!(Path.dirname(path))
 
     lines =
-      for record <- [meta | records],
+      for record <- [header(agent, agents, app, n, base) | records],
           do: if(is_binary(record), do: record, else: JSON.encode!(record)) <> "\n"
 
     File.write!(path, lines)
     # Newest first is the order transcripts are read in; keep it the order written.
     File.touch!(path, System.os_time(:second) - 1_000 + n)
     :ok
+  end
+
+  # The first record of session `n`'s transcript.
+  defp header(:pi, _agents, app, n, _base),
+    do: %{"type" => "session", "version" => 3, "id" => "s#{n}", "cwd" => app}
+
+  defp header(:codex, agents, app, n, base) do
+    payload = %{"id" => "s#{n}", "cwd" => app}
+    history_base = history_base(agents, app, n, base)
+
+    payload =
+      if history_base, do: Map.put(payload, "history_base", history_base), else: payload
+
+    %{"type" => "session_meta", "payload" => payload}
   end
 
   # The `history_base` of session `n`'s newest rollout, with the older rollouts it
@@ -393,20 +442,37 @@ defmodule HalC2.AgentSessionsImportPropTest do
   defp link_id(n, k),
     do: "00000000-0000-4000-8000-#{String.pad_leading(Integer.to_string(n), 11, "0")}#{k}"
 
-  # The user goes on with session `n` in Codex: its prompt `k` (short, to stay well
-  # inside the history budget).
+  # The user goes on with session `n` in its agent: its prompt `k` (short, to stay well
+  # inside the history budget). Codex unpacks a compressed one first.
   @doc false
   def continue(n, k) do
-    %{agents: agents} = Process.get(:case)
-    append(path(agents, n), JSON.encode!(event("M#{n}.#{k}")) <> "\n")
+    {agent, path} = file(n)
+    plain = String.trim_trailing(path, ".zst")
+
+    if plain != path do
+      File.write!(plain, :zstd.decompress(File.read!(path)))
+      File.touch!(plain, File.stat!(path, time: :posix).mtime)
+    end
+
+    append(plain, JSON.encode!(prompt(agent, k, "M#{n}.#{k}")) <> "\n")
     :ok
+  end
+
+  # Codex compresses rollout `n`, keeping its modified time.
+  @doc false
+  def compress(n) do
+    {:codex, path} = file(n)
+    File.write!(path <> ".zst", :zstd.compress(File.read!(path)))
+    File.touch!(path <> ".zst", File.stat!(path, time: :posix).mtime)
+    File.rm!(path)
   end
 
   # Thread `n` loses the record that certifies it, as an import cut short after
   # writing the messages would leave it.
   @doc false
   def uncertify(n) do
-    {id, provider_thread_id} = ids(n)
+    {agent, _path} = file(n)
+    {id, provider_thread_id} = ids(agent, n)
     current = HalC2.Streams.get(id, "provider-thread", provider_thread_id)
 
     if is_map(current) and Map.has_key?(current, "importedTranscript") do
@@ -441,7 +507,7 @@ defmodule HalC2.AgentSessionsImportPropTest do
   # go in first: a thread whose row trails its write would take a new session's slot.
   @doc false
   def import_capped(cap) do
-    for {_n, id} <- threads_by_number(), do: :ok = HalC2.Streams.flush_shell(id)
+    for id <- thread_ids(), do: :ok = HalC2.Streams.flush_shell(id)
     Application.put_env(:hal_c2, :agent_sessions_max_imports, cap)
 
     try do
@@ -454,15 +520,13 @@ defmodule HalC2.AgentSessionsImportPropTest do
   # Transcript `n` gains a line as the import opens it.
   @doc false
   def import_changing(n) do
-    %{agents: agents} = Process.get(:case)
-    path = path(agents, n)
+    {_agent, path} = file(n)
     id = "agent-sessions-prop-#{System.unique_integer([:positive])}"
     line = JSON.encode!(reasoning()) <> "\n"
 
     # A thread whose sidebar row trails its write is read again; with its row in, a
     # certified transcript is not read, so the change never reaches it.
-    for {thread_id, _} <- Enum.map(Map.keys(threads_by_number()), &ids/1),
-        do: :ok = HalC2.Streams.flush_shell(thread_id)
+    for id <- thread_ids(), do: :ok = HalC2.Streams.flush_shell(id)
 
     :ok =
       :telemetry.attach(
@@ -482,8 +546,7 @@ defmodule HalC2.AgentSessionsImportPropTest do
   # Transcript `n`'s header read crashes or never returns during this import.
   @doc false
   def import_unreadable(n, how) do
-    %{agents: agents} = Process.get(:case)
-    path = path(agents, n)
+    {_agent, path} = file(n)
 
     Application.put_env(:hal_c2, :agent_sessions_before_header, fn
       ^path when how == :crash -> raise "header read crashed"
@@ -522,11 +585,8 @@ defmodule HalC2.AgentSessionsImportPropTest do
   # whose rows trail the writes: how many there are, how many are certified for their
   # transcript as it is on disk, and how many messages they hold, each once.
   defp threads do
-    %{agents: agents} = Process.get(:case)
-
-    for path <- Path.wildcard(Path.join(agents, ".codex/sessions/2026/09/20/*.jsonl")),
-        n = path |> Path.basename(".jsonl") |> String.trim_leading("rollout-"),
-        {id, provider_thread_id} = ids(n),
+    for {agent, n, path} <- files(),
+        {id, provider_thread_id} = ids(agent, n),
         state = HalC2.Streams.state(id),
         state |> HalC2.StreamState.get("thread") |> Map.has_key?(id),
         reduce: %{"threads" => 0, "certified" => 0, "messages" => 0} do
@@ -546,24 +606,55 @@ defmodule HalC2.AgentSessionsImportPropTest do
     end
   end
 
-  # The numbers of the transcripts that have an import thread, `n => thread id`.
-  defp threads_by_number do
+  # The import threads there are.
+  defp thread_ids do
+    for {agent, n, _path} <- files(),
+        {id, _} = ids(agent, n),
+        HalC2.Streams.state(id) |> HalC2.StreamState.get("thread") |> Map.has_key?(id),
+        do: id
+  end
+
+  defp ids(agent, n) do
+    id = "import:#{agent}:s#{n}"
+    {id, HalC2.Orchestration.Entities.provider_thread_id(to_string(agent), id)}
+  end
+
+  # Every transcript written, `{agent, number, path}`: its plain file, or the compressed
+  # one where there is no other.
+  defp files do
     %{agents: agents} = Process.get(:case)
 
-    for path <- Path.wildcard(Path.join(agents, ".codex/sessions/2026/09/20/*.jsonl")),
-        n = path |> Path.basename(".jsonl") |> String.trim_leading("rollout-"),
-        {id, _} = ids(n),
-        HalC2.Streams.state(id) |> HalC2.StreamState.get("thread") |> Map.has_key?(id),
-        into: %{},
-        do: {n, id}
+    for agent <- [:codex, :pi],
+        path <- Path.wildcard(new_path(agents, agent, "*") <> "{,.zst}") do
+      ["rollout-" <> n | _] = path |> Path.basename() |> String.split(".")
+      {agent, String.to_integer(n), path}
+    end
+    |> Enum.sort()
+    |> Enum.uniq_by(fn {_agent, n, _path} -> n end)
   end
 
-  defp ids(n) do
-    id = "import:codex:s#{n}"
-    {id, HalC2.Orchestration.Entities.provider_thread_id("codex", id)}
+  # Transcript `n`'s agent and file.
+  defp file(n) do
+    {agent, ^n, path} = List.keyfind(files(), n, 1)
+    {agent, path}
   end
 
-  defp path(agents, n), do: Path.join(agents, ".codex/sessions/2026/09/20/rollout-#{n}.jsonl")
+  defp new_path(agents, :codex, n),
+    do: Path.join(agents, ".codex/sessions/2026/09/20/rollout-#{n}.jsonl")
+
+  defp new_path(agents, :pi, n), do: Path.join(agents, ".pi/s/--code-app--/rollout-#{n}.jsonl")
+
+  # The session's prompt `k`, from 0: in Pi an entry that follows the one before it.
+  defp prompt(:codex, _k, text), do: event(text)
+
+  defp prompt(:pi, k, text) do
+    %{
+      "type" => "message",
+      "id" => "#{k}",
+      "parentId" => if(k > 0, do: "#{k - 1}"),
+      "message" => %{"role" => "user", "content" => text}
+    }
+  end
 
   defp event(text),
     do: %{"type" => "event_msg", "payload" => %{"type" => "user_message", "message" => text}}
