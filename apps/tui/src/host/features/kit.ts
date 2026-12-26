@@ -10,6 +10,7 @@ import type { TuiMode } from "../layoutState.ts";
 import type { PaletteCommand } from "../paletteState.ts";
 import type { TuiSettingsExtraGroup } from "../settingsState.ts";
 import type { DiffReview } from "../threadView.ts";
+import { type KeyNameOf } from "../../keymap.ts";
 
 /** The open thread's workspace: its worktree, else the project root. */
 export interface FeatureWorkspace {
@@ -42,6 +43,11 @@ export interface FeatureKit {
   readonly textWidth: () => number;
   readonly ask: (spec: AskSpec) => void;
   readonly status: (text: string, kind?: StatusKind) => void;
+  /** The keys as they are bound now, for the text that names one. */
+  readonly keyName: KeyNameOf;
+  /** keymap.json's entries, which sit over every layer. */
+  /** keymap.json as it stands: a rebind changes it in place. */
+  readonly keymapOverrides: Record<string, unknown>;
   /** Put text on the clipboard; false when the terminal cannot. */
   readonly copy: (text: string) => boolean;
   readonly workspace: () => FeatureWorkspace | null;

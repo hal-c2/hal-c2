@@ -1311,7 +1311,7 @@ defmodule HalC2.Orchestration.DelegationTest do
   end
 
   describe "a finished task's Claude process" do
-    # The monitor belongs to an old run, whose items a long child keeps out of memory.
+    # The monitor belongs to an old run, whose ended items a long child keeps out of memory.
     test "stays while a monitor of a run long over still runs in it" do
       finish_with_old_monitor("running")
       refute_received :released
@@ -1347,7 +1347,8 @@ defmodule HalC2.Orchestration.DelegationTest do
         ])
 
       state = HalC2.Streams.Server.state(HalC2.Streams.ensure("c"))
-      refute Map.has_key?(StreamState.get(state, "turn-item"), "monitor")
+      # Only one that still runs is kept in memory (`StreamState`).
+      assert Map.has_key?(StreamState.get(state, "turn-item"), "monitor") == (status == "running")
       assert %{"status" => ^status} = StreamState.fetch(state, "turn-item", "monitor")
 
       runtime_stand_in("c")
@@ -2097,6 +2098,86 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
   end
 
+  # The session that ran a command of the child's first run is gone, its last run ended.
+  describe "a command of an earlier run cut off with its session (hal-c2#3831)" do
+    test "leaves the task completed when the last run went on without it" do
+      assert cut_off_at("2026-09-23T10:01:00.000Z") == "completed"
+    end
+
+    test "interrupts the task when it still ran as the last run ended" do
+      assert cut_off_at("2026-09-23T10:09:00.000Z") == "interrupted"
+    end
+
+    defp cut_off_at(at) do
+      delegate("completed")
+
+      command = %{
+        "id" => "build",
+        "type" => "command_execution",
+        "runId" => "cr",
+        "input" => "make",
+        "background" => true,
+        "status" => "interrupted",
+        "startedAt" => @at,
+        "completedAt" => at
+      }
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          run("cr2", 2, "completed", %{"completedAt" => "2026-09-23T10:05:00.000Z"}),
+          {"turn-item", "build", %{"s" => HalC2.Orchestration.Recovery.cut_off(command)}}
+        ])
+
+      assert :ok = Delegation.finished("c", "cr2", "completed")
+      assert woken?()
+      task()["status"]
+    end
+
+    test "wakes no thread let go with a result of its own still to come" do
+      delegate("completed")
+
+      own = %{
+        "id" => "own",
+        "threadId" => "c",
+        "runId" => "cr",
+        "origin" => "app_owned",
+        "status" => "completed",
+        "result" => "found it",
+        "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil}
+      }
+
+      server = %{
+        "id" => "server",
+        "type" => "command_execution",
+        "runId" => "cr",
+        "input" => "mise run mc",
+        "ordinal" => 1,
+        "background" => true,
+        "status" => "running",
+        "startedAt" => @at
+      }
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          {"subagent", "own", %{"s" => own}},
+          {"turn-item", "server", %{"s" => server}}
+        ])
+
+      HalC2.Streams.flush_shell("c")
+      assert :ok = HalC2.Orchestration.release_session("c", "Thread settled.")
+      # What the release reports, it has started by now.
+      for pid <- Task.Supervisor.children(HalC2.Streams.Tasks) do
+        ref = Process.monitor(pid)
+        assert_receive {:DOWN, ^ref, _, _, _}, 5_000
+      end
+
+      child = HalC2.Streams.state("c")
+      assert StreamState.get(child, "turn-item")["server"]["status"] == "interrupted"
+      assert Map.keys(StreamState.get(child, "run")) == ["cr"]
+      assert StreamState.get(child, "subagent")["own"]["completionDelivery"]["state"] == "pending"
+    end
+  end
+
   # A wait no longer holds its caller's turn once the user writes into it or it ends.
   describe "a waited-for task whose caller moved on (Upstream #27387, #32573)" do
     defp steer_caller do
@@ -2160,6 +2241,40 @@ defmodule HalC2.Orchestration.DelegationTest do
       assert reply["summary"] == nil
       assert task()["completionDelivery"]["state"] == "delivered"
       assert woken?()
+    end
+
+    # The end was promised to the wait, and the steer that has the provider cancel the
+    # tool call lands before the reply (hal-c2#3174).
+    test "that is steered after its end was promised to the wait wakes the caller" do
+      delegate("running", %{"completionWake" => "settled_only"})
+      end_child("completed")
+      assert :ok = Delegation.finished("c", "cr", "completed")
+      assert task()["completionDelivery"]["state"] == "acknowledged"
+      refute woken?()
+      steer_caller()
+
+      assert {:ok, %{"status" => "completed"} = reply} = Delegation.wait("p", "task", 600_000)
+      assert reply["summary"] == nil
+      assert task()["completionDelivery"]["state"] == "delivered"
+      assert woken?()
+    end
+
+    # A result the caller read is told, though no turn of its own was running to read it.
+    test "that ended and was read already is not handed over again by a later wait" do
+      delegate("running", %{"completionWake" => "settled_only"})
+      {:ok, _} = HalC2.Streams.commit("p", :thread, [run("pr", 1, "completed")])
+      end_child("completed")
+      assert :ok = Delegation.finished("c", "cr", "completed")
+
+      assert {:ok, %{"status" => "completed"}} =
+               Delegation.task_status("p", "task", acknowledge: true)
+
+      read = task()["completionDelivery"]
+      assert read["state"] == "acknowledged"
+
+      assert {:ok, %{"status" => "completed"} = reply} = Delegation.wait("p", "task", 600_000)
+      refute reply["waitEnded"]
+      assert task()["completionDelivery"] == read
     end
 
     test "that ends as its wait times out is handed over once" do

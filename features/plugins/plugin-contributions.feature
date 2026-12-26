@@ -91,7 +91,7 @@ Feature: What plugins add to the clients
       And each tab's page runs on its own environment only
 
     # #1803: a machine that reported another's version had its page shown, and acting, for both.
-    @tui
+    @desktop @mobile @tui
     Scenario: A machine cannot supply the plugin page of another machine
       Given a second environment reports the version of "code-review" the first one runs, with a "Reviews" page of its own
       When the shell is shown

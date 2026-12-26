@@ -13,6 +13,8 @@ import {
   type TuiMessageIntent,
   type TuiQueuedMessage,
   type TuiThreadExtras,
+  NOTICE_HINTS,
+  noticeHint,
 } from "../orchestrationV2Adapter.ts";
 import { checkpointFileTotals } from "@hal-c2/client-runtime/state/thread-checkpoints";
 import { shouldCollapseUserMessage } from "@hal-c2/shared/chatMessages";
@@ -69,6 +71,7 @@ import {
   styled,
   type StyledText,
 } from "./styledText.ts";
+import { DEFAULT_KEY_NAMES, keyed, keyPair, type KeyNameOf } from "../keymap.ts";
 
 // The conversation as published under `timeline` (port of MessagesTimeline):
 // every row pre-styled, with the action a click dispatches, so the Timeline
@@ -282,6 +285,8 @@ export interface TimelineState {
 }
 
 export interface TimelineInput {
+  /** The keys as they are bound now, for the text that names one. */
+  readonly keyName?: KeyNameOf;
   readonly detail: OrchestrationThread | null;
   readonly hasOlderTurns: boolean;
   readonly loadingOlderTurns: boolean;
@@ -425,6 +430,34 @@ const item = (
 export const timelineColumnWidth = (paneWidth: number): number =>
   Math.min(CHAT_CONTENT_MAX_WIDTH, Math.max(1, paneWidth - 4));
 
+/** The label under a code block whose lines are cut: it names the keys that pan them. */
+function wrapOff(keyName: KeyNameOf): string {
+  const pan = keyPair(keyName("timeline.code.panLeft"), keyName("timeline.code.panRight"));
+  return pan === null ? "⇥ Wrap: off" : `⇥ Wrap: off · ${pan} pans`;
+}
+
+/** A notice's detail leads with keys (orchestrationV2Adapter.ts): name the ones bound now. */
+function withLiveNoticeKeys(
+  activities: OrchestrationThread["activities"],
+  keyName: KeyNameOf,
+): OrchestrationThread["activities"] {
+  return activities.map((activity) => {
+    const payload = activity.payload as { itemType?: unknown; detail?: unknown } | null;
+    if (payload?.itemType !== "system_notice" || typeof payload.detail !== "string") {
+      return activity;
+    }
+    const detail = Object.values(NOTICE_HINTS)
+      .reduce(
+        (text, hint) => text.replace(noticeHint(hint), noticeHint(hint, keyName)),
+        payload.detail,
+      )
+      .split(" · ")
+      .filter((part) => part !== "")
+      .join(" · ");
+    return detail === payload.detail ? activity : { ...activity, payload: { ...payload, detail } };
+  });
+}
+
 export function buildTimelineState(input: TimelineInput): TimelineState {
   return withLinkLabels(input.linkLabels ?? null, () => drawTimeline(input));
 }
@@ -456,9 +489,10 @@ function drawTimeline(input: TimelineInput): TimelineState {
   }
 
   const pending = input.approvals ?? [];
+  const keyName = input.keyName ?? DEFAULT_KEY_NAMES;
   const rows = deriveTimelineEntries(
     detail.messages,
-    withoutApprovalRows(detail.activities, pending),
+    withoutApprovalRows(withLiveNoticeKeys(detail.activities, keyName), pending),
     detail.latestTurn ?? null,
   );
   const window = resolveTimelineWindow(rows.length, view.windowEnd);
@@ -487,6 +521,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
     nowMs: input.nowMs,
     timestampFormat: input.timestampFormat ?? "locale",
     withMeta: repliesWithMeta(detail),
+    keyName,
     approvalFor: approvalCalls(rows, pending),
     drawnApprovals: new Set(),
     activeApprovalId: input.activeApprovalId ?? null,
@@ -746,6 +781,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
             (detail as OrchestrationThread & TuiThreadExtras).runStop,
             elapsed,
             palette,
+            keyName,
           ),
         }
       : null,
@@ -754,7 +790,11 @@ function drawTimeline(input: TimelineInput): TimelineState {
           id: plan.id,
           title: styled(chunk("◆ ", { fg: palette.accent }), chunk(plan.title, { bold: true })),
           lines: markdownLines(linkifyTimelineUrls(plan.body), palette, Math.max(1, width - 4)),
-          hint: "proposed plan · ^Y implement · ^B build mode to refine",
+          hint: [
+            "proposed plan",
+            ...keyed(keyName("plan.implement"), "implement"),
+            ...keyed(keyName("composer.interactionMode.toggle"), "build mode to refine"),
+          ].join(" · "),
         }
       : null,
     // As the desktop's queue card says it: nothing queued is lost while it waits.
@@ -765,7 +805,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
               chunk("⏸ Queue held", { fg: palette.warning, bold: true }),
               chunk("  Messages stay saved until you resume.", { fg: palette.dim }),
             ),
-            hint: "^X q resume",
+            hint: keyed(keyName("composer.queue.resume"), "resume")[0] ?? "",
           }
         : null,
     stopped:
@@ -775,7 +815,7 @@ function drawTimeline(input: TimelineInput): TimelineState {
               chunk("■ Stopped", { fg: palette.warning, bold: true }),
               chunk("  Resume continues the turn.", { fg: palette.dim }),
             ),
-            hint: "^X r resume",
+            hint: keyed(keyName("composer.run.resume"), "resume")[0] ?? "",
           }
         : null,
   };
@@ -789,12 +829,20 @@ function workingText(
   stop: TuiThreadExtras["runStop"],
   elapsed: number | null,
   palette: Palette,
+  keyName: KeyNameOf,
 ): StyledText {
   if (stop?.unresponsive) {
     return styled(
       chunk("● ", { fg: palette.warning }),
       chunk("Agent not responding to Stop", { fg: palette.warning, bold: true }),
-      chunk("  ^X x Force stop", { fg: palette.dim }),
+      chunk(
+        keyed(keyName("composer.forceStop"), "Force stop")
+          .map((hint) => `  ${hint}`)
+          .join(""),
+        {
+          fg: palette.dim,
+        },
+      ),
     );
   }
   if (stop)
@@ -880,6 +928,7 @@ function headerLine(
 }
 
 interface RowContext {
+  readonly keyName: KeyNameOf;
   /** Pending approvals by the timeline entry of the call each waits on. */
   readonly approvalFor: ReadonlyMap<string, PendingApproval>;
   /** The requests a row has been drawn for, filled as rows are drawn. */
@@ -1466,7 +1515,7 @@ function replyLines(
             {
               text: styled(
                 chunk(
-                  `${ctx.view.codeFocus === key ? "▸ " : ""}${unwrapped ? "⇥ Wrap: off · Alt+←/→ pans" : "↩ Wrap: on"}`,
+                  `${ctx.view.codeFocus === key ? "▸ " : ""}${unwrapped ? wrapOff(ctx.keyName) : "↩ Wrap: on"}`,
                   { fg: palette.dim },
                 ),
               ),
@@ -1736,7 +1785,7 @@ function approvalLines(
   const { palette } = ctx;
   ctx.drawnApprovals.add(approval.requestId);
   const { requestId } = approval;
-  const said = describeApproval(approval);
+  const said = describeApproval(approval, ctx.keyName);
   const count = ctx.pendingApprovals.length;
   const several = count > 1;
   const selected = several && requestId === ctx.activeApprovalId;
@@ -2142,10 +2191,29 @@ function changedFilesLines(
       ),
     );
   }
-  // The rows past the cap, and the files the MC did not send.
-  const more = Math.max(0, rows.length - CHANGED_FILES_ROW_CAP) + count - checkpoint.files.length;
+  // The files the cap leaves off the list, those of a closed folder there included.
+  const more = rows.slice(CHANGED_FILES_ROW_CAP).reduce((sum, row) => {
+    if (row.kind === "file") return sum + 1;
+    if (!row.collapsed) return sum;
+    return sum + checkpoint.files.filter((file) => file.path.startsWith(`${row.path}/`)).length;
+  }, 0);
   if (more > 0) {
     lines.push(line(styled(chunk(`  +${more} more`, { fg: palette.dim }))));
+  }
+  // The files the MC did not send: only the turn's diff has them.
+  const missing = count - checkpoint.files.length;
+  if (missing > 0) {
+    lines.push(
+      line(
+        styled(
+          chunk(`  ${missing} more ${missing === 1 ? "file" : "files"} in the full diff`, {
+            fg: palette.dim,
+          }),
+        ),
+        "diff.open",
+        { turnCount },
+      ),
+    );
   }
   return lines;
 }

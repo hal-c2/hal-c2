@@ -502,6 +502,67 @@ defmodule HalC2.CodeReviewFlowTest do
     assert row["limited"]["reason"] =~ "octocat"
   end
 
+  describe "a flow handing in a comment" do
+    defp comment(login, association, body, at \\ "2026-09-02T00:00:00Z"),
+      do: %{
+        "author" => %{"__typename" => "User", "login" => login, "id" => "id-" <> login},
+        "authorAssociation" => association,
+        "body" => body,
+        "createdAt" => at
+      }
+
+    defp commented(comment) do
+      {:ok, out} =
+        run_review_node(%{
+          "repository" => @repo,
+          "number" => 1,
+          "kind" => "commented",
+          "item" => %{"kind" => "pullRequest"},
+          "comment" => %{
+            "author" => comment["author"]["login"],
+            "body" => comment["body"],
+            "createdAt" => comment["createdAt"]
+          }
+        })
+
+      out
+    end
+
+    test "starts nothing for someone who is not trusted", context do
+      asked = comment("maintainer", "MEMBER", "/review", "2026-09-01T00:00:00Z")
+
+      for body <- ["please review", "/review"] do
+        said = comment("stranger", "NONE", body)
+        rules!(context, head: 1, comments: [asked, said])
+        out = commented(said)
+        assert out["status"] == "gated"
+        assert out["review"]["reason"] =~ "not written by someone trusted"
+      end
+
+      # Nor for a comment the pull request does not have.
+      assert commented(comment("maintainer", "MEMBER", "/review"))["status"] == "gated"
+
+      review = reviews()[@key]
+      assert review["status"] == "ready"
+      assert review["threadId"] == nil
+      refute review["following"]
+    end
+
+    test "is the review command only when it starts with it", context do
+      said = comment("maintainer", "MEMBER", "/review the limits please")
+      rules!(context, head: 1, comments: [said])
+      assert commented(said)["review"]["trigger"] == "command"
+      assert finish_review!(@key)["following"] == true
+    end
+
+    test "with other text of someone trusted asks for one review", context do
+      said = comment("maintainer", "MEMBER", "please review")
+      rules!(context, head: 1, comments: [said])
+      assert commented(said)["review"]["trigger"] == "flow"
+      assert finish_review!(@key)["following"] == false
+    end
+  end
+
   test "sandboxing remains the default when reviewTrustedOnThisMachine is false" do
     save_settings!(%{"reviewTrustedOnThisMachine" => false})
     # No sandbox binary is configured, so the review will report sandboxed: true and fail
@@ -862,7 +923,7 @@ defmodule HalC2.CodeReviewFlowTest do
                     }
                   ]
                 },
-                "comments" => %{"nodes" => []},
+                "comments" => %{"nodes" => opts[:comments] || []},
                 "timelineItems" => %{"nodes" => []}
               }
             }

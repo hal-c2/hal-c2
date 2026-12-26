@@ -21,7 +21,7 @@ use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use ljos::prelude::ClipboardMode;
 use ljos::prelude::QmlValue;
@@ -460,13 +460,15 @@ impl BridgeState {
     }
 }
 
-/// [`Bridge::acting_now`]: who acts, asked later.
+/// [`Bridge::acting_now`]: who acts, asked later; nobody once the engine is
+/// gone. What the bridges hold (their extensions, the controllers' states)
+/// holds the MC client this is asked from, so it keeps none of them alive.
 #[derive(Clone)]
-pub struct Acting(Rc<BridgeState>);
+pub struct Acting(Weak<BridgeState>);
 
 impl Acting {
     pub fn now(&self) -> Option<Bridge> {
-        self.0.acting.get().map(Bridge)
+        self.0.upgrade()?.acting.get().map(Bridge)
     }
 }
 
@@ -613,7 +615,7 @@ impl Bridge {
     /// Who acts, readable where there is no engine: an MC call binds its
     /// reply to the window that made it.
     pub fn acting_now(engine: &Engine) -> Acting {
-        Acting(BridgeState::of(engine))
+        Acting(Rc::downgrade(&BridgeState::of(engine)))
     }
 
     /// Runs `f` as this bridge's window if it is still open; `None` once

@@ -2,6 +2,7 @@
 // used by its own credit. An account whose credits are one total keeps its one row.
 import { describe, expect, it } from "bun:test";
 
+import { DEFAULT_KEY_NAMES } from "../../keymap.ts";
 import {
   createSettingsSections,
   NO_SETTINGS_SECTION,
@@ -75,6 +76,7 @@ function limitsPage(first: ReadonlyArray<unknown>) {
       state = next;
     },
     openChanged: () => {},
+    keyName: DEFAULT_KEY_NAMES,
   });
   sections.register("usageLimits", (host) => usageLimitsSection(host));
   const open = (providers: ReadonlyArray<unknown>) => {

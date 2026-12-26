@@ -731,10 +731,10 @@ defmodule HalC2.Claude.ThreadRuntime do
       when session != nil and state.work != %{} do
     ended =
       state
-      |> end_work(&match?(%{sub: %{}}, &1), "cancelled")
+      |> end_each(&match?(%{sub: %{}}, &1), "cancelled", cut_off: true)
       |> end_work("interrupted")
 
-    if state.notices != [], do: report_quiet(state.thread_id)
+    Orchestration.Delegation.work_ended(state.thread_id)
     GenServer.stop(session)
     {:reply, :ok, %{ended | session: nil, permission_mode: nil}}
   end
@@ -1311,10 +1311,14 @@ defmodule HalC2.Claude.ThreadRuntime do
           end_turn(state, "failed", ProviderEnding.failure("Claude", reason))
 
         # Between turns the exit cut off the background work it ran, as a release does,
-        # and the turn that would have answered a held notice.
+        # and the turn that would have answered a held notice. A wake with something to
+        # say still gets its run, whose end reports.
         true ->
           ended = end_work(state, "interrupted")
-          if state.notices != [], do: report_quiet(state.thread_id)
+
+          if state.work != %{} and not match?(%{buffer: [_ | _]}, state.wake),
+            do: Orchestration.Delegation.work_ended(state.thread_id)
+
           ended
       end
 
@@ -2090,20 +2094,25 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp too_old(turn, instance), do: Provider.too_old(turn.model, instance)
 
   # A sandboxed review's CLI has a home of its own in the sandbox, so this machine's
-  # Claude settings say nothing about it.
+  # Claude settings say nothing about it. The one of the built-in sandbox still sees the
+  # organisation's policy, and nothing else: the checkout's settings are the pull request's.
   defp bypass_policy(%{sandbox: true} = turn), do: turn
 
   defp bypass_policy(turn) do
     if permission_mode(turn) == "bypassPermissions" and turn.launch[:permission_override] == nil do
       instance = Entities.instance(turn.ids)
-      config_dir = HalC2.Claude.Provider.config_dir(instance, turn.cwd)
+
+      {config_dir, cwd} =
+        if Map.get(turn, :review_sandbox) == true,
+          do: {nil, nil},
+          else: {HalC2.Claude.Provider.config_dir(instance, turn.cwd), turn.cwd}
 
       # The switches that turn bypass off are read from the `--settings` launch
       # argument too: it is merged into the settings the session runs with.
       bypass =
         if HalC2.Claude.Skills.bypass_disabled_in?(turn.launch.settings),
           do: :disabled,
-          else: HalC2.Claude.Skills.bypass_permissions(config_dir, turn.cwd)
+          else: HalC2.Claude.Skills.bypass_permissions(config_dir, cwd)
 
       case bypass do
         :allowed ->
@@ -2112,7 +2121,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         :disabled ->
           auto_off =
             HalC2.Claude.Skills.auto_disabled_in?(turn.launch.settings) or
-              HalC2.Claude.Skills.auto_mode(config_dir, turn.cwd) != :allowed
+              HalC2.Claude.Skills.auto_mode(config_dir, cwd) != :allowed
 
           Map.put(turn, :bypass_limited, if(auto_off, do: :disabled, else: :auto))
 
@@ -2286,12 +2295,20 @@ defmodule HalC2.Claude.ThreadRuntime do
   # or other options that the session cannot take live (`HalC2.Claude.LiveSettings`)
   # waits until the user stops that work, and so does one on the same selection after a
   # change Claude may have half taken: only a new process sets the session sure again.
-  # A turn that needs a new process for the rest of the launch still gets one.
+  # A turn that needs a new process for the rest of the launch still gets one. One in
+  # another folder is refused before it gets here (`HalC2.Orchestration.Handoff`), but
+  # for a session that started before the MC recorded what it runs with.
   defp background_change(%{session: session} = state, turn) when session != nil do
     picked = &Map.take(plain_launch(&1), [:model, :effort, :settings, :context_window])
 
     cond do
-      not background?(state) or not LiveSettings.picked_restart?(state.launch, turn.launch) ->
+      not background?(state) ->
+        nil
+
+      moved?(state, turn) ->
+        HalC2.Orchestration.Handoff.left_busy_refusal()["message"]
+
+      not LiveSettings.picked_restart?(state.launch, turn.launch) ->
         nil
 
       picked.(state.launch) != picked.(turn.launch) ->
@@ -2306,12 +2323,19 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp background?(state), do: Enum.any?(state.work, fn {_, work} -> work.background end)
 
-  # The CLI takes its options and MCP server at launch, so a turn on others resumes the
-  # conversation in a new process. The model, effort and fast mode it takes live
+  # Whether the turn runs in another folder than the process, which stays in the one it
+  # started in. A runtime adopted from before an upgrade may not know its own.
+  defp moved?(state, turn) do
+    {from, to} = {state[:cwd], Map.get(turn, :cwd)}
+    from != nil and to != nil and from != to
+  end
+
+  # The CLI takes its folder, options and MCP server at launch, so a turn on others resumes
+  # the conversation in a new process. The model, effort and fast mode it takes live
   # (`retune/2`); a change it fails to take is refused while background work runs, which
   # a new process would end.
   defp ensure_session(%{session: session} = state, turn) when session != nil do
-    case retune(state, turn.launch) do
+    case if(moved?(state, turn), do: :restart, else: retune(state, turn.launch)) do
       {:ok, state} ->
         mode = permission_mode(turn)
 
@@ -2466,7 +2490,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp keeps_session?(%{session: nil}, _turn), do: false
 
   defp keeps_session?(state, turn),
-    do: LiveSettings.change(state.launch, turn.launch) != :restart
+    do: not moved?(state, turn) and LiveSettings.change(state.launch, turn.launch) != :restart
 
   # The running session takes what it can of `wanted` live: `{:ok, state}` once it has,
   # `{:failed, state}` when Claude refused or did not answer (the launch is then unsure,
@@ -3095,14 +3119,10 @@ defmodule HalC2.Claude.ThreadRuntime do
     released = %{release_notices(%{state | notices: notices}) | notices: kept}
 
     if state.activity != nil or Enum.any?(notices, & &1["emptyTurn"]),
-      do: report_quiet(state.thread_id)
+      do: Orchestration.Delegation.work_ended(state.thread_id)
 
     released
   end
-
-  # No run is coming to end the task the thread was delegated, so it ends here if quiet.
-  defp report_quiet(thread_id),
-    do: HalC2.Streams.Tasks.start(fn -> Orchestration.Delegation.report(thread_id, nil, nil) end)
 
   # A held notice released without a wake (timeout, turn start, or work ending) ends its
   # work without queuing a stale origin in `:wake_origins` for an unrelated future wake.
@@ -5736,7 +5756,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     # work goes on after a completed turn, or one Claude never started (`:keep_background`).
     state =
       if status == "completed" or opts[:keep_background],
-        do: end_work(state, &(not &1.background), status),
+        do: end_each(state, &(not &1.background), status),
         else: end_work(state, status)
 
     state = close_open_items(state, status)
@@ -6000,21 +6020,22 @@ defmodule HalC2.Claude.ThreadRuntime do
     }
   end
 
-  # Ends all work with `status` and clears queued wake origins on full teardown.
+  # Ends all work with `status`, cut off with the process or the turn that ran it, and
+  # clears queued wake origins.
   defp end_work(state, status) when is_binary(status) do
     state
-    |> end_work(fn _ -> true end, status)
+    |> end_each(fn _ -> true end, status, cut_off: true)
     |> Map.put(:wake_origins, [])
   end
 
   # Ends the work `which` picks with `status`. Held notices go first, so a command Claude
   # already reported ended keeps its own status and summary when a stop, a rewind or the
   # CLI's exit ends the rest.
-  defp end_work(state, which, status) when is_function(which) do
+  defp end_each(state, which, status, opts \\ []) do
     state = release_notices(state)
 
     Enum.reduce(state.work, state, fn {tool, work}, state ->
-      if which.(work), do: end_work(state, tool, status, nil), else: state
+      if which.(work), do: end_work(state, tool, status, nil, opts), else: state
     end)
   end
 
@@ -6027,6 +6048,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
       %{item: %{id: item_id, node: node_id}} ->
         end_item(state, item_id, node_id, status, fn item ->
+          item = if opts[:cut_off], do: Orchestration.Recovery.cut_off(item), else: item
           if result, do: Map.put(item, "output", result), else: item
         end)
 

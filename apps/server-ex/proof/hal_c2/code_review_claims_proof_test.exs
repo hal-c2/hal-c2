@@ -148,7 +148,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview.count_start/1" => ~w(tell heard counted),
       "HalC2Plugins.CodeReview state :starts" => ~w(bm join count),
       "HalC2Plugins.CodeReview state :machines" => ~w(bm plus membersOf without part),
-      "HalC2Plugins.CodeReview.Checkout.prepare/7" => ~w(checkout claim lock),
+      "HalC2Plugins.CodeReview.Checkout.prepare/8" => ~w(checkout claim lock),
       "HalC2Plugins.CodeReview.Checkout.remove/2" => "defer",
       "HalC2.Plugins.Host.peers/4" =>
         ~w(peers started defer post peer-claims note heldBy restart admit tell toldOf restartingOf muted),
@@ -209,6 +209,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview.sweep_checkouts/0" => @swept,
       "HalC2Plugins.CodeReview handle_info :sweep" => @swept,
       "HalC2Plugins.CodeReview state :sweeper" => @swept,
+      "HalC2Plugins.CodeReview.Checkout.own_checkouts/1" => @swept,
       "HalC2Plugins.CodeReview.Checkout.read/4" => @agent,
       "HalC2Plugins.CodeReview.Checkout.diff_lines/4" => @agent,
       "HalC2Plugins.CodeReview.Checkout.regular?/3" =>
@@ -220,8 +221,6 @@ defmodule HalC2.CodeReviewClaimsProofTest do
         "the host a submodule address names, read from the string alone; no claim or run state",
       "HalC2Plugins.CodeReview.Checkout.start/0" =>
         "the table of the attempt refs a machine's runs hold, made when its plugin starts; no claim or post goes through it",
-      "HalC2Plugins.CodeReview.Checkout.ancestor?/3" =>
-        "whether the head a forge lists is in the history of the one its pull ref gave prepare, read from the clone; the model's checkout is of the one head there is",
       "HalC2Plugins.CodeReview.Checkout.same_patch?/4" =>
         "whether a new push only rebased the reviewed change, read from the clone after prepare; the model's checkout has one head and no patch",
       "HalC2Plugins.CodeReview handle_call {:carried, _, _}" =>
@@ -271,7 +270,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2.Plugins.Host.pull_request_trust/2" => @trust,
       "HalC2.Plugins.Host.pull_request_account/2" => @trust,
       "HalC2Plugins.CodeReview handle_call :trusted" => @reads,
-      "HalC2Plugins.CodeReview handle_call {:trusted_at, _, _, _}" =>
+      "HalC2Plugins.CodeReview handle_call {:trusted_at, _, _, _, _}" =>
         "whether a running review's suppliers were read at the head its checkout fetched; a read before any claim that only refuses a checkout, which fails as a failed checkout does, and the model's pull request is trusted",
       "HalC2Plugins.CodeReview state :bindings" => @trust,
       "HalC2Plugins.CodeReview state :trusted_warnings" => @trust,

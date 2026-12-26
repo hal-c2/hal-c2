@@ -761,6 +761,40 @@ defmodule HalC2.Subprocess do
     end
   end
 
+  # How long the helper of a program that has ended has to pass on what it was given.
+  @helper_ms 500
+
+  @doc """
+  Whether the last line written to a program the MC keeps, which has ended, certainly
+  never reached it: its helper could not pass on the end of what it was given
+  (`Durable.undelivered?/1`). A write to the helper is `:ok` whatever becomes of the line,
+  so the helper is asked, by closing its stdin: it ends once it has passed everything on or
+  failed to. For the owner, before `stop/2`, which removes the answer with the program's
+  dir. `false` is no proof of the opposite: a line may wait unread in the pipe of a program
+  that ended. An owned program needs no asking: the write itself fails.
+  """
+  @spec undelivered?(t) :: boolean
+  def undelivered?(%__MODULE__{durable: %{dir: dir}, proc: %Proc{exit_ref: ref} = proc}) do
+    Durable.undelivered?(dir) or
+      (
+        try do
+          Proc.close_stdin(proc)
+        catch
+          :exit, _ -> :ok
+        end
+
+        receive do
+          {^ref, _status} -> :ok
+        after
+          @helper_ms -> :ok
+        end
+
+        Durable.undelivered?(dir)
+      )
+  end
+
+  def undelivered?(_sub), do: false
+
   @doc "Closes stdin and waits for the program to exit, escalating to signals after `timeout`."
   @spec stop(t, timeout) :: {:ok, non_neg_integer} | term
   def stop(sub, timeout \\ 2_000)

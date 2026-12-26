@@ -65,7 +65,7 @@ defmodule HalC2.Review do
   # or nil for none.
   defp vcs(cwd) do
     case Git.ok(cwd, ~w(rev-parse --show-toplevel)) do
-      {:ok, root} -> {:git, String.trim(root)}
+      {:ok, root} -> {:git, Git.path(root)}
       {:error, _} -> if jj?(Path.expand(cwd)), do: "jj"
     end
   end
@@ -218,7 +218,7 @@ defmodule HalC2.Review do
 
       to_add ->
         {:ok, index} = Git.ok(root, ~w(rev-parse --git-path index))
-        index = Path.expand(String.trim(index), root)
+        index = Path.expand(Git.path(index), root)
 
         scratch = HalC2.Scratch.path("hal-c2-review-index")
 
@@ -468,11 +468,11 @@ defmodule HalC2.Review do
            |> or_error(input, "Could not resolve the Git repository root."),
          {:ok, old} <-
            side(input, input["changeType"] == "new", fn ->
-             at_revision(input, String.trim(root), input["baseRef"] || "HEAD", input["oldPath"])
+             at_revision(input, Git.path(root), input["baseRef"] || "HEAD", input["oldPath"])
            end),
          {:ok, new} <-
            side(input, input["changeType"] == "deleted", fn ->
-             working_file(input, String.trim(root))
+             working_file(input, Git.path(root))
            end) do
       {:ok, %{"oldContents" => old, "newContents" => new}}
     end

@@ -72,6 +72,12 @@ defmodule HalC2.DelegationPropTest do
     task ends cancelled and wakes no one, also for a child whose resume at a usage
     limit's reset the cancel just gave up. Only a check that comes before the cancel has
     begun ends the task as its child did, and the cancel is then refused;
+  - the child's provider session ending with background work running, and no run to
+    follow, settles the task at once (hal-c2#3831), as interrupted when the child's last
+    turn had ended to wait on that work;
+  - a result promised to a wait whose answer the caller's agent never gets, its turn
+    steered or the tool call cancelled before or as the wait replies, is sent to the
+    caller, once (hal-c2#3174);
   - the user stopping a child that never started a run cancels its task, which wakes
     no one;
   - the user stopping a child whose runs have all ended (the Agents panel's Stop, naming
@@ -126,6 +132,9 @@ defmodule HalC2.DelegationPropTest do
   @ended ~w(completed failed interrupted cancelled)
   # Turn items a task owes while they run: a background command, a provider's subagent.
   @owed_types ~w(command_execution subagent)
+  # The tool call a wait answers, and how its answer is lost (`finish_wait_lost/3`).
+  @call "call-1"
+  @losses [:steer, :cancel_first, :cancel, :cancel_answered]
   @reset "2099-01-01T07:00:00.000Z"
   # `HalC2.Streams`'s default restart budget: three in five seconds.
   @max_crashes 3
@@ -134,33 +143,57 @@ defmodule HalC2.DelegationPropTest do
     numtests: HalC2.Prop.numtests(100),
     max_size: 40 do
     forall cmds <- commands(__MODULE__) do
-      trap_exit do
-        HalC2.Prop.explain(
-          fn ->
-            home = HalC2.Prop.scratch_home("delegation")
+      settles_once(cmds, [])
+    end
+  end
 
-            HalC2.Prop.start_services([
-              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
-              HalC2.Streams,
-              {Registry, keys: :duplicate, name: HalC2.Orchestration.Delegation.Waits},
-              HalC2.Settings,
-              HalC2.Shell,
-              HalC2.Orchestration.TurnWatch,
-              HalC2.Orchestration.OwedResults
-            ])
+  # From where the child's turn ended with a command still running, which few runs of the
+  # property above come to: its session may end there (hal-c2#3831).
+  @left_running [
+    {:call, __MODULE__, :start, ["run-1"]},
+    {:call, __MODULE__, :background, ["bg-1", "run-1"]},
+    {:call, __MODULE__, :finish, ["run-1", "completed", :at_once, true, nil]}
+  ]
 
-            setup()
-            {history, state, result} = run_commands(__MODULE__, cmds)
-            Application.delete_env(:hal_c2, :delegation_hook)
-            HalC2.Prop.stop_services()
+  property "so does one whose child's turn left a command running",
+    numtests: HalC2.Prop.numtests(50),
+    max_size: 20 do
+    forall cmds <- commands(__MODULE__, after_calls(@left_running)) do
+      settles_once(cmds, @left_running)
+    end
+  end
 
-            (result == :ok)
-            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-            |> aggregate(command_names(cmds))
-          end,
-          fn -> %{cmds: cmds} end
-        )
-      end
+  defp after_calls(calls), do: Enum.reduce(calls, initial_state(), &next_state(&2, nil, &1))
+
+  # Runs `cmds` once the calls `before` have been made.
+  defp settles_once(cmds, before) do
+    trap_exit do
+      HalC2.Prop.explain(
+        fn ->
+          home = HalC2.Prop.scratch_home("delegation")
+
+          HalC2.Prop.start_services([
+            {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+            HalC2.Streams,
+            {Registry, keys: :duplicate, name: HalC2.Orchestration.Delegation.Waits},
+            HalC2.Settings,
+            HalC2.Shell,
+            HalC2.Orchestration.TurnWatch,
+            HalC2.Orchestration.OwedResults
+          ])
+
+          setup()
+          for {:call, module, call, args} <- before, do: apply(module, call, args)
+          {history, state, result} = run_commands(__MODULE__, cmds)
+          Application.delete_env(:hal_c2, :delegation_hook)
+          HalC2.Prop.stop_services()
+
+          (result == :ok)
+          |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+          |> aggregate(command_names(cmds))
+        end,
+        fn -> %{cmds: cmds} end
+      )
     end
   end
 
@@ -269,7 +302,15 @@ defmodule HalC2.DelegationPropTest do
           else: [{3, {:call, __MODULE__, :sibling_ends, [oneof([:told, :lost])]}}]
         ) ++
         if(waitable?(state),
-          do: [{2, {:call, __MODULE__, :finish_waited, [hd(running), oneof(@ended)]}}],
+          do: [
+            {2, {:call, __MODULE__, :finish_waited, [hd(running), oneof(@ended)]}},
+            {2,
+             {:call, __MODULE__, :finish_wait_lost, [hd(running), oneof(@ended), oneof(@losses)]}}
+          ],
+          else: []
+        ) ++
+        if(session_ends?(state),
+          do: [{8, {:call, __MODULE__, :session_ends, []}}],
           else: []
         ) ++
         if(running == [],
@@ -436,6 +477,10 @@ defmodule HalC2.DelegationPropTest do
       Enum.any?(state.commands, &(&1.open and &1.run == latest.id))
   end
 
+  # The child is between turns, with background work left running.
+  defp session_ends?(state),
+    do: not working?(state) and held_runs(state) == [] and Enum.any?(state.commands, & &1.open)
+
   # The last run, but for those that never started: held for the user, or cancelled in the
   # queue or while their worktree was prepared.
   defp latest_run(state) do
@@ -510,7 +555,7 @@ defmodule HalC2.DelegationPropTest do
 
   # A move waits for the caller's turn to end, so its agent neither reads nor waits then.
   defp admissible?(%{moving: true}, {:call, _, call, _})
-       when call in [:read_status, :finish_waited],
+       when call in [:read_status, :finish_waited, :finish_wait_lost],
        do: false
 
   defp admissible?(state, {:call, _, call, [id]}) when call in [:provider_starts, :start_lost],
@@ -536,8 +581,11 @@ defmodule HalC2.DelegationPropTest do
   defp admissible?(state, {:call, _, :wake_refused, []}), do: state.off
   defp admissible?(state, {:call, _, :hold_message, [_]}), do: holdable?(state)
 
-  defp admissible?(state, {:call, _, :finish_waited, [id, _]}),
-    do: waitable?(state) and Enum.any?(state.runs, &(&1.id == id and &1.status == "running"))
+  defp admissible?(state, {:call, _, :session_ends, []}), do: session_ends?(state)
+
+  defp admissible?(state, {:call, _, call, [id | _]})
+       when call in [:finish_waited, :finish_wait_lost],
+       do: waitable?(state) and Enum.any?(state.runs, &(&1.id == id and &1.status == "running"))
 
   defp admissible?(state, {:call, _, :queue, _}),
     do: Enum.any?(state.runs, &(&1.status == "running"))
@@ -639,8 +687,12 @@ defmodule HalC2.DelegationPropTest do
     if how == :late, do: %{state | held: [id | state.held]}, else: state
   end
 
-  def next_state(state, _result, {:call, _, :finish_waited, [id, status]}),
-    do: update(state, id, &%{&1 | status: status, ended_as: status})
+  def next_state(state, _result, {:call, _, call, [id, status | _]})
+      when call in [:finish_waited, :finish_wait_lost],
+      do: update(state, id, &%{&1 | status: status, ended_as: status})
+
+  def next_state(state, _result, {:call, _, :session_ends, []}),
+    do: %{state | commands: Enum.map(state.commands, &%{&1 | open: false})}
 
   def next_state(state, _result, {:call, _, :sibling_ends, [how]}), do: %{state | sibling: how}
   def next_state(state, _result, {:call, _, :move, [moving]}), do: %{state | moving: moving}
@@ -892,6 +944,7 @@ defmodule HalC2.DelegationPropTest do
       pending_has_wake?() and
       wakes_agree?() and failed_stops?(task, child) and
       cut_short_told?(call, state, before, task, child) and
+      lost_told?(call, state, before, task) and
       expected?(call, args, before, task, child, quiet)
   end
 
@@ -1012,6 +1065,15 @@ defmodule HalC2.DelegationPropTest do
   end
 
   defp cut_short_told?(_call, _state, _before, _task, _child), do: true
+
+  # The caller of a task whose wait was lost on it as the child ended is sent the result
+  # (hal-c2#3174), once its provider is on.
+  defp lost_told?(:finish_wait_lost, state, before, task) do
+    settled?(before) or not settled?(task) or delivery(before) == "disposed" or state.off or
+      results() != []
+  end
+
+  defp lost_told?(_call, _state, _before, _task), do: true
 
   # A stop cut short the last turn of the child's that started.
   defp stop_cut?(child), do: (List.last(kept_runs(child)) || %{})["cutOffBy"] != nil
@@ -1229,6 +1291,8 @@ defmodule HalC2.DelegationPropTest do
           call in [
             :report,
             :finish_waited,
+            :finish_wait_lost,
+            :session_ends,
             :check,
             :prepare_end,
             :restart,
@@ -1307,17 +1371,20 @@ defmodule HalC2.DelegationPropTest do
       )
   end
 
-  # A run that ended to wait on background work a restart ended, or the periodic check
-  # once no process was left to run it, was interrupted. Only commands and subagents
-  # count: a monitor left running unmarked is never waited on, so a restart cutting it
-  # ends nothing.
+  # A run that ended to wait on background work a restart ended, its session's end, or the
+  # periodic check once no process was left to run it, was interrupted: its own work, or
+  # an earlier run's that ended after it did. Only commands and subagents count: a monitor
+  # left running unmarked is never waited on, so a restart cutting it ends nothing.
   defp ended_as(child) do
     case List.last(kept_runs(child)) do
-      %{"status" => "completed", "id" => id} ->
+      %{"status" => "completed", "id" => id} = run ->
+        rolled_back = for %{"status" => "rolled_back", "id" => id} <- runs(child), do: id
+
         cut? =
           Enum.any?(
             StreamState.list(child, "turn-item"),
-            &(&1["runId"] == id and &1["type"] in @owed_types and
+            &((&1["runId"] == id or &1["completedAt"] >= run["completedAt"]) and
+                &1["runId"] not in rolled_back and &1["type"] in @owed_types and
                 &1["status"] == "interrupted" and
                 &1["statusDetail"] =~
                   ~r/because the server (restarted|shut down)|because the provider's process stopped/)
@@ -1655,6 +1722,33 @@ defmodule HalC2.DelegationPropTest do
     end)
   end
 
+  # The run ends while the caller's agent waits on the task, and the wait's answer never
+  # reaches the agent: its turn is steered once the end was promised to the wait, before
+  # the wait replies, or the provider cancels the tool call the wait answers, while the
+  # child works (`:cancel_first`), once the end was promised, or as the answer goes out.
+  def finish_wait_lost(id, status, how) do
+    observe(fn ->
+      waited("settled_only")
+      Process.put(:ending, {id, status, how})
+      {:ok, _answer} = HalC2.Pump.run(__MODULE__, :called_wait)
+      if Process.get(:ending), do: hook(:waiting, @task)
+      if how == :cancel_answered, do: Delegation.cancel_wait(@parent, @call)
+    end)
+  end
+
+  # The wait of a tool call, as the MC's MCP server runs it.
+  def step(:called_wait, :start), do: Delegation.begin_wait(@parent, @task, 30_000, @call)
+  def step(state, event), do: Delegation.step(state, event)
+
+  # The child's provider session is released between turns, ending the work it ran.
+  def session_ends do
+    observe(fn ->
+      # What a stopped session left running is read off the child's row.
+      HalC2.Streams.flush_shell(@child)
+      :ok = HalC2.Orchestration.release_session(@child)
+    end)
+  end
+
   defp waited(wake) do
     unless settled?(task()),
       do: commit(@parent, [{"subagent", @task, %{"completionWake" => wake}}])
@@ -1841,11 +1935,20 @@ defmodule HalC2.DelegationPropTest do
     end
   end
 
-  # The wait of `finish_waited/2` has begun: the run ends under it.
+  # The wait of `finish_waited/2` or `finish_wait_lost/3` has begun: the run ends under it.
   def hook(:waiting, @task) do
-    with {id, status} <- Process.delete(:ending) do
-      commit(@child, [{"run", id, ended(id, status)}])
-      Delegation.finished(@child, id, status)
+    case Process.delete(:ending) do
+      nil ->
+        :ok
+
+      {id, status} ->
+        end_waited(id, status)
+
+      {id, status, how} ->
+        if how == :cancel_first, do: Delegation.cancel_wait(@parent, @call)
+        end_waited(id, status)
+        if how == :cancel, do: Delegation.cancel_wait(@parent, @call)
+        if how == :steer, do: steer_caller()
     end
   end
 
@@ -1863,6 +1966,25 @@ defmodule HalC2.DelegationPropTest do
   end
 
   def hook(_stage, _id), do: :ok
+
+  defp end_waited(id, status) do
+    commit(@child, [{"run", id, ended(id, status)}])
+    Delegation.finished(@child, id, status)
+  end
+
+  # The user writes into the turn that waits on the task.
+  defp steer_caller do
+    commit(@parent, [
+      {"message", "steer",
+       %{
+         "id" => "steer",
+         "runId" => "parent-run",
+         "role" => "user",
+         "createdBy" => "user",
+         "text" => "Also update the docs"
+       }}
+    ])
+  end
 
   # Run `run` starts a command that keeps running in the background.
   def background(id, run) do

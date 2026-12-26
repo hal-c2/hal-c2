@@ -180,7 +180,7 @@ defmodule HalC2.ScheduledTasks do
 
   defp upsert_locked(id, input) do
     parts = task_parts(id)
-    input = input |> utc_run_at() |> in_project_folder(parts)
+    input = input |> utc_run_at() |> in_project_folder(parts) |> in_typed_checkout(parts)
 
     case webhook_input(id, input, parts) do
       {:ok, input, secret} -> save_checked(id, input, parts, secret)
@@ -394,6 +394,24 @@ defmodule HalC2.ScheduledTasks do
   end
 
   defp in_project_folder(input, _parts), do: input
+
+  # The checkout to run in is the folder typed, spaces and all, when it is there. One the
+  # task already has stays, though its folder is gone.
+  defp in_typed_checkout(
+         %{"workspaceStrategy" => %{"worktreePath" => path} = strategy} = input,
+         parts
+       )
+       when is_binary(path) do
+    if parts && parts.send["config"]["workspaceStrategy"]["worktreePath"] == path,
+      do: input,
+      else:
+        put_in(input["workspaceStrategy"], %{
+          strategy
+          | "worktreePath" => HalC2.Projects.typed_folder(path)
+        })
+  end
+
+  defp in_typed_checkout(input, _parts), do: input
 
   @doc """
   Whether the project `project_id`'s folder is on this MC and outside any Git

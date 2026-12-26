@@ -118,8 +118,9 @@ elif "--resume" in sys.argv and "--fork-session" not in sys.argv:
 if os.environ.get("FAKE_CLAUDE_ARGV_LOG"):
     with open(os.environ["FAKE_CLAUDE_ARGV_LOG"], "a") as f:
         f.write(json.dumps(sys.argv[1:]) + "\n")
-# FAKE_CLAUDE_PROCESS_IDS: background tool ids name the process too (agent-PID-N), unique
-# as Claude Code's are; without it every process numbers its own from agent-1.
+# FAKE_CLAUDE_PROCESS_IDS: background tool ids (agent-PID-N) and the plain answer's message
+# id (mPID-Nc) name the process too, unique as Claude Code's are; without it every process
+# numbers its own from agent-1 and m1c.
 process_ids = f"{os.getpid()}-" if os.environ.get("FAKE_CLAUDE_PROCESS_IDS") else ""
 turn = 0
 session_rules = []  # Bash commands the session allows without asking
@@ -761,6 +762,13 @@ for line in sys.stdin:
         lifecycle("started")
         send({"type": "assistant", "session_id": session, "uuid": f"half-uuid-{turn}", "message": {"id": f"m{turn}h", "role": "assistant", "content": [{"type": "text", "text": "Half an answer"}]}})
         continue
+    # "stop halfway yourself": Claude writes part of its answer, then reports that the turn
+    # was aborted, which no one asked of it.
+    if "stop halfway yourself" in text.split("</conversation_history>")[-1]:
+        lifecycle("started")
+        send({"type": "assistant", "session_id": session, "uuid": f"half-uuid-{turn}", "message": {"id": f"m{turn}h", "role": "assistant", "content": [{"type": "text", "text": "Half an answer"}]}})
+        send({"type": "result", "subtype": "error_during_execution", "is_error": True, "terminal_reason": "aborted_streaming", "session_id": session})
+        continue
     # "hold the turn": Claude starts the turn and answers once the test lets it end (the
     # gate file "turn-released" in FAKE_CLAUDE_GATE), so messages can queue behind it.
     if text.split("</conversation_history>")[-1].strip() == "hold the turn":
@@ -1274,7 +1282,7 @@ for line in sys.stdin:
     send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}a", "role": "assistant", "content": [{"type": "thinking", "thinking": "Let me look."}]}})
     send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}b", "role": "assistant", "content": [{"type": "tool_use", "id": f"tool-{turn}", "name": "Bash", "input": {"command": "ls"}}]}})
     send({"type": "user", "session_id": session, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"tool-{turn}", "content": "a.txt\n", "is_error": False}]}})
-    ev({"type": "message_start", "message": {"id": f"m{turn}c"}})
+    ev({"type": "message_start", "message": {"id": f"m{process_ids}{turn}c"}})
     ev({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
     for d in ["Hel", "lo from ", "claude"]:
         ev({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": d}})
@@ -1284,7 +1292,7 @@ for line in sys.stdin:
     cached = re.search(r"\bcache (1h|5m)\b", text.split("</conversation_history>")[-1])
     answer = {"usage": {"input_tokens": 10, "cache_read_input_tokens": 139000, "cache_creation_input_tokens": 940, "output_tokens": 50,
                         "cache_creation": {f"ephemeral_{cached.group(1)}_input_tokens": 940}}} if cached else {}
-    send({"type": "assistant", "session_id": session, "uuid": f"uuid-{turn}", "message": {"id": f"m{turn}c", "role": "assistant", "content": [{"type": "text", "text": "Hello from claude"}], **answer}})
+    send({"type": "assistant", "session_id": session, "uuid": f"uuid-{turn}", "message": {"id": f"m{process_ids}{turn}c", "role": "assistant", "content": [{"type": "text", "text": "Hello from claude"}], **answer}})
     # "report your usage": the result carries the turn's token usage.
     usage = {"usage": {"input_tokens": 1000, "output_tokens": 50}} if "report your usage" in text else {}
     # FAKE_CLAUDE_CONTEXT_WINDOW: the result's modelUsage reports that window for the model.

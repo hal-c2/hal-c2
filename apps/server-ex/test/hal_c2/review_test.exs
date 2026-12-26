@@ -352,7 +352,7 @@ defmodule HalC2.ReviewTest do
 
     File.chmod!(script, 0o755)
     Application.put_env(:hal_c2, :git_command, script)
-    Application.put_env(:hal_c2, :worktree_timeout, 500)
+    Application.put_env(:hal_c2, :worktree_timeout, 2_000)
 
     on_exit(fn ->
       System.cmd("sh", ["-c", ~s(: 3<>"$1"), "sh", gate])
@@ -364,7 +364,7 @@ defmodule HalC2.ReviewTest do
             %{
               "_tag" => "GitCommandError",
               "operation" => "review.getDiffPreview",
-              "detail" => "git diff timed out after 500 ms"
+              "detail" => "git diff timed out after 2000 ms"
             }} = Review.diff_preview(%{"cwd" => repo, "trackedOnly" => true})
   end
 

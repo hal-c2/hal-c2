@@ -1171,6 +1171,34 @@ defmodule HalC2.Steps.Platform.Upgrades do
     context
   end
 
+  # A version from before the store's current schema. Its launcher would say it runs
+  # here, and says that it was started.
+  step "the MC staged a target version whose migration history conflicts with the current database",
+       context do
+    started = Path.join(Mc.tmp_dir(context.mc, "staged"), "started")
+
+    context
+    |> bundle(%{
+      "otpRelease" => "30",
+      "storeSchema" => HalC2.Store.schema_version() - 1,
+      "bin" => %{"hal_c2" => "#!/bin/sh\ntouch #{sh(started)}\n"}
+    })
+    |> Map.merge(%{version: Upgrade.version(), staged_started: started})
+  end
+
+  step "preflight refuses the update before switching over and explains the migration mismatch",
+       context do
+    assert {:error, _, %{"_tag" => "ServerSelfUpdateError", "reason" => reason}} = context.reply
+    held = HalC2.Store.schema_version()
+    assert reason =~ "database was written with store schema version #{held}"
+    assert reason =~ "#{context.target} reads up to version #{held - 1}"
+    # Judged without running it, and nothing of it went in.
+    refute File.exists?(context.staged_started)
+    refute File.exists?(Path.join([context.root, "releases", context.target]))
+    refute File.exists?(outcome_path(context.mc.home))
+    context
+  end
+
   step "the running MC keeps serving without interruption", context do
     refute_received {:hal_c2_restart, _}
     assert Upgrade.version() == context.version
