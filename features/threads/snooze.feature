@@ -215,21 +215,25 @@ Feature: Snoozing threads
     When the user looks at the snoozed thread
     Then its wake label reads "1m"
 
-  @desktop @mobile @tui @backlog-mobile
+  @desktop @mobile @backlog-mobile
   Scenario Outline: A thread that is waiting on the user cannot be snoozed
     Given "Refactor cart" <state>
     When the user tries to snooze "Refactor cart"
     Then snoozing is unavailable
 
+    @tui
     Examples:
       | state                                  |
       | is waiting for an approval             |
-      | is waiting for an answer to a question |
       | has a turn queued that has not started |
+
+    Examples:
+      | state                                  |
+      | is waiting for an answer to a question |
 
   # Upstream #20058: a thread waiting for an answer can be snoozed; the question stays pending.
   # Replaces the question row of the outline above once every surface carries it.
-  @mc @desktop @mobile @tui @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @desktop @mobile @tui @backlog-desktop @backlog-mobile
   Scenario: A thread waiting for an answer to a question can be snoozed
     Given "Refactor cart" is waiting for an answer to a question
     When the user snoozes "Refactor cart" until tomorrow
