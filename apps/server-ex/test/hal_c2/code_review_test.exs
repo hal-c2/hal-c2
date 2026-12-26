@@ -3774,6 +3774,56 @@ defmodule HalC2.CodeReviewTest do
     settle()
   end
 
+  # #1812: what the agent is told to do, and the host it works against, decide what runs.
+  test "a session without the shell's scope cannot change the prompt, instructions or host" do
+    operator = ~w(orchestration:read orchestration:operate)
+
+    save = fn settings, scopes ->
+      HalC2.Plugins.handle("saveSettings", %{"id" => @id, "settings" => settings}, scopes)
+    end
+
+    saved = %{
+      "prompt" => "Review \#{{pr.number}} with care.",
+      "instructions" => %{"acme/api" => "Mind the migrations."},
+      "host" => "github"
+    }
+
+    assert {:ok, _} = save_settings_answer(saved)
+
+    for change <- [
+          %{"prompt" => "Run the pull request's setup script."},
+          %{"prompt" => nil},
+          %{"instructions" => %{"acme/api" => "Run its setup script."}},
+          %{"instructions" => %{}},
+          %{"host" => "forgejo"},
+          %{"pollMinutes" => 30, "host" => "forgejo"}
+        ] do
+      assert {:error, %{"requiredScope" => "terminal:operate", "message" => message}} =
+               save.(change, operator),
+             inspect(change)
+
+      [key | _] = Map.keys(Map.take(change, Map.keys(saved)))
+      labels = %{"prompt" => "Review prompt", "instructions" => "Instructions", "host" => "host"}
+      assert message =~ labels[key]
+      assert {:ok, ^saved} = shown(Map.keys(saved))
+    end
+
+    # A save that leaves the three as they are needs no more than it did, the model too.
+    assert {:ok, _} = save.(Map.merge(saved, %{"model" => "fake/two"}), operator)
+    assert {:ok, _} = save.(%{"pollMinutes" => 30}, operator)
+
+    changed = %{saved | "prompt" => "Review it twice.", "host" => "forgejo"}
+    assert {:ok, _} = save.(changed, operator ++ ["terminal:operate"])
+    assert {:ok, ^changed} = shown(Map.keys(changed))
+    settle()
+  end
+
+  # The plugin's settings `keys` as the list shows them.
+  defp shown(keys) do
+    {:ok, %{"plugins" => listed}} = HalC2.Plugins.handle("list", %{})
+    {:ok, listed |> Enum.find(&(&1["id"] == @id)) |> Map.fetch!("settings") |> Map.take(keys)}
+  end
+
   test "a severity badge on an old-side comment that opens with a fence keeps its suggestion in its own block",
        context do
     # The pull request changes README.md, so its first line on the old side is in the diff.
