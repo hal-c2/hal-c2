@@ -1,7 +1,34 @@
 defmodule HalC2.RpcScopesTest do
-  use ExUnit.Case, async: true
+  # One test runs the settings server.
+  use ExUnit.Case, async: false
 
-  alias HalC2.Rpc
+  alias HalC2.{Rpc, Settings}
+
+  defmodule SavedMeanwhile do
+    @moduledoc """
+    A settings document that saves other settings the first time a key of it is read, which
+    is while a write of it is judged.
+    """
+    @behaviour Access
+
+    defstruct []
+
+    @impl true
+    def fetch(document, key) do
+      unless Process.put(__MODULE__, true) do
+        {settings, version} = HalC2.Settings.get()
+        {:ok, _} = HalC2.Settings.put(Map.put(settings, "nativeSubagents", "hal-c2"), version)
+      end
+
+      Map.fetch(document, key)
+    end
+
+    @impl true
+    def get_and_update(document, key, fun), do: Map.get_and_update(document, key, fun)
+
+    @impl true
+    def pop(document, key), do: Map.pop(document, key)
+  end
 
   test "plugin code needs the admin pair, and self-update server maintenance too" do
     for method <-
@@ -32,6 +59,23 @@ defmodule HalC2.RpcScopesTest do
     assert "hal-c2.addProviderInstance" in Rpc.scoped_methods()
     assert "plugins.saveSettings" in Rpc.scoped_methods()
     assert "plugins.call" in Rpc.scoped_methods()
+  end
+
+  @tag :tmp_dir
+  test "a settings write's scopes and version are judged from the same settings", %{tmp_dir: dir} do
+    HalC2.Test.Env.put_app(:home, dir)
+    start_supervised!(Settings)
+    {_settings, version} = Settings.get()
+
+    # The version of the settings saved while this write is judged, not of those it is
+    # judged by.
+    write = %{"settings" => %SavedMeanwhile{}, "version" => version + 1}
+
+    assert {:error, %{"_tag" => "StaleSettings"}} =
+             Rpc.handle_with_scopes("hal-c2.writeSettings", write, ~w(settings:write))
+
+    assert {%{"nativeSubagents" => "hal-c2"}, saved} = Settings.get()
+    assert saved == version + 1
   end
 
   test "an exact grant without providers:manage cannot repoint a provider by a settings write" do
