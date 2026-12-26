@@ -866,4 +866,70 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
 
     assert %{"login" => nil} = trust(context, "hal-c2_hal-c2_1423", nil, %{}, edit)["pusher"]
   end
+
+  # Synthetic: whose comments a review may be told of is judged by what each can do. Each
+  # is a request, so only ten members or collaborators are asked about.
+  test "what the authors of comments can do is read for ten members or collaborators",
+       context do
+    actor = fn login, association ->
+      %{"login" => login, "id" => "id-#{login}", "isUser" => true, "association" => association}
+    end
+
+    permission = fn login, role, id ->
+      %{
+        "args" => ["collaborators/#{login}/permission"],
+        "stdout" => %{
+          "permission" => if(role == "triage", do: "read", else: role),
+          "role_name" => role,
+          "user" => %{"login" => login, "node_id" => id}
+        }
+      }
+    end
+
+    read = fn rules, actors ->
+      File.write!(Path.join(context.dir, "rules.json"), JSON.encode!(rules))
+      File.write!(Path.join(context.dir, "gh.log"), "")
+      ref = %{cwd: context.dir, host: "github.com", repository: "acme/api", number: 12}
+      GitHub.roles(ref, actors)
+    end
+
+    refused = %{
+      "args" => ["collaborators/hidden/permission"],
+      "exit" => 1,
+      "stderr" => "gh: Must have push access to view collaborator permission. (HTTP 403)\n"
+    }
+
+    assert {:ok, roles} =
+             read.(
+               [
+                 permission.("writer", "write", "id-writer"),
+                 permission.("triager", "triage", "id-triager"),
+                 # The login changed hands since the comment was read.
+                 permission.("renamed", "admin", "id-another"),
+                 refused
+               ],
+               [
+                 actor.("writer", "MEMBER"),
+                 actor.("triager", "COLLABORATOR"),
+                 actor.("renamed", "MEMBER"),
+                 actor.("hidden", "MEMBER"),
+                 actor.("passer", "NONE"),
+                 actor.("past", "CONTRIBUTOR")
+               ]
+             )
+
+    assert roles == %{"id-writer" => "write", "id-triager" => "triage"}
+    assert length(permission_reads(context)) == 4
+
+    many = for n <- 1..12, do: "m#{n}"
+
+    assert {:ok, roles} =
+             read.(
+               for(login <- many, do: permission.(login, "write", "id-#{login}")),
+               for(login <- many, do: actor.(login, "MEMBER"))
+             )
+
+    assert roles == Map.new(Enum.take(many, 10), &{"id-#{&1}", "write"})
+    assert length(permission_reads(context)) == 10
+  end
 end

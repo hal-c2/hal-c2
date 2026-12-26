@@ -12,8 +12,9 @@ defmodule HalC2.CodeReviewPropTest do
   open and close them, push, rebase, break a head so its
   pull ref is gone, let a pull ref lag behind the head GitHub lists, turn Codex off so a review's thread is refused once it is checked
   out, keep every review in a sandbox or review trusted pull requests here (the
-  sandbox, which this MC with no OpenShell cannot open, fails the review once it is
-  checked out and never runs it here), hold checkouts at the fetch and posts at
+  sandbox, which this MC whose OpenShell is not running cannot open, fails the review
+  once it is checked out and never runs it here), give the review agent a key a sandbox
+  can use and take it away (#4046), hold checkouts at the fetch and posts at
   GitHub, end a run held at its fetch (it exits, or runs past its start's deadline,
   which a run that began already ignores, or is killed inside its claim's lock, or has
   its claim run out as the plugin's server is held up), refuse
@@ -46,6 +47,9 @@ defmodule HalC2.CodeReviewPropTest do
   - a post waits behind one of its pull request still with GitHub, so a second run's
     post of the same commit never goes beside it, and one whose run was replaced as it
     waited posts nothing;
+  - a review the user stopped, or whose run could not start, stays failed at that commit
+    at every later look, whatever was reviewed before it, until a push, the user's retry
+    or a comment made after the stop;
   - a report with nothing to post goes back to the agent as an error, and one posted
     automatically is answered once GitHub has, with how the post went;
   - a review stopped while its checkout is fetched, or once claimed as it reads the
@@ -71,6 +75,10 @@ defmodule HalC2.CodeReviewPropTest do
     every checkout no review owns and the folders it leaves empty, never one a run is
     preparing or a review was claimed with;
   - a settings save keeps them going, and starts queued reviews when it makes room;
+  - while the agent has no key a sandbox can use, a review to be sandboxed is not run:
+    the queue says why once, the review keeps its place there, counted neither as a
+    failed run nor toward a limit, and starts once there is a key, while one the user
+    asked for fails with the reason and reviews on this machine go on (#4046);
   - a review the look found starts only while its author and repository are under
     their daily limits, restarts included, and waits as ready, limited, otherwise, until
     enough of the starts it counted are a day old, which need not be the oldest when the
@@ -96,6 +104,9 @@ defmodule HalC2.CodeReviewPropTest do
     member who cannot, or whose role GitHub will not tell, is reviewed as before, in a
     sandbox. Over every shape of who stands behind it, `sandboxed?/2` has a property of
     its own;
+  - the agent of a review outside a sandbox is told what its author, a member and a
+    stranger said on the lines of its pull request only as far as each can write to the
+    repository as the run starts (`grant_member/2` changes what the member can do);
   - a new push that only rebased the change a review published or kept, under settings
     that review new pushes but not rebases, carries that review to the new head: no
     thread, no post, and no start the review limits count; a push that changes it is
@@ -139,6 +150,8 @@ defmodule HalC2.CodeReviewPropTest do
   }
   @statuses Map.new(@order, &{Atom.to_string(&1), &1})
   @headings ["Agentic code review", "Custom heading", ""]
+  # Why a sandboxed review cannot start without a key (`key/1`).
+  @keyless "A review sandbox needs OPENAI_API_KEY for Codex: a sign-in on this machine does not reach the sandbox."
 
   setup_all do
     # `behind_a_post?/1` looks for `run/2` under a process's backoff; the default
@@ -175,6 +188,7 @@ defmodule HalC2.CodeReviewPropTest do
 
     vars =
       ~w(PATH FAKE_GH_RULES FAKE_GH_LOG GIT_SSH_COMMAND HAL_C2_FAKE_REMOTES FAKE_CODEX_GATE
+         OPENAI_API_KEY
          GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_CONFIG_KEY_1
          GIT_CONFIG_VALUE_1)
 
@@ -182,6 +196,8 @@ defmodule HalC2.CodeReviewPropTest do
     apps = ~w(gh_command codex_command settings_check_ms home)a
     previous_apps = Map.new(apps, &{&1, Application.fetch_env(:hal_c2, &1)})
 
+    # Codex has a key only from its instance (`key/1`).
+    System.delete_env("OPENAI_API_KEY")
     System.put_env("PATH", bin <> ":" <> System.get_env("PATH"))
     System.put_env("FAKE_GH_RULES", Path.join(fx, "rules.json"))
     System.put_env("FAKE_GH_LOG", Path.join(fx, "calls.jsonl"))
@@ -362,7 +378,8 @@ defmodule HalC2.CodeReviewPropTest do
     [
       if(requeued, do: :limit_requeued),
       if(Enum.any?(pauses, &(&1 =~ "usage limit")), do: :paused_by_limit),
-      if(Enum.any?(pauses, &(&1 =~ "repeated failures")), do: :paused_by_failures)
+      if(Enum.any?(pauses, &(&1 =~ "repeated failures")), do: :paused_by_failures),
+      if(Enum.any?(models, &(problems(&1) |> Enum.join() =~ @keyless)), do: :held_for_key)
     ]
     |> Enum.reject(&is_nil/1)
     |> case do
@@ -525,6 +542,36 @@ defmodule HalC2.CodeReviewPropTest do
     assert result == :ok, HalC2.Prop.report(cmds, history, state, result)
   end
 
+  # #4046: without a key a sandbox can use, the watch's reviews wait for one, one the user
+  # starts says why it cannot, and one on this machine goes on.
+  test "sandboxed reviews wait while their agent has no key, and start once it has" do
+    replay([
+      {:save, [{"reviewTrustedOnThisMachine", false}]},
+      {:key, [false]},
+      {:save, [{"activation", "automatic"}]},
+      {:refresh, []},
+      {:start, ["acme/api#1"]},
+      {:crash, []},
+      {:save, [{"reviewTrustedOnThisMachine", true}]},
+      {:distrust, ["acme/web#1"]},
+      {:key, [true]}
+    ])
+  end
+
+  # Also from #4046: a run whose key goes as it fetches waits as well, its start not
+  # counted toward the review limits.
+  test "a review whose key goes while it is checked out waits for one" do
+    replay([
+      {:save, [{"reviewTrustedOnThisMachine", false}]},
+      {:save, [{"activation", "automatic"}]},
+      {:hold, [true]},
+      {:refresh, []},
+      {:key, [false]},
+      {:hold, [false]},
+      {:key, [true]}
+    ])
+  end
+
   # #3509: a review whose provider connection dropped runs again. The third drop in a
   # row pauses the queue, the plugin restarts with the review queued and its drops
   # still counted, so the next drop fails it; a new push counts them afresh.
@@ -647,6 +694,54 @@ defmodule HalC2.CodeReviewPropTest do
     end
   end
 
+  # From hal-c2/hal-c2#3954: with a commit before it reviewed, a review stopped at a push
+  # started again at the next look, and one that could not start at every look, until
+  # three failures paused the queue. A comment made after the stop asks anew.
+  test "a review stopped, or failed to start, at a push stays so at the next look" do
+    reviewed = [
+      {:save, [{"reviewNewPushes", true}]},
+      {:start, ["acme/api#1"]},
+      {:report, [{"acme/api#1", 1}, :findings]},
+      {:push, ["acme/api#1"]}
+    ]
+
+    # Stopped at its fetch, before it claims the commit pushed.
+    replay(
+      reviewed ++
+        [
+          {:hold, [true]},
+          {:refresh, []},
+          {:stop, ["acme/api#1"]},
+          {:hold, [false]},
+          {:refresh, []},
+          {:poll, []}
+        ]
+    )
+
+    replay(
+      reviewed ++
+        [
+          {:hold, [true]},
+          {:refresh, []},
+          {:end_start, ["acme/api#1", :exit]},
+          {:refresh, []},
+          {:poll, []},
+          {:hold, [false]},
+          {:retry, ["acme/api#1"]}
+        ]
+    )
+
+    replay([
+      {:save, [{"trustedLogins", ["hubot"]}]},
+      {:start, ["acme/api#1"]},
+      {:comment, ["acme/api#1"]},
+      {:stop, ["acme/api#1"]},
+      {:refresh, []},
+      {:comment, ["acme/api#1"]},
+      {:refresh, []}
+    ])
+  end
+
   # From hal-c2/hal-c2#3714: GitHub left refs/pull/N/head behind the branch, and each
   # review failed as one with new commits. The head GitHub lists is reviewed instead,
   # also under an approval, unless it moved past what was read or approved as well.
@@ -729,6 +824,21 @@ defmodule HalC2.CodeReviewPropTest do
       {:grant, ["api", "maintain"]},
       {:retry, ["acme/api#1"]}
     ])
+  end
+
+  # A member who may only read says what they like on a pull request: an agent outside a
+  # sandbox is not told it, as their role is when its run starts.
+  test "a review here is told a member's words only while they can write" do
+    for role <- ["read", "triage", "unreadable", "maintain"] do
+      replay([
+        {:grant_member, ["api", role]},
+        {:start, ["acme/api#1"]},
+        {:hold, [true]},
+        {:start, ["acme/api#2"]},
+        {:grant_member, ["api", if(role == "maintain", do: "read", else: "write")]},
+        {:hold, [false]}
+      ])
+    end
   end
 
   # hal-c2/hal-c2#1855: a run stopped at its fetch fetched on to its deadline.
@@ -1004,6 +1114,10 @@ defmodule HalC2.CodeReviewPropTest do
       warning: nil,
       # Whether Codex, the reviews' provider, is on.
       codex: true,
+      # Whether Codex has a key a sandbox can use, and whether a run found it has none
+      # since the plugin started or it last had one, so that sandboxed reviews wait.
+      key: true,
+      holding: false,
       settings: %{
         publishing: "draft",
         concurrency: 2,
@@ -1067,7 +1181,8 @@ defmodule HalC2.CodeReviewPropTest do
       held_pubs: [],
       waiting_pubs: [],
       crashes: 0,
-      # How many runs were carried (`resolve/3`), for `contested?/2`.
+      # How many runs were carried or went back for want of a key (`resolve/3`), for
+      # `contested?/2`.
       carries: 0,
       seq: 0,
       paused: false,
@@ -1194,6 +1309,7 @@ defmodule HalC2.CodeReviewPropTest do
       {2, {:call, __MODULE__, :distrust, [key]}},
       {2, {:call, __MODULE__, :supply, [key]}},
       {2, {:call, __MODULE__, :grant, [oneof(~w(api web)), oneof(@roles)]}},
+      {2, {:call, __MODULE__, :grant_member, [oneof(~w(api web)), oneof(@roles)]}},
       {2, {:call, __MODULE__, :comment, [key]}},
       {1, {:call, __MODULE__, :label, [key]}},
       {2, {:call, __MODULE__, :save, [trust_setting()]}},
@@ -1201,6 +1317,12 @@ defmodule HalC2.CodeReviewPropTest do
       {1, {:call, __MODULE__, :break, [key]}},
       {2, {:call, __MODULE__, :lag, [key]}},
       {1, {:call, __MODULE__, :codex, [boolean()]}},
+      {if(m.key, do: 6, else: if(m.holding, do: 8, else: 2)),
+       {:call, __MODULE__, :key, [not m.key]}},
+      # A key that went matters once a review needs a sandbox, which trusted ones do only
+      # with this off: at the weight of any other setting 1 case in 80 got to the hold.
+      {if(m.settings.here and not m.key, do: 12, else: 1),
+       {:call, __MODULE__, :save, [{"reviewTrustedOnThisMachine", false}]}},
       {2, {:call, __MODULE__, :gate, [oneof([:open, :closed])]}},
       {1, {:call, __MODULE__, :refuse, [boolean()]}},
       {1, {:call, __MODULE__, :too_large, [boolean()]}},
@@ -1355,13 +1477,12 @@ defmodule HalC2.CodeReviewPropTest do
       orphans: [],
       leaked: [],
       unchecked: [],
+      misquoted: [],
       unstopped: [],
       posts: Enum.sort(m.posts),
       starts: if(m.enabled, do: m.starts, else: :off),
       trust: trust_view(m),
-      # A plugin turned off has no process to report from; its pause is saved with the
-      # reviews and shows again once it is on.
-      problems: if(m.enabled and m.paused, do: ["code-review reports: #{m.pause_text}"], else: [])
+      problems: problems(m)
     }
 
     observed = %{observed | posts: Enum.sort(observed.posts)}
@@ -1376,6 +1497,20 @@ defmodule HalC2.CodeReviewPropTest do
     end
 
     observed == expected
+  end
+
+  # What the plugin reports, once whatever the number of reviews waiting for it. Turned
+  # off it has no process to report from; its pause is saved with the reviews and shows
+  # again once it is on, and its hold once a run finds the key missing again.
+  defp problems(%{enabled: false}), do: []
+
+  defp problems(m) do
+    held = Enum.any?(m.reviews, fn {_, r} -> r.status == :queued and held?(m, r) end)
+
+    case Enum.filter([m.paused && m.pause_text, held && @keyless], & &1) do
+      [] -> []
+      said -> ["code-review reports: #{Enum.join(said, " ")}"]
+    end
   end
 
   # `{model after call, the reply it expects}`; a reply is :ok, :error, :held (a post
@@ -1492,8 +1627,8 @@ defmodule HalC2.CodeReviewPropTest do
       nil ->
         {m, :error}
 
-      %{status: s, run: k} = r ->
-        current = if s in [:queued, :ready], do: nil, else: k
+      r ->
+        current = shown_run(r)
 
         cond do
           shown != :current and shown != current -> {m, :error}
@@ -1529,15 +1664,16 @@ defmodule HalC2.CodeReviewPropTest do
         starts: m.starts |> Map.update!(repo, &(&1 - 1)) |> Map.reject(&match?({_, 0}, &1))
     }
 
-    {m |> put_review(key, r) |> cut(key, r) |> pump(), nil}
+    {m |> put_review(key, r) |> cut(key, r, r.reviewed) |> pump(), nil}
   end
 
   defp step(m, {:call, _, :end_start, [key, how]}) do
     if held_start?(m, key) do
       r = m.reviews[key]
-      r = if how == :claim, do: %{r | reviewed: checked_out(m, key)}, else: r
+      at = if how == :claim, do: checked_out(m, key)
+      r = if at, do: %{r | reviewed: at}, else: r
       m = %{m | held_runs: List.delete(m.held_runs, {key, r.run})}
-      {m |> put_review(key, %{r | status: :failed}) |> fail() |> pump(), nil}
+      {m |> put_review(key, failed(r, at || r.read || r.seen)) |> fail() |> pump(), nil}
     else
       {m, nil}
     end
@@ -1548,7 +1684,8 @@ defmodule HalC2.CodeReviewPropTest do
   defp step(m, {:call, _, :stop, [key]}) do
     case m.reviews[key] do
       %{status: :running} = r ->
-        {m |> put_review(key, %{r | status: :failed, stopped: true}) |> pump(), :ok}
+        r = failed(r, r.read || r.seen) |> Map.merge(%{stopped: true, stopped_at: m.tick})
+        {m |> put_review(key, r) |> pump(), :ok}
 
       _ ->
         {m, :error}
@@ -1589,6 +1726,9 @@ defmodule HalC2.CodeReviewPropTest do
       # A stopped run's checkout is gone; what its agent says is not a review.
       %{run: ^k, stopped: true} ->
         {m, :error}
+
+      %{unrun: true, past: past} ->
+        {m, if(k in past, do: :error)}
 
       # A run's first report is final.
       %{run: ^k, verdict: v} when v != nil ->
@@ -1765,6 +1905,10 @@ defmodule HalC2.CodeReviewPropTest do
   # GitHub shows no change to a pull request for it, so it counts once read again.
   defp step(m, {:call, _, :grant, [repo, role]}), do: {put_in(m.roles[repo], role), :ok}
 
+  # What the member can do changes no review, only what one is told of their words, which
+  # is looked at in the prompt itself (`misquoted/0`).
+  defp step(m, {:call, _, :grant_member, [_repo, _role]}), do: {m, :ok}
+
   # A sweep takes only what it planted: what the reviews own stays.
   defp step(m, {:call, _, :sweep, []}), do: {m, @swept}
 
@@ -1777,6 +1921,14 @@ defmodule HalC2.CodeReviewPropTest do
   defp step(m, {:call, _, :lag, [key]}), do: {update_pr(m, key, &lagged/1), :ok}
 
   defp step(m, {:call, _, :codex, [on]}), do: {%{m | codex: on}, :ok}
+
+  # A key lets the held reviews go. One taken away shows when a run next asks for it.
+  defp step(m, {:call, _, :key, [true]}) do
+    m = %{m | key: true, holding: false}
+    {if(m.enabled, do: pump(m), else: m), nil}
+  end
+
+  defp step(m, {:call, _, :key, [false]}), do: {%{m | key: false}, nil}
 
   defp step(m, {:call, _, :gate, [:closed]}), do: {%{m | gate: :closed}, :ok}
 
@@ -1870,6 +2022,17 @@ defmodule HalC2.CodeReviewPropTest do
     end
   end
 
+  # Whether a run of `r` started now needs a sandbox, and waits while a run found no key
+  # for one.
+  defp sandboxed?(m, r), do: not (r.trusted and here?(m, r))
+  defp held?(m, r), do: m.holding and sandboxed?(m, r)
+
+  # The run a review shows: none while it waits, or once it failed there for want of a
+  # key (`unrun`), whatever it ran before.
+  defp shown_run(%{status: s}) when s in [:queued, :ready], do: nil
+  defp shown_run(%{unrun: true}), do: nil
+  defp shown_run(r), do: r.run
+
   # The review waits in the queue and nothing else starts until the limit resets. A run
   # of a model the user has since moved off only waits: the limit was the old model's.
   defp over(m, key, r, :limited) do
@@ -1889,18 +2052,22 @@ defmodule HalC2.CodeReviewPropTest do
   # The review runs again, its retries counted on it, until it has had three; the next
   # drop fails it. Each counts as a failed run all the same.
   defp over(m, key, r, how) when how in [:class, :words, :lost],
-    do: m |> cut(key, r) |> fail()
+    do: m |> cut(key, r, r.reviewed) |> fail()
 
-  defp over(m, key, r, _status), do: m |> put_review(key, %{r | status: :failed}) |> fail()
+  defp over(m, key, r, _status),
+    do: m |> put_review(key, failed(r, r.reviewed)) |> fail()
+
+  # The review failed, or was stopped, at the head `at`: a look leaves it there.
+  defp failed(r, at), do: Map.merge(r, %{status: :failed, failed_at: at})
 
   # A review whose run came to nothing through no fault of its own is queued again, until
-  # it was three times.
-  defp cut(m, key, %{drops: drops}) when drops < 3 do
+  # it was three times: then it failed at `at`.
+  defp cut(m, key, %{drops: drops}, _at) when drops < 3 do
     m = requeue(m, key)
     put_review(m, key, %{m.reviews[key] | drops: drops + 1})
   end
 
-  defp cut(m, key, r), do: put_review(m, key, %{r | status: :failed})
+  defp cut(m, key, r, at), do: put_review(m, key, failed(r, at))
 
   # A run held at its fetch, before it claimed the commit, started no agent (#2661), and
   # one cut off (`cut_off/1`) has none left: the plugin ended or turned off queues it
@@ -1913,7 +2080,7 @@ defmodule HalC2.CodeReviewPropTest do
     |> Enum.reduce(%{m | held_runs: []}, fn
       {{key, k}, :cut}, m ->
         case m.reviews[key] do
-          %{status: :running, run: ^k} = r -> cut(m, key, r)
+          %{status: :running, run: ^k} = r -> cut(m, key, r, r.read || r.seen)
           _ -> m
         end
 
@@ -1948,6 +2115,7 @@ defmodule HalC2.CodeReviewPropTest do
       # Whether a look found its pull request closed and took its run's checkout.
       retired: false,
       past: [],
+      unrun: false,
       # Whether who stands behind it is trusted — its author a member and its
       # commits supplied by its author — as the plugin last read it, the head it read
       # that at, the head the user approved, and those as its run started with them.
@@ -2094,10 +2262,13 @@ defmodule HalC2.CodeReviewPropTest do
           Map.take(known, [:trusted, :guessed, :writes, :read, :seen_at, :trust_label, :actor])
       end
 
-    # hubot's command asks once it is trusted, if it came after the review last started.
+    # hubot's command asks once it is trusted, if it came after the review last started
+    # and the user last stopped it.
     asked =
       read? and activation(m, key) == "selective" and trusts?(m, acting(m)) and
-        pr.comment != nil and (known == nil or known.started == nil or pr.comment > known.started)
+        pr.comment != nil and
+        (known == nil or known.started == nil or
+           pr.comment > max(known.started, known[:stopped_at] || 0))
 
     {facts, asked}
   end
@@ -2127,6 +2298,7 @@ defmodule HalC2.CodeReviewPropTest do
         publish_error: false,
         changed: false,
         old: false,
+        unrun: false,
         pushed: pushed,
         prev: prev,
         drops: 0
@@ -2208,10 +2380,13 @@ defmodule HalC2.CodeReviewPropTest do
             do: m |> queue(key, false) |> follow(key),
             else: m
 
-        # A run that could not start waits at that head for a retry or a push.
-        known != nil and known.status == :failed and known.reviewed == nil and
-            known.seen == pr.head ->
-          put_review(m, key, %{known | seen: pr.head})
+        # One stopped, or that could not start, waits at that head for a retry or a push.
+        known != nil and known.status == :failed and known.failed_at == pr.head ->
+          put_review(m, key, %{
+            known
+            | seen: pr.head,
+              changed: known.reviewed not in [nil, pr.head]
+          })
 
         known == nil or known.reviewed == nil ->
           r = %{(known || Map.merge(fresh(m, key), facts)) | seen: pr.head}
@@ -2249,16 +2424,27 @@ defmodule HalC2.CodeReviewPropTest do
   # (a usage limit, or failed runs in a row) starts nothing.
   defp pump(%{paused: true} = m), do: m
 
+  # Held for want of a key, sandboxed reviews wait on, except those the user asked for,
+  # which fail with the reason and count toward nothing.
   defp pump(m) do
+    m =
+      for {key, %{status: :queued, asked: true} = r} <- m.reviews, held?(m, r), reduce: m do
+        m -> put_review(m, key, %{r | status: :failed, unrun: true})
+      end
+
     running = Enum.count(m.reviews, fn {_, r} -> r.status == :running end)
 
     taken =
       m.reviews
-      |> Enum.filter(fn {_, r} -> r.status == :queued end)
+      |> Enum.filter(fn {_, r} -> r.status == :queued and not held?(m, r) end)
       |> Enum.sort_by(fn {_, r} -> {r.now == nil, r.now, r.seq} end)
       |> Enum.take(max(m.settings.concurrency - running, 0))
       |> Enum.map(&elem(&1, 0))
 
+    # A run that needs a key there is not goes back to its place in the queue, before it
+    # counts as a start, and leaves its slot to one that needs none.
+    {keyless, taken} = Enum.split_with(taken, &(not m.key and sandboxed?(m, m.reviews[&1])))
+    m = if keyless != [], do: %{m | holding: true}, else: m
     m = %{m | tried: m.tried ++ Enum.map(taken, &{&1, m.reviews[&1].asked})}
 
     # A start the review limits hold back goes back to ready, with no thread, and the
@@ -2301,7 +2487,7 @@ defmodule HalC2.CodeReviewPropTest do
     started =
       for key <- taken, m.reviews[key].status == :running, do: {key, m.reviews[key].run}
 
-    m = if held, do: pump(m), else: m
+    m = if held or keyless != [], do: pump(m), else: m
 
     if m.hold,
       do: %{m | held_runs: m.held_runs ++ started},
@@ -2354,20 +2540,21 @@ defmodule HalC2.CodeReviewPropTest do
           repo == nil or elem(@prs[other], 0) == repo,
           do: key
 
-    # Nor which a limit counts while a run is carried, which takes its start back only
-    # once its checkout is fetched.
-    carried =
-      after_call.carries > m.carries and
-        (m.settings.per_author > 0 or m.settings.per_repository > 0)
+    # Nor which a limit counts while a run is carried, or goes back to wait for a key,
+    # which takes its start back only once its checkout is fetched.
+    taken_back = after_call.carries - m.carries
+    limits? = m.settings.per_author > 0 or m.settings.per_repository > 0
+    carried = limits? and taken_back > 0
 
-    length(tried) > 1 and
-      (carried or late != [] or
-         Enum.any?(buckets, fn {limit, members, count} ->
-           room = limit - count
+    (limits? and taken_back > 1 and tried != []) or
+      (length(tried) > 1 and
+         (carried or late != [] or
+            Enum.any?(buckets, fn {limit, members, count} ->
+              room = limit - count
 
-           limit > 0 and room > 0 and room < length(members) and
-             Enum.any?(members, fn {_, asked} -> not asked end)
-         end))
+              limit > 0 and room > 0 and room < length(members) and
+                Enum.any?(members, fn {_, asked} -> not asked end)
+            end)))
   end
 
   # The head the run of `key` finds at its pull ref, or, where GitHub never wrote that
@@ -2412,7 +2599,7 @@ defmodule HalC2.CodeReviewPropTest do
 
         cond do
           head == nil ->
-            m |> put_review(key, %{r | status: :failed}) |> fail() |> pump()
+            m |> put_review(key, failed(r, r.read || r.seen)) |> fail() |> pump()
 
           # A new push that only rebased the change its review published or kept, under
           # settings that review new pushes but not rebases, is that review, carried to
@@ -2444,11 +2631,20 @@ defmodule HalC2.CodeReviewPropTest do
             |> pump()
 
           # And runs in a sandbox (#1412), as every review does unless the settings it
-          # started under review trusted ones here, which this MC, with no OpenShell,
-          # cannot open: checked out, it fails before its thread starts, and never runs
+          # started under review trusted ones here, which this MC, whose OpenShell is not
+          # running, cannot open: checked out, it fails before its thread starts, and never runs
           # here instead. Codex turned off refuses its thread the same way, checked out.
+          # Its key gone since it started, it waits for one, its start taken back.
+          not (trusted and here) and not m.key ->
+            {repo, _} = @prs[key]
+            m = put_review(m, key, %{r | reviewed: head, vouched: vouched?(r, head)})
+            m = requeue(%{m | holding: true}, key)
+            starts = m.starts |> Map.update!(repo, &(&1 - 1)) |> Map.reject(&match?({_, 0}, &1))
+            m = put_review(m, key, %{m.reviews[key] | seq: r.seq})
+            pump(%{m | starts: starts, carries: m.carries + 1})
+
           not (trusted and here) or not m.codex ->
-            r = %{r | status: :failed, reviewed: head, vouched: vouched?(r, head)}
+            r = failed(%{r | reviewed: head, vouched: vouched?(r, head)}, head)
             m |> put_review(key, r) |> fail() |> pump()
 
           true ->
@@ -2550,7 +2746,7 @@ defmodule HalC2.CodeReviewPropTest do
   defp restart(m, ended \\ []) do
     # A pause is saved with the reviews, so it stands across the restart; the
     # run of failures that may have led to it is not.
-    m = requeue_held(%{m | failures: 0}, ended)
+    m = requeue_held(%{m | failures: 0, holding: false}, ended)
 
     m =
       Enum.reduce(m.reviews, m, fn {key, r}, m ->
@@ -2582,7 +2778,8 @@ defmodule HalC2.CodeReviewPropTest do
   defp listed(%{enabled: false}), do: :off
 
   defp listed(m) do
-    for {key, %{run: k, status: s}} when k != nil and s not in [:queued, :ready] <- m.reviews,
+    for {key, r} <- m.reviews,
+        k = shown_run(r),
         Enum.at(m.runs[key], k - 1),
         into: %{},
         do: {key, m.settings.display != "page"}
@@ -2597,10 +2794,8 @@ defmodule HalC2.CodeReviewPropTest do
       {Enum.find_index(@order, &(&1 == r.status)), repo, -number}
     end)
     |> Enum.map(fn {key, r} ->
-      run = if r.status in [:queued, :ready], do: nil, else: r.run
-
-      {key, r.status, run, r.seen, r.reviewed, r.changed, r.verdict, r.comments, r.publish_error,
-       room_at(r.limited)}
+      {key, r.status, shown_run(r), r.seen, r.reviewed, r.changed, r.verdict, r.comments,
+       r.publish_error, room_at(r.limited)}
     end)
   end
 
@@ -2692,6 +2887,14 @@ defmodule HalC2.CodeReviewPropTest do
   def grant(repo, role) do
     world = Process.get(:cr_world)
     put_world(put_in(world.roles[repo], role))
+    observe(:ok)
+  end
+
+  # What ada, a member who commented on the lines of every pull request, can do in `repo`
+  # changes.
+  def grant_member(repo, role) do
+    world = Process.get(:cr_world)
+    put_world(put_in(world.member_roles[repo], role))
     observe(:ok)
   end
 
@@ -3499,6 +3702,27 @@ defmodule HalC2.CodeReviewPropTest do
     observe(:ok)
   end
 
+  # Gives Codex a key in its instance's environment, as Settings › Providers does, or
+  # takes it away. The host tells the plugin of it as well, whenever it gets to it.
+  def key(on) do
+    put_key(on)
+
+    if Process.whereis(@server),
+      do: :ok = apply(@server, :handle_event, [%{"type" => "providers.changed"}, %{}])
+
+    observe(nil)
+  end
+
+  defp put_key(on) do
+    key = %{"name" => "OPENAI_API_KEY", "value" => "sk-test-openai"}
+    codex = %{"driver" => "codex", "environment" => if(on, do: [key], else: [])}
+
+    HalC2.Settings.update(fn settings ->
+      instances = Map.put(settings["providerInstances"] || %{}, "codex", codex)
+      Map.put(settings, "providerInstances", instances)
+    end)
+  end
+
   def gate(:closed) do
     File.write!(fx_path("gate.closed"), "")
     observe(:ok)
@@ -3576,7 +3800,7 @@ defmodule HalC2.CodeReviewPropTest do
     {view, listed} =
       if pid do
         snapshot = GenServer.call(@server, :snapshot)
-        if snapshot["problem"], do: problem("code-review reports: #{snapshot["problem"]}")
+        if text = snapshot["problem"], do: problem("code-review reports: #{said(text)}")
 
         # The list every client follows leaves the findings out (#1687); the review a
         # user opens is read whole by the `review` call.
@@ -3613,12 +3837,21 @@ defmodule HalC2.CodeReviewPropTest do
       orphans: orphans(),
       leaked: leaked(),
       unchecked: unchecked(),
+      misquoted: misquoted(),
       unstopped: unstopped(view),
       posts: posts(),
       starts: if(pid, do: starts(), else: :off),
       trust: if(pid, do: trusted(), else: :off),
       problems: Process.put(:cr_problems, []) |> Enum.reverse()
     }
+  end
+
+  # The first sentence of why sandboxed reviews wait: the rest says what to set up.
+  defp said(problem) do
+    case String.split(problem, @keyless) do
+      [before, _advice] -> before <> @keyless
+      _ -> problem
+    end
   end
 
   # The account hubot's login is bound to and what Settings warns of it.
@@ -3735,6 +3968,46 @@ defmodule HalC2.CodeReviewPropTest do
     for {key, tids} <- Process.get(:cr_tids), into: %{} do
       {key, Enum.map(tids, &thread?/1)}
     end
+  end
+
+  # What the prompts of the reviews begun outside a sandbox since the last step tell of
+  # what was said on the lines of their pull request, where that is not the words of all
+  # who can write to the repository and of no one else. Nothing changes who can while a
+  # run starts, so the world as it is now is the one each began in.
+  defp misquoted do
+    world = Process.get(:cr_world)
+    seen = Process.get(:cr_prompts)
+
+    begun =
+      for {key, tids} <- Process.get(:cr_tids),
+          tid <- tids,
+          tid not in seen,
+          thread?(tid),
+          do: {key, tid}
+
+    Process.put(:cr_prompts, Enum.map(begun, &elem(&1, 1)) ++ seen)
+
+    # Bound by generators: a `=` that gives false or nil would skip the review.
+    for {key, tid} <- begun,
+        prompt <- [prompt(tid) || ""],
+        {repo, _number} <- [@prs[key]],
+        author? <- [world.roles[repo] in @writes],
+        member? <- [world.member_roles[repo] in @writes],
+        {words, told?} <- [
+          {"The author's words.", author?},
+          {"The member's reply.", author? and member?},
+          {"The member's words.", member?},
+          {"The stranger's words.", false}
+        ],
+        String.contains?(prompt, words) != told?,
+        do: {key, words, told?}
+  end
+
+  # The message a review's agent was started with.
+  defp prompt(tid) do
+    HalC2.Streams.state(tid)
+    |> HalC2.StreamState.list("message")
+    |> Enum.find_value(&(&1["role"] == "user" and &1["text"]))
   end
 
   defp thread?(tid), do: thread(tid) != nil
@@ -4167,6 +4440,7 @@ defmodule HalC2.CodeReviewPropTest do
       end
 
     Process.put(:cr_tids, %{})
+    Process.put(:cr_prompts, [])
     Process.put(:cr_discarded, [])
     Process.put(:cr_problems, [])
 
@@ -4188,6 +4462,7 @@ defmodule HalC2.CodeReviewPropTest do
            }}
         ),
       roles: %{"api" => "write", "web" => "write"},
+      member_roles: %{"api" => "write", "web" => "write"},
       refusing: false,
       too_large: false,
       holder: :hubot
@@ -4214,6 +4489,11 @@ defmodule HalC2.CodeReviewPropTest do
       HalC2.PullRequests.Refreshes,
       HalC2.Plugins
     ])
+
+    # OpenShell installed and not running: its sandboxes need a key, and none opens.
+    File.mkdir_p!(Path.dirname(HalC2.OpenShell.state_path()))
+    File.write!(HalC2.OpenShell.state_path(), ~s({"endpoint": "https://127.0.0.1:1"}))
+    put_key(true)
 
     # Waits for the plugins to load, which compiles them: seconds on a busy machine.
     :sys.get_state(HalC2.Plugins, :infinity)
@@ -4259,7 +4539,8 @@ defmodule HalC2.CodeReviewPropTest do
           # As `initial_state/0` has them.
           "reviewsPerAuthorPerDay" => 3,
           "reviewsPerRepositoryPerDay" => 2,
-          "reviewTrustedOnThisMachine" => true
+          "reviewTrustedOnThisMachine" => true,
+          "sandbox" => "openshell"
         }
       })
 
@@ -4373,8 +4654,10 @@ defmodule HalC2.CodeReviewPropTest do
         lists ++
         details(world) ++
         trust(world) ++
-        roles(world) ++
+        roles(world.roles, "octocat") ++
+        roles(world.member_roles, "ada") ++
         activity ++
+        said() ++
         [permissions_rule()] ++
         if(world.too_large, do: [too_large], else: []) ++
         if(world.refusing, do: [refusal], else: []) ++
@@ -4633,10 +4916,65 @@ defmodule HalC2.CodeReviewPropTest do
     end
   end
 
-  # What octocat can do in each repository. GitHub gives a role that only triages as
+  # What was said on the lines of every pull request, unresolved.
+  defp said do
+    threads =
+      for {comments, n} <-
+            Enum.with_index([
+              [
+                {"octocat", "MEMBER", "The author's words."},
+                {"ada", "MEMBER", "The member's reply."}
+              ],
+              [{"ada", "MEMBER", "The member's words."}],
+              [{"mallory", "NONE", "The stranger's words."}]
+            ]) do
+        %{
+          "id" => "T#{n}",
+          "path" => "a.ts",
+          "line" => 1,
+          "isResolved" => false,
+          "comments" => %{
+            "totalCount" => length(comments),
+            "nodes" =>
+              for {login, association, body} <- comments do
+                %{
+                  "id" => "RC-#{body}",
+                  "author" => account("User", login),
+                  "authorAssociation" => association,
+                  "body" => body,
+                  "createdAt" => "2026-09-03T12:00:00Z"
+                }
+              end
+          }
+        }
+      end
+
+    for {_key, {repo, number}} <- @prs do
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["reviewThreads(first", ~s("name":"#{repo}"), ~s("number":#{number})],
+        "stdout" => %{
+          "data" => %{
+            "viewer" => %{"login" => "monalisa"},
+            "repository" => %{
+              "pullRequest" => %{
+                "reviewThreads" => %{
+                  "pageInfo" => %{"hasNextPage" => false},
+                  "nodes" => threads
+                },
+                "author" => account("User", "octocat")
+              }
+            }
+          }
+        }
+      }
+    end
+  end
+
+  # What `login` can do in each repository. GitHub gives a role that only triages as
   # `read`, and by its name in `role_name`; one it will not tell is refused.
-  defp roles(world) do
-    for {repo, role} <- world.roles do
+  defp roles(roles, login) do
+    for {repo, role} <- roles do
       answer =
         if role == "unreadable" do
           %{"exit" => 1, "stderr" => "gh: Must have push access (HTTP 403)\n"}
@@ -4645,12 +4983,12 @@ defmodule HalC2.CodeReviewPropTest do
             "stdout" => %{
               "permission" => %{"triage" => "read", "maintain" => "write"}[role] || role,
               "role_name" => role,
-              "user" => user(account("User", "octocat"))
+              "user" => user(account("User", login))
             }
           }
         end
 
-      Map.put(answer, "args", ["repos/acme/#{repo}/collaborators/octocat/permission"])
+      Map.put(answer, "args", ["repos/acme/#{repo}/collaborators/#{login}/permission"])
     end
   end
 

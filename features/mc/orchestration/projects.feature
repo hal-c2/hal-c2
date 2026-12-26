@@ -368,7 +368,9 @@ Feature: Projects on an MC
 
   # Legacy: apps/server/src/project/ProjectService.ts (bootstrap),
   #   apps/server/src/serverRuntimeStartup.ts (autoBootstrapProjectFromCwd)
-  @mc @backlog
+  # Dropped: the MC runs as a service or from any folder and makes no project of its starting
+  # folder; projects are added from a client or the command line (#2408).
+  @dropped @mc
   Scenario: An MC that starts in a folder that is already a project uses that project
     Given project "p1" has the folder "~/code/app"
     When the MC starts in "~/code/app" set to make its starting folder a project
@@ -377,7 +379,9 @@ Feature: Projects on an MC
 
   # Upstream #20035: startup's first thread for the starting folder is skipped, not fatal,
   # when its provider instance is switched off or the thread cannot be launched.
-  @mc @backlog
+  # Dropped: the MC runs as a service or from any folder and makes no project of its starting
+  # folder; projects are added from a client or the command line (#2408).
+  @dropped @mc
   Scenario: A switched-off provider does not stop the MC starting in a project folder
     Given the MC is set to make its starting folder a project and start a thread there
     And the provider that thread would use is switched off

@@ -62,7 +62,12 @@ defmodule HalC2.CodexLaunchBesideTest do
     assert %{"launched" => @launched, "docs" => _, "hal-c2" => %{"url" => _}} = servers
 
     assert features ==
-             %{"memories" => true, "multi_agent" => false, "multi_agent_v2" => false}
+             %{
+               "memories" => true,
+               "multi_agent" => false,
+               "multi_agent_v2" => false,
+               "concurrent_reasoning_summaries" => true
+             }
 
     refute_kept(context)
   end
@@ -73,7 +78,7 @@ defmodule HalC2.CodexLaunchBesideTest do
     context = hello(dir, %{"mcpConnectors" => [connector("do.cs")]})
 
     assert %{"mcp_servers" => servers} = opened_twice(context)
-    assert servers |> Map.keys() |> Enum.sort() == ["do.cs", "hal-c2", "launched"]
+    assert servers |> Map.keys() |> Enum.sort() == ~w(do.cs hal-c2 hal-c2-direct launched)
     assert servers["launched"] == @launched
     refute_kept(context)
   end

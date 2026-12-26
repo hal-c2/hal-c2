@@ -130,6 +130,8 @@ defmodule HalC2.DelegationProofTest do
         "ends a task whose child left this MC or was deleted, or that is marked to stop, before the thread moves (`end_lost/1`) or once it arrived; the model has one MC and its children stay",
       "HalC2.Orchestration.Delegation.stale_notices/1" =>
         "reads which queued notices of a child's question or approval were answered or closed, or outlived the child's task, before they ran, for the queue to drop as it starts; as request_opened/2's notice, changes no task or delivery; the model lacks the question",
+      "HalC2.Orchestration.Delegation.laid_aside?/1" =>
+        "reads whether a child's tasks completed, their results are read and the user never took the child up, for its idle Codex conversation to be archived; changes nothing",
       "HalC2.Orchestration.Delegation.open_tasks/1" =>
         "reads which of the caller's tasks have not ended, so the periodic check settles only those (the model's sweep, which acts only on a task not ended); changes nothing",
       "HalC2.Orchestration.Delegation.wake_due?/1" =>

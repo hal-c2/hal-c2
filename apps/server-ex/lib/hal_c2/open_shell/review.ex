@@ -920,8 +920,9 @@ defmodule HalC2.OpenShell.Review do
   # A setup call the gateway did not answer in time, or could not take, is tried
   # again after a while, up to `@setup_tries` times: it serialises mutations behind
   # a lock that a slow one holds for the others (#1900), Podman may be making
-  # another sandbox's storage (#2543), and a stalled gateway drops the command a piece
-  # of the checkout went to (#3924). `step` is told whether an earlier try's answer
+  # another sandbox's storage (#2543), a stalled gateway drops the command a piece
+  # of the checkout went to (#3924), and the connection a piece went on may break
+  # (#3990). `step` is told whether an earlier try's answer
   # was lost, which may have landed.
   defp setup(step, tried \\ 0) do
     case step.(tried > 0) do
@@ -942,7 +943,9 @@ defmodule HalC2.OpenShell.Review do
   end
 
   # A gateway too busy to answer, or Podman refusing a sandbox's overlay mount while
-  # another sandbox's storage is being set up at the same moment (#2543): either clears.
+  # another sandbox's storage is being set up at the same moment (#2543), or a piece's
+  # connection that broke (`Client.write_file/5`), as the next has its own: each clears.
+  defp transient?({:broken, _reason}), do: true
   defp transient?(%{status: status}) when status in @transient, do: true
 
   defp transient?(%{status: :internal, message: message}) when is_binary(message),
@@ -1362,6 +1365,10 @@ defmodule HalC2.OpenShell.Review do
 
   def why({:read, reason}),
     do: "The review's checkout could not be read for its sandbox: #{:file.format_error(reason)}."
+
+  def why({:broken, _reason}),
+    do:
+      "The connection to OpenShell broke while the review's checkout went into its sandbox. Starting the review again may get through."
 
   def why({:profile_differs, id}),
     do:

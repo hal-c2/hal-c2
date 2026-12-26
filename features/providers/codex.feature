@@ -254,7 +254,6 @@ Feature: Codex
 
   # Upstream #28604: Codex sessions never got the thread id Claude sessions get, so a tool started
   # from a Codex agent's shell could not find its thread.
-  @backlog
   Scenario: A command a Codex agent runs knows which thread it belongs to
     Given the Codex thread "t1" and the Codex thread "t2" share one Codex process
     When the agent of "t1" runs a command in its shell
@@ -265,7 +264,6 @@ Feature: Codex
   # working around the wait.
   # Upstream #29068: the direct-only server is named apart from the other HAL-C2 tools, and waits
   # recorded under the earlier name are still shown as waits.
-  @backlog
   Scenario: Codex calls the thread wait as a tool of its own
     Given the project allows the HAL-C2 tools
     When a Codex turn starts
@@ -615,7 +613,6 @@ Feature: Codex
     And the notice asks the user to send it again if it is needed
 
   # Upstream #19733: the reader ends the session on a line above 128 MiB.
-  @backlog
   Scenario: A Codex message larger than 128 MiB ends the session
     Given a Codex turn is running
     When Codex sends a message larger than 128 MiB
@@ -1301,7 +1298,6 @@ Feature: Codex
     Then the summaries and any raw reasoning Codex sends are shown as the turn's thinking
 
   # Upstream #31149: each Codex tool call waited for its reasoning summary to finish.
-  @backlog
   Scenario: Codex tool calls do not wait for reasoning summaries
     Given a Codex thread on Codex's built-in OpenAI provider
     When a turn reasons and then calls a tool
@@ -1653,6 +1649,17 @@ Feature: Codex
     When one of its subagents starts another turn
     Then that subagent's turn is interrupted at once
 
+  # Hal-c2#531: a subagent shares its thread's MCP credential; Codex names the thread that
+  # started the calling one in each MCP call, which tells the subagent's calls from its own.
+  @mc
+  Scenario: A Codex subagent cannot delegate a task
+    Given a Codex turn with two subagents at work
+    When one of the subagents calls delegate_task
+    Then the call is refused because a native subagent can't own HAL-C2 workers
+    And no worker was started for the thread
+    When Codex calls delegate_task itself
+    Then a worker was started for the thread
+
   # packages/effect-codex-app-server: the wire contract with the Codex app-server.
   @mc
   Scenario: A request from Codex that HAL-C2 does not know is refused, not left hanging
@@ -1959,7 +1966,6 @@ Feature: Codex
 
   # Upstream #33260: the first goal turn read as a request to create the goal, so Codex tried to
   # create it again and was refused.
-  @backlog
   Scenario: The first turn of a Codex goal says the goal is already set
     When the user sends "/goal ship the fix" in a Codex thread
     Then Codex is told the goal "ship the fix" is already set and is not to create it
@@ -1984,7 +1990,6 @@ Feature: Codex
 
   # Upstream 5be6bc99c234b0db92ffb0b3ebd8746fd579112b: Codex image generation became a tool row
   # with its prompt, result, failure or cancellation.
-  @backlog
   Scenario: Codex generating an image shows as a tool call
     When Codex generates an image
     Then the thread shows a tool call with the image's prompt
@@ -1992,7 +1997,6 @@ Feature: Codex
     And an image-only reply does not replace the tool call
   # Upstream #24537: a fork asked Codex for the whole turn history, which a long thread pushed
   # past the transport's limit.
-  @backlog
   Scenario: Forking a Codex thread with a long history works
     Given a Codex thread whose history is larger than Codex's transport limit
     When the user forks from its last turn
@@ -2102,7 +2106,7 @@ Feature: Codex
   # Upstream #34829: finished delegated Codex children were only unloaded on idle and stayed in
   # ChatGPT/Codex Recents forever; idle unload now archives completed app-owned children whose
   # completion has been delivered or acknowledged.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: A finished delegated Codex child is archived when unloaded on idle
     Given a delegated Codex child task completed and its result was delivered to its parent
     When the child's provider session goes idle and is unloaded
@@ -2257,7 +2261,6 @@ Feature: Codex
     Then the user can resume at the reported time interpreted in Codex's time zone
 
   # Upstream #30019: both forms of delegation bypass Code Mode to avoid polling during long waits.
-  @backlog
   Scenario: Codex delegates directly even when Code Mode is enabled
     Given Codex can use Code Mode
     When it delegates a long task in wait mode
@@ -2298,7 +2301,6 @@ Feature: Codex
 
   # Upstream #22617: Codex turn/plan/updated todo_list items stayed marked as running even after
   # their run had finished.
-  @backlog
   Scenario: Codex plan updates do not stay marked as running after the turn ends
     Given a Codex turn emits a plan update
     When the plan update is recorded and the turn finishes
@@ -2307,7 +2309,6 @@ Feature: Codex
   # Upstream #30639: Codex terminal connection errors without an HTTP status (such as
   # responseStreamDisconnected, responseStreamConnectionFailed, or httpConnectionFailed) were
   # misclassified instead of recorded as transport errors.
-  @backlog
   Scenario: Codex terminal connection failures without an HTTP status preserve transport error classification
     Given a Codex turn fails with a structured connection error carrying no HTTP status
     When the turn ends with that error

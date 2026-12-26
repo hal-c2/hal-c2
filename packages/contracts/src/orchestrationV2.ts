@@ -2739,6 +2739,7 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     ...ThreadPullRequestKey.fields,
     notify: Schema.NullOr(Schema.Array(ThreadPullRequestNotifyEvent)),
+    notifyPassing: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.pull-request.sync"),
