@@ -42,13 +42,15 @@ defmodule HalC2.Muse do
   leaves out `--trust-workspace`, so Muse loads none of the workspace's own
   instructions, skills and hooks: `HalC2.Projects.trusted?/1`) and `:review` (true
   leaves out the instance's and any plugin route's arguments and variables, which may
-  hold a key: a review sandbox gives Muse its own).
+  hold a key: a review sandbox gives Muse its own) and `:settings` (the MC's, where the
+  caller has read them).
 
   The host keeps the user's `muse login` but never an inherited `META_API_KEY`,
   which would override it, and never updates itself under the MC.
   """
   def launch(instance, opts \\ []) do
-    binary = HalC2.Acp.executable(HalC2.Acp.binary_path(instance) || "muse")
+    settings = opts[:settings] || HalC2.Settings.settings()
+    binary = HalC2.Acp.executable(HalC2.Acp.binary_path(instance, settings) || "muse")
 
     serve =
       if opts[:read_only] do
@@ -65,7 +67,7 @@ defmodule HalC2.Muse do
 
     review? = opts[:review] == true
     {prepend, append} = if review?, do: {[], []}, else: HalC2.Acp.route_launch_args(instance)
-    own_env = if review?, do: [], else: HalC2.Acp.instance_env(instance)
+    own_env = if review?, do: [], else: HalC2.Acp.instance_env(instance, settings)
     serve = prepend ++ serve ++ append
 
     # Windows has no `env`: there the key is given an empty value instead.

@@ -145,11 +145,11 @@ defmodule HalC2.SourceControl.EnvTokens do
   # An SSH address does not say which port the server's web address has: glab's
   # configuration does, when it has one server on that host.
   defp web_server(host, servers) do
-    on_host = Enum.filter(servers, &(&1 |> host_key() |> String.replace(~r/:\d+\z/, "") == host))
+    key = host_key(host)
+    on_host = Enum.filter(servers, &(&1 |> host_key() |> String.replace(~r/:\d+\z/, "") == key))
 
-    if Enum.any?(on_host, &same?(&1, host)),
-      do: host,
-      else: only(Enum.uniq_by(on_host, &host_key/1)) || host
+    # As glab has it, whose configuration is looked up by that spelling.
+    Enum.find(on_host, &same?(&1, host)) || only(Enum.uniq_by(on_host, &host_key/1)) || key
   end
 
   @doc """
@@ -432,11 +432,20 @@ defmodule HalC2.SourceControl.EnvTokens do
 
   @doc """
   A host, or an address with one, as it is compared: `https://Git.Example.com:443/` and
-  `git.example.com` are one server; another port is another.
+  `git.example.com` are one server; another port is another. An IPv6 host is compared in
+  its shortest spelling.
   """
   @spec host_key(String.t()) :: String.t()
-  def host_key(host),
-    do: host |> bare() |> String.downcase() |> String.replace_suffix(":443", "")
+  def host_key(host) do
+    key = host |> bare() |> String.downcase() |> String.replace_suffix(":443", "")
+
+    with [bracketed, address] <- Regex.run(~r/\A\[([^\]]+)\]/, key),
+         {:ok, ip} <- :inet.parse_ipv6strict_address(String.to_charlist(address)) do
+      String.replace_prefix(key, bracketed, "[#{:inet.ntoa(ip)}]")
+    else
+      _ -> key
+    end
+  end
 
   # glab's host variables may hold an address.
   defp bare(host) do

@@ -215,6 +215,21 @@ defmodule HalC2.SourceControl.EnvTokensTest do
       assert EnvTokens.gitlab_path("git@one.example:a/b") == {"a/b", "one.example"}
     end
 
+    # One IPv6 address has many spellings, and glab's file keeps the one it was given.
+    test "over SSH is found by an IPv6 host however it is written", %{tmp_dir: dir} do
+      for {known, server} <- [
+            {["[2001:0db8::1]:8443"], "[2001:0db8::1]:8443"},
+            {["[2001:DB8:0:0::1]"], "[2001:DB8:0:0::1]"},
+            {["[2001:db8::2]:8443"], "[2001:db8::1]"}
+          ] do
+        TokenClis.configure(dir, "glab", known)
+
+        for host <- ["[2001:db8::1]", "[2001:0DB8:0::1]"],
+            address <- ["git@#{host}:acme/app.git", "ssh://git@#{host}:2222/acme/app"],
+            do: assert(EnvTokens.gitlab_path(address) == {"acme/app", server})
+      end
+    end
+
     test "is not a name without one, nor a host no server can have", %{tmp_dir: dir} do
       TokenClis.configure(dir, "glab", ["one.example", "two.example"])
 

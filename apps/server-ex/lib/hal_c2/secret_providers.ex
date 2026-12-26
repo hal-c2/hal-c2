@@ -133,7 +133,8 @@ defmodule HalC2.SecretProviders do
   The settings a client sees: a provider of a kind this MC does not know keeps its
   config here, and a variable that reads from a secret provider is sensitive whatever
   the file says, so its row offers the reference rather than a blank value. Of a source
-  control host's token it says only that one is saved, or its reference.
+  control host's token it says only that one is saved, or its reference, and of a
+  provider's secret setting the same (`HalC2.ProviderSecrets.client_view/1`).
   """
   def client_view(settings) when is_map(settings) do
     settings
@@ -148,6 +149,7 @@ defmodule HalC2.SecretProviders do
     end)
     |> sensitive_references()
     |> HostTokens.client_view()
+    |> HalC2.ProviderSecrets.client_view()
   end
 
   def client_view(settings), do: settings
@@ -162,13 +164,16 @@ defmodule HalC2.SecretProviders do
   """
   def store(next, current) do
     next
-    |> restore(current)
+    |> restore_configs(current)
     |> sensitive_references()
     |> clear_removed(current)
   end
 
-  @doc "`next` with each config `client_view/1` kept from it taken from `current`."
-  def restore(next, current) do
+  @doc "`next` with what `client_view/1` kept from it taken from `current`."
+  def restore(next, current),
+    do: next |> restore_configs(current) |> HalC2.ProviderSecrets.restore(current)
+
+  defp restore_configs(next, current) do
     held = map(current["secretProviders"])
 
     update_map(next, "secretProviders", fn providers ->

@@ -720,6 +720,52 @@ Feature: Providers settings panel
       Then its value is stored as a secret
       And the page shows it as a stored secret that a new value replaces
 
+    # A plugin can be removed, or not be loaded yet, while a user changes a value.
+    @mc @priority-high
+    Scenario: A stored secret stays one when it is replaced while its plugin is gone
+      Given a provider offers a setting that is entered like a password
+      And the user has saved a value for it
+      And the provider's plugin has been removed
+      When the user replaces the value
+      Then the new value is stored as a secret and the old one is forgotten
+      And the page shows it as a stored secret
+
+    # The full disk or read-only folder that keeps the MC from storing it is no reason to
+    # show it.
+    @mc @priority-high
+    Scenario: A secret the MC cannot store yet is not shown to a client
+      Given a provider setting was saved as plain text before anything said it is a secret
+      And the MC cannot write to its secret store
+      When a plugin says the setting is entered like a password
+      Then the page shows it as a stored secret
+      And a client that connects now is not sent its value
+      When the MC can write to its secret store again
+      And the user saves the page as it is
+      Then its value is stored as a secret
+
+    # Deleting the old value is the MC's own cleaning up: it tries again by itself.
+    @mc @priority-high
+    Scenario: An old secret that cannot be deleted does not keep settings from being saved
+      Given a provider offers a setting that is entered like a password
+      And the user has saved a value for it
+      And nothing in the MC's secret store can be deleted
+      When the user clears the secret setting
+      Then the provider no longer gets the old value
+      When the user turns the provider off
+      Then the provider is saved as turned off
+      When the MC can delete from its secret store again
+      Then nothing of the old value is left in the secret store
+
+    @mc @priority-high
+    Scenario: A stored secret survives a save that fails
+      Given a provider offers a setting that is entered like a password
+      And the user has saved a value for it
+      And the MC's disk turns read-only during the next save
+      When the user tries to replace the stored secret
+      Then the user is told the secret setting could not be saved
+      When the MC's disk can be written again
+      Then the provider still gets the value saved before
+
     # Upstream #20446: a saved secret field can be cleared from the form.
     @backlog @desktop
     Scenario: A saved secret setting can be cleared

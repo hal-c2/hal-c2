@@ -315,8 +315,7 @@ defmodule HalC2.Acp.Antigravity do
   `apiKey`, `gcpProject`, `gcpLocation` and `binaryPath`, from its
   `providerInstances` config, or `providers.antigravity` for the built-in one.
   """
-  def config(instance) do
-    settings = HalC2.Settings.settings()
+  def config(instance, settings \\ HalC2.Settings.settings()) do
     entry = (settings["providerInstances"] || %{})[instance]
 
     {scope, raw} =
@@ -463,10 +462,12 @@ defmodule HalC2.Acp.Antigravity do
   Exile adds the MC's own environment, so the Google variables the MC carries
   are removed with `env -u` first. `review: true` leaves out the credential and the
   `env -u`: a review sandbox clears that environment itself and sets its gateway's key.
+  `config:` is the instance's settings (`config/2`) where the caller has read them, so the
+  program and the credential are those it goes on with.
   """
   def command(instance, extra_env \\ [], opts \\ []) do
     review? = opts[:review] == true
-    config = config(instance)
+    config = opts[:config] || config(instance)
 
     with {:ok, found} <- resolve(config["binaryPath"]),
          :ok <- require_node(),
@@ -746,7 +747,7 @@ defmodule HalC2.Acp.Antigravity do
     Process.flag(:trap_exit, true)
 
     try do
-      with {:ok, command, env} <- command(instance),
+      with {:ok, command, env} <- command(instance, [], config: config),
            _ <- Process.put(:antigravity_refresh_tmp, tmp_of(env)),
            _ <- send(caller, {:antigravity_refresh, :tmp, tmp_of(env)}),
            {:ok, conn} <-

@@ -237,7 +237,6 @@ Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/project_fa
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/project_file.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/project_file.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/project_file.ex | file
-Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/provider_secrets.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/provider_usage_limits/acp.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/runtime_record.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/scheduled_tasks.ex | path
@@ -324,7 +323,6 @@ Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/cluster.ex |
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/desktop_update.ex | install_path
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/devices.ex | file
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/plugins.ex | secret_path
-Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/provider_secrets.ex | path
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/review.ex | scratch
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/runtime_record.ex | path
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/scheduled_tasks.ex | tmp

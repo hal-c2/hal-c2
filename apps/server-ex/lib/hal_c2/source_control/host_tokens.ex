@@ -285,7 +285,7 @@ defmodule HalC2.SourceControl.HostTokens do
 
   @doc """
   The settings to store for `next`, whether they differ from it, and the files to write
-  first (`HalC2.ProviderSecrets.with_stored/2`): a token written out is moved to a file of
+  first (`HalC2.ProviderSecrets.with_stored/3`): a token written out is moved to a file of
   the secret store. One that `next` no longer names is `replacing/4`'s and `forget/2`'s to
   delete, so a settings file its host was taken out of by hand is not written again. A host
   of a provider this MC does not know stays as it is written.

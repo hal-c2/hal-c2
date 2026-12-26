@@ -279,8 +279,8 @@ defmodule HalC2.Settings do
   variables that point the provider's aliases at what a plugin's proxy serves
   (`ProviderRoutes.put_models/2`) fill in only what neither says.
   """
-  def instance_env(instance) do
-    entry = (settings()["providerInstances"] || %{})[instance] || %{}
+  def instance_env(instance, settings \\ settings()) do
+    entry = (settings["providerInstances"] || %{})[instance] || %{}
     base = Map.new(HalC2.ProviderSecrets.environment(instance, entry))
 
     env =
@@ -313,8 +313,7 @@ defmodule HalC2.Settings do
   as unset, and a secret is read back from where it is kept
   (`HalC2.ProviderSecrets.setting/3`).
   """
-  def instance_setting(instance, key) do
-    settings = settings()
+  def instance_setting(instance, key, settings \\ settings()) do
     entry = get_in(settings, ["providerInstances", instance]) || %{}
     driver = entry["driver"] || instance
 
@@ -509,6 +508,7 @@ defmodule HalC2.Settings do
   # held against other changes, as with allowed hosts.
   defp validate_provider_settings(settings, stored) do
     held = Map.new(provider_configs(stored))
+    settings = HalC2.ProviderSecrets.restore(settings, stored)
 
     Enum.find_value(provider_configs(settings), :ok, fn {{_kind, id, driver} = at, config} ->
       unchanged = Map.get(held, at, %{})
@@ -772,7 +772,8 @@ defmodule HalC2.Settings do
   @doc """
   Moves the provider settings that hold a secret in plain text into the secret store. The
   plugin host says when what describes them changed (`HalC2.Plugins`): a plugin from a
-  package is not loaded yet when this server starts.
+  package is not loaded yet when this server starts. One that cannot be moved is tried
+  again, less and less often, until none is left.
   """
   def seal_provider_settings, do: GenServer.cast(__MODULE__, :seal_provider_settings)
 
@@ -822,6 +823,9 @@ defmodule HalC2.Settings do
 
   # What a write refused because its file changed since it was read says it was doing.
   @changed_meanwhile "replace a file changed meanwhile"
+  # How long after a failed try the provider secrets are sealed again, doubled each time
+  # up to the second.
+  @seal_retry_ms {5_000, 300_000}
   # How often a start reads a document again that someone saved while it was cleaned up.
   @start_tries 5
 
@@ -843,8 +847,9 @@ defmodule HalC2.Settings do
 
     publish(settings, 0, held)
 
-    # A missing document may be an editor's save half done: the tokens it names stay.
-    if not held and stamp != {:error, :enoent}, do: HostTokens.sweep(settings)
+    # A missing document may be an editor's save half done: the secrets it names stay.
+    missing = stamp == {:error, :enoent}
+    if not held and not missing, do: HostTokens.sweep(settings)
 
     state = %{
       path: path,
@@ -857,8 +862,15 @@ defmodule HalC2.Settings do
       id: HalC2.Environment.id(),
       shared: shared,
       held: held,
+      # Until the first document there is, no settings say which secrets it may name.
+      missing: missing,
       keybindings: nil
     }
+
+    state =
+      if held or missing or HalC2.ProviderSecrets.sweep(settings, path),
+        do: state,
+        else: retry_secrets(state)
 
     {:ok, start_shared(state), {:continue, :watchers}}
   end
@@ -928,7 +940,7 @@ defmodule HalC2.Settings do
     replaced = HalC2.Mcp.Connectors.store(connector_secrets)
 
     try do
-      HalC2.ProviderSecrets.with_stored(pending, fn ->
+      with_secrets(write?, pending, path, fn ->
         if write?, do: path |> stage!(settings) |> commit_waiting!(text_stamp(file))
       end)
     rescue
@@ -1212,7 +1224,7 @@ defmodule HalC2.Settings do
 
   defp not_merged(state, exception) do
     Logger.error("member's shared settings not merged: #{Exception.message(exception)}")
-    state
+    retry_secrets(state)
   end
 
   # The records come last, like a save's: a crash in between then reads as a local edit of
@@ -1360,11 +1372,13 @@ defmodule HalC2.Settings do
       else
         handle_call(
           {:update,
-           &carry_over(
-             HalC2.Plugins.Host.seal_records(settings, state.settings, writer == :client),
-             state.settings,
-             &1
-           )},
+           fn disk ->
+             {base, disk} = HalC2.ProviderSecrets.marked(settings, state.settings, disk)
+
+             settings
+             |> HalC2.Plugins.Host.seal_records(state.settings, writer == :client)
+             |> carry_over(base, disk)
+           end},
           from,
           state
         )
@@ -1429,20 +1443,7 @@ defmodule HalC2.Settings do
     {:noreply, Map.put(state, :providers_pending, true)}
   end
 
-  def handle_cast(:seal_provider_settings, state) do
-    case HalC2.ProviderSecrets.seal_settings(state.settings, state.settings) do
-      {_settings, [], _pending} ->
-        {:noreply, state}
-
-      _ ->
-        {:reply, reply, state} = save_reply(state, & &1)
-
-        with {:error, reason} <- reply,
-             do: Logger.warning("provider secrets are still in plain text: #{reason}")
-
-        {:noreply, state}
-    end
-  end
+  def handle_cast(:seal_provider_settings, state), do: {:noreply, seal_provider_settings(state)}
 
   # A file edited by hand since is taken up first, so the merge weighs the edit rather than
   # writing over it.
@@ -1503,6 +1504,62 @@ defmodule HalC2.Settings do
     {:noreply, state}
   end
 
+  def handle_info(:seal_provider_settings, state),
+    do: {:noreply, seal_provider_settings(state)}
+
+  # One try at sealing what is still in plain text, and at what a save or a start could not
+  # put back or delete (`HalC2.ProviderSecrets.sweep/2`), by the document the MC has: one not
+  # taken up yet may name others. It takes the place of the one a failure before it set a
+  # timer for (`:seal_retry`, a key a process from an earlier release does not have), so
+  # there is never more than one to come.
+  defp seal_provider_settings(state) do
+    last = Map.get(state, :seal_retry)
+
+    {state, sealed} =
+      with {_settings, [_ | _], _pending} <-
+             HalC2.ProviderSecrets.seal_settings(state.settings, state.settings),
+           {:reply, {:error, reason}, state} <- save_reply(state, & &1) do
+        {state, reason}
+      else
+        {_settings, [], _pending} -> {state, :ok}
+        {:reply, {:ok, _version}, state} -> {state, :ok}
+      end
+
+    {retry, state} = Map.pop(state, :seal_retry)
+    with {timer, _wait} <- retry, do: Process.cancel_timer(timer)
+    file = read_document(state.path)
+
+    left =
+      cond do
+        sealed != :ok -> sealed
+        # The save that takes up a document does it.
+        state.held or missing?(state) -> nil
+        text_stamp(file) != state.stamp -> "settings.json has changed"
+        not HalC2.ProviderSecrets.sweep(state.settings, state.path) -> "a file is left"
+        true -> nil
+      end
+
+    if left do
+      {_first, longest} = seal_retry_ms()
+      state = retry_secrets(state, last && min(elem(last, 1) * 2, longest))
+      {_timer, wait} = state.seal_retry
+      Logger.warning("provider secrets are not all in place, trying again in #{wait} ms: #{left}")
+      state
+    else
+      state
+    end
+  end
+
+  # Sets the timer for the next try, unless one is running.
+  defp retry_secrets(state, wait \\ nil) do
+    Map.put_new_lazy(state, :seal_retry, fn ->
+      wait = wait || elem(seal_retry_ms(), 0)
+      {Process.send_after(self(), :seal_provider_settings, wait), wait}
+    end)
+  end
+
+  defp seal_retry_ms, do: Application.get_env(:hal_c2, :seal_retry_ms, @seal_retry_ms)
+
   # Takes up a settings.json changed since, and answers whether it is now what `state` holds.
   # One that cannot be read never is taken up, nor written over: the MC runs on with the
   # settings it has until the file is repaired or removed. A missing one may be an editor's
@@ -1535,7 +1592,7 @@ defmodule HalC2.Settings do
   rescue
     exception ->
       Logger.error("#{state.path} not taken up: #{Exception.message(exception)}")
-      {state, false}
+      {retry_secrets(state), false}
   end
 
   defp take_up_document(%{held: false, settings: settings} = state, settings), do: state
@@ -1566,9 +1623,10 @@ defmodule HalC2.Settings do
          state}
     end
   rescue
-    exception -> {:reply, {:error, Exception.message(exception)}, state}
+    exception -> {:reply, {:error, Exception.message(exception)}, retry_secrets(state)}
   catch
-    kind, reason -> {:reply, {:error, Exception.format_banner(kind, reason)}, state}
+    kind, reason ->
+      {:reply, {:error, Exception.format_banner(kind, reason)}, retry_secrets(state)}
   end
 
   # The document on disk, in `file`. A file that is gone is the MC's document.
@@ -1639,15 +1697,16 @@ defmodule HalC2.Settings do
     # removed one is cleared (`HalC2.SecretProviders.store/2`).
     settings = HalC2.SecretProviders.store(settings, state.settings)
     unsealed = settings
+    stored = stored_document(state)
 
     {settings, keys_changed, key_pending} =
       HalC2.UsageLimitSources.seal_keys(settings, state.settings)
 
     {settings, secrets_changed, secret_pending} =
-      HalC2.ProviderSecrets.seal(settings, state.settings)
+      HalC2.ProviderSecrets.seal(settings, stored)
 
     {settings, fields_changed, fields_pending} =
-      HalC2.ProviderSecrets.seal_settings(settings, state.settings)
+      HalC2.ProviderSecrets.seal_settings(settings, stored)
 
     {settings, hosts_changed, host_pending} = HostTokens.seal(settings)
 
@@ -1667,8 +1726,8 @@ defmodule HalC2.Settings do
     # there, and every one of them — a connector's, a provider variable's, a
     # provider's setting, a source control host's token, a management key — comes
     # back out if the document cannot be written: the save is refused and what
-    # the old document redacts must still read back. A host's removed token goes once the
-    # settings without it are published.
+    # the old document redacts must still read back. One the settings no longer name goes
+    # once they are published.
     replaced = HalC2.Mcp.Connectors.store(connector_secrets)
 
     pending =
@@ -1683,7 +1742,7 @@ defmodule HalC2.Settings do
 
     state =
       try do
-        HalC2.ProviderSecrets.with_stored(pending, fn ->
+        with_secrets(write?, pending, state.path, fn ->
           HostTokens.replacing(state.settings, settings, how, fn ->
             if how == :merge do
               put_merged(state, shared, [file])
@@ -1704,6 +1763,8 @@ defmodule HalC2.Settings do
     # Published before anything below reacts, so what it reads is the new settings.
     publish(settings, state.version + 1, false)
     HostTokens.forget(state.settings, settings)
+    missing = missing?(state) and stamp == {:error, :enoent}
+    swept? = missing or HalC2.ProviderSecrets.sweep(settings, nil)
 
     # OpenCode read from another server (or from none) is a different inventory.
     server =
@@ -1745,15 +1806,44 @@ defmodule HalC2.Settings do
 
     HalC2.Watchers.notify(state.watchers, {:hal_c2_settings, node(), settings})
 
-    %{
-      state
-      | settings: settings,
-        version: state.version + 1,
-        stamp: stamp,
-        gone: false,
-        held: false
-    }
+    state =
+      Map.put(
+        %{
+          state
+          | settings: settings,
+            version: state.version + 1,
+            stamp: stamp,
+            gone: false,
+            held: false
+        },
+        :missing,
+        missing
+      )
+
+    if swept?, do: state, else: retry_secrets(state)
   end
+
+  # Without a document to write or a secret to store there is nothing to put back.
+  defp with_secrets(write?, pending, path, fun) do
+    if write? or pending != %{},
+      do: HalC2.ProviderSecrets.with_stored(pending, path, fun),
+      else: fun.()
+  end
+
+  # The document whose secrets are in the store. The settings of an MC that could not read
+  # one yet, or found none, do not name them: the first it can read does.
+  defp stored_document(state) do
+    with true <- state.held or missing?(state),
+         {:ok, settings} <- parse(read_document(state.path)) do
+      settings
+    else
+      _ -> state.settings
+    end
+  end
+
+  # Whether the MC started without a document and there has been none since. A process from
+  # an earlier release does not have the key.
+  defp missing?(state), do: Map.get(state, :missing, state.stamp == {:error, :enoent})
 
   # A settings process updated in place by a release upgrade does not run `init/1` again, so one
   # from before shared settings takes up their records here, one from before its
