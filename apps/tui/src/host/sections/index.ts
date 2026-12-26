@@ -7,6 +7,7 @@ import type { ProjectScript } from "@hal-c2/contracts";
 
 import { connectionsSection } from "./connections.ts";
 import { diagnosticsSection } from "./diagnostics.ts";
+import { environmentsSection } from "./environments.ts";
 import { flowsSection } from "./flows.ts";
 import type { MermaidDiagrams } from "../mermaidDiagrams.ts";
 import { projectSearchSection } from "./projectSearch.ts";
@@ -51,6 +52,8 @@ export function registerSettingsSections(
     /** The workspace a content search covers, and opening one of its files at a line. */
     readonly searchWorkspace: () => { readonly cwd: string; readonly label: string } | null;
     readonly openFile: (cwd: string, path: string, line: number) => boolean;
+    /** The environments the client can switch between; null when it was not given any. */
+    readonly environments: Parameters<typeof environmentsSection>[1] | null;
     /** The diagrams the MC drew, shared with replies and pages. */
     readonly diagrams: MermaidDiagrams;
   },
@@ -69,6 +72,9 @@ export function registerSettingsSections(
   );
   sections.register("agentImport", agentImportSection);
   sections.register("flows", (host) => flowsSection(host, { diagrams: options.diagrams }));
+  const { environments } = options;
+  if (environments)
+    sections.register("environments", (host) => environmentsSection(host, environments));
   sections.register("connections", connectionsSection);
   sections.register("secrets", secretsSection);
   sections.register("aws", awsSection);

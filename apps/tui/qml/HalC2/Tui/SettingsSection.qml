@@ -12,9 +12,10 @@ Rectangle {
     readonly property var section: Shell.state.settingsSection
     readonly property var input: section.input
     readonly property var confirm: section.confirm
-    // Typing breaks a `text` binding, so the field is filled each time it opens.
+    // Typing breaks a `text` binding, so the field is filled each time it opens, and
+    // emptied when it closes: what was typed may be a secret.
     readonly property int inputSeq: input ? input.seq : 0
-    onInputSeqChanged: if (input) field.text = input.value
+    onInputSeqChanged: field.text = input ? input.value : ""
 
     border.width: 1
     border.style: "rounded"

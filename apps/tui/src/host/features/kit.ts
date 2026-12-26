@@ -45,8 +45,7 @@ export interface FeatureKit {
   readonly status: (text: string, kind?: StatusKind) => void;
   /** The keys as they are bound now, for the text that names one. */
   readonly keyName: KeyNameOf;
-  /** keymap.json's entries, which sit over every layer. */
-  /** keymap.json as it stands: a rebind changes it in place. */
+  /** keymap.json as it stands, over every layer: a rebind changes it in place. */
   readonly keymapOverrides: Record<string, unknown>;
   /** Put text on the clipboard; false when the terminal cannot. */
   readonly copy: (text: string) => boolean;

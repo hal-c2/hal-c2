@@ -313,41 +313,32 @@ Feature: Pairing a client with an environment
     When an administrator revokes it
     Then pairing with it fails
 
-  # The TUI reaches only the server that launched it: the host has no environment
-  # list, pairing or access management (`connection.environments` is that one server).
-  @backlog @tui @priority-high
+  @tui @priority-high
   Scenario: The user pairs by pasting a pairing link
     Given a pairing link from another machine
     When the user adds an environment with that link
     Then the client pairs and lists the environment
     And connects to it
 
-  # The TUI reaches only the server that launched it: the host has no environment
-  # list, pairing or access management (`connection.environments` is that one server).
-  @backlog @tui @priority-high
+  @tui @priority-high
   Scenario: The user pairs by entering a host and a pairing code
     When the user adds an environment with host "192.168.1.20:3780" and a pairing code
     Then the client pairs with that environment
 
-  # The TUI reaches only the server that launched it: the host has no environment
-  # list, pairing or access management (`connection.environments` is that one server).
-  @backlog @tui
+  @tui
   Scenario: A host typed without a scheme reaches an MC that serves plain HTTP
     Given an MC on the LAN that serves plain HTTP
     When the user adds an environment with host "ai-beast:3780" and a pairing code
     Then the client tries HTTPS first and pairs over HTTP when that cannot connect
 
-  # The TUI reaches only the server that launched it: the host has no environment
-  # list, pairing or access management (`connection.environments` is that one server).
-  @backlog @tui
+  @tui
   Scenario: An expired or used pairing link explains itself
     Given a pairing link that already paired another device
     When the user adds an environment with it
     Then the client says the link is invalid or expired
     And asks for a fresh link
 
-  # The TUI reaches only the server that launched it: the host has no environment
-  # list, pairing or access management (`connection.environments` is that one server).
+  # The TUI says why pairing failed and stays where it was, but has no trace id to offer.
   @backlog @tui
   Scenario: An unreachable host fails pairing with a reason
     When the user pairs with a host that does not answer
@@ -511,8 +502,7 @@ Feature: Pairing a client with an environment
     Then the suggested command selects the same home as one quoted argument
 
   # Upstream #35069: pairing codes typed in hyphen- or space-separated groups are accepted.
-  # The TUI takes no typed code: it pairs only from a pairing link passed with --url.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: A pairing code accepts spaces and hyphens between groups
     Given the MC issued the code "K7QX2MRP9TWD"
     When the user enters "k7qx-2mrp 9twd"

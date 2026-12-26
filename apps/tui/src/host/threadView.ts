@@ -109,6 +109,8 @@ export interface ThreadViewOptions {
   readonly rewind?: () => Composer["rewind"] | undefined;
   /** The composer's width (the question panel inside it clips to it). */
   readonly composerWidth?: () => number;
+  /** What `answers` gave when the client last left this environment. */
+  readonly answers?: HeldAnswers | undefined;
   /** The open question appeared, moved, or was set aside or answered. */
   readonly onQuestionChange?: () => void;
   /** Resolves once this client's own changes on the thread (a model pick's save) are answered. */
@@ -144,6 +146,8 @@ export interface ThreadView {
   readonly showReview: (review: DiffReview) => void;
   /** The user stopped this turn from this client. */
   readonly turnInterrupted: (turnId: string) => void;
+  /** The answers begun and not sent, for the view that takes over when the client comes back here. */
+  readonly answers: () => HeldAnswers;
   /** The keys were rebound: redraw the hints that name them. */
   readonly keysChanged: () => void;
   /** Stop the timers the view started. */
@@ -182,6 +186,9 @@ interface QuestionState {
 }
 
 type ReviewComment = Extract<KnownComposerContextRecord, { kind: "review-comment" }>;
+
+/** Half-written answers by request (see `ThreadView.answers`). */
+export type HeldAnswers = ReadonlyMap<string, HeldAnswer>;
 
 type HeldAnswer = Pick<
   QuestionState,
@@ -290,7 +297,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
    * Half-written answers by request, kept while the request waits on a thread
    * that is not shown, and dropped once it is over.
    */
-  const heldAnswers = new Map<string, HeldAnswer>();
+  const heldAnswers = new Map<string, HeldAnswer>(options.answers);
   /** The requests an answer is on its way for, or went to, until they are over (blocks a second submit). */
   const answering = new Map<string, "sending" | "sent">();
   let revertIndex = 0;
@@ -705,6 +712,11 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     } else {
       fetchNow();
     }
+  };
+
+  const dropCommandOutputs = () => {
+    for (const held of commandOutputs.values()) if (held.timer) clearTimeout(held.timer);
+    commandOutputs.clear();
   };
 
   const toggleCommand = (id: string) => {
@@ -1795,8 +1807,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     }
     settleHeld();
     if (threadChanged) {
-      for (const held of commandOutputs.values()) if (held.timer) clearTimeout(held.timer);
-      commandOutputs.clear();
+      dropCommandOutputs();
     }
     for (const id of view.openCommands) syncCommand(id);
     publishTimeline();
@@ -2223,8 +2234,13 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       interruptedTurns.add(turnId);
     },
     paletteCommands,
+    answers: () => {
+      holdAnswer();
+      return new Map(heldAnswers);
+    },
     dispose: () => {
       if (copiedTimer) clearTimeout(copiedTimer);
+      dropCommandOutputs();
       stopDiagrams();
       stopCodeColours();
     },

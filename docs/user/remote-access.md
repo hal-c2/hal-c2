@@ -63,6 +63,19 @@ when that storage is unavailable, pairing fails and says so, and nothing is save
 The same list shows each machine's state, with **Retry** for one that cannot
 connect and **Remove** to forget it.
 
+### Pair the terminal client and switch between machines
+
+The terminal client starts on this machine's MC. To add another, open **Environments** from
+the command palette or from Settings, then choose **Pair with a pairing link** and paste
+the link, or **Pair with a host and code**. A host typed without `https://` or `http://` is
+tried over HTTPS first. To start on another machine instead, pass its link when you launch
+it: `mise run tui -- --url <pairing-link>`.
+
+Choose an environment in the list to switch to it. The terminal client is connected to one
+environment at a time, and stays on the current one when the other cannot be reached.
+Text you had not sent waits in the environment you wrote it in until you close the client.
+**Remove** forgets a machine's saved session; to use it again, pair with a new link.
+
 ## Cluster your machines
 
 Machines that run HAL-C2 can join one cluster. A client connected to any of them then

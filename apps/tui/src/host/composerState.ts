@@ -179,6 +179,8 @@ export interface ComposerOptions {
   readonly palette?: Palette;
   /** The Space page the prompt writes to while one is open (`spaceState.ts`), else null. */
   readonly page?: () => ComposerPage | null;
+  /** What `kept` gave when the client last left this environment. */
+  readonly kept?: KeptDrafts | undefined;
 }
 
 /**
@@ -452,9 +454,18 @@ export interface Draft {
   };
 }
 
+/** The text a composer holds unsent: a later one on the same environment starts with it. */
+export interface KeptDrafts {
+  readonly drafts: ReadonlyMap<string, Draft>;
+  readonly newDraft: NewDraft | null;
+  /** A first message that was not sent, for the next new-thread draft. */
+  readonly unsent: Draft | null;
+}
+
 interface NewDraft {
   readonly draftId: string;
-  readonly originKey: string;
+  /** The selection it was opened over (another one closes it); null: the first one there is. */
+  readonly originKey: string | null;
   readonly projectId: string | null;
   /** The user's picks on this draft. Unset follows the project the draft is in. */
   readonly pickedModel?: ModelSelection;
@@ -632,6 +643,10 @@ export interface Composer {
       }>,
     ) => Promise<void>;
   };
+  /** The drafts, for the composer that takes over when the client comes back here. */
+  readonly kept: () => KeptDrafts;
+  /** A message or a new thread is on its way to the environment. */
+  readonly sending: () => boolean;
   /** Re-derive after a store change (selection, detail, shell). */
   readonly sync: () => void;
   /** Re-derive after a layout change (compact footer). */
@@ -732,7 +747,7 @@ export function createComposer(options: ComposerOptions): Composer {
   };
   const decode = options.decodeImage;
 
-  const drafts = new Map<string, Draft>();
+  const drafts = new Map<string, Draft>(options.kept?.drafts);
   const interactionOverrides = new Map<string, ProviderInteractionMode>();
   /** The model picked on each started thread, until the thread moves past it (`nextPick`). */
   const modelOverrides = new Map<string, ThreadPick>();
@@ -1004,7 +1019,17 @@ export function createComposer(options: ComposerOptions): Composer {
     }
     return rows;
   };
-  let newDraft: NewDraft | null = null;
+  // No draft this composer opens is number 0, so nothing asked for one of them lands here.
+  let newDraft: NewDraft | null = options.kept?.newDraft
+    ? {
+        ...options.kept.newDraft,
+        draftId: "draft-0",
+        originKey: null,
+        sending: false,
+        // The composer that asked is gone, and its answer with it: `resumeNewThread` asks again.
+        ...(options.kept.newDraft.providersThere !== undefined && { providersThere: "unasked" }),
+      }
+    : null;
   let picker: Picker | null = null;
   /** The chrome rows by source, so a one-line prompt or a popover can drop some (ChatView). */
   let chromeParts = {
@@ -1026,7 +1051,9 @@ export function createComposer(options: ComposerOptions): Composer {
   const resumeRefusals = new Map<string, string>();
   const sendingDraft = () => newDraft?.sending === true;
   /** A first message that was not sent, waiting for the draft it goes back into. */
-  let unsent: Draft | null = null;
+  let unsent: Draft | null = options.kept?.unsent ?? null;
+  /** The threads being made, a draft closed meanwhile included. */
+  let creating = 0;
   let switchPending = false;
   let draftCount = 0;
   let switchToken = 0;
@@ -2995,6 +3022,7 @@ export function createComposer(options: ComposerOptions): Composer {
     const atSubmit = settings;
     const runtimeMode = draftRuntime(draft);
     newDraft = { ...draft, sending: true };
+    creating += 1;
     // The user may have started another draft since: this one's answer leaves it alone.
     const stillShown = () => newDraft?.draftId === draft.draftId;
     store.setStatus("Creating thread and starting its first turn…", "busy");
@@ -3041,6 +3069,7 @@ export function createComposer(options: ComposerOptions): Composer {
         })
         .then(
           ({ threadId, placed, elsewhere }) => {
+            creating -= 1;
             rememberModel(modelSelection);
             if (!stillShown()) {
               store.setStatus("Thread created.", "success");
@@ -3061,6 +3090,7 @@ export function createComposer(options: ComposerOptions): Composer {
             publish();
           },
           (error) => {
+            creating -= 1;
             let kept = "";
             if (stillShown()) {
               newDraft = { ...newDraft!, sending: false };
@@ -4076,12 +4106,29 @@ export function createComposer(options: ComposerOptions): Composer {
 
   // ── Store sync ───────────────────────────────────────────────────────────
 
+  /** A new-thread draft kept from before takes the prompt once the threads are here. */
+  const resumeNewThread = (originKey: string) => {
+    if (!newDraft) return;
+    newDraft = { ...newDraft, originKey };
+    const project = projects().find((candidate) => candidate.id === newDraft?.projectId);
+    client.viewProject(project?.id ?? null);
+    if (project) void loadRefs(newDraft.draftId, project.id, project.workspaceRoot);
+    if (project?.machineId) {
+      newDraft = { ...newDraft, providersThere: null };
+      askProviders(newDraft.draftId, project);
+    }
+    if (options.mode() === "compose") options.setMode("newThread");
+    options.onDraftChange?.();
+  };
+
   const sync = () => {
     const current = store.getState();
     const key = selectionKey(current.selection);
-    // The user went elsewhere: the draft closes. When the row it was opened from only
-    // left the list (a project's first thread arrived), it stays.
-    if (newDraft && newDraft.originKey !== key) {
+    if (newDraft?.originKey === null) {
+      if (current.selection) resumeNewThread(key);
+    } else if (newDraft && newDraft.originKey !== key) {
+      // The user went elsewhere: the draft closes. When the row it was opened from only
+      // left the list (a project's first thread arrived), it stays.
       if (current.movedByList) newDraft = { ...newDraft, originKey: key };
       else closeNewThread();
     }
@@ -4437,6 +4484,8 @@ export function createComposer(options: ComposerOptions): Composer {
       if (picker?.kind === "choice" && (title === undefined || picker.title === title))
         closePicker();
     },
+    kept: () => ({ drafts: new Map(drafts), newDraft, unsent }),
+    sending: () => replyPending || creating > 0,
     draft: () =>
       newDraft
         ? {

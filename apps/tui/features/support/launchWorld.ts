@@ -205,6 +205,8 @@ interface Spawned {
   readonly exited: Promise<number>;
   /** The terminal the client's output draws, as the user would see it. */
   readonly screen: {
+    /** Every row as it is now. */
+    text(): string;
     /** The screen's last non-blank row: where the client draws its status line. */
     statusLine(): string;
     /** Resolves once the screen, or just its status line, shows `text`. */
@@ -280,6 +282,7 @@ function spawn(ctx: LaunchWorld, cmd: string[], env: Record<string, string>): Sp
   })();
   drained = exited;
   const screen = {
+    text: screenText,
     statusLine,
     until: (text: string, where = "screen") =>
       new Promise<void>((resolve, reject) => {

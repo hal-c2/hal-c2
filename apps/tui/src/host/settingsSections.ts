@@ -673,7 +673,7 @@ export function createSettingsSections(ctx: {
     mode: (): TuiMode | null =>
       current === null ? null : question ? "sectionConfirm" : field ? "sectionInput" : "section",
     close,
-    /** The pane was resized: rows are painted to its width and windowed to its height. */
+    /** The pane was resized, or what the open page reads changed: its rows are painted again. */
     relayout: () => {
       if (current) publish();
     },

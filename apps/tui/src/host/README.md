@@ -99,11 +99,11 @@ something, never on a timer. `settings`
 `settingsSection` (`settingsSections.ts`, null-like when `open` is false) is a
 settings page the terminal can act on, in the conversation's place: scheduled
 tasks, storage, background activity, diagnostics, the resource monitor, source
-control tools, updates, usage, usage limits, usage hubs, flows and plugins (`sections/*.ts`, each
-opened by its palette entry, `section.open {id}`). A page is rows: `rows` is the
-window that fits, each painted and marked selected; `input` is the one-line
-field a row asks its value in, `confirm` the yes / no question before something
-that cannot be undone. Modes `section`, `sectionInput` and `sectionConfirm`;
+control tools, updates, usage, usage limits, usage hubs, flows, environments and
+plugins (`sections/*.ts`, each opened by its palette entry, `section.open {id}`).
+A page is rows: `rows` is the window that fits, each painted and marked
+selected; `input` is the one-line field a row asks its value in, `confirm` the
+yes / no question before something that cannot be undone. Modes `section`, `sectionInput` and `sectionConfirm`;
 actions `section.previous/next/activate {id?}/back/close`,
 `section.input.submit {text}/cancel` and `section.confirm.yes/no`. A section
 only describes its page (`page()`); it never touches the selection or the keys.
@@ -349,11 +349,10 @@ with, so `keybindings.retired` tells `ShellKeymap` which of those to let through
   (plugin load, setup and render failures, bad keymap entries, missing plugin
   directories), capped at 50. The runtime never throws for a plugin, so this is
   the only place a failure shows.
-- `connection` is `{ state: "connecting" | "connected" | "reconnecting",
-  environments, pairingHint }`, from the client's connection phase
-  (`TuiClient.subscribeConnection`, `connectionPhases()` in `connection.ts`).
-  The TUI knows one environment, the server that launched it; pairing lives in
-  the other clients, so `pairingHint` is null.
+- `connection` is `{ state: "connecting" | "connected" | "reconnecting" }`, from
+  the client's connection phase (`TuiClient.subscribeConnection`,
+  `connectionPhases()` in `connection.ts`). A host serves one environment;
+  switching disposes it and builds another on the same renderer (`index.ts`).
 
 Slots the bricks expose: `statusbar` (StatusLine, `replace`, data
 `{ status, title }`), `composer.actions` (ComposerFooter, around the model,
