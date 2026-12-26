@@ -215,7 +215,8 @@ defmodule HalC2.HandoffDeltaPropTest do
            %{
              "id" => id,
              "appThreadId" => "t",
-             "firstRunOrdinal" => 1,
+             # It began before the runs here, so a fresh session of any of them leaves it.
+             "firstRunOrdinal" => 0,
              "lastRunOrdinal" => 0,
              "nativeThreadRef" => %{"driver" => driver, "nativeId" => native}
            }}

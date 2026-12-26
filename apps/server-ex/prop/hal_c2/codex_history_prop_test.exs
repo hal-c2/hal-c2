@@ -137,13 +137,15 @@ defmodule HalC2.CodexHistoryPropTest do
 
   # turns: the kept turns, newest first, each with its run's ordinal `n`, whose it was
   #   (`agent`), the conversation of Codex's it is `in`, what the user `said`, what that
-  #   conversation `holds` of it, and whether a rewind can go to its end (`target`); now:
-  #   the conversation the next message goes to, nil for one yet to be opened; n: the
-  #   ordinal the next turn's run gets, which no rewind gives back; gives: whether this
-  #   Codex can be given a conversation as history; goals: how many `/goal`s ran since
-  #   Codex last said how full its conversation is. The MC keeps room for an answer to each,
-  #   so a third would have it start a new conversation.
-  def initial_state, do: %{turns: [], now: nil, n: 1, gives: true, goals: 0}
+  #   conversation `holds` of it, whether a rewind can go to its end (`target`) and
+  #   whether it started a `fresh` session; now: the conversation the next message goes
+  #   to, nil for one yet to be opened; n: the ordinal the next turn's run gets, which
+  #   no rewind gives back; gives: whether this Codex can be given a conversation as
+  #   history; goals: how many `/goal`s ran since Codex last said how full its
+  #   conversation is. The MC keeps room for an answer to each, so a third would have it
+  #   start a new conversation. lost: whether the last one it had is gone from Codex, so
+  #   that the next message has the whole thread to hand.
+  def initial_state, do: %{turns: [], now: nil, n: 1, gives: true, goals: 0, lost: false}
 
   def command(%{turns: turns, n: n} = state) do
     frequency(
@@ -202,7 +204,7 @@ defmodule HalC2.CodexHistoryPropTest do
   # No rewind goes back to a conversation Codex no longer has.
   def next_state(state, _seen, {:call, _, :lost, []}) do
     turns = for turn <- state.turns, do: %{turn | target: turn.target and turn.in != state.now}
-    %{state | turns: turns, now: nil}
+    %{state | turns: turns, now: nil, lost: true}
   end
 
   # A rewind to a turn goes back to the conversation it ran in, one to the start stays in
@@ -224,7 +226,16 @@ defmodule HalC2.CodexHistoryPropTest do
   def next_state(state, _seen, {:call, _, kind, [n]}) do
     # A bare `/goal` is said to the MC, whose answer alone is told.
     said = if kind == :goal, do: [], else: texts(kind, n)
-    turn = %{n: n, agent: :codex, in: state.now, said: said, holds: [], target: false}
+
+    turn = %{
+      n: n,
+      agent: :codex,
+      in: state.now,
+      said: said,
+      holds: [],
+      target: false,
+      fresh: kind == :fresh
+    }
 
     {turn, now} =
       case kind do
@@ -232,9 +243,10 @@ defmodule HalC2.CodexHistoryPropTest do
           {%{turn | agent: :claude}, state.now}
 
         # It hands nothing over. What it was to hand goes to a new conversation, with the
-        # rest of the thread.
+        # rest of the thread, as does a thread whose conversation Codex lost, empty or not.
         :goal ->
-          now = if hands?(state) or missed(state) != [], do: nil, else: state.now || n
+          hands? = hands?(state) or state.lost or missed(state) != []
+          now = if hands?, do: nil, else: state.now || n
           {%{turn | in: now}, now}
 
         kind when kind in [:refused, :history_refused] ->
@@ -256,14 +268,19 @@ defmodule HalC2.CodexHistoryPropTest do
         _ -> 0
       end
 
-    %{state | turns: [turn | state.turns], now: now, n: n + 1, goals: goals}
+    lost = state.lost and now == nil
+    %{state | turns: [turn | state.turns], now: now, n: n + 1, goals: goals, lost: lost}
   end
 
   # What a message leaves in the conversation it goes to: what the user wrote, after what
   # that conversation has not got of the thread.
   defp holds(%{now: nil, turns: []}, said), do: said
-  defp holds(%{now: nil, turns: turns, gives: true}, said), do: [{:given, said(turns)} | said]
-  defp holds(%{now: nil, turns: turns}, [text | rest]), do: [{:ahead, said(turns), text} | rest]
+
+  defp holds(%{now: nil, turns: turns, gives: true}, said),
+    do: [{:given, turns |> since_fresh() |> said()} | said]
+
+  defp holds(%{now: nil, turns: turns}, [text | rest]),
+    do: [{:ahead, turns |> since_fresh() |> said(), text} | rest]
 
   defp holds(state, [text | rest] = said) do
     case missed(state) do
@@ -278,6 +295,14 @@ defmodule HalC2.CodexHistoryPropTest do
   end
 
   defp said(turns), do: turns |> Enum.reverse() |> Enum.flat_map(& &1.said)
+
+  # The turns a new conversation is handed: a fresh session left those before it behind.
+  defp since_fresh(turns) do
+    case Enum.split_while(turns, &(not &1.fresh)) do
+      {since, [fresh | _]} -> since ++ [fresh]
+      {since, []} -> since
+    end
+  end
 
   def postcondition(state, {:call, _, kind, _} = call, seen) do
     next = next_state(state, seen, call)
