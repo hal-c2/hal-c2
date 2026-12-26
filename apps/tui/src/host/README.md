@@ -338,13 +338,19 @@ with, so `keybindings.retired` tells `ShellKeymap` which of those to let through
   HalC2.Bricks fails to build and its tab shows why. A page is built the first
   time its tab is shown and only hidden after, so it keeps its state; while
   one is shown the key mode is `pluginPage` (Esc returns to the threads).
+  Machines share a tab when they report the same version and served the same
+  bytes, and a part's `plugin.call` and `plugin.watch` reach only the machines
+  that serve it at that moment (#1803). A machine's reported revision only
+  decides when its files are fetched, which is also done each time it sends its
+  list, so files that changed under the same revision are noticed when it comes
+  back. Parts are not sandboxed: their scripts run in the client's own process.
 - Thread marks, the thread header and `sidebar.sections` come from the local
   machine's running plugins (`pluginParts.ts`: `listed`, `markOf`, `showThread`,
   and `pluginExtras` for what failed to build). Sidebar rows are text, so a
   kind's mark is its `label` in brackets; its `rowMark` QML file is not used.
   A thread a running plugin keeps out of the list stays hidden until the
-  plugin's list is known. The parts are rebuilt on a new revision (or the open
-  thread's title) and destroyed when the plugin stops.
+  plugin's list is known. The parts are rebuilt on a new revision, other bytes
+  or a new title of the open thread, and destroyed when the plugin stops.
 - `problems` holds what the runtime reported through `onError`/`onWarning`
   (plugin load, setup and render failures, bad keymap entries, missing plugin
   directories), capped at 50. The runtime never throws for a plugin, so this is
