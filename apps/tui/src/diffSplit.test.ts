@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { filetypeForPath, splitUnifiedDiff } from "./diffSplit.ts";
+import { filetypeForPath, isCutDiff, splitUnifiedDiff, withoutCut } from "./diffSplit.ts";
 
 describe("filetypeForPath", () => {
   it("maps known extensions to OpenTUI grammars", () => {
@@ -138,5 +138,107 @@ describe("splitUnifiedDiff", () => {
       " three",
       "",
     ]);
+  });
+});
+
+describe("what the headers say of a file", () => {
+  const section = (...lines: string[]) => splitUnifiedDiff(lines.join("\n"))[0]!;
+
+  it("tells an added, a deleted, a renamed and an edited file apart", () => {
+    const changes = splitUnifiedDiff(
+      [
+        "diff --git a/new.ts b/new.ts",
+        "new file mode 100644",
+        "--- /dev/null",
+        "+++ b/new.ts",
+        "@@ -0,0 +1 @@",
+        "+deleted file mode 100644",
+        "diff --git a/gone.ts b/gone.ts",
+        "deleted file mode 100644",
+        "--- a/gone.ts",
+        "+++ /dev/null",
+        "@@ -1 +0,0 @@",
+        "-gone",
+        "diff --git a/old.ts b/moved.ts",
+        "similarity index 100%",
+        "rename from old.ts",
+        "rename to moved.ts",
+        "diff --git a/edited.ts b/edited.ts",
+        "--- a/edited.ts",
+        "+++ b/edited.ts",
+        "@@ -1 +1 @@",
+        "-new file mode 1",
+        "+new file mode 2",
+      ].join("\n"),
+    ).map(({ path, change }) => [path, change]);
+    expect(changes).toEqual([
+      ["new.ts", "added"],
+      ["gone.ts", "deleted"],
+      ["moved.ts", "renamed"],
+      ["edited.ts", null],
+    ]);
+  });
+
+  it("keeps the spaces of a file's own name", () => {
+    expect(
+      section("diff --git a/ lead b.ts b/ lead b.ts", "old mode 100644", "new mode 100755").path,
+    ).toBe(" lead b.ts");
+    expect(
+      section(
+        "diff --git a/plain.ts b/ lead.ts",
+        "similarity index 100%",
+        "rename from plain.ts",
+        "rename to  lead.ts",
+      ).path,
+    ).toBe(" lead.ts");
+    expect(
+      section(
+        "diff --git a/ lead.ts b/ lead.ts",
+        "--- a/ lead.ts\t",
+        "+++ b/ lead.ts\t",
+        "@@ -1 +1 @@",
+        "-a",
+        "+b",
+      ).path,
+    ).toBe(" lead.ts");
+  });
+});
+
+describe("withoutCut", () => {
+  const head = (path: string) => [
+    `diff --git a/${path} b/${path}`,
+    `--- a/${path}`,
+    `+++ b/${path}`,
+  ];
+  const cut = (...lines: string[]) => `${lines.join("\n")}\n\n[truncated]`;
+
+  it("leaves a whole diff alone", () => {
+    const diff = [...head("a.ts"), "@@ -1 +1 @@", "-a", "+b", ""].join("\n");
+    expect(isCutDiff(diff)).toBe(false);
+    expect(withoutCut(diff)).toBe(diff);
+  });
+
+  it("drops the half line and counts what is left of the hunk", () => {
+    const diff = cut(
+      ...head("a.ts"),
+      "@@ -3,9 +3,8 @@ fn()",
+      " kept",
+      "-one",
+      "-two",
+      "+uno",
+      "+do",
+    );
+    expect(isCutDiff(diff)).toBe(true);
+    expect(withoutCut(diff)).toBe(
+      [...head("a.ts"), "@@ -3,3 +3,2 @@ fn()", " kept", "-one", "-two", "+uno"].join("\n"),
+    );
+  });
+
+  it("drops a file it was cut in before any of its lines", () => {
+    const whole = [...head("a.ts"), "@@ -1 +1 @@", "-a", "+b"];
+    expect(withoutCut(cut(...whole, "diff --git a/b.ts b/b.ts", "--- a/b"))).toBe(whole.join("\n"));
+    expect(withoutCut(cut(...whole, "diff --git a/b.ts b/b."))).toBe(
+      whole.join("\n").replace("@@ -1 +1 @@", "@@ -1,1 +1,1 @@"),
+    );
   });
 });

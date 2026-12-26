@@ -52,8 +52,6 @@ import {
   type UploadChatImageAttachment,
   type ServerConfig,
   type VcsListRefsResult,
-  type VcsStatusLocalResult,
-  type VcsStatusRemoteResult,
   type VcsStatusResult,
   type VcsSwitchRefResult,
   McSettingsDocument,
@@ -115,7 +113,7 @@ import type { RpcSession } from "@hal-c2/client-runtime/rpc";
 import { buildTemporaryWorktreeBranchName } from "@hal-c2/shared/git";
 
 import { makeFeatureClient, type TuiFeatureClient } from "./featureClient.ts";
-import { GitActionFailure, mergeVcsStatus } from "./gitActions.logic.ts";
+import { GitActionFailure, vcsStatusFold } from "./gitActions.logic.ts";
 
 import { flattenModelOptions, type ModelOption } from "./models.ts";
 import { EnvironmentCacheStore } from "@hal-c2/client-runtime/platform";
@@ -1481,27 +1479,12 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     },
 
     subscribeVcsStatus: (cwd, onStatus) => {
-      // The stream delivers split local/remote results; fold them into the
-      // combined VcsStatusResult the UI + gitActions logic expect. Remote may
-      // be null (no upstream resolved yet) — fall back to "no remote" defaults.
-      let local: VcsStatusLocalResult | null = null;
-      let remote: VcsStatusRemoteResult | null = null;
-      const emit = () => {
-        const merged = mergeVcsStatus(local, remote);
-        if (merged) onStatus(merged);
-      };
+      const fold = vcsStatusFold();
       const stream = subscribe(WS_METHODS.subscribeVcsStatus, { cwd }).pipe(
         Stream.tap((event) =>
           Effect.sync(() => {
-            if (event._tag === "snapshot") {
-              local = event.local;
-              remote = event.remote;
-            } else if (event._tag === "localUpdated") {
-              local = event.local;
-            } else {
-              remote = event.remote;
-            }
-            emit();
+            const status = fold(event);
+            if (status) onStatus(status);
           }),
         ),
       );

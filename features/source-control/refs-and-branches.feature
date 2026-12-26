@@ -72,7 +72,7 @@ Feature: Picking, switching and creating branches
 
   # Upstream #27438: the MC answered from a two-minute snapshot of the branches, so a branch
   # created or deleted in a terminal or by an agent was missing or still listed.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Opening the branch list shows branches created and deleted outside HAL-C2
     Given the user opened the branch list of "shop" a moment ago
     And the user ran "git branch round-1 && git branch -D feature/old" in a terminal
@@ -564,7 +564,7 @@ Feature: Picking, switching and creating branches
     Then the new branch appears as current
 
   # Upstream #36347: the previous branch can be selected after an outside checkout.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: The previous branch can be selected after an outside checkout
     Given the thread last showed main but the shell switched to topic
     When the user chooses main in the thread
