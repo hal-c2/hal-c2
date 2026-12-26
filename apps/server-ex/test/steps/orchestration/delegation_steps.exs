@@ -4835,7 +4835,7 @@ defmodule HalC2.Steps.Orchestration.Delegation do
 
   step "the agent in {string} delegated a task and is waiting on it",
        %{args: [caller]} = context do
-    delegate(context, caller, %{"mode" => "wait"})
+    context |> delegate(caller, %{"mode" => "wait"}) |> await_started()
   end
 
   step "the agent in {string} delegated a task and waits on it", %{args: [caller]} = context do
@@ -5437,7 +5437,7 @@ defmodule HalC2.Steps.Orchestration.Delegation do
   end
 
   step "each attempt to stop it gives up after 30 seconds and is retried", context do
-    assert stop_limits() == List.duplicate(30_000, 5)
+    assert stop_limits(5) == List.duplicate(30_000, 5)
     context
   end
 
@@ -5480,7 +5480,7 @@ defmodule HalC2.Steps.Orchestration.Delegation do
   end
 
   step "the stop fails once its retries run out", context do
-    assert stop_limits() == List.duplicate(30_000, 5)
+    assert stop_limits(5) == List.duplicate(30_000, 5)
     assert task(context)["status"] == "cancelled"
     assert_stop_failed(context)
     context
@@ -5520,19 +5520,25 @@ defmodule HalC2.Steps.Orchestration.Delegation do
   def effects_clock(_test, _ms, {:retry, _} = message), do: send(self(), message)
   def effects_clock(test, ms, message), do: send(test, {:effects_timer, ms, message})
 
-  # The limits the subagent's stop armed, one per try, in order.
-  defp stop_limits(limits \\ []) do
-    receive do
-      {:effects_timer, ms, {:attempt_timeout, _id, _attempt}} -> stop_limits([ms | limits])
-    after
-      0 -> Enum.reverse(limits)
+  # The limits the subagent's stop armed, one per try, in order, once `tries` are armed:
+  # the stop runs beside the scenario.
+  defp stop_limits(tries) do
+    for _ <- 1..tries do
+      assert_receive {:effects_timer, ms, {:attempt_timeout, _id, _attempt}},
+                     HalC2.Test.Wait.ms()
+
+      ms
     end
   end
 
+  # The last try's limit is armed before the stop fails, so its effects end first.
   defp assert_stop_failed(context) do
+    child = World.thread_id(context, "subagent")
+    :ok = HalC2.Orchestration.Effects.drain(child, HalC2.Test.Wait.ms())
+    refute_received {:effects_timer, _ms, {:attempt_timeout, _id, _attempt}}
+
     assert [%{"status" => "failed", "attempts" => 5, "error" => error}] =
-             context
-             |> World.thread_id("subagent")
+             child
              |> HalC2.Orchestration.Effects.effects()
              |> Enum.filter(&(&1["type"] == "provider-turn.interrupt"))
 

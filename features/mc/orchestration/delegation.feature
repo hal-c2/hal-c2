@@ -968,7 +968,7 @@ Feature: Delegating tasks to subagents
       | names the provider kind "codex" but none is healthy        | provider_unavailable | No available V2 provider instance for driver codex. |
       | names an instance that is not registered                   | provider_unavailable | Provider instance ghost is not registered.      |
       | names an instance of a different kind than the kind given  | invalid_request      | Provider instance claude uses driver claudeAgent, not codex. |
-      | names a model the provider does not advertise              | model_unavailable    | Model nope is not advertised by provider codex. Advertised models: gpt-5.5. |
+      | names a model the provider does not advertise              | model_unavailable    | Model nope is not advertised by provider codex. Advertised models: gpt-6-luna, gpt-5.5. |
 
   @mc
   Scenario Outline: A task's model options are checked against the model
