@@ -143,6 +143,31 @@ defmodule HalC2.SubprocessDurableTest do
     Subprocess.stop(sub)
   end
 
+  test "a line past the owner's limit ends the reading, adopted or started" do
+    script = ~S"""
+    import sys
+    print("12345", flush=True)
+    sys.stdin.readline()
+    print("123456", flush=True)
+    sys.stdin.readline()
+    """
+
+    {:ok, sub} = Subprocess.start(["python3", "-c", script], durable: "t1", max_line: 5)
+    assert {["12345"], offset} = lines(sub, 1)
+    offset = offset(offset)
+    dir = sub.durable.dir
+    HalC2.Orchestration.Recovery.leaving(true)
+    assert Subprocess.stop(sub) == :detached
+    HalC2.Orchestration.Recovery.leaving(false)
+
+    {:ok, sub} = Subprocess.adopt(dir, offset, nil, 5)
+    Subprocess.write_line(sub, "go")
+    reader = sub.reader
+    assert_receive {:subprocess_too_long, ^reader}, 5_000
+    refute_received {:subprocess_lines, _, _}
+    Subprocess.stop(sub)
+  end
+
   test "an oversized line is dropped whole, and its tail is not a line after a resume" do
     script = ~S"""
     import sys

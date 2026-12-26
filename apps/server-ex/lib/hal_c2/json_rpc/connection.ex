@@ -19,7 +19,9 @@ defmodule HalC2.JsonRpc.Connection do
   keeps every line of its last 4,096 bytes. With `:eof_grace` (ms) and `:program`, a
   program whose output ends and that has not exited that long after is not waited
   on: calls fail at once with `"<program> input stream ended."` (upstream #21323),
-  and the stop that follows ends it.
+  and the stop that follows ends it. With `:max_message` (bytes) and `:program`, a longer
+  message ends the connection too, its calls failing with `"<program> sent a message too
+  large to read"`; without it, a line longer than `HalC2.Subprocess` takes is dropped.
 
   A call that certainly never reached a `:program` that ended fails with the exit marked
   `"unsent" => true` too, and may be made again on another connection: no part of the
@@ -67,6 +69,7 @@ defmodule HalC2.JsonRpc.Connection do
           | {:stderr_prefix, String.t() | nil}
           | {:stderr_tail, boolean | :whole}
           | {:eof_grace, non_neg_integer | nil}
+          | {:max_message, pos_integer | nil}
           | {:program, String.t() | nil}
           | {:durable, String.t() | nil}
           | {:adopt, %{dir: String.t(), offset: non_neg_integer, channel: map}}
@@ -255,23 +258,16 @@ defmodule HalC2.JsonRpc.Connection do
   defp subprocess(opts) do
     case opts[:adopt] do
       %{dir: dir, offset: offset} ->
-        Subprocess.adopt(dir, offset, opts[:stderr_prefix])
+        Subprocess.adopt(dir, offset, opts[:stderr_prefix], opts[:max_message])
 
       nil ->
         cmd = Keyword.fetch!(opts, :cmd)
 
+        taken = [:cd, :env, :cli, :stderr_prefix, :stderr_tail, :durable, :sandbox, :contain]
+
         Subprocess.start(
           cmd,
-          Keyword.take(opts, [
-            :cd,
-            :env,
-            :cli,
-            :stderr_prefix,
-            :stderr_tail,
-            :durable,
-            :sandbox,
-            :contain
-          ])
+          opts |> Keyword.take(taken) |> Keyword.put(:max_line, opts[:max_message])
         )
     end
   end
@@ -402,6 +398,18 @@ defmodule HalC2.JsonRpc.Connection do
     end
   catch
     :exit, _ -> {:stop, :normal, state}
+  end
+
+  # The calls fail with it as the connection stops (`end_error/1`): the program's answer to
+  # one of them may be what could not be read.
+  def handle_info({:subprocess_too_long, _reader}, state) do
+    error = %{
+      "message" => "#{state.program} sent a message too large to read",
+      "tooLarge" => true,
+      "ended" => true
+    }
+
+    {:stop, {:shutdown, {:ended, error}}, %{state | broken: error}}
   end
 
   # A program the MC keeps learns of a write it could not take only afterwards, from a

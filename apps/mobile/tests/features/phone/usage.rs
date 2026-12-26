@@ -7,7 +7,6 @@ use serde_json::json;
 use crate::harness::{Outcome, Q, Steps, at, show, text};
 use crate::phone::home::home_more;
 use crate::phone::{PhoneWorld, set_size};
-use crate::steps::turn::user_told;
 use crate::steps::usage::{
     before_limits, before_refresh, covers_window, ensure_connected, environment_row, expect_shown,
     provider_of, recorded, usage,
@@ -492,32 +491,24 @@ pub fn register(steps: &mut Steps) {
             Ok(())
         },
     );
-    steps.surface_step(&format!("the user is told {Q}"), |world, c, _| {
-        // Elsewhere this step is about a turn or a toast.
-        if world
-            .part::<crate::phone::Scenario>()
-            .file
-            .starts_with("settings/source-control")
-        {
-            return crate::phone::source_control::told(world, &c[0]);
-        }
-        if world.part::<crate::phone::Scenario>().file != "settings/usage.feature" {
-            return user_told(world, c[0].clone());
-        }
-        world.wait_until(
-            |w| {
-                w.find("resetStatus")
-                    .is_some_and(|status| w.text_of(status, "text") == c[0])
-            },
-            |w| {
-                format!(
-                    "\"{}\" beside the credit; the screen says: {}",
-                    c[0],
-                    said(w)
-                )
-            },
-        )
-    });
+    steps.surface_step(
+        "the user is told \"(Reset applied. Your windows have cleared.|Nothing to reset right now.|No reset credit left.|That credit was already redeemed.)\"",
+        |world, c, _| {
+            world.wait_until(
+                |w| {
+                    w.find("resetStatus")
+                        .is_some_and(|status| w.text_of(status, "text") == c[0])
+                },
+                |w| {
+                    format!(
+                        "\"{}\" beside the credit; the screen says: {}",
+                        c[0],
+                        said(w)
+                    )
+                },
+            )
+        },
+    );
 }
 
 /// The user's tap on "Use reset", up to the question it asks.

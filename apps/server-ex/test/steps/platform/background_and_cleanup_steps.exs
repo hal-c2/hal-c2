@@ -803,6 +803,76 @@ defmodule HalC2.Steps.Platform.BackgroundAndCleanup do
     |> World.backdate_thread("control", World.days(8))
   end
 
+  # One worktree for each, whose root Git calls clean, with a control nothing is wrong
+  # with. The rule lets ignored files go, so nothing but what is in the folder keeps it.
+  step "an idle managed worktree looks clean at its root but contains a nested git repository, a bare repository layout, or an unreadable subdirectory",
+       context do
+    Mc.ensure(HalC2.Settings)
+
+    World.merge_settings(%{
+      "storageCleanup" => %{
+        "worktreeAfterDays" => 7,
+        "worktreeKeepWhen" => "uncommitted-changes"
+      }
+    })
+
+    {found, context} =
+      Enum.map_reduce(~w(nested bare unreadable control), context, fn title, context ->
+        context = World.worktree_thread(context, title)
+        %{path: path, root: root} = context.worktree
+        File.write!(Path.join(root, ".git/info/exclude"), "cache/\n")
+        folder = Path.join(path, "cache/#{title}")
+        File.mkdir_p!(folder)
+        File.write!(Path.join(folder, "work.txt"), "mine\n")
+
+        case title do
+          # In a folder of tracked files, where Git does not look for one.
+          "nested" ->
+            File.mkdir_p!(Path.join(path, "lib"))
+            File.write!(Path.join(path, "lib/x.txt"), "x\n")
+            World.git!(path, ~w(add lib))
+            World.git!(path, ~w(commit -q -m lib))
+            World.git!(Path.join(path, "lib"), ~w(init -q))
+
+          "bare" ->
+            World.git!(folder, ~w(init -q --bare))
+
+          "unreadable" ->
+            File.chmod!(folder, 0o000)
+            ExUnit.Callbacks.on_exit(fn -> File.chmod(folder, 0o755) end)
+
+          "control" ->
+            :ok
+        end
+
+        assert World.git!(path, ~w(status --porcelain)) == ""
+        {{title, path}, World.backdate_thread(context, title, World.days(8))}
+      end)
+
+    Map.put(context, :found, Map.new(found))
+  end
+
+  step("storage cleanup scans managed worktrees", context, do: World.sweep_storage(context))
+
+  step "that worktree is retained rather than removed", context do
+    {control, found} = Map.pop!(context.found, "control")
+    refute File.exists?(control), "the sweep removes a worktree nothing keeps"
+    reasons = Map.new(HalC2.StorageCleanup.report(), &{&1["path"], &1["reason"]})
+
+    assert Map.new(found, fn {title, path} -> {title, reasons[Path.expand(path)]} end) == %{
+             "nested" => "Has a nested repository (lib/)",
+             "bare" => "Has a nested repository (cache/bare/)",
+             "unreadable" => "Has a folder that cannot be read (cache/unreadable/)"
+           }
+
+    File.chmod!(Path.join(found["unreadable"], "cache/unreadable"), 0o755)
+
+    for {title, path} <- found,
+        do: assert(File.read!(Path.join(path, "cache/#{title}/work.txt")) == "mine\n")
+
+    context
+  end
+
   step "that project's worktrees are kept", context do
     assert File.dir?(context.worktree.path)
     refute File.exists?(context.control), "the other project's idle worktree should go"

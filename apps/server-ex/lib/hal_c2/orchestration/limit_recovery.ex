@@ -145,14 +145,6 @@ defmodule HalC2.Orchestration.LimitRecovery do
     end
   end
 
-  @doc """
-  Whether the thread whose stream is `state` goes on by itself (`resumes_at/1`), or would
-  once the settings arm it: `arm/1` for a caller that cannot dispatch.
-  """
-  def will_resume?(state),
-    do:
-      resumes_at(state) != nil or get_in(due_arm(state), ["limitRecovery", "autoResume"]) == true
-
   @doc "Whether the thread whose stream is `state` stopped on a usage limit nothing resumes it from."
   def stays_limited?(state) do
     thread = HalC2.Projection.Shell.thread_shell(state)

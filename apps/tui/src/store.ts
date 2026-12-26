@@ -1,6 +1,7 @@
 import {
   DEFAULT_SNOOZE_OPTIONS,
   type GitActionFailureCta,
+  type GitRunStackedActionResult,
   type GitStackedAction,
   type OrchestrationThread,
   type SnoozeOption,
@@ -85,6 +86,30 @@ export function gitElapsed(elapsedMs: number): string {
   return seconds < 60
     ? `${seconds}s`
     : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
+}
+
+/**
+ * What a finished git action leaves to read under its phases: the subject the MC's writer
+ * gave the commit (one the user typed is not said back), and the pull request the MC opened
+ * or found: which branch it targets and what it is called, then its link, which the desktop
+ * offers as "View PR". The MC knows no link when its lookup failed after the pull request
+ * opened; the branch it is for is named instead.
+ */
+export function outcomeLines(
+  result: GitRunStackedActionResult | null,
+  generated: boolean,
+): string[] {
+  if (!result) return [];
+  const { commit, pr, toast } = result;
+  const lines = generated && commit.subject ? [`Message: ${commit.subject}`] : [];
+  if (toast.cta.kind === "open_pr") {
+    const number = pr.number ? ` ${sigil(pr.url ?? toast.cta.url)}${pr.number}` : "";
+    if (pr.title && pr.baseBranch) lines.push(`PR${number} → ${pr.baseBranch}: ${pr.title}`);
+    lines.push(toast.cta.url);
+  } else if (pr.status === "created" && pr.headBranch) {
+    lines.push(`PR opened for ${pr.headBranch}; its link could not be looked up.`);
+  }
+  return lines;
 }
 
 export interface GitProgress {
@@ -471,24 +496,13 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
           set({
             gitBusy: false,
             gitProgress: null,
-            // The pull request the MC opened or found: which branch it targets and what it
-            // is called, then its link, which the desktop offers as "View PR".
-            ...(result?.toast.cta.kind === "open_pr"
-              ? {
-                  gitLog: [
-                    ...state.gitLog,
-                    ...(result.pr.title && result.pr.baseBranch
-                      ? [
-                          {
-                            kind: "output" as const,
-                            text: `PR${result.pr.number ? ` ${sigil(result.pr.url ?? result.toast.cta.url)}${result.pr.number}` : ""} → ${result.pr.baseBranch}: ${result.pr.title}`,
-                          },
-                        ]
-                      : []),
-                    { kind: "output" as const, text: result.toast.cta.url },
-                  ],
-                }
-              : {}),
+            gitLog: [
+              ...state.gitLog,
+              ...outcomeLines(result, runOptions.generateMessage === true).map((text) => ({
+                kind: "output" as const,
+                text,
+              })),
+            ],
             // The server's own summary ("Committed 1a2b3c4", "Pushed to origin/x").
             status: result?.toast.title ?? "Git action complete.",
             statusKind: "success",

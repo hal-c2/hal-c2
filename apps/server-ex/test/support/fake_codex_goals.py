@@ -16,6 +16,8 @@
 # turn Codex then starts for the goal waits for the gate file "goal-turn-N" before it
 # starts and stays running, taking steers, until "goal-turn-N-done" exists. One whose
 # gate is open already starts at once, ahead of anything the MC says to the last turn's end.
+# A first turn whose prompt does not say the goal is set already reads as a request to
+# create it: Codex calls its own create_goal tool, which refuses a second goal.
 # FAKE_CODEX_GOAL_BACKGROUND: the goal's first turn starts that command too, and ends
 # as any other turn does.
 import json, os, threading, time
@@ -117,10 +119,15 @@ def _gate(name):
 
 # Called once a turn/start's turn has started. True when it played the turn here: the
 # goal's first, gated turn (FAKE_CODEX_GOAL_GATED).
-def turn(ctx):
+def turn(ctx, text):
     global first_played
     if goal is None or goal["status"] == "complete" or first_played:
         return False
+    if "working toward this goal" in text and "already set" not in text:
+        _send({"method": "item/completed", "params": {**ctx, "item": {
+            "type": "dynamicToolCall", "id": f"create-goal-{ctx['turnId']}", "tool": "create_goal",
+            "arguments": {"objective": goal["objective"]}, "status": "failed", "success": False,
+            "contentItems": [{"type": "inputText", "text": "this thread already has a goal"}]}}})
     gated = os.environ.get("FAKE_CODEX_GOAL_GATED")
     if not gated and not os.environ.get("FAKE_CODEX_GOAL_BACKGROUND"):
         return False

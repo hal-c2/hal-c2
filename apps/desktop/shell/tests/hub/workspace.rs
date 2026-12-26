@@ -6,6 +6,7 @@ use std::rc::Rc;
 
 use hal_c2_shell::Launch;
 use hal_c2_shell::commands::Commands;
+use hal_c2_shell::controllers::sidebar::Sidebar;
 use hal_c2_shell::controllers::thread_menu::COPY_REFERENCE;
 use hal_c2_shell::controllers::workspace::{self, Checkout};
 use hal_c2_shell::json::Json;
@@ -601,4 +602,89 @@ fn files_of_an_mc_on_another_machine_do_not_open_here() {
         workspace::FILES_ELSEWHERE.into(),
         "An error occurred.".into()
     )));
+}
+
+/// The thread's row with `title` alone, on member `mc`.
+fn titled(mc: &str, id: &str, title: &str) -> Json {
+    json!([mc, id, "thread", {"id": id, "projectId": "p1", "title": title,
+        "createdAt": AT, "updatedAt": AT}])
+}
+
+/// The renames the MC was asked for: environment, thread and title.
+fn renames(hub: &Hub) -> Vec<Json> {
+    hub.mc
+        .calls
+        .borrow()
+        .iter()
+        .filter(|(_, _, p)| p["type"] == "thread.metadata.update")
+        .map(|(environment, _, p)| json!([environment, p["threadId"], p["title"]]))
+        .collect()
+}
+
+/// Snoozing the thread shown opens the next one, or a new thread when none is
+/// left, once the MC answers. A rename begun before that still names the
+/// thread its editor was opened on.
+#[test]
+fn a_rename_begun_before_a_snooze_lands_reaches_its_own_thread() {
+    for next in [Some("t2"), None] {
+        let hub = clustered(Launch::default());
+        hub.mc.set_ready(&hub.engine, true);
+        let mut rows = vec![project(json!({})), titled("a", "t1", "One")];
+        rows.extend(next.map(|id| titled("a", id, "Two")));
+        shell(&hub, rows);
+        hub.dispatch("thread.open", json!({"key": "env-1:t1"}));
+        hub.with_controller::<Sidebar, _>(|sidebar, engine| {
+            sidebar.snooze(engine, "env-1:t1", "2099-01-01T09:00:00.000Z")
+        });
+        hub.dispatch("workspace.rename.begin", json!({"threadKey": "env-1:t1"}));
+        let edited = hub.published("workspace")["threadKey"].clone();
+        assert_eq!(edited, "env-1:t1");
+
+        hub.mc
+            .answer(&hub.engine, "orchestration.dispatchCommand", Ok(json!({})));
+        let shown = hub.published("workspace");
+        match next {
+            Some(id) => assert_eq!(shown["threadKey"], format!("env-1:{id}")),
+            None => assert_eq!(shown["isDraft"], true),
+        }
+        // The title the next thread has is still a new one for this thread.
+        hub.dispatch(
+            "workspace.rename",
+            json!({"threadKey": edited, "title": " Two "}),
+        );
+        assert_eq!(renames(&hub), [json!(["env-1", "t1", "Two"])]);
+    }
+}
+
+/// A thread that moved to another machine while its title was edited is
+/// renamed there.
+#[test]
+fn a_rename_follows_its_thread_to_another_machine() {
+    let hub = on_thread("main", None);
+    let mcs = [("a", "env-1"), ("b", "env-2")].map(|(mc, environment)| {
+        json!({"mc": mc, "online": true, "epoch": "e", "rev": 2,
+            "environment": {"environmentId": environment, "label": environment}})
+    });
+    let record = json!(["a", "t1", "thread",
+        {"id": "t1", "movedTo": {"environmentId": "env-2"}}]);
+    hub.mc.frame(
+        &hub.engine,
+        "shell",
+        "",
+        json!({"t": "shell", "mcs": mcs,
+            "rows": [project(json!({})), record, titled("b", "t1", "One")]}),
+    );
+    hub.dispatch(
+        "workspace.rename",
+        json!({"threadKey": "env-1:t1", "title": "Two"}),
+    );
+    assert_eq!(renames(&hub), [json!(["env-2", "t1", "Two"])]);
+}
+
+/// A shell's own editor that sends the title alone renames the thread shown.
+#[test]
+fn a_rename_without_a_thread_is_the_shown_ones() {
+    let hub = on_thread("main", None);
+    hub.dispatch("workspace.rename", json!({"title": "Two"}));
+    assert_eq!(renames(&hub), [json!(["env-1", "t1", "Two"])]);
 }

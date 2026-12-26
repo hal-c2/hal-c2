@@ -183,18 +183,18 @@ Window {
     }
 
     ProjectRemovalDialog {
-        id: removalDialog
         touch: root.touch
     }
 
     ProjectRenameDialog {}
 
     ConfirmDialog {
-        id: confirmDialog
         touch: root.touch
     }
 
-    CustomSnoozeDialog {}
+    CustomSnoozeDialog {
+        touch: root.touch
+    }
 
     PullRequestThreadDialog {}
 

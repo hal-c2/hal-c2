@@ -36,7 +36,9 @@ defmodule HalC2.SourceControlNamesTest do
   # kept for every host, github.com included, or `gh` would read the
   # repository on its default host (GH_HOST, or a sole Enterprise login).
   # The stand-in `gh` answers with the repository it was asked for.
-  test "a pasted github.com address keeps its host for the lookup", %{tmp_dir: dir} do
+  test "a pasted github.com address keeps its host for the lookup, a bare name has none", %{
+    tmp_dir: dir
+  } do
     gh = Path.join(dir, "gh")
 
     File.write!(gh, """
@@ -63,6 +65,19 @@ defmodule HalC2.SourceControlNamesTest do
                "provider" => "github",
                "repository" => "https://github.com/acme/web.git?tab=readme"
              })
+
+    # Upstream #17379: a bare name goes to gh as it is, for the account signed in.
+    for {given, asked} <- [{" notes.git ", "notes"}, {"notes", "notes"}, {"n.git.git", "n.git"}] do
+      assert {:ok, %{"nameWithOwner" => ^asked}} =
+               HalC2.SourceControl.lookup(%{"provider" => "github", "repository" => given})
+    end
+
+    for given <- [".git", " / ", "--web"] do
+      assert {:error, %{"detail" => detail}} =
+               HalC2.SourceControl.lookup(%{"provider" => "github", "repository" => given})
+
+      assert detail =~ "invalid repository name"
+    end
   end
 
   # Upstream #35209

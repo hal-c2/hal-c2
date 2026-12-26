@@ -108,9 +108,14 @@ defmodule HalC2.SettlementPropTest do
   # A thread that is snoozed is mostly woken next: only a wake with the rules on, before
   # its quiet days pass again, shows that the wake counts. A touch is mostly followed by
   # what judges the thread, as any other command brings its row.
+  #
+  # Each command shares its weight evenly among its calls, and only the calls the state
+  # allows are offered. PropEr gives a case up after 50 refused in a row, which it met
+  # when most threads were deleted and little but a sweep was left to do.
   def command(state) do
-    snoozed = for {id, %{snoozed: true}} <- state.threads, do: id
-    wake = if snoozed != [], do: [{12, {:call, __MODULE__, :wake, [oneof(snoozed)]}}], else: []
+    snoozed = for {id, %{snoozed: true}} <- state.threads, do: [id]
+    each = for id <- @threads, do: [id]
+    work = for id <- @threads, kind <- @work, do: [id, kind]
 
     judged =
       case state.touched do
@@ -118,30 +123,40 @@ defmodule HalC2.SettlementPropTest do
           []
 
         @parent ->
-          [{40, {:call, __MODULE__, :rules, [true]}}]
+          [{40, :rules, [[true]]}]
 
         _child ->
-          for end_ <- ~w(settle archive delete)a, do: {15, {:call, __MODULE__, end_, [@parent]}}
+          for end_ <- ~w(settle archive delete)a, do: {15, end_, [[@parent]]}
       end
 
-    frequency([
-      {8, {:call, __MODULE__, :start, [oneof(@threads), oneof(@work)]}},
-      {8, {:call, __MODULE__, :finish, [oneof(@threads), oneof(@work)]}},
-      {4, {:call, __MODULE__, :settle, [oneof(@threads)]}},
-      {3, {:call, __MODULE__, :unsettle, [oneof(@threads)]}},
-      {2, {:call, __MODULE__, :archive, [oneof(@threads)]}},
-      {2, {:call, __MODULE__, :unarchive, [oneof(@threads)]}},
-      {1, {:call, __MODULE__, :delete, [oneof(@threads)]}},
-      {2, {:call, __MODULE__, :pin, [oneof(@threads)]}},
-      {2, {:call, __MODULE__, :unpin, [oneof(@threads)]}},
-      {6, {:call, __MODULE__, :snooze, [oneof([@parent | @threads])]}},
-      {2, {:call, __MODULE__, :age, [oneof(@threads)]}},
-      {2, {:call, __MODULE__, :auto_settle, [oneof(@threads), bool()]}},
-      {4, {:call, __MODULE__, :rules, [bool()]}},
-      {6, {:call, __MODULE__, :touch, [oneof(@threads)]}},
-      {5, {:call, __MODULE__, :sweep, []}}
-      | wake ++ judged
-    ])
+    offered = [
+      {8, :start, work},
+      {8, :finish, work},
+      {4, :settle, each},
+      {3, :unsettle, each},
+      {2, :archive, each},
+      {2, :unarchive, each},
+      {1, :delete, each},
+      {2, :pin, each},
+      {2, :unpin, each},
+      {6, :snooze, [[@parent] | each]},
+      {2, :age, each},
+      {2, :auto_settle, for(id <- @threads, on? <- [false, true], do: [id, on?])},
+      {4, :rules, [[false], [true]]},
+      {6, :touch, each},
+      {5, :sweep, [[]]},
+      {12, :wake, snoozed}
+      | judged
+    ]
+
+    # Twelve is a multiple of how many calls any of them has.
+    frequency(
+      for {weight, fun, calls} <- offered,
+          args <- calls,
+          call = {:call, __MODULE__, fun, args},
+          precondition(state, call),
+          do: {weight * div(12, length(calls)), call}
+    )
   end
 
   def precondition(state, {:call, _, :rules, [on?]}), do: state.rules != on?

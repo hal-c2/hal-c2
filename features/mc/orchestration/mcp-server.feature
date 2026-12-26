@@ -68,8 +68,8 @@
 Feature: The HAL-C2 MCP server agents receive
   Every agent running in a thread gets an MCP server named "hal-c2" so it can
   work with HAL-C2 itself. Each call acts as the thread whose agent made it, and an
-  agent can never reach beyond its own project or give a thread more power than
-  its own.
+  agent can never change a thread that has more power than its own or give a
+  thread more.
 
   Background:
     Given an MC with a project "demo"
@@ -777,13 +777,13 @@ Feature: The HAL-C2 MCP server agents receive
     Then the answer asks for a bearer credential
     And it forbids storing the answer
 
-  @backlog @mc
+  @mc
   Scenario: Thread tools take any thread in the environment
     Given threads in two projects
     When an agent reads, updates or messages a thread of the other project
     Then the tool targets it
     And listing covers one project, the one named or else the caller's
-    And writing to another thread needs the caller's live run and modes no broader than the target's
+    And writing to another thread needs the caller's live run and a target whose modes are no broader than the caller's
 
   @backlog @mc @shared
   Scenario: An agent asks for a secret through a private card
@@ -1051,20 +1051,18 @@ Feature: The HAL-C2 MCP server agents receive
     Then the version is advertised as a number without an enumeration
 
   # Upstream #31319: registration accepts ten redirects but limits the signed client id to 10 KiB.
-  # Blocked: the MC has no MCP OAuth sign-in to register with (upstream's McpOAuth); outside
-  # agents get a project-scoped credential from a paired client (`/api/mcp/outside`). Waits on
-  # the maintainers deciding whether the MC gains one.
-  @backlog @blocked @mc @priority-high
+  # Dropped: the MC has no MCP OAuth sign-in to register with; outside agents use a project
+  # credential from a paired client (`/api/mcp/outside`) (#3151).
+  @dropped @mc @priority-high
   Scenario: An MCP client can register up to ten redirect addresses
     Given a client supplies ten distinct valid redirect addresses
     When it registers for OAuth access
     Then registration succeeds with all ten addresses
 
   # Upstream #31319: registration accepts ten redirects but limits the signed client id to 10 KiB.
-  # Blocked: the MC has no MCP OAuth sign-in to register with (upstream's McpOAuth); outside
-  # agents get a project-scoped credential from a paired client (`/api/mcp/outside`). Waits on
-  # the maintainers deciding whether the MC gains one.
-  @backlog @blocked @mc @priority-high
+  # Dropped: the MC has no MCP OAuth sign-in to register with; outside agents use a project
+  # credential from a paired client (`/api/mcp/outside`) (#3151).
+  @dropped @mc @priority-high
   Scenario: An oversized MCP client identifier is refused at registration
     Given the redirect addresses would produce a signed client identifier over 10 KiB
     When the client registers
@@ -1078,8 +1076,9 @@ Feature: The HAL-C2 MCP server agents receive
     Then the MC returns 403 without a sign-in challenge or a cross-origin grant
 
   # Upstream #35809: malformed MCP client registration returns an RFC 7591 error body.
-  # Blocked like the registration scenarios above: the MC has no MCP OAuth registration.
-  @backlog @blocked @mc @priority-high
+  # Dropped: the MC has no MCP OAuth sign-in to register with; outside agents use a project
+  # credential from a paired client (`/api/mcp/outside`) (#3151).
+  @dropped @mc @priority-high
   Scenario: Malformed MCP registration returns a readable OAuth error
     Given an MCP client sends a string instead of a list of redirect addresses
     When the MC processes registration

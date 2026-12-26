@@ -149,7 +149,7 @@ fn switch_writer(world: &mut World) -> Outcome {
 }
 
 /// The toast a refused save raises, and the choice it leaves standing.
-pub(crate) fn told(world: &mut World, title: &str) -> Outcome {
+fn told(world: &mut World, title: &str) -> Outcome {
     let wanted = title.to_owned();
     world.wait_until(
         |w| w.texts().contains(&wanted),
@@ -243,6 +243,10 @@ fn type_interval(world: &mut World, seconds: &str) -> Outcome {
 }
 
 pub fn register(steps: &mut Steps) {
+    steps.surface_step(
+        "the user is told \"(Could not scan the server environment|Source control writer model not saved|No text generation providers available.)\"",
+        |world, c, _| told(world, &c[0]),
+    );
     steps.surface_step("the panel loads", |world, _, _| {
         // Another page's scenarios say this too.
         if world.find(PAGE).is_none() {
