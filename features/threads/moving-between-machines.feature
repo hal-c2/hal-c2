@@ -476,6 +476,17 @@ Feature: Moving a thread and its agent to another machine
       And "Alpha" stays on "laptop" as it was
       And "Alpha" is told the result of "Look" on "laptop"
 
+    # A follow-up to a finished subagent ends in the thread that delegated to it, as its task
+    # did: on another machine nobody would wake that thread (hal-c2/hal-c2#3160). The other
+    # thread may move, and the subagent after it.
+    @mc
+    Scenario: A subagent is not moved away from the thread it works for
+      Given the agent of "Alpha" delegated the task "Look", which ended
+      When the user moves "Look" to "desktop"
+      Then the user is told that "Look" works for "Alpha", to move "Alpha" first
+      And "Look" stays on "laptop"
+      And "Alpha" is told the result of a follow-up it sends "Look" on "laptop"
+
     @shared @backlog-mobile @priority-high
     Scenario: The user can stop the turn and move the thread in one step
       Given the agent is working in "Alpha"

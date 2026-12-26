@@ -47,7 +47,9 @@ defmodule HalC2.ThreadMovePropTest do
   step: while the thread or another moves, and between a move's checks and its mark. A
   task's end is told where the task was started, so a thread with one that goes on, or
   whose result it has not heard, does not move (hal-c2/hal-c2#3758), one that moves takes
-  on none, and each result is in the messages of the thread wherever it then lives.
+  on none, and each result is in the messages of the thread wherever it then lives. The
+  threads that work on those tasks move too, but never away from the machine the thread
+  that hears them is on (hal-c2/hal-c2#3160): they follow it once it left.
 
   The machines are peers started once for the property (`HalC2.Prop.ThreadMoveCluster`);
   each case uses threads of its own.
@@ -121,9 +123,10 @@ defmodule HalC2.ThreadMovePropTest do
   #   at is where the thread lives once the destination has it (it may move on from
   #   there), and let_go whether the source has let go of it already
   # running: the machines the plugin runs on
+  # children: where the thread that works on each task lives, by `{t, number}`
   # keeper: the machines whose keeper package `Cluster.keeper/1` left :broken,
   #   :replacing, :cut_off or :removed; the others have it installed
-  def initial_state, do: %{threads: %{}, held: nil, running: [], keeper: %{}}
+  def initial_state, do: %{threads: %{}, children: %{}, held: nil, running: [], keeper: %{}}
 
   def command(state) do
     made = Map.keys(state.threads)
@@ -215,6 +218,15 @@ defmodule HalC2.ThreadMovePropTest do
              let t <- oneof(made) do
                {:call, __MODULE__, :start_task,
                 [t, oneof([home(state, t), state.threads[t].at]), task_number()]}
+             end}
+          ],
+          else: []
+        ) ++
+        if(state.children != %{},
+          do: [
+            {3,
+             let {{t, n}, at} <- oneof(Map.to_list(state.children)) do
+               {:call, __MODULE__, :move_child, [t, n, at, oneof(@mcs -- [at])]}
              end}
           ],
           else: []
@@ -374,6 +386,9 @@ defmodule HalC2.ThreadMovePropTest do
         moves?(state, t, from, to) and not refused_there?(state, t, from, to) and
         not is_map_key(state.threads[t].tasks, n)
 
+  def precondition(state, {:call, _, :move_child, [t, n, from, to]}),
+    do: state.children[{t, n}] == from and from != to
+
   def precondition(state, {:call, _, :move_refused, [t, from, to]}),
     do: is_map_key(state.threads, t) and moves?(state, t, from, to)
 
@@ -417,7 +432,10 @@ defmodule HalC2.ThreadMovePropTest do
   end
 
   def next_state(state, _result, {:call, _, :start_task, [t, at, n]}),
-    do: if(writable?(state, t, at), do: put_in(state.threads[t].tasks[n], :going), else: state)
+    do: if(writable?(state, t, at), do: take_on(state, t, at, n, :going), else: state)
+
+  def next_state(state, _result, {:call, _, :move_child, [t, n, from, to]}),
+    do: if(hears?(state, t, from), do: state, else: put_in(state.children[{t, n}], to))
 
   # The turn that hears one result tells the thread the others as it ends.
   def next_state(state, _result, {:call, _, :end_task, [t, _at, n, :told]}),
@@ -430,8 +448,8 @@ defmodule HalC2.ThreadMovePropTest do
     do: update_in(state.threads[t].tasks, &told/1)
 
   # The task the thread took on before the mark keeps it, unless it was told already.
-  def next_state(state, _result, {:call, _, :move_while, [t, _from, to, n, how]}) do
-    state = put_in(state.threads[t].tasks[n], how)
+  def next_state(state, _result, {:call, _, :move_while, [t, from, to, n, how]}) do
+    state = take_on(state, t, from, n, how)
     if how == :told, do: arrive(state, t, to), else: state
   end
 
@@ -477,6 +495,11 @@ defmodule HalC2.ThreadMovePropTest do
 
   def next_state(state, _result, _call), do: state
 
+  defp take_on(state, t, at, n, how) do
+    state = put_in(state.threads[t].tasks[n], how)
+    put_in(state.children[{t, n}], at)
+  end
+
   defp let_go?(held), do: held.let_go or held.stage == :accepted
 
   defp told(tasks),
@@ -491,6 +514,13 @@ defmodule HalC2.ThreadMovePropTest do
   # Where `t` takes changes, or did until it began to move.
   defp home(%{held: %{t: t, stage: stage} = held}, t) when stage in @taken, do: held.at
   defp home(state, t), do: state.threads[t].at
+
+  # Whether `mc` has `t` and its tasks: where it lives, and where it left until the move is
+  # let go of.
+  defp hears?(%{held: %{t: t, stage: stage} = held}, t, mc) when stage in @taken,
+    do: mc == held.at or (mc == held.from and not held.let_go)
+
+  defp hears?(state, t, mc), do: state.threads[t].at == mc
 
   # Whether a move of `t` from `from` to `to` moves it: only the machine it lives on
   # moves it, never while it is moving, never while the plugin that started it runs
@@ -634,6 +664,25 @@ defmodule HalC2.ThreadMovePropTest do
       end
 
     told? and settled?(next_state(state, nil, call), world, held(state))
+  end
+
+  # A thread that works on a task stays with the one that hears how it ends.
+  def postcondition(
+        state,
+        {:call, _, :move_child, [t, _, from, to]} = call,
+        {{result, lives}, world}
+      ) do
+    stays? = hears?(state, t, from)
+
+    told? =
+      case result do
+        {:ok, %{"status" => "moved"}} -> not stays?
+        {:error, %{"message" => message}} -> stays? and message =~ "is a subagent of"
+        _ -> false
+      end
+
+    told? and lives == [if(stays?, do: from, else: to)] and
+      settled?(next_state(state, nil, call), world, held(state))
   end
 
   # A thread its plugin keeps is offered no destination, whatever the plugin is doing.
@@ -828,6 +877,20 @@ defmodule HalC2.ThreadMovePropTest do
       )
 
     {result, world()}
+  end
+
+  # Moves the thread that works on the task `n` of `t`; returns where it lives then too.
+  def move_child(t, n, from, to) do
+    child = Cluster.child(id(t), n)
+    opts = [project: "proj-#{to}", confirmed: true]
+
+    result =
+      :erpc.call(mcs()[from], HalC2.ThreadMove, :move, [child, label(to), opts], 60_000)
+
+    copies = for mc <- @mcs, do: {mc, Cluster.on(mcs()[mc], :copy, [child])}
+    lives = for {mc, copy} <- copies, copy not in [:none, :forward], do: mc
+
+    {{result, lives}, world()}
   end
 
   # Moves `t` to `to`, whose store refuses the thread's changes.

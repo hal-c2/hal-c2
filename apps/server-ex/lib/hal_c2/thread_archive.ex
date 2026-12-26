@@ -1388,7 +1388,10 @@ defmodule HalC2.ThreadArchive do
   end
 
   # A new worktree of `project` on the carried branch, put back to the thread's last
-  # checkpoint. A branch of that name that has other commits here is left alone.
+  # checkpoint. Its submodules are filled after that: one filled before would be a repository
+  # in the way of a file the checkpoint has in its place. How deep is for the settings here and
+  # the branch to say, as for any new worktree, and not for a file the thread changed. A
+  # branch of that name that has other commits here is left alone.
   defp place_worktree(%{"worktree" => nil}, _project, _same), do: {nil, []}
   defp place_worktree(%{"worktree" => _}, _project, false), do: {nil, []}
 
@@ -1409,13 +1412,10 @@ defmodule HalC2.ThreadArchive do
 
     with {:ok, _} <- fetched,
          {:ok, %{"worktree" => %{"path" => path}}} <-
-           HalC2.Vcs.create_worktree(%{"cwd" => root, "refName" => branch}) do
-      if ref = last_checkpoint(archive) do
-        Checkpoint.restore(path, ref)
-        {path, left_out_notes(meta, path, Checkpoint.left_out(path, ref))}
-      else
-        {path, []}
-      end
+           HalC2.Vcs.create_worktree(%{"cwd" => root, "refName" => branch, "submodules" => false}) do
+      mode = HalC2.Vcs.submodules_mode(root, path)
+      notes = if ref = last_checkpoint(archive), do: put_back(meta, path, ref), else: []
+      {path, notes ++ submodules_note(meta, path, HalC2.Vcs.init_submodules(root, path, mode))}
     else
       _ ->
         {nil,
@@ -1423,6 +1423,52 @@ defmodule HalC2.ThreadArchive do
            "#{meta["title"]} could not get its own worktree on the branch #{branch} in #{project["title"]} on #{label()}; it works in the project's checkout."
          ]}
     end
+  end
+
+  # Puts the checkpoint `ref` into the new worktree at `path`: the notes on what of it is not
+  # there.
+  defp put_back(meta, path, ref) do
+    case Checkpoint.restore_over(path, ref, "HEAD") do
+      :ok ->
+        left_out_notes(meta, path, Checkpoint.left_out(path, ref)) ++
+          submodule_changes_note(meta, path, Checkpoint.submodules_since(path, ref, "HEAD"))
+
+      {:error, reason} ->
+        [not_put_back_note(meta, path, ref, reason)]
+    end
+  end
+
+  # An archive has the checkpoints of the thread's repository and none of its submodules',
+  # whose files are filled in from where they come from. What changed in them after the last
+  # checkpoint nobody here knows of.
+  defp submodule_changes_note(_meta, _path, []), do: []
+
+  defp submodule_changes_note(meta, path, names) do
+    names = Enum.map_join(names, ", ", &String.replace_invalid/1)
+
+    [
+      "What #{meta["title"]} had changed in git submodules at its last checkpoint did not " <>
+        "come along to #{path} on #{label()}, where they are at their branch's commit of " <>
+        "them: #{names}. Later changes in submodules are not listed here."
+    ]
+  end
+
+  defp submodules_note(meta, path, {:error, reason}) do
+    [
+      "The git submodules in the worktree of #{meta["title"]} at #{path} on #{label()} could " <>
+        "not all be filled, so files may be missing there: #{Checkpoint.failure_message(reason)}"
+    ]
+  end
+
+  defp submodules_note(_meta, _path, _filled), do: []
+
+  # Without the checkpoint here (`checkpoints_note/3` says so) there is nowhere to point to.
+  defp not_put_back_note(meta, path, ref, reason) do
+    saved = if Checkpoint.exists?(path, ref), do: "It is saved in git as #{ref}. "
+
+    "The files in the worktree of #{meta["title"]} at #{path} on #{label()} are not all as at " <>
+      "its last checkpoint: they are those of its branch, or only part of the checkpoint's. " <>
+      "#{saved}Putting the checkpoint back failed: #{Checkpoint.failure_message(reason)}"
   end
 
   defp left_out_notes(_meta, _path, []), do: []

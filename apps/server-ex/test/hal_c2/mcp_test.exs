@@ -1852,7 +1852,7 @@ defmodule HalC2.McpTest do
       fake = Path.expand("../support/fake_acp.py", __DIR__)
       Application.put_env(:hal_c2, :acp_commands, %{"opencode" => ["python3", "-u", fake]})
       on_exit(fn -> Application.delete_env(:hal_c2, :acp_commands) end)
-      on_opencode = %{"modelSelection" => %{"instanceId" => "opencode", "model" => "m"}}
+      on_opencode = %{"modelSelection" => %{"instanceId" => "opencode", "model" => "fake/m"}}
 
       for {verdict, outcome, said} <- [
             {"no such repository", "failed", "has failed: "},
