@@ -146,7 +146,7 @@ Feature: Exploring project files
 
   # Upstream #29650: git refuses paths inside a submodule from the outer repository, so nothing
   # inside a submodule was marked ignored and Expand all walked into its "node_modules".
-  @mc @backlog
+  @mc
   Scenario: Folders a submodule ignores are marked as ignored
     Given "shop" has the submodule "vendor/ui", which ignores its "node_modules" folder
     When a client lists the folder "vendor/ui" of "shop"

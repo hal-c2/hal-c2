@@ -134,6 +134,11 @@ running on the old agent hits after the switch only puts that review back in
 the queue. **Review now** on a queued review starts it next, ahead of the rest
 of the queue, and ends a pause as well. Other queued reviews start oldest first.
 
+Reviews in an OpenShell sandbox wait in the queue too while their agent has no API
+key, or no CLIProxyAPI, the sandbox can use. The Reviews page says once what to set,
+and they start by themselves when you set it or pick another agent. A review you start
+yourself meanwhile fails and says the same.
+
 A review whose agent loses its connection to the provider, or gets a server
 error or a timeout from it, runs again on its own, up to three times; after that
 it fails with the provider's last error, and **Retry** or a new push starts the
@@ -172,9 +177,9 @@ plugin, so it cannot review in a sandbox. OpenShell needs
 and its agent must be Claude or Codex with an API key, or **Claude via CLIProxyAPI**
 or **Codex via CLIProxyAPI** from that plugin. An agent the chosen sandbox cannot run,
 or an MC that cannot make that sandbox, fails the review and says what to set up. A review never falls back to running on your machine. A sign-in
-to Claude or Codex on this machine does not reach the sandbox, so an agent signed in
-without an API key fails its reviews too: **Settings › Code review** says so when you
-pick it, and names the CLIProxyAPI plugin's provider to pick instead.
+to Claude or Codex on this machine does not reach the sandbox, so the reviews of an
+agent signed in without an API key wait until it has one: **Settings › Code review**
+says so when you pick it, and names the CLIProxyAPI plugin's provider to pick instead.
 
 **Review trusted pull requests on this machine** opts out for trusted pull requests
 where everyone behind the commit can write to the repository: whoever opened it,
@@ -188,7 +193,8 @@ requests stay in the sandbox unless you list them under **Trusted logins**. With
 it on, those reviews run here, so the pull request's code and text reach your
 machine, its files and its credentials. The agent still gets only its tool to report
 with, none of HAL-C2's others, and of the review comments already on the pull
-request, HAL-C2 puts only those left by people it trusts in the agent's prompt.
+request, HAL-C2 puts only those left by people who can write to the repository in the
+agent's prompt.
 A review in a sandbox can read what anyone wrote, and repeat it, so its findings are
 not put there either, nor are those an older HAL-C2 posted without saying where the
 review ran.
@@ -223,7 +229,8 @@ A sandboxed review is stopped, and its sandbox deleted, when it runs past
 budget**, and when you stop, discard or review it again. In OpenShell the
 budget counts what the agent reports, so a spending limit on the API key is the firm
 cap; the built-in sandbox counts what each model call says it used. **Stop** on the Reviews page or in the
-review's thread stops a running review.
+review's thread stops a running review. It stays stopped until you run it again, a
+comment asks for it, or a new push starts one.
 
 HAL-C2 also measures what a review in the OS sandbox or the microVM has written, every
 few seconds to a minute. It stops one that has added more than 5 GiB or 500,000 files to
@@ -278,8 +285,10 @@ comment can say how much it matters (high, medium or low, marked 🔴 🟡 🔵 
 suggested fix, which is posted as a GitHub suggestion you can apply from the
 pull request. HAL-C2 also puts the pull request's description and its
 unresolved review comments in the agent's prompt (on this machine, only the
-comments of people HAL-C2 trusts), so it can judge the change against what it says it does and check whether
-each of them is fixed, still open, or wrong, rather than skip them. Resolved comments are not included.
+comments of people who can write to the repository), so it can judge the
+change against what it says it does and check whether each of them is fixed,
+still open, or wrong, rather than skip them. Resolved comments are not
+included.
 
 **Publishing** decides what reaches GitHub, for every repository or per
 repository:

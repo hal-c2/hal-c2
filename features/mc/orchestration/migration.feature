@@ -105,26 +105,27 @@ Feature: Bringing history over from the Node server
     When the operator imports the snapshot into an MC
     Then the thread is migrated with its transcript, pull request link and attachments
 
-  # The Node server migrates version 1 threads as it starts and reports progress to
-  # clients. The MC imports only when the operator runs the import (above), so this
-  # conflicts with that decision; a maintainer should keep or drop it.
-  @mc @backlog @priority-high
+  # Dropped: the operator runs the import and the MC migrates nothing at startup ("The import is
+  # started by the operator, not at startup" above) (#2484).
+  @dropped @mc @priority-high
   Scenario: A version 1 database is migrated on startup
     Given the Node server's database holds threads from the version 1 orchestrator
     When the MC starts on it
     Then the threads are migrated with their transcripts, pull request links and attachments
     And clients see migration progress with the number of threads while it runs
 
-  # The next four scenarios describe how the Node server migrates version 1 threads as it
-  # starts. They share the keep-or-drop decision of the scenario above.
-  @mc @backlog
+  # Dropped: the operator runs the import and the MC migrates nothing at startup ("The import is
+  # started by the operator, not at startup" above) (#2484).
+  @dropped @mc
   Scenario: Version 1 threads are listed before their transcripts are migrated
     Given the Node server's database holds many threads from the version 1 orchestrator
     When the MC starts on it
     Then every thread is listed at once with its latest message and latest user message
     And the full transcripts are brought over afterwards, oldest listed first, without holding up startup
 
-  @mc @backlog
+  # Dropped: the operator runs the import and the MC migrates nothing at startup ("The import is
+  # started by the operator, not at startup" above) (#2484).
+  @dropped @mc
   Scenario: Opening a version 1 thread migrates its transcript first
     Given a version 1 thread is listed and its transcript is not migrated yet
     When a client opens the thread or sends it a command
@@ -132,7 +133,9 @@ Feature: Bringing history over from the Node server
     And migrating it again adds no message twice
 
   # Upstream #15920: one failed thread no longer stops the background migration; it is retried.
-  @mc @backlog @priority-high
+  # Dropped: the operator runs the import and the MC migrates nothing at startup ("The import is
+  # started by the operator, not at startup" above) (#2484).
+  @dropped @mc @priority-high
   Scenario: A transcript that fails to migrate does not stop the others
     Given the transcript of one version 1 thread cannot be migrated
     When the MC migrates transcripts in the background
@@ -140,7 +143,9 @@ Feature: Bringing history over from the Node server
     And the other threads' transcripts are still migrated
     And the failed transcript is tried again when the thread is next opened
 
-  @mc @backlog
+  # Dropped: the operator runs the import and the MC migrates nothing at startup ("The import is
+  # started by the operator, not at startup" above) (#2484).
+  @dropped @mc
   Scenario: Clients are told when the version 1 migration has finished
     Given the MC started on a database with 12 version 1 threads still to migrate
     Then clients are told a legacy thread migration of 12 threads is running

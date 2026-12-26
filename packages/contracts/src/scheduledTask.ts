@@ -230,6 +230,8 @@ export const ScheduledTask = Schema.Struct({
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   createdBy: OrchestrationV2Actor,
+  /** The thread whose agent made it, which may manage it from another project. */
+  createdByThreadId: Schema.optional(ThreadId),
   creationSource: OrchestrationV2CreationSource,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,

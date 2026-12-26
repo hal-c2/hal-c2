@@ -5,6 +5,7 @@ defmodule HalC2.SourceControl.Cli do
   `Application.get_env(:hal_c2, :"<exe>_command")` stands in for the CLI.
   """
 
+  alias HalC2.Git.Contained
   alias HalC2.SourceControl.{EnvTokens, Glab}
 
   @timeout 30_000
@@ -72,15 +73,22 @@ defmodule HalC2.SourceControl.Cli do
     host = if exe == "glab", do: opts[:host] || EnvTokens.gitlab_host()
     args = if exe == "glab", do: EnvTokens.aim(args, host), else: args
 
-    run_opts =
-      [
-        timeout: opts[:timeout] || @timeout,
-        max_bytes: opts[:max_bytes] || @max_bytes,
-        env: EnvTokens.env(exe, args, host: host, env: opts[:env]),
-        input: opts[:input]
-      ] ++ if(opts[:cd] && File.dir?(opts[:cd]), do: [cd: opts[:cd]], else: [])
+    run = fn cd, env ->
+      run_opts =
+        [
+          timeout: opts[:timeout] || @timeout,
+          max_bytes: opts[:max_bytes] || @max_bytes,
+          env: EnvTokens.env(exe, args, host: host, env: opts[:env]) ++ env,
+          input: opts[:input]
+        ] ++ if(cd, do: [cd: cd], else: [])
 
-    HalC2.Command.run(path, args, run_opts)
+      HalC2.Command.run(path, args, run_opts)
+    end
+
+    cd = if opts[:cd] && File.dir?(opts[:cd]), do: opts[:cd]
+
+    with {:error, reason} when is_binary(reason) <- Contained.for_cli(exe, cd, run),
+         do: {:error, {:not_started, reason}}
   end
 
   defp answer(ran, exe, opts) do

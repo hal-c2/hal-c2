@@ -201,12 +201,13 @@ defmodule HalC2.Acp.OpencodeTurnsTest do
     end
   end
 
-  test "a form HAL-C2 cannot show, or one with no turn behind it, is cancelled", %{fake: fake} do
+  test "a form HAL-C2 cannot show is declined, one with no turn behind it cancelled",
+       %{fake: fake} do
     configure(fake, [%{"text" => "Started."}])
     send_message("m1")
     await(fn -> ended?(1) end)
     {pid, %{conn: conn}} = runtime()
-    odd = put_in(form(), ["requestedSchema", "properties", "q1"], %{"type" => "boolean"})
+    odd = put_in(form(), ["requestedSchema", "properties", "q1"], %{"type" => "object"})
     send(pid, {:json_rpc, conn, {:request, 71, "elicitation/create", odd}})
     :sys.replace_state(pid, &%{&1 | last_ids: nil})
     send(pid, {:json_rpc, conn, {:request, 72, "elicitation/create", form()}})
@@ -214,8 +215,10 @@ defmodule HalC2.Acp.OpencodeTurnsTest do
 
     assert request() == nil
 
-    assert [%{"id" => 71}, %{"id" => 72}] = answers = answers(fake)
-    assert Enum.all?(answers, &(&1["result"] == %{"action" => "cancel"}))
+    assert [
+             %{"id" => 71, "result" => %{"action" => "decline"}},
+             %{"id" => 72, "result" => %{"action" => "cancel"}}
+           ] = answers(fake)
   end
 
   # The order calls were made in came from a counter that starts over with each MC, so

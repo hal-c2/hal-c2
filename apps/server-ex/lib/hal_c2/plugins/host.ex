@@ -1003,6 +1003,14 @@ defmodule HalC2.Plugins.Host do
   end
 
   @doc """
+  What each of `ref`'s `actors`, authors of comments on the pull request, can do in its
+  repository, by account id (`HalC2.PullRequests.roles/1`). Needs `pullRequests:read`.
+  """
+  def pull_request_roles(id, ref) do
+    with :ok <- permit(id, "pullRequests:read"), do: HalC2.PullRequests.roles(ref)
+  end
+
+  @doc """
   The account holding `ref`'s `login` on its project's host now, with its immutable
   id (`HalC2.PullRequests.login_account/1`), for a plugin that trusts accounts by
   the logins its settings name. Needs `pullRequests:read`.
@@ -1207,6 +1215,22 @@ defmodule HalC2.Plugins.Host do
         else: HalC2.OpenShell.Review.ready?()
     else
       false
+    end
+  end
+
+  @doc """
+  Why no OpenShell review sandbox could run provider instance `instance`'s agent now
+  (`HalC2.OpenShell.Review.route/1`: no API key, a proxy the sandbox cannot reach), or
+  nil. An MC without OpenShell has no such sandbox to say it of (`sandboxes_ready?/2`).
+  A `providers.changed` event says when to ask again.
+  """
+  def sandbox_refusal(id, instance) do
+    with :ok <- permit(id, "threads:create"),
+         false <- HalC2.OpenShell.endpoint() == {:error, :not_installed},
+         {:error, message} <- HalC2.OpenShell.Review.route(instance) do
+      message
+    else
+      _ -> nil
     end
   end
 

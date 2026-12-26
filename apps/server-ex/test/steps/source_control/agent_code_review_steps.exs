@@ -1570,6 +1570,16 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     end)
   end
 
+  step "a member who can only read left the unresolved review comment {string} on \#{int}",
+       %{args: [body, number]} = context do
+    context |> only_reads("reader") |> review_comment(number, "reader", "MEMBER", body)
+  end
+
+  step "a member who can only read replied {string} to the open thread on \#{int}",
+       %{args: [body, number]} = context do
+    context |> only_reads("reader") |> review_reply(number, "reader", "MEMBER", body)
+  end
+
   step "a member replied {string} to the open thread on \#{int}",
        %{args: [body, number]} = context do
     review_reply(context, number, "octocat", "MEMBER", body)
@@ -1943,6 +1953,41 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
     |> save(%{"provider" => id, "model" => model})
     |> Map.put(:proxy, %{port: context.fake.port, key: client_key})
+  end
+
+  step "{string} reviews with Codex, which has no API key", %{args: [@id]} = context do
+    World.put_os_env("OPENAI_API_KEY", nil)
+    save(context, %{"provider" => World.instance("Codex")})
+  end
+
+  # Told apart from the pause, which says when it ends.
+  step "the review of \#{int} waits in the queue, and {string} says once that Codex needs OPENAI_API_KEY for a sandbox",
+       %{args: [number, @id]} = context do
+    said = "A review sandbox needs OPENAI_API_KEY for Codex"
+
+    context =
+      await_reviews!(context, fn value ->
+        (value["problem"] || "") =~ said and review(value, number)["status"] == "queued"
+      end)
+
+    assert [_, _] = String.split(context.reviews_last["problem"], said)
+    assert context.reviews_last["pausedUntil"] == nil
+    assert %{"error" => nil} = review(context.reviews_last, number)
+    context
+  end
+
+  step "the user sets OPENAI_API_KEY in Codex's environment", context do
+    codex = %{
+      "driver" => "codex",
+      "enabled" => true,
+      "environment" => [
+        %{"name" => "OPENAI_API_KEY", "value" => "sk-test-openai", "sensitive" => true}
+      ]
+    }
+
+    World.update_settings(context, %{
+      "providerInstances" => %{World.instance("Codex") => codex}
+    })
   end
 
   step "{string} reviews with a Codex of its own whose base URL is {string}",
@@ -4336,22 +4381,28 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
            else: (_ -> nil)
     end
 
-    if review = found.(context.reviews_last) do
-      {review, context}
+    context = await_reviews!(context, found)
+    {found.(context.reviews_last), context}
+  end
+
+  # The context once `fun` holds for the whole value of the `reviews` topic, kept as
+  # `reviews_last`.
+  defp await_reviews!(context, fun) do
+    context = if context.clients["reviews"], do: context, else: watch(context)
+
+    if context.reviews_last && fun.(context.reviews_last) do
+      context
     else
       sub = context.reviews_sub
 
       {frame, client} =
         Mc.await(
           World.client(context, "reviews"),
-          &(&1["t"] == "plugin" and &1["id"] == sub and found.(&1["value"])),
+          &(&1["t"] == "plugin" and &1["id"] == sub and fun.(&1["value"])),
           10_000
         )
 
-      context =
-        context |> World.put_client("reviews", client) |> Map.put(:reviews_last, frame["value"])
-
-      {found.(frame["value"]), context}
+      context |> World.put_client("reviews", client) |> Map.put(:reviews_last, frame["value"])
     end
   end
 
@@ -4817,6 +4868,24 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     result
   end
 
+  # GitHub says `login` can read the repository and no more.
+  defp only_reads(context, login) do
+    World.cli_rules(context, [
+      %{
+        "args" => ["collaborators/#{login}/permission"],
+        "stdout" => %{
+          "permission" => "read",
+          "role_name" => "read",
+          "user" => %{"login" => login, "node_id" => commenter(login)["id"]}
+        }
+      }
+    ])
+  end
+
+  # Who wrote a review comment, as GitHub names them there: with the id a permission read
+  # gives the same account.
+  defp commenter(login), do: account(%{}, "User", login) |> Map.put("avatarUrl", nil)
+
   # GitHub's activity of pull request `number` with one more unresolved review thread,
   # opened by `login` with standing `association` in the repository.
   defp review_comment(context, number, login, association, body) do
@@ -4836,7 +4905,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
         "nodes" => [
           %{
             "id" => "RC#{n}",
-            "author" => %{"__typename" => "User", "login" => login, "avatarUrl" => nil},
+            "author" => commenter(login),
             "authorAssociation" => association,
             "body" => body,
             "createdAt" => "2026-09-03T12:00:00Z",
@@ -4896,7 +4965,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
 
     reply = %{
       "id" => "RC#{n}R",
-      "author" => %{"__typename" => "User", "login" => login, "avatarUrl" => nil},
+      "author" => commenter(login),
       "authorAssociation" => association,
       "body" => body,
       "createdAt" => "2026-09-03T12:30:00Z",

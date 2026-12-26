@@ -740,7 +740,8 @@ defmodule HalC2.Flows.Nodes.AgentSend do
   a schedule trigger (`HalC2.ScheduledTasks`), and such a node's config also
   carries the task's launch settings (`modelSelection`, `workspaceStrategy`,
   `runtimeMode`, `interactionMode`, `createdBy`, `creationSource`), which the
-  scheduled tasks form edits and the node inspector leaves alone, and a
+  scheduled tasks form edits and the node inspector leaves alone, the thread whose
+  agent made it (`createdByThreadId`, which may manage it from another project), and a
   `scheduledTask` marker, which is what makes the flow a scheduled task. The
   prompt is its `prompt` input when that is fed, else the one its event carries (a
   webhook delivery's, filled in from the request), else its config's.
