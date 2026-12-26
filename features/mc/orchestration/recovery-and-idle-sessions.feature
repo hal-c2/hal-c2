@@ -761,20 +761,18 @@ Feature: Recovering from restarts and releasing idle sessions
     Then the session is recorded as stopped after at most 30 seconds
     And "t1" can take its next message
 
-  # Blocked on hal-c2/hal-c2#904: each MC thread has a provider session of its own, and a
-  # provider's native subagents are entities of their parent thread, so no session has
-  # several threads to serve. Carry upstream's attached-threads sessions, or drop these.
-  @backlog @blocked @mc
+  # Dropped: each thread has a provider session of its own, and a provider's native subagents are
+  # entities of their parent thread, so no session serves several threads (#904).
+  @dropped @mc
   Scenario: A session serving several threads stays until the last one leaves
     Given one provider session serves thread "t1" and a subagent thread of "t1"
     When the subagent thread leaves the session while its turn is running
     Then only the subagent thread's turn is interrupted
     And the provider process keeps running for "t1"
 
-  # Blocked on hal-c2/hal-c2#904: each MC thread has a provider session of its own, and a
-  # provider's native subagents are entities of their parent thread, so no session has
-  # several threads to serve. Carry upstream's attached-threads sessions, or drop these.
-  @backlog @blocked @mc
+  # Dropped: each thread has a provider session of its own, and a provider's native subagents are
+  # entities of their parent thread, so no session serves several threads (#904).
+  @dropped @mc
   Scenario: A provider that serves one thread per session refuses a second thread
     Given a provider whose sessions serve one thread each has a session for "t1"
     When another thread is attached to that session

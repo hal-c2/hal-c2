@@ -96,7 +96,8 @@ Feature: Environment themes and the desktop shell theme
 
     # Upstream #36656: theme CSS raised its cap from 20,000 to 50,000 characters and derived the
     # per-file (316,384 bytes) and total published theme size limits from that cap.
-    @backlog @mc @priority-low
+    # Dropped: the clients are QML and a terminal, and none of them can apply CSS (#3981).
+    @dropped @mc @priority-low
     Scenario: A published theme may include up to 50,000 characters of custom CSS
       Given a theme definition carries up to 50,000 characters of custom CSS
       When the MC validates and publishes that theme
@@ -152,18 +153,19 @@ Feature: Environment themes and the desktop shell theme
       Then the first painted frame already uses the cached "nightfall" theme palette
 
     # Upstream #35247: agents can read available themes and styling guidance, publish or switch
-    # environment themes (including custom styling) and switch light/dark/system mode, while clients
-    # reject remote loads inside theme styling rules.
+    # environment themes and switch light/dark/system mode. Upstream's themes also carry custom styling
+    # (CSS), which no HAL-C2 client can apply (#3981).
     @backlog @mc @desktop
     Scenario: An agent reads themes, applies a new theme, and switches light or dark mode
       Given an agent has environment settings permission on the MC
       When the agent reads the server's themes and styling guide
-      And applies a new theme with palette colors and custom styling rules or switches to dark mode
+      And applies a new theme with palette colors or switches to dark mode
       Then the theme is published on the MC and connected clients switch to it immediately
 
     # Upstream #35247: theme custom styling dropped remote URLs, @import, and image-set loads so an
     # imported theme or prompt-injected agent cannot exfiltrate screen state to another host.
-    @backlog @desktop @priority-high
+    # Dropped: the clients are QML and a terminal, and none of them can apply CSS (#3981).
+    @dropped @desktop @priority-high
     Scenario: Theme custom styling rejects remote resource loads
       Given a theme includes custom styling rules referencing remote URLs or external imports
       When a client applies that theme

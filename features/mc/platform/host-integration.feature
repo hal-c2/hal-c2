@@ -852,7 +852,9 @@ Feature: The MC working with its host machine
       | Claude   | the user force stops the thread |
 
   # Upstream #21299: servers shared by several agents keep their helpers when one session ends.
-  @backlog @mc @priority-low
+  # Dropped: each thread runs a provider process of its own (HalC2.Codex.ThreadRuntime,
+  # HalC2.Acp.ThreadRuntime), so no server is shared by several agents (#2250).
+  @dropped @mc @priority-low
   Scenario: Agents that share one server keep their helpers when a session ends
     Given Codex and OpenCode serve several threads from one server
     When one of their sessions ends

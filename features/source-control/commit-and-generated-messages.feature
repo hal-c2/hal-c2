@@ -309,8 +309,9 @@ Feature: Committing with written or generated messages
     And the result is the existing pull request #42 with its link
 
   # Legacy: apps/server/src/git/GitManager.ts (runPrStep)
-  # Create PR pushes an unpublished branch first; keep or drop: #3292.
-  @mc @backlog
+  # Dropped: Create PR pushes an unpublished branch first (`push?/2` in
+  # apps/server-ex/lib/hal_c2/git_actions.ex), so it never fails this way (#3292).
+  @dropped @mc
   Scenario: A pull request is not created for a branch that was never pushed
     Given the branch "feature/tax" has commits and no upstream
     When the user runs "Create PR" without pushing
