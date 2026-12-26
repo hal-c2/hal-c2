@@ -187,7 +187,7 @@ Feature: Importing native agent sessions
 
   # Upstream #34947: session import only scanned uncompressed ".jsonl" Codex rollouts and
   # missed zstd-compressed ".jsonl.zst" rollouts.
-  @backlog @plugin-codex
+  @plugin-codex
   Scenario: Session import discovers and imports compressed Codex rollouts
     Given a Codex rollout for "shop" is stored compressed as ".jsonl.zst"
     When the MC scans for importable sessions and the user imports it

@@ -83,6 +83,67 @@ defmodule HalC2.Steps.Providers.SessionImport do
     context
   end
 
+  # A plain rollout of "blog" beside it: what the compressed one must come out like.
+  step "a Codex rollout for {string} is stored compressed as {string}",
+       %{args: [title, ".jsonl.zst"]} = context do
+    context = homes(context)
+
+    context =
+      for {title, name} <- [{title, "shop-1"}, {"blog", "blog-1"}], reduce: context do
+        context ->
+          root = dir!(context, "~/code/#{title}")
+          session(context, :codex, name, root)
+          World.create_project(context, title, %{"workspaceRoot" => root})
+      end
+
+    [plain] = Path.wildcard(Path.join(context.user_home, ".codex/sessions/**/*-shop-1.jsonl"))
+    File.write!(plain <> ".zst", :zstd.compress(File.read!(plain)))
+    File.touch!(plain <> ".zst", File.stat!(plain, time: :posix).mtime)
+    File.rm!(plain)
+    Map.put(context, :compressed, title)
+  end
+
+  step "the MC scans for importable sessions and the user imports it", context do
+    {scan, context} = World.call!(context, "agentSessions.scan")
+
+    for title <- [context.compressed, "blog"], reduce: Map.put(context, :scan, scan) do
+      context ->
+        input = %{"projectId" => World.project(context, title).id}
+        {result, context} = World.call!(context, "agentSessions.import", input)
+        assert %{"importedCount" => 1, "createdCount" => 1, "skippedCount" => 0} = result
+        context
+    end
+  end
+
+  step "the compressed rollout is discovered and imported like an uncompressed Codex rollout",
+       context do
+    assert %{"threadCount" => 1, "sources" => ["codex"]} = candidate(context, context.compressed)
+
+    [compressed, plain] =
+      for name <- ["shop-1", "blog-1"] do
+        id = "import:codex:codex-#{name}"
+        row = World.await_row(id, & &1)
+        state = HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
+
+        %{
+          title: row["title"],
+          model: row["modelSelection"],
+          messages:
+            for(m <- HalC2.StreamState.list(state, "message"), do: {m["role"], m["text"]}),
+          # The session its next message resumes, by its own id.
+          resumes:
+            for(
+              t <- HalC2.StreamState.list(state, "provider-thread"),
+              do: get_in(t, ["nativeThreadRef", "nativeId"]) == "codex-#{name}"
+            )
+        }
+      end
+
+    assert compressed == plain
+    assert %{title: "Add tests", messages: [{"user", "Add tests"}], resumes: [true]} = compressed
+    context
+  end
+
   step "the project {string} is rooted at {string}", %{args: [title, dir]} = context do
     context = homes(context)
     root = dir!(context, dir)

@@ -724,6 +724,116 @@ defmodule HalC2.AgentSessionsTest do
     end
   end
 
+  describe "a Codex rollout compressed by Codex" do
+    @rollout "codex-s1"
+
+    setup %{tmp_dir: dir} do
+      %{
+        plain:
+          Path.join([dir, "codex", "sessions", "2026", "09", "20", "rollout-2026-09-20-a.jsonl"])
+      }
+    end
+
+    test "after its import is the same thread, still certified", %{app: app, plain: plain} do
+      project("p1", app)
+      assert {:ok, %{"skippedCount" => 0}} = AgentSessions.import_project(%{"projectId" => "p1"})
+      before = thread("import:codex:#{@rollout}")
+      compress(plain)
+
+      assert {:ok, %{"importedCount" => 2, "createdCount" => 0, "skippedCount" => 0}} =
+               AgentSessions.import_project(%{"projectId" => "p1"})
+
+      state = thread("import:codex:#{@rollout}")
+      assert texts(state) == texts(before)
+      assert thread_entity(state) == thread_entity(before)
+    end
+
+    # Codex writes the compressed file and then removes the plain one.
+    test "is one session while both files are there", %{app: app, plain: plain} do
+      File.write!(plain <> ".zst", "half written")
+      assert_scanned_threads(app, 2)
+      project("p1", app)
+
+      assert {:ok, %{"importedCount" => 2, "skippedCount" => 0}} =
+               AgentSessions.import_project(%{"projectId" => "p1"})
+    end
+
+    # A small file can unpack without end: its reading stops at the limit, and the
+    # sessions beside it are still imported.
+    test "that unpacks past the limit is skipped", %{app: app, plain: plain} do
+      File.write!(plain, String.duplicate(String.duplicate("x", 1023) <> "\n", 4096), [:append])
+      compress(plain)
+      assert File.stat!(plain <> ".zst").size < 64 * 1024
+      limit(:agent_sessions_max_unpacked_bytes, 1024 * 1024)
+      project("p1", app)
+
+      assert {:ok, %{"importedCount" => 1, "skippedCount" => 1}} =
+               AgentSessions.import_project(%{"projectId" => "p1"})
+
+      assert HalC2.Shell.row(node(), "import:codex:#{@rollout}") == nil
+    end
+
+    test "counts against an import's bytes as what it unpacks to", %{app: app, plain: plain} do
+      File.write!(plain, String.duplicate("x", 1024 * 1024) <> "\n", [:append])
+      compress(plain)
+      # Read before the Claude session: less is left than that one's 5 MiB.
+      limit(:agent_sessions_max_import_total_bytes, 6 * 1024 * 1024)
+      project("p1", app)
+
+      assert {:ok, %{"importedCount" => 1, "skippedCount" => 1}} =
+               AgentSessions.import_project(%{"projectId" => "p1"})
+
+      assert texts(thread("import:codex:#{@rollout}")) != []
+    end
+
+    test "that is damaged is left out, the rest imported", %{app: app, plain: plain} do
+      File.rm!(plain)
+      File.write!(plain <> ".zst", "not zstd at all")
+      assert_scanned_threads(app, 1)
+      project("p1", app)
+
+      assert {:ok, %{"importedCount" => 1, "skippedCount" => 0}} =
+               AgentSessions.import_project(%{"projectId" => "p1"})
+    end
+
+    test "is still the history a rewound session builds on", %{tmp_dir: dir, app: app} do
+      {session, [_newest | older], _offsets} = rewound_codex(dir, app)
+      for path <- older, do: compress(path)
+      project("p1", app)
+      assert {:ok, _} = AgentSessions.import_project(%{"projectId" => "p1"})
+
+      assert sorted_texts(thread("import:codex:#{session}")) ==
+               for(k <- 0..2, text <- ["Prompt #{k}", "Reply #{k}"], do: text)
+    end
+  end
+
+  # What a link in the sessions folder points at is not a session of that agent.
+  for what <- ["file", "folder"] do
+    test "a transcript behind a linked #{what} out of the sessions folder is not read",
+         %{tmp_dir: dir, app: app} do
+      outside = Path.join([dir, "outside", "rollout-elsewhere.jsonl"])
+      meta = %{"id" => "codex-elsewhere", "cwd" => app}
+      jsonl(outside, [%{"type" => "session_meta", "payload" => meta}, typed("Not yours")])
+      sessions = Path.join([dir, "codex", "sessions", "2026", "09"])
+
+      if unquote(what) == "file",
+        do: File.ln_s!(outside, Path.join([sessions, "20", "rollout-linked.jsonl"])),
+        else: File.ln_s!(Path.dirname(outside), Path.join(sessions, "21"))
+
+      assert_scanned_threads(app, 2)
+      project("p1", app)
+      assert {:ok, %{"importedCount" => 2}} = AgentSessions.import_project(%{"projectId" => "p1"})
+      assert HalC2.Shell.row(node(), "import:codex:codex-elsewhere") == nil
+    end
+  end
+
+  test "a sessions folder that is itself a link is read", %{tmp_dir: dir, app: app} do
+    sessions = Path.join([dir, "codex", "sessions"])
+    File.rename!(sessions, Path.join(dir, "moved"))
+    File.ln_s!(Path.join(dir, "moved"), sessions)
+    assert_scanned_threads(app, 2)
+  end
+
   describe "thread.history.import" do
     setup do
       at = "2026-09-20T09:00:00.000Z"
@@ -937,6 +1047,18 @@ defmodule HalC2.AgentSessionsTest do
       end)
 
     {session, paths, offsets}
+  end
+
+  # A rollout as Codex leaves it once it is old: compressed, the plain file gone.
+  defp compress(path) do
+    File.write!(path <> ".zst", :zstd.compress(File.read!(path)))
+    File.touch!(path <> ".zst", File.stat!(path, time: :posix).mtime)
+    File.rm!(path)
+  end
+
+  defp limit(key, value) do
+    Application.put_env(:hal_c2, key, value)
+    on_exit(fn -> Application.delete_env(:hal_c2, key) end)
   end
 
   # A scan offers `app` with `count` threads: as many as its import makes.

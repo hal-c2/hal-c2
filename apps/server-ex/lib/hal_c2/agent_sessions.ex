@@ -4,8 +4,9 @@ defmodule HalC2.AgentSessions do
   setup wizard (`agentSessions.scan` and `agentSessions.import`).
 
   Claude Code and Codex keep one JSONL transcript per session
-  (`~/.claude/projects/*/*.jsonl`, `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`) in
-  each account's home, and each records the directory it ran in. A scan groups the
+  (`~/.claude/projects/*/*.jsonl`, `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, an
+  old one of Codex's compressed as `.jsonl.zst`) in each account's home, and each records
+  the directory it ran in. A scan groups the
   newest transcripts by that directory into project candidates, a linked worktree's
   under its repository's main checkout. An import turns a project's transcripts from
   the last 30 days into settled threads holding their visible user and assistant
@@ -38,6 +39,9 @@ defmodule HalC2.AgentSessions do
   @max_imports 100
   # Screenshot-heavy transcripts reach GiBs; lines past @max_line are skipped unread.
   @max_import_bytes 4 * 1024 * 1024 * 1024
+  # What a compressed transcript may unpack to: less than an import's whole budget, so
+  # one made to unpack without end cannot take it from every other session.
+  @max_unpacked_bytes 1024 * 1024 * 1024
   @max_messages 200
   # One import's reads, all transcripts together.
   @max_import_total_bytes 4 * 1024 * 1024 * 1024
@@ -48,9 +52,9 @@ defmodule HalC2.AgentSessions do
   @default_models %{"codex" => "gpt-6-astra", "claudeAgent" => "claude-fable-5-1"}
   @claude_session ~r/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
   # A Codex rollout's file name ends in its thread's id (and a fork's, after `_`).
-  @codex_rollout ~r/-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_[0-9a-f-]{36})?\.jsonl$/i
+  @codex_rollout ~r/-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_[0-9a-f-]{36})?\.jsonl(?:\.zst)?$/i
   # The rollout's own id: its thread's, or for one a rewind wrote, the id after `_`.
-  @codex_rollout_id ~r/[-_]([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i
+  @codex_rollout_id ~r/[-_]([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl(?:\.zst)?$/i
   # Setup Codex writes as user text ahead of the request: left out of a title only.
   @codex_preamble ~r/^(?:\s*(?:<(recommended_plugins|environment_context|user_instructions|INSTRUCTIONS|in-app-browser-context|external_codex_apps_open_page)(?:\s[^>]*)?>[\s\S]*?<\/\1>|# AGENTS\.md instructions\b[^\n]*|## My request for Codex:))+/
   # The project roots of Codex's chats, newest chat first, in Codex's state database.
@@ -135,6 +139,7 @@ defmodule HalC2.AgentSessions do
         newest =
           source
           |> session_files(home)
+          |> within_home(source, home)
           |> Enum.flat_map(&stat(source, &1))
           |> Enum.sort_by(& &1.mtime, :desc)
 
@@ -176,10 +181,39 @@ defmodule HalC2.AgentSessions do
   defp config(key, default), do: Application.get_env(:hal_c2, key, default)
 
   defp session_files("claudeAgent", home),
-    do: Path.wildcard(Path.join([home, "projects", "*", "*.jsonl"]))
+    do: Path.wildcard(Path.join([sessions_folder("claudeAgent", home), "*", "*.jsonl"]))
 
-  defp session_files("codex", home),
-    do: Path.wildcard(Path.join([home, "sessions", "*", "*", "*", "rollout-*.jsonl"]))
+  # Codex compresses an old rollout beside it and then removes it: while both are there,
+  # the plain one is the session.
+  defp session_files("codex", home) do
+    rollouts = Path.join([sessions_folder("codex", home), "*", "*", "*", "rollout-*.jsonl"])
+    plain = Path.wildcard(rollouts)
+    held = MapSet.new(plain)
+    packed = Path.wildcard(rollouts <> ".zst")
+    plain ++ Enum.reject(packed, &(String.trim_trailing(&1, ".zst") in held))
+  end
+
+  defp sessions_folder("claudeAgent", home), do: Path.join(home, "projects")
+  defp sessions_folder("codex", home), do: Path.join(home, "sessions")
+
+  # The transcripts really in the home's sessions folder: a link in it to a file or a
+  # folder elsewhere is not followed. The sessions folder itself may be a link.
+  defp within_home(paths, source, home) do
+    root = real_path(sessions_folder(source, home))
+    folders = paths |> Enum.map(&Path.dirname/1) |> Enum.uniq() |> Map.new(&{&1, real_path(&1)})
+
+    Enum.filter(paths, fn path ->
+      real =
+        case :file.read_link(path) do
+          {:ok, _target} -> real_path(path)
+          _ -> folders[Path.dirname(path)]
+        end
+
+      within?(real, root)
+    end)
+  end
+
+  defp compressed?(path), do: String.ends_with?(path, ".zst")
 
   defp stat(source, path) do
     case File.stat(path, time: :posix) do
@@ -910,10 +944,9 @@ defmodule HalC2.AgentSessions do
        do: %{run | skipped: run.skipped + 1}
 
   defp import_unseen(transcript, run, project_id, root) do
-    run = %{run | left: run.left - transcript.size}
     links = %{rollouts: run.rollouts, left: run.left}
-    {parsed, inherited} = read_transcript(transcript, root, links)
-    run = %{run | left: run.left - inherited}
+    {parsed, read} = read_transcript(transcript, root, links)
+    run = %{run | left: run.left - read}
 
     case parsed do
       # Never used: no prompt or reply at all, so neither imported nor failed.
@@ -1427,29 +1460,42 @@ defmodule HalC2.AgentSessions do
   def parse(transcript, root),
     do: transcript |> read_transcript(real_path(root), nil) |> elem(0)
 
-  # `{parse/2's result, bytes read from the rollouts it builds on}`. With `links`
-  # (`rollouts` by `{home, id}`, and the bytes the import has `left`), a rollout a
-  # Codex rewind wrote is read after the history it inherits.
+  # `{parse/2's result, bytes read}`: the transcript's own size, or for a compressed one
+  # what it unpacked to, and those of the rollouts it builds on. With `links` (`rollouts`
+  # by `{home, id}`, and the bytes the import has `left`), a rollout a Codex rewind wrote
+  # is read after the history it inherits.
   defp read_transcript(%{source: source, path: path, mtime: mtime} = transcript, root, links) do
-    with {:ok, acc} <- fold_transcript(source, transcript, parse_initial(source, path), :infinity),
+    unpacked = :counters.new(1, [])
+    left = if links, do: links.left, else: :infinity
+
+    max =
+      if compressed?(path),
+        do: min(config(:agent_sessions_max_unpacked_bytes, @max_unpacked_bytes), left),
+        else: :infinity
+
+    limits = %{max_unpacked: max, unpacked: unpacked}
+    parsed = fold_transcript(source, transcript, parse_initial(source, path), limits)
+    own = if compressed?(path), do: :counters.get(unpacked, 1), else: transcript[:size] || 0
+
+    with {:ok, acc} <- parsed,
          true <- unchanged?(transcript),
          true <- ran_in?(transcript, acc.cwd, root) do
+      links = links && %{links | left: left - own}
       {acc, inherited} = inherit(acc, transcript, root, links)
-      {thread(source, mtime, transcript, acc), inherited}
+      {thread(source, mtime, transcript, acc), own + inherited}
     else
-      _ -> {nil, 0}
+      _ -> {nil, own}
     end
   end
 
-  # The first `max_bytes` of a transcript's records folded into `acc`.
-  defp fold_transcript(source, %{path: path, mtime: mtime}, acc, max_bytes) do
+  # A transcript's records folded into `acc`, within `limits` of `each_record/4`'s.
+  defp fold_transcript(source, %{path: path, mtime: mtime}, acc, limits) do
     read = %{
-      max_bytes: max_bytes,
       max_records: config(:agent_sessions_max_records, @max_records),
       on_open: fn -> :telemetry.execute([:hal_c2, :agent_sessions, :read], %{}, %{path: path}) end
     }
 
-    each_record(path, acc, read, &parse_record(source, &1, &2, iso(mtime)))
+    each_record(path, acc, Map.merge(read, limits), &parse_record(source, &1, &2, iso(mtime)))
   end
 
   # The rollouts of every Codex account by `{home, rollout id}`.
@@ -1507,16 +1553,21 @@ defmodule HalC2.AgentSessions do
       rollout == nil or MapSet.member?(chain.visited, id) ->
         {:broken, read}
 
-      offset > rollout.size or offset > max_import_bytes() or offset > chain.left - read ->
+      (offset > rollout.size and not compressed?(rollout.path)) or offset > max_import_bytes() or
+          offset > chain.left - read ->
         {:broken, read}
 
       true ->
         initial = %{parse_initial("codex", rollout.path) | history: history}
         read = read + offset
         chain = %{chain | visited: MapSet.put(chain.visited, id)}
-        fold = &fold_transcript("codex", &1, initial, offset)
+        # The offset counts a compressed rollout's bytes as they were before.
+        unpacked = :counters.new(1, [])
+        limits = %{max_bytes: offset, unpacked: unpacked}
+        fold = &fold_transcript("codex", &1, initial, limits)
 
         with [{:ok, {:ok, prefix}}] <- isolated([rollout], fold),
+             true <- :counters.get(unpacked, 1) == offset,
              true <- unchanged?(rollout),
              true <- prefix.session_id == chain.session_id,
              true <- ran_in?(chain.transcript, prefix.cwd, chain.root) do
@@ -1825,22 +1876,29 @@ defmodule HalC2.AgentSessions do
   # acc}` when the shared `budget` (atomics) ran out first, or `{:error, reason}` for
   # a transcript past `max_records` or nested past #{@max_depth} levels, or one `fun`
   # threw `{:transcript_limit, reason}` for. Reads at most `max_bytes`, `chunk` at a
-  # time; lines longer than @max_line are skipped without being held in memory.
+  # time; lines longer than @max_line are skipped without being held in memory. A
+  # compressed file (`.zst`) is read as what it unpacks to: that is what `max_bytes`,
+  # `chunk` and `budget` count, one that unpacks to more than `max_unpacked` is
+  # `{:error, :bytes}`, and a damaged one `{:error, :damaged}`. `unpacked` (counters)
+  # gains the bytes read.
   defp each_record(path, acc, opts, fun) do
     read = %{
       max: Map.get(opts, :max_bytes, :infinity),
       chunk: Map.get(opts, :chunk, 64 * 1024),
       budget: opts[:budget],
-      records: Map.get(opts, :max_records, :infinity)
+      records: Map.get(opts, :max_records, :infinity),
+      max_unpacked: Map.get(opts, :max_unpacked, :infinity),
+      unpacked: opts[:unpacked]
     }
 
     case File.open(path, [:read, :binary]) do
       {:ok, file} ->
         try do
           if on_open = opts[:on_open], do: on_open.()
-          read_records(file, "", false, 0, read, acc, fun)
+          read_records(reader(path, file), "", false, 0, read, acc, fun)
         catch
           {:transcript_limit, reason} -> {:error, reason}
+          :error, {:zstd_error, _message} -> {:error, :damaged}
         after
           File.close(file)
         end
@@ -1850,7 +1908,54 @@ defmodule HalC2.AgentSessions do
     end
   end
 
-  defp read_records(file, buffer, skipping, read, opts, acc, fun) do
+  defp reader(path, file) do
+    if compressed?(path) do
+      {:ok, context} = :zstd.context(:decompress)
+      {:zstd, file, context, "", ""}
+    else
+      {:plain, file}
+    end
+  end
+
+  # The next bytes of a reader, at most `want`, or `:eof`. A compressed file unpacks a
+  # piece at a time (`packed` is what was read of it and not unpacked yet, `out` what
+  # was unpacked and not taken yet), so no more than a piece is ever held.
+  defp take({:plain, file} = reader, want) do
+    case IO.binread(file, want) do
+      data when is_binary(data) -> {data, reader}
+      _ -> :eof
+    end
+  end
+
+  defp take({:zstd, file, context, packed, out}, want) when out != "" do
+    size = min(want, byte_size(out))
+    <<data::binary-size(^size), out::binary>> = out
+    {data, {:zstd, file, context, packed, out}}
+  end
+
+  defp take({:zstd, file, context, "", ""}, want) do
+    case IO.binread(file, want) do
+      data when is_binary(data) ->
+        take({:zstd, file, context, data, ""}, want)
+
+      _ ->
+        {:done, out} = :zstd.finish(context, "")
+        out = IO.iodata_to_binary(out)
+        if out == "", do: :eof, else: take({:zstd, file, context, "", out}, want)
+    end
+  end
+
+  defp take({:zstd, file, context, packed, ""}, want) do
+    {packed, out} =
+      case :zstd.stream(context, packed) do
+        {:continue, out} -> {"", out}
+        {:continue, packed, out} -> {IO.iodata_to_binary(packed), out}
+      end
+
+    take({:zstd, file, context, packed, IO.iodata_to_binary(out)}, want)
+  end
+
+  defp read_records(reader, buffer, skipping, read, opts, acc, fun) do
     want = if opts.max == :infinity, do: opts.chunk, else: min(opts.chunk, opts.max - read)
 
     cond do
@@ -1861,8 +1966,11 @@ defmodule HalC2.AgentSessions do
         {:out_of_budget, acc}
 
       true ->
-        case IO.binread(file, want) do
-          data when is_binary(data) ->
+        case take(reader, want) do
+          {data, reader} ->
+            size = byte_size(data)
+            if opts.unpacked, do: :counters.add(opts.unpacked, 1, size)
+            if read + size > opts.max_unpacked, do: throw({:transcript_limit, :bytes})
             {lines, rest} = split_lines(buffer <> data)
 
             {lines, skipping} =
@@ -1876,10 +1984,10 @@ defmodule HalC2.AgentSessions do
                 {:ok, acc}
 
               {:cont, acc, opts} ->
-                read_records(file, rest, skipping, read + byte_size(data), opts, acc, fun)
+                read_records(reader, rest, skipping, read + size, opts, acc, fun)
             end
 
-          _ ->
+          :eof ->
             if skipping or buffer == "",
               do: {:ok, acc},
               else: {:ok, elem(fold_lines([buffer], acc, fun, opts), 1)}
