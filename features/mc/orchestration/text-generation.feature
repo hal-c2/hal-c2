@@ -912,7 +912,7 @@ Feature: Generated titles, branch names and source control text
     And it is not offered as a provider in the composer or for a new thread
   # Upstream #33741: falling back to another provider for titles and commit messages ignored the
   # project's provider settings.
-  @backlog @mc
+  @mc
   Scenario: Text generation does not fall back to a provider the project turned off
     Given the project "shop" turns Codex off
     And the text generation provider cannot run
@@ -920,7 +920,7 @@ Feature: Generated titles, branch names and source control text
     Then it falls back to a provider "shop" allows, never Codex
   # Upstream #25743: a writer that echoed the schema key answered {"title":"title"}, and the
   # thread was renamed "title".
-  @backlog @mc
+  @mc
   Scenario: A title of just the word "title" is not used
     Given a thread with the seed title "$implement Issue #140"
     When the writing agent answers the title as a JSON object whose "title" field is "Title"
@@ -928,7 +928,7 @@ Feature: Generated titles, branch names and source control text
     And the thread keeps the title "$implement Issue #140"
   # Upstream #26272: slow title generations after a restart took every background worker, so
   # recovered turns stayed on Working for minutes.
-  @backlog @mc
+  @mc
   Scenario: Slow title generations do not hold up other background work
     Given five title generations are slow after the MC restarted
     When a recovered turn needs its background work done
@@ -936,7 +936,7 @@ Feature: Generated titles, branch names and source control text
 
   # Upstream #28918: with every built-in provider disabled and only a custom instance enabled,
   # text generation still ran through the disabled default.
-  @backlog @mc
+  @mc
   Scenario: Text generation falls back to an enabled custom provider instance
     Given every built-in provider is disabled
     And only the custom instance "customClaude" of Claude is enabled
@@ -944,7 +944,7 @@ Feature: Generated titles, branch names and source control text
     Then "customClaude" writes it
   # Upstream #35212: PR template discovery only checked uppercase PULL_REQUEST_TEMPLATE/
   # directories, missing lowercase pull_request_template/ directories on case-sensitive systems.
-  @backlog @mc @plugin-github
+  @mc @plugin-github
   Scenario Outline: Pull request templates in a lowercase pull_request_template directory are found
     Given a GitHub repository has a template file at "<path>"
     And following change request templates is on
@@ -960,7 +960,7 @@ Feature: Generated titles, branch names and source control text
   # Upstream #35391: falling back from an unavailable text-generation provider always chose
   # the fallback driver's built-in default model instead of keeping the thread default's custom
   # model on that fallback instance.
-  @backlog @mc
+  @mc
   Scenario: Text-generation fallback prefers the thread default's custom model when usable
     Given the primary text-generation provider is unavailable
     And the fallback provider instance is ready and the thread default targets one of its custom models

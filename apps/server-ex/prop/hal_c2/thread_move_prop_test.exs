@@ -43,6 +43,12 @@ defmodule HalC2.ThreadMovePropTest do
   is an ordinary thread, its plugin's mark left behind; one its plugin keeps is refused
   and offered no destination for good, whether the plugin runs or not.
 
+  The agents of the threads also delegate tasks, which end, and tell the thread so, at any
+  step: while the thread or another moves, and between a move's checks and its mark. A
+  task's end is told where the task was started, so a thread with one that goes on, or
+  whose result it has not heard, does not move (hal-c2/hal-c2#3758), one that moves takes
+  on none, and each result is in the messages of the thread wherever it then lives.
+
   The machines are peers started once for the property (`HalC2.Prop.ThreadMoveCluster`);
   each case uses threads of its own.
   """
@@ -109,7 +115,8 @@ defmodule HalC2.ThreadMovePropTest do
   # threads: name => %{at: mc, title: title, made: title it was created with,
   #   plugin: whether it still has the mark of the plugin that started it (false, true,
   #   :stays for a thread marked as kept on the machine, :legacy for one kept by its
-  #   plugin's manifest alone, or :kept for one the keeper started)}
+  #   plugin's manifest alone, or :kept for one the keeper started),
+  #   tasks: each task it delegated, by its number: :going, :untold or :told}
   # held: nil or %{t, from, to, stage, ids, killed, source_restarted, at, let_go}, where
   #   at is where the thread lives once the destination has it (it may move on from
   #   there), and let_go whether the source has let go of it already
@@ -123,7 +130,8 @@ defmodule HalC2.ThreadMovePropTest do
     fresh = @threads -- made
     free = Enum.reject(made, &moving?(state, &1))
     # A move refused at once is never held: `move/3` covers it.
-    holdable = Enum.reject(free, &pinned?(state, &1, state.threads[&1].at))
+    holdable =
+      Enum.reject(free, &(pinned?(state, &1, state.threads[&1].at) or owes?(state, &1)))
 
     frequency(
       # The plugin host starting again with the manifest broken (#1432): it loads no
@@ -201,8 +209,37 @@ defmodule HalC2.ThreadMovePropTest do
           ],
           else: []
         ) ++
+        if(made != [],
+          do: [
+            {3,
+             let t <- oneof(made) do
+               {:call, __MODULE__, :start_task,
+                [t, oneof([home(state, t), state.threads[t].at]), task_number()]}
+             end}
+          ],
+          else: []
+        ) ++
+        for(
+          {t, n, :going} <- owed(state),
+          do: {3, {:call, __MODULE__, :end_task, [t, home(state, t), n, oneof([:told, :untold])]}}
+        ) ++
+        for(
+          {t, _n, :untold} <- owed(state),
+          do: {2, {:call, __MODULE__, :tell_tasks, [t, home(state, t)]}}
+        ) ++
         if(holdable != [],
           do: [
+            {3,
+             let t <- oneof(holdable) do
+               {:call, __MODULE__, :move_while,
+                [
+                  t,
+                  state.threads[t].at,
+                  oneof(@mcs -- [state.threads[t].at]),
+                  task_number(),
+                  oneof([:going, :untold, :told])
+                ]}
+             end},
             {2,
              let t <- oneof(holdable) do
                {:call, __MODULE__, :move_refused,
@@ -261,6 +298,7 @@ defmodule HalC2.ThreadMovePropTest do
   end
 
   defp title, do: let(n <- integer(1, 99), do: "title #{n}")
+  defp task_number, do: integer(1, 99)
 
   # Where the destination of a held move moves the thread on to: back to the source
   # most often once it let go, as its mover may let go after.
@@ -301,7 +339,8 @@ defmodule HalC2.ThreadMovePropTest do
   def precondition(state, {:call, _, :hold, [t, from, to, _]}),
     do:
       state.held == nil and is_map_key(state.threads, t) and state.threads[t].at == from and
-        from != to and not pinned?(state, t, from) and not kept_on?(state, t, to)
+        from != to and not pinned?(state, t, from) and not kept_on?(state, t, to) and
+        not owes?(state, t)
 
   # The held move as the model has it (but for its ids, symbolic until run), so shrinking
   # drops a release of a hold it dropped.
@@ -317,25 +356,43 @@ defmodule HalC2.ThreadMovePropTest do
 
   def precondition(state, {:call, _, :move, [t, _from, _to]}), do: is_map_key(state.threads, t)
 
+  def precondition(state, {:call, _, :start_task, [t, at, n]}),
+    do:
+      is_map_key(state.threads, t) and at in [home(state, t), state.threads[t].at] and
+        not is_map_key(state.threads[t].tasks, n)
+
+  def precondition(state, {:call, _, :end_task, [t, at, n, _]}),
+    do: {t, n, :going} in owed(state) and home(state, t) == at
+
+  def precondition(state, {:call, _, :tell_tasks, [t, at]}),
+    do: Enum.any?(owed(state), &match?({^t, _, :untold}, &1)) and home(state, t) == at
+
+  # A move that would go ahead, but for the task.
+  def precondition(state, {:call, _, :move_while, [t, from, to, n, _]}),
+    do:
+      is_map_key(state.threads, t) and (state.held == nil or state.held.t != t) and
+        moves?(state, t, from, to) and not refused_there?(state, t, from, to) and
+        not is_map_key(state.threads[t].tasks, n)
+
   def precondition(state, {:call, _, :move_refused, [t, from, to]}),
     do: is_map_key(state.threads, t) and moves?(state, t, from, to)
 
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :create, [t, mc]}),
-    do: put_in(state.threads[t], %{at: mc, title: t, made: t, plugin: false})
+    do: put_in(state.threads[t], %{at: mc, title: t, made: t, plugin: false, tasks: %{}})
 
   def next_state(state, _result, {:call, _, :create_plugin, [t, mc]}),
-    do: put_in(state.threads[t], %{at: mc, title: t, made: t, plugin: true})
+    do: put_in(state.threads[t], %{at: mc, title: t, made: t, plugin: true, tasks: %{}})
 
   def next_state(state, _result, {:call, _, :create_staying, [t, mc]}),
-    do: put_in(state.threads[t], %{at: mc, title: t, made: t, plugin: :stays})
+    do: put_in(state.threads[t], %{at: mc, title: t, made: t, plugin: :stays, tasks: %{}})
 
   def next_state(state, _result, {:call, _, :create_legacy, [t, mc]}),
-    do: put_in(state.threads[t], %{at: mc, title: t, made: t, plugin: :legacy})
+    do: put_in(state.threads[t], %{at: mc, title: t, made: t, plugin: :legacy, tasks: %{}})
 
   def next_state(state, _result, {:call, _, :create_kept, [t, mc]}),
-    do: put_in(state.threads[t], %{at: mc, title: t, made: t, plugin: :kept})
+    do: put_in(state.threads[t], %{at: mc, title: t, made: t, plugin: :kept, tasks: %{}})
 
   def next_state(state, _result, {:call, _, :import_v1, _}), do: state
 
@@ -357,6 +414,25 @@ defmodule HalC2.ThreadMovePropTest do
       moving?(state, t) -> put_in(state.held.at, to)
       true -> arrive(state, t, to)
     end
+  end
+
+  def next_state(state, _result, {:call, _, :start_task, [t, at, n]}),
+    do: if(writable?(state, t, at), do: put_in(state.threads[t].tasks[n], :going), else: state)
+
+  # The turn that hears one result tells the thread the others as it ends.
+  def next_state(state, _result, {:call, _, :end_task, [t, _at, n, :told]}),
+    do: update_in(state.threads[t].tasks, &told(Map.put(&1, n, :told)))
+
+  def next_state(state, _result, {:call, _, :end_task, [t, _at, n, how]}),
+    do: put_in(state.threads[t].tasks[n], how)
+
+  def next_state(state, _result, {:call, _, :tell_tasks, [t, _at]}),
+    do: update_in(state.threads[t].tasks, &told/1)
+
+  # The task the thread took on before the mark keeps it, unless it was told already.
+  def next_state(state, _result, {:call, _, :move_while, [t, _from, to, n, how]}) do
+    state = put_in(state.threads[t].tasks[n], how)
+    if how == :told, do: arrive(state, t, to), else: state
   end
 
   def next_state(state, _result, {:call, _, :rename, [t, at, title]}) do
@@ -403,17 +479,33 @@ defmodule HalC2.ThreadMovePropTest do
 
   defp let_go?(held), do: held.let_go or held.stage == :accepted
 
+  defp told(tasks),
+    do: Map.new(tasks, fn {n, how} -> {n, if(how == :untold, do: :told, else: how)} end)
+
+  # The tasks of every thread that go on, or whose result it has not heard.
+  defp owed(state),
+    do: for({t, thread} <- state.threads, {n, how} <- thread.tasks, how != :told, do: {t, n, how})
+
+  defp owes?(state, t), do: Enum.any?(owed(state), &match?({^t, _, _}, &1))
+
+  # Where `t` takes changes, or did until it began to move.
+  defp home(%{held: %{t: t, stage: stage} = held}, t) when stage in @taken, do: held.at
+  defp home(state, t), do: state.threads[t].at
+
   # Whether a move of `t` from `from` to `to` moves it: only the machine it lives on
   # moves it, never while it is moving, never while the plugin that started it runs
-  # there, and never to where it is. Once the destination of a held move has it, it
-  # moves on from where it is, but not back to the source until the source let go.
-  defp moves?(%{held: %{t: t, stage: stage} = held}, t, from, to) when stage in @taken,
-    do: from == held.at and from != to and (to != held.from or held.let_go)
+  # there or it waits for a task, and never to where it is. Once the destination of a held
+  # move has it, it moves on from where it is, but not back to the source until the source
+  # let go.
+  defp moves?(%{held: %{t: t, stage: stage} = held} = state, t, from, to) when stage in @taken,
+    do:
+      from == held.at and from != to and (to != held.from or held.let_go) and
+        not owes?(state, t)
 
   defp moves?(state, t, from, to),
     do:
       not moving?(state, t) and state.threads[t].at == from and from != to and
-        not pinned?(state, t, from)
+        not pinned?(state, t, from) and not owes?(state, t)
 
   # Whether `t` takes changes on `at`.
   defp writable?(%{held: %{t: t, stage: stage} = held}, t, at) when stage in @taken,
@@ -485,6 +577,7 @@ defmodule HalC2.ThreadMovePropTest do
     plugin? = pinned?(state, t, from) and state.threads[t].at == from and not moving?(state, t)
 
     there? = refused_there?(state, t, from, to)
+    owes? = not plugin? and owes?(state, t) and from == home(state, t)
 
     told? =
       case result do
@@ -496,11 +589,45 @@ defmodule HalC2.ThreadMovePropTest do
             do: message =~ "keeps it on this machine",
             else: message =~ "stays on this machine while"
 
+        {:error, %{"code" => "thread_not_movable", "message" => message}} when owes? ->
+          if Enum.any?(owed(state), &match?({^t, _, :going}, &1)),
+            do: message =~ "waits for the task",
+            else: message =~ "has not heard the result"
+
         {:error, %{"code" => _, "message" => message}} when there? ->
           message =~ "keeps it on the machine it started on"
 
         {:error, %{"code" => _}} ->
-          not plugin? and not moves?(state, t, from, to)
+          not plugin? and not owes? and not moves?(state, t, from, to)
+
+        _ ->
+          false
+      end
+
+    told? and settled?(next_state(state, nil, call), world, held(state))
+  end
+
+  # A thread that moves takes on no task: its result would be told where it was.
+  def postcondition(state, {:call, _, :start_task, [t, at, _]} = call, {result, world}),
+    do:
+      result == :ok == writable?(state, t, at) and
+        settled?(next_state(state, nil, call), world, held(state))
+
+  def postcondition(state, {:call, _, fun, _} = call, {result, world})
+      when fun in [:end_task, :tell_tasks],
+      do: result == :ok and settled?(next_state(state, nil, call), world, held(state))
+
+  def postcondition(state, {:call, _, :move_while, [_, _, _, _, how]} = call, {result, world}) do
+    told? =
+      case result do
+        {:ok, %{"status" => "moved"}} ->
+          how == :told
+
+        {:error, %{"code" => "thread_not_movable", "message" => m}} when how == :going ->
+          m =~ "waits for the task"
+
+        {:error, %{"code" => "thread_not_movable", "message" => m}} when how == :untold ->
+          m =~ "has not heard the result"
 
         _ ->
           false
@@ -624,7 +751,7 @@ defmodule HalC2.ThreadMovePropTest do
         false -> nil
       end
 
-    {:live, thread.title, messages, {attachment, "<p>app of #{id}</p>"}, mark}
+    {:live, thread.title, messages, {attachment, "<p>app of #{id}</p>"}, mark, thread.tasks}
   end
 
   # --- system under test -------------------------------------------------------------
@@ -714,6 +841,38 @@ defmodule HalC2.ThreadMovePropTest do
     end
   end
 
+  # The agent of `t` on `at` delegates the task `n`.
+  def start_task(t, at, n) do
+    result = Cluster.on(mcs()[at], :start_task, [id(t), n, "proj-#{at}"])
+    {result, world()}
+  end
+
+  # The task `n` that `t` delegated on `at` ends, and `t` is told so or not yet (`how`).
+  def end_task(t, at, n, how) do
+    result = Cluster.on(mcs()[at], :end_task, [id(t), n, how])
+    {result, world()}
+  end
+
+  # The results `t` on `at` has not heard are told.
+  def tell_tasks(t, at) do
+    result = Cluster.on(mcs()[at], :tell_tasks, [id(t)])
+    {result, world()}
+  end
+
+  # Moves `t`, and has its agent delegate the task `n` once the move checked the thread and
+  # is about to mark it moving: the task goes on then, or ended and `t` was told or not.
+  def move_while(t, from, to, n, how) do
+    case hold(t, from, to, :marking) do
+      {{:held, ids}, _world} ->
+        :ok = Cluster.on(mcs()[from], :start_task, [id(t), n, "proj-#{from}"])
+        if how != :going, do: :ok = Cluster.on(mcs()[from], :end_task, [id(t), n, how])
+        release(%{ids: {:held, ids}, t: t, killed: false}, :go)
+
+      ended ->
+        ended
+    end
+  end
+
   def rename(t, at, title) do
     result = Cluster.on(mcs()[at], :rename, [id(t), title])
     {result, world()}
@@ -728,7 +887,7 @@ defmodule HalC2.ThreadMovePropTest do
   # `{:held, ids}`, or `{:ended, result}` if the move ended before getting there.
   def hold(t, from, to, stage) do
     id = id(t)
-    where = if stage in [:sending, :accepted, :letting_go], do: from, else: to
+    where = if stage in [:marking, :sending, :accepted, :letting_go], do: from, else: to
     Cluster.on(mcs()[where], :hold, [id, stage, self()])
     ref = make_ref()
     mover = Cluster.on(mcs()[from], :start_move, [id, label(to), "proj-#{to}", self(), ref])

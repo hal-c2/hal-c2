@@ -23,22 +23,43 @@ export interface ThreadAlert extends ShellNotification {
 
 export const OPEN_THREAD_ACTION = "open";
 
-/** The transitions between two shell snapshots worth an alert, oldest first. */
+/**
+ * The latest turn once the thread is done with it. A turn that ended while background
+ * work or a pull request watch still holds the thread is not: the MC's alerts wait
+ * for that too (HalC2.Push.Alerts).
+ */
+function finishedTurn(thread: ShellThread): string | null {
+  if (thread.latestTurn?.state !== "completed" || thread.backgroundLiveness != null) return null;
+  return `${thread.id}:${thread.latestTurn.turnId}`;
+}
+
+/**
+ * The transitions between two shell snapshots worth an alert, oldest first.
+ * `announced` holds the finished turns already seen, so a turn that is held again
+ * and released does not alert twice.
+ */
 export function threadTransitions(
   before: ReadonlyArray<ShellThread> | null,
   after: ReadonlyArray<ShellThread>,
+  announced: Set<string> = new Set(),
 ): Array<{ readonly thread: ShellThread; readonly kind: AlertKind }> {
-  if (!before) return [];
-  const previous = new Map(before.map((thread) => [thread.id, thread]));
+  const previous = new Map((before ?? []).map((thread) => [thread.id, thread]));
+  for (const thread of previous.values()) {
+    const finished = finishedTurn(thread);
+    if (finished) announced.add(finished);
+  }
   const events: Array<{ thread: ShellThread; kind: AlertKind }> = [];
   for (const thread of after) {
     const was = previous.get(thread.id);
+    const finished = finishedTurn(thread);
+    const news = finished !== null && !announced.has(finished);
+    if (finished) announced.add(finished);
     if (!was || thread.archivedAt) continue;
     const turn = thread.latestTurn;
     const turnChanged =
       turn !== null &&
       (was.latestTurn?.turnId !== turn.turnId || was.latestTurn?.state !== turn.state);
-    if (turnChanged && turn.state === "completed") events.push({ thread, kind: "completed" });
+    if (news) events.push({ thread, kind: "completed" });
     if (thread.hasPendingApprovals && !was.hasPendingApprovals)
       events.push({ thread, kind: "approval" });
     if (thread.hasPendingUserInput && !was.hasPendingUserInput)

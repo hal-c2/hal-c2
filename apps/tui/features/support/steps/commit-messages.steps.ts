@@ -149,6 +149,10 @@ step("the pull request targets {string}", async (ctx: World, base: string) => {
   );
 });
 
+step("the thread's checkout is on the feature branch {string}", (ctx: World, branch: string) => {
+  setCheckout(ctx, vcsStatus({ refName: branch }));
+});
+
 step("the writer model answers the pull request title with nothing", async (ctx: World) => {
   // The MC's writer falls back to a generic title; the client shows the title it was given.
   opened(ctx, "main", "Update project changes");
