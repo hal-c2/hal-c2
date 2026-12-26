@@ -1279,26 +1279,30 @@ Feature: Delegating tasks to subagents
     And a wake already queued for that turn is cancelled
 
   # Upstream #15331: stopping a wake turn left the tasks it delegated able to wake the caller again;
-  # both sets are stopped now.
+  # both sets are stopped now. Stop also ends the work it delegated (#1213).
   @mc
   Scenario: Stopping a wake turn also keeps the tasks it delegated from waking the caller
     Given "parent" was woken to hear that task "one" finished
     And during that wake it delegated task "two" without waiting
-    When the user interrupts the turn of "parent"
-    And "two" finishes afterwards
-    Then "parent" is not woken for "two"
-    And the results of "one" and "two" can still be read
+    When the user presses Stop on "parent"
+    Then the subagent of "two" is stopped
+    And the task "two" is cancelled
+    And "parent" is not woken for "two"
+    And the result of "one" can still be read, and that "two" was cancelled
 
   # Upstream #20310: Stop on the parent cancels a follow-up task left running after its
-  # subagent finished, when the subagent has no run, request or background work left.
-  @mc @backlog
+  # subagent finished, when the subagent has no run, request or background work left. Upstream kept
+  # a task whose subagent still worked; here Stop ends every task the thread delegated (#1213).
+  @mc
   Scenario: Stopping the caller ends a task left running after its subagent finished
     Given the agent in "parent" sent a follow-up to the task "one"
     And the subagent of "one" has finished with nothing running, queued or waiting
     But "one" still shows as running on "parent"
-    When the user stops "parent"
+    And the agent in "parent" also delegated task "two", whose subagent is still working
+    When the user presses Stop on "parent"
     Then the task "one" is cancelled
-    And a task whose subagent is still working keeps running
+    And the subagent of "two" is stopped
+    And the task "two" is cancelled
 
   # Upstream #23886: the Stop button stopped the thread but left subagents delegated in
   # earlier turns running, with their completions muted, so the parent never heard back.

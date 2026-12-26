@@ -1051,20 +1051,18 @@ Feature: The HAL-C2 MCP server agents receive
     Then the version is advertised as a number without an enumeration
 
   # Upstream #31319: registration accepts ten redirects but limits the signed client id to 10 KiB.
-  # Blocked: the MC has no MCP OAuth sign-in to register with (upstream's McpOAuth); outside
-  # agents get a project-scoped credential from a paired client (`/api/mcp/outside`). Waits on
-  # the maintainers deciding whether the MC gains one.
-  @backlog @blocked @mc @priority-high
+  # Dropped: the MC has no MCP OAuth sign-in to register with; outside agents use a project
+  # credential from a paired client (`/api/mcp/outside`) (#3151).
+  @dropped @mc @priority-high
   Scenario: An MCP client can register up to ten redirect addresses
     Given a client supplies ten distinct valid redirect addresses
     When it registers for OAuth access
     Then registration succeeds with all ten addresses
 
   # Upstream #31319: registration accepts ten redirects but limits the signed client id to 10 KiB.
-  # Blocked: the MC has no MCP OAuth sign-in to register with (upstream's McpOAuth); outside
-  # agents get a project-scoped credential from a paired client (`/api/mcp/outside`). Waits on
-  # the maintainers deciding whether the MC gains one.
-  @backlog @blocked @mc @priority-high
+  # Dropped: the MC has no MCP OAuth sign-in to register with; outside agents use a project
+  # credential from a paired client (`/api/mcp/outside`) (#3151).
+  @dropped @mc @priority-high
   Scenario: An oversized MCP client identifier is refused at registration
     Given the redirect addresses would produce a signed client identifier over 10 KiB
     When the client registers
@@ -1078,8 +1076,9 @@ Feature: The HAL-C2 MCP server agents receive
     Then the MC returns 403 without a sign-in challenge or a cross-origin grant
 
   # Upstream #35809: malformed MCP client registration returns an RFC 7591 error body.
-  # Blocked like the registration scenarios above: the MC has no MCP OAuth registration.
-  @backlog @blocked @mc @priority-high
+  # Dropped: the MC has no MCP OAuth sign-in to register with; outside agents use a project
+  # credential from a paired client (`/api/mcp/outside`) (#3151).
+  @dropped @mc @priority-high
   Scenario: Malformed MCP registration returns a readable OAuth error
     Given an MCP client sends a string instead of a list of redirect addresses
     When the MC processes registration
