@@ -434,7 +434,9 @@ defmodule HalC2.Acp.Antigravity do
   end
 
   # The agent resolves its user skill folders under its profile, so they link
-  # back to the user's own `~/.gemini`.
+  # back to the user's own `~/.gemini`. Only to a folder that is there: the agent does
+  # not start on a link to nothing, so one whose folder has gone is taken away. A folder
+  # made later is linked at the next start.
   defp link_user_skills(profile) do
     home = System.get_env("HOME") || System.user_home() || "/nonexistent"
 
@@ -442,10 +444,13 @@ defmodule HalC2.Acp.Antigravity do
       link = Path.join([profile | rel])
       target = Path.join([home, ".gemini" | rel])
 
-      case File.lstat(link) do
-        {:error, _} ->
+      case {File.dir?(target), File.lstat(link)} do
+        {true, {:error, _}} ->
           File.mkdir_p(Path.dirname(link))
           File.ln_s(target, link)
+
+        {false, {:ok, %File.Stat{type: :symlink}}} ->
+          if File.read_link(link) == {:ok, target}, do: File.rm(link)
 
         _ ->
           :ok

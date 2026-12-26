@@ -201,6 +201,7 @@ defmodule HalC2.Acp.Antigravity.Session do
   """
   def check_model(instance, model, models) do
     slugs = for %{"slug" => slug} <- models || [], do: slug
+    {model, _level} = model_and_level(instance, model, models)
 
     if antigravity?(instance) and is_binary(model) and not default_alias?(model) and
          slugs != [] and model not in slugs,
@@ -209,6 +210,52 @@ defmodule HalC2.Acp.Antigravity.Session do
           "Antigravity model '#{model}' is unavailable for this Google account. Select an available model."},
        else: :ok
   end
+
+  @levels ~w(minimal low medium high)
+
+  @doc """
+  The model and thinking level the thread's `model` asks for: `{model, level | nil}`.
+  Antigravity once listed each level of a model as a model of its own
+  ("gemini-3.8-flash-low"), and threads were saved with those ids. It now lists the model
+  and takes the level as a session option, so an id it no longer lists that is a listed
+  model and a level is read as the two. Every other id is a model as it stands.
+  """
+  def model_and_level(instance, model, models) do
+    if antigravity?(instance),
+      do: split_level(model, for(%{"slug" => slug} <- models || [], do: slug)),
+      else: {model, nil}
+  end
+
+  @doc "`model_and_level/3` for an Antigravity model, `offered` the ids the account lists."
+  def split_level(model, offered) do
+    with true <- is_binary(model) and model not in offered,
+         level when level != nil <- Enum.find(@levels, &String.ends_with?(model, "-" <> &1)),
+         family = String.replace_suffix(model, "-" <> level, ""),
+         true <- family in offered,
+         do: {family, level},
+         else: (_ -> {model, nil})
+  end
+
+  @doc """
+  The session option and value that set thinking `level`, among a session's `options`:
+  `{id, value}`, or nil when it offers no such level or none is asked for.
+  """
+  def level_option(options, level) do
+    with true <- is_binary(level),
+         %{"id" => id} = option <-
+           Enum.find(options || [], &(&1["category"] == "thought_level")),
+         choices = Enum.flat_map(List.wrap(option["options"]), &(&1["options"] || [&1])),
+         %{"value" => value} <- Enum.find(choices, &level?(&1, level)),
+         do: {id, value},
+         else: (_ -> nil)
+  end
+
+  defp level?(choice, level),
+    do:
+      Enum.any?(
+        [choice["value"], choice["name"]],
+        &(is_binary(&1) and String.downcase(&1) == level)
+      )
 
   @doc """
   The model a turn on the default alias runs on: HAL-C2's preferred model

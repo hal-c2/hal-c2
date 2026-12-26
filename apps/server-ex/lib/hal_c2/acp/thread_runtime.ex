@@ -36,7 +36,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, NativeSubagent}
-  alias HalC2.Acp.Antigravity.ClientFiles
+  alias HalC2.Acp.Antigravity.{ClientFiles, Reads}
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
   alias HalC2.Acp.Form
   alias HalC2.Acp.Kimi
@@ -921,7 +921,10 @@ defmodule HalC2.Acp.ThreadRuntime do
       end
 
     Connection.respond(conn, id, reply)
-    {:noreply, state}
+
+    if Antigravity.antigravity?(state.agent) and match?({:ok, _}, reply),
+      do: {:noreply, Reads.served(state, params["path"])},
+      else: {:noreply, state}
   end
 
   # MCP over the ACP connection (`HalC2.Mcp.OverAcp`): the agent connects to
@@ -2886,6 +2889,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         :choices,
         Map.new(options, &{&1["id"], Enum.map(flat_choices(&1), fn c -> c["value"] end)})
       )
+      |> Map.put(:session_options, options)
 
     %{
       state
@@ -3224,7 +3228,23 @@ defmodule HalC2.Acp.ThreadRuntime do
         _ -> {:ok, state}
       end
     else
-      {:ok, set_model(state, model)}
+      {model, level} = Antigravity.model_and_level(state.agent, model, state.options)
+      {:ok, state |> set_model(model) |> set_level(level)}
+    end
+  end
+
+  # The thinking level a saved model id names (`Antigravity.model_and_level/3`), when the
+  # session offers it for the model it is now on. One it does not offer leaves the model
+  # at its own level, and the thread says what it runs on (`AppliedModel`).
+  defp set_level(state, level) do
+    case Antigravity.level_option(Map.get(state, :session_options), level) do
+      {id, value} ->
+        state = set_config(state, id, value)
+        # The saved id is what this turn runs, by its new name.
+        %{state | turn: Map.put(state.turn, :launch, %{model: state.model})}
+
+      nil ->
+        state
     end
   end
 
@@ -3777,9 +3797,17 @@ defmodule HalC2.Acp.ThreadRuntime do
     {kind, fields} = tool_shape(call, state)
 
     state =
-      state |> next_segment(id) |> flush() |> ensure_item(id, kind, fields) |> note_kill(id, call)
+      state
+      |> next_segment(id)
+      |> flush()
+      |> ensure_item(id, kind, fields)
+      |> note_kill(id, call)
+      |> note_read(id, call)
 
     cond do
+      Reads.served?(state, id) ->
+        state
+
       batch?(state, id) ->
         batch_update(state, id, call)
 
@@ -3793,6 +3821,9 @@ defmodule HalC2.Acp.ThreadRuntime do
         state
     end
   end
+
+  defp note_read(state, id, call),
+    do: if(antigravity_turn?(state), do: Reads.announced(state, id, call), else: state)
 
   # A cancelled item is left out rather than left pending, so the list can finish;
   # an item with no text is numbered, as OpenCode numbers its to-dos. An empty list
@@ -3886,9 +3917,12 @@ defmodule HalC2.Acp.ThreadRuntime do
             tool_shape(call, state)
           )
 
-    state = note_kill(state, id, call)
+    state = state |> note_kill(id, call) |> note_read(id, call)
 
     cond do
+      Reads.served?(state, id) ->
+        state
+
       batch?(state, id) ->
         batch_update(state, id, call)
 

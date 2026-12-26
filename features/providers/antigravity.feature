@@ -617,7 +617,7 @@ Feature: Antigravity
       | the user's .agents/skills                        | not offered |
 
   # Upstream #27153: sign-in failed when the user had no global skills folders.
-  @backlog @priority-high
+  @priority-high
   Scenario: Antigravity signs in when the user has no global skills folders
     Given the user has no .gemini/config/skills or .gemini/antigravity-cli/skills folder
     When the user signs in to Antigravity
@@ -1050,7 +1050,7 @@ Feature: Antigravity
       | Gemini 3.8 Flash | High    |
 
   # Upstream #26876: saved Antigravity 1.3.0 IDs such as gemini-3.8-flash-low map to the model family plus its thinking level.
-  @backlog @priority-high
+  @priority-high
   Scenario: A thread saved with a model and level in one id keeps working
     Given an Antigravity thread was saved with the model "gemini-3.8-flash-low"
     When the thread sends its next message
@@ -1149,7 +1149,7 @@ Feature: Antigravity
   # Upstream #26910: Antigravity marks every open read failed with an unrelated step error,
   # and never completes a subagent's read that HAL-C2 served.
   # Upstream #26928: same change as #26910.
-  @backlog @priority-high
+  @priority-high
   Scenario Outline: A file read HAL-C2 served for Antigravity is shown as it went
     Given an Antigravity subagent asks HAL-C2 to read "src/cart.ts"
     And HAL-C2 <served>

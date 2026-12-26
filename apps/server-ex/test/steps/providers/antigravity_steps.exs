@@ -2592,7 +2592,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
   end
 
   # Waits until `fun` returns a truthy value, and returns it.
-  defp wait_for(fun, attempts \\ 1_000) do
+  @doc false
+  def wait_for(fun, attempts \\ 1_000) do
     case fun.() do
       nil -> retry_wait(fun, attempts)
       false -> retry_wait(fun, attempts)
@@ -2617,7 +2618,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
     for %{"params" => params} <- FakeAcp.received(context, "session/prompt"), do: params
   end
 
-  defp process_stopped?(context) do
+  @doc false
+  def process_stopped?(context) do
     %{conn: nil} = :sys.get_state(runtime(context))
     %{"pid" => pid} = List.last(FakeAcp.starts(context))
     {_out, code} = System.cmd("kill", ["-0", Integer.to_string(pid)], stderr_to_stdout: true)
@@ -3745,19 +3747,23 @@ defmodule HalC2.Steps.Providers.Antigravity do
   defp wtext(context, text), do: String.replace(text, "/w", World.project(context).root)
 
   # Adds a scripted turn to the fake, ahead of its defaults.
-  defp script_turn(context, turn) do
+  @doc false
+  def script_turn(context, turn) do
     FakeAcp.configure(context, &Map.update!(&1, "turns", fn turns -> [turn | turns] end))
     context
   end
 
   # A signed-in thread that has sent `text`.
-  defp run_turn(context, text) do
+  @doc false
+  def run_turn(context, text) do
     context |> signed_in() |> FakeAcp.thread("Work") |> FakeAcp.send_message(text)
   end
 
-  defp turn_items(state), do: HalC2.StreamState.list(state, "turn-item")
+  @doc false
+  def turn_items(state), do: HalC2.StreamState.list(state, "turn-item")
 
-  defp release_file(context, name) do
+  @doc false
+  def release_file(context, name) do
     File.write!(Path.join(FakeAcp.fake(context, @instance).dir, name), "go\n")
     context
   end
@@ -3991,7 +3997,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
   end
 
   # A saved Google login and the account a session showed, as a finished sign-in leaves them.
-  defp signed_in(context, instance \\ @instance) do
+  @doc false
+  def signed_in(context, instance \\ @instance) do
     token = Antigravity.token_path(instance)
     File.mkdir_p!(Path.dirname(token))
     File.write!(token, JSON.encode!(%{"account" => "user@example.com"}))
@@ -4000,7 +4007,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
   end
 
   # Signed in, with a thread whose session is open.
-  defp running_session(context) do
+  @doc false
+  def running_session(context) do
     context = context |> installer() |> signed_in() |> FakeAcp.thread("Work")
     context = FakeAcp.send_message(context, "hello")
     FakeAcp.await_run(context, "completed")
@@ -4008,7 +4016,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
     context
   end
 
-  defp runtime(context) do
+  @doc false
+  def runtime(context) do
     [{pid, _}] = Registry.lookup(HalC2.Acp.Registry, World.thread_id(context, "Work"))
     pid
   end
@@ -4043,7 +4052,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
     |> Map.put(:sent_at, sent_at)
   end
 
-  defp last_error(state) do
+  @doc false
+  def last_error(state) do
     state
     |> HalC2.StreamState.list("provider-session")
     |> Enum.find_value(& &1["lastError"])
@@ -4091,7 +4101,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
   end
 
   # Starts a browser sign-in and waits for Google's link.
-  defp start_sign_in(context, instance \\ @instance, name \\ "default") do
+  @doc false
+  def start_sign_in(context, instance \\ @instance, name \\ "default") do
     context = context |> start_flow(instance, name) |> await_auth("waiting", name)
     %{"interaction" => %{"url" => url, "id" => flow_id}} = context.auth
     assert url =~ "https://accounts.google.com/o/oauth2/v2/auth?"
@@ -4100,7 +4111,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
   end
 
   # The sign-in state once its phase is one of `phases`.
-  defp await_auth(context, phases, _name \\ nil) do
+  @doc false
+  def await_auth(context, phases, _name \\ nil) do
     phases = List.wrap(phases)
     {name, _instance, id} = context.auth_at
 
@@ -4132,7 +4144,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
     do: flow.redirect <> "?" <> URI.encode_query(Map.put(params, "state", flow.state))
 
   # The browser following Google's redirect to the agent's loopback listener.
-  defp browser(flow, params) do
+  @doc false
+  def browser(flow, params) do
     {:ok, {{_, 200, _}, _headers, body}} =
       :httpc.request(
         :get,
@@ -4160,7 +4173,8 @@ defmodule HalC2.Steps.Providers.Antigravity do
   end
 
   # The provider list, once it shows `instance` signed in.
-  defp await_signed_in(context, instance) do
+  @doc false
+  def await_signed_in(context, instance) do
     {providers, _} =
       FakeAcp.await_providers(
         Map.drop(context, [:config_sub]),
