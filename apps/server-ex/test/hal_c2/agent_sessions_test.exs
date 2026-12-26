@@ -268,6 +268,18 @@ defmodule HalC2.AgentSessionsTest do
              thread_entity(thread("import:codex:spaced-s"))
   end
 
+  test "a worktree whose git file ends its line as Windows does is its checkout's", %{
+    tmp_dir: dir,
+    app: app
+  } do
+    linked = linked_worktree(dir, app, "crlf")
+    File.write!(Path.join(app, ".git/worktrees/crlf/commondir"), "../..\r\n")
+    prompted_codex_session(dir, linked, "crlf-s", System.os_time(:second) - 60)
+
+    assert {:ok, %{"candidates" => candidates}} = AgentSessions.scan()
+    assert [%{"path" => ^app, "threadCount" => 3}] = candidates
+  end
+
   # hal-c2#3971
   test "a checkout's repository is read from a git folder whose name ends in a space", %{
     tmp_dir: dir

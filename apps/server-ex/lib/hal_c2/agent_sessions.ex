@@ -434,7 +434,7 @@ defmodule HalC2.AgentSessions do
   defp common(target) do
     if Regex.match?(~r{/worktrees/[^/]+/?$}, target) do
       case read_regular(Path.join(target, "commondir")) do
-        {:ok, text} -> Path.expand(HalC2.Git.path(text), target)
+        {:ok, text} -> Path.expand(HalC2.Git.path_in_file(text), target)
         _ -> target |> Path.dirname() |> Path.dirname()
       end
     end

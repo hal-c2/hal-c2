@@ -800,6 +800,12 @@ defmodule HalC2.Git do
   def path(out), do: String.replace_suffix(out, "\n", "")
 
   @doc """
+  The path `text`, a file git keeps one in (`commondir`), holds. As git reads it, a line
+  end of Windows is no part of it either.
+  """
+  def path_in_file(text), do: text |> path() |> String.trim_trailing("\r")
+
+  @doc """
   The checked-out branch, or nil when HEAD is detached. `opts` go to `run/3`; nil too when
   git fails or runs past a `:timeout` given.
   """
