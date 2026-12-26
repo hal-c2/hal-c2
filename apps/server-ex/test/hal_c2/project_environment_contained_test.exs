@@ -30,7 +30,7 @@ defmodule HalC2.ProjectEnvironmentContainedTest do
 
     previous =
       for name <- ~w(HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME MISE_STATE_DIR
-                      MISE_CEILING_PATHS),
+                      MISE_CEILING_PATHS CODEX_HOME),
           do: {name, System.get_env(name)}
 
     for {name, _} <- previous, do: System.delete_env(name)
@@ -261,6 +261,30 @@ defmodule HalC2.ProjectEnvironmentContainedTest do
 
       {:ok, argv, _env} = HalC2.AgentSandbox.launch(["/bin/true"], env, spec)
       refute Enum.any?(argv, &String.contains?(&1, ".ssh"))
+    end
+
+    # HAL-C2 reads the profile itself, outside the sandbox, and the agent writes that folder.
+    test "name no folder Codex's launch arguments are read from", %{repo: repo, home: home} do
+      theirs = Path.join(repo, ".codex")
+
+      for {folder, model} <- [{theirs, "agents"}, {Path.join(home, ".codex"), "users"}] do
+        File.mkdir_p!(folder)
+        File.write!(Path.join(folder, "work.config.toml"), ~s(model = "#{model}"\n))
+      end
+
+      File.write!(Path.join(repo, ".env"), "CODEX_HOME=#{theirs}\n")
+      choose(@dotenv)
+
+      {:ok, _} =
+        HalC2.Settings.update(
+          &Map.put(&1, "providers", %{"codex" => %{"launchArgs" => "--profile work"}})
+        )
+
+      {_spec, env} = turn(repo, [])
+      assert {"CODEX_HOME", theirs} in Carried.reveal(env)
+
+      assert HalC2.Codex.Provider.app_server_args("codex", repo, env) ==
+               {:ok, ["-c", ~s(model="users")]}
     end
 
     test "one the agent does not get is named on its run", %{repo: repo, home: home} do

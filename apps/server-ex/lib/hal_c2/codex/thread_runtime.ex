@@ -2163,7 +2163,9 @@ defmodule HalC2.Codex.ThreadRuntime do
              HalC2.Codex.Provider.app_server_env(home ++ env),
              cmd ++ launch
            ),
-         # The project's environment may name the home a profile is read from.
+         # The project's environment may name the home a profile is read from, but not a
+         # sandboxed project's: that one stays hidden (`HalC2.AgentSandbox.Carried`), since
+         # the MC would read outside the sandbox what the agent wrote there.
          {:ok, args} <- HalC2.Codex.Provider.app_server_args(instance, turn.cwd, env),
          binary = HalC2.Codex.Installation.fingerprint(instance, cmd),
          # In an agent sandbox no other copy takes over.
