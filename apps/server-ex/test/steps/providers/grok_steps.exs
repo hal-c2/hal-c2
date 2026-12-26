@@ -1642,6 +1642,24 @@ defmodule HalC2.Steps.Providers.Grok do
     context
   end
 
+  step ~r{^the user sends "/compact" with no attachments and the turn completes$}, context do
+    context = FakeAcp.send_message(context, "/compact")
+    FakeAcp.await_runs(context, 2)
+    context
+  end
+
+  # OpenCode's compaction scenario uses this one too.
+  step "the work log shows \"Context compacted\" once", context do
+    state = FakeAcp.await_run(context, "completed")
+    items = HalC2.StreamState.list(state, "turn-item")
+
+    compacted =
+      Enum.filter(items, &(&1["type"] == "compaction" and &1["title"] == "Context compacted"))
+
+    assert length(compacted) == 1, inspect(items)
+    context
+  end
+
   # --- unnamed completion notices and plain failures --------------------------------
 
   step "two prompts are waiting on the same Grok session", context do
