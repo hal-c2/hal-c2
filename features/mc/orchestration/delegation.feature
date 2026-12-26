@@ -343,10 +343,15 @@ Feature: Delegating tasks to subagents
     Then "lead" has a delegated task
 
   @mc
-  Scenario: A delegation without a task prompt is refused, not started empty
-    When the agent in "parent" delegates with its prompt under another name
+  Scenario Outline: A delegation without a task prompt is refused, not started empty
+    When the agent in "parent" delegates with <task>
     Then the tool fails with code "invalid_task"
     And "parent" has no subagent task
+
+    Examples:
+      | task                |
+      | a title and no task |
+      | a blank task        |
 
   @mc
   Scenario: Waiting for a task returns its result when it finishes

@@ -5058,12 +5058,12 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     ctx
   end
 
-  step "{string} lists a session whose id is empty and one whose folder is padded with spaces",
+  step "{string} lists a session whose id is empty and one whose folder is only spaces",
        %{args: [_]} = context do
     acme(context, %{
       "sessions" => [
         session(1, %{"sessionId" => ""}),
-        session(2, %{"cwd" => " /work/s-2 "}),
+        session(2, %{"cwd" => "  "}),
         session(3, %{"title" => String.duplicate("t", 2000)}),
         session(4)
       ]
