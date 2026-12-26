@@ -2574,6 +2574,7 @@ dependencies = [
  "regex",
  "ring",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "sha1_smol",
