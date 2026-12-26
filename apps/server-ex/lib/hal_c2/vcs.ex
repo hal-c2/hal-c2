@@ -1282,15 +1282,16 @@ defmodule HalC2.Vcs do
   `vcs.pull`: a fast-forward pull of the current branch from its upstream. The pull gets
   a checkout's time limit (`worktree_timeout/0`) and the reads around it git status's;
   one that runs past its limit is stopped, with what it started, and is an error naming it.
+  `opts` are the pull's `HalC2.Git.run/3`'s: an automatic pull is `unattended: true`.
   """
-  def pull(%{"cwd" => cwd}) do
-    case bounded(fn -> CheckoutLock.run(cwd, "vcs.pull", fn -> do_pull(cwd) end) end) do
+  def pull(%{"cwd" => cwd}, opts \\ []) do
+    case bounded(fn -> CheckoutLock.run(cwd, "vcs.pull", fn -> do_pull(cwd, opts) end) end) do
       {:ok, pulled} -> pulled
       {:error, reason} -> {:error, git_error(cwd, "vcs.pull", reason)}
     end
   end
 
-  defp do_pull(cwd) do
+  defp do_pull(cwd, opts) do
     status = remote_status(cwd)
     branch = Git.current_branch(cwd)
 
@@ -1309,7 +1310,7 @@ defmodule HalC2.Vcs do
       true ->
         before = head(cwd)
 
-        with :ok <- pull_upstream(cwd, branch, before) do
+        with :ok <- pull_upstream(cwd, branch, before, opts) do
           changed(cwd)
 
           upstream =
@@ -1337,7 +1338,7 @@ defmodule HalC2.Vcs do
   # rather than held forever (hal-c2#3394). Output past `run`'s bound is dropped, not a
   # failure, so a large fast-forward's diffstat still pulls (upstream #17376).
   @ref_lock_failure ~r/cannot lock ref|Unable to create '[^']*\.lock'/
-  defp pull_upstream(cwd, branch, before) do
+  defp pull_upstream(cwd, branch, before, opts) do
     remote =
       case Git.upstream(cwd, branch) do
         %{remote: remote} when is_binary(remote) -> remote
@@ -1348,7 +1349,7 @@ defmodule HalC2.Vcs do
 
     {result, fetched?} =
       try do
-        pull_or_retry(cwd, branch, remote, before)
+        pull_or_retry(cwd, branch, remote, before, opts)
       catch
         # A read past its limit ends the pull (`bounded/1`); the claimed fetch is queued again.
         :throw, timed_out ->
@@ -1365,14 +1366,16 @@ defmodule HalC2.Vcs do
     result
   end
 
-  defp pull_or_retry(cwd, branch, remote, before) do
-    case run(cwd, ~w(pull --ff-only), "vcs.pull", "git pull failed", timeout: worktree_timeout()) do
+  defp pull_or_retry(cwd, branch, remote, before, opts) do
+    opts = Keyword.put(opts, :timeout, worktree_timeout())
+
+    case run(cwd, ~w(pull --ff-only), "vcs.pull", "git pull failed", opts) do
       :ok ->
         {:ok, true}
 
       {:error, %{"detail" => detail}} = failed when is_binary(detail) ->
         if detail =~ @ref_lock_failure,
-          do: {pull_upstream_only(cwd, branch, remote, before, failed), false},
+          do: {pull_upstream_only(cwd, branch, remote, before, failed, opts), false},
           else: {failed, false}
 
       failed ->
@@ -1383,7 +1386,7 @@ defmodule HalC2.Vcs do
   # A full fetch fails on any remote-tracking ref another git left locked, though the
   # branch's own upstream could be fetched (upstream #22107): that one alone is pulled
   # then, while the checkout is still where it was.
-  defp pull_upstream_only(cwd, branch, remote, before, failed) do
+  defp pull_upstream_only(cwd, branch, remote, before, failed, opts) do
     merges =
       case Git.ok(cwd, ["config", "--get-all", "branch.#{branch}.merge"]) do
         {:ok, out} -> String.split(out, "\n", trim: true)
@@ -1394,9 +1397,7 @@ defmodule HalC2.Vcs do
          [merge] <- merges,
          ^branch <- Git.current_branch(cwd),
          ^before <- head(cwd) do
-      run(cwd, ["pull", "--ff-only", "--", remote, merge], "vcs.pull", "git pull failed",
-        timeout: worktree_timeout()
-      )
+      run(cwd, ["pull", "--ff-only", "--", remote, merge], "vcs.pull", "git pull failed", opts)
     else
       _ -> failed
     end

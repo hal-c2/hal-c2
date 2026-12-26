@@ -3371,9 +3371,38 @@ defmodule HalC2.Orchestration do
         record_launch(thread_id, strategy, input, thread, command, titling)
       end)
 
-    with {:ok, created, first} <- recorded,
-         do: launch_message(thread_id, strategy, command, titling, created, first, opts)
+    with {:ok, created, first} <- recorded do
+      if created != :resumed, do: link_checked_out_pull_request(thread_id, strategy, input)
+      launch_message(thread_id, strategy, command, titling, created, first, opts)
+    end
   end
+
+  # A thread launched on the branch a pull request was just checked out onto for it
+  # (`git.preparePullRequestThread`) is linked to that pull request.
+  defp link_checked_out_pull_request(thread_id, %{"branch" => branch} = strategy, input)
+       when is_binary(branch) do
+    with cwd when is_binary(cwd) <- strategy["worktreePath"] || project_root(input["projectId"]),
+         url when is_binary(url) <-
+           HalC2.PullRequests.Checkout.started_for(cwd, branch, thread_id),
+         %{} = parsed <- HalC2.Projection.PullRequests.parse_change_request_url(url),
+         {:error, reason} <-
+           dispatch(%{
+             "type" => "thread.pull-request.link",
+             "commandId" => "pull-request-checkout:#{thread_id}",
+             "threadId" => thread_id,
+             "host" => parsed.host,
+             "authority" => parsed[:authority],
+             "repository" => parsed.repository,
+             "number" => parsed.number,
+             "url" => url,
+             "source" => "manual"
+           }) do
+      require Logger
+      Logger.warning("could not link #{url} to #{thread_id}: #{inspect(reason)}")
+    end
+  end
+
+  defp link_checked_out_pull_request(_thread_id, _strategy, _input), do: :ok
 
   defp record_launch(thread_id, strategy, input, thread, command, titling) do
     reuse? = input["reuseExistingThread"] == true

@@ -96,4 +96,12 @@ defmodule HalC2.ProjectFileSpacesTest do
     assert written =~ ~s("trailing": true)
     refute written =~ ~s("*.md")
   end
+
+  test "only a missing hal-c2.json falls back to t3.json", %{tmp_dir: dir} do
+    File.write!(Path.join(dir, "t3.json"), "old")
+    assert HalC2.ProjectFile.read(dir) == {:ok, "old"}
+
+    File.mkdir_p!(Path.join(dir, "hal-c2.json"))
+    assert HalC2.ProjectFile.read(dir) == {:error, :eisdir}
+  end
 end
