@@ -115,4 +115,39 @@ defmodule HalC2.CodexProviderEntryTest do
     legacy = for m <- Provider.entry("codex")["models"], do: {m["slug"], m["isLegacy"]}
     assert legacy == [{"gpt-new", false}, {"gpt-old", true}]
   end
+
+  test "a manifest's current family is not legacy, and its default is the default" do
+    manifest =
+      HalC2.ModelManifest.bundled()
+      |> put_in(["currentModels", "codex"], ["gpt-6-astra"])
+      |> put_in(["providers", "codex"], %{
+        "defaults" => %{"chat" => "gpt-6-astra"},
+        "profiles" => %{},
+        "models" => [%{"slug" => "gpt-6-astra", "name" => "Astra", "status" => "current"}]
+      })
+
+    previous = Application.get_env(:hal_c2, :model_manifest_bundled)
+    Application.put_env(:hal_c2, :model_manifest_bundled, manifest)
+    HalC2.ModelManifest.forget()
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:hal_c2, :model_manifest_bundled, previous),
+        else: Application.delete_env(:hal_c2, :model_manifest_bundled)
+
+      HalC2.ModelManifest.forget()
+    end)
+
+    Provider.record_models("codex", [
+      %{"slug" => "gpt-5.4", "name" => "5.4", "isDefault" => true},
+      %{"slug" => "openai.gpt-6-astra-2026-09-01", "name" => "Astra", "isLegacy" => true}
+    ])
+
+    models = Provider.entry("codex")["models"]
+
+    assert for(m <- models, do: {m["slug"], m["isDefault"], m["isLegacy"], m["aliases"]}) == [
+             {"gpt-5.4", false, false, []},
+             {"openai.gpt-6-astra-2026-09-01", true, false, ["5.4", "gpt-5-codex"]}
+           ]
+  end
 end

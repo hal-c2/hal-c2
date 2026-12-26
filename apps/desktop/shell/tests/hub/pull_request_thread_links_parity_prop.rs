@@ -4,7 +4,8 @@
 //! picker, the MC refusing, and the MC's counts arriving late (ported from
 //! desktop-qt's tst_PullRequestThreadLinksProp.cpp). One change is sent at a
 //! time, a refused one changes nothing but says why, and a count lands only
-//! for the pull request it was asked about.
+//! for the pull request it was asked about. The review and the threads' links
+//! spell the repository's name in different ways, which changes nothing.
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashSet};
@@ -28,8 +29,11 @@ const QUERIES: [&str; 5] = ["", "tax", "other", "shop", "none"];
 const DISPATCH: &str = "orchestration.dispatchCommand";
 const LINKED: &str = "pullRequests.linkedThreads";
 
+/// One repository, as an address, the MC and older versions spell it.
+const SPELLINGS: [&str; 3] = ["acme/my%20shop", "Acme/My%20Shop", "acme/%6dy%20shop"];
+
 fn url_of(number: i64) -> String {
-    format!("https://github.com/acme/shop/pull/{number}")
+    format!("https://github.com/acme/my%20shop/pull/{number}")
 }
 
 #[derive(Clone, Debug)]
@@ -267,7 +271,7 @@ impl World {
             .collect();
         if command["type"] == "thread.pull-request.link" {
             kept.push(
-                json!({"host": "github.com", "repository": "acme/shop", "number": number,
+                json!({"host": "github.com", "repository": SPELLINGS[self.rev as usize % 3], "number": number,
                 "url": command["url"], "source": "manual", "linkedAt": "2026-09-23T09:05:00Z"}),
             );
         }
@@ -318,6 +322,7 @@ impl World {
 
     fn step(&mut self, before: &Model, op: &Op) {
         let engine = &self.hub.engine;
+        let spelling = SPELLINGS[self.hub.mc.calls.borrow().len() % 3];
         match *op {
             Op::Show(number, in_thread) => ThreadLinks::set_target(
                 engine,
@@ -326,7 +331,7 @@ impl World {
                 if in_thread { THREADS[0] } else { "" },
                 Target {
                     host: "github.com".into(),
-                    repository: "acme/shop".into(),
+                    repository: spelling.into(),
                     number,
                     url: url_of(number),
                 },

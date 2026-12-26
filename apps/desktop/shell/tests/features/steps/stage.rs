@@ -22,7 +22,7 @@ fn examples() -> PathBuf {
 
 /// `shell` ("default", or an example's name) as the window: the example's
 /// shell.ljos or shell.qml, made on the checkout's bricks in the world's engine.
-fn shell_window(world: &mut World, shell: &str) -> Outcome<Brick> {
+pub fn shell_window(world: &mut World, shell: &str) -> Outcome<Brick> {
     expect!(
         world.part::<brick::Shown>().0.is_none(),
         "the window is already drawn"
