@@ -289,24 +289,38 @@ defmodule HalC2.RollbackOverlapTest do
   # the undo took it for a repository to protect: the user's files stayed away.
   test "a rewind the provider fails puts back a file where the checkpoint has a bare repository",
        %{context: context, worktree: worktree, root: root} do
-    # Codex refuses to rewind a thread of its older versions.
-    before = Application.fetch_env!(:hal_c2, :codex_command)
-    refusing = ~w(env FAKE_CODEX_LEGACY=1 FAKE_CODEX_NO_ROLLBACK=1) ++ before
-    Application.put_env(:hal_c2, :codex_command, refusing)
-    on_exit(fn -> Application.put_env(:hal_c2, :codex_command, before) end)
-    bare = Path.join(worktree, "fixtures/bare.git")
-    git(root, ["clone", "-q", "--bare", root, bare])
-    # A ref in a file of its own, so that the checkpoint has the folder `refs`.
-    git(bare, ~w(--git-dir=. update-ref refs/heads/own HEAD))
-    context = rewindable(context, "t1", worktree)
-    File.rm_rf!(Path.join(worktree, "fixtures"))
-    File.write!(Path.join(worktree, "fixtures"), "the user's\n")
+    {context, _bare} = failing_over_fixture(context, worktree, root)
 
     assert {:error, message} = rewind(context, "t1")
     assert message =~ "legacy history"
     refute message =~ "Your files may not all be back"
     assert File.read!(Path.join(worktree, "fixtures")) == "the user's\n"
     assert File.exists?(Path.join(worktree, "run-2.txt"))
+  end
+
+  # Told of git's own command alone, the user deleted with it the repository the undo had
+  # just kept.
+  test "a rewind that keeps a repository in its files' way says how to get them back",
+       %{context: context, worktree: worktree, root: root} do
+    {context, bare} = failing_over_fixture(context, worktree, root)
+    since = Path.join(bare, "objects/since")
+    # A commit made in the repository as soon as the rewind has written it.
+    fake_git(context, """
+    [ ! -d #{sh(Path.join(bare, "objects"))} ] || echo made > #{sh(since)}
+    """)
+
+    assert {:error, message} = rewind(context, "t1")
+    assert message =~ "Your files may not all be back as they were."
+    assert message =~ "restoring would delete the git repository in fixtures/bare.git, "
+    assert message =~ "Move fixtures/bare.git out of the workspace first."
+    refute message =~ "try again"
+    [command, ref] = Regex.run(~r/`git restore --source=(\S+) -- \.` in /, message)
+    [_, after_command] = String.split(message, command)
+    assert after_command =~ "deletes a git repository standing where one of those files was"
+    assert after_command =~ "Files the rewind added stay."
+    assert File.read!(since) == "made\n"
+    assert File.exists?(Path.join(bare, "HEAD"))
+    assert git(worktree, ["show", "#{ref}:fixtures"]) == "the user's\n"
   end
 
   # Which files the checkpoint has is what a restore asks to keep the repositories inside the
@@ -556,6 +570,24 @@ defmodule HalC2.RollbackOverlapTest do
     end
 
     context
+  end
+
+  # A thread whose checkpoint has a bare repository as plain files where the user now has a
+  # file, and whose provider refuses to rewind.
+  defp failing_over_fixture(context, worktree, root) do
+    # Codex refuses to rewind a thread of its older versions.
+    before = Application.fetch_env!(:hal_c2, :codex_command)
+    refusing = ~w(env FAKE_CODEX_LEGACY=1 FAKE_CODEX_NO_ROLLBACK=1) ++ before
+    Application.put_env(:hal_c2, :codex_command, refusing)
+    on_exit(fn -> Application.put_env(:hal_c2, :codex_command, before) end)
+    bare = Path.join(worktree, "fixtures/bare.git")
+    git(root, ["clone", "-q", "--bare", root, bare])
+    # A ref in a file of its own, so that the checkpoint has the folder `refs`.
+    git(bare, ~w(--git-dir=. update-ref refs/heads/own HEAD))
+    context = rewindable(context, "t1", worktree)
+    File.rm_rf!(Path.join(worktree, "fixtures"))
+    File.write!(Path.join(worktree, "fixtures"), "the user's\n")
+    {context, bare}
   end
 
   # The fake keeps a turn whose message says "wait" running until it is stopped.

@@ -1816,7 +1816,8 @@ defmodule HalC2.Vcs do
   @doc """
   Fills the submodules of the new worktree at `path` (of the checkout `cwd`) as
   deep as the settings say. Returns `:none` when it has no submodules or they stay
-  empty, `:ok` when they were filled, or `{:error, detail}`.
+  empty, `:ok` when they were filled, or `{:error, detail}`. One whose place something else
+  has already is left out.
   """
   def init_submodules(cwd, path) do
     args =
@@ -1828,11 +1829,34 @@ defmodule HalC2.Vcs do
         end
       end
 
-    case args && Git.run(path, args) do
+    case args && Git.run(path, args ++ beside_taken(path)) do
       nil -> :none
       {:ok, %{status: 0}} -> :ok
       {:ok, %{err: err}} -> {:error, String.trim(err)}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # The pathspecs leaving out the submodules git cannot fill: one of them ends its whole run,
+  # the others cloned with no files.
+  defp beside_taken(path) do
+    taken =
+      with {:ok, out} <- Git.ok(path, ~w(ls-files --stage -z)) do
+        for "160000 " <> entry <- String.split(out, <<0>>),
+            [_, name] = String.split(entry, "\t", parts: 2),
+            taken?(Path.join(path, name)),
+            do: ":(exclude,literal)" <> name
+      else
+        _ -> []
+      end
+
+    if taken == [], do: [], else: ["--", "." | taken]
+  end
+
+  defp taken?(folder) do
+    case File.ls(folder) do
+      {:ok, names} -> names != [] and ".git" not in names
+      {:error, reason} -> reason != :enoent
     end
   end
 

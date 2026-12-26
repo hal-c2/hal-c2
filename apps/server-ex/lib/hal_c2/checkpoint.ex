@@ -33,8 +33,6 @@ defmodule HalC2.Checkpoint do
   # capture fails instead of spending unbounded work on probing.
   @recovery_max_candidates 64
   @recovery_timeout_ms 5_000
-  # The private index of a git that is to read none: git takes a missing one as empty.
-  @no_index "hal-c2-no-index"
   # The names of a workspace's untracked or tracked files; cut short they would read
   # as files that are not there.
   @listing_max_bytes 512 * 1024 * 1024
@@ -276,9 +274,10 @@ defmodule HalC2.Checkpoint do
     {"error", [], [], failure_message(reason)}
   end
 
-  defp failure_message({_status, err}) when is_binary(err) and err != "", do: err
-  defp failure_message(reason) when is_binary(reason), do: reason
-  defp failure_message(reason), do: inspect(reason)
+  @doc "Why a capture or restore failed (its `{:error, reason}`), in words."
+  def failure_message({_status, err}) when is_binary(err) and err != "", do: err
+  def failure_message(reason) when is_binary(reason), do: reason
+  def failure_message(reason), do: inspect(reason)
 
   # What `cwd` is to git: `:repo`, `:none` (not there, or in no repository), or
   # `{:error, err}` when git fails otherwise (a config it cannot read, a repository
@@ -661,7 +660,7 @@ defmodule HalC2.Checkpoint do
   # names a repository from `workspace`.
   defp nothing_lost(cwd, commit, ref, over, workspace) do
     with :ok <- mc_kept(cwd, commit),
-         :ok <- repositories_kept(cwd, commit, written(cwd, over), workspace),
+         :ok <- repositories_kept(cwd, commit, over, workspace),
          {:ok, subs} <- recorded_submodules(cwd, [commit]) do
       Enum.find_value(subs, :ok, fn {_name, sub} ->
         found = existing(sub, ref)
@@ -674,9 +673,10 @@ defmodule HalC2.Checkpoint do
   # A checkpoint with a file or link where a folder with a git repository in it now is: git
   # would remove the folder, ignored or not, to write that. `git ls-files --killed` misses a
   # repository the index links to and one deeper in the folder, so each file is looked at.
-  defp repositories_kept(cwd, commit, written, workspace) do
+  defp repositories_kept(cwd, commit, over, workspace) do
     with {:ok, out} <- whole(cwd, ["ls-tree", "-r", "-z", commit, "--", "."]) do
       until = System.monotonic_time(:millisecond) + look_timeout_ms()
+      written = written(cwd, over)
       written? = &written.(String.replace_prefix(&1, cwd <> "/", ""))
 
       Enum.find_value(files_listed(out), :ok, fn name ->
@@ -684,7 +684,7 @@ defmodule HalC2.Checkpoint do
 
         with true <- kind(path) not in [:other, :none] and not through_link?(cwd, name),
              found when found != :none <- repository_at(path, written?, until),
-             do: in_the_way(found, Path.relative_to(path, workspace), workspace),
+             do: in_the_way(found, Path.relative_to(path, workspace), workspace, over),
              else: (_nothing -> nil)
       end)
     end
@@ -695,30 +695,36 @@ defmodule HalC2.Checkpoint do
   defp look_timeout_ms,
     do: Application.get_env(:hal_c2, :checkpoint_look_timeout_ms, HalC2.Vcs.worktree_timeout())
 
-  defp in_the_way({:ok, repository}, name, workspace) do
+  defp in_the_way({:ok, repository}, name, workspace, over) do
     repository = repository |> Path.relative_to(workspace) |> String.replace_invalid()
 
     {:error,
      {1,
       "restoring would delete the git repository in #{repository}, as the checkpoint has a " <>
-        "file or link at #{String.replace_invalid(name)}. Move #{repository} out of the " <>
-        "workspace and try again, or rewind the conversation without restoring files."}}
+        "file or link at #{String.replace_invalid(name)}. #{move_out(repository, over)}"}}
   end
 
-  defp in_the_way({:error, :timeout}, name, _workspace) do
+  defp in_the_way({:error, :timeout}, name, _workspace, over) do
     name = String.replace_invalid(name)
 
     {:error,
-     "looking for git repositories in #{name} took longer than #{look_timeout_ms()} ms. Move " <>
-       "#{name} out of the workspace and try again, or rewind the conversation without " <>
-       "restoring files."}
+     "looking for git repositories in #{name} took longer than #{look_timeout_ms()} ms. " <>
+       move_out(name, over)}
   end
 
-  defp in_the_way({:error, reason}, name, _workspace),
+  defp in_the_way({:error, reason}, name, _workspace, _over),
     do:
       {:error,
        "could not look for git repositories in #{String.replace_invalid(name)}: " <>
          to_string(:file.format_error(reason))}
+
+  # A restore over files just written (`restore_over/3`) is not the user's to try again.
+  defp move_out(name, nil),
+    do:
+      "Move #{name} out of the workspace and try again, or rewind the conversation without " <>
+        "restoring files."
+
+  defp move_out(name, _over), do: "Move #{name} out of the workspace first."
 
   # The first repository in the folder at `path`, itself included: one with a `.git`, or a
   # git folder that is not just `written?`. `:none` too for a file, a link or nothing, and
@@ -730,7 +736,7 @@ defmodule HalC2.Checkpoint do
          false <- there?(path <> "/.git") or (git_folder?(path) and not written?.(path)),
          {:ok, names} <- :file.list_dir_all(path) do
       Enum.find_value(names, :none, fn name ->
-        found = repository_at(path <> "/" <> IO.chardata_to_string(name), written?, until)
+        found = repository_at(path <> "/" <> on_disk(name), written?, until)
         if found != :none, do: found
       end)
     else
@@ -739,6 +745,13 @@ defmodule HalC2.Checkpoint do
       _no_folder -> :none
     end
   end
+
+  # A name `:file.list_dir_all/1` gives, as the bytes it is on disk: characters, or the bytes
+  # themselves where the MC runs without a UTF-8 locale (a service's, say).
+  defp on_disk(name) when is_binary(name), do: name
+
+  defp on_disk(name),
+    do: :unicode.characters_to_binary(name, :unicode, :file.native_name_encoding())
 
   # Whether the folder at `path` is a git folder by another name than `.git`: a bare
   # repository, a `--separate-git-dir`. To git around it those are files like any other.
@@ -768,14 +781,41 @@ defmodule HalC2.Checkpoint do
         do: {:repository, folder}
   end
 
-  # A function telling whether the folder of a name in `cwd` has no file but those of the
-  # commit `over` (`restore_over/3`). By name is enough: a commit made there since is a new
-  # file. Not when there is no `over`, or git cannot say.
+  # A function telling whether the folder of a name in `cwd` has nothing but files and links
+  # of the commit `over` (`restore_over/3`). By name is enough: a commit made there since is a
+  # new file. A submodule of `over` is none of them, whatever is in its folder now. Not when
+  # there is no `over`, git cannot say, or the folder cannot be read, or not in time.
+  defp written(_cwd, nil), do: fn _name -> false end
+
   defp written(cwd, over) do
-    commit = over && existing(cwd, over)
-    args = ~w(ls-files --others --with-tree=#{commit} --)
-    opts = [env: [{"GIT_INDEX_FILE", @no_index}]]
-    fn name -> commit != nil and git(cwd, args ++ [":(literal)" <> name], opts) == {:ok, ""} end
+    fn name ->
+      with commit when commit != nil <- existing(cwd, over),
+           {:ok, out} <- whole(cwd, ["ls-tree", "-r", "-z", commit, "--", ":(literal)" <> name]) do
+        until = System.monotonic_time(:millisecond) + look_timeout_ms()
+        only?(cwd, name, MapSet.new(files_listed(out)), until)
+      else
+        _ -> false
+      end
+    end
+  end
+
+  # Whether what is at `name` in `cwd` is one of `files`, or a folder of nothing else.
+  defp only?(cwd, name, files, until) do
+    path = cwd <> "/" <> name
+
+    case System.monotonic_time(:millisecond) < until and kind(path) do
+      :other ->
+        name in files
+
+      :folder ->
+        case :file.list_dir_all(path) do
+          {:ok, names} -> Enum.all?(names, &only?(cwd, name <> "/" <> on_disk(&1), files, until))
+          _unreadable -> false
+        end
+
+      _gone_or_late ->
+        false
+    end
   end
 
   # Whether a folder above `name` is a link now: git takes that away, not what it leads to.

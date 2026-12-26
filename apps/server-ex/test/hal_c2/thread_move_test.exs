@@ -1212,6 +1212,42 @@ defmodule HalC2.ThreadMoveTest do
     assert {:ok, %{"status" => "moved", "notes" => []}} = HalC2.ThreadMove.move(id, "desktop")
   end
 
+  # What an import could not put back was thrown away: the thread went on over its branch's
+  # files as if they were its own.
+  test "a move says that the thread's files could not be put back", %{context: context} do
+    {context, id} = plan(context, ["desktop"])
+    root = World.project(context, "shop").root
+    World.commit!(root, %{"way/file.txt" => "the branch's\n"}, "way")
+    work = Path.join(context.mc.home, "work")
+    World.git!(root, ["worktree", "add", "-q", "-b", "feature", work])
+    File.rm_rf!(Path.join(work, "way"))
+    File.write!(Path.join(work, "way"), "the thread's\n")
+    ref = "refs/hal-c2/orchestration-v2/checkpoints/#{id}/ordinal/1"
+    :ok = HalC2.Checkpoint.capture(work, ref)
+    checkpoint = %{"id" => "c1", "ref" => ref, "status" => "ready", "appRunOrdinal" => 1}
+
+    {:ok, _} =
+      HalC2.Streams.commit(id, :thread, [
+        {"thread", id, %{"s" => %{"worktreePath" => work, "branch" => "feature"}}},
+        {"checkpoint", "c1", %{"s" => checkpoint}}
+      ])
+
+    limit = [:hal_c2, :checkpoint_look_timeout_ms, 0]
+    Machines.on(context, "desktop", Application, :put_env, limit)
+
+    assert {:ok, %{"status" => "moved", "notes" => notes}} =
+             HalC2.ThreadMove.move(id, "desktop", confirmed: true)
+
+    assert [note] = Enum.filter(notes, &(&1 =~ "are not all as at its last checkpoint"))
+    assert note =~ "It is saved in git as #{ref}. "
+
+    [path] =
+      Regex.run(~r/The files in the worktree of Plan at (\S+) on /, note, capture: :all_but_first)
+
+    show = ["show", "#{ref}:way"]
+    assert Machines.on(context, "desktop", World, :git!, [path, show]) == "the thread's"
+  end
+
   # The refusal used to be in the source machine's log alone.
   test "a move says why the sandbox kept OpenCode's session from being read", %{
     context: context

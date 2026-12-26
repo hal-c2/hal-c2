@@ -22,6 +22,7 @@ defmodule HalC2.CheckpointPropTest do
   @readme {"README.md", "readme\n"}
   # Where a repository is in the way of one of the paths: at it, or deeper.
   @nests ["a.txt", "src/c.txt", "docs/e.md", "b.txt/in/own", "src/d.txt/own"]
+  @odd "hal-c2-no-index"
 
   # A cache's tag, files in the cache and beside it, and one that can grow large.
   @cache "out"
@@ -92,20 +93,26 @@ defmodule HalC2.CheckpointPropTest do
   # A bare repository is plain files to git, so a clean would take it too: one new since the
   # first checkpoint, one that a `.gitignore` of the second hides until that is gone, and
   # what was committed since in one the first has. One that only the first has makes way
-  # again when the second is put back over it.
+  # again when the second is put back over it, but not once a commit was made in it, nor one
+  # made where the first has a submodule. No file of the workspace's own changes that, an
+  # index of git's (`odd`) least of all.
   @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
   property "restoring a checkpoint never removes a repository inside the workspace",
     numtests: HalC2.Prop.numtests(25) do
-    forall [first, second, nest, kind, linked, committed] <-
+    forall [first, second, nest, kind, linked, committed, odd] <-
              [
                snapshot(),
                snapshot(),
                oneof(["vendor/lib" | @nests]),
-               oneof([:born, :unborn, :ignored, :bare, :bare_hidden, :bare_since, :bare_first]),
+               oneof(
+                 [:born, :unborn, :ignored, :bare, :bare_hidden, :bare_since] ++
+                   [:bare_first, :bare_again, :bare_linked]
+               ),
                boolean(),
-               boolean()
+               boolean(),
+               oneof([:none, :garbage, :index])
              ] do
-      nested_round_trip(first, second, nest, kind, linked, committed)
+      nested_round_trip(first, second, nest, kind, linked, committed, odd)
     end
   end
 
@@ -1138,7 +1145,7 @@ defmodule HalC2.CheckpointPropTest do
     File.write!(full, text)
   end
 
-  defp nested_round_trip(first, second, nest, kind, linked, committed) do
+  defp nested_round_trip(first, second, nest, kind, linked, committed, odd) do
     dir = scratch_dir()
 
     try do
@@ -1148,10 +1155,11 @@ defmodule HalC2.CheckpointPropTest do
       git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m init))
 
       way = Enum.find(@paths, &(nest == &1 or String.starts_with?(nest, &1 <> "/")))
-      in_first = kind in [:bare_since, :bare_first]
-      first = if in_first, do: Map.delete(first, way), else: first
+      in_first = kind in [:bare_since, :bare_first, :bare_again]
+      first = if in_first or kind == :bare_linked, do: Map.delete(first, way), else: first
       write_snapshot(dir, first)
       if in_first, do: nest!(dir, nest, :bare)
+      if kind == :bare_linked, do: link!(dir, nest)
       in_the_way = Map.has_key?(first, way)
 
       if in_the_way and linked do
@@ -1177,16 +1185,22 @@ defmodule HalC2.CheckpointPropTest do
           do: match?({:error, _}, restored) and around(dir, nest) == second,
           else: restored == :ok and around(dir, nest) == first
 
-      first_kept = if kind == :bare_first, do: not own.(), else: own.()
+      first_kept = if kind in [:bare_first, :bare_again], do: not own.(), else: own.()
+      own = made_since(dir, nest, kind) || own
+      odd_index(dir, odd)
+      before = around(dir, nest)
 
-      :ok =
+      again =
         Checkpoint.restore_over(
           dir,
           "refs/hal-c2/test/nested-second",
           "refs/hal-c2/test/nested-first"
         )
 
-      second_back = around(dir, nest) == second
+      second_back =
+        if kind in [:bare_again, :bare_linked] and Map.has_key?(second, way),
+          do: match?({:error, _}, again) and around(dir, nest) == before,
+          else: again == :ok and around(dir, nest) == second
 
       first_back and first_kept and second_back and own.()
     after
@@ -1194,9 +1208,38 @@ defmodule HalC2.CheckpointPropTest do
     end
   end
 
+  # A submodule at `name`, not filled: `git add` keeps it as long as its folder is there.
+  defp link!(dir, name) do
+    File.mkdir_p!(Path.join(dir, name))
+    id = String.trim(git!(dir, ~w(rev-parse HEAD)))
+    git!(dir, ["update-index", "--add", "--cacheinfo", "160000,#{id},#{name}"])
+  end
+
+  # What someone does at `nest` once the first checkpoint is back: whether that is still there.
+  defp made_since(dir, nest, :bare_linked), do: nest!(dir, nest, :bare)
+
+  defp made_since(dir, nest, :bare_again) do
+    commit = bare_commit!(Path.join(dir, nest), "again")
+    fn -> File.exists?(commit) end
+  end
+
+  defp made_since(_dir, _nest, _kind), do: nil
+
+  # A file of the workspace's named like the index a restore once asked git to read: no
+  # index, or one with every file there is now.
+  defp odd_index(_dir, :none), do: :ok
+  defp odd_index(dir, :garbage), do: File.write!(Path.join(dir, @odd), "no index\n")
+
+  defp odd_index(dir, :index) do
+    env = [{"GIT_CONFIG_GLOBAL", "/dev/null"}, {"GIT_INDEX_FILE", @odd}]
+    # Git adds nothing beside a repository without a commit.
+    System.cmd("git", ~w(add -A), cd: dir, stderr_to_stdout: true, env: env)
+  end
+
   # The second workspace: its files, and whether the repository at `nest` is as it was then
-  # (`:bare_first`: gone).
-  defp nested_second(dir, second, nest, _way, :bare_first) do
+  # (the first checkpoint's own, or none: gone).
+  defp nested_second(dir, second, nest, _way, kind)
+       when kind in [:bare_first, :bare_again, :bare_linked] do
     File.rm_rf!(Path.join(dir, nest |> Path.split() |> hd()))
     write_snapshot(dir, second)
     {second, fn -> not File.exists?(Path.join([dir, nest, "HEAD"])) end}
@@ -1214,7 +1257,7 @@ defmodule HalC2.CheckpointPropTest do
   defp around(dir, nest) do
     dir
     |> read_snapshot()
-    |> Map.reject(fn {path, _} -> String.starts_with?(path, nest <> "/") end)
+    |> Map.reject(fn {path, _} -> path == @odd or String.starts_with?(path, nest <> "/") end)
   end
 
   # A repository at `name` below `dir`; the function given back says whether it is as it was.

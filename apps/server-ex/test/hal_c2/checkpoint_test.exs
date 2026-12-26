@@ -923,6 +923,31 @@ defmodule HalC2.CheckpointTest do
     end
   end
 
+  # A service without a UTF-8 locale: Erlang then gives a name's bytes, and the folder the
+  # repository is in was looked for under another name.
+  @tag timeout: 120_000
+  test "a repository below a folder named beyond ASCII is seen without a UTF-8 locale",
+       %{dir: dir} do
+    write!(dir, "lib", "a file\n")
+    :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
+    File.rm!(Path.join(dir, "lib"))
+    nest(dir, "lib/þí/nest", :own)
+    now = everything(dir)
+    args = [~c"+fnl" | Enum.flat_map(:code.get_path(), &[~c"-pa", &1])]
+    {:ok, peer, _} = :peer.start_link(%{connection: :standard_io, args: args})
+    call = &:peer.call(peer, &1, &2, &3, 60_000)
+    assert call.(:file, :native_name_encoding, []) == :latin1
+    {:ok, _} = call.(Application, :ensure_all_started, [:exile])
+
+    for {key, value} <- Application.get_all_env(:hal_c2),
+        do: call.(Application, :put_env, [:hal_c2, key, value])
+
+    assert {:error, {1, message}} = call.(Checkpoint, :restorable, [dir, "refs/hal-c2/cp"])
+    assert message =~ "delete the git repository in lib/þí/nest, "
+    assert everything(dir) == now
+    :peer.stop(peer)
+  end
+
   # The target holds a bare repository as plain files, a fixture say. Where the user has
   # something else now, the rewind writes it, and a failed rewind has to take it away again.
   describe "a restore over a git folder another one just wrote" do
@@ -972,6 +997,58 @@ defmodule HalC2.CheckpointTest do
 
       assert :ok = Checkpoint.restore_over(worktree, "refs/hal-c2/cp", "HEAD")
       assert File.read!(Path.join(worktree, "lib")) == "the thread's\n"
+    end
+
+    # Git lists nothing below a submodule, so what is in its folder is not in the listing.
+    for {title, users} <- [{"is refused", "lib"}, {"leaves it", nil}] do
+      @users users
+      test "#{title} when a repository was made where that commit has a submodule",
+           %{dir: dir} do
+        if @users, do: write!(dir, @users, "a file\n")
+        :ok = Checkpoint.capture(dir, "refs/hal-c2/snapshot")
+        File.rm(Path.join(dir, "lib"))
+        link = "160000,#{String.trim(git!(dir, ~w(rev-parse HEAD)))},lib"
+        git!(dir, ["update-index", "--add", "--cacheinfo", link])
+        git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m submodule))
+        git!(dir, ~w(update-ref refs/hal-c2/target HEAD))
+        later(nest(dir, "lib", :bare))
+        write!(dir, "lib/extra.txt", "extra\n")
+        now = everything(dir)
+
+        restored = Checkpoint.restore_over(dir, "refs/hal-c2/snapshot", "refs/hal-c2/target")
+
+        if @users,
+          do:
+            assert(
+              {:error, {1, "restoring would delete the git repository in lib," <> _}} = restored
+            ),
+          else: assert(restored == :ok)
+
+        assert everything(dir) == now
+      end
+    end
+
+    # A file of the workspace's own is no index of the MC's, whatever its name.
+    test "is refused when an index in the workspace has the commit made in it since",
+         %{dir: dir} do
+      {nest, _before} = written_over(dir, "lib", :file)
+      later(nest)
+      index = [cd: dir, env: [{"GIT_INDEX_FILE", "hal-c2-no-index"}]]
+      {_, 0} = System.cmd("git", ~w(add -A), index)
+      now = everything(dir)
+
+      assert {:error, {1, message}} =
+               Checkpoint.restore_over(dir, "refs/hal-c2/snapshot", "refs/hal-c2/target")
+
+      assert message =~ "delete the git repository in lib/nest.git, "
+      assert everything(dir) == now
+    end
+
+    test "puts the files back beside a file that is no index", %{dir: dir} do
+      write!(dir, "hal-c2-no-index", "no index\n")
+      {_nest, before} = written_over(dir, "lib", :file)
+      assert :ok = Checkpoint.restore_over(dir, "refs/hal-c2/snapshot", "refs/hal-c2/target")
+      assert everything(dir) == before
     end
 
     test "is refused when that commit cannot be read", %{dir: dir} do

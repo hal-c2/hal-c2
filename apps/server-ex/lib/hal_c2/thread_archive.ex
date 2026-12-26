@@ -1380,7 +1380,9 @@ defmodule HalC2.ThreadArchive do
   end
 
   # A new worktree of `project` on the carried branch, put back to the thread's last
-  # checkpoint. A branch of that name that has other commits here is left alone.
+  # checkpoint. Its submodules are filled after that: one filled before would be a repository
+  # in the way of a file the checkpoint has in its place. A branch of that name that has other
+  # commits here is left alone.
   defp place_worktree(%{"worktree" => nil}, _project, _same), do: {nil, []}
   defp place_worktree(%{"worktree" => _}, _project, false), do: {nil, []}
 
@@ -1401,13 +1403,10 @@ defmodule HalC2.ThreadArchive do
 
     with {:ok, _} <- fetched,
          {:ok, %{"worktree" => %{"path" => path}}} <-
-           HalC2.Vcs.create_worktree(%{"cwd" => root, "refName" => branch}) do
-      if ref = last_checkpoint(archive) do
-        Checkpoint.restore_over(path, ref, "HEAD")
-        {path, left_out_notes(meta, path, Checkpoint.left_out(path, ref))}
-      else
-        {path, []}
-      end
+           HalC2.Vcs.create_worktree(%{"cwd" => root, "refName" => branch, "submodules" => false}) do
+      notes = if ref = last_checkpoint(archive), do: put_back(meta, path, ref), else: []
+      HalC2.Vcs.init_submodules(root, path)
+      {path, notes}
     else
       _ ->
         {nil,
@@ -1415,6 +1414,24 @@ defmodule HalC2.ThreadArchive do
            "#{meta["title"]} could not get its own worktree on the branch #{branch} in #{project["title"]} on #{label()}; it works in the project's checkout."
          ]}
     end
+  end
+
+  # Puts the checkpoint `ref` into the new worktree at `path`: the notes on what of it is not
+  # there.
+  defp put_back(meta, path, ref) do
+    case Checkpoint.restore_over(path, ref, "HEAD") do
+      :ok -> left_out_notes(meta, path, Checkpoint.left_out(path, ref))
+      {:error, reason} -> [not_put_back_note(meta, path, ref, reason)]
+    end
+  end
+
+  # Without the checkpoint here (`checkpoints_note/3` says so) there is nowhere to point to.
+  defp not_put_back_note(meta, path, ref, reason) do
+    saved = if Checkpoint.exists?(path, ref), do: "It is saved in git as #{ref}. "
+
+    "The files in the worktree of #{meta["title"]} at #{path} on #{label()} are not all as at " <>
+      "its last checkpoint: they are those of its branch, or only part of the checkpoint's. " <>
+      "#{saved}Putting the checkpoint back failed: #{Checkpoint.failure_message(reason)}"
   end
 
   defp left_out_notes(_meta, _path, []), do: []

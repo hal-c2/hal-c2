@@ -445,7 +445,6 @@ defmodule HalC2.ThreadArchiveTest do
        %{context: context, root: root} do
     {bundle, _carried} = feature_bundle(context, root)
     source = Path.join(context.mc.home, "laptop-shop")
-    ref = @checkpoints <> "/ordinal/1"
     File.write!(Path.join(source, "notes.txt"), "untracked\n")
     File.mkdir_p!(Path.join(source, "target"))
 
@@ -454,6 +453,73 @@ defmodule HalC2.ThreadArchiveTest do
       "Signature: 8a477f597d28d172789f06886806bc55"
     )
 
+    {path, _ref, notes} = import_at_checkpoint(context, root, bundle)
+    assert File.read!(Path.join(path, "notes.txt")) == "untracked\n"
+    refute File.exists?(Path.join(path, "target"))
+    assert [note] = Enum.filter(notes, &(&1 =~ "left out" or &1 =~ "leave out"))
+    assert note =~ "Not everything in the worktree of Cart came along to #{path} on "
+    assert note =~ "large untracked files: target/ (build cache)."
+  end
+
+  # The branch's own submodule was filled first, a repository in the way of the thread's file:
+  # nothing of the checkpoint was put back, and nothing said so.
+  test "a thread's new worktree has the file its checkpoint has in a submodule's place",
+       %{context: context, root: root} do
+    # Local submodules need the file protocol, for the MC's git as much as ours.
+    for {key, value} <- [COUNT: "1", KEY_0: "protocol.file.allow", VALUE_0: "always"],
+        do: World.put_env("GIT_CONFIG_#{key}", value)
+
+    lib = World.git_repo(context, "lib")
+    File.write!(Path.join(lib, "lib.txt"), "lib\n")
+    World.git!(lib, ~w(add lib.txt))
+    World.git!(lib, ~w(commit -q -m lib))
+
+    {bundle, _carried} =
+      feature_bundle(context, root, fn source ->
+        for path <- ["lib", "other"],
+            do: World.git!(source, ["submodule", "add", "-q", lib, path])
+      end)
+
+    source = Path.join(context.mc.home, "laptop-shop")
+    File.rm_rf!(Path.join(source, "lib"))
+    File.write!(Path.join(source, "lib"), "the thread's\n")
+    {path, _ref, notes} = import_at_checkpoint(context, root, bundle)
+
+    assert notes == []
+    assert File.read!(Path.join(path, "lib")) == "the thread's\n"
+    assert File.read!(Path.join(path, "other/lib.txt")) == "lib\n"
+  end
+
+  test "a thread's new worktree without its checkpoint's files says so and where they are",
+       %{context: context, root: root} do
+    {bundle, _carried} =
+      feature_bundle(context, root, fn source ->
+        File.mkdir_p!(Path.join(source, "way"))
+        File.write!(Path.join(source, "way/file.txt"), "the branch's\n")
+        World.git!(source, ~w(add way))
+      end)
+
+    source = Path.join(context.mc.home, "laptop-shop")
+    File.rm_rf!(Path.join(source, "way"))
+    File.write!(Path.join(source, "way"), "the thread's\n")
+    World.put_app_env(:checkpoint_look_timeout_ms, 0)
+    {path, ref, notes} = import_at_checkpoint(context, root, bundle)
+
+    assert [note] = notes
+    assert note =~ "The files in the worktree of Cart at #{path} on "
+    assert note =~ "are not all as at its last checkpoint: they are those of its branch, or "
+    assert note =~ "looking for git repositories in way took longer than 0 ms."
+    assert note =~ "It is saved in git as #{ref}. "
+    refute note =~ "rewind"
+    assert File.read!(Path.join(path, "way/file.txt")) == "the branch's\n"
+    assert World.git!(path, ["show", "#{ref}:way"]) == "the thread's"
+  end
+
+  # Imports a thread whose last checkpoint is the laptop's clone (`feature_bundle/3`) as it is
+  # now: its new worktree, the checkpoint's ref and the import's notes.
+  defp import_at_checkpoint(context, root, bundle) do
+    source = Path.join(context.mc.home, "laptop-shop")
+    ref = @checkpoints <> "/ordinal/1"
     :ok = HalC2.Checkpoint.capture(source, ref)
     refs = Path.join(context.mc.home, "checkpoints.bundle")
     World.git!(source, ["bundle", "create", "-q", refs, ref])
@@ -482,11 +548,7 @@ defmodule HalC2.ThreadArchiveTest do
       World.git!(root, ~w(worktree list --porcelain)) |> String.split("\n\n", trim: true)
 
     ["worktree " <> path | _] = String.split(worktree, "\n")
-    assert File.read!(Path.join(path, "notes.txt")) == "untracked\n"
-    refute File.exists?(Path.join(path, "target"))
-    assert [note] = Enum.filter(notes, &(&1 =~ "left out" or &1 =~ "leave out"))
-    assert note =~ "Not everything in the worktree of Cart came along to #{path} on "
-    assert note =~ "large untracked files: target/ (build cache)."
+    {path, ref, notes}
   end
 
   # OpenCode ran in the thread's new worktree, so the session goes before the worktree does.
@@ -853,11 +915,12 @@ defmodule HalC2.ThreadArchiveTest do
   end
 
   # A bundle of the branch `feature` of a laptop's clone of `root`, a commit ahead of it,
-  # and that commit.
-  defp feature_bundle(context, root) do
+  # and that commit, which has what `change` stages in the clone.
+  defp feature_bundle(context, root, change \\ fn _source -> :ok end) do
     source = Path.join(context.mc.home, "laptop-shop")
     World.git!(context.mc.home, ["clone", "-q", root, source])
     World.git!(source, ~w(checkout -q -b feature))
+    change.(source)
 
     World.git!(
       source,

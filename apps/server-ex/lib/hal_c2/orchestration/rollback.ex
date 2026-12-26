@@ -268,8 +268,8 @@ defmodule HalC2.Orchestration.Rollback do
       "or when HAL-C2 restarts." <>
       if(undo,
         do:
-          "\n\nUntil then, your files as they were before the rewind are saved in git: run " <>
-            "#{restore_command(undo, cwd)} to get them back.",
+          "\n\nUntil then, your files as they were before the rewind are saved in git: " <>
+            by_hand(undo, cwd),
         else: ""
       )
   end
@@ -292,7 +292,7 @@ defmodule HalC2.Orchestration.Rollback do
 
         true ->
           "\n\nYour files may have been restored too. As they were before the rewind, they are " <>
-            "saved in git: run #{restore_command(undo, cwd)} to get them back."
+            "saved in git: " <> by_hand(undo, cwd)
       end
 
     "This rewind was cut short, and HAL-C2 cannot tell whether the agent's conversation was " <>
@@ -300,7 +300,13 @@ defmodule HalC2.Orchestration.Rollback do
       "find out." <> files
   end
 
-  defp restore_command(ref, cwd), do: "`git restore --source=#{ref} -- .` in #{cwd}"
+  # How the user gets back the files saved at `ref`. Git's own command looks for no
+  # repository in its way, and leaves what the rewind added.
+  defp by_hand(ref, cwd),
+    do:
+      "run `git restore --source=#{ref} -- .` in #{cwd} to get them back. That deletes a git " <>
+        "repository standing where one of those files was, so move any out of the way first. " <>
+        "Files the rewind added stay."
 
   defp restores?(command), do: command["restoreFiles"] != false
   defp new_undo_ref, do: "#{@undo_refs}/#{HalC2.Environment.uuid4()}"
@@ -365,8 +371,8 @@ defmodule HalC2.Orchestration.Rollback do
           "rewind of #{plan.thread_id} could not put its files back from #{ref}: #{inspect(reason)}"
         )
 
-        "\n\nYour files may not all be back as they were. They are saved in git: run " <>
-          "#{restore_command(ref, plan.cwd)} to get them back."
+        "\n\nYour files may not all be back as they were. Putting them back failed: " <>
+          "#{detail(reason)}\n\nThey are saved in git: " <> by_hand(ref, plan.cwd)
     end
   end
 
