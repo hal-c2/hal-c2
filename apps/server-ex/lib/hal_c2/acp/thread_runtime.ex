@@ -6152,12 +6152,11 @@ defmodule HalC2.Acp.ThreadRuntime do
     %{state | tasks: tasks, items: items}
   end
 
+  # A turn whose background work goes on has had `keep_work/1` first.
   defp end_turn(state, status, failure) do
-    state = flush(state)
-    state = if status == "completed", do: keep_work(state), else: state
-
     state =
       state
+      |> flush()
       |> close_batches(status)
       |> close_open_items(status)
       |> end_turn_subagents(status)
