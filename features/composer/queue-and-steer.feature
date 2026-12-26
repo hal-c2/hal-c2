@@ -236,7 +236,7 @@ Feature: Follow-ups while the agent is working
   @tui
   Scenario: The palette offers to stop the turn only while there is one
     Then the palette offers "Stop the turn"
-    When the turn finishes
+    When the running turn ends
     Then the palette does not offer "Stop the turn"
 
   @tui

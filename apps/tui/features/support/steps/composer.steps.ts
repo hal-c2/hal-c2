@@ -1427,7 +1427,7 @@ step(
   },
 );
 
-step("the turn finishes", async (ctx: World) => {
+step("the running turn ends", async (ctx: World) => {
   await updateThread(ctx, (detail) => ({
     ...detail,
     session: { ...(detail.session as object), status: "ready" } as never,
