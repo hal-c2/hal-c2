@@ -2830,6 +2830,79 @@ defmodule HalC2.Orchestration.Delegation do
     )
   end
 
+  @doc """
+  Whether nobody is expected back at the subagent thread `child_id`: every task it was
+  given completed and its caller has the results, and the user never took the thread up,
+  by opening it, writing in it, pinning it or forking it. The conversation of a Codex one
+  is then archived as its idle session is unloaded
+  (`HalC2.Orchestration.IdleSessions`); a follow-up brings it back.
+  """
+  def laid_aside?(child_id) do
+    child = stream(child_id)
+    thread = StreamState.get(child, "thread")[child_id] || %{}
+
+    with %{"relationshipToParent" => "subagent", "parentThreadId" => parent_id}
+         when is_binary(parent_id) <- thread["lineage"],
+         true <- settled?(child),
+         true <- all_told?(stream(parent_id), child_id) do
+      messages = child |> StreamState.all("message") |> Enum.to_list()
+      # Its first message left a read watermark just before itself; a visit moves it on.
+      first =
+        messages
+        |> Enum.map(&HalC2.Projection.JS.epoch_ms(&1["createdAt"]))
+        |> Enum.min(fn -> 0 end)
+
+      not Enum.any?(messages, &HalC2.Search.typed?(&1, thread)) and
+        (HalC2.Projection.JS.epoch_ms(thread["lastVisitedAt"]) || 0) < first and
+        unclaimed?(child_id, thread, HalC2.Shell.query(kind: "thread"))
+    else
+      _ -> false
+    end
+  end
+
+  # Whether every task of `child_id` completed and its result is with the caller: not owed,
+  # promised to a wait that has not answered, or in a message still waiting to be read.
+  defp all_told?(parent, child_id) do
+    tasks =
+      parent
+      |> StreamState.list("subagent")
+      |> Enum.filter(&(&1["origin"] == "app_owned" and &1["childThreadId"] == child_id))
+
+    messages = StreamState.get(parent, "message")
+
+    unread =
+      for %{"status" => "queued"} = run <- StreamState.list(parent, "run"),
+          id <- get_in(messages, [run["userMessageId"], "delegatedCompletion", "taskIds"]) || [],
+          do: id
+
+    tasks != [] and
+      Enum.all?(tasks, fn task ->
+        delivery = task["completionDelivery"] || %{}
+
+        task["status"] == "completed" and delivery["state"] in ~w(delivered acknowledged) and
+          delivery["promised"] != true and task["id"] not in unread
+      end)
+  end
+
+  # Whether the user neither pinned nor forked the thread, nor took up one of the provider's
+  # own subagents under it: Codex archives those with it.
+  defp unclaimed?(thread_id, thread, rows) do
+    thread["pinnedAt"] == nil and
+      Enum.all?(rows, fn {{_mc, id}, {"thread", row}} ->
+        cond do
+          get_in(row, ["forkedFrom", "threadId"]) == thread_id ->
+            false
+
+          get_in(row, ["forkedFrom", "type"]) == "node" and
+              get_in(row, ["lineage", "parentThreadId"]) == thread_id ->
+            row["lastVisitedAt"] == nil and unclaimed?(id, row, rows)
+
+          true ->
+            true
+        end
+      end)
+  end
+
   # The request the child's turn stopped on until someone answers it; a question the
   # child asked while it keeps working does not block it.
   defp blocked_on(child) do

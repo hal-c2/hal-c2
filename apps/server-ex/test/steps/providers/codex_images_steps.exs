@@ -130,6 +130,125 @@ defmodule HalC2.Steps.Providers.CodexImages do
     context
   end
 
+  # The image tool's calls a thread shows, in the order Codex made them.
+  defp drawings(context, title) do
+    for item <- context |> World.stream(title) |> StreamState.list("turn-item"),
+        item["type"] == "dynamic_tool" and item["toolName"] == "image_generation",
+        do: item
+  end
+
+  # "draw a fox" saves two images and fails a third; "draw slowly" ends its turn with one
+  # still generating, whose gate this scenario never opens.
+  step "Codex generates an image", context do
+    context = codex_home(context)
+    World.put_os_env("FAKE_CODEX_GATE", Mc.tmp_dir(context.mc, "codex-image-gate"))
+
+    for {title, text} <- [
+          {@thread, "draw a fox"},
+          {"Slow", "draw slowly"},
+          {"Wordless", "draw without a word"}
+        ],
+        reduce: context do
+      context ->
+        context = World.launch_on(context, title, "codex", text)
+        World.await_runs(context, title, ["completed"])
+        context
+    end
+  end
+
+  step "the thread shows a tool call with the image's prompt", context do
+    for {title, count} <- [{@thread, 3}, {"Slow", 1}, {"Wordless", 1}] do
+      calls = drawings(context, title)
+      assert length(calls) == count
+      assert Enum.all?(calls, &(&1["input"] == %{"prompt" => "a fox"}))
+    end
+
+    context
+  end
+
+  step "it ends showing the image, the failure or the cancellation", context do
+    first = saved_image(context, "image-*-1.png")
+    second = saved_image(context, "image-*-2.png")
+
+    assert [
+             {"completed", [%{"type" => "image", "path" => first}]},
+             {"completed", [%{"type" => "image", "path" => second}]},
+             {"failed", %{"error" => "content policy"}}
+           ] == Enum.map(drawings(context, @thread), &{&1["status"], &1["output"]})
+
+    assert [%{"status" => "cancelled"} = cancelled] = drawings(context, "Slow")
+    refute Map.has_key?(cancelled, "output")
+    assert cancelled["completedAt"]
+    context
+  end
+
+  step "an image-only reply does not replace the tool call", context do
+    path = saved_image(context, "image-*-alone.png")
+    assert World.replies(context, "Wordless") == [GeneratedImages.embed(path)]
+
+    assert [%{"status" => "completed", "output" => [%{"path" => ^path}]}] =
+             drawings(context, "Wordless")
+
+    context
+  end
+
+  # --- a fork of a long thread -----------------------------------------------------------
+
+  # Codex's transport limit is made small, and the session's rollout larger than it: an
+  # answer that lists the turns, as Codex's does unless told otherwise, does not fit.
+  step "a Codex thread whose history is larger than Codex's transport limit", context do
+    World.put_app_env(:codex_max_message_bytes, 100_000)
+
+    context =
+      context
+      |> codex_home(sessions: true)
+      |> World.run_turns(@thread, "codex", ["hello", "repeat after me"])
+
+    [rollout] = Path.wildcard(Path.join(context.codex_home, "sessions/*/*/*/rollout-*.jsonl"))
+
+    said = %{
+      "type" => "response_item",
+      "payload" => %{
+        "type" => "message",
+        "role" => "assistant",
+        "content" => [%{"type" => "output_text", "text" => String.duplicate("long ", 2_000)}]
+      }
+    }
+
+    File.write!(rollout, List.duplicate(JSON.encode!(said) <> "\n", 20), [:append])
+    assert File.stat!(rollout).size > 200_000
+    context
+  end
+
+  step "the user forks from its last turn", context do
+    World.fork(context, @thread, 2, "fork")
+  end
+
+  step "a new thread continues from a fork of Codex's thread", context do
+    assert {:ok, _} = context.reply
+    context = World.post_message(context, "fork", "where are we")
+
+    World.await_value(context, "fork", fn state ->
+      match?(
+        [_, _, %{"status" => status}] when status not in ["queued", "running", "starting"],
+        state |> StreamState.list("run") |> Enum.sort_by(& &1["ordinal"])
+      )
+    end)
+
+    assert %{"status" => "completed"} =
+             context |> World.runs("fork") |> Enum.max_by(& &1["ordinal"])
+
+    fork =
+      World.await_provider_log(context, "codex", &(get_in(&1, ["in", "method"]) == "thread/fork"))
+
+    # Codex itself cut the fork, and the new thread went on in it with what was said before.
+    source = get_in(fork, ["in", "params", "threadId"])
+    {_, %{native_thread_id: forked}} = World.codex_runtime(context, "fork")
+    assert is_binary(forked) and forked != source
+    assert List.last(World.replies(context, "fork")) =~ "earlier [hello | repeat after me"
+    context
+  end
+
   # An image Codex saved on the MC's own disk, at a path written as Windows writes it.
   # A regex keeps the path as written: `{string}` would read a UNC path's `\\` as one.
   step ~r/^Codex saved a generated image at "(?<path>[^"]+)"$/, %{args: [path]} = context do

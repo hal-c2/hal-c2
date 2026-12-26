@@ -7,6 +7,7 @@
 #   $CODEX_HOME/generated_images (the working directory without a home).
 # - "draw slowly" answers while its image is still generating, ends the turn, and
 #   saves the image once the test creates the gate file "image".
+# - "draw without a word" saves an image and says nothing.
 # - "use a tool with an image" calls a dynamic tool and an MCP tool that each return
 #   an image as base64 data.
 # - "answer in parts" sends a partial answer and then a final answer with the same
@@ -107,6 +108,12 @@ def end(send, ctx):
     send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
 
 
+# An image generated from start to end.
+def drawn(send, ctx, native):
+    event(send, ctx, "item/started", generating(native))
+    event(send, ctx, "item/completed", saved(native, save(ctx["threadId"], f"{native}.png")))
+
+
 # Plays the turn when its text is one of the above; True when it did.
 def turn(ctx, text, send):
     turn_id = ctx["turnId"]
@@ -120,6 +127,10 @@ def turn(ctx, text, send):
         event(send, ctx, "item/completed", saved(second, save(ctx["threadId"], f"{second}.png")))
         event(send, ctx, "item/completed", {**generating(failed), "status": "failed", "failure": "content policy"})
         message(send, ctx, f"msg-draw-{turn_id}", f"Here is the fox.\n\n![fox]({shown})", "final_answer")
+        end(send, ctx)
+        return True
+    if "draw without a word" in text:
+        drawn(send, ctx, f"image-{turn_id}-alone")
         end(send, ctx)
         return True
     if "draw to a file" in text:

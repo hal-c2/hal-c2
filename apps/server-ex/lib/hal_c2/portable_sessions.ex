@@ -815,10 +815,12 @@ defmodule HalC2.PortableSessions do
   defp locate("pi", _instance, file, _cwd), do: file
 
   defp locate("codex", instance, id, _cwd) do
-    codex_home(instance)
-    |> Path.join("sessions/*/*/*/rollout-*-#{id}.jsonl")
-    |> Path.wildcard()
-    |> List.first()
+    Enum.find_value(["sessions/*/*/*", "archived_sessions"], fn folder ->
+      codex_home(instance)
+      |> Path.join("#{folder}/rollout-*-#{id}.jsonl")
+      |> Path.wildcard()
+      |> List.first()
+    end)
   end
 
   defp locate("claudeAgent", instance, id, cwd) do
@@ -831,8 +833,20 @@ defmodule HalC2.PortableSessions do
   end
 
   # `[{name, path}]`, the main file first; a name is relative to where `place/4` puts it.
-  defp files("codex", instance, main),
-    do: [{Path.relative_to(main, codex_home(instance)), main}]
+  # Codex keeps the sessions it archived in one folder; the copy goes by its day, as one
+  # in use does.
+  defp files("codex", instance, main) do
+    case Path.split(Path.relative_to(main, codex_home(instance))) do
+      [
+        "archived_sessions",
+        "rollout-" <> <<y::binary-4, "-", m::binary-2, "-", d::binary-2, _::binary>> = name
+      ] ->
+        [{Path.join(["sessions", y, m, d, name]), main}]
+
+      _ ->
+        [{Path.relative_to(main, codex_home(instance)), main}]
+    end
+  end
 
   defp files("pi", _instance, main), do: [{Path.basename(main), main}]
 

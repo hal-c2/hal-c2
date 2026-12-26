@@ -172,6 +172,52 @@ defmodule HalC2.CodexGoalRuntimeTest do
     assert %{"usedTokens" => 5} = attempt_turn(thread_id)["tokenUsage"]
   end
 
+  # The run goes on after the goal's turn, but the turn's images are its own: they join
+  # its reply as it ends, and one still generating does not go on in the next turn.
+  test "a goal turn's images join its reply while the run goes on", %{work: work} do
+    thread_id = "thread-goal-images"
+    start_goal_run(thread_id, work)
+
+    [{pid, _}] = await(fn -> Registry.lookup(HalC2.Codex.Registry, thread_id) end)
+    %{conn: conn, native_thread_id: native} = await_state(pid, &(&1.goal_hold != nil))
+
+    notify = fn method, params ->
+      params = Map.merge(%{"threadId" => native, "turnId" => "goal-turn-1"}, params)
+      send(pid, {:json_rpc, conn, {:notification, method, params}})
+    end
+
+    image = %{"type" => "imageGeneration", "id" => "image-1", "status" => "inProgress"}
+    saved = %{image | "status" => "completed"} |> Map.put("savedPath", "/images/fox.png")
+
+    notify.("turn/started", %{"turn" => %{"id" => "goal-turn-1", "status" => "inProgress"}})
+    notify.("item/started", %{"item" => image})
+    notify.("item/completed", %{"item" => saved})
+    notify.("item/started", %{"item" => %{image | "id" => "image-2"}})
+
+    notify.("turn/completed", %{"turn" => %{"id" => "goal-turn-1", "status" => "completed"}})
+    GenServer.call(pid, :settle)
+
+    assert ["running"] = statuses(thread_id)
+    replies = for m <- list(thread_id, "message"), m["role"] == "assistant", do: m["text"]
+    assert "![](</images/fox.png>)" in replies
+
+    calls = for i <- list(thread_id, "turn-item"), i["toolName"] == "image_generation", do: i
+
+    assert ["completed", "cancelled"] =
+             calls |> Enum.sort_by(& &1["ordinal"]) |> Enum.map(& &1["status"])
+
+    # The other image arrives after all, in the reply its turn ended with.
+    notify.("item/completed", %{
+      "item" => %{saved | "id" => "image-2", "savedPath" => "/images/owl.png"}
+    })
+
+    GenServer.call(pid, :settle)
+    replies = for m <- list(thread_id, "message"), m["role"] == "assistant", do: m["text"]
+    assert "![](</images/fox.png>)\n\n![](</images/owl.png>)" in replies
+    calls = for i <- list(thread_id, "turn-item"), i["toolName"] == "image_generation", do: i
+    assert Enum.all?(calls, &(&1["status"] == "completed"))
+  end
+
   # A command the goal's first turn left in the background finishes during a later
   # turn, after Codex took the goal out of active (it ran out of budget) but while the
   # turn still runs. The result is the running turn's: steered into it, not queued in a

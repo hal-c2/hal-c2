@@ -54,6 +54,33 @@ defmodule HalC2.SubprocessPropTest do
     end
   end
 
+  # An owner that cannot do without a line is told of the first that does not fit, once
+  # it has those before it.
+  property "an owner's own limit ends the reading at the first longer line, however cut",
+    numtests: HalC2.Prop.numtests(200),
+    max_size: 30 do
+    forall lines <- list(stdout_line()) do
+      text = Enum.map(lines, fn parts -> parts |> Enum.reject(&(&1 == :cut)) |> Enum.join() end)
+      {fit, longer} = Enum.split_while(text, &(byte_size(&1) <= @line_limit))
+      expected = {Enum.reject(fit, &(&1 == "")), longer != []}
+
+      received =
+        lines
+        |> Enum.flat_map(&(&1 ++ ["\n"]))
+        |> chunks()
+        |> Enum.reduce_while({[], ""}, fn chunk, {got, partial} ->
+          case Subprocess.split_capped(partial, chunk, @line_limit) do
+            {:too_long, lines} -> {:halt, {got ++ lines, true}}
+            {lines, rest} -> {:cont, {got ++ lines, rest}}
+          end
+        end)
+        |> then(fn {got, rest} -> {got, rest == true} end)
+
+      (received == expected)
+      |> when_fail(IO.puts("expected #{inspect(expected)}\nreceived #{inspect(received)}"))
+    end
+  end
+
   # The durable reader's offset (where a resumed reader starts) after
   # feeding these reads: it must sit at the start of the unfinished line,
   # even while that line is being skipped as oversized, never inside it.

@@ -24,6 +24,7 @@ import fake_codex_history  # a thread's true history, while FAKE_CODEX_IN_PLACE 
 import fake_codex_images  # images and partial answers, which it describes
 import fake_codex_mcp_apps  # MCP Apps: tool calls that return a ui:// app, and the app's requests
 import fake_codex_models  # the model catalog Codex refreshes, and its config/read
+import fake_codex_tools  # a thread's configuration: its commands' environment, and calls of HAL-C2's tools
 import fake_servers  # "start a server: COMMAND" and "listen on port N yourself"
 import fake_death  # dies mid-turn when a step asks it to
 
@@ -140,7 +141,8 @@ def boot_id():
         return None
 
 trace({"argv": sys.argv[1:], "home": os.environ.get("CODEX_HOME"), "netns": netns(),
-       "boot_id": boot_id(), "proxy": os.environ.get("HTTPS_PROXY"), "pid": os.getpid()})
+       "boot_id": boot_id(), "proxy": os.environ.get("HTTPS_PROXY"), "pid": os.getpid(),
+       "thread": os.environ.get("HAL_C2_THREAD_ID")})
 
 # As Codex's own `app-server`, which knows none of these: they are options of `codex exec`.
 TAKES_VALUE = ("-c", "--config", "--enable", "--disable")
@@ -444,6 +446,16 @@ for line in sys.stdin:
             os._exit(3)
         while True:
             time.sleep(1)
+    # "test/large" sends one message of "bytes" bytes, a megabyte at a time.
+    if method == "test/large":
+        head, tail = '{"method":"test/large","params":{"text":"', '"}}'
+        left = params["bytes"] - len(head + tail)
+        sys.stdout.write(head)
+        while left > 0:
+            left -= sys.stdout.write("x" * min(left, 1 << 20))
+        sys.stdout.write(tail + "\n")
+        sys.stdout.flush()
+        continue
     if method == "test/flood":
         sys.stderr.write("x" * 300_000 + "\n")
         sys.stderr.flush()
@@ -547,6 +559,18 @@ for line in sys.stdin:
     # archived: resuming or forking it fails until thread/unarchive removes the file.
     elif method in ("thread/resume", "thread/fork") and os.environ.get("FAKE_CODEX_ARCHIVED_FILE") and os.path.exists(os.environ["FAKE_CODEX_ARCHIVED_FILE"]):
         send({"id": mid, "error": {"code": -32600, "message": f"thread {params.get('threadId')} is archived"}})
+    # thread/archive makes that file, and Codex closes the thread it archives.
+    # FAKE_CODEX_NO_ARCHIVE is a Codex too old to know the request.
+    elif method == "thread/archive" and os.environ.get("FAKE_CODEX_NO_ARCHIVE"):
+        send({"id": mid, "error": {"code": -32600, "message": "Invalid request: unknown variant `thread/archive`"}})
+    elif method == "thread/archive":
+        if os.environ.get("FAKE_CODEX_ARCHIVED_FILE"):
+            open(os.environ["FAKE_CODEX_ARCHIVED_FILE"], "w").close()
+        send({"method": "thread/closed", "params": {"threadId": params["threadId"]}})
+        send({"id": mid, "result": {}})
+        send({"method": "thread/archived", "params": {"threadId": params["threadId"]}})
+    elif method == "turn/start" and os.path.exists(os.environ.get("FAKE_CODEX_ARCHIVED_FILE", "")):
+        send({"id": mid, "error": {"code": -32600, "message": f"thread not found: {params['threadId']}"}})
     elif method == "thread/unarchive":
         flag = os.environ.get("FAKE_CODEX_ARCHIVED_FILE")
         if flag and os.path.exists(flag):
@@ -594,6 +618,7 @@ for line in sys.stdin:
         mcp_grace_ms = (params.get("config") or {}).get("mcp_optional_startup_grace_ms", own_grace_ms)
         # FAKE_CODEX_THREAD_MODEL: the model the opened thread says it runs on.
         opened = {"model": os.environ["FAKE_CODEX_THREAD_MODEL"]} if os.environ.get("FAKE_CODEX_THREAD_MODEL") else {}
+        fake_codex_tools.opened(thread_id, params)
         send({"id": mid, "result": {"thread": {"id": thread_id}, **opened}})
     elif method == "turn/start":
         # FAKE_CODEX_INPUT_LOG collects every turn's input, one JSON line each, and the file
@@ -691,7 +716,7 @@ for line in sys.stdin:
             rollout_append({"type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": usage}}})
             say(ctx, "say spent")
             continue
-        if goals.turn(ctx) or fake_codex_images.turn(ctx, text, send) or fake_codex_mcp_apps.play(text, ctx, turn_id, send):
+        if goals.turn(ctx, text) or fake_codex_images.turn(ctx, text, send) or fake_codex_mcp_apps.play(text, ctx, turn_id, send) or fake_codex_tools.play(text, ctx, send, say):
             continue
         if any(cue in text for cue in ("stream paragraphs", "stream titles", "stream inline code", "stream a title last", "stream a reply")):
             stream_reply(ctx, text)
@@ -783,11 +808,12 @@ for line in sys.stdin:
             continue
         # 'run command {"command": ..., "output": ...}' reports that command and what it
         # printed (a commandExecution item) before the usual answer; with "run": true it
-        # runs the command in the turn's checkout first and reports what it printed.
+        # runs the command in the turn's checkout, with the environment the thread's
+        # configuration gives its commands, first and reports what it printed.
         if text.startswith("run command "):
             run = json.loads(text[len("run command "):])
             if run.get("run"):
-                done = subprocess.run(run["command"], shell=True, capture_output=True, text=True)
+                done = subprocess.run(run["command"], shell=True, capture_output=True, text=True, env=fake_codex_tools.environment(thread_id))
                 run["output"], run["exit"] = done.stdout + done.stderr, done.returncode
             send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": f"cmd-run-{turns}", "command": run["command"], "status": "completed", "aggregatedOutput": run["output"], "exitCode": run.get("exit", 0)}}})
         if text.startswith("write "):
@@ -871,6 +897,9 @@ for line in sys.stdin:
             send({"method": "item/agentMessage/delta", "params": {**child, "itemId": "child-msg", "delta": "lib has three modules"}})
             if "that views an image" in text:
                 send({"method": "item/completed", "params": {**child, "item": {"type": "imageView", "id": "child-image", "path": "/r/shot.png"}}})
+            # "... that draws": Codex makes the subagent an image.
+            if "that draws" in text:
+                fake_codex_images.drawn(send, child, "child-drawing")
             # "... that sets a goal": once the gate file "goal" exists, the subagent sets its goal.
             if "that sets a goal" in text:
                 gate("goal")
@@ -1101,9 +1130,11 @@ for line in sys.stdin:
         source = records[0]["payload"]["id"]
         thread_id = str(uuid.uuid4())
         rollout_new(thread_id, params.get("cwd") or records[0]["payload"].get("cwd"), records, source)
+        fake_codex_tools.opened(thread_id, params)
         send({"id": mid, "result": {"thread": {"id": thread_id}}})
     elif method == "thread/fork":
         thread_id = f"forked-{params['threadId']}-at-{params.get('lastTurnId')}"
+        fake_codex_tools.opened(thread_id, params)
         send({"id": mid, "result": {"thread": {"id": thread_id}}})
     elif method == "thread/inject_items" and os.path.exists(os.environ.get("FAKE_CODEX_REJECT_INJECT_FILE", "/nonexistent")):
         # The file FAKE_CODEX_REJECT_INJECT_FILE names has the next injection refused, once.

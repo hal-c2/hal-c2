@@ -9,7 +9,7 @@ defmodule HalC2.CodexLaunchConnectionPropTest do
 
   The promise: whenever a native thread is started, resumed or forked, Codex has the MCP
   servers and features of the launch arguments its own app-server was started with, not
-  those of the settings now or of an earlier app-server, beside HAL-C2's server, the
+  those of the settings now or of an earlier app-server, beside HAL-C2's servers, the
   user's connector and the subagent switches, which win over the launch arguments'. And
   no value of a launch argument is in the runtime's state, which is what is saved for the
   next MC.
@@ -34,6 +34,8 @@ defmodule HalC2.CodexLaunchConnectionPropTest do
   @selection %{"instanceId" => "codex", "model" => "gpt-5.4"}
   @fake_codex Path.expand("../../test/support/fake_codex.py", __DIR__)
   @off %{"multi_agent" => false, "multi_agent_v2" => false}
+  # What HAL-C2 asks of every Codex whose configuration does not say.
+  @summaries %{"concurrent_reasoning_summaries" => true}
   # How long a busy machine may take to start a Codex; nothing waits for it to pass.
   @wait_ms 60_000
 
@@ -217,12 +219,15 @@ defmodule HalC2.CodexLaunchConnectionPropTest do
   defp expected(launch, chosen) do
     {_, servers, features} = @launches[launch]
     connector = if(chosen.connector, do: %{chosen.connector => "docs-mcp"}, else: %{})
-    hal_c2 = if chosen.access, do: %{"hal-c2" => "/mcp"}, else: %{}
+
+    hal_c2 =
+      if chosen.access, do: %{"hal-c2" => "/mcp", "hal-c2-direct" => "/mcp"}, else: %{}
+
     off = if chosen.workers and chosen.access, do: @off, else: %{}
 
     %{
       servers: servers |> Map.merge(connector) |> Map.merge(hal_c2),
-      features: Map.merge(features, off)
+      features: features |> Map.merge(@summaries) |> Map.merge(off)
     }
   end
 

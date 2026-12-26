@@ -1315,21 +1315,21 @@ Red"} <- StreamState.get(state, "message")[message],
   end
 
   step "Codex is started with its subagent features left on", context do
-    refute get_in(codex_thread_config(context), ["features"])
+    refute "multi_agent" in Map.keys(codex_thread_features(context))
+    refute "multi_agent_v2" in Map.keys(codex_thread_features(context))
     context
   end
 
   step "Codex is started with its subagent features turned off", context do
-    assert codex_thread_features(context) ==
-             %{"multi_agent" => false, "multi_agent_v2" => false}
+    assert %{"multi_agent" => false, "multi_agent_v2" => false} = codex_thread_features(context)
 
     context
   end
 
   step "Codex is started with {string} on and its subagent features turned off",
        %{args: [feature]} = context do
-    assert codex_thread_features(context) ==
-             %{feature => true, "multi_agent" => false, "multi_agent_v2" => false}
+    assert %{^feature => true, "multi_agent" => false, "multi_agent_v2" => false} =
+             codex_thread_features(context)
 
     context
   end
@@ -1376,15 +1376,12 @@ Red"} <- StreamState.get(state, "message")[message],
     end
   end
 
-  defp codex_thread_config(context),
-    do: get_in(codex_thread_start(context), ["in", "params", "config"]) || %{}
-
   # The features the thread ends up with, its launch arguments' included when it has any
   # (`fake_codex_launch.py`).
   defp codex_thread_features(context) do
     case codex_thread_start(context) do
       %{"opened" => %{"features" => features}} -> features
-      %{"in" => %{"params" => params}} -> params["config"]["features"]
+      %{"in" => %{"params" => params}} -> params["config"]["features"] || %{}
     end
   end
 

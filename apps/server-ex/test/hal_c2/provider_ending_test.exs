@@ -156,6 +156,15 @@ defmodule HalC2.ProviderEndingTest do
     end
   end
 
+  test "a message too large to read says so, and asks for no retry" do
+    error = %{"message" => "Peer sent a message too large", "tooLarge" => true, "ended" => true}
+
+    for reason <- [error, {:shutdown, {:ended, error}}] do
+      assert ProviderEnding.exited("Codex", reason) == "Codex sent a message too large to read."
+      assert ProviderEnding.summary(reason) == error["message"]
+    end
+  end
+
   test "an ending that is not the program's exit is left to its provider's words" do
     for reason <- [
           :normal,

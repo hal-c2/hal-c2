@@ -1,8 +1,8 @@
 defmodule HalC2.Codex.GeneratedImages do
   @moduledoc """
-  Images Codex generates with its image tool (`imageGeneration` items) join the
-  turn's final reply as markdown embeds of the files Codex saved, as upstream
-  T3 Code does (pingdotgg/t3code#19066).
+  Images Codex generates with its image tool (`imageGeneration` items) are tool calls
+  of the turn's (`call/2`) and join its final reply as markdown embeds of the files
+  Codex saved, as upstream T3 Code does (pingdotgg/t3code#19066).
 
   The runtime keeps, per native turn, the images still being generated, the
   paths saved so far and the reply they join (`state.images`). When the turn
@@ -24,6 +24,34 @@ defmodule HalC2.Codex.GeneratedImages do
   alias HalC2.Orchestration.{Entities, TurnWriter}
 
   # --- the turn's images ----------------------------------------------------------
+
+  @doc """
+  The status image `item` ended with, and its tool call's fields: the prompt, and once
+  it ended the file it was saved to or why it failed. Its image data stays out of the
+  thread, and so does a path in a review's sandbox.
+  """
+  def call(state, item) do
+    failed? = item["status"] == "failed" or item["failure"] not in [nil, ""]
+    path = if sandboxed?(state), do: nil, else: saved_path(item)
+
+    output =
+      cond do
+        path -> [%{"type" => "image", "path" => path}]
+        item["failure"] not in [nil, ""] -> %{"error" => item["failure"]}
+        true -> nil
+      end
+
+    fields =
+      for {key, value} <- [{"input", prompt(item["revisedPrompt"])}, {"output", output}],
+          value != nil,
+          into: %{"toolName" => "image_generation"},
+          do: {key, value}
+
+    {if(failed?, do: "failed", else: "completed"), fields}
+  end
+
+  defp prompt(prompt) when prompt in [nil, ""], do: nil
+  defp prompt(prompt), do: %{"prompt" => prompt}
 
   @doc "Codex started generating image `native` in native turn `turn_id`."
   def started(state, turn_id, native) do
@@ -89,6 +117,17 @@ defmodule HalC2.Codex.GeneratedImages do
   end
 
   def turn_ended(state, _status, _stream), do: state
+
+  @doc """
+  The ids of ended turn `turn_id` when image `native` was still generating as it ended
+  and may yet arrive, else nil.
+  """
+  def awaited(state, turn_id, native) do
+    case Map.get(images(state), turn_id) do
+      %{ended: true, ids: ids, running: running} -> if native in running, do: ids
+      _ -> nil
+    end
+  end
 
   @doc "The images the current turn is still generating, by Codex's ids."
   def generating(%{turn: %{native_turn_id: turn_id}} = state) when is_binary(turn_id) do

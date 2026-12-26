@@ -4,7 +4,9 @@ defmodule HalC2.Orchestration.IdleSessions do
   idle: after 30 minutes without a turn,
   or up to 4 hours while the provider still has background tasks running. The
   session is marked stopped and the next run starts it again, resuming the
-  provider's thread (`HalC2.Orchestration.release_session/1`).
+  provider's thread (`HalC2.Orchestration.release_session/1`). The Codex conversation of
+  a finished delegated task the user never took up is archived with it, so it does not
+  pile up among Codex's recent ones (`HalC2.Orchestration.Delegation.laid_aside?/1`).
 
   A check runs every few minutes over the threads that have a live process. The same
   check ends a started run that no process drives any more (its provider's session
@@ -248,9 +250,20 @@ defmodule HalC2.Orchestration.IdleSessions do
         Process.whereis(registry) != nil,
         thread_id <- Registry.select(registry, [{{:"$1", :_, :_}, [], [:"$1"]}]),
         idle?(HalC2.Shell.row(node(), thread_id), now, idle_ms, pinned_ms),
-        HalC2.Orchestration.release_session(thread_id) == :ok,
+        unload(registry, thread_id) == :ok,
         uniq: true,
         do: thread_id
+  end
+
+  defp unload(registry, thread_id) do
+    if registry == HalC2.Codex.Registry do
+      guarded(thread_id, fn ->
+        if HalC2.Orchestration.Delegation.laid_aside?(thread_id),
+          do: HalC2.Codex.ThreadRuntime.archive(thread_id)
+      end)
+    end
+
+    HalC2.Orchestration.release_session(thread_id)
   end
 
   # A mark whose runtimes are all gone has nothing left to stop.
