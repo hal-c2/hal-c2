@@ -526,7 +526,8 @@ defmodule HalC2.Orchestration.NativeSubagent do
   @doc """
   Settles the subagent as `status` with its `result` (the answer it streamed when the
   provider reports none). With `summary: true` the result only sums up its work (a
-  background task's end), so it is the answer only when the subagent said nothing.
+  background task's end), so it is the answer only when the subagent said nothing. With
+  `cut_off: true` it went with the process that ran it (`Recovery.cut_off/1`).
   """
   def finish(sub, status, result, opts \\ []) do
     status = if status in @terminal, do: status, else: "completed"
@@ -575,6 +576,8 @@ defmodule HalC2.Orchestration.NativeSubagent do
          end),
          Orchestration.upsert(state, "node", sub.id, done),
          Orchestration.upsert(state, "turn-item", sub.item, fn item ->
+           item = if opts[:cut_off], do: Orchestration.Recovery.cut_off(item), else: item
+
            Map.merge(item, %{
              "status" => status,
              "result" => result,

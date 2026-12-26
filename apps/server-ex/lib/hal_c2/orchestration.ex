@@ -2076,7 +2076,8 @@ defmodule HalC2.Orchestration do
   Stops an idle thread's provider processes and marks its sessions stopped; the
   next run starts them again and resumes the provider's thread. Refused while a
   run is active, and by a runtime that took a turn since. The background work the
-  stopped sessions left running ends with them (`end_left_work/1`).
+  stopped sessions left running ends with them (`end_left_work/1`), and what waited on
+  it is told (`Delegation.work_ended/1`).
   """
   def release_session(thread_id, reason \\ nil) do
     released =
@@ -2101,11 +2102,21 @@ defmodule HalC2.Orchestration do
                     })
                   )
 
-          {changes, :ok}
+          worked? =
+            Enum.any?(
+              StreamState.list(state, "turn-item"),
+              &(&1["status"] in ~w(pending running waiting))
+            )
+
+          {changes, {:ok, worked?}}
         end
       end)
 
-    with :ok <- released, :ok <- stop_session(thread_id), do: end_left_work(thread_id)
+    with {:ok, worked?} <- released, :ok <- stop_session(thread_id) do
+      end_left_work(thread_id)
+      if worked?, do: HalC2.Orchestration.Delegation.work_ended(thread_id)
+      :ok
+    end
   end
 
   # Settled means done with the thread: its live session stops, ending the background
@@ -2116,7 +2127,10 @@ defmodule HalC2.Orchestration do
 
     if runtime_pids(thread_id) != [],
       do: release_session(thread_id, "Thread settled."),
-      else: end_left_work(thread_id)
+      else:
+        if(end_left_work(thread_id),
+          do: HalC2.Orchestration.Delegation.work_ended(thread_id)
+        )
   end
 
   # A runtime ends its session's background work as it stops, but one that died
@@ -2132,7 +2146,7 @@ defmodule HalC2.Orchestration do
   # written to the thread, so its stream is up, and its provider threads are few and
   # in memory. Only the session's own work ending sweeps its native subagents' child
   # threads: a roster is no run's, and the sweep would end work a replacement
-  # session started there since.
+  # session started there since. Returns whether it ended any of the session's work.
   defp end_left_work(thread_id) do
     with false <- HalC2.Orchestration.Recovery.stopping?(),
          false <- session_running?(thread_id),
@@ -2144,12 +2158,11 @@ defmodule HalC2.Orchestration do
              {session ++ rosters, {session, rosters}}
            end) do
       HalC2.Orchestration.NativeSubagent.settle_children(thread_id, "interrupted")
+      true
+    else
+      _ -> false
     end
-
-    :ok
   end
-
-  @left "Cancelled because the provider's process stopped before the work completed."
 
   # The background items and provider subagents a stopped session left running, ended
   # as interrupted, when the row lists any (`listed?`), and apart from them every
@@ -2210,7 +2223,9 @@ defmodule HalC2.Orchestration do
               state,
               "turn-item",
               item["id"],
-              &Map.merge(&1, Map.merge(ended, %{"streaming" => false, "statusDetail" => @left}))
+              &(&1
+                |> Map.merge(Map.put(ended, "streaming", false))
+                |> HalC2.Orchestration.Recovery.cut_off())
             )
 
     subagents ++ items

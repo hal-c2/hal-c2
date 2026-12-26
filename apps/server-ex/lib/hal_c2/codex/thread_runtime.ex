@@ -650,9 +650,12 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # Between turns, stopping the thread stops the commands it left running.
   def handle_call(:interrupt, _from, %{turn: nil} = state) when state.background != %{} do
-    case end_background(state, "interrupted", :errors) do
-      {state, []} -> {:reply, :ok, state}
-      {state, [reason | _]} -> {:reply, {:error, reason}, state}
+    {state, errors} = end_background(state, "interrupted", :errors)
+    Orchestration.Delegation.work_ended(state.thread_id)
+
+    case errors do
+      [] -> {:reply, :ok, state}
+      [reason | _] -> {:reply, {:error, reason}, state}
     end
   end
 
@@ -1051,26 +1054,14 @@ defmodule HalC2.Codex.ThreadRuntime do
     ProviderEnding.log("codex", state.thread_id, state.turn != nil, reason)
 
     # A stream the MC itself ends while shutting down is not the provider failing the
-    # turn: the run stays as it is for the next boot's recovery to settle. With no
-    # turn active, subagents an earlier turn left running still end with the stream:
-    # the app-server that held their threads is gone, so nothing will report them.
+    # turn: the run and the work left running stay as they are for the next boot's
+    # recovery to settle.
     state =
       cond do
-        HalC2.Orchestration.Recovery.stopping?() ->
-          state
-
-        state.turn ->
-          end_turn(state, "failed", message, :ended)
-
-        true ->
-          finish_subagents(state, "failed")
+        HalC2.Orchestration.Recovery.stopping?() -> state
+        state.turn -> state |> end_turn("failed", message, :ended) |> work_gone()
+        true -> work_gone(state)
       end
-
-    # Its terminals went with it (and, when stopping, are left marked for the next boot).
-    state =
-      if HalC2.Orchestration.Recovery.stopping?(),
-        do: state,
-        else: end_background(state, "failed")
 
     # The native thread was loaded in that app-server, and the turn a compaction waited
     # on went with it: the next one resumes it.
@@ -1176,14 +1167,12 @@ defmodule HalC2.Codex.ThreadRuntime do
     stop_conn(conn)
     state = %{state | conn: nil, native_thread_id: nil, compacted: false}
 
-    # As when the app-server exits, subagents an earlier turn left running end
-    # with the stream even when no turn is active.
     state =
       if state.turn,
         do: end_turn(state, "failed", "Codex sent output that is not a protocol message", :ended),
-        else: finish_subagents(state, "failed")
+        else: state
 
-    {:noreply, state |> end_background("failed") |> GeneratedImages.forget()}
+    {:noreply, state |> work_gone() |> GeneratedImages.forget()}
   end
 
   # Codex ended the turn already.
@@ -3054,8 +3043,9 @@ defmodule HalC2.Codex.ThreadRuntime do
   # turn resumes the thread Codex no longer has loaded.
   defp notification("thread/closed", %{"threadId" => thread}, %{native_thread_id: thread} = state)
        when is_binary(thread) do
-    state = state |> end_background("interrupted") |> GeneratedImages.forget()
-    %{state | native_thread_id: nil}
+    ended = state |> end_background("interrupted") |> GeneratedImages.forget()
+    if state.background != %{}, do: Orchestration.Delegation.work_ended(state.thread_id)
+    %{ended | native_thread_id: nil}
   end
 
   # Codex settling a request itself (its own timeout, say) frees the MC's wait
@@ -5033,15 +5023,31 @@ defmodule HalC2.Codex.ThreadRuntime do
     :exit, reason -> {:error, reason}
   end
 
-  # Ends every subagent still running, each in its own thread; ones that had
-  # already ended keep how they ended.
+  # The app-server went, and what earlier turns left running in it: its terminals, and
+  # subagents whose threads it held, which nothing else will report ended.
+  defp work_gone(state) do
+    left? =
+      state.background != %{} or
+        Enum.any?(Map.get(state, :subagents, %{}), fn {_, entry} -> not entry.done end)
+
+    state = state |> finish_subagents("failed") |> end_background("failed")
+    if left?, do: Orchestration.Delegation.work_ended(state.thread_id)
+    state
+  end
+
+  # Ends every subagent still running, each in its own thread, cut off with its turn or
+  # its app-server; ones that had already ended keep how they ended.
   defp finish_subagents(state, status) do
     subagents =
       for {thread, entry} <- Map.get(state, :subagents, %{}), into: %{} do
         if entry.done do
           {thread, entry}
         else
-          sub = HalC2.Orchestration.NativeSubagent.finish(entry.sub, status, entry[:final])
+          sub =
+            HalC2.Orchestration.NativeSubagent.finish(entry.sub, status, entry[:final],
+              cut_off: true
+            )
+
           {thread, Map.merge(entry, %{sub: sub, done: true, mcp_calls: %{}})}
         end
       end
@@ -5344,8 +5350,8 @@ defmodule HalC2.Codex.ThreadRuntime do
     if tail == "", do: header, else: "#{header}\n\nOutput tail:\n#{tail}"
   end
 
-  # Stops every background command, and ends its item as `status`. One whose terminal
-  # Codex keeps running stays, and `end_background/3` returns why.
+  # Stops every background command, and ends its item as `status`, cut off. One whose
+  # terminal Codex keeps running stays, and `end_background/3` returns why.
   defp end_background(state, status), do: elem(end_background(state, status, :errors), 0)
 
   defp end_background(state, status, :errors) do
@@ -5358,7 +5364,7 @@ defmodule HalC2.Codex.ThreadRuntime do
             {Map.put(left, native, entry), [reason | errors]}
 
           :ok ->
-            end_item(state, item.id, item.node, status)
+            end_item(state, item.id, item.node, status, &Orchestration.Recovery.cut_off/1)
             {left, errors}
         end
       end)
@@ -5761,9 +5767,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     if finished != [] and wakes?(state) do
       wake_finished_subagents(state, finished)
     else
-      thread_id = state.thread_id
-      HalC2.Streams.Tasks.start(fn -> Orchestration.Delegation.report(thread_id, nil, nil) end)
-      HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
+      Orchestration.Delegation.work_ended(state.thread_id)
       state
     end
   end
