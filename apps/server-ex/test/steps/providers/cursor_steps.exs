@@ -2371,9 +2371,35 @@ defmodule HalC2.Steps.Providers.Cursor do
     context
   end
 
+  # `@cursor/sdk`'s own words when it has no sandbox to run in (`packages/cursor-acp`).
   step "generating a title fails only because Cursor's sandbox blocks it", context do
-    Acp.control(context, "cursor-cursor", %{"sandboxBlocksTextGen" => true})
+    title_fails_sandboxed(
+      context,
+      "Local SDK sandboxing was requested, but sandboxing is not supported in this environment. " <>
+        "Disable local.sandboxOptions.enabled or remove ~/.cursor/sandbox.json to run without sandboxing."
+    )
+  end
+
+  step "generating a title fails because the host {string} cannot be reached",
+       %{args: [host]} = context do
+    title_fails_sandboxed(context, "getaddrinfo ENOTFOUND #{host}")
+  end
+
+  defp title_fails_sandboxed(context, message) do
+    Acp.control(context, "cursor-cursor", %{"textGenFailsSandboxed" => message})
     Map.put(context, :cursor_world, true)
+  end
+
+  step "the MC generates the title", context do
+    result = HalC2.TextGeneration.thread_title(World.project(context).root, "Fix the parser")
+    Map.put(context, :title_result, result)
+  end
+
+  step "Cursor ran once, in its sandbox, and the title fails", context do
+    text_runs = Enum.filter(agents(context), &(&1["settingSources"] == []))
+    assert Enum.map(text_runs, & &1["sandbox"]) == [true]
+    assert {:error, "Cursor SDK request finished with an error."} = context.title_result
+    context
   end
 
   step "the MC retries the request", context do
