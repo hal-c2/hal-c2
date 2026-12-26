@@ -84,7 +84,9 @@ defmodule HalC2.ComposerContextPropTest do
             do: excerpt(text(div(left, 4) + if(n < rem(left, 4), do: 1, else: 0), letters))
 
       records = List.duplicate(full, count) ++ tail
-      size = json_units(records)
+      # Added up, with the full record measured once: to write all sixteen million characters
+      # out for every case took the property past its minute.
+      size = 1 + count * each + Enum.sum_by(tail, &(json_units(&1) + 1))
       checked = check(records)
 
       expected =
