@@ -80,7 +80,7 @@ Item {
             objectName: "composerOptions"
             visible: footer.compact && footer.composer.footer.showOptions
             flexShrink: 0
-            text: "^K options"
+            text: Shell.state.keyHints.options
             color: Theme.colors.dim
             onMouseDown: Shell.dispatch("composer.optionsPicker.toggle")
         }

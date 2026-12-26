@@ -68,6 +68,13 @@ Feature: Source control from the terminal
     And the panel's second row reads "↑/↓ select · Enter activate · Esc back" in the dim colour
 
   @tui
+  Scenario: A disabled action's reason is shown whole in the narrow panel
+    Given the checkout has diverged from its upstream
+    And the terminal is 200 columns wide
+    When the user opens the source-control panel
+    Then the client shows all of "Branch has diverged from upstream. Rebase/merge first."
+
+  @tui
   Scenario: Without git status the panel in the conversation's place says so, indented
     Given git status could not be read
     And the terminal is 100 columns wide

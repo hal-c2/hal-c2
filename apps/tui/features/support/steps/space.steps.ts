@@ -315,6 +315,29 @@ step("a connected environment", (ctx: SpaceWorld) => {
   env(ctx);
 });
 
+step("the environment has no projects or threads", (ctx: SpaceWorld) => {
+  env(ctx).projects.length = 0;
+  env(ctx).threads.length = 0;
+});
+
+step(
+  "the client shows the list of Spaces where the invitation to add a project was",
+  async (ctx: World) => {
+    const screen = await settle(ctx);
+    expect(screen).toContain("Personal");
+    expect(screen).not.toContain("What should we work on?");
+  },
+);
+
+step("the user leaves Spaces", async (ctx: World) => {
+  for (let presses = 0; presses < 5 && pane(ctx).open; presses += 1) await pressKey(ctx, "Esc");
+  expect(pane(ctx).open).toBe(false);
+});
+
+step("the client shows the invitation to add a project", async (ctx: World) => {
+  expect(await settle(ctx)).toContain("What should we work on?");
+});
+
 step("the user lists their Spaces", openSpaces);
 
 step("the user has listed their Spaces", (ctx: SpaceWorld) => {

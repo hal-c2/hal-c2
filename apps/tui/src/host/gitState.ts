@@ -42,7 +42,7 @@ export interface TuiGitState extends Omit<ShellGitState, "progress"> {
   readonly branchText: string;
   readonly actions: ReadonlyArray<TuiGitAction>;
   readonly selectedIndex: number;
-  /** The highlighted action's hint (why it is disabled, or how it opens), indented and clipped. */
+  /** The highlighted action's hint (why it is disabled, or how it opens), whole: the panel wraps it. */
   readonly selectedHint: string | null;
   /**
    * "↑2 ↓1 origin/main" or "up to date with main", the upstream's name losing its middle to
@@ -143,9 +143,7 @@ export function buildTuiGitState(input: {
     pendingDefaultBranch: null,
     actions,
     selectedIndex,
-    selectedHint: actions[selectedIndex]?.hint
-      ? clip(`  ${actions[selectedIndex]!.hint}`, room)
-      : null,
+    selectedHint: actions[selectedIndex]?.hint ?? null,
     syncLine: status ? syncLine(status, room) : "",
     prLabel: pr ? `◰ PR ${sigil(pr.url)}${pr.number} ` : "",
     prStateLabel: pr ? `${pr.state} ↗` : "",
