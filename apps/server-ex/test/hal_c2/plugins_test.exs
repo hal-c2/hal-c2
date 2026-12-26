@@ -1575,7 +1575,32 @@ defmodule HalC2.PluginsTest do
     :sys.get_state(Plugins)
     await_down(runner)
     refute_received {:heard, "slacker", _, _}
-    refute_received {:heard, "runner", _, _}
+    refute_received {:heard, "runner", %{"type" => "provider.account"}, _}
+  end
+
+  # So a plugin whose work waits for a provider's key hears that it may have come.
+  test "a change of the settings or the providers reaches the plugins that run agents" do
+    listener("slacker")
+    listener("runner", "threads:create")
+
+    # Enabling them changed the settings too: a new host has told of none.
+    :ok = stop_supervised(Plugins)
+    start_supervised!(Plugins)
+    assert is_pid(plugin("runner").sup)
+    flush_heard()
+
+    for change <- [
+          fn -> HalC2.Settings.update(&Map.put(&1, "textGenerationModel", "other")) end,
+          fn -> HalC2.Settings.notify_providers() end
+        ] do
+      change.()
+      assert_receive {:heard, "runner", %{"type" => "providers.changed"} = event, runner}
+      assert event == %{"type" => "providers.changed"}
+      await_down(runner)
+    end
+
+    :sys.get_state(Plugins)
+    refute_received {:heard, "slacker", _, _}
   end
 
   # A plugin that adds provider instances hears that the user refreshed their models, and
@@ -2020,6 +2045,14 @@ defmodule HalC2.PluginsTest do
   defp await_down(pid) do
     ref = Process.monitor(pid)
     assert_receive {:DOWN, ^ref, :process, ^pid, _}
+  end
+
+  defp flush_heard do
+    receive do
+      {:heard, _, _, _} -> flush_heard()
+    after
+      0 -> :ok
+    end
   end
 
   defp enable_listener,

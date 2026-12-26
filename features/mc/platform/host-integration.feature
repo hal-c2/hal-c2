@@ -973,7 +973,7 @@ Feature: The MC working with its host machine
 
   # Upstream #35617: login-shell environment probing failed when the user's shell profile replaced
   # PATH without standard system directories such as /usr/bin.
-  @backlog @mc
+  @mc
   Scenario: Login-shell environment probing captures values even when the profile replaces PATH
     Given the user's login shell profile replaces PATH with a custom path that omits "/usr/bin"
     When the MC probes the login shell for environment variables

@@ -22,6 +22,7 @@ defmodule HalC2.Steps.Settings.BackgroundService do
   alias HalC2.Test.{FakeKeepAwake, Launch}
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.{Host, World}
+  alias HalC2.Test.ServiceWrapper
   alias HalC2.Test.SingleFile
   alias HalC2.Test.Storage
   alias HalC2.Test.SystemdUnit
@@ -1270,9 +1271,254 @@ defmodule HalC2.Steps.Settings.BackgroundService do
     context
   end
 
+  # --- waiting for space (upstream #25924) ---------------------------------------------------
+
+  step "the MC home or database filesystem has less than 64 MiB free", context do
+    # The database on another disk than the home, as a link to it.
+    runs =
+      for short <- [:home, :database], ends <- [:service_starts, :mc_exits] do
+        wrapper = ServiceWrapper.new(Mc.tmp_dir(context.mc, "#{short}-#{ends}"))
+        home = Path.join(wrapper.dir, "home")
+        database = Path.join(home, "data/hal-c2.sqlite")
+        File.mkdir_p!(Path.dirname(database))
+        File.write!(Path.join(wrapper.dir, "other-disk.sqlite"), "")
+        File.ln_s!(Path.join(wrapper.dir, "other-disk.sqlite"), database)
+        places = %{home: home, database: database}
+
+        for place <- [home, Path.dirname(database), database],
+            do: ServiceWrapper.free(wrapper, place, 65_536)
+
+        %{wrapper: wrapper, home: home, place: places[short], ends: ends}
+      end
+
+    Map.put(context, :spaces, runs)
+  end
+
+  step "the service starts or its MC exits", context do
+    runs =
+      for %{wrapper: wrapper, place: place} = run <- context.spaces do
+        if run.ends == :service_starts do
+          ServiceWrapper.free(wrapper, place, 65_535)
+        else
+          # The space ran out while the MC ran, and it asks to be started again (75).
+          full = ServiceWrapper.free_script(wrapper, place, 65_535)
+          ServiceWrapper.ends(wrapper, "[ $count -eq 1 ] || exit 0; #{full}; exit 75")
+        end
+
+        room = ServiceWrapper.free_script(wrapper, place, 65_536)
+        ServiceWrapper.on_sleep(wrapper, "[ $count -lt 4 ] || #{room}")
+        Map.put(run, :result, ServiceWrapper.run(wrapper, ["--home-dir", run.home]))
+      end
+
+    Map.put(context, :spaces, runs)
+  end
+
+  step "the service checks space every 30 seconds without repeatedly launching the MC", context do
+    for %{wrapper: wrapper, result: {said, _}, place: place} = run <- context.spaces do
+      before = if run.ends == :mc_exits, do: ["start"], else: []
+      waits = List.duplicate("sleep 30", 4)
+
+      assert {run.ends, before ++ waits} ==
+               {run.ends, wrapper |> ServiceWrapper.events() |> Enum.drop(-1)}
+
+      assert said =~ "less than 64 MiB is free at #{place}, so the MC waits."
+    end
+
+    context
+  end
+
+  step "it starts the MC once both locations have enough space", context do
+    for %{wrapper: wrapper, result: {_, status}} <- context.spaces do
+      assert wrapper |> ServiceWrapper.events() |> List.last() == "start"
+      assert status == 0
+    end
+
+    context
+  end
+
+  # --- the service's search path --------------------------------------------------------------
+
+  step "a provider tool that is on the user's PATH at install time", context do
+    context = Storage.user(context)
+    tools = Mc.tmp_dir(context.mc, "my tools")
+    tool = provider_tool(tools, "an-agent")
+    World.put_os_env("PATH", System.get_env("PATH") <> ":" <> tools)
+    Map.put(context, :provider_tool, tool)
+  end
+
+  step "the service can start that provider tool", context do
+    assert run_by_service(context, context.provider_tool) == {"an-agent ran\n", 0}
+    context
+  end
+
+  step "the folders where providers are usually installed are searched as well", context do
+    # Installed after the service was, where the providers' own installers put them.
+    for {folder, name} <- [{".local/bin", "late-agent"}, {".opencode/bin", "other-agent"}] do
+      tool = provider_tool(Host.path(context, "~/" <> folder), name)
+      assert run_by_service(context, tool) == {"#{name} ran\n", 0}
+    end
+
+    context
+  end
+
+  # --- a repair that fails -------------------------------------------------------------------
+
+  step "the background service is running", context do
+    # The service managers are made once, so both platforms' keep their state.
+    context = context |> Storage.user() |> Storage.service("status")
+
+    # On each of the platforms whose service manager can say so.
+    services =
+      for {platform, manager} <- [{:linux, :systemd}, {:darwin, :launchd}] do
+        World.put_app_env(:service_platform, {:unix, platform})
+        context = Storage.service(context, "install")
+        assert context.service_output =~ ~r/^Background service (installed|updated)\. Logs: /
+        name = if manager == :systemd, do: "hal-c2.service", else: "io.github.halc2.service"
+        path = Storage.unit_path(context, manager, name)
+        # An older definition than the one a repair writes.
+        File.write!(path, File.read!(path) <> "\n<!-- before the repair -->\n")
+        running = if manager == :systemd, do: "active", else: "loaded"
+        assert service_state?(context, running)
+        %{platform: platform, path: path, text: File.read!(path), running: running}
+      end
+
+    Map.put(context, :services, services)
+  end
+
+  step "the user repairs it and the repair fails", context do
+    outputs =
+      for service <- context.services do
+        World.put_app_env(:service_platform, {:unix, service.platform})
+        Storage.service_state(context.service_tools, "start-fails-once", true)
+        Storage.service(context, "install").service_output
+      end
+
+    Map.put(context, :repairs, outputs)
+  end
+
+  step "the service that was running before is started again", context do
+    for {service, output} <- Enum.zip(context.services, context.repairs) do
+      # The repair failed, and says so, with the service back as it was.
+      refute output =~ "Background service updated"
+      assert output =~ "failed: "
+      assert output =~ "The service that was running before was started again."
+      assert File.read!(service.path) == service.text
+
+      assert {service.platform, true} ==
+               {service.platform, service_state?(context, service.running)}
+    end
+
+    context
+  end
+
+  # --- a restart from inside (upstream #14361) ------------------------------------------------
+
+  # The command under test is this VM. What runs it stands for the service's MC, whose
+  # terminal the command would run in.
+  step "the user restarts the service from a terminal in one of its threads", context do
+    context = Storage.service(context, "install")
+    {parent, 0} = System.cmd("ps", ["-o", "ppid=", "-p", System.pid()])
+    state = Path.dirname(context.service_tools)
+    File.write!(Path.join(state, "main-pid"), String.trim(parent))
+
+    restarts =
+      for {platform, running} <- [linux: "active", darwin: "loaded"] do
+        World.put_app_env(:service_platform, {:unix, platform})
+
+        # On a Mac the service is one the login started, and stopping it takes the
+        # terminal along.
+        if platform == :darwin do
+          Storage.service(context, ["install", "--no-start"])
+          Storage.service_state(context.service_tools, "loaded", true)
+          Storage.service_state(context.service_tools, "ends-caller", true)
+        end
+
+        File.rm(context.service_tools)
+        output = Storage.service(context, "restart").service_output
+
+        %{
+          platform: platform,
+          output: output,
+          calls: calls(context),
+          running: service_state?(context, running)
+        }
+      end
+
+    Map.put(context, :restarts, restarts)
+  end
+
+  step "the user is told the restart is under way", context do
+    for restart <- context.restarts,
+        do: assert(restart.output =~ ~r/\AThe restart is under way\. This terminal /)
+
+    context
+  end
+
+  step "the MC comes back running under the service", context do
+    [linux, mac] = context.restarts
+    # systemd does the whole restart without the caller, which it ends.
+    assert "systemctl --user restart --no-block hal-c2.service" in linux.calls
+    assert ["launchctl submit " <> _ | _] = mac.calls
+
+    for restart <- context.restarts,
+        do: assert({restart.platform, true} == {restart.platform, restart.running})
+
+    context
+  end
+
+  # --- no login session (upstream #29923) -----------------------------------------------------
+
+  step "a Linux host whose user has no login session but a running user service manager",
+       context do
+    context = Storage.user(context)
+    log = Storage.service_manager(context)
+    {uid, 0} = System.cmd("id", ["-u"])
+    root = Mc.tmp_dir(context.mc, "run-user")
+    runtime = Path.join(root, String.trim(uid))
+    File.mkdir_p!(runtime)
+    World.put_app_env(:runtime_dir_root, root)
+    # What only a login session sets, and what logind knows only of a user with one.
+    World.put_os_env("XDG_RUNTIME_DIR", nil)
+    World.put_os_env("SUDO_USER", nil)
+    Storage.service_state(log, "no-session", true)
+    File.write!(Path.join(Path.dirname(log), "runtime-dir"), runtime)
+    Map.put(context, :service_tools, log)
+  end
+
+  step "the service is installed and starts the MC", context do
+    for state <- ~w(enabled active linger), do: assert(service_state?(context, state))
+    assert %{"installed" => true, "current" => true, "problems" => []} = status()
+    assert [_] = SystemdUnit.values(File.read!(unit_path(context)), "ExecStart")
+    context
+  end
+
   # --- helpers -------------------------------------------------------------------------------
 
   defp status, do: Storage.as_release(&HalC2.Service.status/0)
+
+  defp provider_tool(folder, name) do
+    File.mkdir_p!(folder)
+    tool = Path.join(folder, name)
+    File.write!(tool, "#!/bin/sh\necho #{sh(name <> " ran")}\n")
+    File.chmod!(tool, 0o755)
+    tool
+  end
+
+  # Runs `tool` by its name as the MC the installed unit starts would, with a login shell
+  # whose profile knows none of the folders.
+  defp run_by_service(context, tool) do
+    path =
+      for raw <- SystemdUnit.values(File.read!(unit_path(context)), "Environment"),
+          {"PATH", path} <- [SystemdUnit.env(raw)],
+          do: path
+
+    shell = Path.join(Mc.tmp_dir(context.mc, "plain-shell"), "login-shell")
+    File.write!(shell, "#!/bin/sh\nexport PATH=/usr/bin:/bin\nexec /bin/sh -c \"$2\"\n")
+    File.chmod!(shell, 0o755)
+    home = Host.path(context, "~")
+    env = %{"PATH" => hd(path), "HOME" => home, "SHELL" => shell}
+    Launch.run(Launch.boot(%{env: env, opts: []}), sh(Path.basename(tool)))
+  end
 
   # T3 Code's unit, which keeps no log in a HAL-C2 home and does not say who can reach it.
   defp t3_code_service(context) do

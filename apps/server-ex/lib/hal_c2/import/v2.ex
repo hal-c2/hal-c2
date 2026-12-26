@@ -30,9 +30,11 @@ defmodule HalC2.Import.V2 do
   only says when the thread last changed, while leaving it out could lose a message, or
   a whole version 1 thread with its `thread.created`. It takes the time of the event
   imported before it in its stream, or with none before it the one its payload gives.
+  A time of the thread itself that cannot be read (`@thread_times`) is kept as its
+  event's.
 
   The source is never written, so it stays as it was; the report names each event left
-  out (`unreadable`) and each kept so (`retimed`), once (`describe/1`). A resumed import
+  out (`unreadable`) and each kept with another time (`retimed`), once (`describe/1`). A resumed import
   reads its streams from the start, so its report has what the stopped one had come to.
   Anything else an event's import trips on fails the import, naming the stream and the
   event. Neither the report nor such an error quotes a payload, which can hold what the
@@ -91,12 +93,16 @@ defmodule HalC2.Import.V2 do
           retimed: [unreadable]
         }
 
-  @typedoc "An event not imported as it was: its stream, its `sequence` in the source, its type and why."
+  @typedoc """
+  An event not imported as it was: its stream, its `sequence` in the source, its type and
+  why. `own_time` marks one whose thread's own times could not be read, not its event's.
+  """
   @type unreadable :: %{
-          stream: String.t(),
-          sequence: integer,
-          type: String.t(),
-          reason: String.t()
+          required(:stream) => String.t(),
+          required(:sequence) => integer,
+          required(:type) => String.t(),
+          required(:reason) => String.t(),
+          optional(:own_time) => true
         }
 
   @spec run(String.t(), GenServer.server(), keyword) :: {:ok, report}
@@ -242,10 +248,10 @@ defmodule HalC2.Import.V2 do
     :ok = Sqlite3.bind(stmt, [aggregate, stream_id, if(legacy?, do: 1, else: 0)])
     stream_kind = if aggregate == "project", do: :project, else: :thread
 
-    {v1_details, unreadable} =
+    {v1_details, unreadable, retimed} =
       if aggregate == "thread" and not legacy?,
         do: v1_details(db, stream_id, rewrite),
-        else: {nil, []}
+        else: {nil, [], []}
 
     acc = %{
       stream_id: stream_id,
@@ -270,7 +276,7 @@ defmodule HalC2.Import.V2 do
       source_bytes: 0,
       bytes: 0,
       unreadable: unreadable,
-      retimed: []
+      retimed: retimed
     }
 
     acc = step(db, stmt, acc, store, stream_kind, stream_id)
@@ -306,27 +312,30 @@ defmodule HalC2.Import.V2 do
     {:ok, rows} = Sqlite3.fetch_all(db, stmt)
     :ok = Sqlite3.release(db, stmt)
 
-    {v1, unreadable} =
-      Enum.reduce(rows, {HalC2.Import.V1Thread.new(stream_id), []}, fn
-        [sequence, type, json, at], {v1, unreadable} ->
+    {v1, unreadable, retimed} =
+      Enum.reduce(rows, {HalC2.Import.V1Thread.new(stream_id), [], []}, fn
+        [sequence, type, json, at], {v1, unreadable, retimed} ->
           case payload(json) do
             {:ok, payload} ->
+              {payload, reason} = thread_times(type, payload, iso(event_ms(at, payload)))
+
               {v1, _changes} =
                 applying(stream_id, sequence, type, fn ->
                   HalC2.Import.V1Thread.apply(v1, type, rewrite.(payload), at)
                 end)
 
-              {v1, unreadable}
+              named = if reason, do: [own_time(stream_id, sequence, type, reason)], else: []
+              {v1, unreadable, named ++ retimed}
 
             {:error, reason} ->
-              {v1, [named(stream_id, sequence, type, reason) | unreadable]}
+              {v1, [named(stream_id, sequence, type, reason) | unreadable], retimed}
           end
       end)
 
     details =
       for {k, v} <- Map.take(v1.thread || %{}, @v1_details), v != nil, into: %{}, do: {k, v}
 
-    {if(details != %{}, do: details), unreadable}
+    {if(details != %{}, do: details), unreadable, retimed}
   end
 
   defp named(stream_id, sequence, type, reason),
@@ -354,6 +363,8 @@ defmodule HalC2.Import.V2 do
             {:ok, payload} ->
               applying(stream_id, sequence, type, fn ->
                 {acc, occurred_at} = timed(acc, sequence, type, payload, occurred_at)
+                {payload, reason} = thread_times(type, payload, occurred_at)
+                acc = if reason, do: own_retimed(acc, sequence, type, reason), else: acc
                 diff_event(acc, type, acc.rewrite.(payload), occurred_at)
               end)
 
@@ -414,7 +425,7 @@ defmodule HalC2.Import.V2 do
   defp timed(acc, sequence, type, payload, occurred_at) do
     case unix_ms(occurred_at) do
       nil ->
-        at = acc.at || unix_ms(payload["updatedAt"]) || unix_ms(payload["createdAt"]) || 0
+        at = acc.at || event_ms(nil, payload)
         named = named(acc.stream_id, sequence, type, "its time cannot be read")
         {%{acc | at: at, retimed: [named | acc.retimed]}, iso(at)}
 
@@ -422,6 +433,38 @@ defmodule HalC2.Import.V2 do
         {%{acc | at: at}, occurred_at}
     end
   end
+
+  defp event_ms(at, payload),
+    do: unix_ms(at) || unix_ms(payload["updatedAt"]) || unix_ms(payload["createdAt"]) || 0
+
+  # An event named for its own time is not named again.
+  defp own_retimed(%{retimed: [%{sequence: sequence} | _]} = acc, sequence, _type, _reason),
+    do: acc
+
+  defp own_retimed(acc, sequence, type, reason),
+    do: %{acc | retimed: [own_time(acc.stream_id, sequence, type, reason) | acc.retimed]}
+
+  defp own_time(stream_id, sequence, type, reason),
+    do: stream_id |> named(sequence, type, reason) |> Map.put(:own_time, true)
+
+  # A thread's own times are read all over the MC and its clients, so one in its event's
+  # `payload` that is no time (upstream #30823) becomes `at`: the payload, and which could
+  # not be read or nil.
+  @thread_times ~w(createdAt updatedAt archivedAt settledAt unsettledAt snoozedUntil snoozedAt
+                   pinnedAt autoSettleDisabledAt deletedAt)
+
+  defp thread_times("thread." <> _, payload, at) do
+    case for key <- @thread_times, time = payload[key], unix_ms(time) == nil, do: key do
+      [] ->
+        {payload, nil}
+
+      keys ->
+        {Map.merge(payload, Map.from_keys(keys, at)),
+         "its #{Enum.join(keys, " and ")} cannot be read"}
+    end
+  end
+
+  defp thread_times(_type, payload, _at), do: {payload, nil}
 
   defp unix_ms(iso) when is_binary(iso) do
     case DateTime.from_iso8601(iso) do

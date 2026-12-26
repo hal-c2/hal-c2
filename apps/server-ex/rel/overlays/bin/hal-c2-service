@@ -75,6 +75,7 @@ export HAL_C2_SERVICE=1
 child=
 stopping=
 repeater=
+pause=
 # The BEAM drops a TERM that comes before it can handle one, early in its boot, so a stop
 # tells the MC again each second until it has exited, from beside this script, whatever
 # this script is doing meanwhile. It ignores the stop itself, which may reach it too.
@@ -86,6 +87,7 @@ repeater=
 deadline="${HAL_C2_STOP_DEADLINE:-135}"
 stop() {
   stopping=1
+  [ -n "$pause" ] && kill "$pause" 2>/dev/null
   [ -n "$child" ] && [ -z "$repeater" ] || return 0
   (
     trap '' TERM INT
@@ -100,7 +102,48 @@ stop() {
 }
 trap stop TERM INT
 
+# An MC on a full disk cannot open its store, and starting it over and over fills the log
+# too (upstream #25924). So each start needs 64 MiB free where the home is and where its
+# database is, which may be a link to another disk; until then this looks again every 30
+# seconds. What bin/hal-c2-data-dir or df cannot tell does not hold a start up.
+places="$(
+  [ -f "$here/hal-c2-data-dir" ] || exit 0
+  . "$here/hal-c2-data-dir" 2>/dev/null
+  printf '%s\n' "${hal_c2_mc_root:-$hal_c2_root}" "$hal_c2_data" "$hal_c2_data/hal-c2.sqlite"
+)"
+
+# Says which of $places is short of space, by the nearest folder that exists; fails when none is.
+short_of_space() {
+  printf '%s\n' "$places" | while IFS= read -r place; do
+    [ -n "$place" ] || continue
+    while [ ! -e "$place" ]; do place="$(dirname "$place")"; done
+    # The free kilobytes are the column before the percentage; a name may hold spaces.
+    free="$(LC_ALL=C df -Pk "$place" 2>/dev/null | awk 'NR == 2 {
+      for (i = 2; i <= NF; i++) if ($i ~ /^[0-9]+%$/) { print $(i - 1); exit }
+    }')"
+    case "$free" in '' | - | *[!0-9-]*) continue ;; esac
+    [ "$free" -lt 65536 ] && printf '%s\n' "$place" && break
+  done | grep .
+}
+
+wait_for_space() {
+  waiting=
+  while [ -z "$stopping" ] && short="$(short_of_space)"; do
+    [ -n "$waiting" ] ||
+      echo "hal-c2-service: less than 64 MiB is free at $short, so the MC waits. Looking again every 30 seconds."
+    waiting=1
+    sleep 30 &
+    pause=$!
+    # A stop that came before there was a pause to end.
+    [ -n "$stopping" ] && stop
+    wait "$pause"
+    pause=
+  done
+  [ -z "$stopping" ] || exit 0
+}
+
 while :; do
+  wait_for_space
   "$here/hal_c2" start "$@" &
   child=$!
   # A signal that arrived before this MC had a pid to send it to.

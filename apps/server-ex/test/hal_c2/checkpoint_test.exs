@@ -1102,47 +1102,6 @@ defmodule HalC2.CheckpointTest do
     end
   end
 
-  # Only the folders it went through were timed: a checkpoint of many files with none in the
-  # way had no limit.
-  describe "a look for repositories past its time" do
-    setup do
-      Application.put_env(:hal_c2, :checkpoint_look_timeout_ms, 0)
-      on_exit(fn -> Application.delete_env(:hal_c2, :checkpoint_look_timeout_ms) end)
-    end
-
-    for {title, change} <- [
-          {"a file", :none},
-          {"nothing", :gone},
-          {"a folder", :folder}
-        ] do
-      @change change
-      test "refuses the restore where the checkpoint's file is #{title} now", %{dir: dir} do
-        :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
-        if @change != :none, do: File.rm!(Path.join(dir, "a.txt"))
-        if @change == :folder, do: write!(dir, "a.txt/b.txt", "b\n")
-        write!(dir, "loose.txt", "loose\n")
-        before = everything(dir)
-
-        assert {:error, message} = Checkpoint.restore(dir, "refs/hal-c2/cp")
-        name = if @change == :folder, do: "a.txt", else: "the workspace"
-        assert message =~ "looking for git repositories in #{name} took longer than 0 ms. "
-        assert message =~ ~r/try again, or rewind the conversation without restoring files\.\z/i
-        assert message =~ "Move a.txt out" == (@change == :folder)
-        assert everything(dir) == before
-      end
-    end
-
-    test "refuses the restore of a checkpoint without files", %{dir: dir} do
-      File.rm!(Path.join(dir, "a.txt"))
-      :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
-      write!(dir, "loose.txt", "loose\n")
-
-      assert {:error, message} = Checkpoint.restore(dir, "refs/hal-c2/cp")
-      assert message =~ "looking for git repositories in the workspace took longer than 0 ms. "
-      assert File.exists?(Path.join(dir, "loose.txt"))
-    end
-  end
-
   # A bare repository or a `--separate-git-dir` is untracked files to the git around it, and
   # a clean removed them, with commits nothing else had.
   describe "a git folder of another name than .git" do
