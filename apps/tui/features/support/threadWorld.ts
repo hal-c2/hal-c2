@@ -140,6 +140,8 @@ export interface QuestionFixture {
   readonly multiSelect?: boolean;
   /** A text edit's current text (Pi's editor dialog). */
   readonly initialAnswer?: string;
+  /** False for a question that takes only its options. */
+  readonly allowCustomAnswer?: boolean;
 }
 
 export function questionRequest(
@@ -160,6 +162,9 @@ export function questionRequest(
         multiSelect: entry.multiSelect ?? false,
         options: entry.options.map((label) => ({ label, description: "" })),
         ...(entry.initialAnswer === undefined ? {} : { initialAnswer: entry.initialAnswer }),
+        ...(entry.allowCustomAnswer === undefined
+          ? {}
+          : { allowCustomAnswer: entry.allowCustomAnswer }),
       })),
     },
   });

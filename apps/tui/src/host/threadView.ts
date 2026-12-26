@@ -1015,6 +1015,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       count: total,
       countText: total > 1 ? `(${question.questionIndex + 1} of ${total})` : "",
       multiSelect: current.multiSelect,
+      // The answer field is there only for a question that takes a typed answer.
+      typedAnswer: current.allowCustomAnswer !== false,
       windowStart: start,
       options: current.options
         .slice(start, start + USER_INPUT_OPTION_WINDOW)
@@ -1257,6 +1259,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const addAnswerContext = (record: KnownComposerContextRecord): boolean => {
     const current = commentedQuestion();
     if (!current || record.kind !== "review-comment") return false;
+    // Its options are all it takes: the comment goes to the thread's own draft.
+    if (current.allowCustomAnswer === false) return false;
     const held = question.comments[current.id] ?? [];
     setQuestion({ comments: { ...question.comments, [current.id]: [...held, record] } });
     return true;
@@ -1317,7 +1321,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     if (!detail || !pending || !current) return;
     const answer = answerOf(current);
     if (answer === null) {
-      store.setStatus("Pick an option or type an answer first.", "info");
+      store.setStatus(
+        current.allowCustomAnswer === false
+          ? "Pick an option first."
+          : "Pick an option or type an answer first.",
+        "info",
+      );
       return;
     }
     // Only picks are stored; typed text stays in `typed`, so erasing it leaves nothing.
@@ -1905,6 +1914,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         const text = field(payload, "text");
         const customAnswer = typeof text === "string" ? text : "";
         const current = activeQuestion()?.questions[question.questionIndex];
+        if (current?.allowCustomAnswer === false) return false;
         const typed = current ? { ...question.typed, [current.id]: customAnswer } : question.typed;
         let selections = question.selections;
         // Typing an answer of one's own lets go of the picks, as on the desktop.
