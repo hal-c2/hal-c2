@@ -650,12 +650,23 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
     {settings, version} = HalC2.Settings.get()
     {:ok, _} = HalC2.Settings.put(Map.put(settings, "enableAgentBrowserAccess", true), version)
 
-    result =
-      World.mcp_tool(context, caller, "hal_c2_environment_preferences_update", %{
-        "defaultThreadEnvMode" => "worktree",
-        "sourceControlWritingStyle" => %{"mode" => "custom", "customInstructions" => "Be brief."},
-        "enableAgentBrowserAccess" => false
-      })
+    allowed = %{
+      "defaultThreadEnvMode" => "worktree",
+      "sourceControlWritingStyle" => %{"mode" => "custom", "customInstructions" => "Be brief."}
+    }
+
+    # A setting the tool does not take refuses the whole call.
+    assert {:error, "invalid_request", refusal} =
+             World.mcp_tool(
+               context,
+               caller,
+               "hal_c2_environment_preferences_update",
+               Map.put(allowed, "enableAgentBrowserAccess", false)
+             )
+
+    assert refusal =~ "arguments.enableAgentBrowserAccess is not an argument"
+
+    result = World.mcp_tool(context, caller, "hal_c2_environment_preferences_update", allowed)
 
     Map.put(context, :mcp_result, result)
   end
@@ -880,6 +891,7 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
     args = %{
       "projectId" => World.project(context, project).id,
       "title" => "Release notes",
+      "message" => "list the files",
       "clientRequestId" => key,
       "workspaceStrategy" => %{
         "type" => "worktree",
@@ -1887,6 +1899,276 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
     context
   end
 
+  step "a folder that is a checkout of another repository", context do
+    dir = HalC2.Test.Mc.tmp_dir(context.mc, "elsewhere")
+    World.git!(dir, ~w(init -q))
+    World.commit!(dir, %{"other.txt" => "another project\n"}, "other")
+    Map.put(context, :elsewhere, dir)
+  end
+
+  step "the agent of {string} launches a thread in {string} into that folder as an existing worktree",
+       %{args: [caller, project]} = context do
+    context =
+      Map.merge(context, %{
+        threads_before: project_thread_ids(context),
+        launch_project: World.project(context, project)
+      })
+
+    Map.put(context, :mcp_result, existing_launch(context, caller, context.elsewhere))
+  end
+
+  step "the launch is refused saying the folder is not a checkout of the project", context do
+    assert {:error, "invalid_request", message} = context.mcp_result
+    assert message == "#{context.elsewhere} is not a checkout of this project."
+    context
+  end
+
+  step "a client's launch into that folder is refused the same way", context do
+    input = %{
+      "commandId" => "cmd-elsewhere",
+      "threadId" => "th-elsewhere",
+      "projectId" => context.launch_project.id,
+      "title" => "Elsewhere",
+      "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+      "runtimeMode" => "full-access",
+      "interactionMode" => "default",
+      "workspaceStrategy" => %{
+        "type" => "existing_worktree",
+        "worktreePath" => context.elsewhere
+      }
+    }
+
+    {reply, context} = World.call(context, "orchestration.launchThread", input)
+    assert inspect(reply) =~ "is not a checkout of this project."
+    context
+  end
+
+  step "no thread is made", context do
+    assert project_thread_ids(context) == context.threads_before
+    context
+  end
+
+  step "a launch into {string}'s own folder or a detached worktree of it is accepted, by a symlink or with a trailing slash",
+       %{args: [project]} = context do
+    root = World.project(context, project).root
+    parent = HalC2.Test.Mc.tmp_dir(context.mc, "own")
+    detached = Path.join(parent, "detached")
+    World.git!(root, ["worktree", "add", "-q", "--detach", detached])
+    link = Path.join(parent, "link")
+    File.ln_s!(detached, link)
+
+    for path <- [root, root <> "/", detached, link, link <> "/"] do
+      assert {:ok, %{"threadId" => id}} = existing_launch(context, "caller", path),
+             "refused #{path}"
+
+      assert World.await_row(id, & &1)["worktreePath"] == path
+    end
+
+    context
+  end
+
+  step "a thread of {string} works in a clone outside its repository",
+       %{args: [project]} = context do
+    clone = HalC2.Test.Mc.tmp_dir(context.mc, "clone")
+    World.git!(clone, ~w(init -q))
+    World.commit!(clone, %{"own.txt" => "a clone of its own\n"}, "own")
+
+    context
+    |> World.named_thread("cloned", project)
+    |> World.patch_thread("cloned", %{"worktreePath" => clone, "branch" => "main"})
+    |> Map.merge(%{clone: clone, launch_project: World.project(context, project)})
+  end
+
+  step "a client launches a thread of {string} into the clone as an existing worktree", context do
+    {id, context} = client_existing_launch(context, context.clone, "th-clone-client")
+    Map.put(context, :client_thread, id)
+  end
+
+  step "the agent of {string} launches a thread in {string} into the clone as an existing worktree",
+       %{args: [caller, _project]} = context do
+    assert {:ok, %{"threadId" => id}} = existing_launch(context, caller, context.clone)
+    Map.put(context, :agent_thread, id)
+  end
+
+  step "a client implements that thread's plan in a new thread in the clone", context do
+    source = World.thread_id(context, "cloned")
+    at = World.iso_from_now(0)
+
+    context =
+      World.put_entity(context, "cloned", "plan", "plan-1", %{
+        "s" => %{
+          "id" => "plan-1",
+          "threadId" => source,
+          "runId" => nil,
+          "nodeId" => nil,
+          "kind" => "proposed_plan",
+          "status" => "active",
+          "markdown" => "# Plan",
+          "createdAt" => at,
+          "updatedAt" => at
+        }
+      })
+
+    {id, context} =
+      client_existing_launch(context, context.clone, "th-clone-plan", %{
+        "initialMessage" => %{
+          "messageId" => "m-plan",
+          "text" => "Implement it",
+          "attachments" => [],
+          "sourcePlanRef" => %{"threadId" => source, "planId" => "plan-1"}
+        }
+      })
+
+    World.await_stream(
+      source,
+      &(HalC2.StreamState.get(&1, "plan")["plan-1"]["status"] ==
+          "completed")
+    )
+
+    Map.put(context, :plan_thread, id)
+  end
+
+  step "all three threads work in the clone", context do
+    for id <- [context.client_thread, context.agent_thread, context.plan_thread] do
+      assert World.await_row(id, & &1)["worktreePath"] == context.clone
+    end
+
+    context
+  end
+
+  step "the folder of another project's thread is refused to {string}", context do
+    dir = HalC2.Test.Mc.tmp_dir(context.mc, "theirs")
+
+    context =
+      context
+      |> World.create_project("theirs")
+      |> World.named_thread("their-thread", "theirs")
+      |> World.patch_thread("their-thread", %{"worktreePath" => dir})
+
+    refused_both_ways(context, dir, "th-theirs")
+  end
+
+  step "so is the folder only a deleted thread of {string} worked in",
+       %{args: [project]} = context do
+    dir = HalC2.Test.Mc.tmp_dir(context.mc, "deleted")
+
+    context =
+      context
+      |> World.named_thread("gone", project)
+      |> World.patch_thread("gone", %{"worktreePath" => dir, "deletedAt" => World.iso_from_now(0)})
+
+    refused_both_ways(context, dir, "th-deleted")
+  end
+
+  step "a thread of {string} works in a worktree whose folder is gone",
+       %{args: [project]} = context do
+    root = World.project(context, project).root
+    path = Path.join(HalC2.Test.Mc.tmp_dir(context.mc, "gone"), "feature-gone")
+    World.git!(root, ["worktree", "add", "-q", "-b", "feature/gone", path])
+
+    context =
+      context
+      |> World.named_thread("holder", project)
+      |> World.patch_thread("holder", %{"worktreePath" => path, "branch" => "feature/gone"})
+
+    File.rm_rf!(path)
+    Map.merge(context, %{gone: path, launch_project: World.project(context, project)})
+  end
+
+  step "a client launches a thread of {string} into that worktree with a message", context do
+    {id, context} =
+      client_existing_launch(context, context.gone, "th-again", %{
+        "workspaceStrategy" => %{
+          "type" => "existing_worktree",
+          "worktreePath" => context.gone,
+          "branch" => "feature/gone"
+        },
+        "initialMessage" => %{
+          "messageId" => "m-again",
+          "text" => "say again",
+          "attachments" => []
+        }
+      })
+
+    put_in(context, [:threads, "again"], id)
+  end
+
+  step "the gone folder is a worktree again and the new thread's run completes there", context do
+    World.await_runs(context, "again", ["completed"])
+    assert File.exists?(Path.join(context.gone, ".git"))
+    context
+  end
+
+  step "the agent of {string} launches a thread in {string} in a new worktree without a message",
+       %{args: [caller, project]} = context do
+    context = Map.put(context, :threads_before, project_thread_ids(context))
+
+    result =
+      World.mcp_tool(context, caller, "hal_c2_thread_launch", %{
+        "projectId" => World.project(context, project).id,
+        "title" => "Demo",
+        "workspaceStrategy" => %{"type" => "worktree", "baseRef" => "main"}
+      })
+
+    Map.put(context, :mcp_result, result)
+  end
+
+  step "the launch is refused saying a new worktree needs a message", context do
+    assert {:error, "invalid_request", message} = context.mcp_result
+    assert message =~ "new worktree" and message =~ "`message`"
+    context
+  end
+
+  defp client_existing_launch(context, path, id, extra \\ %{}) do
+    input =
+      Map.merge(
+        %{
+          "commandId" => "cmd-#{id}",
+          "threadId" => id,
+          "projectId" => context.launch_project.id,
+          "title" => "Existing",
+          "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+          "runtimeMode" => "full-access",
+          "interactionMode" => "default",
+          "workspaceStrategy" => %{"type" => "existing_worktree", "worktreePath" => path}
+        },
+        extra
+      )
+
+    {reply, context} = World.call(context, "orchestration.launchThread", input)
+    assert {:ok, %{"threadId" => ^id}} = reply
+    {id, context}
+  end
+
+  defp refused_both_ways(context, path, id) do
+    refusal = "#{path} is not a checkout of this project."
+
+    assert {:error, "invalid_request", ^refusal} = existing_launch(context, "caller", path)
+
+    {reply, context} =
+      World.call(context, "orchestration.launchThread", %{
+        "commandId" => "cmd-#{id}",
+        "threadId" => id,
+        "projectId" => context.launch_project.id,
+        "title" => "Refused",
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+        "runtimeMode" => "full-access",
+        "interactionMode" => "default",
+        "workspaceStrategy" => %{"type" => "existing_worktree", "worktreePath" => path}
+      })
+
+    assert inspect(reply) =~ refusal
+    context
+  end
+
+  defp existing_launch(context, caller, path) do
+    World.mcp_tool(context, caller, "hal_c2_thread_launch", %{
+      "projectId" => context.launch_project.id,
+      "title" => "Existing",
+      "workspaceStrategy" => %{"type" => "existing_worktree", "worktreePath" => path}
+    })
+  end
+
   step "the agent of {string} launches a thread in {string} without saying where it works",
        %{args: [caller, project]} = context do
     result =
@@ -2687,6 +2969,7 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
     args =
       %{
         "title" => "Demo",
+        "message" => "list the files",
         "workspaceStrategy" => %{
           "type" => "worktree",
           "baseRef" => base,

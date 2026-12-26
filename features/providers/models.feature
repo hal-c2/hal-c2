@@ -356,6 +356,14 @@ Feature: Models
     When an agent asks the MC for its orchestrator capabilities
     Then "Haiku" is not listed and "my-model" is
 
+  # hal-c2#3070: an agent could not tell which models the user favours.
+  @mc @priority-low
+  Scenario: Favourite models are marked in the models agents delegate to
+    Given the user favourited "Opus" and "Haiku" and then hid "Haiku"
+    When an agent asks the MC for its orchestrator capabilities
+    Then "Opus" is marked as a favourite and no other model is
+    And "Haiku" is not offered to agents
+
   @mc @priority-low
   Scenario: A custom model the user hid is still offered to agents
     Given the user added the custom model "my-model" and hid it

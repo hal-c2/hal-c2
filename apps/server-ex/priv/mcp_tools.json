@@ -714,7 +714,7 @@
   },
   {
     "name": "orchestrator_capabilities",
-    "description": "List the provider instances and models usable for delegate_task and hal_c2_thread_launch, plus the inherited runtime settings. The default answer is compact: per provider, availability and its current model ids and labels, only the first few and the user's favourites when there are many (modelCount gives the rest; legacyModelCount counts the legacy models left out; delegate_task takes those too). Narrow it with providerInstanceId (that provider's full model list), model (one model, with its option descriptors), query (words that must each be in a model id or label, legacy models included; a word naming a provider lists its current models), or includeOptions=true (option descriptors on every listed model). For a thread in a new or existing worktree, use hal_c2_thread_launch with workspaceStrategy.",
+    "description": "List the provider instances and models usable for delegate_task and hal_c2_thread_launch, plus the inherited runtime settings. The default answer is compact: per provider, availability and its current model ids and labels, only the first few and the user's favourites when there are many (modelCount gives the rest; legacyModelCount counts the legacy models left out; delegate_task takes those too). Narrow it with providerInstanceId (that provider's full model list), model (one model, with its option descriptors), query (words that must each be in a model id or label, legacy models included; a word naming a provider lists its current models), or includeOptions=true (option descriptors on every listed model). For a thread in a new or existing worktree, use hal_c2_thread_launch with workspaceStrategy. A model the user favours says favorite:true. `machines` lists the cluster's other machines: delegate_task and hal_c2_thread_launch run only on this one, and hal_c2_thread_move takes a thread to another.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2012,7 +2012,7 @@
   },
   {
     "name": "hal_c2_environment_read",
-    "description": "Read this server's identity and selected environment preferences. Provider/model availability is exposed by orchestrator_capabilities. Writing instructions are limited to 4,000 characters.",
+    "description": "Read this server's identity and selected environment preferences. Provider/model availability is exposed by orchestrator_capabilities. Writing instructions are limited to 4,000 characters. `machines` lists the cluster's other machines; to get work onto one, move a thread there with hal_c2_thread_move.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false

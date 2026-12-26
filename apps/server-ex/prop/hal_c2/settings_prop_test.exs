@@ -2046,8 +2046,9 @@ defmodule HalC2.SettingsPropTest do
 
   def secret,
     do:
-      HalC2.ProviderSecrets.server_password(
+      HalC2.ProviderSecrets.setting(
         {:provider, "opencode"},
+        "serverPassword",
         password(Settings.settings())
       )
 

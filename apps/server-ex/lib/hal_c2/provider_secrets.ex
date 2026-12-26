@@ -12,11 +12,15 @@ defmodule HalC2.ProviderSecrets do
   that is not there. A variable made plain, emptied or dropped forgets its secret.
   `value/2` reads one back for the agent's environment.
 
-  An external OpenCode server's `serverPassword` (in `providers.opencode` or an
-  instance's `config`) is sealed the same way by `seal_server_passwords/2`, leaving
-  `"••••••"` in its place; sending the marker back keeps it, and
-  `server_password/2` reads it back.
+  A provider's own setting that holds a secret (in `providers.<driver>` or an instance's
+  `config`), such as Antigravity's `apiKey`, is sealed the same way by `seal_settings/2`,
+  leaving `"••••••"` in its place; sending the marker back keeps it, and `setting/3` reads
+  it back. The provider's description of its settings says which hold one
+  (`HalC2.Plugins.ProviderSettings.secret?/2`), and one sealed already stays so while
+  nothing describes it.
   """
+
+  alias HalC2.Plugins.ProviderSettings
 
   @marker "••••••"
 
@@ -58,12 +62,12 @@ defmodule HalC2.ProviderSecrets do
   end
 
   @doc """
-  Applies pending secret-file changes (from `seal/2`, `seal_server_passwords/2`,
+  Applies pending secret-file changes (from `seal/2`, `seal_settings/2`,
   `HalC2.UsageLimitSources.seal_keys/2` or
   `HalC2.SourceControl.HostTokens.seal/2`) and returns what they replaced,
   for `undo/1`. A change that fails undoes the ones before it and raises.
   """
-  # Every pending path comes from `path/2`, `password_path/1`,
+  # Every pending path comes from `path/2`, `setting_path/2`,
   # `HalC2.UsageLimitSources`' `key_path/1` or `HalC2.SourceControl.HostTokens`'
   # `path/2`: a fixed name with base64 parts under the data directory's secrets.
   # sobelow_skip ["Traversal.FileModule"]
@@ -160,87 +164,99 @@ defmodule HalC2.ProviderSecrets do
   end
 
   @doc """
-  Moves plain OpenCode server passwords in `next` into the secret store and forgets
-  those `next` clears or drops. Returns the settings to store, whether a password
-  changed, and the pending secret-file changes, as `seal/2` does.
+  Moves the provider settings in `next` that hold a secret in plain text into the secret
+  store and forgets those `next` clears or drops. Returns the settings to store, the
+  `{scope, key}` of each secret that changed, and the pending secret-file changes, as
+  `seal/2` does.
   """
-  def seal_server_passwords(next, current) do
-    scopes = password_scopes(next)
+  def seal_settings(next, current) do
+    fields = secret_settings(next)
 
     {settings, changed, pending} =
-      Enum.reduce(scopes, {next, false, %{}}, fn {scope, keys}, {settings, changed, pending} ->
-        case get_in(settings, keys) do
+      Enum.reduce(fields, {next, [], %{}}, fn {scope, key} = field,
+                                              {settings, changed, pending} ->
+        at = setting_keys(scope) ++ [key]
+        path = setting_path(scope, key)
+
+        case get_in(settings, at) do
           @marker ->
-            # Nothing stored under this scope: no password to keep.
-            if File.exists?(password_path(scope)),
+            # Nothing stored under this scope: no secret to keep.
+            if File.exists?(path),
               do: {settings, changed, pending},
-              else: {drop_in(settings, keys), changed, pending}
+              else: {drop_in(settings, at), changed, pending}
 
           value when is_binary(value) and value != "" ->
-            {put_in(settings, keys, @marker), true, Map.put(pending, password_path(scope), value)}
+            {put_in(settings, at, @marker), [field | changed], Map.put(pending, path, value)}
 
           _ ->
-            {pending, existed} = pend_remove(pending, password_path(scope))
-            {settings, existed or changed, pending}
+            {changed, pending} = forget_setting(field, changed, pending)
+            {settings, changed, pending}
         end
       end)
 
-    kept = MapSet.new(scopes, &elem(&1, 0))
-
     {changed, pending} =
-      for {scope, _keys} <- password_scopes(current),
-          not MapSet.member?(kept, scope),
-          reduce: {changed, pending} do
-        {changed, pending} ->
-          {pending, existed} = pend_remove(pending, password_path(scope))
-          {existed or changed, pending}
+      for field <- secret_settings(current) -- fields, reduce: {changed, pending} do
+        {changed, pending} -> forget_setting(field, changed, pending)
       end
 
     {settings, changed, pending}
   end
 
+  defp forget_setting({scope, key} = field, changed, pending) do
+    {pending, existed} = pend_remove(pending, setting_path(scope, key))
+    {if(existed, do: [field | changed], else: changed), pending}
+  end
+
   @doc """
-  The password a server setting stands for: the stored one for the marker, the value
-  itself otherwise, nil when blank. `scope` is `{:provider, driver}` or
-  `{:instance, id}`.
+  What the provider setting `key`, held as `value`, stands for: the stored secret for the
+  marker, a secret provider's value for a reference to one, the text itself otherwise, and
+  nil when blank or not text. `scope` is `{:provider, driver}` or `{:instance, id}`.
   """
-  # The scope is URL-safe base64 in a fixed name under the data directory's secrets.
+  # The file is a fixed name with base64 parts under the data directory's secrets.
   # sobelow_skip ["Traversal.FileModule"]
-  def server_password(scope, @marker) do
-    case File.read(password_path(scope)) do
+  def setting(scope, key, @marker) do
+    case File.read(setting_path(scope, key)) do
       {:ok, value} when value != "" -> value
       _ -> nil
     end
   end
 
-  def server_password(_scope, %{} = reference) do
+  def setting(_scope, _key, %{} = reference) do
     if HalC2.SecretProviders.reference?(reference), do: HalC2.SecretResolver.value(reference)
   end
 
-  def server_password(_scope, value) when is_binary(value) do
+  def setting(_scope, _key, value) when is_binary(value) do
     if String.trim(value) == "", do: nil, else: value
   end
 
-  def server_password(_scope, _value), do: nil
+  def setting(_scope, _key, _value), do: nil
 
-  # Where a server password can be set: the OpenCode driver's settings and every
-  # OpenCode instance's config.
-  defp password_scopes(settings) do
-    provider =
-      if is_map(get_in(settings, ["providers", "opencode"])),
-        do: [{{:provider, "opencode"}, ["providers", "opencode", "serverPassword"]}],
-        else: []
+  # The `{scope, key}` of every provider setting that is a secret: those its provider
+  # declares, set or not, and any other the document holds that is sealed or named as one.
+  defp secret_settings(settings) do
+    drivers =
+      for {driver, %{} = config} <- map(settings["providers"]),
+          do: {{:provider, driver}, driver, config}
 
     instances =
-      for {id, %{"driver" => "opencode", "config" => %{}}} <-
-            settings["providerInstances"] || %{},
-          is_binary(id),
-          do: {{:instance, id}, ["providerInstances", id, "config", "serverPassword"]}
+      for {id, %{"config" => %{} = config} = instance} <- map(settings["providerInstances"]),
+          do: {{:instance, id}, instance["driver"] || id, config}
 
-    provider ++ instances
-  rescue
-    _ -> []
+    for {scope, driver, config} <- drivers ++ instances,
+        described = HalC2.Plugins.instance_settings(driver),
+        key <- Enum.uniq(Enum.map(described, & &1["key"]) ++ Map.keys(config)),
+        ProviderSettings.secret?(described, key) or sealed?(scope, key, config[key]),
+        do: {scope, key}
   end
+
+  defp sealed?(scope, key, @marker), do: File.exists?(setting_path(scope, key))
+  defp sealed?(_scope, _key, _value), do: false
+
+  defp setting_keys({:provider, driver}), do: ["providers", driver]
+  defp setting_keys({:instance, id}), do: ["providerInstances", id, "config"]
+
+  defp map(%{} = value), do: value
+  defp map(_value), do: %{}
 
   defp drop_in(settings, keys) do
     {parent, [key]} = Enum.split(keys, -1)
@@ -332,7 +348,7 @@ defmodule HalC2.ProviderSecrets do
     _ -> %{}
   end
 
-  # `path` is `password_path/1`'s or a file under the provider secrets, its name encoded.
+  # `path` is `setting_path/2`'s or a file under the provider secrets, its name encoded.
   # sobelow_skip ["Traversal.FileModule"]
   defp write_file(path, value) do
     File.mkdir_p!(Path.dirname(path))
@@ -349,18 +365,23 @@ defmodule HalC2.ProviderSecrets do
     end
   end
 
-  defp password_path(scope) do
+  # `serverPassword` keeps the name it had when it was the only setting sealed.
+  # The other names join two encoded parts with a dot, which the encoding never writes.
+  defp setting_path(scope, key) do
+    encode = &Base.url_encode64(&1, padding: false)
+
     name =
       case scope do
-        {:provider, driver} -> "provider-#{driver}"
-        {:instance, id} -> "instance-#{id}"
+        {:provider, driver} -> encode.("provider-#{driver}")
+        {:instance, id} -> encode.("instance-#{id}")
       end
 
-    Path.join([
-      HalC2.Paths.data_dir(),
-      "secrets",
-      "server-password-#{Base.url_encode64(name, padding: false)}.bin"
-    ])
+    file =
+      if key == "serverPassword",
+        do: "server-password-#{name}.bin",
+        else: "provider-setting-#{name}.#{encode.(key)}.bin"
+
+    Path.join([HalC2.Paths.data_dir(), "secrets", file])
   end
 
   defp path(id, name) do
