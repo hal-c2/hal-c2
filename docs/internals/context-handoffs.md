@@ -30,6 +30,11 @@ took part. Fork merge-back handoffs carry the child's eligible work, prepared wh
 Neither path reconstructs provider-native session state, tool state, approvals, or text a condensed
 transcript left out.
 
+A run that started a fresh session (`freshSession` on the run) bounds all of it: for every later
+run, "the whole thread" begins there, and a conversation from before it is not gone back to, on
+any provider. The rewind of that run is the one way back, so a new path that hands history over
+or resumes a conversation has to ask `Handoff.plan/6`, not the provider thread.
+
 "Took part" means the provider was seen to take the prompt, not that a prompt was sent. A run
 that hands history over marks its provider thread until the provider confirms that same run:
 it says it started the turn (Codex answering `turn/start`, Claude starting the prompt's
@@ -71,6 +76,12 @@ move on while a turn runs. What makes Claude restart is in
 setting its process is started with and does not take live belongs there as well, or changing it
 ends the work. The agents over ACP, Pi and Muse are not refused there: their new process loads the
 same conversation, and OpenCode's background subagents go on in it.
+
+Nothing is refused once the project's trust is not the one the process started under. The next
+message must replace that process whatever it asks for, and refusing it would leave the process
+running under trust the user took back. The trust is recorded as the process takes a turn
+(`launchedTrusted`), not as the run is decided: a process that starts while the trust cannot be
+read starts untrusted.
 
 A wake, and `/compact` or `/logout`, hands nothing over and leaves the provider thread's place
 and mark alone. Text in front of a command would hide it from the provider, and a wake sends no

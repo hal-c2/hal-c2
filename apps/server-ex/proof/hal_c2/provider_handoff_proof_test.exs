@@ -3,9 +3,15 @@ defmodule HalC2.ProviderHandoffProofTest do
   # conversation, through every interleaving of prompts, confirmations, usage reports,
   # failed runs and crashed runtimes, with one prompt or confirmation lost on the way.
   # prop/hal_c2/provider_handoff_prop_test.exs runs the code itself.
-  # No run here is a `/clear` or is rewound: where a rewind past a `/clear` leaves each
+  # No run here is the agent's own `/clear` or is rewound: where a rewind past a `/clear` leaves each
   # provider's place is decided inside the stream, from what it recorded, and
   # prop/hal_c2/handoff_legacy_prop_test.exs checks it.
+  # Codex may take a handoff in a call of its own ahead of the message. That is one prompt
+  # here: whatever fails between the two, the conversation is left as one whose prompt was
+  # lost, and a `/goal` that opened a conversation for a lost one carries none of the
+  # thread. prop/hal_c2/codex_history_prop_test.exs checks both. Two Claude accounts on one
+  # home share a conversation, not only a runtime; plan/6 decides that inside the stream,
+  # and prop/hal_c2/handoff_delta_prop_test.exs checks it.
   #
   # Each part of the design is a switch in the model, and turning one off finds the
   # flaw it closes (the searches take about a second each):
@@ -44,6 +50,8 @@ defmodule HalC2.ProviderHandoffProofTest do
   #     share the thread's one runtime, so a run on one ends the background work the
   #     other still runs (upstream #23198). Without the hold, the work is cut off; with
   #     it, a sent run is refused and a queued one holds the queue until that work ends.
+  #   - Without the boundary a fresh session leaves, a later run on the other provider
+  #     brings back what came before it: its transcript, or its own older conversation.
   @provider "the provider's side; the MC sees it only through prompts, confirmations and reports"
   @handoff "what a prompt carries; the model counts it by size, not by text"
   @history "what of the thread fits a size; pure, its laws in handoff_history.maude and prop/hal_c2/handoff_history_prop_test.exs"
@@ -62,11 +70,13 @@ defmodule HalC2.ProviderHandoffProofTest do
     ],
     covers: %{
       "HalC2.Orchestration.Handoff.plan/6" =>
-        ~w(resume restart resend busy refuse fresh? mark overfull unsent),
+        ~w(resume restart resend busy refuse fresh? mark overfull unsent old),
+      "HalC2.Orchestration.Handoff.fresh_session/6" => ~w(restart left-busy hold cut new?),
+      "HalC2.Orchestration.Handoff.before_fresh?/3" => "old",
       "HalC2.Orchestration.Handoff.room/3" => ~w(occ reserve unsent never-start),
       "HalC2.Orchestration.Handoff.background?/3" => ~w(busy left),
       "HalC2.Orchestration.Handoff.left_busy/2" => ~w(left-busy hold blocked leave),
-      "HalC2.Orchestration.Handoff.transcript/5" => ~w(fit done),
+      "HalC2.Orchestration.Handoff.transcript/5" => ~w(fit done reach),
       "HalC2.Orchestration.Handoff.fresh_start/2" => "restart",
       "HalC2.Orchestration.TurnWriter.ensure_item/5" => ~w(confirm late-ack clear background),
       "HalC2.Orchestration.TurnWriter.confirmed/2" => ~w(confirm late-ack clear),
@@ -81,8 +91,8 @@ defmodule HalC2.ProviderHandoffProofTest do
       "HalC2.Orchestration.Handoff.conversation?/2" =>
         "whether a refused /compact has anything to wait for; it only picks the refusal's words",
       "HalC2.Orchestration.Handoff.prompt/2" => @handoff,
-      "HalC2.Orchestration.Handoff.fresh_session/6" =>
-        "a scheduled task's fresh session: a new conversation that carries only its message by design, or plan/6 when a transfer, move, restart or background work is unsettled there",
+      "HalC2.Orchestration.Handoff.fresh_refusal/1" =>
+        "refuses a fresh session while a fork or a merge back waits for the thread's next message, which no run here has",
       "HalC2.Orchestration.Handoff.legacy_summary/1" => @handoff,
       "HalC2.Orchestration.Handoff.history/2" => @history,
       "HalC2.Orchestration.Handoff.select/2" => @history,
@@ -177,6 +187,11 @@ defmodule HalC2.ProviderHandoffProofTest do
         "The delta strategy hands over only what the target provider has not seen",
         "Sending to another instance waits for background work on the one the thread left"
       ],
+      "threads/fresh-sessions.feature" => [
+        "A message sent fresh starts a new provider conversation in the thread",
+        "Nothing from before a fresh session comes back when <later>",
+        "A message queued before a fresh session runs in the new conversation"
+      ],
       "providers/claude.feature" => [
         "A turn that failed before its prompt was sent keeps the Claude session",
         "A Claude turn that ended while Claude started still owes what it did not send"
@@ -207,7 +222,7 @@ defmodule HalC2.ProviderHandoffProofTest do
   # With background work every step can interleave with its start and end, so these
   # searches send runs 1 to 3 to providers a, b and a, the shape in which a handoff goes
   # back into a conversation that may hold background work; run 4 goes to either.
-  @background "todo(1, 1) on(1, a) todo(2, 1) on(2, b) todo(3, 1) on(3, a) todo(4, 1)"
+  @background "todo(1, 1) on(1, a) todo(2, 1) on(2, b) todo(3, 1) on(3, a)"
 
   test "background work is never cut off, and what an unconfirmed handoff carried goes again",
        %{proof: proof} do
@@ -251,6 +266,33 @@ defmodule HalC2.ProviderHandoffProofTest do
       "<> finished",
       []
     )
+  end
+
+  test "nothing from before a fresh session reaches an agent after it", %{proof: proof} do
+    three = "todo(1, 1) todo(2, 1) new(2) todo(3, 1)"
+    refute_reachable(proof, "start(#{@design}, 8, 1, 0, #{three})", "unsafe", [])
+    refute_reachable(proof, "start(#{@design}, 8, 0, 0, #{three} todo(4, 1))", "unsafe", [])
+  end
+
+  test "without its boundary, a later run brings back what came before it", %{proof: proof} do
+    init = "bound(false) todo(1, 1) todo(2, 1) new(2) todo(3, 1)"
+    assert_reachable(proof, "start(#{@design}, 8, 0, 0, #{init})", "leaked", [])
+  end
+
+  # Run 2 would end the conversation run 1's background work runs in; run 3 would too,
+  # when run 2 was fresh on b.
+  @fresh "todo(1, 1) on(1, a) todo(2, 1) new(2) todo(3, 1) on(3, a)"
+
+  test "a fresh session never ends background work, nor does a run after it", %{proof: proof} do
+    refute_reachable(proof, "start(#{@design}, 8, 1, 1, #{@fresh})", "unsafe", [])
+    init = "start(#{@design}, 8, 0, 1, #{@fresh} queued(2) queued(3))"
+    refute_reachable(proof, init, "unsafe", [])
+  end
+
+  test "a queue held for the work a fresh session would end goes on once it ends",
+       %{proof: proof} do
+    init = "start(#{@design}, 8, 0, 1, #{@fresh} queued(2) queued(3))"
+    refute_deadlock(proof, init, "settled", besides: @faults ++ ~w(background))
   end
 
   # A shard of its own: this search is the proof's biggest, and sharing the

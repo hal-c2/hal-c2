@@ -241,11 +241,13 @@ agent, or in the microVM tier, use HTTPS remotes. A provider's own sandbox still
 one.
 
 The OS sandbox needs Linux with `bubblewrap` and `socat` installed and unprivileged user namespaces
-allowed. macOS has a sandbox profile that has not been tested yet, and Windows has no OS sandbox.
+allowed. macOS has a sandbox profile that has not been tested yet, so
+[code reviews](code-review.md#reviews-in-a-sandbox) do not use it. Windows has no OS sandbox.
 
 The microVM tier currently needs x86_64 Linux, `/dev/kvm`, and HAL-C2's pinned VMM and guest image in
 the MC's cache. The image builder is in the MC's `priv/agent-microvm` directory; a maintainer must
-build it before this tier is available. The guest has no network device. Its control channel, stdio,
+build it before this tier is available, and again after each update of HAL-C2, which may change what
+the guest needs. The guest has no network device. Its control channel, stdio,
 and allowlisted egress cross vsock, and its workspace and provider files use host-checked virtio-fs
 mounts. Mount paths are checked after resolving symlinks; a workspace path that resolves outside the
 workspace is refused.

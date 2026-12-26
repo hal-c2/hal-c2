@@ -236,7 +236,7 @@ Feature: Background work and storage cleanup on the MC
     And newer ones stay
 
   # Upstream #36649: deleted projects keep their worktree cleanup policy.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Retained worktrees keep the deleted project's cleanup policy
     Given a project overrides automatic worktree cleanup and its worktrees are retained on deletion
     When the user deletes the project and the MC restarts

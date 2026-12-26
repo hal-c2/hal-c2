@@ -23,6 +23,7 @@
 #   apps/desktop-qt/src/native/ConnectionsController.cpp (a created link's secret lives only while the page is open)
 #   packages/shared/src/remote.ts, packages/client-runtime/src/connection/onboarding.ts
 #     (a host without a scheme: HTTPS, then plain HTTP)
+#   apps/desktop/mc/src/pairing.rs (exchange: which HTTPS failures pass on to plain HTTP)
 #   apps/web/src/components/auth/PairingRouteSurface.tsx
 #   apps/web/src/hostedPairing.ts (hosted pairing request, hosted channel selection)
 #   apps/mobile/src/features/connection/pairing.ts (host and code, QR payloads)
@@ -353,6 +354,16 @@ Feature: Pairing a client with an environment
     When the user pairs with a host that does not answer
     Then the client says the connection failed
     And offers the trace id for a bug report
+
+  # An address without a scheme is tried over HTTPS, then plain HTTP. A certificate fault counted
+  # as no answer, so the link's one-time token went out again unencrypted.
+  @desktop @mobile
+  Scenario: A machine whose certificate is not trusted is not paired with in the clear
+    Given a machine that answers HTTPS with a certificate this device does not trust, and plain HTTP
+    When the user pairs with its address typed without a scheme
+    Then the user is told its certificate is not trusted and how to write the address for plain HTTP
+    And the machine was sent no request, encrypted or not
+    And no environment is added
 
   @desktop
   Scenario: A new pairing link can only be copied while its page is open

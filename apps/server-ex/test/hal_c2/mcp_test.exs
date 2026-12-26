@@ -92,6 +92,27 @@ defmodule HalC2.McpTest do
     assert text =~ "invalid_request"
   end
 
+  test "an agent's fresh send waits for the running turn and never steers it" do
+    {caller, tool} = caller("wait for it")
+    steer = %{"message" => "over", "freshSession" => true, "mode" => "steer"}
+
+    assert {:error, text} = tool.("hal_c2_thread_send", steer)
+    assert text =~ "invalid_request"
+    assert text =~ "A fresh session starts with a turn of its own"
+    assert [%{"status" => "running"}] = runs(current(caller))
+
+    {:ok, _} = tool.("hal_c2_thread_send", %{"message" => "over", "freshSession" => true})
+    {:ok, _} = tool.("hal_c2_thread_send", %{"message" => "later", "mode" => "queue"})
+    state = await_statuses(caller, ["running", "queued", "queued"])
+
+    assert [false, true, false] =
+             for(run <- runs(state), do: message(state, run)["freshSession"] == true)
+  end
+
+  test "clients are told that a message can start a fresh session" do
+    assert %{"threadFreshSessions" => true} = HalC2.Environment.descriptor()["capabilities"]
+  end
+
   # Reading a credential never rotates it; preparing a session does, and a
   # revoked credential's sessions go with it. A mid-session access flip must
   # not strand the token a live session still carries.
@@ -850,6 +871,30 @@ defmodule HalC2.McpTest do
              tool.("hal_c2_worktree_status", %{})
   end
 
+  # hal-c2#3971
+  test "an agent adds the folder whose name ends in a space, not the one beside it",
+       %{dir: dir} do
+    {_caller, tool} = caller("wait for it")
+    beside = Path.join(dir, "notes")
+    root = beside <> " "
+    for folder <- [beside, root], do: File.mkdir_p!(folder)
+
+    assert {:ok, %{"title" => "notes", "workspaceRoot" => ^root}} =
+             tool.("hal_c2_project_create", %{"workspaceRoot" => root})
+
+    assert {:ok, %{"workspaceRoot" => ^beside}} =
+             tool.("hal_c2_project_create", %{"workspaceRoot" => beside <> "  "})
+
+    # Neither names a folder: nothing is made of the MC's own.
+    for folder <- ["", "  ", "notes"] do
+      assert {:error, _} =
+               tool.("hal_c2_project_create", %{
+                 "workspaceRoot" => folder,
+                 "createWorkspaceRootIfMissing" => true
+               })
+    end
+  end
+
   test "a handoff from a checkout another git holds the index of says so", %{work: work} do
     {_caller, tool} = caller("wait for it")
     File.write!(Path.join(work, ".git/index.lock"), "")
@@ -1472,6 +1517,7 @@ defmodule HalC2.McpTest do
 
   test "a launch onto a base the repository lacks is refused before a thread is made",
        %{work: work} do
+    start_supervised!(HalC2.WorktreeSetup)
     {_caller, tool} = caller("wait for it")
     git = &System.cmd("git", &1, cd: work, stderr_to_stdout: true)
 
@@ -1481,6 +1527,7 @@ defmodule HalC2.McpTest do
         Map.merge(
           %{
             "title" => "Worktree",
+            "message" => "Hello",
             "workspaceStrategy" => %{
               "type" => "worktree",
               "baseRef" => base,
@@ -1518,12 +1565,14 @@ defmodule HalC2.McpTest do
   # A fetch cannot bring back a default branch the remote deleted, so even a launch
   # that fetches first is refused (Upstream #36268).
   test "a launch from a remote HEAD left on a deleted branch is refused", %{work: work} do
+    start_supervised!(HalC2.WorktreeSetup)
     {_caller, tool} = caller("wait for it")
     git = &System.cmd("git", &1, cd: work, stderr_to_stdout: true)
 
     launch = fn base ->
       tool.("hal_c2_thread_launch", %{
         "title" => "Worktree",
+        "message" => "Hello",
         "workspaceStrategy" => %{
           "type" => "worktree",
           "baseRef" => base,
@@ -1973,6 +2022,8 @@ defmodule HalC2.McpTest do
   end
 
   defp current(thread_id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(thread_id))
+
+  defp message(state, run), do: StreamState.get(state, "message")[run["userMessageId"]]
 
   defp runs(state), do: state |> StreamState.list("run") |> Enum.sort_by(& &1["ordinal"])
 

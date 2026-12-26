@@ -564,7 +564,7 @@ defmodule HalC2.OrchestrationTest do
 
     # The first MC was watching the Stop.
     assert_received {:trace, ^watch, :receive,
-                     {:"$gen_call", _, {:watch_stop, ^thread_id, _, 3_000}}}
+                     {:"$gen_call", _, {:posted, _, {:watch_stop, ^thread_id, _, 3_000}}}}
   after
     :erlang.trace(:processes, false, [:call, :receive])
     :erlang.trace_pattern({Orchestration, :stop_unanswered, 2}, false, [])
@@ -906,7 +906,10 @@ defmodule HalC2.OrchestrationTest do
     _ = await_statuses(thread_id, ["completed", "completed", "completed"])
 
     [_hello, _work, [%{"text" => compact} | _]] =
-      inputs |> File.read!() |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!/1)
+      (inputs <> ".whole")
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&Jason.decode!/1)
 
     assert compact =~ "work was here"
     assert String.ends_with?(compact, "/compact")
@@ -944,7 +947,11 @@ defmodule HalC2.OrchestrationTest do
     _ = await_statuses(thread_id, ["completed", "failed", "completed"])
 
     [%{"text" => last} | _] =
-      inputs |> File.read!() |> String.split("\n", trim: true) |> List.last() |> Jason.decode!()
+      (inputs <> ".whole")
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> List.last()
+      |> Jason.decode!()
 
     assert last =~ "hello"
     assert String.ends_with?(last, "say done")
@@ -983,7 +990,11 @@ defmodule HalC2.OrchestrationTest do
     _ = await_statuses(thread_id, ["completed", "completed", "completed"])
 
     [%{"text" => last} | _] =
-      inputs |> File.read!() |> String.split("\n", trim: true) |> List.last() |> Jason.decode!()
+      (inputs <> ".whole")
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> List.last()
+      |> Jason.decode!()
 
     assert last =~ "hello"
     assert String.ends_with?(last, "say done")
@@ -7066,7 +7077,9 @@ defmodule HalC2.OrchestrationTest do
       Application.put_env(:hal_c2, :claude_command, claude)
 
       fn agent ->
-        for line <- agent |> log.() |> File.read!() |> String.split("\n", trim: true) do
+        log = if agent == "codex", do: log.(agent) <> ".whole", else: log.(agent)
+
+        for line <- log |> File.read!() |> String.split("\n", trim: true) do
           case Jason.decode!(line) do
             [%{"text" => text} | _] -> text
             text -> text

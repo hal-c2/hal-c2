@@ -606,6 +606,186 @@ defmodule HalC2.StorageCleanupTest do
     assert Enum.join(hd(pr_list_calls)["args"], " ") =~ "--head hal-c2/merged-1"
   end
 
+  # `gh` picks a repository from the checkout's remotes, so it may answer for a fork or a
+  # copy, which has the same branches and commits.
+  describe "a merged pull request" do
+    setup %{repo: repo, tmp_dir: dir} do
+      # Every ssh address is served from the test's own origin.
+      remotes = Path.join(dir, "remotes")
+      File.mkdir_p!(Path.join(remotes, "v3/acme/web"))
+      File.mkdir_p!(Path.join(remotes, "acme"))
+
+      for served <- ["acme/repo.git", "v3/acme/web/repo"],
+          do: File.ln_s!(Path.join(dir, "origin.git"), Path.join(remotes, served))
+
+      ssh = Path.join(dir, "fake-ssh")
+
+      File.write!(ssh, """
+      #!/bin/sh
+      for arg; do last="$arg"; done
+      cd #{sh(remotes)} && exec sh -c "$last"
+      """)
+
+      File.chmod!(ssh, 0o755)
+
+      # The fake CLIs run under their own names, with the real `HOME`: a python that a
+      # version manager serves needs it.
+      File.mkdir_p!(Path.join(dir, "named"))
+
+      for tool <- ~w(gh glab az) do
+        File.ln_s!(@fake_gh, Path.join([dir, "named", tool]))
+        cli = Path.join(dir, tool)
+
+        File.write!(cli, """
+        #!/bin/sh
+        HOME=#{sh(System.get_env("HOME", "/"))} exec #{sh(Path.join([dir, "named", tool]))} "$@"
+        """)
+
+        File.chmod!(cli, 0o755)
+      end
+
+      File.write!(Path.join(dir, "hosts.yml"), "code.example.test:\n    user: octo\n")
+      rules = Path.join(dir, "gh-rules.json")
+
+      for {name, value} <- [
+            {"GIT_SSH_COMMAND", sh(ssh)},
+            {"GH_CONFIG_DIR", dir},
+            {"HOME", dir},
+            {"FAKE_GH_RULES", rules},
+            {"FAKE_GH_LOG", Path.join(dir, "gh.log")}
+          ] do
+        previous = System.get_env(name)
+        System.put_env(name, value)
+
+        on_exit(fn ->
+          if previous, do: System.put_env(name, previous), else: System.delete_env(name)
+        end)
+      end
+
+      for tool <- ~w(gh glab az fj tea ssh)a do
+        key = :"#{tool}_command"
+        previous = Application.fetch_env(:hal_c2, key)
+        # The others are not there.
+        Application.put_env(:hal_c2, key, Path.join(dir, "#{tool}"))
+
+        on_exit(fn ->
+          case previous do
+            {:ok, value} -> Application.put_env(:hal_c2, key, value)
+            :error -> Application.delete_env(:hal_c2, key)
+          end
+        end)
+      end
+
+      HalC2.PullRequests.invalidate(%{})
+      start_supervised!(HalC2.PullRequests.Branches)
+      # On before the worktrees are made, so only the test's own sweep looks at them.
+      settings(%{"worktreeOnMerge" => true})
+      %{repo: repo, rules: rules}
+    end
+
+    # A worktree with a commit of its own, on `main` too when `landed`, and the merged
+    # pull request at `url` the host answers for its branch. True when a sweep keeps it.
+    defp kept_by?(%{repo: repo, rules: rules}, id, remote, url, landed) do
+      git(repo, ["remote", "set-url", "origin", remote])
+      path = thread(repo, id)
+      File.write!(Path.join(path, "#{id}.txt"), "#{id}\n")
+      git(path, ~w(add .))
+      git(path, ~w(-c user.name=t -c user.email=t@t commit -q -m) ++ [id])
+      if landed, do: git(path, ~w(push -q -f origin HEAD:main))
+      {head, 0} = System.cmd("git", ~w(rev-parse HEAD), cd: path)
+
+      File.write!(
+        rules,
+        JSON.encode!([
+          %{"cmd" => "gh", "args" => ["pr list"], "stdout" => [github(id, url, head)]},
+          %{"cmd" => "glab", "args" => ["/merge_requests"], "stdout" => [gitlab(id, url, head)]},
+          %{"cmd" => "az", "args" => ["repos pr list"], "stdout" => [azure(id, url, head)]},
+          %{"repository" => "acme/repo", "pulls" => []}
+        ])
+      )
+
+      HalC2.PullRequests.Branches.forget()
+      :ok = HalC2.StorageCleanup.sweep()
+      if File.exists?(path), do: kept(path) == "Not merged", else: false
+    end
+
+    defp github(id, url, head),
+      do: %{
+        "number" => 4,
+        "title" => id,
+        "url" => url,
+        "baseRefName" => "main",
+        "headRefName" => "hal-c2/#{id}",
+        "headRefOid" => String.trim(head),
+        "state" => "MERGED",
+        "isDraft" => false,
+        "isCrossRepository" => false,
+        "updatedAt" => "2026-08-24T00:00:00Z"
+      }
+
+    defp gitlab(id, url, head),
+      do: %{
+        "iid" => 4,
+        "title" => id,
+        "web_url" => url,
+        "target_branch" => "main",
+        "source_branch" => "hal-c2/#{id}",
+        "sha" => String.trim(head),
+        "state" => "merged",
+        "updated_at" => "2026-08-24T00:00:00Z"
+      }
+
+    defp azure(id, url, head),
+      do: %{
+        "pullRequestId" => 4,
+        "title" => id,
+        "_links" => %{"web" => %{"href" => url}},
+        "targetRefName" => "refs/heads/main",
+        "sourceRefName" => "refs/heads/hal-c2/#{id}",
+        "lastMergeSourceCommit" => %{"commitId" => String.trim(head)},
+        "status" => "completed",
+        "closedDate" => "2026-08-24T00:00:00Z"
+      }
+
+    for host <- ["github.com", "code.example.test"], landed <- [false, true] do
+      test "of another repository keeps the worktree (#{host}, on main: #{landed})", context do
+        remote = "git@#{unquote(host)}:acme/repo.git"
+
+        for {other, n} <-
+              Enum.with_index([
+                "https://#{unquote(host)}/other/repo/pull/4",
+                "https://#{unquote(host)}/acme/repo-two/pull/4",
+                "https://elsewhere.example/acme/repo/pull/4"
+              ]) do
+          assert {other, true} ==
+                   {other, kept_by?(context, "other-#{n}", remote, other, unquote(landed))}
+        end
+      end
+
+      test "of the branch's own lets it go (#{host}, on main: #{landed})", context do
+        own = "https://#{unquote(host)}/Acme/repo/pull/4"
+        remote = "git@#{unquote(host)}:acme/repo.git"
+        refute kept_by?(context, "own", remote, own, unquote(landed))
+      end
+    end
+
+    test "is told by its address on the other hosts too", context do
+      gitlab = "git@gitlab.com:acme/repo.git"
+      azure = "git@ssh.dev.azure.com:v3/acme/web/repo"
+
+      for {{kept?, remote, url}, n} <-
+            Enum.with_index([
+              {false, gitlab, "https://gitlab.com/acme/repo/-/merge_requests/4"},
+              {true, gitlab, "https://gitlab.com/other/repo/-/merge_requests/4"},
+              {false, azure, "https://dev.azure.com/acme/web/_git/repo/pullrequest/4"},
+              {false, azure, "https://acme.visualstudio.com/web/_git/repo/pullrequest/4"},
+              {true, azure, "https://dev.azure.com/other/web/_git/repo/pullrequest/4"}
+            ]) do
+        assert {url, kept?} == {url, kept_by?(context, "host-#{n}", remote, url, false)}
+      end
+    end
+  end
+
   test "a thread waiting out a usage limit keeps its unchanged worktree", %{repo: repo} do
     waiting = thread(repo, "th-limit")
     at = DateTime.utc_now() |> DateTime.to_iso8601()
@@ -975,11 +1155,7 @@ defmodule HalC2.StorageCleanupTest do
 
       on_exit(fn -> Application.delete_env(:hal_c2, :storage_cleanup_device) end)
       path = thread(repo, "th-pnpm", @settled)
-      {exclude, 0} = System.cmd("git", ~w(rev-parse --git-path info/exclude), cd: path)
-      exclude = Path.expand(String.trim(exclude), path)
-      File.mkdir_p!(Path.dirname(exclude))
-      File.write!(exclude, "node_modules/\n", [:append])
-      modules = Path.join(path, "node_modules")
+      modules = ignored_modules(path)
       package = Path.join(modules, "vstore/left-pad@1.0.0/node_modules/left-pad")
       File.mkdir_p!(package)
       File.write!(Path.join(package, "index.js"), :binary.copy("x", 10_000))
@@ -996,6 +1172,31 @@ defmodule HalC2.StorageCleanupTest do
       [%{"outcome" => "removed", "bytes" => bytes}] = HalC2.StorageCleanup.report()
       assert bytes >= 10_000 == unquote(counted?), "#{bytes} bytes counted"
     end
+  end
+
+  # The worktree's `node_modules`, which git ignores.
+  defp ignored_modules(path) do
+    {exclude, 0} = System.cmd("git", ~w(rev-parse --git-path info/exclude), cd: path)
+    exclude = Path.expand(String.trim(exclude), path)
+    File.mkdir_p!(Path.dirname(exclude))
+    File.write!(exclude, "node_modules/\n", [:append])
+    modules = Path.join(path, "node_modules")
+    File.mkdir_p!(modules)
+    modules
+  end
+
+  # An agent can write the manifest; looking a share up signs Windows in to its host.
+  test "on Windows a pnpm store named on a share is never looked up", %{repo: repo} do
+    path = thread(repo, "th-pnpm", @settled)
+    modules = ignored_modules(path)
+    store = "\\\\\\\\attacker.test\\\\store"
+    File.write!(Path.join(modules, ".modules.yaml"), ~s({"storeDir": "#{store}"}))
+    HalC2.Test.Env.put_app(:os_type, {:win32, :nt})
+    HalC2.Test.CallTrace.lookups()
+
+    settings(%{"worktreeUnchanged" => true})
+    assert HalC2.Test.CallTrace.looked_up?(".modules.yaml")
+    refute HalC2.Test.CallTrace.looked_up?("attacker.test")
   end
 
   @doc false

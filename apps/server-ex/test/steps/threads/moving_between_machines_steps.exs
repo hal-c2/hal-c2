@@ -2652,6 +2652,51 @@ defmodule HalC2.Steps.Threads.MovingBetweenMachines do
     arrived!(context, title, to)
   end
 
+  step "the turn ends and the move crashes", %{mover: title} = context do
+    id = World.thread_id(context, title)
+    HalC2.Test.Env.put_app(:thread_move_hook, {Machines, :hold_move, [self(), :sending]})
+    # Steering a waiting turn of the fake Codex with "say ..." ends it.
+    context = World.send_turn(context, title, "say done")
+    assert_receive {:move_held, mover, :sending, ^id}, 30_000
+    send(mover, {:fail, fn -> File.read!("/crashed/here") end})
+
+    notice =
+      &Enum.find(HalC2.StreamState.list(&1, "turn-item"), fn i -> i["type"] == "system_notice" end)
+
+    state = World.await_state(context, title, notice, 30_000)
+
+    Map.merge(context, %{
+      notice: notice.(state),
+      shown: HalC2.StreamState.list(state, "turn-item")
+    })
+  end
+
+  step "{string} says that its move to {string} did not finish and that it can be moved again",
+       %{args: [title, to]} = context do
+    assert %{"title" => "Thread not moved", "status" => "completed", "level" => "error"} =
+             context.notice
+
+    # On the turn that the agent was told it would move after.
+    assert context.notice["runId"] == List.last(World.runs(context, title))["id"]
+    assert context.notice["message"] =~ "The move of #{title} to #{to} did not finish."
+    assert context.notice["message"] =~ "can be moved again"
+
+    # And it can: the way is free once the crash is over.
+    Application.delete_env(:hal_c2, :thread_move_hook)
+    id = World.thread_id(context, title)
+    assert {:ok, %{"machine" => ^to}} = HalC2.ThreadMove.move(id, to)
+    context
+  end
+
+  step "{string} shows nothing of what crashed", context do
+    shown = JSON.encode!(context.shown)
+    assert shown =~ "did not finish"
+    refute shown =~ "crashed/here"
+    refute shown =~ "File.Error"
+    refute shown =~ ".ex:"
+    context
+  end
+
   step "the agent of {string} asks where {string} can move", %{args: [caller, title]} = context do
     result =
       World.mcp_tool(context, caller, "hal_c2_thread_move_destinations", %{
@@ -3233,7 +3278,7 @@ defmodule HalC2.Steps.Threads.MovingBetweenMachines do
 
         nil ->
           {%{"instanceId" => "codex", "model" => "gpt-5.4"},
-           Path.join(Machines.home(context, machine), "codex-inputs.jsonl")}
+           Path.join(Machines.home(context, machine), "codex-inputs.jsonl.whole")}
       end
 
     :ok = :erpc.call(mc, HalC2.Streams, :subscribe, [id, self(), nil])

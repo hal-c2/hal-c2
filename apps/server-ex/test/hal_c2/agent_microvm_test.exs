@@ -94,6 +94,84 @@ defmodule HalC2.AgentMicroVMTest do
     assert reason =~ "not executable"
   end
 
+  test "an image whose guest is not this version's refuses the tier", %{dir: dir} do
+    image = Path.join(dir, "image")
+    kvm = Path.join(dir, "kvm")
+    File.write!(kvm, "")
+    configure(image, kvm)
+    make_image(image)
+    assert MicroVM.check() == :ok
+
+    File.write!(Path.join(image, "guest_agent.py"), "# an older guest\n")
+    assert {:error, reason} = MicroVM.check()
+    assert reason =~ "another version of HAL-C2"
+    assert reason =~ "mix hal_c2.microvm.image"
+
+    File.rm!(Path.join(image, "guest_agent.py"))
+    assert {:error, reason} = MicroVM.check()
+    assert reason =~ "no guest_agent.py"
+  end
+
+  # The guest shares a single file's folder, and all of home for the read-only paths
+  # under it, and runs the agent as the user who owns them: nothing but the staging
+  # folder's own mode is between the agent and the rest of what is shared.
+  test "the guest stages wider shares where only root reaches them", %{dir: dir} do
+    staging = Path.join(dir, "staging")
+    guest = Path.join([:code.priv_dir(:hal_c2), "agent-microvm", "guest_agent.py"])
+
+    script = """
+    import importlib.util, json, subprocess, sys
+    spec = importlib.util.spec_from_file_location("guest_agent", sys.argv[1])
+    guest = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode = True
+    spec.loader.exec_module(guest)
+    guest.STAGING = sys.argv[2]
+    mounted = []
+    guest.subprocess = type("Fake", (), {
+        "DEVNULL": None, "run": staticmethod(lambda argv, **_: mounted.append(argv))})
+    staged = {}
+    for mount in json.loads(sys.argv[3]):
+        guest.mount_share(mount, staged)
+    print(json.dumps(mounted))
+    """
+
+    file = Path.join(dir, "guest/config")
+    tools = Path.join(dir, "guest/tools")
+
+    mounts = [
+      %{tag: "fs0", path: file, mode: "rw", kind: "file", staged: true, source: "config"},
+      %{tag: "fs1", path: tools, mode: "ro", kind: "directory", staged: true, source: "a/tools"}
+    ]
+
+    {out, 0} =
+      System.cmd("python3", ["-B", "-c", script, guest, staging, JSON.encode!(mounts)],
+        stderr_to_stdout: true
+      )
+
+    mounted = JSON.decode!(out)
+    assert ["mount", "--bind", Path.join(staging, "fs0/config"), file] in mounted
+    assert ["mount", "--bind", Path.join(staging, "fs1/a/tools"), tools] in mounted
+    assert Bitwise.band(File.stat!(staging).mode, 0o777) == 0o700
+  end
+
+  test "a review's launch shares each path itself, never the whole home folder", %{
+    workspace: workspace,
+    dir: dir
+  } do
+    home = Path.join(dir, "home")
+    tools = Path.join(home, ".local/tools")
+    File.mkdir_p!(tools)
+    HalC2.Test.Env.put_system("HOME", home)
+    spec = %{spec(workspace) | readable: [tools]}
+
+    assert {:ok, mounts} = Mounts.resolve(spec, [], [])
+    assert %{share: ^home} = Enum.find(mounts, &(&1.guest == tools))
+
+    assert {:ok, mounts} = Mounts.resolve(Map.put(spec, :review, true), [], [])
+    assert %{host: ^tools} = mount = Enum.find(mounts, &(&1.guest == tools))
+    refute Map.has_key?(mount, :share)
+  end
+
   test "host runtime executables use the guest while their host PATH stays available", %{
     workspace: workspace,
     dir: dir
@@ -283,6 +361,8 @@ defmodule HalC2.AgentMicroVMTest do
       File.write!(path, "")
       File.chmod!(path, 0o755)
     end
+
+    HalC2.Test.FakeMicroVM.put_guest(image)
   end
 
   defp restore(key, {:ok, value}), do: Application.put_env(:hal_c2, key, value)

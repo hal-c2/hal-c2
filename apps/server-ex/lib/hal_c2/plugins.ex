@@ -3294,6 +3294,8 @@ defmodule HalC2.Plugins do
     keys = MapSet.new(rows, &elem(&1, 0))
     for {key, _} <- :ets.tab2list(@providers), key not in keys, do: :ets.delete(@providers, key)
     :ets.insert(@providers, rows)
+    # A provider whose plugin was not here yet now says which of its settings are secrets.
+    HalC2.Settings.seal_provider_settings()
 
     types =
       for {id, %{sup: sup} = plugin} <- state.plugins,

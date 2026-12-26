@@ -148,16 +148,21 @@ defmodule Mix.Tasks.HalC2.Auth do
   # caller to do the work in the store instead. The token goes only to a listener that
   # proved it holds it (`HalC2.Web.local_mc/2`); an MC this tool does not reach still
   # drops a session revoked in the store within its next session recheck. An MC that
-  # answers `false` found nothing to revoke; the store then says the same.
+  # answers `false` found nothing to revoke; the store then says the same. One that a long
+  # save keeps from writing it (503) says so: the store is held for this tool as well.
   defp through_mc(path, body, key) do
     with {:ok, base, token} <- HalC2.Web.local_mc(),
          request =
            {~c"#{base}#{path}", [{~c"authorization", ~c"Bearer #{token}"}], ~c"application/json",
             JSON.encode!(body)},
-         {:ok, {{_, 200, _}, _, reply}} <-
+         {:ok, {{_, status, _}, _, reply}} when status in [200, 503] <-
            :httpc.request(:post, request, [timeout: 10_000], body_format: :binary),
-         {:ok, %{^key => true}} <- JSON.decode(reply) do
-      true
+         {:ok, answer} <- JSON.decode(reply) do
+      case answer do
+        %{^key => true} -> true
+        %{"message" => message} when status == 503 -> Mix.raise(message)
+        _ -> nil
+      end
     else
       _ -> nil
     end

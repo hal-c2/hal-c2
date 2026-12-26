@@ -32,11 +32,14 @@ defmodule HalC2.Workspace do
   writes inside them at any scope (`mc_protected?/1`). Thread worktrees live under
   the data directory and stay usable. The directories of another MC inside a
   repository are kept the same way (`HalC2.Workspace.OtherHomes`).
+
+  On Windows a path on a share is only looked up in a project kept there, whether it is
+  the folder asked for or the file (`HalC2.Workspace.NetworkPath`).
   """
 
   use GenServer
 
-  alias HalC2.Workspace.OtherHomes
+  alias HalC2.Workspace.{NetworkPath, OtherHomes}
 
   @table __MODULE__
   @max_entries 25_000
@@ -369,7 +372,7 @@ defmodule HalC2.Workspace do
     max = if base64?, do: @image_read_max_bytes, else: @read_max_bytes
 
     with {:ok, root} <- root(cwd, "ProjectReadFileError"),
-         {:ok, path, shown} <- read_target(root, relative, error),
+         {:ok, path, shown} <- read_target(cwd, root, relative, error),
          {:ok, %File.Stat{type: :regular, size: size}} <- stat(path, error),
          # By what the path resolves to: a link named like an image reads no other file.
          :ok <- if(base64? and not chat_image?(real(path)), do: :binary, else: :ok),
@@ -430,16 +433,28 @@ defmodule HalC2.Workspace do
   # A backslash separates folders on Windows and is a character of a name elsewhere.
   defp slashes(path), do: if(windows?(), do: String.replace(path, "\\", "/"), else: path)
 
-  defp read_target(root, relative, error) do
+  defp read_target(cwd, root, relative, error) do
     home = home_path(relative)
 
-    if Path.type(home) == :absolute do
-      if mc_protected?(home),
-        do: error.("workspace_path_outside_root", "'#{relative}' is outside the workspace."),
-        else: {:ok, real(home), home}
+    if host_path?(home) do
+      with {:ok, path} <- host_file(cwd, home, relative, error), do: {:ok, path, home}
     else
       with {:ok, path} <- inside_file(root, relative, error),
            do: {:ok, path, normalize(relative)}
+    end
+  end
+
+  # A network path is a whole path on Windows alone; a stand-in Windows host in tests
+  # has the names of the system it runs on.
+  defp host_path?(home), do: Path.type(home) == :absolute or NetworkPath.network?(home)
+
+  # What a path of the host's own resolves to, where a client may have it: none of the
+  # MC's files, and on a share only the project's.
+  defp host_file(cwd, home, relative, error) do
+    with true <- NetworkPath.allowed?(home, [cwd]), false <- mc_protected?(home) do
+      {:ok, real(home)}
+    else
+      _ -> error.("workspace_path_outside_root", "'#{relative}' is outside the workspace.")
     end
   end
 
@@ -470,7 +485,7 @@ defmodule HalC2.Workspace do
     error = &file_error("ProjectWriteFileError", input, &1, &2)
 
     with {:ok, root} <- root(cwd, "ProjectWriteFileError"),
-         {:ok, path, shown} <- write_target(root, relative, error) do
+         {:ok, path, shown} <- write_target(cwd, root, relative, error) do
       saved = write(root, path, shown, keep_bom(path, contents), error)
       # After one that failed too: a list made meanwhile can hold what was beside the file.
       invalidate(root)
@@ -489,16 +504,13 @@ defmodule HalC2.Workspace do
     end
   end
 
-  defp write_target(root, relative, error) do
+  defp write_target(cwd, root, relative, error) do
     home = home_path(relative)
 
-    if Path.type(home) == :absolute do
-      if mc_protected?(home) do
-        error.("workspace_path_outside_root", "'#{relative}' is outside the workspace.")
-      else
-        with {:ok, path} <- existing_text(real(home), relative, error),
-             do: {:ok, path, home}
-      end
+    if host_path?(home) do
+      with {:ok, path} <- host_file(cwd, home, relative, error),
+           {:ok, path} <- existing_text(path, relative, error),
+           do: {:ok, path, home}
     else
       with {:ok, path} <- inside_file(root, relative, error),
            :ok <- writable_path(root, relative, error),
@@ -1403,8 +1415,12 @@ defmodule HalC2.Workspace do
 
   @doc "Whether `cwd` canonicalizes to a project or worktree root on this MC."
   def project_root?(cwd) when is_binary(cwd) do
-    root = canonical_root(cwd)
-    Enum.any?(HalC2.Projects.roots(), &(canonical_root(&1) == root))
+    if NetworkPath.known?(cwd) do
+      root = canonical_root(cwd)
+      Enum.any?(HalC2.Projects.roots(), &(canonical_root(&1) == root))
+    else
+      false
+    end
   end
 
   def project_root?(_cwd), do: false
@@ -1412,24 +1428,16 @@ defmodule HalC2.Workspace do
   defp canonical_root(cwd), do: cwd |> Path.expand() |> real()
 
   defp root(cwd, tag) do
-    root = canonical_root(cwd)
-
-    case File.stat(root) do
-      {:ok, %File.Stat{type: :directory}} ->
-        if mc_protected?(root),
-          do:
-            entries_error(
-              tag,
-              cwd,
-              "workspace_root_not_found",
-              "'#{cwd}' does not exist."
-            ),
-          else: {:ok, root}
-
+    with true <- NetworkPath.known?(cwd),
+         root = canonical_root(cwd),
+         {:ok, %File.Stat{type: :directory}} <- File.stat(root),
+         false <- mc_protected?(root) do
+      {:ok, root}
+    else
       {:ok, _} ->
         entries_error(tag, cwd, "workspace_root_not_directory", "'#{cwd}' is not a folder.")
 
-      {:error, _} ->
+      _ ->
         entries_error(tag, cwd, "workspace_root_not_found", "'#{cwd}' does not exist.")
     end
   end

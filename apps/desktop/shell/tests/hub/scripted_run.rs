@@ -12,7 +12,7 @@ use hal_c2_shell::scripted_run::{self, Step};
 use serde_json::json;
 
 use crate::Hub;
-use crate::navigation::{hub_with, plain, plugins, reviews};
+use crate::navigation::{hub_with, page_key, plain, plugins, reviews};
 
 type Log = Rc<RefCell<Vec<String>>>;
 
@@ -135,13 +135,14 @@ fn a_place_the_shell_did_not_open_is_named() {
     let hub = hub_with(plain(), &[("t1", "One")]);
     plugins(&hub, "env-1", "r1", vec![reviews("r1", "inbox")]);
     let thread = r#"thread.open={"key":"env-1:t1"}"#;
+    let page = format!("tabs.select={}", json!({"key": page_key(&hub)}));
 
     for places in [
         &[][..],
         &["demo.first"],
         &[thread],
         &[r#"tabs.select={"key":"reviews/inbox"}"#],
-        &[r#"tabs.select={"key":"reviews/inbox@r1"}"#],
+        &[page.as_str()],
         &["settings.open"],
         &[r#"settings.navigate={"to":"/settings/general"}"#],
         &["keybindings.open"],

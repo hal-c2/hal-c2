@@ -70,12 +70,13 @@ const LIST_RESULT: PullRequestListResult = {
 };
 
 describe("PullRequestListResult", () => {
-  it("separates Forgejo HTTP ports while preserving other provider host identities", () => {
+  it("separates Forgejo and GitHub HTTP ports while preserving other provider host identities", () => {
     const identity = {
       canonicalKey: "forge.example/team/repo",
       locator: { remoteUrl: "http://forge.example:3000/team/repo.git" },
     };
     expect(pullRequestHostOf(identity, "forgejo")).toBe("forge.example:3000");
+    expect(pullRequestHostOf(identity, "github")).toBe("forge.example:3000");
     expect(pullRequestHostOf(identity, "gitlab")).toBe("forge.example");
     expect(
       pullRequestHostOf(

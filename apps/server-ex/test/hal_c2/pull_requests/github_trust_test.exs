@@ -130,6 +130,67 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
     assert trust["requested"] == nil
   end
 
+  # Being a member or collaborator does not say what someone can do, so the author's
+  # permission is read, once: it holds for them as a committer too.
+  test "a member or collaborator who opened it has the permission GitHub gives them", context do
+    signed = fn answer ->
+      author = answer["data"]["repository"]["pullRequest"]["author"]
+
+      put_in(answer, ["data", "repository", "pullRequest", "commits"], %{
+        "pageInfo" => %{"hasNextPage" => false},
+        "nodes" => [
+          %{
+            "commit" => %{
+              "committer" => %{"user" => author},
+              "signature" => %{
+                "isValid" => true,
+                "wasSignedByGitHub" => false,
+                "signer" => author
+              }
+            }
+          }
+        ]
+      })
+    end
+
+    for association <- ~w(MEMBER COLLABORATOR),
+        {kind, ids, role} <- [
+          {"admin", %{}, "admin"},
+          {"read", %{}, "read"},
+          {"no push access", %{}, nil},
+          {"admin", %{"olafura" => "id-new-holder"}, nil}
+        ] do
+      edit = fn answer ->
+        answer
+        |> put_in(["data", "repository", "pullRequest", "authorAssociation"], association)
+        |> update_in(["data", "repository", "pullRequest", "author"], &Map.put(&1, "id", "U_1"))
+        |> signed.()
+      end
+
+      trust = trust(context, "hal-c2_hal-c2_1423", nil, %{"olafura" => kind}, edit, ids)
+
+      assert %{"id" => "U_1", "association" => ^association, "role" => ^role} = trust["author"]
+      assert [%{"id" => "U_1", "role" => ^role}] = trust["committers"]
+      assert [_] = permission_reads(context)
+    end
+  end
+
+  test "an author whose association says enough has no permission read", context do
+    for association <- ~w(OWNER CONTRIBUTOR NONE) do
+      edit = fn answer ->
+        put_in(
+          answer,
+          ["data", "repository", "pullRequest", "authorAssociation"],
+          association
+        )
+      end
+
+      trust = trust(context, "hal-c2_hal-c2_1423", nil, %{"olafura" => "admin"}, edit)
+      assert %{"association" => ^association, "role" => nil} = trust["author"]
+      assert permission_reads(context) == []
+    end
+  end
+
   test "a fork deleted since still names whose fork it was", context do
     trust = trust(context, "cli_cli_14823", "external")
 
@@ -231,13 +292,6 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
                 "committer" => %{"user" => nil},
                 "signature" => gh_signed
               }
-            },
-            %{
-              "commit" => %{
-                "committer" => %{"user" => user.("web-flow", "U_3")},
-                "author" => %{"user" => user.("olafura", "U_1")},
-                "signature" => gh_signed
-              }
             }
           ]
         }
@@ -257,7 +311,7 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
     trust = trust(context, "hal-c2_hal-c2_1423", nil, %{"stranger" => "read"}, edit)
 
     # The author by their association, the stranger by their read permission; the
-    # unlinked commit adds no one, and web-flow's commit counts as its author's.
+    # commit GitHub signed adds no one.
     assert [
              %{"login" => "olafura", "id" => _, "association" => "MEMBER"},
              %{"login" => "stranger", "id" => "U_2", "type" => "User", "role" => "read"}
@@ -506,6 +560,7 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
     trust = trust(context, "hal-c2_hal-c2_1423", nil, %{}, edit)
     assert trust["committers"] == []
     assert trust["committersComplete"] == true
+    assert trust["committersInferred"] == false
   end
 
   test "unsigned commits on a fork are its owner's, never the email-linked member", context do
@@ -520,7 +575,9 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
              trust["committers"]
   end
 
-  test "unsigned commits on the author's own fork are the author's", context do
+  # Anyone the author lets push to their fork can add a commit there, and no signature
+  # tells whose it is, so naming the author is a guess and says so.
+  test "unsigned commits on the author's own fork are put down to the author", context do
     owner = %{"__typename" => "User", "login" => "olafura", "id" => "U_1"}
     edit = &unsigned_commits(&1, %{"isCrossRepository" => true, "headRepositoryOwner" => owner})
     trust = trust(context, "hal-c2_hal-c2_1423", nil, %{}, edit)
@@ -528,7 +585,31 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
     assert [%{"login" => "olafura", "id" => "U_1", "association" => "MEMBER"}] =
              trust["committers"]
 
-    assert permission_reads(context) == []
+    assert trust["committersInferred"] == true
+    # The author's own, which holds for them as the supplier too.
+    assert [read] = permission_reads(context)
+    assert read =~ "collaborators/olafura/permission"
+  end
+
+  test "a head whose every commit on the author's fork is signed is not a guess", context do
+    owner = %{"__typename" => "User", "login" => "olafura", "id" => "U_1"}
+    signature = %{"isValid" => true, "wasSignedByGitHub" => false, "signer" => owner}
+    signed = %{"commit" => %{"committer" => %{"user" => owner}, "signature" => signature}}
+    nodes = ["data", "repository", "pullRequest", "commits", "nodes"]
+
+    fork =
+      &unsigned_commits(&1, %{"isCrossRepository" => true, "headRepositoryOwner" => owner})
+
+    trust = &trust(context, "hal-c2_hal-c2_1423", nil, %{}, &1)
+
+    all_signed = trust.(&(&1 |> fork.() |> put_in(nodes, [signed])))
+    assert [%{"login" => "olafura"}] = all_signed["committers"]
+    assert all_signed["committersInferred"] == false
+
+    # One unsigned commit among them is enough, whoever's account it falls together with.
+    one_unsigned = trust.(&(&1 |> fork.() |> update_in(nodes, fn all -> [signed | all] end)))
+    assert [%{"login" => "olafura"}] = one_unsigned["committers"]
+    assert one_unsigned["committersInferred"] == true
   end
 
   test "unsigned commits on a fork that is gone are no one's", context do
@@ -627,6 +708,44 @@ defmodule HalC2.PullRequests.GitHubTrustTest do
   end
 
   @stranger %{"__typename" => "User", "login" => "stranger", "id" => "U_2"}
+
+  # Synthetic: GitHub signs a squash merge with its own key and names whoever opened
+  # the pull request as the author, whoever merged it and whatever its commits were.
+  # So its signature vouches for no author or committer: on a fork, the owner is a guess.
+  test "a commit GitHub signed itself is never put down to the author it names", context do
+    owner = %{"__typename" => "User", "login" => "olafura", "id" => "U_1"}
+    web_flow = %{"__typename" => "User", "login" => "web-flow", "id" => "U_3"}
+
+    for committer <- [nil, web_flow, owner] do
+      edit = fn answer ->
+        answer
+        |> update_in(
+          ["data", "repository", "pullRequest"],
+          &Map.merge(&1, %{"isCrossRepository" => true, "headRepositoryOwner" => @stranger})
+        )
+        |> put_in(["data", "repository", "pullRequest", "commits"], %{
+          "pageInfo" => %{"hasNextPage" => false},
+          "nodes" => [
+            %{
+              "commit" => %{
+                "committer" => %{"user" => committer},
+                "author" => %{"user" => owner},
+                "signature" => %{
+                  "isValid" => true,
+                  "wasSignedByGitHub" => true,
+                  "signer" => web_flow
+                }
+              }
+            }
+          ]
+        })
+      end
+
+      trust = trust(context, "hal-c2_hal-c2_1423", nil, %{"stranger" => "read"}, edit)
+      assert [%{"login" => "stranger", "id" => "U_2"}] = trust["committers"]
+      assert trust["committersInferred"] == true
+    end
+  end
 
   # Synthetic (#2207): a stranger makes GitHub sign a commit on their fork carrying
   # Dependabot's noreply email, which links its author to the bot. The fork's owner

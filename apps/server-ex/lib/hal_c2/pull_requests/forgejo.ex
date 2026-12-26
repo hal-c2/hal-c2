@@ -1369,16 +1369,24 @@ defmodule HalC2.PullRequests.Forgejo do
     end
   end
 
+  # How many distinct suppliers of a head have their role read, as GitHub's: each is a
+  # request of its own, and one past them keeps no role.
+  @committer_roles 10
+
   @doc """
   Who stands behind the pull request, in the shape `GitHub.trust/2` answers. An
   actor's `association` is `OWNER` for the repository's owner, `COLLABORATOR` for one
   of its collaborators and `NONE` otherwise; Forgejo has no bots or mannequins, so
   every actor is a user, its `id` the account's immutable numeric id as a string and
-  its `type` `"User"`. `committers` are the distinct accounts that supplied the
+  its `type` `"User"`. `role` is read for the author and whoever supplied the commits,
+  where they are collaborators, and named as GitHub names it; nil where Forgejo would
+  not say, as it tells another account's only to one that administers the repository.
+  `committers` are the distinct accounts that supplied the
   head's commits (all of them: `committersComplete` is true, and a read that cannot
   finish is an error): a commit's signer where Forgejo verified its signature, else
   whoever can push to the head repository, no one added on a branch of the
-  repository itself and the owner of a fork; Forgejo's timeline names no force-pusher,
+  repository itself and the owner of a fork, which `committersInferred` tells, as
+  anyone the owner lets push to the fork may have supplied it; Forgejo's timeline names no force-pusher,
   so `pusher` is nil. `mergeBase` is the merge-base Forgejo keeps for the pull
   request, which it updates as the head or the base moves. `labeled` is whoever last added `label` and `requested`
   whoever last asked the signed-in account for a review, from the pull request's
@@ -1454,17 +1462,28 @@ defmodule HalC2.PullRequests.Forgejo do
             %{"login" => nil}
         end
 
+      supplied = Enum.map(commits, &supplier(&1, as_actor))
+      author = with_role(as_actor.(pull["user"]), ctx)
+
       committers =
-        commits
-        |> Enum.map(&supplier(&1, as_actor, pushers))
+        supplied
+        |> Enum.map(&if(&1 == :pushers, do: pushers, else: &1))
         |> Enum.reject(&(&1 == :writers))
         |> Enum.uniq_by(&committer_key/1)
+        |> Enum.with_index()
+        |> Enum.map(fn {committer, index} ->
+          cond do
+            is_binary(committer["id"]) and committer["id"] == author["id"] -> author
+            index < @committer_roles -> with_role(committer, ctx)
+            true -> committer
+          end
+        end)
 
       {:ok,
        %{
          "viewer" => viewer,
          "viewerId" => viewer_id,
-         "author" => as_actor.(pull["user"]),
+         "author" => author,
          "isCrossRepository" =>
            is_map(head_repo) and is_map(base_repo) and head_repo["id"] != base_repo["id"],
          "headOwner" => login(get_in(pull, ["head", "repo", "owner"])),
@@ -1476,6 +1495,7 @@ defmodule HalC2.PullRequests.Forgejo do
          "mergeBase" => trimmed(pull["merge_base"]),
          "committers" => committers,
          "committersComplete" => true,
+         "committersInferred" => :pushers in supplied and pushers != :writers,
          "pusher" => nil,
          "comments" =>
            for(
@@ -1490,14 +1510,37 @@ defmodule HalC2.PullRequests.Forgejo do
     end
   end
 
+  # `actor` with its `role`, where it is a collaborator: Forgejo lists one whatever they
+  # can do, so what they can is read on its own. It is read by login, so it is the
+  # actor's only when Forgejo says it is of the account with the actor's id.
+  defp with_role(%{"association" => "COLLABORATOR", "id" => own} = actor, ctx)
+       when is_binary(own) do
+    login = URI.encode(actor["login"], &URI.char_unreserved?/1)
+
+    with {:ok, %{"user" => %{} = user, "permission" => permission}} <-
+           get(ctx.cwd, target(ctx), "#{base(ctx)}/collaborators/#{login}/permission"),
+         ^own <- account_id(user) do
+      %{actor | "role" => role(permission)}
+    else
+      _ -> actor
+    end
+  end
+
+  defp with_role(actor, _ctx), do: actor
+
+  # Forgejo's access modes by the names GitHub gives the same roles.
+  defp role("owner"), do: "admin"
+  defp role(mode) when mode in ~w(admin write read none), do: mode
+  defp role(_mode), do: nil
+
   # Who supplied one Forgejo commit. Where Forgejo verified its signature
   # (`commit.verification.verified`) and `verification.signer.username` names the
   # signing account, that signer, matched against the committer (or author) user object
   # for its immutable id; a signer neither is stays unknown. Any other commit, a verified
-  # one whose signer is unnamed included, is `pushers'`: Forgejo verifies a commit its
+  # one whose signer is unnamed included, is `:pushers`: Forgejo verifies a commit its
   # instance key signed whatever committer email it carries, and the API names no
   # username for that signer (nor, on Gitea, for any), so an email never names one.
-  defp supplier(commit, as_actor, pushers) when is_map(commit) do
+  defp supplier(commit, as_actor) when is_map(commit) do
     with %{"verified" => true} = verification <- get_in(commit, ["commit", "verification"]),
          signer when is_binary(signer) <- trimmed(get_in(verification, ["signer", "username"])) do
       committer = as_actor.(commit["committer"])
@@ -1509,11 +1552,11 @@ defmodule HalC2.PullRequests.Forgejo do
         true -> %{"login" => nil}
       end
     else
-      _unsigned_or_unnamed -> pushers
+      _unsigned_or_unnamed -> :pushers
     end
   end
 
-  defp supplier(_commit, _as_actor, pushers), do: pushers
+  defp supplier(_commit, _as_actor), do: :pushers
 
   defp committer_key(%{"id" => id}) when is_binary(id), do: {:id, id}
   defp committer_key(%{"login" => login}), do: {:login, login}

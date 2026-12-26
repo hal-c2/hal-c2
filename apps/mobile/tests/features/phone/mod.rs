@@ -9,6 +9,8 @@
 mod agents;
 mod approvals;
 mod composer;
+mod composer_drafts;
+mod composer_models;
 mod composer_permissions;
 mod composer_phone;
 mod connection;
@@ -79,6 +81,8 @@ pub fn register(steps: &mut Steps) {
     composer::register(steps);
     composer_permissions::register(steps);
     composer_phone::register(steps);
+    composer_drafts::register(steps);
+    composer_models::register(steps);
     question::register(steps);
     usage::register(steps);
     source_control::register(steps);

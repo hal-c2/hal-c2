@@ -79,8 +79,13 @@ Window {
     readonly property bool editableFocused: root.activeFocusItem !== null && "cursorPosition" in root.activeFocusItem
     // A browser tab's page has it (BrowserPanel), not its address field.
     readonly property bool previewFocused: !editableFocused && hasAncestor(root.activeFocusItem, "browserPage")
+    // The diff or the files have it, beside the thread.
+    readonly property bool filesFocused: ["diffPanel", "filesPanel", "pullRequestReviewPanel"].some(name => hasAncestor(root.activeFocusItem, name))
     // The composer's own field has it.
     readonly property bool composerFocused: editableFocused && "composerInput" in root.activeFocusItem
+    // Which of a shortcut's places (Keybindings.shortcuts, Keybindings.menu)
+    // the keyboard is in; "" while a popup holds the keys.
+    readonly property string keyFocus: root.popupHoldsKeys ? "" : root.terminalFocused ? "terminal" : root.previewFocused ? "preview" : root.composerFocused ? "composer" : root.filesFocused ? (root.editableFocused ? "filesEditable" : "files") : root.editableFocused ? "editable" : "chrome"
 
     function hasAncestor(item, objectName) {
         for (let node = item; node; node = node.parent) {
@@ -277,12 +282,13 @@ Window {
                 sequence: key.modelData.sequence
                 context: Qt.WindowShortcut
                 autoRepeat: key.modelData.autoRepeat
-                enabled: !root.popupHoldsKeys && (root.terminalFocused ? key.modelData.terminal : root.previewFocused ? key.modelData.preview : root.composerFocused ? key.modelData.composer : root.editableFocused ? key.modelData.editable : key.modelData.chrome)
+                enabled: key.modelData[root.keyFocus] === true
                 onActivated: Keybindings.press(key.modelData.sequence, {
                     terminal: root.terminalFocused,
                     composer: root.composerFocused,
                     editable: root.editableFocused,
-                    preview: root.previewFocused
+                    preview: root.previewFocused,
+                    files: root.filesFocused
                 })
             }
         }
