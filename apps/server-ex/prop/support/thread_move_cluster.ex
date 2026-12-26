@@ -499,6 +499,7 @@ defmodule HalC2.Prop.ThreadMoveCluster do
 
       lineage = %{"relationshipToParent" => "subagent", "parentThreadId" => id}
       {:ok, _} = commit(child, "thread", child, %{"lineage" => lineage})
+      HalC2.Streams.flush_shell(child)
       :ok
     end
   end
@@ -542,7 +543,9 @@ defmodule HalC2.Prop.ThreadMoveCluster do
   end
 
   defp task(id, n), do: "#{id}-task-#{n}"
-  defp child(id, n), do: "#{id}-child-#{n}"
+
+  @doc "The thread that works on the task `n` of the thread `id` (`start_task/3`)."
+  def child(id, n), do: "#{id}-child-#{n}"
 
   defp commit(id, kind, eid, fields),
     do: HalC2.Streams.commit(id, :thread, [{kind, eid, %{"s" => fields}}])

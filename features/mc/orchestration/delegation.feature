@@ -1707,7 +1707,7 @@ Feature: Delegating tasks to subagents
     Then "parent" receives the delegated task result as a message
   # Upstream #33426: delegation refused a model the provider had added since the MC last read its
   # models, though a thread could use it.
-  @backlog @mc
+  @mc
   Scenario: Delegating to a model newer than the MC's list of models reads the list again
     Given the MC's list of Muse models was read before "muse-wonder-1.0" was added
     When the agent delegates a task to "muse-wonder-1.0"
