@@ -314,6 +314,11 @@ fn is_file_reference(path: &str) -> bool {
 
 /// `%xx` escapes decoded, as QUrl::fromPercentEncoding does.
 pub(crate) fn percent_decode(s: &str) -> String {
+    String::from_utf8_lossy(&percent_decode_bytes(s)).into_owned()
+}
+
+/// What `s` spells, decoded once; a `%` that starts no escape stands for itself.
+pub(crate) fn percent_decode_bytes(s: &str) -> Vec<u8> {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -332,7 +337,7 @@ pub(crate) fn percent_decode(s: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
 /// `value` as QML is given it, made from `was`, what QML was given for

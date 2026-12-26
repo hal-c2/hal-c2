@@ -295,8 +295,8 @@ defmodule HalC2.Projection.PullRequests do
   def visible(links), do: Enum.reject(links, &(get(&1, "source") == "stack-dismissed"))
 
   @doc """
-  A link's identity as `normalizeThreadPullRequestKey` gives it: `host`, `repository`
-  and `number`, lowercased, with a Forgejo port recovered from the link's URL.
+  A link's identity: `host`, `repository` and `number`, the repository as keys spell it
+  (`HalC2.RepositoryKey.path/1`), with a Forgejo port recovered from the link's URL.
   """
   @spec normalize(map) :: map
   def normalize(link) do
@@ -326,8 +326,7 @@ defmodule HalC2.Projection.PullRequests do
   end
 
   @doc """
-  The URL of pull request `number` in the same repository as `url`, as
-  `siblingPullRequestUrl` builds it, or `nil`.
+  The URL of pull request `number` in the same repository as `url`, or `nil`.
   """
   @spec sibling_url(String.t(), integer) :: String.t() | nil
   def sibling_url(url, number) do
@@ -415,7 +414,7 @@ defmodule HalC2.Projection.PullRequests do
          {:ok, %URI{scheme: scheme, host: host} = uri}
          when scheme in ["http", "https"] and is_binary(host) <-
            URI.new(url) do
-      host = String.downcase(host)
+      host = HalC2.RepositoryKey.host_name(host)
       path = uri.path || "/"
 
       github =
@@ -476,10 +475,14 @@ defmodule HalC2.Projection.PullRequests do
 
   defp claim(_host, nil), do: nil
 
-  # URL#host: the port only when it is not the scheme's default.
+  # The port only when it is not the scheme's default; an IPv6 host has brackets only
+  # beside one.
   defp authority(%URI{host: host, port: port, scheme: scheme}) do
-    host = String.downcase(host)
-    if port == nil or port == URI.default_port(scheme), do: host, else: "#{host}:#{port}"
+    host = HalC2.RepositoryKey.host_name(host)
+
+    if port == nil or port == URI.default_port(scheme),
+      do: host,
+      else: "#{HalC2.RepositoryKey.url_host(host)}:#{port}"
   end
 
   defp canonical_repository_key(key) do

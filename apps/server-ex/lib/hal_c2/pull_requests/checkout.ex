@@ -36,6 +36,7 @@ defmodule HalC2.PullRequests.Checkout do
     Git,
     PullRequests,
     PullRequests.GitHub,
+    RepositoryKey,
     SourceControl,
     TextGeneration
   }
@@ -106,7 +107,7 @@ defmodule HalC2.PullRequests.Checkout do
     with %URI{scheme: scheme, host: name, path: path} when scheme in ["http", "https"] <-
            URI.parse(String.trim(reference)),
          true <- is_binary(name) and checkout != nil,
-         name = String.downcase(name),
+         name = RepositoryKey.host_name(name),
          true <- name != ssh_hostname(checkout.host, host.url),
          [_, repository, segment] <-
            Regex.run(~r{^/(.+?)/(?:-/)?(pull|pulls|merge_requests|pull-requests)/\d+}, path || "") do
@@ -144,8 +145,11 @@ defmodule HalC2.PullRequests.Checkout do
     end
   end
 
-  defp clone_url(hostname, repository, true), do: "git@#{hostname}:#{repository}.git"
-  defp clone_url(hostname, repository, false), do: "https://#{hostname}/#{repository}.git"
+  defp clone_url(hostname, repository, true),
+    do: "git@#{RepositoryKey.url_host(hostname)}:#{repository}.git"
+
+  defp clone_url(hostname, repository, false),
+    do: "https://#{RepositoryKey.url_host(hostname)}/#{repository}.git"
 
   # Another host's repository gets a remote of its own, named after its owner.
   defp host_remote(cwd, %{remote: nil, hostname: _} = host) do
@@ -223,7 +227,10 @@ defmodule HalC2.PullRequests.Checkout do
 
   # The GitLab server the merge request is on: another host's its URL named, else the
   # checkout's primary remote's, so glab does not pick one from the other remotes.
-  defp gitlab_host(host), do: Map.get(host, :hostname) || Map.get(host, :host)
+  defp gitlab_host(host) do
+    host = Map.get(host, :hostname) || Map.get(host, :host)
+    host && RepositoryKey.url_host(host)
+  end
 
   defp fetch_pr(cwd, %{kind: "github"}, reference) do
     with {:ok, out} <- GitHub.gh(cwd, ["pr", "view", reference, "--json", @gh_fields]),

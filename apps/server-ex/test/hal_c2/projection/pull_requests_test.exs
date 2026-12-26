@@ -136,6 +136,17 @@ defmodule HalC2.Projection.PullRequestsTest do
              "https://git.example.org/team/my%20shop/-/merge_requests/8"
   end
 
+  test "a link on an IPv6 host is one link, its port kept only for a server that has one" do
+    for {url, host, authority} <- [
+          {"https://[2001:DB8::1]/acme/shop/pulls/7", "2001:db8::1", "2001:db8::1"},
+          {"https://[2001:db8:0:0:0:0:0:1]/acme/shop/pulls/7", "2001:db8::1", "2001:db8::1"},
+          {"https://[2001:db8::1]:3000/acme/shop/pulls/7", "2001:db8::1", "[2001:db8::1]:3000"}
+        ] do
+      assert %{host: ^host, authority: ^authority, repository: "acme/shop"} =
+               PullRequests.parse_change_request_url(url)
+    end
+  end
+
   describe "parse_change_request_url/1 on GitCafe" do
     test "claims both /pull/ and /pulls/ on its hosts" do
       for url <- [

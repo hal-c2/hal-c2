@@ -9,8 +9,8 @@ use serde_json::json;
 
 use super::super::rows::{Mirror, RowSource};
 use super::{
-    Effect, Json, Note, PullRequests, Repositories, Shown, Target, Then, key_of, parse_url,
-    resolve, shown,
+    Effect, Json, Note, PullRequests, Repositories, Shown, Target, Then, is, key, key_of, page_of,
+    parse_url, project_for, resolve, shown,
 };
 
 const ENVIRONMENT: &str = "env-a";
@@ -35,7 +35,7 @@ fn a_url_names_its_host_repository_and_number() {
             "https://github.com/Acme/App/pull/12",
             target(
                 "github.com",
-                "acme/app",
+                "Acme/App",
                 12,
                 "https://github.com/Acme/App/pull/12",
             ),
@@ -99,9 +99,28 @@ fn a_url_names_its_host_repository_and_number() {
             "https://dev.azure.com/Org/Proj/_git/Repo/pullrequest/5",
             target(
                 "dev.azure.com",
-                "org/proj/_git/repo",
+                "Org/Proj/_git/Repo",
                 5,
                 "https://dev.azure.com/Org/Proj/_git/Repo/pullrequest/5",
+            ),
+        ),
+        // An IPv6 host has brackets only beside a port.
+        (
+            "https://[2001:DB8::1]/acme/app/-/merge_requests/9",
+            target(
+                "2001:db8::1",
+                "acme/app",
+                9,
+                "https://[2001:DB8::1]/acme/app/-/merge_requests/9",
+            ),
+        ),
+        (
+            "http://[2001:db8::1]:3000/acme/app/pulls/3",
+            target(
+                "[2001:db8::1]:3000",
+                "acme/app",
+                3,
+                "http://[2001:db8::1]:3000/acme/app/pulls/3",
             ),
         ),
     ];
@@ -119,6 +138,98 @@ fn a_url_names_its_host_repository_and_number() {
     ] {
         assert_eq!(parse_url(url), None, "{url}");
     }
+}
+
+/// Repositories whose addresses need an escape, as GitLab writes the address
+/// of merge request 9 of each, and as the MC's `canonicalKey` spells them.
+const ESCAPED: [(&str, &str); 5] = [
+    ("Acme/My%20Shop", "acme/my%20shop"),
+    ("acme/a%2Fb", "acme/a%2fb"),
+    ("acme/c%23", "acme/c%23"),
+    ("acme/caf%C3%A9", "acme/caf%c3%a9"),
+    ("acme/caf\u{e9}", "acme/caf%c3%a9"),
+];
+
+fn project(id: &str, key: &str) -> serde_json::Map<String, Json> {
+    json!({"id": id, "repositoryIdentity": {"canonicalKey": key}})
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[test]
+fn an_escaped_name_finds_its_project_and_still_opens() {
+    for (written, key_path) in ESCAPED {
+        let url = format!("https://gitlab.com/{written}/-/merge_requests/9");
+        let read = parse_url(&url).expect("a merge request");
+        assert_eq!(read.url, url);
+        // Another project on the host comes first; a match by name wins.
+        let projects = [
+            project("other", "gitlab.com/acme/tools"),
+            project("own", &format!("gitlab.com/{key_path}")),
+        ];
+        let projects: Vec<_> = projects.iter().collect();
+        assert_eq!(project_for(&projects, &read, false), "own", "{url}");
+        assert_eq!(project_for(&projects, &read, true), "own", "{url}");
+        // The page is the same one, whichever spelling it is built from.
+        for repository in [&read.repository, key_path] {
+            let page = page_of("gitlab.com", repository, 9);
+            let again = parse_url(&page).expect("the same merge request");
+            assert_eq!(
+                key(&again.host, &again.repository, again.number),
+                format!("gitlab.com/{key_path}#9"),
+                "{page}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_port_and_brackets_are_not_the_projects_name() {
+    let projects = [project("own", "2001:db8::1/acme/app")];
+    let projects: Vec<_> = projects.iter().collect();
+    for url in [
+        "http://[2001:db8::1]:3000/acme/app/pulls/3",
+        "https://[2001:db8::1]/acme/app/-/merge_requests/3",
+    ] {
+        let read = parse_url(url).expect("a pull request");
+        assert_eq!(project_for(&projects, &read, false), "own", "{url}");
+    }
+}
+
+#[test]
+fn a_link_kept_by_an_older_version_is_still_found() {
+    // Older versions stored a repository as its address had it, only
+    // lowercased, or not even that.
+    for (stored, now) in [
+        ("Acme/My%20Shop", "acme/my%20shop"),
+        ("acme/%6dy%20shop", "acme/my%20shop"),
+        ("acme/my shop", "acme/my%20shop"),
+        ("acme/caf\u{e9}", "acme/caf%c3%a9"),
+        ("acme/100%", "acme/100%25"),
+    ] {
+        let mut old = link(4, Json::Null);
+        old["repository"] = stored.into();
+        old["url"] = "https://github.com/kept".into();
+        assert_eq!(key_of(&old), format!("github.com/{now}#4"), "{stored}");
+        let mut core = PullRequests::new();
+        core.set_thread(&thread("t1"), online(vec![old]));
+        let key = key("GitHub.com", now, 4);
+        assert_eq!(core.index_of(&key), Some(0), "{stored}");
+        assert_eq!(core.url_of(&key), "https://github.com/kept", "{stored}");
+    }
+}
+
+#[test]
+fn azure_devops_has_one_pull_request_at_its_two_addresses() {
+    let mut old = link(4, Json::Null);
+    old["host"] = "org.visualstudio.com".into();
+    old["repository"] = "Proj/_git/repo.git".into();
+    let new = key("dev.azure.com", "org/proj/_git/repo.git", 4);
+    assert!(is(&old, &new));
+    assert!(!is(&old, &key("dev.azure.com", "org/proj/_git/repo", 4)));
+    // Its own key keeps its own host, which is where it is read.
+    assert_eq!(key_of(&old), "org.visualstudio.com/proj/_git/repo.git#4");
 }
 
 fn repositories() -> Repositories {

@@ -864,7 +864,7 @@ defmodule HalC2.PullRequests.GitLab do
         %URI{scheme: scheme, host: h, port: uri.port} |> URI.to_string()
 
       _ ->
-        "https://#{host}"
+        "https://#{HalC2.RepositoryKey.url_host(host)}"
     end
   end
 

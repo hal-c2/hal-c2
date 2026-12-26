@@ -1543,7 +1543,7 @@ defmodule HalC2.PullRequests do
 
   # Bitbucket Cloud is read over its REST API, so no checkout is needed.
   defp bitbucket_ref?(ref) do
-    host = (ref["host"] || "") |> String.downcase() |> String.split(":") |> hd()
+    host = bare_host(ref)
     host == "bitbucket.org" or String.ends_with?(host, ".bitbucket.org")
   end
 
@@ -1633,7 +1633,7 @@ defmodule HalC2.PullRequests do
     end)
   end
 
-  defp bare_host(ref), do: (ref["host"] || "") |> String.downcase() |> String.split(":") |> hd()
+  defp bare_host(ref), do: HalC2.RepositoryKey.host_name(ref["host"] || "")
 
   defp forgejo_summaries(refs, projects) do
     refs
@@ -1657,7 +1657,7 @@ defmodule HalC2.PullRequests do
   # ref's server, else one of the same repository there, else any there. A link's host
   # keeps the server's port; a project's does not.
   defp forgejo_route(ref, projects) do
-    host = (ref["host"] || "") |> String.downcase() |> String.split(":") |> hd()
+    host = bare_host(ref)
     on_host = Enum.filter(projects, &(&1.host == host))
     repository = ref["repository"] || ""
 
@@ -2670,7 +2670,10 @@ defmodule HalC2.PullRequests do
     end
   end
 
-  @doc "A git remote URL's host, repository path and host kind, or nil."
+  @doc """
+  A git remote URL's host, repository path and host kind, or nil. An IPv6 host has no
+  brackets: `HalC2.RepositoryKey.url_host/1` puts them back for an address.
+  """
   def parse_remote(url) do
     url = String.trim(url)
 
@@ -2685,6 +2688,11 @@ defmodule HalC2.PullRequests do
             _ ->
               {nil, ""}
           end
+
+        # An IPv6 host goes in brackets there.
+        match =
+            Regex.run(~r/^(?:[A-Za-z0-9._-]+@)?(\[(?:[0-9a-f.]*:){2,}[0-9a-f.]*\]):(.+)$/i, url) ->
+          {Enum.at(match, 1), Enum.at(match, 2)}
 
         match = Regex.run(~r/^[A-Za-z0-9._-]+@([^:\/]+):(.+)$/, url) ->
           {Enum.at(match, 1), Enum.at(match, 2)}
@@ -2701,7 +2709,7 @@ defmodule HalC2.PullRequests do
     repository = String.trim(path, "/")
 
     if host && repository != "" do
-      host = String.downcase(host)
+      host = HalC2.RepositoryKey.host_name(host)
       kind = kind(host)
 
       # Azure DevOps clone URLs carry no `.git` suffix, so one is part of the name
@@ -2719,7 +2727,7 @@ defmodule HalC2.PullRequests do
 
   @doc "The kind of host `host` is (`\"github\"`, `\"forgejo\"`, …), its port aside."
   def host_kind(host) when is_binary(host),
-    do: host |> String.trim() |> String.downcase() |> String.split(":") |> hd() |> kind()
+    do: host |> HalC2.RepositoryKey.host_name() |> kind()
 
   def host_kind(_host), do: nil
 
@@ -2881,16 +2889,18 @@ defmodule HalC2.PullRequests do
   # on one hostname stay apart. An SSH remote does not say the web port, so there the
   # hostname decides, as `forgejo_route/2` reads summaries.
   defp on_host?(project, host) do
-    [hostname | _] = String.split(host, ":", parts: 2)
-    hostname == project.host and web_authority(project) in [nil, host]
+    HalC2.RepositoryKey.host_name(host) == project.host and web_authority(project) in [nil, host]
   end
 
   defp web_authority(project) do
     with url when is_binary(url) <- Map.get(project, :remote_url),
          {:ok, %URI{scheme: scheme, host: host, port: port}}
          when scheme in ~w(http https) and is_binary(host) <- URI.new(url) do
-      host = String.downcase(host)
-      if port && port != URI.default_port(scheme), do: "#{host}:#{port}", else: host
+      host = HalC2.RepositoryKey.host_name(host)
+
+      if port && port != URI.default_port(scheme),
+        do: "#{HalC2.RepositoryKey.url_host(host)}:#{port}",
+        else: host
     else
       _ -> nil
     end
@@ -3075,7 +3085,7 @@ defmodule HalC2.PullRequests do
 
     cond do
       project && host in [nil, ""] -> project.kind
-      project && host |> String.split(":") |> hd() == project.host -> project.kind
+      project && HalC2.RepositoryKey.host_name(host) == project.host -> project.kind
       host not in [nil, ""] -> host_kind(host)
       true -> nil
     end
