@@ -140,14 +140,15 @@ fn a_url_names_its_host_repository_and_number() {
     }
 }
 
-/// Repositories whose addresses need an escape, as GitLab writes the address
-/// of merge request 9 of each, and as the MC's `canonicalKey` spells them.
-const ESCAPED: [(&str, &str); 5] = [
+/// Repositories whose addresses have an escape, as the address of merge request
+/// 9 of each writes them, and as the MC's `canonicalKey` spells them.
+const ESCAPED: [(&str, &str); 6] = [
     ("Acme/My%20Shop", "acme/my%20shop"),
     ("acme/a%2Fb", "acme/a%2fb"),
     ("acme/c%23", "acme/c%23"),
     ("acme/caf%C3%A9", "acme/caf%c3%a9"),
     ("acme/caf\u{e9}", "acme/caf%c3%a9"),
+    ("acme/web%2Dapp", "acme/web-app"),
 ];
 
 fn project(id: &str, key: &str) -> serde_json::Map<String, Json> {
