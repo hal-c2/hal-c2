@@ -18,10 +18,13 @@ import { buildRows, nextSidebarRefreshAt, SIDEBAR_SETTLED_SECTION_ID } from "../
 import {
   chordHint,
   effectiveChord,
-  KEYBINDING_GROUPS,
-  KEYMAP_LAYERS,
   KEYMAP_PARITY,
+  type KeyBindingGroup,
   type KeymapLayer,
+  keyNameOf,
+  liveGroups,
+  reboundLayers,
+  type KeyNameOf,
 } from "../keymap.ts";
 import { PROJECT_ACTION_RUN_PREFIX, projectActionKeymap } from "../projectActions.ts";
 import type { EditorCommand } from "../promptEditor.ts";
@@ -383,12 +386,24 @@ export function createHost(options: HostOptions): Host {
     return true;
   };
 
+  // keymap.json's entries; a rebind in the client changes this copy with the file.
+  const keymapOverrides: Record<string, unknown> = { ...options.keymapOverrides };
+  // What every text that names a key asks: the binding in effect right now.
+  const keyName: KeyNameOf = keyNameOf(
+    () => (state.get("keybindings") as { layers: Record<string, KeymapLayer> }).layers,
+    keymapOverrides,
+  );
   const state = createPropertyMap({
     mode,
     size,
     theme: tuiThemeState(),
     notifications: { items: [] },
-    keybindings: { layers: KEYMAP_LAYERS, groups: KEYBINDING_GROUPS, parity: KEYMAP_PARITY },
+    keybindings: {
+      layers: reboundLayers(keymapOverrides),
+      groups: liveGroups(reboundLayers(keymapOverrides), keymapOverrides),
+      parity: KEYMAP_PARITY,
+      retired: [] as string[],
+    },
     projectActionKeys: {},
     paneScroll,
     plugins: { items: [], disabled: [], sources: {} } satisfies TuiPluginsState,
@@ -507,6 +522,7 @@ export function createHost(options: HostOptions): Host {
   const effortDisplays = options.effortDisplay ?? memoryEffortDisplay();
   let effortDisplay = effortDisplays.load();
   const threadView = createThreadView({
+    keyName,
     store,
     client,
     state,
@@ -618,6 +634,8 @@ export function createHost(options: HostOptions): Host {
         detail: current.detail,
         vcsStatus: current.vcsStatus,
         cluster: cluster.state(),
+        keyName,
+        keyGroups: (state.get("keybindings") as { groups: ReadonlyArray<KeyBindingGroup> }).groups,
         extra: [
           ...(options.environments
             ? [
@@ -719,7 +737,9 @@ export function createHost(options: HostOptions): Host {
       startupProblems = 0;
       queueMicrotask(() =>
         store.setStatus(
-          `${count} problem${count === 1 ? "" : "s"} at startup: see Settings (^K)`,
+          `${count} problem${count === 1 ? "" : "s"} at startup: see Settings${
+            keyName("palette.open") === null ? "" : ` (${keyName("palette.open")})`
+          }`,
           "error",
         ),
       );
@@ -853,7 +873,7 @@ export function createHost(options: HostOptions): Host {
     composerWidth: () => (layout ? layout.chatWidth - 4 : 76),
     commitKey: (action) => {
       const layers = (state.get("keybindings") as { layers: Record<string, KeymapLayer> }).layers;
-      const chord = effectiveChord(layers, options.keymapOverrides, "commit", action);
+      const chord = effectiveChord(layers, keymapOverrides, "commit", action);
       return chord === null ? null : chordHint(chord);
     },
     copyToClipboard: options.copyToClipboard,
@@ -921,6 +941,7 @@ export function createHost(options: HostOptions): Host {
   });
   // The terminal fills the `layout.drawer` slot; the layout sizes it.
   const terminal = createTerminalController({
+    keyName,
     client,
     store,
     thread: selectedWorkspace,
@@ -987,6 +1008,7 @@ export function createHost(options: HostOptions): Host {
   // The Spaces and their pages take the conversation pane's place too.
   const home = options.homeDir ?? NodeOS.homedir();
   const space = createSpaceController({
+    keyName,
     client,
     diagrams,
     codeColours,
@@ -1103,6 +1125,7 @@ export function createHost(options: HostOptions): Host {
   // The settings pages (scheduled tasks, diagnostics, …) take the conversation's place.
   let sections: SettingsSections | null = null;
   sections = createSettingsSections({
+    keyName,
     client,
     machines,
     store,
@@ -1118,6 +1141,7 @@ export function createHost(options: HostOptions): Host {
   });
   // A server behind this app is offered its update over the conversation.
   const updateNotice = createUpdateNotice({
+    keyName,
     client,
     appVersion: options.appVersion ?? null,
     dismissed: options.dismissedUpdates ?? memoryMutedThreads(),
@@ -1231,6 +1255,7 @@ export function createHost(options: HostOptions): Host {
 
   let composer: ReturnType<typeof createComposer> | null = null;
   composer = createComposer({
+    keyName,
     client,
     store,
     state,
@@ -1244,7 +1269,7 @@ export function createHost(options: HostOptions): Host {
     popover: () => popoverViewport(),
     selectKey: (action) => {
       const layers = (state.get("keybindings") as { layers: Record<string, KeymapLayer> }).layers;
-      const chord = effectiveChord(layers, options.keymapOverrides, "select", action);
+      const chord = effectiveChord(layers, keymapOverrides, "select", action);
       return chord === null ? null : chordHint(chord);
     },
     question: () => threadView.question(),
@@ -1270,6 +1295,7 @@ export function createHost(options: HostOptions): Host {
     },
   });
   const palette = createPalette({
+    keyName,
     state,
     viewport: () => popoverViewport(),
     mode: () => mode,
@@ -1938,6 +1964,8 @@ export function createHost(options: HostOptions): Host {
       textWidth: () => Math.max(8, popoverViewport().width - 6),
       ask: (spec) => ask.ask(spec),
       status: (text, kind) => store.setStatus(text, kind),
+      keyName,
+      keymapOverrides: keymapOverrides,
       copy: (text) => options.copyToClipboard?.(text) === true,
       workspace: () => {
         const workspace = selectedWorkspace();
@@ -2001,8 +2029,7 @@ export function createHost(options: HostOptions): Host {
       const page = state.get("page") as { kind: string } | undefined;
       const layers = (state.get("keybindings") as { layers: Record<string, KeymapLayer> }).layers;
       const paletteChord = (inMode: string) =>
-        effectiveChord(layers, options.keymapOverrides, inMode, "palette.open");
-      const composeChord = paletteChord("compose");
+        effectiveChord(layers, keymapOverrides, inMode, "palette.open");
       state.set(
         "statusRow",
         buildStatusRow({
@@ -2018,10 +2045,49 @@ export function createHost(options: HostOptions): Host {
             (state.get("composer") as { isRunning?: boolean } | undefined)?.isRunning === true,
           draft: page?.kind === "draft",
           pinnedError: (state.get("statusError") as { text: string } | null)?.text ?? null,
-          paletteKey: composeChord === null ? null : chordHint(composeChord),
+          keyName,
           paletteAvailable: paletteChord(state.get("mode") as TuiMode) !== null,
         }),
       );
+    });
+    return dispose;
+  });
+  // The keys the QML bricks name in their own text ("" where nothing is bound).
+  const disposeKeyHints = createRoot((dispose) => {
+    createComputed(() => {
+      const named = (key: string | null, text: (key: string) => string, without = "") =>
+        key === null ? without : text(key);
+      state.set("keyHints", {
+        options: named(keyName("palette.open"), (key) => `${key} options`, "options"),
+        noThreads: named(
+          keyName("thread.new"),
+          (key) => `No threads here. Press ${key}.`,
+          "No threads here.",
+        ),
+        scrollEnd: named(keyName("timeline.showEnd"), (key) => ` · ${key}`),
+        focusPanel: named(keyName("rightPanel.toggle"), (key) => `${key} focus panel`),
+        focusAgents: named(keyName("agents.toggle"), (key) => `${key} focus`),
+      });
+    });
+    return dispose;
+  });
+  // A rebind from the client renames the keys in what is already on screen.
+  let boundLayers: unknown = null;
+  const disposeRebind = createRoot((dispose) => {
+    createComputed(() => {
+      const { layers } = state.get("keybindings") as { layers: unknown };
+      const changed = boundLayers !== null && boundLayers !== layers;
+      boundLayers = layers;
+      if (!changed) return;
+      queueMicrotask(() => {
+        composer!.sync();
+        threadView.keysChanged();
+        terminal.sync();
+        features.sync();
+        palette.sync();
+        updateNotice.check();
+        if (settingsOpen) publishSettings();
+      });
     });
     return dispose;
   });
@@ -2146,6 +2212,8 @@ export function createHost(options: HostOptions): Host {
       plugins.dispose();
       pluginParts.dispose();
       disposeStatusRow();
+      disposeKeyHints();
+      disposeRebind();
       clientActivity.dispose();
       unsubscribeConnection();
       cancelDropNotice?.();

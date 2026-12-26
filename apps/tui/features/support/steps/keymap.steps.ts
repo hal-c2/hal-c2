@@ -279,10 +279,12 @@ const WAITING: Record<string, (detail: OrchestrationThread) => OrchestrationThre
     }) as unknown as OrchestrationThread,
 };
 
+export const waitingThread = (waiting: string): OrchestrationThread => WAITING[waiting]!(thread());
+
 step(
   /^the thread has (a proposed plan|a request for approval|a question the user set aside)$/,
   async (ctx: KeymapWorld, waiting: string) => {
-    await openOnThread(ctx, WAITING[waiting]!(thread()));
+    await openOnThread(ctx, waitingThread(waiting));
     // Setting a question aside is Esc on its form.
     if (waiting === "a question the user set aside") await pressKey(ctx, "Esc");
     await settle(ctx);

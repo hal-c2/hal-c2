@@ -161,6 +161,24 @@ pub fn space_page(world: &mut World) -> crate::harness::Outcome<Option<crate::br
     Ok(PhoneWorld::find(world, "spacePageView").map(crate::brick::Brick::over))
 }
 
+/// The pull request's review in the phone's thread, at its size. The brick is
+/// over the phone's whole screen, since the review's menus open above it.
+pub fn review_panel(world: &mut World) -> crate::harness::Outcome<Option<crate::brick::Brick>> {
+    use crate::phone::PhoneWorld;
+    world.open()?;
+    world.wait_until(
+        |w| PhoneWorld::find(w, "pullRequestReviewPanel").is_some(),
+        |w| {
+            format!(
+                "the pull request's review; the screen says: {}",
+                w.texts().join(" | ")
+            )
+        },
+    )?;
+    world.let_popups_settle()?;
+    Ok(phone::root(world.engine()).map(crate::brick::Brick::over))
+}
+
 /// The Scheduled Tasks page, as the phone shows it: the settings route the
 /// scenario opened, in the phone's Settings screen at its size.
 pub fn scheduled_tasks_page(world: &mut World) -> crate::harness::Outcome {

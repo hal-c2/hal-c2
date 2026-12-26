@@ -1,5 +1,7 @@
 import { describe, expect, it } from "bun:test";
 
+import { DEFAULT_SERVER_SETTINGS } from "@hal-c2/contracts";
+
 import { fakeClient, project, shell, thread } from "../../../features/support/fakeClient.ts";
 import { questionRequest } from "../../../features/support/threadWorld.ts";
 import type { Environments, KnownEnvironment } from "../../environments.ts";
@@ -21,8 +23,12 @@ const target = (key: string) => ({ environmentId: key, label: key }) as McTarget
 const HERE = environment("desk", { route: "thisMachine", current: true, removable: false });
 
 /** A host whose environments answer only when the test says so. */
-function boot(others: string[] = ["beast", "attic"], options: Partial<HostOptions> = {}) {
-  const fake = fakeClient();
+function boot(
+  others: string[] = ["beast", "attic"],
+  options: Partial<HostOptions> = {},
+  client: Parameters<typeof fakeClient>[0] = {},
+) {
+  const fake = fakeClient(client);
   const known = [HERE, ...others.map((key) => environment(key))];
   const asked: Array<{
     what: string | PairingInput;
@@ -275,6 +281,59 @@ describe("what the user has not sent", () => {
     expect(back.get("newThread")).toMatchObject({ projectKey: `local:${project.id}` });
     back.emitShell(shell([thread() as never]));
     expect(back.get("composer").text).toBe("a new idea");
+    back.host.destroy();
+  });
+
+  it("asks a new thread's machine again what it runs when the switch came before the answer", async () => {
+    const elsewhere = shell(undefined, [{ ...project, machineId: "laptop" }] as never);
+    let answer = (_config: never) => {};
+    const client = {
+      shellSnapshot: elsewhere,
+      getServerConfig: (async (root?: string) =>
+        root
+          ? await new Promise((yes) => (answer = yes))
+          : { settings: DEFAULT_SERVER_SETTINGS }) as never,
+      listModels: (async () => [
+        {
+          instanceId: "codex",
+          model: "gpt-5",
+          label: "GPT-5",
+          providerLabel: "Codex",
+          capabilities: null,
+        },
+      ]) as never,
+    };
+    const first = boot([], {}, client);
+    await first.settle();
+    first.host.dispatch("thread.new", { projectId: project.id });
+    first.host.dispatch("composer.text.set", { text: "a new idea" });
+    first.host.dispatch("composer.modelPicker.toggle");
+    await first.settle();
+    first.host.dispatch("select.confirm");
+    const kept = first.host.kept();
+    expect(kept.composer.newDraft).toMatchObject({
+      pickedModel: { model: "gpt-5" },
+      providersThere: null,
+    });
+    first.host.destroy();
+
+    answer = () => {};
+    const back = boot([], { kept }, client);
+    let sent = 0;
+    back.override("createThread", async () => {
+      sent += 1;
+      return "t-new" as never;
+    });
+    await back.settle();
+    back.host.dispatch("composer.submit");
+    await back.settle();
+    expect(back.get("status").text).toContain("Still asking");
+    expect(sent).toBe(0);
+    answer({ providers: [] } as never);
+    await back.settle();
+    back.host.dispatch("composer.submit");
+    await back.settle();
+    expect(sent).toBe(1);
     back.host.destroy();
   });
 

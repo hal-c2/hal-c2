@@ -23,7 +23,7 @@ Rectangle {
         Span { text: panel.git.busy ? " · working…" : ""; color: Theme.colors.warning }
     }
     Text {
-        text: panel.focused ? "↑/↓ select · Enter activate · Esc back" : "^L focus panel"
+        text: panel.focused ? "↑/↓ select · Enter activate · Esc back" : Shell.state.keyHints.focusPanel
         color: Theme.colors.dim
     }
     Text {

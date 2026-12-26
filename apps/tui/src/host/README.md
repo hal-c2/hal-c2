@@ -309,6 +309,12 @@ has the keys. The global layer names Ctrl+C `quit`, the action a keymap file
 uses; the host runs it as `app.quit`. Plugins can ship their own `Keymap`s;
 a higher `priority` wins a chord the shell binds.
 
+A key given in the client is written as `"rebound": {"<action>": "<chord>"}`,
+applied to the default layers at start: a top-level `null` would take the old
+chord from every mode that uses it. An action only the file binds has no layer,
+so it stays a top-level entry. The engine cannot drop an override it was started
+with, so `keybindings.retired` tells `ShellKeymap` which of those to let through.
+
 ## Plugins, problems and connection
 
 - `plugins` lists what the QML engine registered (`items: [{ id, kind:
