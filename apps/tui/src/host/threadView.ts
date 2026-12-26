@@ -84,6 +84,8 @@ export interface ThreadViewOptions {
   /** The host's mode switch; "compose" resolves through `composeMode`. */
   readonly setMode: (mode: TuiMode) => void;
   readonly nowMs: () => number;
+  /** Now by the clock of the open thread's MC, which stamped its work (default: `nowMs`). */
+  readonly mcNowMs?: () => number;
   /** How this device writes times (default: the locale's). */
   readonly timestampFormat?: () => TimestampFormat;
   /** The MC's own environment id, once its config has said. */
@@ -476,7 +478,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       threadEffort,
       parent: parentThread(),
       paneWidth,
-      nowMs: options.nowMs(),
+      nowMs: (options.mcNowMs ?? options.nowMs)(),
       timestampFormat: options.timestampFormat?.() ?? "locale",
       palette,
       emptyHint: projectHint

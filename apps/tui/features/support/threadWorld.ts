@@ -246,13 +246,14 @@ export async function openThread(
       shellSnapshot: shell(undefined, [{ ...project, title: projectTitle }] as never),
     }),
     // The Background's MC says which environment it is: thread links name one.
-    ...(environment !== undefined && {
-      getServerConfig: async () =>
-        ({
-          settings: DEFAULT_SERVER_SETTINGS,
-          environment: { environmentId: ENVIRONMENT_ID },
-        }) as never,
-    }),
+    ...(environment !== undefined &&
+      options.getServerConfig === undefined && {
+        getServerConfig: async () =>
+          ({
+            settings: DEFAULT_SERVER_SETTINGS,
+            environment: { environmentId: ENVIRONMENT_ID },
+          }) as never,
+      }),
     approve: (...args) => (respond.approve ?? (async () => {}))(...args),
     respondUserInput: (...args) => (respond.respondUserInput ?? (async () => {}))(...args),
     implementPlan: (...args) => (respond.implementPlan ?? (async () => {}))(...args),
