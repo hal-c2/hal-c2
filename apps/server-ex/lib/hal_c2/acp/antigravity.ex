@@ -1341,7 +1341,7 @@ defmodule HalC2.Acp.Antigravity do
 
   # Antigravity takes the path out of the link as a URL's.
   defp file_uri(path),
-    do: "file://" <> URI.encode(path, &(&1 == ?/ or URI.char_unreserved?(&1)))
+    do: "file://" <> URI.encode(path, &(URI.char_unescaped?(&1) and &1 not in ~c"?#"))
 
   defp read_block(attachment, kind, path, total) do
     name = attachment.name
