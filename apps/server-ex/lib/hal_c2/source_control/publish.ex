@@ -35,8 +35,9 @@ defmodule HalC2.SourceControl.Publish do
     preferred = input["remoteName"] || "origin"
 
     with :ok <- ready(cwd, preferred),
-         {:ok, answered} <- create(provider, cwd, name, visibility(input)),
-         {:ok, repository} <- address(answered, input) do
+         {:ok, at} <- at(provider, name),
+         {:ok, answered} <- create(provider, cwd, at || name, visibility(input)),
+         {:ok, repository} <- address(answered, input, at) do
       protocol = SourceControl.protocol(input)
       url = if protocol == "ssh", do: repository["sshUrl"], else: repository["url"]
 
@@ -71,6 +72,21 @@ defmodule HalC2.SourceControl.Publish do
 
   # --- creating -----------------------------------------------------------------------
 
+  # Where a GitLab project goes, `{path, host}`, settled once: the user's sign-ins, which
+  # say it for a name without a server, can change before the project is asked about. Nil
+  # for the other hosts, whose CLIs go by the name.
+  defp at("gitlab", name) do
+    with nil <- EnvTokens.gitlab_path(name),
+         {:ok, host} <- EnvTokens.gitlab_server() do
+      {:ok, {name, host || EnvTokens.gitlab_default()}}
+    else
+      {:error, detail} -> {:error, detail}
+      at -> {:ok, at}
+    end
+  end
+
+  defp at(_provider, _name), do: {:ok, nil}
+
   # `{:ok, repository}` as the host described it, nil when its answer does not say. The
   # user asked for it, so it goes out while a rate limit pauses background reads.
   defp create(provider, cwd, name, visibility) do
@@ -90,9 +106,8 @@ defmodule HalC2.SourceControl.Publish do
          do: {:ok, printed(out)}
   end
 
-  defp ask("gitlab", cwd, name, visibility) do
-    with {:ok, name, host} <- gitlab_project(name),
-         {groups, [path]} <- name |> String.split("/", trim: true) |> Enum.split(-1),
+  defp ask("gitlab", cwd, {name, host}, visibility) do
+    with {groups, [path]} <- name |> String.split("/", trim: true) |> Enum.split(-1),
          opts = [cd: cwd, host: host],
          {:ok, namespace} <- gitlab_namespace(Enum.join(groups, "/"), opts) do
       fields =
@@ -183,15 +198,6 @@ defmodule HalC2.SourceControl.Publish do
     end
   end
 
-  # The path and the server of `name`, as the lookup of the same name has them: the server
-  # it starts with, else the one the user is signed in to, nil for glab's default.
-  defp gitlab_project(name) do
-    case EnvTokens.gitlab_path(name) do
-      {path, host} -> {:ok, path, host}
-      nil -> with {:ok, host} <- EnvTokens.gitlab_server(), do: {:ok, name, host}
-    end
-  end
-
   # The field naming the group a project goes in; none for the user's own namespace.
   defp gitlab_namespace("", _opts), do: {:ok, []}
 
@@ -232,11 +238,11 @@ defmodule HalC2.SourceControl.Publish do
   end
 
   # A host that did not say where it put the repository is asked.
-  defp address(%{} = repository, _input), do: {:ok, repository}
+  defp address(%{} = repository, _input, _at), do: {:ok, repository}
 
-  defp address(nil, %{"provider" => provider, "repository" => name} = input) do
+  defp address(nil, %{"provider" => provider, "repository" => name} = input, at) do
     with {:error, %{"detail" => detail}} <-
-           SourceControl.lookup(Map.take(input, ["provider", "repository", "cwd"])) do
+           SourceControl.lookup(Map.take(input, ["provider", "repository", "cwd"]), at) do
       {:error,
        "#{name} was created on #{@hosts[provider]}, but its address could not be read: " <>
          "#{sentence(detail)} Add it with `git remote add` and push, rather than publish again."}

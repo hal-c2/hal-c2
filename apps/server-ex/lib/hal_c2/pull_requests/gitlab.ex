@@ -75,15 +75,16 @@ defmodule HalC2.PullRequests.GitLab do
   }
   """
 
-  # A page of notes with their reactions, and the merge request's own.
+  # A page of notes with their reactions, and the merge request's own. GitLab gives the
+  # first hundred of each.
   @reactions_query """
   query($fullPath: ID!, $iid: String!, $after: String) {
     currentUser { username }
     project(fullPath: $fullPath) {
       mergeRequest(iid: $iid) {
-        awardEmoji { nodes { name user { username } } }
+        awardEmoji { nodes { name user { username } } pageInfo { hasNextPage } }
         notes(first: 100, after: $after) {
-          nodes { id awardEmoji { nodes { name user { username } } } }
+          nodes { id awardEmoji { nodes { name user { username } } pageInfo { hasNextPage } } }
           pageInfo { hasNextPage endCursor }
         }
       }
@@ -363,7 +364,8 @@ defmodule HalC2.PullRequests.GitLab do
 
   # The reactions of the merge request (`:own`) and of its notes, by a note's id: one
   # question for each hundred notes, the first thousand at most. An unanswered one leaves
-  # its notes out.
+  # its notes out, and so does a list of reactions that goes on: neither its counts nor
+  # the viewer's own are known.
   defp reactions(project, number) do
     Enum.reduce_while(1..@pages, {%{}, []}, fn _page, {read, cursor} ->
       with {:ok, %{"data" => %{"project" => %{"mergeRequest" => %{} = mr}} = data}} <-
@@ -373,7 +375,9 @@ defmodule HalC2.PullRequests.GitLab do
         named = [{:own, mr} | Enum.map(notes, &{note_id(&1["id"]), &1})]
 
         read =
-          for {id, %{"awardEmoji" => %{"nodes" => awards}}} when is_list(awards) <- named,
+          for {id, %{"awardEmoji" => %{"nodes" => awards, "pageInfo" => page}}}
+              when is_list(awards) <- named,
+              match?(%{"hasNextPage" => false}, page),
               into: read,
               do: {id, reacted(awards, viewer)}
 

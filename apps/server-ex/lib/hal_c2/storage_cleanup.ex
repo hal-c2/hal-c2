@@ -36,6 +36,9 @@ defmodule HalC2.StorageCleanup do
 
   alias HalC2.Git
   alias HalC2.Orchestration.LimitRecovery
+  alias HalC2.Projection.PullRequests
+  alias HalC2.RepositoryKey
+  alias HalC2.SourceControl.RemoteHost
 
   @day_ms 86_400_000
   # Gives a project's settle script time to open the terminal that protects its worktree.
@@ -51,6 +54,8 @@ defmodule HalC2.StorageCleanup do
     HalC2.Pi.Registry,
     HalC2.Muse.Registry
   ]
+  # A pull request's address on any host: its repository's, then its number.
+  @change_request ~r"\A(https?://.+)(?<!/-)/(?:pulls?|(?:-/)?merge_requests|pull-requests|pullrequest)/\d+(?:[/?#]|\z)"i
   @off %{
     "worktreeKeepWhen" => "any-local-files",
     "worktreeAfterDays" => nil,
@@ -1101,19 +1106,40 @@ defmodule HalC2.StorageCleanup do
   end
 
   # A pull request merged with the branch's commits in the default branch, or, when
-  # it was squashed, merged into the default branch from this branch at this head.
+  # it was squashed, merged into the default branch from this branch at this head. Only
+  # the remote's own repository can say so: a fork or a copy has the same branches and
+  # commits, and a host's tool may answer for one of those.
   defp merged?(look, default, head, integrated) do
     branch = look.thread["branch"]
 
     case HalC2.Vcs.branch_pull_request(look.path, branch) do
       %{"state" => "merged"} = pr ->
-        integrated or
-          (pr["headRef"] == branch and pr["baseRef"] == default and pr["headSha"] == head)
+        own?(look.path, pr["url"]) and
+          (integrated or
+             (pr["headRef"] == branch and pr["baseRef"] == default and pr["headSha"] == head))
 
       _ ->
         false
     end
   end
+
+  # Whether a pull request's address is in the repository the checkout's remote names.
+  # What cannot be told is not.
+  defp own?(path, url) when is_binary(url) do
+    with remote when is_binary(remote) <- Git.primary_remote(path),
+         {:ok, address} <- Git.ok(path, ["remote", "get-url", "--", remote]),
+         %{host: host, repository: repository} <- RemoteHost.remote(String.trim(address)),
+         [_, web] <- Regex.run(@change_request, url) do
+      repository_key(web) == repository_key("https://#{host}/#{repository}")
+    else
+      _ -> false
+    end
+  end
+
+  defp own?(_path, _url), do: false
+
+  defp repository_key(address),
+    do: address |> RepositoryKey.of() |> PullRequests.canonical_repository_key()
 
   defp not_yet(rules, unchanged, activity, settled_for, now) do
     cond do

@@ -1471,19 +1471,28 @@ defmodule HalC2.Test.Mc.World do
   end
 
   @doc """
-  Gives a project an `origin` on "github.com" (a bare repository under the
-  MC's home) with `main` pushed and `origin/HEAD` set, so the MC knows the
-  default branch and asks `gh` about its pull requests. Returns the context.
+  Gives a project `git@github.com:acme/<project id>.git` as its `origin` (served as
+  `github_remote/3` says) with `main` pushed and `origin/HEAD` set, so the MC knows
+  the default branch and asks `gh` about its pull requests. Returns the context.
   """
   def github_origin(context, project \\ nil) do
     %{id: id, root: root} = project(context, project)
-    origin = Path.join([context.mc.home, "github.com", "acme", "#{id}.git"])
-    File.mkdir_p!(Path.dirname(origin))
-    git!(context.mc.home, ["init", "-q", "--bare", "-b", "main", origin])
-    git!(root, ["remote", "add", "origin", origin])
-    git!(root, ~w(push -q origin main))
-    git!(root, ~w(fetch -q origin))
-    git!(root, ~w(remote set-head origin main))
+    context = Map.put_new_lazy(context, :fake_remotes, fn -> fake_remotes(context) end)
+    github_remote(context, root, "acme/#{id}")
+    context
+  end
+
+  @doc """
+  Gives a project an `origin` as `github_origin/2` does, whose default branch is
+  `default`, added by hand: nothing pushed, fetched or known of it. Returns the context.
+  """
+  def github_origin_by_hand(context, default) do
+    %{id: id, root: root} = project(context)
+    context = Map.put_new_lazy(context, :fake_remotes, fn -> fake_remotes(context) end)
+    bare = Path.join(context.fake_remotes, "acme/#{id}.git")
+    File.mkdir_p!(Path.dirname(bare))
+    git!(context.fake_remotes, ["init", "-q", "--bare", "-b", default, bare])
+    git!(root, ["remote", "add", "origin", "git@github.com:acme/#{id}.git"])
     context
   end
 

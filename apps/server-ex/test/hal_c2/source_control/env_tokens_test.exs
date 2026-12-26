@@ -169,6 +169,60 @@ defmodule HalC2.SourceControl.EnvTokensTest do
     end
   end
 
+  describe "a GitLab address" do
+    test "is on the server it names, however it is spelled", %{tmp_dir: dir} do
+      TokenClis.configure(dir, "glab", ["two.example", "one.example"], ["gitlab.com"])
+
+      for address <- [
+            "git@one.example:acme/app.git",
+            "one.example:acme/app.git",
+            " ada@One.Example:acme/app ",
+            "ssh://git@one.example/acme/app.git",
+            "ssh://git@one.example:2222/acme/app.git",
+            "git://one.example/acme/app.git",
+            "https://one.example/acme/app.git",
+            "https://ada:pw@one.example/acme/app/-/merge_requests/7",
+            "one.example/acme/app"
+          ] do
+        TokenClis.forget(dir)
+        lookup("gitlab", address)
+        calls = for %{host: host, args: args} <- TokenClis.calls(dir), do: {host, args}
+        assert [{"one.example", ["repo", "view", "acme/app", "-F", "json"]}] = calls, address
+      end
+    end
+
+    test "is on a server without a login too", %{tmp_dir: dir} do
+      TokenClis.configure(dir, "glab", ["one.example", "two.example"])
+
+      for address <- ["git@new.example:a/b/c.git", "ssh://git@new.example:2222/a/b/c"] do
+        assert held(dir, fn -> lookup("gitlab", address) end) == [[]]
+        assert EnvTokens.gitlab_path(address) == {"a/b/c", "new.example"}
+      end
+    end
+
+    # The port of an SSH address is its SSH server's.
+    test "over SSH is on the port glab knows the host by", %{tmp_dir: dir} do
+      TokenClis.configure(dir, "glab", ["one.example:8443", "two.example"])
+
+      for address <- ["git@one.example:acme/app.git", "ssh://git@one.example:2222/acme/app"],
+          do: assert(EnvTokens.gitlab_path(address) == {"acme/app", "one.example:8443"})
+
+      web = "https://one.example:9443/acme/app"
+      assert EnvTokens.gitlab_path(web) == {"acme/app", "one.example:9443"}
+
+      # Which of two is not said, so it is the host as written.
+      TokenClis.configure(dir, "glab", ["one.example:8443", "one.example:9443"])
+      assert EnvTokens.gitlab_path("git@one.example:a/b") == {"a/b", "one.example"}
+    end
+
+    test "is not a name without one, nor a host no server can have", %{tmp_dir: dir} do
+      TokenClis.configure(dir, "glab", ["one.example", "two.example"])
+
+      for name <- ["acme/app", "a/b/c", "new.example:8443/acme/app", "git@-x:a/b", "a#b:c/d"],
+          do: assert({name, nil} == {name, EnvTokens.gitlab_path(name)})
+    end
+  end
+
   describe "with no server named" do
     test "a token is for the only one signed in to", %{tmp_dir: dir} do
       TokenClis.configure(dir, "gh", ["github.com", "ghe.example.com"], ["other.example"])

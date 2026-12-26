@@ -6,7 +6,8 @@ defmodule HalC2.EnvTokensPropTest do
   - no command holds a token for a server it is not meant for;
   - neither CLI holds the other's;
   - a command for a token's own server holds it;
-  - a GitLab project named without a server is looked up where the user is signed in.
+  - a GitLab project named without a server is looked up where the user is signed in,
+    and one whose address names its server is looked up there.
 
   A case makes the MC's machine so that it is plain whose the token is (`machine/1`), so
   the test never works that out. Commands run fake CLIs that write down the token
@@ -112,6 +113,38 @@ defmodule HalC2.EnvTokensPropTest do
           asked #{inspect(asked)}, not #{inspect(expected)}: #{inspect(answer)}
           #{inspect(calls)}
           """)
+        )
+      end)
+    end
+  end
+
+  # An SSH address has no web port, so it is on the one server glab knows on that host.
+  property "a GitLab address goes to the server it names", numtests: Prop.numtests(60) do
+    forall {gh, glab, server, form} <-
+             {machine("gh"), machine("glab"), elements(@servers["glab"] ++ @strangers),
+              elements([:web, :scp, :ssh, :ssh_port])} do
+      host = String.replace(server, ~r/:\d+$/, "")
+
+      address =
+        case form do
+          :web -> "https://#{server}/acme/app.git"
+          :scp -> "git@#{host}:acme/app.git"
+          :ssh -> "ssh://git@#{host}/acme/app"
+          :ssh_port -> "ssh://git@#{host}:2222/acme/app.git"
+        end
+
+      known = List.wrap(host_of(glab.names || "")) ++ glab.logins ++ glab.entries
+      expected = if form == :web or Enum.any?(known, &same?(&1, server)), do: server, else: host
+
+      with_machine(gh, glab, fn dir ->
+        answer = run({:lookup, "glab", address}, dir)
+        calls = TokenClis.calls(dir)
+        views = for %{args: ["repo", "view", path | _]} = c <- calls, path =~ "acme/app", do: c
+
+        (match?([_], views) and
+           Enum.all?(Enum.flat_map(views, &asked(&1, glab)), &same?(&1, expected)))
+        |> when_fail(
+          IO.puts("#{address}: not #{expected}: #{inspect(answer)}\n#{inspect(calls)}")
         )
       end)
     end

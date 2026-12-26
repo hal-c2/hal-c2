@@ -118,6 +118,71 @@ defmodule HalC2.SourceControl.PublishTest do
              ]
     end
 
+    test "is created on the server its address names", %{cwd: cwd, tmp_dir: dir} do
+      signed_in(dir, ["one.example.test", "two.example.test"])
+
+      for address <- [
+            "git@two.example.test:acme/notes.git",
+            "ssh://git@two.example.test/acme/notes.git",
+            "ssh://git@two.example.test:2222/acme/notes",
+            "https://two.example.test/acme/notes.git"
+          ] do
+        HalC2.Test.TokenClis.forget(dir)
+        assert refusal(cwd, "gitlab", address) =~ "already been taken"
+
+        assert {address, asked(dir)} ==
+                 {address,
+                  [
+                    {"two.example.test", "namespaces/acme"},
+                    {"two.example.test", "namespace_id=9"}
+                  ]}
+      end
+    end
+
+    # The logins say which server a name without one is on, and glab's answer to the
+    # create may say nothing of the project.
+    test "is looked up on the server it was created on, whatever the logins say since",
+         %{cwd: cwd, tmp_dir: dir} do
+      # Nothing is pushed to a real server.
+      for host <- ["gitlab.com", "one.example.test", "two.example.test"],
+          do: git!(cwd, ["config", "--add", "url.#{dir}/hosted/.insteadOf", "https://#{host}/"])
+
+      config = Path.join(dir, "config.yml")
+      later = Path.join(dir, "later.yml")
+
+      # Whoever is asked has a project of that name.
+      HalC2.Test.TokenClis.install(dir, """
+      host="${GITLAB_HOST:-gitlab.com}"
+      case "$*" in
+        *namespaces/acme*) echo '{"id": 9, "full_path": "acme"}' ;;
+        *"--method POST"*) cp #{sh(later)} #{sh(config)}; echo created ;;
+        *"repo view"*) echo "{\\"path_with_namespace\\": \\"acme/notes\\", \\"web_url\\": \\"https://$host/acme/notes\\"}" ;;
+      esac
+      """)
+
+      default = fn -> HalC2.Test.TokenClis.configure(dir, "glab", ["gitlab.com"]) end
+      one = fn -> signed_in(dir, ["one.example.test"]) end
+      two = fn -> signed_in(dir, ["two.example.test"]) end
+
+      for {before, since, server} <- [
+            {one, two, "one.example.test"},
+            {default, two, "gitlab.com"},
+            {two, default, "two.example.test"}
+          ] do
+        since.()
+        File.rename!(config, later)
+        before.()
+        HalC2.Test.TokenClis.forget(dir)
+        _ = publish(cwd, "gitlab", "acme/notes", %{})
+
+        assert [_namespace, %{host: created}, _view] = HalC2.Test.TokenClis.calls(dir)
+        assert created in ["", server]
+        # As it is stored: `get-url` would apply the rewrites above.
+        assert git!(cwd, ~w(config remote.origin.url)) == "https://#{server}/acme/notes"
+        git!(cwd, ~w(remote remove origin))
+      end
+    end
+
     test "is created nowhere while it could go to several", %{cwd: cwd, tmp_dir: dir} do
       signed_in(dir, ["one.example.test", "two.example.test"])
 

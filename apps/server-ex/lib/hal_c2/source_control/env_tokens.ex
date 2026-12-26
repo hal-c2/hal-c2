@@ -98,16 +98,58 @@ defmodule HalC2.SourceControl.EnvTokens do
       else: Enum.find_value(~w(GITLAB_HOST GITLAB_URI GL_HOST), &value/1)
   end
 
+  @doc "The server glab goes to when nothing names one, as written where it is set."
+  @spec gitlab_default() :: String.t()
+  def gitlab_default, do: gitlab_host() || config("glab").default || @gitlab_com
+
   @doc """
-  `HOST/group/project` as `{group/project, HOST}` when glab knows a server by that name;
-  nil for any other path, whose first part is a group on glab's default server.
+  The project and the server of a GitLab name that says both, as `{group/project, host}`:
+
+    * an address, `https://host[:port]/group/project`, `ssh://git@host[:port]/group/project`
+      or `git@host:group/project`, of the project or a page of it (`/-/...`). Only a web
+      address's port is the server's: over SSH it is glab's server on that host.
+    * `HOST/group/project` when glab knows a server by that name.
+
+  Nil for any other path, whose first part is a group on glab's default server.
   """
   @spec gitlab_path(String.t()) :: {String.t(), String.t()} | nil
-  def gitlab_path(path) do
+  def gitlab_path(name) do
     config = config("glab")
 
-    if host = known(path, [@gitlab_com, gitlab_host(), config.default | config.hosts]),
-      do: {String.replace_prefix(path, host <> "/", ""), host}
+    servers =
+      for host when is_binary(host) <- [gitlab_host(), config.default | config.hosts], do: host
+
+    name = String.trim(name)
+
+    if host = known(name, [@gitlab_com | servers]),
+      do: {String.replace_prefix(name, host <> "/", ""), host},
+      else: addressed(name, servers)
+  end
+
+  # A `host:8443/group/project` glab does not know is no address of ssh's: that is a port.
+  defp addressed(name, servers) do
+    [project | _] = String.split(name, "/-/", parts: 2)
+
+    with {host, path} <- HalC2.RepositoryKey.parts(project),
+         true <- host =~ ~r/\A[^-?#%\s][^?#%\s]*\z/,
+         false <- project =~ ~r{\A[^/@:]+:\d+/} do
+      case Regex.run(~r{\Ahttps?://(?:[^/?#]*@)?([^/?#]+)}i, project) do
+        [_, authority] -> {path, String.downcase(authority)}
+        nil -> {path, web_server(if(host =~ ":", do: "[#{host}]", else: host), servers)}
+      end
+    else
+      _ -> nil
+    end
+  end
+
+  # An SSH address does not say which port the server's web address has: glab's
+  # configuration does, when it has one server on that host.
+  defp web_server(host, servers) do
+    on_host = Enum.filter(servers, &(&1 |> key() |> String.replace(~r/:\d+\z/, "") == host))
+
+    if Enum.any?(on_host, &same?(&1, host)),
+      do: host,
+      else: only(Enum.uniq_by(on_host, &key/1)) || host
   end
 
   @doc """

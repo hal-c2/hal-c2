@@ -258,7 +258,8 @@ defmodule HalC2.PullRequests.GitLabDiffTest do
   # hal-c2#3060
   describe "the reactions of a conversation" do
     defp award(name, by), do: %{"name" => name, "user" => by && %{"username" => by}}
-    defp awards(list), do: %{"nodes" => list}
+    defp awards({:cut, list}), do: %{"nodes" => list, "pageInfo" => %{"hasNextPage" => true}}
+    defp awards(list), do: %{"nodes" => list, "pageInfo" => %{"hasNextPage" => false}}
 
     defp note(id, awards),
       do: %{"id" => "gid://gitlab/DiscussionNote/#{id}", "awardEmoji" => awards(awards)}
@@ -339,6 +340,24 @@ defmodule HalC2.PullRequests.GitLabDiffTest do
       assert given(thread) == given(activity["comments"])
       assert [%{"content" => "rocket", "actors" => ["ada"]}] = activity["reactions"]
       assert [_, _] = calls(project, "graphql")
+    end
+
+    # GitLab gives a hundred, and the viewer's may be the next one.
+    test "are left out where there are more than it gave", %{project: project} do
+      cut = {:cut, for(n <- 1..100, do: award("thumbsup", "u#{n}"))}
+
+      rules!(
+        project,
+        [reactions([], [note(1, cut), note(2, [award("heart", "bo")])], nil, cut)] ++
+          conversation([1, 2])
+      )
+
+      assert {:ok, activity} = GitLab.activity(project, 5)
+      assert [[:unread], [%{"content" => "heart"}]] = given(activity["comments"])
+      refute Map.has_key?(activity, "reactions")
+      # The question asks both lists whether they go on.
+      assert [asked] = calls(project, "graphql")
+      assert length(Regex.scan(~r/awardEmoji \{.*hasNextPage/, asked)) == 2
     end
 
     test "are left out where GitLab does not answer them", %{project: project} do

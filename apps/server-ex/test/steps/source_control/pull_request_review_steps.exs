@@ -1626,7 +1626,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
   # A heart from the user on the odd comments, a rocket from somebody else on the rest.
   step "a GitLab merge request with 150 comments that people reacted to", context do
     award = fn name, by -> %{"name" => name, "user" => %{"username" => by}} end
-    awards = &%{"awardEmoji" => %{"nodes" => &1}}
+    awards = &%{"awardEmoji" => %{"nodes" => &1, "pageInfo" => %{"hasNextPage" => false}}}
 
     given = fn n ->
       Map.put(
@@ -1828,6 +1828,9 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
 
   step "a GitLab merge request changes {int} files, the first one new and the second renamed",
        %{args: [count]} = context do
+    # As GitLab says of a file it withheld nothing of, one with no changed lines too.
+    whole = %{"too_large" => false, "collapsed" => false}
+
     files =
       for i <- 1..count do
         path = "src/file_#{i}.ts"
@@ -1837,6 +1840,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
           2 -> gl_file(path, "", %{"old_path" => "src/old_2.ts", "renamed_file" => true})
           _ -> gl_file(path, "@@ -1 +1 @@\n-old\n+new\n")
         end
+        |> Map.merge(whole)
       end
 
     context
