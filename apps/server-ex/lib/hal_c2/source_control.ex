@@ -708,10 +708,15 @@ defmodule HalC2.SourceControl do
 
   defp safe_repository?(_name), do: false
 
-  @doc "`sourceControl.lookupRepository`: a repository's name and clone URLs."
-  def lookup(%{"provider" => provider, "repository" => given} = input) do
+  @doc """
+  `sourceControl.lookupRepository`: a repository's name and clone URLs. A caller that
+  settled which project the name is passes it as `at`, `{path, host}`; it is then not
+  worked out again from the user's sign-ins.
+  """
+  def lookup(%{"provider" => provider, "repository" => given} = input, at \\ nil) do
     {repository, host} =
       case provider do
+        _ when at != nil -> at
         "github" -> {github_repository_name(given), nil}
         "gitlab" -> gitlab_repository(given)
         _ -> {given, nil}
@@ -777,20 +782,9 @@ defmodule HalC2.SourceControl do
 
   defp github_repository_name(repository), do: repository
 
-  # A pasted GitLab address (upstream #35209) is the project at its path, on its own
-  # host: `{path, host}`, the host with a port it names. A page of the project (`/-/...`)
-  # is the project. So is `HOST/group/project` for a server glab knows.
-  defp gitlab_repository(given) when is_binary(given) do
-    address = String.trim(given)
-
-    with [_, authority] <- Regex.run(~r{\Ahttps?://(?:[^/?#]*@)?([^/?#]+)}i, address),
-         [project | _] = String.split(address, "/-/", parts: 2),
-         {_host, path} <- HalC2.RepositoryKey.parts(project) do
-      {path, String.downcase(authority)}
-    else
-      _ -> EnvTokens.gitlab_path(address) || {given, nil}
-    end
-  end
+  # A pasted GitLab address (upstream #35209) is the project at its path, on its own host.
+  defp gitlab_repository(given) when is_binary(given),
+    do: EnvTokens.gitlab_path(given) || {given, nil}
 
   defp gitlab_repository(given), do: {given, nil}
 
@@ -1088,8 +1082,9 @@ defmodule HalC2.SourceControl do
   defp gitlab_view(repository, input) do
     args = ["repo", "view", repository, "-F", "json"]
 
-    with {:error, said} <- cli("glab", args, cd: input["cwd"], host: input["host"]) do
-      case EnvTokens.signed_out("glab", args, host: input["host"]) do
+    with {:ok, host} <- gitlab_server(input["host"]),
+         {:error, said} <- cli("glab", args, cd: input["cwd"], host: host) do
+      case EnvTokens.signed_out("glab", args, host: host) do
         nil ->
           {:error, said}
 
@@ -1100,6 +1095,9 @@ defmodule HalC2.SourceControl do
       end
     end
   end
+
+  defp gitlab_server(nil), do: EnvTokens.gitlab_server()
+  defp gitlab_server(host), do: {:ok, host}
 
   # `Cli.run/3` in the shape `repository_error/3` takes.
   defp cli(exe, args, opts) do
