@@ -638,7 +638,7 @@ defmodule HalC2.Environment do
   # Why an instance does not work often quotes what its CLI or its plugin said, which
   # can hold a key the instance gave it.
   defp without_secrets(%{"instanceId" => id} = entry, settings) do
-    if entry["status"] == "error" or entry["availability"] == "unavailable" do
+    if entry["status"] in ["error", "warning"] or entry["availability"] == "unavailable" do
       instance = (settings["providerInstances"] || %{})[id] || %{}
 
       secret =
