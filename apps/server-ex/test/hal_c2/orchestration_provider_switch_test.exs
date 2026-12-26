@@ -108,6 +108,24 @@ defmodule HalC2.OrchestrationProviderSwitchTest do
     assert thread["modelSelection"]["instanceId"] == "codex-work"
   end
 
+  test "a turn on an instance whose configuration is invalid fails with the reason",
+       %{thread_id: thread_id} do
+    {:ok, _} =
+      HalC2.Settings.update(
+        &Map.put(&1, "providerInstances", %{
+          "codex-work" => %{"driver" => "codex", "config" => %{"binaryPath" => 424_242}}
+        })
+      )
+
+    {:ok, _} = send_message(thread_id, "m1", nil, "queue_after_active", "codex-work")
+    [%{"failure" => failure}] = await_statuses(thread_id, ["failed"])
+    assert "codex-work: Its configuration is invalid" <> _ = failure
+    refute failure =~ "424242"
+
+    {:ok, _} = send_message(thread_id, "m2", nil, "queue_after_active", "codex")
+    await_statuses(thread_id, ["failed", "running"])
+  end
+
   test "an answer by message to a provider the project turned off keeps the question open",
        %{thread_id: thread_id} do
     {:ok, _} = send_message(thread_id, "m1")
