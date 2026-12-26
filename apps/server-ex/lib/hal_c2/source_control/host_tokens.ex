@@ -4,8 +4,9 @@ defmodule HalC2.SourceControl.HostTokens do
   `sourceControlHosts`: host => `%{"provider", "token"}`, for Bitbucket with the
   `"email"` its API tokens sign in with. A token is one of
 
-    * `%{"valueRedacted" => true}`: saved. The token itself is in the secret store
-      (`HalC2.ProviderSecrets.store/1`), never in the settings document;
+    * `%{"valueRedacted" => true, "id" => id}`: saved. The token itself is in a file of the
+      secret store that `id` names (`HalC2.ProviderSecrets.store/1`), never in the settings
+      document. Clients do not get the id;
     * `%{"secret" => reference}`: read from a secret provider
       (`HalC2.SecretProviders`), which is not itself a secret;
     * `%{"value" => token}`: only in what a client sends, to save a new one.
@@ -13,11 +14,20 @@ defmodule HalC2.SourceControl.HostTokens do
   A write names the hosts it changes and leaves the others out (`written/2`), so a
   client saves one host without knowing what the rest hold.
 
-  A saved token is used for its own host only, and instead of every other login for it
-  (`fetch/2`). One that cannot be read is an error that names its secret provider: the
-  host's command-line tool or the MC's environment may be signed in as somebody else.
-  Agents get none of these tokens.
+  Each saved token gets a file of its own, written before the settings that name it, and the
+  one it replaces is deleted after they are in. So settings only ever name a token that is
+  there, a reader has the old host or the new one and never a mix, and a save that stops
+  midway leaves at most a file nothing names, which the next start deletes (`sweep/1`).
+
+  A saved token is used for its own server only, port and all, and instead of every other
+  login for it (`fetch/2`). GitHub and Bitbucket Cloud have more than one address: gh and git
+  take the token to theirs, and pictures of private pages come from the ones
+  `HalC2.Attachments.GitHubMedia` lists. One that cannot be read is an error that names its
+  secret provider: the host's command-line tool or the MC's environment may be signed in as
+  somebody else. Agents get none of these tokens.
   """
+
+  require Logger
 
   alias HalC2.{SecretProviders, SecretResolver}
   alias HalC2.SourceControl.EnvTokens
@@ -26,6 +36,10 @@ defmodule HalC2.SourceControl.HostTokens do
   @providers %{"github" => "GitHub", "bitbucket" => "Bitbucket"}
   @bitbucket "bitbucket.org"
   @saved %{"valueRedacted" => true}
+  @id ~r/\A[A-Za-z0-9_-]{1,64}\z/
+  @file_prefix "host-token-"
+  # What a token's file is called while the save that removes it is being written.
+  @removing ".removing"
 
   @plain_host ~r/\A[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d{1,5})?\z/
   # What an HTTP header, and Bitbucket's `email:token`, can carry.
@@ -43,19 +57,27 @@ defmodule HalC2.SourceControl.HostTokens do
   then none of them does.
   """
   @spec fetch(String.t(), String.t()) :: {:ok, credential} | :none | {:error, String.t()}
-  def fetch(provider, host) do
-    settings = settings()
-    wanted = canonical(host)
+  def fetch(provider, host), do: fetch(provider, canonical(host), settings(), 3)
 
+  defp fetch(provider, wanted, settings, tries) do
+    with {key, entry} = found <- entry(settings, provider, wanted),
+         _ = hook(:found),
+         :missing <- read(key, entry, settings) do
+      # A save since the settings were read may have deleted the file they name.
+      now = settings()
+
+      if tries > 0 and entry(now, provider, wanted) != found,
+        do: fetch(provider, wanted, now, tries - 1),
+        else: {:error, "The saved token for #{key} could not be read. Save it again in Settings."}
+    end
+  end
+
+  defp entry(settings, provider, wanted) do
     settings
     |> entries(provider)
     |> Enum.filter(fn {key, _entry} -> canonical(key) == wanted end)
     # A key as a client saves it comes before one spelled another way by hand.
-    |> Enum.min_by(fn {key, _entry} -> {key != wanted, key} end, fn -> nil end)
-    |> case do
-      nil -> :none
-      {key, entry} -> read(key, entry, settings)
-    end
+    |> Enum.min_by(fn {key, _entry} -> {key != wanted, key} end, fn -> :none end)
   end
 
   @doc "The hosts of `provider` with a token or a reference to one, readable or not."
@@ -89,19 +111,26 @@ defmodule HalC2.SourceControl.HostTokens do
     end
   end
 
-  # `path/1` is a digest in a fixed name under the data directory's secrets.
-  # sobelow_skip ["Traversal.FileModule"]
-  defp read(key, %{"token" => %{} = _saved} = entry, _settings) do
-    case File.read(path(key)) do
-      {:ok, token} ->
-        checked(token, entry, "The saved token for #{key}")
+  # A save that removes the token moves its file aside, and one that fails moves it back.
+  defp read(key, %{"token" => %{} = saved} = entry, _settings) do
+    path = path(key, saved)
 
-      _ ->
-        {:error, "The saved token for #{key} could not be read. Save it again in Settings."}
+    case path && Enum.find_value([path, path <> @removing, path], &contents/1) do
+      nil -> :missing
+      token -> checked(token, entry, "The saved token for #{key}")
     end
   end
 
   defp read(_key, _entry, _settings), do: :none
+
+  # Only `path/2`'s.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp contents(path) do
+    case File.read(path) do
+      {:ok, token} -> token
+      _ -> nil
+    end
+  end
 
   defp checked(token, entry, what) do
     token = String.trim(token)
@@ -154,13 +183,22 @@ defmodule HalC2.SourceControl.HostTokens do
   defp write({host, nil}, hosts), do: Map.delete(hosts, host)
 
   defp write({host, %{} = sent}, hosts) do
-    entry =
-      hosts[host] |> map() |> Map.merge(sent) |> Map.reject(fn {_field, v} -> is_nil(v) end)
-
-    Map.put(hosts, host, entry)
+    held = map(hosts[host])
+    entry = held |> Map.merge(sent) |> Map.reject(fn {_field, v} -> is_nil(v) end)
+    Map.put(hosts, host, kept(entry, held))
   end
 
   defp write({host, sent}, hosts), do: Map.put(hosts, host, sent)
+
+  # A client says "as it is saved", without the file's id.
+  defp kept(%{"token" => %{"valueRedacted" => true}} = entry, held) do
+    case held["token"] do
+      %{"valueRedacted" => true} = saved -> %{entry | "token" => saved}
+      _ -> %{entry | "token" => @saved}
+    end
+  end
+
+  defp kept(entry, _held), do: entry
 
   defp put(settings, hosts) when hosts == %{}, do: Map.delete(settings, @key)
   defp put(settings, hosts), do: Map.put(settings, @key, hosts)
@@ -179,7 +217,7 @@ defmodule HalC2.SourceControl.HostTokens do
         hosts
         |> Enum.sort()
         |> Enum.find_value(:ok, fn {host, entry} ->
-          message = held[host] != entry && invalid(host, entry, held[host])
+          message = held[host] != entry && invalid(host, entry, map(held[host]))
           message && {:error, message}
         end)
 
@@ -234,7 +272,7 @@ defmodule HalC2.SourceControl.HostTokens do
           do: "The token for #{host} has a space or another character no token has."
 
       %{"valueRedacted" => true} ->
-        if not match?(%{"token" => @saved}, held) or held["provider"] != entry["provider"],
+        if held["token"] != entry["token"] or held["provider"] != entry["provider"],
           do: "No token is saved for #{host}. Enter it again."
 
       %{"value" => ""} ->
@@ -246,40 +284,129 @@ defmodule HalC2.SourceControl.HostTokens do
   end
 
   @doc """
-  The settings to store for `next`, given the stored `current`, whether they differ from
-  `next`, and the secret-file changes they call for: a token written out is moved to the
-  secret store, and one that is gone, or is read from a secret provider now, is forgotten.
-  Forgetting one changes no settings, so a file its host was taken out of by hand is not
-  written again. A host of a provider this MC does not know stays as it is written.
+  The settings to store for `next`, whether they differ from it, and the files to write
+  first (`HalC2.ProviderSecrets.with_stored/2`): a token written out is moved to a file of
+  the secret store. One that `next` no longer names is `replacing/4`'s and `forget/2`'s to
+  delete, so a settings file its host was taken out of by hand is not written again. A host
+  of a provider this MC does not know stays as it is written.
   """
-  def seal(next, current) do
+  def seal(next) do
     case next[@key] do
       %{} = hosts ->
-        {sealed, pending} =
-          Enum.reduce(hosts, {%{}, %{}}, fn {host, entry}, {sealed, pending} ->
-            {entry, change} = seal_entry(entry)
-            {Map.put(sealed, host, entry), queue(pending, host, change)}
+        {sealed, files} =
+          Enum.reduce(hosts, {%{}, %{}}, fn {host, entry}, {sealed, files} ->
+            {entry, token} = seal_entry(entry)
+            files = if token, do: Map.put(files, path(host, entry["token"]), token), else: files
+            {Map.put(sealed, host, entry), files}
           end)
 
-        gone = Map.keys(map(current[@key])) -- Map.keys(hosts)
-        pending = Enum.reduce(gone, pending, &queue(&2, &1, :forget))
-        {Map.put(next, @key, sealed), sealed != hosts, pending}
+        {Map.put(next, @key, sealed), sealed != hosts, files}
 
       _ ->
-        pending =
-          current[@key] |> map() |> Map.keys() |> Enum.reduce(%{}, &queue(&2, &1, :forget))
-
-        {next, false, pending}
+        {next, false, %{}}
     end
   end
 
-  defp queue(pending, _host, :keep), do: pending
-  defp queue(pending, host, {:save, token}), do: Map.put(pending, path(host), token)
+  @doc """
+  Runs `fun`, which writes `next` over `current`, with the files of the tokens `next` drops
+  moved aside: one that cannot be removed fails a save (`:save`) before anything is written,
+  and they are put back if `fun` raises. Other writes take up what is already so, a hand
+  edit for one, and go on: `forget/2` says what it could not delete.
+  """
+  def replacing(current, next, how, fun) do
+    moved = if how == :save, do: move_aside(dropped(current, next)), else: []
 
-  defp queue(pending, host, :forget) do
-    if File.exists?(path(host)), do: Map.put(pending, path(host), nil), else: pending
+    try do
+      hook(:stored)
+      result = fun.()
+      hook(:written)
+      result
+    rescue
+      exception ->
+        put_back(moved)
+        reraise exception, __STACKTRACE__
+    end
   end
 
+  @doc """
+  Deletes the files of the tokens `next` dropped from `current`, once `next` is what readers
+  get. One that stays is logged, and the next start tries again (`sweep/1`).
+  """
+  def forget(current, next) do
+    hook(:published)
+    for path <- dropped(current, next), file <- [path, path <> @removing], do: delete(file)
+    :ok
+  end
+
+  @doc "Deletes the token files `settings`, read from a settings file, do not name."
+  def sweep(settings) do
+    dir = Path.join(HalC2.Paths.data_dir(), "secrets")
+    named = for path <- paths(settings), do: Path.basename(path)
+
+    with {:ok, names} <- File.ls(dir) do
+      for @file_prefix <> _ = name <- names,
+          String.replace_suffix(name, @removing, "") not in named,
+          do: delete(Path.join(dir, name))
+    end
+
+    :ok
+  end
+
+  defp dropped(current, next), do: paths(current) -- paths(next)
+
+  defp paths(settings) do
+    for {host, %{"token" => %{"valueRedacted" => true} = saved}} <- map(settings[@key]),
+        path = path(host, saved),
+        do: path
+  end
+
+  defp move_aside(paths) do
+    Enum.reduce(paths, [], fn path, moved ->
+      case move(path) do
+        :ok ->
+          [path | moved]
+
+        {:error, :enoent} ->
+          moved
+
+        {:error, reason} ->
+          put_back(moved)
+          raise File.Error, reason: reason, action: "remove the saved token", path: path
+      end
+    end)
+  end
+
+  # Only a file can be deleted later: a folder in its place would be moved and then stay.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp move(path) do
+    case File.lstat(path) do
+      {:ok, %{type: :directory}} -> {:error, :eisdir}
+      {:ok, _file} -> File.rename(path, path <> @removing)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # One that stays aside is still read from there (`read/3`).
+  # sobelow_skip ["Traversal.FileModule"]
+  defp put_back(moved), do: for(path <- moved, do: File.rename(path <> @removing, path))
+
+  # `paths/1`'s, or a name listed in the secret store.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp delete(path) do
+    with {:error, reason} when reason != :enoent <- File.rm(path),
+         do: Logger.error("#{path}, an unused token, not deleted: #{:file.format_error(reason)}")
+  end
+
+  # Tests stop a save or look at one midway: `{module, function, args}`, called with the
+  # stage.
+  defp hook(stage) do
+    case Application.get_env(:hal_c2, :host_tokens_hook) do
+      {m, f, a} -> apply(m, f, a ++ [stage])
+      nil -> :ok
+    end
+  end
+
+  # The entry to store, and the token to write to its file, or nil.
   defp seal_entry(%{"provider" => provider} = entry) when is_map_key(@providers, provider) do
     case entry["token"] do
       %{"secret" => %{"provider" => provider, "reference" => reference} = ref} ->
@@ -287,42 +414,43 @@ defmodule HalC2.SourceControl.HostTokens do
           do:
             {Map.put(entry, "token", %{
                "secret" => %{"provider" => provider, "reference" => reference}
-             }), :forget},
+             }), nil},
           else: unusable(entry)
 
-      %{"value" => token} when is_binary(token) and token != "" ->
+      %{"value" => token} when is_binary(token) ->
         seal_token(entry, token)
 
-      %{"valueRedacted" => true} ->
-        {Map.put(entry, "token", @saved), :keep}
-
-      %{"value" => ""} ->
-        {Map.delete(entry, "token"), :forget}
+      %{"valueRedacted" => true} = saved ->
+        {Map.put(entry, "token", Map.take(saved, ["valueRedacted", "id"])), nil}
 
       # Written into the file by hand.
       token when is_binary(token) ->
         seal_token(entry, token)
 
       token when token in [nil, %{}] ->
-        {Map.delete(entry, "token"), :forget}
+        {Map.delete(entry, "token"), nil}
 
       _ ->
         unusable(entry)
     end
   end
 
-  defp seal_entry(entry), do: {entry, :keep}
+  defp seal_entry(entry), do: {entry, nil}
 
   defp seal_token(entry, token) do
     case String.trim(token) do
-      "" -> {Map.delete(entry, "token"), :forget}
-      token -> {Map.put(entry, "token", @saved), {:save, token}}
+      "" ->
+        {Map.delete(entry, "token"), nil}
+
+      token ->
+        id = 9 |> :crypto.strong_rand_bytes() |> Base.url_encode64()
+        {Map.put(entry, "token", Map.put(@saved, "id", id)), token}
     end
   end
 
   # A token by hand that is neither kind may hold a secret, so it does not stay in the
   # document; the host says its token cannot be read rather than going without one.
-  defp unusable(entry), do: {Map.put(entry, "token", @saved), :forget}
+  defp unusable(entry), do: {Map.put(entry, "token", @saved), nil}
 
   @doc """
   The settings a client reads: of a host, whether its token is saved or which secret it
@@ -380,10 +508,17 @@ defmodule HalC2.SourceControl.HostTokens do
     :exit, _ -> %{}
   end
 
-  # A digest, as a key written by hand may be longer than a file name can be.
-  defp path(host) do
-    name = "host-token-#{Base.url_encode64(:crypto.hash(:sha256, host), padding: false)}.bin"
-    Path.join([HalC2.Paths.data_dir(), "secrets", name])
+  # Where `host`'s token with the id in `saved` is, nil for one without a file. The host is
+  # a digest, as a key written by hand may be longer than a file name can be, and it is the
+  # entry's own, so a token copied to another host by hand reads nothing there.
+  defp path(host, saved) do
+    with %{"id" => id} when is_binary(id) <- saved,
+         true <- id =~ @id do
+      digest = Base.url_encode64(:crypto.hash(:sha256, host), padding: false)
+      Path.join([HalC2.Paths.data_dir(), "secrets", "#{@file_prefix}#{digest}-#{id}.bin"])
+    else
+      _ -> nil
+    end
   end
 
   defp map(%{} = value), do: value

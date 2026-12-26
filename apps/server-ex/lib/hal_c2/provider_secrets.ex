@@ -65,7 +65,7 @@ defmodule HalC2.ProviderSecrets do
   """
   # Every pending path comes from `path/2`, `password_path/1`,
   # `HalC2.UsageLimitSources`' `key_path/1` or `HalC2.SourceControl.HostTokens`'
-  # `path/1`: a fixed name with base64 parts under the data directory's secrets.
+  # `path/2`: a fixed name with base64 parts under the data directory's secrets.
   # sobelow_skip ["Traversal.FileModule"]
   def store(pending) do
     Enum.reduce(pending, %{}, fn {path, value}, replaced ->

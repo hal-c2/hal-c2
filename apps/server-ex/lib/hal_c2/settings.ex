@@ -835,6 +835,9 @@ defmodule HalC2.Settings do
 
     publish(settings, 0, held)
 
+    # A missing document may be an editor's save half done: the tokens it names stay.
+    if not held and stamp != {:error, :enoent}, do: HostTokens.sweep(settings)
+
     state = %{
       path: path,
       settings: settings,
@@ -886,7 +889,7 @@ defmodule HalC2.Settings do
     {settings, password_changed, password_pending} =
       HalC2.ProviderSecrets.seal_server_passwords(settings, settings)
 
-    {settings, hosts_changed, host_pending} = HostTokens.seal(settings, settings)
+    {settings, hosts_changed, host_pending} = HostTokens.seal(settings)
 
     # A secret only forgotten leaves the file as the user wrote it.
     sealed_out =
@@ -1623,7 +1626,7 @@ defmodule HalC2.Settings do
     {settings, password_changed, password_pending} =
       HalC2.ProviderSecrets.seal_server_passwords(settings, state.settings)
 
-    {settings, hosts_changed, host_pending} = HostTokens.seal(settings, state.settings)
+    {settings, hosts_changed, host_pending} = HostTokens.seal(settings)
 
     # A secret only forgotten leaves the file as the user wrote it.
     sealed_out =
@@ -1641,7 +1644,8 @@ defmodule HalC2.Settings do
     # there, and every one of them — a connector's, a provider variable's, a
     # server password, a source control host's token, a management key — comes
     # back out if the document cannot be written: the save is refused and what
-    # the old document redacts must still read back.
+    # the old document redacts must still read back. A host's removed token goes once the
+    # settings without it are published.
     replaced = HalC2.Mcp.Connectors.store(connector_secrets)
 
     pending =
@@ -1657,12 +1661,14 @@ defmodule HalC2.Settings do
     state =
       try do
         HalC2.ProviderSecrets.with_stored(pending, fn ->
-          if how == :merge do
-            put_merged(state, shared, [file])
-          else
-            if write?, do: write_all!([file])
-            state
-          end
+          HostTokens.replacing(state.settings, settings, how, fn ->
+            if how == :merge do
+              put_merged(state, shared, [file])
+            else
+              if write?, do: write_all!([file])
+              state
+            end
+          end)
         end)
       rescue
         exception ->
@@ -1674,6 +1680,7 @@ defmodule HalC2.Settings do
 
     # Published before anything below reacts, so what it reads is the new settings.
     publish(settings, state.version + 1, false)
+    HostTokens.forget(state.settings, settings)
 
     # OpenCode read from another server (or from none) is a different inventory.
     server =

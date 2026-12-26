@@ -197,7 +197,10 @@ const decodeSettings = Schema.decodeUnknownEffect(settingsCodec);
 const decodeSettingsSync = Schema.decodeUnknownSync(settingsCodec);
 const encodeSettings = Schema.encodeEffect(settingsCodec);
 
-function settingsError(operation: "read-file" | "write-file", cause: unknown) {
+function settingsError(
+  operation: "read-file" | "write-file" | "save-source-control-hosts",
+  cause?: unknown,
+) {
   return new ServerSettingsError({ settingsPath: "settings.json", operation, cause });
 }
 
@@ -1326,6 +1329,21 @@ export function makeV3Session(input: {
       settingsError("read-file", cause),
     );
 
+    // Whether the MC keeps a source control host's token out of its settings file. Asked of
+    // the MC as it runs now: it may have changed version since the session began.
+    const sealsHostTokens = shapeStream(
+      socket,
+      { type: "config", mc },
+      (frame) =>
+        frame.t === "config"
+          ? [decodeConfig(frame.config).environment.capabilities.sourceControlHostTokens === true]
+          : [],
+      (frame) => settingsError("write-file", frame.reason),
+    ).pipe(
+      Stream.runHead,
+      Effect.map((sealed) => Option.getOrElse(sealed, () => false)),
+    );
+
     const updateSettings = (request: {
       readonly patch: ServerSettingsPatch;
       readonly providerInstanceMutation?: ProviderInstanceMutation;
@@ -1344,17 +1362,22 @@ export function makeV3Session(input: {
             providerInstanceId: mutation.instanceId,
           });
         }
+        const hosts = request.patch.sourceControlHosts;
+        if (hosts !== undefined && !(yield* sealsHostTokens)) {
+          return yield* settingsError("save-source-control-hosts");
+        }
         const patched = applyServerSettingsPatch(settings, request.patch);
         const next = mutation === undefined ? patched : withProviderInstance(patched, mutation);
+        const document = Object.assign(
+          unknownSettings(current.settings),
+          yield* encodeSettings(next),
+        );
+        // The MC applies a change of these itself, and one it is not sent leaves them as they
+        // are: `next` says only that a token is saved.
+        delete document.sourceControlHosts;
+        if (hosts !== undefined) document.sourceControlHosts = hosts;
         yield* mcCall("hal-c2.writeSettings", {
-          settings: Object.assign(
-            unknownSettings(current.settings),
-            yield* encodeSettings(next),
-            // The MC applies these itself: `next` says only that a token is saved.
-            request.patch.sourceControlHosts === undefined
-              ? {}
-              : { sourceControlHosts: request.patch.sourceControlHosts },
-          ),
+          settings: document,
           version: current.version,
         });
         return next;

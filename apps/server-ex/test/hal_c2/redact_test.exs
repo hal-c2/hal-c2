@@ -131,4 +131,18 @@ defmodule HalC2.RedactTest do
     assert shown["ghe.example.com"] == %{"provider" => "github", "token" => "[REDACTED]"}
     assert shown["bitbucket.org"] == hosts["bitbucket.org"]
   end
+
+  test "what else a source control host's entry holds is hidden like any other text" do
+    by_hand = %{
+      "note" => "https://me:s3cret@git.example.com/a.git",
+      "headers" => ["Bearer s3cret"]
+    }
+
+    for token <- ["s3cret", %{"value" => "s3cret", "was" => "https://me:s3cret@git.example.com"}] do
+      hosts = %{"git.example.com" => Map.put(by_hand, "token", token)}
+      shown = Redact.term(%{"sourceControlHosts" => hosts})
+      refute inspect(shown, limit: :infinity) =~ "s3cret"
+      assert shown["sourceControlHosts"]["git.example.com"]["note"] =~ "git.example.com/a.git"
+    end
+  end
 end

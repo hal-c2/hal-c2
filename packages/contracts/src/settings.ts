@@ -1289,6 +1289,8 @@ export const ServerSettingsOperation = Schema.Literals([
   "write-secret",
   "write-file",
   "prepare-directory",
+  // To an MC without the `sourceControlHostTokens` capability.
+  "save-source-control-hosts",
 ]);
 export type ServerSettingsOperation = typeof ServerSettingsOperation.Type;
 
@@ -1305,6 +1307,9 @@ export class ServerSettingsError extends Schema.TaggedError<ServerSettingsError>
   },
 ) {
   override get message(): string {
+    if (this.operation === "save-source-control-hosts") {
+      return "This environment's version of HAL-C2 cannot keep a source control token safe, so it was not sent. Update HAL-C2 on that machine, then save it again.";
+    }
     const provider =
       this.providerInstanceId === undefined ? "" : ` for provider ${this.providerInstanceId}`;
     const variable =

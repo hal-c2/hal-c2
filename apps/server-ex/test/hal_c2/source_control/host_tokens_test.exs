@@ -13,7 +13,7 @@ defmodule HalC2.SourceControl.HostTokensTest do
   import HalC2.Test.Env
 
   alias HalC2.Attachments.GitHubMedia
-  alias HalC2.{GitHub, Rpc, SecretResolver, Settings, SourceControl}
+  alias HalC2.{GitHub, PullRequests, Rpc, SecretResolver, Settings, SourceControl}
   alias HalC2.SourceControl.HostTokens
   alias HalC2.Test.{FakeHttp, FakeOp, Mc, TokenClis}
   alias HalC2Plugins.CodeReview.Checkout
@@ -43,7 +43,8 @@ defmodule HalC2.SourceControl.HostTokensTest do
     # talks to none.
     say = """
     case "${0##*/} $1" in "gh --version" | glab*) ;; *)
-      printf '%s %s%s\\n' "$GH_HOST" "$GH_TOKEN" "$GH_ENTERPRISE_TOKEN" >> "$HOME/sent" ;;
+      printf '%s %s%s\\n' "$GH_HOST" "$GH_TOKEN" "$GH_ENTERPRISE_TOKEN" >> "$HOME/sent"
+      printf '%s|%s\\n' "$GH_REPO" "$*" >> "$HOME/calls" ;;
     esac
     echo '{"hosts":{}}'
     """
@@ -94,13 +95,30 @@ defmodule HalC2.SourceControl.HostTokensTest do
       "token" => %{"secret" => %{"provider" => "work", "reference" => ref}}
     }
 
+  # What `:host_tokens_hook` calls, at each step of a save (`:stored`, `:written` and
+  # `:published`) and once a reader has the settings (`:found`).
+  def at_stage(_fun, :found), do: :ok
+  def at_stage(fun, stage), do: fun.(stage)
+
+  def stop_at(stage, stage), do: Process.exit(self(), :kill)
+  def stop_at(_stage, _other), do: :ok
+
+  def replaced(test, entry, :found) do
+    Application.delete_env(:hal_c2, :host_tokens_hook)
+    save(%{"bitbucket.org" => entry})
+    send(test, :replaced)
+  end
+
+  defp token_files(dir),
+    do: dir |> Path.join("**/secrets/host-token-*") |> Path.wildcard() |> Enum.sort()
+
   defp settings_file, do: Path.join(HalC2.Paths.config_dir(), "settings.json")
   defp hosts, do: Settings.settings()["sourceControlHosts"]
   defp shown, do: read()["settings"]["sourceControlHosts"]
 
   # `{server, token}` of each start of gh while `fun` ran.
   defp sent(clis, fun) do
-    File.rm(Path.join(clis, "sent"))
+    for log <- ~w(sent calls), do: File.rm(Path.join(clis, log))
     fun.()
 
     case File.read(Path.join(clis, "sent")) do
@@ -178,6 +196,32 @@ defmodule HalC2.SourceControl.HostTokensTest do
     {message, read.(asked), read.(asked <> ".args")}
   end
 
+  # A project whose checkout has the remote `url`, and how a client names one of its pull
+  # requests on `host`, acting as an account it expects.
+  defp checkout(dir, url, host \\ nil) do
+    put_app(:git_command, System.find_executable("git"))
+    id = "p#{System.unique_integer([:positive])}"
+    root = Path.join(dir, id)
+    {_, 0} = System.cmd("git", ["init", "-q", root])
+    {_, 0} = System.cmd("git", ["-C", root, "remote", "add", "origin", url])
+    project = %{"projectId" => id, "title" => id, "workspaceRoot" => root}
+    {:ok, _} = HalC2.Projects.mutate(Map.put(project, "type", "project.create"))
+    await_project(id)
+    ref = %{"projectId" => id, "repository" => "acme/shop", "number" => 1}
+    {root, Map.merge(ref, %{"host" => host, "expectedAccountId" => "7"})}
+  end
+
+  defp await_project(id) do
+    assert_receive {:hal_c2_shell, {:rows, _, rows}}, HalC2.Test.Wait.ms()
+    unless List.keymember?(rows, id, 0), do: await_project(id)
+  end
+
+  # `{GH_REPO, arguments}` of each start of gh since `sent/2` was last asked.
+  defp calls(clis) do
+    for line <- clis |> Path.join("calls") |> File.read!() |> String.split("\n", trim: true),
+        do: line |> String.split("|", parts: 2) |> List.to_tuple()
+  end
+
   defp holding(dir, text) do
     for path <- Path.wildcard(Path.join(dir, "**"), match_dot: true),
         File.regular?(path),
@@ -220,8 +264,16 @@ defmodule HalC2.SourceControl.HostTokensTest do
     test "of other settings leaves the hosts alone, from a client that knows none of them" do
       save(%{"github.com" => github("one")})
       older = Map.update!(read(), "settings", &Map.delete(&1, "sourceControlHosts"))
-      assert {:ok, _} = Rpc.handle("hal-c2.writeSettings", older)
+      # Nothing of the hosts is changed, so it needs no more than any other setting.
+      scopes = ~w(orchestration:read settings:write)
+      assert {:ok, _} = Rpc.handle_with_scopes("hal-c2.writeSettings", older, scopes)
       assert {:ok, %{token: "one"}} = HostTokens.fetch("github", "github.com")
+    end
+
+    # Clients send a token only to an MC that says so: an older one would store it in the open.
+    test "is something the MC says it can do" do
+      assert %{"sourceControlHostTokens" => true} =
+               HalC2.Environment.descriptor()["capabilities"]
     end
 
     test "by two clients at once lands both" do
@@ -251,6 +303,96 @@ defmodule HalC2.SourceControl.HostTokensTest do
       assert HostTokens.fetch("github", "github.example.com") == :none
     end
 
+    test "over settings changed since is stale before it is not allowed" do
+      save(%{"github.com" => github("one")})
+      scopes = ~w(orchestration:read settings:write)
+      write = &Rpc.handle_with_scopes("hal-c2.writeSettings", &1, scopes)
+      # A client that only asks for what it was told, over a host saved since.
+      before = read()
+
+      save(%{"github.com" => reference("github", "op://v/gh/token")}, %{
+        "secretProviders" => %{"work" => @work}
+      })
+
+      assert {:error, %{"_tag" => "StaleSettings"}} = write.(before)
+
+      # What it changed counts once it has read the settings as they are, and the scope every
+      # write needs always does.
+      change = put_in(read(), ["settings", "sourceControlHosts"], %{"github.com" => nil})
+
+      assert {:error, %{"requiredPermission" => "terminal:operate"}} = write.(change)
+
+      assert {:error, %{"requiredPermission" => "settings:write"}} =
+               Rpc.handle_with_scopes("hal-c2.writeSettings", before, ~w(orchestration:read))
+    end
+
+    test "that cannot delete a removed token changes nothing", %{tmp_dir: dir} do
+      save(%{"github.com" => github("kept-one"), "ghe.example.com" => github("kept-two")})
+      # A folder with something in it cannot be deleted as a file, whoever runs the MC.
+      [path] = holding(dir, "kept-one")
+      File.rm!(path)
+      File.mkdir_p!(Path.join(path, "in the way"))
+      before = {hosts(), File.read!(settings_file()), token_files(dir)}
+
+      for change <- [nil, %{"token" => nil}, github("new-one")] do
+        assert {:error, %{"message" => _}} =
+                 write(%{"ghe.example.com" => github("new-two"), "github.com" => change})
+
+        assert {hosts(), File.read!(settings_file()), token_files(dir)} == before
+        assert {:ok, %{token: "kept-two"}} = HostTokens.fetch("github", "ghe.example.com")
+      end
+
+      # One that is gone already is as the save wants it.
+      File.rm_rf!(path)
+      save(%{"github.com" => nil})
+      assert Map.keys(hosts()) == ["ghe.example.com"]
+    end
+
+    test "is read whole at every step, by one that began before it too", %{tmp_dir: dir} do
+      mail = &%{"provider" => "bitbucket", "email" => &1, "token" => %{"value" => "of-" <> &1}}
+      save(%{"bitbucket.org" => mail.("one@example.com")})
+      test = self()
+      seen = &send(test, {&1, HostTokens.fetch("bitbucket", "bitbucket.org")})
+      put_app(:host_tokens_hook, {__MODULE__, :at_stage, [seen]})
+      whole = &{:ok, %{email: &1, token: "of-" <> &1}}
+
+      save(%{"bitbucket.org" => mail.("two@example.com")})
+
+      for {stage, email} <- [stored: "one", written: "one", published: "two"] do
+        expected = whole.(email <> "@example.com")
+        assert_received {^stage, ^expected}
+      end
+
+      # The settings are read, and the token they name replaced before it is.
+      put_app(:host_tokens_hook, {__MODULE__, :replaced, [self(), mail.("three@example.com")]})
+      assert HostTokens.fetch("bitbucket", "bitbucket.org") == whole.("three@example.com")
+      assert_received :replaced
+      assert [_] = token_files(dir)
+    end
+
+    test "that stops midway leaves the old token or the new, and no other file", %{
+      mc: mc,
+      tmp_dir: dir
+    } do
+      save(%{"github.com" => github("before"), "ghe.example.com" => github("other")})
+
+      for {stage, left} <- [
+            stored: "before",
+            written: "after-written",
+            published: "after-published"
+          ] do
+        put_app(:host_tokens_hook, {__MODULE__, :stop_at, [stage]})
+        assert {:killed, _} = catch_exit(write(%{"github.com" => github("after-#{stage}")}))
+        put_app(:host_tokens_hook, nil)
+
+        Mc.restart(mc)
+        assert {:ok, %{token: ^left}} = HostTokens.fetch("github", "github.com")
+        assert {:ok, %{token: "other"}} = HostTokens.fetch("github", "ghe.example.com")
+        assert length(token_files(dir)) == 2
+        assert File.read!(settings_file()) =~ hosts()["github.com"]["token"]["id"]
+      end
+    end
+
     test "a reference forgets the token it replaces", %{tmp_dir: dir, op: op} do
       save(%{"github.com" => github("ghp-replaced")})
       FakeOp.hold(op, "op://v/gh/token", "from-op")
@@ -260,7 +402,7 @@ defmodule HalC2.SourceControl.HostTokensTest do
       })
 
       assert {:ok, %{token: "from-op"}} = HostTokens.fetch("github", "github.com")
-      assert holding(Path.join(dir, "data"), "ghp-replaced") == []
+      assert holding(dir, "ghp-replaced") == []
       assert %{"token" => %{"secret" => %{"provider" => "work"}}} = shown()["github.com"]
     end
 
@@ -318,6 +460,22 @@ defmodule HalC2.SourceControl.HostTokensTest do
       assert message =~ "could not be read. Save it again in Settings."
     end
 
+    test "does not give one host the token of another by its marker", context do
+      save(%{"github.com" => github("one")})
+      %{"id" => id} = marker = hosts()["github.com"]["token"]
+      by_hand(context.mc, Map.put(hosts(), "ghe.example.com", hosts()["github.com"]))
+
+      assert {:ok, %{token: "one"}} = HostTokens.fetch("github", "github.com")
+      assert {:error, message} = HostTokens.fetch("github", "ghe.example.com")
+      assert message =~ "Save it again in Settings."
+
+      # Nor does a client, which is not told the id, by naming it.
+      refute inspect(shown()) =~ id
+      entry = %{"provider" => "github", "token" => marker}
+      assert {:error, %{"message" => message}} = write(%{"git.example.com" => entry})
+      assert message =~ "Enter it again"
+    end
+
     test "keeps a host of a provider this MC does not know, which no client reads", context do
       kept = %{"provider" => "sourcehut", "token" => "srht-token", "extra" => %{"a" => 1}}
       by_hand(context.mc, %{"git.sr.ht" => kept, "blank" => %{"provider" => " "}})
@@ -330,10 +488,9 @@ defmodule HalC2.SourceControl.HostTokensTest do
 
     test "without a host it had forgets its token, and stays as the user wrote it", context do
       save(%{"github.com" => github("one"), "ghe.example.com" => github("two")})
-      sealed = fn -> Path.wildcard(Path.join(context.mc.home, "**/secrets/host-token-*.bin")) end
-      assert [_, _] = sealed.()
+      assert [_, _] = token_files(context.mc.home)
 
-      one = %{"github.com" => %{"provider" => "github", "token" => @saved}}
+      one = Map.take(hosts(), ["github.com"])
 
       for {hosts, left} <- [{one, 1}, {nil, 0}] do
         text = JSON.encode!(%{"sourceControlHosts" => hosts, "mine" => 1}) <> "\n\n"
@@ -342,7 +499,7 @@ defmodule HalC2.SourceControl.HostTokensTest do
         :sys.get_state(Settings)
 
         assert File.read!(settings_file()) == text
-        assert length(sealed.()) == left
+        assert length(token_files(context.mc.home)) == left
       end
     end
   end
@@ -404,6 +561,155 @@ defmodule HalC2.SourceControl.HostTokensTest do
                           "ghe.example.com/a/b"
                         ])
              end) == []
+    end
+  end
+
+  describe "a server on a port of its own" do
+    @port "git.company.test:8443"
+
+    setup do
+      :ok = HalC2.Shell.subscribe(self())
+      save(%{@port => github("saved-port"), "git.company.test" => github("saved-default")})
+    end
+
+    test "is told from the checkout's remote, for the login its commands get", context do
+      %{tmp_dir: dir, clis: clis} = context
+      default = {"git.company.test", "saved-default"}
+
+      for {url, login, repository} <- [
+            {"https://git.company.test:8443/acme/shop.git", {@port, "saved-port"},
+             @port <> "/acme/shop"},
+            {"https://me@GIT.company.test:8443/acme/shop", {@port, "saved-port"},
+             @port <> "/acme/shop"},
+            {"https://git.company.test/acme/shop.git", default, ""},
+            {"https://git.company.test:443/acme/shop.git", default, ""},
+            # The port of ssh is not the web server's.
+            {"ssh://git@git.company.test:8443/acme/shop.git", default, ""},
+            {"git@git.company.test:acme/shop.git", default, ""}
+          ] do
+        {root, _ref} = checkout(dir, url)
+        assert {url, sent(clis, fn -> GitHub.gh(root, ~w(pr list)) end)} == {url, [login]}
+        # gh does not take a remote with a port for a server it knows, and is told.
+        assert calls(clis) == [{repository, "pr list"}]
+      end
+    end
+
+    test "is named to gh api the one way gh takes a port", %{clis: clis} do
+      ask = fn -> GitHub.gh(nil, ["api", "--hostname", @port, "user"]) end
+      assert sent(clis, ask) == [{@port, "saved-port"}]
+      assert calls(clis) == [{"", "api user --include"}]
+      assert sent(clis, fn -> GitHub.pinned(@port, "pin", ask) end) == [{@port, "pinpin"}]
+      assert calls(clis) == [{"", "api user --include"}]
+    end
+
+    test "is where a pull request's own operations go", %{tmp_dir: dir, clis: clis} do
+      for {url, host, login} <- [
+            {"https://git.company.test:8443/acme/shop.git", @port, {@port, "saved-port"}},
+            {"https://git.company.test/acme/shop.git", "git.company.test:443",
+             {"git.company.test", "saved-default"}},
+            # A remote over ssh does not say the web port; the pull request's address does.
+            {"git@git.company.test:acme/shop.git", @port, {@port, "saved-port"}}
+          ] do
+        {_root, ref} = checkout(dir, url, host)
+        asked = sent(clis, fn -> assert {:error, _} = PullRequests.detail(ref) end)
+
+        assert {url, Enum.uniq(asked)} ==
+                 {url, [{elem(login, 0), elem(login, 1) <> elem(login, 1)}]}
+      end
+    end
+
+    test "is not where a pull request of another port is", %{tmp_dir: dir, clis: clis} do
+      {_root, ref} = checkout(dir, "https://git.company.test:8443/acme/shop.git")
+
+      for host <- ["git.company.test", "git.company.test:9443"] do
+        ask = fn -> assert {:error, _} = PullRequests.detail(%{ref | "host" => host}) end
+        assert {host, sent(clis, ask)} == {host, []}
+      end
+    end
+
+    test "that has a token which cannot be read is named, and nothing is sent", context do
+      %{tmp_dir: dir, clis: clis, op: op} = context
+      for name <- ~w(GH_TOKEN GH_ENTERPRISE_TOKEN), do: put_system(name, @env_token)
+      FakeOp.lock(op)
+
+      save(%{@port => reference("github", "op://v/gh/token")}, %{
+        "secretProviders" => %{"work" => @work}
+      })
+
+      {root, ref} = checkout(dir, "https://git.company.test:8443/acme/shop.git", @port)
+
+      assert sent(clis, fn ->
+               assert {:error, {:failed, message}} = GitHub.gh(root, ~w(pr list))
+               assert message =~ ~s(secret provider "Work")
+               assert {:error, refused} = PullRequests.detail(ref)
+               assert inspect(refused) =~ ~s(secret provider \\"Work)
+             end) == []
+    end
+
+    test "is in the pull request's address a checkout is made from", context do
+      %{tmp_dir: dir, clis: clis} = context
+      {root, _ref} = checkout(dir, "https://git.company.test:8443/acme/shop.git")
+      url = "https://git.company.test:8443/acme/shop/pull/3"
+      ask = fn -> PullRequests.Checkout.resolve(%{"cwd" => root, "reference" => url}) end
+      assert sent(clis, ask) == [{@port, "saved-port"}]
+      assert [{"", "pr view 3 --repo git.company.test:8443/acme/shop --json " <> _}] = calls(clis)
+    end
+
+    # `gh pr checkout` refuses a checkout whose remote has a port.
+    test "has its pull requests checked out in place", %{tmp_dir: dir} do
+      git = fn cwd, args ->
+        env = [{"GIT_CONFIG_GLOBAL", "/dev/null"}]
+        as = ~w(-c user.name=t -c user.email=t@t.test)
+        {out, 0} = System.cmd("git", as ++ args, cd: cwd, env: env, stderr_to_stdout: true)
+        String.trim(out)
+      end
+
+      url = "https://git.company.test:8443/acme/shop.git"
+      {root, _ref} = checkout(dir, url)
+      origin = Path.join(dir, "origin.git")
+      git.(dir, ["init", "-q", "--bare", origin])
+      git.(root, ["config", "url.#{origin}.insteadOf", url])
+      git.(root, ~w(checkout -q -b main))
+      git.(root, ~w(commit -q --allow-empty -m base))
+      main = git.(root, ~w(rev-parse HEAD))
+      git.(root, ~w(checkout -q --detach))
+      git.(root, ~w(commit -q --allow-empty -m head))
+      head = git.(root, ~w(rev-parse HEAD))
+      git.(root, ~w(push -q origin main HEAD:refs/heads/fix HEAD:refs/pull/3/head))
+
+      for {name, fork?, branch} <- [{"fix", false, "fix"}, {"main", true, "ada/main"}] do
+        git.(root, ~w(checkout -q main))
+
+        pr = %{
+          "number" => 3,
+          "title" => "Fix",
+          "url" => "https://git.company.test:8443/acme/shop/pull/3",
+          "baseRefName" => "main",
+          "headRefName" => name,
+          "state" => "OPEN",
+          "isCrossRepository" => fork?,
+          "headRepositoryOwner" => %{"login" => "ada"},
+          "headRefOid" => head
+        }
+
+        gh = Path.join(dir, "viewing-gh")
+
+        File.write!(gh, """
+        #!/bin/sh
+        case "$1 $2" in "pr view") echo '#{JSON.encode!(pr)}' ;; *) exit 1 ;; esac
+        """)
+
+        File.chmod!(gh, 0o755)
+        put_app(:gh_command, gh)
+        input = %{"cwd" => root, "reference" => "3", "mode" => "local"}
+
+        assert {:ok, %{"branch" => ^branch, "isOnPullRequestHead" => true}} =
+                 PullRequests.Checkout.prepare(input)
+
+        assert git.(root, ~w(rev-parse --abbrev-ref HEAD)) == branch
+        assert git.(root, ~w(rev-parse HEAD)) == head
+        assert git.(root, ~w(rev-parse main)) == main
+      end
     end
   end
 

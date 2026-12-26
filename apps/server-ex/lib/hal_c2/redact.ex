@@ -114,10 +114,10 @@ defmodule HalC2.Redact do
   defp saved_hosts(%{} = hosts) do
     Map.new(hosts, fn
       {host, %{"token" => %{"value" => _} = token} = entry} ->
-        {host, %{entry | "token" => %{token | "value" => @marker}}}
+        {host, %{term(entry) | "token" => %{term(token) | "value" => @marker}}}
 
       {host, %{"token" => token} = entry} when is_binary(token) ->
-        {host, %{entry | "token" => @marker}}
+        {host, %{term(entry) | "token" => @marker}}
 
       {host, entry} ->
         {host, term(entry)}

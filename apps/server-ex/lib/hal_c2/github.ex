@@ -93,7 +93,8 @@ defmodule HalC2.GitHub do
     else
       case servers(cwd, args, opts) do
         [host] ->
-          with {:ok, login} <- login_to(host, args), do: {:ok, [host: host] ++ login ++ opts}
+          with {:ok, login} <- login_to(host, args),
+               do: {:ok, [host: host, repository: repository(cwd, args, host)] ++ login ++ opts}
 
         several ->
           if Enum.all?(several, &(HostTokens.fetch("github", &1) == :none)),
@@ -133,7 +134,10 @@ defmodule HalC2.GitHub do
     do: EnvTokens.gh_default()
 
   defp picked(cwd, _args) do
-    hosts = if System.get_env("GH_HOST", "") == "", do: remote_hosts(cwd), else: []
+    hosts =
+      if System.get_env("GH_HOST", "") == "",
+        do: for({host, _} <- remotes(cwd), do: host),
+        else: []
 
     Enum.find(
       hosts,
@@ -548,18 +552,32 @@ defmodule HalC2.GitHub do
   # then `github`, then `origin`, then any.
   defp remote_host(cwd) do
     with [url | _] <- remote_urls(cwd),
-         %{host: host} <- HalC2.PullRequests.parse_remote(url) do
-      host
+         %{} = remote <- HalC2.PullRequests.parse_remote(url) do
+      HalC2.PullRequests.web_server(url) || remote.host
     else
       _ -> nil
     end
   end
 
-  # The servers of `cwd`'s remotes in that order, an SSH alias as the server it stands for.
-  defp remote_hosts(cwd) do
+  # `{server, repository}` of `cwd`'s remotes in that order: a web address with its port,
+  # which is part of whose token it is, and an SSH alias as the server it stands for.
+  defp remotes(cwd) do
     for url <- remote_urls(cwd),
-        %{} = remote <- [HalC2.PullRequests.parse_remote(url)],
-        do: HalC2.PullRequests.resolve_ssh_alias(remote).host
+        %{} = remote <- [HalC2.PullRequests.parse_remote(url)] do
+      {HalC2.PullRequests.web_server(url) || HalC2.PullRequests.resolve_ssh_alias(remote).host,
+       remote.repository}
+    end
+  end
+
+  # The repository of `cwd`'s remote on `host`, for a call that names none, when the server
+  # has a port: gh knows such a server but not a checkout's remote on it, and goes by
+  # `GH_REPO`. Else nil.
+  defp repository(cwd, args, host) do
+    with [] <- named_hosts(args),
+         true <- String.contains?(host, ":"),
+         {_host, repository} <- List.keyfind(remotes(cwd), host, 0),
+         do: "#{host}/#{repository}",
+         else: (_ -> nil)
   end
 
   defp remote_urls(cwd) do
@@ -622,7 +640,7 @@ defmodule HalC2.GitHub do
         ignore_epipe: true,
         env:
           HalC2.Subprocess.Env.overlay([
-            {"GH_PROMPT_DISABLED", "1"} | pin_env() || login_env(args, opts[:env])
+            {"GH_PROMPT_DISABLED", "1"} | aimed(args, opts)
           ])
       ] ++
         if(cwd && File.dir?(cwd), do: [cd: cwd], else: []) ++
@@ -636,7 +654,7 @@ defmodule HalC2.GitHub do
     # Output past `:max_bytes` is dropped rather than held, and the answer refused.
     task =
       Task.async(fn ->
-        [path | args]
+        [path | unported(args)]
         |> Exile.stream(exile)
         |> Enum.reduce({[], [], 0, nil}, fn
           {:stdout, data}, {out, err, size, status} when size < max ->
@@ -680,6 +698,29 @@ defmodule HalC2.GitHub do
   rescue
     error -> {{:error, {:failed, Exception.message(error)}}, nil}
   end
+
+  # The login and the server a call runs with. gh refuses a port in `--hostname`, so an API
+  # call that names one there (`unported/1`) gets it in GH_HOST, which gh takes.
+  defp aimed(args, opts) do
+    env = pin_env() || login_env(args, opts[:env])
+    host = if unported(args) != args, do: hd(named_hosts(args))
+
+    for {name, value} <- [{"GH_HOST", host}, {"GH_REPO", opts[:repository]}],
+        value != nil,
+        reduce: env,
+        do: (env -> List.keystore(env, name, 0, {name, value}))
+  end
+
+  defp unported(["api" | _] = args) do
+    with at when is_integer(at) <- Enum.find_index(args, &(&1 == "--hostname")),
+         true <- args |> Enum.at(at + 1, "") |> String.contains?(":") do
+      Enum.take(args, at) ++ Enum.drop(args, at + 2)
+    else
+      _ -> args
+    end
+  end
+
+  defp unported(args), do: args
 
   # With `:partial`, a GraphQL answer that carries `data` next to its `errors` (gh exits 1
   # for it) is returned as the answer, for a caller that reads the errors per field.

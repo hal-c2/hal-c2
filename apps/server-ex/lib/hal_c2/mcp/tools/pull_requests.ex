@@ -412,10 +412,10 @@ defmodule HalC2.Mcp.Tools.PullRequests do
     end
   end
 
-  # `pullRequestHostOf` in the contracts: a Forgejo host is its remote's web
-  # authority (port included); every other host is the canonical key's first
+  # `pullRequestHostOf` in the contracts: a Forgejo or GitHub host is its remote's
+  # web authority (port included); every other host is the canonical key's first
   # segment, or the kind itself when there is no key to read.
-  defp identity_host(identity, "forgejo", remote_url) do
+  defp identity_host(identity, kind, remote_url) when kind in ["forgejo", "github"] do
     case remote_url && URI.new(remote_url) do
       {:ok, %URI{scheme: scheme} = uri} when scheme in ["http", "https"] ->
         authority(uri)

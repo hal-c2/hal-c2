@@ -198,7 +198,11 @@ defmodule HalC2.Steps.Settings.SourceControl do
   step "the token is not written to the settings file", context do
     {host, _entry, token} = context.saved
     stored = File.read!(settings_file())
-    assert JSON.decode!(stored)["sourceControlHosts"][host]["token"] == @token_saved
+    # That one is saved, and which of the MC's files holds it.
+    assert %{"valueRedacted" => true, "id" => _} =
+             saved = JSON.decode!(stored)["sourceControlHosts"][host]["token"]
+
+    assert map_size(saved) == 2
     refute stored =~ token
     # It is saved all the same: the MC can use it.
     assert {:ok, %{token: ^token}} = HostTokens.fetch("bitbucket", host)

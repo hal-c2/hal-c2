@@ -87,7 +87,10 @@ defmodule HalC2.Environment do
         # Settings keep secret providers and read credentials from them
         # (`HalC2.SecretProviders`, `HalC2.SecretResolver`).
         "secretProviderSettings" => true,
-        "secretReferences" => true
+        "secretReferences" => true,
+        # Tokens of source control hosts are kept out of `settings.json`
+        # (`HalC2.SourceControl.HostTokens`).
+        "sourceControlHostTokens" => true
       }
     }
 

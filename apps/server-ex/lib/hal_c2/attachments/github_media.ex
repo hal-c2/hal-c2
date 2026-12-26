@@ -3,8 +3,11 @@ defmodule HalC2.Attachments.GitHubMedia do
   Media a pull request body points at on GitHub (`github-media` assets). A private
   repository
   answers an unauthenticated request for one with 404, so the MC fetches it with
-  its own sign-in to GitHub and hands the bytes back; the token rides only on
-  requests to GitHub's own hosts and never reaches the client.
+  its own sign-in to GitHub and hands the bytes back. The token never reaches the
+  client. It goes over https, on the default port, to the three addresses that ask for it
+  and to no other, a redirect's included: `github.com`, which the attachments are on, and
+  `raw.githubusercontent.com` and `media.githubusercontent.com`, which serve a
+  repository's files and its Git LFS ones.
 
   `Application.get_env(:hal_c2, :github_media_origin)` points fetches at another origin
   (tests); the credential still follows the GitHub host the URL names.
@@ -12,9 +15,9 @@ defmodule HalC2.Attachments.GitHubMedia do
 
   alias HalC2.SourceControl.HostTokens
 
-  @credentialed ~w(github.com www.github.com raw.githubusercontent.com media.githubusercontent.com)
   @raw "raw.githubusercontent.com"
   @lfs "media.githubusercontent.com"
+  @signed_in ["github.com", @raw, @lfs]
   @attachment ~r/^\/user-attachments\/assets\/[\w-]+$/u
   @legacy_attachment ~r/^\/[^\/]+\/[^\/]+\/assets\/\d+\/[\w-]+$/u
   @repository_file ~r/^\/([^\/]+)\/([^\/]+)\/(?:raw|blob)\/(.*[^\/])$/u
@@ -219,12 +222,12 @@ defmodule HalC2.Attachments.GitHubMedia do
   defp declared_length(_upstream, _body), do: []
 
   # GitHub answers an asset with a redirect to a signed object URL, which needs no
-  # credential: the token rides only on requests to GitHub itself.
+  # credential.
   defp fetch(url, headers, token, hop, max) do
-    host = URI.parse(url).host
-
     auth =
-      if token && host in @credentialed, do: [{"authorization", "Bearer " <> token}], else: []
+      if token && signed_in?(URI.parse(url)),
+        do: [{"authorization", "Bearer " <> token}],
+        else: []
 
     request_headers =
       for {k, v} <- [{"accept-encoding", "identity"} | headers ++ auth],
@@ -243,6 +246,12 @@ defmodule HalC2.Attachments.GitHubMedia do
       _ -> :error
     end
   end
+
+  defp signed_in?(%URI{scheme: "https", port: 443, userinfo: nil, host: host})
+       when is_binary(host),
+       do: String.downcase(host) in @signed_in
+
+  defp signed_in?(_uri), do: false
 
   defp await_response(url, headers, token, hop, max, request) do
     receive do
