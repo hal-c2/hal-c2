@@ -1167,7 +1167,11 @@ defmodule HalC2.Pi.ThreadRuntime do
   # before the turn after the fork point, made by a short-lived Pi of its own.
   defp fork_first(state, %{fork: %{thread: source} = fork} = turn) when is_binary(source) do
     with {:ok, argv, env} <-
-           HalC2.Pi.launch(turn.instance, bare: true, extra: ["--fork", source])
+           HalC2.Pi.launch(turn.instance,
+             bare: true,
+             review: Map.get(turn, :review_sandbox) == true,
+             extra: ["--fork", source]
+           )
            |> launch_error(state),
          {:ok, conn} <- connect(argv, env, turn, state) do
       try do
@@ -1264,7 +1268,8 @@ defmodule HalC2.Pi.ThreadRuntime do
            HalC2.Pi.launch(turn.instance,
              runtime_mode: turn.runtime_mode,
              mcp: mcp,
-             trusted: trusted
+             trusted: trusted,
+             review: Map.get(turn, :review_sandbox) == true
            )
            |> launch_error(state),
          env = HalC2.ProjectEnvironment.for_turn(turn, env, argv),

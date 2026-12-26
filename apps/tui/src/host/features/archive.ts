@@ -67,7 +67,11 @@ export function createArchiveFeature(kit: FeatureKit): Feature {
           return;
         }
         kit.store.select({ kind: "thread", id: value });
-        kit.status("Archived thread open · ^K to unarchive or delete it.", "info");
+        const palette = kit.keyName("palette.open");
+        kit.status(
+          `Archived thread open${palette === null ? "." : ` · ${palette} to unarchive or delete it.`}`,
+          "info",
+        );
       },
     });
     open = { order, shell: kit.store.getState().shell, update };

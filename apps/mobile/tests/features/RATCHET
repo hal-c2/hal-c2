@@ -673,6 +673,7 @@ plugins/cliproxyapi.feature: The page signs in by asking for the address the bro
 plugins/plugin-contributions.feature: A UI part follows the state its MC part publishes
 plugins/plugin-contributions.feature: A disabled package can be checked to compile without enabling it
 plugins/plugin-contributions.feature: A failed plugin can be restarted from its settings
+plugins/plugin-contributions.feature: A machine cannot supply the plugin page of another machine
 plugins/plugin-contributions.feature: A page that could not be fetched is asked for again once its environment is back
 plugins/plugin-contributions.feature: A page whose UI part fails to load shows the error in its tab
 plugins/plugin-contributions.feature: A plugin adds a section to the sidebar

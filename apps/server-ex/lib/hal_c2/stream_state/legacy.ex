@@ -194,7 +194,7 @@ defmodule HalC2.StreamState.Legacy do
 
       true ->
         run = Map.get(entity, "runId")
-        key = {kind, id}
+        keep? = MapSet.member?(keep, {kind, id}) or StreamState.stays_hot?(kind, entity)
         turn_item? = kind == "turn-item"
 
         acc =
@@ -203,12 +203,12 @@ defmodule HalC2.StreamState.Legacy do
             else: acc
 
         acc =
-          if turn_item? and not MapSet.member?(keep, key),
+          if turn_item? and not keep?,
             do: %{acc | tally: StreamState.count_tag(acc.tally, run, entity)},
             else: acc
 
         cond do
-          run == nil or MapSet.member?(keep, key) ->
+          run == nil or keep? ->
             %{acc | entities: put_entity(acc.entities, kind, id, entity)}
 
           # Below the floor so far, so below the last one too: never held at all.
@@ -278,7 +278,7 @@ defmodule HalC2.StreamState.Legacy do
           key = {kind, id}
 
           if windowed?(kind) and MapSet.member?(plan.cold_runs, run) and
-               not MapSet.member?(plan.keep, key) do
+               not MapSet.member?(plan.keep, key) and not StreamState.stays_hot?(kind, entity) do
             row =
               {kind, id, run, Map.get(acc.created, key, 0),
                Map.get(acc.changed, key, default_changed), entity}

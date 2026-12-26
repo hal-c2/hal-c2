@@ -175,7 +175,12 @@ defmodule HalC2.Mcp.Tools do
   def begin_call("delegate_task", args, %{thread_id: id} = caller) when is_binary(id) do
     case caller_row(caller) do
       {:ok, me} ->
-        case HalC2.Orchestration.Delegation.begin_delegate(me, caller.instance, args) do
+        case HalC2.Orchestration.Delegation.begin_delegate(
+               me,
+               caller.instance,
+               args,
+               caller[:call]
+             ) do
           {:done, answer} ->
             {:done, task_link(answer)}
 

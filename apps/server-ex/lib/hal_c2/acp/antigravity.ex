@@ -461,9 +461,11 @@ defmodule HalC2.Acp.Antigravity do
   The command and environment that start an instance's agent: the resolved
   executable with its profile, and only the configured method's credential.
   Exile adds the MC's own environment, so the Google variables the MC carries
-  are removed with `env -u` first.
+  are removed with `env -u` first. `review: true` leaves out the credential and the
+  `env -u`: a review sandbox clears that environment itself and sets its gateway's key.
   """
-  def command(instance, extra_env \\ []) do
+  def command(instance, extra_env \\ [], opts \\ []) do
+    review? = opts[:review] == true
     config = config(instance)
 
     with {:ok, found} <- resolve(config["binaryPath"]),
@@ -471,6 +473,9 @@ defmodule HalC2.Acp.Antigravity do
          {:ok, tmp} <- prepare_profile(instance, config) do
       credential =
         case config do
+          _ when review? ->
+            []
+
           %{"authMethod" => "gemini-api-key", "apiKey" => key} when is_binary(key) ->
             [{"GEMINI_API_KEY", key}]
 
@@ -498,8 +503,12 @@ defmodule HalC2.Acp.Antigravity do
       unset = for key <- @removed_env, not MapSet.member?(set, key), do: ["-u", key]
       args = if elem(platform(), 0) == "linux", do: ["--uid="], else: []
 
-      {:ok, [System.find_executable("env") | List.flatten(unset)] ++ [found.executable | args],
-       env}
+      # A review's sandbox clears what the MC inherited itself, and sets the key of its
+      # own gateway, which `env -u` would take away again.
+      cleared =
+        if review?, do: [], else: [System.find_executable("env") | List.flatten(unset)]
+
+      {:ok, cleared ++ [found.executable | args], env}
     end
   end
 
@@ -954,43 +963,28 @@ defmodule HalC2.Acp.Antigravity do
   defp read_skill(path, dir, scope, budget, found) do
     limit = min(@skill_file_bytes, budget.bytes)
 
-    case File.stat(path) do
-      {:ok, %File.Stat{type: :regular, size: size}} when size > limit ->
-        scan_limit(path)
+    case HalC2.Paths.read_regular(path, limit) do
+      {:ok, body} ->
+        budget = %{budget | bytes: budget.bytes - byte_size(body)}
 
-      {:ok, %File.Stat{type: :regular}} ->
-        case File.read(path) do
-          {:ok, body} when byte_size(body) > limit ->
-            scan_limit(path)
+        found =
+          with %{"name" => name} = skill <- frontmatter(body, Path.basename(dir)),
+               false <- Map.has_key?(found, name) do
+            Map.put(
+              found,
+              name,
+              Map.merge(skill, %{"path" => path, "scope" => scope, "enabled" => true})
+            )
+          else
+            _ -> found
+          end
 
-          {:ok, body} ->
-            budget = %{budget | bytes: budget.bytes - byte_size(body)}
-
-            found =
-              with %{"name" => name} = skill <- frontmatter(body, Path.basename(dir)),
-                   false <- Map.has_key?(found, name) do
-                Map.put(
-                  found,
-                  name,
-                  Map.merge(skill, %{"path" => path, "scope" => scope, "enabled" => true})
-                )
-              else
-                _ -> found
-              end
-
-            {:ok, budget, found}
-
-          {:error, :enoent} ->
-            {:ok, budget, found}
-
-          _ ->
-            {:error, "Antigravity could not read skills at '#{path}'."}
-        end
-
-      {:error, :enoent} ->
         {:ok, budget, found}
 
-      {:ok, %File.Stat{}} ->
+      {:error, :too_big} ->
+        scan_limit(path)
+
+      {:error, reason} when reason in [:enoent, :not_regular] ->
         {:ok, budget, found}
 
       _ ->

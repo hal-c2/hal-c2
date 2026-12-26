@@ -61,6 +61,69 @@ defmodule HalC2.PathsTest do
     end
   end
 
+  describe "read_regular/3" do
+    @describetag :tmp_dir
+
+    test "a file is read up to the limit, and not past it", %{tmp_dir: dir} do
+      path = Path.join(dir, "file")
+      for text <- ["", "1234"], do: assert(read(path, text) == {:ok, text})
+      assert read(path, "12345") == {:error, :too_big}
+      assert Paths.read_regular(Path.join(dir, "none"), 4) == {:error, :enoent}
+    end
+
+    # What a link in a repository may lead to. The size a file of /proc claims is 0.
+    test "what is no file, or claims another size than it has, is refused", %{tmp_dir: dir} do
+      link = Path.join(dir, "link")
+      pipe = Path.join(dir, "pipe")
+      {_, 0} = System.cmd("mkfifo", [pipe])
+
+      for {target, why} <- [
+            {"/dev/zero", :not_regular},
+            {pipe, :not_regular},
+            {dir, :not_regular}
+          ] do
+        File.ln_s!(target, link)
+        assert Paths.read_regular(link, 4) == {:error, why}
+        File.rm!(link)
+      end
+
+      if File.exists?("/proc/version"),
+        do: assert(Paths.read_regular("/proc/version", 4) == {:error, :too_big})
+
+      File.ln_s!(Path.join(dir, "file"), link)
+      read(Path.join(dir, "file"), "1234")
+      assert Paths.read_regular(link, 4) == {:ok, "1234"}
+      assert Paths.read_regular(link, 4, File.lstat(link)) == {:error, :not_regular}
+    end
+
+    defp read(path, text) do
+      File.write!(path, text)
+      Paths.read_regular(path, 4)
+    end
+  end
+
+  describe "remove_tree/1" do
+    # `File.rm_rf/1` stops at a folder its owner may not list or write.
+    test "removes folders closed to their owner, and nothing a link in one leads to",
+         %{tmp_dir: dir} do
+      kept = Path.join(dir, "kept")
+      File.write!(kept, "kept")
+      File.chmod!(kept, 0o400)
+      tree = Path.join(dir, "tree")
+      hidden = Path.join(tree, "read-only/hidden")
+      File.mkdir_p!(hidden)
+      File.write!(Path.join(hidden, "file"), "x")
+      File.ln_s!(kept, Path.join(hidden, "link"))
+      File.chmod!(hidden, 0o000)
+      File.chmod!(Path.dirname(hidden), 0o500)
+
+      assert Paths.remove_tree(tree) == :ok
+      assert File.ls!(dir) == ["kept"]
+      assert Bitwise.band(File.stat!(kept).mode, 0o777) == 0o400
+      assert Paths.remove_tree(tree) == :ok
+    end
+  end
+
   describe "ensure!/1" do
     test "a directory left readable by everyone is tightened to its owner", %{tmp_dir: dir} do
       File.chmod!(dir, 0o755)

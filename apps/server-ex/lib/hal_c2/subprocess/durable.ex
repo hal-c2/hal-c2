@@ -698,6 +698,10 @@ defmodule HalC2.Subprocess.Durable do
     end
   end
 
+  @doc "The folders of `thread_id`'s durable programs, which hold what they printed."
+  @spec folders(String.t()) :: [String.t()]
+  def folders(thread_id), do: thread_dirs(thread_id)
+
   defp thread_dirs(thread_id) do
     prefix = hash(thread_id) <> "-"
     Enum.filter(dirs(), &String.starts_with?(Path.basename(&1), prefix))

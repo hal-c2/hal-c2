@@ -5,6 +5,7 @@ import type {
 } from "@hal-c2/contracts";
 
 import { isStalePendingRequestFailureDetail } from "./staleRequest.ts";
+import { DEFAULT_KEY_NAMES, keyed, type KeyNameOf } from "./keymap.ts";
 
 export interface PendingApproval {
   readonly requestId: string;
@@ -22,14 +23,20 @@ export interface PendingApproval {
 }
 
 /** What a request says about itself, the same on its timeline row and in the panel. */
-export function describeApproval(approval: PendingApproval) {
+export function describeApproval(
+  approval: PendingApproval,
+  keyName: KeyNameOf = DEFAULT_KEY_NAMES,
+) {
   const options = approval.options.map((option) => ({
     decision: option.decision,
     label: option.label,
-    key: approvalKey(option.decision),
+    key: approvalKey(option.decision, keyName),
     warning: option.warning ?? "",
   }));
   const canRespond = !approval.notResumable;
+  /** "^A Approve", or the label alone when no key gives that answer. */
+  const answer = (option: { key: string; label: string }) =>
+    [option.key, option.label].filter(Boolean).join(" ");
   return {
     options,
     // A provider's caution sits on the line of the option it is about.
@@ -37,7 +44,7 @@ export function describeApproval(approval: PendingApproval) {
       .filter((option) => option.warning !== "")
       .map((option) => ({
         decision: option.decision,
-        text: `⚠ ${option.key} ${option.label}: ${option.warning}`,
+        text: `⚠ ${answer(option)}: ${option.warning}`,
       })),
     // The provider's reason, and in Full access which check still asked.
     reason: approval.reason ?? "",
@@ -47,9 +54,9 @@ export function describeApproval(approval: PendingApproval) {
     // The chords that answer it. The prompt's text goes with a decline as the reply.
     chords: canRespond
       ? [
-          ...options.map((option) => `${option.key} ${option.label}`),
+          ...options.map(answer),
           ...(options.some((option) => option.decision === "decline")
-            ? ["Alt+R Deny with reply"]
+            ? keyed(keyName("approval.reply"), "Deny with reply")
             : []),
         ]
       : [],
@@ -98,19 +105,20 @@ export function fullAccessExplanation(override: "provider_check" | "ask_rule"): 
     : "Full access still asks: your ask rule";
 }
 
-/** The chord that answers with a decision, as the panel shows it. */
-export function approvalKey(decision: ProviderApprovalDecision): string {
-  switch (decision) {
-    case "accept":
-      return "^A";
-    case "acceptForSession":
-    case "acceptAlways":
-      return "^S";
-    case "decline":
-      return "^R";
-    case "cancel":
-      return "^X";
-  }
+const DECISION_ACTIONS: Record<ProviderApprovalDecision, string> = {
+  accept: "approval.approve",
+  acceptForSession: "approval.approveSession",
+  acceptAlways: "approval.approveSession",
+  decline: "approval.decline",
+  cancel: "approval.cancel",
+};
+
+/** The key that answers with a decision, as the panel shows it; "" with none bound. */
+export function approvalKey(
+  decision: ProviderApprovalDecision,
+  keyName: KeyNameOf = DEFAULT_KEY_NAMES,
+): string {
+  return keyName(DECISION_ACTIONS[decision]) ?? "";
 }
 
 function parseOptions(value: unknown): ReadonlyArray<ProviderApprovalOption> {

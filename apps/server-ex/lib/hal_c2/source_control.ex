@@ -18,7 +18,8 @@ defmodule HalC2.SourceControl do
   """
 
   alias HalC2.Orchestration.UserFacingErrors
-  alias HalC2.SourceControl.{Cli, EnvTokens, HostGate, Http, Probe, Publish, RecentTools}
+  alias HalC2.SourceControl.{Cli, EnvTokens, HostGate, HostTokens, Http, Probe, Publish}
+  alias HalC2.SourceControl.RecentTools
 
   @timeout 10_000
   @bitbucket_timeout 30_000
@@ -62,13 +63,15 @@ defmodule HalC2.SourceControl do
     providers =
       for {kind, label, exe, auth_args, hint} <- @providers do
         Task.async(fn ->
-          RecentTools.fetch({kind, find(exe)}, fn ->
+          RecentTools.fetch({kind, find(exe), saved(kind)}, fn ->
             item = tool(label, exe, hint)
 
             auth =
-              if item["status"] == "available",
-                do: auth(kind, exe, auth_args),
-                else: auth_json("unknown", nil, nil, nil)
+              cond do
+                failure = saved_failure(kind) -> failure
+                item["status"] == "available" -> auth(kind, exe, auth_args)
+                true -> auth_json("unknown", nil, nil, nil)
+              end
 
             Map.merge(item, %{"kind" => kind, "auth" => auth})
           end)
@@ -99,6 +102,25 @@ defmodule HalC2.SourceControl do
 
   defp find(exe), do: System.find_executable(command(exe))
 
+  # The logins saved in Settings a tool is asked with, so an answer is kept only while they
+  # stay the same.
+  defp saved("github"),
+    do: for(host <- HostTokens.hosts("github"), do: HalC2.GitHub.account(host))
+
+  defp saved(_kind), do: []
+
+  # The sign-in of a provider with a saved credential that cannot be read: its error,
+  # whoever its command-line tool is signed in as.
+  defp saved_failure("github") do
+    Enum.find_value(HostTokens.hosts("github"), fn host ->
+      with {:error, message} <- HostTokens.fetch("github", host),
+           do: auth_json("unknown", nil, host, message),
+           else: (_ -> nil)
+    end)
+  end
+
+  defp saved_failure(_kind), do: nil
+
   # The probe's own timeout bounds the check; a task still running past it (waiting on
   # the Bitbucket gate behind another request, say) is stopped and the sign-in is left
   # unchecked rather than holding up the scan.
@@ -111,34 +133,17 @@ defmodule HalC2.SourceControl do
 
   @bitbucket_hint "Set HAL_C2_BITBUCKET_EMAIL and HAL_C2_BITBUCKET_API_TOKEN on the server (use a Bitbucket API token with pull request, repository, and user read scopes)."
 
-  # Bitbucket has no CLI: it is always offered, signed in through the server's
-  # environment (an access token, or an email with an API token), which `/user` checks.
+  # Bitbucket has no CLI: it is always offered, signed in with the token saved in Settings,
+  # or through the server's environment (an access token, or an email with an API token),
+  # which `/user` checks.
   # The check gets `bitbucket_probe_timeout/0`, not a request's 30 seconds: a Bitbucket
   # that does not answer leaves its sign-in unknown rather than holding up the scan.
   # `probe?` false skips the check, for a probe that did not finish in time.
   defp bitbucket(probe? \\ true) do
-    %{token: token, email: email, authorization: authorization} = bitbucket_config()
-
     auth =
-      case authorization && probe? &&
-             bitbucket_get("/user", timeout: bitbucket_probe_timeout()) do
-        %{} = user ->
-          account = user["username"] || user["display_name"] || user["account_id"]
-          auth_json("authenticated", account, "bitbucket.org", nil)
-
-        _ when is_binary(token) ->
-          auth_json("unknown", nil, "bitbucket.org", "Bitbucket access token is configured.")
-
-        _ when is_binary(authorization) ->
-          auth_json("unknown", email, "bitbucket.org", "Bitbucket API token is configured.")
-
-        _ ->
-          auth_json(
-            "unauthenticated",
-            nil,
-            "bitbucket.org",
-            "Set HAL_C2_BITBUCKET_EMAIL and HAL_C2_BITBUCKET_API_TOKEN, or HAL_C2_BITBUCKET_ACCESS_TOKEN."
-          )
+      case bitbucket_config("bitbucket.org") do
+        {:ok, config} -> bitbucket_auth(config, probe?)
+        {:error, message} -> auth_json("unknown", nil, "bitbucket.org", message)
       end
 
     %{
@@ -152,7 +157,69 @@ defmodule HalC2.SourceControl do
     }
   end
 
-  defp bitbucket_config do
+  defp bitbucket_auth(%{token: token, email: email, authorization: authorization}, probe?) do
+    case authorization && probe? && bitbucket_get("/user", timeout: bitbucket_probe_timeout()) do
+      %{} = user ->
+        account = user["username"] || user["display_name"] || user["account_id"]
+        auth_json("authenticated", account, "bitbucket.org", nil)
+
+      _ when is_binary(token) ->
+        auth_json("unknown", nil, "bitbucket.org", "Bitbucket access token is configured.")
+
+      _ when is_binary(authorization) ->
+        auth_json("unknown", email, "bitbucket.org", "Bitbucket API token is configured.")
+
+      _ ->
+        auth_json(
+          "unauthenticated",
+          nil,
+          "bitbucket.org",
+          "Set HAL_C2_BITBUCKET_EMAIL and HAL_C2_BITBUCKET_API_TOKEN, or HAL_C2_BITBUCKET_ACCESS_TOKEN."
+        )
+    end
+  end
+
+  @doc "Whether there is a login for the Bitbucket at `host`; a saved one that cannot be read counts."
+  def bitbucket_configured?(host) do
+    case bitbucket_config(host) do
+      {:ok, %{authorization: authorization}} -> authorization != nil
+      {:error, _message} -> true
+    end
+  end
+
+  # The API and the login requests for `host` go with. Without an API address in the
+  # environment every one of them goes to Bitbucket Cloud. A token saved in Settings
+  # (`HalC2.SourceControl.HostTokens`) replaces the environment's whole login, its API
+  # address included: that may be another server's. Bitbucket's API tokens sign in with
+  # the account's email, its access tokens alone.
+  defp bitbucket_config(host) do
+    cloud? = String.trim(System.get_env("HAL_C2_BITBUCKET_API_BASE_URL", "")) == ""
+    host = if cloud?, do: "bitbucket.org", else: host
+
+    case HostTokens.fetch("bitbucket", host) do
+      {:ok, %{token: token, email: nil}} ->
+        {:ok,
+         %{base: bitbucket_cloud(), token: token, email: nil, authorization: "Bearer " <> token}}
+
+      {:ok, %{token: token, email: email}} ->
+        {:ok,
+         %{base: bitbucket_cloud(), token: nil, email: email, authorization: basic(email, token)}}
+
+      {:error, message} ->
+        {:error, message}
+
+      :none ->
+        {:ok, bitbucket_environment()}
+    end
+  end
+
+  # `:bitbucket_cloud_api` stands in for Bitbucket Cloud in tests.
+  defp bitbucket_cloud,
+    do: Application.get_env(:hal_c2, :bitbucket_cloud_api, "https://api.bitbucket.org/2.0")
+
+  defp basic(email, token), do: "Basic " <> Base.encode64(email <> ":" <> token)
+
+  defp bitbucket_environment do
     env =
       &(System.get_env(&1, "") |> String.trim() |> then(fn v -> if v == "", do: nil, else: v end))
 
@@ -163,12 +230,12 @@ defmodule HalC2.SourceControl do
     authorization =
       cond do
         token -> "Bearer " <> token
-        email && api_token -> "Basic " <> Base.encode64(email <> ":" <> api_token)
+        email && api_token -> basic(email, api_token)
         true -> nil
       end
 
     %{
-      base: env.("HAL_C2_BITBUCKET_API_BASE_URL") || "https://api.bitbucket.org/2.0",
+      base: env.("HAL_C2_BITBUCKET_API_BASE_URL") || bitbucket_cloud(),
       token: token,
       email: email,
       authorization: authorization
@@ -193,9 +260,17 @@ defmodule HalC2.SourceControl do
   its turn at `HalC2.SourceControl.HostGate`, as a background read unless `user:
   true` (a request the user made), which goes out while Bitbucket's rate limit pauses
   the rest. A read's redirect is followed only on the same Bitbucket, a few times.
+
+  The login is the one for `opts[:host]`, bitbucket.org by default. When the token saved
+  for it cannot be read nothing is sent: `{:error, {:failed, why}}`.
   """
   def bitbucket_request(path, opts \\ []) do
-    %{base: base, authorization: authorization} = bitbucket_config()
+    with {:ok, config} <- bitbucket_config(opts[:host] || "bitbucket.org"),
+         do: bitbucket_request(path, opts, config),
+         else: ({:error, message} -> {:error, {:failed, message}})
+  end
+
+  defp bitbucket_request(path, opts, %{base: base, authorization: authorization}) do
     url = String.trim_trailing(base, "/") <> path
     headers = if authorization, do: [{"authorization", authorization}], else: []
     timeout = opts[:timeout] || bitbucket_timeout()
@@ -444,9 +519,52 @@ defmodule HalC2.SourceControl do
       "#{path} is built for another processor and cannot run on this machine. " <>
         "Remove it, or replace it with a #{label} build for this machine."
 
+  # A host with a saved token is asked with that alone (`--active` leaves out gh's own
+  # logins for it), so the other hosts gh knows are asked one at a time too.
+  defp auth("github", exe, args) do
+    case HostTokens.hosts("github") do
+      [] -> usual_auth("github", exe, args)
+      saved -> saved_auth(exe, args, saved)
+    end
+  end
+
+  defp auth(kind, exe, args), do: usual_auth(kind, exe, args)
+
+  defp saved_auth(exe, args, saved) do
+    ours =
+      for host <- saved, {:ok, %{token: token}} <- [HostTokens.fetch("github", host)] do
+        {args ++ ["--hostname", host, "--active"], EnvTokens.saved_gh(host, token)}
+      end
+
+    others =
+      for host <- EnvTokens.gh_hosts(), HostTokens.fetch("github", host) == :none do
+        args = args ++ ["--hostname", host]
+        {args, EnvTokens.env("gh", args)}
+      end
+
+    results =
+      (ours ++ others)
+      |> Task.async_stream(fn {args, env} -> Probe.run(exe, args, env: env) end,
+        timeout: :infinity
+      )
+      |> Enum.map(fn {:ok, result} -> result end)
+
+    accounts =
+      for {:ok, out, _} <- results,
+          {:ok, %{"hosts" => %{} = hosts}} <- [JSON.decode(out)],
+          %{} = account <- hosts |> Map.values() |> List.flatten(),
+          do: account
+
+    failed = Enum.find(results, &(not match?({:ok, _, _}, &1)))
+
+    if failed && not Enum.any?(accounts, &(&1["state"] == "success")),
+      do: auth("github", failed),
+      else: github_login(accounts)
+  end
+
   # A sign-in check asks every server a tool knows, so a token in the environment that is
   # for one of them is kept from it (`EnvTokens`) and that server is asked again with it.
-  defp auth(kind, exe, args) do
+  defp usual_auth(kind, exe, args) do
     apart = EnvTokens.apart(exe, args)
 
     [args, apart]
@@ -718,12 +836,15 @@ defmodule HalC2.SourceControl do
 
       "bitbucket" ->
         with {:ok, _workspace, path} <- bitbucket_repository(repository),
-             %{} = info <- bitbucket_get(path, user: true),
+             {:ok, info} <- bitbucket_request(path, user: true),
              %{} = found <- repository("bitbucket", info) do
           {:ok, found}
         else
-          {:error, _} = error ->
-            repository_error("bitbucket", "lookupRepository", error)
+          {:error, message} when is_binary(message) ->
+            repository_error("bitbucket", "lookupRepository", {:error, message})
+
+          {:error, {_reason, detail}} ->
+            repository_error("bitbucket", "lookupRepository", {:error, detail})
 
           _ ->
             repository_error(
