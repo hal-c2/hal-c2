@@ -973,7 +973,7 @@ Feature: Delegating tasks to subagents
       | names the provider kind "codex" but none is healthy        | provider_unavailable | No available V2 provider instance for driver codex. |
       | names an instance that is not registered                   | provider_unavailable | Provider instance ghost is not registered.      |
       | names an instance of a different kind than the kind given  | invalid_request      | Provider instance claude uses driver claudeAgent, not codex. |
-      | names a model the provider does not advertise              | model_unavailable    | Model nope is not advertised by provider codex. Advertised models: gpt-5.5. |
+      | names a model the provider does not advertise              | model_unavailable    | Model nope is not advertised by provider codex. Advertised models: gpt-6-luna, gpt-5.5. |
 
   @mc
   Scenario Outline: A task's model options are checked against the model
@@ -1278,10 +1278,24 @@ Feature: Delegating tasks to subagents
   @mc
   Scenario: Stopping the caller's turn stops its tasks from waking it later
     Given the agent in "parent" delegated tasks "one" and "two" without waiting
-    When the user interrupts the turn of "parent"
-    And "one" and "two" finish afterwards
+    When the user presses Stop on "parent"
     Then "parent" is not woken for either
     And a wake already queued for that turn is cancelled
+
+  # Only the user's Stop gives up what a task still owes. A turn cut off by an agent, by
+  # another message or by an interrupt that is not the user's Stop used to lose it (hal-c2#3173).
+  @mc @priority-high
+  Scenario Outline: A turn cut off by anything but the user's Stop still hears of its tasks
+    Given the agent in "parent" delegated tasks "one" and "two" without waiting
+    When the turn of "parent" is cut off by <what>
+    Then "parent" is woken once for "one"
+    And once "two" finishes, "parent" is woken once for "two"
+
+    Examples:
+      | what                                         |
+      | an agent with hal_c2_thread_interrupt        |
+      | the user's message sent to go in at once     |
+      | a client's interrupt that leaves tasks going |
 
   # Upstream #15331: stopping a wake turn left the tasks it delegated able to wake the caller again;
   # both sets are stopped now. Stop also ends the work it delegated (#1213).

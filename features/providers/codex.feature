@@ -13,6 +13,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29498
 #   https://github.com/pingdotgg/t3code/pull/32188
 #   https://github.com/pingdotgg/t3code/pull/32177
+#   https://github.com/hal-c2/hal-c2/issues/3141 (an unfinished web search showed as completed, except on Codex)
 #   https://github.com/pingdotgg/t3code/pull/37029
 #   https://github.com/pingdotgg/t3code/pull/31192
 #   https://github.com/pingdotgg/t3code/pull/22617
@@ -2240,18 +2241,37 @@ Feature: Codex
 
   # Upstream #32177: settle unfinished web searches when turns end. A completed turn does
   # not show the search succeeded, so it is cancelled; otherwise it shares the turn's
-  # failed or interrupted status.
+  # failed or interrupted status. The same for every provider with web searches or
+  # fetches (hal-c2#3141); Pi has none.
   @shared @backlog-desktop @backlog-mobile @priority-high
-  Scenario Outline: An unfinished Codex search settles with its turn
-    Given Codex started a web search but never reported its outcome
+  Scenario Outline: An unfinished web search settles with its turn
+    Given <provider> started a web search but never reported its outcome
     When the turn <ends>
     Then the search ends <status>
 
     Examples:
-      | ends                   | status      |
-      | completes              | cancelled   |
-      | fails                  | failed      |
-      | is stopped by the user | interrupted |
+      | provider  | ends                   | status      |
+      | Codex     | completes              | cancelled   |
+      | Codex     | fails                  | failed      |
+      | Codex     | is stopped by the user | interrupted |
+      | Claude    | completes              | cancelled   |
+      | OpenCode  | completes              | cancelled   |
+      | Kimi      | completes              | cancelled   |
+      | Muse Code | completes              | cancelled   |
+
+  @mc
+  Scenario Outline: A web search that finished as its turn ended stays completed
+    Given <provider> reported a web search finished just before the end of its turn
+    When the turn completes
+    Then the search ends completed
+
+    Examples:
+      | provider  |
+      | Codex     |
+      | Claude    |
+      | OpenCode  |
+      | Kimi      |
+      | Muse Code |
 
   # Upstream #32188: proxied Codex usage limits keep their reset time.
   @shared @plugin-cliproxyapi @priority-high @backlog-desktop @backlog-mobile
