@@ -256,7 +256,7 @@ Feature: Recommended git action and the git menu
 
   # Upstream #23242: a pull request whose lookup failed right after it was opened was reported as
   # a failed action; it is now reported as created, without its link.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A pull request whose lookup fails after it opens is reported as created
     Given the checkout has commits on a feature branch with a remote
     And the host fails to list pull requests once the new one is opened
@@ -325,7 +325,7 @@ Feature: Recommended git action and the git menu
     And it lands on the pull request's branch
 
   # Upstream #33695: Commit, push & PR on the base branch pushed the base into itself.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Commit, push and open a pull request refuses on the base branch
     Given the thread's checkout is on "main", the repository's base branch
     When the user runs Commit, push & PR

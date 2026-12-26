@@ -3,9 +3,10 @@ defmodule HalC2.ProviderSecretsPropTest do
   One provider instance's sensitive variable and one OpenCode server
   password (`HalC2.ProviderSecrets`) against a model of the secret files,
   through the real `HalC2.Settings` writes a client makes: type both, save
-  the redacted document back, clear them, make the variable plain, drop
-  them, or mark every one of them as stored, by a client or by hand, and any
-  of those refused because settings.json cannot be written. Whatever happens,
+  the redacted document back, add an empty row of the variable's name, clear
+  them, make the variable plain, drop them, or mark every one of them as
+  stored, by a client or by hand, and any of those refused because
+  settings.json cannot be written. Whatever happens,
   the document holds neither while it redacts them, and both read back as the
   model says: a refused save changes no secret (hal-c2/hal-c2#1905), and a
   mark where the settings held none is an empty one, whatever file is left.
@@ -151,6 +152,7 @@ defmodule HalC2.ProviderSecretsPropTest do
       oneof([
         :as_read,
         :marked,
+        :duplicate,
         {:type, oneof(@tokens)},
         :blank,
         {:plain, oneof(@tokens)},
@@ -268,7 +270,8 @@ defmodule HalC2.ProviderSecretsPropTest do
     Enum.sort(for name <- Enum.uniq(kept ++ state.left), do: @secret_files[name])
   end
 
-  defp edited(state, :as_read), do: state
+  # An empty row of a name another row holds changes nothing.
+  defp edited(state, edit) when edit in [:as_read, :duplicate], do: state
 
   # Each is what it was. Text a mark stands for goes to the store, unless its provider says
   # it is no secret.
@@ -592,6 +595,14 @@ defmodule HalC2.ProviderSecretsPropTest do
     case edit do
       :as_read ->
         settings
+
+      :duplicate ->
+        row = %{"name" => "TOKEN", "value" => "", "sensitive" => true}
+
+        if get_in(settings, ["providerInstances", @instance]),
+          do:
+            update_in(settings, ["providerInstances", @instance, "environment"], &(&1 ++ [row])),
+          else: settings
 
       :marked ->
         variable = %{"name" => "TOKEN", "value" => "", "sensitive" => true}

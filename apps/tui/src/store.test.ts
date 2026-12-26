@@ -6,7 +6,7 @@ import type {
   TuiClient,
   TuiThreadPage,
 } from "./connection.ts";
-import { createStore } from "./store.ts";
+import { createStore, outcomeLines } from "./store.ts";
 
 /** A fake TuiClient that captures the shell/thread callbacks so the test can drive them. */
 function fakeClient() {
@@ -208,5 +208,28 @@ describe("createStore", () => {
     expect(store.getState().filter).toBe("theme");
     // t1 ("login") is filtered out, so the selection lands on the remaining match t2.
     expect(store.getState().selection).toEqual({ kind: "thread", id: "t2" });
+  });
+});
+
+describe("outcomeLines", () => {
+  const result = (over: Record<string, unknown>) =>
+    ({
+      commit: { status: "created", subject: "fix: keep the tax" },
+      pr: { status: "skipped_not_requested" },
+      toast: { title: "Committed", cta: { kind: "none" } },
+      ...over,
+    }) as never;
+
+  it("names a generated message, and not one the user wrote", () => {
+    expect(outcomeLines(result({}), true)).toEqual(["Message: fix: keep the tax"]);
+    expect(outcomeLines(result({}), false)).toEqual([]);
+    expect(outcomeLines(null, true)).toEqual([]);
+  });
+
+  it("names the branch of a pull request whose link could not be looked up", () => {
+    const pr = { status: "created", headBranch: "feature/tax", baseBranch: "main" };
+    expect(outcomeLines(result({ pr }), false)).toEqual([
+      "PR opened for feature/tax; its link could not be looked up.",
+    ]);
   });
 });

@@ -48,6 +48,7 @@ Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 section: screen.section
+                touch: true
             }
         }
     }

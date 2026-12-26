@@ -648,7 +648,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
 
   # Upstream #29688: status refreshed only when the whole publish succeeded, so Git actions still
   # offered Publish, which would create the repository again.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A publish whose first push fails still shows the new remote
     Given the user publishes "notes" to GitHub over SSH
     When the repository is created and added as "origin" but the first push fails
