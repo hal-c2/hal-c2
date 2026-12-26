@@ -705,6 +705,29 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
     assert ["m1", "m2", "m3"] = user_messages(thread_id)
   end
 
+  # What the restart was to replace is history by then: the user has moved on from it.
+  test "a restart for a turn that ended before another one ran starts nothing",
+       %{thread_id: thread_id} do
+    {:ok, _} = send_message(thread_id, "m1")
+    [old] = await_statuses(thread_id, ["running"])
+    restart(thread_id)
+    {:ok, _} = send_message(thread_id, "m2")
+    [_, last] = await_statuses(thread_id, ["interrupted", "running"])
+    restart(thread_id)
+    await_statuses(thread_id, ["interrupted", "interrupted"])
+
+    late = fn run -> %{"type" => "restart_active", "targetRunId" => run["id"]} end
+
+    assert {:error, "Codex cannot deliver a message that way right now."} =
+             dispatch_message(thread_id, "m3", %{"dispatchMode" => late.(old)})
+
+    assert ["m1", "m2"] = user_messages(thread_id)
+
+    # Nothing ran since the last one ended.
+    {:ok, _} = dispatch_message(thread_id, "m4", %{"dispatchMode" => late.(last)})
+    await_statuses(thread_id, ["interrupted", "interrupted", "running"])
+  end
+
   # Upstream #15691: between a run's provider turns nothing can take a message.
   test "a turn that refuses a message queues it, unless the user asked to steer",
        %{thread_id: thread_id, tmp_dir: dir} do
@@ -756,6 +779,66 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
     assert queue(thread_id) == ~w(m2 agent)
 
     assert [_, %{"queueHeld" => true}, %{"queueHeld" => true}] = runs(current(thread_id))
+  end
+
+  # The turn was still to answer the message as the user pressed Stop, which is their last
+  # word on the queue: what the turn refuses waits in the hold with the rest.
+  test "a message refused by the turn the user stopped meanwhile waits in the held queue",
+       %{thread_id: thread_id, tmp_dir: dir} do
+    [hold, refuse, ignore] =
+      for name <- ~w(hold-steer refuse-steer ignore-interrupt), do: Path.join(dir, name)
+
+    fake_codex(%{
+      "FAKE_CODEX_HOLD_STEER" => hold,
+      "FAKE_CODEX_REJECT_STEER" => refuse,
+      "FAKE_CODEX_IGNORE_INTERRUPT_FILE" => ignore
+    })
+
+    {:ok, _} = send_message(thread_id, "m1")
+    [%{"id" => run}] = await_statuses(thread_id, ["running"])
+    {:ok, _} = send_message(thread_id, "m2")
+    await_statuses(thread_id, ["running", "queued"])
+    for file <- [hold, refuse, ignore], do: File.touch!(file)
+
+    sent = Task.async(fn -> dispatch_message(thread_id, "auto", auto_send()) end)
+    await_item(thread_id, "turn-item:user:auto")
+
+    stopped =
+      Task.async(fn ->
+        Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => thread_id})
+      end)
+
+    await_item(thread_id, "turn-item:run:#{run}:signal:interrupt-request")
+    File.rm!(hold)
+    assert {:ok, _} = Task.await(sent, :infinity)
+    assert {:ok, _} = Task.await(stopped, :infinity)
+
+    assert queue(thread_id) == ~w(m2 auto)
+    assert [_, %{"queueHeld" => true}, %{"queueHeld" => true}] = runs(current(thread_id))
+  end
+
+  # Upstream #15691: the message queues as the user's own, a new request as any other.
+  test "a message the running turn refuses resumes a queue held before it was sent",
+       %{thread_id: thread_id, tmp_dir: dir} do
+    refuse = Path.join(dir, "refuse-steer")
+    fake_codex(%{"FAKE_CODEX_REJECT_STEER" => refuse})
+    {:ok, _} = send_message(thread_id, "m1")
+    [ended] = await_statuses(thread_id, ["running"])
+    {:ok, _} = send_message(thread_id, "m2")
+    await_statuses(thread_id, ["running", "queued"])
+    restart(thread_id)
+
+    late = %{"type" => "restart_active", "targetRunId" => ended["id"]}
+    {:ok, _} = dispatch_message(thread_id, "m3", %{"dispatchMode" => late})
+
+    assert [_, _, %{"queueHeld" => true}] =
+             await_statuses(thread_id, ["interrupted", "running", "queued"])
+
+    File.touch!(refuse)
+    assert {:ok, _} = dispatch_message(thread_id, "auto", auto_send())
+    assert queue(thread_id) == ~w(m2 auto)
+
+    refute Enum.any?(runs(current(thread_id)), &(&1["queueHeld"] == true))
   end
 
   # Upstream #22425: started, each held message would only hit the same limit again.
@@ -881,6 +964,10 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
       )
     )
   end
+
+  # As a client sends the user's message, leaving it to the MC whether it steers or waits.
+  defp auto_send,
+    do: %{"dispatchMode" => %{"type" => "start_immediately"}, "deliveryIntent" => "auto"}
 
   # As `hal_c2_thread_send` sends for another agent that read the thread's turn as running.
   defp agent_send(thread_id) do
@@ -1057,6 +1144,14 @@ defmodule HalC2.OrchestrationQueueGuardsTest do
   defp current(thread_id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(thread_id))
 
   defp runs(state), do: state |> StreamState.list("run") |> Enum.sort_by(& &1["ordinal"])
+
+  defp await_item(thread_id, id) do
+    unless StreamState.get(current(thread_id), "turn-item")[id] do
+      receive do
+        {:hal_c2_stream, ^thread_id, _} -> await_item(thread_id, id)
+      end
+    end
+  end
 
   # Waits until the thread's runs, in order, have these statuses; returns the runs.
   defp await_statuses(thread_id, statuses) do

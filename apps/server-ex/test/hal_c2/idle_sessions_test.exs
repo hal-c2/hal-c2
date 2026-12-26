@@ -4,7 +4,7 @@ defmodule HalC2.IdleSessionsTest do
   use ExUnit.Case, async: false
 
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.IdleSessions
+  alias HalC2.Orchestration.{IdleSessions, NativeSubagent}
 
   @moduletag :tmp_dir
   @thread "t1"
@@ -21,8 +21,12 @@ defmodule HalC2.IdleSessionsTest do
       {:ok, thread_id}
     end
 
+    # A runtime leaves the registry before it answers.
     @impl true
-    def handle_call(:release, _from, state), do: {:stop, :normal, :ok, state}
+    def handle_call(:release, _from, thread_id) do
+      :ok = Registry.unregister(HalC2.Claude.Registry, thread_id)
+      {:stop, :normal, :ok, thread_id}
+    end
   end
 
   setup %{tmp_dir: dir} do
@@ -78,6 +82,27 @@ defmodule HalC2.IdleSessionsTest do
     commit([finished_run(3 * 60) | workflow("running", 5 * 60)])
     assert IdleSessions.check() == []
   end
+
+  # The check read the thread, and the workflow reports before the release is decided.
+  test "a workflow that reports as its session is released keeps it" do
+    commit([finished_run(5 * 60) | workflow("running", 4 * 60)])
+    HalC2.Test.Env.put_app(:streams_hook, {__MODULE__, :report_at_release, []})
+    assert IdleSessions.check() == []
+    assert IdleSessions.live?(@thread)
+    assert Application.get_env(:hal_c2, :streams_hook) == nil
+  end
+
+  # A `:streams_hook`, run by whoever is about to call the thread's stream.
+  def report_at_release(:ensured, @thread) do
+    {:current_stacktrace, stack} = Process.info(self(), :current_stacktrace)
+
+    if Enum.any?(stack, &match?({Orchestration, :release_session, _, _}, &1)) do
+      Application.delete_env(:hal_c2, :streams_hook)
+      NativeSubagent.progress(%{thread: @thread, id: "sub-1", item: "item-1"}, "On it")
+    end
+  end
+
+  def report_at_release(_stage, _stream_id), do: :ok
 
   defp finished_run(minutes),
     do:

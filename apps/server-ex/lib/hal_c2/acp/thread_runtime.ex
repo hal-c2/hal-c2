@@ -42,7 +42,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Acp.Kimi
   alias HalC2.Acp.OpenCode
 
-  @state_version 26
+  @state_version 25
   @registry HalC2.Acp.Registry
 
   # MCP over the ACP connection (`HalC2.Mcp.OverAcp`).
@@ -949,14 +949,14 @@ defmodule HalC2.Acp.ThreadRuntime do
           end
         end)
 
-        open = List.delete(state.mcp_connections, params["connectionId"])
-        {:noreply, %{state | mcp_connections: open}}
+        open = List.delete(mcp_connections(state), params["connectionId"])
+        {:noreply, Map.put(state, :mcp_connections, open)}
 
       String.ends_with?(method, "connect") ->
         # Local bookkeeping only; answering inline cannot stall the runtime.
         case HalC2.Mcp.OverAcp.connect(bridge, params["serverId"]) do
           {:ok, connection_id} ->
-            state = %{state | mcp_connections: [connection_id | state.mcp_connections]}
+            state = Map.put(state, :mcp_connections, [connection_id | mcp_connections(state)])
             respond_mcp(conn, id, {:ok, %{"connectionId" => connection_id}})
             {:noreply, state}
 
@@ -1963,11 +1963,6 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp migrate(%{v: 24} = state),
     do: state |> Map.put_new(:last_ids, nil) |> Map.put(:v, 25) |> migrate()
 
-  # The MCP-over-ACP connections opened before this version are not known by id: the
-  # agent keeps them until the MC restarts, as it did.
-  defp migrate(%{v: 25} = state),
-    do: state |> Map.put_new(:mcp_connections, []) |> Map.put(:v, 26) |> migrate()
-
   defp agent_id(nil), do: nil
   defp agent_id(instance), do: HalC2.Acp.agent_id(instance)
 
@@ -2674,6 +2669,11 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp respond_mcp(conn, id, {:error, message}),
     do: Connection.respond(conn, id, {:error, %{"code" => -32603, "message" => message}})
 
+  # The ids of the MCP-over-ACP connections the agent has open. A state from before they
+  # were kept has none: its agent keeps those until the MC restarts, as it did. Read this
+  # way rather than migrated, so the version before can still read the state.
+  defp mcp_connections(state), do: Map.get(state, :mcp_connections, [])
+
   # The thread's MCP-over-ACP bridge, started on its first connection.
   defp mcp_bridge(state) do
     cond do
@@ -2690,7 +2690,7 @@ defmodule HalC2.Acp.ThreadRuntime do
               HalC2.Mcp.OverAcp.start_link(
                 endpoint: url,
                 authorization: authorization,
-                connections: state.mcp_connections
+                connections: mcp_connections(state)
               )
 
             {bridge, %{state | mcp_bridge: bridge}}

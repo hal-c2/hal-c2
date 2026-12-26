@@ -5,7 +5,7 @@ defmodule HalC2.Orchestration.IdleSessions do
   background tasks running, counted from the last progress a subagent (or a Claude
   workflow, recorded as one) reported. The session is marked stopped and the next run
   starts it again, resuming the provider's thread
-  (`HalC2.Orchestration.release_session/1`).
+  (`HalC2.Orchestration.release_session/3`).
 
   A check runs every few minutes over the threads that have a live process. The same
   check ends a started run that no process drives any more (its provider's session
@@ -248,10 +248,22 @@ defmodule HalC2.Orchestration.IdleSessions do
     for registry <- @registries,
         Process.whereis(registry) != nil,
         thread_id <- Registry.select(registry, [{{:"$1", :_, :_}, [], [:"$1"]}]),
-        idle?(HalC2.Shell.row(node(), thread_id), now, idle_ms, pinned_ms),
-        HalC2.Orchestration.release_session(thread_id) == :ok,
+        row <- [HalC2.Shell.row(node(), thread_id)],
+        idle?(row, now, idle_ms, pinned_ms),
+        release(thread_id, row, now - pinned_ms) == :ok,
         uniq: true,
         do: thread_id
+  end
+
+  # The row does not say when a subagent the thread's process still runs last reported, so
+  # a thread that is otherwise due is asked, as its release commits: one that reported
+  # after `since` is still at work, however late the report came. One too busy to answer
+  # is left to the next check.
+  defp release(thread_id, row, since) do
+    reported? = if at_work?(row), do: &(last_report(&1) > since), else: fn _state -> false end
+    HalC2.Orchestration.release_session(thread_id, nil, reported?)
+  catch
+    :exit, _ -> :busy
   end
 
   # A mark whose runtimes are all gone has nothing left to stop.
@@ -268,20 +280,23 @@ defmodule HalC2.Orchestration.IdleSessions do
 
   defp idle?({"thread", row}, now, idle_ms, pinned_ms) do
     quiet = now - last_activity(row)
-    # Work the agent left running in the process, held or not (a dev server, say); a
-    # row stored before `runningBackgroundTasks` listed all of it as pending.
-    background = (row["runningBackgroundTasks"] || row["pendingBackgroundTasks"] || []) != []
 
     row["activeRunId"] == nil and row["pendingRuntimeRequest"] == nil and
-      if(background,
-        do: quiet >= pinned_ms and now - last_report(row["id"]) >= pinned_ms,
-        else: quiet >= idle_ms
-      )
+      quiet >= if(at_work?({"thread", row}), do: pinned_ms, else: idle_ms)
   end
 
   # A process with no thread row (a deleted thread) has nothing to wait for.
   defp idle?(nil, _now, _idle_ms, _pinned_ms), do: true
   defp idle?(_other, _now, _idle_ms, _pinned_ms), do: false
+
+  # Work the agent left running in the process of a thread, held or not (a dev server,
+  # say); a row stored before `runningBackgroundTasks` listed all of it as pending.
+  defp at_work?({"thread", %{"deletedAt" => deleted}}) when is_binary(deleted), do: false
+
+  defp at_work?({"thread", row}),
+    do: (row["runningBackgroundTasks"] || row["pendingBackgroundTasks"] || []) != []
+
+  defp at_work?(nil), do: false
 
   defp last_activity(row) do
     ~w(createdAt latestUserMessageAt latestRunRequestedAt latestRunStartedAt latestRunCompletedAt)
@@ -289,18 +304,14 @@ defmodule HalC2.Orchestration.IdleSessions do
     |> latest()
   end
 
-  # When a subagent the thread's process still runs last reported, 0 with none. The row
-  # does not say, so only a thread that is otherwise due is asked. One too busy to
-  # answer is left to the next check.
-  defp last_report(thread_id) do
+  # When a subagent the thread's process still runs last reported, 0 with none.
+  defp last_report(state) do
     for(
       %{"origin" => "provider_native", "status" => "running", "updatedAt" => at} <-
-        thread_id |> HalC2.Streams.state() |> HalC2.StreamState.list("subagent"),
+        HalC2.StreamState.list(state, "subagent"),
       do: at
     )
     |> latest()
-  catch
-    :exit, _ -> System.system_time(:millisecond)
   end
 
   defp latest(times) do

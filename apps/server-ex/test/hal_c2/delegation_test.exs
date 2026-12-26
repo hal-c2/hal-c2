@@ -944,6 +944,39 @@ defmodule HalC2.Orchestration.DelegationTest do
       assert Delegation.task_id("p", "c") == id
     end
 
+    # The child has the message: a send made again learns what became of the first one.
+    test "sent again once its message is in, names its task, or none when a turn took it" do
+      finished()
+      assert {{:ok, _}, id} = follow_up()
+
+      {:ok, _} =
+        HalC2.Streams.commit("c", :thread, [
+          run("cr2", 2, "running", %{"userMessageId" => "um2"}),
+          user_message("um2", "cr2")
+        ])
+
+      assert {{:ok, _}, ^id} = follow_up()
+
+      {:ok, _} =
+        HalC2.Streams.commit("p", :thread, [
+          {"subagent", id, %{"s" => %{"status" => "completed", "completedAt" => @at}}}
+        ])
+
+      {:ok, _} = HalC2.Streams.commit("c", :thread, [user_message("um3", "cr2")])
+      tasks = fn -> "p" |> HalC2.Streams.state() |> StreamState.list("subagent") |> length() end
+      before = tasks.()
+
+      assert {{:ok, _}, nil} =
+               Delegation.follow_up("p", "c", "um3", "more", fn -> {:ok, %{}} end)
+
+      assert tasks.() == before
+    end
+
+    defp user_message(id, run_id),
+      do:
+        {"message", id,
+         %{"s" => %{"id" => id, "runId" => run_id, "role" => "user", "text" => "more"}}}
+
     # Found by the follow-up property: the answer before its message was the first
     # task's, which the caller already has.
     test "whose run ends without a word does not report the first task's answer" do

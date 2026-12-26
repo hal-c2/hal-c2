@@ -487,7 +487,7 @@ defmodule HalC2.Orchestration.Recovery do
 
   # The background work of the thread's finished latest run that is still marked active
   # (`ended_work/2`): it ran in the provider process, which is gone. A thread whose
-  # sessions were all released before the stop (`Orchestration.release_session/1`) is
+  # sessions were all released before the stop (`Orchestration.release_session/3`) is
   # not woken for it: that work was gone already, and only its records were left.
   defp ended_background(state) do
     with %{"status" => "completed"} = run <- latest_run(state),

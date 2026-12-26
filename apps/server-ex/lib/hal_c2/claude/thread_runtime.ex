@@ -5138,7 +5138,8 @@ defmodule HalC2.Claude.ThreadRuntime do
     {origin, owner} =
       case running_subagent(state, parent) do
         {_tool, work} ->
-          {work_origin(work), %{owner_model: recorded_model(state, work), owner: work.sub.item}}
+          {work_origin(work),
+           %{owner_model: recorded_model(state, work), owner: owner_item(work)}}
 
         nil ->
           {nil, %{}}
@@ -5188,6 +5189,11 @@ defmodule HalC2.Claude.ThreadRuntime do
     do: StreamState.get(HalC2.Streams.state(state.thread_id), "subagent")[id]["model"]
 
   defp recorded_model(_state, _work), do: nil
+
+  # The timeline item of the subagent of `work`: `NativeSubagent` names it by the
+  # subagent's id, so a handle that does not say it is still answered.
+  defp owner_item(%{sub: %{id: id}}), do: "turn-item:subagent:" <> id
+  defp owner_item(_work), do: nil
 
   defp parent_work?(%{"type" => "tool_use", "name" => "Monitor"}), do: true
   defp parent_work?(block), do: background_launch?(block)

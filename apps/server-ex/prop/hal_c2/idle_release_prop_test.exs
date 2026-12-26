@@ -3,7 +3,8 @@ defmodule HalC2.IdleReleasePropTest do
   A state machine over the idle check (`HalC2.Orchestration.IdleSessions.check/0`) of one
   thread with a live provider process: turns start and end, leaving subagents (a Claude
   workflow is recorded as one) and commands running in the background, those report
-  progress or end, time passes, and the check runs.
+  progress or end, time passes, and the check runs, now and then with a report landing as
+  it releases the session.
 
   The promise: a session is released exactly when it is due, never mid-turn. One with
   nothing left running is due 30 minutes after its last turn; one with work left running
@@ -43,8 +44,13 @@ defmodule HalC2.IdleReleasePropTest do
       {:ok, thread_id}
     end
 
+    # As a runtime does, it leaves the registry before it answers: the registry forgets a
+    # process that ended a moment later, and a check until then would find it still.
     @impl true
-    def handle_call(:release, _from, state), do: {:stop, :normal, :ok, state}
+    def handle_call(:release, _from, thread_id) do
+      :ok = Registry.unregister(HalC2.Claude.Registry, thread_id)
+      {:stop, :normal, :ok, thread_id}
+    end
   end
 
   property "an idle session is released once it is due, its running work's reports counted",
@@ -96,7 +102,13 @@ defmodule HalC2.IdleReleasePropTest do
           {n, kind, _} <- state.work,
           call <-
             [{1, {:call, __MODULE__, :end_work, [n]}}] ++
-              if(kind == :subagent, do: [{4, {:call, __MODULE__, :report, [n]}}], else: []),
+              if(kind == :subagent,
+                do: [
+                  {4, {:call, __MODULE__, :report, [n]}},
+                  {3, {:call, __MODULE__, :check_reported, [n]}}
+                ],
+                else: []
+              ),
           do: call
         )
     )
@@ -113,7 +125,7 @@ defmodule HalC2.IdleReleasePropTest do
   def precondition(state, {:call, _, :start_work, [n, _, run]}),
     do: state.running and n == state.started + 1 and run == state.runs
 
-  def precondition(state, {:call, _, :report, [n]}),
+  def precondition(state, {:call, _, fun, [n]}) when fun in [:report, :check_reported],
     do: Enum.any?(state.work, &match?({^n, :subagent, _}, &1))
 
   def precondition(state, {:call, _, :end_work, [n]}),
@@ -130,7 +142,7 @@ defmodule HalC2.IdleReleasePropTest do
   def next_state(state, _result, {:call, _, :start_work, [n, kind, _]}),
     do: %{state | started: n, work: [{n, kind, 0} | state.work]}
 
-  def next_state(state, _result, {:call, _, :report, [n]}),
+  def next_state(state, _result, {:call, _, fun, [n]}) when fun in [:report, :check_reported],
     do: %{state | work: List.keyreplace(state.work, n, 0, {n, :subagent, 0})}
 
   def next_state(state, _result, {:call, _, :end_work, [n]}),
@@ -157,6 +169,10 @@ defmodule HalC2.IdleReleasePropTest do
     due? = due?(state)
     released == if(due?, do: [@thread], else: []) and alive? == (state.live and not due?)
   end
+
+  # Work that reported meanwhile is at work, whatever the check read before.
+  def postcondition(state, {:call, _, :check_reported, _}, result),
+    do: result == {[], state.live}
 
   def postcondition(_state, _call, _result), do: true
 
@@ -228,9 +244,32 @@ defmodule HalC2.IdleReleasePropTest do
     {released, IdleSessions.live?(@thread)}
   end
 
+  # As `check/0`, with subagent `n` reporting as the check releases the session, after all
+  # it read to choose it; or right after a check that releases nothing.
+  def check_reported(n) do
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :report_at_release, [n]})
+    checked = check()
+    if Application.get_env(:hal_c2, :streams_hook), do: report_once(n)
+    checked
+  end
+
+  # The `:streams_hook`, run by whoever is about to call a thread's stream.
+  def report_at_release(n, :ensured, @thread) do
+    {:current_stacktrace, stack} = Process.info(self(), :current_stacktrace)
+    if Enum.any?(stack, &match?({Orchestration, :release_session, _, _}, &1)), do: report_once(n)
+  end
+
+  def report_at_release(_n, _stage, _stream_id), do: :ok
+
+  defp report_once(n) do
+    Application.delete_env(:hal_c2, :streams_hook)
+    report(n)
+  end
+
   # --- helpers --------------------------------------------------------------------
 
   defp start_case do
+    Application.delete_env(:hal_c2, :streams_hook)
     home = HalC2.Prop.scratch_home("idle-release")
 
     HalC2.Prop.start_services([

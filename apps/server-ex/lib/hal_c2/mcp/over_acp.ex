@@ -13,7 +13,10 @@ defmodule HalC2.Mcp.OverAcp do
   on the MC (a session it no longer has is not an error), and disposing
   of the bridge — the ACP session ending — disconnects them all. An agent that
   outlives an MC goes on with the connections it has: `:connections` opens the
-  next MC's bridge with their ids, each a new session on that MC.
+  next MC's bridge with their ids, each a new session on that MC. An agent goes on with
+  one without initializing it again, so it carries a session id of its own until the MC
+  gives it one: request ids start over, and the MC tells calls apart by the two
+  (`HalC2.Mcp.call_key/3`).
 
   The transport is `HalC2.Mcp.Bridge.Http` by default; tests stand in
   their own `post`/`delete` functions (see `HalC2.Mcp.Bridge`).
@@ -30,7 +33,7 @@ defmodule HalC2.Mcp.OverAcp do
       authorization: Keyword.fetch!(opts, :authorization),
       post: Keyword.get(opts, :post, &HalC2.Mcp.Bridge.Http.post/4),
       delete: Keyword.get(opts, :delete, &HalC2.Mcp.Bridge.Http.delete/2),
-      connections: Map.new(Keyword.get(opts, :connections, []), &{&1, new_connection()})
+      connections: Map.new(Keyword.get(opts, :connections, []), &{&1, restored_connection()})
     })
   end
 
@@ -73,7 +76,7 @@ defmodule HalC2.Mcp.OverAcp do
         {:reply, {:error, "Too many MCP-over-ACP connections."}, state}
 
       true ->
-        id = Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
+        id = random_id()
         {:reply, {:ok, id}, put_in(state, [:connections, id], new_connection())}
     end
   end
@@ -127,6 +130,12 @@ defmodule HalC2.Mcp.OverAcp do
   def handle_call(:count, _from, state), do: {:reply, map_size(state.connections), state}
 
   defp new_connection, do: %{session_id: nil, protocol_version: nil, next_id: 0}
+
+  # The session id is new each time, not the connection's: a second restore starts the
+  # request ids over once more.
+  defp restored_connection, do: %{new_connection() | session_id: random_id()}
+
+  defp random_id, do: Base.url_encode64(:crypto.strong_rand_bytes(18), padding: false)
 
   defp take(state, connection_id) do
     case state.connections[connection_id] do
