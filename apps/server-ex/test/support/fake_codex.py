@@ -282,6 +282,14 @@ def stream_reply(ctx, text):
     send({"method": "item/completed", "params": {**ctx, "item": {**msg["item"], "text": "".join(parts)}}})
     send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
 
+# Edits a.py and runs the same failing test, `count` times over.
+def loop(ctx, key, count):
+    for i in range(count):
+        change = {"path": "a.py", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-x\n+y\n"}
+        send({"method": "item/completed", "params": {**ctx, "item": {"type": "fileChange", "id": f"loop-edit-{key}-{i}", "status": "completed", "changes": [change]}}})
+        send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": f"loop-test-{key}-{i}", "command": "pytest -q test_a.py", "status": "completed",
+              "aggregatedOutput": "FAILED test_a.py::test_a - AssertionError: assert 1 == 2\n1 failed in 0.02s", "exitCode": 1}}})
+
 def print_output(ctx, turn_id, size):
     item = {"type": "commandExecution", "id": "cmd-print", "command": "make", "status": "inProgress"}
     send({"method": "item/started", "params": {**ctx, "item": item}})
@@ -678,6 +686,14 @@ for line in sys.stdin:
                 send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-bg-{PROCESS_TOKEN}", "text": "The dev server is running."}}})
                 send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
                 continue
+        # "loop N and wait": Codex is stuck, N times over editing a.py and running the same
+        # failing test; it goes round again when the gate "loop" opens, and stays running.
+        looping = re.match(r"loop (\d+) and wait$", text)
+        if looping:
+            waiting_ctx = ctx
+            loop(ctx, "first", int(looping.group(1)))
+            threading.Thread(target=lambda ctx=ctx, n=int(looping.group(1)): (gate("loop"), loop(ctx, "again", n)), daemon=True).start()
+            continue
         # "say and wait TEXT" writes partial.txt, answers TEXT, then stays running
         # like "wait", so a test can stop a turn that already said something.
         if text.startswith("say and wait "):
