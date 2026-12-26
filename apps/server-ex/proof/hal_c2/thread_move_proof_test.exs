@@ -66,8 +66,9 @@ defmodule HalC2.ThreadMoveProofTest do
       "HalC2.ThreadMove.read/3" =>
         "serves the files the destination stages; a call that breaks off ends the staging, as stage and sever model",
       "HalC2.Orchestration.Handoff.plan/6" => @handoff,
-      "HalC2.Orchestration.Handoff.fresh_session/6" =>
-        "a scheduled task's fresh session: a new conversation that carries only its message by design, or plan/6 when a transfer, move, restart or background work is unsettled there",
+      "HalC2.Orchestration.Handoff.fresh_session/6" => @handoff,
+      "HalC2.Orchestration.Handoff.fresh_refusal/1" => @handoff,
+      "HalC2.Orchestration.Handoff.before_fresh?/3" => @handoff,
       "HalC2.Orchestration.Handoff.room/3" => @handoff,
       "HalC2.Orchestration.Handoff.conversation?/2" => @handoff,
       "HalC2.Orchestration.Handoff.prompt/2" => @handoff,
