@@ -77,11 +77,16 @@ defmodule HalC2.Workspace.OtherHomes do
   @doc "The name of a folder as a message to the user has it: whoever marked it chose it."
   def named(dir), do: String.replace(dir, ~r/[[:cntrl:]]/u, "\uFFFD")
 
-  defp markers(top) do
+  @doc """
+  The markers git lists among the untracked files of the repository at `top`, whoever wrote
+  them; none when the listing fails. `opts` are `HalC2.Git.run/3`'s.
+  """
+  @spec markers(Path.t(), keyword) :: [String.t()]
+  def markers(top, opts \\ []) do
     args =
       ~w(ls-files --others --exclude-standard -z --) ++ [":(top,glob)**/#{HomeMarker.name()}"]
 
-    case Git.run(top, args) do
+    case Git.run(top, args, opts) do
       {:ok, %{status: 0, truncated: false, out: out}} -> String.split(out, <<0>>, trim: true)
       _ -> []
     end
