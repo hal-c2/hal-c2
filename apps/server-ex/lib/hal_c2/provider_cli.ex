@@ -229,7 +229,8 @@ defmodule HalC2.ProviderCli do
   the copy that runs on its PATH ahead of any other that has a CLI of that name, which makes
   it the one the dispatcher finds. That is the copy `started` ran, when given: another start
   may have changed which one runs since. Any other program's are left as they are, and so is
-  a `PATH` an instance's own variables set.
+  a `PATH` an instance's own variables set. A project's `PATH` that the agent gets inside its
+  sandbox (`HalC2.AgentSandbox.Carried`) finds that copy too.
   """
   # A copy that npm installed under mise's Node brings that Node's folder along: the
   # user's global Node, behind whatever a project's environment put ahead.
@@ -242,8 +243,13 @@ defmodule HalC2.ProviderCli do
          false <- given != nil and given in own_paths(),
          %{cli: cli} <- ran(started, name(exe)) || choose(name(exe)) do
       path = given || HalC2.Subprocess.Env.clean()["PATH"] || ""
+      ahead = &ahead(&1, cli, name(exe))
 
-      Enum.reject(env, &match?({"PATH", _}, &1)) ++ [{"PATH", ahead(path, cli, name(exe))}]
+      for {name, value} <- env, name != "PATH" do
+        if HalC2.AgentSandbox.Carried.plain(to_string(name)) == "PATH",
+          do: {name, ahead.(value)},
+          else: {name, value}
+      end ++ [{"PATH", ahead.(path)}]
     else
       _ -> env
     end

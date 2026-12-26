@@ -18,6 +18,7 @@ defmodule HalC2.AgentSandbox.MicroVM do
 
   @behaviour HalC2.AgentSandbox
 
+  alias HalC2.AgentSandbox.Carried
   alias HalC2.AgentSandbox.MicroVM.{Mounts, RunDirs}
 
   @purpose "The agent microVM"
@@ -82,6 +83,8 @@ defmodule HalC2.AgentSandbox.MicroVM do
   @spec request([String.t()], [{String.t(), String.t()}], map) ::
           {:ok, String.t(), String.t()} | {:error, String.t()}
   def request(argv, env, spec) do
+    # The project's own variables are the guest's alone, never what decides its mounts.
+    {_argv, guest_env} = guest_launch(argv, Carried.reveal(env))
     {argv, env} = guest_launch(argv, env)
 
     with :ok <- check(),
@@ -89,7 +92,7 @@ defmodule HalC2.AgentSandbox.MicroVM do
          {:ok, mounts} <- Mounts.resolve(spec, argv, env),
          :ok <- create_writable_mounts(mounts),
          {:ok, run_dir} <- RunDirs.make() do
-      with {:error, _} = error <- write_request(run_dir, argv, env, spec, paths, mounts) do
+      with {:error, _} = error <- write_request(run_dir, argv, guest_env, spec, paths, mounts) do
         RunDirs.remove(run_dir)
         error
       end

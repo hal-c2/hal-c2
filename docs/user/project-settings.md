@@ -202,9 +202,17 @@ In the terminal client, open **Settings › Projects**, pick the project and cha
 environment** there.
 
 Loading runs the checkout's own configuration whenever an agent session starts, with your
-account's permissions, so only turn it on for checkouts you trust. mise's `mise trust` and direnv's
-`direnv allow` still apply: HAL-C2 tells you to run them instead of loading a configuration they
-have not approved.
+account's permissions unless the project's agent is sandboxed, so only turn it on for checkouts you
+trust. mise's `mise trust` and direnv's `direnv allow` still apply: HAL-C2 tells you to run them
+instead of loading a configuration they have not approved.
+
+In a project whose agent runs in the [agent sandbox](#agent-sandbox), the configuration runs in the
+OS sandbox too, in either tier: it cannot read your home folder, and reaches only the project's
+allowed hosts. The variables reach the agent and nothing HAL-C2 starts around it. One that points a
+sign-in at a folder outside the checkout, such as `CLAUDE_CONFIG_DIR`, is left out and the thread
+says so; set it for the provider under **Settings › Providers** instead. A `CODEX_HOME` inside the
+checkout reaches Codex, but a `--profile` in the provider's launch arguments is still read from your
+own Codex home.
 
 The setting belongs to the machine the project lives on. A thread moved to another machine loads
 that machine's project environment, if it has one. The values are never shown to clients. Variables
