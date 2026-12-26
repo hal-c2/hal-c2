@@ -87,9 +87,10 @@ export function createEditorFeature(kit: FeatureKit, options: EditorOptions): Fe
 
   /**
    * Edits the workspace's file; one it does not have is taken from the first of
-   * `checkouts` that does, and saved back there.
+   * `checkouts` that does, and saved back there. A checkout's file goes by its full path
+   * in the workspace, whose machine has it: another one can list a project at that folder.
    */
-  const edit = (path: string, line: number | null, checkouts: ReadonlyArray<string> = []) => {
+  const edit = (cited: string, line: number | null, checkouts: ReadonlyArray<string> = []) => {
     const workspace = kit.workspace();
     if (!workspace) {
       kit.status("Open a thread to edit its files.", "warning");
@@ -97,15 +98,16 @@ export function createEditorFeature(kit: FeatureKit, options: EditorOptions): Fe
     }
     void kit.track(
       (async () => {
-        let { cwd } = workspace;
+        const { cwd } = workspace;
+        let path = cited;
         let read = await client.readFile(cwd, path);
         for (const checkout of checkouts) {
           if (read !== null) break;
-          cwd = checkout;
+          path = NodePath.posix.resolve(checkout, cited);
           read = await client.readFile(cwd, path);
         }
         if (read === null) {
-          kit.status(`Could not read ${path}.`, "error");
+          kit.status(`Could not read ${cited}.`, "error");
           return;
         }
         // Only its first 1 MB was read: saving that would cut the file short.
@@ -137,7 +139,7 @@ export function createEditorFeature(kit: FeatureKit, options: EditorOptions): Fe
           await NodeFSP.rm(dir, { recursive: true, force: true });
         }
       })().catch((error: unknown) =>
-        kit.status(`Could not edit ${path}: ${errorText(error)}`, "error"),
+        kit.status(`Could not edit ${cited}: ${errorText(error)}`, "error"),
       ),
     );
   };

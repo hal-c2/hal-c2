@@ -114,10 +114,10 @@ step(
   async (ctx: CiteWorld) => {
     ctx.opened = [];
     await turns(ctx);
-    // As the MC's `projects.readFile`: it reads any folder it is asked for, and the
-    // client's call answers null for a file that is not there.
-    ctx.fake!.override("readFile", async (cwd: string, path: string) =>
-      cwd === CHECKOUT && path === "notes/plan.md" ? { contents: PLAN, truncated: false } : null,
+    // As the MC's `projects.readFile`: a full path is read in place, and the client's
+    // call answers null for a file that is not there.
+    ctx.fake!.override("readFile", async (_cwd: string, path: string) =>
+      path === `${CHECKOUT}/notes/plan.md` ? { contents: PLAN, truncated: false } : null,
     );
     await startRun(ctx, 5);
     await addItem(ctx, "command_execution", {
@@ -147,9 +147,12 @@ step(
   "the file opens from that checkout even if it is not registered as a project",
   (ctx: CiteWorld) => {
     expect(ctx.opened).toEqual([{ file: "plan.md", content: PLAN }]);
-    // The thread's own workspace was asked first: its copy wins when it has one.
+    // The thread's own copy is asked for first, and both of the thread's workspace: that
+    // names its machine, where another one may list a project at the checkout's path.
     const asked = ctx.fake!.calls.filter((call) => call.method === "readFile");
-    expect(asked.at(-1)!.args[0]).toBe(CHECKOUT);
-    expect(asked[0]!.args[0]).toBe(project.workspaceRoot);
+    expect(asked.map((call) => call.args)).toEqual([
+      [project.workspaceRoot, "notes/plan.md"],
+      [project.workspaceRoot, `${CHECKOUT}/notes/plan.md`],
+    ]);
   },
 );
