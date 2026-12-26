@@ -25,20 +25,30 @@ defmodule HalC2.ProjectClones do
   nor is a process nobody can read (gpg-agent), and where nobody can look (macOS) the
   files are removed whatever helpers git left.
 
+  A clone whose git has said nothing for 20 seconds is `stalled` until it speaks again. One
+  whose SSH key the host refused is tried once more over HTTPS, in the same worker
+  (`HalC2.SourceControl.HttpsInstead`); a retry starts over, from the first address.
+
   Watchers (client sockets) get `{:hal_c2_project_clones, mc, snapshots}` on changes.
   """
 
   use GenServer
 
   alias HalC2.Orchestration.UserFacingErrors
+  alias HalC2.SourceControl.HttpsInstead
   alias HalC2.Subprocess
 
+  # How long git may say nothing before its clone counts as stalled.
+  @stall_after 20_000
   @forget_done_after 30_000
   # The contract's PROJECT_CLONE_DETAIL_MAX_LENGTH and PROJECT_CLONE_ERROR_MAX_LENGTH.
   @detail_max 200
   @error_max 1000
-  # git's last words that make a failure's message.
+  # git's last words that make a failure's message, and those that tell what failed: ssh's
+  # warning of a changed host key is longer than the message.
   @error_lines 10
+  @kept_lines 40
+  @longest_line 65_536
   # git never prompts: without a terminal a prompt would wait forever. An empty
   # GIT_ASKPASS also keeps git off SSH_ASKPASS and core.askPass.
   @git_env [
@@ -76,7 +86,8 @@ defmodule HalC2.ProjectClones do
         project_id: input["projectId"],
         url: address(url, dest),
         dest: dest,
-        repository: repository
+        repository: repository,
+        https: HttpsInstead.address(input, url, repository)
       }
 
       # Looked up here, as it takes too long for the server to wait on.
@@ -191,9 +202,10 @@ defmodule HalC2.ProjectClones do
   # --- server ------------------------------------------------------------------
 
   # `clones` are the snapshots clients see; `runs` what this MC needs to run, stop
-  # and clean up each one: the address git was given, the folder, its worker and
-  # git while it runs, the removal of its files while that runs, and the cancels,
-  # deletes and retries (`waiters`) answered once those are over.
+  # and clean up each one: the clone as it was asked for, the address git was given last,
+  # the folder, its worker and git while it runs, the timer that finds it stalled, the
+  # removal of its files while that runs, and the cancels, deletes and retries (`waiters`)
+  # answered once those are over.
   #
   # Nothing slow happens in the server: git is stopped by its worker and files are
   # removed by a process of their own, both reporting back, so clients and
@@ -279,6 +291,17 @@ defmodule HalC2.ProjectClones do
       else: {:reply, {:ok, %{"applied" => false}}, state}
   end
 
+  # Its worker asks to try `url` instead; not once somebody waits for it to stop.
+  def handle_call({:instead, id, url}, {pid, _}, state) do
+    if worker?(state, id, pid) and state.runs[id].waiters == [] do
+      state = update(state, id, %{"remoteUrl" => redact(url)} |> Map.merge(connecting()))
+      state = state |> put_in([:runs, id, :url], url) |> put_in([:runs, id, :git], nil)
+      {:reply, true, state |> heard(id) |> changed()}
+    else
+      {:reply, false, state}
+    end
+  end
+
   def handle_call({:subscribe, pid, ref}, _from, state) do
     watchers = HalC2.Watchers.add(state.watchers, pid, ref)
     {:reply, {:ok, snapshots(state)}, %{state | watchers: watchers}}
@@ -298,8 +321,23 @@ defmodule HalC2.ProjectClones do
   end
 
   def handle_info({:clone_progress, id, fields}, state) do
-    if running?(state, id) and state.runs[id].waiters == [],
-      do: {:noreply, state |> update(id, fields) |> changed()},
+    cond do
+      not running?(state, id) or state.runs[id].waiters != [] ->
+        {:noreply, state}
+
+      # git spoke, though not of its progress.
+      fields == %{} and not state.clones[id]["stalled"] ->
+        {:noreply, heard(state, id)}
+
+      true ->
+        {:noreply, state |> update(id, fields) |> heard(id) |> changed()}
+    end
+  end
+
+  # Another timer has taken its place if git has spoken since.
+  def handle_info({:timeout, timer, {:stalled, id}}, state) do
+    if running?(state, id) and state.runs[id].stall == timer and state.runs[id].waiters == [],
+      do: {:noreply, state |> update(id, %{"stalled" => true}) |> changed()},
       else: {:noreply, state}
   end
 
@@ -422,32 +460,52 @@ defmodule HalC2.ProjectClones do
     id = clone.project_id
     pid = spawn_link(fn -> worker(server, id, clone) end)
 
-    snapshot = %{
-      "projectId" => id,
-      "remoteUrl" => redact(clone.url),
-      "destinationPath" => clone.dest,
-      "repository" => clone.repository,
-      "phase" => "running",
-      "stage" => "connecting",
-      "percent" => nil,
-      "detail" => nil,
-      "error" => nil,
-      "startedAt" => now(),
-      "endedAt" => nil,
-      "sequence" => 0
-    }
+    snapshot =
+      Map.merge(connecting(), %{
+        "projectId" => id,
+        "remoteUrl" => redact(clone.url),
+        "destinationPath" => clone.dest,
+        "repository" => clone.repository,
+        "phase" => "running",
+        "error" => nil,
+        "startedAt" => now(),
+        "endedAt" => nil,
+        "sequence" => 0
+      })
 
     run = %{
+      clone: clone,
       url: clone.url,
       dest: clone.dest,
       real: canonical(clone.dest),
       worker: pid,
       git: nil,
+      stall: nil,
       removing: nil,
       waiters: []
     }
 
-    %{state | clones: Map.put(state.clones, id, snapshot), runs: Map.put(state.runs, id, run)}
+    heard(
+      %{state | clones: Map.put(state.clones, id, snapshot), runs: Map.put(state.runs, id, run)},
+      id
+    )
+  end
+
+  defp connecting,
+    do: %{"stage" => "connecting", "percent" => nil, "detail" => nil, "stalled" => false}
+
+  # git spoke, or is being started: it has until the timer to speak again.
+  defp heard(state, id) do
+    state = calm(state, id)
+    wait = Application.get_env(:hal_c2, :clone_stall_after, @stall_after)
+    put_in(state.runs[id].stall, :erlang.start_timer(wait, self(), {:stalled, id}))
+  end
+
+  # Not stalled, nor to be found so.
+  defp calm(state, id) do
+    if timer = state.runs[id].stall, do: :erlang.cancel_timer(timer)
+    state = put_in(state.runs[id].stall, nil)
+    if state.clones[id]["stalled"], do: update(state, id, %{"stalled" => false}), else: state
   end
 
   # `waiter` is answered once the clone settles. The first one to find git running
@@ -468,7 +526,7 @@ defmodule HalC2.ProjectClones do
   # stop that git finished before is kept as done; one it was killed by has its
   # files removed, also when it never reported if it is known to be gone by now.
   defp ended(state, id, result) do
-    state = put_in(state.runs[id].worker, nil)
+    state = state |> put_in([:runs, id, :worker], nil) |> calm(id)
 
     case {state.runs[id].waiters, result} do
       {[], result} -> finished(state, id, result)
@@ -580,15 +638,7 @@ defmodule HalC2.ProjectClones do
         case retryable(dest, left) do
           :ok ->
             GenServer.reply(from, {:ok, %{"applied" => true}})
-
-            clone = %{
-              project_id: id,
-              url: state.runs[id].url,
-              dest: dest,
-              repository: snapshot["repository"]
-            }
-
-            run(state, clone)
+            run(state, state.runs[id].clone)
 
           error ->
             GenServer.reply(from, error)
@@ -655,11 +705,26 @@ defmodule HalC2.ProjectClones do
   # is looked for again: from here on nothing else starts to write there.
   defp worker(server, id, clone) do
     result =
-      with :ok <- still_writing(clone.dest),
-           :ok <- make_folder(clone.dest),
-           do: clone(server, id, clone)
+      with {:refused_key, said} <- attempt(server, id, clone),
+           do: attempt_over_https(server, id, clone, said)
 
     send(server, {:clone_finished, self(), id, result})
+  end
+
+  defp attempt(server, id, clone) do
+    with :ok <- still_writing(clone.dest),
+         :ok <- make_folder(clone.dest),
+         do: clone(server, id, clone)
+  end
+
+  defp attempt_over_https(server, id, clone, said) do
+    if clone.https && GenServer.call(server, {:instead, id, clone.https}, :infinity) do
+      with {failed, again} when failed in [:error, :refused_key] <-
+             attempt(server, id, %{clone | url: clone.https}),
+           do: {:error, HttpsInstead.both_failed(said, again)}
+    else
+      {:error, said}
+    end
   end
 
   # The folder of a project that was there before its clone can be gone. git removes one
@@ -689,7 +754,7 @@ defmodule HalC2.ProjectClones do
 
         send(server, {:clone_git, self(), id, git, group})
         Exile.Process.close_stdin(git)
-        follow(server, id, {git, group}, reader(git), [], nil)
+        follow(server, id, {git, group}, reader(git), {[], ""}, nil)
 
       {:error, reason} ->
         {:error, "git could not be started: #{inspect(reason)}"}
@@ -756,25 +821,31 @@ defmodule HalC2.ProjectClones do
 
   defp outcome({:ok, 0}, _said), do: :ok
 
-  defp outcome(_status, said),
-    do: {:error, said |> Enum.reverse() |> Enum.join("\n") |> String.trim() |> fallback()}
+  defp outcome(_status, {said, rest}) do
+    said = kept(rest, said)
+    words = said |> Enum.take(@error_lines) |> Enum.reverse() |> Enum.join("\n")
+    failed = if HttpsInstead.refused_key?(said), do: :refused_key, else: :error
+    {failed, words |> String.trim() |> fallback()}
+  end
 
-  # git's progress lines go to the server; the rest are kept as its last words.
-  defp said(server, id, data, said) do
-    data
-    |> String.split(~r/[\r\n]+/, trim: true)
-    |> Enum.reduce(said, fn line, said ->
-      case progress(line) do
-        nil ->
-          if String.starts_with?(line, "Cloning into"),
-            do: said,
-            else: Enum.take([line | said], @error_lines)
+  # git's progress lines go to the server; the rest are kept as its last words. A line can
+  # come in pieces: `rest` is the one still without its end.
+  defp said(server, id, data, {said, rest}) do
+    [rest | lines] = (rest <> data) |> String.split(~r/[\r\n]+/) |> Enum.reverse()
+    # An endless line is not collected.
+    {lines, rest} =
+      if byte_size(rest) > @longest_line, do: {[rest | lines], ""}, else: {lines, rest}
 
-        fields ->
-          send(server, {:clone_progress, id, fields})
-          said
-      end
-    end)
+    if lines == [], do: send(server, {:clone_progress, id, %{}})
+    lines = Enum.reverse(lines)
+    for line <- lines, do: send(server, {:clone_progress, id, progress(line) || %{}})
+    {Enum.reduce(lines, said, &kept/2), rest}
+  end
+
+  defp kept(line, said) do
+    if line == "" or progress(line) != nil or String.starts_with?(line, "Cloning into"),
+      do: said,
+      else: Enum.take([line | said], @kept_lines)
   end
 
   defp fallback(""), do: "git clone failed."

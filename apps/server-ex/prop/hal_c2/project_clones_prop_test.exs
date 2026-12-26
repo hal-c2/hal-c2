@@ -38,6 +38,13 @@ defmodule HalC2.ProjectClonesPropTest do
   neither's. A clone that is refused changes nothing: after every step each project has
   the folder and the trust the model says, and only the clones not done keep threads out.
 
+  A clone can also be of a repository looked up on a host whose SSH key check the property
+  answers (`start_hosted/3`, `refuse/2`). A refused key has it tried once more over HTTPS,
+  at the address the host gave, unless SSH was asked for, and a retry starts from SSH
+  again. Only a running clone is ever stalled, and only once the time it was given since
+  git last spoke is over: a timer that git, a second try, a retry or an end overtook does
+  nothing (`stall/1`, `overtaken_stall/2`, `late_stall/1`).
+
   The folder the clones' folders are in stands in for a Windows drive, which refuses to be
   made even though it is there: the MC never tries to make it.
   """
@@ -84,10 +91,16 @@ defmodule HalC2.ProjectClonesPropTest do
             Process.put(:root, root)
             port = CloneGate.listen()
             Process.put(:port, port)
-            Process.put(:bare, CloneGate.repo(Path.join(home, "repos"), @files))
+            bare = CloneGate.repo(Path.join(home, "repos"), @files)
+            Process.put(:bare, bare)
+            over_https = hosted(home, port, bare)
+            Application.put_env(:hal_c2, :clone_stall_after, :timer.hours(1))
 
             unset =
               CloneGate.git_config(%{
+                "core.sshCommand" => Path.join(home, "host/ssh"),
+                "ssh.variant" => "ssh",
+                "url.#{over_https}.insteadOf" => "https://git.example/",
                 "protocol.ext.allow" => "always",
                 # A busy disk can hold an fsync for longer than a gate is waited for.
                 "core.fsync" => "none",
@@ -119,6 +132,10 @@ defmodule HalC2.ProjectClonesPropTest do
             :trace.session_destroy(trace)
             CloneGate.stop()
             unset.()
+
+            for key <- [:glab_command, :gh_command, :clone_stall_after],
+                do: Application.delete_env(:hal_c2, key)
+
             drain()
 
             (result == :ok)
@@ -134,9 +151,11 @@ defmodule HalC2.ProjectClonesPropTest do
   # --- model ------------------------------------------------------------------
 
   # clones: id => %{phase: :running | :stopping | :done | :failed | :cancelled |
-  # :forgotten | :deleted, slot, stage: :fetch | :checkout}, the gate a running clone is
-  # held at; a stopping one is being cancelled, its git killed but not reported yet, and
-  # a forgotten one is a project whose clone the MC restarted since.
+  # :forgotten | :deleted, slot, stage: :fetch | :checkout, asked, via}, the gate a running
+  # clone is held at; `asked` is nil for one of a pasted address, else the protocol the
+  # user asked of a host's repository (:auto, :ssh), and `via` the one git now uses; a
+  # stopping one is being cancelled, its git killed but not reported yet, and a forgotten
+  # one is a project whose clone the MC restarted since.
   # projects: id => %{slot, trusted}, the folder each project not deleted has now, which
   # can be another than its clone's; with_threads: the ids of those that have threads.
   # helpers: id => {:folder, slot} | :elsewhere, where a helper that project's git left
@@ -192,8 +211,17 @@ defmodule HalC2.ProjectClonesPropTest do
           state.user[slot] == [] and state.wrote[slot] == [],
           do: id
 
+    over_ssh = for id <- at.(:fetch), state.clones[id].via == :ssh, do: id
+
+    # Steered to a clone that failed over HTTPS and starts over from SSH.
+    over_https = for id <- at.(:fetch), state.clones[id].via == :https, do: id
+
+    both_failed =
+      for {id, %{via: :https}} <- state.clones, retry_outcome(state, id) == :applied, do: id
+
     always = [
       {2, {:call, __MODULE__, :start, ["p#{state.next}", oneof(@slots)]}},
+      {3, {:call, __MODULE__, :start_hosted, ["p#{state.next}", oneof(@slots), asked()]}},
       {1, {:call, __MODULE__, :user_writes, [oneof(@slots), "u#{state.files + 1}"]}}
     ]
 
@@ -204,6 +232,12 @@ defmodule HalC2.ProjectClonesPropTest do
     frequency(
       always ++
         some.(1, running, &{:call, __MODULE__, :progress, [&1, oneof(@lines)]}) ++
+        some.(1, running, &{:call, __MODULE__, :stall, [&1]}) ++
+        some.(1, running, &{:call, __MODULE__, :overtaken_stall, [&1, oneof(@lines)]}) ++
+        some.(1, settled -- running, &{:call, __MODULE__, :late_stall, [&1]}) ++
+        some.(8, over_ssh, &{:call, __MODULE__, :refuse, [&1, oneof([:whole, :in_pieces])]}) ++
+        some.(8, over_https, &{:call, __MODULE__, :fail, [&1]}) ++
+        some.(12, both_failed, &{:call, __MODULE__, :retry, [&1]}) ++
         some.(3, at.(:fetch), &{:call, __MODULE__, :checkout, [&1]}) ++
         some.(3, at.(:checkout), &{:call, __MODULE__, :finish, [&1]}) ++
         some.(3, at.(:checkout), &{:call, __MODULE__, :slow_cancel, [&1]}) ++
@@ -242,7 +276,20 @@ defmodule HalC2.ProjectClonesPropTest do
     )
   end
 
+  # The user mostly leaves the protocol to the MC, which can then change it.
+  defp asked, do: frequency([{3, :auto}, {1, :ssh}])
+
   def precondition(state, {:call, _, :start, [id, _]}), do: id == "p#{state.next}"
+  def precondition(state, {:call, _, :start_hosted, [id, _, _]}), do: id == "p#{state.next}"
+
+  def precondition(state, {:call, _, :refuse, [id, _]}),
+    do:
+      phase(state, id) == :running and state.clones[id].stage == :fetch and
+        state.clones[id].via == :ssh
+
+  def precondition(state, {:call, _, :late_stall, [id]}),
+    do: phase(state, id) not in [nil, :running, :stopping]
+
   def precondition(state, {:call, _, :restart, []}), do: restartable?(state)
 
   def precondition(state, {:call, _, :start_moved, [id, slot, to]}),
@@ -254,8 +301,9 @@ defmodule HalC2.ProjectClonesPropTest do
   def precondition(state, {:call, _, :trust, [id]}), do: Map.has_key?(state.projects, id)
   def precondition(state, {:call, _, :user_writes, [_, name]}), do: name == "u#{state.files + 1}"
 
-  def precondition(state, {:call, _, command, [id | _]}) when command in [:progress, :fail],
-    do: phase(state, id) == :running
+  def precondition(state, {:call, _, command, [id | _]})
+      when command in [:progress, :fail, :stall, :overtaken_stall],
+      do: phase(state, id) == :running
 
   def precondition(state, {:call, _, :checkout, [id]}),
     do: phase(state, id) == :running and state.clones[id].stage == :fetch
@@ -285,7 +333,10 @@ defmodule HalC2.ProjectClonesPropTest do
 
   def precondition(state, {:call, _, _, [id]}), do: Map.has_key?(state.clones, id)
 
-  def next_state(state, _result, {:call, _, :start, [id, slot]}) do
+  def next_state(state, result, {:call, _, :start, [id, slot]}),
+    do: next_state(state, result, {:call, __MODULE__, :start_hosted, [id, slot, nil]})
+
+  def next_state(state, _result, {:call, _, :start_hosted, [id, slot, asked]}) do
     state = %{state | next: state.next + 1}
 
     case start_outcome(state, slot) do
@@ -295,7 +346,7 @@ defmodule HalC2.ProjectClonesPropTest do
         # What the project holds is about to change, so its trust is asked for again.
         %{
           state
-          | clones: Map.put(state.clones, id, %{phase: :running, slot: slot, stage: :fetch}),
+          | clones: Map.put(state.clones, id, clone(slot, asked)),
             projects: Map.put(state.projects, id, %{slot: slot, trusted: false})
         }
         |> made(slot)
@@ -339,7 +390,24 @@ defmodule HalC2.ProjectClonesPropTest do
     |> made(slot)
   end
 
-  def next_state(state, _result, {:call, _, :progress, _}), do: state
+  def next_state(state, _result, {:call, _, command, _})
+      when command in [:progress, :stall, :overtaken_stall, :late_stall],
+      do: state
+
+  # git empties the folder as for any fetch that failed, then is started again over HTTPS.
+  # With a helper still at work in the folder it is not.
+  def next_state(state, result, {:call, _, :refuse, [id, _]}) do
+    slot = slot(state, id)
+    failed = next_state(state, result, {:call, __MODULE__, :fail, [id]})
+
+    if again?(state, id),
+      do:
+        failed
+        |> phase(id, :running)
+        |> put_in([:clones, id, :via], :https)
+        |> wrote(slot, [".git"]),
+      else: failed
+  end
 
   def next_state(state, _result, {:call, _, :checkout, [id]}) do
     state
@@ -386,7 +454,7 @@ defmodule HalC2.ProjectClonesPropTest do
     case retry_outcome(state, id) do
       :applied ->
         state
-        |> put_in([:clones, id], %{phase: :running, slot: slot, stage: :fetch})
+        |> put_in([:clones, id], clone(slot, state.clones[id].asked))
         |> wrote(slot, [".git"])
 
       :user_files ->
@@ -416,6 +484,9 @@ defmodule HalC2.ProjectClonesPropTest do
     listing == expected_listing(after_call) and answer?(state, call, result)
   end
 
+  defp answer?(state, {:call, _, :start_hosted, [id, slot, _]}, result),
+    do: answer?(state, {:call, __MODULE__, :start, [id, slot]}, result)
+
   defp answer?(state, {:call, _, :start, [id, slot]}, result) do
     case start_outcome(state, slot) do
       :ok -> result == {:held, owner(state, slot) || id, 1}
@@ -438,6 +509,29 @@ defmodule HalC2.ProjectClonesPropTest do
   defp answer?(_state, {:call, _, :trust, _}, result), do: result == :ok
   defp answer?(_state, {:call, _, :restart, _}, result), do: result == []
   defp answer?(_state, {:call, _, :user_writes, _}, result), do: result == :ok
+
+  defp answer?(_state, {:call, _, :stall, _}, result), do: result == true
+
+  defp answer?(_state, {:call, _, command, _}, result)
+       when command in [:overtaken_stall, :late_stall],
+       do: result == false
+
+  # What was said names the second try only when there was one.
+  defp answer?(state, {:call, _, :refuse, [id, _]}, result) do
+    clone = state.clones[id]
+
+    cond do
+      again?(state, id) ->
+        result == {:held, "https://git.example/#{Process.get({:name, id})}", false}
+
+      match?({"failed", _}, result) ->
+        {_, error} = result
+        error =~ "(publickey)" and error =~ "HTTPS" == (clone.asked == :auto)
+
+      true ->
+        false
+    end
+  end
 
   # git's own lines from before it got to its gate may still be on their way.
   defp answer?(_state, {:call, _, :progress, _}, result),
@@ -516,6 +610,13 @@ defmodule HalC2.ProjectClonesPropTest do
     end
   end
 
+  defp clone(slot, asked),
+    do: %{phase: :running, slot: slot, stage: :fetch, asked: asked, via: asked && :ssh}
+
+  # Whether a clone whose key is refused now is tried over HTTPS.
+  defp again?(state, id),
+    do: state.clones[id].asked == :auto and at_work(state, slot(state, id)) == nil
+
   # The project whose folder it is.
   defp owner(state, slot) do
     Enum.find_value(state.projects, fn {id, project} -> if project.slot == slot, do: id end)
@@ -557,7 +658,9 @@ defmodule HalC2.ProjectClonesPropTest do
       outside: "not a clone's",
       made_drive: false,
       projects: Map.new(state.projects, fn {id, p} -> {id, {p.slot, p.trusted}} end),
-      unfinished: unfinished
+      unfinished: unfinished,
+      waiting: [],
+      timed: for({id, %{phase: :running}} <- state.clones, do: id) |> Enum.sort()
     })
   end
 
@@ -584,14 +687,35 @@ defmodule HalC2.ProjectClonesPropTest do
 
   # --- commands -------------------------------------------------------------------
 
-  def start(id, slot) do
+  def start(id, slot), do: start(id, slot, "", &start_clone/2)
+
+  # Of the repository `id` of the host, found with a stand-in `glab`; `gh` says the user
+  # prefers SSH.
+  def start_hosted(id, slot, asked) do
+    protocol = if asked == :ssh, do: %{"protocol" => "ssh"}, else: %{}
+
+    start(id, slot, "ssh-", fn id, slot ->
+      ProjectClones.start(
+        Map.merge(protocol, %{
+          "projectId" => id,
+          "title" => slot,
+          "provider" => "gitlab",
+          "repository" => id,
+          "destinationPath" => folder(slot)
+        })
+      )
+    end)
+  end
+
+  defp start(id, slot, via, clone) do
     drain()
 
     result =
-      case start_clone(id, slot) do
+      case clone.(id, slot) do
         # The gate goes by the address, which names the id that was asked for.
         {:ok, %{"projectId" => project}} ->
-          Process.put({:token, project}, id)
+          Process.put({:token, project}, via <> id)
+          Process.put({:name, project}, id)
           {held(project), project, projects(slot)}
 
         {:error, %{"_tag" => "WorkspaceInUse", "projectId" => owner}} ->
@@ -714,6 +838,79 @@ defmodule HalC2.ProjectClonesPropTest do
     {{snapshot["phase"], snapshot["error"]}, listing()}
   end
 
+  # The host refuses the key: git waits at the gate of the HTTPS address next, which the
+  # clients see, or the clone failed. The timer of the first try is one git overtook.
+  # ssh's words can come in pieces: the first was read once the clone is stalled no more.
+  def refuse(id, words) do
+    drain()
+    gate = Process.delete({:gate, id})
+
+    if words == :in_pieces do
+      stall(id)
+      CloneGate.say(gate, "git@git.example: Permission den")
+      await(id, &(&1["stalled"] == false))
+      timer = timer(id)
+      CloneGate.say(gate, "ied (publickey).")
+      CloneGate.release(gate, "no")
+      over_https(id, timer)
+    else
+      timer = timer(id)
+      CloneGate.release(gate, "git@git.example: Permission denied (publickey).")
+      over_https(id, timer)
+    end
+  end
+
+  defp over_https(id, timer) do
+    https = "https-" <> Process.get({:name, id})
+
+    {refused(id, https, timer), listing()}
+  end
+
+  defp refused(id, https, timer) do
+    receive do
+      {:clone_gate, ^https, gate} ->
+        Process.put({:gate, id}, gate)
+        {:held, :sys.get_state(ProjectClones).clones[id]["remoteUrl"], time_out(id, timer)}
+
+      {:hal_c2_project_clones, _mc, snapshots} ->
+        case Enum.find(snapshots, &(&1["projectId"] == id)) do
+          %{"phase" => "failed", "error" => error} -> {"failed", error}
+          _ -> refused(id, https, timer)
+        end
+    after
+      15_000 -> raise "the refused clone #{id} neither went on nor failed"
+    end
+  end
+
+  # The clone's time is over. A line git wrote before it got to its gate can still give it
+  # more, which is over then.
+  def stall(id) do
+    if time_out(id, timer(id)), do: {true, listing()}, else: stall(id)
+  end
+
+  # Its time was over just as git spoke.
+  def overtaken_stall(id, {line, _stage}) do
+    timer = timer(id)
+    send(ProjectClones, {:clone_progress, id, ProjectClones.progress(line)})
+    {time_out(id, timer), listing()}
+  end
+
+  # The time of a clone that is over, or was forgotten since, runs out.
+  def late_stall(id), do: {time_out(id, Process.get({:timer, id})), listing()}
+
+  # Whether the clone is stalled once `timer` has run out.
+  defp time_out(id, timer) do
+    send(ProjectClones, {:timeout, timer, {:stalled, id}})
+    clone = :sys.get_state(ProjectClones).clones[id]
+    clone != nil and clone["stalled"]
+  end
+
+  defp timer(id) do
+    timer = :sys.get_state(ProjectClones).runs[id].stall
+    Process.put({:timer, id}, timer)
+    timer
+  end
+
   # Cancels a clone whose git is reported late and leaves a helper behind: the cancel
   # waits, in a task, for that report; this returns once git itself is gone.
   def slow_cancel(id) do
@@ -807,6 +1004,38 @@ defmodule HalC2.ProjectClonesPropTest do
     })
   end
 
+  # The commands of a host whose clones wait at the gates `ssh-<name>` and `https-<name>`,
+  # and what stands for its HTTPS address.
+  defp hosted(home, port, bare) do
+    dir = Path.join(home, "host")
+    File.mkdir_p!(dir)
+    gate = "exec python3 '#{Path.expand("../../test/support/clone_gate.py", __DIR__)}' #{port}"
+
+    scripts = %{
+      # The last argument is `git-upload-pack '<name>.git'`.
+      "ssh" => """
+      for said; do :; done
+      name=${said#*\\'}; name=${name%.git*}
+      #{gate} "ssh-$name" git-upload-pack '#{bare}'
+      """,
+      "https" => ~s(#{gate} "https-$2" "$1" '#{bare}'),
+      "glab" => """
+      printf '{"path_with_namespace":"%s","web_url":"https://git.example/%s",' "$3" "$3"
+      printf '"ssh_url_to_repo":"git@git.example:%s.git"}' "$3"
+      """,
+      "gh" => "echo ssh"
+    }
+
+    for {name, body} <- scripts do
+      File.write!(Path.join(dir, name), "#!/bin/sh\n" <> body <> "\n")
+      File.chmod!(Path.join(dir, name), 0o755)
+    end
+
+    Application.put_env(:hal_c2, :glab_command, Path.join(dir, "glab"))
+    Application.put_env(:hal_c2, :gh_command, Path.join(dir, "gh"))
+    "ext::#{Path.join(dir, "https")} %S "
+  end
+
   defp move_project(id, slot) do
     HalC2.Projects.mutate(%{
       "type" => "project.update",
@@ -825,7 +1054,7 @@ defmodule HalC2.ProjectClonesPropTest do
       end)
 
     # An answer can come before the table follows, within one step of the server.
-    :sys.get_state(ProjectClones)
+    server = :sys.get_state(ProjectClones)
 
     Map.merge(folders, %{
       outside: File.read!(Path.join(Process.get(:root), "outside.txt")),
@@ -840,7 +1069,17 @@ defmodule HalC2.ProjectClonesPropTest do
           phase != "done",
           into: %{},
           do: {id, phase}
-        )
+        ),
+      # Clones said to be stalled that nothing is waited for, and those timed.
+      waiting:
+        for(
+          {id, %{"stalled" => true, "phase" => phase}} <- server.clones,
+          phase != "running",
+          do: id
+        ),
+      timed:
+        for({id, %{stall: timer, waiters: []}} <- server.runs, timer != nil, do: id)
+        |> Enum.sort()
     })
   end
 
@@ -881,6 +1120,7 @@ defmodule HalC2.ProjectClonesPropTest do
   # git has made the clone's `.git` and waits at its gate.
   defp held(id) do
     Process.put({:gate, id}, CloneGate.await(Process.get({:token, id})))
+    timer(id)
     :held
   end
 

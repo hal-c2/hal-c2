@@ -471,6 +471,9 @@ defmodule HalC2.Steps.Parity.Fixtures do
       "projects.mutate" ->
         {%{"type" => "project.update", "projectId" => f.project, "title" => "Shop"}, context}
 
+      "projects.createNew" ->
+        {%{"name" => "Pinball Stats"}, context}
+
       "shell.openInEditor" ->
         {%{"cwd" => f.root, "editor" => "hal-c2-no-such-editor"}, context}
 

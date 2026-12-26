@@ -50,6 +50,11 @@ defmodule HalC2.RpcScopesTest do
              )
   end
 
+  test "a project started from a name needs source control's grant, as a git init does" do
+    assert Rpc.required_scopes("projects.createNew", %{"name" => "shop"}) ==
+             ["orchestration:operate", "source-control:write"]
+  end
+
   # A new instance names a driver to run, as a settings write adding one does.
   test "adding a provider instance needs terminal:operate" do
     assert {:error,

@@ -1,7 +1,8 @@
 defmodule HalC2.ProjectClonesTest do
   use ExUnit.Case, async: false
 
-  alias HalC2.Test.{CallTrace, CloneGate}
+  alias HalC2.SourceControl.HttpsInstead
+  alias HalC2.Test.{CallTrace, CloneGate, SshHost}
 
   @moduletag :tmp_dir
 
@@ -439,6 +440,278 @@ defmodule HalC2.ProjectClonesTest do
     assert_receive {:hal_c2_project_clones, _, [%{"phase" => "failed", "error" => error}]}, 10_000
     assert error =~ "nowhere"
     assert {:ok, %{"applied" => true}} = HalC2.ProjectClones.retry(%{"projectId" => "project-10"})
+  end
+
+  describe "a clone git has said nothing of for a while" do
+    test "is stalled until git says something", %{origin: origin, dir: dir} do
+      env(:clone_stall_after, 50)
+      {:ok, []} = HalC2.ProjectClones.subscribe(self())
+      gated_clone(origin, "shop", origin, Path.join(dir, "shop"))
+
+      assert_receive {:hal_c2_project_clones, _, [%{"stalled" => true, "phase" => "running"}]},
+                     10_000
+
+      env(:clone_stall_after, 60_000)
+
+      for {line, stage} <- [{"Receiving objects:  25% (25/100)", "receiving"}] do
+        send(HalC2.ProjectClones, {:clone_progress, "shop", HalC2.ProjectClones.progress(line)})
+
+        assert_receive {:hal_c2_project_clones, _,
+                        [%{"stalled" => false, "stage" => ^stage, "percent" => 25}]}
+      end
+    end
+
+    test "speaks in pieces of a line too, which are one line of its error",
+         %{origin: origin, dir: dir} do
+      env(:clone_stall_after, 50)
+      {:ok, []} = HalC2.ProjectClones.subscribe(self())
+      gate = gated_clone(origin, "shop", origin, Path.join(dir, "shop"))
+      assert_receive {:hal_c2_project_clones, _, [%{"stalled" => true}]}, 10_000
+      env(:clone_stall_after, 60_000)
+
+      # The first piece was read once the clone is no longer stalled.
+      CloneGate.say(gate, "git@example.com: Permission den")
+      assert_receive {:hal_c2_project_clones, _, [%{"stalled" => false}]}, 10_000
+      CloneGate.say(gate, "ied (publickey).")
+      CloneGate.release(gate, "no")
+
+      assert_receive {:hal_c2_project_clones, _, [%{"phase" => "failed", "error" => error}]},
+                     10_000
+
+      assert error =~ "git@example.com: Permission denied (publickey).fatal: no"
+    end
+
+    test "is not stalled by a timer git has since overtaken, nor once it is over",
+         %{origin: origin, dir: dir} do
+      gated_clone(origin, "shop", origin, Path.join(dir, "shop"))
+      old = :sys.get_state(HalC2.ProjectClones).runs["shop"].stall
+      # Words of git's that are no progress count too.
+      send(HalC2.ProjectClones, {:clone_progress, "shop", %{}})
+      send(HalC2.ProjectClones, {:timeout, old, {:stalled, "shop"}})
+      state = :sys.get_state(HalC2.ProjectClones)
+      assert %{"stalled" => false, "phase" => "running"} = state.clones["shop"]
+      assert :erlang.read_timer(old) == false
+
+      last = state.runs["shop"].stall
+      assert :erlang.read_timer(last) in 1..20_000
+      send(HalC2.ProjectClones, {:timeout, last, {:stalled, "shop"}})
+      assert %{"stalled" => true} = :sys.get_state(HalC2.ProjectClones).clones["shop"]
+
+      assert {:ok, %{"applied" => true}} = HalC2.ProjectClones.cancel(%{"projectId" => "shop"})
+      send(HalC2.ProjectClones, {:timeout, last, {:stalled, "shop"}})
+      state = :sys.get_state(HalC2.ProjectClones)
+      assert %{"stalled" => false, "phase" => "cancelled"} = state.clones["shop"]
+      assert state.runs["shop"].stall == nil
+    end
+  end
+
+  describe "a clone whose SSH key the host refuses" do
+    @refused "git@gitlab.example.com: Permission denied (publickey)."
+
+    setup %{dir: dir} do
+      File.mkdir_p!(Path.join(dir, "hosted/acme"))
+      :ok
+    end
+
+    test "is cloned over HTTPS, at the address the host gives", %{origin: origin, dir: dir} do
+      host = host(dir, @refused)
+      File.rename!(origin, Path.join(dir, "hosted/acme/shop.git"))
+      {:ok, []} = HalC2.ProjectClones.subscribe(self())
+      dest = Path.join(dir, "shop")
+
+      assert {:ok, %{"remoteUrl" => "git@gitlab.example.com:acme/shop.git"}} = clone_hosted(dest)
+      assert %{"phase" => "done", "remoteUrl" => https} = settled("shop")
+      assert https == SshHost.https_url("acme/shop")
+      assert System.cmd("git", ~w(config remote.origin.url), cd: dest) == {https <> "\n", 0}
+      assert File.read!(Path.join(dest, "README.md")) == "hello\n"
+      assert SshHost.connections(host) == 1
+    end
+
+    test "says why both failed, and starts over from SSH on a retry", %{dir: dir} do
+      host = host(dir, @refused)
+      {:ok, []} = HalC2.ProjectClones.subscribe(self())
+      {:ok, _} = clone_hosted(Path.join(dir, "shop"))
+
+      assert %{"phase" => "failed", "error" => error} = settled("shop")
+      assert [ssh, https] = String.split(error, "Cloning over HTTPS instead also failed: ")
+      assert ssh =~ @refused
+      assert https =~ "hosted/acme/shop"
+      assert SshHost.connections(host) == 1
+
+      assert {:ok, %{"applied" => true}} = HalC2.ProjectClones.retry(%{"projectId" => "shop"})
+      assert %{"phase" => "failed", "error" => ^error} = settled("shop")
+      assert SshHost.connections(host) == 2
+    end
+
+    test "stays on SSH when the user asked for it, on a retry too", %{origin: origin, dir: dir} do
+      host = host(dir, @refused)
+      File.rename!(origin, Path.join(dir, "hosted/acme/shop.git"))
+      {:ok, []} = HalC2.ProjectClones.subscribe(self())
+
+      for {id, input} <- [
+            {"chosen", %{"protocol" => "ssh"}},
+            {"pasted", %{"remoteUrl" => SshHost.ssh_url("acme/shop"), "repository" => nil}}
+          ] do
+        {:ok, _} = clone_hosted(Path.join(dir, id), input)
+        assert %{"phase" => "failed", "error" => error} = settled(id)
+        assert {:ok, %{"applied" => true}} = HalC2.ProjectClones.retry(%{"projectId" => id})
+        assert %{"phase" => "failed", "error" => ^error, "remoteUrl" => url} = settled(id)
+        assert url == SshHost.ssh_url("acme/shop")
+        refute error =~ "Cloning over HTTPS"
+      end
+
+      assert SshHost.connections(host) == 4
+    end
+
+    test "is not cloned over HTTPS for anything but a refused key", %{origin: origin, dir: dir} do
+      File.rename!(origin, Path.join(dir, "hosted/acme/shop.git"))
+      {:ok, []} = HalC2.ProjectClones.subscribe(self())
+
+      for {said, i} <- Enum.with_index(not_a_refused_key()) do
+        host(dir, said)
+        id = "shop-#{i}"
+        {:ok, _} = clone_hosted(Path.join(dir, id))
+        assert %{"phase" => "failed", "error" => error} = settled(id)
+        refute error =~ "Cloning over HTTPS"
+        assert File.ls!(Path.join(dir, id)) == []
+
+        assert {:error, %{"detail" => detail}} =
+                 HalC2.SourceControl.clone(%{
+                   "provider" => "gitlab",
+                   "repository" => "acme/shop",
+                   "destinationPath" => Path.join(dir, "waited")
+                 })
+
+        refute detail =~ "Cloning over HTTPS"
+        refute File.exists?(Path.join(dir, "waited"))
+      end
+    end
+
+    test "is cloned over HTTPS too when the caller waits for it", %{origin: origin, dir: dir} do
+      host = host(dir, @refused)
+      dest = Path.join(dir, "shop")
+
+      input = %{
+        "provider" => "gitlab",
+        "repository" => "acme/shop",
+        "destinationPath" => dest
+      }
+
+      assert {:error, %{"detail" => detail}} = HalC2.SourceControl.clone(input)
+      assert detail =~ @refused
+      assert detail =~ "Cloning over HTTPS instead also failed: "
+      refute File.exists?(dest)
+
+      File.rename!(origin, Path.join(dir, "hosted/acme/shop.git"))
+      assert {:ok, %{"remoteUrl" => https}} = HalC2.SourceControl.clone(input)
+      assert https == SshHost.https_url("acme/shop")
+      assert File.read!(Path.join(dest, "README.md")) == "hello\n"
+      assert SshHost.connections(host) == 2
+
+      File.rm_rf!(dest)
+      assert {:error, _} = HalC2.SourceControl.clone(Map.put(input, "protocol", "ssh"))
+      refute File.exists?(dest)
+    end
+
+    test "is never sent to an address that is not the host's own over HTTPS" do
+      found = %{"url" => "https://h.example/a/b", "sshUrl" => "git@h.example:a/b.git"}
+      ssh = found["sshUrl"]
+      assert HttpsInstead.address(%{}, ssh, found) == found["url"]
+      assert HttpsInstead.address(%{"protocol" => "auto"}, ssh, found) == found["url"]
+      assert HttpsInstead.address(%{"protocol" => "ssh"}, ssh, found) == nil
+      assert HttpsInstead.address(%{}, found["url"], found) == nil
+      assert HttpsInstead.address(%{}, ssh, nil) == nil
+
+      assert HttpsInstead.address(%{}, ssh, %{found | "url" => "http://h.example/a/b"}) == nil
+      assert HttpsInstead.address(%{}, ssh, %{found | "url" => nil}) == nil
+    end
+
+    test "is told by ssh's words, not the server's" do
+      assert HttpsInstead.refused_key?([
+               @refused,
+               "fatal: Could not read from remote repository."
+             ])
+
+      assert HttpsInstead.refused_key?([
+               "me@h: Permission denied (gssapi-with-mic,publickey,password)."
+             ])
+
+      for said <- not_a_refused_key(),
+          do: refute(HttpsInstead.refused_key?(String.split(said, "\n")), said)
+    end
+  end
+
+  # What SSH prints when a clone fails, but not because the host refused the key.
+  defp not_a_refused_key do
+    [
+      "Host key verification failed.",
+      """
+      @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+      @    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @
+      @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@
+      IT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!
+      Someone could be eavesdropping on you right now (man-in-the-middle attack)!
+      It is also possible that a host key has just been changed.
+      The fingerprint for the ED25519 key sent by the remote host is
+      SHA256:x.
+      Please contact your system administrator.
+      Add correct host key in /home/sam/.ssh/known_hosts to get rid of this message.
+      Offending ED25519 key in /home/sam/.ssh/known_hosts:1
+      Password authentication is disabled to avoid man-in-the-middle attacks.
+      #{@refused}\
+      """,
+      "ssh: Could not resolve hostname gitlab.example.com: Name or service not known",
+      "ssh: connect to host gitlab.example.com port 22: Connection timed out",
+      "ERROR: Repository not found.",
+      "remote: Permission denied (publickey).",
+      "me@gitlab.example.com: Permission denied (password)."
+    ]
+  end
+
+  # The host `HalC2.Test.SshHost`, whose HTTPS addresses lead into the folder "hosted".
+  defp host(dir, said) do
+    host = SshHost.write(Path.join(dir, "host"), said, Path.join(dir, "hosted") <> "/")
+    env(:glab_command, host.glab)
+    env(:gh_command, host.gh)
+    on_exit(CloneGate.git_config(host.config))
+    host
+  end
+
+  defp clone_hosted(dest, input \\ %{}) do
+    %{
+      "projectId" => Path.basename(dest),
+      "title" => "shop",
+      "createdAt" => "2026-09-23T00:00:00.000Z",
+      "provider" => "gitlab",
+      "repository" => "acme/shop",
+      "destinationPath" => dest
+    }
+    |> Map.merge(input)
+    |> Map.reject(fn {_, value} -> value == nil end)
+    |> HalC2.ProjectClones.start()
+  end
+
+  # The clone once it is over, from the changes that came since this was last asked.
+  defp settled(id) do
+    receive do
+      {:hal_c2_project_clones, _, clones} ->
+        clone = Enum.find(clones, &(&1["projectId"] == id))
+        if clone && clone["phase"] in ["done", "failed"], do: clone, else: settled(id)
+    after
+      10_000 -> flunk("the clone #{id} never ended")
+    end
+  end
+
+  defp env(key, value) do
+    previous = Application.fetch_env(:hal_c2, key)
+    Application.put_env(:hal_c2, key, value)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:hal_c2, key, value)
+        :error -> Application.delete_env(:hal_c2, key)
+      end
+    end)
   end
 
   test "a local remote is spelled out against the clone's parent folder", %{dir: dir} do

@@ -98,6 +98,9 @@ clone runs in the background: you can write your first prompt, and sending waits
 are in place. A toast tracks progress and lets you cancel; if the clone fails, retry it from the
 toast or from the banner above the composer.
 
+If a host refuses this machine's SSH key, HAL-C2 tries once more over HTTPS, unless you asked for
+SSH.
+
 Cancelling removes the files the clone wrote and leaves yours. If something git started is still
 working in the folder, they stay, and you can retry once it has ended.
 

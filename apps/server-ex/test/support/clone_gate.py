@@ -18,6 +18,9 @@
 # group, so killing that does not end it, then "gone" once git is, and waits for the test
 # to close the connection.
 #
+# "say WORDS" first has a held gate write WORDS, with no line end, as git's error output.
+# The gate goes on as before.
+#
 # "leave DIR" first has a held gate leave a helper behind: a process in a session of its
 # own, with DIR as its working directory, holding none of git's pipes, which git's end
 # does not end. It connects as the gate "helper", says its pid, and writes a file for
@@ -91,6 +94,10 @@ while True:
                 helper(verdict.removeprefix("leave "))
             finally:
                 os._exit(0)
+        continue
+    if verdict.startswith("say "):
+        sys.stderr.write(verdict.removeprefix("say "))
+        sys.stderr.flush()
         continue
     if verdict != "hold":
         break

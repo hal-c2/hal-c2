@@ -1821,7 +1821,8 @@ defmodule HalC2.Vcs do
   @doc """
   Fills the submodules of the new worktree at `path` (of the checkout `cwd`) as
   deep as the settings say. Returns `:none` when it has no submodules or they stay
-  empty, `:ok` when they were filled, or `{:error, detail}`.
+  empty, `:ok` when they were filled, or `{:error, detail}`, with those that could be
+  cloned filled all the same. No time limit: a clone takes as long as its remote does.
   """
   def init_submodules(cwd, path) do
     args =
@@ -1834,10 +1835,59 @@ defmodule HalC2.Vcs do
       end
 
     case args && Git.run(path, args) do
-      nil -> :none
-      {:ok, %{status: 0}} -> :ok
-      {:ok, %{err: err}} -> {:error, String.trim(err)}
-      {:error, reason} -> {:error, reason}
+      nil ->
+        :none
+
+      {:ok, %{status: 0}} ->
+        :ok
+
+      {:ok, %{err: err}} ->
+        check_out_cloned(path, args)
+        {:error, String.trim(err)}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # One submodule that cannot be cloned ends git's whole run before it checks any out, which
+  # leaves those that were cloned without their files, reading as if all had been deleted.
+  # They are checked out one at a time, so another failure stops no more than its own.
+  # `--force`, as git takes such a clone for one already at its commit; it holds nothing but
+  # git's own `.git`, so there is no work to lose.
+  defp check_out_cloned(path, args) do
+    for name <- submodule_paths(path), submodule = Path.join(path, name) do
+      case File.ls(submodule) do
+        {:ok, [".git"]} ->
+          one = args ++ ["--force", "--", ":(literal)" <> name]
+
+          unless match?({:ok, %{status: 0}}, Git.run(path, one)),
+            do: check_out_nested(submodule, args)
+
+        {:ok, names} ->
+          if ".git" in names, do: check_out_nested(submodule, args)
+
+        {:error, _} ->
+          :ok
+      end
+    end
+
+    :ok
+  end
+
+  defp check_out_nested(submodule, args),
+    do: if("--recursive" in args, do: check_out_cloned(submodule, args))
+
+  # From the index, which names nothing outside the worktree, as `.gitmodules` could.
+  defp submodule_paths(path) do
+    case Git.ok(path, ~w(ls-files --stage -z)) do
+      {:ok, out} ->
+        for "160000 " <> entry <- String.split(out, <<0>>),
+            [_, name] <- [String.split(entry, "\t", parts: 2)],
+            do: name
+
+      _ ->
+        []
     end
   end
 
