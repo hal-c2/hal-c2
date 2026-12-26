@@ -4260,6 +4260,8 @@ defmodule HalC2.OrchestrationPropTest do
   # The runs whose provider turn or provider thread another instance's Codex made: a
   # run's turn runs on its own instance, in a provider thread of that instance's. A run
   # names its provider turn through its active attempt; one not started yet has none.
+  # The provider thread of runs whose conversation a later run replaced has no native
+  # thread when that run failed before Codex opened the new one (`unopened?/2`).
   defp foreign(state, runs) do
     attempts = StreamState.get(state, "run-attempt")
     turns = StreamState.get(state, "provider-turn")
@@ -4269,10 +4271,18 @@ defmodule HalC2.OrchestrationPropTest do
         turn = turns[(attempts[run["activeAttemptId"]] || %{})["providerTurnId"]],
         thread = threads[run["providerThreadId"]] || %{},
         not String.starts_with?(native(turn["nativeTurnRef"]), "#{instance}-turn-") or
-          not String.starts_with?(native(thread["nativeThreadRef"]), "#{instance}-thread-") or
+          not (unopened?(thread, run) or
+                 String.starts_with?(native(thread["nativeThreadRef"]), "#{instance}-thread-")) or
           thread["providerInstanceId"] != instance,
         do: {run["userMessageId"], instance, thread["id"], native(thread["nativeThreadRef"])}
   end
+
+  # Whether the provider thread waits for a new conversation that began after `run`: a
+  # run in the conversation it is at has had its native thread named.
+  defp unopened?(thread, run),
+    do:
+      thread["nativeThreadRef"] == nil and
+        run["ordinal"] < (thread["nativeSinceRunOrdinal"] || 0)
 
   defp native(ref), do: (ref || %{})["nativeId"] || ""
 
