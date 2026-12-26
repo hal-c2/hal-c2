@@ -439,7 +439,7 @@ defmodule HalC2.TextGeneration do
     with %{"instanceId" => ^id, "model" => model} = default when is_binary(model) <-
            settings["defaultModelSelection"],
          custom =
-           get_in(settings, ["providerInstances", id, "config", "customModels"]) ||
+           HalC2.Settings.instance_config(settings, id)["customModels"] ||
              get_in(settings, ["providers", id, "customModels"]),
          true <-
            Enum.any?(List.wrap(custom), &(&1 == model or (is_map(&1) and &1["slug"] == model))) do

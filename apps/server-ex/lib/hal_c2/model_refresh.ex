@@ -21,9 +21,12 @@ defmodule HalC2.ModelRefresh do
 
   Applying settings, whichever they are, checks each enabled provider that is shown
   signed out again, as a refresh of it by hand does: nothing watches a CLI's own login,
-  so the user may have signed in outside HAL-C2. One such check runs at a time, and
-  settings applied meanwhile are followed by one more. Its receipt is the telemetry event
-  `[:hal_c2, :model_refresh, :sign_ins]` with `%{again: boolean}`, whether one follows.
+  so the user may have signed in outside HAL-C2. So is each Codex instance the change
+  makes run otherwise than when it was last checked (`HalC2.Codex.Provider.outdated/0`);
+  Claude's and the ACP agents' are read anew as they are listed. One such check runs at
+  a time, and settings applied meanwhile are followed by one more. Its receipt is the
+  telemetry event `[:hal_c2, :model_refresh, :sign_ins]` with `%{again: boolean}`,
+  whether one follows.
 
   The reads run in an unlinked task, so this process stays free for an upgrade to
   suspend, and a read that crashes is retried rather than taking it down. Each
@@ -66,7 +69,7 @@ defmodule HalC2.ModelRefresh do
         {:ok, tasks} = Task.Supervisor.start_link()
         read = Keyword.get(opts, :read, &run/2)
         :ok = HalC2.Settings.watch(self())
-        sign_ins = %{check: Keyword.get(opts, :sign_ins, &check_signed_out/0), task: nil}
+        sign_ins = %{check: Keyword.get(opts, :sign_ins, &check_applied/0), task: nil}
 
         {:ok,
          Map.merge(state, %{task: nil, tasks: tasks, read: read, held: [], sign_ins: sign_ins})}
@@ -137,7 +140,7 @@ defmodule HalC2.ModelRefresh do
   def code_change(_old, state, _extra) do
     send(self(), :watch_settings)
     if state.task, do: Process.send_after(self(), :tick, state.retry)
-    sign_ins = %{check: &check_signed_out/0, task: nil}
+    sign_ins = %{check: &check_applied/0, task: nil}
     {:ok, Map.merge(state, %{task: nil, read: &run/2, held: [], sign_ins: sign_ins})}
   end
 
@@ -151,7 +154,14 @@ defmodule HalC2.ModelRefresh do
     if again, do: check_sign_ins(state), else: put_in(state.sign_ins.task, nil)
   end
 
-  defp check_signed_out do
+  defp check_applied do
+    outdated = HalC2.Codex.Provider.outdated()
+
+    if outdated != [] do
+      HalC2.Codex.Provider.load(outdated)
+      HalC2.Settings.notify_providers()
+    end
+
     for %{"enabled" => true, "auth" => %{"status" => "unauthenticated"}, "instanceId" => id} <-
           HalC2.Environment.providers(),
         do: HalC2.Environment.refresh_providers(%{"instanceId" => id})

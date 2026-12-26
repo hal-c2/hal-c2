@@ -537,10 +537,9 @@ defmodule HalC2.ClaudeProviderTest do
   end
 
   test "a claude that vanishes before its sign-in read does not strand it", %{tmp_dir: dir} do
-    # The binary is gone by the time the read spawns it, so System.cmd raises
-    # :enoent inside the read's task. Driven synchronously (land_auth_read is
-    # what the background task runs): the read lands :unreadable instead of
-    # the raise killing the landing task and stranding the claim.
+    # The binary is gone by the time the read spawns it. Driven synchronously
+    # (land_auth_read is what the background task runs): the read lands
+    # :unreadable, so the claim is free again.
     path = Path.join(dir, "no-such-claude")
     key = {"claudeAgent", path, 7}
     on_exit(fn -> Provider.forget_auth(["claudeAgent"]) end)
@@ -549,6 +548,45 @@ defmodule HalC2.ClaudeProviderTest do
     Provider.land_auth_read(key, "claudeAgent", path, 1)
     assert {:unreadable, _at} = Provider.auth_lookup(key)
     assert Provider.auth_claim(key, 2)
+  end
+
+  test "a check that ignores SIGTERM is ended at its deadline, and the entry says so",
+       %{tmp_dir: dir} do
+    [path, pids] = for name <- ["stuck-claude", "pids"], do: Path.join(dir, name)
+    File.write!(pids, "")
+    on_exit(fn -> File.rm(pids) end)
+
+    File.write!(path, """
+    #!/bin/sh
+    trap '' TERM
+    echo $$ >> '#{pids}'
+    while [ -e '#{pids}' ]; do sleep 0.1; done
+    """)
+
+    File.chmod!(path, 0o755)
+    Application.put_env(:hal_c2, :claude_health_timeout_ms, 500)
+    on_exit(fn -> Application.delete_env(:hal_c2, :claude_health_timeout_ms) end)
+
+    key = {"claudeAgent", path, 11}
+    on_exit(fn -> Provider.forget_auth(["claudeAgent"]) end)
+    assert Provider.auth_claim(key, 1)
+    Provider.land_auth_read(key, "claudeAgent", path, 1)
+    assert {:timed_out, _at} = Provider.auth_lookup(key)
+
+    Application.put_env(:hal_c2, :claude_command, [path])
+    :ok = Provider.load()
+
+    assert %{
+             "status" => "error",
+             "message" =>
+               "Claude Agent CLI is installed but failed to run. Timed out while running command."
+           } = Provider.entry()
+
+    started = pids |> File.read!() |> String.split()
+    assert length(started) >= 2
+
+    for pid <- started,
+        do: assert({_, 1} = System.cmd("kill", ["-0", pid], stderr_to_stdout: true))
   end
 
   test "a relative --add-dir without a session folder offers no skills", %{tmp_dir: dir} do

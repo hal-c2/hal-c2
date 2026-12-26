@@ -1085,6 +1085,7 @@ defmodule HalC2.Plugins do
 
       rows ->
         instances = HalC2.Settings.settings()["providerInstances"] || %{}
+        failures = failures()
 
         running =
           rows
@@ -1093,11 +1094,17 @@ defmodule HalC2.Plugins do
           |> Enum.map(&with_instance_settings/1)
 
         missing =
-          for {id, %{"driver" => _} = config} <- Enum.sort(instances),
+          for {id, %{"driver" => key} = config} <- Enum.sort(instances),
+              not is_map_key(failures, key),
               {:missing, driver} <- [provider(id)],
-              do: unavailable(id, driver, config)
+              do: unavailable(id, driver, config, not_installed(driver))
 
-        running ++ missing
+        failed =
+          for {driver, reason} <- Enum.sort(failures),
+              entry <- failed_providers(driver, instances, reason),
+              do: entry
+
+        running ++ missing ++ failed
     end
   end
 
@@ -1139,11 +1146,29 @@ defmodule HalC2.Plugins do
       do:
         for(
           {_, row} = entry <- :ets.tab2list(@providers),
+          not is_map_key(row, :failure),
           Map.get(row, :stopping) == nil or Process.alive?(row.stopping),
           do: entry
         )
   rescue
     ArgumentError -> nil
+  end
+
+  # What the provider list is made of, whichever run serves it; nil before a first scan.
+  defp provider_offers do
+    if :ets.whereis(@providers) != :undefined,
+      do:
+        for(
+          {driver, row} <- Enum.sort(:ets.tab2list(@providers)),
+          do: {driver, Map.drop(row, [:sup, :stopping])}
+        )
+  end
+
+  # Why the provider plugins that do not start fail to, by driver (`sync/1`).
+  defp failures do
+    for {driver, %{failure: reason}} <- :ets.tab2list(@providers), into: %{}, do: {driver, reason}
+  rescue
+    ArgumentError -> %{}
   end
 
   # A provider entry carries the fields its driver's manifest declares, so
@@ -1162,8 +1187,14 @@ defmodule HalC2.Plugins do
   defp adapter_providers(key, adapter, instances) do
     if function_exported?(adapter.module, :providers, 1) do
       case safely(fn -> adapter.module.providers(adapter.settings) end) do
-        list when is_list(list) -> Enum.map(list, &json/1)
-        _ -> []
+        list when is_list(list) ->
+          Enum.map(list, &json/1)
+
+        {:error, message} ->
+          failed_providers(key, instances, could_not_start(key, adapter.provider, message))
+
+        _ ->
+          []
       end
     else
       configured =
@@ -1176,10 +1207,38 @@ defmodule HalC2.Plugins do
     end
   end
 
-  # An instance whose driver this build lacks still shows, marked unavailable.
-  defp unavailable(id, driver, config) do
-    reason = "The provider plugin for \"#{driver}\" is not installed or not enabled on this MC."
+  # The instances of a driver whose plugin does not start: its built-in one and those
+  # settings add for it. They are on or off as the user left them.
+  defp failed_providers(driver, instances, reason) do
+    configured =
+      for {id, %{"driver" => ^driver} = config} <- Enum.sort(instances),
+          id != driver,
+          do: {id, config}
 
+    for {id, config} <- [{driver, instances[driver] || %{}} | configured],
+        do:
+          id
+          |> unavailable(driver, config, reason)
+          |> Map.put("enabled", HalC2.Settings.switch(HalC2.Settings.settings(), id) != false)
+  end
+
+  # `message` is the plugin's own text, which can quote what its instances are given.
+  defp could_not_start(driver, provider, message, secrets \\ []) do
+    fields = HalC2.Plugins.ProviderSettings.wire(provider[:instance_settings])
+    secrets = secrets ++ HalC2.ProviderSecrets.values(driver, fields)
+
+    "The provider plugin for \"#{driver}\" could not start: " <>
+      HalC2.Redact.values(text(message), secrets)
+  end
+
+  defp not_installed(driver),
+    do: "The provider plugin for \"#{driver}\" is not installed or not enabled on this MC."
+
+  @doc """
+  The entry of an instance that cannot run at all, whose settings entry is `config`:
+  its driver is not on this MC or does not start, or its configuration is invalid.
+  """
+  def unavailable(id, driver, config, reason) do
     %{
       "instanceId" => id,
       "driver" => driver,
@@ -3283,6 +3342,28 @@ defmodule HalC2.Plugins do
          }}
       end
 
+    # One whose plugin failed to start is no provider, but its instances say why.
+    failed =
+      for {id, %{failed: true, sup: nil} = plugin} <- state.plugins,
+          "providerAdapter" in plugin.kinds and runnable?(plugin),
+          driver = to_string((plugin.manifest[:provider] || %{})[:driver] || id),
+          List.keyfind(rows, driver, 0) == nil do
+        settings = settings(plugin)
+
+        secrets =
+          for %{"key" => key, "secret" => true} <- fields(plugin),
+              is_binary(settings[key]),
+              do: settings[key]
+
+        error = plugin.last_error || "it stopped"
+        failure = could_not_start(driver, plugin.manifest[:provider] || %{}, error, secrets)
+        {driver, %{id: id, failure: failure}}
+      end
+
+    rows = rows ++ failed
+
+    offers_before = provider_offers()
+
     # Made here, once a scan says which providers run (`init/1`).
     if :ets.whereis(@providers) == :undefined,
       do:
@@ -3294,6 +3375,10 @@ defmodule HalC2.Plugins do
     keys = MapSet.new(rows, &elem(&1, 0))
     for {key, _} <- :ets.tab2list(@providers), key not in keys, do: :ets.delete(@providers, key)
     :ets.insert(@providers, rows)
+    # A client that read the list before, such as one that connected while the MC
+    # started, reads it again.
+    if provider_offers() != offers_before, do: HalC2.Settings.notify_providers()
+
     # A provider whose plugin was not here yet now says which of its settings are secrets.
     HalC2.Settings.seal_provider_settings()
 

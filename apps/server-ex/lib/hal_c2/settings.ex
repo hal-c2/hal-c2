@@ -318,7 +318,7 @@ defmodule HalC2.Settings do
     entry = get_in(settings, ["providerInstances", instance]) || %{}
     driver = entry["driver"] || instance
 
-    HalC2.ProviderSecrets.setting({:instance, instance}, key, get_in(entry, ["config", key])) ||
+    HalC2.ProviderSecrets.setting({:instance, instance}, key, map(entry["config"])[key]) ||
       HalC2.ProviderSecrets.setting(
         {:provider, driver},
         key,
@@ -361,16 +361,10 @@ defmodule HalC2.Settings do
   end
 
   @doc """
-  Whether instance `instance` of `driver` is on: its own `enabled`, and for the
-  built-in instance the driver's in `providers.<driver>`.
+  Whether instance `instance` is on: its own `enabled`, else for a built-in instance
+  its driver's in `providers.<driver>` (`switch/2`).
   """
-  def instance_enabled?(instance, driver) do
-    settings = settings()
-
-    if instance == driver,
-      do: get_in(settings, ["providers", driver, "enabled"]) != false,
-      else: get_in(settings, ["providerInstances", instance, "enabled"]) != false
-  end
+  def instance_enabled?(instance, _driver), do: environment_on?(settings(), instance)
 
   @doc """
   The provider entry of an instance whose `binaryPath` setting names nothing that
@@ -394,6 +388,51 @@ defmodule HalC2.Settings do
         "slashCommands" => [],
         "skills" => []
       }
+    end
+  end
+
+  @doc "The settings `instance` has of its own; `%{}` for a `config` that is not a map."
+  def instance_config(settings \\ settings(), instance),
+    do: map(map(map(settings["providerInstances"])[instance])["config"])
+
+  @doc """
+  Why nothing may run on provider instance `instance`: its `config`, or for a built-in
+  instance the driver's `providers.<driver>` under it, has a value the fields its
+  driver's plugin declares cannot take. nil when it has none. A document written by
+  hand or by another version gets here; a client's save is refused first
+  (`validate/1`). The reason names the setting, never its value: it may be a secret. A
+  sealed secret is judged by the value stored for it, and not at all while that cannot be
+  read.
+  """
+  def config_problem(settings \\ settings(), instance) do
+    entry = map(map(settings["providerInstances"])[instance])
+    driver = entry["driver"] || instance
+    fields = HalC2.Plugins.instance_settings(driver)
+    shared = if driver == instance, do: map(map(settings["providers"])[driver]), else: %{}
+    own = instance_config(settings, instance)
+    scope = &if(is_map_key(own, &1), do: {:instance, instance}, else: {:provider, driver})
+
+    config =
+      shared
+      |> Map.merge(own)
+      # Left empty, a setting is unset.
+      |> Map.reject(fn {_key, value} ->
+        value == nil or (is_binary(value) and String.trim(value) == "")
+      end)
+      |> HalC2.ProviderSecrets.unseal_patterned(fields, scope)
+
+    with true <- entry["config"] == nil or is_map(entry["config"]),
+         :ok <- HalC2.Plugins.ProviderSettings.validate(fields, config) do
+      nil
+    else
+      false ->
+        "Its configuration is invalid: it is not a set of settings. Correct it in the MC's settings file."
+
+      {:error, key, _message} ->
+        label = Enum.find_value(fields, key, &(&1["key"] == key && &1["label"]))
+
+        "Its configuration is invalid: the setting \"#{label}\" has a value it cannot take. " <>
+          "Correct it in provider settings."
     end
   end
 
@@ -508,8 +547,18 @@ defmodule HalC2.Settings do
   # before its driver declared a pattern, say) is the user's to fix, not
   # held against other changes, as with allowed hosts.
   defp validate_provider_settings(settings, stored) do
-    held = Map.new(provider_configs(stored))
+    not_settings =
+      for {id, %{"config" => config}} when config != nil and not is_map(config) <-
+            Enum.sort(map(settings["providerInstances"])),
+          map(map(stored["providerInstances"])[id])["config"] != config,
+          do: id
 
+    if id = List.first(not_settings),
+      do: provider_settings_error(id, "its configuration is not a set of settings"),
+      else: validate_provider_configs(settings, Map.new(provider_configs(stored)))
+  end
+
+  defp validate_provider_configs(settings, held) do
     Enum.find_value(provider_configs(settings), :ok, fn {{_kind, id, driver} = at, config} ->
       unchanged = Map.get(held, at, %{})
 
@@ -524,17 +573,21 @@ defmodule HalC2.Settings do
           nil
 
         {:error, _key, message} ->
-          {:error,
-           %{
-             "_tag" => "ServerSettingsError",
-             "settingsPath" => path(),
-             "operation" => "normalize",
-             "providerInstanceId" => id,
-             "message" => "Provider instance #{inspect(id)}: #{message}."
-           }}
+          provider_settings_error(id, message)
       end
     end)
   end
+
+  defp provider_settings_error(id, message),
+    do:
+      {:error,
+       %{
+         "_tag" => "ServerSettingsError",
+         "settingsPath" => path(),
+         "operation" => "normalize",
+         "providerInstanceId" => id,
+         "message" => "Provider instance #{inspect(id)}: #{message}."
+       }}
 
   # Each instance's `config` and each legacy `providers` entry, in order, by
   # where it is and its driver: a held value counts as unchanged only under
@@ -1728,8 +1781,7 @@ defmodule HalC2.Settings do
     binaries = fn settings ->
       for {id, %{} = entry} <- settings["providerInstances"] || %{}, into: %{} do
         {id,
-         {get_in(entry, ["config", "agentId"]), entry["driver"],
-          get_in(entry, ["config", "binaryPath"]),
+         {map(entry["config"])["agentId"], entry["driver"], map(entry["config"])["binaryPath"],
           get_in(settings, ["providers", entry["driver"] || id, "binaryPath"])}}
       end
     end

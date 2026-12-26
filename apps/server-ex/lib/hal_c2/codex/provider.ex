@@ -11,6 +11,7 @@ defmodule HalC2.Codex.Provider do
   alias HalC2.JsonRpc.Connection
 
   @key {__MODULE__, :models}
+  @checked_with {__MODULE__, :checked_with}
   @status {__MODULE__, :status}
   @default_models [%{"slug" => "gpt-5.5", "name" => "GPT-5.5", "isDefault" => true}]
 
@@ -69,7 +70,8 @@ defmodule HalC2.Codex.Provider do
   end
 
   # What the last check (`load/0`) found, in the entry's own terms: a Codex nobody
-  # has checked this session warns rather than claims ready, one that failed its
+  # has checked this session is listed as the check it passed before the MC restarted
+  # left it, or warns rather than claims ready, one that failed its
   # check says why, and a turned-off one says that instead (`checkCodexProviderStatus`).
   defp with_health(entry, _id, false) do
     Map.merge(entry, %{
@@ -81,10 +83,7 @@ defmodule HalC2.Codex.Provider do
   defp with_health(entry, id, true) do
     case check(id) do
       nil ->
-        Map.merge(entry, %{
-          "status" => "warning",
-          "message" => "Codex provider status has not been checked in this session yet."
-        })
+        unchecked(entry, HalC2.Codex.LastCheck.read(id))
 
       :ok ->
         entry
@@ -104,6 +103,24 @@ defmodule HalC2.Codex.Provider do
           "message" => message
         })
     end
+  end
+
+  # A CLI of another version than the one checked is not the one that passed.
+  defp unchecked(%{"version" => version} = entry, %{"version" => last, "checkedAt" => at})
+       when version == last or version == "unknown" do
+    Map.merge(entry, %{
+      "version" => last || version,
+      "checkedAt" => at,
+      "message" =>
+        "Codex was ready when it was last checked. It has not been checked in this session yet."
+    })
+  end
+
+  defp unchecked(entry, _none) do
+    Map.merge(entry, %{
+      "status" => "warning",
+      "message" => "Codex provider status has not been checked in this session yet."
+    })
   end
 
   # No executable a path names: not installed — unless a check already ran and
@@ -167,6 +184,10 @@ defmodule HalC2.Codex.Provider do
     end
   end
 
+  @doc "Whether instance `id`'s last check read its models, not only its sign-in."
+  @spec models_read?(String.t()) :: boolean
+  def models_read?(id), do: check(id) == :ok
+
   @doc """
   Records what a check of instance `id` found (`:ok`, a failure map as
   `probe/2` writes, or `nil` for no finished check), as the probe does.
@@ -181,6 +202,7 @@ defmodule HalC2.Codex.Provider do
 
   defp put_check(id, value) do
     :persistent_term.erase({__MODULE__, id, :held})
+    if match?(%{"message" => _}, value), do: HalC2.Codex.LastCheck.forget(id)
     HalC2.PersistentTerm.put(@status, Map.put(:persistent_term.get(@status, %{}), id, value))
     :ok
   end
@@ -236,6 +258,27 @@ defmodule HalC2.Codex.Provider do
 
   def step({:check, _}, {:message, _died}), do: {:done, []}
 
+  @doc """
+  The Codex instances, on here or in some project, whose last check ran with other
+  settings than they have now, or that no check has reached: what `entry/1` says of them
+  is not about what they would run (`HalC2.ModelRefresh` checks them once settings are
+  applied).
+  """
+  @spec outdated() :: [String.t()]
+  def outdated do
+    for id <- ["codex" | HalC2.Settings.instances_of("codex")],
+        HalC2.Settings.instance_enabled?(id, "codex") or
+          HalC2.Settings.provider_on_in_a_project?(id),
+        :persistent_term.get(@checked_with, %{})[id] != runs_with(id),
+        do: id
+  end
+
+  # A digest, as the variables hold the instance's keys.
+  defp runs_with(id) do
+    variables = Enum.sort(HalC2.Settings.instance_env(id))
+    :erlang.phash2({HalC2.Codex.LastCheck.runs_with(id), variables})
+  end
+
   @doc false
   def installed?(id \\ "codex") do
     case command(id) do
@@ -250,6 +293,7 @@ defmodule HalC2.Codex.Provider do
   told again — there is no refresh to tell it for this one.
   """
   def boot do
+    HalC2.Codex.LastCheck.forget_others(["codex" | HalC2.Settings.instances_of("codex")])
     load()
     HalC2.Settings.notify_providers()
   end
@@ -271,6 +315,10 @@ defmodule HalC2.Codex.Provider do
     Process.flag(:trap_exit, true)
     spawned_at = System.os_time(:millisecond)
     deadline = System.monotonic_time(:millisecond) + check_budget()
+    # Taken first: settings that change under the check leave it outdated.
+    checked_with = :persistent_term.get(@checked_with, %{})
+    HalC2.PersistentTerm.put(@checked_with, Map.put(checked_with, id, runs_with(id)))
+    ran_with = HalC2.Codex.LastCheck.runs_with(id)
 
     env = HalC2.Codex.Home.instance_env(id)
     cmd = command(id)
@@ -368,6 +416,7 @@ defmodule HalC2.Codex.Provider do
 
       :ok ->
         put_check(id, :ok)
+        HalC2.Codex.LastCheck.keep(id, ran_with, installed_version(id))
 
       {:warning, message} ->
         put_check(id, %{"warning" => message})
@@ -1168,6 +1217,17 @@ defmodule HalC2.Codex.Provider do
   defp with_configured_tier(capabilities, _tier), do: capabilities
 
   defp command(id), do: HalC2.Codex.Installation.command(id)
+
+  # The version of the CLI instance `id` runs, nil when it does not say.
+  defp installed_version(id) do
+    with [executable | _] <- command(id),
+         path when is_binary(path) <- System.find_executable(executable),
+         version when version != "unknown" <- version(HalC2.ProviderCli.target(id, path)) do
+      version
+    else
+      _ -> nil
+    end
+  end
 
   # Read once per executable, so each instance's binary path has its own. A read that
   # missed its deadline is "unknown" until `:codex_version_retry_ms` (a minute) has

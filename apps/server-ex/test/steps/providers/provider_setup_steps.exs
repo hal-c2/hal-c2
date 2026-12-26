@@ -19,6 +19,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
   alias HalC2.Test.Mc.World
 
   @login [%{"id" => "acme-login", "name" => "Log in with Acme"}]
+  @fake_codex Path.expand("../../support/fake_codex.py", __DIR__)
 
   # The ledger's words for a compatibility status, and the title clients show for it.
   @compatibility %{
@@ -1292,9 +1293,13 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     unless File.dir?(bin) do
       File.mkdir_p!(bin)
 
-      for tool <- ~w(sh dirname readlink cat printf python3 git env uname),
+      for tool <- ~w(sh dirname readlink cat printf git env uname),
           path = System.find_executable(tool),
           do: File.ln_s!(path, Path.join(bin, tool))
+
+      # The interpreter itself: a version manager's shim finds none on this PATH.
+      {python, 0} = System.cmd("python3", ["-c", "import sys; print(sys.executable, end='')"])
+      File.ln_s!(python, Path.join(bin, "python3"))
 
       World.put_env("PATH", bin)
     end
@@ -1741,6 +1746,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
 
     File.write!(real, """
     #!/bin/sh
+    [ "$1" = --version ] || exec python3 -u #{sh(@fake_codex)} "$@"
     dir=$(dirname "$(readlink -f "$0")")
     if [ -f "$dir/version" ]; then v=$(cat "$dir/version"); else v=0.1.0; fi
     echo "codex-cli $v"

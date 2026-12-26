@@ -2735,13 +2735,15 @@ defmodule HalC2.Orchestration do
   defp goal_refusal(_command, _driver), do: nil
 
   # Why a turn for `instance` cannot start, as the run's failure, or nil: the instance
-  # is turned off in settings, or a turn queued while its provider's plugin was there
-  # comes up after the plugin was turned off or removed (`:none` when it was the last
-  # one), and no other runtime stands in for it. `begin_turn_now/2` fails the run on
-  # it, and `new_run/5` leaves the provider thread alone for such a run.
+  # is turned off in settings, its configuration is invalid, or a turn queued while its
+  # provider's plugin was there comes up after the plugin was turned off or removed
+  # (`:none` when it was the last one), and no other runtime stands in for it.
+  # `begin_turn_now/2` fails the run on it, and `new_run/5` leaves the provider thread
+  # alone for such a run.
   defp provider_unavailable(project_id, instance) do
     cond do
       reason = HalC2.Settings.provider_off(project_id, instance) -> off(reason)
+      reason = HalC2.Settings.config_problem(instance) -> off("#{instance}: #{reason}")
       provider_gone?(instance) -> off(unavailable(instance))
       true -> nil
     end

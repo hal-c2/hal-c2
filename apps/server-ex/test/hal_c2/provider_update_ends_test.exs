@@ -57,7 +57,11 @@ defmodule HalC2.ProviderUpdateEndsTest do
     File.write!(version, "0.1.0")
 
     for {path, body} <- [
-          {exe, "[ \"$1\" = --version ] && v=$(cat '#{version}') && echo \"codex-cli $v\""},
+          {exe,
+           """
+           if [ "$1" = --version ]; then v=$(cat '#{version}') && echo "codex-cli $v"
+           else exec python3 -u '#{Path.expand("../support/fake_codex.py", __DIR__)}' "$@"; fi
+           """},
           {npm, script}
         ] do
       File.mkdir_p!(Path.dirname(path))
@@ -227,5 +231,42 @@ defmodule HalC2.ProviderUpdateEndsTest do
     {:ok, _} = HalC2.Environment.refresh_providers(%{})
     assert %{"version" => "9.9.9"} = refreshed = entry.()
     refute Map.has_key?(refreshed, "updateState")
+  end
+
+  test "an update has every account on the new CLI read its models, and only those",
+       %{tmp_dir: dir, context: context} do
+    updated = fake_npm_update(dir)
+    other = Path.join(dir, "codex-other")
+    File.cp!(hd(Application.get_env(:hal_c2, :codex_command)), other)
+
+    World.update_settings(context, %{
+      "providerInstances" => %{
+        "work" => %{"driver" => "codex", "config" => %{"homePath" => Path.join(dir, "work")}},
+        "off" => %{"driver" => "codex", "enabled" => false},
+        "other" => %{"driver" => "codex", "config" => %{"binaryPath" => other}}
+      }
+    })
+
+    assert {:ok, _} = ProviderUpdates.update(%{"provider" => "codex"})
+    assert %{"status" => "succeeded"} = shown()
+    assert File.read!(updated) == "9.9.9"
+    for id <- ["codex", "work"], do: assert(HalC2.Codex.Provider.models_read?(id))
+    for id <- ["off", "other"], do: refute(HalC2.Codex.Provider.models_read?(id))
+  end
+
+  test "an update whose new CLI does not list its models is not reported as done",
+       %{tmp_dir: dir} do
+    fake_npm_update(dir)
+    World.put_os_env("FAKE_CODEX_PROBE_ERROR", "broken")
+    assert {:ok, _} = ProviderUpdates.update(%{"provider" => "codex"})
+    assert %{"status" => "unchanged", "message" => message} = shown()
+    assert message =~ "could not verify the new version"
+  end
+
+  defp fake_npm_update(dir) do
+    version = Path.join(dir, "codex.version")
+    npm_codex(dir, "printf 9.9.9 > '#{version}'")
+    HalC2.Test.Mc.World.reset_provider_caches()
+    version
   end
 end
