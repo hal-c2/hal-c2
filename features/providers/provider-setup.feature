@@ -675,7 +675,7 @@ Feature: Provider setup, updates and sign-in
 
   # Upstream #33448: checking a provider's status made mise download tools, and a failed
   # "--version" still published a version.
-  @backlog
+  @mc
   Scenario: Checking a provider's status installs nothing and reports no version it could not read
     Given the provider's CLI is run through mise
     When the MC checks the provider's status

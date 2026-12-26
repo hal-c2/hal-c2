@@ -92,6 +92,14 @@ defmodule HalC2.Subprocess.Env do
           do: {name, Map.get(cleaned, name, "")}
   end
 
+  @doc """
+  The variables a background check of a program adds: a mise shim for a tool that is
+  not installed then fails instead of downloading it. A session keeps the plain
+  environment, where mise still installs.
+  """
+  @spec probe_vars() :: [{String.t(), String.t()}]
+  def probe_vars, do: [{"MISE_OFFLINE", "1"}]
+
   defp keep?(name, value, root) do
     cond do
       name in @launcher or String.starts_with?(name, "RELEASE_") -> false

@@ -760,6 +760,64 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     context
   end
 
+  # --- a status check ------------------------------------------------------------------------
+
+  # A mise shim for Claude: it logs whether it was told to stay offline, which is what
+  # keeps mise from downloading a tool, and fails its version check when told to.
+  step "the provider's CLI is run through mise", context do
+    ctx = Acp.ready(context)
+    root = Mc.tmp_dir(ctx.mc, "mise-probe")
+    shim = Path.join(root, "mise/shims/claude")
+    log = Path.join(root, "runs.log")
+    broken = Path.join(root, "broken")
+    File.mkdir_p!(Path.dirname(shim))
+
+    File.write!(shim, """
+    #!/bin/sh
+    echo "${MISE_OFFLINE:-online} $*" >> #{sh(log)}
+    if [ "$1" = "--version" ]; then
+      if [ -f #{sh(broken)} ]; then echo "mise ERROR 9.9.9 is not installed" >&2; exit 1; fi
+      echo "2.1.0 (Claude Code)"; exit 0
+    fi
+    exec python3 -u #{sh(Path.expand("../../support/fake_claude.py", __DIR__))} "$@"
+    """)
+
+    File.chmod!(shim, 0o755)
+    World.put_app_env(:claude_command, [shim])
+    Map.merge(ctx, %{mise_runs: log, mise_broken: broken})
+  end
+
+  step "the MC checks the provider's status", context do
+    {providers, ctx} = refreshed_claude(context)
+    Map.put(ctx, :claude, providers)
+  end
+
+  step "mise downloads nothing", context do
+    runs = context.mise_runs |> File.read!() |> String.split("\n", trim: true)
+    assert Enum.any?(runs, &(&1 == "1 --version"))
+    assert Enum.reject(runs, &String.starts_with?(&1, "1 ")) == []
+    assert context.claude["version"] == "2.1.0"
+    context
+  end
+
+  step "when the CLI's version check fails the provider shows no version", context do
+    File.write!(context.mise_broken, "")
+    {claude, context} = refreshed_claude(context)
+    assert claude["version"] == nil
+    context
+  end
+
+  # A check of Claude as the user's refresh makes it, and what the list then shows.
+  defp refreshed_claude(context) do
+    World.reset_provider_caches()
+
+    {_reply, context} =
+      World.call(context, "server.refreshProviders", %{"instanceId" => "claudeAgent"})
+
+    {providers, context} = opened_providers(context)
+    {Enum.find(providers, &(&1["instanceId"] == "claudeAgent")), context}
+  end
+
   # --- sign-in -----------------------------------------------------------------------
 
   step "the user tries to sign in to Codex from HAL-C2", context do

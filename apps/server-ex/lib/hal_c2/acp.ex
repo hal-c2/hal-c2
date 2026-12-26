@@ -210,11 +210,21 @@ defmodule HalC2.Acp do
       |> put_env("GROK_OAUTH2_REFERRER", "hal-c2")
 
     if Process.get(:acp_probe),
-      do: put_env(env, "GROK_DISABLE_AUTOUPDATER", "1"),
+      do: probe_env(put_env(env, "GROK_DISABLE_AUTOUPDATER", "1")),
       else: env
   end
 
-  defp spawn_env(_driver, instance), do: instance_env(instance)
+  defp spawn_env(_driver, instance) do
+    if Process.get(:acp_probe),
+      do: probe_env(instance_env(instance)),
+      else: instance_env(instance)
+  end
+
+  defp probe_env(env) do
+    Enum.reduce(HalC2.Subprocess.Env.probe_vars(), env, fn {name, value}, env ->
+      put_env(env, name, value)
+    end)
+  end
 
   defp put_env(env, name, value),
     do: Enum.reject(env, fn {key, _} -> key == name end) ++ [{name, value}]
@@ -1662,7 +1672,7 @@ defmodule HalC2.Acp do
              Task.async(fn ->
                System.cmd(HalC2.ProviderCli.target(id, path), ["--version"],
                  stderr_to_stdout: true,
-                 env: HalC2.Subprocess.Env.overlay()
+                 env: HalC2.Subprocess.Env.overlay(HalC2.Subprocess.Env.probe_vars())
                )
              end),
            {:ok, {out, _status}} <- Task.yield(task, 5_000) || Task.shutdown(task) do
@@ -1821,7 +1831,7 @@ defmodule HalC2.Acp do
               {:ok,
                System.cmd(path, ["--version"],
                  stderr_to_stdout: true,
-                 env: HalC2.Subprocess.Env.overlay()
+                 env: HalC2.Subprocess.Env.overlay(HalC2.Subprocess.Env.probe_vars())
                )}
             rescue
               _ -> :cannot_run
@@ -1854,7 +1864,7 @@ defmodule HalC2.Acp do
              Task.async(fn ->
                System.cmd(path, ["--version"],
                  stderr_to_stdout: true,
-                 env: HalC2.Subprocess.Env.overlay([{"MUSE_NO_AUTO_UPDATE", "1"}])
+                 env: HalC2.Subprocess.Env.overlay([{"MUSE_NO_AUTO_UPDATE", "1"} | HalC2.Subprocess.Env.probe_vars()])
                )
              end),
            {:ok, {out, 0}} <- Task.yield(task, 10_000) || Task.shutdown(task) do
@@ -1956,7 +1966,8 @@ defmodule HalC2.Acp do
   # OS process too, not only the Elixir task waiting on it. erlexec sets a blank
   # variable instead of unsetting it, so the program gets a whole environment.
   defp grok_version(path, env, timeout) do
-    env = [:clear | Map.to_list(Map.merge(HalC2.Subprocess.Env.clean(), Map.new(env)))]
+    env = Map.new(Enum.to_list(env) ++ HalC2.Subprocess.Env.probe_vars())
+    env = [:clear | Map.to_list(Map.merge(HalC2.Subprocess.Env.clean(), env))]
     options = [:stdout, {:stderr, :stdout}, :monitor, {:env, env}, {:kill_timeout, 1}]
 
     case :exec.run([path, "--version"], options) do

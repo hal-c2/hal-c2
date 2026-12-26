@@ -280,7 +280,7 @@ defmodule HalC2.Codex.Provider do
       with [_ | _] <- cmd,
            {:ok, args} <- app_server_args(id),
            {:ok, home} <- HalC2.Codex.Home.env(id),
-           {:ok, conn} <- start_probe(cmd ++ args, app_server_env(home ++ env), started),
+           {:ok, conn} <- start_probe(cmd ++ args, app_server_env(home ++ env ++ HalC2.Subprocess.Env.probe_vars()), started),
            {:ok, %{} = init} <- initialize(conn, remaining(deadline)),
            :ok <- Connection.notify(conn, "initialized", nil) do
         # The account and binary checked out; only the model list can still be
@@ -633,7 +633,7 @@ defmodule HalC2.Codex.Provider do
              cmd: cmd ++ args ++ untrusted_args(cwd),
              handler: self(),
              cd: cwd,
-             env: app_server_env(home ++ env),
+             env: app_server_env(home ++ env ++ HalC2.Subprocess.Env.probe_vars()),
              contain: contain
            ),
          {:ok, _} <-
@@ -1223,7 +1223,7 @@ defmodule HalC2.Codex.Provider do
     |> Exile.stream(
       stderr: :redirect_to_stdout,
       ignore_epipe: true,
-      env: HalC2.Subprocess.Env.overlay()
+      env: HalC2.Subprocess.Env.overlay(HalC2.Subprocess.Env.probe_vars())
     )
     |> Enum.reduce({[], nil}, fn
       {:exit, status}, {out, _} -> {out, status}
