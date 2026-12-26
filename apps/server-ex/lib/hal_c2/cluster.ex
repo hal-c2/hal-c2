@@ -293,6 +293,7 @@ defmodule HalC2.Cluster do
     do: "The pairing link cannot add machines to a cluster; make a cluster invite instead."
 
   def describe(:link_invalid), do: "The pairing link was used already or has expired."
+  def describe(:busy), do: HalC2.Auth.describe(:busy)
   def describe(:invalid_link), do: "That is not a pairing link."
 
   def describe(:invalid_address),
@@ -343,7 +344,7 @@ defmodule HalC2.Cluster do
   # Reasons that crossed the wire as strings.
   @reasons ~w(cannot_switch_off_self not_switched_off switched_off not_booted_for_clustering link_lacks_access link_invalid invalid_link
     cannot_remove_self not_a_member invalid_member wrong_machine not_an_invite
-    other_version)a
+    other_version busy)a
   defp describe_string(reason) do
     case Enum.find(@reasons, &(Atom.to_string(&1) == reason)) do
       nil -> reason

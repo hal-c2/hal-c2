@@ -311,7 +311,7 @@ Feature: Preparing a new thread's worktree
     Then a durable "Branch not renamed" notice is posted in the thread
 
   # Upstream #36379: a draft opened during a clone adopts the discovered default branch.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: A draft opened during a clone adopts the discovered default branch
     Given the user starts a new worktree draft while a repository is cloning
     When the clone finishes with staging as its default branch and the user sends

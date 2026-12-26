@@ -226,6 +226,52 @@ defmodule HalC2.Steps.Files.ProjectFile do
     context
   end
 
+  # --- the file from before the rename --------------------------------------------------
+
+  step "the checkout has a {string} declaring the action {string} and no hal-c2.json",
+       %{args: [file, name]} = context do
+    root = World.project(context).root
+    refute File.exists?(Path.join(root, "hal-c2.json"))
+    File.write!(Path.join(root, file), project_file([action(name)]))
+    context
+  end
+
+  step "the checkout has a {string} declaring the action {string} and a hal-c2.json that cannot be read",
+       %{args: [file, name]} = context do
+    root = World.project(context).root
+    # A directory: there, and unreadable even to root.
+    File.mkdir!(Path.join(root, "hal-c2.json"))
+    File.write!(Path.join(root, file), project_file([action(name)]))
+    World.capture_log(context)
+  end
+
+  # What the MC reads of the checkout's actions: what a worktree's setup runs or asks to
+  # be imported.
+  step "the user looks at the actions of {string}", %{args: [project]} = context do
+    root = World.project(context, project).root
+    Map.put(context, :offered, HalC2.ProjectFile.scripts(root))
+  end
+
+  step "{string} is offered to import from the project file", %{args: [name]} = context do
+    project = World.project(context)
+    command = action(name)["command"]
+    assert [%{"name" => ^name, "command" => ^command}] = context.offered
+    # Offered, not taken: the project has saved nothing of it.
+    World.await_row(project.id, &(&1["scripts"] in [nil, []]))
+    context
+  end
+
+  step "no actions are offered from either file", context do
+    assert context.offered == []
+    context
+  end
+
+  step "a warning is logged that the project file could not be read", context do
+    assert World.logged(context) =~ "ignoring the project file in"
+    assert World.logged(context) =~ "illegal operation on a directory"
+    context
+  end
+
   # --- the icon ------------------------------------------------------------------------
 
   step "the checkout's hal-c2.json names {string} as its icon", %{args: [icon]} = context do
@@ -306,6 +352,8 @@ defmodule HalC2.Steps.Files.ProjectFile do
     World.git!(root, ["checkout", "-q", "-"])
     context
   end
+
+  defp action(name), do: %{"name" => name, "command" => "bun dev", "icon" => "play"}
 
   defp project_file(scripts), do: JSON.encode!(%{"scripts" => scripts})
 

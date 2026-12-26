@@ -1,5 +1,11 @@
 import * as Schema from "effect/Schema";
-import { IsoDateTime, NonNegativeInt, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  FolderPath,
+  IsoDateTime,
+  NonNegativeInt,
+  ProjectId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
 /** Coding agent home directories the scanner knows how to read. */
@@ -50,7 +56,7 @@ export const AgentSessionProjectGit = Schema.Struct({
 export type AgentSessionProjectGit = typeof AgentSessionProjectGit.Type;
 
 export const AgentSessionProjectCandidate = Schema.Struct({
-  path: TrimmedNonEmptyString,
+  path: FolderPath,
   title: TrimmedNonEmptyString,
   projectId: Schema.optional(ProjectId),
   sources: Schema.Array(AgentSessionSource),
@@ -75,7 +81,7 @@ export type AgentSessionScanResult = typeof AgentSessionScanResult.Type;
 
 export const AgentSessionImportInput = Schema.Struct({
   projectId: ProjectId,
-  expectedWorkspaceRoot: Schema.optional(TrimmedNonEmptyString),
+  expectedWorkspaceRoot: Schema.optional(FolderPath),
 });
 export type AgentSessionImportInput = typeof AgentSessionImportInput.Type;
 

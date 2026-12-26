@@ -4,8 +4,9 @@ defmodule HalC2.SourceControl.RemoteHost do
   who name its change requests after it. It says what a host is by its name, or by the
   sign-ins this machine's hosting tools hold.
 
-  It grants nothing: a host called "github" by name alone is GitHub here, while whether
-  the MC reads it with the user's account stays with `HalC2.PullRequests.host_kind/1`.
+  That grants nothing: a host called "github" by name alone is GitHub there, while whether
+  the MC reads it with the user's account stays with `HalC2.PullRequests.host_kind/1`,
+  which `remote/1` goes by.
   """
 
   alias HalC2.PullRequests
@@ -13,6 +14,9 @@ defmodule HalC2.SourceControl.RemoteHost do
 
   # An SSH alias for one account of a well-known host, as `git@github.com-work:o/r`.
   @account_alias ~r/^(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)-[a-z0-9_-]+$/
+
+  # What else github.com goes by: over SSH on port 443, and in its web addresses.
+  @github_names ~w(ssh.github.com www.github.com)
 
   # How long a status read waits on the hosting tools for a host its name does not tell.
   @wait 1_000
@@ -30,6 +34,28 @@ defmodule HalC2.SourceControl.RemoteHost do
         List.first(hosts)
 
     host && host |> unaliased() |> signed_in() |> info()
+  end
+
+  @doc """
+  The repository a remote's `url` names, as `HalC2.PullRequests.parse_remote/1` has it, on
+  the host an SSH name in it stands for: an account's alias (`git@github.com-work:o/r`), a
+  `Host` of the user's SSH configuration, or `ssh.github.com`. Its kind says whether the
+  MC reads that host with the user's account.
+  """
+  def remote(url) do
+    with %{host: host, kind: kind} = remote <- PullRequests.parse_remote(url) do
+      ssh? = match?(%{ssh: true}, Forgejo.parse_remote(String.trim(url)))
+
+      host =
+        case ssh? && Regex.run(@account_alias, host) do
+          [_, known] -> known
+          nil when kind == "unknown" and host not in @github_names -> configured(host)
+          _ -> host
+        end
+
+      host = if host in @github_names, do: "github.com", else: host
+      %{remote | host: host, kind: PullRequests.host_kind(host)}
+    end
   end
 
   # `host` is spelled with the port it has in a web address, `hostname` without.
@@ -68,15 +94,19 @@ defmodule HalC2.SourceControl.RemoteHost do
 
   # An SSH alias stands for the host its configuration names, as in the pull request list.
   defp unaliased(%{kind: "unknown", ssh: true, hostname: name} = host) do
-    resolve = fn -> PullRequests.resolve_ssh_alias(%{host: name, kind: "unknown"}).host end
-
-    case HeldAsk.ask("ssh-alias", name, resolve, @wait) do
-      real when real in [nil, name] -> host
+    case configured(name) do
+      ^name -> host
       real -> %{host | host: real, hostname: real, kind: kind(real)}
     end
   end
 
   defp unaliased(host), do: host
+
+  # The host SSH goes to for `name`: `name` itself when its configuration has no other.
+  defp configured(name) do
+    resolve = fn -> PullRequests.resolve_ssh_alias(%{host: name, kind: "unknown"}).host end
+    HeldAsk.ask("ssh-alias", name, resolve, @wait) || name
+  end
 
   defp signed_in(%{kind: "unknown"} = host) do
     logins = HeldAsk.ask("signed-in-hosts", nil, &logins/0, @wait) || %{gitlab: [], forgejo: []}

@@ -494,7 +494,8 @@ defmodule HalC2.Service do
 
       # A unit from before the rename is replaced by this one.
       result =
-        with :ok <- remove(manager, Enum.reject(installed(manager), &(elem(&1, 1) == path))) do
+        with :ok <- remove(manager, Enum.reject(installed(manager), &(elem(&1, 1) == path))),
+             :ok <- run_all(if(start, do: unload(manager), else: [])) do
           File.mkdir_p!(Path.dirname(path))
           File.mkdir_p!(Path.dirname(log_path()))
           File.write!(path, render(manager, home, lan))
@@ -595,7 +596,7 @@ defmodule HalC2.Service do
           {:ok, false}
 
         [{_name, ^path} | _] ->
-          with :ok <- run_all(activate(manager, path)) do
+          with :ok <- run_all(unload(manager) ++ activate(manager, path)) do
             clear_restart_pending()
             {:ok, true}
           end
@@ -1012,14 +1013,13 @@ defmodule HalC2.Service do
     ]
   end
 
-  defp activate(:launchd, path) do
-    domain = "gui/#{uid()}"
+  defp activate(:launchd, path),
+    do: [{"launchctl", ["bootstrap", "gui/#{uid()}", path]}]
 
-    [
-      {"launchctl", ["bootout", "#{domain}/#{@label}"], :ignore},
-      {"launchctl", ["bootstrap", domain, path]}
-    ]
-  end
+  # What has to have stopped before a unit is written over and activated: launchd starts no
+  # agent it still has, and one that would not stop goes on with the plist it runs.
+  defp unload(:launchd), do: [{:bootout, @label}]
+  defp unload(_manager), do: []
 
   # The unit, written, as the service manager's to start at boot or login, without
   # starting it now. A LaunchAgent reads its plist when it is next loaded.
@@ -1034,10 +1034,8 @@ defmodule HalC2.Service do
 
   defp register(:launchd, _path), do: []
 
-  defp deactivate(:systemd, unit), do: [{"systemctl", ["--user", "disable", "--now", unit]}]
-
-  defp deactivate(:launchd, label),
-    do: [{"launchctl", ["bootout", "gui/#{uid()}/#{label}"], :ignore}]
+  defp deactivate(:systemd, unit), do: [{:disable, unit}]
+  defp deactivate(:launchd, label), do: [{:bootout, label}]
 
   defp deactivate(:schtasks, task),
     do: [
@@ -1281,21 +1279,61 @@ defmodule HalC2.Service do
   end
 
   # Runs each step in order, stopping at the first failure (`:ignore` steps may fail).
+  # `{:bootout, label}` and `{:disable, unit}` stop what the manager may not have.
   @doc false
   def run_all(steps) do
     Enum.reduce_while(steps, :ok, fn step, :ok ->
-      {exe, args, mode} =
-        case step do
-          {exe, args} -> {exe, args, :check}
-          {exe, args, mode} -> {exe, args, mode}
-        end
-
-      case run(exe, args) do
+      case run_step(step) do
         :ok -> {:cont, :ok}
-        {:error, _} when mode == :ignore -> {:cont, :ok}
         error -> {:halt, error}
       end
     end)
+  end
+
+  defp run_step({:bootout, label}), do: bootout(label)
+  defp run_step({:disable, unit}), do: disable(unit)
+  defp run_step({exe, args}), do: run(exe, args)
+
+  defp run_step({exe, args, :ignore}) do
+    run(exe, args)
+    :ok
+  end
+
+  # Stops the launchd agent `label`: `:ok` once launchd does not have it, also when it had
+  # none.
+  @doc false
+  def bootout(label) do
+    target = "gui/#{uid()}/#{label}"
+    args = ["bootout", target]
+
+    case command("launchctl", args) do
+      {:exit, 0, _} ->
+        :ok
+
+      # launchctl exits with the errno it failed on: ESRCH (3, "No such process") for
+      # an agent the domain does not have; some releases answer 113 ("Could not find
+      # service"). Any other status (EIO, EINPROGRESS for one still exiting, a domain
+      # it cannot reach) is an agent that may still run. `print` has to agree.
+      {:exit, code, out} when code in [3, 113] ->
+        if probe("launchctl", ["print", target]) != :error,
+          do: {:error, failure("launchctl", args, out)},
+          else: :ok
+
+      {:exit, _, out} ->
+        {:error, failure("launchctl", args, out)}
+
+      error ->
+        error
+    end
+  end
+
+  # Stops `unit` and takes it from startup. `disable` fails for a unit systemd does not
+  # have, one it looks for in another folder say: there is nothing of it to stop then.
+  defp disable(unit) do
+    with {:error, _} = error <- run("systemctl", ["--user", "disable", "--now", unit]) do
+      load = probe("systemctl", ["--user", "show", "--property=LoadState", "--value", unit])
+      if load == {:ok, "not-found"} and not active?(unit), do: :ok, else: error
+    end
   end
 
   defp executable(exe),

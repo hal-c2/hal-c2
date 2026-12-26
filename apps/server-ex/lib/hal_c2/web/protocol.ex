@@ -28,7 +28,8 @@ defmodule HalC2.Web.Protocol do
     * `{"type": "preview", "mc": n}`: that MC's preview tab events (`PreviewEvent`)
     * `{"type": "previewAutomation", "mc": n, "host": PreviewAutomationHost}`: this
       client as that MC's browser automation host; agents' browser actions
-      (`PreviewAutomationStreamEvent`) until the MC drops the host, which ends it
+      (`PreviewAutomationStreamEvent`) until the MC drops the host, which ends it, or
+      is lost, which a `resync` tells once it is back: the client then offers it again
     * `{"type": "serverUpdate", "mc": n, "input": ServerSelfUpdateInput}`: moves
       that MC to another version (`HalC2.Upgrade`), streaming its progress and
       ending after `complete`
@@ -167,6 +168,19 @@ defmodule HalC2.Web.Protocol do
       {"t": "rpc.result", "id", "result"} / {"t": "rpc.error", "id", "error", "detail"?}
         (`detail` is the contract error as `{"_tag", ...fields}` when there is one)
       {"t": "pong"}
+
+  A client that opens the socket with `frameParts=1` in its query is sent a message too
+  large for one frame in parts (`HalC2.Web.Parts`), each a text frame of a line of JSON
+  and then, after a newline, a piece of the message's text:
+
+      {"t": "part", "id": 1, "part": 0, "done": false}\\n<text>
+
+  No other message holds a newline. The client joins the texts of an id's parts, numbered
+  from 0, and reads them as the message once one is `done`. Each part is a sign of life,
+  as any frame is. Messages for other ids arrive between them, but none for the same id.
+  Part 0 drops what the client held of an unfinished message for that id, as an `unsub`
+  does. A WebSocket ping follows each part and the MC sends the next ones by its pong, so
+  the client must answer pings while it is still receiving a message.
 
   Shell rows are `OrchestrationV2ThreadShell` (`kind` "thread") or
   `OrchestrationProjectShell` (`kind` "project") in their JSON encoding.
@@ -469,9 +483,51 @@ defmodule HalC2.Web.Protocol do
   defp settled_limit(n) when is_integer(n) and n > 0, do: n
   defp settled_limit(_), do: nil
 
-  @spec encode(map) :: {:text, iodata}
+  @typedoc "A server message, encoded."
+  @type frame :: {:text, iodata}
+
+  @spec encode(map) :: frame
   def encode(message),
-    do: {:text, HalC2.TextJSON.encode_to_iodata!(message, "socket message")}
+    do: {:text, HalC2.TextJSON.encode_to_iodata!(message, "socket message", &object/1)}
+
+  # `JSON`'s own text for a message, its fields kept apart for `id/1`.
+  defp object(message) do
+    fields =
+      Enum.map(message, fn {key, value} ->
+        {JSON.encode!(key), JSON.encode_to_iodata!(value)}
+      end)
+
+    [
+      "{",
+      fields |> Enum.map(fn {key, value} -> [key, ":", value] end) |> Enum.intersperse(","),
+      "}"
+    ]
+  end
+
+  @doc "The id of the subscription or RPC an encoded message is for, as JSON; nil without one."
+  @spec id(frame) :: String.t() | nil
+  def id({:text, ["{", fields, "}"]}) do
+    Enum.find_value(fields, fn
+      [~s("id"), ":", id] -> IO.iodata_to_binary(id)
+      _ -> nil
+    end)
+  end
+
+  @doc "Part `n` of a message for `id`, carrying `text` of it (`HalC2.Web.Parts`)."
+  @spec part(String.t(), non_neg_integer, boolean, binary) :: frame
+  def part(id, n, done, text) do
+    {:text,
+     [
+       ~s({"t":"part","id":),
+       id,
+       ~s(,"part":),
+       Integer.to_string(n),
+       ~s(,"done":),
+       to_string(done),
+       "}\n",
+       text
+     ]}
+  end
 
   @doc """
   Merges consecutive patches to the same entity. The result is ordered by each

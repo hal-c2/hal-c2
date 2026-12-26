@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { FolderPath, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 export const EditorLaunchStyle = Schema.Literals(["direct-path", "goto", "line-column"]);
 export type EditorLaunchStyle = typeof EditorLaunchStyle.Type;
@@ -86,7 +86,7 @@ export const FileManagerRevealKind = Schema.Literals(["finder", "file-explorer",
 export type FileManagerRevealKind = typeof FileManagerRevealKind.Type;
 
 export const LaunchEditorInput = Schema.Struct({
-  cwd: TrimmedNonEmptyString,
+  cwd: FolderPath,
   editor: EditorId,
   /** Reveal (select) `cwd` in the file manager instead of opening it. Only
       honored by the "file-manager" editor; clients must check the server's
@@ -94,7 +94,7 @@ export const LaunchEditorInput = Schema.Struct({
   reveal: Schema.optional(Schema.Boolean),
   /** The thread's project root. A JetBrains IDE is given it ahead of the file, so the
       file opens in that project's window rather than the one used last. */
-  projectRoot: Schema.optional(TrimmedNonEmptyString),
+  projectRoot: Schema.optional(FolderPath),
 });
 export type LaunchEditorInput = typeof LaunchEditorInput.Type;
 

@@ -357,7 +357,7 @@ Feature: Linking pull requests to threads
     And the user can open the 40th pull request
 
   # Upstream #15848: a thread started by checking out a pull request was not linked to it.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: A thread started from a pull request is linked to it
     Given the user checks out pull request 42 to start a thread
     When the user sends the thread's first message

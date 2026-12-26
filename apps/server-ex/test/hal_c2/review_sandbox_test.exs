@@ -1,7 +1,6 @@
 defmodule HalC2.ReviewSandboxTest do
   use ExUnit.Case, async: false
 
-  alias HalC2.Acp.Antigravity.ClientFiles
   alias HalC2.AgentSandbox
   alias HalC2.AgentSandbox.{Bubblewrap, MicroVM, Paths, Proxy, Seatbelt}
   alias HalC2.ReviewSandbox
@@ -22,6 +21,30 @@ defmodule HalC2.ReviewSandboxTest do
       |> put_resp_content_type("application/json")
       |> send_resp(200, JSON.encode!(%{"type" => "message", "usage" => usage}))
     end
+  end
+
+  # An agent that hangs up: before its answer begins, or once it has.
+  defmodule HangUp do
+    def send_chunked({:before, _state}, _status, _headers),
+      do: raise(Bandit.TransportError, message: "Unrecoverable error: closed", error: :closed)
+
+    def send_chunked({:during, state}, status, headers) do
+      {:ok, body, state} = Plug.Adapters.Test.Conn.send_chunked(state, status, headers)
+      {:ok, body, {:during, state}}
+    end
+
+    def chunk({:during, _state}, _data), do: {:error, :closed}
+
+    def send_resp({:before, _state}, _status, _headers, _body),
+      do: raise(Bandit.TransportError, message: "Unrecoverable error: closed", error: :closed)
+
+    def read_req_body({hangs_up, state}, opts) do
+      {tag, data, state} = Plug.Adapters.Test.Conn.read_req_body(state, opts)
+      {tag, data, {hangs_up, state}}
+    end
+
+    def get_http_protocol({_hangs_up, state}),
+      do: Plug.Adapters.Test.Conn.get_http_protocol(state)
   end
 
   setup do
@@ -55,11 +78,13 @@ defmodule HalC2.ReviewSandboxTest do
   end
 
   describe "supported?/1 and provider/1" do
-    test "supports every built-in agent driver including Antigravity" do
-      for driver <- ~w(codex claudeAgent antigravity opencode cursor grok pi muse acpRegistry) do
+    test "supports every built-in agent driver whose model the gateway reaches" do
+      for driver <- ~w(codex claudeAgent antigravity opencode grok pi muse acpRegistry) do
         assert ReviewSandbox.supported?(driver), "expected #{driver} to be supported"
       end
 
+      # Cursor only talks to Cursor's own service, with the user's own key.
+      refute ReviewSandbox.supported?("cursor")
       refute ReviewSandbox.supported?("unknownDriver")
       refute ReviewSandbox.supported?(nil)
     end
@@ -418,6 +443,8 @@ defmodule HalC2.ReviewSandboxTest do
         File.chmod!(Path.join(image, name), 0o755)
       end
 
+      HalC2.Test.FakeMicroVM.put_guest(image)
+
       kvm = Path.join(tmp, "kvm")
       File.write!(kvm, "")
       HalC2.Test.Env.put_app(:agent_microvm, image_dir: image, kvm: kvm)
@@ -524,11 +551,11 @@ defmodule HalC2.ReviewSandboxTest do
       HalC2.Test.Env.put_system("HOME", tmp)
       home = HalC2.Paths.user_home()
 
-      for dir <- ~w(.config/mise .config/git .local/share/mise),
+      for dir <- ~w(.config/mise .config/git .local/share/mise/installs),
           do: File.mkdir_p!(Path.join(home, dir))
 
       paths = Paths.readable_for_review()
-      assert Path.join(home, ".local/share/mise") in paths
+      assert Path.join(home, ".local/share/mise/installs") in paths
       refute Path.join(home, ".config/mise") in paths
       refute Path.join(home, ".gitconfig") in paths
       refute Path.join(home, ".config/git") in paths
@@ -732,6 +759,78 @@ defmodule HalC2.ReviewSandboxTest do
       assert ReviewSandbox.ended_settled(thread_id) == "tokens"
     end
 
+    @usage ~s({"usage":{"input_tokens":1001,"output_tokens":0}})
+    @event "data: " <> @usage
+    @json "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n"
+    @events "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n"
+
+    # Each: how the agent hangs up (`HangUp`, nil: it stays), and what the upstream sends
+    # before it closes.
+    for {ending, hangs_up, parts} <- [
+          {"the agent hangs up once it began", :during,
+           [
+             "#{@json}content-length: #{byte_size(@usage)}\r\n\r\n" <>
+               binary_part(@usage, 0, 5),
+             binary_part(@usage, 5, byte_size(@usage) - 5)
+           ]},
+          {"the agent hangs up before it begins", :before,
+           ["#{@json}content-length: #{byte_size(@usage)}\r\n\r\n", @usage]},
+          {"the upstream breaks off after its usage", nil,
+           ["#{@json}content-length: #{byte_size(@usage) + 1}\r\n\r\n#{@usage}"]},
+          {"the upstream breaks off inside an event", nil,
+           [
+             "#{@events}transfer-encoding: chunked\r\n\r\n" <>
+               "#{Integer.to_string(byte_size(@event), 16)}\r\n#{@event}\r\n"
+           ]},
+          {"the upstream breaks HTTP in the packet its answer began in", nil,
+           [
+             "#{@events}transfer-encoding: chunked\r\n\r\n" <>
+               "#{Integer.to_string(byte_size(@event), 16)}\r\n#{@event}\r\nno size\r\n"
+           ]}
+        ] do
+      @hangs_up hangs_up
+      @parts parts
+      test "a model call is charged when #{ending}", %{checkout: checkout, clone: clone} do
+        {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+        {:ok, port} = :inet.port(listen)
+
+        HalC2.Test.Env.put_app(:review_sandbox_proxy, %{
+          base: "http://127.0.0.1:#{port}",
+          key: "k"
+        })
+
+        thread_id = "review-hangup-#{System.unique_integer([:positive])}"
+        assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
+        token = ReviewSandbox.binding(thread_id).gateway_token
+
+        upstream =
+          Task.async(fn ->
+            {:ok, socket} = :gen_tcp.accept(listen, 5_000)
+            {:ok, _request} = :gen_tcp.recv(socket, 0, 5_000)
+            # Sending fails once the gateway lets go, which leaves the call uncharged below.
+            for part <- @parts, do: :gen_tcp.send(socket, part)
+            :gen_tcp.close(socket)
+          end)
+
+        conn = Plug.Test.conn(:post, "/review-proxy/#{token}/v1/messages", "{}")
+
+        conn =
+          if @hangs_up,
+            do: Map.update!(conn, :adapter, fn {_, state} -> {HangUp, {@hangs_up, state}} end),
+            else: conn
+
+        # Bandit ends a request whose agent is gone the same way.
+        try do
+          HalC2.ReviewSandbox.Gateway.call(conn, token, ["v1", "messages"])
+        rescue
+          Bandit.TransportError -> :gone
+        end
+
+        Task.await(upstream)
+        assert ReviewSandbox.ended_settled(thread_id) == "tokens"
+      end
+    end
+
     test "a model call waiting on its upstream ends when the review closes", %{
       checkout: checkout,
       clone: clone
@@ -765,6 +864,68 @@ defmodule HalC2.ReviewSandboxTest do
       assert {:error, :closed} = :gen_tcp.recv(upstream, 0, 5_000)
     end
 
+    test "a model call that was killed leaves its place to another", %{
+      checkout: checkout,
+      clone: clone
+    } do
+      thread_id = "review-killed-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
+      token = ReviewSandbox.binding(thread_id).gateway_token
+      test = self()
+
+      for _ <- 1..16 do
+        {pid, ref} =
+          spawn_monitor(fn ->
+            send(test, {self(), ReviewSandbox.watch_gateway(token, thread_id)})
+            Process.sleep(:infinity)
+          end)
+
+        assert_receive {^pid, :ok}
+        Process.exit(pid, :kill)
+        assert_receive {:DOWN, ^ref, _, _, :killed}
+      end
+
+      assert ReviewSandbox.watch_gateway(token, thread_id) == :ok
+    end
+
+    test "a review has at most 16 model calls open at once", %{checkout: checkout, clone: clone} do
+      # An upstream that answers a call when told.
+      {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+      {:ok, port} = :inet.port(listen)
+      HalC2.Test.Env.put_app(:review_sandbox_proxy, %{base: "http://127.0.0.1:#{port}", key: "k"})
+
+      thread_id = "review-many-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
+      token = ReviewSandbox.binding(thread_id).gateway_token
+
+      call = fn ->
+        Plug.Test.conn(:post, "/review-proxy/#{token}/v1/messages", "{}")
+        |> HalC2.ReviewSandbox.Gateway.call(token, ["v1", "messages"])
+      end
+
+      # Each one reached the upstream before the next is made, so it is open.
+      open = fn ->
+        task = Task.async(call)
+        {:ok, upstream} = :gen_tcp.accept(listen, 5_000)
+        {:ok, _request} = :gen_tcp.recv(upstream, 0, 5_000)
+        {task, upstream}
+      end
+
+      [{first, upstream} | others] = for _ <- 1..16, do: open.()
+      assert %{status: 429, resp_body: body} = Task.await(Task.async(call))
+      assert body =~ "too many model calls"
+
+      # One that ends makes room for one more.
+      :ok = :gen_tcp.send(upstream, "HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+      assert Task.await(first).status == 200
+      last = open.()
+      assert Task.await(Task.async(call)).status == 429
+
+      # The review's end ends them all.
+      assert :ok = ReviewSandbox.close(thread_id, nil, "code-review")
+      for {task, _} <- [last | others], do: assert(Task.await(task).status == 403)
+    end
+
     test "a runtime's count and the gateway's charges are one spend, not two", %{
       checkout: checkout,
       clone: clone
@@ -772,11 +933,12 @@ defmodule HalC2.ReviewSandboxTest do
       thread_id = "review-both-#{System.unique_integer([:positive])}"
       assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
 
-      assert :ok = ReviewSandbox.charged(thread_id, 600)
+      %{gateway_token: token} = ReviewSandbox.binding(thread_id)
+      assert :ok = ReviewSandbox.charged(thread_id, token, 600)
       assert :ok = ReviewSandbox.spent(thread_id, "main", 600)
       assert ReviewSandbox.ended_settled(thread_id) == nil
 
-      assert :ok = ReviewSandbox.charged(thread_id, 401)
+      assert :ok = ReviewSandbox.charged(thread_id, token, 401)
       assert ReviewSandbox.ended_settled(thread_id) == "tokens"
     end
 
@@ -799,6 +961,23 @@ defmodule HalC2.ReviewSandboxTest do
       assert {:error, message} = Proxy.listen_review(spec.hosts, thread_id)
       assert message =~ "token budget"
       assert {:error, ^message} = HalC2.Subprocess.start(["true"], contain: spec)
+    end
+
+    # Its Seatbelt profile does not hold such an agent on a Mac, so a review there fails, or
+    # goes to a machine of the cluster that is ready. A project's own agents still use it.
+    test "a Mac is not ready for a review and opens no sandbox for one",
+         %{checkout: checkout, clone: clone} do
+      HalC2.Test.Env.put_app(:os_type, {:unix, :darwin})
+
+      refute ReviewSandbox.ready?("os")
+      assert %{"ready" => false, "reason" => reason} = ReviewSandbox.machine_status("os")
+      assert reason =~ "macOS"
+      assert reason =~ "OpenShell"
+
+      thread_id = "review-mac-#{System.unique_integer([:positive])}"
+      assert {:error, ^reason} = open_review(thread_id, checkout, clone, 0)
+      assert ReviewSandbox.binding(thread_id) == nil
+      refute match?({:error, ^reason}, AgentSandbox.machine("os"))
     end
 
     # From the main check on 2d99163fa0 (code-review claims properties): with no review
@@ -863,14 +1042,12 @@ defmodule HalC2.ReviewSandboxTest do
       assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
       %{review_home: review_home} = ReviewSandbox.binding(thread_id)
 
-      # A folder whose file this user cannot remove.
-      stuck = Path.join(review_home, "stuck")
-      File.mkdir_p!(stuck)
-      File.write!(Path.join(stuck, "file"), "")
-      File.chmod!(stuck, 0o500)
+      # Nothing goes from a folder closed to writing.
+      homes = Path.dirname(review_home)
+      File.chmod!(homes, 0o500)
 
       on_exit(fn ->
-        File.chmod(stuck, 0o700)
+        File.chmod(homes, 0o700)
         File.rm_rf(review_home)
         File.rm(lease_file(thread_id))
       end)
@@ -881,23 +1058,231 @@ defmodule HalC2.ReviewSandboxTest do
       assert File.exists?(lease_file(thread_id))
     end
 
+    for {how, scratch_stays?} <- [{"goes with its review", false}, {"keeps the lease", true}] do
+      test "a scratch folder the user has since moved away from #{how}", %{
+        checkout: checkout,
+        clone: clone,
+        tmp: tmp
+      } do
+        HalC2.Test.Env.put_app(:home, Path.join(tmp, "mc"))
+        start_supervised!(HalC2.Settings)
+        thread_id = "review-scratch-#{System.unique_integer([:positive])}"
+        assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
+        scratch = HalC2.Scratch.thread_dir(thread_id)
+        fill(scratch, 10)
+
+        chosen = Path.join(HalC2.Paths.cache_dir(), "chosen-#{thread_id}")
+        choose = &Map.put(&1, "storageCleanup", %{"temporaryFilesFolder" => chosen})
+        {:ok, _} = HalC2.Settings.update(choose)
+        refute HalC2.Scratch.thread_dir(thread_id) == scratch
+
+        # Nothing goes from a folder closed to writing.
+        if unquote(scratch_stays?), do: File.chmod!(Path.dirname(scratch), 0o500)
+
+        on_exit(fn ->
+          File.chmod(Path.dirname(scratch), 0o700)
+          File.rm_rf(scratch)
+          File.rm_rf(chosen)
+          File.rm(lease_file(thread_id))
+        end)
+
+        stopped_receipts(thread_id)
+        assert :ok = ReviewSandbox.close(thread_id, "tokens", "code-review")
+        cleared = not unquote(scratch_stays?)
+        assert_receive {:review_stopped, ^thread_id, %{cleared: ^cleared}}, 5_000
+        assert File.exists?(scratch) == unquote(scratch_stays?)
+        assert File.exists?(lease_file(thread_id)) == unquote(scratch_stays?)
+
+        if unquote(scratch_stays?) do
+          # The next boot knows the folder from the lease, and tries again.
+          File.chmod!(Path.dirname(scratch), 0o700)
+          stop_supervised!(ReviewSandbox)
+          start_supervised!(ReviewSandbox)
+          assert_receive {:review_stopped, ^thread_id, %{cleared: true}}, 5_000
+          refute File.exists?(scratch)
+          refute File.exists?(lease_file(thread_id))
+        end
+      end
+    end
+
     test "a reopened review has a budget of its own", %{checkout: checkout, clone: clone} do
       thread_id = "review-reopen-#{System.unique_integer([:positive])}"
       assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
       old_token = ReviewSandbox.binding(thread_id).gateway_token
       assert :ok = ReviewSandbox.spent(thread_id, "main", 600)
+      assert :ok = ReviewSandbox.watch_gateway(old_token, thread_id)
 
       assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
+      # A model call the old sandbox left open ends, and is not charged to the new one.
+      assert_received {:review_sandbox_closed, ^thread_id}
+      assert :ok = ReviewSandbox.charged(thread_id, old_token, 5_000)
       assert :ok = ReviewSandbox.spent(thread_id, "sub-1", 600)
       assert ReviewSandbox.ended_settled(thread_id) == nil
       assert %{gateway_token: token} = ReviewSandbox.binding(thread_id)
       refute token == old_token
       refute ReviewSandbox.gateway_active?(old_token)
 
-      # The old lease's deadline, already queued, names the old token and is ignored.
+      # The old lease's deadline and measurement, already queued, name the old token and
+      # are ignored.
       send(ReviewSandbox, {:expire, thread_id, old_token})
+      send(ReviewSandbox, {:measured, thread_id, old_token, "storage", 0})
       assert ReviewSandbox.ended_settled(thread_id) == nil
       assert ReviewSandbox.binding(thread_id).gateway_token == token
+    end
+
+    defp fill(dir, bytes \\ 1_000_000) do
+      File.mkdir_p!(dir)
+      name = "filled-#{System.unique_integer([:positive])}"
+      File.write!(Path.join(dir, name), :crypto.strong_rand_bytes(bytes))
+    end
+
+    for place <- ~w(checkout home scratch output) do
+      test "a review that fills its #{place} is stopped, and what it wrote goes",
+           %{checkout: checkout, clone: clone} do
+        HalC2.Test.Env.put_app(:review_sandbox_storage, %{bytes: 500_000, free: 0})
+        thread_id = "review-filling-#{System.unique_integer([:positive])}"
+        # What setup left in the checkout is not the review's.
+        fill(checkout)
+        assert {:ok, _} = open_review(thread_id, checkout, clone, 0)
+        stopped_receipts(thread_id)
+        %{gateway_token: token, review_home: home} = ReviewSandbox.binding(thread_id)
+        scratch = HalC2.Scratch.thread_dir(thread_id)
+
+        {:ok, %{dir: output}} =
+          HalC2.Subprocess.Durable.launch(thread_id, ["sleep", "60"], scope: false)
+
+        on_exit(fn -> HalC2.Subprocess.Durable.kill_dir(output) end)
+
+        fill(
+          case unquote(place) do
+            "checkout" -> checkout
+            "home" -> Path.join(home, ".cache")
+            "scratch" -> scratch
+            "output" -> output
+          end
+        )
+
+        send(ReviewSandbox, {:measure, thread_id, token})
+        assert_receive {:review_stopped, ^thread_id, %{cleared: true}}, 5_000
+
+        assert ReviewSandbox.ended(thread_id) == "storage"
+        assert ReviewSandbox.ended_text("storage") =~ "filled the storage"
+        refute ReviewSandbox.gateway_active?(token)
+        refute File.exists?(home)
+        refute File.exists?(scratch)
+        refute File.exists?(output)
+      end
+    end
+
+    test "a review is measured again and again until it fills its storage", %{
+      checkout: checkout,
+      clone: clone
+    } do
+      HalC2.Test.Env.put_app(:review_sandbox_storage, %{files: 3, free: 0})
+      thread_id = "review-files-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 0)
+      stopped_receipts(thread_id)
+      for _ <- 1..3, do: fill(checkout, 0)
+
+      # Its own timer finds the fourth, with no measurement asked for here.
+      fill(checkout, 0)
+      assert_receive {:review_stopped, ^thread_id, _}, 10_000
+      assert ReviewSandbox.ended(thread_id) == "storage"
+    end
+
+    test "a review is stopped before the disk is full", %{checkout: checkout, clone: clone} do
+      # No disk has as much free.
+      HalC2.Test.Env.put_app(:review_sandbox_storage, %{free: Integer.pow(2, 80)})
+      thread_id = "review-disk-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 0)
+      stopped_receipts(thread_id)
+      token = ReviewSandbox.binding(thread_id).gateway_token
+
+      send(ReviewSandbox, {:measure, thread_id, token})
+      assert_receive {:review_stopped, ^thread_id, _}, 5_000
+      assert ReviewSandbox.ended(thread_id) == "disk"
+      assert ReviewSandbox.ended_text("disk") =~ "disk is almost full"
+    end
+
+    test "a review that cannot be measured in time is stopped", %{
+      checkout: checkout,
+      clone: clone
+    } do
+      thread_id = "review-unmeasured-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 0)
+      stopped_receipts(thread_id)
+      token = ReviewSandbox.binding(thread_id).gateway_token
+      HalC2.Test.Env.put_app(:review_sandbox_storage, %{free: 0, measure_ms: 0})
+
+      send(ReviewSandbox, {:measure, thread_id, token})
+      assert_receive {:review_stopped, ^thread_id, _}, 5_000
+      assert ReviewSandbox.ended(thread_id) == "storage"
+      assert ReviewSandbox.ended_text("storage") =~ "could not measure"
+    end
+
+    @tag capture_log: true
+    test "a review whose measurements keep failing is stopped", %{
+      checkout: checkout,
+      clone: clone,
+      tmp: tmp
+    } do
+      thread_id = "review-blind-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 0)
+      stopped_receipts(thread_id)
+      token = ReviewSandbox.binding(thread_id).gateway_token
+
+      # A `du` that tells nothing is not an empty disk.
+      bin = Path.join(tmp, "blind")
+      File.mkdir_p!(bin)
+      File.write!(Path.join(bin, "du"), "#!/bin/sh\nexit 1\n")
+      File.chmod!(Path.join(bin, "du"), 0o755)
+      HalC2.Test.Env.put_system("PATH", bin <> ":" <> System.get_env("PATH"))
+
+      send(ReviewSandbox, {:measure, thread_id, token})
+      assert_receive {:review_stopped, ^thread_id, _}, 15_000
+      assert ReviewSandbox.ended(thread_id) == "storage"
+    end
+
+    @tag capture_log: true
+    test "a review that hides what it writes from the measurement is stopped", %{
+      checkout: checkout,
+      clone: clone
+    } do
+      thread_id = "review-hiding-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 0)
+      stopped_receipts(thread_id)
+      token = ReviewSandbox.binding(thread_id).gateway_token
+
+      # `du` leaves out what is in a folder it cannot read, and still gives a total.
+      hidden = Path.join(checkout, "hidden")
+      fill(hidden)
+      File.chmod!(hidden, 0o000)
+      on_exit(fn -> File.chmod(hidden, 0o700) end)
+
+      send(ReviewSandbox, {:measure, thread_id, token})
+      assert_receive {:review_stopped, ^thread_id, _}, 15_000
+      assert ReviewSandbox.ended(thread_id) == "storage"
+    end
+
+    test "a folder that is not there is measured as empty", %{checkout: checkout, tmp: tmp} do
+      spec = %{workspace: checkout, writable: [], thread_id: "review-missing"}
+      missing = %{spec | writable: [Path.join(tmp, "never made")]}
+      assert ReviewSandbox.Storage.measure(missing) == ReviewSandbox.Storage.measure(spec)
+    end
+
+    test "a review whose folders cannot be measured does not open", %{
+      checkout: checkout,
+      clone: clone
+    } do
+      HalC2.Test.Env.put_app(:review_sandbox_storage, %{measure_ms: 0})
+      thread_id = "review-unmeasurable-#{System.unique_integer([:positive])}"
+      homes = Path.join(HalC2.Paths.cache_dir(), "review-sandboxes")
+      before = Path.wildcard(Path.join(homes, "*"))
+
+      assert {:error, message} = open_review(thread_id, checkout, clone, 0)
+      assert message =~ "could not measure the review's storage"
+      assert ReviewSandbox.binding(thread_id) == nil
+      assert Path.wildcard(Path.join(homes, "*")) == before
     end
 
     test "a program whose review closes while it starts is ended", %{
@@ -1130,33 +1515,6 @@ defmodule HalC2.ReviewSandboxTest do
   end
 
   describe "host-side isolation catches" do
-    test "Antigravity ClientFiles.read refuses attachments dir when attachments: false", %{
-      checkout: checkout
-    } do
-      in_workspace = Path.join(checkout, "hello.txt")
-      File.write!(in_workspace, "inside")
-
-      attachments_dir = HalC2.Attachments.dir()
-      File.mkdir_p!(attachments_dir)
-
-      attachment =
-        Path.join(attachments_dir, "review-test-#{System.unique_integer([:positive])}.txt")
-
-      File.write!(attachment, "secret attachment")
-      on_exit(fn -> File.rm(attachment) end)
-
-      # Allowed in workspace either way.
-      assert {:ok, %{"content" => "inside"}} =
-               ClientFiles.read(checkout, %{"path" => in_workspace}, attachments: false)
-
-      # Allowed in attachments by default, refused when attachments: false.
-      assert {:ok, %{"content" => "secret attachment"}} =
-               ClientFiles.read(checkout, %{"path" => attachment})
-
-      assert {:error, %{"code" => -32002}} =
-               ClientFiles.read(checkout, %{"path" => attachment}, attachments: false)
-    end
-
     test "ProjectEnvironment.for_turn/3 skips host .env loading for review_sandbox turns", %{
       checkout: checkout
     } do

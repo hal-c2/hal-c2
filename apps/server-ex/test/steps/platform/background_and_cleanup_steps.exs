@@ -809,6 +809,51 @@ defmodule HalC2.Steps.Platform.BackgroundAndCleanup do
     context
   end
 
+  # The environment removes a deleted thread's worktree; "api" keeps its own, and
+  # "web", which says nothing of its own, is the control the same sweep cleans.
+  step "a project overrides automatic worktree cleanup and its worktrees are retained on deletion",
+       context do
+    Mc.ensure(HalC2.Settings)
+    World.merge_settings(%{"storageCleanup" => %{"worktreeOnDelete" => true}})
+    context = World.worktree_thread(context, "kept", "api")
+    kept = context.worktree.path
+    context = World.worktree_thread(context, "control", "web")
+
+    World.merge_settings(%{
+      "projectSettingsOverrides" => %{
+        World.project(context, "api").id => %{
+          "worktreeCleanup" => %{"mode" => "off"},
+          "defaultAutoPull" => true
+        }
+      }
+    })
+
+    Map.put(context, :retained, %{path: kept, control: context.worktree.path})
+  end
+
+  step "the user deletes the project and the MC restarts", context do
+    context =
+      Enum.reduce(["api", "web"], context, fn name, context ->
+        {_, context} =
+          World.call!(context, "projects.mutate", %{
+            "type" => "project.delete",
+            "projectId" => World.project(context, name).id,
+            "force" => true
+          })
+
+        context
+      end)
+
+    %{context | mc: Mc.restart(context.mc), clients: %{}}
+  end
+
+  step "cleanup still follows the project's override for those worktrees", context do
+    context = World.sweep_storage(context)
+    refute File.exists?(context.retained.control), "the sweep removes what nothing keeps"
+    assert File.dir?(context.retained.path)
+    context
+  end
+
   # A `git` first on PATH pauses the sweep at its first look at the worktree's
   # ignored files until the test lets it go (over a local TCP port).
   step "a worktree qualified for removal when the sweep began", context do

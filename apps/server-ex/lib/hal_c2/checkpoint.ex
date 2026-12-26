@@ -1680,7 +1680,7 @@ defmodule HalC2.Checkpoint do
 
   defp reuse_index(cwd, index, opts, sparse) do
     with {:ok, path} <- git(cwd, ~w(rev-parse --path-format=absolute --git-path index)),
-         path = String.trim(path),
+         path = HalC2.Git.path(path),
          {:ok, %{mtime: mtime}} <- File.stat(path, time: :posix),
          # Stay below the source timestamp to keep git's racy-entry check.
          time when time > 0 <- mtime - 1,

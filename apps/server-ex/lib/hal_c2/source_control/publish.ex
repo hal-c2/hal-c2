@@ -9,7 +9,7 @@ defmodule HalC2.SourceControl.Publish do
   """
 
   alias HalC2.{AgentSessions, Git, GitHub, Projects, SourceControl}
-  alias HalC2.SourceControl.{Cli, Forgejo}
+  alias HalC2.SourceControl.{Cli, EnvTokens, Forgejo}
 
   @hosts %{
     "github" => "GitHub",
@@ -35,8 +35,9 @@ defmodule HalC2.SourceControl.Publish do
     preferred = input["remoteName"] || "origin"
 
     with :ok <- ready(cwd, preferred),
-         {:ok, answered} <- create(provider, cwd, name, visibility(input)),
-         {:ok, repository} <- address(answered, input) do
+         {:ok, at} <- at(provider, name),
+         {:ok, answered} <- create(provider, cwd, at || name, visibility(input)),
+         {:ok, repository} <- address(answered, input, at) do
       protocol = SourceControl.protocol(input)
       url = if protocol == "ssh", do: repository["sshUrl"], else: repository["url"]
 
@@ -71,6 +72,21 @@ defmodule HalC2.SourceControl.Publish do
 
   # --- creating -----------------------------------------------------------------------
 
+  # Where a GitLab project goes, `{path, host}`, settled once: the user's sign-ins, which
+  # say it for a name without a server, can change before the project is asked about. Nil
+  # for the other hosts, whose CLIs go by the name.
+  defp at("gitlab", name) do
+    with nil <- EnvTokens.gitlab_path(name),
+         {:ok, host} <- EnvTokens.gitlab_server() do
+      {:ok, {name, host || EnvTokens.gitlab_default()}}
+    else
+      {:error, detail} -> {:error, detail}
+      at -> {:ok, at}
+    end
+  end
+
+  defp at(_provider, _name), do: {:ok, nil}
+
   # `{:ok, repository}` as the host described it, nil when its answer does not say. The
   # user asked for it, so it goes out while a rate limit pauses background reads.
   defp create(provider, cwd, name, visibility) do
@@ -90,14 +106,15 @@ defmodule HalC2.SourceControl.Publish do
          do: {:ok, printed(out)}
   end
 
-  defp ask("gitlab", cwd, name, visibility) do
+  defp ask("gitlab", cwd, {name, host}, visibility) do
     with {groups, [path]} <- name |> String.split("/", trim: true) |> Enum.split(-1),
-         {:ok, namespace} <- gitlab_namespace(cwd, Enum.join(groups, "/")) do
+         opts = [cd: cwd, host: host],
+         {:ok, namespace} <- gitlab_namespace(Enum.join(groups, "/"), opts) do
       fields =
         ["path=#{path}", "name=#{path}", "visibility=#{visibility}" | namespace]
         |> Enum.flat_map(&["--raw-field", &1])
 
-      described("gitlab", Cli.run("glab", ~w(api --method POST projects) ++ fields, cd: cwd))
+      described("gitlab", Cli.run("glab", ~w(api --method POST projects) ++ fields, opts))
     else
       {_, []} -> {:error, "invalid repository name"}
       error -> error
@@ -182,10 +199,10 @@ defmodule HalC2.SourceControl.Publish do
   end
 
   # The field naming the group a project goes in; none for the user's own namespace.
-  defp gitlab_namespace(_cwd, ""), do: {:ok, []}
+  defp gitlab_namespace("", _opts), do: {:ok, []}
 
-  defp gitlab_namespace(cwd, group) do
-    case Cli.run("glab", ["api", "namespaces/#{URI.encode_www_form(group)}"], cd: cwd) do
+  defp gitlab_namespace(group, opts) do
+    case Cli.run("glab", ["api", "namespaces/#{URI.encode_www_form(group)}"], opts) do
       {:ok, out, _} ->
         case JSON.decode(out) do
           {:ok, %{"id" => id} = found} when is_integer(id) ->
@@ -221,11 +238,11 @@ defmodule HalC2.SourceControl.Publish do
   end
 
   # A host that did not say where it put the repository is asked.
-  defp address(%{} = repository, _input), do: {:ok, repository}
+  defp address(%{} = repository, _input, _at), do: {:ok, repository}
 
-  defp address(nil, %{"provider" => provider, "repository" => name} = input) do
+  defp address(nil, %{"provider" => provider, "repository" => name} = input, at) do
     with {:error, %{"detail" => detail}} <-
-           SourceControl.lookup(Map.take(input, ["provider", "repository", "cwd"])) do
+           SourceControl.lookup(Map.take(input, ["provider", "repository", "cwd"]), at) do
       {:error,
        "#{name} was created on #{@hosts[provider]}, but its address could not be read: " <>
          "#{sentence(detail)} Add it with `git remote add` and push, rather than publish again."}
