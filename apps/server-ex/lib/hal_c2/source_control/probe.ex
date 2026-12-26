@@ -57,16 +57,17 @@ defmodule HalC2.SourceControl.Probe do
 
   @doc """
   Runs `exe args`: `{:ok, stdout, stderr}` when it exits 0, `:absent` when there is no
-  `exe` on the PATH, else `{:failed, failure}`. `opts`: `:cd`. A failure's `said` is fit
+  `exe` on the PATH, else `{:failed, failure}`. `opts`: `:cd` and `:env`. A failure's `said` is fit
   to show; its `output` is all of it, to be read and never sent anywhere. A token in the
-  MC's environment is only given to a check of its own server (`EnvTokens`).
+  MC's environment is only given to a check of its own server (`EnvTokens`); `:env` is the
+  environment instead, for a check with a token saved in Settings.
   """
   @spec run(String.t(), [String.t()], keyword) ::
           {:ok, String.t(), String.t()} | :absent | {:failed, failure}
   def run(exe, args, opts \\ []) do
     case path(exe) do
       nil -> :absent
-      path -> ask(path, args, timeout(exe), opts, EnvTokens.env(exe, args))
+      path -> ask(path, args, timeout(exe), opts, opts[:env] || EnvTokens.env(exe, args))
     end
   end
 

@@ -98,6 +98,17 @@ describe("parseChangeRequestUrl", () => {
   });
 });
 
+describe("parseChangeRequestUrl on a GitHub server with a port", () => {
+  it("tells servers on one host apart, and leaves a default port out", () => {
+    const link = { host: "github.acme.test", repository: "acme/web", number: 42 };
+    expect(parseChangeRequestUrl("https://GitHub.acme.test:8443/acme/web/pull/42")).toEqual({
+      ...link,
+      authority: "github.acme.test:8443",
+    });
+    expect(parseChangeRequestUrl("https://github.acme.test:443/acme/web/pull/42")).toEqual(link);
+  });
+});
+
 describe("siblingPullRequestUrl", () => {
   it("recognizes Forgejo on custom HTTP hosts", () => {
     expect(parseChangeRequestUrl("http://git.example.test:3000/team/repo/pulls/42/files")).toEqual({

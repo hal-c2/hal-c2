@@ -3,16 +3,21 @@ defmodule HalC2.Attachments.GitHubMedia do
   Media a pull request body points at on GitHub (`github-media` assets). A private
   repository
   answers an unauthenticated request for one with 404, so the MC fetches it with
-  the host's `gh` credential and hands the bytes back; the token rides only on
-  requests to GitHub's own hosts and never reaches the client.
+  its own sign-in to GitHub and hands the bytes back. The token never reaches the
+  client. It goes over https, on the default port, to the three addresses that ask for it
+  and to no other, a redirect's included: `github.com`, which the attachments are on, and
+  `raw.githubusercontent.com` and `media.githubusercontent.com`, which serve a
+  repository's files and its Git LFS ones.
 
   `Application.get_env(:hal_c2, :github_media_origin)` points fetches at another origin
   (tests); the credential still follows the GitHub host the URL names.
   """
 
-  @credentialed ~w(github.com www.github.com raw.githubusercontent.com media.githubusercontent.com)
+  alias HalC2.SourceControl.HostTokens
+
   @raw "raw.githubusercontent.com"
   @lfs "media.githubusercontent.com"
+  @signed_in ["github.com", @raw, @lfs]
   @attachment ~r/^\/user-attachments\/assets\/[\w-]+$/u
   @legacy_attachment ~r/^\/[^\/]+\/[^\/]+\/assets\/\d+\/[\w-]+$/u
   @repository_file ~r/^\/([^\/]+)\/([^\/]+)\/(?:raw|blob)\/(.*[^\/])$/u
@@ -62,7 +67,11 @@ defmodule HalC2.Attachments.GitHubMedia do
     _ -> "github-media"
   end
 
-  @doc "Fetches the claims' `url` with the `gh` credential, streaming a successful body."
+  @doc """
+  Fetches the claims' `url` as the MC is signed in to github.com (the token saved in
+  Settings, else `gh`'s), streaming a successful body. Nothing is fetched while the saved
+  token cannot be read.
+  """
   def serve(%{"url" => url, "cwd" => cwd, "expiresAt" => expires}, headers) do
     remaining = div(expires - System.system_time(:millisecond), 1000)
 
@@ -72,13 +81,21 @@ defmodule HalC2.Attachments.GitHubMedia do
       {"x-content-type-options", "nosniff"}
     ]
 
+    case HostTokens.fetch("github", "github.com") do
+      {:ok, %{token: token}} -> serve(url, headers, base, fn -> token end)
+      {:error, _message} -> {:ok, 502, base, ""}
+      :none -> serve(url, headers, base, fn -> token(cwd) end)
+    end
+  end
+
+  defp serve(url, headers, base, token) do
     forwarded = for name <- ["range", "if-range"], value = headers[name], do: {name, value}
     max = Application.get_env(:hal_c2, :github_media_max_bytes, @max_response_bytes)
     caller = self()
     ref = make_ref()
 
     {pid, monitor} =
-      spawn_monitor(fn -> produce(caller, ref, url, forwarded, token(cwd), base, max) end)
+      spawn_monitor(fn -> produce(caller, ref, url, forwarded, token.(), base, max) end)
 
     receive do
       {^pid, ^ref, answer} ->
@@ -205,12 +222,12 @@ defmodule HalC2.Attachments.GitHubMedia do
   defp declared_length(_upstream, _body), do: []
 
   # GitHub answers an asset with a redirect to a signed object URL, which needs no
-  # credential: the token rides only on requests to GitHub itself.
+  # credential.
   defp fetch(url, headers, token, hop, max) do
-    host = URI.parse(url).host
-
     auth =
-      if token && host in @credentialed, do: [{"authorization", "Bearer " <> token}], else: []
+      if token && signed_in?(URI.parse(url)),
+        do: [{"authorization", "Bearer " <> token}],
+        else: []
 
     request_headers =
       for {k, v} <- [{"accept-encoding", "identity"} | headers ++ auth],
@@ -229,6 +246,12 @@ defmodule HalC2.Attachments.GitHubMedia do
       _ -> :error
     end
   end
+
+  defp signed_in?(%URI{scheme: "https", port: 443, userinfo: nil, host: host})
+       when is_binary(host),
+       do: String.downcase(host) in @signed_in
+
+  defp signed_in?(_uri), do: false
 
   defp await_response(url, headers, token, hop, max, request) do
     receive do

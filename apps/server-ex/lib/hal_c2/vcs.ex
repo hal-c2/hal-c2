@@ -740,7 +740,7 @@ defmodule HalC2.Vcs do
            %{} = remote <- HalC2.Projection.PullRequests.parse_change_request_url(url) do
         [
           %{
-            "host" => remote.host,
+            "host" => Map.get(remote, :authority, remote.host),
             "repository" => remote.repository,
             "number" => number,
             "state" => pull["state"] || "open"
