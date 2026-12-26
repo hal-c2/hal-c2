@@ -2987,6 +2987,8 @@ defmodule HalC2.Test.Mc.World do
             id: HalC2.Codex.Supervisor
           ),
           HalC2.Mcp,
+          # Keeps what the watch holds while it is down.
+          HalC2.Heir,
           HalC2.Orchestration.TurnWatch,
           # Holds the marks of sessions to stop once their turn ends; its check
           # runs on a five-minute timer, so only a step that asks for it runs.
@@ -3319,6 +3321,8 @@ defmodule HalC2.Test.Mc.World do
         HalC2.Settings,
         HalC2.Terminal.Hub,
         HalC2.Mcp,
+        # Keeps what the watch holds while it is down.
+        HalC2.Heir,
         HalC2.Orchestration.TurnWatch,
         HalC2.Orchestration.IdleSessions,
         HalC2.Orchestration.CommandTail
