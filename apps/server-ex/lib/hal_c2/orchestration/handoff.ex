@@ -34,6 +34,11 @@ defmodule HalC2.Orchestration.Handoff do
   A thread that moved to another machine (`HalC2.ThreadMove`) continues the agent's
   carried session, keeping a transcript as its `fallback` should the copy not
   open; its first run there also tells the agent where the project now lives.
+
+  A run sent as a fresh session (`fresh_session/6`) starts a conversation with none of
+  that, and the thread goes on from it: no later run is handed anything from before the
+  latest such run (its `freshSession`), and none goes on in a conversation that began
+  before it (`before_fresh?/3`). A rewind to before the run takes the boundary back.
   """
 
   alias HalC2.Orchestration
@@ -112,6 +117,10 @@ defmodule HalC2.Orchestration.Handoff do
     {driver, run_id} = {Orchestration.Entities.driver(ids), ids.run}
     clears = rewound_clears(state)
     provider_thread = held(state, unsent_mark(state, provider_thread), clears)
+    stale? = before_fresh?(state, provider_thread, ordinal)
+
+    {provider_thread, stale_changes} =
+      if stale?, do: without_conversation(state, provider_thread), else: {provider_thread, []}
 
     transfers =
       state
@@ -250,6 +259,7 @@ defmodule HalC2.Orchestration.Handoff do
         # the provider named. What its attachments take is an estimate.
         room.reported and room.text + room.reserve > room.window -> {too_big(room), false}
         conversation == :full -> {busy(), false}
+        stale? and background?(state, provider_thread, run_id) -> {left_busy_refusal(), true}
         true -> left_busy(state, ids) |> then(&{&1, &1 != nil})
       end
 
@@ -271,7 +281,7 @@ defmodule HalC2.Orchestration.Handoff do
       # be starting for a run that ended, which the run waits behind instead.
       new_conversation:
         conversation == :replace or
-          (conversation == :new and began_in?(state, provider_thread, run_id) and
+          (conversation == :new and (stale? or began_in?(state, provider_thread, run_id)) and
              not background?(state, provider_thread, run_id)),
       unconfirmed_since:
         case conversation do
@@ -293,7 +303,8 @@ defmodule HalC2.Orchestration.Handoff do
           (conversation in [:new, :replace, :given, :resend] and history not in [nil, ""]),
       changes:
         Enum.reject(
-          fork_changes ++
+          stale_changes ++
+            fork_changes ++
             delta_changes ++
             summary_changes ++
             merge_changes ++
@@ -308,38 +319,143 @@ defmodule HalC2.Orchestration.Handoff do
   end
 
   @doc """
-  How a run that asks for a fresh session starts (a scheduled task whose runs each start
-  a new conversation in its thread, `HalC2.Flows.Nodes.AgentSend`): in a new
-  conversation holding none of the thread, with the message alone, refused as `plan/6`
-  refuses a message too big for any conversation. The run goes on as `plan/6` says
-  instead when the thread has something a run settles as it starts (`unsettled?/3`),
-  so a fork, a merge-back, a carried session or a note is never left pending, and when
-  background work runs in the conversation, as leaving it would stop the work.
+  How a run that asks for a fresh session starts: in a new conversation holding none of
+  the thread, with the message alone, refused as `plan/6` refuses a message too big for
+  any conversation. Its `fresh_session: true` has the run say so (`freshSession`), which
+  is what no later run is handed anything from before.
+
+  One the user or an agent sent starts so or not at all: work still running in the
+  background of a conversation it would end refuses it, as it refuses a switch
+  (`left_busy/2`), and what else a run settles as it starts (a session carried from
+  another machine, the thread's notes) is settled without being handed over. A pending
+  fork or merge-back refuses it too (`fresh_refusal/1`): one can have come while the message
+  was queued.
+
+  One of a scheduled task whose runs each start a new conversation
+  (`HalC2.Flows.Nodes.AgentSend`; the message says `scheduled?: true`) goes on as
+  `plan/6` says instead, and starts no fresh session, when the thread has something to
+  settle (`unsettled?/3`) or background work runs in the conversation: nobody is there
+  to send it again.
   """
   def fresh_session(state, provider_thread, ids, ordinal, at, message) do
     provider_thread = unsent_mark(state, provider_thread)
 
-    if unsettled?(state, provider_thread, ids) or
-         (provider_thread != nil and background?(state, provider_thread, ids.run)) do
+    busy? =
+      is_binary(provider_thread["id"]) and background?(state, provider_thread, ids.run)
+
+    if message[:scheduled?] == true and (busy? or unsettled?(state, provider_thread, ids)) do
       plan(state, provider_thread, ids, ordinal, at, message)
     else
       native? = get_in(provider_thread, ["nativeThreadRef", "nativeId"]) != nil
       room = room(state, provider_thread, message)
 
+      # A message too big to send fails the run: no work it waits behind holds a queue.
+      {refusal, hold} =
+        cond do
+          room.reported and room.text + room.reserve > room.window -> {too_big(room), false}
+          message[:scheduled?] == true -> {nil, false}
+          reason = fresh_refusal(state) -> {pending(reason), false}
+          busy? -> {left_busy_refusal(), true}
+          true -> left_busy(state, ids) |> then(&{&1, &1 != nil})
+        end
+
+      {_, stale_changes} = without_conversation(state, provider_thread)
+      {_, moved_changes} = moved(state)
+      {_, restart_changes} = restart_note(state, ids)
+
       %{
         fork: nil,
         fallback: nil,
         context: nil,
+        fresh_session: true,
         new_conversation: native? or began_in?(state, provider_thread, ids.run),
         unconfirmed_since: 0,
-        refusal: if(room.reported and room.text + room.reserve > room.window, do: too_big(room)),
-        # A message too big to send fails the run: no work it waits behind holds a queue.
-        hold: false,
+        refusal: refusal,
+        hold: hold,
         sent_tokens: room.message,
         handed_history: false,
-        changes: []
+        changes: stale_changes ++ moved_changes ++ restart_changes
       }
     end
+  end
+
+  @doc """
+  Why the thread takes no message sent as a fresh session now, or nil: a fork or a
+  merge-back waiting for its next message brings history that a fresh session would
+  either lose or start with.
+  """
+  @spec fresh_refusal(StreamState.t()) :: String.t() | nil
+  def fresh_refusal(state) do
+    pending =
+      for %{"status" => "pending", "type" => type} <- StreamState.list(state, "context-transfer"),
+          do: type
+
+    cond do
+      pending == [] ->
+        nil
+
+      "fork" in pending ->
+        "This fork has not taken over its history yet, so it cannot start a fresh session. " <>
+          "Send it a message first, then start the fresh session."
+
+      true ->
+        "Work merged back into this thread waits for its next message, which a fresh session " <>
+          "would start without. Send a message first, then start the fresh session."
+    end
+  end
+
+  defp pending(reason) do
+    %{
+      "class" => "validation_error",
+      "code" => "context_transfer_pending",
+      "retryable" => true,
+      "message" => reason
+    }
+  end
+
+  @doc """
+  Whether the conversation `provider_thread` has began before the latest fresh session
+  the thread started ahead of run `ordinal`, so that the run must not go on in it: it
+  holds what the fresh session left behind.
+  """
+  @spec before_fresh?(StreamState.t(), map | nil, number) :: boolean
+  def before_fresh?(state, provider_thread, ordinal) do
+    fresh = if is_binary(provider_thread["id"]), do: fresh_from(state, ordinal), else: 0
+
+    conversation? =
+      get_in(provider_thread, ["nativeThreadRef", "nativeId"]) != nil or
+        is_map(provider_thread["carriedSession"])
+
+    fresh > 0 and conversation? and
+      case conversation(provider_thread, StreamState.list(state, "run")) do
+        {[latest | _], _began} -> latest["ordinal"] < fresh
+        {[], began} when began > 0 -> began < fresh
+        {[], _began} -> (provider_thread["firstRunOrdinal"] || 0) < fresh
+      end
+  end
+
+  # The ordinal of the latest run before `ordinal` that started a fresh session, 0 for none.
+  # One a rewind dropped started nothing the thread still has.
+  defp fresh_from(state, ordinal) do
+    for %{"freshSession" => true} = run <- StreamState.list(state, "run"),
+        run["ordinal"] < ordinal and run["status"] != "rolled_back",
+        reduce: 0,
+        do: (latest -> max(latest, run["ordinal"]))
+  end
+
+  # The provider thread as one that has no conversation, and what settles a session
+  # carried from another machine that it then never opens.
+  defp without_conversation(state, provider_thread) do
+    changes =
+      if is_map(provider_thread["carriedSession"]),
+        do: [consumed(state, provider_thread)],
+        else: []
+
+    {provider_thread &&
+       Map.drop(
+         provider_thread,
+         ~w(nativeThreadRef carriedSession unconfirmedRunId unconfirmedSince)
+       ), changes}
   end
 
   # What `plan/6` settles as a run starts: a pending fork or merge-back, a session
@@ -729,7 +845,7 @@ defmodule HalC2.Orchestration.Handoff do
   defp delta(state, provider_thread, run_id, ordinal, at, to \\ nil) do
     own = provider_thread["id"]
     runs = StreamState.list(state, "run")
-    seen = seen(state, provider_thread, ordinal)
+    seen = max(seen(state, provider_thread, ordinal), fresh_from(state, ordinal) - 1)
 
     unseen =
       runs
@@ -1143,25 +1259,30 @@ defmodule HalC2.Orchestration.Handoff do
       ((node && node["startedAt"]) || run["startedAt"] || "") < clear["completedAt"]
   end
 
-  # The runs whose native `/clear` a rewind took back. The rewind's time is when they
-  # completed, and their attempt keeps how they had ended.
+  # The runs whose native `/clear`, or whose fresh session, a rewind took back. The
+  # rewind's time is when they completed, and their attempt keeps how they had ended.
   defp rewound_clears(state) do
     attempts = StreamState.get(state, "run-attempt")
 
+    {fresh, rewound} =
+      state
+      |> StreamState.list("run")
+      |> Enum.filter(&rewound?/1)
+      |> Enum.split_with(&(&1["freshSession"] == true))
+
     dropped =
-      for %{"status" => "rolled_back", "completedAt" => at} = run when at != nil <-
-            StreamState.list(state, "run"),
+      for run <- rewound,
           attempts[run["activeAttemptId"]]["status"] in [nil, "completed"],
           cleared?(state, %{run | "status" => "completed"}),
           do: run
 
     if dropped == [] do
-      []
+      fresh
     else
       ids = Enum.map(dropped, & &1["id"])
       rows = StreamState.rows(state, kinds: ["message"], cold_runs: ids)
       cleared = for row <- rows, clear?(row), into: MapSet.new(), do: run_of(row)
-      Enum.filter(dropped, &(&1["id"] in cleared))
+      fresh ++ Enum.filter(dropped, &(&1["id"] in cleared))
     end
   end
 
@@ -1683,8 +1804,9 @@ defmodule HalC2.Orchestration.Handoff do
 
   The history starts after the latest native `/clear` (`cleared?/2`), as the provider's
   own session does after it: a conversation the user cleared is not handed back (#3397).
-  With `cleared: true` it reaches back past it, for a reader of the thread's work (the PR
-  description writer), which a `/clear` did not undo.
+  It starts with the latest run that started a fresh session, whose own message it keeps.
+  With `cleared: true` it reaches back past both, for a reader of the thread's work (the
+  PR description writer), which neither undid.
   """
   def transcript(state, ordinal, after_ordinal \\ 0, max_chars \\ @max_chars, opts \\ []) do
     running? = opts[:running] == true
@@ -1723,8 +1845,14 @@ defmodule HalC2.Orchestration.Handoff do
 
   # A run refused before it reached a provider (`plan/6`'s refusal) was said to no one,
   # and a run a rewind dropped (`rolled_back`) is not part of the conversation. Unless
-  # `keep.cleared?`, neither is a run up to the latest native `/clear`.
+  # `keep.cleared?`, neither is a run up to the latest native `/clear`, or one before the
+  # latest fresh session.
   defp transcript_of(state, ordinal, after_ordinal, max_chars, keep, keep?) do
+    after_ordinal =
+      if keep.cleared?,
+        do: after_ordinal,
+        else: max(after_ordinal, fresh_from(state, ordinal) - 1)
+
     runs =
       state
       |> StreamState.list("run")
@@ -2575,15 +2703,16 @@ defmodule HalC2.Orchestration.Handoff do
     end
   end
 
-  # Whether a run before `ordinal` cleared the conversation (`cleared?/2`), and with it
-  # all that was imported.
+  # Whether a run before `ordinal` cleared the conversation (`cleared?/2`) or started a
+  # fresh session, and left behind all that was imported.
   defp cleared_before?(state, ordinal) do
     runs =
       for run <- StreamState.list(state, "run"),
           run["ordinal"] < ordinal and cleared?(state, run),
           do: run["id"]
 
-    runs != [] and state |> StreamState.run_rows(runs) |> Enum.any?(&clear?/1)
+    fresh_from(state, ordinal) > 0 or
+      (runs != [] and state |> StreamState.run_rows(runs) |> Enum.any?(&clear?/1))
   end
 
   defp legacy_changes(_state, nil, _ids, _at), do: []

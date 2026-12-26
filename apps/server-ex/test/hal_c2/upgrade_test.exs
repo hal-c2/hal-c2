@@ -93,6 +93,44 @@ defmodule HalC2.UpgradeTest do
     refute reason =~ "allowDowngrade"
   end
 
+  # Whatever the bundle would do, refused before any of it is copied and, from a bundle
+  # on this machine, before a member is asked.
+  test "a version that cannot open this MC's store is not installed", %{tmp_dir: dir} do
+    root = Path.join(dir, "release")
+    release_fixture(root, "1.2.0")
+    File.write!(Path.join([root, "releases", "start_erl.data"]), "16.0 1.2.0\n")
+    System.put_env("RELEASE_ROOT", root)
+    :persistent_term.put({Upgrade, :version}, "1.2.0")
+
+    on_exit(fn ->
+      System.delete_env("RELEASE_ROOT")
+      :persistent_term.erase({Upgrade, :version})
+    end)
+
+    start_supervised!({HalC2.Store, path: HalC2.Store.home_path()})
+    start_supervised!(Upgrade)
+    :ok = HalC2.Store.put_meta("schema_version", "2")
+
+    for {version, says} <- [{"1.3.0", %{"storeSchema" => 1}}, {"1.3.1", %{}}] do
+      manifest = @manifest |> Map.merge(says) |> Map.put("version", version)
+      archive = tarball(dir, version, manifest)
+
+      assert {:error, %{"reason" => reason}} = Upgrade.update_from(archive, version)
+      assert reason =~ "store schema version 2"
+      assert reason =~ "#{version} reads up to version 1"
+      assert {:error, %{"reason" => ^reason}} = Upgrade.update(%{"targetVersion" => version})
+      refute File.exists?(Path.join([root, "releases", version]))
+      assert File.read!(Path.join([root, "releases", "start_erl.data"])) == "16.0 1.2.0\n"
+    end
+
+    # One that reads it is refused for another reason, or not at all.
+    archive =
+      tarball(dir, "1.3.2", Map.merge(@manifest, %{"version" => "1.3.2", "storeSchema" => 2}))
+
+    assert {:error, %{"reason" => reason}} = Upgrade.update_from(archive, "1.3.2")
+    refute reason =~ "store schema"
+  end
+
   test "an MC run from a checkout does not install versions" do
     start_supervised!(Upgrade)
 
@@ -536,7 +574,8 @@ defmodule HalC2.UpgradeTest do
     bundle = Path.join(dir, "bundle")
 
     running =
-      Map.put(@manifest, "version", "1.0.0") |> put_in(["applications", "hal_c2"], "1.0.0")
+      Map.merge(@manifest, %{"version" => "1.0.0", "storeSchema" => 2})
+      |> put_in(["applications", "hal_c2"], "1.0.0")
 
     # Built elsewhere: none of its runtime, platform or dependencies is taken.
     target =
@@ -640,7 +679,10 @@ defmodule HalC2.UpgradeTest do
              "erts" => "17.0.5",
              "platform" => "darwin-arm64",
              "applications" => %{"hal_c2" => "2.0.0", "kernel" => "11.0.3", "exqlite" => "0.41.0"}
-           } = JSON.decode!(File.read!(Path.join(new_rel, "upgrade.json")))
+           } = manifest = JSON.decode!(File.read!(Path.join(new_rel, "upgrade.json")))
+
+    # The bundle names no store schema, so the running code's says nothing about it.
+    refute Map.has_key?(manifest, "storeSchema")
   end
 
   test "the installed MC's record is found under a named root, and named when absent",
@@ -748,7 +790,7 @@ defmodule HalC2.UpgradeTest do
              HalC2.Web.Socket.handle_info({:hal_c2_keybindings, node(), []}, old)
 
     assert %{"t" => "config.keybindings", "id" => 1} = JSON.decode!(IO.iodata_to_binary(frame))
-    assert state.v == 14
+    assert state.v == 15
     assert state.scopes == :all
     refute Map.has_key?(state, :item_types)
     assert state.by_terminal[{:settings, node()}] == %{1 => nil}
@@ -797,12 +839,12 @@ defmodule HalC2.UpgradeTest do
     assert {:push, _, migrated} =
              HalC2.Web.Socket.handle_info({:hal_c2_keybindings, node(), []}, state)
 
-    assert migrated.v == 14
+    assert migrated.v == 15
     assert_receive :recheck_session, 1_000
 
     refute_received :recheck_session
 
-    assert {:push, _, %{v: 14}} =
+    assert {:push, _, %{v: 15}} =
              HalC2.Web.Socket.handle_info(
                {:hal_c2_keybindings, node(), []},
                %{state | session: nil}
@@ -826,7 +868,7 @@ defmodule HalC2.UpgradeTest do
     }
 
     assert {:ok, migrated} = HalC2.Web.Socket.handle_info(:hal_c2_code_installed, state)
-    assert %{v: 14, unreached: %{}, services: %{}, watching: %{}} = migrated
+    assert %{v: 15, unreached: %{}, services: %{}, watching: %{}} = migrated
   end
 
   test "a v6 socket's terminal subscription migrates to per-subscription state" do
@@ -855,7 +897,7 @@ defmodule HalC2.UpgradeTest do
              HalC2.Web.Socket.handle_info({:hal_c2_keybindings, node(), []}, state)
 
     assert %{"t" => "config.keybindings", "id" => 1} = JSON.decode!(IO.iodata_to_binary(frame))
-    assert migrated.v == 14
+    assert migrated.v == 15
     assert migrated.subs == state.subs
     # The terminal entry holds both subscriptions `subs` held; the config entry
     # holds its one by id too, with no watch ref of its own (v8).
@@ -934,8 +976,8 @@ defmodule HalC2.UpgradeTest do
   # from after it, whose callbacks would call themselves for good.
   test "a socket from a newer version is closed" do
     assert {:push, _hello, state} = HalC2.Web.Socket.init([])
-    # 14, not readable by 13: its scopes may be an exact grant, which 13 reads too widely.
-    assert state.v == 14
+    # 15, not readable by 14, which cannot let go of a browser held by watch ref.
+    assert state.v == 15
 
     newer = %{state | v: state.v + 1}
     ping = {~s({"t":"ping"}), [opcode: :text]}
@@ -968,11 +1010,11 @@ defmodule HalC2.UpgradeTest do
     }
 
     # One still on its way from the subscription the upgrade carried over. The
-    # v7 state is first migrated to v14, so the returned state is that migration
+    # v7 state is first migrated to v15, so the returned state is that migration
     # (less `opened_at`, the clock at migration).
     migrated =
       Map.merge(state, %{
-        v: 14,
+        v: 15,
         by_stream: %{{node(), "th"} => {2, tag}},
         terminals: %{},
         lost: %{},

@@ -505,7 +505,7 @@ defmodule HalC2.PullRequests.Discovery do
 
     with {mark, kept} <- state.reads[key], true <- GitMarks.config?(root, mark) do
       case kept do
-        {:ok, remote} -> {remote, state}
+        {:ok, _url} -> {known(kept), state}
         :ask -> {remote(root), state}
       end
     else
@@ -528,7 +528,8 @@ defmodule HalC2.PullRequests.Discovery do
     end
   end
 
-  defp known({:ok, remote}), do: remote
+  # The address is what is kept: whose server it is follows the GitHub sign-ins.
+  defp known({:ok, url}), do: HalC2.PullRequests.parse_remote(url)
   defp known(_failed), do: nil
 
   # Whether `worktree` is still a checkout: a worktree folder left without its `.git`
@@ -562,7 +563,7 @@ defmodule HalC2.PullRequests.Discovery do
         false
 
       parsed ->
-        parsed.host == p.remote.host and
+        Map.get(parsed, :authority, parsed.host) == p.remote.host and
           parsed.repository == HalC2.RepositoryKey.path(p.remote.repository)
     end
   end
@@ -907,11 +908,9 @@ defmodule HalC2.PullRequests.Discovery do
   @doc "The remote of the checkout at `root`, as `HalC2.PullRequests.parse_remote/1` reads it, or nil."
   def remote(root), do: root |> read_remote() |> known()
 
-  # `{:ok, remote}`, nil for a URL that names no host's repository, or what git answered
-  # instead of one.
+  # `{:ok, url}`, or what git answered instead of one.
   defp read_remote(root) do
     with remote when is_binary(remote) <- HalC2.Git.primary_remote(root),
-         {:ok, url} <- HalC2.Git.ok(root, ["remote", "get-url", "--", remote]),
-         do: {:ok, HalC2.PullRequests.parse_remote(url)}
+         do: HalC2.Git.ok(root, ["remote", "get-url", "--", remote])
   end
 end

@@ -4,7 +4,7 @@ import type { OrchestrationThread } from "@hal-c2/contracts";
 
 import { fakeClient, project, shell, thread } from "../../features/support/fakeClient.ts";
 import { message } from "../../features/support/threadWorld.ts";
-import { LEADER_ACTIONS } from "../keymap.ts";
+import { DEFAULT_KEY_NAMES, LEADER_ACTIONS } from "../keymap.ts";
 import { createHost } from "./host.ts";
 import { buildPaletteCommands, type PaletteContext } from "./paletteState.ts";
 
@@ -243,7 +243,12 @@ describe("the palette during a queued edit", () => {
       forceStoppable: true,
       resumable: true,
       allowableHost: "example.com",
-    } as PaletteContext).filter((command) => command.hint?.startsWith("^X "));
+    } as PaletteContext)
+      .map((command) => ({
+        action: command.action,
+        hint: command.keyOf ? DEFAULT_KEY_NAMES(command.keyOf) : null,
+      }))
+      .filter((command) => command.hint?.startsWith("^X "));
     expect(commands.length).toBeGreaterThan(0);
     for (const command of commands) {
       const key = command.hint?.slice("^X ".length);

@@ -606,6 +606,15 @@ Feature: Delegating tasks to subagents
     When the subagent completes
     Then "parent" receives the delegated task result as a message
 
+  # hal-c2#3174: a turn steered or stopped as it waits gives up on its tool call, whose
+  # answer then reaches nobody.
+  @mc @priority-high
+  Scenario: A waited-for task whose tool call the provider cancelled is delivered
+    Given the agent in "parent" delegated a task and is waiting
+    When the provider of "parent" cancels that tool call
+    And the subagent completes
+    Then "parent" receives the delegated task result as a message
+
   # The task runs in its own thread, so it outlives the caller's runtime.
   @mc
   Scenario: A task keeps working when its caller's runtime crashes
@@ -1433,6 +1442,14 @@ Feature: Delegating tasks to subagents
       | a command it started was running in the background |
       | a task it delegated itself was still running       |
       | a subagent Codex spawned for it was still running  |
+
+  # hal-c2#3831: the caller heard only at the MC's next look at idle tasks, minutes later.
+  @mc @priority-high
+  Scenario: A task whose subagent's session ends with a command still running is interrupted at once
+    Given the agent in "parent" delegated a task whose subagent left a command running in the background
+    When the subagent's provider session ends
+    Then the task, its node and its turn item end "interrupted"
+    And "parent" is told once that the task is "interrupted"
 
   # Upstream #27468: a monitor the subagent left running, though it said it was not waiting on it,
   # kept the task from finishing until the user next spoke in the parent.

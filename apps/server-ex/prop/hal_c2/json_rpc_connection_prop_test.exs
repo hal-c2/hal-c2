@@ -5,9 +5,11 @@ defmodule HalC2.JsonRpcConnectionPropTest do
   answer; from then on every call fails with the program's exit and what it printed,
   whether it was written before the exit, failed to write, or found the connection
   already stopped (`Connection.gone/2`), and the connection stops with that error as its
-  reason. Never a bare close, never an exit in the owner. The same for a program the MC
-  keeps (`:durable`), whose dying can also meet a write its helper fails on, with no
-  end of output after it (hal-c2#3367).
+  reason. Never a bare close, never an exit in the owner. A call is never told as unsent, by the
+  mark `"unsent"` or by an exit for `gone/2`, when the program read it, and always is once
+  the connection has stopped (hal-c2#4054). The same for a program the MC keeps
+  (`:durable`), whose dying can also meet a write its helper fails on, with no end of
+  output after it (hal-c2#3367).
   """
 
   # Not async: a kept program's run sets the MC's home and turns kept programs on.
@@ -79,7 +81,8 @@ defmodule HalC2.JsonRpcConnectionPropTest do
     do:
       oneof([
         {:call, __MODULE__, :call, [integer(1, 9)]},
-        {:call, __MODULE__, :program_exit, [integer(1, 3), boolean()]}
+        {:call, __MODULE__, :program_exit, [integer(1, 3), boolean()]},
+        {:call, __MODULE__, :exit_unanswered, [integer(1, 3)]}
       ])
 
   def command(%{down: false}),
@@ -87,7 +90,9 @@ defmodule HalC2.JsonRpcConnectionPropTest do
 
   def command(_state), do: {:call, __MODULE__, :call, [integer(1, 9)]}
 
-  def precondition(%{exited: code}, {:call, _, :program_exit, _}), do: code == nil
+  def precondition(%{exited: code}, {:call, _, command, _})
+      when command in [:program_exit, :exit_unanswered],
+      do: code == nil
 
   def precondition(%{exited: code, down: down}, {:call, _, :await_down, _}),
     do: code != nil and not down
@@ -97,13 +102,27 @@ defmodule HalC2.JsonRpcConnectionPropTest do
   def next_state(state, _result, {:call, _, :program_exit, [code, _close_first]}),
     do: %{state | exited: code}
 
+  def next_state(state, _result, {:call, _, :exit_unanswered, [code]}),
+    do: %{state | exited: code}
+
   def next_state(state, _result, {:call, _, :await_down, _}), do: %{state | down: true}
   def next_state(state, _result, _call), do: state
 
   def postcondition(%{exited: nil}, {:call, _, :call, [n]}, result),
     do: result == {:ok, %{"method" => "echo", "params" => %{"n" => n}}}
 
-  def postcondition(%{exited: code}, {:call, _, :call, _}, result),
+  def postcondition(%{exited: code, down: true}, {:call, _, :call, _}, result),
+    do: result == {:gone, exit_error(code)}
+
+  # The program reads nothing after its exit: whether the MC can prove it depends on the race.
+  def postcondition(%{exited: code}, {:call, _, :call, _}, {kind, %{} = error})
+      when code != nil and kind in [:error, :gone],
+      do: Map.delete(error, "unsent") == exit_error(code)
+
+  def postcondition(%{exited: code}, {:call, _, :call, _}, _result) when code != nil, do: false
+
+  # It read this one.
+  def postcondition(_state, {:call, _, :exit_unanswered, [code]}, result),
     do: result == {:error, exit_error(code)}
 
   def postcondition(%{exited: code}, {:call, _, :await_down, _}, reason),
@@ -127,7 +146,9 @@ defmodule HalC2.JsonRpcConnectionPropTest do
     try do
       Connection.call(conn, "echo", %{"n" => n}, 5_000)
     catch
-      :exit, reason -> Connection.gone(conn, reason)
+      :exit, reason ->
+        {:error, error} = Connection.gone(conn, reason)
+        {:gone, error}
     end
   end
 
@@ -140,6 +161,12 @@ defmodule HalC2.JsonRpcConnectionPropTest do
     if close_first,
       do: Connection.call(conn, "die", params),
       else: Connection.notify(conn, "exit", params)
+  end
+
+  # The program reads the call, and exits without an answer to it.
+  def exit_unanswered(code) do
+    {conn, _ref} = Process.get(:conn)
+    Connection.call(conn, "exit", %{"code" => code, "said" => @said}, 5_000)
   end
 
   # The connection's stop, so the calls after it find it gone.

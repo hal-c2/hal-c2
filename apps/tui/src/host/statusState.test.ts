@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
+import { DEFAULT_KEY_NAMES } from "../keymap.ts";
 import { type TuiStatusRowInput, buildStatusRow } from "./statusState.ts";
 
 const row = (overrides: Partial<TuiStatusRowInput>) =>
@@ -76,7 +77,7 @@ describe("status row beside a pinned error", () => {
     const state = row({
       status: { kind: "error", text: "Offline" },
       pinnedError: "Offline",
-      paletteKey: null,
+      keyName: () => null,
     });
     expect(state.hint).toContain("click error to dismiss");
     expect(state.hint).not.toContain("^K");
@@ -87,7 +88,8 @@ describe("status row beside a pinned error", () => {
     const state = row({
       status: { kind: "error", text: "Offline" },
       pinnedError: "Offline",
-      paletteKey: "^T",
+      keyName: (action, mode) =>
+        action === "palette.open" ? "^T" : DEFAULT_KEY_NAMES(action, mode),
     });
     expect(state.hint).toContain("click error or ^T to dismiss");
     expect(state.hint).toContain("^T commands");

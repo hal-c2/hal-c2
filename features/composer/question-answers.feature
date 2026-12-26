@@ -471,6 +471,15 @@ Feature: Answering the agent's questions from the composer
     When the user submits the answer
     Then the agent receives the file path, line range, comment text and diff lines of that review comment
 
+  # #3847: the palette offered to remove a chip that a set-aside question was holding.
+  @tui
+  Scenario: The palette offers to remove a context chip only when there is one to remove
+    Given the agent is waiting on an answer to a pending question
+    And the user adds a review comment on "src/auth.ts" lines 10 to 14 to the answer
+    Then the palette offers "Remove last context chip"
+    When the user presses "Esc"
+    Then the palette does not offer "Remove last context chip"
+
   # Upstream #35574: a question answer restored with undo is no longer sent twice.
   @shared @priority-high
   Scenario: Undo restores an answer without leaving a second copy

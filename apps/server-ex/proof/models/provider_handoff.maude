@@ -34,6 +34,12 @@ sload model-checker
 --- the other still runs background work is refused when sent (`left-busy`), and holds
 --- the queue when queued (`queued(N)`, `hold`), until the user resumes the queue once
 --- the work has ended (`unhold`).
+---
+--- `new(N)` has run N sent as a fresh session: it starts a new conversation with its
+--- message alone, and from then on (`since(N)`) no run is handed anything from before
+--- it, or goes on in a conversation that began before it. It is refused, or held when
+--- queued, while background work runs in the conversation it would end, as is a later
+--- run that would end one from before it. `bound(false)` switches that boundary off.
 
 mod PROVIDER-HANDOFF is
   protecting NAT .
@@ -108,6 +114,10 @@ mod PROVIDER-HANDOFF is
   op hold : Bool -> Item [ctor] .
   op queued : Nat -> Item [ctor] .
   op held : Nat Prov -> Item [ctor] .
+  --- A run sent as a fresh session; one that started one; whether later runs heed it.
+  op new : Nat -> Item [ctor] .
+  op since : Nat -> Item [ctor] .
+  op bound : Bool -> Item [ctor] .
 
   op empty : -> Conf [ctor] .
   op __ : Conf Conf -> Conf [ctor assoc comm id: empty] .
@@ -129,20 +139,39 @@ mod PROVIDER-HANDOFF is
   eq within(noRuns, R) = true .
   eq within(N ; KN, R) = N in R and within(KN, R) .
 
-  --- Finished runs: all of them, those after an ordinal a provider has not seen (its own
-  --- wakes it has), those before one.
+  --- The latest run that started a fresh session (0 for none), and how far back the MC
+  --- reaches for it.
+  op edge : Conf -> Nat .
+  eq edge(since(N) C) = max(N, edge(C)) .
+  eq edge(C) = 0 [owise] .
+  op reach : Conf -> Nat .
+  eq reach(bound(false) C) = 0 .
+  eq reach(C) = edge(C) [owise] .
+  op new? : Nat Conf -> Bool .
+  eq new?(N, new(N) C) = true .
+  eq new?(N, C) = false [owise] .
+  --- Whether conversation K, which began with run E, is from before the fresh session,
+  --- and whether run N on P leaves it while background work runs there.
+  op old : Nat Nat Conf -> Bool .
+  eq old(K, E, C) = K =/= 0 and E < reach(C) .
+  op cut : Nat Prov Nat Nat Conf -> Bool .
+  eq cut(N, P, K, E, bg(P, true) C) = K =/= 0 and (new?(N, C) or old(K, E, C)) .
+  eq cut(N, P, K, E, C) = false [owise] .
+
+  --- Finished runs, none from before the latest fresh session: all of them, those after an
+  --- ordinal a provider has not seen (its own wakes it has), those before one.
   ops done : Conf -> Runs .
-  eq done(hist(N, Z) C) = N ; done(C) .
+  eq done(hist(N, Z) C) = (if N < reach(C) then noRuns else N fi) ; done(C) .
   eq done(C) = noRuns [owise] .
   op after : Prov Nat Conf -> Runs .
-  ceq after(P, Q, hist(N, Z) C) = (if own(N, P, C) then noRuns else N fi) ; after(P, Q, C)
+  ceq after(P, Q, hist(N, Z) C) = (if own(N, P, C) or N < reach(C) then noRuns else N fi) ; after(P, Q, C)
     if N > Q .
   eq after(P, Q, C) = noRuns [owise] .
   op own : Nat Prov Conf -> Bool .
   eq own(N, P, woke(N, P) C) = true .
   eq own(N, P, C) = false [owise] .
   op before : Nat Conf -> Runs .
-  ceq before(Q, hist(N, Z) C) = N ; before(Q, C) if N < Q .
+  ceq before(Q, hist(N, Z) C) = N ; before(Q, C) if N < Q /\ N >= edge(C) .
   eq before(Q, C) = noRuns [owise] .
 
   --- What a set of finished runs adds to a prompt.
@@ -150,11 +179,12 @@ mod PROVIDER-HANDOFF is
   eq size(noRuns, C) = 0 .
   eq size(N ; R, hist(N, Z) C) = Z + size(R, hist(N, Z) C) .
 
-  --- The finished runs up to an ordinal that fit a budget, newest first. The rest are
-  --- covered by the note that earlier messages were left out.
+  --- The finished runs up to an ordinal, back to the latest fresh session, that fit a
+  --- budget, newest first. The rest are covered by the note that earlier messages were left
+  --- out.
   op fit : Nat Nat Conf -> Runs .
   eq fit(B, 0, C) = noRuns .
-  ceq fit(B, s N, hist(s N, Z) C) = (s N) ; fit(sd(B, Z), N, hist(s N, Z) C) if Z <= B .
+  ceq fit(B, s N, hist(s N, Z) C) = (s N) ; fit(sd(B, Z), N, hist(s N, Z) C) if Z <= B /\ s N >= reach(C) .
   eq fit(B, s N, C) = fit(B, N, C) [owise] .
 
   --- The reserve kept free for the agent's own work; the model's answers fill exactly it.
@@ -241,22 +271,26 @@ mod PROVIDER-HANDOFF is
     => { next(N) active(N, P, S) cfg(MK, RM, FR, KY, QU, BS, SI) win(W) leave(P, N, C)
          mc(P, K, N, mark(MK, CV, N), E, Q) pturn(N, P, Z) prompt(N, P, K, false, CV, Z) }
     if takes(N, P, C) /\ not fresh?(MK, K, M) /\ not waits(N, C) /\ not blocked(P, C)
+    /\ not new?(N, C) /\ not old(K, E, C)
     /\ CV := after(P, Q, C)
     /\ Z := size(CV, C) + S
     /\ (not RM or S + reserve <= W)
     /\ (not RM or CV == noRuns or occ(P, E, N, C) + Z + reserve <= W) .
 
-  --- The run starts a new conversation with the whole thread, trimmed to the window.
+  --- The run starts a new conversation with the whole thread, trimmed to the window, or as a
+  --- fresh session with its message alone.
   crl [restart] : { next(N) idle todo(N, S) mc(P, K, Q, M, E, G) bg(P, BG)
                    cfg(MK, RM, FR, KY, QU, BS, SI) win(W) C }
     => { next(N) active(N, P, S) bg(P, BG) cfg(MK, RM, FR, KY, QU, BS, SI) win(W)
          leave(P, N, C) (if BG then orphan(N) else empty fi)
+         (if new?(N, C) then since(N) else empty fi)
          mc(P, 0, N, mark(MK, R, N), N, 0) pturn(N, P, Z) prompt(N, P, 0, true, R, Z) }
-    if takes(N, P, C) /\ (fresh?(MK, K, M) or overfull(RM, P, Q, E, N, S, W, C))
+    if takes(N, P, C)
+    /\ (new?(N, C) or old(K, E, C) or fresh?(MK, K, M) or overfull(RM, P, Q, E, N, S, W, C))
     /\ not (BS and BG and K =/= 0) /\ not waits(N, C) /\ not blocked(P, C)
     /\ (not RM or S + reserve <= W)
-    /\ R := done(C)
-    /\ Z := size(if RM then fit(sd(W, S + reserve), N, C) else R fi, C) + S .
+    /\ R := (if new?(N, C) then noRuns else done(C) fi)
+    /\ Z := size(if RM and R =/= noRuns then fit(sd(W, S + reserve), N, C) else R fi, C) + S .
 
   --- With background work running, an unconfirmed handoff goes into the conversation
   --- again: what came after the run through which it held the thread.
@@ -266,19 +300,21 @@ mod PROVIDER-HANDOFF is
          leave(P, N, C)
          mc(P, K, N, mark(true, CV, N), E, G) pturn(N, P, Z) prompt(N, P, K, false, CV, Z) }
     if takes(N, P, C) /\ K =/= 0 /\ M =/= 0 /\ not waits(N, C) /\ not blocked(P, C)
+    /\ not new?(N, C) /\ not old(K, E, C)
     /\ CV := after(P, if SI then G else Q fi, C)
     /\ Z := size(CV, C) + S
     /\ (not RM or S + reserve <= W)
     /\ (not RM or CV == noRuns or occ(P, E, N, C) + Z + reserve <= W) .
 
   --- A handoff that does not fit a conversation with background work running is refused;
-  --- nothing changes. A queued run fails here too and the queue goes on: only work on the
-  --- instance the thread leaves holds a queue (`hold` below).
+  --- nothing changes. A queued run fails here too and the queue goes on: only work the run
+  --- would leave for good holds a queue (`hold` below).
   crl [busy] : { next(N) idle todo(N, S) mc(P, K, Q, M, E, G) bg(P, true)
                 cfg(MK, true, FR, KY, QU, true, SI) win(W) C }
     => { next(s N) idle mc(P, K, Q, M, E, G) bg(P, true) cfg(MK, true, FR, KY, QU, true, SI)
          win(W) C }
     if takes(N, P, C) /\ K =/= 0 /\ S + reserve <= W /\ not waits(N, C)
+    /\ not new?(N, C) /\ not old(K, E, C)
     /\ (if MK and M =/= 0 then overfull(true, P, if SI then G else Q fi, E, N, S, W, C)
         else overfull(true, P, Q, E, N, S, W, C) fi) .
 
@@ -289,19 +325,22 @@ mod PROVIDER-HANDOFF is
     => { next(s N) idle cfg(MK, true, FR, KY, QU, BS, SI) win(W) C }
     if S + reserve > W /\ not waits(N, C) .
 
-  --- The other instance's background work still runs: a sent run is refused, and
-  --- nothing changes. A queued one holds the queue, the run still waiting.
+  --- Background work still runs on the other instance, or in the conversation a fresh
+  --- session leaves behind: a sent run is refused, and nothing changes. A queued one holds
+  --- the queue, the run still waiting.
   crl [left-busy] : { next(N) idle todo(N, S) mc(P, K, Q, M, E, G) C }
     => { next(s N) idle mc(P, K, Q, M, E, G) C }
-    if takes(N, P, C) /\ blocked(P, C) /\ not queued?(N, C) .
+    if takes(N, P, C) /\ (blocked(P, C) or cut(N, P, K, E, C)) /\ not queued?(N, C) .
   crl [hold] : { next(N) idle todo(N, S) mc(P, K, Q, M, E, G) C }
     => { next(N) idle todo(N, S) mc(P, K, Q, M, E, G) held(N, P) C }
-    if takes(N, P, C) /\ blocked(P, C) /\ queued?(N, C) /\ not waits(N, C) .
+    if takes(N, P, C) /\ (blocked(P, C) or cut(N, P, K, E, C)) /\ queued?(N, C)
+    /\ not waits(N, C) .
   crl [hold] : { next(N) idle poke(N, P) C } => { next(N) idle poke(N, P) held(N, P) C }
     if blocked(P, C) /\ not waits(N, C) .
 
   --- The user resumes a held queue once the work it waited for has ended.
-  crl [unhold] : { held(N, P) C } => { C } if not blocked(P, C) .
+  crl [unhold] : { held(N, P) mc(P, K, Q, M, E, G) C } => { mc(P, K, Q, M, E, G) C }
+    if not blocked(P, C) /\ not cut(N, P, K, E, C) .
 
   --- A wake sends its conversation nothing. Quiet, it leaves the provider's place and
   --- mark as they were; otherwise it is planned as a run, and takes what it was handed
@@ -437,8 +476,16 @@ mod PROVIDER-HANDOFF is
   eq orphaned({ orphan(N) C }) = true .
   eq orphaned({ C }) = false [owise] .
 
+  --- An agent answers a run from the latest fresh session on in a conversation that holds
+  --- one from before it. A wake is the agent's own, in the conversation its background work
+  --- ran in.
+  op leaked : Sys -> Bool .
+  ceq leaked({ working(N, P, K) conv(P, K, N' ; KN, U) C }) = true
+    if N' < edge(C) /\ N >= edge(C) /\ not own(N, P, C) .
+  eq leaked({ C }) = false [owise] .
+
   op unsafe : Sys -> Bool .
-  eq unsafe(T:Sys) = lost(T:Sys) or overflow(T:Sys) or orphaned(T:Sys) .
+  eq unsafe(T:Sys) = lost(T:Sys) or overflow(T:Sys) or orphaned(T:Sys) or leaked(T:Sys) .
 
   op waiting : Conf -> Bool .
   eq waiting(todo(N, S) C) = true .

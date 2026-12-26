@@ -20,8 +20,8 @@ defmodule HalC2.Settings.Shared do
 
   # Shared: how the person works, the same on every machine. Everything else in
   # `ServerSettings`, and the `plugins` key the MC adds, stays on its MC: providers,
-  # providerInstances (binary paths, environments, sealed secrets), storage and
-  # background activity, device and
+  # providerInstances (binary paths, environments, sealed secrets), sourceControlHosts
+  # (sealed tokens), storage and background activity, device and
   # agent access to this machine, environmentIcon, addProjectBaseDirectory, webhookBaseUrl,
   # defaultAutoPull and defaultProjectScripts, project overrides, the model selections
   # (they name provider instances, which are this MC's) and defaultTheme (it names
@@ -36,9 +36,9 @@ defmodule HalC2.Settings.Shared do
 
   alias HalC2.Settings.SnoozeOptions
 
-  # The keys `HalC2.ProviderSecrets.seal/2` takes secrets out of. None of them may
-  # ever be shared.
-  @sealed ~w(providers providerInstances)
+  # The keys `HalC2.ProviderSecrets.seal/2` and `HalC2.SourceControl.HostTokens.seal/2`
+  # take secrets out of. None of them may ever be shared.
+  @sealed ~w(providers providerInstances sourceControlHosts)
   for key <- @sealed, key in @units, do: raise("#{key} holds secrets and cannot be shared")
 
   @doc "Every shared unit: the settings keys and `\"keybindings\"`."

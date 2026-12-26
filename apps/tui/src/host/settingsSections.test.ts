@@ -2,6 +2,7 @@
 // again starts at its left edge.
 import { describe, expect, it } from "bun:test";
 
+import { DEFAULT_KEY_NAMES } from "../keymap.ts";
 import {
   createSettingsSections,
   dropCells,
@@ -38,6 +39,7 @@ function wideSections() {
       state = next;
     },
     openChanged: () => {},
+    keyName: DEFAULT_KEY_NAMES,
   });
   const items: SectionItem[] = [
     { kind: "heading", text: WIDE, scroll: true },

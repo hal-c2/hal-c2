@@ -60,6 +60,43 @@ defmodule HalC2.SlowSaveTest do
     refute_received {:DOWN, ^down, :process, _, _}
   end
 
+  # #4055: the save is held past the five seconds a write used to wait for the database.
+  @tag timeout: 120_000
+  test "pairing and revoking during a long save leave the sign-in service running", %{
+    access: access
+  } do
+    down = Process.monitor(HalC2.Auth)
+    {:ok, %{id: revoked}} = HalC2.Auth.session(access)
+    asking = Mc.pair()
+    {:ok, %{"credential" => code}} = HalC2.Auth.create_pairing_link(%{})
+    store = SlowSave.hold()
+
+    pairing = Task.async(fn -> answer(fn -> HalC2.Auth.exchange(code) end) end)
+    revoking = Task.async(fn -> answer(fn -> HalC2.Auth.revoke_client(revoked) end) end)
+
+    # A third client's question is answered at once, all the while.
+    for _ <- 1..12 do
+      {took, known} = :timer.tc(fn -> answer(fn -> HalC2.Auth.grant_known?(code) end) end)
+      assert is_boolean(known)
+      assert took < 2_000_000
+      assert {:ok, _} = HalC2.Auth.session(asking)
+      Process.sleep(500)
+    end
+
+    assert {:error, :busy} = Task.await(pairing)
+    assert {:error, :revoke_waits} = Task.await(revoking)
+    assert :error = HalC2.Auth.session(access)
+    SlowSave.release(store)
+
+    refute_received {:DOWN, ^down, :process, _, _}
+  end
+
+  defp answer(fun) do
+    fun.()
+  catch
+    :exit, reason -> {:exit, reason}
+  end
+
   defp clients,
     do: for(client <- HalC2.Auth.clients(), do: Map.put_new(client, "lastConnectedAt", nil))
 

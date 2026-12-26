@@ -4,9 +4,9 @@ defmodule HalC2.ReviewSandbox.MeterTest do
   alias HalC2.ReviewSandbox.Meter
 
   # The tokens a response costs when it arrives in `chunks`.
-  defp cost(content_type, chunks) do
+  defp cost(content_type, chunks, max_buffer \\ 8 * 1024 * 1024) do
     {meter, fed} =
-      Enum.reduce(chunks, {Meter.new(content_type), 0}, fn chunk, {meter, sum} ->
+      Enum.reduce(chunks, {Meter.new(content_type, max_buffer), 0}, fn chunk, {meter, sum} ->
         {meter, tokens} = Meter.feed(meter, chunk)
         {meter, sum + tokens}
       end)
@@ -93,6 +93,23 @@ defmodule HalC2.ReviewSandbox.MeterTest do
     assert cost("text/event-stream", ["data: one\n\n", "data: two"]) == 0
     assert cost(nil, ["not json"]) == 0
     assert cost("application/json", [~s({"input_tokens":5})]) == 0
+  end
+
+  test "a response too long to read costs its size, never nothing" do
+    pad = String.duplicate("x", 400)
+    body = JSON.encode!(%{"text" => pad, "usage" => %{"total_tokens" => 7}})
+    chunks = for <<chunk::binary-size(1) <- body>>, do: chunk
+
+    assert cost("application/json", [body], 1_000) == 7
+    assert cost("application/json", [body], 100) == div(byte_size(body), 4)
+    assert cost("application/json", chunks, 100) == div(byte_size(body), 4)
+
+    # An event's line too long to read, and the usage a later event reports.
+    long = for <<chunk::binary-size(1) <- "data: " <> body>>, do: chunk
+    assert cost("text/event-stream", long, 100) == div(byte_size(body) + 6, 4)
+
+    later = [~s(\n\ndata: {"usage":{"total_tokens":900}}\n\n)]
+    assert cost("text/event-stream", long ++ later, 100) == 900
   end
 
   test "a last event without its blank line still counts" do
