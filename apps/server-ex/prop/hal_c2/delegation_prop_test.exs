@@ -878,8 +878,9 @@ defmodule HalC2.DelegationPropTest do
 
   # Nothing of the task changes, its delivery included: the caller is still woken for it.
   # A cancel cascading from the interrupt would show here, or in the checks of the
-  # commands after it (the task settled while its child works).
-  def postcondition(_state, {:call, _, :interrupt_caller, []}, {before, task, _child}) do
+  # commands after it (the task settled while its child works). With its provider off, the
+  # wake queued behind the interrupted turn comes up and is refused (below).
+  def postcondition(%{off: false}, {:call, _, :interrupt_caller, []}, {before, task, _child}) do
     agree?(task) and unmarked?(task) and delivered_once?() and has_result?(task) and
       pending_has_wake?() and
       wakes_agree?() and
@@ -914,7 +915,8 @@ defmodule HalC2.DelegationPropTest do
   # The end of a move, the provider coming back or a wake that could not start changes
   # nothing of the task but what its caller is owed, which it is sent once it can take it.
   def postcondition(state, {:call, _, call, args}, {before, task, child})
-      when (call == :move and args == [false]) or call in [:provider, :wake_refused] do
+      when (call == :move and args == [false]) or
+             call in [:provider, :wake_refused, :interrupt_caller] do
     agree?(task) and unmarked?(task) and delivered_once?() and has_result?(task) and
       pending_has_wake?() and wakes_agree?() and
       held_told?(call, task, child, waits?(state, child)) and
