@@ -2,6 +2,9 @@
 //! that start one (ProjectCloneController.cpp, features/projects/clone.feature).
 
 use hal_c2_shell::Launch;
+use std::collections::BTreeSet;
+
+use hal_c2_shell::controllers::drafts;
 use hal_c2_shell::controllers::project_clone::{self, Chosen};
 use hal_c2_shell::json::Json;
 use hal_c2_shell::mc::McError;
@@ -198,6 +201,182 @@ fn starting_a_clone_names_the_project_by_its_folder_and_opens_its_draft_once_the
     // Free for the next.
     project_clone::start(&hub.engine, &chosen(), "/w/other");
     assert_eq!(count(&hub, START), 2);
+}
+
+/// The project of the draft the window shows, if it shows one.
+fn drafted(hub: &Hub) -> Option<String> {
+    let route = hub.published("route");
+    let id = route["draftId"].as_str()?;
+    Some(drafts::draft(&hub.engine, id)?.project_id)
+}
+
+/// A hub whose window already shows another project's draft: it opens the
+/// first project listed by itself, so only a clone moves it from here.
+fn busy_elsewhere() -> (Hub, tempfile::TempDir) {
+    let (hub, dir) = hub();
+    shell(&hub, true, &["elsewhere"]);
+    assert_eq!(drafted(&hub).as_deref(), Some("elsewhere"));
+    (hub, dir)
+}
+
+/// Starts a clone and answers it, returning the id the client asked for.
+fn started(hub: &Hub, answer: Json) -> String {
+    project_clone::start(&hub.engine, &chosen(), "/w/app");
+    let index = hub.mc.pending(START).expect("start asked");
+    let asked = hub.mc.calls.borrow()[index].2["projectId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    hub.mc.reply(&hub.engine, index, Ok(answer));
+    asked
+}
+
+#[test]
+fn a_start_opens_the_project_the_mc_names_whether_or_not_it_is_listed() {
+    // Already listed: the empty folder of a failed clone's project.
+    let (hub, _dir) = busy_elsewhere();
+    shell(&hub, true, &["elsewhere", "owner"]);
+    assert_eq!(drafted(&hub).as_deref(), Some("elsewhere"));
+    started(&hub, json!({"projectId": "owner"}));
+    assert_eq!(drafted(&hub).as_deref(), Some("owner"));
+    // The clone's toast and its retry act on that project too.
+    let mut failed = clone("owner", "failed");
+    failed["error"] = "no space".into();
+    report(&hub, vec![failed]);
+    press(&hub, "Failed to clone o/owner", "Retry");
+    let index = hub.mc.pending("projectClone.retry").expect("retry asked");
+    assert_eq!(
+        hub.mc.calls.borrow()[index].2,
+        json!({"projectId": "owner"})
+    );
+
+    // Listed later.
+    let (hub, _dir) = busy_elsewhere();
+    started(&hub, json!({"projectId": "later"}));
+    assert_eq!(drafted(&hub).as_deref(), Some("elsewhere"));
+    shell(&hub, true, &["elsewhere", "later"]);
+    assert_eq!(drafted(&hub).as_deref(), Some("later"));
+}
+
+#[test]
+fn two_clones_each_open_their_own_project_in_whatever_order_the_rows_arrive() {
+    let (hub, _dir) = busy_elsewhere();
+    let first = started(&hub, json!({}));
+    let second = started(&hub, json!({"projectId": "owner"}));
+    shell(&hub, true, &["elsewhere", "owner"]);
+    assert_eq!(drafted(&hub).as_deref(), Some("owner"));
+    assert_ne!(second, "owner");
+    shell(&hub, true, &["elsewhere", "owner", &first]);
+    assert_eq!(drafted(&hub), Some(first));
+}
+
+#[derive(Clone, Debug)]
+enum Answer {
+    /// The id the client asked for.
+    Asked,
+    /// One of two other projects.
+    Other(usize),
+    /// An older MC, which names none.
+    Unnamed,
+    Refused,
+}
+
+#[derive(Clone, Debug)]
+enum Clone_ {
+    /// Choosing Git URL again, which frees the palette while a start is out.
+    Ask,
+    Start,
+    Answer(usize, Answer),
+    /// A project row arrives: a start's asked project or one of the others.
+    Row(usize),
+}
+
+fn clone_op() -> impl Strategy<Value = Clone_> {
+    let answer = prop_oneof![
+        Just(Answer::Asked),
+        (0usize..2).prop_map(Answer::Other),
+        Just(Answer::Unnamed),
+        Just(Answer::Refused),
+    ];
+    prop_oneof![
+        1 => Just(Clone_::Ask),
+        3 => Just(Clone_::Start),
+        3 => (0usize..3, answer).prop_map(|(i, a)| Clone_::Answer(i, a)),
+        3 => (0usize..6).prop_map(Clone_::Row),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 128, ..ProptestConfig::default() })]
+
+    /// Each start the MC accepts opens the project its answer names, once
+    /// that project is listed, whatever order answers and rows come in.
+    #[test]
+    fn each_clone_opens_the_project_its_answer_names(
+        ops in proptest::collection::vec(clone_op(), 1..30),
+    ) {
+        let (hub, _dir) = busy_elsewhere();
+        let git_url = project_clone::sources(&hub.engine, "env-1").remove(0);
+        let others = ["own-0", "own-1"];
+        let mut busy = false;
+        // Starts not answered: (call index, the id asked for).
+        let mut unanswered: Vec<(usize, String)> = Vec::new();
+        let mut ids: Vec<String> = others.map(String::from).to_vec();
+        let mut listed: BTreeSet<String> = BTreeSet::from(["elsewhere".to_owned()]);
+        // Accepted and not listed yet, oldest first.
+        let mut waiting: Vec<String> = Vec::new();
+        let mut shown = Some("elsewhere".to_owned());
+        for op in ops {
+            match op {
+                Clone_::Ask => {
+                    (git_url.run.clone().unwrap())(&hub.engine);
+                    busy = false;
+                }
+                Clone_::Start => {
+                    let before = count(&hub, START);
+                    project_clone::start(&hub.engine, &chosen(), "/w/app");
+                    prop_assert_eq!(count(&hub, START) - before, usize::from(!busy));
+                    if !busy {
+                        busy = true;
+                        let calls = hub.mc.calls.borrow();
+                        let index = calls.iter().rposition(|(_, m, _)| m == START).unwrap();
+                        let id = calls[index].2["projectId"].as_str().unwrap().to_owned();
+                        ids.push(id.clone());
+                        unanswered.push((index, id));
+                    }
+                }
+                Clone_::Answer(i, answer) => {
+                    if unanswered.is_empty() { continue; }
+                    let (index, asked) = unanswered.remove(i % unanswered.len());
+                    busy = false;
+                    let (reply, opens) = match answer {
+                        Answer::Asked => (Ok(json!({"projectId": asked})), Some(asked)),
+                        Answer::Other(n) => (Ok(json!({"projectId": others[n]})), Some(others[n].into())),
+                        Answer::Unnamed => (Ok(json!({})), Some(asked)),
+                        Answer::Refused => (Err(McError::new("nope")), None),
+                    };
+                    hub.mc.reply(&hub.engine, index, reply);
+                    if let Some(id) = opens {
+                        if listed.contains(&id) {
+                            shown = Some(id);
+                        } else {
+                            waiting.push(id);
+                        }
+                    }
+                }
+                Clone_::Row(i) => {
+                    listed.insert(ids[i % ids.len()].clone());
+                    let rows: Vec<&str> = listed.iter().map(String::as_str).collect();
+                    shell(&hub, true, &rows);
+                    for id in waiting.iter().filter(|id| listed.contains(*id)) {
+                        shown = Some(id.clone());
+                    }
+                    waiting.retain(|id| !listed.contains(id));
+                }
+            }
+            prop_assert_eq!(drafted(&hub), shown.clone());
+        }
+    }
 }
 
 #[test]
