@@ -280,7 +280,12 @@ defmodule HalC2.Codex.Provider do
       with [_ | _] <- cmd,
            {:ok, args} <- app_server_args(id),
            {:ok, home} <- HalC2.Codex.Home.env(id),
-           {:ok, conn} <- start_probe(cmd ++ args, app_server_env(home ++ env ++ HalC2.Subprocess.Env.probe_vars()), started),
+           {:ok, conn} <-
+             start_probe(
+               cmd ++ args,
+               app_server_env(home ++ env ++ HalC2.Subprocess.Env.probe_vars()),
+               started
+             ),
            {:ok, %{} = init} <- initialize(conn, remaining(deadline)),
            :ok <- Connection.notify(conn, "initialized", nil) do
         # The account and binary checked out; only the model list can still be
@@ -998,7 +1003,8 @@ defmodule HalC2.Codex.Provider do
 
   # A dated or `openai.` spelling of a model is that model.
   defp family(slug),
-    do: slug |> String.replace_prefix("openai.", "") |> String.replace(~r/-\d{4}-\d{2}-\d{2}$/, "")
+    do:
+      slug |> String.replace_prefix("openai.", "") |> String.replace(~r/-\d{4}-\d{2}-\d{2}$/, "")
 
   @effort_labels %{
     "none" => "None",

@@ -697,7 +697,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
 
     # The release channel has answered; nothing asks it over the network.
     key = {HalC2.ProviderUpdates, :codex_channel, "latest"}
-    :persistent_term.put(key, {"9.9.9", System.monotonic_time(:millisecond)})
+    HalC2.PersistentTerm.put(key, {"9.9.9", System.monotonic_time(:millisecond)})
     ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase(key) end)
     Map.put(context, :codex_home, home)
   end

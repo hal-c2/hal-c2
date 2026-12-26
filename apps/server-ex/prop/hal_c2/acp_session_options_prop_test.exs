@@ -27,7 +27,8 @@ defmodule HalC2.AcpSessionOptionsPropTest do
       let(
         {id, category, current, listed} <-
           {oneof(["model", "mode", "thinking", "agent", "o1", "o2", "o3", ""]),
-           oneof([nil, "mode", "model", "thought_level", "collaboration_mode"]), value(), choices()},
+           oneof([nil, "mode", "model", "thought_level", "collaboration_mode"]), value(),
+           choices()},
         do:
           %{"id" => id, "type" => "select", "currentValue" => current, "options" => listed}
           |> then(&if(category, do: Map.put(&1, "category", category), else: &1))

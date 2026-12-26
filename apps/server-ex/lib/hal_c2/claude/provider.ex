@@ -717,7 +717,10 @@ defmodule HalC2.Claude.Provider do
         try do
           {:ok,
            System.cmd(exe, ["auth", "status"],
-             env: HalC2.Subprocess.Env.overlay(HalC2.Subprocess.Env.probe_vars() ++ Enum.to_list(env)),
+             env:
+               HalC2.Subprocess.Env.overlay(
+                 HalC2.Subprocess.Env.probe_vars() ++ Enum.to_list(env)
+               ),
              stderr_to_stdout: true
            )}
         rescue
