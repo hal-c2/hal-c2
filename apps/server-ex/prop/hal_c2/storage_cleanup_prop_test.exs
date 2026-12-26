@@ -55,7 +55,16 @@ defmodule HalC2.StorageCleanupPropTest do
   @types ["terminal.cleanup", "attachment.cleanup", "thread-title.generate"]
   @statuses ["pending", "running", "failed", "cancelled", :done]
   # What the agent may write while the sweep is about to remove the worktree.
-  @late [nil, :hidden_edit, :tracked_edit, :untracked, :ignored]
+  @late [
+    nil,
+    :hidden_edit,
+    :tracked_edit,
+    :untracked,
+    :ignored,
+    :nested_tracked,
+    :bare,
+    :unreadable
+  ]
 
   # Where each kind lives, and what it holds.
   @files %{
@@ -340,12 +349,14 @@ defmodule HalC2.StorageCleanupPropTest do
   # --- commands ---------------------------------------------------------------
 
   def put(kind) do
+    path = Process.get(:path)
+    if kind == :hidden_edit, do: git(path, ~w(update-index --assume-unchanged local.txt))
+    place(kind, path)
+  end
+
+  defp place(kind, path) do
     {name, content} = @files[kind]
-    file = Path.join(Process.get(:path), name)
-
-    if kind == :hidden_edit,
-      do: git(Process.get(:path), ~w(update-index --assume-unchanged local.txt))
-
+    file = Path.join(path, name)
     File.mkdir_p!(Path.dirname(file))
     File.write!(file, content)
 
@@ -501,9 +512,8 @@ defmodule HalC2.StorageCleanupPropTest do
 
   @doc false
   def write_at(kind, :removing, path) do
-    {name, content} = @files[kind]
     if kind == :hidden_edit, do: git(path, ~w(update-index --skip-worktree local.txt))
-    File.write!(Path.join(path, name), content)
+    place(kind, path)
   end
 
   def write_at(_kind, _stage, _path), do: :ok
