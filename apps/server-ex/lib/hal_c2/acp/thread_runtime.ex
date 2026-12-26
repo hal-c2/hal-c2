@@ -1604,7 +1604,8 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp prompt_usage(state, _result), do: state
 
-  # What an OpenCode turn used, with how much of the turn that counts.
+  # What an OpenCode turn used, with how much of the turn that counts. Subagents, this
+  # turn's and those still working from an earlier one, are named but not counted.
   defp turn_usage(%{turn: %{ids: ids}} = state, result, status) do
     if HalC2.Acp.driver(state.agent) == "opencode" do
       reported = with {:ok, %{"usage" => usage}} <- result, do: usage
@@ -1612,7 +1613,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       usage =
         reported
         |> OpenCode.turn_usage(Map.get(state, :opencode), status)
-        |> Map.put("hasSubagents", Enum.any?(state.items, &match?({_, %{kind: :subagent}}, &1)))
+        |> Map.put("hasSubagents", state.subagents != %{})
 
       commit(state, fn stream ->
         [

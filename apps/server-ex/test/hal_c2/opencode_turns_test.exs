@@ -242,6 +242,22 @@ defmodule HalC2.Acp.OpencodeTurnsTest do
     assert %{"status" => "completed", "result" => "Second answer."} = call("call-2")
   end
 
+  # The usage counts the main agent alone, so a turn that had subagents says so.
+  test "a turn's token usage says whether subagents worked beside it", %{fake: fake} do
+    configure(fake, subagent("call-1"))
+    send_message("m1")
+    await(fn -> ended?(1) end)
+    send_message("m2")
+    await(fn -> ended?(2) end)
+    child(%{"type" => "status", "status" => "completed"})
+    configure(fake, [%{"text" => "Alone."}])
+    send_message("m3")
+    await(fn -> ended?(3) end)
+
+    usage = for turn <- StreamState.list(stream(), "provider-turn"), do: turn["turnTokenUsage"]
+    assert [true, true, false] == Enum.map(usage, & &1["hasSubagents"])
+  end
+
   # --- what OpenCode sends --------------------------------------------------------
 
   defp retrying(attempt),

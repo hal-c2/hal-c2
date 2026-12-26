@@ -35,6 +35,14 @@ defmodule HalC2.EnvironmentProvidersTest do
 
   defp codex, do: Enum.find(HalC2.Environment.providers(), &(&1["instanceId"] == "codex"))
 
+  test "the server config tells this machine's clock as it answers" do
+    before = DateTime.utc_now(:millisecond)
+    at = HalC2.Environment.server_config(:cached)["serverTime"]
+    assert {:ok, time, 0} = DateTime.from_iso8601(at)
+    assert DateTime.compare(time, before) != :lt
+    assert DateTime.compare(time, DateTime.utc_now()) != :gt
+  end
+
   test "a provider carries its instance's trimmed name and accent colour" do
     refute Map.has_key?(codex(), "displayName")
 

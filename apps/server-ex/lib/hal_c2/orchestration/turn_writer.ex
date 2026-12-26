@@ -2493,7 +2493,8 @@ defmodule HalC2.Orchestration.TurnWriter do
         line = String.replace(raw, ~r/[ \t\r]+$/, "")
         next = offset + byte_size(raw) + 1
 
-        case Regex.run(~r/^( *)(`{3,}|~{3,})/, line) do
+        # A backtick later in the line makes the leading ones inline code, not a fence.
+        case Regex.run(~r/^( *)(`{3,}(?!.*`)|~{3,})/, line) do
           [_, indent, marker] when fence == nil ->
             {boundary, {marker, byte_size(indent)}, next, false, title}
 

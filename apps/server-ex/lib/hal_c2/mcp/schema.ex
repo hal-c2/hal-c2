@@ -8,12 +8,15 @@ defmodule HalC2.Mcp.Schema do
   `invalid_request` before the tool runs, as the Node server's toolkits
   refused it.
 
-  A tool whose arguments object says `additionalProperties: false` (the
-  thread tools, upstream #26721) refuses an argument it does not take,
-  naming it and the ones it does take: an agent that named its threads
-  `threadIds` or paged with `cursor` would otherwise have them dropped and
-  the call succeed as if they were never given. Only the top-level
-  arguments are held to it; nested objects keep the lenient reading below.
+  An arguments object that says `additionalProperties: false` refuses an
+  argument it does not take, naming it, the ones it does take and the one
+  most likely meant: an agent that named its threads `threadIds` or asked
+  for a `worktree` would otherwise have it dropped and the call succeed as
+  if it were never given (upstream #26721). The MC holds every tool it
+  advertises to this (`HalC2.Mcp`), whatever the published copy says. A key
+  that starts with "_" is metadata of the caller's protocol, such as
+  `_meta`, and is never refused. Only the top-level arguments are held to
+  it; nested objects keep the lenient reading below.
 
   Presence, vocabularies and types are not checked on their own: the
   exported schemas call fields required that this MC's tools default when
@@ -26,6 +29,25 @@ defmodule HalC2.Mcp.Schema do
   which `anyOf` branch a value is measured against; what is measured must
   fit its bounds.
   """
+
+  @doc """
+  `validate/2` for a call of an advertised `tool`, which takes only the arguments its
+  schema names, whether or not the published copy says so. A preview tool without
+  `timeoutMs` answers one itself, saying which tools take it.
+  """
+  @spec validate_call(map, term) :: :ok | {:error, String.t()}
+  def validate_call(%{"name" => name, "inputSchema" => schema}, arguments) do
+    schema = Map.put(schema, "additionalProperties", false)
+
+    case {name, arguments} do
+      {"preview_" <> _, %{"timeoutMs" => _}} ->
+        properties = Map.put_new(schema["properties"] || %{}, "timeoutMs", %{})
+        validate(Map.put(schema, "properties", properties), arguments)
+
+      _ ->
+        validate(schema, arguments)
+    end
+  end
 
   @doc """
   A tool, or any schema in it, as `tools/list` advertises it: without the
@@ -220,7 +242,13 @@ defmodule HalC2.Mcp.Schema do
   end
 
   defp additional(%{"additionalProperties" => false}, properties, value, "arguments" = at) do
-    case value |> Map.keys() |> Enum.reject(&Map.has_key?(properties, &1)) |> Enum.sort() do
+    unknown =
+      for key <- Map.keys(value),
+          not Map.has_key?(properties, key),
+          not String.starts_with?(key, "_"),
+          do: key
+
+    case Enum.sort(unknown) do
       [] ->
         :ok
 
@@ -231,11 +259,38 @@ defmodule HalC2.Mcp.Schema do
             names -> "it takes only " <> Enum.join(names, ", ")
           end
 
-        {:error, "#{at}.#{field} is not an argument of this tool; #{takes}."}
+        meant =
+          case meant(field, Map.keys(properties)) do
+            nil -> ""
+            name -> ~s( Did you mean "#{name}"?)
+          end
+
+        {:error, "#{at}.#{field} is not an argument of this tool; #{takes}.#{meant}"}
     end
   end
 
   defp additional(_schema, _properties, _value, _at), do: :ok
+
+  # Names agents reach for that are spelled nothing like the argument they mean.
+  @meant %{
+    "worktree" => ["workspace", "workspaceStrategy"],
+    "prompt" => ["message", "task"],
+    "model" => ["modelSelection", "target"]
+  }
+
+  # The argument of `names` that `field` was most likely meant to be, or nil.
+  defp meant(field, names),
+    do: Enum.find(Map.get(@meant, field, []), &(&1 in names)) || closest(field, names)
+
+  defp closest(field, names) do
+    plain = &(&1 |> String.downcase() |> String.replace(["_", "-"], ""))
+
+    names
+    |> Enum.map(&{String.jaro_distance(plain.(field), plain.(&1)), &1})
+    |> Enum.filter(fn {score, _} -> score >= 0.8 end)
+    |> Enum.max(fn -> {0, nil} end)
+    |> elem(1)
+  end
 
   defp items(%{"items" => schema}, value, at) when is_list(value) do
     value
