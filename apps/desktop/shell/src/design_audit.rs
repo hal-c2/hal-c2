@@ -327,9 +327,9 @@ pub fn user_files_failed(engine: &Engine) -> Option<String> {
         .map(|e| format!("the config dir's QML did not load: {e}"))
 }
 
-/// `text` with each file of a plugin's running copy (`mc-plugins/ENVIRONMENT/
-/// PLUGIN/VERSION/running/FILE` in the cache) as the checkout's
-/// `plugins/PLUGIN/FILE` it was copied from, where there is one.
+/// `text` with each file of a plugin's running copy (`mc-plugins/DIGEST/
+/// PLUGIN/FILE` in the cache) as the checkout's `plugins/PLUGIN/FILE` it was
+/// copied from, where there is one.
 fn with_plugin_files(text: &str, checkout: &Path) -> String {
     let mut parts = text.split("file://");
     let mut named = parts.next().unwrap_or_default().to_owned();
@@ -337,10 +337,9 @@ fn with_plugin_files(text: &str, checkout: &Path) -> String {
         named.push_str("file://");
         let name = part.split(':').next().unwrap_or_default();
         let source = name.split_once("/mc-plugins/").and_then(|(_, at)| {
-            let mut at = at.splitn(5, '/').skip(1);
-            let (plugin, running, file) = (at.next()?, at.nth(1)?, at.next()?);
-            let source = checkout.join("plugins").join(plugin).join(file);
-            (running == "running" && source.is_file()).then_some(source)
+            let (_, file) = at.split_once('/')?;
+            let source = checkout.join("plugins").join(file);
+            source.is_file().then_some(source)
         });
         match source {
             Some(source) => {
@@ -527,7 +526,7 @@ mod tests {
         let ui = checkout.path().join("plugins/office/ui");
         std::fs::create_dir_all(&ui).unwrap();
         std::fs::write(ui.join("OfficePage.qml"), "").unwrap();
-        let running = "file:///home/cache/mc-plugins/env-audit/office/audit-1f/running/ui";
+        let running = "file:///home/cache/mc-plugins/1f2e/office/ui";
         let place = with_plugin_files(&format!("{running}/OfficePage.qml:6427:9"), checkout.path());
         assert_eq!(
             place,

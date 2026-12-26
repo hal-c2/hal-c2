@@ -469,7 +469,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   def handle_call(:interrupt, _from, %{turn: turn, prompt_held: held} = state)
       when turn != nil and held != false do
     state = announce_unread(%{state | interrupted: true}, held_texts(state))
-    {:reply, :ok, end_turn(state, "interrupted", nil)}
+    {:reply, :ok, end_turn(unsent(state), "interrupted", nil)}
   end
 
   def handle_call(:interrupt, _from, %{turn: turn} = state) when turn != nil do
@@ -1167,7 +1167,11 @@ defmodule HalC2.Pi.ThreadRuntime do
   # before the turn after the fork point, made by a short-lived Pi of its own.
   defp fork_first(state, %{fork: %{thread: source} = fork} = turn) when is_binary(source) do
     with {:ok, argv, env} <-
-           HalC2.Pi.launch(turn.instance, bare: true, extra: ["--fork", source])
+           HalC2.Pi.launch(turn.instance,
+             bare: true,
+             review: Map.get(turn, :review_sandbox) == true,
+             extra: ["--fork", source]
+           )
            |> launch_error(state),
          {:ok, conn} <- connect(argv, env, turn, state) do
       try do
@@ -1264,7 +1268,8 @@ defmodule HalC2.Pi.ThreadRuntime do
            HalC2.Pi.launch(turn.instance,
              runtime_mode: turn.runtime_mode,
              mcp: mcp,
-             trusted: trusted
+             trusted: trusted,
+             review: Map.get(turn, :review_sandbox) == true
            )
            |> launch_error(state),
          env = HalC2.ProjectEnvironment.for_turn(turn, env, argv),
@@ -2233,6 +2238,9 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   defp take_wake(state), do: {state, false}
 
+  # The turn as one whose prompt Pi never took, which its run then records.
+  defp unsent(state), do: put_in(state.turn[:unsent], true)
+
   defp busy_rejection?(reason) when is_binary(reason),
     do: String.contains?(String.downcase(reason), "already processing")
 
@@ -2257,7 +2265,7 @@ defmodule HalC2.Pi.ThreadRuntime do
         end_turn(state, "failed", detail(nonblank(event["error"]) || "Pi rejected the prompt."))
 
       state.interrupted ->
-        end_turn(state, "interrupted", nil)
+        end_turn(unsent(state), "interrupted", nil)
 
       true ->
         hold_rejected(%{state | prompt_held: :rejected})

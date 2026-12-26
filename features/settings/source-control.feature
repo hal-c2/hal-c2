@@ -277,9 +277,7 @@ Feature: Source Control settings
     Then Bitbucket is not configured on the environment
 
   # Upstream #14103: Bitbucket credentials are saved from Source Control settings
-  # Stays @backlog: the MC saves no source control credentials yet (sealed per-host secrets in
-  # Settings), which is a new stateful settings model, #2555.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A saved Bitbucket token stays out of the settings file and every client payload
     Given the user saved a Bitbucket API token on the environment
     When a client reads the server settings
@@ -302,9 +300,7 @@ Feature: Source Control settings
   # Upstream #27746: an unreadable saved reference quietly used GH_TOKEN, gh, cafe or the
   # Bitbucket environment login instead, so pull request actions ran as another account.
   # Upstream #31646: replaced that fallback with a failure.
-  # Stays @backlog: the MC saves no source control credentials yet (sealed per-host secrets in
-  # Settings), which is a new stateful settings model, #2555.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A <host> credential that cannot be read fails instead of using another login
     Given the <host> token is a reference to "Work", which cannot be read
     And a <host> login is available from the environment or the host's command-line tool
@@ -317,8 +313,13 @@ Feature: Source Control settings
     Examples:
       | host      |
       | GitHub    |
-      | GitCafe   |
       | Bitbucket |
+
+    # The MC has no GitCafe client yet.
+    @backlog
+    Examples:
+      | host    |
+      | GitCafe |
 
   # Upstream #31646: only a field left empty uses the environment or command-line login.
   @mc
@@ -330,9 +331,7 @@ Feature: Source Control settings
 
   # Upstream #29554: a client sending the whole token map replaced it, so saving one host's token
   # wiped every other host's token and secret reference.
-  # Stays @backlog: the MC saves no source control credentials yet (sealed per-host secrets in
-  # Settings), which is a new stateful settings model, #2555.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Saving one host's token keeps the other hosts' saved tokens
     Given tokens are saved for "github.com" and "github.example.com"
     When a client saves a new token for "github.com" alone
@@ -421,21 +420,21 @@ Feature: Source Control settings
     Then the repository and the pull request are created
 
   # Upstream #17901: host settings live on each host definition, with a GitCafe token
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A host's saved secret is never shown back
     Given the user saved a secret for a source control host
     When the user opens that host's settings on any client
     Then the field says a secret is saved without showing it
 
   # Upstream #17901: host settings live on each host definition, with a GitCafe token
-  @backlog @mc @shared @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
   Scenario: Removing a host's settings clears them
     Given a source control host has saved settings and a token
     When the user removes that host's settings
     Then the host's settings and token are gone and the host falls back to its environment or CLI sign-in
 
   # Upstream #17901: host settings live on each host definition, with a GitCafe token
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Settings of a host this MC does not know are kept
     Given the settings file holds settings for a source control host this MC does not ship
     When the MC saves other settings

@@ -15,14 +15,16 @@
 # A steer the turn takes in is recorded first as a userMessage item, as Codex does; while
 # the gate file "queue-steer" exists, one is accepted and left pending, never taken in.
 # FAKE_CODEX_HOLD_REVERT holds thread/revert (see its handler).
-import glob, json, os, re, signal, string, subprocess, sys, threading, time, uuid
+import glob, json, os, re, signal, string, subprocess, sys, threading, time, uuid, stat
 sys.dont_write_bytecode = True  # its own modules leave no __pycache__ in the tree
 import fake_codex_goals as goals  # thread/goal/*: Codex's own goal
 import fake_codex_chatgpt  # the ChatGPT sign-in, while FAKE_CODEX_CHATGPT is set
 import fake_codex_launch  # what the launch arguments set, and a thread opened under them
+import fake_codex_history  # a thread's true history, while FAKE_CODEX_IN_PLACE is set
 import fake_codex_images  # images and partial answers, which it describes
 import fake_codex_mcp_apps  # MCP Apps: tool calls that return a ui:// app, and the app's requests
 import fake_codex_models  # the model catalog Codex refreshes, and its config/read
+import fake_codex_tools  # a thread's configuration: its commands' environment, and calls of HAL-C2's tools
 import fake_servers  # "start a server: COMMAND" and "listen on port N yourself"
 import fake_death  # dies mid-turn when a step asks it to
 
@@ -106,6 +108,8 @@ def steer_item_id():
 
 # The turn takes a steer in: Codex records it as a userMessage item.
 def took_in(ctx, steer_input):
+    if fake_codex_history.IN_PLACE:
+        rollout_append(fake_codex_history.message("user", steer_input[0]["text"]))
     item = {"type": "userMessage", "id": f"user-steer-{uuid.uuid4().hex}", "content": steer_input}
     send({"method": "item/started", "params": {**ctx, "item": item}})
     send({"method": "item/completed", "params": {**ctx, "item": item}})
@@ -137,7 +141,8 @@ def boot_id():
         return None
 
 trace({"argv": sys.argv[1:], "home": os.environ.get("CODEX_HOME"), "netns": netns(),
-       "boot_id": boot_id(), "proxy": os.environ.get("HTTPS_PROXY"), "pid": os.getpid()})
+       "boot_id": boot_id(), "proxy": os.environ.get("HTTPS_PROXY"), "pid": os.getpid(),
+       "thread": os.environ.get("HAL_C2_THREAD_ID")})
 
 # As Codex's own `app-server`, which knows none of these: they are options of `codex exec`.
 TAKES_VALUE = ("-c", "--config", "--enable", "--disable")
@@ -153,6 +158,11 @@ refuse_exec_options(sys.argv[1:])
 send_lock = threading.Lock()
 # The turns turn/interrupt stopped, which an "answer from gate" turn no longer answers.
 interrupted_turns = set()
+
+def report_usage(ctx, tokens):
+    usage = {"last": {"totalTokens": tokens, "inputTokens": tokens}, "modelContextWindow": 200000}
+    send({"method": "thread/tokenUsage/updated", "params": {**ctx, "tokenUsage": usage}})
+
 
 def refusal(name):
     """The text of the file the variable `name` names, or None while it is unset or absent."""
@@ -253,7 +263,8 @@ def answer_from_gate(ctx, turn_id, name="answer"):
     send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
 
 # "stream paragraphs" writes three paragraphs and a code block in pieces; "stream titles"
-# writes section titles and pauses after each; "stream a title last" ends the reply on a
+# writes section titles and pauses after each; "stream inline code" starts a line with
+# inline triple-backtick code; "stream a title last" ends the reply on a
 # title; "stream a reply" writes text while a command runs and the plan changes. Each
 # waits at gates in between.
 def stream_reply(ctx, text):
@@ -261,6 +272,8 @@ def stream_reply(ctx, text):
         parts = ["One.\n\nTw", "o.\n\n```\ncode", "\n```\n\nThree."]
     elif "stream titles" in text:
         parts = ["Intro.\n\n## Plan\n\n", "First step.\nSecond step.\n\n**Risks**\n\n", "None.\n\n", "Done."]
+    elif "stream inline code" in text:
+        parts = ["```npm ci``` installs it.\n\nTw", "o.\n\nThr", "ee."]
     elif "stream a title last" in text:
         parts = ["Done.\n\n## Next steps\n\n"]
     else:
@@ -281,6 +294,14 @@ def stream_reply(ctx, text):
         send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": "cmd-s", "command": "ls", "status": "completed", "aggregatedOutput": "a.txt\n", "exitCode": 0}}})
     send({"method": "item/completed", "params": {**ctx, "item": {**msg["item"], "text": "".join(parts)}}})
     send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
+
+# Edits a.py and runs the same failing test, `count` times over.
+def loop(ctx, key, count):
+    for i in range(count):
+        change = {"path": "a.py", "kind": {"type": "update"}, "diff": "@@ -1 +1 @@\n-x\n+y\n"}
+        send({"method": "item/completed", "params": {**ctx, "item": {"type": "fileChange", "id": f"loop-edit-{key}-{i}", "status": "completed", "changes": [change]}}})
+        send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": f"loop-test-{key}-{i}", "command": "pytest -q test_a.py", "status": "completed",
+              "aggregatedOutput": "FAILED test_a.py::test_a - AssertionError: assert 1 == 2\n1 failed in 0.02s", "exitCode": 1}}})
 
 def print_output(ctx, turn_id, size):
     item = {"type": "commandExecution", "id": "cmd-print", "command": "make", "status": "inProgress"}
@@ -311,6 +332,8 @@ def say(ctx, text):
 # naming the thread's cwd, then per turn a turn_context with its cwd and the user's
 # message. thread/resume and thread/fork (by threadId, or by the rollout's `path`) read
 # them back, and a rollout written by a newer Codex than FAKE_CODEX_VERSION is refused.
+# As Codex does, the fake holds the open thread's rollout open (`rollout`): one deleted
+# meanwhile stays gone, whatever turns the thread still takes.
 SESSIONS = os.environ.get("CODEX_HOME") if os.environ.get("FAKE_SESSIONS") else None
 VERSION = os.environ.get("FAKE_CODEX_VERSION", "0.130.0")
 rollout = None
@@ -332,29 +355,31 @@ def rollout_read(path):
 
 def rollout_append(record):
     if rollout:
-        with open(rollout, "a") as f:
-            f.write(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), **record}) + "\n")
+        rollout.write(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()), **record}) + "\n")
+        rollout.flush()
 
 def rollout_new(tid, cwd, records=(), forked_from=None):
     global rollout
     now = time.gmtime()
     folder = os.path.join(SESSIONS, "sessions", time.strftime("%Y", now), time.strftime("%m", now), time.strftime("%d", now))
     os.makedirs(folder, exist_ok=True)
-    rollout = os.path.join(folder, f"rollout-{time.strftime('%Y-%m-%dT%H-%M-%S', now)}-{tid}.jsonl")
+    rollout = open(os.path.join(folder, f"rollout-{time.strftime('%Y-%m-%dT%H-%M-%S', now)}-{tid}.jsonl"), "a+")
     meta = {"id": tid, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", now), "cwd": cwd, "originator": "fake", "cli_version": VERSION}
     if forked_from:
         meta["forked_from_id"] = forked_from
     rollout_append({"type": "session_meta", "payload": meta})
     for record in records:
         if record.get("type") != "session_meta":
-            with open(rollout, "a") as f:
-                f.write(json.dumps(record) + "\n")
+            rollout.write(json.dumps(record) + "\n")
+    rollout.flush()
 
 def rollout_history():
     if not rollout:
         return []
-    with open(rollout) as f:
-        records = [json.loads(line) for line in f if line.strip()]
+    rollout.seek(0)
+    records = [json.loads(line) for line in rollout if line.strip()]
+    if fake_codex_history.IN_PLACE:
+        return fake_codex_history.said(records)
     return [r["payload"]["content"][0]["text"] for r in records
             if r.get("type") == "response_item" and r["payload"].get("role") == "user"]
 
@@ -423,6 +448,16 @@ for line in sys.stdin:
             os._exit(3)
         while True:
             time.sleep(1)
+    # "test/large" sends one message of "bytes" bytes, a megabyte at a time.
+    if method == "test/large":
+        head, tail = '{"method":"test/large","params":{"text":"', '"}}'
+        left = params["bytes"] - len(head + tail)
+        sys.stdout.write(head)
+        while left > 0:
+            left -= sys.stdout.write("x" * min(left, 1 << 20))
+        sys.stdout.write(tail + "\n")
+        sys.stdout.flush()
+        continue
     if method == "test/flood":
         sys.stderr.write("x" * 300_000 + "\n")
         sys.stderr.flush()
@@ -438,6 +473,18 @@ for line in sys.stdin:
             f.write(json.dumps({"method": "error-response", "params": {"id": mid, "error": msg["error"]}}) + "\n")
     if mid is None:
         continue
+    # FAKE_CODEX_EXIT_AT names a JSON file {"method", "times", "says"}: while it has times
+    # left, the app-server takes one off, prints "says" to stderr and exits with code 3 as
+    # that request arrives.
+    if os.path.exists(os.environ.get("FAKE_CODEX_EXIT_AT", "")):
+        with open(os.environ["FAKE_CODEX_EXIT_AT"]) as f:
+            exit_at = json.load(f)
+        if exit_at["method"] == method and exit_at["times"] > 0:
+            with open(os.environ["FAKE_CODEX_EXIT_AT"], "w") as f:
+                json.dump(dict(exit_at, times=exit_at["times"] - 1), f)
+            sys.stderr.write(exit_at.get("says", "") + "\n")
+            sys.stderr.flush()
+            os._exit(3)
     # FAKE_CODEX_REQUEST_LOG collects the method of every request, one per line.
     if method and os.environ.get("FAKE_CODEX_REQUEST_LOG"):
         with open(os.environ["FAKE_CODEX_REQUEST_LOG"], "a") as f:
@@ -500,6 +547,14 @@ for line in sys.stdin:
         # FAKE_CODEX_SKILLS_HANG never answers; FAKE_CODEX_SKILLS is the JSON skill list.
         if os.environ.get("FAKE_CODEX_SKILLS_HANG"):
             continue
+        # FAKE_CODEX_SKILLS_HOLD names a folder: each scan leaves a file in "scans" there,
+        # and is answered once a file "answer" is in it.
+        hold = os.environ.get("FAKE_CODEX_SKILLS_HOLD")
+        if hold:
+            os.makedirs(os.path.join(hold, "scans"), exist_ok=True)
+            open(os.path.join(hold, "scans", str(os.getpid())), "w").close()
+            while not os.path.exists(os.path.join(hold, "answer")):
+                time.sleep(0.02)
         skills = json.loads(os.environ.get("FAKE_CODEX_SKILLS") or "null") or [
             {"name": "tidy", "path": "/skills/tidy/SKILL.md", "enabled": True, "description": "Tidy up"}]
         send({"id": mid, "result": {"data": [{"cwd": cwds, "skills": skills} for cwds in params.get("cwds", [])]}})
@@ -514,6 +569,18 @@ for line in sys.stdin:
     # archived: resuming or forking it fails until thread/unarchive removes the file.
     elif method in ("thread/resume", "thread/fork") and os.environ.get("FAKE_CODEX_ARCHIVED_FILE") and os.path.exists(os.environ["FAKE_CODEX_ARCHIVED_FILE"]):
         send({"id": mid, "error": {"code": -32600, "message": f"thread {params.get('threadId')} is archived"}})
+    # thread/archive makes that file, and Codex closes the thread it archives.
+    # FAKE_CODEX_NO_ARCHIVE is a Codex too old to know the request.
+    elif method == "thread/archive" and os.environ.get("FAKE_CODEX_NO_ARCHIVE"):
+        send({"id": mid, "error": {"code": -32600, "message": "Invalid request: unknown variant `thread/archive`"}})
+    elif method == "thread/archive":
+        if os.environ.get("FAKE_CODEX_ARCHIVED_FILE"):
+            open(os.environ["FAKE_CODEX_ARCHIVED_FILE"], "w").close()
+        send({"method": "thread/closed", "params": {"threadId": params["threadId"]}})
+        send({"id": mid, "result": {}})
+        send({"method": "thread/archived", "params": {"threadId": params["threadId"]}})
+    elif method == "turn/start" and os.path.exists(os.environ.get("FAKE_CODEX_ARCHIVED_FILE", "")):
+        send({"id": mid, "error": {"code": -32600, "message": f"thread not found: {params['threadId']}"}})
     elif method == "thread/unarchive":
         flag = os.environ.get("FAKE_CODEX_ARCHIVED_FILE")
         if flag and os.path.exists(flag):
@@ -547,7 +614,7 @@ for line in sys.stdin:
             except ValueError as error:
                 send({"id": mid, "error": {"code": -32600, "message": str(error)}})
                 continue
-            thread_id, rollout = params["threadId"], path
+            thread_id, rollout = params["threadId"], open(path, "a+")
         elif INSTANCE and method == "thread/resume":
             if not params["threadId"].startswith(f"{INSTANCE}-"):
                 send({"id": mid, "error": {"code": -32600, "message": f"no rollout found for thread id {params['threadId']}"}})
@@ -561,12 +628,17 @@ for line in sys.stdin:
         mcp_grace_ms = (params.get("config") or {}).get("mcp_optional_startup_grace_ms", own_grace_ms)
         # FAKE_CODEX_THREAD_MODEL: the model the opened thread says it runs on.
         opened = {"model": os.environ["FAKE_CODEX_THREAD_MODEL"]} if os.environ.get("FAKE_CODEX_THREAD_MODEL") else {}
+        fake_codex_tools.opened(thread_id, params)
         send({"id": mid, "result": {"thread": {"id": thread_id}, **opened}})
     elif method == "turn/start":
-        # FAKE_CODEX_INPUT_LOG collects every turn's input, one JSON line each.
+        # FAKE_CODEX_INPUT_LOG collects every turn's input, one JSON line each, and the file
+        # beside it ending in ".whole" the same with the conversation given before the turn
+        # as the thread's own history ahead of the text.
+        whole = fake_codex_history.with_given(params["input"])
         if os.environ.get("FAKE_CODEX_INPUT_LOG"):
-            with open(os.environ["FAKE_CODEX_INPUT_LOG"], "a") as f:
-                f.write(json.dumps(params["input"]) + "\n")
+            for end, given in (("", params["input"]), (".whole", whole)):
+                with open(os.environ["FAKE_CODEX_INPUT_LOG"] + end, "a") as f:
+                    f.write(json.dumps(given) + "\n")
         turns += 1
         # FAKE_CODEX_REPEAT_TURN_ID answers every turn/start with the first turn's id, and
         # FAKE_CODEX_PROCESS_TURN_IDS names turns by this process, as a real Codex's never
@@ -581,12 +653,14 @@ for line in sys.stdin:
         text = re.sub(r"\A(?:<(\w+)>\n.*?\n</\1>\n\n)+", "", prompt, flags=re.S)
         # A delegated subagent's task follows the MC's worker preamble.
         text = re.sub(r"\AYou are a HAL-C2 worker delegated by .*?\nTask:\n", "", text, flags=re.S)
-        rollout_append({"type": "turn_context", "payload": {"cwd": params.get("cwd"), "model": params.get("model")}})
+        if not fake_codex_history.IN_PLACE:
+            rollout_append({"type": "turn_context", "payload": {"cwd": params.get("cwd"), "model": params.get("model")}})
         # As Codex does, the turn works in the cwd it names: a thread handed off to a
         # worktree mid-session continues there.
         if params.get("cwd") and os.path.isdir(params["cwd"]):
             os.chdir(params["cwd"])
-        rollout_append({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": prompt}]}})
+        if not fake_codex_history.IN_PLACE:
+            rollout_append(fake_codex_history.message("user", prompt))
         if "exit before starting" in text:
             sys.exit(1)
         if "refuse to start without a reason" in text:
@@ -600,6 +674,11 @@ for line in sys.stdin:
         if refused is not None:
             send({"id": mid, "error": {"code": REFUSE_CODE, "message": refused}})
             continue
+        # Only a turn that starts is part of the thread, and one with no input says nothing.
+        if fake_codex_history.IN_PLACE:
+            rollout_append({"type": "turn_context", "payload": {"cwd": params.get("cwd"), "model": params.get("model"), "turn_id": turn_id}})
+            if params["input"]:
+                rollout_append(fake_codex_history.message("user", prompt))
         # With FAKE_CODEX_HOLD_TURN_START set, the turn is not started (and its
         # result not sent) until the test creates the gate file "turn-start".
         if os.environ.get("FAKE_CODEX_HOLD_TURN_START"):
@@ -607,6 +686,9 @@ for line in sys.stdin:
         send({"id": mid, "result": {"turn": {"id": turn_id, "status": "inProgress"}}})
         ctx = {"threadId": thread_id, "turnId": turn_id}
         send({"method": "turn/started", "params": {**ctx, "turn": {"id": turn_id, "status": "inProgress"}}})
+        # With FAKE_CODEX_REPORT_USAGE set, every turn reports that many tokens in the context.
+        if os.environ.get("FAKE_CODEX_REPORT_USAGE"):
+            report_usage(ctx, int(os.environ["FAKE_CODEX_REPORT_USAGE"]))
         # "overloaded" ends the turn failed as Codex does when its servers are overloaded,
         # and so do the MC's retries of it (turns with no input). A retry of a turn that
         # was not "overloaded" waits as "wait" does; one carrying a steer plays that.
@@ -644,9 +726,9 @@ for line in sys.stdin:
             rollout_append({"type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": usage}}})
             say(ctx, "say spent")
             continue
-        if goals.turn(ctx) or fake_codex_images.turn(ctx, text, send) or fake_codex_mcp_apps.play(text, ctx, turn_id, send):
+        if goals.turn(ctx, text) or fake_codex_images.turn(ctx, text, send) or fake_codex_mcp_apps.play(text, ctx, turn_id, send) or fake_codex_tools.play(text, ctx, send, say):
             continue
-        if any(cue in text for cue in ("stream paragraphs", "stream titles", "stream a title last", "stream a reply")):
+        if any(cue in text for cue in ("stream paragraphs", "stream titles", "stream inline code", "stream a title last", "stream a reply")):
             stream_reply(ctx, text)
             continue
         # "print output N" runs a command that prints N bytes (the letters a-z over and over,
@@ -678,6 +760,14 @@ for line in sys.stdin:
                 send({"method": "item/completed", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-bg-{PROCESS_TOKEN}", "text": "The dev server is running."}}})
                 send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
                 continue
+        # "loop N and wait": Codex is stuck, N times over editing a.py and running the same
+        # failing test; it goes round again when the gate "loop" opens, and stays running.
+        looping = re.match(r"loop (\d+) and wait$", text)
+        if looping:
+            waiting_ctx = ctx
+            loop(ctx, "first", int(looping.group(1)))
+            threading.Thread(target=lambda ctx=ctx, n=int(looping.group(1)): (gate("loop"), loop(ctx, "again", n)), daemon=True).start()
+            continue
         # "say and wait TEXT" writes partial.txt, answers TEXT, then stays running
         # like "wait", so a test can stop a turn that already said something.
         if text.startswith("say and wait "):
@@ -712,7 +802,8 @@ for line in sys.stdin:
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
             continue
         if "where are we" in text:
-            where = f"on {thread_id} history {'<conversation_history>' in prompt} merged {'<merged_work>' in prompt}"
+            told = next((part["text"] for part in whole if part.get("type") == "text"), "")
+            where = f"on {thread_id} history {'<conversation_history>' in told} merged {'<merged_work>' in told}"
             if SESSIONS:
                 where += " earlier [" + " | ".join(rollout_history()[:-1]) + "]"
             send({"method": "item/started", "params": {**ctx, "item": {"type": "agentMessage", "id": f"msg-where-{PROCESS_TOKEN}", "text": ""}}})
@@ -727,11 +818,12 @@ for line in sys.stdin:
             continue
         # 'run command {"command": ..., "output": ...}' reports that command and what it
         # printed (a commandExecution item) before the usual answer; with "run": true it
-        # runs the command in the turn's checkout first and reports what it printed.
+        # runs the command in the turn's checkout, with the environment the thread's
+        # configuration gives its commands, first and reports what it printed.
         if text.startswith("run command "):
             run = json.loads(text[len("run command "):])
             if run.get("run"):
-                done = subprocess.run(run["command"], shell=True, capture_output=True, text=True)
+                done = subprocess.run(run["command"], shell=True, capture_output=True, text=True, env=fake_codex_tools.environment(thread_id))
                 run["output"], run["exit"] = done.stdout + done.stderr, done.returncode
             send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": f"cmd-run-{turns}", "command": run["command"], "status": "completed", "aggregatedOutput": run["output"], "exitCode": run.get("exit", 0)}}})
         if text.startswith("write "):
@@ -741,7 +833,7 @@ for line in sys.stdin:
         # "... report usage N" reports N tokens in the context, as Codex does on the thread.
         reported = re.search(r"report usage (\d+)", text)
         if reported:
-            send({"method": "thread/tokenUsage/updated", "params": {**ctx, "tokenUsage": {"last": {"totalTokens": int(reported.group(1)), "inputTokens": int(reported.group(1))}, "modelContextWindow": 200000}}})
+            report_usage(ctx, int(reported.group(1)))
         # "edit NAME" reports a change to NAME (a fileChange item) before the usual answer.
         if text.startswith("edit "):
             name = text.split()[1]
@@ -815,6 +907,9 @@ for line in sys.stdin:
             send({"method": "item/agentMessage/delta", "params": {**child, "itemId": "child-msg", "delta": "lib has three modules"}})
             if "that views an image" in text:
                 send({"method": "item/completed", "params": {**child, "item": {"type": "imageView", "id": "child-image", "path": "/r/shot.png"}}})
+            # "... that draws": Codex makes the subagent an image.
+            if "that draws" in text:
+                fake_codex_images.drawn(send, child, "child-drawing")
             # "... that sets a goal": once the gate file "goal" exists, the subagent sets its goal.
             if "that sets a goal" in text:
                 gate("goal")
@@ -1045,10 +1140,23 @@ for line in sys.stdin:
         source = records[0]["payload"]["id"]
         thread_id = str(uuid.uuid4())
         rollout_new(thread_id, params.get("cwd") or records[0]["payload"].get("cwd"), records, source)
+        fake_codex_tools.opened(thread_id, params)
         send({"id": mid, "result": {"thread": {"id": thread_id}}})
     elif method == "thread/fork":
         thread_id = f"forked-{params['threadId']}-at-{params.get('lastTurnId')}"
+        fake_codex_tools.opened(thread_id, params)
         send({"id": mid, "result": {"thread": {"id": thread_id}}})
+    elif method == "thread/inject_items" and os.path.exists(os.environ.get("FAKE_CODEX_REJECT_INJECT_FILE", "/nonexistent")):
+        # The file FAKE_CODEX_REJECT_INJECT_FILE names has the next injection refused, once.
+        os.remove(os.environ["FAKE_CODEX_REJECT_INJECT_FILE"])
+        send({"id": mid, "error": {"code": -32600, "message": "thread not loaded"}})
+    elif method == "thread/inject_items" and os.path.exists(os.environ.get("FAKE_CODEX_SILENT_INJECT_FILE", "/nonexistent")):
+        # While the file FAKE_CODEX_SILENT_INJECT_FILE names exists, an injection is taken and
+        # never answered. A fifo is told "held" once it is taken.
+        fake_codex_history.answer(mid, method, params, rollout, thread_id)
+        if stat.S_ISFIFO(os.stat(os.environ["FAKE_CODEX_SILENT_INJECT_FILE"]).st_mode):
+            with open(os.environ["FAKE_CODEX_SILENT_INJECT_FILE"], "w") as notify:
+                notify.write("held\n")
     elif method == "thread/revert" and os.environ.get("FAKE_CODEX_NO_REVERT"):
         # FAKE_CODEX_NO_REVERT: an app-server without thread/revert. It cannot
         # deserialize the method into its request type, so it answers -32600
@@ -1060,6 +1168,10 @@ for line in sys.stdin:
         send({"id": mid, "error": {"code": -32600, "message": "thread/revert is not supported for threads with legacy history"}})
     elif method == "thread/rollback" and os.environ.get("FAKE_CODEX_NO_ROLLBACK"):
         send({"id": mid, "error": {"code": -32601, "message": method}})
+    elif method == "thread/rollback" and paginated:
+        send({"id": mid, "error": {"code": -32600, "message": "paginated threads do not support thread/rollback"}})
+    elif (paginated or method != "thread/revert") and (held := fake_codex_history.answer(mid, method, params, rollout, thread_id)):
+        send(held)
     elif method == "thread/revert" and paginated and page_size and int(params["beforeTurnId"].rsplit("-", 1)[1]) <= turns - page_size:
         send({"id": mid, "error": {"code": -32600, "message": f"{params['beforeTurnId']} is not on the latest history page"}})
     elif method == "thread/revert" and paginated:
@@ -1073,8 +1185,6 @@ for line in sys.stdin:
                 gate.readline()
         thread_id = f"native-thread-1-before-{params['beforeTurnId']}"
         send({"id": mid, "result": {"thread": {"id": thread_id, "turns": []}}})
-    elif method == "thread/rollback" and paginated:
-        send({"id": mid, "error": {"code": -32600, "message": "paginated threads do not support thread/rollback"}})
     elif method == "thread/rollback":
         # The returned id says how many turns were dropped.
         thread_id = f"native-thread-1-dropped-{params['numTurns']}"
@@ -1158,11 +1268,8 @@ for line in sys.stdin:
     elif method == "thread/backgroundTerminals/list":
         stays = [{"processId": "4275"}] if os.path.exists("terminal-stays") else []
         send({"id": mid, "result": {"data": stays, "nextCursor": None}})
-    elif method == "thread/inject_items" and os.path.exists(os.environ.get("FAKE_CODEX_REJECT_INJECT_FILE", "/nonexistent")):
-        # The file FAKE_CODEX_REJECT_INJECT_FILE names has the next injection refused, once.
-        os.remove(os.environ["FAKE_CODEX_REJECT_INJECT_FILE"])
-        send({"id": mid, "error": {"code": -32600, "message": "thread not loaded"}})
     elif method == "thread/inject_items":
+        fake_codex_history.took(params)
         send({"id": mid, "result": {}})
     elif method == "turn/interrupt" and os.path.exists("interrupt-unanswered"):
         # While the file "interrupt-unanswered" exists, a stop is never answered.

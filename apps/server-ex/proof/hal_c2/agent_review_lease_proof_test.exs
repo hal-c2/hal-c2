@@ -23,14 +23,15 @@ defmodule HalC2.AgentReviewLeaseProofTest do
         ~w(prepare prepare-refused spec open-fails commit commit-refused commit-fails),
       "HalC2.ReviewSandbox.close/3" => ~w(stop close stopped),
       "HalC2.ReviewSandbox.spent/3" => "spent",
-      "HalC2.ReviewSandbox.charged/2" => "spent",
+      "HalC2.ReviewSandbox.charged/3" => "spent",
       "HalC2.ReviewSandbox.binding/1" => ~w(launch launch-refused),
       "HalC2.ReviewSandbox handle_call {:prepare, _, _}" => ~w(prepare prepare-refused),
       "HalC2.ReviewSandbox handle_call {:commit, _, _, _, _}" =>
         ~w(commit commit-refused commit-fails),
       "HalC2.ReviewSandbox handle_call {:close, _, _, _}" => ~w(stop close stopped),
       "HalC2.ReviewSandbox handle_cast {:spent, _, _, _}" => "spent",
-      "HalC2.ReviewSandbox handle_cast {:charged, _, _}" => "spent",
+      "HalC2.ReviewSandbox handle_cast {:charged, _, _, _}" => "spent",
+      "HalC2.ReviewSandbox handle_info {:measured, _, _, _, _}" => "spent",
       "HalC2.ReviewSandbox handle_info {:expire, _, _}" => "deadline",
       "HalC2.ReviewSandbox state :timers" => ~w(commit deadline close lose),
       "HalC2.ReviewSandbox state :spent" => ~w(spent lose)
@@ -48,7 +49,7 @@ defmodule HalC2.AgentReviewLeaseProofTest do
         "reads the gateway token the model's gate is; changes no lease",
       "HalC2.ReviewSandbox.gateway_active?/1" => @reads,
       "HalC2.ReviewSandbox.watch_gateway/2" =>
-        "lets the close end a gateway request on its upstream; the model's listener is every connection through it",
+        "lets the close end a gateway request on its upstream, and limits how many are open; the model's listener is every connection through it",
       "HalC2.ReviewSandbox.unwatch_gateway/1" =>
         "takes back a gateway request's watch; changes no lease",
       "HalC2.ReviewSandbox.ended/1" => @reads,
@@ -56,6 +57,8 @@ defmodule HalC2.AgentReviewLeaseProofTest do
         "reads the end once earlier counts are handled; the model handles each count as it is sent",
       "HalC2.ReviewSandbox.ended_text/1" => @pure,
       "HalC2.ReviewSandbox.opener/1" => @reads,
+      "HalC2.ReviewSandbox.report_tool?/2" =>
+        "asks whether a tool's taken report ends the review; the close it leads to is the model's stop",
       "HalC2.ReviewSandbox.drivers/0" => @pure,
       "HalC2.ReviewSandbox.supported?/1" => @pure,
       "HalC2.ReviewSandbox.tier?/1" => @pure,
@@ -69,6 +72,8 @@ defmodule HalC2.AgentReviewLeaseProofTest do
         "this machine's readiness for Settings; changes no lease",
       "HalC2.ReviewSandbox handle_call :settle" =>
         "answers once earlier messages are handled; the model handles each as it is sent",
+      "HalC2.ReviewSandbox handle_info {:measure, _, _}" =>
+        "starts a measurement of what the review filled; its answer is the model's `spent`",
       "HalC2.ReviewSandbox handle_info {:forget, _}" =>
         "drops an ended thread's end and owner an hour on; each run has a thread of its own, so the model's review, once ended, is never opened again",
       "HalC2.ReviewSandbox handle_info _" => "a stray message; changes nothing"
@@ -76,8 +81,8 @@ defmodule HalC2.AgentReviewLeaseProofTest do
     environment: %{
       "open-fails" => "the sandbox's spec cannot be made (no sandbox on this machine, say)",
       "opener-ends" => "the opener's caller ends mid-open",
-      "stop" => "the user stops the review, or its agent reports and the plugin closes it",
-      "spent" => "the agent uses up the review's token budget",
+      "stop" => "the user stops the review, or its agent reports and the MC closes it",
+      "spent" => "the agent uses up the review's token budget or its storage",
       "launch" => "the thread's runtime starts a program for a turn or a subagent",
       "launch-refused" => "the thread's runtime starts a program after its review closed",
       "started" => "a program starts once its listener answered",
@@ -93,6 +98,8 @@ defmodule HalC2.AgentReviewLeaseProofTest do
     scenarios: %{
       "source-control/agent-code-review.feature" => [
         "A review in the built-in sandbox past its token budget is stopped",
+        "A review in the built-in sandbox that fills the disk is stopped",
+        "A review in the built-in sandbox ends with its report",
         "A program a closed built-in sandboxed review starts gets no way out",
         "A built-in sandboxed review the MC lost track of is stopped"
       ]

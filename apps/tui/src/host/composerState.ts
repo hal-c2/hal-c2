@@ -16,6 +16,7 @@ import {
   type ServerSettings,
   type UsageLimitSourceSnapshots,
   type ThreadEnvMode,
+  type ThreadId,
   type VcsRef,
 } from "@hal-c2/contracts";
 import { selectionStaleRefusal, type SelectionStale } from "@hal-c2/client-runtime/operations";
@@ -174,6 +175,11 @@ export interface ComposerOptions {
     /** Enter would answer the question shown; the button is dim otherwise. */
     readonly ready: boolean;
   } | null;
+  /**
+   * Declines the approvals the open thread waits on, before a message that redirects the
+   * agent; null when none waits. Rejects when one could not be declined: nothing is sent then.
+   */
+  readonly declineApprovals?: () => Promise<void> | null;
   /** Attachment chips carry an 8×3 preview (the terminal draws inline images). */
   readonly inlineImages?: boolean;
   readonly palette?: Palette;
@@ -462,6 +468,14 @@ export interface KeptDrafts {
   readonly unsent: Draft | null;
 }
 
+/** A pull request checked out for a thread that is not started yet (`thread.new`'s `checkout`). */
+export interface DraftCheckout {
+  /** The id the checkout was made for: the MC links the pull request to the thread with it. */
+  readonly threadId: ThreadId;
+  readonly branch: string;
+  readonly worktreePath: string | null;
+}
+
 interface NewDraft {
   readonly draftId: string;
   /** The selection it was opened over (another one closes it); null: the first one there is. */
@@ -487,6 +501,10 @@ interface NewDraft {
   readonly refsStatus: TuiNewThreadState["refsStatus"];
   /** Set once the project's folder is known not to be a Git repository. */
   readonly plainFolder?: boolean;
+  /** The workspace asked for before the folder turned out to be plain, for a clone still filling it. */
+  readonly modeBeforePlain?: NewThreadWorkspaceMode | undefined;
+  /** The MC is cloning the project's repository: its branches come when that ends. */
+  readonly cloning?: boolean;
   /** The user picked the workspace: the project file's default no longer applies. */
   readonly workspaceChosen?: boolean;
   /**
@@ -494,6 +512,8 @@ interface NewDraft {
    * starts here, not on whichever machine has the most room.
    */
   readonly tied: boolean;
+  /** What the draft was opened on; its thread keeps the branch, listed or not. */
+  readonly checkout?: DraftCheckout | undefined;
   /** Sent: its thread is being made, which takes as long as its worktree does. */
   readonly sending?: boolean;
 }
@@ -549,6 +569,11 @@ export interface PickRequest {
   readonly leaves?: (query: string) => boolean;
   /** What the list reads when a search leaves nothing ("nothing to choose" unless given). */
   readonly noMatchText?: string;
+  /**
+   * Told each search as typed, for a list that holds only part of what can be found: the
+   * asker adds the rest with the menu's `PickUpdate`.
+   */
+  readonly onSearch?: (query: string) => void;
   /** Listed last while the search field is empty, and never found by a search. */
   readonly trailing?: PickRequest["options"][number];
 }
@@ -1659,6 +1684,13 @@ export function createComposer(options: ComposerOptions): Composer {
         pickable: false,
       };
     }
+    if (newDraft?.cloning) {
+      return {
+        workspace: clip(workspaceLabelFor(newDraft), room),
+        branch: clip("still being cloned", room),
+        pickable: false,
+      };
+    }
     if (newDraft) {
       return row(workspaceLabelFor(newDraft), newDraft.branch ?? "(current)", true);
     }
@@ -1913,6 +1945,7 @@ export function createComposer(options: ComposerOptions): Composer {
           : 0,
       status: matches.length > 0 ? "ready" : "empty",
     };
+    spec.onSearch?.(query);
     publish();
   };
 
@@ -2352,9 +2385,13 @@ export function createComposer(options: ComposerOptions): Composer {
         refs: [],
         refsStatus: "loading",
         plainFolder: false,
+        modeBeforePlain: undefined,
+        cloning: false,
         workspaceChosen: false,
+        checkout: undefined,
         providersThere: project.machineId ? null : undefined,
       };
+      stopFollowingClone();
       client.viewProject(projectId);
       askProviders(draft.draftId, project);
       void loadRefs(draft.draftId, projectId, project.workspaceRoot);
@@ -2829,19 +2866,74 @@ export function createComposer(options: ComposerOptions): Composer {
 
   // ── New-thread drafts ────────────────────────────────────────────────────
 
+  /** A draft taken for a plain folder's, back in the workspace it asked for. */
+  const asRepository = (draft: NewDraft) => ({
+    plainFolder: false,
+    workspaceMode: draft.modeBeforePlain ?? draft.workspaceMode,
+    modeBeforePlain: undefined,
+  });
+
+  let stopClone: (() => void) | null = null;
+  const stopFollowingClone = () => {
+    stopClone?.();
+    stopClone = null;
+  };
+
+  /**
+   * Reads the draft's branches again when the MC finishes cloning its project, so a draft
+   * opened meanwhile keeps the workspace asked for and starts from the branch the clone found.
+   */
+  const followClone = (draftId: string, projectId: string, cwd: string) => {
+    if (stopClone) return;
+    let phase: string | undefined;
+    stopClone = client.subscribeProjectClones(cwd, (clones) => {
+      if (newDraft?.draftId !== draftId || newDraft.projectId !== projectId) return;
+      const next = clones.find((clone) => clone.projectId === projectId)?.phase;
+      if (next === phase) return;
+      phase = next;
+      if (next === "running") {
+        // What a load begun before this clone finds says nothing about it.
+        refsLoad += 1;
+        newDraft = {
+          ...newDraft,
+          ...asRepository(newDraft),
+          cloning: true,
+          refsStatus: "loading",
+        };
+        publish();
+      } else if (next !== undefined) {
+        void loadRefs(draftId, projectId, cwd);
+      }
+    });
+  };
+
+  /** The refs load whose answer the draft waits for; an earlier one's is out of date. */
+  let refsLoad = 0;
+
   // A draft can move to another project (draftId stays), so a load belongs to a draft
   // only while the draft is still in the project it asked for.
-  const loadRefs = (draftId: string, projectId: string, cwd: string) =>
-    track(
+  const loadRefs = (draftId: string, projectId: string, cwd: string) => {
+    const load = ++refsLoad;
+    return track(
       client.listRefs(cwd).then(
         (result) => {
-          if (newDraft?.draftId !== draftId || newDraft.projectId !== projectId) return;
+          if (
+            load !== refsLoad ||
+            newDraft?.draftId !== draftId ||
+            newDraft.projectId !== projectId
+          )
+            return;
+          newDraft = { ...newDraft, cloning: false };
+          // A clone writes its branches before it checks one out.
+          if (!result.refs.some((ref) => ref.current)) followClone(draftId, projectId, cwd);
+          if (newDraft.cloning) return;
           if (!result.isRepo) {
             // A plain folder has no branch to base a worktree on: the thread works in the folder,
             // whatever the last thread or a saved draft asked for.
             newDraft = {
               ...newDraft,
               plainFolder: true,
+              modeBeforePlain: newDraft.modeBeforePlain ?? newDraft.workspaceMode,
               workspaceMode: "current",
               branch: null,
               worktreePath: null,
@@ -2853,34 +2945,66 @@ export function createComposer(options: ComposerOptions): Composer {
             publish();
             return;
           }
+          newDraft = { ...newDraft, ...asRepository(newDraft) };
           newDraft = {
             ...newDraft,
             refs: result.refs,
             refsStatus: result.refs.length > 0 ? "ready" : "empty",
-            branch: resolveInitialBranch(
-              result.refs,
-              newDraft.branch,
-              newDraft.workspaceMode === "new-worktree" && settings.newWorktreesStartFromOrigin,
-            ),
+            branch:
+              newDraft.checkout && newDraft.branch === newDraft.checkout.branch
+                ? newDraft.branch
+                : resolveInitialBranch(
+                    result.refs,
+                    newDraft.branch,
+                    newDraft.workspaceMode === "new-worktree" &&
+                      settings.newWorktreesStartFromOrigin,
+                  ),
           };
           publish();
         },
         () => {
-          if (newDraft?.draftId !== draftId || newDraft.projectId !== projectId) return;
-          newDraft = { ...newDraft, refsStatus: "error" };
+          if (
+            load !== refsLoad ||
+            newDraft?.draftId !== draftId ||
+            newDraft.projectId !== projectId
+          )
+            return;
+          newDraft = { ...newDraft, cloning: false, refsStatus: "error" };
           publish();
         },
       ),
     );
+  };
+
+  /** The workspace of a draft opened on a checked out pull request. */
+  const onCheckout = (checkout: DraftCheckout) => ({
+    checkout,
+    workspaceMode: "current" as const,
+    branch: checkout.branch,
+    worktreePath: checkout.worktreePath,
+    contextWorktreePath: checkout.worktreePath,
+    workspaceChosen: true,
+    tied: true,
+  });
 
   /**
    * A draft starts in the payload's project, else the selected project or
    * thread's, else the thread list's scope, inheriting the selected thread's
-   * workspace (port of ChatView's `openNewThread`).
+   * workspace (port of ChatView's `openNewThread`). The payload's `checkout` is where it
+   * works instead; a draft already open moves there with what is typed in it.
    */
   const openNewThread = (payload: unknown) => {
+    const checkout = field(payload, "checkout") as DraftCheckout | undefined;
     // One that is already sent goes on being made behind the fresh one.
-    if (newDraft && !newDraft.sending) return;
+    if (newDraft && !newDraft.sending) {
+      if (!checkout) return;
+      const key = field(payload, "projectKey");
+      const projectId = typeof key === "string" ? idFromKey(key) : null;
+      if (projectId !== null) setDraftProject(projectId);
+      if (newDraft.projectId === projectId) newDraft = { ...newDraft, ...onCheckout(checkout) };
+      publish();
+      return;
+    }
     const current = store.getState();
     const selection = current.selection;
     const detail = selection?.kind === "thread" ? selectedDetail() : null;
@@ -2915,6 +3039,7 @@ export function createComposer(options: ComposerOptions): Composer {
       ? (modelOverrides.get(thread.id)?.selection ?? thread.modelSelection)
       : null;
     draftCount += 1;
+    stopFollowingClone();
     newDraft = {
       draftId: `draft-${draftCount}`,
       originKey: selectionKey(selection),
@@ -2929,6 +3054,7 @@ export function createComposer(options: ComposerOptions): Composer {
       refs: [],
       refsStatus: project ? "loading" : "empty",
       tied: false,
+      ...(checkout && onCheckout(checkout)),
     };
     drafts.delete(NEW_TARGET);
     if (unsent) drafts.set(NEW_TARGET, unsent);
@@ -2967,6 +3093,7 @@ export function createComposer(options: ComposerOptions): Composer {
   const closeNewThread = () => {
     if (!newDraft) return;
     newDraft = null;
+    stopFollowingClone();
     client.viewProject(null);
     switchToken += 1;
     switchPending = false;
@@ -2985,6 +3112,10 @@ export function createComposer(options: ComposerOptions): Composer {
       return;
     }
     const project = newProject();
+    if (draft.cloning) {
+      store.setStatus(`Not sent: ${project?.title} is still being cloned.`, "info");
+      return;
+    }
     if (draft.pickedModel && draft.providersThere === null) {
       store.setStatus(`Still asking ${project?.title}'s machine what it can run.`, "info");
       return;
@@ -3047,6 +3178,7 @@ export function createComposer(options: ComposerOptions): Composer {
           const there = elsewhere ? newThreadRuntime(placed.id, placed, atSubmit) : runtimeMode;
           return client
             .createThread({
+              threadId: draft.checkout?.threadId,
               projectId: placed.id,
               projectCwd: placed.workspaceRoot,
               title: typed.length > 0 ? truncate(typed) : "Image attachment",
@@ -3209,6 +3341,9 @@ export function createComposer(options: ComposerOptions): Composer {
     // replies moved the thread to. One refused meanwhile goes as it was, for the MC to
     // refuse the message too; one made meanwhile is saved after it (`sending`).
     sending = { threadId: detail.id, pick };
+    // A message sent while approvals wait redirects the agent: they are declined first, and it
+    // steers the turn that waited on them. "Queue message" leaves them to be answered.
+    const declined = dispatchMode === "queue" ? null : (options.declineApprovals?.() ?? null);
     let sent = pick;
     // The send is an own change too: a pick saved after it stands on the revision it made.
     let sendChange: OwnSelectionChange | null = null;
@@ -3218,7 +3353,8 @@ export function createComposer(options: ComposerOptions): Composer {
       else savePick(detail.id);
     };
     void track(
-      ownChangesSettled(detail.id)
+      (declined ?? Promise.resolve())
+        .then(() => ownChangesSettled(detail.id))
         .then(() => {
           sent = sending?.pick;
           if (noRevisions && sent) return client.setThreadModel(detail.id, sent.selection);
@@ -3240,7 +3376,7 @@ export function createComposer(options: ComposerOptions): Composer {
             sent?.selection,
             contexts.length > 0 ? { version: 1 as const, records: [...contexts] } : undefined,
             base,
-            dispatchMode,
+            declined ? "steer" : dispatchMode,
           );
         })
         .then(

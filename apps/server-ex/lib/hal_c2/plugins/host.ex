@@ -332,7 +332,8 @@ defmodule HalC2.Plugins.Host do
          :ok <- driver(instance),
          :ok <- not_users(HalC2.Settings.settings(), id, instance_id),
          put = &put_instance(&1, id, instance_id, instance),
-         :ok <- valid(HalC2.Settings.validate(put.(HalC2.Settings.settings()))),
+         stored = HalC2.Settings.settings(),
+         :ok <- valid(HalC2.Settings.validate(put.(stored), stored)),
          :ok <- saved(HalC2.Settings.update(put)),
          # An instance of the user's that came in before the save is kept by it.
          :ok <- not_users(HalC2.Settings.settings(), id, instance_id) do
@@ -1002,6 +1003,14 @@ defmodule HalC2.Plugins.Host do
   end
 
   @doc """
+  What each of `ref`'s `actors`, authors of comments on the pull request, can do in its
+  repository, by account id (`HalC2.PullRequests.roles/1`). Needs `pullRequests:read`.
+  """
+  def pull_request_roles(id, ref) do
+    with :ok <- permit(id, "pullRequests:read"), do: HalC2.PullRequests.roles(ref)
+  end
+
+  @doc """
   The account holding `ref`'s `login` on its project's host now, with its immutable
   id (`HalC2.PullRequests.login_account/1`), for a plugin that trusts accounts by
   the logins its settings name. Needs `pullRequests:read`.
@@ -1210,6 +1219,22 @@ defmodule HalC2.Plugins.Host do
   end
 
   @doc """
+  Why no OpenShell review sandbox could run provider instance `instance`'s agent now
+  (`HalC2.OpenShell.Review.route/1`: no API key, a proxy the sandbox cannot reach), or
+  nil. An MC without OpenShell has no such sandbox to say it of (`sandboxes_ready?/2`).
+  A `providers.changed` event says when to ask again.
+  """
+  def sandbox_refusal(id, instance) do
+    with :ok <- permit(id, "threads:create"),
+         false <- HalC2.OpenShell.endpoint() == {:error, :not_installed},
+         {:error, message} <- HalC2.OpenShell.Review.route(instance) do
+      message
+    else
+      _ -> nil
+    end
+  end
+
+  @doc """
   Machine readiness for every review sandbox backend (`"os"`, `"microvm"`, `"openshell"`),
   for plugin settings UIs.
   """
@@ -1251,15 +1276,15 @@ defmodule HalC2.Plugins.Host do
 
   @doc """
   Why the sandbox of thread `thread_id` went before its agent was done, as a
-  sentence (a time, output or token limit, or that the sandbox server could not tell),
-  or nil.
+  sentence (a time, output, token or storage limit, a disk almost full, or that the
+  sandbox server could not tell), or nil.
   """
   def sandbox_ended(id, thread_id) do
     with :ok <- permit(id, "threads:create") do
       cond do
         HalC2.ReviewSandbox.opener(thread_id) == id ->
           case HalC2.ReviewSandbox.ended_settled(thread_id) do
-            reason when reason in ~w(time output tokens) ->
+            reason when reason in ~w(time tokens storage disk) ->
               HalC2.ReviewSandbox.ended_text(reason)
 
             :unsettled ->
@@ -1643,6 +1668,9 @@ defmodule HalC2.Plugins.Host do
   in it or before: plugins hear a subagent's calls as its parent turn's
   (`HalC2.Orchestration.NativeSubagent.observe/2`), but its child thread keeps them,
   so the turn's `"items"` do not have them.
+
+  A Claude web search or fetch has no output here, only what was asked for; the plugin
+  that hears the turn as it runs does get the result.
 
   `"provider"` is the driver the turn ran on (`"claudeAgent"`, `"codex"`, ...), kept
   with the thread, so it is known after the instance the turn ran on is deleted and

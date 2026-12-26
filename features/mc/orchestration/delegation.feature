@@ -343,10 +343,15 @@ Feature: Delegating tasks to subagents
     Then "lead" has a delegated task
 
   @mc
-  Scenario: A delegation without a task prompt is refused, not started empty
-    When the agent in "parent" delegates with its prompt under another name
+  Scenario Outline: A delegation without a task prompt is refused, not started empty
+    When the agent in "parent" delegates with <task>
     Then the tool fails with code "invalid_task"
     And "parent" has no subagent task
+
+    Examples:
+      | task                |
+      | a title and no task |
+      | a blank task        |
 
   @mc
   Scenario: Waiting for a task returns its result when it finishes
@@ -604,6 +609,15 @@ Feature: Delegating tasks to subagents
     Given the agent in "parent" delegated a task and waited until it timed out
     And the turn of "parent" ended
     When the subagent completes
+    Then "parent" receives the delegated task result as a message
+
+  # hal-c2#3174: a turn steered or stopped as it waits gives up on its tool call, whose
+  # answer then reaches nobody.
+  @mc @priority-high
+  Scenario: A waited-for task whose tool call the provider cancelled is delivered
+    Given the agent in "parent" delegated a task and is waiting
+    When the provider of "parent" cancels that tool call
+    And the subagent completes
     Then "parent" receives the delegated task result as a message
 
   # The task runs in its own thread, so it outlives the caller's runtime.
@@ -959,7 +973,7 @@ Feature: Delegating tasks to subagents
       | names the provider kind "codex" but none is healthy        | provider_unavailable | No available V2 provider instance for driver codex. |
       | names an instance that is not registered                   | provider_unavailable | Provider instance ghost is not registered.      |
       | names an instance of a different kind than the kind given  | invalid_request      | Provider instance claude uses driver claudeAgent, not codex. |
-      | names a model the provider does not advertise              | model_unavailable    | Model nope is not advertised by provider codex. Advertised models: gpt-5.5. |
+      | names a model the provider does not advertise              | model_unavailable    | Model nope is not advertised by provider codex. Advertised models: gpt-6-luna, gpt-5.5. |
 
   @mc
   Scenario Outline: A task's model options are checked against the model
@@ -1264,32 +1278,50 @@ Feature: Delegating tasks to subagents
   @mc
   Scenario: Stopping the caller's turn stops its tasks from waking it later
     Given the agent in "parent" delegated tasks "one" and "two" without waiting
-    When the user interrupts the turn of "parent"
-    And "one" and "two" finish afterwards
+    When the user presses Stop on "parent"
     Then "parent" is not woken for either
     And a wake already queued for that turn is cancelled
 
+  # Only the user's Stop gives up what a task still owes. A turn cut off by an agent, by
+  # another message or by an interrupt that is not the user's Stop used to lose it (hal-c2#3173).
+  @mc @priority-high
+  Scenario Outline: A turn cut off by anything but the user's Stop still hears of its tasks
+    Given the agent in "parent" delegated tasks "one" and "two" without waiting
+    When the turn of "parent" is cut off by <what>
+    Then "parent" is woken once for "one"
+    And once "two" finishes, "parent" is woken once for "two"
+
+    Examples:
+      | what                                         |
+      | an agent with hal_c2_thread_interrupt        |
+      | the user's message sent to go in at once     |
+      | a client's interrupt that leaves tasks going |
+
   # Upstream #15331: stopping a wake turn left the tasks it delegated able to wake the caller again;
-  # both sets are stopped now.
+  # both sets are stopped now. Stop also ends the work it delegated (#1213).
   @mc
   Scenario: Stopping a wake turn also keeps the tasks it delegated from waking the caller
     Given "parent" was woken to hear that task "one" finished
     And during that wake it delegated task "two" without waiting
-    When the user interrupts the turn of "parent"
-    And "two" finishes afterwards
-    Then "parent" is not woken for "two"
-    And the results of "one" and "two" can still be read
+    When the user presses Stop on "parent"
+    Then the subagent of "two" is stopped
+    And the task "two" is cancelled
+    And "parent" is not woken for "two"
+    And the result of "one" can still be read, and that "two" was cancelled
 
   # Upstream #20310: Stop on the parent cancels a follow-up task left running after its
-  # subagent finished, when the subagent has no run, request or background work left.
-  @mc @backlog
+  # subagent finished, when the subagent has no run, request or background work left. Upstream kept
+  # a task whose subagent still worked; here Stop ends every task the thread delegated (#1213).
+  @mc
   Scenario: Stopping the caller ends a task left running after its subagent finished
     Given the agent in "parent" sent a follow-up to the task "one"
     And the subagent of "one" has finished with nothing running, queued or waiting
     But "one" still shows as running on "parent"
-    When the user stops "parent"
+    And the agent in "parent" also delegated task "two", whose subagent is still working
+    When the user presses Stop on "parent"
     Then the task "one" is cancelled
-    And a task whose subagent is still working keeps running
+    And the subagent of "two" is stopped
+    And the task "two" is cancelled
 
   # Upstream #23886: the Stop button stopped the thread but left subagents delegated in
   # earlier turns running, with their completions muted, so the parent never heard back.
@@ -1433,6 +1465,14 @@ Feature: Delegating tasks to subagents
       | a command it started was running in the background |
       | a task it delegated itself was still running       |
       | a subagent Codex spawned for it was still running  |
+
+  # hal-c2#3831: the caller heard only at the MC's next look at idle tasks, minutes later.
+  @mc @priority-high
+  Scenario: A task whose subagent's session ends with a command still running is interrupted at once
+    Given the agent in "parent" delegated a task whose subagent left a command running in the background
+    When the subagent's provider session ends
+    Then the task, its node and its turn item end "interrupted"
+    And "parent" is told once that the task is "interrupted"
 
   # Upstream #27468: a monitor the subagent left running, though it said it was not waiting on it,
   # kept the task from finishing until the user next spoke in the parent.
@@ -1690,7 +1730,7 @@ Feature: Delegating tasks to subagents
     Then "parent" receives the delegated task result as a message
   # Upstream #33426: delegation refused a model the provider had added since the MC last read its
   # models, though a thread could use it.
-  @backlog @mc
+  @mc
   Scenario: Delegating to a model newer than the MC's list of models reads the list again
     Given the MC's list of Muse models was read before "muse-wonder-1.0" was added
     When the agent delegates a task to "muse-wonder-1.0"

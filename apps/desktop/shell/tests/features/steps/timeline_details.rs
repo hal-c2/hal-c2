@@ -1047,6 +1047,63 @@ fn register_changed(steps: &mut Steps) {
             Ok(())
         },
     );
+    // The MC lists only the first files of a turn that changed very many,
+    // with the totals of all.
+    steps.step(
+        "a turn changed (\\d+) files and the client was sent (\\d+) of them",
+        |world, c, _| {
+            let count: i64 = c[0].parse().unwrap_or(0);
+            let files: Vec<Json> = (0..c[1].parse().unwrap_or(0))
+                .map(|n: i64| {
+                    let folder = if n % 2 == 0 { "lib" } else { "src" };
+                    changed(&format!("{folder}/f{n}.ts"), 2, 1)
+                })
+                .collect();
+            start_run(world, 60, "running")?;
+            add_item(world, "assistant_message", json!({"text": "Vendored."}))?;
+            add_item(
+                world,
+                "checkpoint",
+                json!({"checkpointId": "cp-1", "scopeId": "scope-1", "files": files,
+                       "filesTotal": {"count": count, "additions": 2 * count,
+                                      "deletions": count}}),
+            )?;
+            settle_run(world, "completed", 60)?;
+            thread_brick(world)?;
+            Ok(())
+        },
+    );
+    steps.step(
+        "the changed files' heading counts all (\\d+) files and their lines",
+        |world, c, _| {
+            let brick = thread_brick(world)?;
+            let count: i64 = c[0].parse().unwrap_or(0);
+            let wanted = format!("{count} changed files +{} -{count}", 2 * count);
+            let heading_item = drawn(world, brick, "changedFilesHeading", |_, _| true)?;
+            let mut texts = Vec::new();
+            texts_of(world, heading_item, &mut texts);
+            let heading = texts.join(" ");
+            expect!(heading == wanted, "the heading reads \"{heading}\"");
+            Ok(())
+        },
+    );
+    steps.step(&format!("the list ends with {Q}"), |world, c, _| {
+        let brick = thread_brick(world)?;
+        let line = drawn(world, brick, "moreChangedFiles", |_, _| true)?;
+        let mut texts = Vec::new();
+        texts_of(world, line, &mut texts);
+        let said = texts.join(" ");
+        expect!(said == c[0], "the list ends with \"{said}\"");
+        let top = brick.at(world, line, 0.0, 0.0)?.1;
+        let mut rows = drawn_all(world, brick, "changedFolder");
+        rows.extend(drawn_all(world, brick, "changedFile"));
+        expect!(!rows.is_empty(), "the card lists no files");
+        for row in rows {
+            let y = brick.at(world, row, 0.0, 0.0)?.1;
+            expect!(y < top, "a file is listed after the line");
+        }
+        Ok(())
+    });
     steps.step(
         &format!("the folder {Q} is listed with {Q}"),
         |world, c, _| {

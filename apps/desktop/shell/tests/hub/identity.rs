@@ -23,6 +23,8 @@ struct Shop {
     favicon_path: Option<&'static str>,
     icon: Option<Json>,
     online: bool,
+    /// The checkout's `repositoryIdentity.canonicalKey`, once it has one.
+    repository: Option<&'static str>,
 }
 
 impl Default for Shop {
@@ -32,6 +34,7 @@ impl Default for Shop {
             favicon_path: None,
             icon: None,
             online: true,
+            repository: None,
         }
     }
 }
@@ -44,6 +47,9 @@ fn shell(hub: &Hub, shop: &Shop) {
     }
     if let Some(icon) = &shop.icon {
         row["projectIcon"] = icon.clone();
+    }
+    if let Some(key) = shop.repository {
+        row["repositoryIdentity"] = json!({"canonicalKey": key, "rootPath": "/w/shop"});
     }
     hub.mc.frame(
         &hub.engine,
@@ -178,6 +184,75 @@ fn the_mcs_favicon_replaces_the_monogram_and_a_missing_one_leaves_it() {
     assert_eq!(icon["url"], "/assets/signed/logo.png");
     assert_eq!(icon["path"], "assets/logo.png");
     assert_eq!(icon["automatic"], false);
+}
+
+#[test]
+fn a_checkout_that_gets_its_repository_is_asked_again() {
+    let hub = served(&Shop::default());
+    let first = calls(&hub, CREATE_URL)[0].0;
+    // Asked while the clone's folder was empty, answered after it finished.
+    let cloned = Shop {
+        repository: Some("github.com/acme/shop"),
+        ..Shop::default()
+    };
+    shell(&hub, &cloned);
+    let asked = calls(&hub, CREATE_URL);
+    assert_eq!(asked.len(), 2);
+    hub.mc.reply(
+        &hub.engine,
+        first,
+        Ok(json!({"relativeUrl": "/a/project-favicon-missing"})),
+    );
+    hub.mc.reply(
+        &hub.engine,
+        asked[1].0,
+        Ok(json!({"relativeUrl": "/a/v1-favicon.svg"})),
+    );
+    assert_eq!(shop_icon(&hub)["url"], "/a/v1-favicon.svg");
+    // The same repository on every later change to the list: nothing to ask.
+    shell(
+        &hub,
+        &Shop {
+            title: "Shop 2",
+            ..cloned.clone()
+        },
+    );
+    assert_eq!(calls(&hub, CREATE_URL).len(), 2);
+    // A remote that changes keeps the icon showing while it is asked again.
+    shell(
+        &hub,
+        &Shop {
+            repository: Some("github.com/acme/fork"),
+            ..Shop::default()
+        },
+    );
+    assert_eq!(calls(&hub, CREATE_URL).len(), 3);
+    assert_eq!(shop_icon(&hub)["url"], "/a/v1-favicon.svg");
+}
+
+#[test]
+fn a_missing_favicon_already_run_out_is_not_asked_about_in_a_loop() {
+    let hub = served(&Shop::default());
+    // A wall clock that moves with the engine's timers.
+    hub.engine.set_wall_clock_origin(Some(1_790_000_000_000.0));
+    let first = calls(&hub, CREATE_URL)[0].0;
+    hub.mc.reply(
+        &hub.engine,
+        first,
+        Ok(json!({"relativeUrl": "/a/project-favicon-missing", "expiresAt": 1.0})),
+    );
+    shell(
+        &hub,
+        &Shop {
+            title: "Shop 2",
+            ..Shop::default()
+        },
+    );
+    hub.advance(3 * 60_000);
+    assert_eq!(calls(&hub, CREATE_URL).len(), 1);
+    // Five minutes at the soonest, less the minute's margin.
+    hub.advance(2 * 60_000);
+    assert_eq!(calls(&hub, CREATE_URL).len(), 2);
 }
 
 #[test]

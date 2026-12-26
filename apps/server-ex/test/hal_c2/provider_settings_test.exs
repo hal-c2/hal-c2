@@ -127,6 +127,28 @@ defmodule HalC2.ProviderSettingsTest do
              ProviderSettings.validate([%{key: "region", type: "text"}], %{"region" => ref})
   end
 
+  test "what is wrong with a secret is said without showing it" do
+    for field <- [
+          %{key: "apiKey", label: "API key", type: "secret", pattern: "^key-"},
+          %{key: "token", type: "text", secret: true, pattern: "^tok-"}
+        ],
+        value <- ["hunter2", ["hunter2"]] do
+      assert {:error, key, message} = ProviderSettings.validate([field], %{field.key => value})
+      assert key == field.key
+      assert message =~ "cannot take that value"
+      refute message =~ "hunter2"
+    end
+  end
+
+  test "a setting is a secret by its description, else by its name" do
+    fields = [%{"key" => "phrase", "secret" => true}, %{"key" => "authToken", "secret" => false}]
+    assert ProviderSettings.secret?(fields, "phrase")
+    refute ProviderSettings.secret?(fields, "authToken")
+    assert ProviderSettings.secret?(fields, "apiKey")
+    assert ProviderSettings.secret?([], "authToken")
+    refute ProviderSettings.secret?([], "phrase")
+  end
+
   test "an object field takes structured JSON, never text" do
     fields = [%{key: "customModels", label: "customModels", type: "object", hidden: true}]
 

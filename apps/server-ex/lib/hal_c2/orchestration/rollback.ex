@@ -268,8 +268,8 @@ defmodule HalC2.Orchestration.Rollback do
       "or when HAL-C2 restarts." <>
       if(undo,
         do:
-          "\n\nUntil then, your files as they were before the rewind are saved in git: run " <>
-            "#{restore_command(undo, cwd)} to get them back.",
+          "\n\nUntil then, your files as they were before the rewind are saved in git: " <>
+            by_hand(undo, cwd),
         else: ""
       )
   end
@@ -292,7 +292,7 @@ defmodule HalC2.Orchestration.Rollback do
 
         true ->
           "\n\nYour files may have been restored too. As they were before the rewind, they are " <>
-            "saved in git: run #{restore_command(undo, cwd)} to get them back."
+            "saved in git: " <> by_hand(undo, cwd)
       end
 
     "This rewind was cut short, and HAL-C2 cannot tell whether the agent's conversation was " <>
@@ -300,7 +300,13 @@ defmodule HalC2.Orchestration.Rollback do
       "find out." <> files
   end
 
-  defp restore_command(ref, cwd), do: "`git restore --source=#{ref} -- .` in #{cwd}"
+  # How the user gets back the files saved at `ref`. Git's own command looks for no
+  # repository in its way, and leaves what the rewind added.
+  defp by_hand(ref, cwd),
+    do:
+      "run `git restore --source=#{ref} -- .` in #{cwd} to get them back. That deletes a git " <>
+        "repository standing where one of those files was, so move any out of the way first. " <>
+        "Files the rewind added stay."
 
   defp restores?(command), do: command["restoreFiles"] != false
   defp new_undo_ref, do: "#{@undo_refs}/#{HalC2.Environment.uuid4()}"
@@ -353,7 +359,7 @@ defmodule HalC2.Orchestration.Rollback do
   defp undo(_plan, nil), do: ""
 
   defp undo(plan, %{ref: ref}) do
-    case HalC2.Checkpoint.restore(plan.cwd, ref) do
+    case HalC2.Checkpoint.restore_over(plan.cwd, ref, plan.checkpoint["ref"]) do
       :ok ->
         HalC2.Checkpoint.delete_ref(plan.cwd, ref)
         ""
@@ -365,8 +371,8 @@ defmodule HalC2.Orchestration.Rollback do
           "rewind of #{plan.thread_id} could not put its files back from #{ref}: #{inspect(reason)}"
         )
 
-        "\n\nYour files may not all be back as they were. They are saved in git: run " <>
-          "#{restore_command(ref, plan.cwd)} to get them back."
+        "\n\nYour files may not all be back as they were. Putting them back failed: " <>
+          "#{detail(reason)}\n\nThey are saved in git: " <> by_hand(ref, plan.cwd)
     end
   end
 
@@ -442,11 +448,15 @@ defmodule HalC2.Orchestration.Rollback do
            target_turn: Enum.any?(turns, &(&1["ordinal"] == target)),
            runs: later,
            drop: Enum.count(native.dropped),
+           drop_messages: user_messages(state, later, native.dropped),
            first_dropped:
              native.dropped
              |> Enum.min_by(& &1["ordinal"], fn -> %{} end)
              |> get_in(["nativeTurnRef", "nativeId"]),
            head: get_in(resumed, ["nativeTurnRef", "nativeId"]),
+           # The native thread was given the thread's earlier conversation for a turn it
+           # drops, which its Codex cannot take back: it is left for a new one.
+           leaves: Enum.any?(native.dropped, &(&1["givenHistory"] == true)),
            # The conversation the head is in, for a provider whose thread can go on in a
            # new one (Claude's `/clear`); nil for a turn that did not record it.
            head_thread: head_thread,
@@ -472,8 +482,9 @@ defmodule HalC2.Orchestration.Rollback do
   # handoff starts a new conversation (`HalC2.Orchestration.Handoff`), and the turns
   # before stay in the one they ran in, which Codex still resumes: a rewind to one of
   # them resumes that thread and drops only its own later turns (#3415). Claude resumes
-  # its head's session itself (`head_thread`), and a turn that did not record its
-  # thread rewinds the current one.
+  # its head's session itself (`head_thread`). A rewind to the start, or to a turn that
+  # did not record its thread, works in the current one, which holds only the turns
+  # since it began (`nativeSinceRunOrdinal`).
   defp in_head_thread(provider_thread, head_thread, turns, dropped) do
     current = get_in(provider_thread, ["nativeThreadRef", "nativeId"])
 
@@ -486,9 +497,43 @@ defmodule HalC2.Orchestration.Rollback do
         since: own |> Enum.map(& &1["ordinal"]) |> Enum.min()
       }
     else
-      %{thread: current, dropped: dropped, since: nil}
+      since = provider_thread["nativeSinceRunOrdinal"] || 0
+      %{thread: current, dropped: Enum.filter(dropped, &(&1["ordinal"] >= since)), since: nil}
     end
   end
+
+  # How many of the user's messages the `dropped` turns of the runs `later` gave the
+  # provider, which is what a Codex that drops by count counts. A run gave its own
+  # once, however many turns it took (each retry of an overloaded one is another), and
+  # none when it only had Codex go on with its goal. What the user steered it to counts
+  # too, but only in a run that completed: a stopped or failed one may hold a steer Codex
+  # never read. Too few leaves some of a dropped turn; too many drops one the user kept.
+  defp user_messages(state, later, dropped) do
+    ordinals = MapSet.new(dropped, & &1["ordinal"])
+    runs = for run <- later, run["ordinal"] in ordinals, into: %{}, do: {run["id"], run}
+
+    state
+    |> StreamState.run_rows(Map.keys(runs))
+    |> Enum.reduce(map_size(runs), fn
+      {"message", id, %{"role" => "user"} = message}, count ->
+        run = runs[message["runId"]]
+        own = id == run["userMessageId"]
+
+        cond do
+          own and goal_resumed?(message) -> count - 1
+          own or run["status"] != "completed" or message["steer"] != nil -> count
+          true -> count + 1
+        end
+
+      _row, count ->
+        count
+    end)
+  end
+
+  defp goal_resumed?(message),
+    do:
+      message["attachments"] in [nil, []] and
+        HalC2.Codex.Goals.parse(message["text"] || "") == :resume
 
   defp rewind_refusal(provider_thread) do
     instance = provider_thread["providerInstanceId"]

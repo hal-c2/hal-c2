@@ -16,6 +16,7 @@ use crate::harness::{Outcome, Q, Steps, at, show, text};
 use crate::phone::home::home_more;
 use crate::phone::thread::thread_row;
 use crate::phone::{Phone, PhoneWorld, fake_exchange};
+use crate::steps::connection_catalog::{expect_told_untrusted, untrusted_link};
 use hal_c2_shell::controllers::saved_environments::SavedEnvironments;
 
 use crate::fake_mc::FakeMc;
@@ -322,8 +323,8 @@ pub fn pair_with_environment(world: &mut World, to_thread_list: bool) -> Outcome
     Ok(())
 }
 
-/// From home, the user opens the environment in Settings, which names it.
-pub fn show_environment(world: &mut World, name: &str) -> Outcome {
+/// From home, the user opens the environment in Settings.
+fn open_environment(world: &mut World) -> Outcome {
     if world.find("pairingSettings").is_none() {
         // From a thread, back to where the environment is.
         for _ in 0..3 {
@@ -342,7 +343,12 @@ pub fn show_environment(world: &mut World, name: &str) -> Outcome {
                 screen_texts(world)
             )
         },
-    )?;
+    )
+}
+
+/// The environment in Settings, which names it.
+pub fn show_environment(world: &mut World, name: &str) -> Outcome {
+    open_environment(world)?;
     world.wait_until(
         |world| {
             world
@@ -461,6 +467,11 @@ fn ask_to_forget(world: &mut World, name: &str) -> Outcome {
 fn choose_to_pair_with_another(world: &mut World) -> Outcome {
     let label = world.mc.label.clone();
     show_environment(world, &label)?;
+    pair_another(world)
+}
+
+/// From the environment in Settings to the pairing screen, for another.
+fn pair_another(world: &mut World) -> Outcome {
     world.touch("environmentPairAnother")?;
     world.wait_until(
         |world| world.find("pairingScreen").is_some(),
@@ -744,9 +755,52 @@ pub fn register(steps: &mut Steps) {
         },
     );
 
-    steps.step("no environment is added", |world, _, _| {
-        expect!(phase(world) == "unpaired", "the phone is {}", phase(world));
+    steps.surface_step(
+        "the user pairs with its address typed without a scheme",
+        |world, _, _| {
+            // The app's own exchange, over the network.
+            world.set_exchange(Arc::new(hal_c2_mc::pairing::exchange));
+            let link = untrusted_link(world)?;
+            world.open()?;
+            if phase(world) == "paired" {
+                thread_list(world)?;
+                open_environment(world)?;
+                pair_another(world)?;
+            }
+            enter_pairing_link(world, &link)
+        },
+    );
+
+    steps.surface_step(
+        "the user is told its certificate is not trusted and how to write the address for plain HTTP",
+        |world, _, _| {
+            let said = shown_text(world, "pairingError")?;
+            expect_told_untrusted(world, &said)
+        },
+    );
+
+    steps.surface_step("no environment is added", |world, _, _| {
         world.item("pairingScreen")?;
+        let beside = world.state("savedEnvironments")["environments"].clone();
+        expect!(
+            beside.as_array().is_none_or(Vec::is_empty),
+            "the phone lists {}",
+            show(&beside)
+        );
+        if world.mc.connected() {
+            // The one it had is still its own.
+            let pairing = world.state("pairing");
+            expect!(
+                text(at(&pairing, "phase")) == "paired"
+                    && text(at(&pairing, "origin")) == world.mc.origin()
+                    && text(at(&kept_pairing(world), "origin")) == world.mc.origin(),
+                "the phone is {} and keeps {}",
+                show(&pairing),
+                show(&kept_pairing(world))
+            );
+            return Ok(());
+        }
+        expect!(phase(world) == "unpaired", "the phone is {}", phase(world));
         expect!(
             world.find("homeScreen").is_none(),
             "the home screen is showing"

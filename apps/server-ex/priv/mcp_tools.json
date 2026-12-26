@@ -563,7 +563,7 @@
               "type": "null"
             }
           ],
-          "description": "The thread in this project whose pull requests these are; this thread when omitted."
+          "description": "Not needed: this tool acts on this thread's pull requests only, and refuses another thread's id."
         },
         "url": {
           "anyOf": [
@@ -626,7 +626,7 @@
               "type": "null"
             }
           ],
-          "description": "The thread in this project whose pull requests these are; this thread when omitted."
+          "description": "Not needed: this tool acts on this thread's pull requests only, and refuses another thread's id."
         },
         "urls": {
           "type": "array",
@@ -644,7 +644,7 @@
   },
   {
     "name": "list_scheduled_tasks",
-    "description": "List the scheduled tasks in the calling thread's project, including their id, schedule, prompt, enabled state, bound thread, next run time, and last run status. Give scheduledTaskId to look up one task, and projectId to require the project too: a task is returned only when every given id matches it. Use the returned scheduledTaskId with update_scheduled_task or delete_scheduled_task.",
+    "description": "List the scheduled tasks in the calling thread's project, and those this thread made in other projects, including their id, schedule, prompt, enabled state, bound thread, next run time, and last run status. Give scheduledTaskId to look up one task, and projectId to require the project too: a task is returned only when every given id matches it. Use the returned scheduledTaskId with update_scheduled_task or delete_scheduled_task.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -673,7 +673,7 @@
               "type": "null"
             }
           ],
-          "description": "The thread in this project whose pull requests these are; this thread when omitted."
+          "description": "Not needed: this tool acts on this thread's pull requests only, and refuses another thread's id."
         },
         "state": {
           "anyOf": [
@@ -714,7 +714,7 @@
   },
   {
     "name": "orchestrator_capabilities",
-    "description": "List the provider instances and models usable for delegate_task and hal_c2_thread_launch, plus the inherited runtime settings. The default answer is compact: per provider, availability and its current model ids and labels, only the first few and the user's favourites when there are many (modelCount gives the rest; legacyModelCount counts the legacy models left out; delegate_task takes those too). Narrow it with providerInstanceId (that provider's full model list), model (one model, with its option descriptors), query (words that must each be in a model id or label, legacy models included; a word naming a provider lists its current models), or includeOptions=true (option descriptors on every listed model). For a thread in a new or existing worktree, use hal_c2_thread_launch with workspaceStrategy.",
+    "description": "List the provider instances and models usable for delegate_task and hal_c2_thread_launch, plus the inherited runtime settings. The default answer is compact: per provider, availability and its current model ids and labels, only the first few and the user's favourites when there are many (modelCount gives the rest; legacyModelCount counts the legacy models left out; delegate_task takes those too). Narrow it with providerInstanceId (that provider's full model list), model (one model, with its option descriptors), query (words that must each be in a model id or label, legacy models included; a word naming a provider lists its current models), or includeOptions=true (option descriptors on every listed model). For a thread in a new or existing worktree, use hal_c2_thread_launch with workspaceStrategy. A model the user favours says favorite:true. `machines` lists the cluster's other machines: delegate_task and hal_c2_thread_launch run only on this one, and hal_c2_thread_move takes a thread to another.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1705,7 +1705,7 @@
   },
   {
     "name": "run_scheduled_task_now",
-    "description": "Run a scheduled task in the calling project now through the existing scheduler. Requires a full-access/default caller. Each call is a new manual run. The answer's threadId and threadLink name the thread this run went to, null when the run failed to start. Completion means dispatch/bookkeeping completed, not that the provider turn finished.",
+    "description": "Run a scheduled task of the calling project, or one this thread made in another, now through the existing scheduler. Requires a full-access/default caller. Each call is a new manual run. The answer's threadId and threadLink name the thread this run went to, null when the run failed to start. Completion means dispatch/bookkeeping completed, not that the provider turn finished.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1719,7 +1719,7 @@
   },
   {
     "name": "schedule_task",
-    "description": "Create persistent scheduled work in the app scheduler, which runs even when no turn is active. Pass schedule as a STRUCTURED OBJECT, never JSON text: {type:'interval', everyMs:3600000} means hourly; {type:'fixed_time', timeOfDay:'09:00', weekdays:[1,2,3,4,5]} means weekday mornings; {type:'once', runAt:'2026-11-03T09:00:00-08:00'} runs one time at that date and time (an ISO time with its offset). By default (bindToCurrentThread=true) each run posts into THIS thread; use false only when the user wants a fresh top-level thread per run. Provider, model, and runtime settings inherit from this thread. Report the returned schedule and nextRunAt after success.",
+    "description": "Create persistent scheduled work in the app scheduler, which runs even when no turn is active. Pass schedule as a STRUCTURED OBJECT, never JSON text: {type:'interval', everyMs:3600000} means hourly; {type:'fixed_time', timeOfDay:'09:00', weekdays:[1,2,3,4,5]} means weekday mornings; {type:'once', runAt:'2026-11-03T09:00:00-08:00'} runs one time at that date and time (an ISO time with its offset). By default each run posts into THIS thread; use bindToCurrentThread=false only when the user wants a fresh top-level thread per run. Give projectId to schedule in another project of this MC: each run then starts a new thread there, and this thread can still list, update, run and delete the task. Provider, model, and runtime settings inherit from this thread. Report the returned schedule and nextRunAt after success.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1839,7 +1839,18 @@
           "anyOf": [
             {
               "type": "boolean",
-              "description": "True (default) posts each run into this thread; false creates a fresh top-level thread per run."
+              "description": "True posts each run into this thread; false creates a fresh top-level thread per run. Omitted, it binds to this thread only when the task is in this thread's own project; in another project each run starts a new thread, and true is refused."
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "The project the task belongs to (from hal_c2_project_list), this thread's own when omitted."
             },
             {
               "type": "null"
@@ -2012,7 +2023,7 @@
   },
   {
     "name": "hal_c2_environment_read",
-    "description": "Read this server's identity and selected environment preferences. Provider/model availability is exposed by orchestrator_capabilities. Writing instructions are limited to 4,000 characters.",
+    "description": "Read this server's identity and selected environment preferences. Provider/model availability is exposed by orchestrator_capabilities. Writing instructions are limited to 4,000 characters. `machines` lists the cluster's other machines; to get work onto one, move a thread there with hal_c2_thread_move.",
     "inputSchema": {
       "type": "object",
       "additionalProperties": false
@@ -2020,7 +2031,7 @@
   },
   {
     "name": "hal_c2_pending_request_list",
-    "description": "List the requests a thread in the calling project waits on: questions and approvals, each with its kind. A worker you delegated to (delegate_task) also tells you of each one as a message.",
+    "description": "List the requests a thread of any project on this MC waits on: questions and approvals, each with its kind. A worker you delegated to (delegate_task) also tells you of each one as a message.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2834,7 +2845,7 @@
   },
   {
     "name": "hal_c2_queue_read",
-    "description": "Read up to 16,000 characters of a queued message in the calling project.",
+    "description": "Read up to 16,000 characters of a queued message of a thread of any project on this MC.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -2912,7 +2923,7 @@
   },
   {
     "name": "hal_c2_thread_configuration",
-    "description": "Read a thread's provider/model selection and modes in the calling project. modelSelection is what the thread's next turn runs on; activeRun, when a turn is in progress, names the model that turn is running on. orchestrator_capabilities lists available providers and models.",
+    "description": "Read the provider/model selection and modes of a thread of any project on this MC. modelSelection is what the thread's next turn runs on; activeRun, when a turn is in progress, names the model that turn is running on. orchestrator_capabilities lists available providers and models.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3039,7 +3050,7 @@
   },
   {
     "name": "hal_c2_thread_interrupt",
-    "description": "Request interruption of a running turn in a HAL-C2 thread in the calling project. Without runId, the newest interruptible run is selected. Terminal runs and threads without an active turn return without another side effect. Like the user's Stop, it holds the thread's queued messages until the user resumes the queue or sends a message; pass holdQueue: false to let the next queued message start instead. clientRequestId makes retries idempotent.",
+    "description": "Request interruption of a running turn in a HAL-C2 thread of any project on this MC. Without runId, the newest interruptible run is selected. Terminal runs and threads without an active turn return without another side effect. Like the user's Stop, it holds the thread's queued messages until the user resumes the queue or sends a message; pass holdQueue: false to let the next queued message start instead. clientRequestId makes retries idempotent.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3745,7 +3756,7 @@
   },
   {
     "name": "hal_c2_thread_send",
-    "description": "Send a message to a HAL-C2 thread in the calling project. mode='auto' (the default) starts an idle thread, or joins a working turn at its next safe point (a tool boundary) without cutting short what it is doing, or queues behind a turn that cannot take it yet. queue waits for the turn to end, however long that is: use it only for a separate follow-up turn. steer is auto for a working turn only (refused when the thread is idle); restart interrupts the turn and runs the message first, for what cannot wait. The result says where the message went: its queue position, whether the queue is held (resume it with hal_c2_queue_resume) and any request the thread is blocked on. Sent from your turn to a subagent whose tasks for you have all ended, it is a follow-up task: the result carries its taskId, and it wakes you as delegate_task does. clientRequestId makes retries idempotent.",
+    "description": "Send a message to a HAL-C2 thread of any project on this MC. mode='auto' (the default) starts an idle thread, or joins a working turn at its next safe point (a tool boundary) without cutting short what it is doing, or queues behind a turn that cannot take it yet. queue waits for the turn to end, however long that is: use it only for a separate follow-up turn. steer is auto for a working turn only (refused when the thread is idle); restart interrupts the turn and runs the message first, for what cannot wait. The result says where the message went: its queue position, whether the queue is held (resume it with hal_c2_queue_resume) and any request the thread is blocked on. Sent from your turn to a subagent whose tasks for you have all ended, it is a follow-up task: the result carries its taskId, and it wakes you as delegate_task does. freshSession=true starts a new conversation in the thread with this message alone: the agent there is given nothing said before it, then or later, and the thread keeps its history for readers. It waits for a working turn to end, ahead of messages already queued, or interrupts it with restart; it cannot steer. It is refused while a fork or merge-back waits for the thread's next message. clientRequestId makes retries idempotent.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3760,6 +3771,16 @@
             {
               "type": "string",
               "enum": ["auto", "queue", "steer", "restart"]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "freshSession": {
+          "anyOf": [
+            {
+              "type": "boolean"
             },
             {
               "type": "null"
@@ -3783,7 +3804,7 @@
   },
   {
     "name": "hal_c2_thread_send_attachments",
-    "description": "Send uploaded attachments to this thread or another thread in the calling project. Each call is a new message, without a retry key. Acceptance does not mean the provider can consume the attachment or has finished the turn. The target cannot have broader permission modes than the caller; failures retain claimed files when dispatch outcome is uncertain.",
+    "description": "Send uploaded attachments to this thread or another thread of any project on this MC. Each call is a new message, without a retry key. Acceptance does not mean the provider can consume the attachment or has finished the turn. The target cannot have broader permission modes than the caller; failures retain claimed files when dispatch outcome is uncertain.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3897,7 +3918,7 @@
   },
   {
     "name": "hal_c2_thread_transfers",
-    "description": "Read context transfer status for a thread in the calling project.",
+    "description": "Read context transfer status for a thread of any project on this MC.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3917,7 +3938,7 @@
   },
   {
     "name": "hal_c2_thread_update",
-    "description": "Update metadata for a thread in the calling project. Omit threadId to update this thread. Use action='rename' with title, action='regenerate_title' with no extra field, action='link_pull_request' with pullRequest, or action='unlink_pull_request'. Workspace and branch changes are intentionally not supported. clientRequestId makes retries idempotent.",
+    "description": "Update metadata for a thread of any project on this MC. Omit threadId to update this thread. Use action='rename' with title, action='regenerate_title' with no extra field, action='link_pull_request' with pullRequest, or action='unlink_pull_request'; the last two change this thread only. Workspace and branch changes are intentionally not supported. clientRequestId makes retries idempotent.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3930,7 +3951,7 @@
               "type": "null"
             }
           ],
-          "description": "Thread in the calling project. Omit to update the calling thread."
+          "description": "Thread of any project on this MC. Omit to update the calling thread."
         },
         "action": {
           "type": "string",
@@ -4232,7 +4253,7 @@
               "type": "null"
             }
           ],
-          "description": "The thread in this project whose pull requests these are; this thread when omitted."
+          "description": "Not needed: this tool acts on this thread's pull requests only, and refuses another thread's id."
         },
         "url": {
           "anyOf": [
@@ -4295,7 +4316,7 @@
               "type": "null"
             }
           ],
-          "description": "The thread in this project whose pull requests these are; this thread when omitted."
+          "description": "Not needed: this tool acts on this thread's pull requests only, and refuses another thread's id."
         },
         "states": {
           "type": "array",
@@ -4313,7 +4334,7 @@
   },
   {
     "name": "subscribe_pull_request",
-    "description": "Get woken in this thread when a pull request on GitHub or Forgejo needs attention: a review or comment from someone the repository trusts (reviews, comments), checks that start failing or pass again after failing (checks), a conflict with its base branch (conflicts), leaving the merge queue (merge_queue), a merge (merged) or a close (closed). Links the pull request to this thread if it is not linked yet, as link_pull_request does. Pass the URL, or repository plus number, and the events to be woken for; omit events for all of them. Subscribing again replaces the events. A message arrives only while this thread is idle, with everything that happened since the last one; news of an event left out is not told later.",
+    "description": "Get woken in this thread when a pull request on GitHub or Forgejo needs attention: a review or comment from someone the repository trusts (reviews, comments), checks that start failing or pass again after failing (checks), or that pass at all with passingChecks, a conflict with its base branch (conflicts), leaving the merge queue (merge_queue), a merge (merged) or a close (closed). Links the pull request to this thread if it is not linked yet, as link_pull_request does. Pass the URL, or repository plus number, and the events to be woken for; omit events for all of them. Subscribing again replaces the events and passingChecks. A message arrives only while this thread is idle, with everything that happened since the last one; news of an event left out is not told later.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4326,7 +4347,7 @@
               "type": "null"
             }
           ],
-          "description": "The thread in this project whose pull requests these are; this thread when omitted."
+          "description": "Not needed: this tool acts on this thread's pull requests only, and refuses another thread's id."
         },
         "url": {
           "anyOf": [
@@ -4392,6 +4413,10 @@
               "type": "null"
             }
           ]
+        },
+        "passingChecks": {
+          "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+          "description": "true also wakes this thread each time the checks pass, once per head and again when more of them have passed; checks that pass already wake it once now. Omitted or false: passing checks wake it only after they failed. Needs checks among the events."
         }
       },
       "additionalProperties": true
@@ -4412,7 +4437,7 @@
               "type": "null"
             }
           ],
-          "description": "The thread in this project whose pull requests these are; this thread when omitted."
+          "description": "Not needed: this tool acts on this thread's pull requests only, and refuses another thread's id."
         },
         "url": {
           "anyOf": [
@@ -4485,7 +4510,7 @@
   },
   {
     "name": "list_pull_request_subscriptions",
-    "description": "List the pull requests whose news wakes this thread, with the events each is subscribed to and its last known state. Every linked pull request is subscribed to every event until unsubscribe_pull_request or subscribe_pull_request narrows it.",
+    "description": "List the pull requests whose news wakes this thread, with the events each is subscribed to, whether passing checks wake it (passingChecks) and its last known state. Every linked pull request is subscribed to every event until unsubscribe_pull_request or subscribe_pull_request narrows it.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4498,7 +4523,7 @@
               "type": "null"
             }
           ],
-          "description": "The thread in this project whose pull requests these are; this thread when omitted."
+          "description": "Not needed: this tool acts on this thread's pull requests only, and refuses another thread's id."
         }
       },
       "additionalProperties": true
@@ -4506,7 +4531,7 @@
   },
   {
     "name": "update_scheduled_task",
-    "description": "Update an existing scheduled task by scheduledTaskId (from list_scheduled_tasks). Only the provided fields change; omit a field to leave it as-is. Use enabled=false to pause a task without deleting it. Set bindToCurrentThread to move the task between posting into this thread and launching a fresh thread per run. Giving a webhook task a schedule (interval, fixed_time or once) deletes its webhook URL and signing secret; omit schedule to keep the webhook.",
+    "description": "Update an existing scheduled task by scheduledTaskId (from list_scheduled_tasks). Only the provided fields change; omit a field to leave it as-is. Use enabled=false to pause a task without deleting it. Set bindToCurrentThread to move the task between posting into this thread and launching a fresh thread per run; a task in another project cannot post into this thread. Giving a webhook task a schedule (interval, fixed_time or once) deletes its webhook URL and signing secret; omit schedule to keep the webhook.",
     "inputSchema": {
       "type": "object",
       "properties": {

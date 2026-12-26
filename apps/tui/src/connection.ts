@@ -21,6 +21,7 @@ import {
   PlanId,
   type ProjectId,
   ProjectId as ProjectIdSchema,
+  type ProjectCloneSnapshot,
   type ProjectEntry,
   type ProjectReadFileResult,
   type ProviderApprovalDecision,
@@ -47,12 +48,11 @@ import {
   ThreadMoveResult,
   ThreadPlacement,
   type ThreadPlacementInput,
+  FolderPath,
   TrimmedNonEmptyString,
   type UploadChatImageAttachment,
   type ServerConfig,
   type VcsListRefsResult,
-  type VcsStatusLocalResult,
-  type VcsStatusRemoteResult,
   type VcsStatusResult,
   type VcsSwitchRefResult,
   McSettingsDocument,
@@ -114,7 +114,7 @@ import type { RpcSession } from "@hal-c2/client-runtime/rpc";
 import { buildTemporaryWorktreeBranchName } from "@hal-c2/shared/git";
 
 import { makeFeatureClient, type TuiFeatureClient } from "./featureClient.ts";
-import { GitActionFailure, mergeVcsStatus } from "./gitActions.logic.ts";
+import { GitActionFailure, vcsStatusFold } from "./gitActions.logic.ts";
 
 import { flattenModelOptions, type ModelOption } from "./models.ts";
 import { EnvironmentCacheStore } from "@hal-c2/client-runtime/platform";
@@ -215,6 +215,8 @@ const toNullableTrimmed = (value: string | null) => {
 };
 
 export interface TuiCreateThreadInput {
+  /** The id a pull request was checked out for, so the MC links it to the thread; else a new one. */
+  readonly threadId?: ThreadId | undefined;
   readonly projectId: ProjectId;
   readonly projectCwd: string;
   readonly title: string;
@@ -239,8 +241,11 @@ export function buildThreadReplyTurn(input: {
   readonly modelSelection?: ModelSelection;
   readonly selectionBase?: number;
   readonly context?: OrchestrationMessageContext;
-  /** "queue" waits for the running turn, as the desktop's "Queue after this turn" does. */
-  readonly dispatchMode?: "queue";
+  /**
+   * "queue" waits for the running turn, as the desktop's "Queue after this turn" does;
+   * "steer" joins it whatever the MC's follow-up setting says.
+   */
+  readonly dispatchMode?: "queue" | "steer";
 }) {
   return {
     threadId: input.thread.id,
@@ -278,13 +283,13 @@ export function buildThreadCreationBootstrap(
       runtimeMode: input.runtimeMode,
       interactionMode: input.interactionMode,
       branch: toNullableTrimmed(input.branch),
-      worktreePath: toNullableTrimmed(input.worktreePath),
+      worktreePath: input.worktreePath?.trim() ? FolderPath.make(input.worktreePath) : null,
       createdAt,
     },
     ...(input.createWorktree && input.branch && worktreeBranch
       ? {
           prepareWorktree: {
-            projectCwd: TrimmedNonEmptyString.make(input.projectCwd),
+            projectCwd: FolderPath.make(input.projectCwd),
             baseBranch: TrimmedNonEmptyString.make(input.branch),
             branch: TrimmedNonEmptyString.make(worktreeBranch),
             ...(input.startFromOrigin ? { startFromOrigin: true } : {}),
@@ -683,8 +688,8 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
     context?: OrchestrationMessageContext,
     /** The thread's selectionRevision the pick was made against (refused as selection-stale once moved past). */
     selectionBase?: number,
-    /** "queue": wait behind the running turn instead of the MC's own choice. */
-    dispatchMode?: "queue",
+    /** Wait behind the running turn, or join it, instead of the MC's own choice. */
+    dispatchMode?: "queue" | "steer",
   ) => Promise<number | undefined>;
   /** Register a local workspace as a project and return its generated id. */
   readonly createProject: (workspaceRoot: string) => Promise<ProjectId>;
@@ -793,6 +798,11 @@ export interface TuiClient extends TuiFeatureClient, TuiSettingsClient {
   readonly subscribeVcsStatus: (
     cwd: string,
     onStatus: (status: VcsStatusResult) => void,
+  ) => () => void;
+  /** The clones the MC that holds `cwd` runs for new projects: all of them now, then on every change. */
+  readonly subscribeProjectClones: (
+    cwd: string,
+    onClones: (clones: ReadonlyArray<ProjectCloneSnapshot>) => void,
   ) => () => void;
   /**
    * Run a stacked git action (commit/push/create_pr/…); resolves with the
@@ -1083,8 +1093,8 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     browseFilesystem: (partialPath, cwd) =>
       runtime.runPromise(
         request(WS_METHODS.filesystemBrowse, {
-          partialPath: TrimmedNonEmptyString.make(partialPath),
-          ...(cwd ? { cwd: TrimmedNonEmptyString.make(cwd) } : {}),
+          partialPath: FolderPath.make(partialPath),
+          ...(cwd ? { cwd: FolderPath.make(cwd) } : {}),
         }),
       ),
     discoverSourceControl: () =>
@@ -1123,7 +1133,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
       runtime.runPromise(
         request(WS_METHODS.sourceControlCloneRepository, {
           remoteUrl: TrimmedNonEmptyString.make(remoteUrl),
-          destinationPath: TrimmedNonEmptyString.make(destinationPath),
+          destinationPath: FolderPath.make(destinationPath),
         }),
       ),
     subscribeConnection: (onPhase) => {
@@ -1232,7 +1242,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     createThread: (input) =>
       runtime.runPromise(
         Effect.gen(function* () {
-          const threadId = ThreadIdSchema.make(yield* randomUuid);
+          const threadId = input.threadId ?? ThreadIdSchema.make(yield* randomUuid);
           const messageId = MessageIdSchema.make(yield* randomUuid);
           const createdAt = yield* DateTime.now.pipe(Effect.map(DateTime.formatIso));
           const worktreeToken = input.createWorktree ? yield* randomUuid : null;
@@ -1275,7 +1285,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
           yield* createProjectOp({
             projectId,
             title: TrimmedNonEmptyString.make(inferProjectTitleFromPath(workspaceRoot)),
-            workspaceRoot: TrimmedNonEmptyString.make(workspaceRoot),
+            workspaceRoot: FolderPath.make(workspaceRoot),
             createWorkspaceRootIfMissing: true,
             defaultModelSelection: null,
           });
@@ -1480,32 +1490,24 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     },
 
     subscribeVcsStatus: (cwd, onStatus) => {
-      // The stream delivers split local/remote results; fold them into the
-      // combined VcsStatusResult the UI + gitActions logic expect. Remote may
-      // be null (no upstream resolved yet) — fall back to "no remote" defaults.
-      let local: VcsStatusLocalResult | null = null;
-      let remote: VcsStatusRemoteResult | null = null;
-      const emit = () => {
-        const merged = mergeVcsStatus(local, remote);
-        if (merged) onStatus(merged);
-      };
+      const fold = vcsStatusFold();
       const stream = subscribe(WS_METHODS.subscribeVcsStatus, { cwd }).pipe(
         Stream.tap((event) =>
           Effect.sync(() => {
-            if (event._tag === "snapshot") {
-              local = event.local;
-              remote = event.remote;
-            } else if (event._tag === "localUpdated") {
-              local = event.local;
-            } else {
-              remote = event.remote;
-            }
-            emit();
+            const status = fold(event);
+            if (status) onStatus(status);
           }),
         ),
       );
       return drainStreamUntilUnsubscribe(stream);
     },
+
+    subscribeProjectClones: (_cwd, onClones) =>
+      drainStreamUntilUnsubscribe(
+        subscribe(WS_METHODS.subscribeProjectClones, {}).pipe(
+          Stream.tap((clones) => Effect.sync(() => onClones(clones))),
+        ),
+      ),
 
     runGitStackedAction: (input, onProgress) => {
       let finished: GitRunStackedActionResult | null = null;
@@ -1585,7 +1587,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
         .runPromise(
           request(WS_METHODS.filesLocalPath, {
             environmentId: TrimmedNonEmptyString.make(environmentId),
-            path: TrimmedNonEmptyString.make(path),
+            path: FolderPath.make(path),
           }),
         )
         // An MC from before files.localPath has no folders to offer.
@@ -1605,7 +1607,7 @@ export function makeTuiClient(runtime: TuiRuntime, origin = "", own = true): Tui
     switchRef: (cwd, refName) =>
       runtime.runPromise(
         request(WS_METHODS.vcsSwitchRef, {
-          cwd: TrimmedNonEmptyString.make(cwd),
+          cwd: FolderPath.make(cwd),
           refName: TrimmedNonEmptyString.make(refName),
         }),
       ),

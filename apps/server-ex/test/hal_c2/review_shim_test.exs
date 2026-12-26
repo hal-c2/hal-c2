@@ -289,6 +289,21 @@ defmodule HalC2.ReviewShimTest do
       assert tools(context) == context.launch
     end
 
+    test "are shown without a registry's token, at either spelling", context do
+      latest = Path.join(Path.dirname(context.node), "latest")
+      File.ln_s!("./1.0.0", latest)
+      script(Path.join(context.node, "etc/npmrc"), "//registry/:_authToken=t")
+      script(Path.join(context.node, "etc/other"), "")
+      config(context, [{"node", latest}])
+      launch = tools(context)
+
+      assert Enum.sort(launch.readable) ==
+               Enum.sort([
+                 "/r"
+                 | for(d <- [latest, context.node], n <- ~w(bin etc/other), do: Path.join(d, n))
+               ])
+    end
+
     test "are shown where a version's link leads, too", context do
       latest = Path.join(Path.dirname(context.node), "latest")
       File.ln_s!("./1.0.0", latest)
@@ -491,7 +506,7 @@ defmodule HalC2.ReviewShimTest do
           HalC2.AgentSandbox.within?(from, home),
           do: {flag, from}
 
-    assert {"--ro-bind-try", Path.join(home, ".local/share/mise")} in mounts
+    assert {"--ro-bind-try", tool(home, "claude")} in mounts
 
     for {_flag, from} <- mounts, folder <- folders do
       refute HalC2.AgentSandbox.within?(folder, from)

@@ -13,6 +13,29 @@ defmodule HalC2.Steps.Files.ProjectIdentity do
 
   @config 8101
 
+  # --- repositories --------------------------------------------------------------------
+
+  step "the MC identifies a repository whose root name ends in a space", context do
+    parent = Mc.tmp_dir(context.mc, "roots")
+
+    # Its neighbour, of the name without the space, is another repository.
+    for {name, repository} <- [{"notes ", "ours"}, {"notes", "theirs"}] do
+      root = Path.join(parent, name)
+      File.mkdir_p!(root)
+      World.git!(root, ~w(init -q -b main))
+      World.git!(root, ~w(remote add origin https://github.com/acme/#{repository}.git))
+    end
+
+    exact = Path.join(parent, "notes ")
+    Map.merge(context, %{exact: exact, identity: HalC2.Projects.repository_identity(exact)})
+  end
+
+  step "the identity belongs to that exact directory", context do
+    assert context.identity["rootPath"] == context.exact
+    assert context.identity["canonicalKey"] == "github.com/acme/ours"
+    context
+  end
+
   # --- icons -------------------------------------------------------------------------
 
   # Each file holds its own relative path, so what was served says which file it was.

@@ -10,6 +10,8 @@ defmodule HalC2.Acp.AntigravityBackgroundTest do
   @script Path.expand("../support/fake_acp_scripted.py", __DIR__)
   @model %{"instanceId" => "antigravity", "model" => "antigravity-default"}
   @tid "antigravity-background-thread"
+  @parent "antigravity-background-caller"
+  @task "node:subagent:task"
 
   setup %{tmp_dir: dir} do
     work = Path.join(dir, "work")
@@ -126,6 +128,81 @@ defmodule HalC2.Acp.AntigravityBackgroundTest do
     assert tasks == %{}
   end
 
+  # hal-c2#3831: the command goes with the process that ran it, and no turn follows.
+  for {how, end_process} <- [{"the agent exits", :exit}, {"the user stops the thread", :stop}] do
+    test "a command a delegated child left running, cut off as #{how}, interrupts the task" do
+      delegated()
+      prompt("m1", "leave it please")
+      assert %{"status" => "running"} = command("cmd-leave")
+      assert task()["status"] == "running"
+
+      {pid, state} = runtime()
+
+      case unquote(end_process) do
+        :exit -> Process.exit(state.conn, :kill)
+        :stop -> :ok = GenServer.call(pid, :interrupt)
+      end
+
+      await(fn -> task()["status"] != "running" end, @parent)
+      assert task()["status"] == "interrupted"
+      assert command("cmd-leave")["status"] != "running"
+    end
+  end
+
+  # The thread works on a task `@parent` delegated to it, as `delegate_task` leaves them.
+  defp delegated do
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.create",
+        "threadId" => @parent,
+        "projectId" => "project-1",
+        "title" => "Caller",
+        "modelSelection" => @model,
+        "runtimeMode" => "full-access",
+        "interactionMode" => "default"
+      })
+
+    open = %{"status" => "running", "completedAt" => nil}
+    item = "turn-item:subagent:#{@task}"
+
+    commit(@parent, [
+      {"run", "parent-run", %{"id" => "parent-run", "ordinal" => 1, "status" => "running"}},
+      {"subagent", @task,
+       Map.merge(open, %{
+         "id" => @task,
+         "origin" => "app_owned",
+         "runId" => "parent-run",
+         "childThreadId" => @tid,
+         "title" => "Task",
+         "completionWake" => "always",
+         "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil}
+       })},
+      {"node", @task, Map.put(open, "id", @task)},
+      {"turn-item", item,
+       Map.merge(open, %{
+         "id" => item,
+         "type" => "subagent",
+         "runId" => "parent-run",
+         "nodeId" => @task,
+         "ordinal" => 0
+       })}
+    ])
+
+    commit(@tid, [
+      {"thread", @tid,
+       %{"lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => @parent}}}
+    ])
+
+    :ok = HalC2.Streams.subscribe(@parent, self(), nil)
+  end
+
+  defp commit(id, entities) do
+    changes = for {kind, eid, s} <- entities, do: {kind, eid, %{"s" => s}}
+    {:ok, _} = HalC2.Streams.commit(id, :thread, changes)
+  end
+
+  defp task, do: StreamState.get(stream(@parent), "subagent")[@task]
+
   defp turn(word, leave?) do
     call = %{
       "sessionUpdate" => "tool_call",
@@ -191,7 +268,7 @@ defmodule HalC2.Acp.AntigravityBackgroundTest do
       match?({_, %{turn: nil}}, runtime())
   end
 
-  defp stream, do: HalC2.Streams.Server.state(HalC2.Streams.ensure(@tid))
+  defp stream(id \\ @tid), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
 
   defp runtime do
     case Registry.lookup(HalC2.Acp.Registry, @tid) do
@@ -201,12 +278,12 @@ defmodule HalC2.Acp.AntigravityBackgroundTest do
   end
 
   # Waits on the thread's own events for `fun` to hold.
-  defp await(fun) do
+  defp await(fun, thread \\ @tid) do
     if fun.() do
       :ok
     else
       receive do
-        {:hal_c2_stream, @tid, _} -> await(fun)
+        {:hal_c2_stream, ^thread, _} -> await(fun, thread)
       after
         10_000 -> flunk("timed out")
       end

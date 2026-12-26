@@ -73,6 +73,49 @@ defmodule HalC2.CodexDelegatedSubagentTest do
     assert_settled(pid)
   end
 
+  # hal-c2#3831: the subagent goes with the process that ran it, and no turn follows.
+  test "a subagent cut off as Codex exits between a delegated child's turns interrupts the task",
+       %{work: work} do
+    {pid, runtime} = waiting_on_subagent(work)
+    Process.exit(runtime.conn, :kill)
+    await(fn -> task()["status"] != "running" end, @parent)
+    assert task()["status"] == "interrupted"
+    assert [%{"status" => status}] = list(@tid, "subagent")
+    assert status != "running"
+    assert Process.alive?(pid)
+  end
+
+  for {how, end_work} <- [
+        {"the user stops the thread", :stop},
+        {"Codex closes its thread", :closed},
+        {"its session is released", :released}
+      ] do
+    test "a command cut off as #{how} between a delegated child's turns interrupts the task",
+         %{work: work} do
+      delegated(work)
+      pid = start_turn("in the background")
+      await(fn -> match?([%{"status" => "completed"}], list(@tid, "run")) end)
+      :ok = GenServer.call(pid, :settle)
+      runtime = :sys.get_state(pid)
+      assert %{"status" => "running"} = task()
+
+      case unquote(end_work) do
+        :stop ->
+          :ok = GenServer.call(pid, :interrupt)
+
+        :closed ->
+          notify(pid, runtime, "thread/closed", %{"threadId" => runtime.native_thread_id})
+
+        :released ->
+          Orchestration.release_session(@tid, "Released.")
+      end
+
+      await(fn -> task()["status"] != "running" end, @parent)
+      assert task()["status"] == "interrupted"
+      refute Enum.any?(list(@tid, "turn-item"), &(&1["status"] == "running"))
+    end
+  end
+
   # Upstream #36525: Codex counted a delegated child among the threads the user started.
   test "a delegated child's Codex thread starts as a subagent's, a user's does not",
        %{work: work, tmp_dir: dir} do
@@ -113,6 +156,99 @@ defmodule HalC2.CodexDelegatedSubagentTest do
                %{"method" => "thread/start", "params" => params} <- [JSON.decode!(line)],
                do: params["threadSource"]
              )
+  end
+
+  # Upstream #34829: a finished child's conversation piled up among Codex's recent ones.
+  describe "a finished child's idle session" do
+    setup %{tmp_dir: dir} do
+      flag = Path.join(dir, "archived")
+      log = Path.join(dir, "codex-requests.log")
+      HalC2.Test.Env.put_system("FAKE_CODEX_ARCHIVED_FILE", flag)
+      HalC2.Test.Env.put_system("FAKE_CODEX_LOG", log)
+      HalC2.Test.Env.put_app(:session_idle_ms, 0)
+      HalC2.Test.Env.put_app(:idle_session_check_ms, nil)
+      start_supervised!(Orchestration.IdleSessions)
+      %{flag: flag, log: log}
+    end
+
+    test "is archived as it is unloaded, and a follow-up brings it back",
+         %{work: work, flag: flag, log: log} do
+      finished(work)
+      assert [@tid] = Orchestration.IdleSessions.check()
+      assert File.exists?(flag)
+
+      follow_up()
+      refute File.exists?(flag)
+
+      assert ["thread/archive", "thread/resume", "thread/unarchive", "thread/resume"] =
+               asked(log) -- ["thread/start"]
+    end
+
+    test "answers a message that comes between its archiving and its end",
+         %{work: work, flag: flag} do
+      pid = finished(work)
+      :ok = HalC2.Codex.ThreadRuntime.archive(@tid)
+      assert File.exists?(flag)
+
+      follow_up()
+      refute File.exists?(flag)
+      assert [{^pid, _}] = Registry.lookup(HalC2.Codex.Registry, @tid)
+    end
+
+    test "is unloaded all the same by a Codex that archives nothing",
+         %{work: work, flag: flag, log: log} do
+      HalC2.Test.Env.put_system("FAKE_CODEX_NO_ARCHIVE", "1")
+      finished(work)
+      assert [@tid] = Orchestration.IdleSessions.check()
+      refute File.exists?(flag)
+      follow_up()
+      assert ["thread/archive", "thread/resume"] = asked(log) -- ["thread/start"]
+    end
+
+    test "is not archived when it ends for another reason", %{work: work, log: log} do
+      finished(work)
+      :ok = Orchestration.release_session(@tid, "Its settings changed.")
+      assert asked(log) == ["thread/start"]
+    end
+
+    # The caller has the child's result and its turn is over.
+    defp finished(work) do
+      delegated(work)
+      pid = start_turn("say done")
+      commit(@tid, [{"message", "m1", %{"senderThreadId" => @parent}}])
+      await(fn -> task()["completionDelivery"]["state"] == "delivered" end, @parent)
+
+      commit(
+        @parent,
+        for(run <- list(@parent, "run"), do: {"run", run["id"], %{"status" => "completed"}})
+      )
+
+      for id <- [@tid, @parent], do: :ok = HalC2.Streams.flush_shell(id)
+      pid
+    end
+
+    defp follow_up do
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "message.dispatch",
+          "threadId" => @tid,
+          "messageId" => "m2",
+          "text" => "say again",
+          "attachments" => []
+        })
+
+      await(fn -> match?([_, %{"completedAt" => at}] when is_binary(at), list(@tid, "run")) end)
+
+      assert %{"status" => "completed"} =
+               Enum.find(list(@tid, "run"), &(&1["userMessageId"] == "m2"))
+    end
+
+    defp asked(log) do
+      for line <- File.stream!(log),
+          %{"method" => "thread/" <> _ = method} <- [JSON.decode!(line)],
+          method in ~w(thread/start thread/resume thread/archive thread/unarchive),
+          do: method
+    end
   end
 
   # The child's turn completed, a subagent it spawned still running: the task waits on it.
@@ -201,6 +337,12 @@ defmodule HalC2.CodexDelegatedSubagentTest do
   end
 
   defp running_turn do
+    pid = start_turn("wait for it")
+    runtime = await_state(pid, &match?(%{turn: %{native_turn_id: id}} when is_binary(id), &1))
+    {pid, runtime}
+  end
+
+  defp start_turn(text) do
     :ok = HalC2.Streams.subscribe(@tid, self(), nil)
     :ok = HalC2.Streams.subscribe(@parent, self(), nil)
 
@@ -209,15 +351,14 @@ defmodule HalC2.CodexDelegatedSubagentTest do
         "type" => "message.dispatch",
         "threadId" => @tid,
         "messageId" => "m1",
-        "text" => "wait for it",
+        "text" => text,
         "attachments" => [],
         "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
         "dispatchMode" => %{"type" => "start_immediately"}
       })
 
     [{pid, _}] = await(fn -> Registry.lookup(HalC2.Codex.Registry, @tid) end)
-    runtime = await_state(pid, &match?(%{turn: %{native_turn_id: id}} when is_binary(id), &1))
-    {pid, runtime}
+    pid
   end
 
   defp collab do

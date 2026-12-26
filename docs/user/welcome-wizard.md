@@ -44,10 +44,11 @@ terminal metadata while the terminal process can use them.
 
 ## Import your projects
 
-HAL-C2 finds directories that Claude Code or Codex has used. Git repositories
-are listed first, newest activity on top. When the remote is on GitHub, the
-group shows the repository as `owner/name`. Clones with the same remote share
-one group. Directories that are not git repositories sit under "Other folders".
+HAL-C2 finds directories that Claude Code or Codex has used, and Pi's once Pi is
+enabled. Git repositories are listed first, newest activity on top. When the
+remote is on GitHub, the group shows the repository as `owner/name`. Clones with
+the same remote share one group. Directories that are not git repositories sit
+under "Other folders".
 
 The default selection includes git repositories active within the last 30 days
 with at least three conversations. Use the checkboxes, or "Select all" and
@@ -58,11 +59,13 @@ offered.
 A large or malformed history can reach the scan limit. HAL-C2 keeps the
 projects it found and warns when projects or conversations may be missing.
 
-Imported projects include Codex and Claude conversations active within the last
-30 days. You can continue those conversations in HAL-C2.
+Imported projects include Codex, Claude and Pi conversations active within the
+last 30 days. You can continue those conversations in HAL-C2.
 
 Conversation import is best effort. HAL-C2 keeps the first user prompt and the
 newest remaining visible user and assistant messages, with 200 messages total.
+A longer conversation starts with a notice of how many older messages were left
+out. Of a Pi conversation with branches, HAL-C2 imports the branch you were last on.
 It omits tool activity and attachments. For Codex, it omits generated setup
 context only when a canonical user event and a valid shared turn ID identify the
 same user turn. Ambiguous legacy or response-only context stays in the imported

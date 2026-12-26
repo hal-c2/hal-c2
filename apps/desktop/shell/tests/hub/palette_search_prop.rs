@@ -34,7 +34,7 @@ const LINES: [(&str, i64, &str); 4] = [
     ("a.rs", 7, "todo three"),
     ("c.rs", 1, "done"),
 ];
-const QUERIES: [&str; 14] = [
+const QUERIES: [&str; 16] = [
     "",
     "app",
     "src",
@@ -47,6 +47,8 @@ const QUERIES: [&str; 14] = [
     "~/c",
     "~/code/",
     "~/code/s",
+    "~/code ",
+    "~/docs ",
     "~/nowhere/",
     "/",
 ];
@@ -97,11 +99,17 @@ fn found(method: &str, payload: &Json) -> Result<Json, McError> {
             });
             let cwd = field("cwd");
             let (parent, names): (&str, &[&str]) = match folder {
-                "~/" => ("/home/me", &["code", "docs", ".config"]),
+                "~/" => ("/home/me", &["code", "docs", "docs ", ".config"]),
                 "~/code/" => ("/home/me/code", &["shop", "blog"]),
                 "/" => ("/", &["home"]),
                 "" => (cwd.as_str(), &["src"]),
                 _ => return Err(McError::new("No such folder")),
+            };
+            // A stray space after a name counts only when a folder has it.
+            let leaf = if names.iter().any(|name| name.starts_with(leaf)) {
+                leaf
+            } else {
+                leaf.trim_end()
             };
             let entries: Vec<Json> = names
                 .iter()
@@ -272,10 +280,15 @@ impl Model {
                 self.browsed.2.clear();
                 return None;
             }
-            Mode::Browse if trimmed.starts_with('/') || trimmed.starts_with('~') => {
-                (BROWSE, json!({"partialPath": trimmed}))
+            Mode::Browse => {
+                let typed = self.query.trim_start();
+                let asked = if typed.starts_with(['/', '~']) {
+                    json!({"partialPath": typed})
+                } else {
+                    json!({"partialPath": typed, "cwd": self.root})
+                };
+                (BROWSE, asked)
             }
-            Mode::Browse => (BROWSE, json!({"partialPath": trimmed, "cwd": self.root})),
             _ => return None,
         };
         self.asked += 1;
@@ -353,7 +366,7 @@ impl Model {
 
     /// The path Enter hands on with no folder highlighted.
     fn browsed_path(&self) -> String {
-        let query = self.query.trim();
+        let query = self.query.trim_start();
         let (path, parent, folders) = &self.browsed;
         if query.is_empty() || path != query {
             return query.to_owned();
@@ -365,11 +378,7 @@ impl Model {
                 parent.clone()
             };
         }
-        let leaf = query.rsplit('/').next().unwrap_or_default();
-        folders
-            .iter()
-            .find(|(name, _)| name == leaf)
-            .map_or_else(|| query.to_owned(), |(_, full)| full.clone())
+        named(folders, query).map_or_else(|| query.to_owned(), |(_, full)| full.clone())
     }
 
     fn hand_on(&mut self, path: String) {
@@ -393,18 +402,24 @@ impl Model {
         if path.is_empty() {
             return String::new();
         }
-        let query = self.query.trim();
+        let query = self.query.trim_start();
         let (asked, _, folders) = &self.browsed;
         let missing = self.folder_at(highlighted).is_none()
             && asked == query
             && if query.ends_with('/') {
                 !self.error.is_empty()
             } else {
-                let leaf = query.rsplit('/').next().unwrap_or_default();
-                !folders.iter().any(|(name, _)| name == leaf)
+                named(folders, query).is_none()
             };
         if missing { "Create & Add" } else { "Add" }.into()
     }
+}
+
+/// The listed folder a path names: exactly, else without stray spaces after.
+fn named<'a>(folders: &'a [(String, String)], query: &str) -> Option<&'a (String, String)> {
+    let leaf = query.rsplit('/').next().unwrap_or_default();
+    let find = |leaf: &str| folders.iter().find(|(name, _)| name == leaf);
+    find(leaf).or_else(|| find(leaf.trim_end()))
 }
 
 /// The searches asked of the MC, by their index in its calls.

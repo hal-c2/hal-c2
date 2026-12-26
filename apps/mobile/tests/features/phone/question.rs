@@ -133,7 +133,55 @@ fn first_option(asked_text: &str) -> Outcome<&'static str> {
     }
 }
 
+/// Waits for the card to ask `asked_text`, when that is one of the questions
+/// the steps ask and a question card is up.
+pub(crate) fn card_asks(world: &mut World, asked_text: &str) -> Option<Outcome> {
+    (asked(asked_text).is_some() && world.find("questionTitle").is_some())
+        .then(|| wait_title(world, asked_text))
+}
+
+/// The user touches `question`'s own answer field and types.
+fn type_answer(world: &mut World, typed: &str, question: &str) -> Outcome {
+    let Some((id, _)) = asked(question) else {
+        fail!("no question \"{question}\" was asked");
+    };
+    wait_title(world, question)?;
+    let field = part(world, &format!("questionAnswer-{id}"))?;
+    world.touch_item(field)?;
+    world.type_text(typed)?;
+    world.sync()?;
+    let read = world.text_of(field, "text");
+    expect!(read == typed, "the answer reads \"{read}\"");
+    Ok(())
+}
+
 pub fn register(steps: &mut Steps) {
+    steps.surface_step(
+        &format!("the user types {Q} as the answer to {Q}"),
+        |world, c, _| type_answer(world, &c[0], &c[1]),
+    );
+    steps.surface_step(
+        &format!("the user went on to {Q} without answering {Q}"),
+        |world, c, _| {
+            wait_title(world, &c[1])?;
+            tap(world, "questionNext")?;
+            wait_title(world, &c[0])
+        },
+    );
+    steps.surface_step(&format!("the answer button reads {Q}"), |world, c, _| {
+        let wanted = c[0].clone();
+        world.wait_until(
+            move |w| {
+                w.find("questionSubmit").is_some_and(|button| {
+                    on_screen(w.engine(), button) && w.text_of(button, "text") == wanted
+                })
+            },
+            |w| format!("the answer button; the screen says: {}", screen_texts(w)),
+        )
+    });
+    steps.surface_step("the user presses the answer button", |world, _, _| {
+        tap(world, "questionSubmit")
+    });
     // The Background: the phone in the thread, its agent asking.
     steps.surface_step(
         &format!("the agent has asked {Q} with options {Q} and {Q}"),
@@ -161,19 +209,7 @@ pub fn register(steps: &mut Steps) {
     );
     steps.step(
         &format!("the user typed {Q} as the answer to {Q}"),
-        |world, c, _| {
-            let Some((id, _)) = asked(&c[1]) else {
-                fail!("no question \"{}\" was asked", c[1]);
-            };
-            wait_title(world, &c[1])?;
-            let field = part(world, &format!("questionAnswer-{id}"))?;
-            world.touch_item(field)?;
-            world.type_text(&c[0])?;
-            world.sync()?;
-            let read = world.text_of(field, "text");
-            expect!(read == c[0], "the answer reads \"{read}\"");
-            Ok(())
-        },
+        |world, c, _| type_answer(world, &c[0], &c[1]),
     );
     steps.step("the user folds the question panel away", |world, _, _| {
         tap(world, "questionFold")

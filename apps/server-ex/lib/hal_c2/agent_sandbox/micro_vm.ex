@@ -12,16 +12,25 @@ defmodule HalC2.AgentSandbox.MicroVM do
 
   The image is never downloaded during a turn. `mix hal_c2.microvm.image` builds
   it under the MC's cache directory; a missing KVM device, VMM, launcher or image
-  fails the turn instead of falling back to an uncontained process.
+  fails the turn instead of falling back to an uncontained process, and so does an
+  image whose guest is another version's, which may lack what this one relies on.
   """
 
   @behaviour HalC2.AgentSandbox
 
+  alias HalC2.AgentSandbox.Carried
   alias HalC2.AgentSandbox.MicroVM.{Mounts, RunDirs}
 
   @purpose "The agent microVM"
   @proxy_port 39_281
-  @files ["cloud-hypervisor", "vmlinux", "virtiofsd", "hal-c2-agent-microvm", "initramfs.cpio.gz"]
+  @files [
+    "cloud-hypervisor",
+    "vmlinux",
+    "virtiofsd",
+    "hal-c2-agent-microvm",
+    "initramfs.cpio.gz",
+    "guest_agent.py"
+  ]
 
   @impl true
   def check do
@@ -37,6 +46,12 @@ defmodule HalC2.AgentSandbox.MicroVM do
           name in ["cloud-hypervisor", "virtiofsd", "hal-c2-agent-microvm"] and
               not executable?(path) ->
             {:halt, {:error, "#{@purpose}'s #{name} is not executable: #{path}."}}
+
+          name == "guest_agent.py" and not this_guest?(path) ->
+            {:halt,
+             {:error,
+              "#{@purpose}'s image was built for another version of HAL-C2. " <>
+                "Run `mix hal_c2.microvm.image` again."}}
 
           true ->
             {:cont, :ok}
@@ -68,6 +83,8 @@ defmodule HalC2.AgentSandbox.MicroVM do
   @spec request([String.t()], [{String.t(), String.t()}], map) ::
           {:ok, String.t(), String.t()} | {:error, String.t()}
   def request(argv, env, spec) do
+    # The project's own variables are the guest's alone, never what decides its mounts.
+    {_argv, guest_env} = guest_launch(argv, Carried.reveal(env))
     {argv, env} = guest_launch(argv, env)
 
     with :ok <- check(),
@@ -75,7 +92,7 @@ defmodule HalC2.AgentSandbox.MicroVM do
          {:ok, mounts} <- Mounts.resolve(spec, argv, env),
          :ok <- create_writable_mounts(mounts),
          {:ok, run_dir} <- RunDirs.make() do
-      with {:error, _} = error <- write_request(run_dir, argv, env, spec, paths, mounts) do
+      with {:error, _} = error <- write_request(run_dir, argv, guest_env, spec, paths, mounts) do
         RunDirs.remove(run_dir)
         error
       end
@@ -257,6 +274,18 @@ defmodule HalC2.AgentSandbox.MicroVM do
 
       {:error, reason} ->
         {:error, "#{@purpose} cannot open #{path} read-write: #{inspect(reason)}."}
+    end
+  end
+
+  # `path` is a fixed name in the image folder; the other is the MC's own file.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp this_guest?(path) do
+    own = Path.join([:code.priv_dir(:hal_c2), "agent-microvm", "guest_agent.py"])
+
+    with {:ok, guest} <- File.read(path), {:ok, ^guest} <- File.read(own) do
+      true
+    else
+      _ -> false
     end
   end
 

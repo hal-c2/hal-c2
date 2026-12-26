@@ -163,7 +163,9 @@ log = os.open(os.environ["FAKE_GH_LOG"], os.O_WRONLY | os.O_APPEND | os.O_CREAT)
 os.write(log, (json.dumps({"cmd": cmd, "args": args, "stdin": stdin, "cwd": os.getcwd(),
                            "bodyFile": body_file,
                            "gitlabHost": os.environ.get("GITLAB_HOST"),
-                           "ghToken": os.environ.get("GH_TOKEN")}) + "\n").encode())
+                           "ghHost": os.environ.get("GH_HOST"),
+                           "ghToken": os.environ.get("GH_TOKEN"),
+                           "ghEnterpriseToken": os.environ.get("GH_ENTERPRISE_TOKEN")}) + "\n").encode())
 os.close(log)
 
 joined = " ".join(args)

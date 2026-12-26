@@ -131,8 +131,22 @@ defmodule HalC2.Upgrade do
         # not yet installed being nothing it keeps.
         :ok = await_pruned()
         :ok = HalC2.Upgrade.Source.put(version, platform(), path)
-        members = update_members(Node.list(), input)
-        with {:ok, result} <- hot_update(input), do: {:ok, Map.put(result, "members", members)}
+
+        with :ok <- put_opens_store(version) do
+          members = update_members(Node.list(), input)
+          with {:ok, result} <- hot_update(input), do: {:ok, Map.put(result, "members", members)}
+        end
+    end
+  end
+
+  # As `stage/4` asks it, before a member updates. A bundle that cannot be read is left
+  # to the update itself, which says why.
+  defp put_opens_store(version) do
+    with {:ok, bundle} <- HalC2.Upgrade.Source.fetch(version, platform()),
+         {:error, reason} <- opens_store(manifest(bundle)) do
+      failure("Installing #{version} failed: #{reason}")
+    else
+      _ -> :ok
     end
   end
 
@@ -529,6 +543,10 @@ defmodule HalC2.Upgrade do
       manifest["version"] != target ->
         {:error, "the bundle is not #{target}"}
 
+      # Before any of it is copied, however it would install.
+      match?({:error, _}, refused = opens_store(manifest)) ->
+        refused
+
       plan == {:in_place, :code} ->
         HalC2.Upgrade.Code.install(bundle, root, running_manifest(), manifest)
 
@@ -541,6 +559,24 @@ defmodule HalC2.Upgrade do
       true ->
         install(bundle, root, target)
     end
+  end
+
+  # Whether the version `manifest` describes opens this MC's store as it is on disk now.
+  defp opens_store(manifest),
+    do: HalC2.Upgrade.Preflight.store(manifest, held_schema())
+
+  # The store's file is the MC's own (`HalC2.Paths`), and one not there yet holds nothing.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp held_schema do
+    path = store_path()
+    held = if File.regular?(path), do: HalC2.Store.meta(path, "schema_version")
+    String.to_integer(held || "0")
+  end
+
+  defp store_path do
+    HalC2.Store.path()
+  catch
+    :exit, {:noproc, _} -> HalC2.Store.home_path()
   end
 
   defp activate({:restart, reasons}, staged, _from, target, outcome, result),

@@ -1330,6 +1330,62 @@ pub fn register(steps: &mut Steps) {
             )
         },
     );
+    steps.step("Pi and Codex each used a git repository", |world, _, _| {
+        find_projects(world);
+        let found = &mut fake(world).candidates;
+        found.truncate(2);
+        found[0]["sources"] = json!(["pi"]);
+        found[1]["sources"] = json!(["codex"]);
+        Ok(())
+    });
+    steps.step("the wizard lists projects", |world, _, _| {
+        reach_import(world)
+    });
+    steps.step("only Pi's repository is shown as Pi's", |world, _, _| {
+        let marked = |w: &World| -> Vec<String> {
+            import_state(w)["scans"][0]["repositories"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|group| flag(group, "pi"))
+                .map(|group| text(&group["label"]).to_owned())
+                .collect()
+        };
+        expect!(
+            marked(world) == ["acme/api"],
+            "Pi's are {:?}",
+            marked(world)
+        );
+        let brick = window(world)?;
+        world.wait_for_with(
+            |w| {
+                // Every row holds the icon's place, Pi's first and then Codex's.
+                let opacity = |n| {
+                    let icon = brick
+                        .find_visible_nth(w, "onboardingProjectPi", n)
+                        .ok()
+                        .flatten()?;
+                    Some(brick.read(w, icon, "opacity").to_number())
+                };
+                [opacity(0), opacity(1), opacity(2)] == [Some(1.0), Some(0.0), None]
+            },
+            |w| {
+                format!(
+                    "Pi's icon on its row alone; the wizard is {}",
+                    show(&onboarding(w))
+                )
+            },
+        )
+    });
+    steps.step(
+        "the wizard says it imports from Claude Code, Codex and Pi",
+        |world, _, _| {
+            wizard_says(
+                world,
+                "Import projects and conversations from Claude Code, Codex and Pi on your selected computers.",
+            )
+        },
+    );
     steps.step(&format!("the wizard shows {Q}"), |world, c, _| {
         wizard_says(world, &c[0])
     });

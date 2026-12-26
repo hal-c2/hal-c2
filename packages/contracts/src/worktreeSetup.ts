@@ -1,6 +1,12 @@
 import * as Schema from "effect/Schema";
 
-import { IsoDateTime, NonNegativeInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  FolderPath,
+  IsoDateTime,
+  NonNegativeInt,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 
 /**
  * Live progress for a thread whose first turn is creating a worktree. The
@@ -55,7 +61,7 @@ export const WorktreeSetupSnapshot = Schema.Struct({
   endedAt: Schema.NullOr(IsoDateTime),
   branch: Schema.NullOr(TrimmedNonEmptyString),
   baseRef: Schema.NullOr(TrimmedNonEmptyString),
-  worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+  worktreePath: Schema.NullOr(FolderPath),
   /** Display name plus command of the setup script from hal-c2.json, when one runs. */
   setupScript: Schema.NullOr(
     Schema.Struct({

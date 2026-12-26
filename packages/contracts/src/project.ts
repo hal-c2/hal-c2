@@ -4,6 +4,8 @@ import { RepositoryIdentity, ThreadEnvMode } from "./environment.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import {
   CommandId,
+  ExactPath,
+  FolderPath,
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
@@ -16,9 +18,6 @@ const PROJECT_SEARCH_ENTRIES_MAX_LIMIT = 200;
 const PROJECT_SEARCH_CONTENTS_MAX_LIMIT = 500;
 const PROJECT_WRITE_FILE_PATH_MAX_LENGTH = 512;
 const PROJECT_READ_FILE_PATH_MAX_LENGTH = 512;
-
-/** A file's or folder's path, exactly: a name may start or end with spaces, or be only spaces. */
-const ExactPath = Schema.String.check(Schema.isNonEmpty());
 
 export const ProjectScriptIcon = Schema.Literals([
   "play",
@@ -133,7 +132,7 @@ export type ProjectIconOverride = typeof ProjectIconOverride.Type;
 export const Project = Schema.Struct({
   id: ProjectId,
   title: TrimmedNonEmptyString,
-  workspaceRoot: TrimmedNonEmptyString,
+  workspaceRoot: FolderPath,
   repositoryIdentity: Schema.optional(Schema.NullOr(RepositoryIdentity)),
   faviconPath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   projectIcon: Schema.optional(Schema.NullOr(ProjectIconOverride)),
@@ -168,7 +167,7 @@ export type ProjectChange = typeof ProjectChange.Type;
 
 export const ProjectCreatePayload = Schema.Struct({
   title: TrimmedNonEmptyString,
-  workspaceRoot: TrimmedNonEmptyString,
+  workspaceRoot: FolderPath,
   createWorkspaceRootIfMissing: Schema.optional(Schema.Boolean),
   defaultModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   scripts: Schema.optional(Schema.Array(ProjectScript)),
@@ -177,7 +176,7 @@ export type ProjectCreatePayload = typeof ProjectCreatePayload.Type;
 
 export const ProjectUpdatePayload = Schema.Struct({
   title: Schema.optional(TrimmedNonEmptyString),
-  workspaceRoot: Schema.optional(TrimmedNonEmptyString),
+  workspaceRoot: Schema.optional(FolderPath),
   defaultModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   autoPull: Schema.optional(Schema.Boolean),
   projectIcon: Schema.optional(Schema.NullOr(ProjectIconOverride)),
@@ -219,11 +218,30 @@ export class ProjectMutationError extends Schema.TaggedError<ProjectMutationErro
   },
 ) {}
 
+/** A project started from just a name, in a new folder the MC makes. */
+export const ProjectCreateNewInput = Schema.Struct({
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+});
+export type ProjectCreateNewInput = typeof ProjectCreateNewInput.Type;
+
+export const ProjectCreateNewResult = Schema.Struct({
+  projectId: ProjectId,
+  workspaceRoot: FolderPath,
+  /** Why the first commit failed. The project and its files exist either way. */
+  commitError: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type ProjectCreateNewResult = typeof ProjectCreateNewResult.Type;
+
+export class ProjectCreateNewError extends Schema.TaggedError<ProjectCreateNewError>()(
+  "ProjectCreateNewError",
+  { message: Schema.String },
+) {}
+
 export const ProjectEntryKind = Schema.Literals(["file", "directory"]);
 export type ProjectEntryKind = typeof ProjectEntryKind.Type;
 
 export const ProjectSearchEntriesInput = Schema.Struct({
-  cwd: TrimmedNonEmptyString,
+  cwd: FolderPath,
   // An empty query is a bounded browse: the index returns frecency-ordered
   // entries, which the file picker uses for its initial results.
   query: TrimmedString.check(Schema.isMaxLength(256)),
@@ -247,7 +265,7 @@ export const ProjectSearchEntriesResult = Schema.Struct({
 export type ProjectSearchEntriesResult = typeof ProjectSearchEntriesResult.Type;
 
 export const ProjectSearchContentsInput = Schema.Struct({
-  cwd: TrimmedNonEmptyString,
+  cwd: FolderPath,
   // Whitespace is significant in content queries (" foo", regex trailing
   // spaces), so the query is deliberately not trimmed on the wire.
   query: Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(256)),
@@ -280,7 +298,7 @@ export const ProjectSearchContentsResult = Schema.Struct({
 export type ProjectSearchContentsResult = typeof ProjectSearchContentsResult.Type;
 
 export const ProjectListEntriesInput = Schema.Struct({
-  cwd: TrimmedNonEmptyString,
+  cwd: FolderPath,
   // Present for immediate filesystem children, including ignored entries; empty means root.
   // An absolute path, or one under `~/` (the MC's home), lists a folder on the host.
   // Omitted preserves the indexed recursive listing used by older clients.
@@ -295,14 +313,14 @@ export const ProjectListEntriesResult = Schema.Struct({
 export type ProjectListEntriesResult = typeof ProjectListEntriesResult.Type;
 
 export const ProjectListIgnoredFilesInput = Schema.Struct({
-  cwd: TrimmedNonEmptyString,
+  cwd: FolderPath,
   // Only paths containing this, in any capitals. The result's limit applies after it.
   query: Schema.optional(TrimmedString),
 });
 export type ProjectListIgnoredFilesInput = typeof ProjectListIgnoredFilesInput.Type;
 
 export const ProjectIgnoredFile = Schema.Struct({
-  path: TrimmedNonEmptyString,
+  path: ExactPath,
   byteLength: NonNegativeInt,
 });
 export type ProjectIgnoredFile = typeof ProjectIgnoredFile.Type;
@@ -342,11 +360,11 @@ function decodedProjectErrorMessage(props: object): string | undefined {
 export class ProjectSearchEntriesError extends Schema.TaggedError<ProjectSearchEntriesError>()(
   "ProjectSearchEntriesError",
   {
-    cwd: Schema.optional(TrimmedNonEmptyString),
+    cwd: Schema.optional(FolderPath),
     queryLength: Schema.optional(NonNegativeInt),
     limit: Schema.optional(PositiveInt),
     failure: Schema.optional(ProjectEntriesFailure),
-    normalizedCwd: Schema.optional(TrimmedNonEmptyString),
+    normalizedCwd: Schema.optional(FolderPath),
     timeout: Schema.optional(TrimmedNonEmptyString),
     detail: Schema.optional(TrimmedNonEmptyString),
     message: TrimmedNonEmptyString,
@@ -375,11 +393,11 @@ export class ProjectSearchEntriesError extends Schema.TaggedError<ProjectSearchE
 export class ProjectSearchContentsError extends Schema.TaggedError<ProjectSearchContentsError>()(
   "ProjectSearchContentsError",
   {
-    cwd: Schema.optional(TrimmedNonEmptyString),
+    cwd: Schema.optional(FolderPath),
     queryLength: Schema.optional(NonNegativeInt),
     limit: Schema.optional(PositiveInt),
     failure: Schema.optional(ProjectEntriesFailure),
-    normalizedCwd: Schema.optional(TrimmedNonEmptyString),
+    normalizedCwd: Schema.optional(FolderPath),
     timeout: Schema.optional(TrimmedNonEmptyString),
     detail: Schema.optional(TrimmedNonEmptyString),
     message: TrimmedNonEmptyString,
@@ -406,9 +424,9 @@ export class ProjectSearchContentsError extends Schema.TaggedError<ProjectSearch
 export class ProjectListEntriesError extends Schema.TaggedError<ProjectListEntriesError>()(
   "ProjectListEntriesError",
   {
-    cwd: Schema.optional(TrimmedNonEmptyString),
+    cwd: Schema.optional(FolderPath),
     failure: Schema.optional(ProjectEntriesFailure),
-    normalizedCwd: Schema.optional(TrimmedNonEmptyString),
+    normalizedCwd: Schema.optional(FolderPath),
     timeout: Schema.optional(TrimmedNonEmptyString),
     detail: Schema.optional(TrimmedNonEmptyString),
     message: TrimmedNonEmptyString,
@@ -426,7 +444,7 @@ export class ProjectListEntriesError extends Schema.TaggedError<ProjectListEntri
 }
 
 export const ProjectReadFileInput = Schema.Struct({
-  cwd: TrimmedNonEmptyString,
+  cwd: FolderPath,
   // Workspace-relative, or an absolute host path for a file outside the
   // workspace, which projects.writeFile writes back by the same path.
   relativePath: ExactPath.check(Schema.isMaxLength(PROJECT_READ_FILE_PATH_MAX_LENGTH)),
@@ -478,11 +496,11 @@ type ProjectFileFailureContext = {
 export class ProjectReadFileError extends Schema.TaggedError<ProjectReadFileError>()(
   "ProjectReadFileError",
   {
-    cwd: Schema.optional(TrimmedNonEmptyString),
+    cwd: Schema.optional(FolderPath),
     relativePath: Schema.optional(ExactPath),
     failure: Schema.optional(ProjectFileFailure),
     resolvedPath: Schema.optional(ExactPath),
-    resolvedWorkspaceRoot: Schema.optional(TrimmedNonEmptyString),
+    resolvedWorkspaceRoot: Schema.optional(FolderPath),
     operation: Schema.optional(ProjectFileOperation),
     operationPath: Schema.optional(ExactPath),
     message: TrimmedNonEmptyString,
@@ -501,7 +519,7 @@ export class ProjectReadFileError extends Schema.TaggedError<ProjectReadFileErro
 }
 
 export const ProjectWriteFileInput = Schema.Struct({
-  cwd: TrimmedNonEmptyString,
+  cwd: FolderPath,
   // Workspace-relative, created if missing; or an absolute host path, which
   // only overwrites a text file of at most 1 MB that is already there. Absolute
   // paths, and relative paths whose canonical cwd is not a registered project
@@ -519,11 +537,11 @@ export type ProjectWriteFileResult = typeof ProjectWriteFileResult.Type;
 export class ProjectWriteFileError extends Schema.TaggedError<ProjectWriteFileError>()(
   "ProjectWriteFileError",
   {
-    cwd: Schema.optional(TrimmedNonEmptyString),
+    cwd: Schema.optional(FolderPath),
     relativePath: Schema.optional(ExactPath),
     failure: Schema.optional(ProjectFileFailure),
     resolvedPath: Schema.optional(ExactPath),
-    resolvedWorkspaceRoot: Schema.optional(TrimmedNonEmptyString),
+    resolvedWorkspaceRoot: Schema.optional(FolderPath),
     operation: Schema.optional(ProjectFileOperation),
     operationPath: Schema.optional(ExactPath),
     message: TrimmedNonEmptyString,

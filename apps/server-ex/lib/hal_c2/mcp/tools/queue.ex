@@ -1,8 +1,9 @@
 defmodule HalC2.Mcp.Tools.Queue do
   @moduledoc """
   MCP tools for a thread's queued messages, held queue and the requests it is
-  waiting on (`HalC2.Mcp.Tools`). Reading needs a thread of the caller's project;
-  changing one needs a thread the caller may write (`HalC2.Mcp.Tools.writable/2`).
+  waiting on (`HalC2.Mcp.Tools`). Reading needs a thread the caller reaches
+  (`HalC2.Mcp.Tools.reach/3`); changing one, a thread it may write
+  (`HalC2.Mcp.Tools.writable/2`).
 
   Any writer may answer a question. An approval is the user's, except to the agent
   that delegated the thread's work (its lineage parent) running at full access: the
@@ -12,7 +13,7 @@ defmodule HalC2.Mcp.Tools.Queue do
   """
 
   import HalC2.Mcp.Tools,
-    only: [command_id: 0, orchestration: 1, project_thread: 2, stream: 1, writable: 2]
+    only: [command_id: 0, named_thread: 3, orchestration: 1, stream: 1, writable: 2]
 
   alias HalC2.{Orchestration, StreamState}
 
@@ -26,7 +27,7 @@ defmodule HalC2.Mcp.Tools.Queue do
   def tools, do: @tools
 
   def run("hal_c2_queue_list", args, %{row: me}) do
-    with {:ok, row} <- project_thread(me, args["threadId"]) do
+    with {:ok, row} <- named_thread(me, args["threadId"], :read) do
       state = stream(row["id"])
       queued = queued(state)
       cursor = args["cursor"] || 0
@@ -46,7 +47,7 @@ defmodule HalC2.Mcp.Tools.Queue do
   end
 
   def run("hal_c2_queue_read", %{"queuedRunId" => run_id} = args, %{row: me}) do
-    with {:ok, row} <- project_thread(me, args["threadId"]),
+    with {:ok, row} <- named_thread(me, args["threadId"], :read),
          %{} = entry <- entry(stream(row["id"]), run_id, 16_000) || not_queued(),
          do: {:ok, entry}
   end
@@ -94,7 +95,7 @@ defmodule HalC2.Mcp.Tools.Queue do
   end
 
   def run("hal_c2_pending_request_list", args, %{row: me}) do
-    with {:ok, row} <- project_thread(me, args["threadId"]) do
+    with {:ok, row} <- named_thread(me, args["threadId"], :read) do
       pending =
         for request <- StreamState.list(stream(row["id"]), "runtime-request"),
             request["status"] == "pending",
@@ -117,7 +118,7 @@ defmodule HalC2.Mcp.Tools.Queue do
   end
 
   def run("hal_c2_pending_request_read", %{"requestId" => id} = args, %{row: me}) do
-    with {:ok, row} <- project_thread(me, args["threadId"]),
+    with {:ok, row} <- named_thread(me, args["threadId"], :read),
          {:ok, request, item} <- pending(row["id"], id) do
       if request["kind"] == "user_input" do
         {:ok, %{"requestId" => id, "kind" => "user_input", "questions" => item["questions"]}}

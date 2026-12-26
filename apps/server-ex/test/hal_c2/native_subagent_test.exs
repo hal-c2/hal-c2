@@ -251,6 +251,35 @@ defmodule HalC2.Orchestration.NativeSubagentTest do
     end
   end
 
+  # #1465: the store refused the resume, and took the work the subagent then did in its own
+  # thread. The end of the run that started it, held until the store took it, still had it
+  # as its own and ended that work under the runtime that drove it.
+  test "a subagent whose resume the store dropped leaves nothing for the end of an earlier run" do
+    subagent(%{1 => "failed", 2 => "running"}, "run-1")
+
+    HalC2.Streams.unrecorded("p", fn ->
+      resume("run-2")
+      # To the runtime that resumed it, it runs.
+      assert_running("run-1")
+    end)
+
+    ended = NativeSubagent.keys("sub")
+    assert :ok = TurnWriter.abandon("p", "run-1", "failed", "gone", lost: true, ended: ended)
+
+    # Nothing of the resume is recorded, in either thread, so nothing reads as running.
+    test = self()
+    spawn_link(fn -> send(test, {:recorded, recorded()}) end)
+    assert_receive {:recorded, {"completed", nil}}
+
+    # The runtime that resumed it still has it running until its turn is over.
+    HalC2.Streams.unrecorded("p", fn -> assert_running("run-1") end)
+    HalC2.Streams.forget_unrecorded()
+
+    # The next turn's work in the subagent's thread is recorded again.
+    resume("run-2")
+    assert_running("run-1")
+  end
+
   # And an end of the run that resumed it ends it as that run's, whatever run started it.
   test "the end of the run that resumed a subagent ends it" do
     resumed_subagent(%{1 => "failed", 2 => "running"}, "run-1", "run-2")
@@ -390,6 +419,14 @@ defmodule HalC2.Orchestration.NativeSubagentTest do
   # Whether stream `id`'s server runs: the registry forgets one a moment after it stops.
   defp open?(id),
     do: Enum.any?(Registry.lookup(HalC2.Streams.Registry, id), &Process.alive?(elem(&1, 0)))
+
+  # How the record has the subagent and the command in its thread.
+  defp recorded do
+    command =
+      StreamState.get(HalC2.Streams.state("c"), "turn-item")["turn-item:claudeAgent:cmd-1"]
+
+    {StreamState.get(HalC2.Streams.state("p"), "subagent")["sub"]["status"], command["status"]}
+  end
 
   # The subagent, its node and item, and the command in its thread all still run.
   defp assert_running(origin) do

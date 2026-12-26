@@ -475,11 +475,22 @@ pub(crate) fn plugins(hub: &Hub, environment: &str, revision: &str, list: Vec<Js
             hub.mc.reply(
                 &hub.engine,
                 i,
-                Ok(json!({"revision": revision, "encoding": "utf8", "content": "Item {}"})),
+                Ok(json!({
+                    "revision": revision,
+                    "encoding": "utf8",
+                    "content": format!("Item {{}} // {revision}"),
+                })),
             );
         }
     }
     hub.advance(0);
+}
+
+/// The key of the one plugin page there is, which names its files.
+pub(crate) fn page_key(hub: &Hub) -> String {
+    let pages = hub.published("mcPlugins")["pages"].clone();
+    assert_eq!(pages.as_array().unwrap().len(), 1, "{pages}");
+    pages[0]["key"].as_str().unwrap().to_owned()
 }
 
 fn tab(hub: &Hub) -> String {
@@ -496,7 +507,7 @@ fn a_plugin_page_is_a_tab_with_its_own_title_and_the_keys_step_through_them() {
 
     plugins(&hub, "env-1", "r1", vec![reviews("r1", "inbox")]);
     assert_eq!(tab(&hub), "threads");
-    let key = "reviews/inbox@r1";
+    let key = page_key(&hub);
     assert!(listed("tabs.next").unwrap().listed);
     let open_tab = listed(&format!("tabs.open:{key}")).expect("the page is in the palette");
     assert_eq!(open_tab.title, "Inbox");
@@ -536,7 +547,7 @@ fn a_page_is_selected_by_name_while_one_version_of_it_runs() {
     hub.dispatch("tabs.select", json!({"key": "reviews/other"}));
     assert_eq!(tab(&hub), "threads", "no such page");
     hub.dispatch("tabs.select", json!({"key": "reviews/inbox"}));
-    assert_eq!(tab(&hub), "reviews/inbox@r1");
+    assert_eq!(tab(&hub), page_key(&hub));
 
     // Two versions are two tabs, and the name is neither.
     hub.dispatch("tabs.select", json!({"key": "threads"}));
@@ -549,20 +560,19 @@ fn a_page_is_selected_by_name_while_one_version_of_it_runs() {
 fn a_tab_follows_its_page_to_the_next_version_and_leaves_with_the_plugin() {
     let hub = hub_with(plain(), &[]);
     plugins(&hub, "env-1", "r1", vec![reviews("r1", "inbox")]);
-    hub.dispatch("tabs.select", json!({"key": "reviews/inbox@r1"}));
-    assert_eq!(tab(&hub), "reviews/inbox@r1");
+    let old = page_key(&hub);
+    hub.dispatch("tabs.select", json!({"key": old}));
+    assert_eq!(tab(&hub), old);
 
     plugins(&hub, "env-1", "r2", vec![reviews("r2", "inbox")]);
-    assert_eq!(
-        tab(&hub),
-        "reviews/inbox@r2",
-        "the update keeps the user on it"
-    );
+    let new = page_key(&hub);
+    assert_ne!(new, old);
+    assert_eq!(tab(&hub), new, "the update keeps the user on it");
     assert!(
         Commands::of(&hub.engine)
             .rows()
             .iter()
-            .all(|r| r.command != "tabs.open:reviews/inbox@r1")
+            .all(|r| r.command != format!("tabs.open:{old}"))
     );
 
     plugins(&hub, "env-1", "r2", vec![]);
@@ -571,7 +581,7 @@ fn a_tab_follows_its_page_to_the_next_version_and_leaves_with_the_plugin() {
         !Commands::of(&hub.engine)
             .rows()
             .iter()
-            .any(|r| r.command == "tabs.open:reviews/inbox@r2")
+            .any(|r| r.command == format!("tabs.open:{new}"))
     );
 }
 

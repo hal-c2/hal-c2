@@ -327,12 +327,24 @@ defmodule HalC2.PullRequests.Wakes do
         refused? = refused?(link)
 
         cond do
-          snapshot == nil and not refused? -> false
-          snapshot != nil and not is_map_key(heard || %{}, "state") -> true
-          handing_over? -> true
-          waiting? or not enabled? or host_off? -> false
-          refused? or snapshot == nil -> true
-          true -> advance(heard, snapshot, []) != heard or changes(heard, snapshot) != []
+          snapshot == nil and not refused? ->
+            false
+
+          snapshot != nil and not is_map_key(heard || %{}, "state") ->
+            true
+
+          handing_over? ->
+            true
+
+          waiting? or not enabled? or host_off? ->
+            false
+
+          refused? or snapshot == nil ->
+            true
+
+          true ->
+            advance(heard, snapshot, []) != heard or
+              changes(heard, snapshot, [], passing?(link)) != []
         end
       end)
   end
@@ -519,7 +531,7 @@ defmodule HalC2.PullRequests.Wakes do
         # news, so edits from before it are not woken for.
         changes =
           heard
-          |> changes(snapshot, runs)
+          |> changes(snapshot, runs, passing?(link))
           |> then(fn changes ->
             if Map.has_key?(heard, "commentEditAt") or snapshot["commentStamp"] != "edited",
               do: changes,
@@ -527,11 +539,11 @@ defmodule HalC2.PullRequests.Wakes do
           end)
 
         # News of a kind the thread is not subscribed to is heard without telling.
-        case Enum.filter(changes, &(event(&1) in subscribed(link))) do
-          [] -> {Map.put(link, "heard", advance(heard, snapshot, changes)), []}
-          _ when not idle? -> {link, []}
-          told -> {Map.put(link, "heard", advance(heard, snapshot, changes)), told}
-        end
+        told = Enum.filter(changes, &(event(&1) in subscribed(link)))
+
+        if told != [] and not idle?,
+          do: {link, []},
+          else: {Map.put(link, "heard", advance(heard, snapshot, changes, told)), told}
     end
   end
 
@@ -606,11 +618,17 @@ defmodule HalC2.PullRequests.Wakes do
   def subscribed(%{"notify" => notify}) when is_list(notify), do: notify
   def subscribed(_link), do: @events
 
+  @doc """
+  Whether `link` wakes its thread each time its checks pass, not only when they pass
+  again after failing: its `notifyPassing`, which only a link subscribed to checks has.
+  """
+  def passing?(link), do: link["notifyPassing"] == true
+
   # What `advance/3` moves past for each kind of news.
   @heard_fields %{
     "merged" => ~w(state),
     "closed" => ~w(state),
-    "checks" => ~w(checksState checksFailed noChecksHead),
+    "checks" => ~w(checksState checksFailed noChecksHead checksPassed),
     "conflicts" => ~w(mergeability conflictHead),
     "merge_queue" => ~w(mergeQueueRemovalAt),
     "reviews" => ~w(reviewActivityAt),
@@ -627,29 +645,42 @@ defmodule HalC2.PullRequests.Wakes do
   `link` subscribed to `notify` (nil is every kind) in place of what it was. News of a
   kind it now hears for the first time, already in its snapshot, is heard without
   telling: it arrived while that kind was muted. News of a kind it was already
-  subscribed to stays to be told.
+  subscribed to stays to be told. With `passing?`, and checks among its kinds, it wakes
+  for passing checks too (`passing?/1`), those of now included unless it was told of them.
   """
-  def resubscribe(link, notify) do
+  def resubscribe(link, notify, passing? \\ false) do
     before = subscribed(link)
     link = if notify == nil, do: Map.delete(link, "notify"), else: Map.put(link, "notify", notify)
+
+    link =
+      if passing? and "checks" in subscribed(link),
+        do: Map.put(link, "notifyPassing", true),
+        else: Map.delete(link, "notifyPassing")
+
     heard = link["heard"]
     snapshot = link["snapshot"]
     enabled = subscribed(link) -- before
 
     if is_map(heard) and is_map_key(heard, "state") and is_map(snapshot) and enabled != [] do
-      {consumed, pending} = Enum.split_with(changes(heard, snapshot), &(event(&1) in enabled))
+      {consumed, pending} =
+        heard
+        |> changes(snapshot, [], passing?(link))
+        |> Enum.split_with(&(event(&1) in enabled and &1 != :checks_passed))
 
       kept =
         pending
         |> Enum.flat_map(&Map.fetch!(@heard_fields, event(&1)))
         |> Map.new(&{&1, held(heard, &1)})
 
-      # A conflict heard before heads were kept has no head to restore.
+      # A conflict heard before heads were kept has no head to restore, and a thread never
+      # told that checks pass has none of those.
       next =
         heard
         |> advance(snapshot, consumed)
         |> Map.merge(kept)
-        |> Map.reject(fn {key, value} -> key == "conflictHead" and value == nil end)
+        |> Map.reject(fn {key, value} ->
+          key in ~w(conflictHead checksPassed) and value == nil
+        end)
 
       # Restoring a pending comment's marker on a link heard before comment
       # edits were stamped must not stamp it from that edit: the marker goes
@@ -688,6 +719,7 @@ defmodule HalC2.PullRequests.Wakes do
   def event(:closed), do: "closed"
   def event(:checks_failing), do: "checks"
   def event(:checks_passing), do: "checks"
+  def event(:checks_passed), do: "checks"
   def event(:no_checks), do: "checks"
   def event(:conflicting), do: "conflicts"
   def event({:left_merge_queue, _reason}), do: "merge_queue"
@@ -709,12 +741,13 @@ defmodule HalC2.PullRequests.Wakes do
   def baseline(snapshot), do: advance(%{"checksFailed" => false}, snapshot, [])
 
   @doc """
-  What a thread has heard once it heard `snapshot`, told of `changes`. A snapshot that
+  What a thread has heard once it heard `snapshot` with its `changes`, of which it was
+  `told` some, which only `checksPassed` minds. A snapshot that
   does not say (no checks, mergeability unknown) keeps what was heard; the review and
   comment marker and the merge-queue removal marker are kept only once snapshots carry
   them, so links synced before they did are not woken for their whole history.
   """
-  def advance(heard, snapshot, changes) do
+  def advance(heard, snapshot, changes, told \\ []) do
     checks = snapshot["checksState"] || heard["checksState"]
 
     mergeability =
@@ -739,7 +772,24 @@ defmodule HalC2.PullRequests.Wakes do
     |> advance_removal(heard, snapshot)
     |> advance_conflict(heard, snapshot, mergeability)
     |> advance_no_checks(heard, snapshot)
+    |> advance_passed(heard, snapshot, told)
     |> advance_refused(heard)
+  end
+
+  # `checksPassed` is the head, and how many checks, the thread was last told pass. A
+  # snapshot naming no head tells of the one already known.
+  defp advance_passed(next, heard, snapshot, told) do
+    before = heard["checksPassed"]
+
+    passed =
+      if Enum.any?(told, &(&1 in [:checks_passing, :checks_passed])),
+        do: %{
+          "head" => snapshot["headSha"] || (before || %{})["head"],
+          "count" => snapshot["checksPassed"]
+        },
+        else: before
+
+    if passed, do: Map.put(next, "checksPassed", passed), else: next
   end
 
   # `accessRefused` is when the last watch the thread heard the host refuse ended
@@ -871,7 +921,9 @@ defmodule HalC2.PullRequests.Wakes do
   @doc """
   The news in `snapshot` for a thread that heard `heard`, oldest kind first: a merge
   or a close; while open, checks that went to failing, checks that pass again after
-  the thread heard they failed, a conflict with the base branch, and leaving the
+  the thread heard they failed (`:checks_passing`), or with `passing?` checks that pass
+  at all (`:checks_passed`), once for a head and again when more of its checks have
+  passed or they failed meanwhile, a conflict with the base branch, and leaving the
   merge queue (`{:left_merge_queue, reason}`) later than any removal it heard, a head
   with no checks 15 minutes on (`:no_checks`) once per head; and the
   newest review and the newest comment each newer than any of its kind it heard
@@ -879,7 +931,7 @@ defmodule HalC2.PullRequests.Wakes do
   thread's `runs` was going as it was posted: that one is the agent's own. A removal is open-only news, so one whose pull
   request then merged or closed is told as that, not as a queue failure.
   """
-  def changes(heard, snapshot, runs \\ []) do
+  def changes(heard, snapshot, runs \\ [], passing? \\ false) do
     state = snapshot["state"]
     open? = state == "open"
     removal = snapshot["mergeQueueRemoval"]
@@ -889,8 +941,8 @@ defmodule HalC2.PullRequests.Wakes do
       state == "closed" and heard["state"] != "closed" and :closed,
       open? and snapshot["checksState"] == "failing" and heard["checksState"] != "failing" and
         :checks_failing,
-      open? and snapshot["checksState"] == "passing" and heard["checksFailed"] == true and
-        :checks_passing,
+      open? and snapshot["checksState"] == "passing" and
+        passed(heard, snapshot, passing?),
       open? and snapshot["mergeability"] == "conflicting" and
         (heard["mergeability"] != "conflicting" or new_head?(heard, snapshot)) and :conflicting,
       open? and Map.has_key?(heard, "mergeQueueRemovalAt") and is_map(removal) and
@@ -902,6 +954,22 @@ defmodule HalC2.PullRequests.Wakes do
     ]
     |> Enum.filter(& &1)
     |> Kernel.++(activity_changes(heard, snapshot, runs))
+  end
+
+  defp passed(%{"checksFailed" => true}, _snapshot, passing?),
+    do: if(passing?, do: :checks_passed, else: :checks_passing)
+
+  defp passed(heard, snapshot, passing?) do
+    told = heard["checksPassed"]
+    head = snapshot["headSha"]
+
+    # As with a conflict's head, a read that names none says nothing of a push.
+    pushed? =
+      is_map(told) and is_binary(head) and is_binary(told["head"]) and head != told["head"]
+
+    passing? and
+      (told == nil or pushed? or (snapshot["checksPassed"] || 0) > (told["count"] || 0)) and
+      :checks_passed
   end
 
   # A head pushed since the conflict was heard that conflicts too: the push did not
@@ -1027,6 +1095,9 @@ defmodule HalC2.PullRequests.Wakes do
         :checks_passing ->
           "- Checks pass again."
 
+        :checks_passed ->
+          checks_passed(link)
+
         :no_checks ->
           no_checks(link)
 
@@ -1066,7 +1137,7 @@ defmodule HalC2.PullRequests.Wakes do
   defp describe_forgejo(link, changes) do
     %{"host" => host, "repository" => repository, "number" => number} = Links.normalize(link)
     pull = "repos/#{repository}/pulls/#{number}"
-    api = "https://#{host}/api/v1"
+    api = "https://#{HalC2.RepositoryKey.url_host(host)}/api/v1"
 
     lines =
       Enum.map(changes, fn
@@ -1075,6 +1146,9 @@ defmodule HalC2.PullRequests.Wakes do
 
         :checks_passing ->
           "- Checks pass again."
+
+        :checks_passed ->
+          checks_passed(link)
 
         :no_checks ->
           no_checks(link)
@@ -1115,7 +1189,11 @@ defmodule HalC2.PullRequests.Wakes do
   # MC's own reads are (`HalC2.SourceControl.Cli`), so a self-managed one is not
   # confused with gitlab.com. `glab api` names the project in its path.
   defp describe_gitlab(link, changes, host, repository, number) do
-    glab = if host == "gitlab.com", do: "glab", else: "GITLAB_HOST=#{host} glab"
+    glab =
+      if host == "gitlab.com",
+        do: "glab",
+        else: "GITLAB_HOST=#{HalC2.RepositoryKey.url_host(host)} glab"
+
     mr = "projects/#{URI.encode(repository, &URI.char_unreserved?/1)}/merge_requests/#{number}"
 
     lines =
@@ -1162,6 +1240,7 @@ defmodule HalC2.PullRequests.Wakes do
 
   # A change's line where the host's own tools do not come into it.
   defp plain_change(_link, :checks_passing), do: "- Checks pass again."
+  defp plain_change(link, :checks_passed), do: checks_passed(link)
   defp plain_change(link, :no_checks), do: no_checks(link)
   defp plain_change(_link, :conflicting), do: "- It conflicts with its base branch."
   defp plain_change(_link, :refused), do: refused_line()
@@ -1180,6 +1259,9 @@ defmodule HalC2.PullRequests.Wakes do
 
         :checks_passing ->
           "- Checks pass again."
+
+        :checks_passed ->
+          checks_passed(link)
 
         :conflicting ->
           "- It conflicts with its base branch."
@@ -1256,6 +1338,14 @@ defmodule HalC2.PullRequests.Wakes do
 
     "- No checks have reported on its latest commit#{commit} for over 15 minutes. " <>
       "None may be set to run for this change; nothing says they passed."
+  end
+
+  # How many passed is said when the read counted them (the snapshot's `checksPassed`).
+  defp checks_passed(link) do
+    case get_in(link, ["snapshot", "checksPassed"]) do
+      count when is_integer(count) and count > 1 -> "- All #{count} checks passed."
+      _ -> "- All checks passed."
+    end
   end
 
   # The checks that failed, named with their links when the snapshot carries
@@ -1429,6 +1519,7 @@ defmodule HalC2.PullRequests.Wakes do
   defp label(:checks_failing), do: "checks failing"
   defp label(:no_checks), do: "no checks reported"
   defp label(:checks_passing), do: "checks pass"
+  defp label(:checks_passed), do: "checks passed"
   defp label(:conflicting), do: "merge conflict"
   defp label(:merged), do: "merged"
   defp label(:closed), do: "closed"
@@ -1447,7 +1538,7 @@ defmodule HalC2.PullRequests.Wakes do
       :closed in changes ->
         "cancelled"
 
-      Enum.any?(changes, &(&1 in [:merged, :checks_passing])) ->
+      Enum.any?(changes, &(&1 in [:merged, :checks_passing, :checks_passed])) ->
         "completed"
 
       true ->

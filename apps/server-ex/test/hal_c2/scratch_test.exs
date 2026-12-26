@@ -73,6 +73,21 @@ defmodule HalC2.ScratchTest do
     assert message =~ "must be a path"
   end
 
+  test "removing a thread's folder takes its earlier one along, and no other", %{tmp_dir: dir} do
+    current = Scratch.thread_dir("mine")
+    key = Path.basename(current)
+    earlier = Path.join([dir, "earlier", "t", key])
+    others = for path <- ["earlier/t/other", "earlier/#{key}", "t"], do: Path.join(dir, path)
+    for folder <- [current, earlier | others], do: File.mkdir_p!(folder)
+
+    for folder <- [nil, earlier | others],
+        do: assert(Scratch.remove_thread_dir("mine", folder) == :ok)
+
+    refute File.exists?(current)
+    refute File.exists?(earlier)
+    assert Enum.all?(others, &File.dir?/1)
+  end
+
   test "a thread's folder leaves room for a socket path in a long home" do
     Application.put_env(:hal_c2, :home, {:mc, "/home/someone/.local/share/hal-c2-dev/elixir"})
     # tmux, nvim and gpg add up to about 30 bytes; a socket path holds 104 on macOS.

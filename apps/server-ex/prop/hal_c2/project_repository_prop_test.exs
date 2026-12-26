@@ -3,8 +3,10 @@ defmodule HalC2.ProjectRepositoryPropTest do
   The repository a checkout is grouped under (`HalC2.Projects.repository_identity/1`),
   whatever remotes it has: the `upstream` remote, else `origin`, else the first by
   name, never one that is a folder; the grouping key ignores the capitals the remote
-  writes while the repository's name and owner keep them. Pure over a scratch repo, so
-  a plain `forall`. A project stored with another identity than its checkout has takes
+  writes while the repository's name and owner keep them. The checkout's folder may begin
+  or end in spaces, and beside it is another repository, in the folder of the name
+  without them, which is never the one identified (hal-c2#3971). Pure over a scratch
+  repo, so a plain `forall`. A project stored with another identity than its checkout has takes
   the checkout's on `HalC2.Projects.identify_repositories/0`, or on `identify_repository/1`
   for it alone, whichever field differed, also when the MC restarted in between, and a
   second pass writes nothing.
@@ -28,11 +30,9 @@ defmodule HalC2.ProjectRepositoryPropTest do
   property "the chosen remote is upstream, else origin, else the first by name, never a folder",
     numtests: HalC2.Prop.numtests(100),
     max_size: 12 do
-    forall remotes <- remotes() do
+    forall {folder, remotes} <- {folder(), remotes()} do
       home = HalC2.Prop.scratch_home("project_repository")
-      root = Path.join(home, "checkout")
-      File.mkdir_p!(root)
-      git!(root, ~w(init -q))
+      root = checkout(home, folder)
 
       for {name, url} <- remotes, do: git!(root, ["remote", "add", name, url])
 
@@ -48,7 +48,8 @@ defmodule HalC2.ProjectRepositoryPropTest do
         [owner, name] =
           url |> String.split("/") |> Enum.take(-2) |> Enum.map(&String.replace(&1, ".git", ""))
 
-        identity["locator"]["remoteName"] == expected and
+        identity["rootPath"] == root and
+          identity["locator"]["remoteName"] == expected and
           identity["canonicalKey"] == String.downcase("github.com/#{owner}/#{name}") and
           {identity["owner"], identity["name"]} == {owner, name}
       else
@@ -60,15 +61,13 @@ defmodule HalC2.ProjectRepositoryPropTest do
   property "a stored identity converges to the checkout's and a second pass writes nothing",
     numtests: HalC2.Prop.numtests(30),
     max_size: 12 do
-    forall {remotes, stale, first, restart, second} <-
-             {hosted_remotes(), stale(), pass(), boolean(), pass()} do
+    forall {folder, remotes, stale, first, restart, second} <-
+             {folder(), hosted_remotes(), stale(), pass(), boolean(), pass()} do
       trap_exit do
         HalC2.Prop.explain(
           fn ->
             home = HalC2.Prop.scratch_home("project_repository_identify")
-            root = Path.join(home, "checkout")
-            File.mkdir_p!(root)
-            git!(root, ~w(init -q))
+            root = checkout(home, folder)
             for {name, url} <- remotes, do: git!(root, ["remote", "add", name, url])
 
             services = [
@@ -80,7 +79,7 @@ defmodule HalC2.ProjectRepositoryPropTest do
 
             HalC2.Prop.start_services(services)
 
-            {:ok, _} =
+            {:ok, %{"workspaceRoot" => stored_root}} =
               HalC2.Projects.mutate(%{
                 "type" => "project.create",
                 "projectId" => "p1",
@@ -105,16 +104,42 @@ defmodule HalC2.ProjectRepositoryPropTest do
             again = seq("p1")
             HalC2.Prop.stop_services()
 
-            (converged == computed and again == seq)
-            |> when_fail(IO.inspect({computed, converged, seq, again}, label: "identity"))
+            (stored_root == root and converged == computed and again == seq)
+            |> when_fail(
+              IO.inspect({stored_root, computed, converged, seq, again}, label: "identity")
+            )
           end,
           fn ->
-            %{stale: stale, remotes: remotes, first: first, restart: restart, second: second}
+            %{
+              folder: folder,
+              stale: stale,
+              remotes: remotes,
+              first: first,
+              restart: restart,
+              second: second
+            }
           end
         )
       end
     end
   end
+
+  # The checkout's folder, and beside it the repository its name could be mistaken for.
+  defp checkout(home, folder) do
+    root = Path.join(home, folder)
+    beside = Path.join(home, String.trim(folder))
+    for dir <- Enum.uniq([root, beside]), do: File.mkdir_p!(dir)
+    git!(root, ~w(init -q))
+
+    if beside != root do
+      git!(beside, ~w(init -q))
+      git!(beside, ~w(remote add origin https://github.com/beside/neighbour.git))
+    end
+
+    root
+  end
+
+  defp folder, do: oneof(["checkout", "checkout ", " checkout", "  my checkout  "])
 
   # Every project, as the MC starts, or this one, as it is published.
   defp pass, do: oneof([:all, :one])

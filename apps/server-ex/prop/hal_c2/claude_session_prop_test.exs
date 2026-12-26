@@ -394,6 +394,24 @@ defmodule HalC2.ClaudeSessionPropTest do
     walk([:background, :never_start, {:die_and_settle, [false]}, :which_mode])
   end
 
+  # Checked by the model on every run, rare as PropEr draws it: the MC refused a turn on
+  # a model Claude cannot take live, for the work a process ran that the change of trust
+  # was to replace anyway, and the process went on under the project's old trust.
+  for {name, before, after_work} <- [
+        {"a project marked untrusted", [trust: [true]], [trust: [false]]},
+        {"a project marked trusted", [], [trust: [true]]},
+        {"a process started while the trust could not be read",
+         [trust: [true], unreadable: [true]], [unreadable: [false]]}
+      ] do
+    test "#{name} replaces the process its work runs in, whatever model is next" do
+      walk(
+        unquote(before) ++
+          [:background | unquote(after_work)] ++
+          [{:turn, [:n, "claude-haiku-4-5", true, :hello]}]
+      )
+    end
+  end
+
   # Runs `calls` against the model on a thread of its own: an atom is a turn that says
   # it, `:n` the next turn's number and `:held` the held one's.
   defp walk(calls) do

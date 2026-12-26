@@ -95,8 +95,9 @@ import { createStatusLog } from "./statusLog.ts";
 import { createMoveController } from "./moveState.ts";
 import { createThreadActions } from "./threadActions.ts";
 import { createTuiTheme, tuiThemeState, type TuiTheme } from "./theme.ts";
-import { createThreadView, type HeldAnswers } from "./threadView.ts";
 import type { TuiGitState } from "./gitState.ts";
+import { createMcClock } from "./mcClock.ts";
+import { createThreadView, type HeldAnswers } from "./threadView.ts";
 import type { CellPixels } from "./timelineState.ts";
 import type { InlineImageProtocol, InlineImageTransport } from "../terminalGraphics.ts";
 
@@ -521,6 +522,15 @@ export function createHost(options: HostOptions): Host {
   let timestampFormat = timestampFormats.load();
   const effortDisplays = options.effortDisplay ?? memoryEffortDisplay();
   let effortDisplay = effortDisplays.load();
+  // Work is timed by the MC, so its running time counts with the MC's clock.
+  const mcClock = createMcClock({
+    client,
+    nowMs: () => Date.parse(now()),
+    changed: () => {
+      threadView.dispatch("timeline.tick", null);
+      agents.dispatch("agents.tick", null);
+    },
+  });
   const threadView = createThreadView({
     keyName,
     store,
@@ -531,6 +541,7 @@ export function createHost(options: HostOptions): Host {
     mode: () => mode,
     setMode: (next) => setMode(next),
     nowMs: () => Date.parse(now()),
+    mcNowMs: mcClock.nowMs,
     timestampFormat: () => timestampFormat,
     environmentId: () => environmentId,
     inlineImages: (options.inlineImages ?? null) !== null,
@@ -889,7 +900,7 @@ export function createHost(options: HostOptions): Host {
       width: layout ? layout.rightPanel.width : 0,
       height: layout ? layout.panesRows : 0,
     }),
-    nowMs: () => Date.parse(now()),
+    nowMs: mcClock.nowMs,
     menu: (spec) => composer!.pick(spec),
     openThread: (threadId, open) => {
       const focused = rightPanelFocused && open?.keepFocus === true;
@@ -1273,6 +1284,7 @@ export function createHost(options: HostOptions): Host {
       return chord === null ? null : chordHint(chord);
     },
     question: () => threadView.question(),
+    declineApprovals: () => threadView.declineApprovals(),
     inlineImages: (options.inlineImages ?? null) !== null,
     env: options.env ?? { VISUAL: process.env.VISUAL, EDITOR: process.env.EDITOR },
     homeDir: home,
@@ -2000,8 +2012,10 @@ export function createHost(options: HostOptions): Host {
   );
 
   // The composer loads the new-thread defaults itself; this is the settlement flag.
+  const configAskedAt = Date.parse(now());
   const ready = client.getServerConfig().then(
     (config) => {
+      mcClock.home(config, configAskedAt);
       environmentId = config.environment?.environmentId ?? null;
       settlementSupported = config.environment?.capabilities?.threadSettlement === true;
       autoSettleOptOutSupported = config.environment?.capabilities?.threadAutoSettleOptOut === true;
@@ -2092,6 +2106,7 @@ export function createHost(options: HostOptions): Host {
     return dispose;
   });
   const unsubscribe = store.subscribe(() => {
+    mcClock.follow(store.getState());
     publish();
     composer!.sync();
     features.sync();

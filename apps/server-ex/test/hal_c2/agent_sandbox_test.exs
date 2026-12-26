@@ -230,6 +230,42 @@ defmodule HalC2.AgentSandboxTest do
       assert :gen_tcp.recv(client, 0, 5_000) == {:error, :closed}
     end
 
+    # The MC's file descriptors are every thread's: one sandboxed agent opening
+    # connections without end would leave the MC none.
+    @tag skip: :os.type() != {:unix, :linux}
+    test "past the most a listener has at once wait for one to end",
+         %{upstream: upstream, port: port} do
+      HalC2.Test.Env.put_app(:agent_sandbox_connections, 2)
+      {first, _server} = tunnel("t-many", upstream, port)
+      {_second, _server} = tunnel("t-many", upstream, port)
+
+      {:ok, %{socket: path}} = Proxy.listen(["127.0.0.1:#{port}"], "t-many")
+      third = ask(path, "c.test:443")
+      assert :gen_tcp.recv(third, 0, 500) == {:error, :timeout}
+
+      # Another thread's connections are its own.
+      {_other, _server} = tunnel("t-other", upstream, port)
+
+      :ok = :gen_tcp.close(first)
+      assert {:ok, "HTTP/1.1 403" <> _} = :gen_tcp.recv(third, 0, 5_000)
+    end
+
+    @tag skip: :os.type() != {:unix, :linux}
+    test "that crashed do not count against the listener", %{upstream: upstream, port: port} do
+      HalC2.Test.Env.put_app(:agent_sandbox_connections, 1)
+      {_client, _server} = tunnel("t-dead", upstream, port)
+
+      [{_key, worker, "t-dead"}] =
+        :ets.match_object(:hal_c2_agent_sandbox_proxy_workers, {:_, :_, "t-dead"})
+
+      ref = Process.monitor(worker)
+      Process.exit(worker, :kill)
+      assert_receive {:DOWN, ^ref, :process, _, :killed}
+
+      {:ok, %{socket: path}} = Proxy.listen(["127.0.0.1:#{port}"], "t-dead")
+      assert {:ok, "HTTP/1.1 403" <> _} = :gen_tcp.recv(ask(path, "c.test:443"), 0, 5_000)
+    end
+
     @tag skip: :os.type() != {:unix, :linux}
     test "end with the proxy that tracks them", %{upstream: upstream, port: port} do
       {client, server} = tunnel("t-crash", upstream, port)
@@ -268,6 +304,13 @@ defmodule HalC2.AgentSandboxTest do
       {:ok, byte} = :gen_tcp.recv(socket, 1, left)
       read_header(socket, read <> byte, deadline)
     end
+  end
+
+  # A connection to the listener at `path`, asking for `target`.
+  defp ask(path, target) do
+    {:ok, socket} = :gen_tcp.connect({:local, path}, 0, [:binary, active: false], 5_000)
+    :ok = :gen_tcp.send(socket, "CONNECT #{target} HTTP/1.1\r\n\r\n")
+    socket
   end
 
   # Whether the listener at `path` answers a CONNECT to `target` with a 403.

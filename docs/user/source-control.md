@@ -55,6 +55,10 @@ environment instead, also set `GITLAB_HOST` to the server the token is for. With
 token goes to the only server GitLab CLI is signed in to, or to gitlab.com when it has no login. With
 several logins it is not used.
 
+A project named without its server is on the GitLab server you are signed in to. If you are signed in
+to several but not to gitlab.com, start the name with the one you mean, as in
+`git.example.com/group/project`.
+
 ### Bitbucket
 
 Set an access token in the server's environment:
@@ -93,6 +97,9 @@ provider or paste a Git URL, then choose where to save it. The project opens rig
 clone runs in the background: you can write your first prompt, and sending waits until the files
 are in place. A toast tracks progress and lets you cancel; if the clone fails, retry it from the
 toast or from the banner above the composer.
+
+If a host refuses this machine's SSH key, HAL-C2 tries once more over HTTPS, unless you asked for
+SSH.
 
 Cancelling removes the files the clone wrote and leaves yours. If something git started is still
 working in the folder, they stay, and you can retry once it has ended.
@@ -240,7 +247,8 @@ which Forgejo Actions writes. Forgejo has no stacks and no merge queue, so it ne
 A linked pull request wakes its thread for every kind of news: reviews, comments, checks failing or
 passing again, merge conflicts, leaving the merge queue (on GitHub), and merges or closes. An agent can choose
 which of them wake it with the `subscribe_pull_request` and `unsubscribe_pull_request` tools, and see
-its choices with `list_pull_request_subscriptions`. Unsubscribing keeps the pull request linked, so it
+its choices with `list_pull_request_subscriptions`. Checks that pass without having failed wake nothing
+unless the agent asks for that, for example because you told it to wait for green. Unsubscribing keeps the pull request linked, so it
 still shows and still settles the thread; what the thread was not subscribed to is not told later.
 
 While the checks of a pull request it is woken for still run, a thread whose agent is done stays in

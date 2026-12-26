@@ -4,7 +4,8 @@
 #   apps/server-ex/lib/hal_c2/web/protocol.ex (preview, previewAutomation and localServers shapes; unknown MC)
 #   apps/server-ex/lib/hal_c2/web/socket.ex (cross-MC subscriptions, remote/4 errors, unsubscribe on close)
 #   apps/server-ex/lib/hal_c2/preview.ex (serverEpoch per MC run, watcher monitoring)
-#   apps/server-ex/lib/hal_c2/preview_automation.ex (host stream ends on eviction, dropped on socket exit)
+#   apps/server-ex/lib/hal_c2/preview_automation.ex (host stream ends on eviction, dropped on socket exit;
+#     offered again once a lost MC is back)
 #   apps/server-ex/lib/hal_c2/local_servers.ex
 #   apps/server-ex/lib/hal_c2/preview_forward.ex, preview_forward/ (preview.forward: listener, grant, pipes)
 #   apps/server-ex/lib/hal_c2/cluster/distribution.ex (the cluster link a forward rides on)
@@ -65,6 +66,15 @@ Feature: Preview across MCs and devices
     Given the desktop is connected to one MC of a cluster
     And an agent runs in a thread on the second MC
     When the desktop offers its browser to the second MC
+    Then the agent's browser actions reach the desktop
+
+  # HAL-C2 #1760: the second MC dropped the browser as they parted, and the desktop was not told.
+  @mc
+  Scenario: An agent uses the desktop's browser again after the MCs lose touch
+    Given the desktop is connected to one MC of a cluster
+    And an agent runs in a thread on the second MC
+    And the desktop offers its browser to the second MC
+    When the MCs lose touch and find each other again
     Then the agent's browser actions reach the desktop
 
   @mc

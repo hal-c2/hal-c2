@@ -10,6 +10,31 @@ defmodule HalC2.Steps.Settings.SourceControlWriting do
 
   alias HalC2.Test.Mc.World
 
+  @partial %{"mode" => "conventional_commits"}
+
+  # --- saving beside a partial style ------------------------------------------------
+
+  step "the writing style is Conventional Commits and its other parts are at their defaults",
+       context do
+    write_settings(context, &Map.put(&1, "sourceControlWritingStyle", @partial))
+  end
+
+  # "the user changes an unrelated setting" (the provider manifest's steps) turns
+  # assistant streaming off.
+  step "the change is saved", context do
+    assert {:ok, _} = context.reply
+    assert HalC2.Settings.settings()["enableAssistantStreaming"] == false
+    context
+  end
+
+  step "the writing style is still Conventional Commits", context do
+    assert HalC2.Settings.settings()["sourceControlWritingStyle"] == @partial
+
+    cwd = World.create_project(context, "shop") |> World.project("shop") |> Map.fetch!(:root)
+    assert HalC2.TextGeneration.Style.policy(cwd).kind == "conventional_commits"
+    context
+  end
+
   step "the environment's writing style is Conventional Commits", context do
     context
     |> World.fake_text_clis([:claude, :codex])
@@ -100,6 +125,20 @@ defmodule HalC2.Steps.Settings.SourceControlWriting do
     assert [%{"argv" => ["exec" | _] = argv}] = World.text_calls(context)
     assert Enum.at(argv, Enum.find_index(argv, &(&1 == "--model")) + 1) == "gpt-text"
     assert {:ok, %{"commit" => %{"subject" => "codex subject"}}} = context.commit
+    context
+  end
+
+  # A client's save: the whole document it read, written back with the version it read.
+  defp write_settings(context, change) do
+    {%{"settings" => settings, "version" => version}, context} =
+      World.call!(context, "hal-c2.readSettings", %{})
+
+    {_result, context} =
+      World.call!(context, "hal-c2.writeSettings", %{
+        "settings" => change.(settings),
+        "version" => version
+      })
+
     context
   end
 

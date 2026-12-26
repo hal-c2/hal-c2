@@ -15,6 +15,7 @@ defmodule HalC2.AgentSandbox do
   `review_spec/1` builds a hardened containment spec for untrusted code reviews
   (`HalC2.ReviewSandbox`): no git forges on egress, no SSH agent, read-only shared
   bare clone, and stripped forge/SSH variables.
+  `git_spec/1` contains the MC's own git in a project's folder (`HalC2.Git.Contained`).
   `HalC2.Subprocess.start/2` takes the spec as `:contain` and launches through
   `wrap/3`, preserving provider stdio and durable sessions.
 
@@ -22,13 +23,13 @@ defmodule HalC2.AgentSandbox do
   tier, Cloud Hypervisor on KVM for the Linux microVM tier.
   """
 
-  alias HalC2.AgentSandbox.Proxy
+  alias HalC2.AgentSandbox.{Carried, Proxy}
 
   @typedoc """
   What a contained launch needs: the `driver`, the checkout (`workspace`), the folders
   the provider may write (`writable`) and read (`readable`) beyond the system, those
   inside them that stay read-only (`protected`), the egress proxy's `endpoint` (the
-  `thread_id`'s own listener, when the launch is a thread's), and a
+  `thread_id`'s own listener, when the launch is a thread's; nil for no network), and a
   `key` that changes whenever any of it does.
   """
   @type spec :: %{
@@ -41,10 +42,12 @@ defmodule HalC2.AgentSandbox do
           required(:protected) => [String.t()],
           required(:no_delete) => [String.t()],
           required(:hosts) => [String.t()],
-          required(:endpoint) => Proxy.endpoint(),
+          required(:endpoint) => Proxy.endpoint() | nil,
           required(:thread_id) => String.t() | nil,
-          required(:mc_port) => pos_integer,
+          required(:mc_port) => pos_integer | nil,
           required(:key) => String.t(),
+          optional(:dir) => String.t(),
+          optional(:programs) => [String.t()],
           optional(:review) => boolean,
           optional(:ssh) => boolean
         }
@@ -57,6 +60,15 @@ defmodule HalC2.AgentSandbox do
   (the variables `HalC2.Subprocess` adds to the MC's own).
   """
   @callback wrap(argv :: [String.t()], env :: [{String.t(), String.t()}], spec) :: [String.t()]
+
+  @doc """
+  The argv that runs `argv` in `dir` as the user, but able to write only to `writable`.
+  """
+  @callback guard(argv :: [String.t()], writable :: [String.t()], dir :: String.t()) ::
+              [String.t()]
+
+  # A microVM has none: the MC's own git always takes the OS sandbox (`git_spec/1`).
+  @optional_callbacks guard: 3
 
   @doc """
   The `ProxyCommand` that carries ssh's connection to `%h:%p` through the egress proxy
@@ -191,6 +203,32 @@ defmodule HalC2.AgentSandbox do
     with {:ok, driver} <- driver(tier), :ok <- driver.check(), do: {:ok, driver}
   end
 
+  # A review's agent works for whoever wrote the pull request, and the Seatbelt profile does
+  # not hold such an agent: tried on a Mac, a program under it signals the user's others,
+  # opens apps, controls launchd's jobs and writes to the shared temp folder. Stricter rules
+  # held all of that, but a Mac also lacks what ends a review's detached programs (`/proc`,
+  # see `HalC2.Subprocess.Orphans`) and what measures its storage (GNU `du`, see
+  # `HalC2.ReviewSandbox.Storage`).
+  @no_seatbelt_review "HAL-C2's own sandbox does not hold a review on macOS yet. " <>
+                        "Choose OpenShell under Settings › Code review › Review sandbox, " <>
+                        "or review on a Linux machine."
+
+  @doc """
+  Whether this machine can make `tier` for a review of code nobody here vouched for
+  (`review_spec/1`), as `machine/1` answers for a project's own agents.
+  """
+  @spec review_machine(String.t()) :: {:ok, module} | {:error, String.t()}
+  def review_machine(tier) do
+    with {:ok, driver} <- review_driver(tier), :ok <- driver.check(), do: {:ok, driver}
+  end
+
+  defp review_driver(tier) do
+    case driver(tier) do
+      {:ok, HalC2.AgentSandbox.Seatbelt} -> {:error, @no_seatbelt_review}
+      answer -> answer
+    end
+  end
+
   @typedoc "Whether this machine can make one tier: its driver, or why it cannot."
   @type machine_answer :: {:ok, module} | {:error, String.t()}
 
@@ -262,24 +300,29 @@ defmodule HalC2.AgentSandbox do
   @doc """
   A hardened containment spec for an untrusted code-review thread:
   - Model inference is abstracted through CLIProxyAPI via `HalC2.ReviewSandbox.Gateway`
-    on the MC loopback port (`mc_port`), which is bridged into OS sandboxes (bubblewrap,
-    Seatbelt) and KVM microVMs alike. Egress allows ONLY loopback `mc_port` (plus any
-    explicit `extra_hosts`); no direct upstream model hosts and no git forges.
+    on the MC loopback port (`mc_port`), which is bridged into bubblewrap and KVM microVMs
+    alike; a Mac's Seatbelt is refused (`review_machine/1`). Egress allows ONLY loopback
+    `mc_port` (plus any explicit `extra_hosts`); no direct upstream model hosts and no git
+    forges.
   - No host provider credential directories (`~/.claude`, `~/.codex`, `~/.gemini`,
     `~/.config/opencode`, etc.) are mounted; only an ephemeral per-review `review_home`
     directory is writable.
   - No SSH agent socket, no `known_hosts`, no `GIT_SSH_COMMAND`.
-  - Shared bare git clone / worktree git dirs are mounted READ-ONLY so `git diff` /
-    `git show` / `git status` work while untrusted PR code cannot mutate shared refs,
-    objects, config, or hooks.
-  - Excludes `.gitconfig`, `.config/git`, `<data_dir>/providers`, and `Attachments.dir()`.
+  - The repository the checkout is a worktree of (`:clone`) is mounted READ-ONLY, so
+    `git diff` / `git show` / `git status` work while untrusted PR code cannot mutate its
+    refs, objects, config, or hooks. The agent can read all of it: the caller gives one
+    with nothing but the pull request's history (`HalC2Plugins.CodeReview.Checkout`).
+  - Of the machine it shows only programs: the system's (`Paths.system_for_review/0`), the
+    toolchains' (`Paths.readable_for_review/0`) and what the launch itself runs
+    (`Paths.for_launch/3`). Not the tools' sign-ins, the user's git settings, other drives,
+    nor anything of the MC's: its code, `<data_dir>/providers` or `Attachments.dir()`.
   """
   @spec review_spec(map) :: {:ok, spec} | {:error, String.t()}
   def review_spec(%{provider: provider, workspace: workspace} = args) do
     tier = tier(Map.get(args, :tier, "os"))
     mc_port = HalC2.Web.port()
 
-    with {:ok, driver} <- driver(tier),
+    with {:ok, driver} <- review_driver(tier),
          :ok <- workspace_allowed(workspace),
          :ok <- driver.check(),
          hosts = review_hosts(provider, [mc_port], Map.get(args, :extra_hosts, [])),
@@ -332,6 +375,45 @@ defmodule HalC2.AgentSandbox do
     end
   end
 
+  @doc """
+  The spec for a git the MC itself runs in a contained project's folder, where the
+  agent chose what the repository's settings, hooks and filters are: it sees and writes
+  `writable`, reads `readable` beyond the toolchains and the user's git settings, and
+  runs in `dir`. With `hosts`, a list, it goes out as the project's agent does, to the
+  forges and those, signing with the user's SSH agent; with nil it has no network at all.
+  Always the OS sandbox, also where the agent has a microVM, which takes too long to start.
+  """
+  @spec git_spec(map) :: {:ok, spec} | {:error, String.t()}
+  def git_spec(%{dir: dir, writable: [workspace | writable], readable: readable} = args) do
+    hosts = if(args[:hosts], do: hosts("git", args.hosts), else: [])
+
+    with {:ok, driver} <- machine("os"),
+         :ok <- Enum.find_value([workspace | writable], :ok, &refused/1),
+         {:ok, endpoint} <- if(hosts == [], do: {:ok, nil}, else: Proxy.listen(hosts)) do
+      spec = %{
+        driver: driver,
+        tier: "os",
+        provider: "git",
+        workspace: workspace,
+        dir: dir,
+        writable: writable,
+        readable: HalC2.AgentSandbox.Paths.readable() ++ readable,
+        protected: [],
+        no_delete: [],
+        programs: [Application.get_env(:hal_c2, :git_command, "git")],
+        hosts: hosts,
+        endpoint: endpoint,
+        thread_id: nil,
+        mc_port: nil,
+        ssh: endpoint != nil
+      }
+
+      {:ok, Map.put(spec, :key, key(spec))}
+    end
+  end
+
+  defp refused(folder), do: with(:ok <- workspace_allowed(folder), do: nil)
+
   @doc "The loopback ports `spec` bridges into the sandbox: the MC's own."
   @spec loopback_ports(spec) :: [pos_integer]
   def loopback_ports(%{mc_port: mc}) when is_integer(mc), do: [mc]
@@ -369,13 +451,12 @@ defmodule HalC2.AgentSandbox do
   same proxy (unless `spec.ssh` is false), and a private temp folder where `env`'s is
   hidden. Review sandboxes also clear forge/SSH credentials and host git config, and
   blank every variable inherited from the MC that `env` does not set and that is not
-  on the review's short list of what a runtime needs (`@review_inherited`).
+  on the review's short list of what a runtime needs (`@review_inherited`). A project's own
+  variables stay hidden in it until the program starts (`HalC2.AgentSandbox.Carried`).
   """
   @spec env([{String.t(), String.t()}], spec) :: [{String.t(), String.t()}]
   def env(env, spec) do
     env = Enum.map(env, fn {name, value} -> {to_string(name), value} end)
-    proxy = "http://127.0.0.1:#{spec.driver.proxy_port(spec)}"
-
     ssh_env = if Map.get(spec, :ssh, true), do: git_ssh(spec, lookup(env)), else: []
 
     review_env =
@@ -400,16 +481,7 @@ defmodule HalC2.AgentSandbox do
         []
       end
 
-    added =
-      for(
-        name <- ~w(HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_proxy),
-        do: {name, proxy}
-      ) ++
-        [
-          {"NO_PROXY", "127.0.0.1,localhost"},
-          {"no_proxy", "127.0.0.1,localhost"},
-          {"NODE_USE_ENV_PROXY", "1"}
-        ] ++ ssh_env ++ review_env
+    added = proxied(spec) ++ ssh_env ++ review_env
 
     names = MapSet.new(added, &elem(&1, 0))
 
@@ -418,6 +490,22 @@ defmodule HalC2.AgentSandbox do
     |> Enum.concat(added)
     |> Enum.concat(review_blanked(env, names, spec))
     |> private_tmp(spec)
+  end
+
+  defp proxied(%{endpoint: nil}), do: []
+
+  defp proxied(spec) do
+    proxy = "http://127.0.0.1:#{spec.driver.proxy_port(spec)}"
+
+    for(
+      name <- ~w(HTTPS_PROXY HTTP_PROXY ALL_PROXY https_proxy http_proxy all_proxy),
+      do: {name, proxy}
+    ) ++
+      [
+        {"NO_PROXY", "127.0.0.1,localhost"},
+        {"no_proxy", "127.0.0.1,localhost"},
+        {"NODE_USE_ENV_PROXY", "1"}
+      ]
   end
 
   # The MC's own variables a review would otherwise inherit, blanked: the launch's
@@ -517,6 +605,7 @@ defmodule HalC2.AgentSandbox do
   defp private_tmp(env, spec) do
     lookup = lookup(env)
     writable = [spec.workspace | spec.writable] ++ provider_dirs_for(spec, lookup)
+    env = Carried.settle(env, fn dir -> Enum.any?(writable, &inside?(dir, &1)) end)
 
     Enum.reduce(~w(TMPDIR TMP TEMP CLAUDE_CODE_TMPDIR), env, fn name, env ->
       case lookup.(name) do
@@ -703,6 +792,31 @@ defmodule HalC2.AgentSandbox do
         :error -> System.get_env(name)
       end
     end
+  end
+
+  # The value of a project's variable, which may be no path at all.
+  defp inside?(path, dir), do: Path.type(path) == :absolute and within?(path, dir)
+
+  # Where a provider's sign-in, settings and sessions are (`provider_dirs/2`), and the
+  # user's SSH agent.
+  @sign_in_vars ~w(HOME CODEX_HOME CLAUDE_CONFIG_DIR GROK_HOME GEMINI_HOME GEMINI_CLI_HOME
+                   PI_CODING_AGENT_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME
+                   XDG_STATE_HOME SSH_AUTH_SOCK)
+
+  @doc """
+  A project's own variables `env` as an agent in `spec` gets them, and the names of those
+  it does not: one that says a sign-in is in a folder the sandbox does not show, which the
+  project does not get to have shown.
+  """
+  @spec carry([{String.t(), String.t()}], spec) :: {[{String.t(), String.t()}], [String.t()]}
+  def carry(env, spec) do
+    {refused, kept} =
+      Enum.split_with(env, fn {name, value} ->
+        name in @sign_in_vars and
+          not Enum.any?([spec.workspace | spec.writable], &inside?(value, &1))
+      end)
+
+    {Carried.hide(kept), Enum.map(refused, &elem(&1, 0))}
   end
 
   @doc "Whether `path` is `dir` or inside it."

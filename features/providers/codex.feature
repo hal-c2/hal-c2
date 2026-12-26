@@ -5,6 +5,7 @@
 #   https://github.com/pingdotgg/t3code/pull/26555
 #   https://github.com/hal-c2/hal-c2/issues/3367 (a kept app-server that died at a write lost how it ended)
 #   https://github.com/hal-c2/hal-c2/issues/3437 (a failed turn dropped the steers Codex never read)
+#   https://github.com/hal-c2/hal-c2/issues/4054 (a message sent just as the app-server exited was lost)
 #   https://github.com/hal-c2/hal-c2/issues/3562 (a ChatGPT sign-in cancelled while Codex checked it kept the login Codex wrote)
 #   https://github.com/pingdotgg/t3code/pull/36526
 #   https://github.com/pingdotgg/t3code/pull/36331
@@ -12,6 +13,7 @@
 #   https://github.com/pingdotgg/t3code/pull/29498
 #   https://github.com/pingdotgg/t3code/pull/32188
 #   https://github.com/pingdotgg/t3code/pull/32177
+#   https://github.com/hal-c2/hal-c2/issues/3141 (an unfinished web search showed as completed, except on Codex)
 #   https://github.com/pingdotgg/t3code/pull/37029
 #   https://github.com/pingdotgg/t3code/pull/31192
 #   https://github.com/pingdotgg/t3code/pull/22617
@@ -253,7 +255,6 @@ Feature: Codex
 
   # Upstream #28604: Codex sessions never got the thread id Claude sessions get, so a tool started
   # from a Codex agent's shell could not find its thread.
-  @backlog
   Scenario: A command a Codex agent runs knows which thread it belongs to
     Given the Codex thread "t1" and the Codex thread "t2" share one Codex process
     When the agent of "t1" runs a command in its shell
@@ -264,7 +265,6 @@ Feature: Codex
   # working around the wait.
   # Upstream #29068: the direct-only server is named apart from the other HAL-C2 tools, and waits
   # recorded under the earlier name are still shown as waits.
-  @backlog
   Scenario: Codex calls the thread wait as a tool of its own
     Given the project allows the HAL-C2 tools
     When a Codex turn starts
@@ -532,6 +532,14 @@ Feature: Codex
       | starts a new Codex thread                     |
       | delegates a task to Codex                     |
 
+  # hal-c2#4054: the app-server ended after the MC had looked at it for the turn, and the
+  # message failed though Codex never got it.
+  Scenario: A message sent just as Codex's app-server exits goes to a new one
+    Given Codex has answered a message and is idle
+    When its process exits as the user sends another message
+    Then a new Codex process gets the message once, in the same conversation
+    And the message is answered and no run has failed
+
   # A Codex upgraded, or another one put earlier on the PATH, while a thread's app-server
   # ran: the old app-server's Codex version is refused models the picker, read from the
   # Codex installed now, offers ("not supported when using Codex with a ChatGPT account").
@@ -606,7 +614,6 @@ Feature: Codex
     And the notice asks the user to send it again if it is needed
 
   # Upstream #19733: the reader ends the session on a line above 128 MiB.
-  @backlog
   Scenario: A Codex message larger than 128 MiB ends the session
     Given a Codex turn is running
     When Codex sends a message larger than 128 MiB
@@ -998,12 +1005,14 @@ Feature: Codex
     Then <outcome>
 
     Examples:
-      | pasted                                                 | outcome                                 |
-      | "http://localhost:1455/auth/callback?code=abc"         | the sign-in finishes                    |
-      | "localhost:1455/auth/callback?code=abc"                | the sign-in finishes                    |
-      | "  localhost:1455/auth/callback?code=abc" with spaces  | the sign-in finishes                    |
-      | "localhost:9999/auth/callback?code=abc"                | the address is refused as not the callback |
-      | "example.com:1455/auth/callback?code=abc"              | the address is refused as not the callback |
+      | pasted                                                                | outcome                                             |
+      | "http://localhost:1455/auth/callback?code=abc&state=[its own]"        | the sign-in finishes                                |
+      | "localhost:1455/auth/callback?code=abc&state=[its own]"               | the sign-in finishes                                |
+      | "  localhost:1455/auth/callback?code=abc&state=[its own]" with spaces | the sign-in finishes                                |
+      | "localhost:9999/auth/callback?code=abc&state=[its own]"               | the address is refused as not the callback          |
+      | "example.com:1455/auth/callback?code=abc&state=[its own]"             | the address is refused as not the callback          |
+      | "localhost:1455/auth/callback?code=abc"                               | the user is asked to copy the whole address instead |
+      | "localhost:1455/auth/callback?code=abc&state=another"                 | the user is asked to copy the whole address instead |
 
   # Upstream #22541: a patch touching several files listed only the first.
   @mc @shared @backlog-desktop @backlog-mobile
@@ -1292,7 +1301,6 @@ Feature: Codex
     Then the summaries and any raw reasoning Codex sends are shown as the turn's thinking
 
   # Upstream #31149: each Codex tool call waited for its reasoning summary to finish.
-  @backlog
   Scenario: Codex tool calls do not wait for reasoning summaries
     Given a Codex thread on Codex's built-in OpenAI provider
     When a turn reasons and then calls a tool
@@ -1644,6 +1652,17 @@ Feature: Codex
     When one of its subagents starts another turn
     Then that subagent's turn is interrupted at once
 
+  # Hal-c2#531: a subagent shares its thread's MCP credential; Codex names the thread that
+  # started the calling one in each MCP call, which tells the subagent's calls from its own.
+  @mc
+  Scenario: A Codex subagent cannot delegate a task
+    Given a Codex turn with two subagents at work
+    When one of the subagents calls delegate_task
+    Then the call is refused because a native subagent can't own HAL-C2 workers
+    And no worker was started for the thread
+    When Codex calls delegate_task itself
+    Then a worker was started for the thread
+
   # packages/effect-codex-app-server: the wire contract with the Codex app-server.
   @mc
   Scenario: A request from Codex that HAL-C2 does not know is refused, not left hanging
@@ -1950,7 +1969,6 @@ Feature: Codex
 
   # Upstream #33260: the first goal turn read as a request to create the goal, so Codex tried to
   # create it again and was refused.
-  @backlog
   Scenario: The first turn of a Codex goal says the goal is already set
     When the user sends "/goal ship the fix" in a Codex thread
     Then Codex is told the goal "ship the fix" is already set and is not to create it
@@ -1975,7 +1993,6 @@ Feature: Codex
 
   # Upstream 5be6bc99c234b0db92ffb0b3ebd8746fd579112b: Codex image generation became a tool row
   # with its prompt, result, failure or cancellation.
-  @backlog
   Scenario: Codex generating an image shows as a tool call
     When Codex generates an image
     Then the thread shows a tool call with the image's prompt
@@ -1983,7 +2000,6 @@ Feature: Codex
     And an image-only reply does not replace the tool call
   # Upstream #24537: a fork asked Codex for the whole turn history, which a long thread pushed
   # past the transport's limit.
-  @backlog
   Scenario: Forking a Codex thread with a long history works
     Given a Codex thread whose history is larger than Codex's transport limit
     When the user forks from its last turn
@@ -2093,7 +2109,7 @@ Feature: Codex
   # Upstream #34829: finished delegated Codex children were only unloaded on idle and stayed in
   # ChatGPT/Codex Recents forever; idle unload now archives completed app-owned children whose
   # completion has been delivered or acknowledged.
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: A finished delegated Codex child is archived when unloaded on idle
     Given a delegated Codex child task completed and its result was delivered to its parent
     When the child's provider session goes idle and is unloaded
@@ -2227,18 +2243,37 @@ Feature: Codex
 
   # Upstream #32177: settle unfinished web searches when turns end. A completed turn does
   # not show the search succeeded, so it is cancelled; otherwise it shares the turn's
-  # failed or interrupted status.
+  # failed or interrupted status. The same for every provider with web searches or
+  # fetches (hal-c2#3141); Pi has none.
   @shared @backlog-desktop @backlog-mobile @priority-high
-  Scenario Outline: An unfinished Codex search settles with its turn
-    Given Codex started a web search but never reported its outcome
+  Scenario Outline: An unfinished web search settles with its turn
+    Given <provider> started a web search but never reported its outcome
     When the turn <ends>
     Then the search ends <status>
 
     Examples:
-      | ends                   | status      |
-      | completes              | cancelled   |
-      | fails                  | failed      |
-      | is stopped by the user | interrupted |
+      | provider  | ends                   | status      |
+      | Codex     | completes              | cancelled   |
+      | Codex     | fails                  | failed      |
+      | Codex     | is stopped by the user | interrupted |
+      | Claude    | completes              | cancelled   |
+      | OpenCode  | completes              | cancelled   |
+      | Kimi      | completes              | cancelled   |
+      | Muse Code | completes              | cancelled   |
+
+  @mc
+  Scenario Outline: A web search that finished as its turn ended stays completed
+    Given <provider> reported a web search finished just before the end of its turn
+    When the turn completes
+    Then the search ends completed
+
+    Examples:
+      | provider  |
+      | Codex     |
+      | Claude    |
+      | OpenCode  |
+      | Kimi      |
+      | Muse Code |
 
   # Upstream #32188: proxied Codex usage limits keep their reset time.
   @shared @plugin-cliproxyapi @priority-high @backlog-desktop @backlog-mobile
@@ -2248,7 +2283,6 @@ Feature: Codex
     Then the user can resume at the reported time interpreted in Codex's time zone
 
   # Upstream #30019: both forms of delegation bypass Code Mode to avoid polling during long waits.
-  @backlog
   Scenario: Codex delegates directly even when Code Mode is enabled
     Given Codex can use Code Mode
     When it delegates a long task in wait mode
@@ -2289,7 +2323,6 @@ Feature: Codex
 
   # Upstream #22617: Codex turn/plan/updated todo_list items stayed marked as running even after
   # their run had finished.
-  @backlog
   Scenario: Codex plan updates do not stay marked as running after the turn ends
     Given a Codex turn emits a plan update
     When the plan update is recorded and the turn finishes
@@ -2298,7 +2331,6 @@ Feature: Codex
   # Upstream #30639: Codex terminal connection errors without an HTTP status (such as
   # responseStreamDisconnected, responseStreamConnectionFailed, or httpConnectionFailed) were
   # misclassified instead of recorded as transport errors.
-  @backlog
   Scenario: Codex terminal connection failures without an HTTP status preserve transport error classification
     Given a Codex turn fails with a structured connection error carrying no HTTP status
     When the turn ends with that error

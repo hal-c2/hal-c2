@@ -1,6 +1,7 @@
 defmodule HalC2.ProviderCliTest do
   use ExUnit.Case, async: false
 
+  alias HalC2.AgentSandbox.Carried
   alias HalC2.ProviderCli
   alias HalC2.Test.{Dispatcher, Env}
 
@@ -170,6 +171,13 @@ defmodule HalC2.ProviderCliTest do
 
     assert ProviderCli.env(["env", "-u", "B", dispatcher], env) ==
              ProviderCli.env([dispatcher], env)
+
+    # A project's PATH on its way into the sandbox finds it too, under the name it travels by.
+    carried = Carried.hide([{"PATH", "/project:#{one}:#{two}"}])
+
+    assert ProviderCli.env([dispatcher], carried ++ env) ==
+             Carried.hide([{"PATH", "/project:#{two}:#{one}"}]) ++
+               ProviderCli.env([dispatcher], env)
 
     assert ProviderCli.env([second], env) == env
     assert ProviderCli.env(["git", "status"], env) == env

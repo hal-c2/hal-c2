@@ -79,10 +79,9 @@ Feature: Resource monitor
     Then samples arrive every five seconds on battery
     And every fifteen seconds when the host is in low power mode, locked, suspended or thermally throttled
 
-  # The legacy server supervised a native monitor sidecar; the MC samples with `ps` and has no sidecar,
-  # so these may not carry over in this shape. Kept so the ledger records what the legacy server did.
   # Legacy: apps/server/src/resourceTelemetry/NativeTelemetryClient.ts (restartDelay), NativeTelemetryClient.test.ts
-  @backlog @mc
+  # Dropped: the MC samples with `ps` and has no monitor process to start, restart or lose (#2563).
+  @dropped @mc
   Scenario: A monitor that stops is started again after a growing delay
     Given the resource monitor stops unexpectedly
     When it keeps failing to start
@@ -90,14 +89,16 @@ Feature: Resource monitor
     And the monitor is shown as degraded in between
 
   # Legacy: apps/server/src/resourceTelemetry/NativeTelemetryClient.ts (retainRecentNativeTelemetryFailures, FAILURE_WINDOW_MS)
-  @backlog @mc
+  # Dropped: the MC samples with `ps` and has no monitor process to start, restart or lose (#2563).
+  @dropped @mc
   Scenario: A failure long after the last one starts from the shortest delay
     Given the resource monitor failed twice a minute and a half ago
     When it fails again
     Then it is started again after half a second
 
   # Legacy: apps/server/src/resourceTelemetry/NativeTelemetryClient.ts (MAX_FAILURES_PER_WINDOW)
-  @backlog @mc
+  # Dropped: the MC samples with `ps` and has no monitor process to start, restart or lose (#2563).
+  @dropped @mc
   Scenario: A monitor that fails five times in a minute is left unavailable until retried
     Given the resource monitor failed four times in the last minute
     When it fails again
@@ -107,14 +108,16 @@ Feature: Resource monitor
     Then it starts at once with no failures held against it
 
   # Legacy: apps/server/src/resourceTelemetry/NativeTelemetryClient.ts (retry while waiting)
-  @backlog @mc
+  # Dropped: the MC samples with `ps` and has no monitor process to start, restart or lose (#2563).
+  @dropped @mc
   Scenario: A retry during a restart delay starts the monitor at once
     Given the resource monitor is waiting to be started again
     When the user retries it
     Then it starts without waiting out the delay
 
   # Legacy: apps/server/src/resourceTelemetry/NativeTelemetryClient.ts (HANDSHAKE_TIMEOUT, *_REQUEST_TIMEOUT)
-  @backlog @mc
+  # Dropped: the MC samples with `ps` and has no monitor process to start, restart or lose (#2563).
+  @dropped @mc
   Scenario Outline: A monitor that does not answer in time is treated as failed
     Given the resource monitor is running
     When it does not answer <request> within <limit>
@@ -128,14 +131,16 @@ Feature: Resource monitor
       | a history request         | 15 seconds |
 
   # Legacy: apps/server/src/resourceTelemetry/ResourceTelemetry.test.ts ("rejects buffered snapshots from an earlier sidecar generation")
-  @backlog @mc
+  # Dropped: the MC samples with `ps` and has no monitor process to start, restart or lose (#2563).
+  @dropped @mc
   Scenario: A snapshot from a monitor that has since been replaced is discarded
     Given the resource monitor was restarted
     When a snapshot from the earlier monitor arrives late
     Then it is not shown
 
   # Legacy: apps/server/src/resourceTelemetry/ResourceMonitorBinary.ts (HAL_C2_RESOURCE_MONITOR_PATH, platform and libc checks)
-  @backlog @mc
+  # Dropped: the MC samples with `ps` and has no monitor process to start, restart or lose (#2563).
+  @dropped @mc
   Scenario Outline: A monitor that cannot be started says why
     Given <situation>
     When the MC starts the resource monitor
@@ -147,7 +152,8 @@ Feature: Resource monitor
       | no monitor build or override is found for this platform           | Resource monitor binary was not found for <platform>/<architecture>. |
       | the configured monitor path is not an executable file             | Resource monitor binary at '<path>' is not executable.             |
 
-  @backlog @mc
+  # Dropped: the MC samples with `ps` and has no monitor process to start, restart or lose (#2563).
+  @dropped @mc
   Scenario: A folder given as the monitor binary is refused
     Given the configured monitor path is a folder
     When the MC starts the resource monitor

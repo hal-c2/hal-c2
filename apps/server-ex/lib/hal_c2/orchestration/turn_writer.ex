@@ -84,7 +84,7 @@ defmodule HalC2.Orchestration.TurnWriter do
   @doc """
   Creates the turn item (and its node) for a native item the first time it is seen.
   `kind` is `:assistant`, `:reasoning`, `:command`, `:file`, `:search`, `:web`, `:tool`,
-  `:compaction`, `:notice` (a message the provider itself announced), or `:error`
+  `:image` (a tool call that generates one), `:compaction`, `:notice` (a message the provider itself announced), or `:error`
   (a provider failure, such as a retry);
   `fields` are the item type's own fields. An item confirms the run reached its provider
   (`confirmed/2`) unless the runtime still holds its prompt (`prompt_held`, as Pi's does
@@ -187,7 +187,10 @@ defmodule HalC2.Orchestration.TurnWriter do
   defp shape(:file, _, fields), do: {"tool_call", "file_change", fields}
   defp shape(:search, _, fields), do: {"tool_call", "file_search", fields}
   defp shape(:web, _, fields), do: {"tool_call", "web_search", fields}
-  defp shape(:tool, _, fields), do: {"tool_call", "dynamic_tool", fields}
+
+  defp shape(kind, _, fields) when kind in [:tool, :image],
+    do: {"tool_call", "dynamic_tool", fields}
+
   defp shape(:subagent, _, fields), do: {"subagent", "subagent", fields}
   defp shape(:plan, _, _), do: {"plan", "proposed_plan", %{"markdown" => "", "streaming" => true}}
   defp shape(:compaction, _, fields), do: {"system", "compaction", fields}
@@ -356,6 +359,50 @@ defmodule HalC2.Orchestration.TurnWriter do
           step
       end
     end
+  end
+
+  @doc """
+  The changes that end the plans of Codex's turn (or, in a run it retried, turns) in run
+  `ids.run`, which ended with `status`. Codex keeps a plan for one turn only and sends no
+  last update of it, so a step it was on would read as running for good (upstream
+  #22617). A completed turn completes the plan and the step it was on; any other end
+  leaves the plan open and that step not done. Steps it never started stay pending.
+  """
+  def plans_ended(stream, %{run: run}, status, at) do
+    for {"plan:codex:turn-plan:" <> _ = id, %{"runId" => ^run, "status" => "active"} = plan} <-
+          StreamState.get(stream, "plan"),
+        change <- plan_ended(stream, id, plan["steps"] || [], status, at),
+        do: change
+  end
+
+  defp plan_ended(stream, id, before, status, at) do
+    now = if status == "completed", do: "completed", else: "pending"
+
+    steps =
+      for step <- before do
+        if step["status"] == "running",
+          do: step |> Map.delete("durationAnchorAt") |> Map.put("status", now),
+          else: step
+      end
+
+    fields = %{"steps" => timed_steps(before, steps, at)}
+    done = if status == "completed", do: %{"status" => "completed"}, else: %{}
+
+    items =
+      for {item_id, %{"type" => "todo_list", "planId" => ^id}} <-
+            StreamState.get(stream, "turn-item"),
+          do:
+            Orchestration.upsert(
+              stream,
+              "turn-item",
+              item_id,
+              &Map.merge(&1, Map.put(fields, "updatedAt", at))
+            )
+
+    [
+      Orchestration.upsert(stream, "plan", id, &(&1 |> Map.merge(fields) |> Map.merge(done)))
+      | items
+    ]
   end
 
   defp elapsed_ms(from, to) do
@@ -533,7 +580,7 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     %{
       "itemId" => item["id"],
-      "itemType" => item["type"],
+      "itemType" => heard_type(item),
       "tool" => item["providerToolName"] || item["toolName"],
       "title" => item["title"],
       "status" => heard_status(item["status"]),
@@ -546,6 +593,11 @@ defmodule HalC2.Orchestration.TurnWriter do
       "ordinal" => item["ordinal"]
     }
   end
+
+  # Codex's image tool is a kind of its own to plugins, though the thread shows its call
+  # as any other tool's.
+  defp heard_type(%{"toolName" => "image_generation"}), do: "image_generation"
+  defp heard_type(item), do: item["type"]
 
   # An Antigravity subagent batch its completed turn left open ends "idle" on the
   # thread; plugins hear it completed, as every other call that finished.
@@ -856,17 +908,18 @@ defmodule HalC2.Orchestration.TurnWriter do
 
   @doc """
   Closes this turn's items that are still running (their node too) with `status`, and
-  tells plugins that hear turns how each ended. Items of a kind in `unconfirmed` are
-  ones a completed turn does not show finished (a provider that reports each one's end
-  never reported it): they end `"cancelled"` with a completed turn, and as any other
-  item with a failed or interrupted one.
+  tells plugins that hear turns how each ended. A web search or fetch still open, or an
+  image still generating, was never reported to finish, which a completed turn does not
+  show either: it ends `"cancelled"` with a completed turn, whatever the provider, and as
+  any other item with a failed or interrupted one. An `:image` is not told here: its
+  runtime tells plugins of it itself, as it ends the turn.
   """
-  def close_open_items(state, status, unconfirmed \\ []) do
+  def close_open_items(state, status) do
     {status, _} = retry_ending(state, status, nil)
     at = Entities.now()
 
     ending = fn item ->
-      if status == "completed" and item.kind in unconfirmed, do: "cancelled", else: status
+      if status == "completed" and item.kind in [:web, :image], do: "cancelled", else: status
     end
 
     closed =
@@ -878,7 +931,8 @@ defmodule HalC2.Orchestration.TurnWriter do
 
         {open
          |> Enum.flat_map(&close_item(stream, state, &1, ending.(&1), at))
-         |> Enum.filter(&is_tuple/1), Enum.map(open, &{&1.id, ending.(&1)})}
+         |> Enum.filter(&is_tuple/1),
+         for(item <- open, item.kind != :image, do: {item.id, ending.(item)})}
       end)
 
     for {_native, %{kind: :command, id: item_id}} <- state.items,
@@ -1061,11 +1115,29 @@ defmodule HalC2.Orchestration.TurnWriter do
           "thread",
           ids.thread,
           &Map.put(&1, "activeProviderThreadId", ids.provider_thread)
-        )
+        ),
+        launched_trusted(stream, state)
       ] ++ Orchestration.run_taken(stream, ids.run)
     end)
     |> tap(&if(&1 == :ok, do: observe_started(state)))
   end
+
+  # The trust the process that takes the turn started under, where its runtime keeps it
+  # (Claude's), for `HalC2.Orchestration.Handoff.restart_busy/3`.
+  defp launched_trusted(stream, %{launch: %{trusted: trusted}, turn: %{ids: ids}}) do
+    id = session_id(stream, ids)
+
+    if StreamState.get(stream, "provider-session")[id],
+      do:
+        Orchestration.upsert(
+          stream,
+          "provider-session",
+          id,
+          &Map.put(&1, "launchedTrusted", trusted)
+        )
+  end
+
+  defp launched_trusted(_stream, _state), do: nil
 
   @doc """
   Tells plugins that hear turns (`HalC2.Plugins.observe/1`) that `state`'s turn has
@@ -1225,6 +1297,10 @@ defmodule HalC2.Orchestration.TurnWriter do
       end)
   end
 
+  # Whether a run that ended with `status` had its prompt (`confirmed/2`).
+  defp confirms_end?(status, ids),
+    do: status == "completed" and Map.get(ids, :prompt, true)
+
   defp active?(stream, run_id),
     do: (StreamState.get(stream, "run")[run_id] || %{})["status"] in @active_runs
 
@@ -1240,7 +1316,8 @@ defmodule HalC2.Orchestration.TurnWriter do
   # goal's turn, completed while its run went on). `stop_reason:` is why the provider
   # stopped an interrupted run itself (a Codex hook's reason), shown when nobody else
   # asked it to stop. `unsent:` is what its runtime says of a prompt it never sent
-  # (`ContinuationRetry`).
+  # (`ContinuationRetry`); an interrupted run keeps it, for the next run to be handed its
+  # message (`Handoff`) and for the delegated results it brought (`Delegation.unheard/2`).
   defp ended(stream, ids, status, failure, checkpoint, at, opts \\ []) do
     provider_turn = opts[:provider_turn]
 
@@ -1255,6 +1332,10 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     done = %{"status" => status, "completedAt" => at}
     run_done = if checkpoint, do: Map.put(done, "checkpointId", checkpoint["id"]), else: done
+
+    run = StreamState.get(stream, "run")[ids.run]
+    unsent? = status == "interrupted" and unsent?(run, ids, opts[:unsent])
+    run_done = if unsent?, do: Map.put(run_done, "unsent", true), else: run_done
 
     # The run keeps its own failure text: the provider session's `lastError` outlives it.
     text = status == "failed" && failure_message(failure)
@@ -1285,10 +1366,10 @@ defmodule HalC2.Orchestration.TurnWriter do
           &(&1
             |> Map.merge(%{"status" => "idle", "updatedAt" => at})
             |> then(fn thread ->
-              if status == "completed", do: unmark(thread, ids), else: thread
+              if confirms_end?(status, ids), do: unmark(thread, ids), else: thread
             end))
         ),
-      status == "completed" && note_heard(stream, ids),
+      confirms_end?(status, ids) && note_heard(stream, ids),
       status == "interrupted" && interrupt_result(stream, ids, at, opts[:stop_reason]),
       failure && status == "failed" &&
         settle.(
@@ -1305,10 +1386,21 @@ defmodule HalC2.Orchestration.TurnWriter do
           &Map.put(&1, "continuationRetry", retry)
         )
     ] ++
+      if(unsent?, do: HalC2.Orchestration.Delegation.unheard(stream, run), else: []) ++
+      plans_ended(stream, ids, status, at) ++
       held_queue(stream, status, failure) ++
       stopped_limit(stream, ids, status, failure) ++
       Orchestration.requested_settle(stream, ids.thread, ids.run, status, at)
   end
+
+  # Whether the prompt of a run ending interrupted surely never reached its provider.
+  defp unsent?(_run, _ids, true), do: true
+  defp unsent?(%{"status" => "preparing"}, _ids, _said), do: true
+
+  defp unsent?(run, ids, _said),
+    do:
+      is_map(run) and run["startedAt"] == nil and
+        ContinuationRetry.records_first?(Entities.instance(ids))
 
   defp provider_turn_running?(stream, id),
     do: match?(%{"status" => "running"}, StreamState.get(stream, "provider-turn")[id])
@@ -1380,8 +1472,12 @@ defmodule HalC2.Orchestration.TurnWriter do
   the prompt's command, Muse's `turn/started`); so does anything it says in the turn, or
   the turn completing, for a provider that does not say so. Only the run's own mark and
   note come off: a confirmation that arrives after a newer run marked its handoff leaves
-  that mark.
+  that mark. A run whose `ids` say `prompt: false` sent the provider none (a Codex `/goal`
+  that only looks at the goal), so nothing it does confirms one, and the next run brings
+  what it owed.
   """
+  def confirmed(_stream, %{prompt: false}), do: []
+
   def confirmed(stream, ids) do
     mark =
       case StreamState.get(stream, "provider-thread")[ids.provider_thread] do
@@ -1530,8 +1626,8 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     observe_finished(state, status)
 
-    # Either way, a session whose secrets changed during the turn stops now
-    # (`HalC2.Orchestration.release_marked/1`).
+    # Either way, a session whose secrets changed during the turn stops now, as an
+    # archived thread's does (`HalC2.Orchestration.release_marked/1`).
     HalC2.Streams.Tasks.start(fn ->
       if queue?,
         do: Orchestration.start_next(thread_id),
@@ -2493,7 +2589,8 @@ defmodule HalC2.Orchestration.TurnWriter do
         line = String.replace(raw, ~r/[ \t\r]+$/, "")
         next = offset + byte_size(raw) + 1
 
-        case Regex.run(~r/^( *)(`{3,}|~{3,})/, line) do
+        # A backtick later in the line makes the leading ones inline code, not a fence.
+        case Regex.run(~r/^( *)(`{3,}(?!.*`)|~{3,})/, line) do
           [_, indent, marker] when fence == nil ->
             {boundary, {marker, byte_size(indent)}, next, false, title}
 

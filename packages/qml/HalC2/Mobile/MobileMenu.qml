@@ -20,7 +20,7 @@ Popup {
             const children = item.children ?? [];
             out.push(Object.assign({}, item, { header: children.length > 0 }));
             for (const child of children)
-                out.push(Object.assign({}, child, { header: false }));
+                out.push(Object.assign({}, child, { header: false, enabled: item.enabled !== false && child.enabled !== false }));
         }
         return out;
     }

@@ -4,18 +4,19 @@ defmodule HalC2.Review do
   against HEAD, untracked files included, and the branch against its base branch;
   plus whole-file contents for expanding a diff (`review.getDiffFileContents`).
 
-  Untracked files are shown by adding them intent-to-add to a copy of the index, so
-  the user's own index is never touched. Listing them can be slow in a large checkout,
-  so a client may first ask with `trackedOnly` for the tracked changes alone, then
-  again for all of them. A listing that fails or passes its cap leaves them out, and
-  files that come to too much to read are left out one by one, the largest first; either
-  marks the working tree incomplete, without file statistics, as those would not
-  cover every change. Only directories inside this MC's
-  projects may be reviewed, links resolved. A folder under no version control has
-  nothing to review; one under Jujutsu without Git is refused, as it cannot be read.
+  Untracked files are shown by adding them intent-to-add to a copy of the index, so the
+  user's own index is never touched. Listing them can be slow in a large checkout, so a
+  client may first ask with `trackedOnly` for the tracked changes alone, then again for
+  all of them: that first read never lists them, in a submodule either, nor looks among
+  them for another MC's directory. A listing that fails or passes its cap leaves them
+  out, and files that come to too much to read are left out one by one, the largest
+  first; either marks the working tree incomplete, without file statistics, as those
+  would not cover every change. Only directories inside this MC's projects may be
+  reviewed, links resolved. A folder under no version control has nothing to review; one
+  under Jujutsu without Git is refused, as it cannot be read.
   """
 
-  alias HalC2.{Git, Workspace}
+  alias HalC2.{Git, HomeMarker, Workspace}
 
   @patch_max 120_000
   @file_max 1024 * 1024
@@ -65,7 +66,7 @@ defmodule HalC2.Review do
   # or nil for none.
   defp vcs(cwd) do
     case Git.ok(cwd, ~w(rev-parse --show-toplevel)) do
-      {:ok, root} -> {:git, String.trim(root)}
+      {:ok, root} -> {:git, Git.path(root)}
       {:error, _} -> if jj?(Path.expand(cwd)), do: "jj"
     end
   end
@@ -101,20 +102,26 @@ defmodule HalC2.Review do
     ignore_ws = if input["ignoreWhitespace"], do: ["--ignore-all-space"], else: []
     diff = fn ref, paths, env -> tracked_diff(root, ref, paths, limit, ignore_ws, env) end
 
+    # Git tracks nothing in another MC's directory, so only the untracked files can be in
+    # one: `untracked/3` leaves those out of what it lists.
+    scope = Workspace.own_scope(input["cwd"])
+
+    counts = if input["trackedOnly"] == true, do: :tracked, else: :all
+
     working_tree = fn paths ->
-      if input["trackedOnly"] == true,
+      if counts == :tracked,
         do: diff.("HEAD", paths, []),
-        else: dirty_diff(root, paths, file, &diff.(&1, paths, &2))
+        else: dirty_diff(root, paths, input, &diff.(&1, paths, &2))
     end
 
     dirty =
       if file && file["sourceKind"] == "branch-range",
         do: empty_diff(),
-        else: without_mc_submodules(root, paths.(Workspace.git_scope(input["cwd"])), working_tree)
+        else: without_mc_submodules(root, paths.(scope), counts, working_tree)
 
     against_base =
       if base && branch && (file == nil or file["sourceKind"] != "working-tree"),
-        do: diff.("#{base}...HEAD", paths.(Workspace.own_scope(input["cwd"])), []),
+        do: diff.("#{base}...HEAD", paths.(scope), []),
         else: empty_diff()
 
     %{
@@ -135,11 +142,12 @@ defmodule HalC2.Review do
 
   # The `diff` of `paths` without the submodules that are changed for an MC's own files
   # alone, taken again only when it has one. A diff too large for its files to be listed
-  # keeps them.
-  defp without_mc_submodules(root, paths, diff) do
+  # keeps them. `counts` as `HalC2.Vcs.Submodules.among/4` takes it.
+  defp without_mc_submodules(root, paths, counts, diff) do
     shown = diff.(paths)
+    changed = for %{"path" => path} <- shown.files || [], do: path
 
-    case HalC2.Vcs.Submodules.among(root, for(%{"path" => p} <- shown.files || [], do: p)) do
+    case HalC2.Vcs.Submodules.among(root, changed, counts) do
       [] -> shown
       subs -> diff.(with([] <- paths, do: [":(top)"]) ++ Workspace.excluding(subs))
     end
@@ -166,8 +174,8 @@ defmodule HalC2.Review do
 
   # Untracked files join the diff as intent-to-add entries in a scratch index. Without
   # a complete listing (too many to list, or git failed) only tracked changes show.
-  defp dirty_diff(root, paths, file, diff) do
-    case untracked(root, paths, file) do
+  defp dirty_diff(root, paths, input, diff) do
+    case untracked(root, paths, input) do
       [] -> diff.("HEAD", [])
       :unlisted -> incomplete(diff.("HEAD", []))
       untracked -> with_intent_index(root, untracked, &diff.("HEAD", &1))
@@ -176,24 +184,39 @@ defmodule HalC2.Review do
 
   defp incomplete(diff), do: %{diff | files: nil, truncated: true}
 
-  defp untracked(root, paths, file) do
+  # The untracked files in `paths`, without another MC's.
+  defp untracked(root, paths, %{"cwd" => cwd} = input) do
+    file = input["file"]
     max = Application.get_env(:hal_c2, :review_untracked_listing_max, @metadata_max)
 
     # A listing past git status's limit is one that failed: tracked changes still show.
-    case Git.run(root, ~w(ls-files --others --exclude-standard -z --) ++ paths,
+    case Git.run(root, ~w(ls-files --others --exclude-standard -z --) ++ paths ++ markers(file),
            max_bytes: max,
            timeout: HalC2.Vcs.status_timeout()
          ) do
       {:ok, %{status: 0, truncated: false, out: out}} ->
-        out
-        |> String.split(<<0>>, trim: true)
+        listed = String.split(out, <<0>>, trim: true)
+        homes = Workspace.other_homes(cwd, listed)
+
         # A nested repository is listed as a folder, `vendor/lib/`, and diffed without
         # the slash (upstream #29693).
-        |> Enum.filter(&(file == nil or &1 in [file["path"], "#{file["path"]}/"]))
+        for path <- listed,
+            file == nil or path in [file["path"], "#{file["path"]}/"],
+            not Enum.any?(homes, &Workspace.within?(&1, path)),
+            do: path
 
       _ ->
         :unlisted
     end
+  end
+
+  # Where another MC marks a folder that `file` is in: listed with it, as one file does not
+  # tell. All the untracked files do.
+  defp markers(nil), do: []
+
+  defp markers(%{"path" => path}) do
+    folders = path |> Path.split() |> Enum.drop(-1) |> Enum.scan(&Path.join(&2, &1))
+    for folder <- folders, do: ":(top,literal)#{folder}/#{HomeMarker.name()}"
   end
 
   defp with_intent_index(root, untracked, fun) do
@@ -218,14 +241,13 @@ defmodule HalC2.Review do
 
       to_add ->
         {:ok, index} = Git.ok(root, ~w(rev-parse --git-path index))
-        index = Path.expand(String.trim(index), root)
+        index = Path.expand(Git.path(index), root)
 
-        scratch = HalC2.Scratch.path("hal-c2-review-index")
+        HalC2.Scratch.with_dir("hal-c2-review-index", fn dir ->
+          scratch = Path.join(dir, "index")
+          env = [{"GIT_INDEX_FILE", scratch}]
+          config = ~w(-c core.splitIndex=false -c splitIndex.sharedIndexExpire=never)
 
-        env = [{"GIT_INDEX_FILE", scratch}]
-        config = ~w(-c core.splitIndex=false -c splitIndex.sharedIndexExpire=never)
-
-        try do
           if File.exists?(index) do
             # Dated before the copy: an index Git rewrites in between only makes
             # the copy older, so more of its entries stay racy, never fewer.
@@ -253,9 +275,7 @@ defmodule HalC2.Review do
           if omitted? or not match?({:ok, _}, added),
             do: incomplete(fun.(env)),
             else: fun.(env)
-        after
-          File.rm(scratch)
-        end
+        end)
     end
   end
 
@@ -468,11 +488,11 @@ defmodule HalC2.Review do
            |> or_error(input, "Could not resolve the Git repository root."),
          {:ok, old} <-
            side(input, input["changeType"] == "new", fn ->
-             at_revision(input, String.trim(root), input["baseRef"] || "HEAD", input["oldPath"])
+             at_revision(input, Git.path(root), input["baseRef"] || "HEAD", input["oldPath"])
            end),
          {:ok, new} <-
            side(input, input["changeType"] == "deleted", fn ->
-             working_file(input, String.trim(root))
+             working_file(input, Git.path(root))
            end) do
       {:ok, %{"oldContents" => old, "newContents" => new}}
     end

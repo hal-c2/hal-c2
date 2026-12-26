@@ -42,8 +42,9 @@ function trimTrailingPathSeparators(value: string): string {
   return /^[a-zA-Z]:$/.test(trimmed) ? `${trimmed}\\` : trimmed;
 }
 
+/** Spaces stay: a folder's name may begin or end in one, and the MC knows which folder is there. */
 export function normalizeProjectPathForDispatch(value: string): string {
-  return trimTrailingPathSeparators(value.trim());
+  return trimTrailingPathSeparators(value);
 }
 
 export function normalizeProjectPathForComparison(value: string): string {

@@ -164,6 +164,21 @@ defmodule HalC2.Streams do
   end
 
   @doc """
+  Drops this process's changes to `stream_id` too, as those the store refused are
+  (`unrecorded/2`), when its changes to `with` are dropped: for what one stream says of
+  another's work, which means nothing recorded alone (a subagent resumed in `with`, at
+  work in its own thread).
+  """
+  def unrecorded_with(stream_id, with) do
+    if unrecorded?(with) do
+      none = %{entities: %{}, ends: MapSet.new()}
+      Process.put(:hal_c2_dropped, Map.put_new(dropped(), stream_id, none))
+    end
+
+    :ok
+  end
+
+  @doc """
   The turn items, nodes and subagents of `stream_id` that this process's dropped
   changes ended, as `{kind, id}`, forgotten as they are taken: what a runtime whose
   turn went unrecorded ended of its work, as against what it keeps running

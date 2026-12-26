@@ -120,12 +120,8 @@ defmodule HalC2.Cluster.Distribution do
   # agent's `mix test`) would inherit and boot with.
   defp forget_boot_flags do
     with options when is_binary(options) <- System.get_env("ELIXIR_ERL_OPTIONS") do
-      case Regex.replace(
-             ~r/\s*-(proto_dist inet_tls|ssl_dist_optfile \S+|setcookie hal_c2)\b/,
-             options,
-             ""
-           ) do
-        "" -> System.delete_env("ELIXIR_ERL_OPTIONS")
+      case HalC2.Subprocess.Env.without_boot_flags(options) do
+        nil -> System.delete_env("ELIXIR_ERL_OPTIONS")
         rest -> System.put_env("ELIXIR_ERL_OPTIONS", rest)
       end
     end

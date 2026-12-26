@@ -627,7 +627,7 @@ Feature: MC self-update and release upgrades
 
   # Upstream #34773: preflight did not check database migration compatibility, letting a downgrade or
   # conflicting schema history switch over and fail on startup.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: Upgrade preflight refuses a version whose database migration history is incompatible
     Given the MC staged a target version whose migration history conflicts with the current database
     When a client asks the MC to update

@@ -21,6 +21,8 @@ defmodule HalC2.TurnsProofTest do
 
   @stop_watch "marks a stop's request unanswered once its time is up, for the Force stop offer; changes no run"
 
+  @watch_crash "TurnWatch keeps what it holds over its own crash, and takes it up again: unrecorded_turns.maude; the watch never crashes here"
+
   use HalC2.Proof,
     model: "turns.maude",
     module: "TURNS",
@@ -60,7 +62,7 @@ defmodule HalC2.TurnsProofTest do
       # release_session/2 of each thread whose live session runs on the instances named.
       "HalC2.Orchestration.release_instances/2" => ~w(release-session release-idle keep-turn),
       # release_session/2 at a turn's end of a thread release_instances/2 found mid-turn,
-      # unless its session stopped since.
+      # unless its session stopped since, or of an archived thread.
       "HalC2.Orchestration.release_marked/1" => ~w(release-session release-idle keep-turn),
       # cancel_queued/1, an interrupt of each active run, then release_session/2 once none is
       # left and the queue is empty.
@@ -218,12 +220,13 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWriter.end_item/5" => @items,
       "HalC2.Orchestration.TurnWriter.observe_item/3" => @observe,
       "HalC2.Orchestration.TurnWriter.finish_plan/3" => @items,
+      "HalC2.Orchestration.TurnWriter.plans_ended/4" => @changes,
       "HalC2.Orchestration.TurnWriter.write_todo/4" => @items,
       "HalC2.Orchestration.TurnWriter.open_request/6" => @items,
       "HalC2.Orchestration.TurnWriter.open_question/3" => @items,
       "HalC2.Orchestration.TurnWriter.open_async_question/3" => @items,
       "HalC2.Orchestration.TurnWriter.resolve_request/4" => @items,
-      "HalC2.Orchestration.TurnWriter.close_open_items/3" => @items,
+      "HalC2.Orchestration.TurnWriter.close_open_items/2" => @items,
       "HalC2.Orchestration.TurnWriter.retrying/2" =>
         "arms the retry budget's timer, whose expiry is {:retry_deadline, _}; no run changes",
       "HalC2.Orchestration.TurnWriter.rearm_retry/1" =>
@@ -243,6 +246,12 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWatch.ended/1" => @partway,
       "HalC2.Orchestration.TurnWatch.attempted/2" =>
         "for tests: waits on TurnWatch's next try at an unrecorded end; changes nothing",
+      "HalC2.Orchestration.TurnWatch handle_call {:posted, _, _}" => @watch_crash,
+      "HalC2.Orchestration.TurnWatch handle_cast {:posted, _, _}" => @watch_crash,
+      "HalC2.Orchestration.TurnWatch handle_call _" => @watch_crash,
+      "HalC2.Orchestration.TurnWatch handle_cast _" => @watch_crash,
+      "HalC2.Orchestration.TurnWatch handle_info _" => @watch_crash,
+      "HalC2.Orchestration.TurnWatch handle_info {:\"ETS-TRANSFER\", _, _, _}" => @watch_crash,
       "HalC2.Orchestration.TurnWatch handle_cast {:unrecorded, _, _, _}" => @unrecorded,
       "HalC2.Orchestration.TurnWatch handle_call {:attempted, _}" =>
         "for tests: answers when a try at an unrecorded end fails or records; changes nothing",
@@ -263,6 +272,8 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Codex.ThreadRuntime handle_call {:upload_feedback, _}" =>
         "sends feedback; no run changes",
       "HalC2.Codex.ThreadRuntime handle_call :settle" => "a barrier for tests; changes nothing",
+      "HalC2.Codex.ThreadRuntime handle_call :archive" =>
+        "between turns, just before IdleSessions' release, has Codex put the conversation away; changes no run, and a turn that comes between the two opens it again as it starts; prop/hal_c2/codex_archived_child_prop_test.exs runs it",
       "HalC2.Codex.ThreadRuntime handle_call :mcp_session" =>
         "reads the connection an MCP app's requests use; changes nothing",
       "HalC2.Codex.ThreadRuntime handle_call {:mcp_origin_run_id, _, _}" =>
@@ -314,6 +325,8 @@ defmodule HalC2.TurnsProofTest do
         "a runtime stopping with the MC leaves its turn to Recovery, as restart's wipe does",
       "HalC2.Orchestration.Recovery.cut_off?/1" =>
         "reads whether a restart ended an item; changes nothing, and no run's status turns on it",
+      "HalC2.Orchestration.Recovery.cut_off/1" =>
+        "marks an item its runtime ends as cut off, for cut_off?/1 to read; changes no run",
       "HalC2.Orchestration.Recovery.background_note/2" =>
         "builds the note the next turn reads about background work that ended; it changes no run, and what commits it is end_orphaned_work/1, release_session/1 or the settle",
       "HalC2.Orchestration.Recovery.end_orphaned_work/1" =>

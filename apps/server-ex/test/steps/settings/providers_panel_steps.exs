@@ -14,6 +14,7 @@ defmodule HalC2.Steps.Settings.ProvidersPanel do
   import HalC2.Test.Shell, only: [sh: 1]
   import ExUnit.Assertions
 
+  alias HalC2.Steps.Plugins.Fixtures
   alias HalC2.Steps.Settings.Updates
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
@@ -86,6 +87,87 @@ defmodule HalC2.Steps.Settings.ProvidersPanel do
 
       World.put_client(context, name, client)
     end)
+  end
+
+  # --- secret settings --------------------------------------------------------------------
+
+  # Its name does not say it is a secret: only how the provider describes it does.
+  step "a provider offers a setting that is entered like a password", context do
+    fields = [%{key: "phrase", label: "Phrase", type: "text", secret: true}]
+
+    context
+    |> Fixtures.install("acme", Fixtures.provider("acme", instance_settings: fields))
+    |> Fixtures.enable("acme")
+  end
+
+  step "the user saves a value for it", context do
+    save_phrase(context, "open sesame")
+  end
+
+  step "its value is stored as a secret", context do
+    assert HalC2.Settings.instance_setting("acme_work", "phrase") == "open sesame"
+    holding = files_holding(context.mc.home, "open sesame")
+    assert [file] = holding
+    assert Path.basename(Path.dirname(file)) == "secrets"
+    assert Bitwise.band(File.stat!(file).mode, 0o777) == 0o600
+    context
+  end
+
+  step "the page shows it as a stored secret that a new value replaces", context do
+    # What the page draws the field from: that it is a secret, and that one is stored.
+    assert [%{"key" => "phrase", "secret" => true}] =
+             Fixtures.entry("acme")["provider"]["instanceSettings"]
+
+    {shown, context} = shown_phrase(context)
+    assert shown == "••••••"
+
+    # Saved again untouched it is kept.
+    context = save_phrase(context, shown)
+    assert HalC2.Settings.instance_setting("acme_work", "phrase") == "open sesame"
+
+    context = save_phrase(context, "close sesame")
+    assert HalC2.Settings.instance_setting("acme_work", "phrase") == "close sesame"
+    assert [] = files_holding(context.mc.home, "open sesame")
+    assert {"••••••", context} = shown_phrase(context)
+    context
+  end
+
+  # A save as a client makes it: the document it read, with the field in it. Every other
+  # client is told of the save, and not of the value.
+  defp save_phrase(context, phrase) do
+    {%{"settings" => settings, "version" => version}, context} =
+      World.call!(context, "hal-c2.readSettings")
+
+    instance = %{"driver" => "acme", "enabled" => true, "config" => %{"phrase" => phrase}}
+    settings = put_in(settings, ["providerInstances", "acme_work"], instance)
+
+    {reply, context} =
+      World.call!(context, "hal-c2.writeSettings", %{
+        "settings" => settings,
+        "version" => version
+      })
+
+    refute inspect(reply) =~ "sesame"
+
+    {frame, other} =
+      Mc.await(World.client(context, "other"), fn frame ->
+        get_in(frame, ["settings", "providerInstances", "acme_work"]) != nil
+      end)
+
+    refute inspect(frame) =~ "sesame"
+    World.put_client(context, "other", other)
+  end
+
+  defp shown_phrase(context) do
+    {%{"settings" => settings}, context} = World.call!(context, "hal-c2.readSettings")
+    {get_in(settings, ["providerInstances", "acme_work", "config", "phrase"]), context}
+  end
+
+  defp files_holding(home, text) do
+    for file <- Path.wildcard(Path.join(home, "**"), match_dot: true),
+        File.regular?(file),
+        String.contains?(File.read!(file), text),
+        do: file
   end
 
   # --- the ACP Registry ------------------------------------------------------------------

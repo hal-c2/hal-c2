@@ -96,6 +96,7 @@ pub fn explain(result: &Exchanged) -> String {
         Outcome::Unreachable => format!(
             "The environment at {address} could not be reached. Check the address, and that this device is on its network."
         ),
+        Outcome::Untrusted => pairing::untrusted(&result.origin),
         Outcome::NotMc => {
             format!("{address} answered, but it is not a HAL-C2 environment. Check the address.")
         }

@@ -46,6 +46,7 @@ const NOWHERE: Focus = Focus {
     composer: false,
     editable: false,
     preview: false,
+    files: false,
 };
 
 const COMPOSER: Focus = Focus {
@@ -53,6 +54,7 @@ const COMPOSER: Focus = Focus {
     composer: true,
     editable: true,
     preview: false,
+    files: false,
 };
 
 const TERMINAL: Focus = Focus {
@@ -60,6 +62,7 @@ const TERMINAL: Focus = Focus {
     composer: false,
     editable: false,
     preview: false,
+    files: false,
 };
 
 fn project_row(id: &str) -> Json {

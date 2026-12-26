@@ -25,6 +25,41 @@ composer/model-and-mode.feature:The phone's back leaves the permissions menu*
 composer/model-and-mode.feature:Typing after choosing a new thread's permissions*
 composer/model-and-mode.feature:A model picked in the composer runs the next turn however it starts*
 composer/model-and-mode.feature:The model picker says which version an alias runs
+composer/drafting-and-sending.feature:Each thread keeps its own draft
+composer/drafting-and-sending.feature:The thread says a message is sending until its MC takes it
+composer/drafting-and-sending.feature:A message over 120,000 characters is sent whole
+composer/drafting-and-sending.feature:Sending while disconnected keeps the draft
+composer/drafting-and-sending.feature:A send the MC rejects restores the draft
+composer/context-references.feature:A slash typed after other text searches skills
+composer/context-references.feature:A slash typed after other text that starts no name is sent as typed*
+composer/context-references.feature:A path typed in the composer does not open the slash menu
+composer/context-references.feature:A bare @ opens the menu and says nothing matches
+composer/context-references.feature:The @ menu says it cannot search while the environment is away, and answers when it returns
+composer/context-references.feature:Typing a price does not open the skill menu*
+composer/context-references.feature:A bare currency sign or a skill name starting with a digit opens the skill menu*
+composer/attachments.feature:A failed upload blocks sending until it is retried or removed
+composer/model-and-mode.feature:The model button shows the name the user would say*
+composer/model-and-mode.feature:A short name the model manifest gives wins over the worked-out one
+composer/model-and-mode.feature:Favourite models are listed first and can be unfavourited
+composer/model-and-mode.feature:Every saved custom model is offered
+composer/model-and-mode.feature:A started thread can move to another provider
+composer/model-and-mode.feature:A draft follows a model change made on another client
+composer/model-and-mode.feature:A send picked against a selection that moved elsewhere is refused
+composer/model-and-mode.feature:A send with no pick keeps a change made on another client
+composer/model-and-mode.feature:A pick reaches the thread on an MC that keeps no selection revision
+composer/model-and-mode.feature:The user's own access change keeps their unsent pick
+composer/model-and-mode.feature:In a cluster, each machine's answers decide only its own threads' picks
+composer/model-and-mode.feature:A thread whose account is off keeps it rather than move to another
+composer/model-and-mode.feature:A new thread on another machine shows that machine's defaults
+composer/model-and-mode.feature:New threads start with the default permissions
+composer/model-and-mode.feature:A project that is not a Git repository starts its thread in its folder
+composer/model-and-mode.feature:A provider's older models are shown in place from the end of the list
+composer/model-and-mode.feature:An existing thread offers every account its conversation can continue on
+composer/model-and-mode.feature:A composer that falls back to another account keeps the effort picked for the model
+composer/model-and-mode.feature:A fallback account takes no options that were not picked for what it shows*
+composer/model-and-mode.feature:A thread saved under a model alias keeps its effort
+composer/model-and-mode.feature:A custom model named like a Codex alias stays the model the user picked
+composer/model-and-mode.feature:A thread saved without model options keeps the model's defaults
 files/adding-projects.feature
 flows/mobile.feature
 flows/editor.feature
@@ -37,6 +72,7 @@ planning/planner.feature
 source-control/agent-code-review.feature
 files/file-viewer-and-editing.feature
 mobile/pairing-and-environments.feature
+connections/pairing.feature:A machine whose certificate is not trusted is not paired with in the clear
 connections/connection-health.feature:An app that starts with its environment*
 connections/connection-health.feature:A network that comes back is tried at once
 connections/connection-health.feature:An environment on this machine is reached without a network
@@ -210,3 +246,53 @@ composer/prompt-links.feature:A prompt link cannot change how the thread runs*
 composer/prompt-links.feature:A prompt link asks before replacing*
 mobile/settings.feature:The list of settings is made for a finger
 threads/limited-threads.feature:A stopped limited thread's scheduled resume*
+threads/snooze.feature:Snoozing with a preset*
+threads/snooze.feature:On Sunday "next week" and "tomorrow" are the same choice
+threads/snooze.feature:Snoozing until a custom time*
+threads/snooze.feature:A custom snooze time must be in the future and exist*
+threads/snooze.feature:A thread that is waiting on the user cannot be snoozed*
+threads/snooze.feature:A thread with a running agent can be snoozed
+threads/snooze.feature:A snoozed thread wakes early only when it needs the user*
+threads/snooze.feature:Opening a woken thread clears its woke marker
+threads/snooze.feature:A failed snooze is reported
+threads/snooze.feature:Snoozing the open thread moves on to the next thread
+threads/pinning-and-order.feature:Pinning a thread
+threads/pinning-and-order.feature:Unpinning a thread
+threads/pinning-and-order.feature:Unpinning asks first when the user wants confirmation
+threads/pinning-and-order.feature:Undoing a thread change*
+threads/pinning-and-order.feature:Activity does not reorder threads
+threads/pinning-and-order.feature:Pinning and snoozing keep an active thread's position for later
+threads/archive-delete.feature:Archiving and unarchiving from the desktop and phone
+threads/archive-delete.feature:Archiving waits for the agent on the desktop and phone
+threads/archive-delete.feature:Archiving asks first when the user wants confirmation
+threads/archive-delete.feature:Archiving the open thread opens a new thread in its project
+threads/archive-delete.feature:Deleting from the desktop and phone asks when the user wants confirmation
+threads/archive-delete.feature:Deleting the last thread in a worktree offers to remove the worktree
+threads/archive-delete.feature:The worktree is removed without asking when the user chose automatic cleanup
+threads/archive-delete.feature:A worktree that cannot be removed is reported
+threads/archive-delete.feature:Deleting the open thread opens the next thread in the project
+threads/archive-delete.feature:Deleting the open thread opens the latest thread left in its project
+threads/archive-delete.feature:An unarchived thread leaves the archived threads at once
+threads/archive-delete.feature:Archiving waits for delegated work
+threads/titles.feature:Renaming a thread from the desktop and phone
+threads/titles.feature:A thread title cannot be empty
+threads/titles.feature:A rename that the environment rejects keeps the old title
+threads/titles.feature:The title cannot be regenerated twice at once
+threads/titles.feature:The title cannot be regenerated on an environment that needs an update
+threads/menu-and-selection.feature:The thread menu offers its actions in a fixed order
+threads/menu-and-selection.feature:Copying details of a thread confirms what was copied*
+threads/menu-and-selection.feature:Copying a path that is missing explains why
+threads/menu-and-selection.feature:A failed copy is reported
+threads/menu-and-selection.feature:Filtering the list from a thread's project
+threads/unread-and-status.feature:The most urgent state wins
+threads/unread-and-status.feature:A working thread shows how long it has been working
+threads/unread-and-status.feature:Marking a thread unread from its menu
+threads/sidebar-list.feature:Settled threads are listed by when they settled
+threads/sidebar-list.feature:A settled thread's age counts from when it settled
+threads/sidebar-list.feature:Threads started by other agents are not listed
+threads/sidebar-list.feature:The list catches up after a reconnect
+threads/sidebar-list.feature:The list starts over when its MC restarted
+threads/sidebar-list.feature:Threads on an offline environment are still listed
+threads/sidebar-list.feature:A thread row's time keeps clear of a long title at large text
+threads/sidebar-list.feature:A thread's status has a spoken name
+source-control/repository-discovery-clone-publish.feature:A clone given an earlier clone's project opens that project

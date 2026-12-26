@@ -714,4 +714,82 @@ defmodule HalC2.PreviewAutomationTest do
     assert String.length(sent["visibleText"]) == 8_001
     assert note =~ "10 older console entries"
   end
+
+  # HAL-C2 #1760: a registration is dropped by the subscription it was made for, however
+  # late or early its disconnect lands.
+  test "a disconnect drops only the registration made under its ref" do
+    first = make_ref()
+    second = make_ref()
+    host = %{"clientId" => "desk", "environmentId" => "env"}
+
+    {:ok, _} = HalC2.PreviewAutomation.connect(host, self(), first)
+    {:ok, connection_id} = HalC2.PreviewAutomation.connect(host, self(), second)
+
+    HalC2.PreviewAutomation.disconnect("desk", self(), first)
+    # Sent by an MC from before refs, or for a registration it made.
+    HalC2.PreviewAutomation.disconnect("desk", self())
+    assert %{"desk" => %{connection_id: ^connection_id}} = clients()
+
+    HalC2.PreviewAutomation.disconnect("desk", self(), second)
+    assert clients() == %{}
+  end
+
+  test "a host from before refs is dropped by a disconnect without one only" do
+    host("desk")
+    HalC2.PreviewAutomation.disconnect("desk", self(), make_ref())
+    assert Map.keys(clients()) == ["desk"]
+    HalC2.PreviewAutomation.disconnect("desk", self())
+    assert clients() == %{}
+  end
+
+  # Requests a process still on the code from before refs sent across an upgrade in place.
+  test "a connect and a disconnect as they were sent before refs still work" do
+    host = %{"clientId" => "desk", "environmentId" => "env"}
+    assert {:ok, _} = GenServer.call(broker(), {:connect, host, self()})
+    assert_receive {:hal_c2_preview_automation, _, "desk", %{"type" => "connected"}}
+    GenServer.cast(broker(), {:disconnect, "desk", self()})
+    assert clients() == %{}
+  end
+
+  test "a host registered under a ref is told everything under it" do
+    ref = make_ref()
+    mc = node()
+    host = %{"clientId" => "desk", "environmentId" => "env"}
+    {:ok, connection_id} = HalC2.PreviewAutomation.connect(host, self(), ref)
+
+    assert_receive {:hal_c2_watched, [^ref],
+                    {:hal_c2_preview_automation, ^mc, "desk",
+                     %{"type" => "connected", "connectionId" => ^connection_id}}}
+
+    call = Task.async(fn -> HalC2.PreviewAutomation.invoke(@caller, "status", %{}) end)
+
+    assert_receive {:hal_c2_watched, [^ref],
+                    {:hal_c2_preview_automation, ^mc, "desk",
+                     %{"type" => "request", "request" => request}}}
+
+    # Unanswered, then a probe unanswered: the host has gone quiet and is let go.
+    time_out(request)
+
+    assert_receive {:hal_c2_watched, [^ref],
+                    {:hal_c2_preview_automation, ^mc, "desk",
+                     %{"type" => "request", "request" => probe}}}
+
+    send(broker(), {:probe_timeout, connection_id, probe["requestId"]})
+    assert {:error, %{"_tag" => "PreviewAutomationTimeoutError"}} = Task.await(call)
+    assert_receive {:hal_c2_watched, [^ref], {:hal_c2_preview_automation, ^mc, "desk", :end}}
+    assert clients() == %{}
+  end
+
+  # A socket going takes each host by its own signal, in any order: taken for the other
+  # host's, one dropped that host and the signal it had yet to handle, leaving one behind.
+  test "a socket's going is heard for each host it offered" do
+    for client_id <- ["desk-1", "desk-2"], do: host(client_id)
+    %{"desk-1" => first, "desk-2" => second} = clients()
+    send(broker(), {:DOWN, second.monitor, :process, self(), :normal})
+    assert Map.keys(clients()) == ["desk-1"]
+    send(broker(), {:DOWN, first.monitor, :process, self(), :normal})
+    assert clients() == %{}
+  end
+
+  defp clients, do: :sys.get_state(broker()).clients
 end

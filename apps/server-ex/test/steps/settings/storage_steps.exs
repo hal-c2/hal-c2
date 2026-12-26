@@ -1533,12 +1533,10 @@ defmodule HalC2.Steps.Settings.Storage do
   # checkout has no `origin/HEAD`.
   step "the repository's remote was added by hand, so the checkout does not record its default branch",
        context do
-    context = World.worktree_thread(context, "trunk work")
-    %{id: id, root: root} = World.project(context)
-    origin = Path.join([context.mc.home, "github.com", "acme", "#{id}.git"])
-    File.mkdir_p!(Path.dirname(origin))
-    World.git!(context.mc.home, ["init", "-q", "--bare", "-b", "trunk", origin])
-    World.git!(root, ["remote", "add", "origin", origin])
+    context =
+      context |> World.worktree_thread("trunk work") |> World.github_origin_by_hand("trunk")
+
+    %{root: root} = World.project(context)
     World.git!(root, ~w(push -q origin main:trunk))
     assert {_, code} = System.cmd("git", ~w(symbolic-ref -q refs/remotes/origin/HEAD), cd: root)
     assert code != 0
@@ -1561,8 +1559,7 @@ defmodule HalC2.Steps.Settings.Storage do
     %{path: path, branch: branch, root: root} = context.worktree
     World.git!(path, ["push", "-q", "origin", "#{branch}:main"])
     head = World.git!(path, ~w(rev-parse HEAD))
-    missing = Path.join([context.mc.home, "github.com", "acme", "missing.git"])
-    World.git!(root, ["remote", "set-url", "origin", missing])
+    World.git!(root, ["remote", "set-url", "origin", "git@github.com:acme/missing.git"])
     context = gh_rule(context, merged_pr(context, 9, branch, "main", head))
     Map.put(context, :expected_reason, "Default branch is unavailable")
   end
@@ -2466,7 +2463,8 @@ defmodule HalC2.Steps.Settings.Storage do
         |> Map.update(:origins, [id], &[id | &1])
   end
 
-  # Adds a rule to the fake `gh`, installing it on first use.
+  # Adds a rule to the fake `gh`, installing it on first use. No repository has an open
+  # pull request: the MC reads that list before it asks for a branch's own.
   defp gh_rule(context, rule) do
     rules_path = Path.join(context.mc.home, "gh-rules.json")
 
@@ -2476,7 +2474,8 @@ defmodule HalC2.Steps.Settings.Storage do
       World.put_env("FAKE_GH_LOG", Path.join(context.mc.home, "gh.log"))
     end
 
-    rules = (context[:gh_rules] || []) ++ [rule]
+    none_open = %{"args" => ["api graphql"], "stdin" => ["PullRequestListOpen"], "pulls" => []}
+    rules = (context[:gh_rules] || [none_open]) ++ [rule]
     File.write!(rules_path, JSON.encode!(rules))
     Map.put(context, :gh_rules, rules)
   end

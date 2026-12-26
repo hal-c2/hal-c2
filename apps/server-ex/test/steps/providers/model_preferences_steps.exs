@@ -166,7 +166,32 @@ defmodule HalC2.Steps.Providers.ModelPreferences do
                "providerInstanceId" => @claude
              })
 
-    Map.put(context, :listed, Enum.map(claude["models"], & &1["id"]))
+    context
+    |> Map.put(:listed, Enum.map(claude["models"], & &1["id"]))
+    |> Map.put(
+      :marked,
+      for(%{"favorite" => mark, "id" => id} <- claude["models"], do: {id, mark})
+    )
+  end
+
+  step "the user favourited {string} and {string} and then hid {string}",
+       %{args: [first, second, hidden]} = context do
+    context = World.fake_providers(context)
+
+    context
+    |> change("default", [favourite(context, first, true), favourite(context, second, true)])
+    |> change("default", [hidden(context, hidden, true)])
+    |> World.create_thread("parent")
+  end
+
+  step "{string} is marked as a favourite and no other model is", %{args: [name]} = context do
+    assert context.marked == [{slug(context, name), true}]
+    context
+  end
+
+  step "{string} is not offered to agents", %{args: [name]} = context do
+    refute slug(context, name) in context.listed
+    context
   end
 
   step "{string} is not listed and {string} is", %{args: [_hidden, _custom]} = context do

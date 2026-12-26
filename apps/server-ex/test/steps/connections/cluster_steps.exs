@@ -1217,7 +1217,7 @@ defmodule HalC2.Steps.Connections.Cluster do
   step "its socket is from before sockets heard members come back", context do
     {:ok, supervisor} = ExUnit.fetch_test_supervisor()
     [web] = for {HalC2.Web, pid, _, _} <- Supervisor.which_children(supervisor), do: pid
-    {:ok, [socket]} = ThousandIsland.connection_pids(web)
+    socket = HalC2.Test.WsClient.server_socket(web)
 
     :sys.replace_state(socket, fn {io, %{connection: connection} = handler} ->
       :ok = :net_kernel.monitor_nodes(false, node_type: :all)
@@ -1231,7 +1231,7 @@ defmodule HalC2.Steps.Connections.Cluster do
   step "older code stopped its socket hearing members come back", context do
     {:ok, supervisor} = ExUnit.fetch_test_supervisor()
     [web] = for {HalC2.Web, pid, _, _} <- Supervisor.which_children(supervisor), do: pid
-    {:ok, [socket]} = ThousandIsland.connection_pids(web)
+    socket = HalC2.Test.WsClient.server_socket(web)
 
     :sys.replace_state(socket, fn state ->
       :ok = :net_kernel.monitor_nodes(false, node_type: :all)

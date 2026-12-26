@@ -9,6 +9,7 @@ defmodule HalC2.Vcs do
   """
 
   alias HalC2.Git
+  alias HalC2.HomeMarker
   alias HalC2.Vcs.CheckoutLock
   alias HalC2.Vcs.Submodules
   alias HalC2.Vcs.UntrackedFailures
@@ -132,22 +133,25 @@ defmodule HalC2.Vcs do
   # `status.showUntrackedFiles` in git config must not hide them, upstream #23134). A
   # listing past the output or time limit falls back to their collapsed roots
   # (`normal`), and is not tried again until `HalC2.Vcs.UntrackedFailures` says so or
-  # the roots change (upstream #34460).
+  # the roots change (upstream #34460). Collapsed roots do not show another MC's directory
+  # inside them, so its marker is looked for once with the failure: after a listing that
+  # ran past its time that would too, and only a root that is such a directory is known, or
+  # one the failure before found.
   defp git_status(cwd, opts) do
     now = now()
 
     case UntrackedFailures.held(cwd, now) do
       nil ->
-        list_untracked(cwd, opts, now, nil)
+        list_untracked(cwd, opts, now, {nil, UntrackedFailures.markers(cwd)})
 
-      roots ->
-        collapsed = status_with(cwd, "normal", opts)
+      {roots, markers} ->
+        collapsed = status_with(cwd, "normal", opts, markers)
 
         case collapsed do
           {:ok, %{status: 0, truncated: false, out: out}} ->
             if Enum.sort(untracked_paths(out)) == roots,
               do: collapsed,
-              else: list_untracked(cwd, opts, now, collapsed)
+              else: list_untracked(cwd, opts, now, {collapsed, markers})
 
           other ->
             other
@@ -155,19 +159,31 @@ defmodule HalC2.Vcs do
     end
   end
 
-  defp list_untracked(cwd, opts, now, collapsed) do
-    case status_with(cwd, "all", opts) do
-      {:ok, %{truncated: true}} -> collapse(cwd, opts, now, collapsed)
-      {:error, "git status timed out" <> _} -> collapse(cwd, opts, now, collapsed)
-      {:ok, %{status: 0}} = listed -> tap(listed, fn _ -> UntrackedFailures.listed(cwd) end)
-      other -> other
+  # `known` is the collapsed status already read, if any, and the markers it was read with.
+  defp list_untracked(cwd, opts, now, {_collapsed, markers} = known) do
+    case status_with(cwd, "all", opts, []) do
+      {:ok, %{truncated: true}} ->
+        # None may be a look that failed; a marker that is gone leaves nothing out.
+        found = with [] <- Workspace.other_markers(cwd, timeout: opts[:timeout]), do: markers
+        collapse(cwd, opts, now, found, known)
+
+      {:error, "git status timed out" <> _} ->
+        collapse(cwd, opts, now, markers, known)
+
+      {:ok, %{status: 0}} = listed ->
+        tap(listed, fn _ -> UntrackedFailures.listed(cwd) end)
+
+      other ->
+        other
     end
   end
 
-  defp collapse(cwd, opts, now, collapsed) do
-    case collapsed || status_with(cwd, "normal", opts) do
+  defp collapse(cwd, opts, now, markers, {collapsed, read_with}) do
+    collapsed = if markers == read_with, do: collapsed
+
+    case collapsed || status_with(cwd, "normal", opts, markers) do
       {:ok, %{status: 0, truncated: false, out: out}} = read ->
-        UntrackedFailures.failed(cwd, untracked_paths(out), now)
+        UntrackedFailures.failed(cwd, untracked_paths(out), markers, now)
         read
 
       other ->
@@ -176,21 +192,34 @@ defmodule HalC2.Vcs do
   end
 
   # `unchanged` are the submodules left out of `out`, for having no change but an MC's own
-  # files. A listing of every untracked file shows by itself whether another MC's
-  # directory is there, which is left out of it after; collapsed roots do not.
-  defp status_with(cwd, untracked, opts) do
-    all? = untracked == "all"
-    scope = if all?, do: Workspace.own_scope(cwd), else: Workspace.git_scope(cwd)
+  # files. The other MCs' directories with `markers` are left out of what git is asked, and
+  # those the untracked files show of the listing after: all of them do when listed one by
+  # one, and collapsed the roots that are one.
+  defp status_with(cwd, untracked, opts, markers) do
+    scope = Workspace.git_scope(cwd, markers)
     args = ~w(status --porcelain=2 --branch -z --untracked-files=#{untracked} --) ++ scope.all
 
     with {:ok, %{status: 0, truncated: false, out: out} = read} <- Git.run(cwd, args, opts) do
       records = String.split(out, <<0>>, trim: true)
-      homes = if all?, do: Workspace.other_homes(cwd, untracked_paths(out)), else: []
-      unchanged = Submodules.unchanged(Workspace.repository_top(Workspace.real(cwd)), records)
+      top = Workspace.repository_top(Workspace.real(cwd))
+      paths = untracked_paths(out)
+      shown = if untracked == "all", do: paths, else: root_markers(top, paths)
+      homes = if shown == [], do: [], else: Workspace.other_homes(cwd, markers ++ shown)
+      unchanged = Submodules.unchanged(top, records)
 
       out = if homes == [] and unchanged == [], do: out, else: without(records, homes, unchanged)
       {:ok, Map.merge(read, %{out: out, unchanged: unchanged})}
     end
+  end
+
+  # The markers of the collapsed untracked `roots` that have one.
+  defp root_markers(nil, _roots), do: []
+
+  defp root_markers(top, roots) do
+    for root <- roots,
+        String.ends_with?(root, "/"),
+        HomeMarker.in?(Path.join(top, root)),
+        do: root <> HomeMarker.name()
   end
 
   # Status `records` without the untracked files in `homes` and the `unchanged` submodules.
@@ -229,7 +258,7 @@ defmodule HalC2.Vcs do
   # Another git holds the index while its `index.lock` exists.
   defp index_locked?(cwd, timeout) do
     case Git.ok(cwd, ~w(rev-parse --git-path index.lock), timeout: timeout) do
-      {:ok, path} -> File.exists?(Path.expand(String.trim(path), cwd))
+      {:ok, path} -> File.exists?(Path.expand(Git.path(path), cwd))
       _ -> false
     end
   end
@@ -682,9 +711,16 @@ defmodule HalC2.Vcs do
   @host_wait 10_000
 
   defp host_pull_request(cwd, url, branch, head, fresh) do
-    if String.contains?(url, "github.com"),
-      do: github_pull_request(cwd, url, branch, head, fresh),
-      else: other_host_change_request(cwd, url, branch, head, fresh)
+    case HalC2.SourceControl.RemoteHost.remote(url) do
+      %{kind: "github"} ->
+        github_pull_request(cwd, url, branch, head, fresh)
+
+      %{} = remote ->
+        other_host_change_request(cwd, Map.put(remote, :url, url), branch, head, fresh)
+
+      nil ->
+        nil
+    end
   end
 
   # Asked once for every reader of the branch (`HalC2.PullRequests.Branches`).
@@ -740,7 +776,7 @@ defmodule HalC2.Vcs do
            %{} = remote <- HalC2.Projection.PullRequests.parse_change_request_url(url) do
         [
           %{
-            "host" => remote.host,
+            "host" => Map.get(remote, :authority, remote.host),
             "repository" => remote.repository,
             "number" => number,
             "state" => pull["state"] || "open"
@@ -759,27 +795,24 @@ defmodule HalC2.Vcs do
   # standing, as an unreachable GitHub does; an answer replaces it. A Forgejo list read
   # stops half a second short with what it has, so that answer is in before the wait
   # ends. A hand refresh asks Forgejo past a failure's wait.
-  defp other_host_change_request(cwd, url, branch, head, fresh) do
-    with %{} = remote <- HalC2.PullRequests.parse_remote(url) do
-      remote = Map.put(remote, :url, url)
-      deadline = System.monotonic_time(:millisecond) + @host_wait - 500
-      opts = [fresh: fresh, deadline: deadline]
+  defp other_host_change_request(cwd, remote, branch, head, fresh) do
+    deadline = System.monotonic_time(:millisecond) + @host_wait - 500
+    opts = [fresh: fresh, deadline: deadline]
 
-      task =
-        Task.async(fn ->
-          HalC2.SourceControl.ChangeRequests.for_branch(cwd, remote, branch, opts)
-        end)
+    task =
+      Task.async(fn ->
+        HalC2.SourceControl.ChangeRequests.for_branch(cwd, remote, branch, opts)
+      end)
 
-      answer =
-        case Task.yield(task, @host_wait) || Task.shutdown(task, :brutal_kill) do
-          {:ok, answer} -> answer
-          nil -> :unknown
-        end
+    answer =
+      case Task.yield(task, @host_wait) || Task.shutdown(task, :brutal_kill) do
+        {:ok, answer} -> answer
+        nil -> :unknown
+      end
 
-      with %{} = change_request <-
-             HalC2.PullRequests.Branches.settle(cwd, branch, answer, head.identity),
-           do: Map.delete(change_request, "headIdentity")
-    end
+    with %{} = change_request <-
+           HalC2.PullRequests.Branches.settle(cwd, branch, answer, head.identity),
+         do: Map.delete(change_request, "headIdentity")
   end
 
   @doc "The `VcsStatusRemoteResult` of a branch nothing was read of: no upstream, no counts."
@@ -951,7 +984,7 @@ defmodule HalC2.Vcs do
              cwd,
              ~w(for-each-ref --format=%\(refname\)%09%\(committerdate:unix\)%09%\(symref\) refs/heads refs/remotes)
            ) do
-      root = String.trim(root)
+      root = Git.path(root)
       remotes = remotes(cwd)
       primary = Git.primary_remote(cwd)
       default = default_branch(cwd, @host_default_wait)
@@ -1282,15 +1315,16 @@ defmodule HalC2.Vcs do
   `vcs.pull`: a fast-forward pull of the current branch from its upstream. The pull gets
   a checkout's time limit (`worktree_timeout/0`) and the reads around it git status's;
   one that runs past its limit is stopped, with what it started, and is an error naming it.
+  `opts` are the pull's `HalC2.Git.run/3`'s: an automatic pull is `unattended: true`.
   """
-  def pull(%{"cwd" => cwd}) do
-    case bounded(fn -> CheckoutLock.run(cwd, "vcs.pull", fn -> do_pull(cwd) end) end) do
+  def pull(%{"cwd" => cwd}, opts \\ []) do
+    case bounded(fn -> CheckoutLock.run(cwd, "vcs.pull", fn -> do_pull(cwd, opts) end) end) do
       {:ok, pulled} -> pulled
       {:error, reason} -> {:error, git_error(cwd, "vcs.pull", reason)}
     end
   end
 
-  defp do_pull(cwd) do
+  defp do_pull(cwd, opts) do
     status = remote_status(cwd)
     branch = Git.current_branch(cwd)
 
@@ -1309,7 +1343,7 @@ defmodule HalC2.Vcs do
       true ->
         before = head(cwd)
 
-        with :ok <- pull_upstream(cwd, branch, before) do
+        with :ok <- pull_upstream(cwd, branch, before, opts) do
           changed(cwd)
 
           upstream =
@@ -1337,7 +1371,7 @@ defmodule HalC2.Vcs do
   # rather than held forever (hal-c2#3394). Output past `run`'s bound is dropped, not a
   # failure, so a large fast-forward's diffstat still pulls (upstream #17376).
   @ref_lock_failure ~r/cannot lock ref|Unable to create '[^']*\.lock'/
-  defp pull_upstream(cwd, branch, before) do
+  defp pull_upstream(cwd, branch, before, opts) do
     remote =
       case Git.upstream(cwd, branch) do
         %{remote: remote} when is_binary(remote) -> remote
@@ -1348,7 +1382,7 @@ defmodule HalC2.Vcs do
 
     {result, fetched?} =
       try do
-        pull_or_retry(cwd, branch, remote, before)
+        pull_or_retry(cwd, branch, remote, before, opts)
       catch
         # A read past its limit ends the pull (`bounded/1`); the claimed fetch is queued again.
         :throw, timed_out ->
@@ -1365,14 +1399,16 @@ defmodule HalC2.Vcs do
     result
   end
 
-  defp pull_or_retry(cwd, branch, remote, before) do
-    case run(cwd, ~w(pull --ff-only), "vcs.pull", "git pull failed", timeout: worktree_timeout()) do
+  defp pull_or_retry(cwd, branch, remote, before, opts) do
+    opts = Keyword.put(opts, :timeout, worktree_timeout())
+
+    case run(cwd, ~w(pull --ff-only), "vcs.pull", "git pull failed", opts) do
       :ok ->
         {:ok, true}
 
       {:error, %{"detail" => detail}} = failed when is_binary(detail) ->
         if detail =~ @ref_lock_failure,
-          do: {pull_upstream_only(cwd, branch, remote, before, failed), false},
+          do: {pull_upstream_only(cwd, branch, remote, before, failed, opts), false},
           else: {failed, false}
 
       failed ->
@@ -1383,7 +1419,7 @@ defmodule HalC2.Vcs do
   # A full fetch fails on any remote-tracking ref another git left locked, though the
   # branch's own upstream could be fetched (upstream #22107): that one alone is pulled
   # then, while the checkout is still where it was.
-  defp pull_upstream_only(cwd, branch, remote, before, failed) do
+  defp pull_upstream_only(cwd, branch, remote, before, failed, opts) do
     merges =
       case Git.ok(cwd, ["config", "--get-all", "branch.#{branch}.merge"]) do
         {:ok, out} -> String.split(out, "\n", trim: true)
@@ -1394,9 +1430,7 @@ defmodule HalC2.Vcs do
          [merge] <- merges,
          ^branch <- Git.current_branch(cwd),
          ^before <- head(cwd) do
-      run(cwd, ["pull", "--ff-only", "--", remote, merge], "vcs.pull", "git pull failed",
-        timeout: worktree_timeout()
-      )
+      run(cwd, ["pull", "--ff-only", "--", remote, merge], "vcs.pull", "git pull failed", opts)
     else
       _ -> failed
     end
@@ -1808,7 +1842,7 @@ defmodule HalC2.Vcs do
   # The git directory every worktree of a repository shares.
   defp common_dir(cwd) do
     case Git.ok(cwd, ~w(rev-parse --path-format=absolute --git-common-dir)) do
-      {:ok, dir} -> String.trim(dir)
+      {:ok, dir} -> Git.path(dir)
       _ -> nil
     end
   end
@@ -1816,29 +1850,122 @@ defmodule HalC2.Vcs do
   @doc """
   Fills the submodules of the new worktree at `path` (of the checkout `cwd`) as
   deep as the settings say. Returns `:none` when it has no submodules or they stay
-  empty, `:ok` when they were filled, or `{:error, detail}`.
+  empty, `:ok` when they were filled, or `{:error, detail}`, with those that could be
+  cloned filled all the same. One whose place something else has already, or that the
+  worktree's `.gitmodules` does not have, is left out. `mode` is what `submodules_mode/2`
+  said, when the worktree's files have changed since. No time limit: a clone takes as long
+  as its remote does.
   """
-  def init_submodules(cwd, path) do
+  def init_submodules(cwd, path, mode \\ nil) do
     args =
       if File.exists?(Path.join(path, ".gitmodules")) do
-        case submodules(cwd, path) do
+        case mode || submodules_mode(cwd, path) do
           "none" -> nil
           "top-level" -> ~w(submodule update --init)
           _recursive -> ~w(submodule update --init --recursive)
         end
       end
 
-    case args && Git.run(path, args) do
-      nil -> :none
-      {:ok, %{status: 0}} -> :ok
-      {:ok, %{err: err}} -> {:error, String.trim(err)}
-      {:error, reason} -> {:error, reason}
+    case args && Git.run(path, args ++ fillable(path)) do
+      nil ->
+        :none
+
+      {:ok, %{status: 0}} ->
+        :ok
+
+      {:ok, %{err: err}} ->
+        check_out_cloned(path, args)
+        {:error, String.trim(err)}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
-  # How deep a new worktree's submodules go: the project's settings, else the
-  # checkout's hal-c2.json, else every level.
-  defp submodules(cwd, worktree) do
+  # One submodule that cannot be cloned ends git's whole run before it checks any out, which
+  # leaves those that were cloned without their files, reading as if all had been deleted.
+  # They are checked out one at a time, so another failure stops no more than its own.
+  # `--force`, as git takes such a clone for one already at its commit; it holds nothing but
+  # git's own `.git`, so there is no work to lose.
+  defp check_out_cloned(path, args) do
+    for name <- submodule_paths(path), submodule = Path.join(path, name) do
+      case File.ls(submodule) do
+        {:ok, [".git"]} ->
+          one = args ++ ["--force", "--", ":(literal)" <> name]
+
+          unless match?({:ok, %{status: 0}}, Git.run(path, one)),
+            do: check_out_nested(submodule, args)
+
+        {:ok, names} ->
+          if ".git" in names, do: check_out_nested(submodule, args)
+
+        {:error, _} ->
+          :ok
+      end
+    end
+
+    :ok
+  end
+
+  defp check_out_nested(submodule, args),
+    do: if("--recursive" in args, do: check_out_cloned(submodule, args))
+
+  # From the index, which names nothing outside the worktree, as `.gitmodules` could.
+  defp submodule_paths(path) do
+    case Git.ok(path, ~w(ls-files --stage -z)) do
+      {:ok, out} ->
+        for "160000 " <> entry <- String.split(out, <<0>>),
+            [_, name] <- [String.split(entry, "\t", parts: 2)],
+            do: name
+
+      _ ->
+        []
+    end
+  end
+
+  # The pathspecs leaving out the submodules git cannot fill: one of them ends its whole run,
+  # the others cloned with no files, or none cloned.
+  defp fillable(path) do
+    without =
+      with {:ok, named} <- submodules_named(path) do
+        for name <- submodule_paths(path),
+            name not in named or taken?(Path.join(path, name)),
+            do: ":(exclude,literal)" <> name
+      else
+        _ -> []
+      end
+
+    if without == [], do: [], else: ["--", "." | without]
+  end
+
+  # The paths of the submodules in the `.gitmodules` of the worktree at `path`; git exits
+  # with 1 where it has none.
+  defp submodules_named(path) do
+    list = ~w(config -z -f .gitmodules --get-regexp ^submodule[.].*[.]path$)
+
+    with {:ok, %{status: status, out: out}} when status in [0, 1] <- Git.run(path, list) do
+      # Each a key and its value, a line apart.
+      {:ok,
+       for(
+         entry <- String.split(out, <<0>>, trim: true),
+         [_key, name] <- [String.split(entry, "\n", parts: 2)],
+         do: name
+       )}
+    end
+  end
+
+  defp taken?(folder) do
+    case File.ls(folder) do
+      {:ok, names} -> names != [] and ".git" not in names
+      {:error, reason} -> reason != :enoent
+    end
+  end
+
+  @doc """
+  How deep the submodules of a new `worktree` of the checkout `cwd` go: the project's
+  settings, else the worktree's hal-c2.json, else every level.
+  """
+  def submodules_mode(cwd, worktree) do
     HalC2.Settings.for_project(HalC2.Projects.at(cwd))["worktreeSubmodules"] ||
       with {:ok, %{"worktreeSubmodules" => mode}} <- HalC2.ProjectFile.load(worktree) do
         mode

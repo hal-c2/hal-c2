@@ -112,11 +112,13 @@ defmodule HalC2.DurableScopesProofTest do
       "HalC2.Subprocess.Durable.enabled?/0" => @outside,
       "HalC2.Subprocess.Durable.deaf?/1" => @durable_io,
       "HalC2.Subprocess.Durable.flushed/2" => @durable_io,
+      "HalC2.Subprocess.Durable.folders/1" => @durable_io,
       "HalC2.Subprocess.Durable.lapsed/2" => @durable_io,
       "HalC2.Subprocess.Durable.launch/3" => @durable_io,
       "HalC2.Subprocess.Durable.leaving/2" => @durable_io,
       "HalC2.Subprocess.Durable.mark/1" => @durable_io,
       "HalC2.Subprocess.Durable.new_dir/1" => @durable_io,
+      "HalC2.Subprocess.Durable.undelivered?/1" => @durable_io,
       "HalC2.Subprocess.Durable.programs/0" =>
         "read-only list of what is on record, for who started a local server",
       "HalC2.Subprocess.Durable.restored/4" => @durable_io,

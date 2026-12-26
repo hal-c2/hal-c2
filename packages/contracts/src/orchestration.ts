@@ -6,6 +6,8 @@ import {
   CheckpointRef,
   CommandId,
   EventId,
+  ExactPath,
+  FolderPath,
   IsoDateTime,
   MessageId,
   NonNegativeInt,
@@ -79,7 +81,7 @@ export type ProjectFaviconPath = typeof ProjectFaviconPath.Type;
 export const OrchestrationProject = Schema.Struct({
   id: ProjectId,
   title: TrimmedNonEmptyString,
-  workspaceRoot: TrimmedNonEmptyString,
+  workspaceRoot: FolderPath,
   repositoryIdentity: Schema.optional(Schema.NullOr(RepositoryIdentity)),
   defaultModelSelection: Schema.NullOr(ModelSelection),
   // Per-project override for where new threads start. Null/absent means
@@ -169,7 +171,7 @@ export const OrchestrationSession = Schema.Struct({
 export type OrchestrationSession = typeof OrchestrationSession.Type;
 
 export const OrchestrationCheckpointFile = Schema.Struct({
-  path: TrimmedNonEmptyString,
+  path: ExactPath,
   kind: TrimmedNonEmptyString,
   additions: NonNegativeInt,
   deletions: NonNegativeInt,
@@ -254,8 +256,8 @@ export type ThreadTitleRegeneration = typeof ThreadTitleRegeneration.Type;
 
 /**
  * Legacy single-PR link. Still emitted as the thread's derived current pull
- * request (see `@hal-c2/shared/threadPullRequests`) so clients from before
- * `pullRequests` keep working independently of their release schedule.
+ * request so clients from before `pullRequests` keep working independently of
+ * their release schedule.
  */
 export const ThreadLinkedPullRequest = Schema.Struct({
   projectId: ProjectId,
@@ -309,6 +311,8 @@ export const ThreadPullRequestSnapshot = Schema.Struct({
   changedFiles: Schema.optional(NonNegativeInt),
   reviewDecision: Schema.optional(Schema.NullOr(PullRequestReviewDecision)),
   checksState: Schema.optional(Schema.NullOr(PullRequestChecksState)),
+  // How many checks passed, once checksState is passing and the read saw them all.
+  checksPassed: Schema.optional(NonNegativeInt),
   // The checks that failed, newest run of each, so a wake can name them with
   // their links instead of sending the agent to ask the host. Absent when
   // none failed or the host's cheap read does not name them.
@@ -416,6 +420,13 @@ export const ThreadPullRequestLink = Schema.Struct({
       checksState: Schema.optional(Schema.NullOr(PullRequestChecksState)),
       mergeability: Schema.optional(Schema.NullOr(PullRequestMergeability)),
       checksFailed: Schema.optional(Schema.Boolean),
+      // The head, and how many checks, the thread was last told pass.
+      checksPassed: Schema.optional(
+        Schema.Struct({
+          head: Schema.NullOr(Schema.String),
+          count: Schema.NullOr(NonNegativeInt),
+        }),
+      ),
       activityAt: Schema.optional(Schema.NullOr(IsoDateTime)),
       reviewActivityAt: Schema.optional(Schema.NullOr(IsoDateTime)),
       commentActivityAt: Schema.optional(Schema.NullOr(IsoDateTime)),
@@ -430,6 +441,8 @@ export const ThreadPullRequestLink = Schema.Struct({
   // The kinds of news that wake the thread (subscribe_pull_request); absent is every
   // kind, empty none.
   notify: Schema.optional(Schema.Array(ThreadPullRequestNotifyEvent)),
+  // Whether checks that pass wake the thread each time, not only after failing.
+  notifyPassing: Schema.optional(Schema.Boolean),
   // When the agent last pushed, until a read of the host that began after it lands: the
   // snapshot may show the commit before.
   pushedAt: Schema.optional(IsoDateTime),
@@ -448,7 +461,7 @@ export const OrchestrationThread = Schema.Struct({
   /** Bumped by every change to the model, provider, runtime or interaction mode; absent from older MCs. */
   selectionRevision: Schema.optional(NonNegativeInt),
   branch: Schema.NullOr(TrimmedNonEmptyString),
-  worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+  worktreePath: Schema.NullOr(FolderPath),
   linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
   // Optional so payloads from pre-link servers still decode.
   pullRequests: Schema.Array(ThreadPullRequestLink).pipe(
@@ -524,7 +537,7 @@ export const OrchestrationThreadShell = Schema.Struct({
   /** Bumped by every change to the model, provider, runtime or interaction mode; absent from older MCs. */
   selectionRevision: Schema.optional(NonNegativeInt),
   branch: Schema.NullOr(TrimmedNonEmptyString),
-  worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+  worktreePath: Schema.NullOr(FolderPath),
   linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
   pullRequests: Schema.Array(ThreadPullRequestLink).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
@@ -678,7 +691,7 @@ export const ProjectCreateCommand = Schema.Struct({
   commandId: CommandId,
   projectId: ProjectId,
   title: TrimmedNonEmptyString,
-  workspaceRoot: TrimmedNonEmptyString,
+  workspaceRoot: FolderPath,
   createWorkspaceRootIfMissing: Schema.optional(Schema.Boolean),
   // Retained for older clients that sent an automatic create-time seed. The
   // server ignores it; explicit project defaults use project.meta.update.
@@ -692,7 +705,7 @@ export const ProjectMetaUpdateCommand = Schema.Struct({
   commandId: CommandId,
   projectId: ProjectId,
   title: Schema.optional(TrimmedNonEmptyString),
-  workspaceRoot: Schema.optional(TrimmedNonEmptyString),
+  workspaceRoot: Schema.optional(FolderPath),
   defaultModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   // Absent = leave unchanged; null = clear the override.
   defaultThreadEnvMode: Schema.optional(Schema.NullOr(ThreadEnvMode)),
@@ -728,7 +741,7 @@ const ThreadCreateCommand = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROVIDER_INTERACTION_MODE)),
   ),
   branch: Schema.NullOr(TrimmedNonEmptyString),
-  worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+  worktreePath: Schema.NullOr(FolderPath),
   createdAt: IsoDateTime,
   historyImport: Schema.optional(Schema.Literal(true)),
 });
@@ -847,7 +860,7 @@ const ThreadMetaUpdateCommand = Schema.Struct({
   modelSelection: Schema.optional(ModelSelection),
   branch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   expectedBranch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
-  worktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  worktreePath: Schema.optional(Schema.NullOr(FolderPath)),
   linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),
 }).check(
   Schema.makeFilter(
@@ -896,12 +909,12 @@ const ThreadTurnStartBootstrapCreateThread = Schema.Struct({
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   branch: Schema.NullOr(TrimmedNonEmptyString),
-  worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+  worktreePath: Schema.NullOr(FolderPath),
   createdAt: IsoDateTime,
 });
 
 const ThreadTurnStartBootstrapPrepareWorktree = Schema.Struct({
-  projectCwd: TrimmedNonEmptyString,
+  projectCwd: FolderPath,
   baseBranch: TrimmedNonEmptyString,
   branch: Schema.optional(TrimmedNonEmptyString),
   startFromOrigin: Schema.optional(Schema.Boolean),
@@ -1220,9 +1233,9 @@ const ThreadPullRequestSyncCommand = Schema.Struct({
   projectId: ProjectId,
   snapshotSequence: NonNegativeInt,
   expected: Schema.Struct({
-    workspaceRoot: TrimmedNonEmptyString,
+    workspaceRoot: FolderPath,
     branch: Schema.NullOr(TrimmedNonEmptyString),
-    worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+    worktreePath: Schema.NullOr(FolderPath),
     linkedPullRequest: Schema.NullOr(ThreadLinkedPullRequest),
     branchPullRequest: Schema.NullOr(ThreadLinkedPullRequest),
   }),
@@ -1250,6 +1263,7 @@ const ThreadPullRequestLinkNotifyCommand = Schema.Struct({
   threadId: ThreadId,
   ...ThreadPullRequestKey.fields,
   notify: Schema.NullOr(Schema.Array(ThreadPullRequestNotifyEvent)),
+  notifyPassing: Schema.optional(Schema.Boolean),
 });
 
 const InternalOrchestrationCommand = Schema.Union([
@@ -1331,7 +1345,7 @@ export const ThreadCreatedPayload = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROVIDER_INTERACTION_MODE)),
   ),
   branch: Schema.NullOr(TrimmedNonEmptyString),
-  worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+  worktreePath: Schema.NullOr(FolderPath),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -1424,7 +1438,7 @@ export const ThreadMetaUpdatedPayload = Schema.Struct({
   titleState: Schema.optional(Schema.NullOr(ThreadTitleState)),
   modelSelection: Schema.optional(ModelSelection),
   branch: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
-  worktreePath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  worktreePath: Schema.optional(Schema.NullOr(FolderPath)),
   // No longer produced; kept so persisted events from before
   // thread.pull-request-linked still decode and replay into the link table.
   linkedPullRequest: Schema.optional(Schema.NullOr(ThreadLinkedPullRequest)),

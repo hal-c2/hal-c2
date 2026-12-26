@@ -3,7 +3,11 @@ import { describe, expect, it } from "bun:test";
 import type { FeatureKit } from "./kit.ts";
 import { createRepositoryFeature } from "./repository.ts";
 
-type Menu = { options: Array<{ label: string; value: string }>; onChoose: (value: string) => void };
+type Menu = {
+  options: Array<{ label: string; value: string }>;
+  onChoose: (value: string) => void;
+  onSearch?: (query: string) => void;
+};
 
 const HEAD = "a".repeat(40);
 
@@ -15,6 +19,8 @@ async function openActions(
   permissions: Record<string, unknown>,
   detail: Record<string, unknown> = {},
   refusal?: string,
+  client: Record<string, unknown> = {},
+  onUpdate: (next: Pick<Menu, "options">) => void = () => {},
 ) {
   const menus: Menu[] = [];
   const statuses: string[] = [];
@@ -60,10 +66,14 @@ async function openActions(
         truncated: false,
       }),
       requestReviewers: async (input: unknown) => void ran.push(input),
+      ...client,
     },
     store: { getState: () => ({ vcsStatus: null }) },
     workspace: () => ({ projectId: "p1", cwd: "/repo" }),
-    menu: (spec: Menu) => menus.push(spec),
+    menu: (spec: Menu) => {
+      menus.push(spec);
+      return onUpdate;
+    },
     status: (text: string) => statuses.push(text),
     track: <T>(promise: Promise<T>) => (pending.push(promise), promise),
   } as unknown as FeatureKit;
@@ -139,6 +149,55 @@ describe("pull request actions", () => {
     expect(ran).toMatchObject([{ reviewers: [{ id: "core", kind: "team" }], requested: true }]);
   });
 
+  it("looks past the first page for what is typed, one search at a time and the last one last", async () => {
+    const person = (login: string, isRequested = false) => ({
+      id: login,
+      login,
+      name: null,
+      kind: "user",
+      isRequested,
+    });
+    const queries: Array<string | undefined> = [];
+    const answers: Array<() => void> = [];
+    const updates: string[][] = [];
+    const { menus, settle } = await openActions(
+      { actions: ["close"], requestReviewers: true },
+      {},
+      undefined,
+      {
+        reviewerCandidates: ({ query }: { query?: string }) => {
+          queries.push(query);
+          if (query === undefined) {
+            return Promise.resolve({ candidates: [person("ada")], truncated: true });
+          }
+          return new Promise((resolve) =>
+            answers.push(() =>
+              resolve({ candidates: [person("ada"), person(`${query}d`)], truncated: false }),
+            ),
+          );
+        },
+      },
+      ({ options }) => updates.push(options.map((option) => option.label)),
+    );
+    menus
+      .at(-1)!
+      .onChoose(menus.at(-1)!.options.find((option) => option.label.includes("reviewers"))!.value);
+    await settle();
+    const search = menus.at(-1)!.onSearch!;
+    search("z");
+    search("ze");
+    search("zee");
+    expect(queries).toEqual([undefined, "z"]);
+    answers.shift()!();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(queries).toEqual([undefined, "z", "zee"]);
+    answers.shift()!();
+    await settle();
+    expect(queries).toHaveLength(3);
+    // Nobody is listed twice, and the loaded ones stay first.
+    expect(updates.at(-1)).toEqual(["[ ] ada", "[ ] zd", "[ ] zeed"]);
+  });
+
   it("says why an action is missing when the host did not report the permission", async () => {
     const notice = "GitHub did not report which access you have on this repository.";
     const some = await openActions({ actions: ["close"], notice });
@@ -150,4 +209,79 @@ describe("pull request actions", () => {
     expect(none.menus).toHaveLength(1);
     expect(none.statuses.at(-1)).toContain(notice);
   });
+});
+
+describe("a pull request's review threads", () => {
+  const thread = (id: string, over: Record<string, unknown> = {}) => ({
+    id,
+    path: "src/cart.ts",
+    line: 12,
+    isResolved: false,
+    isOutdated: false,
+    comments: [{ id: `c-${id}`, author: { login: "ada" }, body: "Keep the tax.\nPlease." }],
+    ...over,
+  });
+  const review = { inlineComment: true, reply: true, resolve: true, verdicts: [] };
+  const capabilities = {
+    actions: [],
+    reviewers: { request: false, listCandidates: false },
+    review,
+  };
+
+  async function openThreads(permissions: Record<string, unknown>, held: () => unknown[]) {
+    const sent: unknown[] = [];
+    const opened = await openActions({ actions: [], ...permissions }, { capabilities }, undefined, {
+      pullRequestActivity: async () => ({ overviewThreads: [], reviewThreads: held() }),
+      setThreadResolution: async (input: unknown) => {
+        sent.push(input);
+        throw new Error("That thread is gone.");
+      },
+    });
+    opened.menus.at(-1)!.onChoose("threads");
+    await opened.settle();
+    return { ...opened, sent };
+  }
+
+  it("names each thread's place, state and first line, control characters left out", async () => {
+    const { menus } = await openThreads({ comment: true, resolve: true }, () => [
+      thread("a", { isOutdated: true }),
+      thread("b", { line: null, isResolved: true, path: "logo\u001b[31m.png" }),
+    ]);
+    expect(menus.at(-1)!.options).toMatchObject([
+      { label: "src/cart.ts:12", description: "open · outdated · Keep the tax." },
+      { description: "resolved · Keep the tax." },
+    ]);
+    expect(menus.at(-1)!.options[1]!.label).not.toContain("\u001b");
+  });
+
+  it("offers a reader who may not write nothing, and says so", async () => {
+    const { menus, statuses } = await openThreads({}, () => [thread("a")]);
+    const count = menus.length;
+    menus.at(-1)!.onChoose("a");
+    expect(menus).toHaveLength(count);
+    expect(statuses.at(-1)).toBe("You may read the threads of #42, not change them.");
+  });
+
+  it("shows why the host refused, over the thread as it was", async () => {
+    const { menus, statuses, sent, settle } = await openThreads({ resolve: true }, () => [
+      thread("a"),
+    ]);
+    menus.at(-1)!.onChoose("a");
+    expect(menus.at(-1)!.options.map(({ label }) => label)).toEqual(["Resolve"]);
+    menus.at(-1)!.onChoose("resolve");
+    await settle();
+    expect(sent).toMatchObject([{ number: 42, threadId: "a", resolved: true }]);
+    expect(statuses.at(-1)).toContain("That thread is gone.");
+  });
+});
+
+it("counts a pull request's changes only where the host does", async () => {
+  const capabilities = { actions: [], reviewers: {}, diff: true };
+  const row = async (additions: number, deletions: number, changedFiles: number) => {
+    const detail = { capabilities, additions, deletions, changedFiles };
+    return (await openActions({ actions: [] }, detail)).menus.at(-1)!.options[0];
+  };
+  expect(await row(12, 4, 1)).toMatchObject({ description: "+12 -4 in 1 file." });
+  // Azure DevOps counts nothing, and the MC sends zeros.
+  expect(await row(0, 0, 0)).toMatchObject({ description: "Its files, line by line." });
 });

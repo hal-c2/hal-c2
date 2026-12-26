@@ -1,22 +1,22 @@
 import * as Schema from "effect/Schema";
-import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { FolderPath, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 const FILESYSTEM_PATH_MAX_LENGTH = 512;
 
 export const FilesystemBrowseInput = Schema.Struct({
-  partialPath: TrimmedNonEmptyString.check(Schema.isMaxLength(FILESYSTEM_PATH_MAX_LENGTH)),
-  cwd: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(FILESYSTEM_PATH_MAX_LENGTH))),
+  partialPath: FolderPath.check(Schema.isMaxLength(FILESYSTEM_PATH_MAX_LENGTH)),
+  cwd: Schema.optional(FolderPath.check(Schema.isMaxLength(FILESYSTEM_PATH_MAX_LENGTH))),
 });
 export type FilesystemBrowseInput = typeof FilesystemBrowseInput.Type;
 
 export const FilesystemBrowseEntry = Schema.Struct({
-  name: TrimmedNonEmptyString,
-  fullPath: TrimmedNonEmptyString,
+  name: FolderPath,
+  fullPath: FolderPath,
 });
 export type FilesystemBrowseEntry = typeof FilesystemBrowseEntry.Type;
 
 export const FilesystemBrowseResult = Schema.Struct({
-  parentPath: TrimmedNonEmptyString,
+  parentPath: FolderPath,
   entries: Schema.Array(FilesystemBrowseEntry),
 });
 export type FilesystemBrowseResult = typeof FilesystemBrowseResult.Type;
@@ -36,10 +36,10 @@ function decodedFilesystemBrowseErrorMessage(props: object): string | undefined 
 export class FilesystemBrowseError extends Schema.TaggedError<FilesystemBrowseError>()(
   "FilesystemBrowseError",
   {
-    partialPath: Schema.optional(TrimmedNonEmptyString),
-    cwd: Schema.optional(TrimmedNonEmptyString),
+    partialPath: Schema.optional(FolderPath),
+    cwd: Schema.optional(FolderPath),
     failure: Schema.optional(FilesystemBrowseFailure),
-    parentPath: Schema.optional(TrimmedNonEmptyString),
+    parentPath: Schema.optional(FolderPath),
     platform: Schema.optional(TrimmedNonEmptyString),
     message: TrimmedNonEmptyString,
     cause: Schema.optional(Schema.Defect()),
@@ -69,7 +69,7 @@ export class FilesystemBrowseError extends Schema.TaggedError<FilesystemBrowseEr
 /** A path on the machine of environment `environmentId`, to open on this one. */
 export const FilesLocalPathInput = Schema.Struct({
   environmentId: TrimmedNonEmptyString,
-  path: TrimmedNonEmptyString,
+  path: FolderPath,
 });
 export type FilesLocalPathInput = typeof FilesLocalPathInput.Type;
 
@@ -94,7 +94,7 @@ export type FilesLocalPathReason = typeof FilesLocalPathReason.Type;
  * machine's label and what to tell the user.
  */
 export const FilesLocalPathResult = Schema.Union([
-  Schema.Struct({ path: TrimmedNonEmptyString }),
+  Schema.Struct({ path: FolderPath }),
   Schema.Struct({
     reason: FilesLocalPathReason,
     machine: Schema.optional(TrimmedNonEmptyString),

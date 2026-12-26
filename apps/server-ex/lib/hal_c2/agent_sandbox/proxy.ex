@@ -25,6 +25,10 @@ defmodule HalC2.AgentSandbox.Proxy do
   Each listener's acceptor is linked to the proxy, which traps its exit and listens on
   that allowlist again: one listener's failure never takes the others down.
 
+  A listener has at most `@connections` connections at once, as each holds two of the
+  MC's file descriptors, which every thread shares: one past that waits, unaccepted,
+  until another ends.
+
   It also keeps which sandbox each thread's provider session was started in
   (`session/1`), which `reseat/3` compares to restart a session whose sandbox changed.
   A durable program keeps the same record in its own folder
@@ -43,7 +47,10 @@ defmodule HalC2.AgentSandbox.Proxy do
   @head_limit 8_192
   @head_timeout 10_000
   @connect_timeout 10_000
-  # How long an acceptor waits when the system is out of file descriptors.
+  # The most connections a listener has at once (`:agent_sandbox_connections` in tests).
+  @connections 256
+  # How long an acceptor waits when the system is out of file descriptors, or its
+  # listener has all the connections it may.
   @accept_backoff 200
   # The file in a durable program's folder naming the listener folder it uses.
   @egress "egress"
@@ -565,10 +572,9 @@ defmodule HalC2.AgentSandbox.Proxy do
   # process, whichever way that ends. What a listener lets through (`hosts` below) is its
   # allowlist, or `%{hosts: allowlist, thread: thread_id}` for a thread's own listener.
   @doc false
-  def step({:accept, listener, _hosts} = state, :start),
-    do: {:call, {:gen_tcp, :accept, [listener]}, state}
+  def step({:accept, listener, hosts}, :start), do: accept(listener, hosts)
 
-  def step({:accept, listener, hosts} = state, {:called, {:ok, client}}) do
+  def step({:accept, listener, hosts}, {:called, {:ok, client}}) do
     pid = HalC2.Pump.spawn(__MODULE__, {:serve, hosts})
     register_worker(hosts, pid)
 
@@ -582,7 +588,7 @@ defmodule HalC2.AgentSandbox.Proxy do
         :gen_tcp.close(client)
     end
 
-    {:call, {:gen_tcp, :accept, [listener]}, state}
+    accept(listener, hosts)
   end
 
   def step({:accept, _listener, _hosts}, {:called, {:error, :closed}}), do: {:done, :ok}
@@ -596,8 +602,7 @@ defmodule HalC2.AgentSandbox.Proxy do
   def step({:accept, _listener, _hosts}, {:called, {:error, reason}}),
     do: exit({:accept, reason})
 
-  def step({:backoff, listener, hosts}, :timeout),
-    do: {:call, {:gen_tcp, :accept, [listener]}, {:accept, listener, hosts}}
+  def step({:backoff, listener, hosts}, :timeout), do: accept(listener, hosts)
 
   def step({:serve, policy} = state, :start) do
     # A thread's connection ends with the proxy that tracks it: one the proxy no longer
@@ -661,6 +666,30 @@ defmodule HalC2.AgentSandbox.Proxy do
 
   def step({:relay, client, upstream}, {:message, _closed_or_error}),
     do: close([client, upstream])
+
+  # Takes the next connection, once the listener has room for it.
+  defp accept(listener, hosts) do
+    if full?(hosts),
+      do: {:receive, %{}, @accept_backoff, {:backoff, listener, hosts}},
+      else: {:call, {:gen_tcp, :accept, [listener]}, {:accept, listener, hosts}}
+  end
+
+  # A connection that crashed left its entry behind: it is dropped here, not counted.
+  defp full?(%{key: key}) do
+    most = Application.get_env(:hal_c2, :agent_sandbox_connections, @connections)
+
+    case if(:ets.whereis(@workers) != :undefined, do: :ets.lookup(@workers, key), else: []) do
+      entries when length(entries) < most ->
+        false
+
+      entries ->
+        {live, ended} = Enum.split_with(entries, fn {_, pid, _} -> Process.alive?(pid) end)
+        Enum.each(ended, &:ets.delete_object(@workers, &1))
+        length(live) >= most
+    end
+  end
+
+  defp full?(_policy), do: false
 
   # A `:DOWN` is the proxy's (`{:serve, ...}`): the relay closes.
   defp relay(client, upstream),

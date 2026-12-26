@@ -152,6 +152,63 @@ defmodule HalC2.ClaudeChildTaskTest do
     end
   end
 
+  # hal-c2#3831: no turn follows a session that is gone.
+  describe "background work cut off with the session that ran it" do
+    setup %{context: context} do
+      context = delegate(context, "start and wait")
+      World.await_claude(context, "child", &World.prompt_started?/1)
+      says(context, launch("build") ++ launch("tests") ++ monitor("log"))
+      says(context, [text("They are running"), own_result(context, "They are running")])
+      World.await_runs(context, "child", ["completed"])
+      says(context, [activity("running"), activity("idle")])
+      {:ok, context: context}
+    end
+
+    test "interrupts the task when the thread is stopped", %{context: context} do
+      stop(context)
+      assert_interrupted(context)
+      assert commands(context) == %{"build" => "interrupted", "tests" => "interrupted"}
+    end
+
+    test "interrupts the task when its session is released", %{context: context} do
+      id = World.thread_id(context, "child")
+      assert :ok = HalC2.Orchestration.release_session(id, "Idle.")
+      assert_interrupted(context)
+    end
+
+    test "interrupts the task when one command's notice is held and the other still ran",
+         %{context: context} do
+      says(context, [notice("build")])
+      Process.exit(runtime(context).session, :kill)
+      assert_interrupted(context)
+      assert commands(context) == %{"build" => "completed", "tests" => "interrupted"}
+    end
+
+    # Nothing waits on a monitor: the commands' notices, both held, were all it waited for.
+    test "completes the task when only a monitor still ran", %{context: context} do
+      says(context, [notice("build"), notice("tests")])
+      Process.exit(runtime(context).session, :kill)
+      assert_one_answer(context, "They are running")
+    end
+
+    test "tells nobody while the MC stops, which leaves the work to its next boot",
+         %{context: context} do
+      pid = runtime_pid(context)
+      HalC2.Orchestration.Recovery.leaving(true)
+      on_exit(fn -> HalC2.Orchestration.Recovery.leaving(false) end)
+      Process.exit(:sys.get_state(pid).session, :kill)
+      World.await_claude(context, "child", &(&1.session == nil))
+
+      for reporter <- Task.Supervisor.children(HalC2.Streams.Tasks) do
+        ref = Process.monitor(reporter)
+        assert_receive {:DOWN, ^ref, _, _, _}, HalC2.Test.Wait.ms()
+      end
+
+      assert task(context)["status"] == "running"
+      assert commands(context) == %{"build" => "running", "tests" => "running"}
+    end
+  end
+
   # A command that ends once the turn asked the model for the last time is news for a
   # turn of Claude's right after this one.
   describe "a background command that ends as the turn does" do
@@ -336,6 +393,26 @@ defmodule HalC2.ClaudeChildTaskTest do
       assert subagents(context) == [{"completed", "survey completed (exit code 0)"}]
     end
 
+    # No notice is held: only the end of the session can tell the caller (hal-c2#3831).
+    # An earlier run than the last started the subagent.
+    test "interrupts the task when the CLI crashes with the subagent running",
+         %{context: context} do
+      says(context, [activity("running"), activity("idle")])
+      assert_held(context)
+      Process.exit(runtime(context).session, :kill)
+      assert_interrupted(context)
+      assert [{"interrupted", _}] = subagents(context)
+    end
+
+    test "interrupts the task when the thread is stopped with the subagent running",
+         %{context: context} do
+      says(context, [activity("running"), activity("idle")])
+      assert_held(context)
+      stop(context)
+      assert_interrupted(context)
+      assert [{"cancelled", _}] = subagents(context)
+    end
+
     test "ends the task when the MC restarts", %{context: context} do
       says(context, [activity("running"), activity("idle"), notice("survey")])
       assert_held(context)
@@ -381,6 +458,24 @@ defmodule HalC2.ClaudeChildTaskTest do
 
   defp await_task_end(context),
     do: World.await_value(context, "parent", fn _ -> task(context)["status"] != "running" end)
+
+  # The task ends interrupted, and its caller is told once.
+  defp assert_interrupted(context) do
+    World.await_value(context, "parent", fn state ->
+      task(context)["status"] != "running" and results(state) != []
+    end)
+
+    assert task(context)["status"] == "interrupted"
+    assert [_] = results(World.state(context, "parent"))
+  end
+
+  defp stop(context) do
+    assert {:ok, _} =
+             HalC2.Orchestration.dispatch(%{
+               "type" => "run.interrupt",
+               "threadId" => World.thread_id(context, "child")
+             })
+  end
 
   # The status and result of the child's own subagents.
   defp subagents(context) do
@@ -509,6 +604,12 @@ defmodule HalC2.ClaudeChildTaskTest do
     }
 
     [assistant(call), started, %{"type" => "user", "message" => %{"content" => [running]}}]
+  end
+
+  # A `Monitor`, which runs on until it is stopped.
+  defp monitor(name) do
+    [%{"message" => %{"content" => [call]}} | rest] = launch(name)
+    [assistant(%{call | "name" => "Monitor"}) | rest]
   end
 
   # One of Claude's own subagents, started in the background.

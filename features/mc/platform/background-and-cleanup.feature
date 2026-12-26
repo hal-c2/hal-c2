@@ -236,14 +236,14 @@ Feature: Background work and storage cleanup on the MC
     And newer ones stay
 
   # Upstream #36649: deleted projects keep their worktree cleanup policy.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Retained worktrees keep the deleted project's cleanup policy
     Given a project overrides automatic worktree cleanup and its worktrees are retained on deletion
     When the user deletes the project and the MC restarts
     Then cleanup still follows the project's override for those worktrees
 
   # Upstream #25241: worktree storage cleanup could delete clean outer worktrees containing nested independent git repositories or unreadable subdirectories.
-  @backlog @mc
+  @mc
   Scenario: Worktree cleanup retains worktrees containing nested git repositories or unreadable directories
     Given an idle managed worktree looks clean at its root but contains a nested git repository, a bare repository layout, or an unreadable subdirectory
     When storage cleanup scans managed worktrees

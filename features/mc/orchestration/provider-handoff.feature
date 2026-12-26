@@ -14,6 +14,7 @@
 #   https://github.com/hal-c2/hal-c2/issues/3378
 #   https://github.com/hal-c2/hal-c2/issues/3397
 #   https://github.com/hal-c2/hal-c2/issues/3754
+#   https://github.com/hal-c2/hal-c2/issues/4060
 #   features/providers/claude.feature ("A Claude thread resumes the new session started by native /clear")
 #   packages/contracts/src/orchestrationV2.ts (thread.model-selection.set, thread.model-selection-updated,
 #     provider.switch, thread.provider-switched, context-handoff.updated, provider-thread.updated,
@@ -412,14 +413,14 @@ Feature: Changing model and provider mid-thread
     And "t1" shows no goal
 
   # CodexAdapterV2.ts injectHistory (thread/inject_items).
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: Codex takes a handed-over conversation as its own history
     Given the user switched "t1" to "codex"
     When the user sends a message to "t1"
     Then Codex is given the earlier conversation as history of its own thread
     And the message Codex receives holds only what the user wrote
 
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: A Codex too old to take history gets it with the message instead
     Given the user switched "t1" to a Codex that does not know how to take history
     When the user sends a message to "t1"
@@ -561,7 +562,7 @@ Feature: Changing model and provider mid-thread
       | sets another model for                 |
       | sends a message on another model to    |
 
-  @backlog @mc
+  @mc
   Scenario Outline: A change the provider cannot take in place restarts it on the same conversation
     Given "t1" has a live provider process
     When the user changes <what> of "t1" and sends a message
@@ -574,7 +575,7 @@ Feature: Changing model and provider mid-thread
       | the workspace                                                                              |
       | the instance, to another of the same provider that shares its home and so its conversation |
 
-  @backlog @mc
+  @mc
   Scenario Outline: A change the provider takes in place keeps its process
     Given "t1" has a live provider process
     When the user changes <what> of "t1" and sends a message
@@ -664,6 +665,26 @@ Feature: Changing model and provider mid-thread
     When the user's next message switches the thread to Codex
     Then Codex is given that run's prompt and response
     But a queued message cancelled before it started is not handed off
+
+  # hal-c2#4060: the message stands in the thread, so an agent that never heard of it
+  # would answer another conversation than the one the user sees. The MC decides it from
+  # what the run records of its prompt, not from the run being interrupted: a message
+  # the agent did read is not said twice.
+  @mc
+  Scenario Outline: A message stopped before its agent got it goes along with the next one
+    Given the user sent "never read" to "t1" and stopped it before Codex got it
+    When the user sends "Carry on" to "t1" for <agent>
+    Then the agent is given "never read" once, ahead of "Carry on"
+    And it is told that the user stopped that run
+    When the user sends "And now" to "t1" for <agent>
+    Then the agent is not given "never read" again
+
+    Examples:
+      | agent                    |
+      | the same agent           |
+      | another account of Codex |
+      | another agent            |
+
   # Upstream #28195: when the provider's conversation could not be resumed, a fresh one was
   # started from a summary and the thread did not say so.
   @backlog @mc @shared

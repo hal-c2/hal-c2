@@ -143,8 +143,9 @@ step("the compaction no longer reads as running", async (ctx: CodexTurnWorld) =>
   expect(await snapshot(ctx)).not.toContain("Running");
 });
 
-step("Codex started a web search but never reported its outcome", (ctx: CodexTurnWorld) =>
-  startOpen(ctx, "web_search", { patterns: ["tax rates"] }),
+step(
+  /^(?:Codex|Claude|OpenCode|Kimi|Muse Code) started a web search but never reported its outcome$/,
+  (ctx: CodexTurnWorld) => startOpen(ctx, "web_search", { patterns: ["tax rates"] }),
 );
 
 step(

@@ -75,10 +75,24 @@ defmodule HalC2.Codex.ThreadRuntime do
   def start_turn(thread_id, turn),
     do: thread_id |> ensure() |> GenServer.call({:start_turn, turn}, 60_000)
 
+  @doc """
+  Has Codex archive the conversation of a thread at rest, whose runtime is about to be
+  released. The next turn brings it back, in this runtime or a new one (`unarchive/2`).
+  """
+  def archive(thread_id) do
+    for {pid, _} <- Registry.lookup(HalC2.Codex.Registry, thread_id),
+        do: GenServer.call(pid, :archive, 15_000)
+
+    :ok
+  end
+
   @queued_stop "Codex did not start the queued turn within 10 seconds; Stop could not be delivered."
   @leftover_running UserFacingErrors.turn_failure(:previous_turn_active)
   # How `managed_refusal/1` begins, by which `unsent/1` knows it.
   @managed_policy "its managed requirements policy"
+
+  # The steps of starting a turn a failure names (`TurnWriter.start_failure/2`).
+  @start_steps [:open_session, :resume_thread, :turn_start]
 
   @spec interrupt(String.t(), String.t() | nil) :: :ok | {:error, String.t()}
   def interrupt(thread_id, run_id) do
@@ -443,6 +457,7 @@ defmodule HalC2.Codex.ThreadRuntime do
              handler: self(),
              log: snapshot.state.thread_id,
              program: "Codex App Server",
+             max_message: max_message(),
              stderr_tail: true
            ),
          {:ok, restored} <- code_change(nil, snapshot.state, nil) do
@@ -565,6 +580,18 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   def handle_call(:release, _from, state), do: {:reply, :busy, state}
 
+  # Codex unloads what it archives, so a turn that comes before the release resumes it, as
+  # one does after no answer in time. An older Codex refuses, and keeps it as it is.
+  def handle_call(:archive, _from, %{turn: nil, conn: conn, native_thread_id: id} = state)
+      when conn != nil and is_binary(id) do
+    case ask(conn, "thread/archive", %{"threadId" => id}, 5_000) do
+      {:error, %{} = _refused} -> {:reply, :kept, state}
+      _ -> {:reply, :ok, %{state | native_thread_id: nil}}
+    end
+  end
+
+  def handle_call(:archive, _from, state), do: {:reply, :kept, state}
+
   # Pinned to a run, the interrupt stops only that run's turn: a different
   # turn that began since the caller read the run is not the caller's to stop.
   def handle_call({:interrupt, run_id}, _from, %{turn: %{ids: %{run: other}}} = state)
@@ -654,9 +681,12 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # Between turns, stopping the thread stops the commands it left running.
   def handle_call(:interrupt, _from, %{turn: nil} = state) when state.background != %{} do
-    case end_background(state, "interrupted", :errors) do
-      {state, []} -> {:reply, :ok, state}
-      {state, [reason | _]} -> {:reply, {:error, reason}, state}
+    {state, errors} = end_background(state, "interrupted", :errors)
+    Orchestration.Delegation.work_ended(state.thread_id)
+
+    case errors do
+      [] -> {:reply, :ok, state}
+      [reason | _] -> {:reply, {:error, reason}, state}
     end
   end
 
@@ -698,18 +728,39 @@ defmodule HalC2.Codex.ThreadRuntime do
       "input" => input
     }
 
-    case Connection.call(state.conn, "turn/steer", params, steer_call_timeout()) do
-      {:ok, _} ->
-        unread = Map.get(turn, :unread_steers, []) ++ [{user_message_key(input), message}]
-        {:reply, :ok, %{state | turn: Map.put(turn, :unread_steers, unread)}}
+    unread = Map.get(turn, :unread_steers, []) ++ [{user_message_key(input), message}]
+    held = %{state | turn: Map.put(turn, :unread_steers, unread)}
 
-      {:error, reason} ->
+    case sent_call(state.conn, "turn/steer", params, steer_call_timeout()) do
+      {:ok, _} ->
+        {:reply, :ok, held}
+
+      # The app-server ended before it got the steer, and its turn with it: heard of before
+      # the refusal, so the message finds the run ended and starts one of its own.
+      {:unsent, reason} ->
+        hear_end(state.conn)
         {:reply, {:error, rpc_message(reason)}, state}
+
+      # It may have taken the steer before it ended: the message stays in the turn, never
+      # sent again, and the turn's failure quotes it as one Codex may not have read.
+      {:error, reason} ->
+        if ended?(reason),
+          do: {:reply, :held, held},
+          else: {:reply, {:error, rpc_message(reason)}, state}
     end
   end
 
   def handle_call({:rollback, _plan}, _from, %{turn: turn} = state) when turn != nil,
     do: {:reply, {:error, "Interrupt the current turn before rewinding."}, state}
+
+  # A rewind to before the turn Codex was given the thread's earlier conversation for
+  # (`give_history/2`): Codex cuts its history at a turn, and that came before one, so it
+  # would stay. The provider thread leaves this native thread, and the next run hands a
+  # new one what is left of the thread (`HalC2.Orchestration.Handoff`).
+  def handle_call({:rollback, plan}, _from, state) when plan.leaves do
+    state = end_background(state, "interrupted")
+    {:reply, {:ok, rewound(nil, plan)}, left(state)}
+  end
 
   def handle_call({:rollback, plan}, _from, state) do
     state = end_background(state, "interrupted")
@@ -780,7 +831,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     reply =
       with conn when conn != nil <- state.conn,
            true <- is_binary(state.native_thread_id),
-           {:ok, %{"threadId" => id}} <- Connection.call(conn, "feedback/upload", params) do
+           {:ok, %{"threadId" => id}} <- native_call(conn, "feedback/upload", params) do
         {:ok, %{"feedbackId" => id}}
       else
         {:error, reason} -> {:error, rpc_message(reason)}
@@ -1055,26 +1106,14 @@ defmodule HalC2.Codex.ThreadRuntime do
     ProviderEnding.log("codex", state.thread_id, state.turn != nil, reason)
 
     # A stream the MC itself ends while shutting down is not the provider failing the
-    # turn: the run stays as it is for the next boot's recovery to settle. With no
-    # turn active, subagents an earlier turn left running still end with the stream:
-    # the app-server that held their threads is gone, so nothing will report them.
+    # turn: the run and the work left running stay as they are for the next boot's
+    # recovery to settle.
     state =
       cond do
-        HalC2.Orchestration.Recovery.stopping?() ->
-          state
-
-        state.turn ->
-          end_turn(state, "failed", message, :ended)
-
-        true ->
-          finish_subagents(state, "failed")
+        HalC2.Orchestration.Recovery.stopping?() -> state
+        state.turn -> state |> end_turn("failed", message, :ended) |> work_gone()
+        true -> work_gone(state)
       end
-
-    # Its terminals went with it (and, when stopping, are left marked for the next boot).
-    state =
-      if HalC2.Orchestration.Recovery.stopping?(),
-        do: state,
-        else: end_background(state, "failed")
 
     # The native thread was loaded in that app-server, and the turn a compaction waited
     # on went with it: the next one resumes it.
@@ -1180,14 +1219,12 @@ defmodule HalC2.Codex.ThreadRuntime do
     stop_conn(conn)
     state = %{state | conn: nil, native_thread_id: nil, compacted: false}
 
-    # As when the app-server exits, subagents an earlier turn left running end
-    # with the stream even when no turn is active.
     state =
       if state.turn,
         do: end_turn(state, "failed", "Codex sent output that is not a protocol message", :ended),
-        else: finish_subagents(state, "failed")
+        else: state
 
-    {:noreply, state |> end_background("failed") |> GeneratedImages.forget()}
+    {:noreply, state |> work_gone() |> GeneratedImages.forget()}
   end
 
   # Codex ended the turn already.
@@ -1531,9 +1568,15 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp unsent(result), do: result
 
-  # From here on Codex may have the turn's prompt, whatever it answers.
+  # A turn whose failure is no longer an unsent one's for `ContinuationRetry`: a goal's, whose
+  # commands change what Codex keeps, and any turn on its way to Codex (`sending/1`).
   defp asked(%{turn: %{} = turn} = state), do: %{state | turn: Map.put(turn, :asked, true)}
   defp asked(state), do: state
+
+  # From here on Codex may have the turn's prompt, whatever it answers, so the turn never
+  # begins again (`begin_on_new/3`). Only a call that certainly never got to Codex takes
+  # this back (`sent_call/4`).
+  defp sending(state), do: state |> asked() |> Map.update!(:turn, &Map.put(&1, :sent, true))
 
   # Codex may have started the held turn when the store refuses its start: replayed dry
   # (`Unrecorded`), it would start another. The runtime stops instead, Codex's turn with
@@ -1563,15 +1606,59 @@ defmodule HalC2.Codex.ThreadRuntime do
   # Its connect and native thread share one project environment load
   # (`HalC2.ProjectEnvironment.once/1`).
   defp begin_turn(state, turn) do
-    state = state |> Map.drop([:opened_model, :summary]) |> goal_thread(turn)
-
-    HalC2.ProjectEnvironment.once(fn ->
-      case Goals.command(turn) do
-        nil -> begin_native_turn(state, turn)
-        command -> begin_goal_turn(asked(state), turn, command)
-      end
-    end)
+    state = goal_thread(state, turn)
+    HalC2.ProjectEnvironment.once(fn -> begin_on_new(begin_on(state, turn), state, turn) end)
   end
+
+  defp begin_on(state, turn) do
+    state = Map.drop(state, [:opened_model, :summary])
+
+    case Goals.command(turn) do
+      nil -> begin_native_turn(state, turn)
+      command -> begin_goal_turn(asked(state), turn, command)
+    end
+  end
+
+  # An app-server can end at any call that leads to the turn's start, unheard of here until
+  # that call meets it. Until Codex may have the prompt (`sending/1`) nothing is lost with
+  # it, so the turn begins once more, on a new app-server, from where it `began`; a second
+  # end fails it as any failed start (`turn_begun/1`). A stop or an end of the run that came
+  # meanwhile starts no app-server, nor does the MC's own shutdown, which ends them all, nor
+  # an update that is replacing the CLI.
+  defp begin_on_new({:error, reason, state} = failed, began, turn) do
+    if ended?(reason) do
+      state = if state.conn, do: conn_gone(state), else: state
+
+      if begins_again?(reason, state) do
+        Logger.info("codex app-server ended before turn #{turn.ids.run} was sent; starts another")
+        state = Map.put(state, :fresh_start, Map.get(began, :fresh_start, false))
+
+        with :ok <- unstopped(state, turn),
+             {:error, reason, %{conn: conn} = state} when conn != nil <- begin_on(state, turn) do
+          {:error, reason, if(ended?(reason), do: conn_gone(state), else: state)}
+        end
+      else
+        {:error, reason, state}
+      end
+    else
+      failed
+    end
+  end
+
+  defp begin_on_new(begun, _began, _turn), do: begun
+
+  defp begins_again?(reason, state) do
+    not is_map_key(state.turn, :sent) and not HalC2.Subprocess.Priority.not_started?(reason) and
+      not HalC2.Orchestration.Recovery.stopping?() and
+      not HalC2.ProviderUpdates.running?("codex")
+  end
+
+  # Whether `reason`, what a call or a step failed with, is the app-server's end and not an
+  # answer of Codex's (`HalC2.JsonRpc.Connection`).
+  defp ended?(:closed), do: true
+  defp ended?(%{"ended" => true}), do: true
+  defp ended?({step, reason}) when step in @start_steps, do: ended?(reason)
+  defp ended?(_reason), do: false
 
   defp begin_native_turn(state, turn) do
     with {:ok, state} <- version_gate(state, turn),
@@ -1632,7 +1719,9 @@ defmodule HalC2.Codex.ThreadRuntime do
         Orchestration.create(
           "provider-turn",
           ids.provider_turn,
-          provider_turn(state, ids, native_turn, turn.run_ordinal, at)
+          state
+          |> provider_turn(ids, native_turn, turn.run_ordinal, at)
+          |> Map.merge(if turn[:given_history], do: %{"givenHistory" => true}, else: %{})
         ),
         Orchestration.upsert(
           stream,
@@ -1711,7 +1800,7 @@ defmodule HalC2.Codex.ThreadRuntime do
           ] ++ Orchestration.run_taken(stream, ids.run)
         end)
 
-        Connection.call(state.conn, "turn/interrupt", %{
+        native_call(state.conn, "turn/interrupt", %{
           "threadId" => state.native_thread_id,
           "turnId" => native_turn
         })
@@ -1760,9 +1849,10 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp rewind(state, plan, _fresh), do: rewind(state, plan)
 
   # Paginated threads (current Codex) cut history before a turn; legacy threads
-  # only take a count of turns to drop.
+  # only take a count of turns to drop, which are the user's messages to them.
   defp rewind(state, plan) do
     thread = state.native_thread_id
+    messages = Map.get(plan, :drop_messages, plan.drop)
 
     revert =
       if plan.first_dropped,
@@ -1779,7 +1869,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
       {:error, reason} ->
         cond do
-          not revert_unavailable?(reason) ->
+          not (reason == :no_turn_id or unknown_method?(reason, "thread/revert")) ->
             {:error, reason}
 
           # Asked before, perhaps with effect: the same count would drop earlier turns.
@@ -1787,35 +1877,36 @@ defmodule HalC2.Codex.ThreadRuntime do
             {:error,
              %{"message" => "this Codex only drops turns by count, which is not safe to repeat"}}
 
+          # Turns none of the user's messages opened are not ones Codex can count.
+          messages == 0 ->
+            {:ok, %{"thread" => %{"id" => thread}}}
+
           true ->
             Connection.call(state.conn, "thread/rollback", %{
               "threadId" => thread,
-              "numTurns" => plan.drop
+              "numTurns" => messages
             })
         end
     end
   end
 
-  # An app-server without `thread/revert` (older Codex) says the method does
-  # not exist, and dropping by count is then the only way. It says so two
-  # ways: -32601, or -32600 naming `thread/revert` as an unknown variant,
-  # since a method it cannot deserialize into its request type never
-  # reaches dispatch. A refusal of the revert itself — a legacy-history
-  # thread on a Codex that has no `thread/rollback` either — is Codex's
+  # Whether `reason` is an app-server (an older Codex) saying it has no `method`: -32601,
+  # or -32600 naming it as an unknown variant, since a method it cannot deserialize into
+  # its request type never reaches dispatch. A refusal of the request itself (a revert of
+  # a legacy-history thread on a Codex that has no `thread/rollback` either) is Codex's
   # answer, not a cue to fall back.
-  defp revert_unavailable?(:no_turn_id), do: true
-  defp revert_unavailable?(%{"code" => -32601}), do: true
+  defp unknown_method?(%{"code" => -32601}, _method), do: true
 
-  defp revert_unavailable?(%{"code" => -32600, "message" => message})
+  defp unknown_method?(%{"code" => -32600, "message" => message}, method)
        when is_binary(message) do
     message = String.downcase(message)
 
-    String.contains?(message, "thread/revert") and
+    String.contains?(message, method) and
       (String.contains?(message, "unknown variant") or
          String.contains?(message, "unknown method"))
   end
 
-  defp revert_unavailable?(_reason), do: false
+  defp unknown_method?(_reason, _method), do: false
 
   # An approval's reason when Codex gave one, else what it wants to do.
   defp reason_or(params, fallback) do
@@ -1967,7 +2058,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp rpc_message(%{"message" => message}) when is_binary(message), do: message
 
-  defp rpc_message({step, reason}) when step in [:open_session, :resume_thread, :turn_start],
+  defp rpc_message({step, reason}) when step in @start_steps,
     do: rpc_message(reason)
 
   defp rpc_message(reason), do: ProviderEnding.words(reason)
@@ -1990,6 +2081,7 @@ defmodule HalC2.Codex.ThreadRuntime do
              handler: self(),
              log: ids.thread,
              program: "Codex App Server",
+             max_message: max_message(),
              stderr_tail: true,
              eof_grace: 250
            ),
@@ -2031,6 +2123,7 @@ defmodule HalC2.Codex.ThreadRuntime do
              durable: turn.ids.thread,
              contain: Map.get(turn, :contain),
              program: "Codex App Server",
+             max_message: max_message(),
              stderr_tail: true,
              eof_grace: 250
            ),
@@ -2070,7 +2163,9 @@ defmodule HalC2.Codex.ThreadRuntime do
              HalC2.Codex.Provider.app_server_env(home ++ env),
              cmd ++ launch
            ),
-         # The project's environment may name the home a profile is read from.
+         # The project's environment may name the home a profile is read from, but not a
+         # sandboxed project's: that one stays hidden (`HalC2.AgentSandbox.Carried`), since
+         # the MC would read outside the sandbox what the agent wrote there.
          {:ok, args} <- HalC2.Codex.Provider.app_server_args(instance, turn.cwd, env),
          binary = HalC2.Codex.Installation.fingerprint(instance, cmd),
          # In an agent sandbox no other copy takes over.
@@ -2089,6 +2184,7 @@ defmodule HalC2.Codex.ThreadRuntime do
               # The agent sandbox the project asks for (`HalC2.AgentSandbox`), or nil.
               contain: Map.get(turn, :contain),
               program: "Codex App Server",
+              max_message: max_message(),
               stderr_tail: true,
               # One that closes its output and runs on fails its calls now (upstream #24600).
               eof_grace: 250
@@ -2183,6 +2279,11 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     %{GeneratedImages.forget(state) | conn: nil, native_thread_id: nil, compacted: false}
   end
+
+  # The app-server's longest message: one line of history, or of a tool's output. Upstream
+  # ends the session on a longer one too (#19733).
+  defp max_message,
+    do: Application.get_env(:hal_c2, :codex_max_message_bytes, 128 * 1024 * 1024)
 
   # Whether `turn` runs on the open app-server (`connect/2`).
   defp keeps_conn?(%{conn: conn} = state, %{ids: ids}) when conn != nil,
@@ -2284,11 +2385,16 @@ defmodule HalC2.Codex.ThreadRuntime do
         {:ok, state, turn}
 
       {:error, reason, state} ->
-        turn = HalC2.Orchestration.Handoff.ahead(%{turn | fork: nil}, fork[:fallback])
+        # An app-server that ended says nothing of the session: the next one opens it.
+        if ended?(reason) do
+          {:error, reason, state}
+        else
+          turn = HalC2.Orchestration.Handoff.ahead(%{turn | fork: nil}, fork[:fallback])
 
-        with {:ok, state} <- ensure_native_thread(state, turn) do
-          not_carried(state, turn, rpc_message(reason))
-          {:ok, state, turn}
+          with {:ok, state} <- ensure_native_thread(state, turn) do
+            not_carried(state, turn, rpc_message(reason))
+            {:ok, state, turn}
+          end
         end
     end
   end
@@ -2303,11 +2409,107 @@ defmodule HalC2.Codex.ThreadRuntime do
   # Codex no text (`begin_goal_turn/3`) leaves that to the next turn that does.
   defp send_turn(state, turn, shape \\ & &1) do
     {state, turn} = HalC2.Orchestration.Handoff.fresh_start(state, turn)
-    turn = shape.(turn)
 
-    case start_native_turn(state, turn) do
-      {:ok, native_turn, state} -> {:ok, native_turn, state, turn}
-      {:error, reason, state} -> {:error, reason, unsent_fresh(state, turn)}
+    case give_history(state, shape.(turn)) do
+      {:ok, turn} ->
+        case start_native_turn(state, turn) do
+          {:ok, native_turn, state} ->
+            {:ok, native_turn, Map.delete(state, :unused), turn}
+
+          # The next turn hands the thread to a conversation that does not have it yet.
+          {:error, reason, state} when is_map_key(turn, :given_history) ->
+            {:error, reason, left(state)}
+
+          {:error, reason, state} ->
+            {:error, reason, unsent_fresh(state, turn)}
+        end
+
+      {:error, reason} ->
+        {:error, reason, left(state)}
+    end
+  end
+
+  # The native thread is left for a new one the next turn opens.
+  defp left(state), do: Map.drop(%{state | native_thread_id: nil}, [:unused, :fresh_start])
+
+  # The thread's earlier conversation, which the turn carries ahead of the user's text
+  # (`Handoff.ahead/2`), given to Codex as its thread's own history, so that the message is
+  # only what the user wrote. What the plugins put ahead goes in as the user's words, which
+  # it reads as in front of a message; the conversation goes in as Codex marks what it is
+  # to trust no further than a document, as it holds what other agents and tools said.
+  # Only a native thread that has run nothing takes it (`:unused`), since a rewind of Codex
+  # cannot take it back out (`givenHistory` on the provider turn). What a conversation
+  # already going missed stays ahead of the message, as does all of it on a Codex from
+  # before `thread/inject_items` (0.121).
+  defp give_history(state, turn) do
+    with true <- state.native_thread_id != nil and state[:unused] == state.native_thread_id,
+         {items, text} <- history_items(turn) do
+      case inject(state, items) do
+        {:ok, _} -> {:ok, Map.merge(turn, %{text: text, given_history: true})}
+        {:error, reason} -> not_given(turn, reason)
+      end
+    else
+      _ -> {:ok, turn}
+    end
+  end
+
+  defp not_given(turn, reason) do
+    if unknown_method?(reason, "thread/inject_items") do
+      {:ok, turn}
+    else
+      case step_failure(:turn_start, reason) do
+        {step, reason} ->
+          {:error,
+           {step, "it did not take the thread's earlier conversation: #{rpc_message(reason)}"}}
+
+        gone ->
+          {:error, gone}
+      end
+    end
+  end
+
+  defp inject(state, items) do
+    native_call(state.conn, "thread/inject_items", %{
+      "threadId" => state.native_thread_id,
+      "items" => items
+    })
+  catch
+    :exit, {:timeout, _} -> {:error, "Codex did not answer in time"}
+  end
+
+  # What the turn carries ahead of its text as items of Codex's history, with the text
+  # left; nil when that is nothing but the plugins' context.
+  defp history_items(%{history: history, text: text} = turn) when is_binary(history) do
+    ahead = history <> "\n\n"
+
+    with true <- String.starts_with?(text, ahead),
+         {context, conversation} when conversation != "" <-
+           apart(history, Map.get(turn, :shape_context)) do
+      {Enum.map(List.wrap(context), &message_item("user", &1)) ++
+         [context_item("conversation", %{"kind" => "untrusted", "value" => conversation})],
+       binary_part(text, byte_size(ahead), byte_size(text) - byte_size(ahead))}
+    else
+      _ -> nil
+    end
+  end
+
+  defp history_items(_turn), do: nil
+
+  # The plugins' context and the conversation of a turn's history. The context comes first,
+  # or last where a carried session gave way to the transcript (`open_thread/2`).
+  defp apart(history, nil), do: {nil, history}
+  defp apart(context, context), do: {context, ""}
+
+  defp apart(history, context) do
+    cond do
+      String.starts_with?(history, context <> "\n\n") ->
+        {context, String.replace_prefix(history, context <> "\n\n", "")}
+
+      String.ends_with?(history, "\n\n" <> context) ->
+        {context, String.replace_suffix(history, "\n\n" <> context, "")}
+
+      true ->
+        {nil, history}
     end
   end
 
@@ -2367,11 +2569,13 @@ defmodule HalC2.Codex.ThreadRuntime do
     end
   end
 
-  defp archived_error?(reason),
-    do: reason |> rpc_message() |> String.downcase() |> String.contains?("archived")
+  defp archived_error?(reason) do
+    not ended?(reason) and
+      reason |> rpc_message() |> String.downcase() |> String.contains?("archived")
+  end
 
   defp unarchive(state, thread_id) do
-    case Connection.call(state.conn, "thread/unarchive", %{"threadId" => thread_id}) do
+    case native_call(state.conn, "thread/unarchive", %{"threadId" => thread_id}) do
       {:ok, _} -> :ok
       {:error, reason} -> {:error, reason}
     end
@@ -2413,6 +2617,8 @@ defmodule HalC2.Codex.ThreadRuntime do
     params =
       opened
       |> Map.put("threadId", source)
+      # A long thread's turns would pass Codex's transport limit; only the id is read.
+      |> Map.put("excludeTurns", true)
       |> then(&if(last, do: Map.put(&1, "lastTurnId", last), else: &1))
       |> then(&if(fork[:path], do: Map.put(&1, "path", fork[:path]), else: &1))
 
@@ -2457,7 +2663,8 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     case result do
       {:ok, %{"thread" => %{"id" => id}} = reply} ->
-        {:ok, opened(state, id, reply)}
+        state = opened(state, id, reply)
+        {:ok, if(turn.native_thread_id, do: state, else: Map.put(state, :unused, id))}
 
       {:error, reason} when turn.native_thread_id != nil ->
         resume_failed(state, params, reason)
@@ -2534,13 +2741,16 @@ defmodule HalC2.Codex.ThreadRuntime do
   # one client write to it at a time, and a fresh one would split it (Upstream #21045).
   defp resume_failed(state, params, reason) do
     cond do
+      ended?(reason) ->
+        {:error, step_failure(:resume_thread, reason), state}
+
       active_writer?(reason) ->
         {:error, @thread_in_use, state}
 
       recoverable_resume?(reason) ->
         case start_native(state, params) do
           {:ok, %{"thread" => %{"id" => id}} = reply} ->
-            {:ok, Map.put(opened(state, id, reply), :fresh_start, true)}
+            {:ok, Map.merge(opened(state, id, reply), %{fresh_start: true, unused: id})}
 
           {:error, reason} ->
             {:error, step_failure(:open_session, reason), state}
@@ -2598,7 +2808,7 @@ defmodule HalC2.Codex.ThreadRuntime do
        when is_integer(count) and count > 0 do
     reverted =
       if fork[:before] do
-        Connection.call(state.conn, "thread/revert", %{
+        native_call(state.conn, "thread/revert", %{
           "threadId" => id,
           "beforeTurnId" => fork.before
         })
@@ -2615,13 +2825,13 @@ defmodule HalC2.Codex.ThreadRuntime do
           {ok, nil}
 
         {:error, reason} ->
-          {Connection.call(state.conn, "thread/rollback", %{
+          {native_call(state.conn, "thread/rollback", %{
              "threadId" => id,
              "numTurns" => count
            }), reason}
 
         {:ok, _unconfirmed} ->
-          {Connection.call(state.conn, "thread/rollback", %{
+          {native_call(state.conn, "thread/rollback", %{
              "threadId" => id,
              "numTurns" => count
            }), %{"message" => "thread/revert did not return the trimmed thread"}}
@@ -2677,24 +2887,10 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # Codex's own config for the thread: HAL-C2's MCP server when allowed, the
   # user's own connectors (`HalC2.Mcp.Connectors`) beside it, how long to wait for them,
-  # and its subagent tools off when the user keeps agents to HAL-C2's workers
-  # (`nativeSubagents`).
+  # its subagent tools off when the user keeps agents to HAL-C2's workers
+  # (`nativeSubagents`), and the thread's id in the environment of the commands it runs.
   defp config(state, turn) do
-    hal_c2 =
-      case mcp(state, turn) do
-        nil ->
-          %{}
-
-        mcp ->
-          %{
-            "hal-c2" => %{
-              "url" => mcp.url,
-              "tool_timeout_sec" => div(HalC2.Mcp.tool_timeout_ms(), 1000),
-              "http_headers" => %{"Authorization" => mcp.authorization}
-            }
-          }
-      end
-
+    hal_c2 = hal_c2_servers(mcp(state, turn), turn)
     servers = Map.merge(HalC2.Mcp.Connectors.codex(mcp_connectors(state, turn)), hal_c2)
     mcp = if servers == %{}, do: %{}, else: beside_launch(state, "mcp_servers", servers)
 
@@ -2702,6 +2898,8 @@ defmodule HalC2.Codex.ThreadRuntime do
       if state.workers_only, do: %{"multi_agent" => false, "multi_agent_v2" => false}, else: %{}
 
     {features, toggles} = capabilities_off(features, Map.get(turn, :denied_tools, []))
+    set = configuration(state.conn, turn.cwd)
+    features = Map.merge(summaries_beside(set), features)
 
     trust =
       if state.trusted,
@@ -2711,10 +2909,15 @@ defmodule HalC2.Codex.ThreadRuntime do
     # What the thread names wins over the configuration, so a wait set there is named again,
     # and none is named when the configuration could not be read.
     grace =
-      case configured(state.conn, turn.cwd, "mcp_optional_startup_grace_ms") do
-        {:ok, ms} when is_integer(ms) -> %{"mcp_optional_startup_grace_ms" => ms}
-        {:ok, _unset} -> %{"mcp_optional_startup_grace_ms" => @mcp_startup_grace_ms}
-        _unread -> %{}
+      case set do
+        {:ok, %{"mcp_optional_startup_grace_ms" => ms}} when is_integer(ms) ->
+          %{"mcp_optional_startup_grace_ms" => ms}
+
+        {:ok, _unset} ->
+          %{"mcp_optional_startup_grace_ms" => @mcp_startup_grace_ms}
+
+        _unread ->
+          %{}
       end
 
     config =
@@ -2722,10 +2925,61 @@ defmodule HalC2.Codex.ThreadRuntime do
       |> Map.merge(mcp)
       |> Map.merge(toggles)
       |> Map.merge(trust)
+      # Named here and not in the app-server's environment, which every thread it has
+      # open shares. The key goes down to the variable, so what else the user's own
+      # policy sets is kept.
+      |> Map.put("shell_environment_policy.set.HAL_C2_THREAD_ID", state.thread_id)
 
     if features == %{},
       do: config,
       else: Map.merge(config, beside_launch(state, "features", features))
+  end
+
+  # Codex goes on to a tool call while OpenAI still writes the summary of the reasoning
+  # before it, and gets the summary a finished section at a time (upstream #31149). Codex
+  # asks only its own OpenAI provider for that, and one that does not know the feature
+  # ignores it. A choice the user made in Codex's configuration stands.
+  @summaries_beside "concurrent_reasoning_summaries"
+
+  defp summaries_beside({:ok, config}) do
+    if is_map(config["features"]) and is_map_key(config["features"], @summaries_beside),
+      do: %{},
+      else: %{@summaries_beside => true}
+  end
+
+  defp summaries_beside(_unread), do: %{}
+
+  # HAL-C2's tools that hold their answer until other work is done. Code Mode gives a call
+  # back to the model after half a minute, which then polls it with its whole context
+  # (upstream #29026, #30019), so Codex gets these on a server of their own that Code Mode
+  # and the tool search leave alone. A Codex that does not know `omit_tools_from` still
+  # has the tools, as it has the others.
+  @waiting_tools ~w(delegate_task hal_c2_thread_wait)
+  @direct_server "hal-c2-direct"
+
+  defp hal_c2_servers(nil, _turn), do: %{}
+
+  defp hal_c2_servers(mcp, turn) do
+    server = %{
+      "url" => mcp.url,
+      "tool_timeout_sec" => div(HalC2.Mcp.tool_timeout_ms(), 1000),
+      "http_headers" => %{"Authorization" => mcp.authorization}
+    }
+
+    # A review's broker and a plugin's own tools have none that wait.
+    if Map.get(turn, :sandbox) == true or Map.get(mcp, :report) == true,
+      do: %{"hal-c2" => server},
+      else: %{
+        "hal-c2" => Map.put(server, "disabled_tools", @waiting_tools),
+        @direct_server =>
+          server
+          |> Map.merge(%{
+            "enabled_tools" => @waiting_tools,
+            "omit_tools_from" => ["code_mode", "deferred"]
+          })
+          # The other server's instructions are about these too (`HalC2.Mcp`).
+          |> put_in(["http_headers", "x-hal-c2-no-instructions"], "1")
+      }
   end
 
   # The tables both a thread's config and the launch arguments may set.
@@ -2753,14 +3007,14 @@ defmodule HalC2.Codex.ThreadRuntime do
     if "mcp_servers" in state.launch_tables do
       with {:ok, launched} <- launched_servers(state.conn) do
         params = put_in(params["config"]["mcp_servers"], Map.merge(launched, own))
-        Connection.call(state.conn, method, params)
+        native_call(state.conn, method, params)
       end
     else
-      Connection.call(state.conn, method, params)
+      native_call(state.conn, method, params)
     end
   end
 
-  defp open_native(state, method, params), do: Connection.call(state.conn, method, params)
+  defp open_native(state, method, params), do: native_call(state.conn, method, params)
 
   # Codex keeps its launch arguments as a layer of its configuration, `sessionFlags`.
   defp launched_servers(conn) do
@@ -2872,9 +3126,10 @@ defmodule HalC2.Codex.ThreadRuntime do
     {options, state} = selected_options(state, turn)
     params = Map.merge(params, options)
 
-    state = asked(state)
+    unsent = state
+    state = sending(state)
 
-    case Connection.call(state.conn, "turn/start", params) do
+    case sent_call(state.conn, "turn/start", params) do
       # Codex answering a new run's start with an earlier run's turn has not
       # started this run's turn: taking that turn as its own would leave the
       # run running on a turn that already ended.
@@ -2885,6 +3140,9 @@ defmodule HalC2.Codex.ThreadRuntime do
           {:ok, id, remember_context(state, plan?, context)}
         end
 
+      {:unsent, reason} ->
+        {:error, step_failure(:turn_start, reason), unsent}
+
       {:error, reason} ->
         {:error, step_failure(:turn_start, reason), state}
     end
@@ -2893,23 +3151,58 @@ defmodule HalC2.Codex.ThreadRuntime do
   # The reasoning summary the workspace's Codex configuration asks for. The turn has to name
   # one, and what it names wins over the configuration. `:gone` when the app-server is.
   defp reasoning_summary(conn, cwd) do
-    case configured(conn, cwd, "model_reasoning_summary") do
-      {:ok, summary} when is_binary(summary) -> summary
+    case configuration(conn, cwd) do
+      {:ok, %{"model_reasoning_summary" => summary}} when is_binary(summary) -> summary
       :gone -> :gone
       _ -> "auto"
     end
   end
 
-  # What Codex's configuration, as it stands in `cwd`, sets `key` to: `{:ok, value}`, nil
-  # when it sets nothing, `:gone` when the app-server is, or `:error` when it could not be
-  # read.
-  defp configured(conn, cwd, key) do
+  # Codex's configuration as it stands in `cwd`: `{:ok, config}`, `:gone` when the
+  # app-server is, or `:error` when it could not be read.
+  defp configuration(conn, cwd) do
     params = %{"cwd" => cwd, "includeLayers" => false}
 
     case ask(conn, "config/read", params, @config_read_ms) do
-      {:ok, %{"config" => %{} = config}} -> {:ok, config[key]}
+      {:ok, %{"config" => %{} = config}} -> {:ok, config}
       :gone -> :gone
       _ -> :error
+    end
+  end
+
+  # A call to the app-server, which may have ended unheard of here: one that finds it gone
+  # fails as the calls open at its end did. One it does not answer in time exits.
+  defp native_call(conn, method, params) do
+    with {:unsent, reason} <- sent_call(conn, method, params), do: {:error, reason}
+  end
+
+  # `native_call/3`, with `{:unsent, reason}` for a call Codex certainly never got. Two
+  # things prove that: the connection had stopped before it took the call up
+  # (`Connection.gone/2`), or it says that the call's line never got into the program
+  # (`"unsent"`). Any other end may have come after Codex read the call.
+  defp sent_call(conn, method, params, timeout \\ nil) do
+    reply =
+      if timeout,
+        do: Connection.call(conn, method, params, timeout),
+        else: Connection.call(conn, method, params)
+
+    case reply do
+      {:error, %{"unsent" => true} = reason} -> {:unsent, Map.delete(reason, "unsent")}
+      reply -> reply
+    end
+  catch
+    :exit, exit ->
+      {:error, reason} = Connection.gone(conn, exit)
+      {:unsent, reason}
+  end
+
+  # Waits for the exit of a connection that is stopping, and leaves it to be handled next.
+  defp hear_end(conn) do
+    receive do
+      {:EXIT, ^conn, _reason} = message -> send(self(), message)
+    after
+      # The link's exit is on its way: only a bound.
+      1_000 -> :ok
     end
   end
 
@@ -3038,19 +3331,16 @@ defmodule HalC2.Codex.ThreadRuntime do
   # Restored as Codex sent them: HAL-C2's context as developer input, an app's as
   # quoted user-side input.
   defp context_item(key, %{"kind" => "untrusted", "value" => value}),
-    do: %{
-      "type" => "message",
-      "role" => "user",
-      "content" => [
-        %{"type" => "input_text", "text" => "<external_#{key}>#{value}</external_#{key}>"}
-      ]
-    }
+    do: message_item("user", "<external_#{key}>#{value}</external_#{key}>")
 
   defp context_item(key, %{"value" => value}),
+    do: message_item("developer", "<#{key}>#{value}</#{key}>")
+
+  defp message_item(role, text),
     do: %{
       "type" => "message",
-      "role" => "developer",
-      "content" => [%{"type" => "input_text", "text" => "<#{key}>#{value}</#{key}>"}]
+      "role" => role,
+      "content" => [%{"type" => "input_text", "text" => text}]
     }
 
   # --- notifications ----------------------------------------------------------
@@ -3128,8 +3418,9 @@ defmodule HalC2.Codex.ThreadRuntime do
   # turn resumes the thread Codex no longer has loaded.
   defp notification("thread/closed", %{"threadId" => thread}, %{native_thread_id: thread} = state)
        when is_binary(thread) do
-    state = state |> end_background("interrupted") |> GeneratedImages.forget()
-    %{state | native_thread_id: nil}
+    ended = state |> end_background("interrupted") |> GeneratedImages.forget()
+    if state.background != %{}, do: Orchestration.Delegation.work_ended(state.thread_id)
+    %{ended | native_thread_id: nil}
   end
 
   # Codex settling a request itself (its own timeout, say) frees the MC's wait
@@ -3166,17 +3457,9 @@ defmodule HalC2.Codex.ThreadRuntime do
     %{state | subagents: Map.put(subagents, thread, entry)}
   end
 
-  # The kinds of item a completed turn does not show finished, for
-  # `TurnWriter.close_open_items/3`: Codex's web searches (upstream #32177).
-  @unconfirmed [:web]
-
-  # Codex's own tools whose calls no thread shows as calls (an image it viewed, or one it
-  # made, which joins the reply), as the item type and tool name plugins that hear turns
-  # hear them under (`observe_item/3`).
-  @unshown %{
-    "imageView" => {"image_view", "view_image"},
-    "imageGeneration" => {"image_generation", "image_generation"}
-  }
+  # Codex's own tools whose calls no thread shows as calls (an image it viewed), as the
+  # item type and tool name plugins that hear turns hear them under (`observe_item/3`).
+  @unshown %{"imageView" => {"image_view", "view_image"}}
 
   # How a subagent's own turn ended, as the state Codex gives its agent then.
   @turn_agent_status %{
@@ -3292,6 +3575,23 @@ defmodule HalC2.Codex.ThreadRuntime do
                   "web_search",
                   "completed",
                   %{"patterns" => web_patterns(item)}
+                )
+          }
+
+        {"item/" <> event, %{"item" => %{"type" => "imageGeneration", "id" => native} = item}}
+        when event in ["started", "completed"] ->
+          {status, fields} = GeneratedImages.call(state, item)
+          status = if event == "started", do: "running", else: status
+
+          %{
+            entry
+            | sub:
+                HalC2.Orchestration.NativeSubagent.item(
+                  entry.sub,
+                  native,
+                  "dynamic_tool",
+                  status,
+                  fields
                 )
           }
 
@@ -3444,8 +3744,8 @@ defmodule HalC2.Codex.ThreadRuntime do
        when is_binary(native) and is_integer(used),
        do: record_usage(state, params, "provider-turn:codex:#{native}")
 
-  # An image Codex generates joins its turn's reply, also one it finishes after
-  # the turn ended (`HalC2.Codex.GeneratedImages`).
+  # An image Codex generates is a tool call of its turn's, and joins the turn's reply,
+  # also one it finishes after the turn ended (`HalC2.Codex.GeneratedImages`).
   defp notification(
          "item/" <> event,
          %{"turnId" => turn_id, "item" => %{"type" => "imageGeneration"} = item} = params,
@@ -3455,12 +3755,15 @@ defmodule HalC2.Codex.ThreadRuntime do
     if params["threadId"] in [nil, state.native_thread_id] do
       case event do
         "started" ->
-          GeneratedImages.started(state, turn_id, item["id"])
+          state
+          |> flush()
+          |> image_started(turn_id, item)
+          |> GeneratedImages.started(turn_id, item["id"])
 
         "completed" ->
           state
           |> flush()
-          |> hear_image(turn_id, item)
+          |> image_completed(turn_id, item)
           |> GeneratedImages.completed(turn_id, item)
       end
     else
@@ -3617,8 +3920,9 @@ defmodule HalC2.Codex.ThreadRuntime do
     do: ensure_item(state, native, :plan)
 
   # Codex reports each search's end (`complete_item/2`): one the turn ends without that
-  # report was never seen to finish, so a completed turn cancels it (`@unconfirmed`); a
-  # failed or interrupted one ends it as it ended.
+  # report was never seen to finish, so a completed turn cancels it
+  # (`TurnWriter.close_open_items/2`, upstream #32177); a failed or interrupted one ends
+  # it as it ended.
   defp notification(
          "item/started",
          %{"item" => %{"type" => "webSearch", "id" => native} = item},
@@ -3683,6 +3987,15 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp notification("item/reasoning/" <> _, %{"itemId" => native, "delta" => delta}, state),
     do: state |> ensure_item(native, :reasoning) |> buffer(native, "text", delta)
+
+  # A further section of a summary, which starts a paragraph of its own.
+  defp notification(
+         "item/reasoning/summaryPartAdded",
+         %{"itemId" => native, "summaryIndex" => index},
+         state
+       )
+       when is_integer(index) and index > 0,
+       do: state |> ensure_item(native, :reasoning) |> buffer(native, "text", "\n\n")
 
   defp notification(
          "item/commandExecution/outputDelta",
@@ -3757,35 +4070,11 @@ defmodule HalC2.Codex.ThreadRuntime do
         do: state,
         else: Map.put(state, :failure_code, error_code(error["codexErrorInfo"]))
 
-    cond do
-      params["willRetry"] == true ->
-        retry_item(state, error)
-
-      # A used-up ChatGPT sharing allowance arrives as a disconnect: it is a
-      # usage limit with no reset of its own, not a failed turn.
-      sharing_limit?(error) ->
-        state
-        |> Map.put(:sharing_limit, true)
-        |> Map.put(:failure, sharing_failure(error))
-
-      # A structured `usage_limit` failure, as Claude's: the thread reads its error class
-      # and reset from it, and its queue waits (`TurnWriter.finish/3`).
-      usage_limit_error?(error) ->
-        snapshot = Map.get(state, :rate_limits)
-        at = DateTime.utc_now()
-
-        failure = %{
-          "class" => "usage_limit",
-          "message" => usage_limit_message(snapshot, at),
-          "code" => error_code(error["codexErrorInfo"]),
-          "retryable" => nil,
-          "resetAt" => usage_limit_reset(snapshot, at) || text_reset(error["message"], at, state)
-        }
-
-        %{state | failure: failure}
-
-      true ->
-        %{state | failure: error_text(error)}
+    if params["willRetry"] == true do
+      retry_item(state, error)
+    else
+      {state, failure} = gave_up(state, error)
+      %{state | failure: failure}
     end
   end
 
@@ -3819,11 +4108,8 @@ defmodule HalC2.Codex.ThreadRuntime do
         state.failure ->
           {state, state.failure}
 
-        sharing_limit?(turn["error"] || %{}) ->
-          {Map.put(state, :sharing_limit, true), sharing_failure(turn["error"])}
-
         turn["error"] ->
-          {state, error_text(turn["error"])}
+          gave_up(state, turn["error"])
 
         true ->
           {state, nil}
@@ -4007,7 +4293,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       "class" =>
         cond do
           code in ["usageLimitExceeded", "rateLimitExceeded"] -> "usage_limit"
-          String.starts_with?(code || "", ["http", "responseStream"]) -> "transport_error"
+          transport_error?(code) -> "transport_error"
           true -> "provider_error"
         end,
       "message" =>
@@ -4242,9 +4528,8 @@ defmodule HalC2.Codex.ThreadRuntime do
           }),
         else: state
 
-    state = hear_unfinished_images(state)
-    state = GeneratedImages.turn_ended(state, status, stream)
-    state = close_open_items(state, status, @unconfirmed)
+    state = end_images(state, status, stream)
+    state = close_open_items(state, status)
     finish(state, status, failure)
 
     run_id = state.turn.ids.run
@@ -4503,7 +4788,9 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp run_goal(state, turn, :resume, _goal) do
     case goal_run_started(state, turn) do
       {:ok, state} ->
-        with {:ok, got} <- goal_call(state, "thread/goal/set", %{"status" => "active"}) do
+        # The run has begun, and Codex starts the goal's turn as it takes this.
+        with {:ok, got} <-
+               goal_call(sending(state), "thread/goal/set", %{"status" => "active"}) do
           state = put_goal(state, Goals.from_codex(got["goal"]))
 
           if Goals.active?(state.goal),
@@ -4562,19 +4849,25 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp paused?(goal), do: match?(%{"status" => "paused"}, goal)
 
   defp goal_call(state, method, params) do
-    case Connection.call(state.conn, method, Map.put(params, "threadId", state.native_thread_id)) do
-      {:ok, result} when is_map(result) -> {:ok, result}
-      {:ok, _result} -> {:ok, %{}}
-      {:error, :closed} -> {:error, :closed, state}
-      {:error, reason} -> {:error, rpc_message(reason), state}
+    case native_call(state.conn, method, Map.put(params, "threadId", state.native_thread_id)) do
+      {:ok, result} when is_map(result) ->
+        {:ok, result}
+
+      {:ok, _result} ->
+        {:ok, %{}}
+
+      {:error, reason} ->
+        {:error, if(ended?(reason), do: reason, else: rpc_message(reason)), state}
     end
   end
 
   # A goal command's run, which no Codex turn of its own carries: it has no provider
-  # turn until Codex starts one for the goal (`adopt_goal_turn/2`).
+  # turn until Codex starts one for the goal (`adopt_goal_turn/2`), and Codex got no
+  # prompt of it (`TurnWriter.confirmed/2`).
   defp goal_run_started(state, %{ids: ids} = turn) do
     at = Entities.now()
-    turn = Map.merge(turn, %{ids: Map.delete(ids, :provider_turn), native_turn_id: nil})
+    ids = ids |> Map.delete(:provider_turn) |> Map.put(:prompt, false)
+    turn = Map.merge(turn, %{ids: ids, native_turn_id: nil})
     TurnWatch.claim(state.thread_id, ids.run)
 
     commit_active(state, ids.run, fn stream ->
@@ -4609,7 +4902,8 @@ defmodule HalC2.Codex.ThreadRuntime do
               "nativeThreadRef" => Entities.provider_ref(state.native_thread_id),
               "updatedAt" => at
             })
-            |> took(turn))
+            |> took(turn)
+            |> Map.merge(owed_thread(state, ids)))
         ),
         Orchestration.upsert(
           stream,
@@ -4630,6 +4924,14 @@ defmodule HalC2.Codex.ThreadRuntime do
         {:ended, %{state | turn: nil}}
     end
   end
+
+  # A run that opened a native thread for one Codex lost handed it nothing. The mark any
+  # handoff leaves until it is known to have arrived (`Handoff.plan/6`) has the next run
+  # hand over the whole thread, also when this runtime is no longer there to say so.
+  defp owed_thread(%{fresh_start: true}, ids),
+    do: %{"unconfirmedRunId" => ids.run, "unconfirmedSince" => 0}
+
+  defp owed_thread(_state, _ids), do: %{}
 
   defp goal_command_done(state, turn, reply) do
     case goal_run_started(state, turn) do
@@ -4749,8 +5051,8 @@ defmodule HalC2.Codex.ThreadRuntime do
     state =
       Enum.reduce(Map.keys(state.requests), state, &resolve_request(&2, &1, nil, "cancelled"))
 
-    state =
-      state |> to_background() |> to_persistent() |> close_open_items("completed", @unconfirmed)
+    state = state |> to_background() |> to_persistent() |> end_images("completed", :open)
+    state = close_open_items(state, "completed")
 
     %{ids: ids} = turn = state.turn
     at = Entities.now()
@@ -4762,6 +5064,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       [
         HalC2.StreamState.get(stream, "provider-turn")[ids.provider_turn] &&
           Orchestration.upsert(stream, "provider-turn", ids.provider_turn, &Map.merge(&1, done))
+        | plans_ended(stream, ids, "completed", at)
       ]
     end)
 
@@ -5060,8 +5363,10 @@ defmodule HalC2.Codex.ThreadRuntime do
 
       {:error, reason, state} ->
         Logger.warning("codex overloaded turn not retried: #{inspect(reason)}")
+        state = %{state | overload: %{overload | hold: nil}}
 
-        end_turn(%{state | overload: %{overload | hold: nil}}, "failed", overload.failure)
+        # The exit of an app-server that ended is handled next, and ends the turn with it.
+        if ended?(reason), do: state, else: end_turn(state, "failed", overload.failure)
     end
   end
 
@@ -5107,15 +5412,31 @@ defmodule HalC2.Codex.ThreadRuntime do
     :exit, reason -> {:error, reason}
   end
 
-  # Ends every subagent still running, each in its own thread; ones that had
-  # already ended keep how they ended.
+  # The app-server went, and what earlier turns left running in it: its terminals, and
+  # subagents whose threads it held, which nothing else will report ended.
+  defp work_gone(state) do
+    left? =
+      state.background != %{} or
+        Enum.any?(Map.get(state, :subagents, %{}), fn {_, entry} -> not entry.done end)
+
+    state = state |> finish_subagents("failed") |> end_background("failed")
+    if left?, do: Orchestration.Delegation.work_ended(state.thread_id)
+    state
+  end
+
+  # Ends every subagent still running, each in its own thread, cut off with its turn or
+  # its app-server; ones that had already ended keep how they ended.
   defp finish_subagents(state, status) do
     subagents =
       for {thread, entry} <- Map.get(state, :subagents, %{}), into: %{} do
         if entry.done do
           {thread, entry}
         else
-          sub = HalC2.Orchestration.NativeSubagent.finish(entry.sub, status, entry[:final])
+          sub =
+            HalC2.Orchestration.NativeSubagent.finish(entry.sub, status, entry[:final],
+              cut_off: true
+            )
+
           {thread, Map.merge(entry, %{sub: sub, done: true, mcp_calls: %{}})}
         end
       end
@@ -5183,6 +5504,49 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp error_code(code) when is_binary(code), do: code
   defp error_code(%{} = info) when map_size(info) > 0, do: info |> Map.keys() |> hd()
   defp error_code(_), do: nil
+
+  # What a turn Codex gave up on for `error` failed with, as `{state, failure}`.
+  defp gave_up(state, error) do
+    code = error_code(error["codexErrorInfo"])
+
+    cond do
+      # A used-up ChatGPT sharing allowance arrives as a disconnect: it is a
+      # usage limit with no reset of its own, not a failed turn.
+      sharing_limit?(error) ->
+        {Map.put(state, :sharing_limit, true), sharing_failure(error)}
+
+      # A structured `usage_limit` failure, as Claude's: the thread reads its error class
+      # and reset from it, and its queue waits (`TurnWriter.finish/3`).
+      usage_limit_error?(error) ->
+        snapshot = Map.get(state, :rate_limits)
+        at = DateTime.utc_now()
+
+        {state,
+         %{
+           "class" => "usage_limit",
+           "message" => usage_limit_message(snapshot, at),
+           "code" => code,
+           "retryable" => nil,
+           "resetAt" => usage_limit_reset(snapshot, at) || text_reset(error["message"], at, state)
+         }}
+
+      # A connection Codex could not make or keep, whether or not a server answered with a
+      # status (upstream #30639).
+      transport_error?(code) ->
+        {state,
+         %{
+           "class" => "transport_error",
+           "message" => error_text(error),
+           "code" => code,
+           "retryable" => nil
+         }}
+
+      true ->
+        {state, error_text(error)}
+    end
+  end
+
+  defp transport_error?(code), do: String.starts_with?(code || "", ["http", "responseStream"])
 
   # A usage limit by its code, or by Codex giving up after repeated 429s.
   defp usage_limit_error?(error) do
@@ -5418,8 +5782,8 @@ defmodule HalC2.Codex.ThreadRuntime do
     if tail == "", do: header, else: "#{header}\n\nOutput tail:\n#{tail}"
   end
 
-  # Stops every background command, and ends its item as `status`. One whose terminal
-  # Codex keeps running stays, and `end_background/3` returns why.
+  # Stops every background command, and ends its item as `status`, cut off. One whose
+  # terminal Codex keeps running stays, and `end_background/3` returns why.
   defp end_background(state, status), do: elem(end_background(state, status, :errors), 0)
 
   defp end_background(state, status, :errors) do
@@ -5432,7 +5796,7 @@ defmodule HalC2.Codex.ThreadRuntime do
             {Map.put(left, native, entry), [reason | errors]}
 
           :ok ->
-            end_item(state, item.id, item.node, status)
+            end_item(state, item.id, item.node, status, &Orchestration.Recovery.cut_off/1)
             {left, errors}
         end
       end)
@@ -5599,21 +5963,57 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp complete_item(state, _item), do: state
 
+  defp image_started(
+         %{turn: %{native_turn_id: turn_id}} = state,
+         turn_id,
+         %{"id" => native} = item
+       ) do
+    {_status, fields} = GeneratedImages.call(state, item)
+    ensure_item(state, native, :image, Map.put_new(fields, "input", %{}))
+  end
+
+  defp image_started(state, _turn_id, _item), do: state
+
   # Plugins hear a generated image in the turn that made it; one finished after its turn
   # ended is heard by none, as the turn's other late reports are: they heard it as the
   # turn ended (`hear_unfinished_images/1`).
-  defp hear_image(%{turn: %{native_turn_id: turn_id}} = state, turn_id, item),
-    do: complete_item(state, item)
+  defp image_completed(
+         %{turn: %{native_turn_id: turn_id}} = state,
+         turn_id,
+         %{"id" => native} = item
+       ) do
+    {status, fields} = GeneratedImages.call(state, item)
 
-  defp hear_image(state, _turn_id, _item), do: state
+    state
+    |> image_started(turn_id, item)
+    |> finish_item(native, status, &Map.merge(&1, fields))
+  end
+
+  # The turn ended and its call was cancelled: the image that came after all is shown.
+  defp image_completed(state, turn_id, %{"id" => native} = item) do
+    with %{} = ids <- GeneratedImages.awaited(state, turn_id, native),
+         item_id = item_id(ids, native),
+         %{"nodeId" => node_id} <-
+           HalC2.StreamState.get(HalC2.Streams.state(state.thread_id), "turn-item")[item_id] do
+      {status, fields} = GeneratedImages.call(state, item)
+      end_item(state, item_id, node_id, status, &Map.merge(&1, fields))
+    else
+      _ -> state
+    end
+  end
+
+  # Codex's turn ends, its run with it or not (a goal's goes on): its images join its
+  # reply.
+  defp end_images(state, status, stream),
+    do: state |> hear_unfinished_images() |> GeneratedImages.turn_ended(status, stream)
 
   # The images the turn ends still generating: plugins hear each as the turn's, still
   # `inProgress`, before the turn ends, for it used Codex's image tool whether or not
   # the image ever arrives.
   defp hear_unfinished_images(state) do
     for native <- GeneratedImages.generating(state) do
-      heard = unshown_item(state.turn.ids, %{"type" => "imageGeneration", "id" => native})
-      observe_item(state, "inProgress", %{heard | "status" => "inProgress"})
+      heard = %{"id" => item_id(state.turn.ids, native), "toolName" => "image_generation"}
+      observe_item(state, "inProgress", heard)
     end
 
     state
@@ -5835,9 +6235,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     if finished != [] and wakes?(state) do
       wake_finished_subagents(state, finished)
     else
-      thread_id = state.thread_id
-      HalC2.Streams.Tasks.start(fn -> Orchestration.Delegation.report(thread_id, nil, nil) end)
-      HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
+      Orchestration.Delegation.work_ended(state.thread_id)
       state
     end
   end
@@ -6085,7 +6483,11 @@ defmodule HalC2.Codex.ThreadRuntime do
         _ -> output
       end
 
-    tool_fields("#{item["server"]}.#{item["tool"]}", item["arguments"], output)
+    # One name for HAL-C2's tools whichever of its two servers has them, the one clients
+    # know them by.
+    server = if item["server"] == @direct_server, do: "hal-c2", else: item["server"]
+
+    tool_fields("#{server}.#{item["tool"]}", item["arguments"], output)
     |> Map.merge(HalC2.Codex.ToolPresentation.fields(item))
   end
 

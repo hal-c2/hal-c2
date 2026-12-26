@@ -296,8 +296,9 @@ export function draftToUpsert(
   }
   let workspaceStrategy: Record<string, unknown>;
   if (draft.workspaceMode === "existing_worktree") {
-    const path = draft.checkoutPath.trim();
-    if (path === "") {
+    // The folder's own name may end in a space: the MC takes a stray one off.
+    const path = draft.checkoutPath;
+    if (path.trim() === "") {
       return {
         problem: {
           title: "Checkout path is required",

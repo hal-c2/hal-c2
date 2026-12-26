@@ -57,6 +57,28 @@ defmodule HalC2.ScheduledTasksDestinationsTest do
              save(%{"projectId" => "p2", "threadMode" => "continue", "threadId" => "elsewhere"})
   end
 
+  # hal-c2#3971
+  test "a task runs in the checkout whose name ends in a space, not the one beside it",
+       %{tmp_dir: dir} do
+    beside = Path.join(dir, "checkout")
+    spaced = beside <> " "
+    for folder <- [beside, spaced], do: File.mkdir_p!(folder)
+
+    in_checkout = fn path ->
+      strategy = %{"type" => "existing_worktree", "worktreePath" => path}
+      assert {:ok, _} = save(%{"workspaceStrategy" => strategy})
+      {:ok, %{"tasks" => [task]}} = ScheduledTasks.list()
+      task["workspaceStrategy"]["worktreePath"]
+    end
+
+    assert in_checkout.(beside <> "  ") == beside
+    assert in_checkout.(spaced) == spaced
+
+    # Saved again with its folder gone, the task does not move next door.
+    File.rmdir!(spaced)
+    assert in_checkout.(spaced) == spaced
+  end
+
   test "a task refuses a thread mode it does not know, and keeps what it had" do
     assert {:ok, _} = save(%{})
     assert message(save(%{"threadMode" => "sideways"})) == "The thread mode is not valid."

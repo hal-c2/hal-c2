@@ -2730,6 +2730,69 @@ defmodule HalC2.Steps.Threads do
     |> then(&World.put_client(&1, World.client(&1)))
   end
 
+  # As a client does it: the pull request's worktree first, naming the thread it is
+  # about to launch there. GitHub has the pull request's commit and its branch.
+  step "the user checks out pull request 42 to start a thread", context do
+    project = World.project(context, "shop")
+    World.git!(project.root, ~w(remote remove origin))
+    World.github_remote(context, project.root, "acme/shop")
+    World.git!(project.root, ~w(push -q origin HEAD:refs/heads/feature/tax))
+    World.git!(project.root, ~w(push -q origin HEAD:refs/pull/42/head))
+
+    pull = %{
+      "number" => 42,
+      "title" => "Tax",
+      "url" => "https://github.com/acme/shop/pull/42",
+      "baseRefName" => "main",
+      "headRefName" => "feature/tax",
+      "headRefOid" => project.root |> World.git!(~w(rev-parse HEAD)) |> String.trim(),
+      "state" => "OPEN",
+      "isCrossRepository" => false
+    }
+
+    context = gh(context, [%{"args" => ["pr view 42"], "stdout" => pull} | context.gh])
+    id = "th-pull-request-#{System.unique_integer([:positive])}"
+
+    {checkout, context} =
+      World.call!(context, "git.preparePullRequestThread", %{
+        "cwd" => project.root,
+        "reference" => "42",
+        "mode" => "worktree",
+        "threadId" => id
+      })
+
+    {_launched, context} =
+      World.call!(context, "orchestration.launchThread", %{
+        "commandId" => "cmd-#{id}",
+        "threadId" => id,
+        "projectId" => project.id,
+        "title" => "#42 Tax",
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+        "workspaceStrategy" => %{
+          "type" => "existing_worktree",
+          "branch" => checkout["branch"],
+          "worktreePath" => checkout["worktreePath"]
+        }
+      })
+
+    Map.update(context, :threads, %{"#42 Tax" => id}, &Map.put(&1, "#42 Tax", id))
+  end
+
+  step "the user sends the thread's first message", context do
+    {reply, context} = World.send_message(context, "#42 Tax", "Look over this pull request")
+    assert {:ok, _} = reply
+    context
+  end
+
+  step "pull request 42 is linked to the new thread", context do
+    thread = World.thread(context, "#42 Tax")
+
+    assert [%{"number" => 42, "repository" => "acme/shop", "source" => "manual"}] =
+             HalC2.Projection.PullRequests.visible(HalC2.Projection.PullRequests.of(thread))
+
+    context
+  end
+
   step "a pull request is opened for {string}", %{args: [branch]} = context do
     open_pull_request(context, branch, 7)
   end
@@ -7469,6 +7532,49 @@ defmodule HalC2.Steps.Threads do
       Enum.any?(row["pullRequests"] || [], &(&1["snapshot"]["state"] == snapshot["state"]))
     end)
 
+    context
+  end
+
+  # --- order by the user's last message (upstream #33873) ------------------------------
+
+  # The time the sidebar row gives that order, of messages the user wrote.
+  defp by_last_user_message(context) do
+    for title <- ["Older", "Newer"] do
+      id = World.thread_id(context, title)
+      {title, World.await_row(id, & &1["latestUserAuthoredMessageAt"])}
+    end
+    |> Enum.sort_by(fn {_, row} -> row["latestUserAuthoredMessageAt"] end, :desc)
+    |> Enum.map(&elem(&1, 0))
+  end
+
+  step "threads are ordered by the user's last message", context do
+    context =
+      context
+      |> World.create_thread("Older", "shop")
+      |> World.create_thread("Newer", "shop")
+      |> World.add_message("Older", "user", "tax rounding", World.iso_from_now(-7_200_000))
+      |> World.add_message("Newer", "user", "cart totals", World.iso_from_now(-3_600_000))
+
+    assert by_last_user_message(context) == ["Newer", "Older"]
+    Map.put(context, :order, by_last_user_message(context))
+  end
+
+  step "an agent posts a wake in an older thread under the user role", context do
+    context =
+      World.add_message(context, "Older", "user", "the delegated task finished", nil, %{
+        "createdBy" => "agent",
+        "providerWake" => true
+      })
+
+    at = World.iso_from_now(-60_000)
+
+    # The row has taken the wake in: it is the thread's latest message under the user role.
+    World.await_row(World.thread_id(context, "Older"), &(&1["latestUserMessageAt"] > at))
+    context
+  end
+
+  step "the older thread keeps its place", context do
+    assert by_last_user_message(context) == context.order
     context
   end
 end

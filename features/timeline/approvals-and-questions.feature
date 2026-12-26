@@ -157,7 +157,7 @@ Feature: Approvals and agent questions
   # Upstream #21503: the composer stays usable while an approval waits, and sending a message
   # declines every pending approval, then steers the message into the waiting turn whatever
   # the follow-up setting says.
-  @backlog @mc @shared @priority-high
+  @backlog-desktop @backlog-mobile @mc @shared @priority-high
   Scenario: Sending a message while approvals wait declines them and redirects the agent
     Given the agent is waiting for the user to approve two commands
     And follow-ups are set to queue
@@ -203,7 +203,7 @@ Feature: Approvals and agent questions
   # out as unanswerable stays pending in the MC with nothing shown in any
   # client, so its turn waits forever. The MC closes it; the clients' runners
   # play against a fake MC that does not, so they wait on a real MC behind them.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A turn does not stay waiting on a question no one is shown
     Given the agent asked a question that has no options and allows no custom answer
     Then the question is closed as unanswerable and the turn stops waiting

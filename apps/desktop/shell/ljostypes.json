@@ -4342,6 +4342,24 @@
               "returnType": "int"
             },
             {
+              "name": "saveForm",
+              "parameters": [
+                {
+                  "name": "environment",
+                  "type": "string"
+                },
+                {
+                  "name": "id",
+                  "type": "string"
+                },
+                {
+                  "name": "settings",
+                  "type": "var"
+                }
+              ],
+              "returnType": "int"
+            },
+            {
               "name": "watch",
               "parameters": [
                 {
@@ -5865,6 +5883,40 @@
                 }
               ],
               "returnType": "void"
+            },
+            {
+              "name": "reveal",
+              "parameters": [
+                {
+                  "name": "entryId",
+                  "type": "string"
+                }
+              ],
+              "returnType": "string"
+            },
+            {
+              "name": "entryFrom",
+              "parameters": [
+                {
+                  "name": "row",
+                  "type": "int"
+                }
+              ],
+              "returnType": "string"
+            },
+            {
+              "name": "matchesIn",
+              "parameters": [
+                {
+                  "name": "text",
+                  "type": "string"
+                },
+                {
+                  "name": "query",
+                  "type": "string"
+                }
+              ],
+              "returnType": "var"
             },
             {
               "name": "indexOf",

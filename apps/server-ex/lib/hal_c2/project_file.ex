@@ -14,19 +14,19 @@ defmodule HalC2.ProjectFile do
   @space_kinds ~w(page)
   @default_spaces [%{"path" => "**/*.md", "kind" => "page"}]
 
-  @doc "The file's text, or `{:error, reason}` when the checkout has neither."
+  @doc """
+  The file's text, or `{:error, reason}`. Only a missing `hal-c2.json` falls back to
+  `t3.json`: one that is there and cannot be read is that error.
+  """
   def read(root) do
-    with {:error, _} <- File.read(Path.join(root, "hal-c2.json")),
+    with {:error, :enoent} <- File.read(Path.join(root, "hal-c2.json")),
          do: File.read(Path.join(root, "t3.json"))
   end
 
   # The file `read/1` reads, or the one to make.
   defp path(root) do
-    Enum.find(
-      [Path.join(root, "hal-c2.json"), Path.join(root, "t3.json")],
-      Path.join(root, "hal-c2.json"),
-      &File.regular?/1
-    )
+    [ours, old] = Enum.map(["hal-c2.json", "t3.json"], &Path.join(root, &1))
+    if File.exists?(ours) or not File.regular?(old), do: ours, else: old
   end
 
   @doc """

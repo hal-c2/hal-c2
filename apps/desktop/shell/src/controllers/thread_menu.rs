@@ -1313,9 +1313,9 @@ fn archive(engine: &Engine, key: &str) {
 
 /// The thread's worktree when no other thread uses it, else empty.
 fn orphaned_worktree(engine: &Engine, key: &str) -> String {
-    let worktree = row_text(engine, key, "worktreePath").trim().to_owned();
-    if worktree.is_empty() {
-        return worktree;
+    let worktree = row_text(engine, key, "worktreePath");
+    if worktree.trim().is_empty() {
+        return String::new();
     }
     let shared = store::with(engine, |s| {
         s.threads().iter().any(|other| {
@@ -1323,7 +1323,7 @@ fn orphaned_worktree(engine: &Engine, key: &str) -> String {
                 && s.thread_row(&other.key())
                     .and_then(|r| r.get("worktreePath"))
                     .and_then(Json::as_str)
-                    .is_some_and(|w| w.trim() == worktree)
+                    .is_some_and(|w| w == worktree)
         })
     });
     if shared { String::new() } else { worktree }

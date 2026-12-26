@@ -1,7 +1,8 @@
 defmodule HalC2.ReviewSandbox.MeterPropTest do
   @moduledoc """
   `HalC2.ReviewSandbox.Meter`: a response costs what its usage reports, however the
-  network splits it into chunks, and the charges as it streams never exceed that.
+  network splits it into chunks, and the charges as it streams never exceed that. One
+  too long to read costs its size instead, so it is never free.
   """
   use ExUnit.Case, async: true
   use PropCheck
@@ -23,6 +24,33 @@ defmodule HalC2.ReviewSandbox.MeterPropTest do
         end)
 
       fed + Meter.finish(meter) == expected
+    end
+  end
+
+  property "a response too long to read costs its size",
+    numtests: HalC2.Prop.numtests(200) do
+    forall {format, usage, cuts, max} <-
+             {oneof([:anthropic, :openai, :gemini]), usage(), list(nat()), range(1, 400)} do
+      {content_type, body, reported} = response(format, usage)
+      size = div(byte_size(body), 4)
+      longest = body |> String.split("\n") |> Enum.map(&byte_size/1) |> Enum.max()
+
+      cost =
+        body
+        |> chunks(cuts)
+        |> Enum.reduce({Meter.new(content_type, max), 0}, fn chunk, {meter, sum} ->
+          {meter, tokens} = Meter.feed(meter, chunk)
+          true = tokens >= 0
+          {meter, sum + tokens}
+        end)
+        |> then(fn {meter, sum} -> sum + Meter.finish(meter) end)
+
+      cond do
+        longest <= max -> cost == reported
+        content_type == "application/json" -> cost == size
+        # How much of an event's line is read depends on how it came.
+        true -> cost >= min(reported, div(max, 4)) and cost <= max(reported, size)
+      end
     end
   end
 

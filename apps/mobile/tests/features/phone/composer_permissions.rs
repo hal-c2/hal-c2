@@ -8,7 +8,7 @@
 use serde_json::json;
 
 use crate::expect;
-use crate::harness::{Steps, show};
+use crate::harness::{Outcome, Steps, show};
 use crate::phone::pairing::pair_with_environment;
 use crate::phone::thread::{have_thread, open_thread};
 use crate::phone::{Phone, PhoneWorld};
@@ -21,35 +21,39 @@ fn composer(world: &World) -> serde_json::Value {
     world.state("composer")
 }
 
+/// The thread on the phone's own ThreadScreen, at its size and with
+/// `optionsInModelControl: false`, running on Codex.
+pub(crate) fn open_codex_thread(world: &mut World) -> Outcome {
+    pair_with_environment(world, true)?;
+    seed_codex_and_claude(world);
+    // `seed_shop` already placed `tax-line`; a second thread takes
+    // `thread-1` (`stream::THREAD`), which the shared steps address.
+    let id = have_thread(world, "Bug fix");
+    world.part::<Phone>().thread = id.clone();
+    open_thread(world, "Bug fix")?;
+    let mut row = world.mc.threads.get(&id).cloned().unwrap_or(json!({}));
+    if let Some(map) = row.as_object_mut() {
+        map.insert(
+            "modelSelection".into(),
+            json!({"instanceId": "codex", "model": "gpt-5"}),
+        );
+        map.insert("runtimeMode".into(), json!("full-access"));
+    }
+    world.mc.threads.insert(id.clone(), row.clone());
+    world.mc.send_row(&id, &row);
+    world.sync()?;
+    world.wait_until(
+        |w| {
+            composer(w)["selectedModel"] == json!("gpt-5")
+                && w.find("modelPicker").is_some_and(|p| w.flag(p, "enabled"))
+        },
+        |w| format!("the composer on gpt-5; it shows {}", show(&composer(w))),
+    )
+}
+
 pub fn register(steps: &mut Steps) {
-    // Open the thread on the phone's own ThreadScreen (412x915,
-    // `optionsInModelControl: false`) instead of a desktop-sized probe brick.
     steps.surface_step("a project with an open thread on Codex", |world, _, _| {
-        pair_with_environment(world, true)?;
-        seed_codex_and_claude(world);
-        // `seed_shop` already placed `tax-line`; a second thread takes
-        // `thread-1` (`stream::THREAD`), which the shared steps address.
-        let id = have_thread(world, "Bug fix");
-        world.part::<Phone>().thread = id.clone();
-        open_thread(world, "Bug fix")?;
-        let mut row = world.mc.threads.get(&id).cloned().unwrap_or(json!({}));
-        if let Some(map) = row.as_object_mut() {
-            map.insert(
-                "modelSelection".into(),
-                json!({"instanceId": "codex", "model": "gpt-5"}),
-            );
-            map.insert("runtimeMode".into(), json!("full-access"));
-        }
-        world.mc.threads.insert(id.clone(), row.clone());
-        world.mc.send_row(&id, &row);
-        world.sync()?;
-        world.wait_until(
-            |w| {
-                composer(w)["selectedModel"] == json!("gpt-5")
-                    && w.find("modelPicker").is_some_and(|p| w.flag(p, "enabled"))
-            },
-            |w| format!("the composer on gpt-5; it shows {}", show(&composer(w))),
-        )
+        open_codex_thread(world)
     });
 
     // The phone's back steps out of the permissions menu before the model

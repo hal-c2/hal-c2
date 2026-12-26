@@ -589,6 +589,7 @@ fn explain(result: &Pairing) -> String {
     match result.outcome {
         Outcome::Paired => String::new(),
         Outcome::Unreachable => format!("Nothing answered at {}.", result.origin),
+        Outcome::Untrusted => pairing::untrusted(&result.origin),
         Outcome::NotMc => format!("{} is not a HAL-C2 environment.", result.origin),
         Outcome::Incompatible => {
             "That environment runs another version of HAL-C2. Update one of them.".into()

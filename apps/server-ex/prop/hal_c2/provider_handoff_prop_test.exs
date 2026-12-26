@@ -288,30 +288,31 @@ defmodule HalC2.ProviderHandoffPropTest do
   property "a change is refused exactly when it is what would end work in the background",
     numtests: HalC2.Prop.numtests(1_000) do
     forall {left, from, to} <-
-             {resize(5, list({agent(), oneof(["", "-2"]), launch(), work()})),
+             {resize(5, list({agent(), oneof(["", "-2"]), launch(), work(), trusted()})),
               {agent(), launch()}, {agent(), launch()}} do
-      left = Enum.uniq_by(left, fn {driver, suffix, _, _} -> driver <> suffix end)
+      left = Enum.uniq_by(left, fn {driver, suffix, _, _, _} -> driver <> suffix end)
       next = length(left) + 1
 
       state =
         left
         |> Enum.with_index(1)
-        |> Enum.flat_map(fn {{driver, suffix, launch, work}, ordinal} ->
-          left_session(driver <> suffix, ordinal, launch, work)
+        |> Enum.flat_map(fn {{driver, suffix, launch, work, trusted}, ordinal} ->
+          left_session(driver <> suffix, ordinal, launch, work, trusted)
         end)
         |> apply_all()
 
       # What starting `driver` with `launch` would end: its own process's work, and that
-      # of the other instances its runtime stops.
+      # of the other instances its runtime stops. A process that did not start under the
+      # project's trust, or never said, is to be replaced anyway: it holds nothing back.
       ends_own? = fn {driver, launch} ->
-        Enum.any?(left, fn {other, suffix, running, work} ->
-          work != nil and {other, suffix} == {driver, ""} and
+        Enum.any?(left, fn {other, suffix, running, work, trusted} ->
+          work != nil and trusted == true and {other, suffix} == {driver, ""} and
             replaced?(driver, running, launch)
         end)
       end
 
       ends_left? = fn {driver, _launch} ->
-        Enum.any?(left, fn {other, suffix, _running, work} ->
+        Enum.any?(left, fn {other, suffix, _running, work, _trusted} ->
           work != nil and {other, suffix} != {driver, ""} and runtime(other) == runtime(driver)
         end)
       end
@@ -368,6 +369,9 @@ defmodule HalC2.ProviderHandoffPropTest do
   # Claude often: only a change of its own launch can end its work.
   defp agent, do: frequency([{1, "claudeAgent"}, {1, oneof(@drivers)}])
 
+  # What a process started under. The thread is in no project, which is trusted.
+  defp trusted, do: frequency([{4, true}, {1, false}, {1, nil}])
+
   # A folder, an access mode, and an effort or none.
   defp launch,
     do:
@@ -397,7 +401,7 @@ defmodule HalC2.ProviderHandoffPropTest do
   end
 
   # An instance that ran a turn of the thread and left `work` running, or nothing.
-  defp left_session(instance, ordinal, launch, work) do
+  defp left_session(instance, ordinal, launch, work, trusted) do
     pt = Entities.provider_thread_id(instance, "t")
     roster = if work == :roster, do: [%{"taskId" => "task-1", "taskType" => "monitor"}], else: []
 
@@ -406,7 +410,8 @@ defmodule HalC2.ProviderHandoffPropTest do
        %{
          "id" => Entities.provider_session_id(instance, "t"),
          "providerInstanceId" => instance,
-         "launched" => launched(launch)
+         "launched" => launched(launch),
+         "launchedTrusted" => trusted
        }},
       {"provider-thread",
        %{

@@ -196,7 +196,7 @@ Feature: Provider capabilities
 
   # Upstream #29605: the ACP reader threw away text after the last newline when the agent's output
   # closed, so an answer written without one failed its request with "ACP input stream ended".
-  @backlog @priority-high
+  @priority-high
   Scenario: An ACP agent's last message without a trailing newline is still read
     Given an ACP agent answers a pending request without a trailing newline and then closes its output
     When the MC reads the agent's output
@@ -204,10 +204,7 @@ Feature: Provider capabilities
     And it does not fail as though the agent's output ended unanswered
 
   # Upstream #28409 (acpProviderOptionDescriptors): an ACP agent's own session options are its
-  # models' options, and the one in the thought_level category is the effort. The MC publishes only
-  # an ACP session's model list, so an agent's thinking levels, modes and switches never reach the
-  # composer.
-  @backlog
+  # models' options, and the one in the thought_level category is the effort.
   Scenario: An ACP agent's own session options are offered with its models
     Given an ACP agent's session offers its own thinking levels, a mode and an on or off option
     When the MC lists the agent's models
@@ -258,7 +255,6 @@ Feature: Provider capabilities
 
   # Upstream #18309: a folder's skill scan is published even while the provider's health
   # check fails; commands it cannot read keep the last known ones instead of going empty.
-  @backlog
   Scenario: Skills stay offered while the provider's health check fails
     Given Codex's health check fails
     And Codex's skill scan of folder "api" finds the skill "deploy"
@@ -276,7 +272,6 @@ Feature: Provider capabilities
     And the client is not sent the skills of "web"
 
   # Upstream #24899
-  @backlog @mc
   Scenario: Two composers asking for one folder share its scan
     Given a skill scan of folder "api" is still running
     When another client asks for the skills of "api"
@@ -292,7 +287,7 @@ Feature: Provider capabilities
     Then the skills of the folder are asked for at most 3 times
 
   # Upstream #28633: skills from Claude Code plugins synced from claude.ai were missing from the skill list.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: Skills from plugins synced from claude.ai are listed
     Given Claude Code has plugins synced from the user's claude.ai account
     When HAL-C2 lists available skills for a Claude thread

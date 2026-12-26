@@ -40,7 +40,7 @@ defmodule HalC2.ThreadMoveProofTest do
       "HalC2.ThreadMove state :task" => "asked",
       "HalC2.ThreadMove state :asked" => "asked",
       "HalC2.ThreadMove state :queue" => "settle",
-      "HalC2.ThreadMove hook(:marking)" => ~w(begin owes?),
+      "HalC2.ThreadMove hook(:marking)" => ~w(begin owes? tracked?),
       "HalC2.ThreadMove hook(:sending)" => "begin",
       "HalC2.ThreadMove hook(:accepted)" => "moved",
       "HalC2.ThreadMove hook(:staged)" => "stage",
@@ -55,6 +55,10 @@ defmodule HalC2.ThreadMoveProofTest do
       "HalC2.ThreadMove handle_info {:hal_c2_stream, _, _}" => @after_turn,
       "HalC2.ThreadMove handle_info {:turn_check, _}" => @after_turn,
       "HalC2.ThreadMove state :after_turn" => @after_turn,
+      "HalC2.ThreadMove state :running" =>
+        "the move/3 of a turn that ended, watched for what the thread is told of it",
+      "HalC2.ThreadMove state :unsaid" =>
+        "what a thread is told once settle/1 released it; no part of who holds it",
       "HalC2.ThreadMove handle_info _" => "ignores what it does not know",
       "HalC2.ThreadMove.destinations/1" => @before,
       "HalC2.ThreadMove.fit/1" => @before,
@@ -66,8 +70,9 @@ defmodule HalC2.ThreadMoveProofTest do
       "HalC2.ThreadMove.read/3" =>
         "serves the files the destination stages; a call that breaks off ends the staging, as stage and sever model",
       "HalC2.Orchestration.Handoff.plan/6" => @handoff,
-      "HalC2.Orchestration.Handoff.fresh_session/6" =>
-        "a scheduled task's fresh session: a new conversation that carries only its message by design, or plan/6 when a transfer, move, restart or background work is unsettled there",
+      "HalC2.Orchestration.Handoff.fresh_session/6" => @handoff,
+      "HalC2.Orchestration.Handoff.fresh_refusal/1" => @handoff,
+      "HalC2.Orchestration.Handoff.before_fresh?/3" => @handoff,
       "HalC2.Orchestration.Handoff.room/3" => @handoff,
       "HalC2.Orchestration.Handoff.conversation?/2" => @handoff,
       "HalC2.Orchestration.Handoff.prompt/2" => @handoff,
@@ -102,7 +107,9 @@ defmodule HalC2.ThreadMoveProofTest do
       "switch-on" => "it is switched back on and starts again",
       "delegate" => "the thread's agent delegates a task (HalC2.Orchestration.Delegation)",
       "task-end" => "the task's child ends, on the MC it was started on",
-      "tell" => "that MC tells the thread the task's result"
+      "tell" => "that MC tells the thread the task's result",
+      "caller-leaves" =>
+        "the thread that delegated to this one moves to another MC, or is deleted"
     },
     scenarios: %{
       "threads/moving-between-machines.feature" => [
@@ -119,6 +126,7 @@ defmodule HalC2.ThreadMoveProofTest do
         "A thread cannot be moved twice at once",
         "A thread that waits for a task it delegated is not moved",
         "A thread that has not heard the result of a task it delegated is not moved",
+        "A subagent is not moved away from the thread it works for",
         "A thread its plugin keeps on the machine is not moved",
         "A thread its plugin keeps is refused by the machine it would arrive on"
       ]
@@ -179,6 +187,22 @@ defmodule HalC2.ThreadMoveProofTest do
   test "a thread that delegated while it moves would leave the result behind",
        %{proof: proof} do
     assert_reachable(proof, "rash(1, 0, 1)", "missed", [])
+  end
+
+  # A subagent's turns end where it is, and are told to its caller there, a follow-up's
+  # included (hal-c2#3160).
+  test "a subagent never goes on elsewhere than the thread that hears how it ends",
+       %{proof: proof} do
+    refute_reachable(proof, "child(2, 1)", "broken", [])
+  end
+
+  test "a subagent whose caller left moves", %{proof: proof} do
+    assert_reachable(proof, "child(1, 0)", "followed", [])
+  end
+
+  test "a move that did not ask who hears the thread would leave its caller unwoken",
+       %{proof: proof} do
+    assert_reachable(proof, "stray(1, 0)", "unheard", [])
   end
 
   # The thread keeps only the last move from each MC. Keeping only the last of all fails

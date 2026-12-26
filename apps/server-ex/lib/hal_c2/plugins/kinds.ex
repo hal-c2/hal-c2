@@ -103,7 +103,8 @@ defmodule HalC2.Plugins.ProviderAdapter do
     * `instance_settings`: the fields an instance of it needs, as plugin
       setting fields with form hints (`HalC2.Plugins.ProviderSettings`);
       clients build the Providers form from them and the MC checks a saved
-      instance's `config` against them.
+      instance's `config` against them. A secret one is moved out of the settings
+      document: read it with `HalC2.Settings.instance_setting/2`.
     * `default_enabled`: whether a new instance starts on (default: true);
       an opt-in driver such as Grok says false.
 
@@ -501,7 +502,9 @@ defmodule HalC2.Plugins.Extension do
       "connected"}`. Each runs in a process of its own, so it may take its time;
       `slack.status` events reach a plugin one at a time, in the order they happened.
       With `threads:create`, `%{"type" => "provider.account", "instanceId"}` when
-      another account signs in to a provider instance (`HalC2.Plugins.provider_account/1`).
+      another account signs in to a provider instance (`HalC2.Plugins.provider_account/1`),
+      and `%{"type" => "providers.changed"}` when the MC's settings, or anything else its
+      providers are listed from (a route, a probe), changed.
       With `providers:configure`, `%{"type" => "provider.models", "instanceIds"}` when
       the user refreshes the models of those instances (`HalC2.Plugins.provider_models/1`).
     * `agent_tools(context)` and `call_agent_tool(name, arguments, context)`: tools

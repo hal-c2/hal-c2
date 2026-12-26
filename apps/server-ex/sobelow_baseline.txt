@@ -1,10 +1,8 @@
 CI.System: Command Injection via `System` function | lib/hal_c2/acp.ex | path
 CI.System: Command Injection via `System` function | lib/hal_c2/acp.ex | path
-CI.System: Command Injection via `System` function | lib/hal_c2/claude/provider.ex | path
 CI.System: Command Injection via `System` function | lib/hal_c2/claude/thread_runtime.ex | command
 CI.System: Command Injection via `System` function | lib/hal_c2/editors.ex | reg
 CI.System: Command Injection via `System` function | lib/hal_c2/environment/machine.ex | path
-CI.System: Command Injection via `System` function | lib/hal_c2/local_servers.ex | path
 CI.System: Command Injection via `System` function | lib/hal_c2/machine_files/helper.ex | exe
 CI.System: Command Injection via `System` function | lib/hal_c2/service.ex | path
 CI.System: Command Injection via `System` function | lib/hal_c2/service.ex | path
@@ -125,8 +123,6 @@ Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/portab
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/provider_log.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/runtime_record.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/service.ex | Elixir.Path
-Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/service.ex | Elixir.Path
-Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/service.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/settings.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/space/image_generation.ex | Elixir.HalC2.Attachments
 Traversal.FileModule: Directory Traversal in `File.mkdir_p!` | lib/hal_c2/terminal.ex | Elixir.Path
@@ -200,7 +196,6 @@ Traversal.FileModule: Directory Traversal in `File.read!` | lib/hal_c2/upgrade/s
 Traversal.FileModule: Directory Traversal in `File.read!` | lib/hal_c2/upgrade/source.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/acp/antigravity.ex | account_path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/acp/antigravity.ex | path
-Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/acp/antigravity.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/acp/antigravity/client_files.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/acp/antigravity/installation.ex | Elixir.Antigravity
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/acp/antigravity/session_files.ex | base
@@ -210,8 +205,6 @@ Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/acp/thread
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/attachments.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/attachments/app_icon.ex | entry
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/background_policy.ex | Elixir.Path
-Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/claude/skills.ex | path
-Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/claude/skills.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/cluster.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/cluster.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/cluster/distribution.ex | Elixir.Path
@@ -286,7 +279,6 @@ Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/usage.ex |
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/usage/pricing.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/usage/pricing.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/web.ex | path
-Traversal.FileModule: Directory Traversal in `File.rm!` | lib/hal_c2/service.ex | path
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/acp.ex | dir
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/acp/antigravity.ex | cwd
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/acp/antigravity.ex | cwd
@@ -303,7 +295,6 @@ Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/applicati
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/migration.ex | staging
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/plugins.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/plugins.ex | copy
-Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/scratch.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/scratch.ex | Elixir.Path
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/space/image_generation.ex | dir
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/subprocess/durable.ex | dir
@@ -330,7 +321,6 @@ Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/desktop_upda
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/devices.ex | file
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/plugins.ex | secret_path
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/provider_secrets.ex | path
-Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/review.ex | scratch
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/runtime_record.ex | path
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/scheduled_tasks.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/secrets.ex | file
@@ -401,7 +391,6 @@ Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/portable
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/portable_sessions.ex | path
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/provider_log.ex | path
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/runtime_record.ex | tmp
-Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/service.ex | path
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/service.ex | restart_pending_path
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/settings.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.write!` | lib/hal_c2/subprocess/durable.ex | Elixir.Path

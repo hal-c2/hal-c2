@@ -361,6 +361,97 @@ defmodule HalC2.PullRequests.ForgejoReviewTest do
              Forgejo.account(ctx(base), "agent")
   end
 
+  # Forgejo lists a collaborator whatever they can do, so what they can is read on its
+  # own: once for an author who also supplied the commits, and for nobody else.
+  test "a collaborator behind the commits has the permission Forgejo gives them",
+       %{tmp_dir: tmp} do
+    permission = "/api/v1/repos/acme/shop/collaborators/agent/permission"
+    agent = %{"id" => 3, "login" => "agent"}
+
+    for {answer, role} <- [
+          {{200, %{"permission" => "owner", "user" => agent}}, "admin"},
+          {{200, %{"permission" => "admin", "user" => agent}}, "admin"},
+          {{200, %{"permission" => "write", "user" => agent}}, "write"},
+          {{200, %{"permission" => "read", "user" => agent}}, "read"},
+          {{200, %{"permission" => "none", "user" => agent}}, "none"},
+          {{200, %{"permission" => "new mode", "user" => agent}}, nil},
+          {{200, %{"permission" => "write"}}, nil},
+          # Another account's: the login changed hands since the pull request was read.
+          {{200, %{"permission" => "write", "user" => %{agent | "id" => 9}}}, nil},
+          # Forgejo tells another account's permission only to an administrator.
+          {{403, %{"message" => "Only admins can query all permissions"}}, nil},
+          {{500, %{}}, nil}
+        ] do
+      {base, log} =
+        serve(
+          tmp,
+          routes("reviewer", %{
+            "/api/v1/repos/acme/shop/collaborators" => {200, [agent]},
+            permission => answer
+          })
+        )
+
+      assert {:ok, trust} = Forgejo.trust(ctx(base), "ai-review")
+
+      assert %{"association" => "COLLABORATOR", "role" => ^role} = trust["author"],
+             inspect(answer)
+
+      assert [%{"id" => "3", "role" => ^role}] = trust["committers"]
+      assert 1 = Enum.count(FakeHttp.requests(log), &(&1["path"] == permission))
+    end
+
+    # Someone who is no collaborator is not asked about.
+    {base, log} = serve(tmp, routes("reviewer"))
+    assert {:ok, %{"author" => %{"role" => nil}}} = Forgejo.trust(ctx(base), "ai-review")
+    refute Enum.any?(FakeHttp.requests(log), &(&1["path"] =~ "/permission"))
+  end
+
+  test "what the authors of comments can do is read for ten collaborators", %{tmp_dir: tmp} do
+    path = &"/api/v1/repos/acme/shop/collaborators/#{&1}/permission"
+    many = for n <- 1..12, do: "m#{n}"
+
+    actor = fn login, id, association ->
+      %{"login" => login, "id" => id, "isUser" => true, "association" => association}
+    end
+
+    writes = &{200, %{"permission" => "write", "user" => %{"id" => &2, "login" => &1}}}
+
+    {base, log} =
+      serve(
+        tmp,
+        routes(
+          "reviewer",
+          Map.new(Enum.with_index(many, 1), fn {login, n} -> {path.(login), writes.(login, n)} end)
+        )
+      )
+
+    actors = for {login, n} <- Enum.with_index(many, 1), do: actor.(login, "#{n}", "COLLABORATOR")
+
+    assert {:ok, roles} = Forgejo.roles(ctx(base), [actor.("passer", "90", "NONE") | actors])
+    assert roles == Map.new(1..10, &{"#{&1}", "write"})
+
+    assert Enum.count(FakeHttp.requests(log), &(&1["path"] =~ "/permission")) == 10
+
+    # Another account's: the login changed hands since the comment was read. And one
+    # Forgejo will not tell of.
+    {base, _} =
+      serve(
+        tmp,
+        routes("reviewer", %{
+          path.("renamed") => writes.("renamed", 9),
+          path.("hidden") => {403, %{"message" => "Only admins can query all permissions"}}
+        })
+      )
+
+    assert {:ok, %{} = none} =
+             Forgejo.roles(ctx(base), [
+               actor.("renamed", "3", "COLLABORATOR"),
+               actor.("hidden", "4", "COLLABORATOR")
+             ])
+
+    assert none == %{}
+  end
+
   test "an account's login is one encoded path segment, so it cannot address another route",
        %{tmp_dir: tmp} do
     {base, log} =
@@ -1049,6 +1140,7 @@ defmodule HalC2.PullRequests.ForgejoReviewTest do
        %{tmp_dir: tmp} do
     trust = unsigned_trust(tmp, %{"id" => 1, "owner" => %{"id" => 1, "login" => "acme"}})
     assert trust["committers"] == []
+    assert trust["committersInferred"] == false
     assert trust["isCrossRepository"] == false
   end
 
@@ -1060,12 +1152,36 @@ defmodule HalC2.PullRequests.ForgejoReviewTest do
              trust["committers"]
   end
 
-  test "unsigned Forgejo commits on a collaborator's fork are the collaborator's",
+  test "unsigned Forgejo commits on a collaborator's fork are put down to the collaborator",
        %{tmp_dir: tmp} do
     trust = unsigned_trust(tmp, %{"id" => 2, "owner" => %{"id" => 2, "login" => "maint"}})
 
     assert [%{"login" => "maint", "id" => "2", "association" => "COLLABORATOR"}] =
              trust["committers"]
+
+    assert trust["committersInferred"] == true
+  end
+
+  test "Forgejo commits signed by a collaborator on their fork are no guess", %{tmp_dir: tmp} do
+    signed = [
+      %{
+        "committer" => %{"id" => 2, "login" => "maint"},
+        "commit" => %{
+          "verification" => %{"verified" => true, "signer" => %{"username" => "maint"}}
+        }
+      }
+    ]
+
+    trust =
+      unsigned_trust(
+        tmp,
+        %{"id" => 2, "owner" => %{"id" => 2, "login" => "maint"}},
+        %{"id" => 1, "owner" => %{"login" => "acme"}},
+        signed
+      )
+
+    assert [%{"login" => "maint"}] = trust["committers"]
+    assert trust["committersInferred"] == false
   end
 
   test "an unsigned Forgejo head repository without an id is never the repository itself",

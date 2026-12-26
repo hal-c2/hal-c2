@@ -109,6 +109,10 @@ function extractToolCommand(payload: Record<string, unknown> | null): string | n
   return null;
 }
 
+/** The command a work row ran, as recorded; null for other work. */
+export const toolCommand = (payload: unknown): string | null =>
+  extractToolCommand(asRecord(payload));
+
 function extractToolDetail(
   payload: Record<string, unknown> | null,
   heading: string,

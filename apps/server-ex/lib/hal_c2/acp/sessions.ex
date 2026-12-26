@@ -33,7 +33,7 @@ defmodule HalC2.Acp.Sessions do
            for(
              %{"sessionId" => id, "cwd" => cwd} = session <-
                Enum.take(result["sessions"] || [], 256),
-             usable?(id) and usable?(cwd),
+             usable?(id) and folder?(cwd),
              do: session_row(instance, session)
            ),
          "nextCursor" => text(result["nextCursor"], 2048),
@@ -44,8 +44,10 @@ defmodule HalC2.Acp.Sessions do
     end
   end
 
-  # An id or folder that is empty or padded cannot be imported as it was listed.
+  # An id that is empty or padded cannot be imported as it was listed. A folder is any
+  # that has a name.
   defp usable?(text), do: is_binary(text) and text != "" and String.trim(text) == text
+  defp folder?(path), do: is_binary(path) and String.trim(path) != ""
 
   defp session_row(instance, session) do
     thread_id = thread_id(instance, session["sessionId"])

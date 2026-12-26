@@ -5,6 +5,7 @@
 //! McPluginSteps.cpp, with the helpers Plugins.h declares for it.
 
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use ljos::prelude::{Atom, ObjectId, Value};
@@ -53,7 +54,8 @@ pub struct FakePluginPart {
 #[derive(Default)]
 struct FakeMcPlugins {
     plugins: HashMap<String, Vec<Json>>,
-    /// "<revision>/<path>", or "*/<path>" for every revision.
+    /// "@<environment>/<path>" for one machine's own, "<revision>/<path>",
+    /// or "*/<path>" for the rest.
     files: HashMap<String, Vec<u8>>,
     /// What `plugins.saveSettings` refuses with, when it does.
     refusal: String,
@@ -64,6 +66,8 @@ struct FakeMcPlugins {
     parts: HashMap<String, FakePluginPart>,
     /// The page a scenario keeps an eye on, to tell a reload from an update.
     page: Option<ObjectId>,
+    /// The key of the plugin tab the user was last on.
+    tab: String,
     /// What `plugins.compile` finds, by plugin; a check passes when none is
     /// set.
     checks: HashMap<String, Json>,
@@ -336,7 +340,8 @@ fn extension(mc: &mut FakeMc) {
                 let fake = mc.part::<FakeMcPlugins>();
                 let mut bytes = fake
                     .files
-                    .get(&format!("{revision}/{path}"))
+                    .get(&format!("@{environment}/{path}"))
+                    .or_else(|| fake.files.get(&format!("{revision}/{path}")))
                     .or_else(|| fake.files.get(&format!("*/{path}")))
                     .cloned()
                     .unwrap_or_default();
@@ -476,8 +481,8 @@ fn announce(world: &mut World) {
 }
 
 /// Changes plugin `id` on every MC that runs it, and tells the client. A
-/// new revision is waited for: the client keys a plugin's tabs by it, so a
-/// step that read a key before the list arrived would read the old one.
+/// new revision is waited for: the client has not asked for its files, or
+/// moved a tab to them, before the list arrives.
 pub fn change(world: &mut World, id: &str, edit: impl Fn(&mut Json)) -> Outcome {
     let mut found = false;
     let mut revisions = Vec::new();
@@ -647,8 +652,8 @@ fn route_tab(world: &World) -> String {
 }
 
 /// The key of the tab titled `title` as the client has it now, "" while it
-/// has none. A key carries the plugin's revision, so it is read again on
-/// every look rather than once: a list arriving in between changes it.
+/// has none. A key carries the digest of the plugin's files, so it is read
+/// again on every look rather than once: files arriving in between change it.
 fn tab_key(world: &World, title: &str) -> String {
     if title == "Threads" {
         return "threads".into();
@@ -692,7 +697,10 @@ fn wait_tab(world: &mut World, title: &str) -> Outcome {
 fn click_tab(world: &mut World, title: &str) -> Outcome {
     let tab = wait_tab_item(world, title)?;
     click_item(world, tab)?;
-    wait_tab(world, title)
+    wait_tab(world, title)?;
+    let key = tab_key(world, title);
+    fake(world).tab = key;
+    Ok(())
 }
 
 /// The plugin's page, drawn in its tab.
@@ -1089,13 +1097,13 @@ pub fn register(steps: &mut Steps) {
     );
     steps.step(&format!("the {Q} tab is gone"), |world, _, _| {
         let brick = shell(world)?;
+        let name = format!("tab:{}", fake(world).tab);
         world.wait_for_with(
             |w| {
                 list_of(&published(w), "pages").is_empty()
                     && list_of(&w.state("route"), "none").is_empty()
                     && count_named(w, &brick, true, "tab:code-review/reviews@") == 0
-                    && named(w, brick, "tab:code-review/reviews@1")
-                        .is_none_or(|tab| !brick.flag(w, tab, "visible"))
+                    && named(w, brick, &name).is_none_or(|tab| !brick.flag(w, tab, "visible"))
             },
             describe,
         )
@@ -1127,6 +1135,9 @@ pub fn register(steps: &mut Steps) {
         &format!("a second environment runs another version of {Q}"),
         |world, c, _| {
             shell(world)?;
+            fake(world)
+                .files
+                .insert("other/pages/Reviews.qml".into(), reviews_source("other"));
             let mut other = code_review();
             other["revision"] = json!("other");
             publish_plugin(world, "work", other);
@@ -1140,7 +1151,15 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         &format!("there is a {Q} tab for each environment, named after it"),
         |world, c, _| {
-            world.wait_for_with(|w| list_of(&published(w), "pages").len() == 2, describe)?;
+            // Which files each one serves is known once they are all here.
+            world.wait_for_with(
+                |w| {
+                    let state = published(w);
+                    let pages = list_of(&state, "pages");
+                    pages.len() == 2 && pages.iter().all(|page| !text(&page["url"]).is_empty())
+                },
+                describe,
+            )?;
             let pages = list_of(&published(world), "pages").to_vec();
             let mut titles = Vec::new();
             for page in &pages {
@@ -1183,7 +1202,15 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         &format!("the user is on the {Q} tab of the second environment"),
         |world, _, _| {
-            let find = |w: &World| text(&page_on(w, "work")["key"]);
+            let find = |w: &World| {
+                let page = page_on(w, "work");
+                let there = !text(&page["url"]).is_empty();
+                if there {
+                    text(&page["key"])
+                } else {
+                    String::new()
+                }
+            };
             world.wait_for_with(|w| !find(w).is_empty(), describe)?;
             let key = find(world);
             let tab = wait_named(world, &format!("tab:{key}"))?;
@@ -1191,6 +1218,7 @@ pub fn register(steps: &mut Steps) {
             world.wait_for_with(|w| route_tab(w) == key, describe)?;
             let page = wait_named(world, "reviewsPage")?;
             fake(world).page = Some(page);
+            fake(world).tab = key;
             Ok(())
         },
     );
@@ -1223,7 +1251,9 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "the second environment goes offline and comes back with the page",
         |world, _, _| {
-            fake(world).files.remove("other/pages/Reviews.qml");
+            fake(world)
+                .files
+                .insert("other/pages/Reviews.qml".into(), reviews_source("other"));
             world.mc.set_online("work", false);
             world.wait_for_with(|w| list_of(&published(w), "pages").len() == 1, describe)?;
             world.mc.set_online("work", true);
@@ -1239,6 +1269,9 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         &format!("the second environment updates {Q}"),
         |world, _, _| {
+            fake(world)
+                .files
+                .insert("newer/pages/Reviews.qml".into(), reviews_source("newer"));
             for entry in fake(world).plugins.entry("work".into()).or_default() {
                 entry["revision"] = json!("newer");
             }
@@ -1249,7 +1282,92 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         &format!("the user is on the {Q} tab of the version the second environment runs"),
         |world, _, _| {
-            world.wait_for_with(|w| route_tab(w) == "code-review/reviews@newer", describe)
+            let before = fake(world).tab.clone();
+            let brick = shell(world)?;
+            world.wait_for_with(
+                |w| {
+                    let key = text(&page_on(w, "work")["key"]);
+                    route_tab(w) == key
+                        && key != before
+                        && named(w, brick, "reviewsPage")
+                            .is_some_and(|page| brick.text_of(w, page, "version") == "newer")
+                },
+                describe,
+            )
+        },
+    );
+    steps.step(
+        &format!(
+            "a second environment reports the version of {Q} the first one runs, with a {Q} page of its own"
+        ),
+        |world, c, _| {
+            shell(world)?;
+            fake(world).files.insert(
+                format!("@work/pages/{}.qml", c[1]),
+                reviews_source("of the second environment"),
+            );
+            publish_plugin(world, "work", code_review());
+            world.mc.join_named("work");
+            world.wait_for_with(
+                |w| listed(w, &c[0], "work")["status"] == json!("running"),
+                describe,
+            )
+        },
+    );
+    steps.step(
+        "each tab shows the page its own environment served",
+        |world, _, _| {
+            let first = world.mc.environment_id.clone();
+            for (environment, version) in [
+                (first.as_str(), "1"),
+                // Last, so the next step has its page.
+                ("work", "of the second environment"),
+            ] {
+                let key = text(&page_on(world, environment)["key"]);
+                let tab = wait_named(world, &format!("tab:{key}"))?;
+                click_item(world, tab)?;
+                let brick = shell(world)?;
+                world.wait_for_with(
+                    |w| {
+                        route_tab(w) == key
+                            && named(w, brick, "reviewsPage")
+                                .is_some_and(|page| brick.text_of(w, page, "version") == version)
+                    },
+                    describe,
+                )?;
+                let page = wait_named(world, "reviewsPage")?;
+                fake(world).page = Some(page);
+            }
+            Ok(())
+        },
+    );
+    steps.step(
+        "the second environment's page is refused when it asks the first environment for something",
+        |world, _, _| {
+            let page = plugin_page(world)?;
+            let brick = shell(world)?;
+            // It does reach its own, so the refusal is not of every call.
+            ask_page(world, page, "work")?;
+            world.wait_for_with(
+                |w| brick.text_of(w, page, "answer") == "Reviews on work",
+                |w| format!("its own answer, not {}", brick.text_of(w, page, "answer")),
+            )?;
+            let first = world.mc.environment_id.clone();
+            ask_page(world, page, &first)?;
+            world.wait_for_with(
+                |w| {
+                    brick
+                        .text_of(w, page, "answer")
+                        .contains("cannot be reached")
+                },
+                |w| format!("a refusal, not {}", brick.text_of(w, page, "answer")),
+            )?;
+            let asked: Vec<String> = calls_of(world, "plugins.call")
+                .iter()
+                .map(|rpc| rpc.environment.clone())
+                .collect();
+            expect!(asked == ["work"], "the calls reached {}", asked.join(", "));
+            Ok(())
         },
     );
     steps.step("the user is still on the same page", |world, _, _| {
@@ -2332,35 +2450,28 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step("only the new version's UI parts are kept", |world, _, _| {
+        let brick = shell(world)?;
         world.wait_for_with(
-            |w| text(&page_on(w, &w.mc.environment_id)["url"]).contains("/2/running/"),
+            |w| {
+                named(w, brick, "reviewsPage")
+                    .is_some_and(|page| brick.text_of(w, page, "version") == "2")
+            },
             describe,
         )?;
-        // The plugin's directory of the cache: <plugin>/<revision>/running/<path>.
+        // A version's files: mc-plugins/<digest of the files>/<plugin>/<path>.
         let url = text(&page_on(world, &world.mc.environment_id)["url"]);
-        let path = url.strip_prefix("file://").unwrap_or(&url);
-        let path = &path[..path.find("/2/running/").unwrap_or(path.len())];
-        let folders = |dir: &str| -> Vec<String> {
-            let mut names: Vec<String> = std::fs::read_dir(dir)
-                .map(|entries| {
-                    entries
-                        .flatten()
-                        .filter(|entry| entry.path().is_dir())
-                        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-                        .collect()
-                })
-                .unwrap_or_default();
-            names.sort();
-            names
+        let path = PathBuf::from(url.strip_prefix("file://").unwrap_or(&url));
+        let version = path
+            .ancestors()
+            .find(|dir| dir.ends_with(CODE_REVIEW))
+            .and_then(Path::parent);
+        let Some((version, all)) = version.and_then(|dir| Some((dir, dir.parent()?))) else {
+            fail!("the page is loaded from {}", url);
         };
-        let versions = folders(path);
-        let modes = folders(&format!("{path}/2"));
-        expect!(
-            versions == ["2"] && modes == ["running"],
-            "the cache keeps {} and {}",
-            versions.join(", "),
-            modes.join(", ")
-        );
+        let kept: Vec<PathBuf> = std::fs::read_dir(all)
+            .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+            .unwrap_or_default();
+        expect!(kept == [version], "the cache keeps {:?}", kept);
         Ok(())
     });
 }

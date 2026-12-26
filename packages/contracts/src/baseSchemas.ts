@@ -14,6 +14,20 @@ export const TrimmedString = Schema.String.pipe(
 );
 export const TrimmedNonEmptyString = TrimmedString.check(Schema.isNonEmpty());
 
+/** A file's or folder's path, exactly: a name may start or end with spaces, or be only spaces. */
+export const ExactPath = Schema.String.check(Schema.isNonEmpty());
+
+/**
+ * The path of a folder on a machine (a project's, a worktree's, a working directory), exactly:
+ * its name may start or end with spaces. Only spaces are no path, and are refused as an empty
+ * one is.
+ */
+export const FolderPath = Schema.String.check(
+  Schema.makeFilter((path: string) => path.trim().length > 0, {
+    expected: "a value with a length of at least 1",
+  }),
+);
+
 export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 export const PositiveInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 export const PortSchema = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }));

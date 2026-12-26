@@ -5,6 +5,9 @@ defmodule HalC2.Acp.UrlAuth do
   shows the page to every client, and `server.acceptAcpRegistryUrlAuth` answers it
   once a user opens the page. Unanswered after 10 minutes, or replaced by a newer
   request, it is declined. One request per instance is pending at a time.
+
+  A sandboxed review never asks here (`HalC2.Acp.ThreadRuntime`): the code under review
+  would choose the page.
   """
 
   use GenServer
@@ -41,9 +44,10 @@ defmodule HalC2.Acp.UrlAuth do
   end
 
   @doc """
-  The answer to an `elicitation/create` in a mode HAL-C2 did not advertise: its
-  clients advertise only `url`, so any other mode (a form, say) is refused as
-  invalid parameters and never reaches the user.
+  The answer to an `elicitation/create` in a mode HAL-C2 did not advertise, which is
+  refused as invalid parameters and never reaches the user. An agent running a thread is
+  offered `url` and `form`, one being checked or signed in to `url` alone, and one in a
+  sandboxed review neither.
   """
   @spec unadvertised(term) :: {:error, map}
   def unadvertised(params) do

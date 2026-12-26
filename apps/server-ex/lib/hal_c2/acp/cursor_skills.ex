@@ -263,9 +263,13 @@ defmodule HalC2.Acp.CursorSkills do
               {%{cli_visible: true}, %{budget | exhausted: true}}
 
             true ->
-              case File.read(path) do
-                {:ok, body} -> {parse_frontmatter(body), %{budget | bytes: budget.bytes - size}}
-                _ -> {nil, budget}
+              # A file of `/proc` claims no size, and may have no end.
+              case HalC2.Paths.read_regular(path, min(@max_skill_bytes, budget.bytes)) do
+                {:ok, body} ->
+                  {parse_frontmatter(body), %{budget | bytes: budget.bytes - byte_size(body)}}
+
+                _ ->
+                  {nil, budget}
               end
           end
 

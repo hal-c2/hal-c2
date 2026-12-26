@@ -5,6 +5,7 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
 
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.{Terminal, World}
+  alias HalC2.Test.SlowSave
 
   @standard ~w(orchestration:read orchestration:operate terminal:operate review:write relay:read)
   @admin @standard ++ ~w(access:read access:write relay:write)
@@ -39,6 +40,13 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
   defp admin!(context) do
     {:ok, link} = HalC2.Auth.create_pairing_link(%{"scopes" => @admin, "label" => "Admin"})
     pair!(context, link["credential"], %{"client_label" => "Admin"})
+  end
+
+  # Returns once `auth`, whose messages this process traces, was sent a `request` call.
+  defp await_asked(auth, request) do
+    assert_receive {:trace, ^auth, :receive, {:"$gen_call", _, asked}}
+                   when is_tuple(asked) and elem(asked, 0) == request,
+                   HalC2.Test.Wait.ms()
   end
 
   defp session_id(access) do
@@ -760,6 +768,53 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
     World.put_client(context, "admin", client)
   end
 
+  # Auth is held with the subscribe in its queue, so what is asked next comes after it
+  # and before the client has its answer.
+  step "a client subscribes to the authorized clients access list", context do
+    other = session_id(standard!(context))
+    client = socket!(context, admin!(context))
+    auth = Process.whereis(HalC2.Auth)
+    :ok = :sys.suspend(auth)
+    ExUnit.Callbacks.on_exit(fn -> if Process.alive?(auth), do: :sys.resume(auth) end)
+    :erlang.trace(auth, true, [:receive])
+    client = Mc.sub(client, 42, %{"type" => "authAccess"})
+    await_asked(auth, :subscribe)
+
+    context
+    |> World.put_client("admin", client)
+    |> Map.merge(%{auth: auth, other: other})
+  end
+
+  step "a pairing grant or session changes while the initial snapshot is still loading",
+       %{auth: auth, other: other} = context do
+    link = Task.async(fn -> HalC2.Auth.create_pairing_link(%{"label" => "Tablet"}) end)
+    await_asked(auth, :create_link)
+    revoke = Task.async(fn -> HalC2.Auth.revoke_client(other) end)
+    await_asked(auth, :revoke_client)
+    :erlang.trace(auth, false, [:receive])
+    :ok = :sys.resume(auth)
+    assert {:ok, %{"id" => link_id}} = Task.await(link)
+    assert Task.await(revoke) == true
+    Map.put(context, :link_id, link_id)
+  end
+
+  step "the client receives that change rather than losing it between the snapshot and live updates",
+       %{link_id: link_id, other: other} = context do
+    client = World.client(context, "admin")
+    next = &Mc.await(&1, fn frame -> frame["t"] == "authAccess" and frame["id"] == 42 end)
+    {%{"event" => %{"type" => "snapshot"} = snapshot}, client} = next.(client)
+    payload = snapshot["payload"]
+    refute link_id in Enum.map(payload["pairingLinks"], & &1["id"])
+    assert other in Enum.map(payload["clientSessions"], & &1["sessionId"])
+
+    {%{"event" => added}, client} = next.(client)
+    assert %{"type" => "pairingLinkUpserted", "payload" => %{"id" => ^link_id}} = added
+    {%{"event" => removed}, client} = next.(client)
+    assert %{"type" => "clientRemoved", "payload" => %{"sessionId" => ^other}} = removed
+    assert snapshot["revision"] < added["revision"] and added["revision"] < removed["revision"]
+    World.put_client(context, "admin", client)
+  end
+
   step "the revoked link no longer pairs", context do
     assert {400, %{"error" => "invalid_grant"}} = Mc.exchange(context.mc, context.token)
     context
@@ -1175,6 +1230,63 @@ defmodule HalC2.Steps.Platform.AuthAndScopes do
     assert {401, _, _} =
              Mc.request(context.mc, :post, "/api/auth/websocket-ticket", bearer: context.access)
 
+    context
+  end
+
+  # --- a save that holds the database ---------------------------------------------
+
+  step "an administrator revokes that client during a save that outlasts the wait for it",
+       context do
+    admin = admin!(context)
+    context = Map.put(context, :saving, SlowSave.hold())
+
+    response =
+      Mc.request(context.mc, :post, "/api/auth/clients/revoke",
+        bearer: admin,
+        json: %{"sessionId" => context.device}
+      )
+
+    Map.put(context, :response, response)
+  end
+
+  step "the administrator is told that the revoke is not saved yet", context do
+    waits = HalC2.Auth.describe(:revoke_waits)
+    assert {503, _, %{"message" => ^waits}} = context.response
+    context
+  end
+
+  step "the client is removed once the save ends", context do
+    device = context.device
+    {:ok, _, %{"clientSessions" => clients}} = HalC2.Auth.subscribe(self())
+    assert device in Enum.map(clients, & &1["sessionId"])
+    SlowSave.release(context.saving)
+
+    assert_receive {:hal_c2_auth_access,
+                    %{"type" => "clientRemoved", "payload" => %{"sessionId" => ^device}}},
+                   HalC2.Test.Wait.ms()
+
+    context
+  end
+
+  step "a client exchanges it during a save that outlasts the wait for it", context do
+    context = Map.put(context, :saving, SlowSave.hold())
+    Map.put(context, :result, Mc.exchange(context.mc, context.token))
+  end
+
+  step "the exchange is refused as busy, to be tried again", context do
+    assert {503, %{"error" => "temporarily_unavailable"}} = context.result
+    context
+  end
+
+  step "the paired client can still open a socket", context do
+    World.put_client(context, "again", socket!(context, context.access))
+  end
+
+  step "the link pairs one client once the save ends", context do
+    SlowSave.release(context.saving)
+    assert {200, %{"access_token" => _}} = Mc.exchange(context.mc, context.token)
+    assert {status, _} = Mc.exchange(context.mc, context.token)
+    assert status in 400..499
     context
   end
 

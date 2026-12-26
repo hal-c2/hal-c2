@@ -95,16 +95,27 @@ def serve_tcp(port, vsock_port, errors):
     threading.Thread(target=accept, daemon=True).start()
 
 
+# Where a share wider than what the agent was given is mounted: the parent of a
+# single file, or the folder many read-only paths come from. The agent runs as the
+# user who owns those files, so only this folder's own mode keeps it out.
+STAGING = "/run/hal-c2/mounts"
+
+
 def mount_share(mount, staged_mounts):
     path = mount["path"]
     if not path.startswith("/") or "\0" in path:
         raise ValueError("invalid guest mount path")
     mode = "ro" if mount["mode"] == "ro" else "rw"
     staged = mount.get("staged", False)
-    target = f"/run/hal-c2/mounts/{mount['tag']}" if staged else path
+    target = os.path.join(STAGING, mount["tag"]) if staged else path
     if staged and mount["tag"] in staged_mounts:
         target = staged_mounts[mount["tag"]]
     else:
+        if staged:
+            # `makedirs` gives its mode to the last folder alone, which the share then
+            # covers with the shared folder's own.
+            os.makedirs(STAGING, exist_ok=True)
+            os.chmod(STAGING, 0o700)
         os.makedirs(target, mode=0o700, exist_ok=True)
         subprocess.run(
             ["mount", "-t", "virtiofs", "-o", mode, mount["tag"], target],

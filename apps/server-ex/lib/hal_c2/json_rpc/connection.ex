@@ -19,7 +19,18 @@ defmodule HalC2.JsonRpc.Connection do
   keeps every line of its last 4,096 bytes. With `:eof_grace` (ms) and `:program`, a
   program whose output ends and that has not exited that long after is not waited
   on: calls fail at once with `"<program> input stream ended."` (upstream #21323),
-  and the stop that follows ends it.
+  and the stop that follows ends it. With `:max_message` (bytes) and `:program`, a longer
+  message ends the connection too, its calls failing with `"<program> sent a message too
+  large to read"`; without it, a line longer than `HalC2.Subprocess` takes is dropped.
+
+  A call that certainly never reached a `:program` that ended fails with the exit marked
+  `"unsent" => true` too, and may be made again on another connection: no part of the
+  program can have acted on it. Everything else a call fails with, an exit without the
+  mark above all, leaves open whether the program took it. What proves it is that the
+  line's last byte, the newline that makes it a message, never got in: the write of it
+  failed (`{:unwritten, id}`), or the helper of a program the MC keeps could not pass it on
+  (`Subprocess.undelivered?/1`). A line that got in before the program died, read or not,
+  proves nothing.
 
   With `:durable` (a thread id) the subprocess outlives the MC. After each batch of
   output the handler then gets `{:json_rpc, conn, {:checkpoint, checkpoint}}` to save
@@ -58,6 +69,7 @@ defmodule HalC2.JsonRpc.Connection do
           | {:stderr_prefix, String.t() | nil}
           | {:stderr_tail, boolean | :whole}
           | {:eof_grace, non_neg_integer | nil}
+          | {:max_message, pos_integer | nil}
           | {:program, String.t() | nil}
           | {:durable, String.t() | nil}
           | {:adopt, %{dir: String.t(), offset: non_neg_integer, channel: map}}
@@ -85,6 +97,9 @@ defmodule HalC2.JsonRpc.Connection do
   exits (`:noproc`), with the exit and what the program printed only in the
   connection's exit reason (`{:shutdown, {:ended, error}}`). The `{:EXIT, conn, _}`
   is read for it and goes back to the mailbox. Any other exit (a timeout) exits again.
+
+  Such a call was never handled: the connection answers every call it took up before it
+  stops. So the program was certainly not sent it, whatever the error says.
   """
   @spec gone(pid, term) :: {:error, term}
   def gone(conn, {reason, {GenServer, :call, _}} = exit) do
@@ -230,7 +245,9 @@ defmodule HalC2.JsonRpc.Connection do
            exit_status: nil,
            oom: false,
            stderr: "",
-           broken: nil
+           broken: nil,
+           last_sent: nil,
+           undelivered: false
          }}
 
       {:error, reason} ->
@@ -241,23 +258,16 @@ defmodule HalC2.JsonRpc.Connection do
   defp subprocess(opts) do
     case opts[:adopt] do
       %{dir: dir, offset: offset} ->
-        Subprocess.adopt(dir, offset, opts[:stderr_prefix])
+        Subprocess.adopt(dir, offset, opts[:stderr_prefix], opts[:max_message])
 
       nil ->
         cmd = Keyword.fetch!(opts, :cmd)
 
+        taken = [:cd, :env, :cli, :stderr_prefix, :stderr_tail, :durable, :sandbox, :contain]
+
         Subprocess.start(
           cmd,
-          Keyword.take(opts, [
-            :cd,
-            :env,
-            :cli,
-            :stderr_prefix,
-            :stderr_tail,
-            :durable,
-            :sandbox,
-            :contain
-          ])
+          opts |> Keyword.take(taken) |> Keyword.put(:max_line, opts[:max_message])
         )
     end
   end
@@ -276,12 +286,14 @@ defmodule HalC2.JsonRpc.Connection do
     case Subprocess.write_line(state.sub, line) do
       :ok ->
         {:noreply,
-         checkpoint(%{
+         %{
            state
            | next_id: id + 1,
              pending: Map.put(state.pending, id, from),
              methods: Map.put(state.methods, id, method)
-         })}
+         }
+         |> Map.put(:last_sent, id)
+         |> checkpoint()}
 
       # The agent closed its stdin, dying or about to, before this call reached it:
       # the call has met a closed connection, as one sent after the close does.
@@ -299,7 +311,7 @@ defmodule HalC2.JsonRpc.Connection do
 
   def handle_call({:deliver, method, params}, _from, state) do
     reply = Subprocess.write_line(state.sub, JsonRpc.notification(state.dialect, method, params))
-    {:reply, reply, checkpoint(state)}
+    {:reply, reply, state |> Map.put(:last_sent, nil) |> checkpoint()}
   end
 
   def handle_call(:os_pid, _from, state), do: {:reply, Subprocess.os_pid(state.sub), state}
@@ -329,7 +341,7 @@ defmodule HalC2.JsonRpc.Connection do
   defp cast_line(line, state) do
     case Subprocess.write_line(state.sub, line) do
       {:error, reason} when state.program != nil -> {:noreply, write_failed(reason, state)}
-      _ -> {:noreply, checkpoint(state)}
+      _ -> {:noreply, state |> Map.put(:last_sent, nil) |> checkpoint()}
     end
   end
 
@@ -386,6 +398,18 @@ defmodule HalC2.JsonRpc.Connection do
     end
   catch
     :exit, _ -> {:stop, :normal, state}
+  end
+
+  # The calls fail with it as the connection stops (`end_error/1`): the program's answer to
+  # one of them may be what could not be read.
+  def handle_info({:subprocess_too_long, _reader}, state) do
+    error = %{
+      "message" => "#{state.program} sent a message too large to read",
+      "tooLarge" => true,
+      "ended" => true
+    }
+
+    {:stop, {:shutdown, {:ended, error}}, %{state | broken: error}}
   end
 
   # A program the MC keeps learns of a write it could not take only afterwards, from a
@@ -457,6 +481,11 @@ defmodule HalC2.JsonRpc.Connection do
     # is never one, so systemd is asked only about the others.
     oom = status != 0 and Subprocess.oom_killed?(state.sub)
 
+    # Before the stop too, which ends the helper that knows.
+    undelivered =
+      is_map_key(state.pending, Map.get(state, :last_sent)) and
+        Subprocess.undelivered?(state.sub)
+
     # Before the stop, which removes a durable program's dir and its stderr with it.
     stderr =
       case state.stderr_tail do
@@ -472,7 +501,7 @@ defmodule HalC2.JsonRpc.Connection do
         _ -> nil
       end
 
-    %{state | exit_status: status, stderr: stderr, oom: oom}
+    Map.merge(state, %{exit_status: status, stderr: stderr, oom: oom, undelivered: undelivered})
   end
 
   # The calls still waiting fail with `:closed`, or with an error the program's end
@@ -480,7 +509,7 @@ defmodule HalC2.JsonRpc.Connection do
   @impl true
   def terminate(_reason, state) do
     error = end_error(state)
-    for {_id, from} <- state.pending, do: reply(state, from, {:error, error})
+    for {id, from} <- state.pending, do: reply(state, from, {:error, unsent(error, id, state)})
     # The subprocess may already be gone (its exit is why this connection stops).
     try do
       Subprocess.stop(state.sub)
@@ -488,6 +517,17 @@ defmodule HalC2.JsonRpc.Connection do
       :exit, _ -> :ok
     end
   end
+
+  # The error the call `id` fails with, marked when the program, which has ended, never got
+  # it. One that only stopped reading is not marked: it may run on.
+  defp unsent(%{"exitCode" => _} = error, id, state),
+    do: if(unsent?(id, state), do: Map.put(error, "unsent", true), else: error)
+
+  defp unsent(error, _id, _state), do: error
+
+  # What a sandboxed program's stream says of a write is no such proof.
+  defp unsent?({:unwritten, _id}, %{sub: %Subprocess{proc: %Exile.Process{}}}), do: true
+  defp unsent?(id, state), do: Map.get(state, :undelivered, false) and id == state.last_sent
 
   defp end_error(state) do
     case {state.program, state.exit_status} do
@@ -539,6 +579,8 @@ defmodule HalC2.JsonRpc.Connection do
       |> Map.put_new(:offset, 0)
       |> Map.put_new(:broken, nil)
       |> Map.put_new(:log_tools, %{})
+      |> Map.put_new(:last_sent, nil)
+      |> Map.put_new(:undelivered, false)
       |> Map.put(:v, @state_version)
 
   # After what the program wrote and after what it was sent: one that goes quiet on a

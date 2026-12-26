@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 use url::Url;
 
 use crate::PROTOCOL;
+use crate::reach::{Got, Reach};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 /// A QR code holds under 3000 characters, and a pairing link a fraction of
@@ -177,6 +178,9 @@ pub enum Outcome {
     Paired,
     /// Nothing answered at any of the link's origins.
     Unreachable,
+    /// The machine answered over HTTPS with a certificate this device does
+    /// not trust. The token is unspent, and was sent nowhere.
+    Untrusted,
     /// Something answered that does not describe itself as an MC.
     NotMc,
     /// An MC of another protocol than [`PROTOCOL`].
@@ -200,12 +204,6 @@ pub struct Pairing {
     pub expires_at: Option<DateTime<Utc>>,
 }
 
-/// Finds the MC among the link's origins by its descriptor
-/// (`/.well-known/hal-c2/environment`) and spends the token on a session
-/// there (`/oauth/token`). The token is only sent to an MC this client can
-/// speak to, so every other outcome leaves it unspent. Only an origin that
-/// does not answer at all passes the question on to the next: an answer of
-/// any kind stands.
 /// Whether a pairing exchange with `origin` goes direct, never
 /// through the environment's proxy: every plain-HTTP origin (the
 /// single-use token travels in its body, where a proxy could
@@ -230,13 +228,18 @@ pub fn direct_route(origin: &str) -> bool {
     }
 }
 
+/// Finds the MC among the link's origins by its descriptor
+/// (`/.well-known/hal-c2/environment`) and spends the token on a session
+/// there (`/oauth/token`). The token is only sent to an MC this client can
+/// speak to, so every other outcome leaves it unspent. Only an origin that
+/// does not answer at all passes the question on to the next, and an HTTPS
+/// one only when nothing there speaks HTTPS ([`speaks_no_https`]): the next
+/// may be the same machine without encryption. An answer of any kind stands.
 pub fn exchange(link: &Link, client: &Client) -> Pairing {
-    // One agent per route (see `direct_route`): a proxy setting
-    // belongs to a whole agent, so no single agent can both keep
-    // a plain-HTTP token away from an inherited proxy and reach
-    // a remote HTTPS MC through one.
-    let direct = crate::http::direct_agent(Some(TIMEOUT));
-    let proxied = crate::http::agent(Some(TIMEOUT));
+    exchange_within(TIMEOUT, link, client)
+}
+
+fn exchange_within(timeout: Duration, link: &Link, client: &Client) -> Pairing {
     let first = link.origins.first().cloned().unwrap_or_default();
     let result = |outcome, origin: &str, descriptor| Pairing {
         outcome,
@@ -246,17 +249,20 @@ pub fn exchange(link: &Link, client: &Client) -> Pairing {
         expires_at: None,
     };
     for origin in &link.origins {
-        let agent = if direct_route(origin) {
-            &direct
-        } else {
-            &proxied
-        };
-        let Some((status, body)) = answer(
-            agent
-                .get(format!("{origin}/.well-known/hal-c2/environment"))
-                .call(),
-        ) else {
-            continue;
+        // An agent for each: a proxy setting belongs to a whole agent, so
+        // none can both keep a plain-HTTP token away from an inherited proxy
+        // and reach a remote HTTPS MC through one (see `direct_route`).
+        let reach = Reach::new(origin);
+        let agent = reach.agent(timeout, direct_route(origin));
+        let asked = agent
+            .get(format!("{origin}/.well-known/hal-c2/environment"))
+            .call();
+        let (status, body) = match asked {
+            Ok(response) => read(response),
+            Err(error) if !is_https(origin) || speaks_no_https(&agent, &reach, origin, &error) => {
+                continue;
+            }
+            Err(error) => return result(failure(origin, &reach, &error), origin, Map::new()),
         };
         let descriptor: Map<String, Value> = serde_json::from_slice(&body).unwrap_or_default();
         let named = descriptor
@@ -272,13 +278,14 @@ pub fn exchange(link: &Link, client: &Client) -> Pairing {
         if protocol != PROTOCOL as f64 {
             return result(Outcome::Incompatible, origin, descriptor);
         }
-        return spend(agent, origin, link, client, descriptor);
+        return spend(&agent, &reach, origin, link, client, descriptor);
     }
     result(Outcome::Unreachable, &first, Map::new())
 }
 
 fn spend(
     agent: &ureq::Agent,
+    reach: &Reach,
     origin: &str,
     link: &Link,
     client: &Client,
@@ -310,9 +317,9 @@ fn spend(
         descriptor,
         expires_at: None,
     };
-    match answer(sent) {
-        None => pairing.outcome = Outcome::Unreachable,
-        Some((status, body)) => {
+    match sent.map(read) {
+        Err(error) => pairing.outcome = failure(origin, reach, &error),
+        Ok((status, body)) => {
             let answered: Option<Value> = serde_json::from_slice(&body).ok();
             let token = answered
                 .as_ref()
@@ -333,14 +340,75 @@ fn spend(
     pairing
 }
 
-/// The status and body, when the origin answered at all.
-fn answer(
-    response: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
-) -> Option<(u16, Vec<u8>)> {
-    let mut response = response.ok()?;
+/// What the user is told of [`Outcome::Untrusted`], in the same words
+/// wherever a pairing is shown.
+pub fn untrusted(origin: &str) -> String {
+    let address = origin.split_once("://").map_or(origin, |(_, rest)| rest);
+    format!(
+        "The certificate at {address} is not trusted on this device, so pairing stopped. To pair without encryption, write the address out as http://{address}."
+    )
+}
+
+/// Whether a request failed because the certificate it was shown did not
+/// pass this device's checks.
+pub fn untrusted_certificate(error: &ureq::Error) -> bool {
+    let fault = match error {
+        ureq::Error::Io(io) => io.get_ref().and_then(|e| e.downcast_ref()),
+        ureq::Error::Rustls(fault) => Some(fault),
+        _ => None,
+    };
+    matches!(fault, Some(rustls::Error::InvalidCertificate(_)))
+}
+
+fn is_https(origin: &str) -> bool {
+    origin.starts_with("https://")
+}
+
+/// Whether a request to the HTTPS `origin` failed because nothing there
+/// speaks HTTPS. Whatever cannot be told apart from a machine that does is
+/// not: the next origin would be sent the token in the clear.
+fn speaks_no_https(agent: &ureq::Agent, reach: &Reach, origin: &str, error: &ureq::Error) -> bool {
+    use std::io::ErrorKind;
+    match reach.got() {
+        // Refused, unreachable, or no answer to the connection. Behind a
+        // proxy that is the proxy's word, or the proxy itself.
+        Got::Nowhere => !agent.config().proxy().is_some_and(|proxy| {
+            origin
+                .parse()
+                .is_ok_and(|origin| !proxy.is_no_proxy(&origin))
+        }),
+        // Hung up on the greeting, as a plain-HTTP MC does (Bandit takes it
+        // for a client on the wrong port).
+        Got::Connected => matches!(
+            error,
+            ureq::Error::Io(io) if matches!(
+                io.kind(),
+                ErrorKind::UnexpectedEof
+                    | ErrorKind::ConnectionReset
+                    | ErrorKind::ConnectionAborted
+                    | ErrorKind::BrokenPipe
+            )
+        ),
+        Got::NotTls => true,
+        Got::Tls => false,
+    }
+}
+
+/// What a request to `origin` that got no answer comes to.
+fn failure(origin: &str, reach: &Reach, error: &ureq::Error) -> Outcome {
+    // The certificate of a proxy on the way is not the machine's.
+    if is_https(origin) && reach.got() == Got::Tls && untrusted_certificate(error) {
+        Outcome::Untrusted
+    } else {
+        Outcome::Unreachable
+    }
+}
+
+/// An answer's status and body.
+fn read(mut response: ureq::http::Response<ureq::Body>) -> (u16, Vec<u8>) {
     let status = response.status().as_u16();
     let body = response.body_mut().read_to_vec().unwrap_or_default();
-    Some((status, body))
+    (status, body)
 }
 
 #[cfg(test)]
@@ -390,6 +458,17 @@ mod tests {
             link.origins,
             ["https://laptop.local:3773", "http://laptop.local:3773"]
         );
+    }
+
+    #[test]
+    fn a_machine_that_takes_the_greeting_and_says_nothing_is_not_asked_in_the_clear() {
+        // Something listens and has not said it speaks no HTTPS.
+        let machine = crate::tls_mc::Machine::start(crate::tls_mc::Greeted::Silent);
+        let link = read_link(&format!("{}/pair#token=t", machine.address())).unwrap();
+        let result = exchange_within(Duration::from_secs(1), &link, &Client::default());
+        assert_eq!(result.outcome, Outcome::Unreachable);
+        assert_eq!(result.origin, link.origins[0]);
+        assert_eq!(machine.heard().plain, Vec::<String>::new());
     }
 
     #[test]

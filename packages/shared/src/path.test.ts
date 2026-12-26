@@ -43,4 +43,13 @@ describe("path helpers", () => {
     // Non-root drive paths keep their trailing separator trimmed as before.
     expect(normalizeProjectPathForDispatch("C:\\repo\\")).toBe("C:\\repo");
   });
+
+  it("keeps the spaces a folder's name begins or ends with", () => {
+    expect(normalizeProjectPathForDispatch("/work/notes ")).toBe("/work/notes ");
+    expect(normalizeProjectPathForDispatch("/work/notes /")).toBe("/work/notes ");
+    expect(normalizeProjectPathForDispatch("/work/ notes")).toBe("/work/ notes");
+    expect(normalizeProjectPathForComparison("/work/notes ")).not.toBe(
+      normalizeProjectPathForComparison("/work/notes"),
+    );
+  });
 });

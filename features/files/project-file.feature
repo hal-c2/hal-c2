@@ -50,7 +50,7 @@ Feature: The hal-c2.json project file
 
   # Upstream #28482: submodule checkouts inherited git's 30-second limit, so a slow clone was cut
   # off mid-checkout while the worktree still reported success.
-  @backlog @mc
+  @mc
   Scenario: A slow submodule checkout is not cut off
     Given a submodule of "shop" takes two minutes to clone
     When a new worktree is created for "shop"
@@ -191,14 +191,14 @@ Feature: The hal-c2.json project file
 
   # Legacy: apps/server/src/project/HalC2ProjectFileLoader.ts (HAL_C2_PROJECT_FILE_NAMES)
   # Likely already implemented: apps/server-ex/lib/hal_c2/project_file.ex
-  @mc @backlog @priority-high
+  @mc @priority-high
   Scenario: A checkout that only has the old t3.json is read from it
     Given the checkout has a "t3.json" declaring the action "Dev" and no hal-c2.json
     When the user looks at the actions of "shop"
     Then "Dev" is offered to import from the project file
 
   # Legacy: apps/server/src/project/HalC2ProjectFileLoader.ts (only a missing file falls through)
-  @mc @backlog
+  @mc
   Scenario: hal-c2.json wins over t3.json, even when hal-c2.json cannot be read
     Given the checkout has a "t3.json" declaring the action "Old" and a hal-c2.json that cannot be read
     When the user looks at the actions of "shop"
@@ -206,7 +206,7 @@ Feature: The hal-c2.json project file
     And a warning is logged that the project file could not be read
 
   # Upstream #19949: a missing t3.json is not a failed read.
-  @backlog @mc
+  @mc
   Scenario: A project without hal-c2.json or t3.json is not reported as failing to read it
     Given the project has neither hal-c2.json nor t3.json
     When the MC reads the project's settings
@@ -214,7 +214,7 @@ Feature: The hal-c2.json project file
     And no read failure is reported or logged
 
   # Upstream #37030: check out cloned submodules when one submodule clone fails in a new worktree.
-  @backlog @mc
+  @mc
   Scenario: A failed submodule clone leaves successful siblings usable
     Given a new worktree needs two submodules
     When one clones successfully and the other fails

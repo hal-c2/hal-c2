@@ -18,7 +18,7 @@ fn each_host_is_parsed_by_the_path_it_alone_uses() {
             "https://github.com/Acme/Shop/pull/42/files",
             "github",
             "github.com",
-            "acme/shop",
+            "Acme/Shop",
             42,
         ),
         (

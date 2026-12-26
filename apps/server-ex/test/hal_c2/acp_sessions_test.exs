@@ -83,6 +83,30 @@ defmodule HalC2.Acp.SessionsTest do
     assert {:ok, %{"deleted" => true}} = Sessions.delete(Map.put(input, "sessionId", "old/2"))
   end
 
+  # hal-c2#3971
+  test "the sessions of a folder whose name ends in a space are listed and imported",
+       %{tmp_dir: dir} do
+    root = Path.join(dir, "app ")
+    File.mkdir_p!(root)
+    {_, 0} = System.cmd("git", ~w(init -q -b main), cd: root)
+
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.create",
+        "projectId" => "p2",
+        "workspaceRoot" => root
+      })
+
+    assert_receive {:hal_c2_shell, {:rows, _, [{"p2", _}]}}, HalC2.Test.Wait.ms()
+    input = %{"instanceId" => "opencode", "projectId" => "p2"}
+
+    assert {:ok, %{"sessions" => [%{"sessionId" => "old-1", "cwd" => ^root}, _]}} =
+             Sessions.list(input)
+
+    assert {:ok, %{"imported" => true}} =
+             Sessions.import(Map.merge(input, %{"sessionId" => "old-1", "title" => "Earlier"}))
+  end
+
   # An access flip must not strand the credential a live ACP session was
   # given: the next turn relaunches with the rotated one, and the old agent
   # process is stopped rather than left linked to the runtime.

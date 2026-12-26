@@ -491,7 +491,7 @@ Feature: Reviewing a pull request
     Then the files arrive in slices and every file's line counts are known
 
   # Upstream #22374: GitLab merge requests showed no added and removed lines.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A GitLab merge request shows its line counts
     Given GitLab merge request 5 adds 12 lines and removes 4 across 3 files
     When the user opens merge request 5
@@ -2283,7 +2283,7 @@ Feature: Reviewing a pull request
     And a conversation with several comments on one file is listed under that file once
 
   # Upstream #30425: GitLab comments on a whole file or on an image never became conversations.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @priority-low
   Scenario Outline: A GitLab comment on <target> is a conversation
     Given a GitLab merge request has an unresolved comment on <target> of "src/cart.ts"
     When the user reads the merge request
@@ -3149,6 +3149,25 @@ Feature: Reviewing a pull request
     When a client asks for the code of that merge request at the commit "0ddba11cafe"
     Then the user is told "is not one of this merge request's"
 
+  # hal-c2#3080: any commit older than the newest thousand was refused too.
+  @mc @priority-low
+  Scenario: An old commit of a long GitLab merge request still shows its code
+    Given a GitLab merge request has more commits than are listed, "abc1234def" among the older ones
+    When the user opens the code of that commit
+    Then only that commit's changes are shown
+
+  @mc @priority-low
+  Scenario Outline: A commit a long GitLab merge request does not list is refused unless it is its own
+    Given a GitLab merge request has more commits than are listed, and "0ddba11cafe" <where>
+    When a client asks for the code of that merge request at the commit "0ddba11cafe"
+    Then the user is told "<why>"
+
+    Examples:
+      | where                                 | why                                  |
+      | belongs to another merge request      | is not one of this merge request's   |
+      | is no commit of the project           | is not one of this merge request's   |
+      | is one GitLab fails to answer about   | 500 Internal Server Error            |
+
   # hal-c2#3081: GitHub answers for any commit of the repository.
   @mc @priority-low
   Scenario: A commit that is not one of the pull request's is refused
@@ -3226,6 +3245,29 @@ Feature: Reviewing a pull request
     When the user opens its code
     Then the withheld file is listed without its lines
     And the slice says it was cut short
+
+  # hal-c2#3084: a new, deleted, renamed or mode-changed file it withheld looked empty.
+  @mc @priority-low
+  Scenario Outline: A file an older GitLab withheld is told apart from an empty one
+    Given a GitLab merge request from before GitLab 18.4 has two <kind> files, one empty and one too large to show
+    When the user opens its code
+    Then the large file is said to be left out, with how many lines it changes
+    And nothing is said to be left out of the empty file
+
+    Examples:
+      | kind         |
+      | new          |
+      | deleted      |
+      | renamed      |
+      | mode-changed |
+
+  # hal-c2#3084
+  @mc @priority-low
+  Scenario: A file that may have been withheld marks its slice cut short
+    Given a GitLab merge request from before GitLab 18.4 adds a file with nothing to show
+    And GitLab cannot say how many lines its files change
+    When the user opens its code
+    Then the slice says it was cut short
 
   # hal-c2#3057 review: GitLab sends a binary file as git's notice, not as lines.
   @mc @priority-low
@@ -3366,6 +3408,15 @@ Feature: Reviewing a pull request
     Then that thread is among the findings handed over
     And its replies are not listed as findings of their own
 
+  # hal-c2#3060
+  @mc @priority-low
+  Scenario: The conversation of a GitLab merge request has its reactions
+    Given a GitLab merge request with 150 comments that people reacted to
+    When the user opens its conversation
+    Then each comment has its reactions, and the merge request its own
+    And the user's own reactions are marked as theirs
+    And GitLab was not asked about each comment
+
   @mc @priority-low
   Scenario Outline: A part of a GitLab conversation that cannot be read leaves the rest
     Given GitLab cannot answer the request for <part> of a merge request
@@ -3377,13 +3428,13 @@ Feature: Reviewing a pull request
       | part                | consequence                                  |
       | its discussions     | the conversation is marked as cut short      |
       | its commits         | no commits are listed                        |
+      | its reactions       | the comments are shown without reactions     |
 
-    # The MC reads a merge request's notes through its discussions, and no reactions yet.
+    # The MC reads a merge request's notes through its discussions.
     @backlog
     Examples: Parts the MC does not read on their own
       | part                | consequence                                  |
       | its notes           | the conversation is marked as cut short      |
-      | its reactions       | the comments are shown without reactions     |
 
   @mc @priority-high
   Scenario Outline: Words the user typed never travel on a command line
@@ -3942,7 +3993,7 @@ Feature: Reviewing a pull request
     Then GitLab shows the comment on lines 12 to 15
   # Upstream #30575: a GitLab thread on the merge request itself, not on a line, could not be
   # resolved, and the review dropped it.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: A GitLab thread on the merge request as a whole can be resolved and reopened
     Given merge request 7 has an unresolved thread on no file or line
     When the user reads the review threads

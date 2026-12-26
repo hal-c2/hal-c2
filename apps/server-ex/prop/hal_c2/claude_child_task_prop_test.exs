@@ -87,7 +87,8 @@ defmodule HalC2.ClaudeChildTaskPropTest do
   # next answer or command takes. answer: the last answer. ended: how the task ended.
   # said: whether the turn said anything yet. held: whether its run waits for the turn of
   # a notice that was due as the last one ended. monitor: whether one runs. released:
-  # whether the task's end let the process go.
+  # whether the task's end let the process go. continued: whether a restart had the child,
+  # its task ended, go on about the monitor it cut off: a run the task waits no more for.
   def initial_state,
     do: %{
       turn: :prompt,
@@ -100,6 +101,7 @@ defmodule HalC2.ClaudeChildTaskPropTest do
       n: 1,
       answer: nil,
       restarts: 0,
+      continued: false,
       ended: nil,
       monitor: false,
       released: false
@@ -235,8 +237,10 @@ defmodule HalC2.ClaudeChildTaskPropTest do
       else: %{state | turn: nil, idle: true, ended: "interrupted"}
   end
 
-  def next_state(state, _result, {:call, _, :restart, [restarts, _continue]}),
-    do: %{state | restarts: restarts + 1, idle: true, monitor: false}
+  def next_state(state, _result, {:call, _, :restart, [restarts, continue]}) do
+    continued = continue and (state.monitor or state.continued)
+    %{state | restarts: restarts + 1, idle: true, monitor: false, continued: continued}
+  end
 
   def next_state(state, _result, {:call, _, look, []}) when look in [:look, :check], do: state
 
@@ -463,7 +467,11 @@ defmodule HalC2.ClaudeChildTaskPropTest do
           not (state.monitor and item["toolName"] == "Monitor"),
           do: item
 
-    runs = for run <- StreamState.list(child, "run"), run["completedAt"] == nil, do: run
+    runs =
+      for run <- StreamState.list(child, "run"),
+          run["completedAt"] == nil,
+          not state.continued,
+          do: run
 
     case {look() == expected(state), running, runs} do
       {true, [], []} -> :ok

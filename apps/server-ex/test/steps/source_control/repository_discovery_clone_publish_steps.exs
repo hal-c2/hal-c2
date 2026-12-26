@@ -799,6 +799,11 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
     context
   end
 
+  # In a gh configuration of the scenario's own: this machine's is never read.
+  step "the GitHub CLI is signed in to {string}", %{args: [host]} = context do
+    World.gh_sign_in_enterprise(context, host)
+  end
+
   step "the GitHub CLI is signed in to {string} and {string} on the same host and {string} is active",
        %{args: [first, second, active]} = context do
     accounts =
@@ -1055,6 +1060,39 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
 
   step "the host is reported as Forgejo", context do
     assert %{"name" => "Forgejo", "kind" => "forgejo"} = context.host
+    context
+  end
+
+  # `gh pr list` asks the server the checkout's remote is on.
+  step "the checkout's branch has a pull request there", context do
+    World.git!(context.cwd, ~w(checkout -q -b feature/7))
+    World.git!(context.cwd, ~w(update-ref refs/remotes/origin/feature/7 HEAD))
+    url = "https://#{context.server}/acme/shop/pull/7"
+
+    World.cli_rules(context, %{
+      "cmd" => "gh",
+      "args" => ["pr list", "--head feature/7"],
+      "stdout" => [Map.put(Shared.gh_pr("acme/shop", 7), "url", url)]
+    })
+  end
+
+  step "the user looks at the checkout", context do
+    {status, context} = World.call!(context, "vcs.refreshStatus", %{"cwd" => context.cwd})
+    Map.put(context, :status, status)
+  end
+
+  step "that pull request is shown, read from {string}", %{args: [host]} = context do
+    url = "https://#{host}/acme/shop/pull/7"
+    assert %{"number" => 7, "headRef" => "feature/7", "url" => ^url} = context.status["pr"]
+    assert [_ | _] = asked = World.cli_calls(context, "pr list")
+    assert Enum.all?(asked, &(Path.basename(&1["cwd"]) == Path.basename(context.cwd)))
+    context
+  end
+
+  step "no pull request is shown and GitHub is asked for none", context do
+    assert context.status["pr"] == nil
+    asked = for %{"cmd" => "gh", "args" => args} <- World.cli_calls(context), do: args
+    refute Enum.any?(asked, &(hd(&1) in ["api", "pr"])), inspect(asked)
     context
   end
 
@@ -1949,6 +1987,42 @@ defmodule HalC2.Steps.SourceControl.RepositoryDiscoveryClonePublish do
     assert File.read!(context.asked_host) == host
     assert url == "https://#{host}/#{path}"
     assert ssh == "git@#{host}:#{path}.git"
+    context
+  end
+
+  # --- a GitLab project named without its server -------------------------------------
+
+  step ~r/^the GitLab CLI is signed in to "(?<host>[^"]+)"(?: and "(?<other>[^"]+)")? but not to gitlab.com$/,
+       %{args: [host | other]} = context do
+    context = World.fake_cli(context, ["glab"])
+    dir = Mc.tmp_dir(context.mc, "glab-config")
+
+    TokenClis.configure(dir, "glab", [host | Enum.reject(other, &(&1 in [nil, ""]))], [
+      "gitlab.com"
+    ])
+
+    World.put_os_env("GLAB_CONFIG_DIR", dir)
+    for name <- ~w(GITLAB_HOST GITLAB_URI GL_HOST), do: World.put_os_env(name, nil)
+    context
+  end
+
+  step "only {string} is asked", %{args: [host]} = context do
+    assert {:ok, _} = context.reply
+    assert [_ | _] = calls = World.cli_calls(context, ~r"^(api|repo) ")
+    assert Enum.uniq(for(call <- calls, do: call["gitlabHost"])) == [host]
+    context
+  end
+
+  step "the user is told to name {string} or {string}", %{args: [one, two]} = context do
+    assert {:error, _, _} = context.reply
+    said = World.failure(context)
+    assert said =~ "You are not signed in to gitlab.com, but to #{one} and #{two}."
+    assert said =~ "#{one}/group/project"
+    context
+  end
+
+  step "GitLab is not asked", context do
+    assert World.cli_calls(context, ~r"^(api|repo) ") == []
     context
   end
 

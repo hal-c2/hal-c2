@@ -70,6 +70,59 @@ defmodule HalC2.AgentMicroVMMountsPropTest do
     end
   end
 
+  property "a review shares only the paths it was given, a file's folder at the widest",
+    numtests: HalC2.Prop.numtests(100) do
+    forall {tools, review?} <- {non_empty(list(tool())), boolean()} do
+      dir =
+        Path.join(
+          System.tmp_dir!(),
+          "microvm-shares-#{System.pid()}-#{System.unique_integer([:positive])}"
+        )
+
+      home = Path.join(dir, "home")
+      workspace = Path.join(dir, "workspace")
+      File.mkdir_p!(workspace)
+      before = System.get_env("HOME")
+
+      paths =
+        for {kind, name} <- tools do
+          path = Path.join([home, "tools", "#{kind}-#{name}"])
+          File.mkdir_p!(Path.dirname(path))
+          if kind == :file, do: File.write!(path, ""), else: File.mkdir_p!(path)
+          path
+        end
+
+      result =
+        try do
+          System.put_env("HOME", home)
+          Mounts.resolve(Map.put(%{spec(workspace) | readable: paths}, :review, review?), [], [])
+        after
+          if before, do: System.put_env("HOME", before), else: System.delete_env("HOME")
+          File.rm_rf!(dir)
+        end
+
+      {:ok, mounts} = result
+
+      # As the native launcher picks the folder a mount's daemon serves.
+      shared =
+        for %{mode: :ro} = mount <- mounts do
+          mount[:share] || if(mount.kind == :file, do: Path.dirname(mount.host), else: mount.host)
+        end
+
+      ok? =
+        if review?,
+          do:
+            home not in shared and Enum.all?(shared, &(&1 in [Path.join(home, "tools") | paths])),
+          else: Enum.uniq(shared) == [home]
+
+      ok?
+      |> when_fail(IO.puts("#{review?}: #{inspect(mounts)}"))
+      |> aggregate([review?])
+    end
+  end
+
+  defp tool, do: {oneof([:file, :directory]), integer(0, 5)}
+
   property "write and delete decisions follow the mount mode",
     numtests: HalC2.Prop.numtests(100) do
     forall {mode, operation} <-

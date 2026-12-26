@@ -186,7 +186,7 @@ defmodule HalC2.Push do
   def init(opts) do
     clock = opts[:clock] || fn -> System.os_time(:millisecond) end
     if Process.whereis(HalC2.Shell), do: :ok = HalC2.Shell.subscribe(self())
-    if Process.whereis(HalC2.Auth), do: {:ok, _, _} = HalC2.Auth.subscribe(self())
+    watch_sign_ins()
 
     registrations = load()
     shell = HalC2.Shell.query(kind: "thread")
@@ -220,6 +220,14 @@ defmodule HalC2.Push do
     {seen, _due} = Alerts.observe(%{}, threads(shell), state.started_at)
     if state.migrated != [], do: send(self(), :tick)
     {:ok, %{state | seen: seen}, :hibernate}
+  end
+
+  # Hears of revoked sessions; later, while the store of sign-ins cannot be read.
+  defp watch_sign_ins do
+    if Process.whereis(HalC2.Auth), do: {:ok, _, _} = HalC2.Auth.subscribe(self())
+    :ok
+  rescue
+    HalC2.Auth.Unavailable -> Process.send_after(self(), :watch_sign_ins, 1_000)
   end
 
   # Where an alert event goes: the running notification channels, and the flows
@@ -283,6 +291,8 @@ defmodule HalC2.Push do
     if Process.whereis(HalC2.Auth),
       do: match?({:ok, _}, HalC2.Auth.session_scopes(session)),
       else: true
+  rescue
+    HalC2.Auth.Unavailable -> true
   end
 
   @impl true
@@ -296,7 +306,11 @@ defmodule HalC2.Push do
   def handle_call({:unregister, session}, _from, state),
     do: {:reply, {:ok, %{}}, drop(state, session)}
 
-  def handle_call(:registrations, _from, state), do: {:reply, state.registrations, state}
+  # A session whose revoke waits to be saved is sent nothing more.
+  def handle_call(:registrations, _from, state) do
+    refused? = fn {session, _registration} -> HalC2.Auth.refused?(session) end
+    {:reply, Map.reject(state.registrations, refused?), state}
+  end
 
   def handle_call(:drain, _from, state) do
     # What the shell sent before this call is in the mailbox once its own reply is.
@@ -355,6 +369,13 @@ defmodule HalC2.Push do
         state
       ),
       do: {:noreply, drop(state, payload["sessionId"])}
+
+  # Sessions revoked before this heard of them are dropped as in `load/0`.
+  def handle_info(:watch_sign_ins, state) do
+    watch_sign_ins()
+    gone = for {session, _} <- state.registrations, not valid_session?(session), do: session
+    {:noreply, Enum.reduce(gone, state, &drop(&2, &1))}
+  end
 
   def handle_info(_other, state), do: {:noreply, state}
 

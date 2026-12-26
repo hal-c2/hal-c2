@@ -11,7 +11,7 @@ import {
   TrimmedString,
 } from "./baseSchemas.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
-import { SecretProviderConfig, SecretProviderId } from "./secretReference.ts";
+import { SecretProviderConfig, SecretProviderId, SecretReference } from "./secretReference.ts";
 import { EnvironmentMachineKind, ThreadEnvMode, WorktreeSubmodules } from "./environment.ts";
 import { KeybindingShortcut } from "./keybindings.ts";
 import {
@@ -918,6 +918,40 @@ export class StoreReclaimError extends Schema.TaggedError<StoreReclaimError>()(
   }
 }
 
+/**
+ * A source control host in `ServerSettings.sourceControlHosts`. A saved token is only
+ * said to be there (`valueRedacted`); one read from a secret provider shows its
+ * reference. The MC saves tokens for `github` and `bitbucket` hosts, and shows only the
+ * provider of a host it does not know.
+ */
+export const SourceControlHostSettings = Schema.Struct({
+  provider: TrimmedNonEmptyString,
+  /** The account of a Bitbucket API token. An access token has none. */
+  email: Schema.optionalKey(TrimmedNonEmptyString),
+  token: Schema.optionalKey(
+    Schema.Union([
+      Schema.Struct({ secret: SecretReference }),
+      Schema.Struct({ valueRedacted: Schema.Literal(true) }),
+    ]),
+  ),
+});
+export type SourceControlHostSettings = typeof SourceControlHostSettings.Type;
+
+/** A change to one host: a field left out stays as it is, and `null` clears it. */
+export const SourceControlHostPatch = Schema.Struct({
+  provider: TrimmedNonEmptyString,
+  email: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+  token: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Union([
+        Schema.Struct({ secret: SecretReference }),
+        Schema.Struct({ value: TrimmedNonEmptyString }),
+      ]),
+    ),
+  ),
+});
+export type SourceControlHostPatch = typeof SourceControlHostPatch.Type;
+
 export const ServerSettings = Schema.Struct({
   worktreeCleanup: WorktreeCleanup.pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   storageCleanup: StorageCleanupSettings.pipe(
@@ -1187,6 +1221,10 @@ export const ServerSettings = Schema.Struct({
   secretProviders: Schema.Record(SecretProviderId, SecretProviderConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  /** The source control hosts with a saved token, by host (`github.com`). */
+  sourceControlHosts: Schema.Record(TrimmedNonEmptyString, SourceControlHostSettings).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
   /**
    * The environment's model favourites, shared by every client. `null` until a client
    * keeps one here; an empty list is the user's. Changed one model at a time with
@@ -1251,6 +1289,8 @@ export const ServerSettingsOperation = Schema.Literals([
   "write-secret",
   "write-file",
   "prepare-directory",
+  // To an MC without the `sourceControlHostTokens` capability.
+  "save-source-control-hosts",
 ]);
 export type ServerSettingsOperation = typeof ServerSettingsOperation.Type;
 
@@ -1267,6 +1307,9 @@ export class ServerSettingsError extends Schema.TaggedError<ServerSettingsError>
   },
 ) {
   override get message(): string {
+    if (this.operation === "save-source-control-hosts") {
+      return "This environment's version of HAL-C2 cannot keep a source control token safe, so it was not sent. Update HAL-C2 on that machine, then save it again.";
+    }
     const provider =
       this.providerInstanceId === undefined ? "" : ` for provider ${this.providerInstanceId}`;
     const variable =
@@ -1408,6 +1451,10 @@ export const ServerSettingsPatch = Schema.Struct({
   // patches risk leaving driver-specific config in a half-merged state.
   // The web UI sends a fully-formed map every time it edits this field.
   providerInstances: Schema.optionalKey(Schema.Record(ProviderInstanceId, ProviderInstanceConfig)),
+  /** Each entry changes one host and leaves the others alone; `null` removes the host. */
+  sourceControlHosts: Schema.optionalKey(
+    Schema.Record(TrimmedNonEmptyString, Schema.NullOr(SourceControlHostPatch)),
+  ),
   /** Each entry replaces one model's rates; `null` restores automatic pricing. */
   usagePriceOverrides: Schema.optionalKey(
     Schema.Record(TrimmedNonEmptyString, Schema.NullOr(UsageModelPriceOverride)),

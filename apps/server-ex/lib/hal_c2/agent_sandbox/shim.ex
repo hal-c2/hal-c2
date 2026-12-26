@@ -74,7 +74,11 @@ defmodule HalC2.AgentSandbox.Shim do
       installs = for tool <- tools, tool.dir in dirs, do: tool.install
 
       # A sandbox may show a folder at the spelling it is given alone.
-      readable = Enum.flat_map(installs, &[&1, Paths.real(&1)])
+      readable =
+        for install <- installs,
+            spelling <- [install, Paths.real(install)],
+            path <- Paths.install_for_review(spelling),
+            do: path
 
       %{put_path(launch, Enum.join(dirs, ":")) | readable: Enum.uniq(launch.readable ++ readable)}
     else
@@ -193,12 +197,12 @@ defmodule HalC2.AgentSandbox.Shim do
   defp shown(launch, tool) do
     case install_folder(tool) do
       nil -> launch
-      install -> %{launch | readable: launch.readable ++ [install]}
+      install -> %{launch | readable: launch.readable ++ Paths.install_for_review(install)}
     end
   end
 
-  # A tool is its whole install folder (`<data>/installs/<tool>/<version>`): an npm package's
-  # launcher loads what is beside it.
+  # A tool is its whole install folder (`<data>/installs/<tool>/<version>`), shown without a
+  # registry's token: an npm package's launcher loads what is beside it.
   defp install_folder(path) do
     case Regex.run(~r{\A.+/installs/[^/]+/[^/]+(?=/)}, path) do
       [install] -> install

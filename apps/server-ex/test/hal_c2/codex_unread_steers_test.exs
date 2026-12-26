@@ -5,6 +5,7 @@ defmodule HalC2.CodexUnreadSteersTest do
   use ExUnit.Case, async: false
 
   alias HalC2.StreamState
+  alias HalC2.Test.GoneAtSend
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
@@ -141,6 +142,26 @@ defmodule HalC2.CodexUnreadSteersTest do
 
     assert [notice] = notices(context)
     assert notice["message"] =~ ~s("wait, use the staging database")
+  end
+
+  # hal-c2#4054: the app-server ended while the retry waited, and the runtime had not
+  # heard of it.
+  test "a retry whose app-server has ended fails the turn, quoting the steers it carried",
+       %{context: context} do
+    context = steer(context, "wait, use the staging database")
+    overload(context)
+    {pid, %{conn: conn}} = World.codex_runtime(context, @thread)
+    os_pid = HalC2.Subprocess.os_pid(:sys.get_state(conn).sub)
+    GoneAtSend.at_write(conn, "turn/start", GoneAtSend.finish(os_pid))
+    release(context)
+    World.await_runs(context, @thread, ["failed"])
+
+    assert [notice] = notices(context)
+    assert notice["message"] =~ ~s("wait, use the staging database")
+
+    World.post_message(context, @thread, "hello again")
+    World.await_runs(context, @thread, ["failed", "completed"])
+    assert {^pid, _} = World.codex_runtime(context, @thread)
   end
 
   defp take_in(context, text) do

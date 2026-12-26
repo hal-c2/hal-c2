@@ -33,7 +33,7 @@ step("a git text converter configured for {string} fails", (ctx: World) => {
  * What the user can read of the failure: the panel's log with each wrapped row joined
  * (the status line below it clips the same reason to one row).
  */
-async function failureText(ctx: World): Promise<string> {
+export async function failureText(ctx: World): Promise<string> {
   await settle(ctx);
   expect(statusText(ctx)).toContain("Git failed");
   await focusPanel(ctx);

@@ -124,6 +124,25 @@ Feature: Adding projects
       Then the project is titled "shop"
       And its workspace folder is the expanded home path ending in "code/shop"
 
+    # hal-c2#3971
+    @mc
+    Scenario: A folder whose name ends in a space is worked in, not the one beside it
+      Given the repositories "~/code/notes " and "~/code/notes" side by side
+      When a client creates a project at "~/code/notes " without a title
+      Then the project's folder is exactly "~/code/notes "
+      When the agent writes "today.md" in a thread of that project
+      Then the changes of "~/code/notes " are "today.md"
+      When the user commits the changes of "~/code/notes "
+      Then the last commit of "~/code/notes " holds "today.md"
+      And "~/code/notes" is as it was
+
+    # hal-c2#3971
+    @mc
+    Scenario: A path pasted with stray spaces finds the folder that is there
+      Given the repositories "~/code/notes" and "~/code/shop" side by side
+      When a client creates a project at "~/code/notes  " without asking to create the folder
+      Then the project's folder is exactly "~/code/notes"
+
     @mc
     Scenario Outline: A relative path is refused as a project folder
       When a client creates a project at "<path>" without a title
@@ -311,7 +330,7 @@ Feature: Adding projects
 
     # Upstream #29843: a new named project's starter files are written with LF endings, and a git that
     # refuses LF files (core.safecrlf with CRLF conversion) failed the project and removed its folder.
-    @backlog @mc
+    @mc
     Scenario: A new named project is created when git refuses files with LF line endings
       Given the user's git refuses to stage files whose LF endings it would convert
       When the user creates the new project "fresh" by name
@@ -338,7 +357,7 @@ Feature: Adding projects
 
     # Upstream #28219: creating a project on a machine without Git said only that the folder
     # could not be created.
-    @backlog @mc
+    @mc
     Scenario: Creating a project on a machine without Git says Git is missing
       Given Git is not installed on the MC's machine
       When the user creates a new project "shop"
@@ -630,7 +649,7 @@ Feature: Adding projects
       And the user can cancel the clone
 
     # Upstream #22780: a clone git has gone silent on is marked stalled after 20 seconds.
-    @backlog @mc
+    @mc
     Scenario: A clone with no progress for 20 seconds is reported as stalled
       Given a clone of "acme/shop" is receiving objects at 24 percent
       When git reports no progress for 20 seconds
@@ -682,7 +701,7 @@ Feature: Adding projects
 
     # Upstream #23170: GitCafe, GitLab, Bitbucket and Azure DevOps clone over SSH, and a machine
     # with no SSH key for the host failed every time, Retry included.
-    @backlog @mc
+    @mc
     Scenario: A clone whose SSH key is refused tries once more over HTTPS
       Given the host refuses this machine's SSH key but its HTTPS credentials work
       When the user clones "acme/shop" from GitLab without choosing SSH
@@ -704,7 +723,7 @@ Feature: Adding projects
 
     # Upstream #28365: a clone the MC tracked dropped the protocol the user asked for, so a clone
     # asked over SSH still fell back to HTTPS, on Retry too.
-    @backlog @mc
+    @mc
     Scenario: A clone asked over SSH stays on SSH when it is retried
       Given the user cloned "acme/shop" over SSH and the host refused this machine's SSH key
       When the user retries the clone
@@ -1001,7 +1020,7 @@ Feature: Adding projects
       And no project is created
 
     # Upstream #17379: a bare name stopped resolving when lookups moved off the gh CLI.
-    @backlog @mc
+    @mc
     Scenario: A bare repository name is the signed-in account's repository
       Given the user is signed in to GitHub as "octocat"
       When the user looks up the GitHub repository " notes.git "
@@ -1266,6 +1285,12 @@ Feature: Adding projects
       Given the repository "shop" has a favicon
       When a clone of "shop" finishes into an empty folder
       Then the project's icon is the repository's favicon, not a letter
+
+    @desktop @mobile
+    Scenario: A clone that finishes shows the repository's icon without a restart
+      Given a clone of "acme/shop" is running into an empty folder
+      When the clone finishes with a favicon in the repository
+      Then the project shows the repository's favicon
 
     # Upstream #36228: Add to another machine capped ignored files at 200 alphabetically with no
     # search, making ignored files sorting later unreachable.

@@ -97,12 +97,32 @@ Column {
         settings.dirty = true;
     }
 
-    // `key`'s entry for `repository` in a per-repository map, or undefined to remove it.
-    function setFor(key, repository, value) {
+    // Sets `entry` of the map `key`, or removes it for undefined.
+    function setFor(key, entry, value) {
         const next = Object.assign({}, settings.values[key] ?? {});
         if (value === undefined)
-            delete next[repository];
+            delete next[entry];
         else
+            next[entry] = value;
+        settings.set(key, next);
+    }
+
+    // The names `repository` has in the per-repository map `key`. A host reads a
+    // repository's name in any case, as the reviews do.
+    function namesOf(key, repository) {
+        return Object.keys(settings.values[key] ?? {}).filter(each => each.toLowerCase() === repository.toLowerCase());
+    }
+
+    function forRepository(key, repository) {
+        const names = settings.namesOf(key, repository);
+        return names.length > 0 ? settings.values[key][names[0]] : undefined;
+    }
+
+    function setForRepository(key, repository, value) {
+        const next = Object.assign({}, settings.values[key] ?? {});
+        for (const name of settings.namesOf(key, repository))
+            delete next[name];
+        if (value !== undefined)
             next[repository] = value;
         settings.set(key, next);
     }
@@ -363,8 +383,8 @@ Column {
                     objectName: "codeReviewActivation:" + activation.modelData
                     Layout.fillWidth: true
                     options: [{ value: "", label: qsTr("As above") }].concat(settings.activations)
-                    value: (settings.values.activationByRepository ?? {})[activation.modelData] ?? ""
-                    onPicked: value => settings.setFor("activationByRepository", activation.modelData, value === "" ? undefined : value)
+                    value: settings.forRepository("activationByRepository", activation.modelData) ?? ""
+                    onPicked: value => settings.setForRepository("activationByRepository", activation.modelData, value === "" ? undefined : value)
                 }
             }
         }
@@ -614,13 +634,13 @@ Column {
 
         SettingsField {
             title: qsTr("Review sandbox")
-            description: qsTr("OS sandbox and MicroVM use HAL-C2's built-in agent sandbox and work with any built-in agent (including Antigravity, Claude, Codex, OpenCode, Cursor, Grok, Pi, and Muse). OpenShell runs Claude or Codex in an OpenShell container with an API key.")
+            description: qsTr("OS sandbox and MicroVM use HAL-C2's built-in agent sandbox and work with any built-in agent except Cursor. OpenShell runs Claude or Codex in an OpenShell container with an API key.")
 
             ShellChoice {
                 objectName: "codeReviewSetting:sandbox"
                 Layout.fillWidth: true
                 options: [
-                    { value: "os", label: qsTr("OS sandbox (Bubblewrap / Seatbelt)") },
+                    { value: "os", label: qsTr("OS sandbox (Linux Bubblewrap)") },
                     { value: "microvm", label: qsTr("MicroVM (Linux KVM)") },
                     { value: "openshell", label: qsTr("OpenShell (Claude / Codex)") }
                 ]
@@ -637,10 +657,10 @@ Column {
             visible: settings.provider !== null && !settings.providerSandboxable
             text: settings.usingOpenShell
                 ? (settings.values.reviewTrustedOnThisMachine === true
-                    ? qsTr("%1 cannot run in an OpenShell sandbox yet, so reviews of pull requests HAL-C2 does not trust fail. Pick Claude or Codex, or switch Review sandbox to OS sandbox or MicroVM.").arg(settings.provider?.name ?? "")
+                    ? qsTr("%1 cannot run in an OpenShell sandbox yet, so reviews that need one fail. Pick Claude or Codex, or switch Review sandbox to OS sandbox or MicroVM.").arg(settings.provider?.name ?? "")
                     : qsTr("Every review runs in an OpenShell sandbox, which %1 cannot run in yet, so its reviews fail. Pick Claude or Codex, or switch Review sandbox to OS sandbox or MicroVM.").arg(settings.provider?.name ?? ""))
                 : (settings.values.reviewTrustedOnThisMachine === true
-                    ? qsTr("%1 cannot run in a sandbox yet, so reviews of pull requests HAL-C2 does not trust fail.").arg(settings.provider?.name ?? "")
+                    ? qsTr("%1 cannot run in a sandbox yet, so reviews that need one fail.").arg(settings.provider?.name ?? "")
                     : qsTr("Every review runs in a sandbox, which %1 cannot run in yet, so its reviews fail.").arg(settings.provider?.name ?? ""))
             color: settings.errorColor
             wrapMode: Text.Wrap
@@ -654,7 +674,7 @@ Column {
             Layout.fillWidth: true
             visible: settings.usingOpenShell && settings.provider !== null && settings.provider.sandboxable !== false && !!settings.provider.sandboxRefusal
             text: settings.values.reviewTrustedOnThisMachine === true
-                ? qsTr("Reviews of pull requests HAL-C2 does not trust run in a sandbox, where %1 fails: %2").arg(settings.provider?.name ?? "").arg(settings.provider?.sandboxRefusal ?? "")
+                ? qsTr("Reviews that need a sandbox fail with %1: %2").arg(settings.provider?.name ?? "").arg(settings.provider?.sandboxRefusal ?? "")
                 : qsTr("Every review runs in a sandbox, where %1 fails: %2").arg(settings.provider?.name ?? "").arg(settings.provider?.sandboxRefusal ?? "")
             color: settings.errorColor
             wrapMode: Text.Wrap
@@ -676,7 +696,7 @@ Column {
         Toggle {
             key: "reviewTrustedOnThisMachine"
             title: qsTr("Review trusted pull requests on this machine")
-            description: qsTr("Off, every review runs in the chosen review sandbox. On, reviews of pull requests HAL-C2 trusts run here, with their tool to report and none of HAL-C2's others: the pull request's code and text then reach this machine, its files and its credentials. A pull request opened by someone who is not a member, collaborator or trusted login, or whose commits come from someone else's fork, is reviewed in a sandbox either way.")
+            description: qsTr("Off, every review runs in the chosen review sandbox. On, reviews of trusted pull requests run here when everyone behind the commit can write to the repository, with their tool to report and none of HAL-C2's others: the pull request's code and text then reach this machine, its files and its credentials. Every other pull request, such as one from a collaborator who can only read, or with unsigned commits on any fork, is reviewed in a sandbox either way.")
         }
 
         // Side by side where they fit, one under the other on a narrow screen.
@@ -804,10 +824,10 @@ Column {
                 ShellTextArea {
                     Layout.fillWidth: true
                     Layout.preferredHeight: Math.max(64, implicitHeight)
-                    text: (settings.values.instructions ?? {})[instructions.modelData] ?? ""
+                    text: settings.forRepository("instructions", instructions.modelData) ?? ""
                     Accessible.name: instructions.title
                     onTextChanged: if (activeFocus)
-                        settings.setFor("instructions", instructions.modelData, text.trim().length > 0 ? text : undefined)
+                        settings.setForRepository("instructions", instructions.modelData, text.trim().length > 0 ? text : undefined)
                 }
             }
         }
@@ -856,10 +876,11 @@ Column {
                 title: qsTr("Publishing for %1").arg(modelData)
 
                 ShellChoice {
+                    objectName: "codeReviewPublishing:" + publishing.modelData
                     Layout.fillWidth: true
                     options: [{ value: "", label: qsTr("As above") }].concat(settings.modes)
-                    value: (settings.values.publishingByRepository ?? {})[publishing.modelData] ?? ""
-                    onPicked: value => settings.setFor("publishingByRepository", publishing.modelData, value === "" ? undefined : value)
+                    value: settings.forRepository("publishingByRepository", publishing.modelData) ?? ""
+                    onPicked: value => settings.setForRepository("publishingByRepository", publishing.modelData, value === "" ? undefined : value)
                 }
             }
         }
@@ -882,6 +903,33 @@ Column {
             key: "verdictAsComment"
             title: qsTr("Post verdicts as comments")
             description: qsTr("Post reviews as comments rather than approvals or change requests.")
+        }
+
+        Repeater {
+            model: settings.watched
+
+            delegate: SettingsField {
+                id: verdicts
+
+                required property string modelData
+
+                title: qsTr("Verdicts for %1").arg(modelData)
+
+                ShellChoice {
+                    objectName: "codeReviewVerdicts:" + verdicts.modelData
+                    Layout.fillWidth: true
+                    options: [
+                        { value: "", label: qsTr("As above") },
+                        { value: "comment", label: qsTr("Post as comments") },
+                        { value: "decision", label: qsTr("Approve or request changes") }
+                    ]
+                    value: {
+                        const own = settings.forRepository("verdictAsCommentByRepository", verdicts.modelData);
+                        return own === undefined ? "" : own ? "comment" : "decision";
+                    }
+                    onPicked: value => settings.setForRepository("verdictAsCommentByRepository", verdicts.modelData, value === "" ? undefined : value === "comment")
+                }
+            }
         }
 
         Label {

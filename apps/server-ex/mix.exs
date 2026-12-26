@@ -464,6 +464,9 @@ defmodule HalC2.MixProject do
         ),
       # The emulator's flags, which only a restart changes.
       "vmArgs" => digest.(Enum.filter([Path.join(rel, "vm.args")], &File.exists?/1)),
+      # The newest store this version opens, which the MC it replaces checks its own
+      # against before anything moves (`HalC2.Upgrade.Preflight.store/2`).
+      "storeSchema" => HalC2.Store.schema_version(),
       # The release carries SASL, so `release_handler` can install the next one in place.
       "releaseUpgrades" => true
     }

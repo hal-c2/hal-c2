@@ -29,6 +29,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
     File.write!(wrapper, """
     #!/bin/sh
     printf '%s %s\n' "$$" "$OPENCODE_CONFIG_CONTENT" >> #{sh(config_log)}
+    export FAKE_ACP_LOG=#{sh(Path.join(dir, "opencode-acp.log"))}
     FAKE_ACP_TRACE=#{sh(trace)} exec python3 -u #{sh(@fake_acp)} "$@"
     """)
 
@@ -73,7 +74,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
     %{work: work, dir: dir, config_log: config_log, trace: trace}
   end
 
-  for {instance, model} <- [{"grok", "grok-4"}, {"opencode", "gpt-5.4"}] do
+  for {instance, model} <- [{"grok", "grok-4"}, {"opencode", "fake/one"}] do
     test "a #{instance} prompt error with a string `data` fails the turn with its message",
          %{work: work, dir: dir} do
       thread_id = create_thread(work, unquote(instance), unquote(model))
@@ -110,7 +111,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
        %{work: work} do
     for {instance, model, label} <- [
           {"grok", "grok-4", "Grok"},
-          {"opencode", "gpt-5.4", "OpenCode"}
+          {"opencode", "fake/one", "OpenCode"}
         ] do
       thread_id = create_thread(work, instance, model)
       {:ok, _} = send_message(thread_id, "m1", "wait for me, stray output")
@@ -127,7 +128,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
   # start, and its error replaced the crash's (main check 50702864003).
   test "a message queued behind a turn whose runtime crashes runs on a new runtime",
        %{work: work} do
-    thread_id = create_thread(work, "opencode", "gpt-5.4")
+    thread_id = create_thread(work, "opencode", "fake/one")
     {:ok, _} = send_message(thread_id, "m1", "wait for me")
     await_statuses(thread_id, ["running"])
     {:ok, _} = send_message(thread_id, "m2", "say done")
@@ -249,7 +250,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
     })
 
     assert HalC2.Acp.driver("opencode_work") == "opencode"
-    thread_id = create_thread(work, "opencode_work", "gpt-5.4")
+    thread_id = create_thread(work, "opencode_work", "fake/one")
     {:ok, _} = send_message(thread_id, "m1", "wait for me")
     [%{"id" => run_id}] = await_statuses(thread_id, ["running"])
     await_waiting_file(thread_id, trace <> ".waiting")
@@ -261,6 +262,44 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
              })
 
     await_message(thread_id, "steered: use the new API")
+  end
+
+  # The sandbox blanks the MC's own variables, except those the launch sets itself.
+  test "an OpenCode in a sandboxed review is not given the config the MC was started with",
+       %{work: work, dir: dir, config_log: config_log, trace: trace} do
+    config = JSON.encode!(%{"provider" => %{"own" => %{"options" => %{"apiKey" => "secret"}}}})
+    Env.put_system("OPENCODE_CONFIG_CONTENT", config)
+
+    thread_id = create_thread(work, "opencode", "fake/one")
+    {:ok, _} = send_message(thread_id, "m1", "wait for me")
+    await_waiting_file(thread_id, trace <> ".waiting")
+    assert %{"provider" => %{"own" => _}} = session_config(thread_id, dir, config_log)
+
+    [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, thread_id)
+    review = Map.put(:sys.get_state(runtime).turn, :review_sandbox, true)
+    GenServer.stop(runtime)
+    HalC2.Acp.ThreadRuntime.start_turn(thread_id, review)
+
+    assert session_config(thread_id, dir, config_log) == %{
+             "permission" => %{"external_directory" => "allow"}
+           }
+  end
+
+  test "an OpenCode in a sandboxed review is not offered to ask the user",
+       %{work: work, dir: dir, trace: trace} do
+    thread_id = create_thread(work, "opencode", "fake/one")
+    {:ok, _} = send_message(thread_id, "m1", "wait for me")
+    await_waiting_file(thread_id, trace <> ".waiting")
+    assert %{"elicitation" => %{"form" => _, "url" => _}} = last_capabilities(dir)
+
+    [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, thread_id)
+    review = Map.put(:sys.get_state(runtime).turn, :review_sandbox, true)
+    GenServer.stop(runtime)
+    HalC2.Acp.ThreadRuntime.start_turn(thread_id, review)
+
+    capabilities = last_capabilities(dir)
+    assert %{"opencode/child-session-updates" => true} = capabilities["_meta"]
+    refute Map.has_key?(capabilities, "elicitation")
   end
 
   test "an OpenCode config from the instance keeps its settings when its task tool is denied",
@@ -284,7 +323,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
       }
     })
 
-    thread_id = create_thread(work, "opencode", "gpt-5.4")
+    thread_id = create_thread(work, "opencode", "fake/one")
     {:ok, _} = send_message(thread_id, "m1", "say done")
     await_statuses(thread_id, ["completed"])
 
@@ -310,7 +349,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
       "projectSettingsOverrides" => %{"project-1" => %{"projectEnvironment" => "dotenv"}}
     })
 
-    thread_id = create_thread(work, "opencode", "gpt-5.4")
+    thread_id = create_thread(work, "opencode", "fake/one")
     {:ok, _} = send_message(thread_id, "m1", "say done")
     await_statuses(thread_id, ["completed"])
 
@@ -329,7 +368,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
   # config OpenCode starts with; no other mode does, and a rule of the user's own holds.
   describe "work outside the project in the config OpenCode starts with" do
     test "is allowed in Full access", %{work: work, dir: dir, config_log: config_log} do
-      thread_id = create_thread(work, "opencode", "gpt-5.4")
+      thread_id = create_thread(work, "opencode", "fake/one")
       {:ok, _} = send_message(thread_id, "m1", "say done")
       await_statuses(thread_id, ["completed"])
 
@@ -340,7 +379,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
 
     test "is left to OpenCode in approval required",
          %{work: work, dir: dir, config_log: config_log} do
-      thread_id = create_thread(work, "opencode", "gpt-5.4", "approval-required")
+      thread_id = create_thread(work, "opencode", "fake/one", "approval-required")
       {:ok, _} = send_message(thread_id, "m1", "say done")
       await_statuses(thread_id, ["completed"])
 
@@ -370,7 +409,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
           }
         })
 
-        thread_id = create_thread(work, "opencode", "gpt-5.4")
+        thread_id = create_thread(work, "opencode", "fake/one")
         {:ok, _} = send_message(thread_id, "m1", "say done")
         await_statuses(thread_id, ["completed"])
 
@@ -387,7 +426,7 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
       "FAKE_ACP_HANG_LOAD" => "1"
     })
 
-    thread_id = create_thread(work, "opencode", "gpt-5.4")
+    thread_id = create_thread(work, "opencode", "fake/one")
     {:ok, _} = send_message(thread_id, "m1", "say done")
     await_statuses(thread_id, ["completed"])
 
@@ -531,6 +570,133 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
     end
   end
 
+  describe "an approval asked as a form" do
+    @mark %{"codex_approval_kind" => "mcp_tool_call"}
+
+    defp ask_form(fields), do: "ask elicitation/create " <> JSON.encode!(form(fields))
+
+    defp form(fields) do
+      Map.merge(
+        %{
+          "mode" => "form",
+          "message" => "Allow the docs server to run tool search?",
+          "requestedSchema" => %{"type" => "object", "properties" => %{}}
+        },
+        fields
+      )
+    end
+
+    # What the agent got back for its forms, in order.
+    defp form_answers(dir) do
+      for line <- File.stream!(Path.join(dir, "registry.log")),
+          %{"event" => "response", "id" => "ask-" <> _} = answer <- [JSON.decode!(line)],
+          do: answer["result"]
+    end
+
+    defp decide(thread_id, answer) do
+      request = await_request(thread_id)
+
+      {:ok, _} =
+        Orchestration.dispatch(
+          Map.merge(
+            %{
+              "type" => "runtime-request.respond",
+              "threadId" => thread_id,
+              "requestId" => request["id"]
+            },
+            answer
+          )
+        )
+
+      request
+    end
+
+    test "is decided as any other, and remembered for the session", %{work: work, dir: dir} do
+      thread_id = registry_thread(work, dir, "acme", "approval-required")
+      marked = ask_form(%{"_meta" => @mark})
+
+      other =
+        ask_form(%{"_meta" => @mark, "message" => "Allow the docs server to run tool drop?"})
+
+      for {text, decision, runs} <- [
+            {marked, "decline", 1},
+            {marked, "cancel", 2},
+            {marked, "acceptForSession", 3},
+            # Allowed by the answer before it, which covers this tool alone.
+            {marked, nil, 4},
+            {other, "accept", 5}
+          ] do
+        {:ok, _} = send_message(thread_id, "m#{runs}", text)
+        if decision, do: decide(thread_id, %{"decision" => decision})
+        await_statuses(thread_id, List.duplicate("completed", runs))
+      end
+
+      accept = %{"action" => "accept", "content" => %{}}
+
+      assert form_answers(dir) == [
+               %{"action" => "decline"},
+               %{"action" => "cancel"},
+               Map.put(accept, "_meta", %{"persist" => "session"}),
+               accept,
+               accept
+             ]
+
+      requests = thread_id |> current() |> StreamState.list("runtime-request")
+      assert length(requests) == 4
+      assert Enum.all?(requests, &(&1["kind"] == "permission"))
+    end
+
+    test "is a question in full access without the mark, or with something to fill in",
+         %{work: work, dir: dir} do
+      thread_id = registry_thread(work, dir, "acme", "full-access")
+
+      schema = %{
+        "type" => "object",
+        "properties" => %{"go" => %{"type" => "boolean", "title" => "Go ahead"}}
+      }
+
+      for {fields, runs} <- [
+            {%{"requestedSchema" => schema}, 1},
+            {%{"requestedSchema" => schema, "_meta" => @mark}, 2}
+          ] do
+        {:ok, _} = send_message(thread_id, "m#{runs}", ask_form(fields))
+        request = decide(thread_id, %{"answers" => %{"go" => "No"}})
+        assert request["kind"] == "user_input"
+        await_statuses(thread_id, List.duplicate("completed", runs))
+      end
+
+      # Worded as an approval and nothing more, it is no question the user could answer.
+      {:ok, _} = send_message(thread_id, "m3", ask_form(%{}))
+      await_statuses(thread_id, List.duplicate("completed", 3))
+
+      no = %{"action" => "accept", "content" => %{"go" => false}}
+      assert form_answers(dir) == [no, no, %{"action" => "decline"}]
+    end
+
+    test "ends with the turn the user stops, as a question does", %{work: work, dir: dir} do
+      thread_id = registry_thread(work, dir, "acme", "approval-required")
+      field = %{"properties" => %{"name" => %{"type" => "string"}}}
+
+      for {fields, answer, runs} <- [
+            {%{"_meta" => @mark}, %{"decision" => "accept"}, 1},
+            {%{"requestedSchema" => field}, %{"answers" => %{"name" => "Ada"}}, 2}
+          ] do
+        {:ok, _} = send_message(thread_id, "m#{runs}", ask_form(fields))
+        %{"id" => request} = await_request(thread_id)
+        {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => thread_id})
+        await_statuses(thread_id, List.duplicate("interrupted", runs))
+
+        assert StreamState.get(current(thread_id), "runtime-request")[request]["status"] ==
+                 "cancelled"
+
+        # Too late: the agent has its one answer.
+        late = %{"type" => "runtime-request.respond", "threadId" => thread_id}
+        Orchestration.dispatch(late |> Map.put("requestId", request) |> Map.merge(answer))
+        assert form_answers(dir) == List.duplicate(%{"action" => "cancel"}, runs)
+      end
+    end
+  end
+
   # A thread on a registry instance of `agent`, run by the fake Acme agent.
   defp registry_thread(work, dir, agent, mode) do
     fake = Path.expand("../support/fake_acme_agent.py", __DIR__)
@@ -590,6 +756,16 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
   end
 
   # The config the thread's own OpenCode process (its connection's pid) started with.
+  # What HAL-C2 offered the last OpenCode it started.
+  defp last_capabilities(dir) do
+    Path.join(dir, "opencode-acp.log")
+    |> File.stream!()
+    |> Stream.map(&JSON.decode!/1)
+    |> Enum.filter(&(&1["method"] == "env"))
+    |> List.last()
+    |> Map.fetch!("capabilities")
+  end
+
   defp session_config(thread_id, _dir, config_log) do
     [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, thread_id)
     pid = HalC2.JsonRpc.Connection.os_pid(:sys.get_state(runtime).conn)

@@ -3,7 +3,8 @@
 //! after desktop-qt's ConnectionCatalogSteps: records and credentials that
 //! have gone, a damaged record file, and a keyring that refuses. And a
 //! saved environment that is also a member of the shell's own MC's cluster
-//! (features/connections/cluster.feature, #1756).
+//! (features/connections/cluster.feature, #1756). And pairing with a machine
+//! whose certificate is not trusted (features/connections/pairing.feature).
 //!
 //! The saved environment is "studio", served by a FakeMc of its own
 //! (World::other_mc); the World's keyring is a MemorySecretStore
@@ -24,6 +25,9 @@ use serde_json::{Map, Value, json};
 use crate::harness::{Outcome, Q, Steps, show, text};
 use crate::world::World;
 use crate::{expect, fail};
+
+#[path = "../../../../mc/tests/tls_mc/mod.rs"]
+mod tls_mc;
 
 pub const STUDIO: &str = "studio";
 const STUDIO_SESSION: &str = "studio-session";
@@ -222,6 +226,35 @@ fn pair_studio(world: &mut World) -> Outcome {
         |w| w.state("savedEnvironments")["pairing"] == json!(false),
         |w| format!("the pairing to end; saved environments are {}", describe(w)),
     )
+}
+
+/// The machine a scenario pairs with whose certificate nothing vouches for.
+#[derive(Default)]
+struct Untrusted(Option<tls_mc::Machine>);
+
+fn untrusted_machine(world: &World) -> Outcome<&tls_mc::Machine> {
+    world
+        .peek_part::<Untrusted>()
+        .and_then(|part| part.0.as_ref())
+        .ok_or_else(|| crate::harness::Failure("the scenario has no machine".into()))
+}
+
+/// A pairing link to that machine, its address typed without a scheme.
+pub fn untrusted_link(world: &World) -> Outcome<String> {
+    let address = untrusted_machine(world)?.address();
+    Ok(format!("{address}/pair#token=one-time"))
+}
+
+/// Whether `said` is the whole of what the user should read of it, on
+/// whichever surface.
+pub fn expect_told_untrusted(world: &World, said: &str) -> Outcome {
+    let address = untrusted_machine(world)?.address();
+    let wanted = format!(
+        "The certificate at {address} is not trusted on this device, so pairing stopped. \
+         To pair without encryption, write the address out as http://{address}."
+    );
+    expect!(said == wanted, "the user was told \"{said}\"");
+    Ok(())
 }
 
 /// Studio's threads, as both its own MC and the cluster list them.
@@ -547,6 +580,56 @@ pub fn register(steps: &mut Steps) {
             wait_for_state(world, STUDIO, "connected")
         },
     );
+
+    // A certificate nothing vouches for, through the app's own exchange. The
+    // phone pairs and says so on its pairing screen (its phone/pairing.rs).
+    steps.step(
+        "a machine that answers HTTPS with a certificate this device does not trust, and plain HTTP",
+        |world, _, _| {
+            world.part::<Untrusted>().0 = Some(tls_mc::Machine::start(tls_mc::Greeted::SelfSigned));
+            Ok(())
+        },
+    );
+    steps.step(
+        "the user pairs with its address typed without a scheme",
+        |world, _, _| {
+            let link = untrusted_link(world)?;
+            world.dispatch("savedEnvironments.pair", json!({"link": link}))?;
+            world.wait_for_with(
+                |w| w.state("savedEnvironments")["pairing"] == json!(false),
+                |w| format!("the pairing to end; saved environments are {}", describe(w)),
+            )
+        },
+    );
+    steps.step(
+        "the user is told its certificate is not trusted and how to write the address for plain HTTP",
+        |world, _, _| {
+            let said = text(&world.state("savedEnvironments")["error"]);
+            expect_told_untrusted(world, &said)
+        },
+    );
+    steps.step(
+        "the machine was sent no request, encrypted or not",
+        |world, _, _| {
+            let heard = untrusted_machine(world)?.heard();
+            expect!(
+                heard.greetings > 0 && heard.encrypted.is_empty() && heard.plain.is_empty(),
+                "the machine heard {heard:?}"
+            );
+            Ok(())
+        },
+    );
+    steps.step("no environment is added", |world, _, _| {
+        let none = world.with::<SavedEnvironments, _>(|c, _| {
+            c.catalog().is_none_or(|c| c.environments().is_empty())
+        })?;
+        expect!(
+            listed(world).is_empty() && none && world.secrets.secrets.borrow().is_empty(),
+            "saved environments are {}",
+            describe(world)
+        );
+        Ok(())
+    });
 
     // A keyring that refuses.
     steps.step(

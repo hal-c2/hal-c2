@@ -104,7 +104,17 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   - a review the laptop hands this machine (`taken`) and then withdraws (`untaken`), as
     the user stopped it there, is stopped here: one queued, and one whose run stood
     down for the laptop, which is not queued again once the laptop has it no more. One
-    this machine had queued, running or reviewed before is not the laptop's to stop.
+    this machine had queued, running or reviewed before is not the laptop's to stop;
+  - a review the user or the laptop stopped, or whose run failed, stays so at the
+    commit it was stopped or failed at, whatever this machine reviewed before it and
+    whether a look or a flow's push hands it in again: only another commit or the
+    user's start runs it again;
+  - where reviews need a sandbox, this machine can be the middle one of three: the tower
+    hands it a review (`relayed`) which it hands on to the laptop, and then withdraws it
+    (`called_off`). The laptop then has none, told at once, or as it answers the take it
+    still holds, or, cut off or not answering, once it connects again, whatever this
+    machine's plugin did meanwhile. A review back here by then, failed at its sandbox,
+    stops too: the laptop back is not offered it again.
   """
   use ExUnit.Case, async: false
   use PropCheck
@@ -303,6 +313,20 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       {:limited, [{"acme/api#2", 1}]},
       {:push, ["acme/api#2"]},
       {:start, ["acme/api#1"]}
+    ])
+  end
+
+  # The usage limit #1 ran into holds #2, reviewed at its first commit, in the queue as
+  # the laptop hands it here at its second. Withdrawn there, it never starts: the
+  # checkout of its first run goes, as no run comes to replace it.
+  test "a queued review the laptop withdraws leaves no checkout of the run before it" do
+    replay([
+      {:limited, [{"acme/api#1", 1}]},
+      {:refresh, []},
+      {:report, [{"acme/api#2", 1}]},
+      {:push, ["acme/api#2"]},
+      {:taken, ["acme/api#2"]},
+      {:untaken, ["acme/api#2"]}
     ])
   end
 
@@ -539,6 +563,29 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     )
   end
 
+  # #3952 (main check): this machine's plugin crashed twice while the laptop held its
+  # take of #2, the user stopping #2 in between. The first crash queued #2 again, which
+  # was offered with an ask of its own, and nothing withdrew the first: the laptop, let
+  # go, took the stopped review from it.
+  for {name, steps} <- [
+        {"let go by the laptop", [{:peer_set, ["acme/api#2", nil]}]},
+        {"pushed", [{:push, ["acme/api#2"]}, {:refresh, []}]}
+      ] do
+    test "the take of a review #{name} is withdrawn when a crash cuts it short" do
+      replay(
+        [{:hold_take, [true]}] ++
+          unquote(Macro.escape(steps)) ++
+          [
+            {:crash, []},
+            {:stop, ["acme/api#2"]},
+            {:crash, []},
+            {:hold_take, [false]}
+          ],
+        sandbox: true
+      )
+    end
+  end
+
   # Found by this property: the review handed to the laptop showed its row at the head
   # handed over as a plain row, so the laptop moving on to a newer head let it go, and
   # this machine, which cannot sandbox it, started it again.
@@ -762,9 +809,9 @@ defmodule HalC2.CodeReviewClaimsPropTest do
         {:start, ["acme/api#2"]},
         {:stop, ["acme/api#2"]},
         {:lose_take, []},
-        {:discard, ["acme/api#2"]},
         {:stop, ["acme/api#1"]},
         {:release_tower, []},
+        {:discard, ["acme/api#2"]},
         {:hold_take, [false]}
       ],
       sandbox: true,
@@ -823,7 +870,10 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # or `:failures`, why it is paused. `hiccup`: how GitHub fails a post, if it does:
   # `:lost` (a 502, the post never reached it) or `:landed` (the post reached it, the
   # answer was cut off). `asks`: key → the laptop's last ask for this machine to take
-  # it, until withdrawn, and `ask` of a review the one that queued it.
+  # it, until withdrawn, and `ask` of a review the one that queued it; where reviews need
+  # a sandbox, the tower's (`relayed`). `landed`: key → the run whose take the laptop
+  # has, and `on` of a review the last of its runs the laptop took it from. `at` of a
+  # failed review: the head it failed or was stopped at.
   #
   # The plugin reviews every new head of both pull requests on its own, one at a time,
   # and keeps reviews for the user to publish. Its first look finds both at head 1. The
@@ -871,7 +921,8 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       rate: false,
       hiccup: nil,
       asks: %{},
-      asked: 0
+      asked: 0,
+      landed: %{}
     })
   end
 
@@ -885,6 +936,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
           do: [{1, {:call, __MODULE__, :discard, [key]}}],
           else: stop_or_discard(m, key)
         ) ++
+        if(callable_off?(m, key), do: [{2, {:call, __MODULE__, :called_off, [key]}}], else: []) ++
         if(crash_while_taken?(m), do: [{1, {:call, __MODULE__, :crash, []}}], else: [])
     )
   end
@@ -992,7 +1044,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       for {key, ask} <- m.asks, m.reviews[key][:ask] == ask, do: {key, m.reviews[key].status}
 
     untaken =
-      for {key, _} <- m.asks, m.reviews[key][:status] != :running do
+      for {key, _} <- m.asks, not m.sandbox, m.reviews[key][:status] != :running do
         weight = if {key, :ready} in asked, do: 12, else: 1
         {weight, {:call, __MODULE__, :untaken, [key]}}
       end
@@ -1006,7 +1058,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       [
         {if(retrying == [], do: 3, else: 8), {:call, __MODULE__, :refresh, []}},
         {3, {:call, __MODULE__, :start, [key]}},
-        {2, {:call, __MODULE__, :flow_review, [key, oneof(["opened", "pushed"])]}},
+        {2, {:call, __MODULE__, :flow_review, [key, oneof(["opened", "pushed", "commented"])]}},
         {3, {:call, __MODULE__, :push, [key]}},
         {if(waiting == [], do: 2, else: 6), {:call, __MODULE__, :publish, [published]}},
         {2, {:call, __MODULE__, :hold, [boolean()]}},
@@ -1044,6 +1096,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
           else: []
         ) ++
         if(crash_while_taken?(m), do: [{1, {:call, __MODULE__, :crash, []}}], else: []) ++
+        relays(m) ++
         if(m.sandbox,
           do: [
             {2, {:call, __MODULE__, :takes, [not m.takes]}},
@@ -1052,6 +1105,33 @@ defmodule HalC2.CodeReviewClaimsPropTest do
           else: []
         )
     )
+  end
+
+  # A review the tower hands this machine to hand on, and then withdraws, mostly while
+  # the laptop has it or may have it still.
+  defp relays(m) do
+    for(key <- @keys, relayable?(m, key), do: {2, {:call, __MODULE__, :relayed, [key]}}) ++
+      for key <- @keys, callable_off?(m, key) do
+        {if(m.reviews[key][:on], do: 6, else: 1), {:call, __MODULE__, :called_off, [key]}}
+      end
+  end
+
+  # The tower hands over a review this machine knows, at the head it last saw, and that is
+  # not under way here.
+  defp relayable?(m, key) do
+    r = m.reviews[key]
+
+    m.sandbox and key not in m.closed and r != nil and r.status not in [:queued, :running] and
+      r.seen == m.prs[key]
+  end
+
+  # The tower withdraws a review it handed over. One whose take the laptop holds stops as
+  # by the user's Stop: with nothing queued to start in its place.
+  defp callable_off?(m, key) do
+    m.sandbox and key not in m.closed and is_map_key(m.asks, key) and
+      (m.handing == nil or
+         (match?({^key, false, _}, m.handing) and
+            not Enum.any?(m.reviews, &(elem(&1, 1).status == :queued))))
   end
 
   # Stopped, the review whose take is held would leave the next queued to start while
@@ -1093,6 +1173,9 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       {:release_tower, []} ->
         who == :tower and stopped
 
+      {:called_off, [^key]} ->
+        callable_off?(m, key)
+
       {:stop, [^key]} ->
         not stopped and not Enum.any?(m.reviews, &(elem(&1, 1).status == :queued))
 
@@ -1119,7 +1202,12 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   defp allowed?(m, {:call, _, :taken, [_key]}), do: tells?(m) and not m.sandbox
 
   defp allowed?(m, {:call, _, :untaken, [key]}),
-    do: m.laptop and is_map_key(m.asks, key) and m.reviews[key][:status] != :running
+    do:
+      not m.sandbox and m.laptop and is_map_key(m.asks, key) and
+        m.reviews[key][:status] != :running
+
+  defp allowed?(m, {:call, _, :relayed, [key]}), do: relayable?(m, key)
+  defp allowed?(m, {:call, _, :called_off, [key]}), do: callable_off?(m, key)
 
   defp allowed?(m, {:call, _, :close, [key]}), do: key in closable(m)
   defp allowed?(m, {:call, _, :disconnect, []}), do: m.laptop
@@ -1253,16 +1341,57 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
     case m.reviews[key] do
       %{ask: ^ask, status: s} = r when s in [:queued, :ready] ->
-        {put_review(m, key, Map.put(%{r | status: :failed}, :untaken, true)), :ok}
+        {put_review(m, key, r |> stopped() |> Map.put(:untaken, true)), :ok}
 
       _ ->
         {m, :ok}
     end
   end
 
+  # The tower hands this machine a review, whose sandboxes are gone as its run starts:
+  # queued with the tower's ask as the user's own, it goes on to the next machine.
+  defp step(%{paused: true} = m, {:call, _, :relayed, [key]}),
+    do: {%{m | asked: m.asked + 1, asks: Map.put(m.asks, key, m.asked + 1)}, :error}
+
+  defp step(m, {:call, _, :relayed, [key]}) do
+    ask = m.asked + 1
+    m = %{m | asked: ask, asks: Map.put(m.asks, key, ask)}
+    {m |> put_review(key, Map.put(m.reviews[key], :ask, ask)) |> queue(key, true) |> pump(), :ok}
+  end
+
+  # The tower withdraws it, and the laptop hears of it in turn. The reply is the
+  # laptop's rows once that settled.
+  defp step(m, {:call, _, :called_off, [key]}) do
+    {ask, asks} = Map.pop(m.asks, key)
+    m = %{m | asks: asks}
+
+    m =
+      case m.reviews[key] do
+        %{ask: ^ask, status: :running} = r ->
+          m = %{m | handing: put_elem(m.handing, 1, true)}
+          m |> put_review(key, stopped(r)) |> take_back(key) |> pump()
+
+        %{ask: ^ask, status: s} = r when s in [:queued, :ready] ->
+          m |> put_review(key, r |> stopped() |> Map.put(:untaken, true)) |> take_back(key)
+
+        # Back here, it failed for want of a sandbox: offered to no one again.
+        %{ask: ^ask} = r ->
+          m |> put_review(key, Map.delete(r, :unboxed)) |> take_back(key)
+
+        _ ->
+          m
+      end
+
+    {m, m.rows}
+  end
+
   # A flow hands in the pull request (`review_from_flow/3`): it is looked at alone, as
   # a look would, and a review it queues starts, or steps back from the laptop's claim,
   # as the watch's own does. It ends no pause and no rate limit's wait.
+  # Handed in for a comment it queues nothing, as no one trusted wrote any.
+  defp step(m, {:call, _, :flow_review, [key, "commented"]}),
+    do: {m |> look_at(key, :comment) |> pump(), :ok}
+
   defp step(m, {:call, _, :flow_review, [key, _kind]}),
     do: {m |> look_at(key, :flow) |> pump(), :ok}
 
@@ -1316,7 +1445,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     m =
       if m.silent,
         do: reoffer(m),
-        else: reoffer(%{m | rows: Map.drop(m.rows, m.stale), stale: []})
+        else: reoffer(told(m, m.stale))
 
     {m, m.rows}
   end
@@ -1414,7 +1543,12 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # laptop's rows once all that is settled.
   defp step(%{handing: {key, stopped, :laptop}} = m, {:call, _, :hold_take, [false]}) do
     m = %{m | take_hold: false, handing: nil}
-    m = if stopped, do: %{m | rows: Map.delete(m.rows, key)}, else: handed(m, key, m.reviews[key])
+
+    m =
+      if stopped,
+        do: %{m | rows: Map.delete(m.rows, key), landed: Map.delete(m.landed, key)},
+        else: handed(m, key, m.reviews[key])
+
     {m, m.rows}
   end
 
@@ -1430,12 +1564,14 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # too) until the laptop is back.
   defp step(%{handing: {key, stopped, :laptop}} = m, {:call, _, :lose_take, []}) do
     row = {m.prs[key], "queued", false, nil}
+    run = length(m.runs[key])
 
     m = %{
       m
       | handing: nil,
         take_hold: false,
         rows: Map.put(m.rows, key, row),
+        landed: Map.put(m.landed, key, run),
         stale: Enum.uniq(m.stale ++ [key])
     }
 
@@ -1464,8 +1600,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   # stopped.
   defp step(%{handing: {key, false, who}} = m, {:call, _, :stop, [key]}) do
     m = %{m | handing: {key, true, who}}
-    r = Map.delete(m.reviews[key], :reoffer)
-    {m |> put_review(key, %{r | status: :failed}) |> pump(), :ok}
+    {m |> put_review(key, stopped(m.reviews[key])) |> take_back(key) |> pump(), :ok}
   end
 
   # The plugin starts again from what it saved, and looks. A run past its claim goes on
@@ -1587,6 +1722,33 @@ defmodule HalC2.CodeReviewClaimsPropTest do
   end
 
   defp put_review(m, key, review), do: %{m | reviews: Map.put(m.reviews, key, review)}
+
+  # Stopped at the head whose suppliers this machine read last, which its run checks out.
+  defp stopped(r), do: r |> Map.delete(:reoffer) |> Map.merge(%{status: :failed, at: r.trust})
+
+  # The review of `key` ends here, and so does the last take of it the laptop answered
+  # (`on`), if the laptop took none since: its row goes, or is stale until the laptop
+  # connects again answering.
+  defp take_back(m, key) do
+    {on, r} = Map.pop(m.reviews[key], :on)
+    m = put_review(m, key, r)
+
+    cond do
+      on == nil or m.landed[key] != on -> m
+      m.laptop and not m.silent -> told(m, [key])
+      true -> %{m | stale: Enum.uniq(m.stale ++ [key])}
+    end
+  end
+
+  # The laptop hears the takes of `keys` were withdrawn, and drops what they left.
+  defp told(m, keys) do
+    %{
+      m
+      | rows: Map.drop(m.rows, keys),
+        landed: Map.drop(m.landed, keys),
+        stale: m.stale -- keys
+    }
+  end
 
   # Whether the laptop tells this machine its claims changed: it does when connected,
   # answering, and its plugin runs.
@@ -1718,7 +1880,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     }
 
     %{
-      put_review(m, key, Map.drop(review, [:unboxed, :reoffer, :handed, :untaken]))
+      put_review(m, key, Map.drop(review, [:unboxed, :reoffer, :handed, :untaken, :at]))
       | seq: m.seq + 1
     }
   end
@@ -1737,9 +1899,10 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     |> republish()
   end
 
-  # What a look (`:look`), or a flow handing in the pull request (`:flow`), makes of
-  # `key` at its head now. A flow's review is the watch's own, held by the limits; it
-  # starts a review that failed at the head it saw again, where a look leaves it.
+  # What a look (`:look`), or a flow handing in the pull request (`:flow`, or `:comment`
+  # for a comment on it), makes of
+  # `key` at its head now. A flow's review is the watch's own, held by the limits. A
+  # review stopped or failed at that head (`at`) waits for another or the user's start.
   defp look_at(m, key, how) do
     head = m.prs[key]
     known = m.reviews[key]
@@ -1761,11 +1924,13 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       other && reviewed != head ->
         put_review(m, key, %{seen | elsewhere: other})
 
-      how == :look && known && known.status == :failed && reviewed == nil &&
-          known.seen == head ->
+      known && known.status == :failed && known.at == head ->
         put_review(m, key, seen)
 
       reviewed == head ->
+        put_review(m, key, seen)
+
+      how == :comment ->
         put_review(m, key, seen)
 
       # A review a limit held back today waits for the user's ask, or one held for the
@@ -1841,11 +2006,12 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     %{
       m
       | rows: Map.put(m.rows, key, {m.prs[key], "queued", false, nil}),
+        landed: Map.put(m.landed, key, r.run),
         stale: List.delete(m.stale, key)
     }
     |> put_review(
       key,
-      Map.put(%{r | status: :ready, elsewhere: {"queued", false}}, :handed, true)
+      Map.merge(%{r | status: :ready, elsewhere: {"queued", false}}, %{handed: true, on: r.run})
     )
     |> pump()
     |> peer_claims()
@@ -1885,7 +2051,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     back =
       Map.merge(
         Map.delete(r, :reoffer),
-        Map.take(failed, ~w(status run reviewed elsewhere limited held unboxed publish_error)a)
+        Map.take(failed, ~w(status run reviewed elsewhere limited held unboxed publish_error at)a)
       )
 
     %{back | claimed: false}
@@ -1949,7 +2115,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
         cond do
           head not in [r.trust, r.trusted] ->
-            m |> put_review(key, %{r | status: :failed}) |> failed_run() |> pump()
+            m |> put_review(key, stopped(r)) |> failed_run() |> pump()
 
           other != nil ->
             m
@@ -1963,7 +2129,10 @@ defmodule HalC2.CodeReviewClaimsPropTest do
             m
             |> put_review(
               key,
-              Map.put(%{r | status: :failed, reviewed: head, claimed: true}, :unboxed, true)
+              Map.merge(
+                %{r | status: :failed, reviewed: head, claimed: true},
+                %{unboxed: true, at: head}
+              )
             )
             |> failed_run()
             |> pump()
@@ -2030,9 +2199,12 @@ defmodule HalC2.CodeReviewClaimsPropTest do
     end)
   end
 
-  # A review's checkout stays from its run's launch until its next run starts.
+  # A review's checkout stays from its run's launch until its next run starts, or the
+  # laptop withdraws it.
   defp checkouts(m) do
-    Enum.count(m.reviews, fn {key, r} -> r.run != nil and Enum.at(m.runs[key], r.run - 1) end)
+    Enum.count(m.reviews, fn {key, r} ->
+      r.run != nil and not is_map_key(r, :untaken) and Enum.at(m.runs[key], r.run - 1)
+    end)
   end
 
   # --- commands ---------------------------------------------------------------------------
@@ -2063,6 +2235,33 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
   # The laptop withdraws the last review of `key` it handed this machine.
   def untaken(key), do: observe(reply(apply(@server, :untake, [ask(key)])))
+
+  # The tower hands this machine the review of `key`, whose sandboxes are gone as its run
+  # starts: past `take/1`, which found them, it is as the take queues it.
+  def relayed(key) do
+    ask = Process.get(:cr_ask, 0) + 1
+    Process.put(:cr_ask, ask)
+    Process.put({:cr_ask, key}, ask)
+    {:ok, state} = get_state(Process.whereis(@server))
+
+    pr =
+      Map.merge(state.reviews[key], %{
+        "ask" => "laptop-#{ask}",
+        "from" => to_string(tower().node),
+        "sandbox" => true,
+        "sandboxTier" => "os"
+      })
+
+    observe(reply(GenServer.call(@server, {:take, pr, "user"})))
+  end
+
+  # The tower withdraws the last review of `key` it handed this machine. The reply is
+  # the laptop's rows once this machine settled, telling it included.
+  def called_off(key) do
+    {:ok, _} = apply(@server, :untake, [ask(key)])
+    observed = observe(:ok)
+    %{observed | reply: peer_rows()}
+  end
 
   defp ask(key),
     do: %{
@@ -2854,7 +3053,21 @@ defmodule HalC2.CodeReviewClaimsPropTest do
 
   defp asking?(state, %{node: node}) do
     node = to_string(node)
-    Enum.any?(state.runs, fn {_pid, run} -> run.offer == node end)
+    threads = for {_pid, run} <- state.runs, do: run.review["threadId"]
+
+    # The take a run is out for is with its review, and withdrawn once a Stop ended it.
+    held = Map.values(state.reviews) ++ Map.values(state.discarded)
+
+    takes =
+      Enum.flat_map(held, fn review ->
+        if review["status"] == "running",
+          do: List.wrap(review["offer"]),
+          else: review["untakes"] || []
+      end)
+
+    # A run from before an upgrade in place holds its take itself.
+    Enum.any?(state.runs, fn {_pid, run} -> Map.get(run, :offer) == node end) or
+      Enum.any?(takes, &(&1["node"] == node and &1["ask"] in threads))
   end
 
   # Back once the process replacing `old` publishes, as it does on starting. The
@@ -3402,7 +3615,7 @@ defmodule HalC2.CodeReviewClaimsPropTest do
         }
       ] ++
         details ++
-        trust(world) ++
+        [permission_rule() | trust(world)] ++
         activity ++
         [permissions, post_rule(Process.get(:cr_hiccup))]
 
@@ -3427,6 +3640,18 @@ defmodule HalC2.CodeReviewClaimsPropTest do
       "exit" => 1,
       "stderr" => "gh: unexpected end of JSON input\n"
     }
+
+  # octocat can write to the repository, so its pull requests may be reviewed here.
+  defp permission_rule do
+    %{
+      "args" => ["collaborators/octocat/permission"],
+      "stdout" => %{
+        "permission" => "write",
+        "role_name" => "write",
+        "user" => %{"node_id" => "id-octocat"}
+      }
+    }
+  end
 
   # Who stands behind each pull request: octocat, a member of the repository, who
   # also supplied its commits. Each trust read compares the base with the head too,

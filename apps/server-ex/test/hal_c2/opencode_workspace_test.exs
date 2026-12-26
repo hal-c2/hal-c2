@@ -217,6 +217,29 @@ defmodule HalC2.Acp.OpenCodeWorkspaceTest do
     end
   end
 
+  # Opening the thread of a sandboxed review reads its folder's skills. The review's agent
+  # wrote that folder, for whoever wrote the pull request, and OpenCode runs what its
+  # configuration names.
+  test "nothing is started in the folder of a sandboxed review", %{fake: fake, app: app} do
+    configure(fake, %{"availableCommands" => [@deploy]})
+    inside = Path.join(app, "packages/web")
+    File.mkdir_p!(inside)
+    input = &%{"instanceId" => @id, "cwd" => &1}
+
+    thread(app, %{"id" => "code-review", "kind" => "review", "sandboxed" => true})
+
+    for folder <- [app, app <> "/", inside],
+        do: HalC2.Environment.refresh_providers(input.(folder))
+
+    refute File.exists?(Path.join(fake, "log.jsonl"))
+    assert OpenCodeWorkspace.all(@id) == []
+
+    # A review the user runs without a sandbox is an ordinary thread's folder.
+    thread(app, %{"id" => "code-review", "kind" => "review"})
+    HalC2.Environment.refresh_providers(input.(app))
+    assert [%{"slashCommands" => [@deploy]}] = OpenCodeWorkspace.all(@id)
+  end
+
   test "an untrusted project's own configuration is left out", %{fake: fake, app: app} do
     project(app)
     configure(fake, %{"availableCommands" => [@deploy]})
@@ -239,6 +262,15 @@ defmodule HalC2.Acp.OpenCodeWorkspaceTest do
       })
 
     assert_receive {:hal_c2_shell, {:rows, _, [{"p1", _}]}}, 1_000
+  end
+
+  # The thread working in `folder`, with the mark of the plugin that started it.
+  defp thread(folder, mark) do
+    :ok = HalC2.Shell.subscribe(self())
+    fields = %{"id" => "t1", "title" => "Review", "worktreePath" => folder, "plugin" => mark}
+    {:ok, _} = HalC2.Streams.commit("t1", :thread, [{"thread", "t1", %{"s" => fields}}])
+    :ok = HalC2.Streams.flush_shell("t1")
+    HalC2.Test.Mc.World.await_row("t1", &(&1 && &1["plugin"] == mark))
   end
 
   defp trust(trusted) do

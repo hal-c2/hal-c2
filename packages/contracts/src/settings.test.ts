@@ -69,6 +69,39 @@ describe("ServerSettings response streaming", () => {
   });
 });
 
+describe("ServerSettings source control hosts", () => {
+  const token = { secret: { provider: "work", reference: "op://vault/github/token" } };
+
+  it("reads that a token is saved, or its reference, and never a value", () => {
+    const sourceControlHosts = {
+      "github.com": { provider: "github", token: { valueRedacted: true } },
+      "github.example.com": { provider: "github", token },
+      "cafe.example.com": { provider: "gitcafe" },
+    };
+    expect(decodeServerSettings({ sourceControlHosts }).sourceControlHosts).toEqual(
+      sourceControlHosts,
+    );
+    expect(decodeServerSettings({}).sourceControlHosts).toEqual({});
+    expect(() =>
+      decodeServerSettings({
+        sourceControlHosts: { "github.com": { provider: "github", token: { value: "ghp_x" } } },
+      }),
+    ).toThrow();
+  });
+
+  it("writes a token, a reference, or null to remove a host or its token", () => {
+    const patch = {
+      sourceControlHosts: {
+        "github.com": { provider: "github", token: { value: "ghp_x" } },
+        "github.example.com": { provider: "github", token },
+        "bitbucket.org": { provider: "bitbucket", email: null, token: null },
+        "ghe.example.com": null,
+      },
+    };
+    expect(decodeServerSettingsPatch(patch)).toEqual(patch);
+  });
+});
+
 describe("ServerSettings observability (moved to the observability plugin)", () => {
   it("decodes a document that still holds the old endpoints, dropping the key", () => {
     const decoded = decodeServerSettings({

@@ -4,8 +4,9 @@
 //! runs. A member of the cluster the MC refuses as unknown is asked again
 //! when the cluster has news of it; its section is there while it is online
 //! and known, whoever follows the listing hears of each listing and each
-//! section dropped, and a file the MC would not give is asked for again only
-//! when the section is listed anew or the plugin is restarted there.
+//! section dropped, a file the MC would not give is asked for again only when
+//! its machine connects anew or the plugin is restarted there, and one it
+//! gave before is not shown once a new connection does not give it.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -290,13 +291,18 @@ struct Model {
 }
 
 impl Model {
-    /// Listed anew, a section asks for the file it has not kept (one
-    /// dropped forgot what failed).
+    /// Listed anew, a section asks for its file, whatever it had before.
     fn relist(&mut self, listed: bool) {
         if listed && !self.listed {
-            self.kept_peer = self.kept_peer || self.serving;
+            self.kept_peer = self.serving;
         }
         self.listed = listed;
+    }
+
+    /// The cluster is told whole, so every machine in it is on a new
+    /// connection and asked for its file again.
+    fn connect(&mut self) {
+        self.kept_local = self.serving;
     }
 }
 
@@ -352,12 +358,14 @@ proptest! {
                     if !model.online { continue; }
                     if model.listed { from = Some(("env-2", false)); }
                     model.online = false;
+                    model.connect();
                     model.listed = false;
                     cluster(&sut.hub, false);
                 }
                 Move::Return => {
                     if model.online { continue; }
                     model.online = true;
+                    model.connect();
                     model.relist(model.known);
                     if model.listed { from = Some(("env-2", true)); }
                     cluster(&sut.hub, true);

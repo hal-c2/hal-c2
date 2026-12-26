@@ -9,9 +9,10 @@ defmodule HalC2.ProjectDeleteOverridesPropTest do
   project removed with the MC stopped, whose delete had no Settings to drop its
   entry) drops the entries of every deleted project and no others.
 
-  The invariant is that a deleted project has no overrides entry after any
-  delete of it: the delete that tombstones it drops the entry, and a repeated
-  delete, though refused as unknown, drops a leftover one. An update of a
+  The invariant is that a deleted project keeps nothing of its overrides but a
+  worktree cleanup rule after any delete of it: the delete that tombstones it
+  drops the rest, and a repeated
+  delete, though refused as unknown, drops a leftover. An update of a
   deleted project is refused too and drops nothing, and deleting an id that
   never was a project drops nothing either. Restarts of `HalC2.Settings` and
   `HalC2.Streams` between steps change none of that: the overrides and the
@@ -27,7 +28,7 @@ defmodule HalC2.ProjectDeleteOverridesPropTest do
   @projects ~w(p1 p2)
   @ids @projects ++ ["nowhere"]
 
-  property "a deleted project has no overrides entry after any delete of it",
+  property "a deleted project keeps only its cleanup rule after any delete of it",
     numtests: HalC2.Prop.numtests(100),
     max_size: 25 do
     forall cmds <- commands(__MODULE__) do
@@ -70,14 +71,14 @@ defmodule HalC2.ProjectDeleteOverridesPropTest do
 
   # --- model ------------------------------------------------------------------
 
-  # live and deleted: of the projects the case created; overrides: the ids with a
-  # `projectSettingsOverrides` entry.
+  # live and deleted: of the projects the case created; overrides: the
+  # `projectSettingsOverrides` entries by id.
   def initial_state,
-    do: %{live: MapSet.new(@projects), deleted: MapSet.new(), overrides: MapSet.new()}
+    do: %{live: MapSet.new(@projects), deleted: MapSet.new(), overrides: %{}}
 
   def command(_state) do
     frequency([
-      {3, {:call, __MODULE__, :put_override, [oneof(@ids)]}},
+      {3, {:call, __MODULE__, :put_override, [oneof(@ids), boolean()]}},
       {4, {:call, __MODULE__, :delete_project, [oneof(@ids)]}},
       {2, {:call, __MODULE__, :update_project, [oneof(@ids)]}},
       {2, {:call, __MODULE__, :read_override, [oneof(@ids)]}},
@@ -88,8 +89,8 @@ defmodule HalC2.ProjectDeleteOverridesPropTest do
 
   def precondition(_state, _call), do: true
 
-  def next_state(state, _result, {:call, _, :put_override, [id]}),
-    do: %{state | overrides: MapSet.put(state.overrides, id)}
+  def next_state(state, _result, {:call, _, :put_override, [id, cleanup?]}),
+    do: put_in(state.overrides[id], entry(cleanup?))
 
   def next_state(state, _result, {:call, _, :delete_project, [id]}) do
     cond do
@@ -98,11 +99,11 @@ defmodule HalC2.ProjectDeleteOverridesPropTest do
           state
           | live: MapSet.delete(state.live, id),
             deleted: MapSet.put(state.deleted, id),
-            overrides: MapSet.delete(state.overrides, id)
+            overrides: retired(state.overrides, [id])
         }
 
       MapSet.member?(state.deleted, id) ->
-        %{state | overrides: MapSet.delete(state.overrides, id)}
+        %{state | overrides: retired(state.overrides, [id])}
 
       true ->
         state
@@ -110,21 +111,22 @@ defmodule HalC2.ProjectDeleteOverridesPropTest do
   end
 
   def next_state(state, _result, {:call, _, :sweep, []}),
-    do: %{state | overrides: MapSet.difference(state.overrides, state.deleted)}
+    do: %{state | overrides: retired(state.overrides, state.deleted)}
 
   def next_state(state, _result, _call), do: state
 
-  def postcondition(_state, {:call, _, :put_override, [_id]}, present?), do: present?
+  def postcondition(_state, {:call, _, :put_override, [_id, cleanup?]}, kept),
+    do: kept == entry(cleanup?)
 
-  def postcondition(state, {:call, _, :sweep, []}, present),
-    do: present == MapSet.difference(state.overrides, state.deleted)
+  def postcondition(state, {:call, _, :sweep, []}, overrides),
+    do: overrides == retired(state.overrides, state.deleted)
 
   def postcondition(_state, {:call, _, :restart, [_service]}, result), do: result == :ok
 
-  def postcondition(state, {:call, _, :read_override, [id]}, present?),
-    do: present? == MapSet.member?(state.overrides, id)
+  def postcondition(state, {:call, _, :read_override, [id]}, kept),
+    do: kept == state.overrides[id]
 
-  def postcondition(state, {:call, _, :update_project, [id]}, {reply, present?}) do
+  def postcondition(state, {:call, _, :update_project, [id]}, {reply, kept}) do
     refused? = not MapSet.member?(state.live, id)
 
     reply_ok? =
@@ -132,32 +134,43 @@ defmodule HalC2.ProjectDeleteOverridesPropTest do
         do: reply == {:error, "unknown project #{id}"},
         else: match?({:ok, _}, reply)
 
-    reply_ok? and present? == MapSet.member?(state.overrides, id)
+    reply_ok? and kept == state.overrides[id]
   end
 
-  def postcondition(state, {:call, _, :delete_project, [id]}, {reply, present?}) do
+  def postcondition(state, {:call, _, :delete_project, [id]}, {reply, kept}) do
+    left = retired(state.overrides, [id])[id]
+
     cond do
       MapSet.member?(state.live, id) ->
-        match?({:ok, %{"deletedAt" => at}} when is_binary(at), reply) and not present?
+        match?({:ok, %{"deletedAt" => at}} when is_binary(at), reply) and kept == left
 
       MapSet.member?(state.deleted, id) ->
-        reply == {:error, "unknown project #{id}"} and not present?
+        reply == {:error, "unknown project #{id}"} and kept == left
 
       true ->
-        reply == {:error, "unknown project #{id}"} and
-          present? == MapSet.member?(state.overrides, id)
+        reply == {:error, "unknown project #{id}"} and kept == state.overrides[id]
     end
+  end
+
+  defp entry(false), do: %{"defaultAutoPull" => true}
+  defp entry(true), do: Map.put(entry(false), "worktreeCleanup", %{"mode" => "off"})
+
+  defp retired(overrides, ids) do
+    Enum.reduce(ids, overrides, fn id, acc ->
+      case acc[id] do
+        %{"worktreeCleanup" => rule} -> Map.put(acc, id, %{"worktreeCleanup" => rule})
+        _ -> Map.delete(acc, id)
+      end
+    end)
   end
 
   # --- the real thing -----------------------------------------------------------
 
-  def put_override(id) do
+  def put_override(id, cleanup?) do
     {:ok, _} =
       HalC2.Settings.update(fn settings ->
-        overrides =
-          Map.put(settings["projectSettingsOverrides"] || %{}, id, %{"defaultAutoPull" => true})
-
-        Map.put(settings, "projectSettingsOverrides", overrides)
+        overrides = settings["projectSettingsOverrides"] || %{}
+        Map.put(settings, "projectSettingsOverrides", Map.put(overrides, id, entry(cleanup?)))
       end)
 
     read_override(id)
@@ -181,12 +194,11 @@ defmodule HalC2.ProjectDeleteOverridesPropTest do
 
   def sweep do
     :ok = HalC2.Projects.drop_deleted_overrides()
-    for id <- @ids, read_override(id), into: MapSet.new(), do: id
+    for id <- @ids, kept = read_override(id), into: %{}, do: {id, kept}
   end
 
   # A restart keeps the model: what the service had stored must come back.
   def restart(service), do: HalC2.Prop.restart_service(service)
 
-  def read_override(id),
-    do: Map.has_key?(HalC2.Settings.settings()["projectSettingsOverrides"] || %{}, id)
+  def read_override(id), do: (HalC2.Settings.settings()["projectSettingsOverrides"] || %{})[id]
 end

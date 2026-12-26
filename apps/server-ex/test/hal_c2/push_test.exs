@@ -201,6 +201,25 @@ defmodule HalC2.PushTest do
     assert PushPhone.requests(phone) == []
   end
 
+  test "a client whose revoke waits for a long save gets no more alerts", %{
+    context: context,
+    phone: phone,
+    session: session
+  } do
+    context = register(context, phone)
+    {:ok, save} = Exqlite.Sqlite3.open(HalC2.Store.path())
+    :ok = Exqlite.Sqlite3.execute(save, "BEGIN IMMEDIATE")
+    revoke = :gen_server.send_request(HalC2.Auth, {:revoke_client, session})
+    _ = :sys.get_state(HalC2.Auth)
+    assert Push.registrations() == %{}
+
+    :ok = Exqlite.Sqlite3.execute(save, "ROLLBACK")
+    :ok = Exqlite.Sqlite3.close(save)
+    assert {:reply, true} = :gen_server.receive_response(revoke, 5_000)
+    finish(context)
+    assert PushPhone.requests(phone) == []
+  end
+
   test "a registration survives a restart", %{context: context, phone: phone} do
     context = register(context, phone)
     context = %{context | mc: Mc.restart(context.mc), clients: %{}}

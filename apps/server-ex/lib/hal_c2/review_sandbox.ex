@@ -1,13 +1,14 @@
 defmodule HalC2.ReviewSandbox do
   @moduledoc """
   Code-review sandboxes backed by HAL-C2's built-in `HalC2.AgentSandbox` (`"os"`
-  Bubblewrap/Seatbelt or Linux KVM `"microvm"`), with ALL model inference
+  Bubblewrap or KVM `"microvm"`, both on Linux), with ALL model inference
   abstracted through CLIProxyAPI via `HalC2.ReviewSandbox.Gateway`.
 
   Every built-in agent whose runtime supports `:contain` (`codex`, `claudeAgent`,
-  `antigravity`, `opencode`, `cursor`, `grok`, `pi`, `muse`, `acpRegistry`) can
+  `antigravity`, `opencode`, `grok`, `pi`, `muse`, `acpRegistry`) can
   review inside an `AgentSandbox` — on BOTH `"os"` AND `"microvm"` tiers —
-  without ever receiving host credentials:
+  without ever receiving host credentials. Cursor cannot: it only talks to Cursor's own
+  service, with the user's own key.
 
   - On `open/1`, HAL-C2 resolves the running CLIProxyAPI upstream (from the
     CLIProxyAPI plugin's registered proxy endpoint, an active `ProviderRoutes`
@@ -26,9 +27,10 @@ defmodule HalC2.ReviewSandbox do
     `<data_dir>/providers`) are NEVER mounted into the sandbox.
   - No SSH agent socket, `known_hosts`, `GIT_SSH_COMMAND`, `.gitconfig`,
     `.config/git`, or `Attachments.dir()`.
-  - The shared bare git clone is mounted read-only while the detached worktree is
-    writable so `git diff` / `git show` / `git status` work without allowing PR
-    code to tamper with shared refs, objects, config, or hooks.
+  - The repository of the checkout (`:clone`), which holds the pull request's history
+    alone, is mounted read-only while the detached worktree is writable, so `git diff` /
+    `git show` / `git status` work without allowing PR code to tamper with its refs,
+    objects, config, or hooks.
 
   Bindings and gateway tokens live strictly in memory (ETS): after an MC restart,
   a closed sandbox, an expired deadline, or an exceeded token budget, the gateway
@@ -42,14 +44,23 @@ defmodule HalC2.ReviewSandbox do
 
   alias HalC2.AgentSandbox
   alias HalC2.AgentSandbox.Proxy
+  alias HalC2.ReviewSandbox.Storage
 
   @table __MODULE__
-  # The `spent` key of the tokens the gateway charged (`charged/2`); a runtime's keys are its sessions'.
+  # The `spent` key of the tokens the gateway charged (`charged/3`); a runtime's keys are its sessions'.
   @calls {__MODULE__, :calls}
   @forget_ms :timer.hours(1)
+  # More than an agent and its subagents have open together, and few enough that the
+  # calls let in before one is charged cannot take a review far past its token budget.
+  @max_model_calls 16
+  # How often in a row a review's storage may fail to be measured before the review ends.
+  @measure_tries 3
+  # How long a review's agent may take over a polite stop before its programs are killed.
+  @stop_ms 2_000
 
-  # Every built-in driver whose runtime honours `:contain` (`HalC2.Orchestration.session_registry/1`).
-  @drivers ~w(codex claudeAgent antigravity opencode cursor grok pi muse acpRegistry)
+  # Every built-in driver whose runtime honours `:contain` (`HalC2.Orchestration.session_registry/1`)
+  # and can reach its model through the gateway, which Cursor cannot.
+  @drivers ~w(codex claudeAgent antigravity opencode grok pi muse acpRegistry)
   @tiers ~w(os microvm)
 
   def start_link(_opts \\ []), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
@@ -67,10 +78,10 @@ defmodule HalC2.ReviewSandbox do
   @spec tier?(term) :: boolean
   def tier?(tier), do: tier in @tiers
 
-  @doc "Whether this machine can run `tier` (`\"os\"` or `\"microvm\"`)."
+  @doc "Whether this machine can run a review in `tier` (`\"os\"` or `\"microvm\"`)."
   @spec check(String.t()) :: {:ok, module} | {:error, String.t()}
   def check(tier \\ "os")
-  def check(tier) when tier in @tiers, do: AgentSandbox.machine(tier)
+  def check(tier) when tier in @tiers, do: AgentSandbox.review_machine(tier)
   def check(tier), do: {:error, "Unknown agent sandbox tier: #{inspect(tier)}."}
 
   @doc """
@@ -137,15 +148,42 @@ defmodule HalC2.ReviewSandbox do
   @doc """
   Has the calling gateway request hear its review close: the close sends it
   `{:review_sandbox_closed, thread_id}`, so a request waiting on its upstream ends then
-  instead of at its idle timeout. True while `token` is still active, checked after the
-  watch is in place, so a close either finds the watch or this finds the token gone.
-  `unwatch_gateway/1` takes it back.
+  instead of at its idle timeout. `:ok` while `token` is still active, checked after the
+  watch is in place, so a close either finds the watch or this finds the token gone
+  (`:closed`). `:busy`, watching nothing, when the review has #{@max_model_calls} requests
+  open already. `unwatch_gateway/1` takes the watch back.
   """
+  @spec watch_gateway(String.t(), String.t()) :: :ok | :busy | :closed
   def watch_gateway(token, thread_id) do
-    :ets.insert(@table, {{:watch, thread_id, self()}, true})
-    gateway_active?(token)
+    :ets.insert(@table, {{:watch, thread_id, self()}, token})
+
+    cond do
+      not gateway_active?(token) ->
+        :closed
+
+      # Counted with its own watch in place, so requests that come at once cannot all pass.
+      watching(token, thread_id) > @max_model_calls ->
+        unwatch_gateway(thread_id)
+        :busy
+
+      true ->
+        :ok
+    end
   rescue
-    ArgumentError -> false
+    ArgumentError -> :closed
+  end
+
+  # A request that was killed never took its watch back: past the limit, those go first.
+  defp watching(token, thread_id) do
+    pids = :ets.select(@table, [{{{:watch, thread_id, :"$1"}, token}, [], [:"$1"]}])
+
+    if length(pids) > @max_model_calls do
+      {live, dead} = Enum.split_with(pids, &Process.alive?/1)
+      for pid <- dead, do: :ets.delete(@table, {:watch, thread_id, pid})
+      length(live)
+    else
+      length(pids)
+    end
   end
 
   @doc "Takes back the calling request's `watch_gateway/2`."
@@ -166,6 +204,14 @@ defmodule HalC2.ReviewSandbox do
       _ -> nil
     end
   end
+
+  @doc """
+  Whether `name` is the tool the open review sandbox of `thread_id` reports with (`open/1`'s
+  `:tool`). A report taken through it is the review, so `HalC2.Mcp` closes the sandbox
+  with `"reported"` after answering it, as `HalC2.OpenShell.Broker` does.
+  """
+  @spec report_tool?(String.t() | nil, String.t()) :: boolean
+  def report_tool?(thread_id, name), do: match?(%{tool: ^name}, binding(thread_id))
 
   @doc "Why the review sandbox of `thread_id` was closed, or nil (`\"time\"`, `\"tokens\"`, ...)."
   def ended(thread_id) do
@@ -205,7 +251,17 @@ defmodule HalC2.ReviewSandbox do
   @doc "Human-readable sentence for why a review sandbox ended."
   def ended_text("time"), do: "The review reached its sandbox time limit."
   def ended_text("tokens"), do: "The review reached its sandbox token budget."
+
+  def ended_text("storage"),
+    do:
+      "The review filled the storage its sandbox may use, or this machine could not measure " <>
+        "what it wrote."
+
+  def ended_text("disk"),
+    do: "The review was stopped because this machine's disk is almost full."
+
   def ended_text("restart"), do: "The review's sandbox closed when its lease was lost."
+  def ended_text("reported"), do: "The review is reported, and its sandbox was deleted."
   def ended_text(_other), do: "The review's sandbox is gone."
 
   @doc """
@@ -230,6 +286,7 @@ defmodule HalC2.ReviewSandbox do
   - `:tier` (optional): `"os"` (default) or `"microvm"`
   - `:minutes` (optional): time limit in minutes (default 60)
   - `:tokens` (optional): token budget (0 or nil = unlimited)
+  - `:tool` (optional): the plugin tool the agent reports with (`report_tool?/2`)
   """
   @spec open(map) :: {:ok, %{sandbox: String.t(), deadline: integer}} | {:error, String.t()}
   def open(%{thread_id: thread_id, owner: owner} = args)
@@ -267,45 +324,50 @@ defmodule HalC2.ReviewSandbox do
           review_env = proxy_env(driver, gateway_url, gateway_token, review_home)
           review_args = proxy_args(driver, gateway_url)
 
-          case AgentSandbox.review_spec(%{
-                 provider: driver,
-                 workspace: workspace,
-                 clone: clone,
-                 thread_id: thread_id,
-                 tier: tier,
-                 review_home: review_home,
-                 review_env: review_env,
-                 review_args: review_args
-               }) do
-            {:ok, sandbox_spec} ->
-              deadline = now() + max(round(minutes * 60), 1)
-              timeout_ms = max(round(minutes * 60_000), 1_000)
+          spec =
+            AgentSandbox.review_spec(%{
+              provider: driver,
+              workspace: workspace,
+              clone: clone,
+              thread_id: thread_id,
+              tier: tier,
+              review_home: review_home,
+              review_env: review_env,
+              review_args: review_args
+            })
 
-              binding = %{
-                thread_id: thread_id,
-                owner: owner,
-                driver: driver,
-                instance: instance,
-                tier: tier,
-                spec: sandbox_spec,
-                review_home: review_home,
-                gateway_token: gateway_token,
-                upstream: upstream,
-                deadline: deadline,
-                tokens: if(is_number(tokens) and tokens > 0, do: trunc(tokens), else: 0),
-                spent: %{}
-              }
+          with {:ok, sandbox_spec} <- spec,
+               {:ok, filled} <- filled(sandbox_spec) do
+            deadline = now() + max(round(minutes * 60), 1)
+            timeout_ms = max(round(minutes * 60_000), 1_000)
 
-              case server({:commit, thread_id, owner, binding, timeout_ms}) do
-                :ok ->
-                  {:ok, %{sandbox: "agent:#{tier}:#{thread_id}", deadline: deadline}}
+            binding = %{
+              thread_id: thread_id,
+              owner: owner,
+              driver: driver,
+              instance: instance,
+              tier: tier,
+              tool: Map.get(args, :tool),
+              spec: sandbox_spec,
+              filled: filled,
+              review_home: review_home,
+              gateway_token: gateway_token,
+              upstream: upstream,
+              deadline: deadline,
+              tokens: if(is_number(tokens) and tokens > 0, do: trunc(tokens), else: 0),
+              spent: %{}
+            }
 
-                {:error, reason} ->
-                  Proxy.close_thread(thread_id)
-                  cleanup_review_home(review_home)
-                  {:error, reason}
-              end
+            case server({:commit, thread_id, owner, binding, timeout_ms}) do
+              :ok ->
+                {:ok, %{sandbox: "agent:#{tier}:#{thread_id}", deadline: deadline}}
 
+              {:error, reason} ->
+                Proxy.close_thread(thread_id)
+                cleanup_review_home(review_home)
+                {:error, reason}
+            end
+          else
             {:error, reason} ->
               cleanup_review_home(review_home)
               {:error, reason}
@@ -446,7 +508,7 @@ defmodule HalC2.ReviewSandbox do
   Records the tokens `thread_id` has spent under `key` (a session, subagent or result),
   as its runtime counts them, replacing that key's last count, zero included, as
   `HalC2.OpenShell.Review.spent/3` does. The review has spent the keys' sum, or what its
-  model calls were charged (`charged/2`) when that is more; past the sandbox's
+  model calls were charged (`charged/3`) when that is more; past the sandbox's
   `sandboxTokens` budget, closes the sandbox with `"tokens"`. No-op for threads without
   an active AgentSandbox review binding.
   """
@@ -460,15 +522,17 @@ defmodule HalC2.ReviewSandbox do
 
   @doc """
   Adds `tokens` to what `thread_id`'s model calls cost, as CLIProxyAPI reported them
-  through `HalC2.ReviewSandbox.Gateway`. Unlike a runtime's count of its context, it
-  counts every call in full, a context read again included. Closes the sandbox as
-  `spent/3` does.
+  through `HalC2.ReviewSandbox.Gateway` for a call made with `gateway_token`. Unlike a
+  runtime's count of its context, it counts every call in full, a context read again
+  included. Closes the sandbox as `spent/3` does. A call that outlived its sandbox costs
+  the one opened after it on the same thread nothing.
   """
-  @spec charged(String.t(), non_neg_integer) :: :ok
-  def charged(thread_id, tokens) when is_binary(thread_id) and is_integer(tokens) and tokens > 0,
-    do: budgeted(thread_id, {:charged, thread_id, tokens})
+  @spec charged(String.t(), String.t(), non_neg_integer) :: :ok
+  def charged(thread_id, gateway_token, tokens)
+      when is_binary(thread_id) and is_integer(tokens) and tokens > 0,
+      do: budgeted(thread_id, {:charged, thread_id, gateway_token, tokens})
 
-  def charged(_thread_id, _tokens), do: :ok
+  def charged(_thread_id, _gateway_token, _tokens), do: :ok
 
   defp budgeted(thread_id, message) do
     with %{tokens: limit} when limit > 0 <- binding(thread_id),
@@ -642,7 +706,7 @@ defmodule HalC2.ReviewSandbox do
           ]
 
         _ ->
-          # cursor, muse, and any future AgentSandbox-capable driver
+          # muse, and any future AgentSandbox-capable driver
           [
             {"OPENAI_BASE_URL", v1},
             {"OPENAI_API_KEY", token},
@@ -892,17 +956,13 @@ defmodule HalC2.ReviewSandbox do
   end
 
   # Only removes an ephemeral review home created under `cache_dir()/review-sandboxes`.
-  # sobelow_skip ["Traversal.FileModule"]
   defp cleanup_review_home(path) when is_binary(path) and path != "" do
     root = Path.expand(Path.join(HalC2.Paths.cache_dir(), "review-sandboxes"))
     expanded = Path.expand(path)
 
-    with true <- expanded != root and String.starts_with?(expanded, root <> "/"),
-         {:error, reason, _file} <- File.rm_rf(expanded) do
-      {:error, reason}
-    else
-      _ -> :ok
-    end
+    if expanded != root and String.starts_with?(expanded, root <> "/"),
+      do: HalC2.Paths.remove_tree(expanded),
+      else: :ok
   end
 
   defp cleanup_review_home(_), do: :ok
@@ -934,7 +994,7 @@ defmodule HalC2.ReviewSandbox do
         if is_binary(owner), do: :ets.insert_new(@table, {{:opener, thread_id}, owner})
         :ets.insert(@table, {{:closed, thread_id}, true})
         :ets.insert_new(@table, {{:ended, thread_id}, "restart"})
-        stop_review(thread_id, owner, "restart", record["home"])
+        stop_review(thread_id, owner, "restart", record["home"], record["scratch"])
         Process.send_after(self(), {:forget, thread_id}, @forget_ms)
       else
         _ -> File.rm(lease)
@@ -966,11 +1026,12 @@ defmodule HalC2.ReviewSandbox do
     case check_owner(thread_id, owner) do
       :ok ->
         with false <- closed?(thread_id),
-             :ok <- write_lease(thread_id, owner, binding.review_home) do
+             :ok <- write_lease(thread_id, owner, binding) do
           # If re-opening a previously open sandbox on the same thread, revoke its old token/home.
           case binding(thread_id) do
             %{gateway_token: old_token, review_home: old_home} ->
               :ets.delete(@table, {:gateway, old_token})
+              hang_up(thread_id, old_token)
               cleanup_review_home(old_home)
 
             _ ->
@@ -996,6 +1057,7 @@ defmodule HalC2.ReviewSandbox do
           state = cancel_timer(state, thread_id)
           expire = {:expire, thread_id, binding.gateway_token}
           ref = Process.send_after(self(), expire, timeout_ms)
+          measure_after(0, thread_id, binding.gateway_token)
 
           state = %{
             state
@@ -1028,9 +1090,16 @@ defmodule HalC2.ReviewSandbox do
   def handle_cast({:spent, thread_id, key, count}, state),
     do: {:noreply, spend(state, thread_id, &Map.put(&1, key, count))}
 
-  def handle_cast({:charged, thread_id, tokens}, state),
-    do:
-      {:noreply, spend(state, thread_id, &Map.update(&1, @calls, tokens, fn n -> n + tokens end))}
+  def handle_cast({:charged, thread_id, token, tokens}, state) do
+    case binding(thread_id) do
+      %{gateway_token: ^token} ->
+        charge = &Map.update(&1, @calls, tokens, fn n -> n + tokens end)
+        {:noreply, spend(state, thread_id, charge)}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
 
   defp spend(state, thread_id, update) do
     case binding(thread_id) do
@@ -1062,6 +1131,35 @@ defmodule HalC2.ReviewSandbox do
     end
   end
 
+  # Measured apart from this process, which every review's calls go through. The token
+  # tells a reopened review's measurements from the last one's.
+  def handle_info({:measure, thread_id, token}, state) do
+    with %{gateway_token: ^token, spec: spec, filled: filled} <- binding(thread_id) do
+      server = self()
+
+      Task.start(fn ->
+        {ms, exceeded} = :timer.tc(fn -> exceeded(spec, filled) end, :millisecond)
+        send(server, {:measured, thread_id, token, exceeded, ms})
+      end)
+    end
+
+    {:noreply, state}
+  end
+
+  def handle_info({:measured, thread_id, token, exceeded, ms}, state) do
+    case binding(thread_id) do
+      %{gateway_token: ^token, owner: owner} when is_binary(exceeded) ->
+        {:noreply, do_close(state, thread_id, exceeded, owner)}
+
+      %{gateway_token: ^token} ->
+        measure_after(ms, thread_id, token)
+        {:noreply, state}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
   def handle_info({:forget, thread_id}, state) do
     if binding(thread_id) == nil do
       :ets.delete(@table, {:ended, thread_id})
@@ -1073,6 +1171,49 @@ defmodule HalC2.ReviewSandbox do
   end
 
   def handle_info(_message, state), do: {:noreply, state}
+
+  defp measure_after(ms, thread_id, token),
+    do: Process.send_after(self(), {:measure, thread_id, token}, Storage.pause(ms))
+
+  # A measurement that fails says nothing of the review; the next one may, but a review
+  # nothing can measure is not left running. One that does not end in time counts as over
+  # at once: what the agent wrote may be why.
+  defp exceeded(spec, filled, tries \\ @measure_tries) do
+    case measured(fn -> Storage.exceeded(spec, filled) end) do
+      {:ok, exceeded} ->
+        exceeded
+
+      :failed when tries > 1 ->
+        Process.sleep(Storage.pause(0))
+        exceeded(spec, filled, tries - 1)
+
+      _unmeasured ->
+        "storage"
+    end
+  end
+
+  # What the review's folders hold as it opens, which its limits count from.
+  defp filled(spec) do
+    with unmeasured when unmeasured in [:failed, :late] <-
+           measured(fn -> Storage.measure(spec) end),
+         do: {:error, "This machine could not measure the review's storage, so it did not open."}
+  end
+
+  # What `fun` returns, in a process of its own that has only as long as one measurement
+  # may take: `:late` when it took longer, `:failed` when it raised.
+  defp measured(fun) do
+    {pid, ref} = spawn_monitor(fn -> exit({:measured, fun.()}) end)
+
+    receive do
+      {:DOWN, ^ref, _, _, {:measured, result}} -> {:ok, result}
+      {:DOWN, ^ref, _, _, _raised} -> :failed
+    after
+      Storage.limits().measure_ms ->
+        Process.demonitor(ref, [:flush])
+        Process.exit(pid, :kill)
+        :late
+    end
+  end
 
   defp do_close(state, thread_id, reason, owner) do
     if is_binary(owner), do: :ets.insert_new(@table, {{:opener, thread_id}, owner})
@@ -1089,11 +1230,7 @@ defmodule HalC2.ReviewSandbox do
       :ets.delete(@table, {:gateway, prev.gateway_token})
     end
 
-    # The gateway's requests to the upstream end now, not when it next answers.
-    for [pid] <- :ets.match(@table, {{:watch, thread_id, :"$1"}, :_}) do
-      :ets.delete(@table, {:watch, thread_id, pid})
-      send(pid, {:review_sandbox_closed, thread_id})
-    end
+    hang_up(thread_id, :_)
 
     state = cancel_timer(state, thread_id)
     state = %{state | spent: Map.delete(state.spent, thread_id)}
@@ -1103,29 +1240,45 @@ defmodule HalC2.ReviewSandbox do
     _ = Proxy.close_thread(thread_id)
 
     effective_owner = owner || (is_map(prev) && prev.owner) || opener(thread_id)
-    review_home = if is_map(prev), do: Map.get(prev, :review_home), else: nil
 
-    if prev != nil, do: stop_review(thread_id, effective_owner, reason, review_home)
+    if prev != nil,
+      do: stop_review(thread_id, effective_owner, reason, prev.review_home, scratch(prev))
 
     Process.send_after(self(), {:forget, thread_id}, @forget_ms)
     state
   end
 
-  # Stops the review's active turn (on a limit or a lost lease) and ALL its subprocesses
+  # Ends the gateway's requests made with `token` (`:_` for any) now, not when their
+  # upstream next answers.
+  defp hang_up(thread_id, token) do
+    for [pid] <- :ets.match(@table, {{:watch, thread_id, :"$1"}, token}) do
+      :ets.delete(@table, {:watch, thread_id, pid})
+      send(pid, {:review_sandbox_closed, thread_id})
+    end
+  end
+
+  # The thread's scratch folder as the sandbox was granted it. The user may since have
+  # chosen another place for temporary files.
+  defp scratch(%{spec: spec, review_home: home}),
+    do: Enum.find(spec.writable, &(&1 != Path.expand(home)))
+
+  # Stops the review's active turn (on a report, a limit or a lost lease) and ALL its subprocesses
   # (durable + non-durable) asynchronously, so ReviewSandbox never deadlocks with
-  # Orchestration, then wipes review_home. Its lease file goes last, and only once the
-  # programs are killed and the home is gone (an absent one included): an MC that goes
-  # down first, or a home that would not go, leaves the lease for the next boot to stop
-  # the review again. Its receipt is `[:hal_c2, :review_sandbox, :stopped]`, with the
-  # thread and whether the lease went (`cleared`). The lease path is `lease_path/1`'s.
+  # Orchestration, then wipes review_home and the thread's scratch folder, which no later
+  # turn uses. Its lease file goes last, and only once the programs are killed and both
+  # folders are gone (absent ones included): an MC that goes down first, or a folder that
+  # would not go, leaves the lease for the next boot to stop the review again. Its receipt
+  # is `[:hal_c2, :review_sandbox, :stopped]`, with the thread and whether the lease went
+  # (`cleared`). The lease path is `lease_path/1`'s.
   # sobelow_skip ["Traversal.FileModule"]
-  defp stop_review(thread_id, owner, reason, review_home) do
+  defp stop_review(thread_id, owner, reason, review_home, scratch) do
     Task.start(fn ->
-      # The turn's stop is best effort (an MC still starting has no streams to ask); the
-      # kill below ends its programs either way, and only that keeps or frees the lease.
-      if is_binary(owner) and reason in ~w(time tokens restart) do
+      # The turn's stop is best effort (an MC still starting has no streams to ask), and
+      # short: an agent that ignores it works on until the kill below, which ends its
+      # programs either way, and only that keeps or frees the lease.
+      if is_binary(owner) and reason in ~w(reported time tokens storage disk restart) do
         try do
-          _ = HalC2.Orchestration.stop_plugin_thread(thread_id, owner)
+          _ = HalC2.Orchestration.stop_plugin_thread(thread_id, owner, @stop_ms)
         rescue
           _ -> :ok
         catch
@@ -1144,7 +1297,8 @@ defmodule HalC2.ReviewSandbox do
           _, _ -> false
         end
 
-      cleared = cleanup_review_home(review_home) == :ok and stopped
+      emptied = HalC2.Scratch.remove_thread_dir(thread_id, scratch) == :ok
+      cleared = cleanup_review_home(review_home) == :ok and emptied and stopped
       if cleared, do: File.rm(lease_path(thread_id))
 
       :telemetry.execute([:hal_c2, :review_sandbox, :stopped], %{}, %{
@@ -1164,10 +1318,17 @@ defmodule HalC2.ReviewSandbox do
   # unseen, so it does not open; the rename keeps a reopened thread's last one whole.
   # Writes only `lease_path/1`, the MC's cache plus the url-encoded thread id.
   # sobelow_skip ["Traversal.FileModule"]
-  defp write_lease(thread_id, owner, review_home) do
+  defp write_lease(thread_id, owner, binding) do
     path = lease_path(thread_id)
     partial = path <> ".partial"
-    record = JSON.encode!(%{thread: thread_id, owner: owner, home: review_home})
+
+    record =
+      JSON.encode!(%{
+        thread: thread_id,
+        owner: owner,
+        home: binding.review_home,
+        scratch: scratch(binding)
+      })
 
     with :ok <- mkdir_private(leases_dir()),
          :ok <- File.write(partial, record),

@@ -60,7 +60,7 @@ defmodule HalC2.PullRequests.Sync do
   # How long a request that found no link waits for a row to show one.
   @missed_for 60_000
   @snapshot_fields ~w(state title headBranch baseBranch isDraft updatedAt closedAt mergedAt)
-  @optional_fields ~w(author headSha additions deletions changedFiles reviewDecision checksState failedChecks mergeability activity ownActivity activities ownActivities commentStamp mergeQueue mergeQueueRemoval checksMissingSince noChecks checksSeenHead checksRunning checksDue)
+  @optional_fields ~w(author headSha additions deletions changedFiles reviewDecision checksState checksPassed failedChecks mergeability activity ownActivity activities ownActivities commentStamp mergeQueue mergeQueueRemoval checksMissingSince noChecks checksSeenHead checksRunning checksDue)
 
   @doc "Options: `interval`, the sweep period in ms, or nil for no timer and no first sweep."
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)

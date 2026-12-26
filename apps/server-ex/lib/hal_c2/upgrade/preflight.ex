@@ -9,10 +9,38 @@ defmodule HalC2.Upgrade.Preflight do
   to start at all, and `main/0` loads every module of the release, so native code that
   does not load here (a NIF, a runtime library) fails too. A bundle without a launcher,
   or a version from before this check, has nothing to ask and passes.
+
+  `store/2` asks what every update needs, in place or not: whether that version opens
+  the store this MC keeps. It goes by the bundle's manifest alone, so the version never
+  runs against the database.
   """
 
   @timeout :timer.minutes(2)
   @eval "if Code.ensure_loaded?(HalC2.Upgrade.Preflight), do: HalC2.Upgrade.Preflight.main()"
+
+  # What a manifest without `"storeSchema"` opens: every release from before the key was
+  # written had this one schema.
+  @first_schema 1
+
+  @doc """
+  Whether the version `manifest` describes opens a store written with schema version
+  `held`: `:ok`, or `{:error, reason}`. `HalC2.Store` refuses to start on a newer store
+  than it knows, which for a version already switched to is an MC that does not boot.
+  """
+  def store(manifest, held) do
+    reads =
+      case manifest["storeSchema"] do
+        version when is_integer(version) -> version
+        _ -> @first_schema
+      end
+
+    if held > reads,
+      do:
+        {:error,
+         "this MC's database was written with store schema version #{held}, and " <>
+           "#{manifest["version"]} reads up to version #{reads}, so it could not open it"},
+      else: :ok
+  end
 
   @doc "`:ok`, or `{:error, reason}` with what the staged version at `bundle` said."
   def run(bundle, version, timeout \\ @timeout) do

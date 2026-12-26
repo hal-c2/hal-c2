@@ -1,9 +1,9 @@
 //! `mcPlugins`: the plugins each environment's MC runs, their files fetched
-//! and kept by revision, and the singleton their UI parts talk through
+//! and kept by what they hold, and the singleton their UI parts talk through
 //! (McPluginController.cpp, features/plugins/).
 
 use std::cell::{Cell, RefCell};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use hal_c2_shell::Launch;
@@ -17,7 +17,7 @@ use ljos::prelude::Value;
 use serde_json::json;
 
 use crate::Hub;
-use crate::common::{call, js_value};
+use crate::common::{call, compile, js_value};
 
 const FILE: &str = "plugins.file";
 
@@ -41,7 +41,7 @@ fn hub(test: &str) -> (Hub, PathBuf) {
     (hub, dir.join("mc-plugins"))
 }
 
-fn cluster(hub: &Hub, server_online: bool) {
+pub(crate) fn cluster(hub: &Hub, server_online: bool) {
     let mc = |name: &str, environment: &str, label: &str, online: bool| {
         json!({"mc": name, "online": online, "epoch": "e", "rev": 1,
             "environment": {"environmentId": environment, "label": label}})
@@ -54,11 +54,11 @@ fn cluster(hub: &Hub, server_online: bool) {
     );
 }
 
-fn state(hub: &Hub) -> Json {
+pub(crate) fn state(hub: &Hub) -> Json {
     hub.published("mcPlugins")
 }
 
-fn plugins(hub: &Hub, environment: &str, list: Vec<Json>) {
+pub(crate) fn plugins(hub: &Hub, environment: &str, list: Vec<Json>) {
     hub.mc.frame(
         &hub.engine,
         "plugins",
@@ -80,7 +80,7 @@ fn reviews(revision: &str) -> Json {
     })
 }
 
-fn asked(hub: &Hub, environment: &str) -> Vec<String> {
+pub(crate) fn asked(hub: &Hub, environment: &str) -> Vec<String> {
     hub.mc
         .calls
         .borrow()
@@ -92,7 +92,13 @@ fn asked(hub: &Hub, environment: &str) -> Vec<String> {
 
 /// Answers the oldest `plugins.file` of `path` on `environment` not answered
 /// yet; false when there is none.
-fn serve(hub: &Hub, environment: &str, path: &str, revision: &str, content: &str) -> bool {
+pub(crate) fn serve(
+    hub: &Hub,
+    environment: &str,
+    path: &str,
+    revision: &str,
+    content: &str,
+) -> bool {
     let total = hub.mc.calls.borrow().len();
     (0..total).any(|i| {
         let wanted = {
@@ -112,6 +118,12 @@ fn serve_all(hub: &Hub, environment: &str, revision: &str) {
     for path in asked(hub, environment) {
         serve(hub, environment, &path, revision, &format!("// {path}"));
     }
+}
+
+/// The files the page at `at` is of, from its key.
+fn digest(hub: &Hub, at: usize) -> String {
+    let key = state(hub)["pages"][at]["key"].as_str().unwrap().to_owned();
+    key.split_once('@').expect("a page's key").1.to_owned()
 }
 
 fn toast_titles(hub: &Hub) -> Vec<String> {
@@ -211,18 +223,20 @@ fn a_page_shows_once_all_the_files_of_its_plugin_have_come_and_they_are_kept() {
     }
     let shown = state(&hub);
     let page = &shown["pages"][0];
-    assert_eq!(page["key"], "reviews/inbox@r1");
+    let of = digest(&hub, 0);
+    assert_eq!(of.len(), 64, "{of}");
+    assert_eq!(page["key"], format!("reviews/inbox@{of}"));
     assert_eq!(page["title"], "Inbox");
     assert_eq!(page["pluginName"], "Reviews");
     assert_eq!(page["environments"], json!(["env-1"]));
-    let kept = cache.join("env-1/reviews/r1/running/Inbox.qml");
+    let kept = cache.join(&of).join("reviews/Inbox.qml");
     assert_eq!(std::fs::read_to_string(&kept).unwrap(), "Item {}");
     assert_eq!(page["url"], format!("file://{}", kept.display()));
     assert_eq!(
         shown["environments"][0]["plugins"][0]["iconUrl"],
         format!(
             "file://{}",
-            cache.join("env-1/reviews/r1/running/icon.svg").display()
+            cache.join(&of).join("reviews/icon.svg").display()
         )
     );
     let kinds = &shown["threadKinds"]["env-1/reviews/review"];
@@ -231,6 +245,40 @@ fn a_page_shows_once_all_the_files_of_its_plugin_have_come_and_they_are_kept() {
     assert_eq!(shown["slots"][0]["slot"], "composer");
     assert_eq!(shown["slots"][0]["order"], 2);
     assert_eq!(pages(&hub.engine).len(), 1);
+}
+
+/// Another machine that says it runs the same version of a plugin does not
+/// get its files shown for this one's (hal-c2#1803).
+#[test]
+fn machines_that_report_one_revision_with_different_files_each_show_their_own_page() {
+    let (hub, _) = hub("same-revision");
+    plugins(&hub, "env-1", vec![reviews("r1")]);
+    plugins(&hub, "env-2", vec![reviews("r1")]);
+    for environment in ["env-1", "env-2"] {
+        for path in asked(&hub, environment) {
+            let content = format!("// {path} of {environment}");
+            serve(&hub, environment, &path, "r1", &content);
+        }
+    }
+    let shown = state(&hub);
+    let pages = shown["pages"].as_array().unwrap();
+    let served: Vec<(Json, String)> = pages
+        .iter()
+        .map(|page| {
+            let file = page["url"].as_str().unwrap().trim_start_matches("file://");
+            (
+                page["environments"].clone(),
+                std::fs::read_to_string(file).unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        served,
+        [
+            (json!(["env-1"]), "// Inbox.qml of env-1".to_owned()),
+            (json!(["env-2"]), "// Inbox.qml of env-2".to_owned()),
+        ]
+    );
 }
 
 #[test]
@@ -257,7 +305,7 @@ fn a_page_in_ljos_is_kept_and_shown_by_its_own_name() {
         serve(&hub, "env-1", path, "r1", "x");
     }
     let shown = state(&hub);
-    let kept = cache.join("env-1/reviews/r1/running/Inbox.ljos");
+    let kept = cache.join(digest(&hub, 0)).join("reviews/Inbox.ljos");
     assert_eq!(std::fs::read_to_string(&kept).unwrap(), "Item {}");
     assert_eq!(
         shown["pages"][0]["url"],
@@ -266,7 +314,7 @@ fn a_page_in_ljos_is_kept_and_shown_by_its_own_name() {
     assert!(
         shown["slots"][0]["url"]
             .as_str()
-            .is_some_and(|url| url.ends_with("/running/Slot.ljos")),
+            .is_some_and(|url| url.ends_with("/reviews/Slot.ljos")),
         "{shown}"
     );
 }
@@ -279,6 +327,7 @@ fn a_file_is_not_asked_for_again_and_a_new_revision_replaces_the_old_ones_files(
     let asks = count(&hub, FILE);
     plugins(&hub, "env-1", vec![reviews("r1")]);
     assert_eq!(count(&hub, FILE), asks);
+    let old = digest(&hub, 0);
 
     plugins(&hub, "env-1", vec![reviews("r2")]);
     assert_eq!(count(&hub, FILE), asks * 2);
@@ -287,35 +336,45 @@ fn a_file_is_not_asked_for_again_and_a_new_revision_replaces_the_old_ones_files(
         "",
         "the new version is loaded from its own files"
     );
-    serve_all(&hub, "env-1", "r2");
-    assert!(!cache.join("env-1/reviews/r1").exists());
-    assert!(cache.join("env-1/reviews/r2/running/Inbox.qml").exists());
-    assert_eq!(state(&hub)["pages"][0]["key"], "reviews/inbox@r2");
+    for path in asked(&hub, "env-1") {
+        serve(&hub, "env-1", &path, "r2", &format!("// {path}, newer"));
+    }
+    let new = digest(&hub, 0);
+    assert_ne!(new, old);
+    assert!(!cache.join(&old).exists(), "the old version's files go");
+    assert!(cache.join(&new).join("reviews/Inbox.qml").exists());
 }
 
+/// What disk holds is never shown for what the machine serves now: another
+/// run asks for the files again.
 #[test]
-fn a_kept_file_is_used_without_asking_and_a_late_answer_of_an_older_revision_is_ignored() {
+fn files_kept_by_another_run_are_asked_for_again() {
     let (hub, cache) = hub("kept");
     plugins(&hub, "env-1", vec![reviews("r1")]);
     serve_all(&hub, "env-1", "r1");
-    let before = count(&hub, FILE);
-    // A second run of the app finds the files where they were left.
+    let page = cache.join(digest(&hub, 0)).join("reviews/Inbox.qml");
+    drop(hub);
+    std::fs::write(&page, "// swapped").unwrap();
+
     let again = Hub::with(Launch {
         mc_origin: Some("http://127.0.0.1:1".into()),
-        cache_dir: cache.parent().map(Path::to_path_buf),
+        cache_dir: cache.parent().map(std::path::Path::to_path_buf),
         ..Launch::default()
     });
     cluster(&again, true);
     plugins(&again, "env-1", vec![reviews("r1")]);
-    assert_eq!(again.mc.methods().iter().filter(|m| *m == FILE).count(), 0);
-    assert_ne!(before, 0);
-    assert!(
-        state(&again)["pages"][0]["url"]
-            .as_str()
-            .unwrap()
-            .ends_with("/Inbox.qml")
-    );
+    assert_eq!(asked(&again, "env-1").len(), 5);
+    assert_eq!(state(&again)["pages"][0]["url"], "");
+    serve_all(&again, "env-1", "r1");
+    assert_eq!(tab_url(&again), format!("file://{}", page.display()));
+    assert_eq!(std::fs::read_to_string(&page).unwrap(), "// Inbox.qml");
+}
 
+#[test]
+fn a_late_answer_of_an_older_revision_is_ignored() {
+    let (hub, _) = hub("late");
+    plugins(&hub, "env-1", vec![reviews("r1")]);
+    serve_all(&hub, "env-1", "r1");
     // An answer for a revision the plugin has left is not kept.
     plugins(&hub, "env-1", vec![reviews("r2")]);
     let stale = hub.mc.pending(FILE).unwrap();
@@ -419,16 +478,16 @@ fn base64_files_are_decoded() {
         index,
         Ok(json!({"revision": "1", "encoding": "base64", "content": "aGk="})),
     );
+    let shown = state(&hub);
+    let url = shown["environments"][0]["plugins"][0]["iconUrl"]
+        .as_str()
+        .unwrap();
     assert_eq!(
-        std::fs::read(cache.join("env-1/p/1/listed/icon.png")).unwrap(),
+        std::fs::read(url.strip_prefix("file://").unwrap()).unwrap(),
         b"hi"
     );
-    assert!(
-        state(&hub)["environments"][0]["plugins"][0]["iconUrl"]
-            .as_str()
-            .unwrap()
-            .ends_with("/listed/icon.png")
-    );
+    assert!(url.starts_with(&format!("file://{}/", cache.display())));
+    assert!(url.ends_with("/p/icon.png"), "{url}");
 }
 
 #[test]
@@ -452,7 +511,7 @@ fn a_plugin_that_does_not_run_offers_no_pages_but_shows_its_icon() {
 }
 
 #[test]
-fn environments_on_one_revision_share_a_tab_and_one_on_another_gets_its_own() {
+fn environments_with_the_same_files_share_a_tab_and_one_with_others_gets_its_own() {
     let (hub, _) = hub("tabs");
     plugins(&hub, "env-1", vec![reviews("r1")]);
     plugins(&hub, "env-2", vec![reviews("r1")]);
@@ -463,16 +522,43 @@ fn environments_on_one_revision_share_a_tab_and_one_on_another_gets_its_own() {
     assert_eq!(shown["pages"][0]["environments"], json!(["env-1", "env-2"]));
     assert_eq!(shown["pages"][0]["title"], "Inbox");
 
+    let titles = |hub: &Hub| -> Vec<String> {
+        state(hub)["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["title"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // Another version is on its way to a tab of its own, unless its files
+    // turn out to be the same.
     plugins(&hub, "env-2", vec![reviews("r2")]);
+    assert_eq!(titles(&hub), ["Inbox · Laptop", "Inbox · Server"]);
     serve_all(&hub, "env-2", "r2");
+    assert_eq!(titles(&hub), ["Inbox"]);
+
+    plugins(&hub, "env-2", vec![reviews("r3")]);
+    for path in asked(&hub, "env-2") {
+        serve(&hub, "env-2", &path, "r3", &format!("// {path}, newer"));
+    }
+    assert_eq!(titles(&hub), ["Inbox · Laptop", "Inbox · Server"]);
+}
+
+/// Two machines that call the same files by other parts of the plugin, or by
+/// another name, do not share them.
+#[test]
+fn the_same_bytes_in_other_roles_are_not_the_same_page() {
+    let (hub, _) = hub("roles");
+    let mut other = reviews("r1");
+    other["contributes"]["pages"][0]["title"] = json!("Yours");
+    plugins(&hub, "env-1", vec![reviews("r1")]);
+    plugins(&hub, "env-2", vec![other]);
+    serve_all(&hub, "env-1", "r1");
+    serve_all(&hub, "env-2", "r1");
     let shown = state(&hub);
-    let titles: Vec<&str> = shown["pages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| p["title"].as_str().unwrap())
-        .collect();
-    assert_eq!(titles, ["Inbox · Laptop", "Inbox · Server"]);
+    assert_eq!(shown["pages"][0]["title"], "Inbox · Laptop");
+    assert_eq!(shown["pages"][1]["title"], "Yours · Server");
+    assert_ne!(shown["pages"][0]["url"], shown["pages"][1]["url"]);
 }
 
 /// The url the tab of `reviews`' inbox shows, empty while none is ready.
@@ -483,101 +569,246 @@ fn tab_url(hub: &Hub) -> String {
         .to_owned()
 }
 
-fn copy_of(cache: &Path, environment: &str) -> String {
-    format!(
-        "file://{}",
-        cache
-            .join(environment)
-            .join("reviews/r1/running/Inbox.qml")
-            .display()
-    )
-}
-
-/// Two environments run one revision; whichever one's copy is ready first is
-/// the one the tab shows, and the other becoming ready later leaves it alone,
-/// so the open page is not made anew.
+/// Two machines serve the same files: one page, made when the first of them
+/// has come, that the other joins and either may leave.
 #[test]
-fn a_tab_keeps_the_copy_it_shows_when_another_environments_copy_gets_ready() {
+fn a_tab_stays_while_any_machine_serves_its_files() {
     for (first, second) in [("env-1", "env-2"), ("env-2", "env-1")] {
-        let (hub, cache) = hub(&format!("tab-keeps-{first}"));
+        let (hub, _) = hub(&format!("tab-stays-{first}"));
         plugins(&hub, "env-1", vec![reviews("r1")]);
         plugins(&hub, "env-2", vec![reviews("r1")]);
         assert_eq!(tab_url(&hub), "", "nothing is ready");
+        assert_eq!(state(&hub)["pages"].as_array().unwrap().len(), 1);
         serve_all(&hub, first, "r1");
-        assert_eq!(tab_url(&hub), copy_of(&cache, first));
+        let shown = tab_url(&hub);
+        assert_ne!(shown, "");
+        assert_eq!(state(&hub)["pages"].as_array().unwrap().len(), 1);
+        assert_eq!(state(&hub)["pages"][0]["environments"], json!([first]));
         serve_all(&hub, second, "r1");
-        assert_eq!(
-            tab_url(&hub),
-            copy_of(&cache, first),
-            "{second} getting ready leaves the tab on {first}'s copy"
-        );
+        assert_eq!(tab_url(&hub), shown, "{second} leaves the tab alone");
         assert_eq!(
             state(&hub)["pages"][0]["environments"],
             json!(["env-1", "env-2"])
         );
+        cluster(&hub, false);
+        assert_eq!(tab_url(&hub), shown);
+        assert_eq!(state(&hub)["pages"][0]["environments"], json!(["env-1"]));
     }
 }
 
+/// A machine that is back may have changed its files without saying so. Its
+/// open page stays while they are fetched, and moves when they have changed.
 #[test]
-fn a_tab_whose_copy_goes_away_moves_to_one_that_is_ready() {
-    let (hub, cache) = hub("tab-moves");
+fn a_machine_that_is_back_with_other_files_under_the_same_revision_is_noticed() {
+    let (hub, _) = hub("changed");
     plugins(&hub, "env-1", vec![reviews("r1")]);
     plugins(&hub, "env-2", vec![reviews("r1")]);
-    serve_all(&hub, "env-2", "r1");
     serve_all(&hub, "env-1", "r1");
-    assert_eq!(tab_url(&hub), copy_of(&cache, "env-2"));
-    cluster(&hub, false);
-    assert_eq!(tab_url(&hub), copy_of(&cache, "env-1"));
+    serve_all(&hub, "env-2", "r1");
+    let shared = tab_url(&hub);
+    let asks = asked(&hub, "env-2").len();
+
+    // The own MC's connection dropped and is back; the lists come again.
+    cluster(&hub, true);
+    hub.advance(0);
+    assert_eq!(asked(&hub, "env-2").len(), asks * 2, "asked again");
+    plugins(&hub, "env-1", vec![reviews("r1")]);
+    plugins(&hub, "env-2", vec![reviews("r1")]);
+    assert_eq!(asked(&hub, "env-2").len(), asks * 2, "but once");
+    assert_eq!(tab_url(&hub), shared, "the open page stays");
+    serve_all(&hub, "env-1", "r1");
+    assert_eq!(
+        state(&hub)["pages"][0]["environments"],
+        json!(["env-1", "env-2"])
+    );
+    for path in asked(&hub, "env-2") {
+        serve(&hub, "env-2", &path, "r1", "// changed");
+    }
+    let shown = state(&hub);
+    assert_eq!(shown["pages"][0]["environments"], json!(["env-1"]));
+    assert_eq!(shown["pages"][0]["url"], shared);
+    assert_eq!(shown["pages"][1]["environments"], json!(["env-2"]));
+    let own = shown["pages"][1]["url"].as_str().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(own.trim_start_matches("file://")).unwrap(),
+        "// changed"
+    );
 }
 
-mod tab_prop {
+/// Every machine is shown the files it served itself, whatever the others say
+/// of theirs (hal-c2#1803).
+mod files_prop {
     use super::*;
     use proptest::prelude::*;
 
     const NAMES: [&str; 2] = ["env-1", "env-2"];
+    const PATHS: [&str; 2] = ["Inbox.qml", "Slot.qml"];
 
     #[derive(Clone, Copy, Debug)]
     enum Move {
-        /// The environment's MC reports its plugins.
-        Announce(usize),
-        /// Its files arrive.
+        /// The machine lists its plugin at this revision.
+        Announce(usize, u8),
+        /// It answers the oldest file it still owes, as it has it now.
         Serve(usize),
-        /// The second environment goes offline, or comes back.
+        /// Its files change, and it does not say so.
+        Change(usize, u8),
+        /// The own MC's connection drops and is back.
+        Blip,
+        /// The second machine goes offline, or comes back.
         Leave,
         Return,
     }
 
     fn moves() -> impl Strategy<Value = Move> {
         prop_oneof![
-            (0..2usize).prop_map(Move::Announce),
-            (0..2usize).prop_map(Move::Serve),
-            Just(Move::Leave),
-            Just(Move::Return),
+            3 => (0..2usize, 1..3u8).prop_map(|(at, r)| Move::Announce(at, r)),
+            8 => (0..2usize).prop_map(Move::Serve),
+            2 => (0..2usize, 0..2u8).prop_map(|(at, v)| Move::Change(at, v)),
+            1 => Just(Move::Blip),
+            1 => Just(Move::Leave),
+            1 => Just(Move::Return),
         ]
     }
 
-    /// What is true of the environments: told of its plugins, files kept
-    /// (they stay on disk), online.
-    #[derive(Default)]
-    struct Model {
-        announced: [bool; 2],
-        ready: [bool; 2],
-        away: bool,
-        shown: Option<usize>,
+    fn plugin(revision: u8) -> Json {
+        json!({
+            "id": "reviews", "name": "Reviews", "revision": format!("r{revision}"),
+            "status": "running",
+            "contributes": {
+                "pages": [{"id": "inbox", "title": "Inbox", "qml": PATHS[0]}],
+                "slots": [{"slot": "composer", "qml": PATHS[1]}],
+            },
+        })
     }
 
-    impl Model {
-        fn visible(&self, at: usize) -> bool {
-            self.announced[at] && self.ready[at] && !(at == 1 && self.away)
+    /// What is true of a machine.
+    #[derive(Default)]
+    struct Machine {
+        away: bool,
+        /// The files it has now.
+        variant: u8,
+        /// The revision it is listed at, while the client knows it.
+        listed: Option<u8>,
+        /// The calls it still owes an answer to.
+        owes: Vec<usize>,
+        /// What it answered of the fetch that is on its way.
+        came: Vec<u8>,
+        /// What it answered of the last whole one at the listed revision.
+        whole: Option<Vec<u8>>,
+    }
+
+    struct Run {
+        hub: Hub,
+        machines: [Machine; 2],
+        seen: usize,
+    }
+
+    impl Run {
+        fn new() -> Self {
+            Run {
+                hub: hub("files-prop").0,
+                machines: Default::default(),
+                seen: 0,
+            }
         }
 
-        /// The copy the tab shows: the one it had while that is ready,
-        /// otherwise the first that is.
-        fn settle(&mut self) {
-            if self.shown.is_some_and(|at| self.visible(at)) {
-                return;
+        fn step(&mut self, step: Move) -> bool {
+            // Whether each machine has to be asked for its files again.
+            let mut again = [false; 2];
+            match step {
+                Move::Announce(at, revision) if !self.machines[at].away => {
+                    let machine = &mut self.machines[at];
+                    again[at] = machine.listed != Some(revision);
+                    if again[at] {
+                        machine.whole = None;
+                    }
+                    machine.listed = Some(revision);
+                    plugins(&self.hub, NAMES[at], vec![plugin(revision)]);
+                }
+                Move::Serve(at) if !self.machines[at].owes.is_empty() => {
+                    let machine = &mut self.machines[at];
+                    let call = machine.owes.remove(0);
+                    machine.came.push(machine.variant);
+                    if machine.owes.is_empty() {
+                        machine.whole = Some(machine.came.clone());
+                    }
+                    let path = self.hub.mc.calls.borrow()[call].2["path"].clone();
+                    let content = format!("// {} {}", path.as_str().unwrap(), machine.variant);
+                    let revision = format!("r{}", machine.listed.unwrap());
+                    self.hub.mc.reply(
+                        &self.hub.engine,
+                        call,
+                        Ok(json!({"revision": revision, "encoding": "utf8", "content": content})),
+                    );
+                }
+                Move::Change(at, variant) => {
+                    self.machines[at].variant = variant;
+                    return true;
+                }
+                Move::Blip => {
+                    cluster(&self.hub, !self.machines[1].away);
+                    again = [0, 1].map(|at| self.machines[at].listed.is_some());
+                }
+                Move::Leave if !self.machines[1].away => {
+                    cluster(&self.hub, false);
+                    again[0] = self.machines[0].listed.is_some();
+                    self.machines[1] = Machine {
+                        away: true,
+                        variant: self.machines[1].variant,
+                        ..Machine::default()
+                    };
+                }
+                Move::Return if self.machines[1].away => {
+                    cluster(&self.hub, true);
+                    again[0] = self.machines[0].listed.is_some();
+                    self.machines[1].away = false;
+                }
+                _ => return true,
             }
-            self.shown = (0..2).find(|&at| self.visible(at));
+            self.hub.advance(0);
+            let calls = self.hub.mc.calls.borrow();
+            let mut right = true;
+            for (at, name) in NAMES.iter().enumerate() {
+                let asked: Vec<usize> = (self.seen..calls.len())
+                    .filter(|&i| calls[i].0 == *name && calls[i].1 == FILE)
+                    .collect();
+                right &= asked.len() == if again[at] { PATHS.len() } else { 0 };
+                if again[at] {
+                    self.machines[at].owes = asked;
+                    self.machines[at].came.clear();
+                }
+            }
+            self.seen = calls.len();
+            right
+        }
+
+        /// The files the client shows each machine's page and slot from.
+        fn shown(&self) -> Result<[Option<Vec<u8>>; 2], TestCaseError> {
+            let state = state(&self.hub);
+            let read = |url: &Json| -> String {
+                let url = url.as_str().unwrap_or_default();
+                std::fs::read_to_string(url.trim_start_matches("file://")).unwrap_or_default()
+            };
+            let mut shown = [None, None];
+            for page in state["pages"].as_array().unwrap() {
+                if page["url"] == "" {
+                    continue;
+                }
+                for environment in page["environments"].as_array().unwrap() {
+                    let at = NAMES.iter().position(|name| environment == name).unwrap();
+                    let slot = state["slots"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|slot| slot["environment"] == *environment)
+                        .map(|slot| read(&slot["url"]))
+                        .unwrap_or_default();
+                    let of = |text: String| text.chars().last().map_or(9, |c| c as u8 - b'0');
+                    prop_assert!(shown[at].is_none(), "{} has two pages", NAMES[at]);
+                    shown[at] = Some(vec![of(read(&page["url"])), of(slot)]);
+                }
+            }
+            Ok(shown)
         }
     }
 
@@ -585,35 +816,19 @@ mod tab_prop {
         #![proptest_config(ProptestConfig::with_cases(48))]
 
         #[test]
-        fn the_tab_shows_a_ready_copy_and_keeps_it_while_it_is(
-            steps in proptest::collection::vec(moves(), 1..30),
+        fn each_machine_is_shown_the_files_it_served_and_shares_them_with_its_equals(
+            steps in proptest::collection::vec(moves(), 1..40),
         ) {
-            let (hub, cache) = hub("tab-prop");
-            let mut model = Model::default();
+            let mut run = Run::new();
             for step in steps {
-                match step {
-                    Move::Announce(at) if !(at == 1 && model.away) => {
-                        plugins(&hub, NAMES[at], vec![reviews("r1")]);
-                        model.announced[at] = true;
-                    }
-                    Move::Serve(at) if model.announced[at] && !(at == 1 && model.away) => {
-                        serve_all(&hub, NAMES[at], "r1");
-                        model.ready[at] = true;
-                    }
-                    Move::Leave if !model.away => {
-                        cluster(&hub, false);
-                        model.away = true;
-                        model.announced[1] = false;
-                    }
-                    Move::Return if model.away => {
-                        cluster(&hub, true);
-                        model.away = false;
-                    }
-                    _ => continue,
-                }
-                model.settle();
-                let expected = model.shown.map(|at| copy_of(&cache, NAMES[at])).unwrap_or_default();
-                prop_assert_eq!(tab_url(&hub), expected, "after {:?}", step);
+                prop_assert!(run.step(step), "asked for the wrong files after {:?}", step);
+                let whole = [0, 1].map(|at| run.machines[at].whole.clone());
+                prop_assert_eq!(&run.shown()?, &whole, "after {:?}", step);
+                let ready = whole.iter().flatten().count();
+                let tabs = if ready == 2 && whole[0] != whole[1] { 2 } else { ready.min(1) };
+                let state = state(&run.hub);
+                let open = state["pages"].as_array().unwrap().iter().filter(|p| p["url"] != "");
+                prop_assert_eq!(open.count(), tabs, "after {:?}", step);
             }
         }
     }
@@ -866,10 +1081,34 @@ fn strings(hub: &Hub, parts: &[&str]) -> Vec<Value> {
         .collect()
 }
 
+/// The user's own QML, which asks what it is told to: `McPlugins` tells who
+/// asks by the script it is asked from.
+fn user_part(hub: &Hub) -> ljos::prelude::ObjectId {
+    const PART: &str = r#"
+import QtQuick
+import HalC2.Shell
+
+QtObject {
+    function call(environment, id, method, input) { return McPlugins.call(environment, id, method, input); }
+    function saveSettings(environment, id, settings) { return McPlugins.saveSettings(environment, id, settings); }
+    function watch(environment, id, topic) { return McPlugins.watch(environment, id, topic); }
+    function unwatch(watch) { McPlugins.unwatch(watch); }
+}
+"#;
+    hub.engine
+        .set_component_source(compile(&[("UserPart", PART)], &[]));
+    hal_c2_shell::bridge::Bridge::main(&hub.engine)
+        .in_scope(&hub.engine, || {
+            hub.engine.create_from_url("UserPart", None, Vec::new())
+        })
+        .expect("the part")
+}
+
 #[test]
 fn a_ui_part_calls_its_plugin_and_hears_the_answer_or_the_refusal() {
     let (hub, _) = hub("call");
-    let (obj, answers, _) = listen(&hub);
+    let (_, answers, _) = listen(&hub);
+    let obj = user_part(&hub);
     let mut args = strings(&hub, &["env-2", "reviews", "list"]);
     args.push(js_value(&hub.engine, "({ open: true })"));
     let first = call(&hub.engine, obj, "call", &args).to_number() as i64;
@@ -903,7 +1142,8 @@ fn a_ui_part_calls_its_plugin_and_hears_the_answer_or_the_refusal() {
 #[test]
 fn watches_of_one_topic_share_a_subscription_and_a_later_one_is_given_the_last_value() {
     let (hub, _) = hub("watch");
-    let (obj, _, published) = listen(&hub);
+    let (_, _, published) = listen(&hub);
+    let obj = user_part(&hub);
     let topic = |hub: &Hub| {
         hub.mc
             .subscriptions()

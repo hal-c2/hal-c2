@@ -17,7 +17,8 @@ import {
   type PendingApproval,
 } from "../approvals.ts";
 import type { TuiClient } from "../connection.ts";
-import { splitUnifiedDiff } from "../diffSplit.ts";
+import { isCutDiff, splitUnifiedDiff, withoutCut, type DiffChange } from "../diffSplit.ts";
+import type { ReviewDiff } from "../featureClient.ts";
 import { latestActionableProposedPlan } from "../proposedPlan.ts";
 import type { Store, StoreState } from "../store.ts";
 import { printable } from "../controlCharacters.ts";
@@ -84,6 +85,8 @@ export interface ThreadViewOptions {
   /** The host's mode switch; "compose" resolves through `composeMode`. */
   readonly setMode: (mode: TuiMode) => void;
   readonly nowMs: () => number;
+  /** Now by the clock of the open thread's MC, which stamped its work (default: `nowMs`). */
+  readonly mcNowMs?: () => number;
   /** How this device writes times (default: the locale's). */
   readonly timestampFormat?: () => TimestampFormat;
   /** The MC's own environment id, once its config has said. */
@@ -165,6 +168,11 @@ export interface ThreadView {
   } | null;
   /** A review comment for the open question's answer; false with no question open. */
   readonly addAnswerContext: (record: KnownComposerContextRecord) => boolean;
+  /**
+   * Declines every approval the open thread still waits on, for a message that redirects the
+   * agent: resolves once the MC took them all, rejects when it refused one. Null with none.
+   */
+  readonly declineApprovals: () => Promise<void> | null;
 }
 
 interface QuestionState {
@@ -218,6 +226,8 @@ interface DiffState {
   readonly view: "unified" | "split";
   readonly status: DiffStatus;
   readonly text: string;
+  /** What the MC knows of the changes beyond their lines; null for a checkpoint's. */
+  readonly preview?: Omit<ReviewDiff, "diff"> | null;
   /** A diff another area asked for (a base ref compare) instead of a checkpoint's. */
   readonly review?: DiffReview | null;
 }
@@ -226,8 +236,24 @@ interface DiffState {
 export interface DiffReview {
   /** The scope as the title names it: "main…feature/tax · no whitespace". */
   readonly label: string;
-  readonly load: () => Promise<string>;
+  readonly load: () => Promise<ReviewDiff>;
 }
+
+/** The files a cut diff names without their lines; the rest are counted. */
+const UNSHOWN_FILES_CAP = 12;
+
+const CHANGE_TYPES: Readonly<Record<string, DiffChange>> = {
+  new: "added",
+  deleted: "deleted",
+  "rename-pure": "renamed",
+  "rename-changed": "renamed",
+};
+
+const fileLabel = (...parts: ReadonlyArray<string | null | undefined>) =>
+  parts
+    .filter(Boolean)
+    .map((part) => `  · ${part}`)
+    .join("");
 
 const CLOSED_DIFF: DiffState = {
   open: false,
@@ -478,7 +504,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       threadEffort,
       parent: parentThread(),
       paneWidth,
-      nowMs: options.nowMs(),
+      nowMs: (options.mcNowMs ?? options.nowMs)(),
       timestampFormat: options.timestampFormat?.() ?? "locale",
       palette,
       emptyHint: projectHint
@@ -1020,6 +1046,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       count: total,
       countText: total > 1 ? `(${question.questionIndex + 1} of ${total})` : "",
       multiSelect: current.multiSelect,
+      // The answer field is there only for a question that takes a typed answer.
+      typedAnswer: current.allowCustomAnswer !== false,
       windowStart: start,
       options: current.options
         .slice(start, start + USER_INPUT_OPTION_WINDOW)
@@ -1134,6 +1162,29 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     );
   };
 
+  const declineApprovals = (): Promise<void> | null => {
+    const threadId = detail?.id;
+    const waiting = approvals.filter(
+      (approval) => !approval.notResumable && !answeringApprovals.has(approval.requestId),
+    );
+    if (threadId === undefined || waiting.length === 0) return null;
+    for (const { requestId } of waiting) answeringApprovals.set(requestId, threadId);
+    publishTimeline();
+    // Every answer is awaited, also after one failed: a retry leaves out the ones on their way.
+    return Promise.allSettled(
+      waiting.map(({ requestId }) =>
+        client.approve(threadId as never, requestId as never, "decline").catch((error: unknown) => {
+          answeringApprovals.delete(requestId);
+          publishTimeline();
+          throw new Error(`The approval could not be declined: ${errorText(error)}`);
+        }),
+      ),
+    ).then((answers) => {
+      const refused = answers.find((answer) => answer.status === "rejected");
+      if (refused) throw refused.reason;
+    });
+  };
+
   /** A button on an approval's row answers that request, whichever is selected. */
   const selectApproval = (payload: unknown) => {
     const requestId = (payload as { requestId?: unknown } | null | undefined)?.requestId;
@@ -1243,6 +1294,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const addAnswerContext = (record: KnownComposerContextRecord): boolean => {
     const current = commentedQuestion();
     if (!current || record.kind !== "review-comment") return false;
+    // Its options are all it takes: the comment goes to the thread's own draft.
+    if (current.allowCustomAnswer === false) return false;
     const held = question.comments[current.id] ?? [];
     setQuestion({ comments: { ...question.comments, [current.id]: [...held, record] } });
     return true;
@@ -1303,7 +1356,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     if (!detail || !pending || !current) return;
     const answer = answerOf(current);
     if (answer === null) {
-      store.setStatus("Pick an option or type an answer first.", "info");
+      store.setStatus(
+        current.allowCustomAnswer === false
+          ? "Pick an option first."
+          : "Pick an option or type an answer first.",
+        "info",
+      );
       return;
     }
     // Only picks are stored; typed text stays in `typed`, so erasing it leaves nothing.
@@ -1594,11 +1652,31 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       : diff.index === 0
         ? "all changes"
         : `turn ${checkpoint?.checkpointTurnCount ?? "?"}`;
-    const allFiles = diff.status === "ready" ? splitUnifiedDiff(diff.text) : [];
+    const shown = diff.status === "ready";
+    const cut = shown && isCutDiff(diff.text);
+    const allFiles = shown ? splitUnifiedDiff(withoutCut(diff.text)) : [];
     const focused = diff.focusPath ? allFiles.filter((file) => file.path === diff.focusPath) : [];
     const files = focused.length > 0 ? focused : allFiles;
+    const listed = new Set(allFiles.map((file) => file.path));
+    // The files past the cut: what happened to them is known before their lines are.
+    const unshown = cut ? (diff.preview?.files ?? []).filter((file) => !listed.has(file.path)) : [];
+    const omitted = shown && diff.preview?.truncated === true && diff.preview.files === null;
+    const notice = [
+      shown ? (diff.preview?.notice ?? "") : "",
+      cut ? "Too large to show whole: the last changes have no lines." : "",
+      omitted ? "Some untracked files are left out (too large, or too many)." : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    // The MC's own counts hold where the patch lacks some of a file's lines.
+    const counted = new Map((diff.preview?.files ?? []).map((file) => [file.path, file]));
+    const lineCounts = (file: { path: string; additions: number; deletions: number }) => {
+      const { additions, deletions } = counted.get(file.path) ?? file;
+      return additions + deletions > 0 ? `+${additions} -${deletions}` : "";
+    };
+    const count = files.length + unshown.length;
     const status: DiffStatus =
-      diff.status === "ready" && files.length === 0 ? "empty" : diff.status;
+      diff.status === "ready" && count === 0 && notice === "" ? "empty" : diff.status;
     state.set("diff", {
       open: diff.open,
       scopeLabel,
@@ -1606,7 +1684,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       view: diff.view,
       focusPath: focused.length > 0 ? diff.focusPath : null,
       title: `diff · ${scopeLabel}`,
-      header: `  ${files.length} file${files.length === 1 ? "" : "s"} · ${diff.view} · ↑/↓ view · s ${
+      header: `  ${count} file${count === 1 ? "" : "s"} · ${diff.view} · ↑/↓ view · s ${
         diff.view === "unified" ? "split" : "stacked"
       } · PgUp/PgDn scroll · Esc close`,
       message:
@@ -1615,12 +1693,21 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           : status === "error"
             ? `failed to load diff${diff.text ? `: ${diff.text}` : ""}`
             : status === "empty"
-              ? "no changes in this turn"
+              ? diff.review
+                ? "no changes"
+                : "no changes in this turn"
               : "",
+      notice,
+      unshown: unshown.slice(0, UNSHOWN_FILES_CAP).map((file) => ({
+        path: file.path,
+        label: fileLabel(CHANGE_TYPES[file.changeType ?? ""], lineCounts(file)),
+      })),
+      unshownMore:
+        unshown.length > UNSHOWN_FILES_CAP ? `+${unshown.length - UNSHOWN_FILES_CAP} more` : "",
       files: files.map((file) => ({
         path: file.path,
         filetype: file.filetype ?? "",
-        label: file.filetype ? `  · ${file.filetype}` : "",
+        label: fileLabel(file.change, file.filetype, lineCounts(file)),
         body: file.body,
       })),
     });
@@ -1649,9 +1736,12 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     if (!request) return;
     const id = ++diffRequest;
     request.then(
-      (text) => {
+      (answer) => {
         if (id !== diffRequest || !diff.open) return;
-        diff = { ...diff, text, status: text.trim().length > 0 ? "ready" : "empty" };
+        const { diff: text, ...preview } =
+          typeof answer === "string" ? { diff: answer, truncated: false, files: null } : answer;
+        const empty = text.trim().length === 0 && !preview.truncated;
+        diff = { ...diff, text, preview, status: empty ? "empty" : "ready" };
         publishDiff();
       },
       (error) => {
@@ -1890,6 +1980,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
         const text = field(payload, "text");
         const customAnswer = typeof text === "string" ? text : "";
         const current = activeQuestion()?.questions[question.questionIndex];
+        if (current?.allowCustomAnswer === false) return false;
         const typed = current ? { ...question.typed, [current.id]: customAnswer } : question.typed;
         let selections = question.selections;
         // Typing an answer of one's own lets go of the picks, as on the desktop.
@@ -2113,7 +2204,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           | undefined;
         const text = change?.diff;
         if (typeof text !== "string") return true;
-        showReview({ label: change?.data?.item?.path ?? "change", load: async () => text });
+        showReview({
+          label: change?.data?.item?.path ?? "change",
+          load: async () => ({ diff: text, truncated: false, files: null }),
+        });
         return true;
       }
       case "diff.all":
@@ -2250,6 +2344,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       await codeColours.settled();
     },
     addAnswerContext,
+    declineApprovals,
     question: () => {
       const current = activeQuestion()?.questions[question.questionIndex];
       return current && !question.deferred

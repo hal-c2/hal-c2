@@ -3,9 +3,10 @@ defmodule HalC2.UnrecordedTurnsProofTest do
   # drives it on without writing and stops its provider turn, TurnWatch holding the
   # run's end in memory until the store takes it, a user's stop, the thread's next
   # message, and boot recovery, through every interleaving of the store failing and
-  # recovering, the provider ending its turn or ignoring a stop, the runtime crashing
-  # and the MC restarting. Codex stands for every runtime: its stop is the one that can
-  # time out and leave its provider turn running for the next message to stop first.
+  # recovering, the provider ending its turn or ignoring a stop, the runtime crashing,
+  # TurnWatch crashing and the MC restarting. Codex stands for every runtime: its stop is
+  # the one that can time out and leave its provider turn running for the next message to
+  # stop first.
   # One Claude or Muse answers but does not follow, or an ACP agent or Pi never acts
   # on, is ended by the runtime once its time is out, stopping the provider, as the
   # provider ending it would ([own-end]). A
@@ -29,9 +30,9 @@ defmodule HalC2.UnrecordedTurnsProofTest do
     model: "unrecorded_turns.maude",
     module: "UNRECORDED-TURNS",
     check: "UNRECORDED-TURNS-PROPS",
-    # The deadlock search from init(4, true, empty) takes about 200 s alone on a fast
-    # machine and ran past 300 s on a runner shared with the file's other searches.
-    timeout: 900_000,
+    # The deadlock search from init(4, true, empty) takes over 300 s alone on a fast
+    # machine, and a runner is several times slower.
+    timeout: 1_800_000,
     code: [
       {:exports, HalC2.Orchestration.Unrecorded},
       {:exports, HalC2.Orchestration.TurnWatch},
@@ -65,7 +66,16 @@ defmodule HalC2.UnrecordedTurnsProofTest do
       # interrupted ([crash]'s `killed`).
       "HalC2.Orchestration.TurnWatch handle_info {:DOWN, _, :process, _, _}" =>
         ~w(gone try crash),
-      "HalC2.Orchestration.TurnWatch handle_info {:retry, _}" => "try",
+      # A try goes on past a crash of the TurnWatch that started it, and answers no one.
+      "HalC2.Orchestration.TurnWatch handle_info {:retry, _}" => ~w(try stray),
+      # Every message, a posted request's wrapper included, leaves what TurnWatch holds
+      # where the next one finds it after a crash.
+      "HalC2.Orchestration.TurnWatch handle_call _" => "watch-crash",
+      "HalC2.Orchestration.TurnWatch handle_cast _" => "watch-crash",
+      "HalC2.Orchestration.TurnWatch handle_info _" => "watch-crash",
+      "HalC2.Orchestration.TurnWatch handle_call {:posted, _, _}" => ~w(take deadline),
+      "HalC2.Orchestration.TurnWatch handle_cast {:posted, _, _}" =>
+        ~w(finish unrecorded hand-over deadline leftover-end leftover-retry),
       # A runtime stopped with its plugin while the MC runs (HalC2.Plugins' stop/2) is
       # marked first, and TurnWatch ends its turn as at [crash]: its :shutdown counts
       # as a crash.
@@ -140,6 +150,8 @@ defmodule HalC2.UnrecordedTurnsProofTest do
         "for tests: waits on TurnWatch's next try; changes nothing",
       "HalC2.Orchestration.TurnWatch handle_call {:attempted, _}" =>
         "for tests: answers when a try fails or records; changes nothing",
+      "HalC2.Orchestration.TurnWatch handle_info {:\"ETS-TRANSFER\", _, _, _}" =>
+        "a table the heir gave back, read once TurnWatch starts; changes nothing",
       "HalC2.Orchestration.TurnWatch.start_link/1" =>
         "starts the process TurnWatch's rules run in",
       "HalC2.Codex.ThreadRuntime handle_info {:EXIT, _, _}" =>
@@ -159,6 +171,8 @@ defmodule HalC2.UnrecordedTurnsProofTest do
         "reads the run id that issued an MCP tool call for flow attribution; changes no run",
       "HalC2.Codex.ThreadRuntime handle_call :mcp_resume" =>
         "opens an unloaded native thread again for an MCP app's request; records nothing",
+      "HalC2.Codex.ThreadRuntime handle_call :archive" =>
+        "has Codex archive a finished child's conversation just before its idle session is unloaded, and only between turns; no run changes",
       "HalC2.Codex.ThreadRuntime handle_call :release" =>
         "stops an idle session; turns.maude holds it, and a dry runtime is never idle",
       "HalC2.Codex.ThreadRuntime handle_info {:command_stop, _, _}" =>
@@ -186,6 +200,7 @@ defmodule HalC2.UnrecordedTurnsProofTest do
       "stop" => "the provider stops its turn when asked",
       "ignore" => "the provider ignores a stop until the runtime's deadline is out",
       "crash" => "the runtime's process crashes, its app-server with it",
+      "watch-crash" => "TurnWatch crashes and its supervisor starts it again",
       "restart" => "the MC stops and starts again",
       # Orchestration's own steps, proved in turns.maude: the order of a thread's runs
       # and what boot recovery does.
@@ -196,6 +211,7 @@ defmodule HalC2.UnrecordedTurnsProofTest do
       "mc/orchestration/runs.feature" => [
         "A run whose events cannot be recorded stops its provider turn",
         "A run failure that could not be recorded is recorded once storage recovers",
+        "A run failure that could not be recorded outlives a crash of the watch that holds it",
         "A follow-up first stops a provider turn an earlier failed run left running",
         "A run whose events cannot be recorded keeps how its provider turn ended",
         "A run whose events cannot be recorded leaves the next run to record as usual",
@@ -204,11 +220,11 @@ defmodule HalC2.UnrecordedTurnsProofTest do
       ]
     }
 
-  # Every path is finite: the store fails, the runtime crashes and the MC restarts at
-  # most `faults` times, and each provider turn ends once. A depth of 40 is past the
+  # Every path is finite: the store fails, the runtime or TurnWatch crashes and the MC
+  # restarts at most `faults` times, and each provider turn ends once. A depth of 40 is past the
   # longest path at four faults, so each bounded search sees every state.
   @depth 40
-  @faults ~w(fail crash restart)
+  @faults ~w(fail crash watch-crash restart)
 
   # init(faults, a user's stop of r1, parts of the fix switched off).
   @inits [
@@ -219,39 +235,16 @@ defmodule HalC2.UnrecordedTurnsProofTest do
   ]
 
   for init <- @inits do
-    test "a run's end is recorded once, from #{init}", %{proof: proof} do
-      refute_reachable(proof, unquote(init), "twice", depth: @depth)
-    end
-
-    test "a failure the store refused is recorded at the time it failed, from #{init}",
+    # One search for all of `wrong`, as each property of its own would walk the same states
+    # again. To tell which one a counterexample breaks, reduce each at its last state.
+    test "every run and provider turn is recorded once and as it ended, from #{init}",
          %{proof: proof} do
-      refute_reachable(proof, unquote(init), "late", depth: @depth)
+      refute_reachable(proof, unquote(init), "wrong", depth: @depth)
     end
 
-    test "a run the store failed reads as failed, from #{init}", %{proof: proof} do
-      refute_reachable(proof, unquote(init), "lost", depth: @depth)
-    end
-
-    test "a provider turn's own ending is not overwritten, from #{init}", %{proof: proof} do
-      refute_reachable(proof, unquote(init), "overwritten", depth: @depth)
-    end
-
-    test "a run whose turn the store took fails only for what it heard, from #{init}",
-         %{proof: proof} do
-      refute_reachable(proof, unquote(init), "misfiled", depth: @depth)
-    end
-
-    test "a follow-up never runs alongside a left-over provider turn, from #{init}",
-         %{proof: proof} do
-      refute_reachable(proof, unquote(init), "twoTurns", depth: @depth)
-    end
-
-    test "an active run always has something to end it, from #{init}", %{proof: proof} do
-      refute_reachable(proof, unquote(init), "orphan", depth: @depth)
-    end
-
-    test "a provider turn that ended reads as ended, from #{init}", %{proof: proof} do
-      refute_reachable(proof, unquote(init), "stale", depth: @depth)
+    # The longest search by far is a shard, which CI runs as a job of its own.
+    if init == "init(4, true, empty)" do
+      @tag shard: :four_faults
     end
 
     test "nothing is left waiting, from #{init}", %{proof: proof} do
@@ -285,6 +278,8 @@ defmodule HalC2.UnrecordedTurnsProofTest do
         {"reend goals", "overwritten", "the run's end leaving a provider turn that ended"},
         {"noLeftoverRetry", "stale", "a left-over turn's refused end being tried again"},
         {"noLeftoverWatch", "stale", "TurnWatch holding a left-over turn's end past its runtime"},
+        {"noKeep", "orphan", "TurnWatch keeping the ends it holds past its own crash"},
+        {"noRewatch", "orphan", "TurnWatch watching the runtimes again after its own crash"},
         # TurnWatch watching a left-over turn backs these three up: each is shown with
         # that watch off.
         {"noWatchHeld off(noLeftoverWatch)", "stale",

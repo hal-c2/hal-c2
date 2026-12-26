@@ -794,7 +794,7 @@ impl Navigation {
         self.page_commands = listed;
         commands.set_listed(engine, "tabs.next", several);
         commands.set_listed(engine, "tabs.previous", several);
-        // A page's tab is keyed by its version, so an update keeps the user
+        // A page's tab is keyed by its files, so an update keeps the user
         // on the page: on the version the environments they were looking at
         // now run, when another version of it is open too.
         let keys = tabs(&pages);

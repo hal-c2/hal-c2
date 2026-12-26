@@ -132,13 +132,15 @@ Feature: The MC's HTTP surface and what it hosts
 
   # hosted-web-app: the MC serves the QML client bundle for the desktop and mobile
   # clients' downloadable overlay, so a thin client can load its UI from the MC it pairs with.
-  @backlog @mc
+  # Dropped: clients ship their own QML and take none from the MC (#2472).
+  @dropped @mc
   Scenario: The MC serves the QML client bundle
     Given a QML client that pairs with the MC
     When it asks the MC for its client bundle
     Then the MC serves the bundle matching its version
 
-  @backlog @mobile @priority-low
+  # Dropped: clients ship their own QML and take none from the MC (#2472).
+  @dropped @mobile @priority-low
   Scenario: The mobile client loads its QML overlay from the MC
     Given the mobile client paired with an MC of a newer version
     When it connects

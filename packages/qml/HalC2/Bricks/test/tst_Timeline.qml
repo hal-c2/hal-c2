@@ -36,6 +36,13 @@ Item {
         model: rows
     }
 
+    SignalSpy {
+        id: opened
+
+        signalName: "fileActivated"
+        target: timeline
+    }
+
     TestCase {
         name: "Timeline"
         when: windowShown
@@ -199,6 +206,55 @@ Item {
             tryVerify(() => texts(timeline).includes("15000 changed files"));
             verify(texts(timeline).includes("+14999"));
             verify(texts(timeline).includes("-1"));
+        }
+
+        function more() {
+            return find(timeline, "moreChangedFiles");
+        }
+
+        // Two files are sent; the totals say how many the turn changed.
+        function missing(count) {
+            changed({ filesTotal: { count: 2 + count, additions: 70, deletions: 30 } });
+            tryVerify(() => find(timeline, "changedFile") !== null);
+        }
+
+        function test_changed_files_say_nothing_when_none_are_missing() {
+            missing(0);
+            verify(!more().visible);
+            changed({});
+            tryVerify(() => find(timeline, "changedFile") !== null);
+            verify(!more().visible);
+        }
+
+        function test_changed_files_say_one_more_is_in_the_full_diff() {
+            missing(1);
+            tryVerify(() => texts(timeline).includes("1 more file in the full diff"));
+            compare(more().Accessible.name, "1 more file in the full diff");
+        }
+
+        // The line follows the files and opens the turn's diff, as "Open diff" does.
+        function test_the_files_not_listed_open_the_full_diff() {
+            missing(50);
+            tryVerify(() => texts(timeline).includes("50 more files in the full diff"));
+            const line = more();
+            const last = find(timeline, "changedFile");
+            verify(line.mapToItem(timeline, 0, 0).y > last.mapToItem(timeline, 0, 0).y);
+            opened.clear();
+            mouseClick(line);
+            compare(opened.count, 1);
+            compare(Array.from(opened.signalArguments[0]).join(), ",diff,answer");
+
+            before.forceActiveFocus(Qt.TabFocusReason);
+            const reached = [];
+            for (let i = 0; i < 12 && focused() !== line; i++) {
+                keyClick(Qt.Key_Tab);
+                reached.push(focused()?.objectName);
+            }
+            compare(focused(), line);
+            verify(reached.includes("openTurnDiff"), reached.join());
+            keyClick(Qt.Key_Return);
+            compare(opened.count, 2);
+            compare(Array.from(opened.signalArguments[1]).join(), ",diff,answer");
         }
 
         function test_a_click_in_the_conversation_does_not_show_every_action() {

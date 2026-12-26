@@ -139,10 +139,56 @@ defmodule HalC2.Steps.Files.ProjectScriptsAndActions do
     context
   end
 
+  # A thread in the main checkout has no setup to wait out.
   step "the agent starts", context do
-    {context, snapshot} = await_snapshot(context, &(&1["phase"] in ~w(done failed)))
-    assert stage(snapshot, "agent") == "done"
-    agent_ran(context)
+    if context[:main_checkout] do
+      agent_ran(context)
+    else
+      {context, snapshot} = await_snapshot(context, &(&1["phase"] in ~w(done failed)))
+      assert stage(snapshot, "agent") == "done"
+      agent_ran(context)
+    end
+  end
+
+  # --- a thread in the main checkout -------------------------------------------------
+
+  step "{string} runs automatically when a worktree is created", %{args: [name]} = context do
+    update_script(context, name, &Map.put(&1, "runOnWorktreeCreate", true))
+  end
+
+  step "a thread in {string} starts in the main checkout", %{args: [project]} = context do
+    context = setup_services(context)
+    thread_id = "th-main-#{System.unique_integer([:positive])}"
+    HalC2.WorktreeSetup.subscribe(thread_id, self())
+    :ok = HalC2.Streams.subscribe(thread_id, self(), nil)
+
+    {_result, context} =
+      World.call!(context, "orchestration.launchThread", %{
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => thread_id,
+        "projectId" => World.project(context, project).id,
+        "title" => "Work",
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+        "runtimeMode" => "full-access",
+        "interactionMode" => "default",
+        "workspaceStrategy" => %{"type" => "root"},
+        "initialMessage" => %{
+          "messageId" => "m1",
+          "text" => "list the files",
+          "attachments" => []
+        }
+      })
+
+    Map.merge(context, %{setup_thread: thread_id, setup_snapshots: [], main_checkout: true})
+  end
+
+  step "{string} does not run", %{args: ["bun " <> arg]} = context do
+    # A setup is announced as the launch answers, and the agent waits for it: once the
+    # agent's turn is over, one would have been seen.
+    context = agent_ran(context)
+    refute_received {:hal_c2_worktree_setup, _, _}
+    refute File.exists?(Path.join(context.bun_log, arg <> ".cwd"))
+    context
   end
 
   # --- helpers -----------------------------------------------------------------------

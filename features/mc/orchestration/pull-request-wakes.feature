@@ -171,6 +171,7 @@ Feature: A thread hears when a pull request it owns needs attention
       | rewritten by the bot          | is woken once      |
       | in a thread that was resolved | is not woken again |
 
+  # Checks that pass are news only for a watch that asked for them.
   @mc
   Scenario Outline: Changes that are not worth acting on wake nothing
     When <change> and the MC reads "acme/app#12" again
@@ -183,6 +184,19 @@ Feature: A thread hears when a pull request it owns needs attention
       | its checks pass without having failed                |
       | a member starts a review without publishing it       |
       | it enters the merge queue                            |
+
+  # hal-c2 #3948, #3222: an agent that waits for green asks for it with `passingChecks`.
+  @mc
+  Scenario: Checks that pass wake a thread whose watch asked for that
+    Given the agent of "t1" watches "acme/app#12" and asked to be woken when its checks pass
+    When its checks pass without having failed and the MC reads "acme/app#12" again
+    Then the agent of "t1" is woken once about "acme/app#12"
+    And the message says "All checks passed."
+    When the MC reads "acme/app#12" again
+    Then the agent of "t1" is not woken again
+    When the agent of "t1" watches "acme/app#12" again without asking for that
+    And a new commit's checks pass and the MC reads "acme/app#12" again
+    Then the agent of "t1" is not woken again
 
   # The queue's checks run on the queue's own commit, so the pull request's head stays
   # green when it is dropped: the wake names the queue's run instead of the head's checks.
@@ -554,9 +568,9 @@ Feature: A thread hears when a pull request it owns needs attention
 
   # Upstream #24871: Forgejo dates statuses to the second, so a pending status could replace the
   # final one it shared a second with.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A Forgejo check that finished within a second of starting counts as finished
-    Given a thread watches the checks of a Forgejo pull request
+    Given a thread watches the checks of a Forgejo pull request and asked to be woken when they pass
     When "ci/test" reports pending and then success in the same second
     Then the watch counts "ci/test" as passed
     And the thread is woken with "All checks passed"

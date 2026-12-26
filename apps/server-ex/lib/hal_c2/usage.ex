@@ -354,7 +354,17 @@ defmodule HalC2.Usage do
          do: raise("cannot list #{dir}: #{reason}")
 
     if listing != {:error, :enoent} do
-      files = Transcripts.list(dir, files_since, if(provider == "grok", do: "updates.jsonl"))
+      # Codex moves the sessions it archives to a folder beside the others'.
+      roots = [
+        dir
+        | if(provider == "codex",
+            do: [Path.join(Path.dirname(dir), "archived_sessions")],
+            else: []
+          )
+      ]
+
+      name = if provider == "grok", do: "updates.jsonl"
+      files = Enum.flat_map(roots, &Transcripts.list(&1, files_since, name))
 
       changed =
         Enum.flat_map(files, fn file ->

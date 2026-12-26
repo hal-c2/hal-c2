@@ -2,15 +2,16 @@
 //! environment's MC runs (packages/contracts plugin.ts), and their UI parts.
 //! Every online environment's `plugins` shape is followed; the files a
 //! plugin's manifest names (pages, thread looks, slots, its settings page,
-//! icon and screenshots) are fetched with `plugins.file` and kept under the
-//! cache by environment, plugin and revision, so a new version is loaded from
-//! its own files and an unchanged one is not fetched again.
+//! icon and screenshots) are fetched with `plugins.file` and kept by what they
+//! hold, so machines share a page only when they serve the same files. They
+//! are fetched anew each time the machine connects, as a machine can change
+//! them without saying so.
 //!
 //! Publishes `mcPlugins`: {environments [{id, label, plugins [PluginEntry +
 //! {environment, iconUrl, screenshotUrls [{url, caption}], settingsPageUrl,
 //! checking, filesError (why one of its files could not be fetched; a
 //! restart asks again)}]}],
-//! pages [{key ("<plugin>/<page>@<revision>"), pluginId, pageId, pluginName,
+//! pages [{key ("<plugin>/<page>@<digest of the plugin's files>"), pluginId, pageId, pluginName,
 //! title, icon, url, error, environments [ids]}], one per page whatever runs
 //! it, threadKinds {"<environment>/<plugin>/<kind>": {label, rowMark,
 //! header}} of running plugins, slots [{slot, url, pluginId, environment,
@@ -28,18 +29,21 @@
 //! result, error)`, and `watch(environment, id, topic)` follows a topic with
 //! `published(watch, value)` until `unwatch(watch)` (PluginContext.qml wraps
 //! both). `saveSettings(environment, id, settings)` is answered the same way,
-//! so the page that saves them can show what the plugin refuses. The
-//! singleton does not need the controller: it asks the MC itself.
+//! so the page that saves them can show what the plugin refuses. A plugin's
+//! code reaches only the machines that serve it (see `reach`): anything else
+//! it asks for is refused here, whatever it says it is.
+
+mod files;
+mod reach;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use ljos::prelude::QmlValue;
 use ljos::prelude::{Atom, Cx, Engine, QmlObject, Value, qml_impl, qml_singleton};
 use serde_json::{Map, json};
-use url::Url;
 
 use crate::bridge::Bridge;
 use crate::controller::{self, Controller, Init, Me};
@@ -48,6 +52,8 @@ use crate::controllers::toasts::Toasts;
 use crate::json::Json;
 use crate::mc::{Mc, McError, SubId};
 use crate::store;
+use files::{Files, Want};
+use reach::{Ask, Caller, Reach, Served};
 
 const KEY: &str = "mcPlugins";
 
@@ -73,6 +79,11 @@ struct CacheDir(RefCell<Option<PathBuf>>);
 /// directory.
 pub fn set_cache_dir(engine: &Engine, dir: PathBuf) {
     *engine.extension::<CacheDir>().0.borrow_mut() = Some(dir);
+}
+
+fn cache_dir(engine: &Engine) -> PathBuf {
+    let dir = engine.extension::<CacheDir>().0.borrow().clone();
+    dir.unwrap_or_else(|| std::env::temp_dir().join("hal-c2-mc-plugins"))
 }
 
 /// Runs `f` whenever the pages the window's tabs show have changed
@@ -244,63 +255,12 @@ fn text<'a>(value: &'a Json, field: &str) -> &'a str {
     value.get(field).and_then(Json::as_str).unwrap_or_default()
 }
 
-/// A name safe as one directory of the cache.
-fn segment(name: &str) -> String {
-    let safe: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if safe.is_empty() || safe == "." || safe == ".." {
-        "_".into()
-    } else {
-        safe
-    }
-}
-
 fn running(entry: &Json) -> bool {
     text(entry, "status") == "running"
 }
 
 fn contributes(entry: &Json) -> &Json {
     &entry["contributes"]
-}
-
-/// The files a plugin's clients load: everything its manifest names while it
-/// runs, and what the plugin list shows of it otherwise.
-fn files_of(entry: &Json) -> Vec<String> {
-    let parts = contributes(entry);
-    let mut paths = vec![
-        text(entry, "icon").to_owned(),
-        text(parts, "settingsPage").to_owned(),
-    ];
-    for shot in entry["screenshots"].as_array().into_iter().flatten() {
-        paths.push(text(shot, "path").to_owned());
-    }
-    if running(entry) {
-        for page in parts["pages"].as_array().into_iter().flatten() {
-            paths.push(text(page, "qml").to_owned());
-        }
-        for kind in parts["threadKinds"].as_array().into_iter().flatten() {
-            paths.push(text(kind, "rowMark").to_owned());
-            paths.push(text(kind, "header").to_owned());
-        }
-        for slot in parts["slots"].as_array().into_iter().flatten() {
-            paths.push(text(slot, "qml").to_owned());
-        }
-    }
-    let mut seen = HashSet::new();
-    paths.retain(|path| !path.is_empty() && seen.insert(path.clone()));
-    paths
-}
-
-fn file_url(path: &Path) -> String {
-    Url::from_file_path(path).map_or_else(|()| path.to_string_lossy().into_owned(), String::from)
 }
 
 // -- The singleton the UI parts talk through ---------------------------------
@@ -315,6 +275,9 @@ struct Topic {
     known: bool,
 }
 
+/// An environment, a plugin on it and one of its topics.
+type TopicKey = (String, String, String);
+
 /// What `McPlugins` keeps: the requests and watches handed out, and the
 /// topics. Not the controller's, so that a UI part is never refused because
 /// the controller is running.
@@ -322,9 +285,9 @@ struct Topic {
 struct Channel {
     next_request: Cell<i32>,
     next_watch: Cell<i32>,
-    topics: RefCell<HashMap<String, Topic>>,
-    /// Watch → its topic.
-    watches: RefCell<HashMap<i32, String>>,
+    topics: RefCell<HashMap<TopicKey, Topic>>,
+    /// Watch → its topic, and whose it is.
+    watches: RefCell<HashMap<i32, (TopicKey, Caller)>>,
 }
 
 impl Channel {
@@ -332,13 +295,19 @@ impl Channel {
         engine.extension::<Channel>()
     }
 
-    /// Asks `method` of the MC serving `environment`; the answer comes as
-    /// `answered`, after this returns.
-    fn ask(&self, engine: &Engine, environment: &str, method: &str, input: Json) -> i32 {
+    /// Asks plugin `id` on `environment` for `ask`, if what calls may; the
+    /// answer or the refusal comes as `answered`, after this returns.
+    fn ask(&self, engine: &Engine, ask: Ask, environment: &str, id: &str, input: Json) -> i32 {
         let request = self.next_request.get() + 1;
         self.next_request.set(request);
-        match controller::mc(engine) {
-            Some(mc) => mc.call(
+        let method = match ask {
+            Ask::SaveSettings | Ask::SaveForm => "plugins.saveSettings",
+            Ask::Call | Ask::Watch => "plugins.call",
+        };
+        let allowed = allowed(engine, ask, environment, id);
+        let mc = allowed.and_then(|_| controller::mc(engine).ok_or("not connected".to_owned()));
+        match mc {
+            Ok(mc) => mc.call(
                 environment,
                 method,
                 input,
@@ -347,9 +316,9 @@ impl Channel {
                     Err(error) => answered(engine, request, &Json::Null, &error.message),
                 }),
             ),
-            None => {
+            Err(why) => {
                 engine.call_at(engine.now(), move |engine| {
-                    answered(engine, request, &Json::Null, "not connected");
+                    answered(engine, request, &Json::Null, &why);
                 });
             }
         }
@@ -357,10 +326,13 @@ impl Channel {
     }
 
     fn watch(&self, engine: &Engine, environment: &str, id: &str, topic: &str) -> i32 {
+        let Ok(caller) = allowed(engine, Ask::Watch, environment, id) else {
+            return -1;
+        };
         let Some(mc) = controller::mc(engine) else {
             return -1;
         };
-        let key = format!("{environment}/{id}/{topic}");
+        let key = (environment.to_owned(), id.to_owned(), topic.to_owned());
         if !self.topics.borrow().contains_key(&key) {
             let shape = json!({
                 "type": "plugin",
@@ -396,12 +368,12 @@ impl Channel {
             followed.watches.insert(watch);
             followed.known
         };
-        self.watches.borrow_mut().insert(watch, key);
+        self.watches.borrow_mut().insert(watch, (key, caller));
         if known {
             // After the caller has kept the watch, as when the MC answers.
             engine.call_at(engine.now(), move |engine| {
                 let channel = Channel::of(engine);
-                let value = channel.watches.borrow().get(&watch).and_then(|key| {
+                let value = channel.watches.borrow().get(&watch).and_then(|(key, _)| {
                     channel
                         .topics
                         .borrow()
@@ -417,7 +389,7 @@ impl Channel {
     }
 
     /// What the topic `key` now says, to each of its watches.
-    fn published(&self, engine: &Engine, key: &str, value: Json) {
+    fn published(&self, engine: &Engine, key: &TopicKey, value: Json) {
         let watches: Vec<i32> = {
             let mut topics = self.topics.borrow_mut();
             let Some(followed) = topics.get_mut(key) else {
@@ -433,7 +405,7 @@ impl Channel {
     }
 
     fn unwatch(&self, engine: &Engine, watch: i32) {
-        let Some(key) = self.watches.borrow_mut().remove(&watch) else {
+        let Some((key, _)) = self.watches.borrow_mut().remove(&watch) else {
             return;
         };
         let subscription = {
@@ -451,6 +423,45 @@ impl Channel {
             mc.unsubscribe(id);
         }
     }
+
+    /// Ends the watches of code whose machine no longer serves it. A part
+    /// that stays, for the machines that still do, sees its environments
+    /// change, and watches again one that is back among them.
+    fn end_unreached(&self, engine: &Engine, reach: &Reach) {
+        let mut ended: Vec<i32> = self
+            .watches
+            .borrow()
+            .iter()
+            .filter(|(_, ((environment, _, _), caller))| match caller {
+                Caller::Plugin(digest) => !reach.reaches(digest, environment),
+                Caller::Own => false,
+            })
+            .map(|(watch, _)| *watch)
+            .collect();
+        ended.sort_unstable();
+        for watch in ended {
+            self.unwatch(engine, watch);
+        }
+    }
+}
+
+fn save(engine: &Engine, ask: Ask, environment: &str, id: &str, settings: Json) -> i32 {
+    let settings = if settings.is_object() {
+        settings
+    } else {
+        json!({})
+    };
+    let input = json!({"id": id, "settings": settings});
+    Channel::of(engine).ask(engine, ask, environment, id, input)
+}
+
+/// Whose code is asking plugin `id` on `environment` for `ask`; a refusal is
+/// said in the log too, as a part need not listen for it.
+fn allowed(engine: &Engine, ask: Ask, environment: &str, id: &str) -> Result<Caller, String> {
+    engine
+        .extension::<Reach>()
+        .check(engine, ask, environment, id)
+        .inspect_err(|why| engine.warn(why.clone()))
 }
 
 fn answered(engine: &Engine, request: i32, result: &Json, error: &str) {
@@ -485,6 +496,9 @@ fn publish_to(engine: &Engine, watch: i32, value: &Json) {
 /// const watch = McPlugins.watch(environment, "reviews", "open")
 /// // onPublished(watch, value); McPlugins.unwatch(watch) ends it
 /// ```
+///
+/// A plugin's code reaches its own plugin on the machines that serve that very
+/// code: another call is answered with an error, and another watch is -1.
 #[derive(Debug, Default, QmlObject)]
 // Not `uncreatable`: Ljós then cannot make the singleton either.
 #[qml(module = "HalC2.Shell", name = "McPlugins")]
@@ -503,8 +517,9 @@ impl McPluginsObject {
     fn call(cx: &Cx, environment: Atom, id: Atom, method: Atom, input: Json) -> i32 {
         Channel::of(cx.engine).ask(
             cx.engine,
+            Ask::Call,
             &environment,
-            "plugins.call",
+            &id,
             json!({"id": &*id, "method": &*method, "input": input}),
         )
     }
@@ -512,17 +527,15 @@ impl McPluginsObject {
     /// Saves plugin `id`'s settings on `environment` (`plugins.saveSettings`).
     #[qml(invokable)]
     fn save_settings(cx: &Cx, environment: Atom, id: Atom, settings: Json) -> i32 {
-        let settings = if settings.is_object() {
-            settings
-        } else {
-            json!({})
-        };
-        Channel::of(cx.engine).ask(
-            cx.engine,
-            &environment,
-            "plugins.saveSettings",
-            json!({"id": &*id, "settings": settings}),
-        )
+        save(cx.engine, Ask::SaveSettings, &environment, &id, settings)
+    }
+
+    /// `saveSettings` for the shell's own form (PluginSettings.qml), which is
+    /// compiled and so has no script to be told by: only it may use this, or
+    /// a page could have its own save pass for the shell's.
+    #[qml(invokable)]
+    fn save_form(cx: &Cx, environment: Atom, id: Atom, settings: Json) -> i32 {
+        save(cx.engine, Ask::SaveForm, &environment, &id, settings)
     }
 
     /// Follows what plugin `id` publishes on `topic`. Watches of one topic
@@ -540,18 +553,6 @@ impl McPluginsObject {
 }
 
 // -- The controller ----------------------------------------------------------
-
-/// One plugin's files at one revision.
-#[derive(Default)]
-struct Files {
-    revision: String,
-    runs: bool,
-    /// Path → local file URL.
-    urls: HashMap<String, String>,
-    /// Path → why it could not be fetched.
-    errors: HashMap<String, String>,
-    pending: HashSet<String>,
-}
 
 /// The environments whose `plugins` shapes are followed, and the ones the MC
 /// refused because it did not know them then (as right after it restarts).
@@ -643,46 +644,40 @@ pub struct McPlugin {
     me: Me<McPlugin>,
     mc: Rc<dyn Mc>,
     active: bool,
-    cache_dir: PathBuf,
     /// Each online environment's `plugins` shape, or its refusal.
     follows: Follows<SubId>,
     /// Environment → PluginEntry[].
     plugins: HashMap<String, Vec<Json>>,
     /// Environment → ids of the plugins running on it.
     running: HashMap<String, HashSet<String>>,
-    /// "<environment>/<id>" → files.
-    files: HashMap<String, Files>,
+    /// Environment → the connection its files were fetched on.
+    connections: HashMap<String, u64>,
+    /// Environment and plugin → files.
+    files: HashMap<(String, String), Files>,
+    /// Counts the fetches (see [`Files::ask`]).
+    fetches: u64,
     pages: Vec<Json>,
     /// The published slot parts.
     slots: Vec<Json>,
-    /// Page key → the url its tab shows.
-    page_urls: HashMap<String, String>,
     /// "<environment>/<id>" of the packages whose code is being checked.
     checking: HashSet<String>,
 }
 
 impl Controller for McPlugin {
     fn new(init: Init<'_, Self>) -> Self {
-        let cache_dir = init
-            .engine
-            .extension::<CacheDir>()
-            .0
-            .borrow()
-            .clone()
-            .unwrap_or_else(|| std::env::temp_dir().join("hal-c2-mc-plugins"));
         McPlugin {
             bridge: init.bridge,
             me: init.me,
             mc: init.mc,
             active: false,
-            cache_dir,
             follows: Follows::default(),
             plugins: HashMap::new(),
             running: HashMap::new(),
+            connections: HashMap::new(),
             files: HashMap::new(),
+            fetches: 0,
             pages: Vec::new(),
             slots: Vec::new(),
-            page_urls: HashMap::new(),
             checking: HashSet::new(),
         }
     }
@@ -691,6 +686,7 @@ impl Controller for McPlugin {
         if std::mem::replace(&mut self.active, true) {
             return;
         }
+        files::sweep(&cache_dir(engine));
         // After a change the controller itself set off, rather than never.
         let me = self.me.clone();
         store::on_changed(engine, move |engine| {
@@ -778,10 +774,19 @@ impl McPlugin {
             self.mc.unsubscribe(id);
             self.plugins.remove(&environment);
             listed(engine, &environment, None);
-            // What could not be fetched from it is asked for again once it
-            // is back.
-            let prefix = format!("{environment}/");
-            self.files.retain(|key, _| !key.starts_with(&prefix));
+            // It is asked for its files again once it is back.
+            self.files.retain(|(of, _), _| *of != environment);
+        }
+        // One that went and came back in one change is asked again too.
+        let back: Vec<String> = store::with(engine, |s| {
+            self.plugins
+                .keys()
+                .filter(|of| self.connections.get(*of) != Some(&s.environment_connection(of)))
+                .cloned()
+                .collect()
+        });
+        for environment in &back {
+            self.fetch_all(engine, environment);
         }
         for environment in self.follows.wanted(&online, roster) {
             let shape = json!({"type": "plugins", "environment": environment});
@@ -790,7 +795,7 @@ impl McPlugin {
             let id = self.mc.subscribe(
                 shape,
                 Box::new(move |engine, frame| {
-                    let plugins = match frame.get("t").and_then(Json::as_str) {
+                    let mut plugins = match frame.get("t").and_then(Json::as_str) {
                         Some("plugins") => frame
                             .get("plugins")
                             .and_then(Json::as_array)
@@ -805,6 +810,8 @@ impl McPlugin {
                         }
                         _ => return,
                     };
+                    let mut ids = HashSet::new();
+                    plugins.retain(|entry| ids.insert(text(entry, "id").to_owned()));
                     let followed = followed.clone();
                     me.run_after(engine, move |c, engine| {
                         // A listing run after its environment was dropped
@@ -815,9 +822,7 @@ impl McPlugin {
                         // Recorded first, as the publish the files set off reads it.
                         c.plugins.insert(followed.clone(), plugins.clone());
                         listed(engine, &followed, Some(&plugins));
-                        for entry in &plugins {
-                            c.fetch(&followed, entry);
-                        }
+                        c.fetch_all(engine, &followed);
                         c.publish(engine);
                         c.note_running(engine);
                     });
@@ -826,7 +831,7 @@ impl McPlugin {
             );
             self.follows.ask(environment, id, roster, ask);
         }
-        if dropped {
+        if dropped || !back.is_empty() {
             self.publish(engine);
             self.note_running(engine);
         }
@@ -873,180 +878,122 @@ impl McPlugin {
         notify(engine, listeners);
     }
 
-    /// Where `path` of a plugin's files is kept. What a running plugin's
-    /// clients load is kept apart from what the plugin list shows of it
-    /// otherwise, so a directory QML has read never gains a file: Qt lists a
-    /// directory once and then refuses files that were not in it.
-    fn cache_path(
-        &self,
-        environment: &str,
-        id: &str,
-        revision: &str,
-        runs: bool,
-        path: &str,
-    ) -> PathBuf {
-        let mut file = self.cache_dir.join(segment(environment));
-        file.push(segment(id));
-        file.push(segment(revision));
-        file.push(if runs { "running" } else { "listed" });
-        for part in path.split('/').filter(|part| !part.is_empty()) {
-            file.push(segment(part));
+    /// Fetches the files of `environment`'s plugins that are not what they
+    /// were fetched for any more; all of them when it is on a new connection.
+    fn fetch_all(&mut self, engine: &Engine, environment: &str) {
+        let connection = store::with(engine, |s| s.environment_connection(environment));
+        let known = self.connections.insert(environment.to_owned(), connection);
+        let entries = self.plugins.get(environment).cloned().unwrap_or_default();
+        self.files.retain(|(of, id), _| {
+            of != environment || entries.iter().any(|entry| text(entry, "id") == id)
+        });
+        for entry in &entries {
+            self.fetch(engine, environment, entry, known != Some(connection));
         }
-        file
     }
 
-    /// Fetches what the plugin's clients load at its current revision; a file
-    /// already kept for that revision is not asked for again. None of them is
-    /// shown until all have come, for the reason `cache_path` gives.
-    fn fetch(&mut self, environment: &str, entry: &Json) {
+    /// Fetches what the plugin's clients load, unless it has been and not
+    /// `anew`. None of it is shown until all has come: only then is it known
+    /// whose files they are.
+    fn fetch(&mut self, engine: &Engine, environment: &str, entry: &Json, anew: bool) {
         let id = text(entry, "id").to_owned();
-        let revision = text(entry, "revision").to_owned();
-        let runs = running(entry);
-        if id.is_empty() || revision.is_empty() {
+        let want = Want::of(entry);
+        let key = (environment.to_owned(), id.clone());
+        if id.is_empty() || want.revision.is_empty() {
+            self.files.remove(&key);
             return;
         }
-        let key = format!("{environment}/{id}");
-        let stale = self
-            .files
-            .get(&key)
-            .is_none_or(|files| files.revision != revision || files.runs != runs);
         // What failed stays failed until the plugin starts, stops or changes
         // version, or the user restarts it (`retry`), so the list's other
         // news does not take a failed page back to loading.
-        if stale {
-            self.files.insert(
-                key.clone(),
-                Files {
-                    revision: revision.clone(),
-                    runs,
-                    ..Files::default()
-                },
-            );
-            // Only what the plugin is at now is kept, or every version it
-            // went through would stay on the device. Nothing shows the other
-            // versions' files any more.
-            let kept = self.cache_path(environment, &id, &revision, runs, "");
-            if let Some(version) = kept.parent() {
-                for dir in [version.parent(), Some(version)].into_iter().flatten() {
-                    for other in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                        let path = other.path();
-                        if path.is_dir() && path != version && path != kept {
-                            let _ = std::fs::remove_dir_all(&path);
-                        }
-                    }
-                }
-            }
+        let held = self.files.get(&key);
+        if !anew && held.is_some_and(|files| files.want == want && !files.stuck()) {
+            return;
         }
-        for path in files_of(entry) {
-            let files = self.files.get_mut(&key).expect("just made");
-            if files.urls.contains_key(&path)
-                || files.errors.contains_key(&path)
-                || files.pending.contains(&path)
-            {
-                continue;
-            }
-            let local = self.cache_path(environment, &id, &revision, runs, &path);
-            let files = self.files.get_mut(&key).expect("just made");
-            if local.exists() {
-                files.urls.insert(path, file_url(&local));
-                continue;
-            }
-            files.pending.insert(path.clone());
-            let me = self.me.clone();
-            let (environment, id, key, revision) = (
-                environment.to_owned(),
-                id.clone(),
-                key.clone(),
-                revision.clone(),
-            );
+        self.fetches += 1;
+        let ask = self.fetches;
+        let files = Files::new(ask, want, entry, self.files.remove(&key));
+        let mut paths: Vec<String> = files.pending.iter().cloned().collect();
+        paths.sort();
+        self.files.insert(key.clone(), files);
+        if paths.is_empty() {
+            self.keep(engine, &key);
+        }
+        for path in paths {
+            let (me, key) = (self.me.clone(), key.clone());
             let asked = json!({"id": id, "path": path});
             self.mc.call(
-                &environment.clone(),
+                environment,
                 "plugins.file",
                 asked,
                 Box::new(move |engine, result| {
                     me.run(engine, |c, engine| {
-                        c.fetched(
-                            engine,
-                            (&environment, &id, &key, &revision, runs, &path),
-                            result,
-                        );
+                        c.fetched(engine, &key, ask, &path, result);
                     });
                 }),
             );
         }
     }
 
-    /// Asks again for the files of plugin `id` on `environment` that could
+    /// Asks again for the files of plugin `id` on `environment` when one could
     /// not be fetched: a restart is the way out its failure offers, and the
     /// MC lists a restarted plugin as it was.
     fn retry(&mut self, engine: &Engine, environment: &str, id: &str) {
-        let key = format!("{environment}/{id}");
-        let Some(files) = self.files.get_mut(&key) else {
-            return;
-        };
-        if files.errors.is_empty() {
+        let key = (environment.to_owned(), id.to_owned());
+        let failed = self.files.get(&key).is_some_and(|files| {
+            files.stuck() || files.kept.as_ref().is_some_and(|it| !it.errors.is_empty())
+        });
+        if !failed {
             return;
         }
-        files.errors.clear();
         let entry = self
             .plugins
             .get(environment)
             .and_then(|entries| entries.iter().find(|e| text(e, "id") == id))
             .cloned();
         if let Some(entry) = entry {
-            self.fetch(environment, &entry);
+            self.fetch(engine, environment, &entry, true);
         }
         self.publish(engine);
     }
 
-    /// `plugins.file` answered for `path` of the plugin at `revision`.
+    /// `plugins.file` answered for `path`, asked for in fetch `ask`.
     fn fetched(
         &mut self,
         engine: &Engine,
-        (environment, id, key, revision, runs, path): (&str, &str, &str, &str, bool, &str),
-        result: Result<Json, crate::mc::McError>,
+        key: &(String, String),
+        ask: u64,
+        path: &str,
+        result: Result<Json, McError>,
     ) {
-        let local = self.cache_path(environment, id, revision, runs, path);
+        let Some(files) = self.files.get_mut(key).filter(|files| files.ask == ask) else {
+            return;
+        };
+        if files.take(path, result.map_err(|error| error.message)) {
+            engine.extension::<Reach>().prepare(engine);
+            self.keep(engine, key);
+            self.publish(engine);
+        }
+    }
+
+    /// Keeps a set that is whole, and removes the one it replaces unless
+    /// another machine serves that.
+    fn keep(&mut self, engine: &Engine, key: &(String, String)) {
+        let root = cache_dir(engine);
         let Some(files) = self.files.get_mut(key) else {
             return;
         };
-        if files.revision != revision || files.runs != runs {
+        files.keep(&root, &key.1);
+        let Some(before) = files.before.take() else {
             return;
+        };
+        let held = self.files.values().any(|files| {
+            files.before.as_ref() == Some(&before)
+                || files.kept.as_ref().is_some_and(|it| it.digest == before)
+        });
+        if !held {
+            files::remove(&root, &before);
         }
-        files.pending.remove(path);
-        match result {
-            Err(error) => {
-                files.errors.insert(path.to_owned(), error.message);
-            }
-            // A newer version answered: its own list brings it.
-            Ok(file) if text(&file, "revision") != revision => return,
-            Ok(file) => {
-                let content = text(&file, "content");
-                let bytes = if text(&file, "encoding") == "base64" {
-                    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, content)
-                        .unwrap_or_default()
-                } else {
-                    content.as_bytes().to_vec()
-                };
-                let kept = local
-                    .parent()
-                    .map_or(Ok(()), std::fs::create_dir_all)
-                    .and_then(|()| std::fs::write(&local, &bytes));
-                match kept {
-                    Ok(()) => {
-                        files.urls.insert(path.to_owned(), file_url(&local));
-                    }
-                    Err(error) => {
-                        files.errors.insert(
-                            path.to_owned(),
-                            format!("{path} could not be kept: {error}"),
-                        );
-                    }
-                }
-            }
-        }
-        self.publish(engine);
     }
 
     fn publish(&mut self, engine: &Engine) {
@@ -1056,9 +1003,8 @@ impl McPlugin {
         let mut environments = Vec::new();
         let mut pages: Vec<Json> = Vec::new();
         let mut page_at: HashMap<String, usize> = HashMap::new();
-        // Page key → the urls of its environments' copies that are ready.
-        let mut offered: HashMap<String, Vec<String>> = HashMap::new();
-        let mut tabs: HashMap<String, usize> = HashMap::new();
+        // Digest → the machines that serve it.
+        let mut served: HashMap<String, Served> = HashMap::new();
         let mut thread_kinds = Map::new();
         let mut slot_parts = Vec::new();
         let ids = store::with(engine, |s| s.environments());
@@ -1069,27 +1015,16 @@ impl McPlugin {
             let mut shown_plugins = Vec::new();
             for entry in entries {
                 let id = text(entry, "id");
-                let empty = Files::default();
-                let files = self
-                    .files
-                    .get(&format!("{environment}/{id}"))
-                    .unwrap_or(&empty);
-                let current = files.revision == text(entry, "revision")
-                    && files.runs == running(entry)
-                    && files.pending.is_empty();
+                let files = self.files.get(&(environment.clone(), id.to_owned()));
+                let kept = files.and_then(|files| files.kept.as_ref());
+                if let Some(kept) = kept {
+                    let by = served.entry(kept.digest.clone()).or_default();
+                    by.plugin = id.to_owned();
+                    by.environments.insert(environment.clone());
+                }
                 let url = |path: &str| -> String {
-                    if current {
-                        files.urls.get(path).cloned().unwrap_or_default()
-                    } else {
-                        String::new()
-                    }
-                };
-                let failed = |path: &str| -> String {
-                    if current {
-                        files.errors.get(path).cloned().unwrap_or_default()
-                    } else {
-                        String::new()
-                    }
+                    kept.and_then(|kept| kept.urls.get(path).cloned())
+                        .unwrap_or_default()
                 };
 
                 let mut shown = entry.as_object().cloned().unwrap_or_default();
@@ -1110,11 +1045,8 @@ impl McPlugin {
                 shown.insert("checking".into(), self.checking.contains(&key).into());
                 // Why a part of it could not be fetched, the first by path: a
                 // running plugin can be missing a part this client draws.
-                let files_error = files
-                    .errors
-                    .iter()
-                    .min_by(|a, b| a.0.cmp(b.0))
-                    .map(|(path, _)| failed(path))
+                let files_error = kept
+                    .and_then(|kept| kept.errors.values().next().cloned())
                     .unwrap_or_default();
                 shown.insert("filesError".into(), files_error.into());
                 shown_plugins.push(Json::Object(shown));
@@ -1126,44 +1058,39 @@ impl McPlugin {
                 for page in parts["pages"].as_array().into_iter().flatten() {
                     let page_id = text(page, "id");
                     let path = text(page, "qml");
-                    let page_key = format!("{id}/{page_id}");
                     // One tab per page, whichever environments run the
-                    // plugin, as long as they run the same version of it: one
-                    // page's code cannot be given another version's MC part to
-                    // talk to, so an environment on another revision gets a
-                    // tab of its own. The key names the version, so
-                    // environments coming and going leave it alone.
-                    let group = format!("{page_key}@{}", text(entry, "revision"));
-                    if let Some(&at) = page_at.get(&group) {
-                        if !url(path).is_empty() {
-                            offered.entry(group.clone()).or_default().push(url(path));
+                    // plugin, as long as they serve the same files: a page
+                    // cannot be given another machine's MC part to talk to.
+                    // The key names the files, so environments coming and
+                    // going leave it alone. Until they are known a page waits
+                    // in one tab, or in the machine's own when it replaces
+                    // one that was open there.
+                    let page_key = match (kept, files) {
+                        (Some(kept), _) => format!("{id}/{page_id}@{}", kept.digest),
+                        (None, Some(files)) if files.replaces => {
+                            format!("{id}/{page_id}@/{environment}")
                         }
-                        let merged = &mut pages[at];
-                        if let Some(list) = merged["environments"].as_array_mut() {
+                        _ => format!("{id}/{page_id}@"),
+                    };
+                    if let Some(&at) = page_at.get(&page_key) {
+                        if let Some(list) = pages[at]["environments"].as_array_mut() {
                             list.push(environment.clone().into());
-                        }
-                        if text(merged, "url").is_empty() && !url(path).is_empty() {
-                            merged["url"] = url(path).into();
-                            merged["error"] = "".into();
                         }
                         continue;
                     }
-                    page_at.insert(group.clone(), pages.len());
-                    if !url(path).is_empty() {
-                        offered.entry(group.clone()).or_default().push(url(path));
-                    }
+                    page_at.insert(page_key.clone(), pages.len());
+                    let error = kept.and_then(|kept| kept.errors.get(path).cloned());
                     pages.push(json!({
-                        "key": group,
+                        "key": page_key,
                         "pluginId": id,
                         "pageId": page_id,
                         "pluginName": text(entry, "name"),
                         "title": text(page, "title"),
                         "icon": text(page, "icon"),
                         "url": url(path),
-                        "error": failed(path),
+                        "error": error.unwrap_or_default(),
                         "environments": [environment],
                     }));
-                    *tabs.entry(page_key).or_default() += 1;
                 }
                 for kind in parts["threadKinds"].as_array().into_iter().flatten() {
                     thread_kinds.insert(
@@ -1195,29 +1122,28 @@ impl McPlugin {
                 "plugins": shown_plugins,
             }));
         }
-        // A page keeps the copy it shows while that copy is still ready: the
-        // copies of one revision are interchangeable, and a page made anew
-        // from another copy's url would lose whatever it held. Only the first
-        // copy to be ready, or a new revision, sets it.
-        let mut shown_urls = HashMap::new();
-        for page in &mut pages {
-            let key = text(page, "key").to_owned();
-            if let Some(kept) = self.page_urls.get(&key)
-                && offered.get(&key).is_some_and(|urls| urls.contains(kept))
-            {
-                page["url"] = kept.clone().into();
-                page["error"] = "".into();
-            }
-            if !text(page, "url").is_empty() {
-                shown_urls.insert(key, text(page, "url").to_owned());
-            }
+        let page_of = |page: &Json| {
+            let of = |field| text(page, field).to_owned();
+            (of("pluginId"), of("pageId"))
+        };
+        let mut tabs: HashMap<(String, String), usize> = HashMap::new();
+        for page in &pages {
+            *tabs.entry(page_of(page)).or_default() += 1;
         }
-        self.page_urls = shown_urls;
-        // A page split by version says which environments each of its tabs
+        // Where a tab of the page is open, one that is still to come says
+        // nothing: its machine joins that tab, or gets its own, once it has.
+        pages.retain(|page| {
+            let others = tabs.get_mut(&page_of(page)).expect("just counted");
+            let waits = text(page, "key").ends_with('@') && *others > 1;
+            if waits {
+                *others -= 1;
+            }
+            !waits
+        });
+        // A page split by its files says which environments each of its tabs
         // is for.
         for page in &mut pages {
-            let page_key = format!("{}/{}", text(page, "pluginId"), text(page, "pageId"));
-            if tabs.get(&page_key).copied().unwrap_or(0) < 2 {
+            if tabs.get(&page_of(page)).copied().unwrap_or(0) < 2 {
                 continue;
             }
             let labels: Vec<String> = page["environments"]
@@ -1229,6 +1155,11 @@ impl McPlugin {
                 .collect();
             page["title"] = format!("{} · {}", text(page, "title"), labels.join(", ")).into();
         }
+        // Before any page hears of it: what is shown can reach its machines,
+        // and what one no longer serves cannot.
+        let reach = engine.extension::<Reach>();
+        reach.set(served);
+        Channel::of(engine).end_unreached(engine, &reach);
         self.bridge.publish(
             engine,
             KEY,
@@ -1334,7 +1265,6 @@ impl McPlugin {
         });
     }
 
-    /// Calls `method`; what the MC refuses is toasted as `failed`.
     /// Compiles a package's MC code without enabling it. A check that ran
     /// answers with what it found, which the `plugins` shape also brings.
     fn compile(&mut self, engine: &Engine, environment: &str, id: &str) {
@@ -1367,6 +1297,7 @@ impl McPlugin {
         );
     }
 
+    /// Calls `method`; what the MC refuses is toasted as `failed`.
     fn request(&self, environment: &str, method: &str, input: Json, failed: &'static str) {
         let bridge = self.bridge;
         self.mc.call(

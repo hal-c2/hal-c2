@@ -116,8 +116,15 @@ defmodule HalC2.Steps.Plugins.AcpProviderPackages do
   end
 
   step "the instance is offered with its settings as saved", context do
-    assert get_in(HalC2.Settings.settings(), ["providerInstances", context.instance]) ==
-             context.saved
+    saved = get_in(HalC2.Settings.settings(), ["providerInstances", context.instance])
+
+    # A key is kept apart from the settings: they say only that there is one.
+    if key = context.saved["config"]["apiKey"] do
+      assert HalC2.Settings.instance_setting(context.instance, "apiKey") == key
+      assert saved == put_in(context.saved, ["config", "apiKey"], "••••••")
+    else
+      assert saved == context.saved
+    end
 
     assert %{"driver" => driver, "enabled" => true} =
              FakeAcp.find(HalC2.Environment.providers(), context.instance)

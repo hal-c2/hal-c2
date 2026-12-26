@@ -56,7 +56,6 @@ Feature: Provider instances
   # Upstream #29413: Claude's commands inherited the desktop's ELECTRON_RUN_AS_NODE, so any Electron
   # app Claude started ran as plain Node. The MC's analogue is its release's own variables, the
   # cluster cookie among them.
-  @backlog @priority-high
   Scenario: Commands an agent runs do not inherit the MC's own runtime variables
     Given the MC runs as a release that sets its own runtime variables, its cluster cookie among them
     When the agent of a thread runs a command
@@ -257,33 +256,28 @@ Feature: Provider instances
     And sending a message on "acme_work" is refused with a clear error
 
   # ProviderInstanceRegistryLive.ts and ProviderInstanceRegistryHydration.ts
-  @backlog
   Scenario: An instance whose configuration is invalid is unavailable and says why
     Given the settings contain a Codex instance "codex_work" whose configuration is not valid
     When the user opens the provider list
     Then "codex_work" is listed as unavailable with the reason that its configuration is invalid
     And the other instances work as before
 
-  @backlog
   Scenario: An instance that fails to start is unavailable and says why
     Given a provider instance whose driver fails while it starts
     When the user opens the provider list
     Then the instance is listed as unavailable with the driver's failure
     And the other instances work as before
 
-  @backlog
   Scenario: Settings from before instances still give each built-in provider an instance
     Given the settings have a Codex entry in the older per-provider shape and no Codex instance
     When the MC starts
     Then Codex is listed as an instance with those settings
 
-  @backlog
   Scenario: An instance entry wins over the older per-provider settings
     Given the settings have both an older Codex entry and a Codex instance with other settings
     When the MC starts
     Then Codex uses the instance's settings
 
-  @backlog
   Scenario: A settings change reaches the provider list without restarting the MC
     Given the user has the provider list open
     When the user adds a provider instance in settings
@@ -291,7 +285,6 @@ Feature: Provider instances
     And instances the change did not touch keep running
 
   # Upstream #24794: one failed provider check stopped every later settings change from being applied.
-  @backlog
   Scenario: A settings change that cannot be applied leaves the other instances working
     Given the user has the provider list open
     When settings are saved that one instance cannot start with
@@ -299,7 +292,7 @@ Feature: Provider instances
     And later settings changes are still applied
 
   # Upstream #24480: a turn that looked up an instance while its replacement was starting got the closed old one.
-  @backlog @mc
+  @mc
   Scenario: No turn starts on an instance that is being replaced
     Given the user saved new settings for a provider instance
     And its replacement is still starting
@@ -308,7 +301,6 @@ Feature: Provider instances
     And it does not run on the instance that was replaced
 
   # Upstream #16580: provider settings saved while the provider list is starting are not lost
-  @backlog
   Scenario: An instance saved while the MC is still starting is not lost
     Given the MC is still reading its provider instances at startup
     When the user saves a new provider instance
@@ -327,7 +319,7 @@ Feature: Provider instances
     And the secret of "API_KEY" is forgotten
 
   # Upstream #31337: a second row with the same name as a stored secret deleted the secret.
-  @backlog @mc
+  @mc
   Scenario: A duplicate row for a stored secret variable keeps the secret
     Given the Codex instance keeps "FOO" as a stored secret
     When the user adds a second "FOO" row with no value and saves
@@ -457,21 +449,18 @@ Feature: Provider instances
     Then they are listed in that order
     And a second instance of one provider follows the first by name
 
-  @backlog
   Scenario: A restarted MC lists the last known status before it checks again
     Given Codex was checked, found installed and signed in, and the MC then restarted
     When a client lists the providers before the first new check finishes
     Then Codex is listed with its last known version, status and sign-in
     And it is checked again in the background
 
-  @backlog
   Scenario: A last known status is not trusted for a provider that changed
     Given Codex was last checked while enabled
     And Codex is now disabled
     When the MC restarts and a client lists the providers
     Then Codex is listed as disabled and not with its old status
 
-  @backlog
   Scenario: Another instance's last known status is not used
     Given the last known status was recorded for "codex_work"
     And "codex_work" now belongs to a different provider
@@ -588,7 +577,6 @@ Feature: Provider instances
 
 
   # Upstream #14319: cached discovery hid new models after a CLI update.
-  @backlog
   Scenario: Updating a provider's CLI refreshes the models of every account using it
     Given two Codex accounts use the same Codex CLI
     When the user updates the Codex CLI from one of them
@@ -596,7 +584,6 @@ Feature: Provider instances
     And only one update command runs
 
   # Upstream #14319: a failed discovery after an update no longer reports success.
-  @backlog
   Scenario: An update whose new CLI cannot be checked is not reported as done
     Given the user updates the Codex CLI
     When reading the updated CLI's models fails
@@ -621,7 +608,6 @@ Feature: Provider instances
     And on the next boot, the saved status is shown until the new first check finishes
   # Upstream #35379: a timed-out provider status probe sent SIGTERM and waited indefinitely when
   # the provider CLI ignored SIGTERM, holding status checks past their timeout budget.
-  @backlog
   Scenario: A timed-out provider status probe force-kills a CLI that ignores SIGTERM
     Given a provider status probe command ignores SIGTERM and hangs
     When the MC runs that provider's status probe and its timeout expires
@@ -630,7 +616,7 @@ Feature: Provider instances
 
   # Upstream #35492: adding a provider instance with ID "constructor", "toString", or "valueOf"
   # failed because the duplicate-ID check read inherited Object.prototype properties.
-  @backlog @mc
+  @mc
   Scenario Outline: A provider instance named after an Object.prototype key can be added
     When the user adds a new provider instance with the ID "<id>"
     Then the instance is created as its own entry rather than rejected as already taken

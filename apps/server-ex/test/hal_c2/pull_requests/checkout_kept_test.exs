@@ -431,4 +431,17 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
     {out, 0} = System.cmd("git", args, cd: dir, env: env, stderr_to_stdout: true)
     out
   end
+
+  test "a checkout names the pull request only to the thread it was made for", %{tmp_dir: dir} do
+    repo = Path.join(dir, "started")
+    {_, 0} = System.cmd("git", ["init", "-q", repo])
+    url = "https://github.com/acme/shop/pull/42"
+    config = fn key, value -> {_, 0} = System.cmd("git", ["-C", repo, "config", key, value]) end
+    config.("branch.feature/tax.hal-c2-pull-request", url)
+    assert HalC2.PullRequests.Checkout.started_for(repo, "feature/tax", "t1") == nil
+
+    config.("branch.feature/tax.hal-c2-pull-request-thread", "t1")
+    assert HalC2.PullRequests.Checkout.started_for(repo, "feature/tax", "t1") == url
+    assert HalC2.PullRequests.Checkout.started_for(repo, "feature/tax", "t2") == nil
+  end
 end

@@ -1669,26 +1669,23 @@ Feature: ACP registry agents
     And a request id longer than 256 characters is cut to 256
 
   # AcpAdapterV2.ts: behaviour every ACP agent shares (registry agents, Grok, Antigravity).
-  @backlog
   Scenario: A form an agent asks the user to fill becomes questions
     When "acme" asks the user for a form with a text field, a choice and a yes-or-no field
     Then the user is asked one question per field
     And the choice offers the form's options and the yes-or-no field offers "Yes" and "No"
     And a field without a title is headed by its position, such as "Question 2"
 
-  @backlog
   Scenario Outline: An agent's form is answered, declined or dismissed
     Given "acme" asked the user to fill a form
     When the user <does>
     Then "acme" is told the form was <told>
 
     Examples:
-      | does                    | told                       |
-      | answers every question  | accepted, with the answers |
-      | dismisses the questions | cancelled                  |
+      | does                     | told                       |
+      | answers every question   | accepted, with the answers |
+      | dismisses every question | cancelled                  |
 
   # Upstream #19659: titled multi-selects became questions and answers kept the form's declared types.
-  @backlog
   Scenario: A form's answers go back with the types the form declared
     When "acme" asks the user for a form with a multi-select of "PostgreSQL" and "SQLite", a yes-or-no field and a number field
     Then the multi-select is one question that takes several of its options
@@ -1696,7 +1693,6 @@ Feature: ACP registry agents
     And options whose values differ only by spaces or quotes stay apart
 
   # Upstream #19659: a required field left invalid cancels; a form the clients cannot show is declined.
-  @backlog
   Scenario Outline: A form that cannot be answered goes back to the agent
     Given "acme" asked the user to fill a form <form>
     Then "acme" is told the form was <told>
@@ -1707,19 +1703,17 @@ Feature: ACP registry agents
       | with a field kind no question can show            | declined  |
 
   # Upstream #20417: Droid's answer text showed as another question, and the answer cancelled it.
-  @backlog
   Scenario: A Factory Droid question with options and its own answer field is one question
     When Factory Droid asks the user a question with options and a field for another answer
     Then the user is asked one question with those options and a free answer
     And Droid receives the chosen option, or the user's own words as another answer
 
-  @backlog
-  Scenario: A request for input of a kind HAL-C2 does not know is declined
+  # ACP answers a mode the client did not offer with an error; "declined" is the user's own answer.
+  Scenario: A request for input of a kind HAL-C2 does not know is refused
     When "acme" asks the user for input in a way that is neither a form nor an address to open
-    Then "acme" is told the request was declined
-    And the turn carries on
+    Then "acme" is told the request is invalid parameters (-32602) and the user is asked nothing
+    And "acme" goes on with its turn
 
-  @backlog
   Scenario Outline: An agent asking to approve a tool of an MCP server follows the thread's mode
     Given the thread runs "acme" in <mode>
     When "acme" asks through a form whether it may call a tool of an MCP server
@@ -2261,7 +2255,7 @@ Feature: ACP registry agents
     Then the user is told "The ACP logout request timed out."
 
   Scenario: A listed session without a usable id or folder is left out
-    Given "acme" lists a session whose id is empty and one whose folder is padded with spaces
+    Given "acme" lists a session whose id is empty and one whose folder is only spaces
     When the user lists the agent's sessions
     Then neither of them is listed
     And the other sessions are listed with titles cut to 1,024 characters
@@ -2515,7 +2509,6 @@ Feature: ACP registry agents
       | carries only the program "npm"                               | npm          |
       | names the command only between backticks in its title        | npm test     |
 
-  @backlog
   Scenario Outline: A tool is shown as the kind of work the agent says it is
     When "acme" runs a tool it describes as <described>
     Then the thread shows it as <shown>
@@ -2524,7 +2517,8 @@ Feature: ACP registry agents
       | described                   | shown         |
       | running something           | a command     |
       | editing, deleting or moving | a file change |
-      | searching or fetching       | a web search  |
+      | reading or searching        | a file search |
+      | fetching                    | a web search  |
       | anything else, or nothing   | a tool call   |
 
   Scenario: A linked resource in an agent's answer is shown by its name and address
@@ -2930,7 +2924,7 @@ Feature: ACP registry agents
   # Upstream #34867: ACP single-choice ask forms paired with an "<id>__other" free-text field
   # showed two steps per question; single-choice pairs now fold into one step while multi-select
   # fields keep both fields so selections and custom input both come back.
-  @backlog @mc @plugin-acp-registry @priority-low
+  @mc @plugin-acp-registry @priority-low
   Scenario: ACP single-choice questions with a free-text companion show one step per question
     Given an ACP agent asks a form containing a single-choice field and its free-text "__other" companion
     When the form is presented to the user
@@ -3060,12 +3054,13 @@ Feature: ACP registry agents
     When a Command Code session starts
     Then the agent can use HAL-C2 tools over HTTP
 
-  # Upstream #35839: reject elicitation modes the client did not advertise. T3 Code advertised
-  # forms; the MC advertises only URL requests, so a form is the mode it did not advertise.
+  # Upstream #35839: reject elicitation modes the client did not advertise. The MC advertises
+  # forms and URL requests to an agent running a thread, and only URL requests while it checks
+  # an agent or signs in to it.
   @priority-high
   Scenario: ACP refuses an unadvertised elicitation mode
-    Given the MC advertised only URL requests to an ACP agent
-    When the agent requests a form response
+    Given the MC advertised form and URL requests to an ACP agent
+    When the agent requests a response in a mode the MC did not advertise
     Then the request fails with invalid parameters (-32602) without asking the user
 
   Scenario: ACP refuses an unadvertised elicitation mode while checking an agent
@@ -3115,7 +3110,7 @@ Feature: ACP registry agents
     Then oldest unread notifications are evicted so total retained bytes stay within the budget
 
   # Upstream #25879: OpenCode ACP elicitation forms pairing qN (oneOf choices) with qN_custom split into two optionless questions.
-  @backlog @mc @plugin-acp-registry
+  @mc @plugin-acp-registry
   Scenario: OpenCode ACP elicitation forms fold choices and custom-answer fields into one question
     Given an OpenCode ACP agent sends an elicitation form with a "q0" "oneOf" choice property and a matching "q0_custom" free-form property
     When the MC converts the elicitation form into a pending user-input request
@@ -3129,7 +3124,7 @@ Feature: ACP registry agents
     Then the MC forwards "/compact" to the ACP agent instead of rejecting it as unsupported
 
   # Upstream #24012: OMP ACP single-choice elicitation forms pairing qN (oneOf choices) with qN__other split into two questions and lost choice descriptions.
-  @backlog @mc @plugin-acp-registry
+  @mc @plugin-acp-registry
   Scenario: OMP ACP elicitation forms fold qN and qN__other into one question
     Given an OMP ACP agent sends a single-choice elicitation form pairing "q0" with "q0__other"
     When the MC converts the elicitation form into a pending user-input request

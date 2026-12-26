@@ -141,7 +141,7 @@ Feature: Project actions
 
     # Upstream #18891: a setup action set to run on worktree creation no longer runs when a
     # thread starts in the main checkout, where it could overwrite the project's own files.
-    @backlog @mc @priority-high
+    @mc @priority-high
     Scenario: A thread in the main checkout runs no setup script
       Given "Install" runs automatically when a worktree is created
       When a thread in "shop" starts in the main checkout

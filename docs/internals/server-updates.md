@@ -71,6 +71,12 @@ records the rollback and restarts into the new version through `bin/hal-c2-servi
 `releases/start_erl.data` names the version the next boot runs. The previous file is kept beside
 it until the new version boots, and `bin/hal-c2-service` puts it back and starts the old version
 if it cannot.
+The staged version may also be too old for the database. `HalC2.Store` refuses to start on a store
+written with a newer schema version than it knows, so before any of a bundle is copied the MC
+compares its store's version with the `storeSchema` in the bundle's `upgrade.json`, for in-place
+installs too, since those boot from the new release later. A release from before that key opens
+schema version 1.
+
 Before it stops, the MC asks the staged version whether it can run here
 ([`HalC2.Upgrade.Preflight`](../../apps/server-ex/lib/hal_c2/upgrade/preflight.ex)): it starts the
 bundle's own launcher on the bundle's own runtime and loads every module, so a runtime or NIF built

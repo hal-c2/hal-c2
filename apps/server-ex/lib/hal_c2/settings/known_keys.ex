@@ -62,14 +62,18 @@ defmodule HalC2.Settings.KnownKeys do
 
   @doc """
   The settings a client's `settings` ask for over `stored`, which it read: without the
-  probe, and with what the client does not know as it is stored.
+  probe, and with what the client does not know as it is stored. The source control hosts
+  have a rule of their own for every client (`HalC2.SourceControl.HostTokens.written/2`).
   """
   def written(settings, stored) do
-    case map(settings["projectSettingsOverrides"])[@probe] do
-      %{@unknown => _} -> without_probe(settings, stored)
-      %{} = probe -> settings |> without_probe(stored) |> keep_unknown(stored, Map.keys(probe))
-      _ -> settings
-    end
+    settings =
+      case map(settings["projectSettingsOverrides"])[@probe] do
+        %{@unknown => _} -> without_probe(settings, stored)
+        %{} = probe -> settings |> without_probe(stored) |> keep_unknown(stored, Map.keys(probe))
+        _ -> settings
+      end
+
+    HalC2.SourceControl.HostTokens.written(settings, stored)
   end
 
   defp without_probe(settings, stored) do

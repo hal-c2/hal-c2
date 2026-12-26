@@ -64,6 +64,10 @@ defmodule HalC2.SpaceLinksTest do
       assert [%{title: "RealPage"}, %{page: "p-3"}] = Links.extract_inline(text)
     end
 
+    test "a line that starts with inline triple-backtick code opens no fence" do
+      assert [%{title: "Real"}] = Links.extract_inline("```[[Code]]``` is code\n[[Real]]")
+    end
+
     test "a code span opens and closes on whole runs of backticks" do
       # Neither a run's tail nor its head is a span's edge: these are no code.
       assert [%{title: "A"}] = Links.extract_inline("``[[A]]`")

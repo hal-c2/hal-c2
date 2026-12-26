@@ -10,8 +10,9 @@ defmodule HalC2.Steps.Settings.SourceControl do
   import ExUnit.Assertions
   import HalC2.Test.Shell, only: [sh: 1]
 
+  alias HalC2.SourceControl.HostTokens
   alias HalC2.Steps.SourceControl.Shared
-  alias HalC2.Test.Mc
+  alias HalC2.Test.{FakeHttp, FakeOp, Mc, TokenClis}
   alias HalC2.Test.Mc.World
 
   @bitbucket_env ~w(HAL_C2_BITBUCKET_ACCESS_TOKEN HAL_C2_BITBUCKET_EMAIL HAL_C2_BITBUCKET_API_TOKEN HAL_C2_BITBUCKET_API_BASE_URL)
@@ -85,11 +86,11 @@ defmodule HalC2.Steps.Settings.SourceControl do
         "repository" => "acme/shop"
       })
 
-    assert {:ok, %{"nameWithOwner" => "acme/shop"}} = reply
-    Map.put(context, :token_seen, seen)
+    Map.merge(context, %{token_seen: seen, talk: reply})
   end
 
   step "it uses {string}", %{args: [name]} = context do
+    assert {:ok, %{"nameWithOwner" => "acme/shop"}} = context.talk
     assert {^name, value} = context.env_token
     assert File.read!(context.token_seen) == value
     context
@@ -97,13 +98,395 @@ defmodule HalC2.Steps.Settings.SourceControl do
 
   step "no Bitbucket credential is saved", context do
     for name <- @bitbucket_env, do: unset_env(name)
-    {base, log} = HalC2.Test.FakeHttp.start(%{})
+    {base, log} = FakeHttp.start(%{})
     Shared.put_env("HAL_C2_BITBUCKET_API_BASE_URL", base <> "/2.0")
     Map.put(context, :bitbucket_log, log)
   end
 
   step "no request is made to Bitbucket", context do
-    assert HalC2.Test.FakeHttp.requests(context.bitbucket_log) == []
+    assert FakeHttp.requests(context.bitbucket_log) == []
+    context
+  end
+
+  # --- tokens saved for hosts ---------------------------------------------------------------
+
+  @settings_script Path.expand("../../support/v3_update_settings.ts", __DIR__)
+  @token_saved %{"valueRedacted" => true}
+  @other_host "github.example.com"
+
+  defp settings_file, do: Path.join(HalC2.Paths.config_dir(), "settings.json")
+  defp new_token(name), do: "saved-#{name}-#{System.unique_integer([:positive])}"
+
+  defp host_entry(provider, token), do: %{"provider" => provider, "token" => token}
+
+  # A client's save of the hosts it changes, over the settings it read.
+  defp save_hosts(context, hosts, extra \\ %{}) do
+    Mc.ensure(HalC2.Settings)
+    Mc.ensure(HalC2.SecretResolver)
+    {read, context} = World.call!(context, "hal-c2.readSettings")
+    settings = read["settings"] |> Map.merge(extra) |> Map.put("sourceControlHosts", hosts)
+
+    {_, context} =
+      World.call!(context, "hal-c2.writeSettings", %{
+        "settings" => settings,
+        "version" => read["version"]
+      })
+
+    HalC2.SecretResolver.await_idle()
+    context
+  end
+
+  # Everything a client is sent that holds the settings, read by one that saved nothing.
+  defp client_payloads(context) do
+    {plain, context} = World.call!(context, "server.getSettings", %{}, "reader")
+    {read, context} = World.call!(context, "hal-c2.readSettings", %{}, "reader")
+
+    client =
+      context
+      |> World.client("reader")
+      |> Mc.sub(9_001, %{"type" => "config", "mc" => Atom.to_string(node())})
+
+    {frame, client} =
+      Mc.await(client, &(&1["id"] == 9_001 and inspect(&1, limit: :infinity) =~ "valueRedacted"))
+
+    context = World.put_client(context, "reader", client)
+    Map.put(context, :payloads, [plain, read, frame])
+  end
+
+  # Each `sourceControlHosts` a payload holds, however deep.
+  defp hosts_in(%{"sourceControlHosts" => hosts} = map),
+    do: [hosts | map |> Map.delete("sourceControlHosts") |> hosts_in()]
+
+  defp hosts_in(%{} = map), do: map |> Map.values() |> hosts_in()
+  defp hosts_in(list) when is_list(list), do: Enum.flat_map(list, &hosts_in/1)
+  defp hosts_in(_value), do: []
+
+  defp assert_only_saved(context) do
+    {host, entry, token} = context.saved
+
+    for payload <- context.payloads do
+      assert [_ | _] = shown = hosts_in(payload)
+      assert Enum.all?(shown, &(&1[host] == Map.put(entry, "token", @token_saved)))
+      refute inspect(payload, limit: :infinity, printable_limit: :infinity) =~ token
+    end
+
+    context
+  end
+
+  step "the user saved a Bitbucket API token on the environment", context do
+    token = new_token("bitbucket")
+    entry = Map.put(host_entry("bitbucket", %{"value" => token}), "email", "ada@example.com")
+    context = save_hosts(context, %{"bitbucket.org" => entry})
+    Map.put(context, :saved, {"bitbucket.org", entry, token})
+  end
+
+  step "the user saved a secret for a source control host", context do
+    token = new_token("github")
+    entry = host_entry("github", %{"value" => token})
+    context = save_hosts(context, %{"github.com" => entry})
+    Map.put(context, :saved, {"github.com", entry, token})
+  end
+
+  step("a client reads the server settings", context, do: client_payloads(context))
+  step("the user opens that host's settings on any client", context, do: client_payloads(context))
+  step("the client learns only that a token is set", context, do: assert_only_saved(context))
+
+  step("the field says a secret is saved without showing it", context,
+    do: assert_only_saved(context)
+  )
+
+  step "the token is not written to the settings file", context do
+    {host, _entry, token} = context.saved
+    stored = File.read!(settings_file())
+    # That one is saved, and which of the MC's files holds it.
+    assert %{"valueRedacted" => true, "id" => _} =
+             saved = JSON.decode!(stored)["sourceControlHosts"][host]["token"]
+
+    assert map_size(saved) == 2
+    refute stored =~ token
+    # It is saved all the same: the MC can use it.
+    assert {:ok, %{token: ^token}} = HostTokens.fetch("bitbucket", host)
+    context
+  end
+
+  step ~r/^the (?<host>GitHub|Bitbucket) token is a reference to "(?<label>[^"]+)", which cannot be read$/,
+       %{args: [host, label]} = context do
+    FakeOp.lock(FakeOp.install(Mc.tmp_dir(context.mc, "op")))
+    ref = %{"provider" => "work", "reference" => "op://vault/host/token"}
+
+    {address, provider} =
+      if host == "GitHub", do: {"github.com", "github"}, else: {"bitbucket.org", "bitbucket"}
+
+    save_hosts(context, %{address => host_entry(provider, %{"secret" => ref})}, %{
+      "secretProviders" => %{
+        "work" => %{
+          "kind" => "one_password",
+          "label" => label,
+          "config" => %{"account" => "team.1password.com"}
+        }
+      }
+    })
+  end
+
+  # Both: a token in the environment, and gh signed in as somebody else.
+  step "a GitHub login is available from the environment or the host's command-line tool",
+       context do
+    context = signed_in_gh(context)
+    other = "somebody-elses-token"
+    Shared.put_env("GH_TOKEN", other)
+    Map.merge(context, %{env_token: {"GH_TOKEN", other}, used: &gh_logins/1})
+  end
+
+  step "a Bitbucket login is available from the environment or the host's command-line tool",
+       context do
+    context = signed_in_gh(context)
+    for name <- @bitbucket_env, do: unset_env(name)
+
+    {base, log} =
+      FakeHttp.start(%{
+        "/2.0/user" => {200, %{"username" => "somebody-else"}},
+        "/2.0/repositories/acme/shop" => {200, %{"full_name" => "acme/shop"}}
+      })
+
+    # Where a saved token would go, so a request with it would be seen too.
+    World.put_app_env(:bitbucket_cloud_api, base <> "/2.0")
+    Shared.put_env("HAL_C2_BITBUCKET_ACCESS_TOKEN", "somebody-elses-token")
+    Mc.ensure(HalC2.SourceControl.HostGate)
+    Map.merge(context, %{bitbucket_log: log, used: &bitbucket_logins/1})
+  end
+
+  # A gh signed in to github.com and github.example.com, as its own configuration has it.
+  defp signed_in_gh(context) do
+    config = Mc.tmp_dir(context.mc, "gh-config")
+    for name <- TokenClis.tokens("gh") ++ ~w(GH_HOST GH_REPO), do: unset_env(name)
+    Shared.put_env("GH_CONFIG_DIR", config)
+    TokenClis.configure(config, "gh", ["github.com", @other_host])
+
+    account = fn host ->
+      %{"state" => "success", "active" => true, "host" => host, "login" => "somebody-else"}
+    end
+
+    context = World.fake_cli(context, ["gh"])
+    # By its path, so the scan (`discover/1`) leaves it in place.
+    World.put_app_env(:gh_command, Path.join(context.cli.bin, "gh"))
+
+    World.cli_rules(context, [
+      %{"args" => ["--version"], "stdout" => "gh version 2.106.0"},
+      %{
+        "args" => ["auth status", @other_host],
+        "stdout" => %{"hosts" => %{@other_host => [account.(@other_host)]}}
+      },
+      %{
+        "args" => ["auth status"],
+        "stdout" => %{"hosts" => %{"github.com" => [account.("github.com")]}}
+      }
+    ])
+  end
+
+  # What went to github.com: any call of gh's but its version, unless it is kept on
+  # another host.
+  defp gh_logins(context) do
+    for %{"cmd" => "gh", "args" => args} = call <- World.cli_calls(context),
+        args != ["--version"],
+        call["ghHost"] != @other_host,
+        @other_host not in args,
+        do: args
+  end
+
+  defp bitbucket_logins(context), do: FakeHttp.requests(context.bitbucket_log)
+
+  step "the MC talks to Bitbucket", context do
+    {reply, context} =
+      World.call(context, "sourceControl.lookupRepository", %{
+        "provider" => "bitbucket",
+        "repository" => "acme/shop"
+      })
+
+    Map.put(context, :talk, reply)
+  end
+
+  step "it fails with an error naming the secret provider {string}",
+       %{args: [label]} = context do
+    assert {:error, _error, _detail} = context.talk
+    assert inspect(context.talk) =~ ~s(secret provider \\"#{label}\\")
+    Map.put(context, :secret_provider, label)
+  end
+
+  step "the other login is not used", context do
+    assert context.used.(context) == []
+    context
+  end
+
+  step ~r/^the (?<host>GitHub|Bitbucket) status in Settings shows that error$/,
+       %{args: [host]} = context do
+    context = discover(context)
+    auth = discovered(context, host)["auth"]
+    assert auth["status"] == "unknown"
+    assert auth["account"] == %{"_tag" => "None"}
+    assert %{"_tag" => "Some", "value" => shown} = auth["detail"]
+    assert shown =~ ~s(secret provider "#{context.secret_provider}")
+    # Nor does the scan ask the host who the other login is.
+    assert context.used.(context) == []
+    context
+  end
+
+  step "startup and the other hosts are unaffected", context do
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+    HalC2.SecretResolver.await_idle()
+    token = new_token("other")
+    context = save_hosts(context, %{@other_host => host_entry("github", %{"value" => token})})
+
+    context =
+      World.cli_rules(context, [
+        %{
+          "args" => ["repo view", "#{@other_host}/acme/shop"],
+          "stdout" => %{
+            "nameWithOwner" => "acme/shop",
+            "url" => "https://#{@other_host}/acme/shop",
+            "sshUrl" => "git@#{@other_host}:acme/shop.git"
+          }
+        }
+      ])
+
+    {found, context} =
+      World.call!(context, "sourceControl.lookupRepository", %{
+        "provider" => "github",
+        "repository" => "https://#{@other_host}/acme/shop"
+      })
+
+    assert found["url"] == "https://#{@other_host}/acme/shop"
+
+    assert [%{"ghHost" => @other_host, "ghEnterpriseToken" => ^token, "ghToken" => none}] =
+             World.cli_calls(context, "repo view #{@other_host}")
+
+    assert none in [nil, ""]
+    # Still not after the restart, which starts the MC's background work again.
+    assert context.used.(context) == []
+    context
+  end
+
+  step "tokens are saved for {string} and {string}", %{args: hosts} = context do
+    tokens = Map.new(hosts, &{&1, new_token("first")})
+    entries = Map.new(tokens, fn {h, t} -> {h, host_entry("github", %{"value" => t})} end)
+    context |> save_hosts(entries) |> Map.put(:tokens, tokens)
+  end
+
+  # Through the client's own settings code, which sends the host it was given.
+  step "a client saves a new token for {string} alone", %{args: [host]} = context do
+    token = new_token("second")
+    update_settings(context, %{host => host_entry("github", %{"value" => token})})
+    assert {:ok, %{token: ^token}} = HostTokens.fetch("github", host)
+    put_in(context, [:tokens, host], token)
+  end
+
+  defp update_settings(context, hosts) do
+    {:ok, %{"credential" => credential}} =
+      HalC2.Auth.create_pairing_link(%{
+        "label" => "Settings",
+        "scopes" => HalC2.Auth.standard_scopes()
+      })
+
+    {:ok, access, _expires, _scopes} = HalC2.Auth.exchange(credential, %{"label" => "Settings"})
+    {:ok, ticket, _} = HalC2.Auth.issue_ticket(access)
+    url = "ws://127.0.0.1:#{context.mc.port}/ws?wsTicket=#{ticket}"
+    patch = JSON.encode!(%{"sourceControlHosts" => hosts})
+    args = [@settings_script, url, context.mc.environment, patch]
+    {out, status} = System.cmd("bun", args, stderr_to_stdout: true)
+    assert status == 0, out
+  end
+
+  step "the token for {string} is still saved", %{args: [host]} = context do
+    assert HostTokens.fetch("github", host) ==
+             {:ok, %{token: context.tokens[host], email: nil}}
+
+    context
+  end
+
+  step "removing the token for {string} leaves {string} saved too",
+       %{args: [removed, kept]} = context do
+    update_settings(context, %{removed => nil})
+    assert HostTokens.fetch("github", removed) == :none
+    assert HostTokens.fetch("github", kept) == {:ok, %{token: context.tokens[kept], email: nil}}
+    assert HostTokens.hosts("github") == [kept]
+    context
+  end
+
+  step "a source control host has saved settings and a token", context do
+    for name <- @bitbucket_env, do: unset_env(name)
+    {base, log} = FakeHttp.start(%{"/2.0/user" => {200, %{"username" => "ada"}}})
+    World.put_app_env(:bitbucket_cloud_api, base <> "/2.0")
+    Shared.put_env("HAL_C2_BITBUCKET_ACCESS_TOKEN", "environment-token")
+    Mc.ensure(HalC2.SourceControl.HostGate)
+    token = new_token("removed")
+    entry = Map.put(host_entry("bitbucket", %{"value" => token}), "email", "ada@example.com")
+    context = save_hosts(context, %{"bitbucket.org" => entry})
+
+    # The saved settings are what the host is asked with until they are removed.
+    assert {:ok, _} = HalC2.SourceControl.bitbucket_request("/user")
+    basic = "Basic " <> Base.encode64("ada@example.com:" <> token)
+    assert [%{"authorization" => ^basic}] = FakeHttp.requests(log)
+    Map.merge(context, %{bitbucket_log: log, saved: {"bitbucket.org", entry, token}})
+  end
+
+  step("the user removes that host's settings", context,
+    do: save_hosts(context, %{elem(context.saved, 0) => nil})
+  )
+
+  step "the host's settings and token are gone and the host falls back to its environment or CLI sign-in",
+       context do
+    {host, _entry, token} = context.saved
+    {%{"settings" => settings}, context} = World.call!(context, "hal-c2.readSettings")
+    refute is_map_key(settings["sourceControlHosts"] || %{}, host)
+    refute File.read!(settings_file()) =~ host
+
+    held = Path.wildcard(Path.join([HalC2.Paths.data_dir(), "secrets", "*"]), match_dot: true)
+    refute Enum.any?(held, &(File.regular?(&1) and File.read!(&1) == token))
+
+    assert {:ok, _} = HalC2.SourceControl.bitbucket_request("/user")
+
+    assert %{"authorization" => "Bearer environment-token"} =
+             List.last(FakeHttp.requests(context.bitbucket_log))
+
+    context
+  end
+
+  @unshipped %{
+    "git.sr.ht" => %{"provider" => "sourcehut", "token" => "srht-token", "refs" => %{"a" => 1}}
+  }
+
+  step "the settings file holds settings for a source control host this MC does not ship",
+       context do
+    Mc.ensure(HalC2.Settings)
+
+    mc =
+      Mc.restart(context.mc, fn ->
+        File.mkdir_p!(Path.dirname(settings_file()))
+        File.write!(settings_file(), JSON.encode!(%{"sourceControlHosts" => @unshipped}))
+      end)
+
+    %{context | mc: mc, clients: %{}}
+  end
+
+  # A setting of another kind, by a client that sends back the hosts as it read them, and
+  # another host's.
+  step "the MC saves other settings", context do
+    {read, context} = World.call!(context, "hal-c2.readSettings")
+    refute inspect(read) =~ "srht-token"
+
+    {_, context} =
+      World.call!(context, "hal-c2.writeSettings", %{
+        read
+        | "settings" => Map.put(read["settings"], "enableProviderUpdateChecks", false)
+      })
+
+    save_hosts(context, %{"github.com" => host_entry("github", %{"value" => new_token("g")})})
+  end
+
+  step "that host's settings are still in the file", context do
+    stored = JSON.decode!(File.read!(settings_file()))
+    assert stored["enableProviderUpdateChecks"] == false
+    assert Map.take(stored["sourceControlHosts"], ["git.sr.ht"]) == @unshipped
+    assert is_map_key(stored["sourceControlHosts"], "github.com")
     context
   end
 
@@ -118,7 +501,7 @@ defmodule HalC2.Steps.Settings.SourceControl do
       end
     end
 
-    {base, log} = HalC2.Test.FakeHttp.start(%{"/2.0/user" => never})
+    {base, log} = FakeHttp.start(%{"/2.0/user" => never})
     Shared.put_env("HAL_C2_BITBUCKET_API_BASE_URL", base <> "/2.0")
     Shared.put_env("HAL_C2_BITBUCKET_ACCESS_TOKEN", "bitbucket-test-token")
     World.put_app_env(:bitbucket_probe_timeout, 300)
@@ -132,7 +515,7 @@ defmodule HalC2.Steps.Settings.SourceControl do
 
   step "Bitbucket's sign-in is shown as unknown after {int} seconds",
        %{args: [seconds]} = context do
-    assert [%{"path" => "/2.0/user"}] = HalC2.Test.FakeHttp.requests(context.bitbucket_log)
+    assert [%{"path" => "/2.0/user"}] = FakeHttp.requests(context.bitbucket_log)
     auth = discovered(context, "Bitbucket")["auth"]
     assert auth["status"] == "unknown"
     assert %{"value" => "Bitbucket access token is configured."} = auth["detail"]

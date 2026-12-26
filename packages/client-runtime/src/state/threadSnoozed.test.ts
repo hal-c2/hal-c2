@@ -31,6 +31,7 @@ function makeShell(input: {
   readonly snoozedAt?: string | null;
   readonly sessionStatus?: "starting" | "running" | "ready" | "error";
   readonly pending?: "approval" | "user-input";
+  readonly askedAt?: string;
   readonly turnCompletedAt?: string | null;
 }): ThreadSnoozeShell {
   const threadId = ThreadId.make("thread-1");
@@ -39,6 +40,7 @@ function makeShell(input: {
     snoozedAt: input.snoozedAt ?? (input.snoozedUntil != null ? SNOOZED_AT : null),
     hasPendingApprovals: input.pending === "approval",
     hasPendingUserInput: input.pending === "user-input",
+    ...(input.askedAt === undefined ? {} : { pendingUserInputAt: input.askedAt }),
     session:
       input.sessionStatus === undefined
         ? null
@@ -102,6 +104,17 @@ describe("effectiveSnoozed", () => {
         now: NOW,
       }),
     ).toBe(false);
+  });
+
+  it("stays snoozed over a question asked before the snooze, and wakes on a newer one", () => {
+    const asked = (askedAt: string) =>
+      effectiveSnoozed(makeShell({ snoozedUntil: FUTURE_WAKE, pending: "user-input", askedAt }), {
+        now: NOW,
+      });
+    expect(asked("2026-04-10T08:59:00.000Z")).toBe(true);
+    expect(asked(SNOOZED_AT)).toBe(true);
+    expect(asked("2026-04-10T09:00:01.000Z")).toBe(false);
+    expect(asked("not-a-date")).toBe(false);
   });
 
   it("wakes early on a failure that happened after the snooze", () => {
@@ -185,7 +198,7 @@ describe("canSnooze", () => {
     ).toBe(true);
   });
 
-  it("refuses blocked-on-you work", () => {
+  it("refuses a waiting approval, not a waiting question", () => {
     expect(
       canSnooze({ ...makeShell({ pending: "approval" }), latestUserMessageAt: null }, { now: NOW }),
     ).toBe(false);
@@ -194,7 +207,7 @@ describe("canSnooze", () => {
         { ...makeShell({ pending: "user-input" }), latestUserMessageAt: null },
         { now: NOW },
       ),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it("refuses a queued turn start — same invisible-pending-work rule as settle", () => {

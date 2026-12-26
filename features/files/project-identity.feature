@@ -41,7 +41,7 @@ Feature: Project and environment identity
     Then the group is still called "shop"
 
   # Upstream #35767: keep repository identity for roots whose name ends in a space.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Repository roots retain trailing spaces
     When the MC identifies a repository whose root name ends in a space
     Then the identity belongs to that exact directory

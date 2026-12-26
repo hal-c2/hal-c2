@@ -50,6 +50,14 @@ defmodule HalC2.CodexGeneratedImagesTest do
     assert append(text, ["/tmp/a.png"]) == text <> "\n\n![](</tmp/a.png>)"
   end
 
+  test "a line that starts with inline triple-backtick code opens no fence" do
+    text = "```fox()``` drew it.\n![](/tmp/a.png)"
+    assert append(text, ["/tmp/a.png"]) == text
+
+    assert append("```fox()``` drew it.", ["/tmp/a.png"]) ==
+             "```fox()``` drew it.\n\n![](</tmp/a.png>)"
+  end
+
   test "an unclosed fence, comment or raw HTML block is closed before the images" do
     assert append("Created.\n\n~~~js\nconsole.log(\"done\");", ["/tmp/a.png"]) ==
              "Created.\n\n~~~js\nconsole.log(\"done\");\n~~~\n\n![](</tmp/a.png>)"

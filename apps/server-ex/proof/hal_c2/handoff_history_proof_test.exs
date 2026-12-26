@@ -47,8 +47,9 @@ defmodule HalC2.HandoffHistoryProofTest do
       "HalC2.Orchestration.Handoff.settings_busy/4" => @settings,
       "HalC2.Orchestration.Handoff.left_busy_refusal/0" => @settings,
       "HalC2.Orchestration.Handoff.plan/6" => @provider_handoff,
-      "HalC2.Orchestration.Handoff.fresh_session/6" =>
-        "a scheduled task's fresh session: a new conversation that carries only its message by design, or plan/6 when a transfer, move, restart or background work is unsettled there",
+      "HalC2.Orchestration.Handoff.fresh_session/6" => @provider_handoff,
+      "HalC2.Orchestration.Handoff.fresh_refusal/1" => @provider_handoff,
+      "HalC2.Orchestration.Handoff.before_fresh?/3" => @provider_handoff,
       "HalC2.Orchestration.Handoff.room/3" => @provider_handoff,
       "HalC2.Orchestration.Handoff.fresh_start/2" => @provider_handoff,
       "HalC2.Orchestration.Handoff.background?/3" => @provider_handoff,

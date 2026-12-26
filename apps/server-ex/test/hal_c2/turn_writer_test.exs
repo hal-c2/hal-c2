@@ -15,6 +15,19 @@ defmodule HalC2.Orchestration.TurnWriterTest do
     assert TurnWriter.split_ready("a\n \nb") == {"", "a\n \nb"}
   end
 
+  test "a line that starts with inline triple-backtick code opens no fence" do
+    text = "```x()``` runs it.\n\nThen more.\n\n"
+    assert TurnWriter.split_ready(text) == {text, ""}
+    # Longer runs too; a run with no other backtick after it still opens a block.
+    assert TurnWriter.split_ready("````x```` y\n\nz") == {"````x```` y\n\n", "z"}
+    assert TurnWriter.split_ready("```js title\n\nz") == {"", "```js title\n\nz"}
+    # A tilde fence may hold backticks in its first line, and such a line is code inside one.
+    assert TurnWriter.split_ready("~~~ a`b\n\nz") == {"", "~~~ a`b\n\nz"}
+
+    assert TurnWriter.split_ready("```\n```x()``` y\n\n```\nz") ==
+             {"```\n```x()``` y\n\n```\n", "z"}
+  end
+
   test "a section title waits for the text under it" do
     # A heading or a bold-only line is held until a block follows it.
     assert TurnWriter.split_ready("Intro\n\n## Plan\n\n") == {"Intro\n\n", "## Plan\n\n"}
@@ -185,8 +198,9 @@ defmodule HalC2.Orchestration.TurnWriterTest do
       end
     end
 
-    # Upstream #32177: a Codex search the turn ended without its outcome.
-    test "an unconfirmed item left open is cancelled by a completed turn, else ends with it" do
+    # Upstream #32177, and hal-c2#3141 for every provider: a search the turn ended
+    # without its outcome.
+    test "a web search left open is cancelled by a completed turn, else ends with it" do
       state = %{
         state("paragraph")
         | items: %{
@@ -200,28 +214,42 @@ defmodule HalC2.Orchestration.TurnWriterTest do
             {"failed", "failed", "failed"},
             {"interrupted", "interrupted", "interrupted"}
           ] do
-        {:ok, _} =
-          HalC2.Streams.commit("t1", :thread, [
-            {"turn-item", "i4", %{"s" => %{"id" => "i4", "status" => "running"}}},
-            {"node", "n4", %{"s" => %{"id" => "n4", "status" => "running"}}},
-            {"turn-item", "i5", %{"s" => %{"id" => "i5", "status" => "running"}}},
-            {"node", "n5", %{"s" => %{"id" => "n5", "status" => "running"}}}
-          ])
+        running([{"i4", "n4"}, {"i5", "n5"}])
 
-        _ = TurnWriter.close_open_items(state, status, [:web])
+        _ = TurnWriter.close_open_items(state, status)
         assert text("i4")["status"] == web
         assert node_of("n4")["status"] == web
         assert text("i5")["status"] == tool
       end
+    end
 
-      # Without the kind listed, a completed turn completes the item, as before.
+    # hal-c2#3141: its end came in just before the turn's.
+    test "a web search whose end was reported stays as reported when the turn completes" do
+      for status <- ["completed", "failed"] do
+        running([{"i4", "n4"}])
+
+        %{
+          state("paragraph")
+          | items: %{"w" => %{id: "i4", node: "n4", message: nil, kind: :web}}
+        }
+        |> TurnWriter.finish_item("w", status, & &1)
+        |> TurnWriter.close_open_items("completed")
+
+        assert text("i4")["status"] == status
+        assert node_of("n4")["status"] == status
+      end
+    end
+
+    defp running(items) do
       {:ok, _} =
-        HalC2.Streams.commit("t1", :thread, [
-          {"turn-item", "i4", %{"s" => %{"status" => "running"}}}
-        ])
-
-      _ = TurnWriter.close_open_items(state, "completed")
-      assert text("i4")["status"] == "completed"
+        HalC2.Streams.commit(
+          "t1",
+          :thread,
+          for {item, node} <- items,
+              {type, id} <- [{"turn-item", item}, {"node", node}] do
+            {type, id, %{"s" => %{"id" => id, "status" => "running"}}}
+          end
+        )
     end
 
     defp node_of(id) do

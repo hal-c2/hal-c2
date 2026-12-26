@@ -410,6 +410,43 @@ defmodule HalC2.Steps.Providers.Models do
   defp downloaded_manifests(context),
     do: Path.wildcard(Path.join(context.mc.home, "**/*manifest*"))
 
+  step "{string} is a favourite", %{args: [slug]} = context do
+    context = add_custom_model(World.fake_providers(context), slug)
+    change = %{"type" => "favorite", "provider" => "claudeAgent", "model" => slug}
+
+    {_, context} =
+      World.call!(context, "hal-c2.updateModelPreferences", %{
+        "changes" => [Map.put(change, "favorite", true)]
+      })
+
+    assert favorite?(slug)
+    context
+  end
+
+  step "the user removes the custom model {string}", %{args: [slug]} = context do
+    {{:ok, %{"settings" => settings, "version" => version}}, context} =
+      World.call(context, "hal-c2.readSettings")
+
+    settings = update_in(settings, ["providers", "claudeAgent", "customModels"], &(&1 -- [slug]))
+
+    {{:ok, _}, context} =
+      World.call(context, "hal-c2.writeSettings", %{"settings" => settings, "version" => version})
+
+    Map.put(context, :custom_model, slug)
+  end
+
+  step "it is no longer offered or listed as a favourite", context do
+    refute context.custom_model in claude_slugs(context)
+    refute favorite?(context.custom_model)
+    context
+  end
+
+  defp favorite?(slug),
+    do:
+      %{"provider" => "claudeAgent", "model" => slug} in List.wrap(
+        HalC2.Settings.settings()["favorites"]
+      )
+
   defp claude_model(context, slug) do
     {providers, _context} = World.provider_list(context)
     claude = Enum.find(providers, &(&1["instanceId"] == "claudeAgent"))

@@ -20,6 +20,9 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
     "pi" => %{"instanceId" => "pi", "model" => "fake/one"}
   }
 
+  # One character of three code points: a woman, a joiner and a laptop.
+  @emoji "👩‍💻"
+
   # --- setup ---------------------------------------------------------------------
 
   step "thread {string} titled {string} has completed runs {int} and {int} on {string}",
@@ -1354,6 +1357,55 @@ defmodule HalC2.Steps.Orchestration.ForksAndMergeBack do
     assert prompt =~ "User: write #{fork}-work-1.txt"
     refute prompt =~ "write run-1.txt"
     refute prompt =~ "write run-2.txt"
+    context
+  end
+
+  # The MC cuts a message only when a handoff is over its budget, so the fork has several
+  # long ones, no two alike, all joined emoji from the 237th character on: wherever the MC
+  # cuts one, it is at an emoji.
+  step "a message of its fork {string} since run {int} is longer than 240 characters with an emoji at its 237th character",
+       %{args: [fork, n]} = context do
+    context = context |> complete_through("t1", n) |> fork!("t1", fork, {:run, n})
+
+    for letter <- ~w(x y z) do
+      text = String.duplicate(letter, 236) <> String.duplicate(@emoji, 23_000)
+      assert %{"status" => "completed"} = World.finish_turn(context, fork, text)
+    end
+
+    context
+  end
+
+  step "the user merges {string} back into {string} and sends {string} to it",
+       %{args: [fork, parent, text]} = context do
+    context = merge_back(context, fork, parent, :latest)
+    assert {:ok, _} = context.reply
+    context = World.send_turn(context, parent, text)
+
+    Map.put(context, :start_run, fn context ->
+      state = finished(context, parent)
+      assert last_user_text(context, parent) == text
+      assert [%{"status" => "consumed"}] = merge_backs(context, parent)
+      assert length(StreamState.list(state, "run")) == 3
+      context
+    end)
+  end
+
+  step "the provider receives that message cut before the emoji, not through it", context do
+    finished(context, "t1")
+    prompt = last_prompt(context, "t1")
+    assert String.valid?(prompt)
+
+    # Each side of each cut is whole emoji.
+    cut = "\n\\[\\.\\.\\. \\d+ characters cut here \\.\\.\\.\\]\n"
+    messages = Regex.scan(~r/^User: ([xyz])\1{235}.*#{cut}.*$/mu, prompt)
+    assert messages != []
+
+    for [message, letter] <- messages do
+      assert [start, rest] = Regex.split(~r/#{cut}/, String.trim_leading(message, "User: "))
+      assert String.replace(start, @emoji, "") == String.duplicate(letter, 236)
+      assert String.replace(rest, @emoji, "") == ""
+    end
+
     context
   end
 

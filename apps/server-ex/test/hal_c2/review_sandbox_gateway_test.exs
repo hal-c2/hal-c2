@@ -33,6 +33,19 @@ defmodule HalC2.ReviewSandbox.GatewayTest do
     end
   end
 
+  # The test's connection, whose review closes while the gateway reads its body.
+  defmodule ClosingWhileRead do
+    defdelegate send_resp(payload, status, headers, body), to: Plug.Adapters.Test.Conn
+    defdelegate send_chunked(payload, status, headers), to: Plug.Adapters.Test.Conn
+    defdelegate chunk(payload, body), to: Plug.Adapters.Test.Conn
+    defdelegate get_http_protocol(payload), to: Plug.Adapters.Test.Conn
+
+    def read_req_body(%{closes: token} = payload, opts) do
+      :ets.delete(HalC2.ReviewSandbox, {:gateway, token})
+      Plug.Adapters.Test.Conn.read_req_body(payload, opts)
+    end
+  end
+
   @key "real-cliproxyapi-key"
 
   setup do
@@ -58,6 +71,7 @@ defmodule HalC2.ReviewSandbox.GatewayTest do
       |> put_req_header("authorization", "Bearer #{token}")
       |> put_req_header("x-api-key", token)
       |> put_req_header("content-type", "application/json")
+      |> put_req_header("accept-encoding", "gzip, br")
       |> Gateway.call(token, ["v1", "messages"])
 
     assert conn.status == 201
@@ -68,6 +82,8 @@ defmodule HalC2.ReviewSandbox.GatewayTest do
     assert {"authorization", "Bearer #{@key}"} in headers
     assert {"x-api-key", @key} in headers
     refute Enum.any?(headers, fn {_, value} -> value =~ token end)
+    # A compressed answer's usage could not be read.
+    refute List.keymember?(headers, "accept-encoding", 0)
   end
 
   test "swaps a Gemini ?key= for the real key", %{token: token} do
@@ -103,6 +119,16 @@ defmodule HalC2.ReviewSandbox.GatewayTest do
     refute_received {:upstream, _, _, _, _, _}
   end
 
+  test "sends nothing on for a review that closed while the body was read", %{token: token} do
+    conn = conn(:post, "/review-proxy/#{token}/v1/messages", "{}")
+    {_, payload} = conn.adapter
+    conn = %{conn | adapter: {ClosingWhileRead, Map.put(payload, :closes, token)}}
+    conn = Gateway.call(conn, token, ["v1", "messages"])
+
+    assert conn.status == 403
+    refute_received {:upstream, _, _, _, _, _}
+  end
+
   test "refuses requests that do not come from loopback", %{token: token} do
     conn =
       conn(:post, "/review-proxy/#{token}/v1/messages", "{}")
@@ -110,6 +136,16 @@ defmodule HalC2.ReviewSandbox.GatewayTest do
       |> Gateway.call(token, ["v1", "messages"])
 
     assert conn.status == 403
+    refute_received {:upstream, _, _, _, _, _}
+  end
+
+  test "refuses HTTP/2, whose requests die with an agent that hangs up", %{token: token} do
+    conn =
+      conn(:post, "/review-proxy/#{token}/v1/messages", "{}")
+      |> put_http_protocol(:"HTTP/2")
+      |> Gateway.call(token, ["v1", "messages"])
+
+    assert conn.status == 505
     refute_received {:upstream, _, _, _, _, _}
   end
 
@@ -134,20 +170,58 @@ defmodule HalC2.ReviewSandbox.GatewayTest do
     refute_received {:upstream, _, _, _, _, _}
   end
 
-  test "allowed_path?/1 admits the inference endpoints each agent uses" do
-    for path <- [
-          ~w(v1 messages),
-          ~w(v1 messages count_tokens),
-          ~w(v1 chat completions),
-          ~w(v1 responses),
-          ~w(v1 models),
-          ~w(v1beta models gemini-2.5-pro:streamGenerateContent),
-          ~w(responses),
-          ~w(messages)
+  # CLIProxyAPI's client key opens more than the model calls the budget counts.
+  test "refuses everything of the proxy's that is not a model call", %{token: token} do
+    for {method, path} <- [
+          {:post, "v1/files"},
+          {:get, "v1/files/file-1/content"},
+          {:post, "v1/batches"},
+          {:post, "v1/messages/batches"},
+          {:post, "v1/embeddings"},
+          {:post, "v1/images/generations"},
+          {:get, "v1/responses"},
+          {:get, "v1/responses/resp-1"},
+          {:post, "v1/models"},
+          {:post, "v1beta/files"},
+          {:post, "v1beta/cachedContents"},
+          {:post, "v1beta/models/gemini:batchGenerateContent"},
+          {:post, "v1beta/models/:generateContent"},
+          {:get, "v1beta/models/gemini:generateContent"},
+          {:post, "v1beta/models/gemini:generateContent/more"},
+          {:post, "api/provider/openai/v1/chat/completions"},
+          {:get, "api/provider/openai/v1/models"}
         ] do
-      assert Gateway.allowed_path?(path), "expected #{inspect(path)} to be allowed"
+      conn = conn(method, "/review-proxy/#{token}/#{path}") |> Gateway.call(token, segments(path))
+      assert conn.status == 403, "expected #{method} #{path} to be refused"
+    end
+
+    refute_received {:upstream, _, _, _, _, _}
+  end
+
+  test "allowed?/2 admits the model calls each agent makes" do
+    for {method, path} <- [
+          {"POST", "v1/messages"},
+          {"POST", "v1/messages/count_tokens"},
+          {"POST", "v1/chat/completions"},
+          {"POST", "v1/completions"},
+          {"POST", "v1/responses"},
+          {"POST", "v1/responses/compact"},
+          {"GET", "v1/models"},
+          {"HEAD", "v1/models"},
+          {"GET", "v1/models/gpt-5.5"},
+          {"POST", "responses"},
+          {"POST", "messages"},
+          {"GET", "v1beta/models"},
+          {"GET", "v1beta/models/gemini-2.5-pro"},
+          {"POST", "v1beta/models/gemini-2.5-pro:generateContent"},
+          {"POST", "v1beta/models/gemini-2.5-pro:streamGenerateContent"},
+          {"POST", "v1alpha/models/gemini-2.5-pro:countTokens"}
+        ] do
+      assert Gateway.allowed?(method, segments(path)), "expected #{method} #{path} to be allowed"
     end
   end
+
+  defp segments(path), do: String.split(path, "/")
 
   defp now, do: System.system_time(:second)
 end

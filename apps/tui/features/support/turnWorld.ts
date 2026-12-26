@@ -257,6 +257,7 @@ export async function addItem(ctx: TurnWorld, type: string, fields: Fields = {})
       ref: `refs/hal-c2/checkpoints/${run.ordinal}`,
       status: "ready",
       files: item.files ?? [],
+      ...(item.filesTotal === undefined ? {} : { filesTotal: item.filesTotal }),
       capturedAt: at,
     });
   }

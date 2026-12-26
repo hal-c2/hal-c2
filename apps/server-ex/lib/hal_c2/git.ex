@@ -23,6 +23,21 @@ defmodule HalC2.Git do
   # `submodule update` fetches and clones its submodules the same way.
   @network ~w(fetch pull push clone ls-remote)
 
+  # What an `:unattended` git is run with, so that nothing it starts can ask. An empty
+  # `GIT_ASKPASS` stops git's terminal, `core.askPass` and `SSH_ASKPASS` prompts alike,
+  # and Git Credential Manager takes `GCM_INTERACTIVE`. ssh sends its password,
+  # passphrase and host key questions to `false`, whatever ssh command git is set to
+  # run. A credential helper still answers; without a display one cannot open a window.
+  @unattended_env [
+    {"GIT_TERMINAL_PROMPT", "0"},
+    {"GIT_ASKPASS", ""},
+    {"SSH_ASKPASS", "false"},
+    {"SSH_ASKPASS_REQUIRE", "force"},
+    {"GCM_INTERACTIVE", "never"}
+  ]
+  @unattended_config ~w(-c credential.interactive=false)
+  @displays ~w(DISPLAY WAYLAND_DISPLAY)
+
   # The commands that run the hooks of a commit, a checkout or a merge.
   @hooked ~w(am checkout cherry-pick commit merge rebase revert switch worktree)
 
@@ -62,7 +77,10 @@ defmodule HalC2.Git do
   @doc """
   Runs `git args` in `cwd`. Options: `:env` (`[{name, value}]`), `:unset` (names of
   variables of the MC's environment git does not see, beside the repository-location
-  ones the MC inherited, which every run drops unless `:env` names them), `:input` (stdin: a binary, or
+  ones the MC inherited, which every run drops unless `:env` names them), `:unattended`
+  (nobody asked for this run or waits to answer it: a remote that needs a password or
+  a host key confirmed fails at once, and nothing is shown on the machine),
+  `:input` (stdin: a binary, or
   an enumerable of binaries streamed to it),
   `:max_bytes` (default 50 MB; bounds stdout, setting `truncated` past it, while
   stderr keeps its own rolling tail of `:max_bytes` without counting against stdout),
@@ -78,7 +96,9 @@ defmodule HalC2.Git do
   and the run fails saying so) and `:stop_children` (a key: a git that does not
   finish, or whose caller dies, takes the programs it started with it before this
   returns; see `stop_children/1`. A `fetch`, `pull`, `push`, `clone`, `ls-remote`
-  or `submodule update` does so under a key of its own when none is given). Fails only when
+  or `submodule update` does so under a key of its own when none is given), `:read` and
+  `:write` (files and folders outside the repository git needs, for a project whose agent
+  runs in the sandbox: git is then contained too, see `HalC2.Git.Contained`). Fails only when
   git cannot be started, will not exit, or runs past its timeout or its write
   bound, saying which.
   `Application.get_env(:hal_c2, :git_command)` stands in for `git`.
@@ -163,13 +183,30 @@ defmodule HalC2.Git do
                   -c diff.srcPrefix=a/ -c diff.dstPrefix=b/)
 
   defp run_git(cwd, args, opts) do
+    case HalC2.Git.Contained.place(cwd) do
+      nil -> launch(cwd, args, opts)
+      {:ok, place} -> HalC2.Git.Contained.run(place, cwd, args, opts, &launch/3)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc false
+  # The program as it is started: contained, where `opts` has a `:contain`.
+  def launch(cwd, args, opts) do
     # A bare repository among a project's files is not opened as the repository of the
     # folder it sits in, as its config and hooks would then run (a repository that is
     # meant is named: `GIT_DIR`). Reads never take the index lock a user's git needs.
     # A checkout's own `core.fsmonitor` names a program `git status` would run:
     # repository configuration never picks a program for the MC to execute.
     # `env -u` execs git in its place, so a pid or group taken for git stays git's.
-    unset_names = Enum.uniq((opts[:unset] || []) ++ inherited_overrides(opts[:env] || []))
+    {prompt_env, prompt_config, displays} =
+      if opts[:unattended],
+        do: {@unattended_env, @unattended_config, @displays},
+        else: {[], [], []}
+
+    unset_names =
+      Enum.uniq((opts[:unset] || []) ++ displays ++ inherited_overrides(opts[:env] || []))
+
     unset = Enum.flat_map(unset_names, &["-u", &1])
 
     # A port leaves out a variable whose value is empty, so `env` sets those: git
@@ -181,7 +218,7 @@ defmodule HalC2.Git do
     # system speaks, while the rest of the user's locale still reaches hooks. A
     # caller's own `LANGUAGE` wins.
     {empty, env} =
-      [{"GIT_OPTIONAL_LOCKS", "0"}, {"LANGUAGE", "C"} | opts[:env] || []]
+      ([{"GIT_OPTIONAL_LOCKS", "0"}, {"LANGUAGE", "C"} | opts[:env] || []] ++ prompt_env)
       |> Enum.reverse()
       |> Enum.uniq_by(&elem(&1, 0))
       |> Enum.reverse()
@@ -212,11 +249,16 @@ defmodule HalC2.Git do
           "color.branch=false",
           "-c",
           "color.grep=false"
-          | @diff_format ++ args
+          | @diff_format ++ prompt_config ++ args
         ]
 
-    opts = Keyword.put(opts, :env, env)
+    case if(contain = opts[:contain], do: contain.(argv, env), else: {:ok, argv, env}) do
+      {:ok, argv, env} -> start(cwd, args, argv, Keyword.put(opts, :env, env))
+      {:error, reason} -> {:error, reason}
+    end
+  end
 
+  defp start(cwd, args, argv, opts) do
     # Always in a task, also without a timeout: Exile's process is linked to the one
     # streaming, and when it stops abnormally (`:kill_timeout`, git gone but its exit
     # status never delivered) that link would take the caller down with it.
@@ -792,6 +834,18 @@ defmodule HalC2.Git do
       error -> error
     end
   end
+
+  @doc """
+  The path git printed as `out` (`rev-parse --show-toplevel`, `--git-dir`, `--git-path`):
+  all of it but the newline git ends it with, as a folder's name may end in a space.
+  """
+  def path(out), do: String.replace_suffix(out, "\n", "")
+
+  @doc """
+  The path `text`, a file git keeps one in (`commondir`), holds. As git reads it, a line
+  end of Windows is no part of it either.
+  """
+  def path_in_file(text), do: text |> path() |> String.trim_trailing("\r")
 
   @doc """
   The checked-out branch, or nil when HEAD is detached. `opts` go to `run/3`; nil too when

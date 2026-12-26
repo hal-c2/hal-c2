@@ -191,10 +191,10 @@ Item {
             verify(warning.visible);
             verify(warning.text.indexOf("its reviews fail") >= 0);
 
-            // Reviewing trusted pull requests here leaves only the untrusted ones failing.
+            // Reviewing trusted pull requests here leaves only those that need a sandbox failing.
             loader.item.set("reviewTrustedOnThisMachine", true);
             verify(warning.visible);
-            verify(warning.text.indexOf("does not trust fail") >= 0);
+            verify(warning.text.indexOf("that need one fail") >= 0);
 
             loader.item.set("provider", "codex");
             verify(!warning.visible);
@@ -213,7 +213,7 @@ Item {
             verify(!find("codeReviewSandboxAgent").visible);
 
             loader.item.set("reviewTrustedOnThisMachine", true);
-            verify(warning.text.indexOf("does not trust run in a sandbox") >= 0);
+            verify(warning.text.indexOf("that need a sandbox fail with") >= 0);
 
             loader.item.set("provider", "opencode");
             verify(!warning.visible);
@@ -251,6 +251,42 @@ Item {
             });
             tryVerify(() => loader.item.trustedWarnings.length === 0);
             verify(!loader.item.dirty, "a look's warnings are no edit of the user's");
+        }
+
+        function test_a_repository_can_post_its_verdicts_its_own_way() {
+            const choice = find("codeReviewVerdicts:acme/api");
+            compare(choice.value, "");
+            choice.picked("decision");
+            compare(choice.value, "decision");
+            compare(loader.item.values.verdictAsCommentByRepository, { "acme/api": false });
+            choice.picked("comment");
+            compare(choice.value, "comment");
+            mouseClick(find("codeReviewSave"));
+            compare(plugin.saves[0].verdictAsCommentByRepository, { "acme/api": true });
+            choice.picked("");
+            compare(choice.value, "");
+            compare(loader.item.values.verdictAsCommentByRepository, {});
+        }
+
+        // A host reads a repository's name in any case, and so do the reviews.
+        function test_a_repository_saved_in_another_case_shows_and_loses_its_own_choice_data() {
+            return [
+                { tag: "activation", key: "activationByRepository", choice: "codeReviewActivation:acme/api", saved: "selective", shown: "selective", next: "automatic", stored: "automatic" },
+                { tag: "publishing", key: "publishingByRepository", choice: "codeReviewPublishing:acme/api", saved: "automatic", shown: "automatic", next: "draft", stored: "draft" },
+                { tag: "verdicts", key: "verdictAsCommentByRepository", choice: "codeReviewVerdicts:acme/api", saved: true, shown: "comment", next: "decision", stored: false }
+            ];
+        }
+
+        function test_a_repository_saved_in_another_case_shows_and_loses_its_own_choice(data) {
+            loader.item.set(data.key, { "Acme/API": data.saved, "acme/web": data.saved });
+            const choice = find(data.choice);
+            compare(choice.value, data.shown);
+            choice.picked(data.next);
+            compare(loader.item.values[data.key], { "acme/web": data.saved, "acme/api": data.stored });
+            loader.item.set(data.key, { "Acme/API": data.saved });
+            choice.picked("");
+            compare(choice.value, "");
+            compare(loader.item.values[data.key], {});
         }
 
         function test_discarding_shows_the_saved_logins_again() {

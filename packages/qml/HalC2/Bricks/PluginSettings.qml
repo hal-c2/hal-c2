@@ -5,7 +5,7 @@ import HalC2.Shell
 
 // One MC plugin's settings, at /settings/plugin/<environment>/<id>: the
 // plugin's own settings page when it adds one, else a field for each setting
-// it declares, saved together to its MC (`McPlugins.saveSettings`). A secret
+// it declares, saved together to its MC (`McPlugins.saveForm`). A secret
 // comes back masked, and saving the mask keeps it. What the plugin refuses
 // stays unsaved, with its message.
 SettingsPage {
@@ -304,7 +304,7 @@ SettingsPage {
             disabledReason: page.saving >= 0 ? qsTr("Wait for the last change to finish") : page.dirty ? qsTr("A field holds a value that cannot be read") : qsTr("Nothing has changed")
             onClicked: {
                 page.refusal = "";
-                page.saving = McPlugins.saveSettings(page.environment, page.pluginId, page.values);
+                page.saving = McPlugins.saveForm(page.environment, page.pluginId, page.values);
             }
         }
     }

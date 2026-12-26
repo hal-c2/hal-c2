@@ -1,4 +1,5 @@
 import {
+  type ProjectMutation,
   OrchestrationV2AppThread,
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ThreadStreamItem,
@@ -11,6 +12,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import { refusedFolderOwner } from "../operations/projects.ts";
 import { v2Projection, v2ThreadId } from "../state/orchestrationV2TestFixtures.ts";
 import {
   ClusterRpcError,
@@ -55,12 +57,20 @@ const CONFIG = {
   settings: {},
 };
 
-/** A socket whose MC answers the config shape and each RPC with `answer`. */
-function socketAnswering(answer: (method: string, payload: unknown) => Promise<unknown>) {
+/**
+ * A socket whose MC answers the config shape, with the `capabilities` it has when asked, and
+ * each RPC with `answer`.
+ */
+function socketAnswering(
+  answer: (method: string, payload: unknown) => Promise<unknown>,
+  capabilities: () => Record<string, boolean> = () => ({}),
+) {
   const calls: Array<{ environment: string; method: string; payload: unknown }> = [];
   const socket = {
     subscribe: (_shape: unknown, listener: (frame: ShapeFrame) => void) => {
-      queueMicrotask(() => listener({ t: "config", mc: "hal_c2@here", config: CONFIG }));
+      const environment = { ...CONFIG.environment, capabilities: capabilities() };
+      const config = { ...CONFIG, environment };
+      queueMicrotask(() => listener({ t: "config", mc: "hal_c2@here", config }));
       return () => {};
     },
     call: (environment: string, method: string, payload: unknown) => {
@@ -97,6 +107,24 @@ const pagedItem = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2TurnItem))
 } as unknown as OrchestrationV2TurnItem);
 
 describe("makeV3Session", () => {
+  it.effect("keeps why the MC refused a project", () =>
+    Effect.gen(function* () {
+      const detail = { _tag: "WorkspaceInUse", projectId: "p1" };
+      const { socket } = socketAnswering(() =>
+        Promise.reject(new ClusterRpcError("already a project's folder", detail)),
+      );
+      const session = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
+      const create = { type: "project.create", commandId: "c1", workspaceRoot: "/work/notes " };
+
+      const error = yield* Effect.flip(
+        session.client[WS_METHODS.projectsMutate](create as unknown as ProjectMutation),
+      );
+
+      expect(error.message).toBe("already a project's folder");
+      expect(refusedFolderOwner(error)).toBe("p1");
+    }),
+  );
+
   it.effect("asks its own MC where another machine's file is here", () =>
     Effect.gen(function* () {
       const { socket, calls } = socketAnswering(async () => ({
@@ -115,6 +143,65 @@ describe("makeV3Session", () => {
       ]);
     }),
   );
+
+  describe("settings with source control hosts", () => {
+    const saved = { provider: "github", token: { valueRedacted: true } };
+    const change = {
+      "ghe.example.com": { provider: "github", token: { value: "ghp_new" } },
+    } as const;
+
+    /** The settings an MC with `capabilities` was sent for `patch`, and how that went. */
+    const update = (patch: object, capabilities: () => Record<string, boolean>) =>
+      Effect.gen(function* () {
+        const { socket, calls } = socketAnswering(
+          async (method) =>
+            method === "hal-c2.readSettings"
+              ? { settings: { sourceControlHosts: { "github.com": saved } }, version: 4 }
+              : { version: 5 },
+          capabilities,
+        );
+        const session = yield* makeV3Session({ socket, environmentId: ENVIRONMENT });
+        const result = yield* Effect.result(
+          session.client[WS_METHODS.serverUpdateSettings]({ patch } as never),
+        );
+        const written = calls
+          .filter((call) => call.method === "hal-c2.writeSettings")
+          .map((call) => (call.payload as { settings: Record<string, unknown> }).settings);
+        return { result, written };
+      });
+
+    it.effect("names the hosts only when it changes them", () =>
+      Effect.gen(function* () {
+        const other = yield* update({ threadTitleInstructions: "Short" }, () => ({}));
+        expect(other.written).toHaveLength(1);
+        expect(other.written[0]).not.toHaveProperty("sourceControlHosts");
+        expect(other.written[0]?.threadTitleInstructions).toBe("Short");
+
+        const hosts = yield* update({ sourceControlHosts: change }, () => ({
+          sourceControlHostTokens: true,
+        }));
+        expect(hosts.written.map((settings) => settings.sourceControlHosts)).toEqual([change]);
+      }),
+    );
+
+    it.effect("sends no token to an MC that would keep it in the open", () =>
+      Effect.gen(function* () {
+        // The second was newer when the session began.
+        let asked = 0;
+        for (const capabilities of [
+          () => ({}),
+          () => ({ sourceControlHostTokens: asked++ === 0 }),
+        ]) {
+          const { result, written } = yield* update({ sourceControlHosts: change }, capabilities);
+          expect(written).toEqual([]);
+          expect(result._tag).toBe("Failure");
+          const message = result._tag === "Failure" ? String(result.failure) : "";
+          expect(message).toContain("Update HAL-C2 on that machine");
+          expect(message).not.toContain("ghp_new");
+        }
+      }),
+    );
+  });
 
   describe("a terminal attached with acks", () => {
     const attach = { threadId: "thread-1", terminalId: "term-1" };

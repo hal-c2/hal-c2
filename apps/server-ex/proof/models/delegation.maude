@@ -56,6 +56,12 @@ mod DELEGATION is
   op child-stop : -> Item [ctor] .
   --- The caller's wait for the task.
   op wait : Wait -> Item [ctor] .
+  --- What may still lose the caller the wait's answer: the user writing into the turn that
+  --- waits, and the provider cancelling the tool call the wait answers, an answer it has
+  --- not had yet too; a turn that was written into; and an MC that hands the result over
+  --- whatever came since, for the check that it must not (hal-c2#3174).
+  ops steers cancels : Nat -> Item [ctor] .
+  ops steered careless : -> Item [ctor] .
   --- The report of the end of a child's run: its number and the retries left.
   op rep : Nat Nat -> Item [ctor] .
   --- The MC's phase: running, down, or at a step of its boot.
@@ -140,10 +146,15 @@ mod DELEGATION is
   eq deliver(D, W, idle) = delivered .
   eq deliver(D, W, B) = acknowledged [owise] .
 
+  --- A turn someone wrote into may have lost the wait it had: to a result, it is over.
+  op turn : Busy Conf -> Busy .
+  eq turn(B, steered C) = idle .
+  eq turn(B, C) = B [owise] .
+
   --- A message a moving caller refuses is no delivery: the result waits for the move's end.
   op told : Delivery Wake Busy Conf -> Delivery .
-  ceq told(D, W, B, moving C) = pending if deliver(D, W, B) == delivered .
-  eq told(D, W, B, C) = deliver(D, W, B) [owise] .
+  ceq told(D, W, B, moving C) = pending if deliver(D, W, turn(B, C)) == delivered .
+  eq told(D, W, B, C) = deliver(D, W, turn(B, C)) [owise] .
 
   --- settle/8 ends an open task marked to stop cancelled, and wakes nobody, whatever ends
   --- it.
@@ -177,9 +188,38 @@ mod DELEGATION is
     { starting mc(up) faults(s F) task(running, D, W) settles(S) C }
     => { mc(up) faults(F) task(ends(failed, C), disposed, W) settles(s S) C } .
 
-  --- wait/3: the caller sees the task end, or gives up.
+  --- wait/3: the caller sees the task end, or gives up. The end was only promised to the
+  --- wait (acknowledged): it takes the result as it answers, while it still holds the
+  --- caller's turn, and else wakes the caller with it.
   crl [wait-done] :
-    wait(waiting) mc(up) task(T, D, W) => wait(got) mc(up) task(T, D, W) if T =/= running .
+    { wait(waiting) mc(up) task(T, D, W) parent(B) C }
+    => { wait(got) mc(up) task(T, D, W) parent(B) C }
+    if T =/= running /\ not broken(D, B, C) .
+  crl [wait-woken] :
+    { wait(waiting) mc(up) task(T, D, W) parent(B) C }
+    => { wait(timedout) mc(up) resend(task(T, D, W) parent(B) C) }
+    if T =/= running /\ broken(D, B, C) .
+  op broken : Delivery Busy Conf -> Bool .
+  eq broken(D, B, careless C) = false .
+  eq broken(D, B, C) = D == acknowledged and turn(B, C) == idle [owise] .
+  --- The caller is woken with a result that was acknowledged to its wait.
+  op resend : Conf -> Conf .
+  eq resend(task(T, acknowledged, W) parent(B) wakes(A) C)
+    = task(T, told(pending, always, B, C), W) parent(B)
+      wakes(if told(pending, always, B, C) == delivered then s A else A fi) C .
+  eq resend(C) = C [owise] .
+  --- cancel_wait/2: the provider cancels the call, which hears no answer any more. A task
+  --- still to end wakes the caller; one whose result the call was promised, or took, does
+  --- now.
+  crl [call-cancelled] :
+    { cancels(s F) wait(X) mc(up) C } => { cancels(F) wait(timedout) mc(up) unwait(C) }
+    if X == waiting or X == got .
+  op unwait : Conf -> Conf .
+  eq unwait(careless C) = careless C .
+  eq unwait(C) = resend(to-wake(C)) [owise] .
+  op to-wake : Conf -> Conf .
+  eq to-wake(task(running, D, W) C) = task(running, D, always) C .
+  eq to-wake(C) = C [owise] .
   --- The wait gives up: a child that ends from now on wakes the caller.
   rl [time-out] :
     wait(waiting) mc(up) task(running, D, W) => wait(timedout) mc(up) task(running, D, always) .
@@ -291,6 +331,17 @@ mod DELEGATION is
   rl [bg-end] :
     bg prov(claude) child(true, N, K) mc(up)
     => prov(claude) child(true, N, K) mc(up) (if K == N then notice else due fi) .
+  --- The provider session that ran the work ends between turns, its CLI gone or stopped,
+  --- and the work with it, with no run to follow: the child is checked (work_ended/1).
+  crl [session-end] :
+    { child(true, K, K) mc(up) C } => { child(true, K, K) mc(up) cut-off(C) chk }
+    if K > 0 /\ leaves(C) .
+  op cut-off : Conf -> Conf .
+  eq cut-off(bg C) = cut-off(C) .
+  eq cut-off(stale C) = cut-off(C) .
+  eq cut-off(notice C) = cut-off(C) .
+  eq cut-off(silent C) = cut-off(C) .
+  eq cut-off(C) = C [owise] .
   --- The turn's next request tells the model of the notice, or that of the turn Claude
   --- gives it: in the run held for that turn, or with no hold in a run of its own.
   rl [request] :
@@ -579,6 +630,10 @@ mod DELEGATION is
   rl [shut-down] : { mc(up) faults(s F) C } => { mc(down) faults(F) interrupt(kill(C)) } .
   rl [restart] : mc(down) => mc(b1) .
   rl [parent-idle] : parent(busy) mc(up) => parent(idle) mc(up) .
+  --- The user writes into the turn that waits on the task. One that writes after the wait
+  --- took the result loses it only if the provider cancels the call.
+  rl [steer] : steers(s F) wait(waiting) parent(busy) mc(up)
+    => steers(F) steered wait(waiting) parent(busy) mc(up) .
 
   --- The user moves the idle caller to another machine, and the move is called off.
   rl [move] : moves(s F) parent(idle) mc(up) => moves(F) moving parent(idle) mc(up) .
@@ -621,6 +676,13 @@ mod DELEGATION is
   eq async-start(F, P) = { mc(up) parent(busy) task(unrecorded, pending, always) settles(0)
                            wakes(0) child(false, 0, 0) wait(nowait) call(always)
                            cancel-call faults(F) prov(P) bgs(1) } .
+
+  --- As waiting-start, with what may lose the wait's answer (steers, cancels), and
+  --- careless of it or not.
+  op lost-start : Nat Prov Conf -> Sys .
+  eq lost-start(F, P, C) = { mc(up) parent(busy) task(unrecorded, pending, always) settles(0)
+                             wakes(0) child(false, 0, 0) wait(nowait) call(settled-only)
+                             cancel-call faults(F) prov(P) bgs(1) C } .
 
   --- As async-start on Claude, whose runtime does not hold a run for the turn it owes.
   op unheld-start : Nat -> Sys .
@@ -723,7 +785,8 @@ mod DELEGATION is
   eq to-tell(C) = false [owise] .
 
   --- Settled twice, woken twice, woken though cancelled, or acknowledged to a caller
-  --- that gave up waiting and never read it.
+  --- that gave up waiting, was written into before the wait took it or cancelled the
+  --- call, and never read it.
   ops settled-twice woken-twice cancelled-woken unread lost-wake owing-settled bg-settled
       resumes-over :
     Sys -> Bool .
@@ -734,6 +797,7 @@ mod DELEGATION is
   eq cancelled-woken({ task(cancelled, D, W) wakes(s K) C }) = true .
   eq cancelled-woken({ C }) = false [owise] .
   eq unread({ task(T, acknowledged, W) wait(timedout) C }) = true .
+  eq unread({ task(T, acknowledged, W) wait(got) steered C }) = true .
   eq unread({ C }) = false [owise] .
 
   --- A result marked delivered that no message carries.

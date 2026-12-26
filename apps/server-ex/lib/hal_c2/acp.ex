@@ -78,16 +78,22 @@ defmodule HalC2.Acp do
   # `{driver, instance settings}`; a built-in agent's id is its own default instance.
   defp instance(id) do
     case (HalC2.Settings.settings()["providerInstances"] || %{})[id] do
-      %{"driver" => driver} = entry when driver == @registry ->
-        {driver, entry}
+      # Not a set of settings (`HalC2.Settings.config_problem/2`): it has none.
+      %{"driver" => driver, "config" => config} = entry when not is_map(config) ->
+        instance(id, driver, Map.delete(entry, "config"))
 
       %{"driver" => driver} = entry ->
-        if Map.has_key?(@agents, driver), do: {driver, entry}, else: builtin(id)
+        instance(id, driver, entry)
 
       _ ->
         builtin(id)
     end
   end
+
+  defp instance(_id, @registry, entry), do: {@registry, entry}
+
+  defp instance(id, driver, entry),
+    do: if(Map.has_key?(@agents, driver), do: {driver, entry}, else: builtin(id))
 
   defp builtin(id), do: if(Map.has_key?(@agents, id), do: {id, %{}})
 
@@ -115,16 +121,26 @@ defmodule HalC2.Acp do
 
   @doc """
   A driver setting of an instance: its own `config` value, else the driver's in
-  `providers.<driver>`; blank strings count as unset.
+  `providers.<driver>`; blank strings count as unset, and a secret is read back from
+  where it is kept.
   """
   def setting(id, key) do
     with {driver, entry} <- instance(id) do
       [
-        get_in(entry, ["config", key]),
-        get_in(HalC2.Settings.settings(), ["providers", driver, key])
+        {{:instance, id}, get_in(entry, ["config", key])},
+        {{:provider, driver}, get_in(HalC2.Settings.settings(), ["providers", driver, key])}
       ]
-      |> Enum.find(&(&1 not in [nil, ""] and not (is_binary(&1) and String.trim(&1) == "")))
+      |> Enum.map(fn {scope, value} -> read_setting(scope, key, value) end)
+      |> Enum.find(&(&1 != nil))
     end
+  end
+
+  # Text may stand for a secret, as a reference to one does; anything else, a list, a
+  # switch or a custom model's own fields, is the setting itself.
+  defp read_setting(scope, key, value) do
+    if is_binary(value) or HalC2.SecretProviders.reference?(value),
+      do: HalC2.ProviderSecrets.setting(scope, key, value),
+      else: value
   end
 
   def label(instance) do
@@ -140,9 +156,15 @@ defmodule HalC2.Acp do
   The command and environment that start an instance's agent for a thread's
   runtime mode: the binary set in its settings, or a registry agent's install;
   `:acp_commands` overrides it (tests). `trusted: false` adds Cursor's
-  project-settings deferral flag.
+  project-settings deferral flag. `review: true`, for an agent reading a pull request
+  in a review sandbox, leaves out what the instance and any plugin route set for it,
+  variables and arguments, and its stored key: the sandbox gives it a gateway and a
+  token of its own (`HalC2.ReviewSandbox.proxy_env/4`).
   """
   def command(instance, runtime_mode \\ nil, opts \\ []) do
+    review? = opts[:review] == true
+    own_env = if review?, do: [], else: instance_env(instance)
+    routed = if review?, do: & &1, else: &apply_route_args(instance, &1)
     override = Application.get_env(:hal_c2, :acp_commands, %{})[instance]
 
     case override || instance(instance) do
@@ -152,11 +174,11 @@ defmodule HalC2.Acp do
             do: command ++ ["--workspace-untrusted"],
             else: command
 
-        {:ok, command, instance_env(instance)}
+        {:ok, command, own_env}
 
       {@registry, entry} ->
         with {:ok, [exe | rest], env} <- HalC2.Acp.Catalog.command(entry["config"] || %{}),
-             do: {:ok, [exe | apply_route_args(instance, rest)], env ++ instance_env(instance)}
+             do: {:ok, [exe | routed.(rest)], env ++ own_env}
 
       {"cursor", _entry} ->
         migrate_cursor_credentials(instance)
@@ -166,33 +188,34 @@ defmodule HalC2.Acp do
           ["--mode", runtime_mode || "approval-required"] ++
             if(opts[:trusted] == false, do: ["--workspace-untrusted"], else: [])
 
-        command = [node_command(), cursor_script() | apply_route_args(instance, cursor_args)]
+        command = [node_command(), cursor_script() | routed.(cursor_args)]
 
         {:ok, command,
          [
            {"HAL_C2_CURSOR_CREDENTIALS", credentials},
-           {"HAL_C2_CURSOR_PLATFORM", cursor_platform()} | instance_env(instance)
+           {"HAL_C2_CURSOR_PLATFORM", cursor_platform()} | own_env
          ]}
 
       {"pi", entry} ->
-        {:ok,
-         [binary(instance, "pi", entry, "pi") | apply_route_args(instance, ["--mode", "rpc"])],
-         instance_env(instance)}
+        {:ok, [binary(instance, "pi", entry, "pi") | routed.(["--mode", "rpc"])], own_env}
 
       {"muse", _entry} ->
-        HalC2.Muse.launch(instance, runtime_mode: runtime_mode, trusted: opts[:trusted])
+        HalC2.Muse.launch(instance,
+          runtime_mode: runtime_mode,
+          trusted: opts[:trusted],
+          review: review?
+        )
 
       {"antigravity", _entry} ->
         with {:ok, command, env} <-
-               HalC2.Acp.Antigravity.command(instance, instance_env(instance)) do
-          {:ok, append_route_args(instance, command), env}
+               HalC2.Acp.Antigravity.command(instance, own_env, review: review?) do
+          {:ok, if(review?, do: command, else: append_route_args(instance, command)), env}
         end
 
       {driver, entry} ->
         binary = binary(instance, driver, entry, @agents[driver].binary)
 
-        {:ok, [binary | apply_route_args(instance, args(driver, runtime_mode))],
-         spawn_env(driver, instance)}
+        {:ok, [binary | routed.(args(driver, runtime_mode))], spawn_env(driver, own_env)}
 
       nil ->
         {:error, "unknown ACP agent #{instance}"}
@@ -203,18 +226,23 @@ defmodule HalC2.Acp do
   # (`read/3` sets `:acp_probe`) also turns its own updater off, so checking
   # Grok never starts an update nobody asked for. Sessions and text
   # generation keep the caller's environment.
-  defp spawn_env("grok", instance) do
-    env =
-      instance
-      |> instance_env()
-      |> put_env("GROK_OAUTH2_REFERRER", "hal-c2")
+  defp spawn_env("grok", env) do
+    env = put_env(env, "GROK_OAUTH2_REFERRER", "hal-c2")
 
     if Process.get(:acp_probe),
-      do: put_env(env, "GROK_DISABLE_AUTOUPDATER", "1"),
+      do: probe_env(put_env(env, "GROK_DISABLE_AUTOUPDATER", "1")),
       else: env
   end
 
-  defp spawn_env(_driver, instance), do: instance_env(instance)
+  defp spawn_env(_driver, env) do
+    if Process.get(:acp_probe), do: probe_env(env), else: env
+  end
+
+  defp probe_env(env) do
+    Enum.reduce(HalC2.Subprocess.Env.probe_vars(), env, fn {name, value}, env ->
+      put_env(env, name, value)
+    end)
+  end
 
   defp put_env(env, name, value),
     do: Enum.reject(env, fn {key, _} -> key == name end) ++ [{name, value}]
@@ -382,16 +410,29 @@ defmodule HalC2.Acp do
   else `:none` (`HalC2.ProviderCli.failover/2`). An OpenCode that may have died of being
   asked for a server is started again itself, without one, before its copy is given up
   (`HalC2.Acp.OpenCode.refused?/1`).
+
+  An OpenCode that found its database locked (`HalC2.Acp.OpenCode.locked?/1`) is to be
+  started again as it was: `:again`, answered a quarter of a second later, up to three
+  times. `again` is how many times the caller has done so.
   """
-  @spec failover(String.t(), HalC2.ProviderCli.start() | nil, term) :: :next | :none
-  def failover(id, started, reason) do
+  @spec failover(String.t(), HalC2.ProviderCli.start() | nil, term, non_neg_integer) ::
+          :next | :again | :none
+  def failover(id, started, reason, again \\ 0) do
     driver = driver(id)
 
     cond do
       driver == "antigravity" -> HalC2.Acp.Antigravity.failover(started, reason)
+      driver == "opencode" and HalC2.Acp.OpenCode.locked?(reason) -> unlocked(again)
       driver == "opencode" and HalC2.Acp.OpenCode.refused?(reason) -> :next
       true -> HalC2.ProviderCli.failover(started, reason)
     end
+  end
+
+  defp unlocked(again) when again >= 3, do: :none
+
+  defp unlocked(_again) do
+    Process.sleep(250)
+    :again
   end
 
   @doc "Provider entries for the ACP instances on this MC whose agent is available."
@@ -1199,7 +1240,7 @@ defmodule HalC2.Acp do
 
     result =
       case server do
-        url when is_binary(url) -> read_server(id, url, server_password(id, driver, entry))
+        url when is_binary(url) -> read_server(id, url, setting(id, "serverPassword"))
         _ -> read_agent(id, dir, driver, entry)
       end
 
@@ -1264,19 +1305,6 @@ defmodule HalC2.Acp do
         _ -> model
       end
     end)
-  end
-
-  # The instance's own server password, else the driver's, read back from the secret
-  # store when sealed (HalC2.ProviderSecrets.seal_server_passwords/2).
-  defp server_password(id, driver, entry) do
-    HalC2.ProviderSecrets.server_password(
-      {:instance, id},
-      get_in(entry, ["config", "serverPassword"])
-    ) ||
-      HalC2.ProviderSecrets.server_password(
-        {:provider, driver},
-        get_in(HalC2.Settings.settings(), ["providers", driver, "serverPassword"])
-      )
   end
 
   # Antigravity's agent unpacks about a gigabyte per launch, so a status
@@ -1662,7 +1690,7 @@ defmodule HalC2.Acp do
              Task.async(fn ->
                System.cmd(HalC2.ProviderCli.target(id, path), ["--version"],
                  stderr_to_stdout: true,
-                 env: HalC2.Subprocess.Env.overlay()
+                 env: HalC2.Subprocess.Env.overlay(HalC2.Subprocess.Env.probe_vars())
                )
              end),
            {:ok, {out, _status}} <- Task.yield(task, 5_000) || Task.shutdown(task) do
@@ -1821,7 +1849,7 @@ defmodule HalC2.Acp do
               {:ok,
                System.cmd(path, ["--version"],
                  stderr_to_stdout: true,
-                 env: HalC2.Subprocess.Env.overlay()
+                 env: HalC2.Subprocess.Env.overlay(HalC2.Subprocess.Env.probe_vars())
                )}
             rescue
               _ -> :cannot_run
@@ -1854,7 +1882,10 @@ defmodule HalC2.Acp do
              Task.async(fn ->
                System.cmd(path, ["--version"],
                  stderr_to_stdout: true,
-                 env: HalC2.Subprocess.Env.overlay([{"MUSE_NO_AUTO_UPDATE", "1"}])
+                 env:
+                   HalC2.Subprocess.Env.overlay([
+                     {"MUSE_NO_AUTO_UPDATE", "1"} | HalC2.Subprocess.Env.probe_vars()
+                   ])
                )
              end),
            {:ok, {out, 0}} <- Task.yield(task, 10_000) || Task.shutdown(task) do
@@ -1956,7 +1987,8 @@ defmodule HalC2.Acp do
   # OS process too, not only the Elixir task waiting on it. erlexec sets a blank
   # variable instead of unsetting it, so the program gets a whole environment.
   defp grok_version(path, env, timeout) do
-    env = [:clear | Map.to_list(Map.merge(HalC2.Subprocess.Env.clean(), Map.new(env)))]
+    env = Map.new(Enum.to_list(env) ++ HalC2.Subprocess.Env.probe_vars())
+    env = [:clear | Map.to_list(Map.merge(HalC2.Subprocess.Env.clean(), env))]
     options = [:stdout, {:stderr, :stdout}, :monitor, {:env, env}, {:kill_timeout, 1}]
 
     case :exec.run([path, "--version"], options) do
@@ -2528,9 +2560,18 @@ defmodule HalC2.Acp do
           result
 
         {:error, reason} = error ->
-          if failover(id, started, reason) == :next,
-            do: with_agent(id, cwd, fun, runtime_mode, opts),
-            else: error
+          again = Keyword.get(opts, :again, 0)
+
+          case failover(id, started, reason, again) do
+            :next ->
+              with_agent(id, cwd, fun, runtime_mode, opts)
+
+            :again ->
+              with_agent(id, cwd, fun, runtime_mode, Keyword.put(opts, :again, again + 1))
+
+            :none ->
+              error
+          end
       end
     end
   end
@@ -3055,9 +3096,10 @@ defmodule HalC2.Acp do
   The session options (ACP `configOptions`) a registry instance offers with each of
   its models, as option descriptors: at most #{@max_options}, each with at most
   #{@max_choices} choices, grouped choices in one list, duplicate choices and empty
-  ones that are not the default dropped. The model option is the model picker's and
-  a mode option offering `plan` or `architect` is the plan toggle's
-  (`HalC2.Acp.ThreadRuntime`), so neither is offered here.
+  ones that are not the default dropped. The model option is the model picker's; a
+  `collaboration_mode` option, and a mode option offering `plan` or `architect`, are
+  the plan toggle's (`HalC2.Acp.ThreadRuntime`), so none is offered here. The
+  `thought_level` option is marked as the model's reasoning control.
   """
   def session_options(id) when is_binary(id),
     do: id |> then(&:persistent_term.get({__MODULE__, &1, :config}, [])) |> session_options()
@@ -3107,8 +3149,9 @@ defmodule HalC2.Acp do
     do:
       "Invalid value #{Jason.encode!(value)} for session config option #{Jason.encode!(id)}: expected #{expected}"
 
-  defp plan_option?(%{"category" => category} = option)
-       when category in ["mode", "collaboration_mode"] do
+  defp plan_option?(%{"category" => "collaboration_mode"}), do: true
+
+  defp plan_option?(%{"category" => "mode"} = option) do
     option
     |> choices()
     |> Enum.any?(&(&1["value"] in ["plan", "architect"]))
@@ -3167,6 +3210,12 @@ defmodule HalC2.Acp do
         |> then(
           &if(is_binary(current) and Enum.any?(choices, fn c -> c["id"] == current end),
             do: Map.put(&1, "currentValue", current),
+            else: &1
+          )
+        )
+        |> then(
+          &if(option["category"] == "thought_level",
+            do: Map.put(&1, "role", "reasoning"),
             else: &1
           )
         )
@@ -3312,7 +3361,7 @@ defmodule HalC2.Acp do
         else: Enum.find_value(models, &(is_map(&1["capabilities"]) && &1["capabilities"]))
 
     custom =
-      for entry <- get_in(instance, ["config", "customModels"]) || [],
+      for entry <- List.wrap(get_in(instance, ["config", "customModels"])),
           {slug, name, capabilities} = custom_model(entry),
           is_binary(slug) and slug != "" and not MapSet.member?(known, slug),
           uniq: true,

@@ -12,7 +12,7 @@ defmodule HalC2.Steps.Files.AddingProjects do
   import ExUnit.Assertions
   import ExUnit.Callbacks, only: [on_exit: 1, start_supervised!: 1]
 
-  alias HalC2.Test.{CallTrace, CloneGate, Mc}
+  alias HalC2.Test.{CallTrace, CloneGate, Mc, SshHost}
   alias HalC2.Test.Mc.{Host, World}
 
   @fake_cli Path.expand("../../support/fake_gh.py", __DIR__)
@@ -130,6 +130,68 @@ defmodule HalC2.Steps.Files.AddingProjects do
   step "a client creates a project at {string} and asks to create the folder",
        %{args: [path]} = context do
     create(context, path, %{"createWorkspaceRootIfMissing" => true})
+  end
+
+  step "the repositories {string} and {string} side by side", %{args: paths} = context do
+    repositories =
+      for path <- paths, into: %{} do
+        root = Host.path(context, path)
+        File.mkdir_p!(root)
+        World.git!(root, ~w(init -q -b main))
+        World.git!(root, ~w(config user.email hal-c2@example.com))
+        World.git!(root, ~w(config user.name HAL-C2))
+        World.commit!(root, %{"README.md" => "# #{inspect(path)}\n"}, "init")
+        {path, files_in(root)}
+      end
+
+    Map.put(context, :repositories, repositories)
+  end
+
+  step "the project's folder is exactly {string}", %{args: [path]} = context do
+    root = Host.path(context, path)
+    assert {:ok, %{"id" => id, "workspaceRoot" => ^root}} = context.reply
+    World.await_row(id, &(&1["workspaceRoot"] == root))
+    assert Enum.map(projects(), & &1["workspaceRoot"]) == [root]
+    context
+  end
+
+  step "the agent writes {string} in a thread of that project", %{args: [file]} = context do
+    context
+    |> World.create_thread("Notes")
+    |> World.run_turn("Notes", "write #{file}")
+  end
+
+  step "the changes of {string} are {string}", %{args: [path, file]} = context do
+    root = Host.path(context, path)
+    {review, context} = World.call!(context, "review.getDiffPreview", %{"cwd" => root})
+    assert [%{"kind" => "working-tree", "files" => files} | _] = review["sources"]
+    assert Enum.map(files, & &1["path"]) == [file]
+
+    Mc.ensure({Registry, keys: :unique, name: HalC2.Vcs.Registry})
+    Mc.ensure({DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one})
+    context = World.watch_vcs(context, root)
+    assert Enum.map(context.vcs.local["workingTree"]["files"], & &1["path"]) == [file]
+    context
+  end
+
+  step "the user commits the changes of {string}", %{args: [path]} = context do
+    {events, context} =
+      World.git_action(context, Host.path(context, path), "commit", %{"commitMessage" => "Today"})
+
+    assert List.last(events)["kind"] == "action_finished"
+    context
+  end
+
+  step "the last commit of {string} holds {string}", %{args: [path, file]} = context do
+    root = Host.path(context, path)
+    assert World.git!(root, ~w(log -1 --format=%s)) == "Today"
+    assert World.git!(root, ~w(show --name-only --format= HEAD)) == file
+    context
+  end
+
+  step "{string} is as it was", %{args: [path]} = context do
+    assert files_in(Host.path(context, path)) == Map.fetch!(context.repositories, path)
+    context
   end
 
   step "the MC answers that {string} does not exist on this machine",
@@ -340,6 +402,67 @@ defmodule HalC2.Steps.Files.AddingProjects do
     assert icon == {200, context.favicon}
     # Nor was a letter set for it.
     refute World.await_row(context.clone.id, & &1)["icon"]
+    context
+  end
+
+  step "the user starts a new worktree draft while a repository is cloning", context do
+    context = gates(context)
+    bare = CloneGate.repo(Mc.tmp_dir(context.mc, "repos"), %{"README.md" => "cart"})
+    World.git!(bare, ~w(branch -m main staging))
+    World.git!(bare, ~w(symbolic-ref HEAD refs/heads/staging))
+    git_env(gate_config(context, %{}))
+    url = CloneGate.transport_url(context.gate_port, "fetch-cart", bare)
+    context = start_clone(context, url, "/home/sam/cart")
+    assert {:ok, _} = context.reply
+    context = Map.put(context, :gate, CloneGate.await("fetch-cart"))
+    # A draft is opened from the project's row in the sidebar.
+    World.await_row(context.clone.id, & &1["workspaceRoot"])
+
+    for spec <- [
+          {Registry, keys: :unique, name: HalC2.Vcs.Registry},
+          {DynamicSupervisor, name: HalC2.Vcs.Supervisor, strategy: :one_for_one}
+        ],
+        do: Mc.ensure(Supervisor.child_spec(spec, id: elem(spec, 1)[:name]))
+
+    # The draft follows the folder's git status, which has no base to offer yet.
+    %{"local" => local} = HalC2.Vcs.Watch.subscribe(context.clone.dest, self())
+    refute local["refName"] == "staging"
+    context
+  end
+
+  step "the clone finishes with staging as its default branch and the user sends", context do
+    CloneGate.release(context.gate, "ok")
+    dest = context.clone.dest
+
+    # The status the draft follows names the base; the user picks nothing again.
+    assert_receive {:hal_c2_vcs, ^dest, %{"local" => %{"refName" => base}}}
+                   when base == "staging",
+                   10_000
+
+    id = "thread-draft-cart"
+
+    {reply, context} =
+      call(context, "orchestration.launchThread", %{
+        "commandId" => "launch-#{id}",
+        "threadId" => id,
+        "projectId" => context.clone.id,
+        "title" => "Draft",
+        "initialMessage" => %{"text" => "Add a cart", "attachments" => []},
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+        "runtimeMode" => "approval-required",
+        "interactionMode" => "default",
+        "workspaceStrategy" => %{"type" => "worktree", "baseRef" => base}
+      })
+
+    assert {:ok, _} = reply
+    Map.put(context, :draft_thread, id)
+  end
+
+  step "the worktree starts from staging without asking for a base again", context do
+    thread = World.await_row(context.draft_thread, & &1["worktreePath"])
+    worktree = thread["worktreePath"]
+    staging = World.git!(context.clone.dest, ~w(rev-parse refs/heads/staging))
+    assert World.git!(worktree, ~w(rev-parse HEAD)) == staging
     context
   end
 
@@ -663,6 +786,45 @@ defmodule HalC2.Steps.Files.AddingProjects do
     context
   end
 
+  step "a clone of {string} is receiving objects at {int} percent",
+       %{args: [repository, percent]} = context do
+    context = running_clone(context, repository)
+    line = "Receiving objects:  #{percent}% (#{percent}/100), 1.20 MiB | 20.69 MiB/s"
+
+    send(
+      HalC2.ProjectClones,
+      {:clone_progress, context.clone.id, HalC2.ProjectClones.progress(line)}
+    )
+
+    context = await_clone(context, &(&1["percent"] == percent))
+    assert %{"stage" => "receiving", "stalled" => false} = context.clone_snapshot
+    context
+  end
+
+  # Its timer is due within that time, and says so now.
+  step "git reports no progress for {int} seconds", %{args: [seconds]} = context do
+    id = context.clone.id
+    timer = :sys.get_state(HalC2.ProjectClones).runs[id].stall
+    # Set since the last progress, for exactly that long.
+    assert :erlang.read_timer(timer) in (seconds * 1000 - 10_000)..(seconds * 1000)
+    send(HalC2.ProjectClones, {:timeout, timer, {:stalled, id}})
+    context
+  end
+
+  step "the clone is reported as stalled", context do
+    context = await_clone(context, &(&1["stalled"] == true))
+    assert %{"phase" => "running", "percent" => 24} = context.clone_snapshot
+    assert current_clone(context)["stalled"]
+    context
+  end
+
+  step "the clone is no longer reported as stalled", context do
+    context = await_clone(context, &(&1["stalled"] == false))
+    assert %{"phase" => "running", "percent" => 25} = context.clone_snapshot
+    refute current_clone(context)["stalled"]
+    context
+  end
+
   step "the clone is at the {string} stage with {int} percent done",
        %{args: [stage, percent]} = context do
     await_clone(context, &(&1["stage"] == stage and &1["percent"] == percent))
@@ -722,6 +884,77 @@ defmodule HalC2.Steps.Files.AddingProjects do
   step "the user retries the clone", context do
     {reply, context} = call(context, "projectClone.retry", %{"projectId" => context.clone.id})
     Map.put(context, :reply, reply)
+  end
+
+  step "the host refuses this machine's SSH key but its HTTPS credentials work", context do
+    hosted = Mc.tmp_dir(context.mc, "hosted")
+    File.mkdir_p!(Path.join(hosted, "acme"))
+    CloneGate.repo(hosted, %{"README.md" => "shop\n"}, Path.join(hosted, "acme/shop.git"))
+    refusing_host(context, hosted)
+  end
+
+  step "the user clones {string} from GitLab without choosing SSH",
+       %{args: [repository]} = context do
+    clone_hosted(context, repository, %{})
+  end
+
+  step "the clone succeeds over HTTPS", context do
+    context = await_clone(context, &(&1["phase"] in ["done", "failed"]), 15_000)
+    https = SshHost.https_url("acme/shop")
+    assert %{"phase" => "done", "remoteUrl" => ^https} = context.clone_snapshot
+    # SSH was tried first, once.
+    assert SshHost.connections(context.ssh_host) == 1
+    assert File.read!(Path.join(context.clone.dest, "README.md")) == "shop\n"
+    context
+  end
+
+  step "the project's remote is the HTTPS address", context do
+    https = SshHost.https_url("acme/shop")
+
+    assert {https <> "\n", 0} ==
+             System.cmd("git", ~w(config remote.origin.url), cd: context.clone.dest)
+
+    project = {node_name(), context.clone.id}
+
+    context =
+      context |> watch_projects() |> await_projects(&(&1[project]["repositoryIdentity"] != nil))
+
+    assert context.watched[project]["repositoryIdentity"]["locator"]["remoteUrl"] == https
+    context
+  end
+
+  step "the user cloned {string} over SSH and the host refused this machine's SSH key",
+       %{args: [repository]} = context do
+    # Over HTTPS it would succeed.
+    hosted = Mc.tmp_dir(context.mc, "hosted")
+    File.mkdir_p!(Path.join(hosted, Path.dirname(repository)))
+    CloneGate.repo(hosted, %{"README.md" => "shop\n"}, Path.join(hosted, repository <> ".git"))
+
+    context =
+      context
+      |> refusing_host(hosted)
+      |> clone_hosted(repository, %{"protocol" => "ssh"})
+      |> await_clone(&(&1["phase"] in ["done", "failed"]), 15_000)
+
+    assert %{"phase" => "failed", "error" => error} = context.clone_snapshot
+    assert error =~ "Permission denied (publickey)"
+    assert SshHost.connections(context.ssh_host) == 1
+    context
+  end
+
+  step "it is tried over SSH again", context do
+    assert context.reply == {:ok, %{"applied" => true}}
+    context = await_clone(context, &(&1["phase"] in ["done", "failed"]), 15_000)
+    assert SshHost.connections(context.ssh_host) == 2
+    context
+  end
+
+  step "it is not tried over HTTPS", context do
+    ssh = SshHost.ssh_url("acme/shop")
+    assert %{"phase" => "failed", "error" => error, "remoteUrl" => ^ssh} = context.clone_snapshot
+    refute error =~ "HTTPS"
+    assert File.ls!(context.clone.dest) == []
+    context
   end
 
   step "it clones into the same folder", context do
@@ -1030,15 +1263,46 @@ defmodule HalC2.Steps.Files.AddingProjects do
     context
   end
 
+  # On an Enterprise host of the user's own, which gh keeps to for a bare name.
+  step "the user is signed in to GitHub as {string}", %{args: [login]} = context do
+    Map.put(context, :github, %{
+      "args" => ["repo view notes --json"],
+      "stdout" =>
+        JSON.encode!(%{
+          "nameWithOwner" => "#{login}/notes",
+          "url" => "https://github.acme.example/#{login}/notes",
+          "sshUrl" => "git@github.acme.example:#{login}/notes.git"
+        })
+    })
+  end
+
+  step "the repository {string} is found on the host the user is signed in to",
+       %{args: [name]} = context do
+    assert {:ok, found} = context.reply
+
+    assert %{
+             "nameWithOwner" => ^name,
+             "url" => "https://github.acme.example/" <> ^name,
+             "sshUrl" => "git@github.acme.example:" <> _
+           } = found
+
+    context
+  end
+
   step "the user looks up the GitHub repository {string}", %{args: [repository]} = context do
-    fake_cli(context, "gh", [
-      %{
-        "args" => ["repo view #{repository}"],
-        "stderr" =>
-          "GraphQL: Could not resolve to a Repository with the name '#{repository}'. (repository)\n",
-        "exit" => 1
-      }
-    ])
+    fake_cli(
+      context,
+      "gh",
+      List.wrap(context[:github]) ++
+        [
+          %{
+            "args" => ["repo view #{repository}"],
+            "stderr" =>
+              "GraphQL: Could not resolve to a Repository with the name '#{repository}'. (repository)\n",
+            "exit" => 1
+          }
+        ]
+    )
 
     lookup(context, "github", repository)
   end
@@ -1092,6 +1356,14 @@ defmodule HalC2.Steps.Files.AddingProjects do
       _ ->
         context
     end
+  end
+
+  # Every file under `root` with its contents, its repository's own included.
+  defp files_in(root) do
+    for path <- Path.wildcard(Path.join(root, "**"), match_dot: true),
+        File.regular?(path),
+        into: %{},
+        do: {Path.relative_to(path, root), File.read!(path)}
   end
 
   defp projects do
@@ -1182,6 +1454,7 @@ defmodule HalC2.Steps.Files.AddingProjects do
   defp drive(context, <<letter, ":\\", _::binary>>), do: host_path(context, <<letter, ":\\">>)
   defp drive(_context, _path), do: nil
 
+  # `url` is an address, or the fields that name a repository to look up.
   defp start_clone(context, url, dest) do
     Mc.ensure(HalC2.ProjectClones)
     # `~` paths go to the MC as typed, to expand; its parents are the MC's to make.
@@ -1208,13 +1481,19 @@ defmodule HalC2.Steps.Files.AddingProjects do
     context = World.put_client(context, client)
 
     {reply, context} =
-      call(context, "projectClone.start", %{
-        "projectId" => id,
-        "title" => Path.basename(dest),
-        "createdAt" => World.iso_from_now(0),
-        "remoteUrl" => url,
-        "destinationPath" => real
-      })
+      call(
+        context,
+        "projectClone.start",
+        Map.merge(
+          %{
+            "projectId" => id,
+            "title" => Path.basename(dest),
+            "createdAt" => World.iso_from_now(0),
+            "destinationPath" => real
+          },
+          if(is_map(url), do: url, else: %{"remoteUrl" => url})
+        )
+      )
 
     context = Map.put(context, :reply, reply)
 
@@ -1252,6 +1531,34 @@ defmodule HalC2.Steps.Files.AddingProjects do
       dest || "/home/sam/#{Path.basename(repository)}"
     )
     |> await_clone(&(&1["phase"] == "failed"), 10_000)
+  end
+
+  # A GitLab that refuses this machine's key, with its repositories over HTTPS in `hosted`.
+  defp refusing_host(context, hosted) do
+    said = "git@#{SshHost.host()}: Permission denied (publickey)."
+    host = SshHost.write(Mc.tmp_dir(context.mc, "ssh-host"), said, hosted <> "/")
+    git_env(host.config)
+
+    for {key, command} <- [glab_command: host.glab, gh_command: host.gh] do
+      previous = Application.fetch_env(:hal_c2, key)
+      Application.put_env(:hal_c2, key, command)
+
+      on_exit(fn ->
+        with {:ok, command} <- previous,
+             do: Application.put_env(:hal_c2, key, command),
+             else: (:error -> Application.delete_env(:hal_c2, key))
+      end)
+    end
+
+    Map.put(context, :ssh_host, host)
+  end
+
+  defp clone_hosted(context, repository, input) do
+    start_clone(
+      context,
+      Map.merge(%{"provider" => "gitlab", "repository" => repository}, input),
+      "/home/sam/#{Path.basename(repository)}"
+    )
   end
 
   # Waits for a `projectClones` frame whose snapshot of the scenario's clone

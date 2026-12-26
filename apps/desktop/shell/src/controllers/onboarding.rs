@@ -13,11 +13,12 @@
 //!    agents: [{environmentId, label, cards: [{driver, name, state, headline, detail,
 //!              terminalOpen, terminalAvailable}]}],
 //!    terminal: null | {environmentId, driver, command, status: "preparing" | "ready" | "openFailed"},
-//!    import: {loading, multiple, total, selectedCount, error, scans: [{environmentId, label,
+//!    import: {loading, multiple, total, selectedCount, pi, error, scans: [{environmentId, label,
 //!             pending, error, truncated, empty, repositories: [group], other: {count, checked,
 //!             partial, candidates}}]}}
 //! where a group is {key, label, secondary, single, checked, partial, threadCount,
-//! age, claude, codex, candidates: [{key, path, checked, threadCount, age, claude, codex}]}.
+//! age, claude, codex, pi, candidates: [{key, path, checked, threadCount, age, claude, codex,
+//! pi}]}; `import.pi` is whether any of them is Pi's.
 //!
 //! Actions: `onboarding.reload`, `onboarding.retry` (reads the preferences
 //! again), `onboarding.select {environmentId, selected}`, `onboarding.pair
@@ -770,6 +771,7 @@ impl Onboarding {
                 }
             }
             Outcome::Unreachable => format!("No environment answered at {}.", result.origin),
+            Outcome::Untrusted => pairing::untrusted(&result.origin),
             Outcome::NotMc => format!("{} is not a HAL-C2 environment.", result.origin),
             Outcome::Incompatible => {
                 format!("{} runs another version of HAL-C2.", result.origin)
@@ -1434,6 +1436,7 @@ impl Onboarding {
                 "age": age(str_of(candidate, "lastActiveAt")),
                 "claude": sourced(candidate, "claudeAgent"),
                 "codex": sourced(candidate, "codex"),
+                "pi": sourced(candidate, "pi"),
             })
         };
         // Nothing found anywhere yet, and something still looking.
@@ -1518,6 +1521,7 @@ impl Onboarding {
                     let checked = members.iter().filter(|m| bool_of(m, "checked")).count();
                     let claude = members.iter().any(|m| bool_of(m, "claude"));
                     let codex = members.iter().any(|m| bool_of(m, "codex"));
+                    let pi = members.iter().any(|m| bool_of(m, "pi"));
                     let single = group.members.len() == 1;
                     let secondary = if single && !group.repository.is_empty() {
                         str_of(group.members[0], "path")
@@ -1535,6 +1539,7 @@ impl Onboarding {
                         "age": age(&group.last_active_at),
                         "claude": claude,
                         "codex": codex,
+                        "pi": pi,
                         "candidates": members,
                     })
                 })
@@ -1566,6 +1571,7 @@ impl Onboarding {
             "multiple": self.setup_ids.len() > 1,
             "total": all.len(),
             "selectedCount": selected_count,
+            "pi": all.iter().any(|c| sourced(c, "pi")),
             "error": self.import_error,
             "scans": scans,
         })

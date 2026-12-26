@@ -353,6 +353,7 @@ Item {
                             SettingsHost {
                                 anchors.fill: parent
                                 section: layout.window.settingsSection
+                                touch: threadArea.centreView.touch
                                 visible: layout.window.settingsActive
                             }
 

@@ -67,9 +67,9 @@
 #   https://github.com/pingdotgg/t3code/pull/36083
 Feature: Agents working with threads through MCP tools
   An agent reads, messages, creates and organizes threads as the thread it runs in.
-  It lists its own project unless it asks for all projects, and can read and
-  organize any thread of the MC; messaging stays inside its project. Writes follow
-  the access rules of the MCP server.
+  It lists its own project unless it asks for all projects, and can read, message
+  and organize any thread of the MC. Writes follow the access rules of the MCP
+  server.
 
   Background:
     Given an MC with a project "demo"
@@ -357,6 +357,42 @@ Feature: Agents working with threads through MCP tools
     And its worktree is based on "feature/base"
     And its first run waits until the worktree is ready
 
+  # hal-c2#511: an agent's thread started in a checkout of another repository.
+  @mc
+  Scenario: A launch into an existing worktree takes only a checkout of the project's repository
+    Given a folder that is a checkout of another repository
+    When the agent of "caller" launches a thread in "demo" into that folder as an existing worktree
+    Then the launch is refused saying the folder is not a checkout of the project
+    And a client's launch into that folder is refused the same way
+    And no thread is made
+    But a launch into "demo"'s own folder or a detached worktree of it is accepted, by a symlink or with a trailing slash
+
+  # A plugin's thread works in a clone of its own, and a new thread or a plan's
+  # implementation starts in the workspace of the thread it came from.
+  @mc
+  Scenario: A launch into a folder a thread of the project works in is accepted
+    Given a thread of "demo" works in a clone outside its repository
+    When a client launches a thread of "demo" into the clone as an existing worktree
+    And the agent of "caller" launches a thread in "demo" into the clone as an existing worktree
+    And a client implements that thread's plan in a new thread in the clone
+    Then all three threads work in the clone
+    But the folder of another project's thread is refused to "demo"
+    And so is the folder only a deleted thread of "demo" worked in
+
+  # The launch's first run starts before the new thread's sidebar row is published.
+  @mc
+  Scenario: A launch into a thread's worktree that is gone makes it again
+    Given a thread of "demo" works in a worktree whose folder is gone
+    When a client launches a thread of "demo" into that worktree with a message
+    Then the gone folder is a worktree again and the new thread's run completes there
+
+  # hal-c2#511: the launch made a thread with no worktree and said nothing.
+  @mc
+  Scenario: A launch in a new worktree without a message is refused
+    When the agent of "caller" launches a thread in "demo" in a new worktree without a message
+    Then the launch is refused saying a new worktree needs a message
+    And no thread or worktree is created
+
   # Legacy: apps/server/src/mcp/toolkits/project/tools.ts and handlers.ts (hal_c2_thread_launch)
   @mc
   Scenario: A launch that names no workspace starts in the project root, not in the caller's worktree
@@ -525,8 +561,18 @@ Feature: Agents working with threads through MCP tools
       | action              | result                                                         |
       | rename              | "t2" has the new title                                         |
       | regenerate_title    | a title for "t2" is generated from its first message           |
-      | link_pull_request   | "t2" links the pull request in its project                     |
-      | unlink_pull_request | "t2" has no linked pull request                                |
+
+  # The pull request tools act on the agent's own thread only, and so do these two.
+  @mc
+  Scenario Outline: An agent changes the linked pull request of its own thread only
+    When the agent of "caller" updates "caller" with action "<action>"
+    Then <result>
+    But updating "t2" with action "<action>" is refused, as an agent links for its own thread only
+
+    Examples:
+      | action              | result                                         |
+      | link_pull_request   | "caller" links the pull request in its project |
+      | unlink_pull_request | "caller" has no linked pull request            |
 
   @mc
   Scenario Outline: Metadata updates that cannot be made
@@ -721,13 +767,21 @@ Feature: Agents working with threads through MCP tools
     And each provider instance with its models, options and whether it can run a child task and why not
     And that batches hold at most 20 threads
 
-  # Upstream reads any thread of the server, attached or not (threadAccess.ts readThread).
+  # Upstream reads and messages any thread of the server, attached or not (threadAccess.ts).
   @mc
-  Scenario: A thread of another project can be read but not messaged
+  Scenario: A thread of another project can be read and messaged
     Given thread "elsewhere" of another project has a message
     When the agent of "caller" reads "elsewhere"
     Then it receives the thread's messages
-    But listing its own project, sending to or interrupting "elsewhere" is still refused
+    And sending to and interrupting "elsewhere" work
+    But listing its own project does not show "elsewhere"
+
+  @mc
+  Scenario: A plugin's work in another project can be read but not messaged
+    Given thread "elsewhere" of another project was started by a plugin and has a message
+    When the agent of "caller" reads "elsewhere"
+    Then it receives the thread's messages
+    But sending to or interrupting "elsewhere" is refused as a plugin's work
 
   # Dropped: read reaches every thread of the MC (upstream #26442 and threadAccess.ts), so a
   # context record, whoever wrote it, no longer decides what an agent can read.

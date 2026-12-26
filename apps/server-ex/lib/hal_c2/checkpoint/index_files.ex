@@ -134,7 +134,7 @@ defmodule HalC2.Checkpoint.IndexFiles do
   # sobelow_skip ["Traversal.FileModule"]
   defp common(dir) do
     case File.read(Path.join(dir, "commondir")) do
-      {:ok, common} -> Path.expand(String.trim(common), dir)
+      {:ok, common} -> Path.expand(HalC2.Git.path_in_file(common), dir)
       {:error, _} -> dir
     end
   end

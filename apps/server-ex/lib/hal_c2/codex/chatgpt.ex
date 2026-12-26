@@ -392,8 +392,9 @@ defmodule HalC2.Codex.ChatGpt do
   Checks a pasted callback address against the sign-in's own: the address may
   come without its scheme or with spaces around it, but it must point at the
   callback (the loopback port and path the link named) and carry one OpenAI
-  answer, and the sign-in's state when it carries one. `{:ok, uri}` is the
-  callback to deliver, or `{:error, detail}`.
+  answer and this sign-in's state, once. An address without the state could be
+  someone else's, signing this machine in to their account. `{:ok, uri}` is the
+  callback to deliver, or `{:error, detail}`, after which the sign-in still waits.
   """
   def validate_callback(pending, url) do
     expected = URI.parse(pending.redirect_uri)
@@ -412,16 +413,22 @@ defmodule HalC2.Codex.ChatGpt do
             uri.fragment != nil ->
           foreign
 
-        values.("state") not in [[], [pending.state]] ->
-          {:error, "This callback address belongs to another ChatGPT sign-in."}
+        match?([other] when other not in ["", pending.state], values.("state")) ->
+          {:error,
+           "This callback address belongs to another ChatGPT sign-in. " <>
+             "Copy the whole address from the page this sign-in ended on, and paste it here."}
+
+        values.("state") != [pending.state] ->
+          {:error,
+           "This is not the whole callback address. " <>
+             "Copy the whole address from the browser's address bar, and paste it here."}
 
         not match?({[c], []} when c != "", {values.("code"), values.("error")}) and
             not match?({[], [e]} when e != "", {values.("code"), values.("error")}) ->
           {:error, "The callback address must carry one ChatGPT sign-in answer."}
 
         true ->
-          query = URI.encode_query(Map.put_new(Map.new(params), "state", pending.state))
-          {:ok, %{expected | query: query}}
+          {:ok, %{expected | query: URI.encode_query(params)}}
       end
     else
       {:error, _} = error -> error

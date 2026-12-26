@@ -29,9 +29,20 @@ defmodule HalC2.Auth do
   show which clients are online; watchers of the access list get
   `{:hal_c2_auth_access, event}` (`AuthAccessStreamEvent`, with `current` left false
   for each socket to set).
+
+  This server is the only writer of sign-ins in the MC, and one save elsewhere can hold
+  the database for longer than a caller waits. A write that finds it held waits its turn
+  in a queue (`ask/3`) while questions are answered as ever, and its caller hears within
+  `@patience` either way: a write refused with `{:error, :busy}` was not made and never
+  will be. A revoke is carried out whoever still waits for it: from the moment it is
+  asked for, the session is refused and its sockets close, and `{:error, :revoke_waits}`
+  says it is not saved yet. What is refused so is kept in ETS, so a crash of this server
+  forgets no revoke; a stop of the MC does, which is why it is not answered as done.
   """
 
   use GenServer
+
+  require Logger
 
   alias Exqlite.Sqlite3
   alias HalC2.Auth.Scopes
@@ -44,16 +55,25 @@ defmodule HalC2.Auth do
   @ticket_ttl :timer.minutes(5)
   # Expired pairing tokens, sessions, tickets and proofs are dropped this often.
   @prune_every :timer.minutes(10)
-  # How long noting a connection waits for the database, in ms, and how long until it is
-  # tried again (`save_connections/2`).
+  # In ms: how long a try at a write waits for the database, how long until the next try,
+  # and how long its caller waits for it in all (`ask/3`), which is within the five
+  # seconds a `GenServer.call/2` gives up after.
   @brief_wait 100
-  @retry_every 1_000
+  @retry_every 250
+  @patience 4_000
+  # How long this server waits to read, which everyone who asks it something waits with.
+  @read_wait 1_000
+  # Past `@patience`, so a caller is told what became of its write rather than guessing.
+  @call_limit 10_000
   @standard_scopes ~w(orchestration:read orchestration:operate terminal:operate review:write relay:read)
   @admin_scopes @standard_scopes ++ ~w(access:read access:write relay:write)
   @desktop_ttl :timer.hours(24)
   @tickets __MODULE__.Tickets
-  # `{{:socket, pid}, session_id}`, `{{:watcher, pid}, entry}` (`HalC2.Watchers`) and
-  # `{:revision, n}`, the last access-list event's.
+  # `{{:socket, pid}, session_id}`, `{{:watcher, pid}, entry}` (`HalC2.Watchers`),
+  # `{:revision, n}`, the last access-list event's, `{{:refused, id}, revoke}` for each
+  # session and pairing link whose revoke is not written yet, `{:unsaved, connections}`
+  # (`note_connection/2`), and `{:unready, true}` while sign-ins cannot be judged
+  # (`hold_back/1`).
   @live __MODULE__.Live
   @tables [@tickets, HalC2.Auth.Dpop.table(), @live, HalC2.Auth.ExchangeLimit.table()]
   @heir __MODULE__.Heir
@@ -96,6 +116,27 @@ defmodule HalC2.Auth do
     {"auth_sessions", "surface", "TEXT"},
     {"auth_sessions", "app_version", "TEXT"}
   ]
+
+  defmodule Unavailable do
+    @moduledoc "Raised when the store of sign-ins cannot be read, or written from outside the MC."
+    defexception message:
+                   "HAL-C2 is busy with a long save, so its sign-ins cannot be read or " <>
+                     "changed right now. Try again in a moment.",
+                 plug_status: 503
+  end
+
+  @doc "What to tell someone whose write was answered with `{:error, reason}` for a long save."
+  @spec describe(:busy | :revoke_waits) :: String.t()
+  def describe(:busy),
+    do: "HAL-C2 is busy with a long save, so nothing was changed. Try again in a moment."
+
+  def describe(:revoke_waits),
+    do:
+      "Access is blocked from now on, but that is not saved yet: HAL-C2 is busy with a long " <>
+        "save. It is saved as soon as that is done. If HAL-C2 stops before then, revoke it again."
+
+  # The sessions of development credentials other than `?1`, the one set now.
+  @old_dev_sessions "SELECT id FROM auth_sessions WHERE subject = 'reusable-dev-token' AND id IS NOT ?1"
 
   # The heir starts first, and a restart of it takes this server with it.
   def child_spec(opts) do
@@ -194,12 +235,12 @@ defmodule HalC2.Auth do
   @spec exchange(String.t(), map) ::
           {:ok, String.t(), pos_integer, [String.t()]}
           | :error
-          | {:error, :scope_not_granted}
+          | {:error, :scope_not_granted | :busy}
           | {:error, :dpop, :replay}
   def exchange(pairing_token, client \\ %{})
 
   def exchange(pairing_token, client) when is_binary(pairing_token) and is_map(client),
-    do: GenServer.call(__MODULE__, {:exchange, pairing_token, client})
+    do: call({:exchange, pairing_token, client})
 
   def exchange(_pairing_token, _client), do: :error
 
@@ -218,6 +259,10 @@ defmodule HalC2.Auth do
            }}
           | :error
   def session(access_token) do
+    ready!()
+    # Read before the row: once a revoke is written its mark goes, and the row went first.
+    refused = refused()
+
     with_db(HalC2.Store.path(), fn db ->
       case query(
              db,
@@ -225,7 +270,7 @@ defmodule HalC2.Auth do
              [hash(access_token)]
            ) do
         [[id, scopes, expires_at, jkt]] ->
-          if expires_at > now(),
+          if expires_at > now() and id not in refused,
             do:
               {:ok,
                %{
@@ -249,7 +294,8 @@ defmodule HalC2.Auth do
   method and URL, signed by the session's key, naming the token (`ath`) and not
   used before. A bound token sent as a bearer is refused. Returns `{:ok, session}` or
   `{:error, reason, dpop_failure}` (`EnvironmentAuthInvalidError`'s `reason` and
-  `dpopFailureReason`).
+  `dpopFailureReason`); the reason is `"unavailable"` when sign-ins cannot be read now,
+  which says nothing about the credential.
   """
   @spec authenticate(Plug.Conn.t()) :: {:ok, map} | {:error, String.t(), atom | nil}
   def authenticate(%Plug.Conn{} = conn) do
@@ -291,6 +337,8 @@ defmodule HalC2.Auth do
       _ ->
         {:error, "invalid_credential", nil}
     end
+  rescue
+    Unavailable -> {:error, "unavailable", nil}
   end
 
   @doc """
@@ -322,11 +370,15 @@ defmodule HalC2.Auth do
       proof_jkt: nil
     }
 
-  @doc "`authenticate/1` without the reason: `{:ok, session}` or `:error`."
+  @doc """
+  `authenticate/1` without the reason: `{:ok, session}` or `:error`. Raises
+  `HalC2.Auth.Unavailable` when sign-ins cannot be read now.
+  """
   @spec request_session(Plug.Conn.t()) :: {:ok, map} | :error
   def request_session(%Plug.Conn{} = conn) do
     case authenticate(conn) do
       {:ok, session} -> {:ok, session}
+      {:error, "unavailable", _} -> raise Unavailable
       _ -> :error
     end
   end
@@ -373,12 +425,13 @@ defmodule HalC2.Auth do
   Renews a session `request_session/1` found: its expiry moves to now plus its own
   lifetime (30 days bearer, 1 hour DPoP-bound), never earlier than it was, and its token
   stays the same, so open sockets and tickets are untouched. `{:ok, expires_at}`, or
-  `:error` when it has expired or been revoked. The MC's own token (`local_session/0`)
+  `:error` when it has expired or been revoked, `{:error, :busy}` when a long save kept it
+  from being written. The MC's own token (`local_session/0`)
   has no row and keeps its expiry.
   """
-  @spec renew(map) :: {:ok, integer} | :error
+  @spec renew(map) :: {:ok, integer} | :error | {:error, :busy}
   def renew(%{id: nil, expires_at: expires_at}), do: {:ok, expires_at}
-  def renew(%{id: id}), do: GenServer.call(__MODULE__, {:renew, id})
+  def renew(%{id: id}), do: call({:renew, id})
 
   @doc """
   The client sessions in the store at `path`, as `GET /api/auth/clients` lists them
@@ -397,7 +450,7 @@ defmodule HalC2.Auth do
   """
   def revoke_session(path, id) do
     revoked = revoke(path, "id = ?1", [id])
-    close_sockets(nil, revoked)
+    close_sockets(revoked)
     revoked != []
   end
 
@@ -465,10 +518,15 @@ defmodule HalC2.Auth do
   @doc "What a session may do (`HalC2.Auth.Scopes.effective/1`), while it is valid: `{:ok, scopes}`."
   @spec session_scopes(String.t()) :: {:ok, [String.t()]} | :error
   def session_scopes(session_id) do
+    ready!()
+    refused = refused()
+
     with_db(HalC2.Store.path(), fn db ->
       case query(db, "SELECT scopes, expires_at FROM auth_sessions WHERE id = ?1", [session_id]) do
         [[scopes, expires_at]] ->
-          if expires_at > now(), do: {:ok, Scopes.effective(Scopes.load(scopes))}, else: :error
+          if expires_at > now() and session_id not in refused,
+            do: {:ok, Scopes.effective(Scopes.load(scopes))},
+            else: :error
 
         [] ->
           :error
@@ -552,21 +610,24 @@ defmodule HalC2.Auth do
     end
   end
 
-  @doc "Creates a pairing link for a trusted MC operation, with its one-time credential."
-  def create_pairing_link(input), do: GenServer.call(__MODULE__, {:create_link, input})
+  @doc """
+  Creates a pairing link for a trusted MC operation, with its one-time credential.
+  `{:error, :busy}` when a long save kept it from being written.
+  """
+  def create_pairing_link(input), do: call({:create_link, input})
 
   @doc """
   Creates a pairing link for an authenticated client. `creator_scopes` must come from
   the client's verified session, never from its request.
   """
   def create_pairing_link(input, creator_scopes),
-    do: GenServer.call(__MODULE__, {:create_link, input, creator_scopes})
+    do: call({:create_link, input, creator_scopes})
 
   @doc "Creates a one-time credential usable only by the cluster join protocol."
-  def create_cluster_invite, do: GenServer.call(__MODULE__, :create_cluster_invite)
+  def create_cluster_invite, do: call(:create_cluster_invite)
 
   @doc "Whether a live cluster invite has this public id."
-  def cluster_invite?(id), do: GenServer.call(__MODULE__, {:cluster_invite, id})
+  def cluster_invite?(id), do: call({:cluster_invite, id})
 
   @doc """
   Whether `exchange/2` could grant `token` now: the dev or desktop credential, or a
@@ -581,9 +642,13 @@ defmodule HalC2.Auth do
   `revoke_pairing_link/2`), so it would miss them.
   """
   def grant_known?(token) when is_binary(token) do
-    case GenServer.call(__MODULE__, {:grant_known, token}) do
-      :store -> with_db(HalC2.Store.path(), &live_pairing?(&1, token))
-      known -> known
+    case call({:grant_known, token}) do
+      :store ->
+        ready!()
+        with_db(HalC2.Store.path(), &live_pairing?(&1, token))
+
+      known ->
+        known
     end
   end
 
@@ -594,36 +659,53 @@ defmodule HalC2.Auth do
   happen in one transaction; an ordinary pairing exchange cannot consume the row.
   """
   def consume_cluster_invite(id, proof, message),
-    do: GenServer.call(__MODULE__, {:consume_cluster_invite, id, proof, message})
+    do: call({:consume_cluster_invite, id, proof, message})
 
   @doc "`GET /api/auth/pairing-links`."
-  def pairing_links, do: GenServer.call(__MODULE__, :links)
+  def pairing_links, do: call(:links)
 
-  @doc "`POST /api/auth/pairing-links/revoke`."
-  def revoke_pairing_link(id), do: GenServer.call(__MODULE__, {:revoke_link, id})
+  @doc """
+  `POST /api/auth/pairing-links/revoke`: whether there was one to revoke, or
+  `{:error, :revoke_waits}`, as `revoke_client/1`.
+  """
+  def revoke_pairing_link(id), do: call({:revoke_link, id})
 
   @doc "`GET /api/auth/clients`: `AuthClientSession`s, `current` false."
-  def clients, do: GenServer.call(__MODULE__, :clients)
+  def clients, do: call(:clients)
 
-  @doc "`POST /api/auth/clients/revoke`."
-  def revoke_client(id), do: GenServer.call(__MODULE__, {:revoke_client, id})
+  @doc """
+  `POST /api/auth/clients/revoke`: whether there was a session to revoke. The session is
+  refused and its sockets close from here on, whatever the answer; `{:error,
+  :revoke_waits}` when a long save has kept that from being written so far (`describe/1`).
+  """
+  def revoke_client(id), do: call({:revoke_client, id})
 
-  @doc "`POST /api/auth/clients/revoke-others`: every session but `keep`."
-  def revoke_other_clients(keep), do: GenServer.call(__MODULE__, {:revoke_others, keep})
+  @doc """
+  `POST /api/auth/clients/revoke-others`: every session but `keep`, answered with how many
+  or as `revoke_client/1`.
+  """
+  def revoke_other_clients(keep), do: call({:revoke_others, keep})
 
   @doc """
   Drops what has expired: pairing tokens, sessions, tickets and DPoP replay records.
   Nothing expired is visible to a reader, so this only bounds what the MC keeps; it
   runs every ten minutes. Returns how many of each it dropped.
   """
-  def prune, do: GenServer.call(__MODULE__, :prune)
+  def prune, do: call(:prune)
 
   @doc """
   Watches the access list under `ref` (`HalC2.Watchers`); replies with its revision and
   snapshot.
   """
-  def subscribe(pid, ref \\ nil), do: GenServer.call(__MODULE__, {:subscribe, pid, ref})
+  def subscribe(pid, ref \\ nil), do: call({:subscribe, pid, ref})
   def unsubscribe(pid, ref \\ nil), do: GenServer.cast(__MODULE__, {:unsubscribe, pid, ref})
+
+  defp call(request) do
+    case GenServer.call(__MODULE__, request, @call_limit) do
+      {:error, :unavailable} -> raise Unavailable
+      answer -> answer
+    end
+  end
 
   # --- server ------------------------------------------------------------------
 
@@ -644,11 +726,6 @@ defmodule HalC2.Auth do
     for {{:watcher, pid}, entry} <- :ets.match_object(@live, {{:watcher, :_}, :_}),
         do: :ets.insert(@live, {{:watcher, pid}, HalC2.Watchers.monitor_entry(entry, pid)})
 
-    path = HalC2.Store.path()
-    with_db(path, &ensure_schema/1)
-    dev = dev_credential(path)
-    revoked = revoke(path, "subject = ?1 AND id IS NOT ?2", ["reusable-dev-token", dev[:id]])
-
     desktop =
       case Application.get_env(:hal_c2, :desktop_token) do
         nil ->
@@ -663,73 +740,51 @@ defmodule HalC2.Auth do
           %{hash: hash(token), expires_at: expires_at}
       end
 
-    state = %{path: path, desktop: desktop, dev: dev}
-    close_sockets(state, revoked)
     Process.send_after(self(), :prune, @prune_every)
 
-    {:ok, broadcast(state, removed_clients(revoked))}
+    # The store is readied before anything else is written, then come the revokes and the
+    # connections the last run did not get to write. It may have stopped before it had
+    # closed the sockets of a session it refused, so each is refused again.
+    refused = :ets.match_object(@live, {{:refused, :_}, :_})
+    revokes = for {{:refused, id}, revoke} <- refused, refuse([id], revoke), do: revoke
+    waiting = for write <- [:setup | revokes] ++ [:connections], do: entry(write, nil)
+
+    state =
+      work_off(%{
+        path: HalC2.Store.path(),
+        desktop: desktop,
+        dev: dev_credential(),
+        waiting: waiting
+      })
+
+    if waits?(state, :setup), do: hold_back(state)
+    {:ok, state}
   end
 
   @impl true
-  def handle_call({:exchange, token, client}, _from, state) do
-    # One transaction: the token is spent only if its session is created with it.
-    {reply, events, replaced} =
-      with_db(state.path, fn db ->
-        transaction(db, fn ->
-          case grant(db, token, client, state) do
-            {:ok, granted, subject, events} ->
-              requested = client[:scopes] || granted
+  def handle_call({:exchange, _token, _client} = write, from, state),
+    do: {:noreply, ask(state, write, from)}
 
-              if Scopes.covers?(granted, requested) do
-                case HalC2.Auth.Dpop.claim(client[:proof]) do
-                  :ok ->
-                    # Desktop restarts forget the previous token, so its session is replaced.
-                    replaced =
-                      if subject == "desktop-bootstrap",
-                        do: revoke_rows(db, "subject = ?1", [subject]),
-                        else: []
-
-                    {reply, created} = create_session(db, requested, subject, client, state)
-                    {reply, events ++ removed_clients(replaced) ++ created, replaced}
-
-                  {:error, :replay} ->
-                    {:rollback, {{:error, :dpop, :replay}, [], []}}
-                end
-              else
-                {:rollback, {{:error, :scope_not_granted}, [], []}}
-              end
-
-            {:error, events} ->
-              {:error, events, []}
-          end
-        end)
-      end)
-
-    drop_tickets(replaced)
-    close_sockets(state, replaced)
-    {:reply, reply, broadcast(state, events)}
-  end
-
-  def handle_call(:create_cluster_invite, _from, state) do
-    create_link(
-      %{"label" => "Cluster invite"},
-      ~w(access:write terminal:operate),
-      state,
-      "cluster-invite"
-    )
+  def handle_call(:create_cluster_invite, from, state) do
+    input = %{"label" => "Cluster invite"}
+    create_link(input, ~w(access:write terminal:operate), from, state, "cluster-invite")
   end
 
   def handle_call({:cluster_invite, id}, _from, state) when is_binary(id) do
-    found =
-      with_db(state.path, fn db ->
-        query(
-          db,
-          "SELECT 1 FROM auth_pairing WHERE id = ?1 AND kind = 'cluster-invite' AND expires_at > ?2",
-          [id, now()]
-        ) != []
-      end)
-
-    {:reply, found, state}
+    reading(state, fn ->
+      id not in refused() and
+        with_db(
+          state.path,
+          fn db ->
+            query(
+              db,
+              "SELECT 1 FROM auth_pairing WHERE id = ?1 AND kind = 'cluster-invite' AND expires_at > ?2",
+              [id, now()]
+            ) != []
+          end,
+          @read_wait
+        )
+    end)
   end
 
   def handle_call({:grant_known, token}, _from, state) do
@@ -748,133 +803,69 @@ defmodule HalC2.Auth do
     {:reply, known, state}
   end
 
-  def handle_call({:consume_cluster_invite, id, proof, message}, _from, state)
-      when is_binary(id) and is_binary(proof) and is_binary(message) do
-    {reply, events} =
-      with_db(state.path, fn db ->
-        transaction(db, fn ->
-          with [[stored, expires]] <-
-                 query(
-                   db,
-                   "SELECT token_hash, expires_at FROM auth_pairing WHERE id = ?1 AND kind = 'cluster-invite'",
-                   [id]
-                 ),
-               true <- expires > now(),
-               {:ok, key} <- Base.decode16(stored, case: :lower),
-               expected <- :crypto.mac(:hmac, :sha256, key, message),
-               true <-
-                 byte_size(proof) == byte_size(expected) and :crypto.hash_equals(proof, expected),
-               [[^id]] <-
-                 query(
-                   db,
-                   "DELETE FROM auth_pairing WHERE id = ?1 AND kind = 'cluster-invite' RETURNING id",
-                   [id]
-                 ) do
-            {:ok, [event("pairingLinkRemoved", %{"id" => id})]}
-          else
-            _ -> {{:error, :link_invalid}, []}
-          end
-        end)
-      end)
+  def handle_call({:consume_cluster_invite, id, proof, message} = write, from, state)
+      when is_binary(id) and is_binary(proof) and is_binary(message),
+      do: {:noreply, ask(state, write, from)}
 
-    {:reply, reply, broadcast(state, events)}
-  end
-
-  def handle_call({:create_link, input, creator_scopes}, _from, state) do
+  def handle_call({:create_link, input, creator_scopes}, from, state) do
     case delegated_scopes(Map.get(input, "scopes", @standard_scopes), creator_scopes) do
-      {:ok, scopes} -> create_link(input, scopes, state)
+      {:ok, scopes} -> create_link(input, scopes, from, state)
       {:error, _} = error -> {:reply, error, state}
     end
   end
 
-  def handle_call({:create_link, input}, _from, state) do
+  def handle_call({:create_link, input}, from, state) do
     scopes = Enum.filter(input["scopes"] || @standard_scopes, &(&1 in Scopes.all()))
-    create_link(input, scopes, state)
+    create_link(input, scopes, from, state)
   end
 
-  def handle_call(:prune, _from, state) do
-    {counts, expired} = prune_expired(state.path)
-    {:reply, counts, broadcast(state, removed_clients(expired))}
+  def handle_call(:prune, from, state), do: {:noreply, ask(state, :prune, from)}
+
+  def handle_call(:links, _from, state), do: reading(state, fn -> links(state.path) end)
+
+  def handle_call({:revoke_link, _id} = write, from, state),
+    do: {:noreply, ask(state, write, from)}
+
+  def handle_call(:clients, _from, state), do: reading(state, fn -> clients(state) end)
+
+  def handle_call({:renew, id} = write, from, state) do
+    if refused?(id),
+      do: {:reply, :error, state},
+      else: {:noreply, ask(state, write, from)}
   end
 
-  def handle_call(:links, _from, state), do: {:reply, links(state.path), state}
+  def handle_call({:revoke_client, _id} = write, from, state),
+    do: {:noreply, ask(state, write, from)}
 
-  def handle_call({:revoke_link, id}, _from, state) do
-    revoked =
-      with_db(state.path, fn db ->
-        query(db, "DELETE FROM auth_pairing WHERE id = ?1 RETURNING id", [id]) != []
-      end)
-
-    events = if revoked, do: [event("pairingLinkRemoved", %{"id" => id})], else: []
-    {:reply, revoked, broadcast(state, events)}
-  end
-
-  def handle_call(:clients, _from, state), do: {:reply, clients(state), state}
-
-  def handle_call({:renew, id}, _from, state) do
-    now = now()
-
-    renewed =
-      with_db(state.path, fn db ->
-        query(
-          db,
-          """
-          UPDATE auth_sessions
-          SET expires_at = MAX(expires_at, CASE WHEN proof_jkt IS NULL THEN ?2 ELSE ?3 END)
-          WHERE id = ?1 AND expires_at > ?4
-          RETURNING expires_at
-          """,
-          [id, now + @session_ttl, now + @dpop_session_ttl, now]
-        )
-      end)
-
-    case renewed do
-      [[expires_at]] -> {:reply, {:ok, expires_at}, broadcast(state, client_events(state, id))}
-      [] -> {:reply, :error, state}
-    end
-  end
-
-  def handle_call({:revoke_client, id}, _from, state) do
-    revoked = revoke(state.path, "id = ?1", [id])
-    close_sockets(state, revoked)
-    {:reply, revoked != [], broadcast(state, removed_clients(revoked))}
-  end
-
-  def handle_call({:revoke_others, keep}, _from, state) do
-    revoked = revoke(state.path, "id IS NOT ?1", [keep])
-    close_sockets(state, revoked)
-    {:reply, length(revoked), broadcast(state, removed_clients(revoked))}
-  end
+  def handle_call({:revoke_others, _keep} = write, from, state),
+    do: {:noreply, ask(state, write, from)}
 
   def handle_call({:subscribe, pid, ref}, _from, state) do
-    entry =
-      case :ets.lookup(@live, {:watcher, pid}) do
-        [{_, entry}] -> entry
-        [] -> nil
-      end
+    reading(state, fn ->
+      snapshot = %{"pairingLinks" => links(state.path), "clientSessions" => clients(state)}
 
-    :ets.insert(@live, {{:watcher, pid}, HalC2.Watchers.add_entry(entry, pid, ref)})
+      entry =
+        case :ets.lookup(@live, {:watcher, pid}) do
+          [{_, entry}] -> entry
+          [] -> nil
+        end
 
-    snapshot = %{"pairingLinks" => links(state.path), "clientSessions" => clients(state)}
-    {:reply, {:ok, revision(), snapshot}, state}
+      :ets.insert(@live, {{:watcher, pid}, HalC2.Watchers.add_entry(entry, pid, ref)})
+      {:ok, revision(), snapshot}
+    end)
   end
 
-  defp create_link(input, scopes, state, kind \\ "pairing-link") do
-    with {:ok, ttl} <- link_ttl(input["ttlMs"]) do
-      link =
-        with_db(
-          state.path,
-          &insert_pairing(&1, input["label"], scopes, ttl, input["proofKeyThumbprint"], kind)
-        )
+  # A store that cannot be read is the caller's to hear about (`call/1`), not a crash.
+  defp reading(state, fun) do
+    ready!()
+    {:reply, fun.(), state}
+  rescue
+    Unavailable -> {:reply, {:error, :unavailable}, state}
+  end
 
-      listed =
-        Map.drop(link, ["credential"])
-        |> Map.merge(%{"subject" => input["subject"] || "pairing-link"})
-        |> Map.merge(granted(scopes))
-
-      state = broadcast(state, [event("pairingLinkUpserted", listed)])
-      {:reply, {:ok, Map.take(link, ~w(id credential label expiresAt))}, state}
-    else
+  defp create_link(input, scopes, from, state, kind \\ "pairing-link") do
+    case link_ttl(input["ttlMs"]) do
+      {:ok, ttl} -> {:noreply, ask(state, {:insert_link, input, scopes, ttl, kind}, from)}
       :error -> {:reply, {:error, :invalid_ttl}, state}
     end
   end
@@ -897,22 +888,19 @@ defmodule HalC2.Auth do
   def handle_cast({:connected, id, socket, client}, state) do
     # The socket read its session before it connected, so a revoke may have come first:
     # it is told to close, as the sockets open at a revoke are.
-    if session_exists?(state.path, id) do
+    if session_exists?(state.path, id, @read_wait) do
       Process.monitor(socket)
       :ets.insert(@live, {{:socket, socket}, id})
-      connection = {id, now(), client}
-
-      state =
-        case state do
-          %{unsaved: earlier} -> %{state | unsaved: earlier ++ [connection]}
-          _ -> save_connections(state, [connection])
-        end
-
-      {:noreply, broadcast(state, client_events(state, id))}
+      {:noreply, note_connection(state, {id, now(), client})}
     else
       send(socket, {:hal_c2_session_revoked, id})
       {:noreply, state}
     end
+  rescue
+    # Whether it may stay cannot be read yet, so it is asked again.
+    Unavailable ->
+      Process.send_after(self(), {:"$gen_cast", {:connected, id, socket, client}}, @retry_every)
+      {:noreply, state}
   end
 
   def handle_cast({:unsubscribe, pid, ref}, state) do
@@ -926,28 +914,23 @@ defmodule HalC2.Auth do
     {:noreply, state}
   end
 
+  @impl true
   def handle_info(:prune, state) do
-    {_counts, expired} = prune_expired(state.path)
     Process.send_after(self(), :prune, @prune_every)
-    {:noreply, broadcast(state, removed_clients(expired))}
+    {:noreply, if(waits?(state, :prune), do: state, else: ask(state, :prune, nil))}
   end
 
-  # Connections a slow save kept out of the store (`save_connections/2`).
+  def handle_info(:work_off, state),
+    do: {:noreply, state |> Map.delete(:retrying) |> work_off()}
+
+  # An MC upgraded while it ran: the release before kept these in its state, and timed this.
   def handle_info(:save_connections, state) do
-    connections = Map.get(state, :unsaved, [])
-
-    case save_connections(state, connections) do
-      %{unsaved: _} = state ->
-        {:noreply, state}
-
-      state ->
-        ids = connections |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
-        {:noreply, broadcast(state, Enum.flat_map(ids, &client_events(state, &1)))}
-    end
+    {earlier, state} = Map.pop(state, :unsaved, [])
+    :ets.insert(@live, {:unsaved, earlier ++ unsaved()})
+    {:noreply, if(waits?(state, :connections), do: state, else: ask(state, :connections, nil))}
   end
 
   # A watcher left, or a socket closed (its session may now be offline).
-  @impl true
   def handle_info({:DOWN, _ref, :process, pid, _}, state) do
     :ets.delete(@live, {:watcher, pid})
 
@@ -965,68 +948,392 @@ defmodule HalC2.Auth do
 
   # --- store -------------------------------------------------------------------
 
-  # Notes when sessions connected and what their clients reported: `{id, at, report}`,
-  # oldest first. Those a slow save keeps out of the store wait in `:unsaved` for
-  # `:save_connections`, as everyone who asks Auth something would wait for that save
-  # otherwise.
-  defp save_connections(state, connections) do
-    saved =
-      try_write(state.path, fn db ->
-        for {id, at, client} <- connections do
-          exec(
-            db,
-            "UPDATE auth_sessions SET last_connected_at = ?1, surface = COALESCE(?3, surface), app_version = COALESCE(?4, app_version) WHERE id = ?2",
-            [at, id, client[:surface], client[:app_version]]
-          )
-        end
-      end)
+  # Notes when a session connected and what its client reported, `{id, at, report}`. A
+  # connection a save keeps out of the store waits in ETS, oldest first, and survives a
+  # crash of this server, not a stop of the MC.
+  defp note_connection(state, {id, _at, _client} = connection) do
+    :ets.insert(@live, {:unsaved, unsaved() ++ [connection]})
+    state = if waits?(state, :connections), do: state, else: ask(state, :connections, nil)
+    # Watchers hear that it is online now, and when it connected once that is noted.
+    if unsaved() == [], do: state, else: broadcast(state, client_events(state, id))
+  end
 
-    if saved == :busy do
-      Process.send_after(self(), :save_connections, @retry_every)
-      Map.put(state, :unsaved, connections)
-    else
-      Map.delete(state, :unsaved)
+  defp unsaved do
+    case :ets.lookup(@live, :unsaved) do
+      [{_, connections}] -> connections
+      [] -> []
     end
   end
 
-  defp prune_expired(path) do
-    now = now()
+  # --- writes that wait their turn ---------------------------------------------
 
-    {pairing, expired} =
-      with_db(path, fn db ->
-        {length(query(db, "DELETE FROM auth_pairing WHERE expires_at <= ?1 RETURNING 1", [now])),
-         for(
-           [id] <-
-             query(db, "DELETE FROM auth_sessions WHERE expires_at <= ?1 RETURNING id", [now]),
-           do: id
-         )}
-      end)
+  # Makes `write` now, or once the writes asked for before it are made and no save holds
+  # the database. `from` is answered by `@patience` at the latest; nil is this server
+  # itself, whose writes wait as long as it takes. Writes are data, not functions, so
+  # those waiting outlive an upgrade of this module.
+  defp ask(state, write, from) do
+    entry = entry(write, from)
+    # A revoke asked for again takes the place of the one nobody waits for any more.
+    waiting = Enum.reject(waiting(state), &(&1.from == nil and &1.write == write))
+    state = Map.put(state, :waiting, waiting ++ [entry])
+    state = if waiting == [], do: work_off(state), else: retry_later(state)
+    # Writes are made in order, so while any waits this one does.
+    if waiting(state) == [], do: state, else: shut_out(state, write, from)
+  end
 
-    # Counted first: a ticket never outlives its session, so the ones of a session that
-    # ran out are among the expired, and `drop_tickets/1` would leave nothing to count.
-    # Three-element tickets are from before tickets named their route.
+  defp entry(write, from) do
+    until = if from, do: System.monotonic_time(:millisecond) + @patience
+    %{write: write, from: from, at: now(), until: until}
+  end
+
+  # The state of an MC upgraded while it ran has no such key.
+  defp waiting(state), do: Map.get(state, :waiting, [])
+  defp waits?(state, write), do: Enum.any?(waiting(state), &(&1.write == write))
+
+  defp retry_later(%{retrying: true} = state), do: state
+
+  defp retry_later(state) do
+    Process.send_after(self(), :work_off, @retry_every)
+    Map.put(state, :retrying, true)
+  end
+
+  # Makes the waiting writes in the order they were asked for, until one finds the
+  # database held.
+  defp work_off(state) do
+    state = Map.put(state, :waiting, Enum.flat_map(waiting(state), &still_wanted/1))
+
+    with [entry | rest] <- waiting(state),
+         {:done, result} <- try_write(state, entry) do
+      state |> Map.put(:waiting, rest) |> written(entry, result) |> work_off()
+    else
+      [] -> state
+      :busy -> retry_later(state)
+      {:failed, entry} -> state |> Map.update!(:waiting, &[entry | tl(&1)]) |> retry_later()
+    end
+  end
+
+  # A caller that has waited long enough is answered, one that is gone needs no answer, and
+  # neither's write is made later, but for a revoke, which is.
+  defp still_wanted(%{from: nil} = entry), do: [entry]
+
+  defp still_wanted(%{from: {pid, _}, until: until, write: write} = entry) do
+    late? = until <= System.monotonic_time(:millisecond)
+    gone? = node(pid) == node() and not Process.alive?(pid)
+
+    cond do
+      revoke?(write) and (late? or gone?) ->
+        GenServer.reply(entry.from, {:error, :revoke_waits})
+        [%{entry | from: nil}]
+
+      late? or gone? ->
+        GenServer.reply(entry.from, {:error, :busy})
+        []
+
+      true ->
+        [entry]
+    end
+  end
+
+  defp revoke?({name, _}), do: name in [:revoke_client, :revoke_others, :revoke_link]
+  defp revoke?(_write), do: false
+
+  # What fails for another reason (a full disk) crashes this server, but for the writes a
+  # restart makes again (`init/1`), which would crash it for good: a revoke waits as if the
+  # database were held, said once in the log, and when a session connected is forgotten.
+  defp try_write(state, %{write: write, at: at} = entry) do
+    write(state.path, &perform(write, &1, at, state))
+  rescue
+    Unavailable ->
+      :busy
+
+    error ->
+      cond do
+        write == :connections ->
+          Logger.error("when a session connected was not saved: #{Exception.message(error)}")
+          {:done, {:ok, [], []}}
+
+        revoke?(write) ->
+          if not Map.has_key?(entry, :failed),
+            do: Logger.error("a revoke is not saved yet: #{Exception.message(error)}")
+
+          {:failed, Map.put(entry, :failed, true)}
+
+        true ->
+          reraise(error, __STACKTRACE__)
+      end
+  end
+
+  # What a revoke that waits takes away meanwhile: what it names is refused from now on.
+  defp shut_out(state, {:revoke_client, id} = write, _from) do
+    refuse([id], write)
+    state
+  end
+
+  defp shut_out(state, {:revoke_link, id} = write, _from) do
+    refuse([id], write)
+    refuse_pairings(state)
+  end
+
+  defp shut_out(state, {:revoke_others, keep}, from) do
+    sql = "SELECT id FROM auth_sessions WHERE id IS NOT ?1"
+    others = with_db(state.path, &query(&1, sql, [keep]), @read_wait)
+    for [id] <- others, do: refuse([id], {:revoke_client, id})
+    refuse_pairings(state)
+  rescue
+    # Whom to shut out cannot be read, so nothing is.
+    Unavailable ->
+      if from, do: GenServer.reply(from, {:error, :busy})
+      Map.update!(state, :waiting, &List.delete_at(&1, -1))
+  end
+
+  defp shut_out(state, _write, _from), do: state
+
+  # The pairings asked for before a revoke of links or sessions would still let someone in
+  # after it was asked for. Whoever's link is not the one revoked may try again.
+  defp refuse_pairings(state) do
+    {pairings, waiting} =
+      Enum.split_with(
+        waiting(state),
+        &(is_tuple(&1.write) and elem(&1.write, 0) in [:exchange, :consume_cluster_invite])
+      )
+
+    for %{from: from} <- pairings, do: GenServer.reply(from, {:error, :busy})
+    Map.put(state, :waiting, waiting)
+  end
+
+  defp refuse(ids, revoke) do
+    for id <- ids, do: :ets.insert(@live, {{:refused, id}, revoke})
+    ids |> drop_tickets() |> close_sockets()
+    :ok
+  end
+
+  @doc """
+  Whether a revoke of the session or pairing link `id` waits to be saved: it is refused
+  like one that is gone, though it is listed until then.
+  """
+  @spec refused?(String.t()) :: boolean
+  def refused?(id), do: id in refused()
+
+  # The sessions and pairing links refused because a revoke of them waits.
+  defp refused do
+    if :ets.whereis(@live) == :undefined,
+      do: [],
+      else: :ets.select(@live, [{{{:refused, :"$1"}, :_}, [], [:"$1"]}])
+  end
+
+  # Before `:setup` is written, sign-ins are judged by the store as it is, or not at all
+  # when it lacks what this release reads. A development credential no longer set is
+  # refused at once, as `:setup` revokes it.
+  defp hold_back(state) do
+    old =
+      with_db(
+        state.path,
+        fn db -> if in_format?(db), do: query(db, @old_dev_sessions, [state.dev[:id]]) end,
+        @read_wait
+      )
+
+    if old,
+      do: for([id] <- old, do: refuse([id], {:revoke_client, id})),
+      else: :ets.insert(@live, {:unready, true})
+  rescue
+    Unavailable -> :ets.insert(@live, {:unready, true})
+  end
+
+  defp in_format?(db) do
+    Enum.all?(@columns, fn {table, column, _} -> column in columns(db, table) end) and
+      query(db, "SELECT 1 FROM auth_sessions WHERE id IS NULL LIMIT 1", []) == []
+  end
+
+  defp ready! do
+    if :ets.whereis(@live) != :undefined and :ets.member(@live, :unready), do: raise(Unavailable)
+  end
+
+  # Tells everyone concerned that `write` is in the store: the watchers, then its caller.
+  defp written(state, %{write: write, from: from}, {reply, events, revoked}) do
+    reply = settle(write, reply)
+    # A revoked session's sockets close, and what refused it meanwhile goes with its row.
+    revoked |> drop_tickets() |> close_sockets()
+    for id <- revoked, do: :ets.delete(@live, {:refused, id})
+    state = broadcast(state, events)
+    if from, do: GenServer.reply(from, reply)
+    state
+  end
+
+  defp settle(:setup, reply) do
+    :ets.delete(@live, :unready)
+    reply
+  end
+
+  defp settle(:connections, reply) do
+    :ets.delete(@live, :unsaved)
+    reply
+  end
+
+  defp settle({name, id}, reply) when name in [:revoke_client, :revoke_link] do
+    :ets.delete(@live, {:refused, id})
+    reply
+  end
+
+  # Counted before the tickets of the expired are dropped with them: a ticket never
+  # outlives its session, so there would be nothing left to count.
+  # Three-element tickets are from before tickets named their route.
+  defp settle(:prune, {pairing, sessions, now}) do
     tickets =
       :ets.select_delete(@tickets, [
         {{:_, :"$1", :_, :_, :_}, [{:"=<", :"$1", now}], [true]},
         {{:_, :"$1", :_}, [{:"=<", :"$1", now}], [true]}
       ])
 
-    # A session that ran out takes the sockets it opened with it.
-    drop_tickets(expired)
-    close_sockets(nil, expired)
-    sessions = length(expired)
-
-    counts = %{
+    %{
       pairing: pairing,
       sessions: sessions,
       tickets: tickets,
       proofs: HalC2.Auth.Dpop.prune(),
       exchange_failures: HalC2.Auth.ExchangeLimit.prune()
     }
+  end
 
-    # The ids come back so the caller tells watchers each client is gone: the closed
-    # sockets' `:DOWN` finds no row left to report.
-    {counts, expired}
+  defp settle(_write, reply), do: reply
+
+  # What each write does inside its transaction, `at` being when it was asked for:
+  # `{reply, events, revoked session ids}`.
+  defp perform(:setup, db, _at, state) do
+    ensure_schema(db)
+
+    if state.dev do
+      exec(
+        db,
+        """
+        INSERT OR IGNORE INTO auth_sessions (token_hash, scopes, label, created_at, expires_at, id, device_type, subject)
+        VALUES (?1, ?2, 'Reusable dev token', ?3, ?4, ?5, 'unknown', 'reusable-dev-token')
+        """,
+        [state.dev.hash, Enum.join(@admin_scopes, " "), now(), @dev_expires_at, state.dev.id]
+      )
+    end
+
+    old = for [id] <- query(db, @old_dev_sessions, [state.dev[:id]]), do: id
+    for id <- old, do: revoke_rows(db, "id = ?1", [id])
+    {:ok, removed_clients(old), old}
+  end
+
+  defp perform(:connections, db, _at, state) do
+    connections = unsaved()
+
+    for {id, at, client} <- connections do
+      exec(
+        db,
+        "UPDATE auth_sessions SET last_connected_at = ?1, surface = COALESCE(?3, surface), app_version = COALESCE(?4, app_version) WHERE id = ?2",
+        [at, id, client[:surface], client[:app_version]]
+      )
+    end
+
+    ids = connections |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
+    {:ok, Enum.flat_map(ids, &client_rows(db, state, &1)), []}
+  end
+
+  # The token is spent only if its session is created with it.
+  defp perform({:exchange, token, client}, db, _at, state) do
+    with {:ok, granted, subject, events} <- grant(db, token, client, state),
+         requested = client[:scopes] || granted,
+         {_, true} <- {:covered, Scopes.covers?(granted, requested)},
+         :ok <- HalC2.Auth.Dpop.claim(client[:proof]) do
+      # Desktop restarts forget the previous token, so its session is replaced.
+      replaced =
+        if subject == "desktop-bootstrap",
+          do: revoke_rows(db, "subject = ?1", [subject]),
+          else: []
+
+      {reply, created} = create_session(db, requested, subject, client, state)
+      {reply, events ++ removed_clients(replaced) ++ created, replaced}
+    else
+      {:error, :replay} -> {:rollback, {{:error, :dpop, :replay}, [], []}}
+      {:error, events} -> {:error, events, []}
+      {:covered, false} -> {:rollback, {{:error, :scope_not_granted}, [], []}}
+    end
+  end
+
+  defp perform({:insert_link, input, scopes, ttl, kind}, db, _at, _state) do
+    link = insert_pairing(db, input["label"], scopes, ttl, input["proofKeyThumbprint"], kind)
+
+    listed =
+      Map.drop(link, ["credential"])
+      |> Map.merge(%{"subject" => input["subject"] || "pairing-link"})
+      |> Map.merge(granted(scopes))
+
+    {{:ok, Map.take(link, ~w(id credential label expiresAt))},
+     [event("pairingLinkUpserted", listed)], []}
+  end
+
+  defp perform({:consume_cluster_invite, id, proof, message}, db, _at, _state) do
+    with [[stored, expires]] <-
+           query(
+             db,
+             "SELECT token_hash, expires_at FROM auth_pairing WHERE id = ?1 AND kind = 'cluster-invite'",
+             [id]
+           ),
+         true <- expires > now(),
+         {:ok, key} <- Base.decode16(stored, case: :lower),
+         expected <- :crypto.mac(:hmac, :sha256, key, message),
+         true <-
+           byte_size(proof) == byte_size(expected) and :crypto.hash_equals(proof, expected),
+         [[^id]] <-
+           query(
+             db,
+             "DELETE FROM auth_pairing WHERE id = ?1 AND kind = 'cluster-invite' RETURNING id",
+             [id]
+           ) do
+      {:ok, [event("pairingLinkRemoved", %{"id" => id})], []}
+    else
+      _ -> {{:error, :link_invalid}, [], []}
+    end
+  end
+
+  defp perform({:revoke_link, id}, db, _at, _state) do
+    revoked = query(db, "DELETE FROM auth_pairing WHERE id = ?1 RETURNING id", [id]) != []
+    events = if revoked, do: [event("pairingLinkRemoved", %{"id" => id})], else: []
+    {revoked, events, []}
+  end
+
+  # From when it was asked for: a session that ran out while its renewal waited was in time.
+  defp perform({:renew, id}, db, at, state) do
+    renewed =
+      query(
+        db,
+        """
+        UPDATE auth_sessions
+        SET expires_at = MAX(expires_at, CASE WHEN proof_jkt IS NULL THEN ?2 ELSE ?3 END)
+        WHERE id = ?1 AND expires_at > ?4
+        RETURNING expires_at
+        """,
+        [id, at + @session_ttl, at + @dpop_session_ttl, at]
+      )
+
+    case renewed do
+      [[expires_at]] -> {{:ok, expires_at}, client_rows(db, state, id), []}
+      [] -> {:error, [], []}
+    end
+  end
+
+  defp perform({:revoke_client, id}, db, _at, _state) do
+    revoked = revoke_rows(db, "id = ?1", [id])
+    {revoked != [], removed_clients(revoked), revoked}
+  end
+
+  defp perform({:revoke_others, keep}, db, _at, _state) do
+    revoked = revoke_rows(db, "id IS NOT ?1", [keep])
+    {length(revoked), removed_clients(revoked), revoked}
+  end
+
+  # A session that ran out takes the sockets it opened with it. Watchers are told each
+  # client is gone here: the closed sockets' `:DOWN` finds no row left to report.
+  defp perform(:prune, db, _at, _state) do
+    now = now()
+
+    pairing =
+      length(query(db, "DELETE FROM auth_pairing WHERE expires_at <= ?1 RETURNING 1", [now]))
+
+    expired = revoke_rows(db, "expires_at <= ?1", [now])
+    {{pairing, length(expired), now}, removed_clients(expired), expired}
   end
 
   defp insert_pairing(
@@ -1098,14 +1405,19 @@ defmodule HalC2.Auth do
   end
 
   defp live_pairing?(db, token) do
-    query(
-      db,
-      """
-      SELECT 1 FROM auth_pairing
-      WHERE token_hash = ?1 AND (kind IS NULL OR kind = 'pairing-link') AND expires_at > ?2
-      """,
-      [hash(typed(token)), now()]
-    ) != []
+    refused = refused()
+
+    live =
+      query(
+        db,
+        """
+        SELECT id FROM auth_pairing
+        WHERE token_hash = ?1 AND (kind IS NULL OR kind = 'pairing-link') AND expires_at > ?2
+        """,
+        [hash(typed(token)), now()]
+      )
+
+    Enum.any?(live, fn [id] -> id not in refused end)
   end
 
   defp create_session(db, scopes, subject, client, state) do
@@ -1136,32 +1448,15 @@ defmodule HalC2.Auth do
       ]
     )
 
-    upserted =
-      for client <- session_rows(db, online(state), "id = ?1", [id]),
-          do: event("clientUpserted", client)
-
-    {{:ok, access, div(ttl, 1000), scopes}, upserted}
+    {{:ok, access, div(ttl, 1000), scopes}, client_rows(db, state, id)}
   end
 
-  # The reusable development credential, as a session of its own in this MC's store
-  # (created once; a revoked one comes back on the next start).
-  defp dev_credential(path) do
+  # The reusable development credential, which `:setup` makes a session of its own in this
+  # MC's store (created once; a revoked one comes back on the next start).
+  defp dev_credential do
     case Application.get_env(:hal_c2, :dev_auth_token) do
       token when is_binary(token) and token != "" ->
-        id = "dev-auth-" <> hash(token)
-
-        with_db(path, fn db ->
-          exec(
-            db,
-            """
-            INSERT OR IGNORE INTO auth_sessions (token_hash, scopes, label, created_at, expires_at, id, device_type, subject)
-            VALUES (?1, ?2, 'Reusable dev token', ?3, ?4, ?5, 'unknown', 'reusable-dev-token')
-            """,
-            [hash(token), Enum.join(@admin_scopes, " "), now(), @dev_expires_at, id]
-          )
-        end)
-
-        %{hash: hash(token), id: id}
+        %{hash: hash(token), id: "dev-auth-" <> hash(token)}
 
       _ ->
         nil
@@ -1169,23 +1464,25 @@ defmodule HalC2.Auth do
   end
 
   defp links(path) do
-    with_db(path, fn db ->
-      for [id, label, scopes, created, expires] <-
-            query(
-              db,
-              "SELECT id, label, scopes, created_at, expires_at FROM auth_pairing WHERE expires_at > ?1 AND id IS NOT NULL ORDER BY created_at",
-              [now()]
-            ) do
-        %{
-          "id" => id,
-          "subject" => "pairing-link",
-          "createdAt" => iso(created || expires - @pairing_ttl),
-          "expiresAt" => iso(expires)
-        }
-        |> Map.merge(granted(scopes(scopes)))
-        |> put_present("label", label)
-      end
-    end)
+    with_db(path, &link_rows/1, @read_wait)
+  end
+
+  defp link_rows(db) do
+    for [id, label, scopes, created, expires] <-
+          query(
+            db,
+            "SELECT id, label, scopes, created_at, expires_at FROM auth_pairing WHERE expires_at > ?1 AND id IS NOT NULL ORDER BY created_at",
+            [now()]
+          ) do
+      %{
+        "id" => id,
+        "subject" => "pairing-link",
+        "createdAt" => iso(created || expires - @pairing_ttl),
+        "expiresAt" => iso(expires)
+      }
+      |> Map.merge(granted(scopes(scopes)))
+      |> put_present("label", label)
+    end
   end
 
   # Administrators first, then the connected, then the newest. A client whose session ran
@@ -1197,7 +1494,10 @@ defmodule HalC2.Auth do
     expired = if open == [], do: "", else: " OR id IN (#{marks})"
 
     state.path
-    |> with_db(&session_rows(&1, online, "expires_at > ?1" <> expired, [now() | open]))
+    |> with_db(
+      &session_rows(&1, online, "expires_at > ?1" <> expired, [now() | open]),
+      @read_wait
+    )
     |> Enum.sort_by(& &1["issuedAt"], :desc)
     |> Enum.sort_by(&{"access:write" not in &1["scopes"], not &1["connected"]})
   end
@@ -1256,7 +1556,7 @@ defmodule HalC2.Auth do
   end
 
   # A revoked session's open sockets close (`HalC2.Web.Socket`) rather than outlive it.
-  defp close_sockets(_state, ids) do
+  defp close_sockets(ids) do
     if :ets.whereis(@live) != :undefined do
       for [socket, id] <- :ets.match(@live, {{:socket, :"$1"}, :"$2"}),
           id in ids,
@@ -1266,11 +1566,16 @@ defmodule HalC2.Auth do
 
   defp removed_clients(ids), do: for(id <- ids, do: event("clientRemoved", %{"sessionId" => id}))
 
+  # None when the store cannot be read: the next event about the client says the same.
   defp client_events(state, id) do
-    with_db(state.path, fn db ->
-      for client <- session_rows(db, online(state), "id = ?1", [id]),
-          do: event("clientUpserted", client)
-    end)
+    with_db(state.path, &client_rows(&1, state, id), @read_wait)
+  rescue
+    Unavailable -> []
+  end
+
+  defp client_rows(db, state, id) do
+    for client <- session_rows(db, online(state), "id = ?1", [id]),
+        do: event("clientUpserted", client)
   end
 
   @doc "How a session authenticates (`sessionMethod`): with or without a DPoP key."
@@ -1325,9 +1630,7 @@ defmodule HalC2.Auth do
     Enum.each(@schema, &(:ok = Sqlite3.execute(db, &1)))
 
     for {table, column, type} <- @columns do
-      existing = for [_, name | _] <- query(db, "PRAGMA table_info(#{table})", []), do: name
-
-      unless column in existing,
+      unless column in columns(db, table),
         do: :ok = Sqlite3.execute(db, "ALTER TABLE #{table} ADD COLUMN #{column} #{type}")
     end
 
@@ -1354,8 +1657,16 @@ defmodule HalC2.Auth do
     )
   end
 
-  defp session_exists?(path, id),
-    do: with_db(path, &(query(&1, "SELECT 1 FROM auth_sessions WHERE id = ?1", [id]) != []))
+  defp columns(db, table),
+    do: for([_, name | _] <- query(db, "PRAGMA table_info(#{table})", []), do: name)
+
+  # Whether the session is there and no revoke of it waits.
+  defp session_exists?(path, id, wait \\ 5_000) do
+    ready!()
+
+    id not in refused() and
+      with_db(path, &(query(&1, "SELECT 1 FROM auth_sessions WHERE id = ?1", [id]) != []), wait)
+  end
 
   defp scopes(nil), do: @standard_scopes
   defp scopes(text), do: Scopes.load(text)
@@ -1409,9 +1720,9 @@ defmodule HalC2.Auth do
 
   defp iso(ms), do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
 
-  defp with_db(path, fun) do
+  defp with_db(path, fun, wait \\ 5_000) do
     {:ok, db} = Sqlite3.open(path)
-    :ok = Sqlite3.execute(db, "PRAGMA busy_timeout = 5000")
+    :ok = Sqlite3.execute(db, "PRAGMA busy_timeout = #{wait}")
 
     try do
       fun.(db)
@@ -1420,54 +1731,57 @@ defmodule HalC2.Auth do
     end
   end
 
-  # Writes at once, or answers `:busy` when a save has held the database for `@brief_wait`.
-  defp try_write(path, fun) do
-    with_db(path, fn db ->
-      :ok = Sqlite3.execute(db, "PRAGMA busy_timeout = #{@brief_wait}")
-
-      case Sqlite3.execute(db, "BEGIN IMMEDIATE") do
-        :ok ->
-          result = fun.(db)
-          :ok = Sqlite3.execute(db, "COMMIT")
-          result
-
-        {:error, reason} ->
-          if to_string(reason) =~ ~r/locked|busy/i,
-            do: :busy,
-            else: raise("the store at #{path} could not be written: #{reason}")
-      end
-    end)
+  # Writes what `fun` does, all or nothing: `{:done, result}`, or `:busy` when a save has
+  # held the database for `@brief_wait` and `fun` was not run. `fun` returning
+  # `{:rollback, result}` rolls its statements back and is done with `result`; an
+  # exception in it rolls them back, then propagates.
+  defp write(path, fun) do
+    with_db(
+      path,
+      fn db ->
+        case Sqlite3.execute(db, "BEGIN IMMEDIATE") do
+          :ok -> {:done, commit(db, fun)}
+          {:error, reason} -> if busy?(reason), do: :busy, else: unusable!(reason)
+        end
+      end,
+      @brief_wait
+    )
   end
 
-  # All or nothing: `fun` returning `{:rollback, result}` rolls the statements back and
-  # returns `result`; an exception in it rolls them back, then propagates.
-  defp transaction(db, fun) do
-    :ok = Sqlite3.execute(db, "BEGIN IMMEDIATE")
+  defp commit(db, fun) do
+    case fun.(db) do
+      {:rollback, result} ->
+        :ok = Sqlite3.execute(db, "ROLLBACK")
+        result
 
-    try do
-      case fun.() do
-        {:rollback, result} ->
-          :ok = Sqlite3.execute(db, "ROLLBACK")
-          result
-
-        result ->
-          :ok = Sqlite3.execute(db, "COMMIT")
-          result
-      end
-    rescue
-      error ->
-        Sqlite3.execute(db, "ROLLBACK")
-        reraise error, __STACKTRACE__
+      result ->
+        :ok = Sqlite3.execute(db, "COMMIT")
+        result
     end
+  rescue
+    error ->
+      Sqlite3.execute(db, "ROLLBACK")
+      reraise error, __STACKTRACE__
   end
 
   defp query(db, sql, args) do
-    {:ok, stmt} = Sqlite3.prepare(db, sql)
+    stmt = got!(Sqlite3.prepare(db, sql))
     :ok = Sqlite3.bind(stmt, args)
-    {:ok, rows} = Sqlite3.fetch_all(db, stmt)
+    rows = got!(Sqlite3.fetch_all(db, stmt))
     Sqlite3.release(db, stmt)
     rows
   end
+
+  defp got!({:ok, value}), do: value
+
+  defp got!({:error, reason}),
+    do: if(busy?(reason), do: raise(Unavailable), else: unusable!(reason))
+
+  # SQLite's words for a database another connection holds, and Exqlite's.
+  defp busy?(reason), do: to_string(reason) =~ ~r/\Adatabase (table |schema )?(is locked|busy)/i
+
+  @spec unusable!(term) :: no_return
+  defp unusable!(reason), do: raise("the store of sign-ins could not be used: #{reason}")
 
   defp exec(db, sql, args), do: query(db, sql, args) && :ok
 end

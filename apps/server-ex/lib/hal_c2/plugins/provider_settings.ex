@@ -83,13 +83,26 @@ defmodule HalC2.Plugins.ProviderSettings do
   def wire(_fields), do: []
 
   @doc """
+  Whether the setting `key` holds a secret, going by `fields`, its provider's own
+  description of its settings (`wire/1`). One the description leaves out, or a provider
+  nobody describes, goes by its name, so a password is not kept in plain text because the
+  plugin that knows it is not there.
+  """
+  def secret?(fields, key) do
+    case Enum.find(fields, &(&1["key"] == key)) do
+      nil -> HalC2.Redact.credential_name?(key)
+      field -> field["secret"] == true
+    end
+  end
+
+  @doc """
   What `config` (an instance's saved `config` map, string keys) gets wrong
   against `fields`, as `{:error, key, message}`, or `:ok`. Only declared keys
   that are present are checked; a field no client may edit is checked all the
   same, and a value of the wrong kind, a choice that is not offered, or text
   outside the field's pattern (other than the `""` an emptied `persist`
   field saves) is refused. A secret field also takes a secret reference
-  (`HalC2.SecretProviders`).
+  (`HalC2.SecretProviders`), and its value is never part of the message.
   """
   def validate(fields, config) when is_list(fields) and is_map(config) do
     Enum.find_value(fields, :ok, fn raw ->
@@ -106,8 +119,7 @@ defmodule HalC2.Plugins.ProviderSettings do
               nil
 
             not typed?(field, value) ->
-              {:error, field.key,
-               "the setting #{inspect(field.label || field.key)} cannot take #{inspect(value)}"}
+              cannot_take(field, value)
 
             true ->
               check_pattern(field, value)
@@ -127,9 +139,7 @@ defmodule HalC2.Plugins.ProviderSettings do
       {:ok, regex} ->
         if Regex.match?(regex, value),
           do: nil,
-          else:
-            {:error, field.key,
-             "the setting #{inspect(field.label || field.key)} cannot take #{inspect(value)}"}
+          else: cannot_take(field, value)
 
       {:error, _} ->
         nil
@@ -137,6 +147,12 @@ defmodule HalC2.Plugins.ProviderSettings do
   end
 
   defp check_pattern(_field, _value), do: nil
+
+  # A secret's value is left out: the message is shown and logged.
+  defp cannot_take(field, value) do
+    shown = if secret?(field), do: "that value", else: inspect(value)
+    {:error, field.key, "the setting #{inspect(field.label || field.key)} cannot take #{shown}"}
+  end
 
   defp secret?(field), do: field.type == "secret" or field.secret == true
 

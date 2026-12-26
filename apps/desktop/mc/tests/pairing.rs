@@ -4,13 +4,17 @@
 // Shared with connection.rs, which drives the socket half.
 #[allow(dead_code)]
 mod fake_mc;
+#[allow(dead_code)]
+mod tls_mc;
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::mpsc::{Receiver, channel};
 
 use fake_mc::{Event, FakeMc, PAIRING_TOKEN, Seen, TOKEN};
-use hal_c2_mc::pairing::{Client, Link, Outcome, exchange};
+use hal_c2_mc::pairing::{Client, Link, Outcome, Pairing, exchange, read_link, untrusted};
+use tls_mc::{Greeted, Heard, Machine};
+use tokio::net::TcpSocket;
 
 fn start() -> (FakeMc, Receiver<Event>, String) {
     let (events, seen) = channel();
@@ -45,12 +49,13 @@ fn exchanges(seen: &Receiver<Event>) -> Vec<String> {
         .collect()
 }
 
-/// An origin nothing listens at.
-fn closed_origin() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    format!("http://127.0.0.1:{port}")
+/// An origin nothing listens at, while its socket is kept: it holds the port, or the next
+/// server to ask for a free one, another test's, could be given it and answer.
+fn closed_origin() -> (TcpSocket, String) {
+    let held = TcpSocket::new_v4().unwrap();
+    held.bind(([127, 0, 0, 1], 0).into()).expect("a free port");
+    let origin = format!("http://{}", held.local_addr().unwrap());
+    (held, origin)
 }
 
 #[test]
@@ -101,7 +106,7 @@ fn an_mc_of_another_protocol_is_never_sent_the_token() {
 #[test]
 fn an_origin_that_does_not_answer_passes_to_the_next() {
     let (_mc, _seen, origin) = start();
-    let closed = closed_origin();
+    let (_held, closed) = closed_origin();
     let result = exchange(&link(&[&closed, &origin]), &client());
     assert_eq!(result.outcome, Outcome::Paired);
     assert_eq!(result.origin, origin);
@@ -131,4 +136,96 @@ fn something_else_answering_is_not_an_mc_and_stands() {
     assert_eq!(result.outcome, Outcome::NotMc);
     assert_eq!(result.origin, other);
     assert!(exchanges(&seen).is_empty());
+}
+
+/// Pairs with the address of `machine` typed without a scheme, which is tried
+/// over HTTPS and then without encryption.
+fn pair_without_a_scheme(machine: &Machine) -> Pairing {
+    let link = read_link(&format!("{}/pair#token={PAIRING_TOKEN}", machine.address())).unwrap();
+    assert_eq!(
+        link.origins,
+        [
+            format!("https://{}", machine.address()),
+            format!("http://{}", machine.address())
+        ]
+    );
+    exchange(&link, &client())
+}
+
+#[test]
+fn an_untrusted_certificate_stops_there_and_sends_nothing_in_the_clear() {
+    let machine = Machine::start(Greeted::SelfSigned);
+    let result = pair_without_a_scheme(&machine);
+    // Nothing without encryption, nothing inside it either: the token is
+    // unspent.
+    assert_eq!(
+        machine.heard(),
+        Heard {
+            greetings: 1,
+            ..Heard::default()
+        }
+    );
+    assert_eq!(result.outcome, Outcome::Untrusted);
+    assert_eq!(result.origin, format!("https://{}", machine.address()));
+    assert!(result.token.is_empty());
+    assert_eq!(
+        untrusted(&result.origin),
+        format!(
+            "The certificate at {0} is not trusted on this device, so pairing stopped. To pair without encryption, write the address out as http://{0}.",
+            machine.address()
+        )
+    );
+}
+
+#[test]
+fn an_untrusted_certificate_is_not_passed_on_to_another_mc() {
+    let machine = Machine::start(Greeted::SelfSigned);
+    let (_mc, seen, origin) = start();
+    let https = format!("https://{}", machine.address());
+    let result = exchange(&link(&[&https, &origin]), &client());
+    assert_eq!(result.outcome, Outcome::Untrusted);
+    assert_eq!(result.origin, https);
+    assert_eq!(seen.try_iter().count(), 0, "the other MC was asked nothing");
+}
+
+#[test]
+fn an_address_with_its_scheme_written_is_asked_only_that_way() {
+    let machine = Machine::start(Greeted::SelfSigned);
+    let https = format!("https://{}", machine.address());
+    assert_eq!(
+        exchange(&link(&[&https]), &client()).outcome,
+        Outcome::Untrusted
+    );
+    // Written out, plain HTTP is what the user means.
+    let http = format!("http://{}", machine.address());
+    let paired = exchange(&link(&[&http]), &client());
+    assert_eq!(
+        (paired.outcome, paired.origin.as_str()),
+        (Outcome::Paired, http.as_str())
+    );
+    let heard = machine.heard();
+    assert_eq!((heard.greetings, heard.plain.len()), (1, 2));
+}
+
+#[test]
+fn a_machine_that_speaks_no_https_is_paired_with_over_plain_http() {
+    // Reset is what a plain-HTTP MC does with a TLS greeting; other servers
+    // close, or answer it in plain HTTP.
+    for greeted in [Greeted::Reset, Greeted::Closed, Greeted::PlainHttp] {
+        let machine = Machine::start(greeted);
+        let paired = pair_without_a_scheme(&machine);
+        assert_eq!(paired.outcome, Outcome::Paired, "{greeted:?}");
+        assert_eq!(paired.origin, format!("http://{}", machine.address()));
+        let heard = machine.heard();
+        assert_eq!((heard.greetings, heard.plain.len()), (1, 2), "{greeted:?}");
+    }
+}
+
+#[test]
+fn a_tls_answer_that_breaks_off_is_not_retried_in_the_clear() {
+    let machine = Machine::start(Greeted::ClosedMidway);
+    let result = pair_without_a_scheme(&machine);
+    assert_eq!(result.outcome, Outcome::Unreachable);
+    assert_eq!(result.origin, format!("https://{}", machine.address()));
+    assert_eq!(machine.heard().plain, Vec::<String>::new());
 }

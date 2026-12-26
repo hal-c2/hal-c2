@@ -21,17 +21,20 @@ defmodule HalC2.DelegationProofTest do
     ],
     covers: %{
       "HalC2.Orchestration.Delegation.delegate/3" =>
-        ~w(record launch launch-failed wait-done time-out),
-      "HalC2.Orchestration.Delegation.begin_delegate/3" =>
-        ~w(record launch launch-failed wait-done time-out),
+        ~w(record launch launch-failed wait-done wait-woken time-out),
+      "HalC2.Orchestration.Delegation.begin_delegate/4" =>
+        ~w(record launch launch-failed wait-done wait-woken time-out),
       "HalC2.Orchestration.Delegation.step/2" =>
-        ~w(record launch launch-failed wait-done time-out),
-      "HalC2.Orchestration.Delegation.wait/3" => ~w(wait-done time-out),
-      "HalC2.Orchestration.Delegation.begin_wait/3" => ~w(wait-done time-out),
-      "HalC2.Orchestration.Delegation.step_wait/2" => ~w(wait-done time-out),
+        ~w(record launch launch-failed wait-done wait-woken time-out),
+      "HalC2.Orchestration.Delegation.wait/3" => ~w(wait-done wait-woken time-out),
+      "HalC2.Orchestration.Delegation.begin_wait/4" => ~w(wait-done wait-woken time-out),
+      "HalC2.Orchestration.Delegation.cancel_wait/2" => "call-cancelled",
+      "HalC2.Orchestration.Delegation.step_wait/2" => ~w(wait-done wait-woken time-out),
       "HalC2.Orchestration.Delegation.finished/3" => "finished",
       "HalC2.Orchestration.Delegation.settle_if_quiet/1" => ~w(finished check sweep),
       "HalC2.Orchestration.Delegation.report/5" => "report-fail",
+      # The session that ran the child's background work is gone, and the work with it.
+      "HalC2.Orchestration.Delegation.work_ended/1" => ~w(session-end check),
       # A resume at a usage limit's reset that is gone: the task is reported on, as at the
       # end of a run.
       "HalC2.Orchestration.Delegation.resume_dropped/1" => ~w(drop finished),
@@ -81,6 +84,8 @@ defmodule HalC2.DelegationProofTest do
         "a message sent to a child whose task ended records a second task on it; the model's task is one and ends once, and prop/hal_c2/delegation_follow_up_prop_test.exs runs the follow-up in sequence",
       "HalC2.Orchestration.Delegation.task_status/3" =>
         "reads a task; the agent's read of an ended one resolves its delivery, as resolve_delivery/1 does; no part of how the task ends",
+      "HalC2.Orchestration.Delegation.check_checkout/3" =>
+        "reads whether a folder is a checkout of the project or one a thread of it works in, before a task or a thread is made there; changes nothing",
       "HalC2.Orchestration.Delegation.task_id/2" =>
         "reads which of the caller's tasks a name the agent gave means; changes nothing",
       "HalC2.Orchestration.Delegation.running_next/0" =>
@@ -105,8 +110,8 @@ defmodule HalC2.DelegationProofTest do
         "reading the child's answer in full resolves its delivery, as resolve_delivery/1 does; no part of how the task ends",
       "HalC2.Orchestration.Delegation.stop_tasks/1" =>
         "the disposal stop_wakes does, for every run of the thread; the model has the cancel of what it returns",
-      "HalC2.Orchestration.Delegation.stop_wakes/3" =>
-        "stopping the caller's turn disposes its tasks' deliveries and cancels a queued wake, and the user's Stop on a wake those of the cohort it woke for; disposal is in the model through cancel, and a suppressed wake can only wake less",
+      "HalC2.Orchestration.Delegation.stop_wakes/2" =>
+        "the user's Stop of the caller's turn disposes its tasks' deliveries and cancels a queued wake, and on a wake those of the cohort it woke for; disposal is in the model through cancel, and a suppressed wake can only wake less. No other interrupt changes a task or a delivery, which prop/hal_c2/delegation_wakes_prop_test.exs runs in sequence",
       "HalC2.Orchestration.Delegation.accept_delivery/1" =>
         "the provider reads the message that woke the parent; the model ends at the message",
       "HalC2.Orchestration.Delegation.request_opened/2" =>
@@ -115,14 +120,20 @@ defmodule HalC2.DelegationProofTest do
         "tells the caller its child is left with only a held queue, in a message of its own, and changes no task or delivery; an idle caller starts a run on it, which the model lacks as it lacks the held queue: its child has none (nor one a usage limit's reset resumes, of which this tells nothing), and a task ending in that run is acknowledged and delivered at its end, as in the caller's first turn",
       "HalC2.Orchestration.Delegation.returned/3" =>
         "a result whose message started no turn, the caller's provider being off, is owed again: to the model a caller that refused it, as a moving one does (told); prop/hal_c2/delegation_prop_test.exs runs it in sequence",
+      "HalC2.Orchestration.Delegation.unheard/2" =>
+        "as returned/3, for a message whose run was interrupted before the caller's agent got it; prop/hal_c2/delegation_wakes_prop_test.exs runs it in sequence",
       "HalC2.Orchestration.Delegation.owes?/1" =>
         "reads whether a thread has a task that has not ended or a result it was not given, for its sidebar row; changes nothing",
       "HalC2.Orchestration.Delegation.owed_tasks/1" =>
         "reads those tasks and results, for a move of the thread to refuse (thread_move.maude); changes nothing",
+      "HalC2.Orchestration.Delegation.reports_to/1" =>
+        "reads which thread here a subagent reports to, for a move of the subagent to refuse (thread_move.maude); changes nothing",
       "HalC2.Orchestration.Delegation.end_lost/2" =>
         "ends a task whose child left this MC or was deleted, or that is marked to stop, before the thread moves (`end_lost/1`) or once it arrived; the model has one MC and its children stay",
       "HalC2.Orchestration.Delegation.stale_notices/1" =>
         "reads which queued notices of a child's question or approval were answered or closed, or outlived the child's task, before they ran, for the queue to drop as it starts; as request_opened/2's notice, changes no task or delivery; the model lacks the question",
+      "HalC2.Orchestration.Delegation.laid_aside?/1" =>
+        "reads whether a child's tasks completed, their results are read and the user never took the child up, for its idle Codex conversation to be archived; changes nothing",
       "HalC2.Orchestration.Delegation.open_tasks/1" =>
         "reads which of the caller's tasks have not ended, so the periodic check settles only those (the model's sweep, which acts only on a task not ended); changes nothing",
       "HalC2.Orchestration.Delegation.wake_due?/1" =>
@@ -149,7 +160,9 @@ defmodule HalC2.DelegationProofTest do
       "HalC2.Orchestration.Recovery.background_note/2" =>
         "builds the note the next turn reads about background work that ended; touches no task, run or delivery",
       "HalC2.Orchestration.Recovery.end_orphaned_work/1" =>
-        "ends the background work of a child whose provider process went without ending it, as recover-settle does at boot; the model's child process lives as long as the MC, so its work ends by bg-end or crash, and the sweep that follows is sweep",
+        "ends the background work of a child whose provider process went without ending it, as recover-settle does at boot; a runtime that ends its work as it goes is session-end, one that could not is the same with the sweep that follows, sweep",
+      "HalC2.Orchestration.Recovery.cut_off/1" =>
+        "words why an item ended, which cut_off?/1 reads",
       "HalC2.Orchestration.Recovery.deliverable?/2" =>
         "checks a continuation is still wanted when its effect runs; the model's continue decides and sends in one step, and one not wanted is skip-continue",
       "HalC2.Orchestration.Recovery.goes_on?/3" =>
@@ -162,6 +175,8 @@ defmodule HalC2.DelegationProofTest do
         "reads whether a continuation waits to be sent again, which the model's owes has; changes nothing",
       "HalC2.Orchestration.ContinuationRetry.due?/2" =>
         "reads whether the wait still stands as the retry commits; the model's retry decides and sends in one step",
+      "HalC2.Orchestration.ContinuationRetry.records_first?/1" =>
+        "reads which runtimes record a turn's start before they send its prompt; changes nothing",
       "HalC2.Orchestration.ContinuationRetry.announced/2" =>
         "words the failure the thread shows while it waits; no part of how the task ends",
       "HalC2.Orchestration.ContinuationRetry.refused/1" =>
@@ -214,7 +229,9 @@ defmodule HalC2.DelegationProofTest do
       "crash" =>
         "the MC stops, in its boot too: its calls, reports and waits die; its store stays",
       "restart" => "the MC starts again and boots",
-      "parent-idle" => "the parent's own turn ends"
+      "parent-idle" => "the parent's own turn ends",
+      "steer" =>
+        "the user writes into the turn that waits on the task, which may have its provider cancel the tool call (hal-c2#3174)"
     },
     scenarios: %{
       "mc/orchestration/delegation.feature" => [
@@ -250,14 +267,26 @@ defmodule HalC2.DelegationProofTest do
   # The faults the environment may or may not take, and what the user does, which the
   # code does not wait for.
   @besides ~w(crash shut-down child-fail parent-idle child-start report-fail launch-failed
-              time-out cancel stop-mark stop-child move unstarted retry-off child-limit drop)
+              time-out cancel stop-mark stop-child move unstarted retry-off child-limit drop
+              steer call-cancelled session-end)
 
   # The code's own rules, which a rule that stays enabled takes in the end. Not `request`:
   # Claude may never take the turn it owes, and then only its word that it is idle comes.
-  @fair ~w(record launch wait-done child-end finished cancel-give-up cancel-end bg-end wake-run
+  @fair ~w(record launch wait-done wait-woken child-end finished cancel-give-up cancel-end bg-end wake-run
            notice-run turn-held claude-idle check sweep reconcile-boot recover-settle continue
            skip-continue finish-stop reconcile-after boot-tell restart prompted move-off tell
            taken retry arm reset)
+
+  # The end is promised to a wait whose answer the caller may never get (hal-c2#3174).
+  for {how, lost} <- [
+        {"whose turn was steered since", "steers(1)"},
+        {"whose tool call was cancelled", "cancels(1)"}
+      ] do
+    test "a wait that hands its result over whatever came since leaves a caller #{how} untold",
+         %{proof: proof} do
+      assert_reachable(proof, "lost-start(0, grok, careless #{unquote(lost)})", "unread")
+    end
+  end
 
   # What Claude owes is only in its runtime, so nothing the task is settled by shows it.
   test "a run not held for the turn Claude owes a notice settles the task before it",
@@ -342,6 +371,7 @@ defmodule HalC2.DelegationProofTest do
         "waiting-start(2, claude)",
         "async-start(2, claude)",
         "waiting-start(2, grok)",
+        "lost-start(1, grok, steers(1) cancels(1))",
         "async-start(2, grok)",
         "moving-start(2, grok)",
         "stopped-start(2, wakes-itself)",

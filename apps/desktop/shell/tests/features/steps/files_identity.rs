@@ -36,6 +36,8 @@ struct FakeIdentity {
     refuses: bool,
     /// How often the session was asked for.
     asked: usize,
+    /// The checkouts with a favicon of their own.
+    favicons: std::collections::BTreeSet<String>,
 }
 
 impl Default for FakeIdentity {
@@ -52,6 +54,7 @@ impl Default for FakeIdentity {
             held: None,
             refuses: false,
             asked: 0,
+            favicons: Default::default(),
         }
     }
 }
@@ -565,6 +568,11 @@ fn canvas(world: &mut World) -> Outcome<Value> {
     Ok(brick.read(world, item, "color"))
 }
 
+/// The checkout at `root` has a favicon of its own.
+pub fn add_favicon(mc: &mut FakeMc, root: &str) {
+    mc.part::<FakeIdentity>().favicons.insert(root.to_owned());
+}
+
 /// `assets.createUrl` for a project's favicon, a workspace's file
 /// (FakeFiles') or an attachment (the timeline's). A domain that
 /// registers its own handler later hands what it does not sign to here.
@@ -579,7 +587,14 @@ pub fn create_url(mc: &mut FakeMc, rpc: &Rpc) -> Outcome {
     }
     let path = text(&resource["path"]);
     let served = !path.is_empty() && fake_files(mc).files.contains_key(&path);
-    let file = if served {
+    let own = path.is_empty()
+        && mc
+            .part::<FakeIdentity>()
+            .favicons
+            .contains(&text(&resource["cwd"]));
+    let file = if own {
+        "v1-favicon.svg".to_owned()
+    } else if served {
         format!("v1-{}", path.rsplit('/').next().unwrap_or_default())
     } else {
         "project-favicon-missing".to_owned()

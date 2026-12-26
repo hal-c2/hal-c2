@@ -2077,23 +2077,28 @@ defmodule HalC2Plugins.TokenEconomizer do
       entry = Map.put(entry, "delivered", false)
       {Turn.after_nudge(guard), state |> remember(entry) |> publish()}
     else
-      # The thread says the agent was redirected only once the provider took it, which
-      # it refuses once the run is over, or while it works if it cannot take a message,
-      # and does not say so of one its runtime still held unanswered.
+      # The thread says the agent was redirected only once the provider took it. One its
+      # runtime still held unanswered was sent, and may yet reach the agent: the notice
+      # says that much and no more. One the provider refused (the run is over, or it takes
+      # no message while it works) never left, so nothing is said of it.
       state =
         deliver(state, thread_id, run_id, entry, fn ->
           steered = Host.steer(@id, thread_id, run_id, body)
 
-          if confirmed?(steered),
-            do:
-              Host.notice(
-                @id,
-                thread_id,
-                run_id,
-                "TokenEconomizer nudged this turn (#{short}): the same failure kept recurring.",
-                title: "Loop guard"
-              )
+          text =
+            cond do
+              confirmed?(steered) ->
+                "TokenEconomizer nudged this turn (#{short}): the same failure kept recurring."
 
+              match?({:ok, _}, steered) ->
+                "TokenEconomizer sent this turn a redirect (#{short}): the same failure kept recurring. " <>
+                  "The agent has not confirmed it, so it may arrive late or not at all."
+
+              true ->
+                nil
+            end
+
+          if text, do: Host.notice(@id, thread_id, run_id, text, title: "Loop guard")
           steered
         end)
 

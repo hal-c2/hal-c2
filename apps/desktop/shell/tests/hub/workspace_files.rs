@@ -344,7 +344,7 @@ fn clearing_the_query_cancels_the_pause() {
 fn the_composer_searches_the_same_way() {
     let mc = FakeMc::default();
     let found = Rc::new(RefCell::new(None));
-    let engine = Hub::new().engine;
+    let engine = Hub::new().engine.clone();
     let out = found.clone();
     search_entries(&mc, "env-a", "/w", "ab", 8, move |_, result| {
         *out.borrow_mut() = Some(result);

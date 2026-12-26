@@ -57,6 +57,7 @@ defmodule HalC2.Steps.Settings.AgentMicroVM do
     cat "$CHECK_FILE"
     echo file-changed > "$CHECK_FILE"
     test ! -e "$CHECK_FILES/secret" && echo siblings-hidden
+    ls /run/hal-c2/mounts 2>/dev/null && echo shares-open || echo shares-closed
     node -p '"guest-node:" + process.version'
     python3 -c 'import platform; print("guest-python:" + platform.python_version())'
     git --version
@@ -125,6 +126,8 @@ defmodule HalC2.Steps.Settings.AgentMicroVM do
   step "the single-file mount stayed writable without exposing its siblings", context do
     assert context.output =~ "file-original", context.output
     assert context.output =~ "siblings-hidden", context.output
+    # Nor through the share its folder came in with.
+    assert context.output =~ "shares-closed", context.output
     assert File.read!(context.file) == "file-changed\n"
     context
   end

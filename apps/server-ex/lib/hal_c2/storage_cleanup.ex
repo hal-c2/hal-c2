@@ -36,6 +36,10 @@ defmodule HalC2.StorageCleanup do
 
   alias HalC2.Git
   alias HalC2.Orchestration.LimitRecovery
+  alias HalC2.Projection.PullRequests
+  alias HalC2.RepositoryKey
+  alias HalC2.SourceControl.RemoteHost
+  alias HalC2.Workspace.NetworkPath
 
   @day_ms 86_400_000
   # Gives a project's settle script time to open the terminal that protects its worktree.
@@ -51,6 +55,8 @@ defmodule HalC2.StorageCleanup do
     HalC2.Pi.Registry,
     HalC2.Muse.Registry
   ]
+  # A pull request's address on any host: its repository's, then its number.
+  @change_request ~r"\A(https?://.+)(?<!/-)/(?:pulls?|(?:-/)?merge_requests|pull-requests|pullrequest)/\d+(?:[/?#]|\z)"i
   @off %{
     "worktreeKeepWhen" => "any-local-files",
     "worktreeAfterDays" => nil,
@@ -1101,19 +1107,40 @@ defmodule HalC2.StorageCleanup do
   end
 
   # A pull request merged with the branch's commits in the default branch, or, when
-  # it was squashed, merged into the default branch from this branch at this head.
+  # it was squashed, merged into the default branch from this branch at this head. Only
+  # the remote's own repository can say so: a fork or a copy has the same branches and
+  # commits, and a host's tool may answer for one of those.
   defp merged?(look, default, head, integrated) do
     branch = look.thread["branch"]
 
     case HalC2.Vcs.branch_pull_request(look.path, branch) do
       %{"state" => "merged"} = pr ->
-        integrated or
-          (pr["headRef"] == branch and pr["baseRef"] == default and pr["headSha"] == head)
+        own?(look.path, pr["url"]) and
+          (integrated or
+             (pr["headRef"] == branch and pr["baseRef"] == default and pr["headSha"] == head))
 
       _ ->
         false
     end
   end
+
+  # Whether a pull request's address is in the repository the checkout's remote names.
+  # What cannot be told is not.
+  defp own?(path, url) when is_binary(url) do
+    with remote when is_binary(remote) <- Git.primary_remote(path),
+         {:ok, address} <- Git.ok(path, ["remote", "get-url", "--", remote]),
+         %{host: host, repository: repository} <- RemoteHost.remote(String.trim(address)),
+         [_, web] <- Regex.run(@change_request, url) do
+      repository_key(web) == repository_key("https://#{host}/#{repository}")
+    else
+      _ -> false
+    end
+  end
+
+  defp own?(_path, _url), do: false
+
+  defp repository_key(address),
+    do: address |> RepositoryKey.of() |> PullRequests.canonical_repository_key()
 
   defp not_yet(rules, unchanged, activity, settled_for, now) do
     cond do
@@ -1185,7 +1212,10 @@ defmodule HalC2.StorageCleanup do
 
   defp remote_default(repo, remote) do
     with {:ok, out} <-
-           Git.ok(repo, ["ls-remote", "--symref", "--", remote, "HEAD"], timeout: 20_000),
+           Git.ok(repo, ["ls-remote", "--symref", "--", remote, "HEAD"],
+             timeout: 20_000,
+             unattended: true
+           ),
          [_, branch] <- Regex.run(~r/^ref: refs\/heads\/(.+)\tHEAD\r?$/m, out) do
       branch
     else
@@ -1199,7 +1229,7 @@ defmodule HalC2.StorageCleanup do
     if Map.has_key?(memo, key) do
       memo
     else
-      _ = Git.run(repo, ["fetch", "--", remote, branch])
+      _ = Git.run(repo, ["fetch", "--", remote, branch], unattended: true)
       Map.put(memo, key, true)
     end
   end
@@ -1220,10 +1250,10 @@ defmodule HalC2.StorageCleanup do
            if(rules(HalC2.Settings.settings(), thread["projectId"]) != rules,
              do: "Settings changed since check"
            ),
-         {:ok, force} <- submodules(path, rules["worktreeKeepWhen"]),
-         {:ok, common} <- git(path, ~w(rev-parse --path-format=absolute --git-common-dir)),
+         {:ok, force, submodules} <- submodules(path, rules["worktreeKeepWhen"]),
+         {:ok, common} <- git_path(path, ~w(--path-format=absolute --git-common-dir)),
          _ = hook(:removing, path),
-         nil <- last_look(path, rules["worktreeKeepWhen"], force) do
+         nil <- last_look(path, rules["worktreeKeepWhen"], force, submodules) do
       # The project can move to a new clone while the original still owns this checkout.
       repo = if Path.basename(common) == ".git", do: Path.dirname(common), else: common
 
@@ -1239,13 +1269,17 @@ defmodule HalC2.StorageCleanup do
     end
   end
 
-  # Right before removal, so that only the removal itself is left to race: the local
-  # changes `keep_when` counts, again, then, under a choice that lets ignored files
-  # go, a repository nested in the worktree, whose commits may be nowhere else, since
-  # Git deletes an ignored one with the worktree. Nil when the worktree may go.
-  defp last_look(path, keep_when, force) do
-    with nil <- local_changes(path, keep_when),
-         nil <- if(keep_when != "any-local-files", do: nested_repository(path)) do
+  # Right before removal: a repository nested in the worktree, whose commits may be
+  # nowhere else, since Git deletes an ignored one with the worktree under a choice that
+  # lets ignored files go, then what Git does not mention under any choice
+  # (`unseen_by_git/3`), then the local changes `keep_when` counts, again, so that only
+  # the removal itself is left to race. Nil when the worktree may go.
+  defp last_look(path, keep_when, force, submodules) do
+    with nil <- if(keep_when != "any-local-files", do: nested_repository(path)),
+         # Links resolved, as in the submodules' paths.
+         {:ok, root} <- git_path(path, ["--show-toplevel"]),
+         nil <- unseen_by_git([root], root, [root | submodules]),
+         nil <- local_changes(path, keep_when) do
       if keep_when == "tracked-changes" and not force, do: clean_untracked(path)
     end
   end
@@ -1294,6 +1328,53 @@ defmodule HalC2.StorageCleanup do
     else
       false -> "Untracked files exceed the inspection limit"
       {:error, _} -> "Untracked files could not be read"
+    end
+  end
+
+  # What Git takes for part of a clean worktree and would delete with it: a repository
+  # in a tracked folder, a bare one, and a folder that cannot be read. Looks through
+  # `dirs`, but not into installed dependencies; `submodules/2` has judged the
+  # repositories in `known`.
+  defp unseen_by_git([], _root, _known), do: nil
+
+  defp unseen_by_git([dir | rest], root, known) do
+    case entries(dir) do
+      {:ok, names, folders} ->
+        if (".git" in names and dir not in known) or bare_repository?(dir, names, root) do
+          "Has a nested repository (#{Path.relative_to(dir, root)}/)"
+        else
+          inside = for name <- folders -- [".git", "node_modules"], do: Path.join(dir, name)
+          unseen_by_git(inside ++ rest, root, known)
+        end
+
+      {:error, :enoent} ->
+        unseen_by_git(rest, root, known)
+
+      {:error, _} ->
+        "Has a folder that cannot be read (#{Path.relative_to(dir, root)}/)"
+    end
+  end
+
+  # One committed whole, as a test's fixture is, loses nothing with the worktree.
+  defp bare_repository?(dir, names, root) do
+    ["HEAD", "objects", "refs"] -- names == [] and
+      Git.ok(
+        root,
+        ~w(--literal-pathspecs ls-files --others --directory --no-empty-directory --) ++ [dir]
+      ) != {:ok, ""}
+  end
+
+  # The names in `dir` and those of them that are folders, not links to one. A folder
+  # that may be listed but not entered cannot be read either.
+  defp entries(dir) do
+    with {:ok, names} <- File.ls(dir) do
+      Enum.reduce_while(names, {:ok, names, []}, fn name, {:ok, names, folders} ->
+        case File.lstat(Path.join(dir, name)) do
+          {:ok, %File.Stat{type: :directory}} -> {:cont, {:ok, names, [name | folders]}}
+          {:error, :eacces} -> {:halt, {:error, :eacces}}
+          _file_or_gone -> {:cont, {:ok, names, folders}}
+        end
+      end)
     end
   end
 
@@ -1384,13 +1465,15 @@ defmodule HalC2.StorageCleanup do
   # yet removing them frees next to nothing; a store on another disk forces real
   # copies, which count. The virtual store to leave out, or nil. pnpm writes
   # `.modules.yaml` as JSON since 11, as YAML before.
-  # Reads a manifest inside a worktree the sweep is already measuring.
+  # Reads a manifest inside a worktree the sweep is already measuring. An agent can write
+  # it, so a store it names on a share is not looked up (`HalC2.Workspace.NetworkPath`).
   # sobelow_skip ["Traversal.FileModule"]
   defp shared_pnpm_store(root) do
     modules = Path.join(root, "node_modules")
 
     with {:ok, text} <- File.read(Path.join(modules, ".modules.yaml")),
          %{"storeDir" => store} = manifest when is_binary(store) <- pnpm_manifest(text),
+         false <- NetworkPath.network?(store) or NetworkPath.network?(manifest["virtualStoreDir"]),
          virtual = Path.expand(manifest["virtualStoreDir"] || ".pnpm", modules),
          {:ok, device} <- device(Path.expand(store, modules)),
          {:ok, ^device} <- device(virtual) do
@@ -1457,10 +1540,10 @@ defmodule HalC2.StorageCleanup do
   end
 
   # Whether the worktree's submodules hold work found nowhere else (a commit no
-  # remote has, a local change): `{:keep, reason}`; else `{:ok, force?}`, force
-  # when it has submodules, which Git will not remove without it.
+  # remote has, a local change): `{:keep, reason}`; else `{:ok, force?, paths}`, force
+  # when it has submodules, which Git will not remove without it, and where they are.
   defp submodules(path, keep_when) do
-    {:ok, git_dir} = git(path, ~w(rev-parse --absolute-git-dir))
+    {:ok, git_dir} = git_path(path, ~w(--absolute-git-dir))
     modules = Path.join(git_dir, "modules")
     stored = File.dir?(modules)
 
@@ -1472,7 +1555,7 @@ defmodule HalC2.StorageCleanup do
           paths = String.split(out, <<0>>, trim: true)
 
           case Enum.find_value(paths, &submodule_loss(&1, keep_when)) || stored_loss(modules) do
-            nil -> {:ok, stored or paths != []}
+            nil -> {:ok, stored or paths != [], paths}
             reason -> {:keep, reason}
           end
 
@@ -1480,7 +1563,7 @@ defmodule HalC2.StorageCleanup do
           {:keep, "Submodules could not be inspected"}
       end
     else
-      {:ok, false}
+      {:ok, false, []}
     end
   end
 
@@ -1605,6 +1688,10 @@ defmodule HalC2.StorageCleanup do
 
   defp git(cwd, args) do
     with {:ok, out} <- Git.ok(cwd, args), do: {:ok, String.trim(out)}
+  end
+
+  defp git_path(cwd, args) do
+    with {:ok, out} <- Git.ok(cwd, ["rev-parse" | args]), do: {:ok, Git.path(out)}
   end
 
   defp within?(path, root) do

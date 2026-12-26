@@ -32,6 +32,39 @@ defmodule HalC2.JsonRpc.ConnectionTest do
     assert_receive {:json_rpc, ^conn, {:invalid, "not json"}}, 2_000
   end
 
+  # Upstream #19733.
+  test "a message past the connection's limit ends it, failing every call left open" do
+    limit = 1_000
+
+    conn =
+      start_supervised!(
+        {Connection,
+         cmd: ["python3", "-u", @peer], handler: self(), program: "Peer", max_message: limit},
+        id: :limited,
+        restart: :temporary
+      )
+
+    ref = Process.monitor(conn)
+    # As the peer answers it: a line of exactly the limit.
+    answer = byte_size(~s({"id": 1, "result": {"method": "echo", "params": ""}}))
+    fits = String.duplicate("x", limit - answer)
+    assert {:ok, %{"params" => ^fits}} = Connection.call(conn, "echo", fits)
+
+    open = Task.async(fn -> Connection.call(conn, "ask", %{}) end)
+    assert_receive {:json_rpc, ^conn, {:request, id, "approve", _}}, 2_000
+    # The answer to `ask` comes back in one message, past the limit.
+    Connection.respond(conn, id, {:ok, String.duplicate("x", limit)})
+
+    error = %{
+      "message" => "Peer sent a message too large to read",
+      "tooLarge" => true,
+      "ended" => true
+    }
+
+    assert {:error, ^error} = Task.await(open)
+    assert_receive {:DOWN, ^ref, :process, ^conn, {:shutdown, {:ended, ^error}}}, 5_000
+  end
+
   test "a program that dies halfway through a line fails with its exit alone" do
     conn =
       start_supervised!(
@@ -302,5 +335,27 @@ defmodule HalC2.JsonRpc.ConnectionTest do
 
     assert Task.await(open) == {:error, error}
     assert_receive {:DOWN, ^ref, :process, ^conn, {:shutdown, {:write_failed, ^error}}}, 5_000
+  end
+
+  # hal-c2#4054, hal-c2#4039: only a call the program certainly never got may be made again.
+  test "a call whose write met the program's end is marked unsent, one it read is not" do
+    reads = ~S(read l; echo '{"method":"read"}'; read l)
+
+    {:ok, conn} =
+      GenServer.start(Connection, cmd: ["sh", "-c", reads], handler: self(), program: "Peer")
+
+    ref = Process.monitor(conn)
+    open = Task.async(fn -> Connection.call(conn, "start", %{}) end)
+    assert_receive {:json_rpc, ^conn, {:notification, "read", _}}, 5_000
+
+    os_pid = HalC2.Subprocess.os_pid(:sys.get_state(conn).sub)
+    HalC2.Test.GoneAtSend.at_write(conn, "next", HalC2.Test.GoneAtSend.finish(os_pid))
+
+    assert {:error, %{"ended" => true, "exitCode" => _, "unsent" => true} = error} =
+             Connection.call(conn, "next", %{})
+
+    ended = Map.delete(error, "unsent")
+    assert Task.await(open) == {:error, ended}
+    assert_receive {:DOWN, ^ref, :process, ^conn, {:shutdown, {:ended, ^ended}}}, 5_000
   end
 end

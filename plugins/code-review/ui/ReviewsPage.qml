@@ -365,8 +365,11 @@ Item {
                                     continue;
                                 // Repositories grouped by when their reviews start, each one's own choice first.
                                 const byMode = { automatic: [], selective: [] };
+                                const own = {};
+                                for (const name in state.activationByRepository ?? {})
+                                    own[name.toLowerCase()] = state.activationByRepository[name];
                                 for (const repository of state.watching)
-                                    byMode[((state.activationByRepository ?? {})[repository] ?? state.activation) === "automatic" ? "automatic" : "selective"].push(repository);
+                                    byMode[(own[repository.toLowerCase()] ?? state.activation) === "automatic" ? "automatic" : "selective"].push(repository);
                                 const modes = [];
                                 if (byMode.automatic.length > 0)
                                     modes.push(qsTr("%1, every new pull request").arg(byMode.automatic.join(", ")));

@@ -22,8 +22,32 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.State do
   # Other ecosystems' failing-test summaries, which name no error: TAP (`node --test`)
   # `# fail 2` and `not ok 3`, mocha's and rspec's counts, JUnit's, and Go's
   # `--- FAIL: T` and `FAIL<tab>pkg` (not unittest's `FAIL: test_x`, which would change
-  # the line a Python failure is known by, and so which failures count as repeats).
-  @error ~r/(Traceback \(most recent call last\)|\b\w*Error\b|\bFAILED\b|\bassert\b|Exception|errors during collection|^# fail [1-9]|^not ok \d|\b[1-9]\d* (?:failing|failures?)\b|Failures: [1-9]|^(?-i:--- FAIL: |FAIL\t|FAIL$))/im
+  # the line a Python failure is known by, and so which failures count as repeats), and
+  # Qt Test's `FAIL!  : tst_Links::opens()`.
+  @error ~r/(Traceback \(most recent call last\)|\b\w*Error\b|\bFAILED\b|\bassert\b|Exception|errors during collection|^# fail [1-9]|^not ok \d|\b[1-9]\d* (?:failing|failures?)\b|Failures: [1-9]|^(?-i:--- FAIL: |FAIL\t|FAIL$|(?:FAIL!|XPASS)  *: ))/im
+  # Lines that say nothing failed, whatever words they hold: what the harness adds after a
+  # command, and the tests Qt Test and ctest say passed.
+  @no_failure ~r/^(?:Shell cwd was reset to |PASS   : )|\.{3} +Passed +\d/
+  # A count of no failures, `0 failed`, `0 tests failed`, `failures=0`.
+  @none_failed ~r/(?<![\d.])0 (?:tests? )?(?:failed|failing|failures?|errors?|exceptions?)\b|\b(?:failed|failures?|errors?)[:=] ?0\b/i
+  # The words of the lines that say a run failed without saying what did: a runner's
+  # tally (`Totals: 49 passed, 3 failed`, `50% tests passed, 1 tests failed out of 2`), a
+  # heading (`The following tests FAILED:`), a bare status (`Error: Exit code 1`).
+  @tally_words MapSet.new(~w(
+    a above all and build cases code command count details did doctest doctests elapsed
+    elifecycle err error errors example examples excluded exit exited expected fail failed
+    failing failure failures features file files filtered finished flaky following for
+    ignored in invalid measured min more ms ninja no not of ok out pass passed passing
+    pending properties property ran result results retried run running s scenario scenarios
+    sec seconds see skipped spec specs status step steps stopped subcommand suite suites
+    summary test tests the time todo total totals warning warnings were while with xfailed
+    xpassed blacklisted cancelled ctest
+  ))
+  @heading ~r/^\s*(?:Traceback \(most recent call last\):?|Assertion with \S+ failed\b.*|match \(=\) failed\b.*)\s*$/
+  # A longer line is not a tally.
+  @tally_bytes 400
+  # What differs between two runs that count the same: durations and times of day.
+  @duration ~r/\d+(?:[:.]\d+)+|\d+ ?(?:ms|s|secs?|seconds?|m|min|h)\b/
   @edit_tools ~w(edit str_replace create)
   # Tools whose output is the content of files, not the outcome of running anything: a
   # test file full of `assert` read back is not a failure, nor is reading it twice a
@@ -118,7 +142,6 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.State do
   @mysql ~r/^(?:mysql\w*|mariadb[\w-]*)$/
 
   def test_run_re, do: @test_run
-  def error_re, do: @error
 
   @doc "A fresh state."
   def new do
@@ -160,22 +183,55 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.State do
     end
   end
 
+  @doc "Whether an output's own markers say something failed."
+  def failing?(text), do: failure_lines(text) != []
+
   @doc """
-  A normalised signature of a failing output: numbers, addresses and paths dropped, so
-  two runs that fail the same way hash alike. A hash, never the content.
+  A normalised signature of a failing output: numbers, addresses and absolute paths
+  dropped from the first line that names what failed, so two runs that fail the same way
+  hash alike. An output that names nothing, only that something did (a runner's tally, a
+  bare exit status), has said the same of every failure there is: it is known by `cmd`,
+  the command that gave it, and by its counts, so another command's is another failure
+  and a count that moved is not a repeat. A hash, never the content.
   """
-  def failure_sig(text) when is_binary(text) and text != "" do
-    case text |> String.split(~r/\r\n|\n|\r/) |> Enum.find(&Regex.match?(@error, &1)) do
-      nil ->
+  def failure_sig(text, cmd \\ nil) do
+    case failure_lines(text) do
+      [] ->
         nil
 
-      line ->
-        norm = line |> String.replace(~r/0x[0-9a-f]+|\d+|\/\S+/, "") |> String.trim()
-        :crypto.hash(:md5, norm) |> Base.encode16(case: :lower) |> binary_part(0, 10)
+      [first | _] = lines ->
+        norm =
+          case Enum.find(lines, &(not tally?(&1))) do
+            nil -> "#{String.replace(first, @duration, "")}\n#{if is_binary(cmd), do: cmd}"
+            line -> String.replace(line, ~r/0x[0-9a-f]+|\d+|(?<![\w.\-])\/\S+/, "")
+          end
+
+        :crypto.hash(:md5, String.trim(norm))
+        |> Base.encode16(case: :lower)
+        |> binary_part(0, 10)
     end
   end
 
-  def failure_sig(_), do: nil
+  defp failure_lines(text) when is_binary(text) do
+    if Regex.match?(@error, text),
+      do: text |> String.split(~r/\r\n|\n|\r/) |> Enum.filter(&failure_line?/1),
+      else: []
+  end
+
+  defp failure_lines(_), do: []
+
+  defp failure_line?(line) do
+    Regex.match?(@error, line) and not Regex.match?(@no_failure, line) and
+      Regex.match?(@error, String.replace(line, @none_failed, ""))
+  end
+
+  defp tally?(line) do
+    Regex.match?(@heading, line) or
+      (byte_size(line) <= @tally_bytes and
+         line
+         |> String.split(~r/[^A-Za-z]+/, trim: true)
+         |> Enum.all?(&(String.downcase(&1) in @tally_words)))
+  end
 
   @doc """
   Folds one completed tool call into the state. `failed` is what the agent reported
@@ -230,28 +286,22 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.State do
 
     can_fail = if tool in @content_tools, do: failed == true, else: failed != false
 
-    {state, fail} =
-      if is_binary(result) and result != "" and can_fail and Regex.match?(@error, result) do
-        state = %{state | error_outputs: state.error_outputs + 1}
+    # What gave the output: the command, or the tool where there is none.
+    source = if is_binary(cmd) and cmd != "", do: cmd, else: tool
+    fail = if can_fail, do: failure_sig(result, source)
 
-        case failure_sig(result) do
-          nil ->
-            {state, nil}
+    state =
+      if fail do
+        repeated = if Map.has_key?(state.fail_sigs, fail), do: 1, else: 0
 
-          sig ->
-            repeated =
-              if Map.has_key?(state.fail_sigs, sig),
-                do: state.repeated_fail_sigs + 1,
-                else: state.repeated_fail_sigs
-
-            {%{
-               state
-               | repeated_fail_sigs: repeated,
-                 fail_sigs: Map.update(state.fail_sigs, sig, 1, &(&1 + 1))
-             }, sig}
-        end
+        %{
+          state
+          | error_outputs: state.error_outputs + 1,
+            repeated_fail_sigs: state.repeated_fail_sigs + repeated,
+            fail_sigs: Map.update(state.fail_sigs, fail, 1, &(&1 + 1))
+        }
       else
-        {state, nil}
+        state
       end
 
     # A rolling, leakage-safe action log: tool, command, search or error signature only,

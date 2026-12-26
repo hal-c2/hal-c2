@@ -86,9 +86,7 @@ fn served_paths(manifest: &Json) -> Vec<String> {
 }
 
 /// The revision the plugin is served at: made of the manifest and the
-/// served files' contents, so an edit between runs is a new revision and
-/// `McPlugin::fetch` does not reuse the files a run with the same home
-/// kept for the old one.
+/// served files' contents, so an edit between runs is a new revision.
 fn revision_for(manifest: &str, files: &[(String, Vec<u8>)]) -> String {
     use sha2::Digest as _;
     let mut hash = sha2::Sha256::new();

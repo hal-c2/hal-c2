@@ -1,6 +1,12 @@
 import * as Schema from "effect/Schema";
 
-import { IsoDateTime, NonNegativeInt, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  FolderPath,
+  IsoDateTime,
+  NonNegativeInt,
+  ProjectId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 import {
   SourceControlCloneProtocol,
   SourceControlProviderKind,
@@ -34,7 +40,7 @@ export type ProjectClonePhase = typeof ProjectClonePhase.Type;
 export const ProjectCloneSnapshot = Schema.Struct({
   projectId: ProjectId,
   remoteUrl: TrimmedNonEmptyString,
-  destinationPath: TrimmedNonEmptyString,
+  destinationPath: FolderPath,
   repository: Schema.NullOr(SourceControlRepositoryInfo),
   phase: ProjectClonePhase,
   stage: ProjectCloneStage,
@@ -42,6 +48,8 @@ export const ProjectCloneSnapshot = Schema.Struct({
   percent: Schema.NullOr(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 }))),
   /** Trailing text from the progress line, typically transfer size and rate. */
   detail: Schema.NullOr(Schema.String.check(Schema.isMaxLength(PROJECT_CLONE_DETAIL_MAX_LENGTH))),
+  /** git has reported nothing for 20 seconds; false again as soon as it does. */
+  stalled: Schema.optionalKey(Schema.Boolean),
   /** Human readable reason when phase is failed. */
   error: Schema.NullOr(Schema.String.check(Schema.isMaxLength(PROJECT_CLONE_ERROR_MAX_LENGTH))),
   startedAt: IsoDateTime,
@@ -64,14 +72,14 @@ export const ProjectCloneStartInput = Schema.Struct({
   provider: Schema.optional(SourceControlProviderKind),
   repository: Schema.optional(TrimmedNonEmptyString),
   remoteUrl: Schema.optional(TrimmedNonEmptyString),
-  destinationPath: TrimmedNonEmptyString,
+  destinationPath: FolderPath,
   protocol: Schema.optional(SourceControlCloneProtocol),
 });
 export type ProjectCloneStartInput = typeof ProjectCloneStartInput.Type;
 
 export const ProjectCloneStartResult = Schema.Struct({
   projectId: ProjectId,
-  cwd: TrimmedNonEmptyString,
+  cwd: FolderPath,
   remoteUrl: TrimmedNonEmptyString,
   repository: Schema.NullOr(SourceControlRepositoryInfo),
 });
@@ -111,12 +119,16 @@ export function projectCloneDisplayName(
   return segments[segments.length - 1] ?? snapshot.destinationPath;
 }
 
-/** One-line progress summary: `Receiving objects · 45% · 12.3 MiB | 5.0 MiB/s`. */
+/**
+ * One-line progress summary: `Receiving objects · 45% · 12.3 MiB | 5.0 MiB/s`. A stalled
+ * clone says so in place of the transfer rate, which is that of before the stall.
+ */
 export function projectCloneProgressSummary(
-  snapshot: Pick<ProjectCloneSnapshot, "stage" | "percent" | "detail">,
+  snapshot: Pick<ProjectCloneSnapshot, "stage" | "percent" | "detail" | "stalled">,
 ): string {
   const parts = [projectCloneStageLabel(snapshot.stage)];
   if (snapshot.percent !== null) parts.push(`${snapshot.percent}%`);
-  if (snapshot.detail) parts.push(snapshot.detail);
+  if (snapshot.stalled) parts.push("Stalled");
+  else if (snapshot.detail) parts.push(snapshot.detail);
   return parts.join(" · ");
 }

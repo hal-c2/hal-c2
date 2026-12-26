@@ -26,6 +26,11 @@ defmodule HalC2.UpgradeReleasePropTest do
   raising migration, runs the mark, and replies as the release handler does. Then
   nothing may restart the MC into the new version, the next boot must be the old one,
   and that boot says the update rolled back. It ends the case too.
+
+  The MC's store moves to a newer schema now and then. A version whose manifest says it
+  reads only an older one, or says nothing and so reads the first, is refused with
+  nothing of it installed, whether it would go in place or restart, and the next update
+  is taken as if it had never been asked for.
   """
 
   use ExUnit.Case, async: false
@@ -73,9 +78,20 @@ defmodule HalC2.UpgradeReleasePropTest do
   # The version installed (0 the first), the counter's shape and the shapes its state
   # migrated from, the supervisor's children, the dependency's build running, and
   # whether a process holds the counter's code (`:current`, or `:old` once an update
-  # replaced it). `done` once the MC restarted.
-  def initial_state,
-    do: %{vsn: 0, shape: 0, history: [], children: %{}, dep: 0, holder: :none, done: false}
+  # replaced it). `schema` is the one the store was written with. `done` once the MC
+  # restarted.
+  def initial_state do
+    %{
+      vsn: 0,
+      shape: 0,
+      history: [],
+      children: %{},
+      dep: 0,
+      holder: :none,
+      schema: 1,
+      done: false
+    }
+  end
 
   # Once the MC restarted, all that is left is to see that it stayed where it was.
   def command(%{done: true}), do: {:call, __MODULE__, :version, []}
@@ -90,6 +106,8 @@ defmodule HalC2.UpgradeReleasePropTest do
       {6, {:call, __MODULE__, :update, [boolean(), children(), boolean(), range(0, 2)]}},
       {1, {:call, __MODULE__, :update_native, [boolean()]}},
       {1, {:call, __MODULE__, :update_crash, [boolean()]}},
+      {1, {:call, __MODULE__, :migrate, []}},
+      {2, {:call, __MODULE__, :update_behind, [oneof([:older, :unsaid]), boolean()]}},
       {2, hold}
     ])
   end
@@ -103,6 +121,8 @@ defmodule HalC2.UpgradeReleasePropTest do
   def precondition(%{holder: holder}, {:call, _, :let_go, []}), do: holder != :none
   # Old code still running is refused before the point of no return, so never crashes.
   def precondition(%{holder: holder}, {:call, _, :update_crash, _}), do: holder != :old
+  # A version that says nothing reads the first schema.
+  def precondition(%{schema: schema}, {:call, _, :update_behind, [:unsaid, _]}), do: schema > 1
   def precondition(_state, _call), do: true
 
   def next_state(%{holder: :old} = state, _result, {:call, _, :update, _}),
@@ -126,6 +146,11 @@ defmodule HalC2.UpgradeReleasePropTest do
 
   def next_state(state, _result, {:call, _, :update_native, _}), do: %{state | done: true}
   def next_state(state, _result, {:call, _, :update_crash, _}), do: %{state | done: true}
+
+  def next_state(state, _result, {:call, _, :migrate, []}),
+    do: %{state | schema: state.schema + 1}
+
+  def next_state(state, _result, {:call, _, :update_behind, _}), do: state
   def next_state(state, _result, {:call, _, :version, []}), do: state
   def next_state(state, _result, {:call, _, :hold, []}), do: %{state | holder: :current}
   def next_state(state, _result, {:call, _, :let_go, []}), do: %{state | holder: :none}
@@ -183,6 +208,16 @@ defmodule HalC2.UpgradeReleasePropTest do
       result.start == result.from and not result.previous? and
       result.outcome["status"] == "rolled-back" and
       result.rebooted["status"] == "rolled-back" and result.start_after_boot == result.from
+  end
+
+  def postcondition(state, {:call, _, :migrate, []}, result), do: result == state.schema + 1
+
+  def postcondition(state, {:call, _, :update_behind, _}, result) do
+    match?(%{reply: {:error, _}, restarted: false, version_moved: false}, result) and
+      result.reply |> elem(1) |> Map.fetch!("reason") =~ "store schema version #{state.schema}" and
+      not result.installed? and result.start == result.from and
+      result.outcome == result.outcome_before and
+      result.counter_vsn == state.vsn and result.children == result.children_before
   end
 
   def postcondition(state, {:call, _, :version, []}, result),
@@ -327,6 +362,40 @@ defmodule HalC2.UpgradeReleasePropTest do
 
   def version, do: Upgrade.version()
 
+  # The MC's store as an MC with a newer schema leaves it.
+  def migrate do
+    schema = Process.get(:schema) + 1
+    :ok = HalC2.Store.put_meta("schema_version", to_string(schema))
+    Process.put(:schema, schema)
+    schema
+  end
+
+  # An update to a version whose schema is behind the store's.
+  def update_behind(says, restart) do
+    %{vsn: vsn, shape: shape} = Process.get(:versions)
+    before = %{outcome_before: Upgrade.outcome(), children_before: children_now()}
+    schema = if says == :older, do: %{"storeSchema" => Process.get(:schema) - 1}, else: %{}
+    otp = if restart, do: %{"otpRelease" => "0"}, else: %{}
+
+    result =
+      install(
+        vsn + 1,
+        [{Services.counter(), Services.counter(vsn + 1, shape)}],
+        false,
+        Process.get(:dep),
+        Map.merge(schema, otp)
+      )
+
+    result
+    |> Map.merge(before)
+    |> Map.merge(%{
+      installed?: File.exists?(Path.join([Upgrade.release_root(), "releases", result.target])),
+      start: start_version(),
+      counter_vsn: apply(Services.counter(), :vsn, []),
+      children: children_now()
+    })
+  end
+
   def hold do
     parent = self()
     counter = Services.counter()
@@ -348,7 +417,8 @@ defmodule HalC2.UpgradeReleasePropTest do
 
   # Builds a bundle of the next version holding `modules` (`{module, beam}`) over the
   # running ones, puts it in the cache and asks the MC to update to it.
-  defp install(vsn, modules, continue, dep \\ Process.get(:dep)) do
+  # `says` is what its manifest says besides, the store's own schema unless given.
+  defp install(vsn, modules, continue, dep \\ Process.get(:dep), says \\ nil) do
     from = Upgrade.version()
     target = release(vsn)
     running = Process.get(:running)
@@ -361,7 +431,9 @@ defmodule HalC2.UpgradeReleasePropTest do
           do: if(cur = running[mod], do: {mod, beam, cur}, else: {mod, beam})
 
     libs = %{@dep => {"1.0.0", [{@probe, probe(dep)}]}}
-    archive = Mc.bundle(%{home: Process.get(:home)}, target, manifest(target, libs), entries)
+    says = says || %{"storeSchema" => Process.get(:schema)}
+    changes = Map.merge(manifest(target, libs), says)
+    archive = Mc.bundle(%{home: Process.get(:home)}, target, changes, entries)
     :ok = Source.put(target, Upgrade.platform(), archive)
     reply = Upgrade.update(%{"targetVersion" => target, @continue => continue})
 
@@ -498,6 +570,7 @@ defmodule HalC2.UpgradeReleasePropTest do
     Process.put(:paths, :code.get_path())
     Process.put(:versions, %{vsn: 0, shape: 0})
     Process.put(:dep, 0)
+    Process.put(:schema, 1)
 
     # Version 0 of each service runs, and is in the running release.
     running = %{
@@ -538,7 +611,11 @@ defmodule HalC2.UpgradeReleasePropTest do
         ],
         do: {:ok, _} = Supervisor.start_child(HalC2.Supervisor, spec)
 
-    HalC2.Prop.start_services([HalC2.Settings, HalC2.Upgrade])
+    HalC2.Prop.start_services([
+      {HalC2.Store, path: HalC2.Store.home_path()},
+      HalC2.Settings,
+      HalC2.Upgrade
+    ])
   end
 
   defp teardown do

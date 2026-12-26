@@ -59,7 +59,7 @@ Feature: Source control writing settings
 
   # Upstream #22203: a writing style with some parts left at their defaults made every later
   # settings save fail.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A writing style with some parts at their defaults does not stop settings saving
     Given the writing style is Conventional Commits and its other parts are at their defaults
     When the user changes an unrelated setting

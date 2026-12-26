@@ -980,20 +980,17 @@ defmodule HalC2.Steps.Threads.MovingBetweenMachines do
   # The task works on after the turn that delegated it, until it is told to "say" its answer.
   step "the agent of {string} delegated the task {string} and ended its turn",
        %{args: [title, task]} = context do
-    context = World.working_thread(context, title)
-    input = %{"task" => "wait for it", "title" => task, "mode" => "async"}
-
-    assert {:ok, %{"taskId" => id, "childThreadId" => child}} =
-             World.mcp_tool(context, title, "delegate_task", input)
-
-    World.await_row(child, & &1)
-
-    context =
-      context |> put_in([:threads, task], child) |> put_in([Access.key(:tasks, %{}), task], id)
-
-    World.await_runs(context, task, ["running"])
+    context = delegated(context, title, task)
     context = World.send_turn(context, title, "say Carrying on")
     World.await_runs(context, title, ["completed"])
+    context
+  end
+
+  # The turn that delegated it works on.
+  step "the agent of {string} delegated the task {string}, which ended",
+       %{args: [title, task]} = context do
+    context = context |> delegated(title, task) |> World.send_turn(task, "say A first look")
+    World.await_runs(context, task, ["completed"])
     context
   end
 
@@ -1041,6 +1038,30 @@ defmodule HalC2.Steps.Threads.MovingBetweenMachines do
              "#{title} has not heard the result of the task \"#{task}\" it delegated yet. Move #{title} once the result has arrived."
 
     context
+  end
+
+  step "the user is told that {string} works for {string}, to move {string} first",
+       %{args: [task, title, title]} = context do
+    assert {:error, %{"code" => "thread_not_movable", "message" => message}} = context.move
+
+    assert message ==
+             "#{task} is a subagent of #{title}, which hears its results only while both are on the same machine. Move #{title} first, then #{task} to the same machine."
+
+    context
+  end
+
+  step "{string} is told the result of a follow-up it sends {string} on {string}",
+       %{args: [title, task, machine]} = context do
+    assert {:ok, %{"taskId" => id}} =
+             World.mcp_tool(context, title, "hal_c2_thread_send", %{
+               "threadId" => World.thread_id(context, task),
+               "message" => "say Done"
+             })
+
+    refute id == context.tasks[task]
+    World.await_runs(context, task, ["completed", "completed"])
+    context = World.send_turn(context, title, "say Carrying on")
+    told_result!(put_in(context, [:tasks, task], id), title, task, machine)
   end
 
   step "{string} is told the result of {string} on {string} once the task ends",
@@ -2652,6 +2673,51 @@ defmodule HalC2.Steps.Threads.MovingBetweenMachines do
     arrived!(context, title, to)
   end
 
+  step "the turn ends and the move crashes", %{mover: title} = context do
+    id = World.thread_id(context, title)
+    HalC2.Test.Env.put_app(:thread_move_hook, {Machines, :hold_move, [self(), :sending]})
+    # Steering a waiting turn of the fake Codex with "say ..." ends it.
+    context = World.send_turn(context, title, "say done")
+    assert_receive {:move_held, mover, :sending, ^id}, 30_000
+    send(mover, {:fail, fn -> File.read!("/crashed/here") end})
+
+    notice =
+      &Enum.find(HalC2.StreamState.list(&1, "turn-item"), fn i -> i["type"] == "system_notice" end)
+
+    state = World.await_state(context, title, notice, 30_000)
+
+    Map.merge(context, %{
+      notice: notice.(state),
+      shown: HalC2.StreamState.list(state, "turn-item")
+    })
+  end
+
+  step "{string} says that its move to {string} did not finish and that it can be moved again",
+       %{args: [title, to]} = context do
+    assert %{"title" => "Thread not moved", "status" => "completed", "level" => "error"} =
+             context.notice
+
+    # On the turn that the agent was told it would move after.
+    assert context.notice["runId"] == List.last(World.runs(context, title))["id"]
+    assert context.notice["message"] =~ "The move of #{title} to #{to} did not finish."
+    assert context.notice["message"] =~ "can be moved again"
+
+    # And it can: the way is free once the crash is over.
+    Application.delete_env(:hal_c2, :thread_move_hook)
+    id = World.thread_id(context, title)
+    assert {:ok, %{"machine" => ^to}} = HalC2.ThreadMove.move(id, to)
+    context
+  end
+
+  step "{string} shows nothing of what crashed", context do
+    shown = JSON.encode!(context.shown)
+    assert shown =~ "did not finish"
+    refute shown =~ "crashed/here"
+    refute shown =~ "File.Error"
+    refute shown =~ ".ex:"
+    context
+  end
+
   step "the agent of {string} asks where {string} can move", %{args: [caller, title]} = context do
     result =
       World.mcp_tool(context, caller, "hal_c2_thread_move_destinations", %{
@@ -2983,6 +3049,23 @@ defmodule HalC2.Steps.Threads.MovingBetweenMachines do
   defp stored(store),
     do: {HalC2.Store.list_streams(store), Enum.sort(HalC2.Store.list_shell(store))}
 
+  # The agent of `title`, at work, delegated `task`, which its subagent is at work on.
+  defp delegated(context, title, task) do
+    context = World.working_thread(context, title)
+    input = %{"task" => "wait for it", "title" => task, "mode" => "async"}
+
+    assert {:ok, %{"taskId" => id, "childThreadId" => child}} =
+             World.mcp_tool(context, title, "delegate_task", input)
+
+    World.await_row(child, & &1)
+
+    context =
+      context |> put_in([:threads, task], child) |> put_in([Access.key(:tasks, %{}), task], id)
+
+    World.await_runs(context, task, ["running"])
+    context
+  end
+
   # A message of `title`, which still lives on `machine`, says how `task` ended.
   defp told_result!(context, title, task, machine) do
     assert Machines.machine(context, machine) == :local
@@ -3233,7 +3316,7 @@ defmodule HalC2.Steps.Threads.MovingBetweenMachines do
 
         nil ->
           {%{"instanceId" => "codex", "model" => "gpt-5.4"},
-           Path.join(Machines.home(context, machine), "codex-inputs.jsonl")}
+           Path.join(Machines.home(context, machine), "codex-inputs.jsonl.whole")}
       end
 
     :ok = :erpc.call(mc, HalC2.Streams, :subscribe, [id, self(), nil])

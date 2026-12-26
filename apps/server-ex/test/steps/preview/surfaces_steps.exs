@@ -648,6 +648,8 @@ defmodule HalC2.Steps.Preview.Surfaces do
         "no HTTP at all" -> :none
         "JSON" -> :json
         "an empty 204 response" -> :empty
+        "a redirect to nowhere" -> :redirect_nowhere
+        "a 304 not modified answer" -> :not_modified
       end
 
     serve(context, port, kind)
@@ -742,10 +744,9 @@ defmodule HalC2.Steps.Preview.Surfaces do
   end
 
   step "the MC no longer scans for listening ports", context do
-    pid = Process.whereis(HalC2.LocalServers)
     # The next scan tick, now rather than a few seconds from now.
-    send(pid, :scan)
-    state = :sys.get_state(pid)
+    :ok = HalC2.LocalServers.scan()
+    state = :sys.get_state(HalC2.LocalServers)
     assert state.watchers == %{}
     assert state.timer == nil and state.base == nil
     context
@@ -1324,9 +1325,7 @@ defmodule HalC2.Steps.Preview.Surfaces do
 
   # A scan now, and the requests it made counted by `served/0`.
   defp scan_now(context) do
-    pid = Process.whereis(HalC2.LocalServers)
-    send(pid, :scan)
-    :sys.get_state(pid)
+    :ok = HalC2.LocalServers.scan()
     context
   end
 
@@ -1678,6 +1677,11 @@ defmodule HalC2.Steps.Preview.Surfaces do
 
   defp response(:redirect),
     do: "HTTP/1.1 302 Found\r\nlocation: /login\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+
+  defp response(:redirect_nowhere),
+    do: "HTTP/1.1 302 Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+
+  defp response(:not_modified), do: "HTTP/1.1 304 Not Modified\r\nconnection: close\r\n\r\n"
 
   defp response(:json),
     do:

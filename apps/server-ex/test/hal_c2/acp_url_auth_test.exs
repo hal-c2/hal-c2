@@ -52,12 +52,51 @@ defmodule HalC2.Acp.UrlAuthTest do
     assert Task.await(ask("e3", "file:///etc/passwd")) == %{"action" => "decline"}
   end
 
+  describe "a sign-in page an agent asks for in a session" do
+    @page %{"mode" => "url", "url" => "https://login.example.com", "elicitationId" => "e1"}
+    @form %{
+      "mode" => "form",
+      "requestedSchema" => %{"properties" => %{"name" => %{"type" => "string"}}}
+    }
+
+    defp ask_session(state, params \\ @page) do
+      message = {:json_rpc, self(), {:request, 7, "elicitation/create", params}}
+
+      assert {:noreply, ^state} = HalC2.Acp.ThreadRuntime.handle_info(message, state)
+    end
+
+    test "is shown on the provider" do
+      ask_session(%{agent: "opencode", turn: nil})
+      assert %{"url" => "https://login.example.com"} = await_action("e1")
+
+      UrlAuth.accept(%{"instanceId" => "opencode", "elicitationId" => "e1"})
+      assert_receive {:"$gen_cast", {:respond, 7, {:ok, %{"action" => "accept"}}}}
+    end
+
+    # The code under review can have its agent ask, and the page would show on every
+    # client as the provider's own sign-in.
+    test "is refused in a sandboxed review, during a turn and after it" do
+      for state <- [
+            %{agent: "opencode", turn: %{review_sandbox: true}, review: true},
+            %{agent: "opencode", turn: nil, review: true}
+          ],
+          {mode, params} <- [{"url", @page}, {"form", @form}] do
+        ask_session(state, params)
+
+        # Answered before the message was handled, so nothing is left to show a page.
+        assert_received {:"$gen_cast", {:respond, 7, {:error, %{"code" => -32602} = error}}}
+        assert error["message"] =~ "'#{mode}' was not advertised"
+        assert UrlAuth.action("opencode") == nil
+      end
+    end
+  end
+
   describe "unadvertised/1" do
     test "refuses a mode the client did not advertise as invalid parameters" do
       assert {:error, %{"code" => -32602, "message" => message}} =
-               UrlAuth.unadvertised(%{"mode" => "form", "message" => "Your name?"})
+               UrlAuth.unadvertised(%{"mode" => "voice", "message" => "Your name?"})
 
-      assert message =~ "'form' was not advertised"
+      assert message =~ "'voice' was not advertised"
     end
 
     test "names a form when the mode is missing or not a string" do

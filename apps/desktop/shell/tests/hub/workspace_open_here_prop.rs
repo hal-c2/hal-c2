@@ -530,5 +530,6 @@ proptest! {
         for op in &ops {
             world.step(op)?;
         }
+        world.hub.ends();
     }
 }

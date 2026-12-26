@@ -2,12 +2,15 @@ defmodule HalC2.ProjectEnvironmentPropTest do
   @moduledoc """
   The laws of `HalC2.ProjectEnvironment`'s pure half: merging a project's variables
   under a launch keeps the launch whole and adds only names nothing above it owns,
-  and a dotenv file renders and parses back to the variables it was made from.
+  and a dotenv file renders and parses back to the variables it was made from. A sandboxed
+  project's variables (`HalC2.AgentSandbox.Carried`) decide nothing on their way in, and the
+  agent gets what the launch did not set.
   """
 
   use ExUnit.Case, async: true
   use PropCheck
 
+  alias HalC2.AgentSandbox.Carried
   alias HalC2.ProjectEnvironment
 
   property "merging keeps the launch and adds only names nothing above the project owns",
@@ -40,10 +43,33 @@ defmodule HalC2.ProjectEnvironmentPropTest do
     end
   end
 
+  property "a sandboxed project's variables reach only the agent, under what the launch sets",
+    numtests: HalC2.Prop.numtests(200) do
+    forall {launch, project, writable} <- {unique(env()), unique(env()), boolean()} do
+      travelling = Carried.settle(launch ++ Carried.hide(project), fn _ -> writable end)
+      names = Enum.map(launch, &elem(&1, 0))
+
+      wins? = fn
+        "PATH" -> true
+        "TMPDIR" -> writable
+        name -> name not in names
+      end
+
+      given = Enum.filter(project, fn {name, _} -> wins?.(name) end)
+      kept = Enum.reject(launch, fn {name, _} -> List.keymember?(given, name, 0) end)
+
+      # Outside, the launch reads as if the project had said nothing.
+      Enum.reject(travelling, fn {name, _} -> Carried.plain(name) != name end) == launch and
+        Enum.sort(Carried.reveal(travelling)) == Enum.sort(kept ++ given)
+    end
+  end
+
+  defp unique(env), do: let(vars <- env, do: Enum.uniq_by(vars, &elem(&1, 0)))
+
   defp env, do: list({name(), value()})
 
   # A small pool so launch, project and unset names collide.
-  defp name, do: oneof(["PATH", "SOME_URL", "CODEX_HOME", "HAL_C2_MCP_URL", "A", "B_1"])
+  defp name, do: oneof(["PATH", "TMPDIR", "SOME_URL", "CODEX_HOME", "HAL_C2_MCP_URL", "A", "B_1"])
 
   defp value do
     let chars <- list(oneof([range(?a, ?z), ?\s, ?#, ?", ?', ?\\, ?\n, ?\r, ?\t, ?=, ?$, 0x00E9])) do

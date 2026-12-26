@@ -14,6 +14,7 @@ defmodule HalC2.Attachments do
   """
 
   alias HalC2.Attachments.{DocumentText, ImageSize}
+  alias HalC2.Workspace.NetworkPath
 
   @upload_ttl_ms 10 * 60_000
   @asset_ttl_ms 60 * 60_000
@@ -899,7 +900,7 @@ defmodule HalC2.Attachments do
   end
 
   defp asset_claims(%{"_tag" => "project-favicon", "cwd" => cwd} = resource, now) do
-    if File.dir?(cwd) do
+    if NetworkPath.known?(cwd) and File.dir?(cwd) do
       case HalC2.ProjectFavicon.resolve(cwd, saved_favicon(cwd)) do
         nil ->
           {:ok, %{"path" => nil, "expiresAt" => favicon_expiry(now)}, "project-favicon-missing"}
@@ -977,7 +978,11 @@ defmodule HalC2.Attachments do
         }
         |> attachment_cache(resource, mime)
 
-      claims = claims |> mcp_app_claims(resource) |> page_claims(resource)
+      claims =
+        claims
+        |> sent_page_claims(resource)
+        |> mcp_app_claims(resource)
+        |> page_claims(resource)
 
       # A file at a path is served only while it is the file that was signed:
       # one replaced under its name (a rename or a symlink over it) needs a
@@ -1016,6 +1021,16 @@ defmodule HalC2.Attachments do
   end
 
   defp attachment_cache(claims, _resource, _mime), do: claims
+
+  # A page sent as an attachment runs its own scripts when shown inline. The token says
+  # so, so one signed before this, or for a project's file, is served without.
+  defp sent_page_claims(
+         %{"disposition" => "inline", "mimeType" => "text/html"} = claims,
+         %{"_tag" => "attachment"}
+       ),
+       do: Map.put(claims, "ownScripts", true)
+
+  defp sent_page_claims(claims, _resource), do: claims
 
   # An MCP app document shown inline is served as an app (`HalC2.McpApps`): in its
   # own sandbox, with the host's bootstraps. It gets that sandbox whether or not the
@@ -1277,6 +1292,12 @@ defmodule HalC2.Attachments do
   # never a document of this origin.
   @inline_sandbox "default-src 'none'; style-src 'unsafe-inline'; sandbox"
 
+  # The sandbox for a page sent as an attachment (`sent_page_claims/2`), such as an
+  # agent's interactive report: the scripts in the page itself run, in an origin of its
+  # own, and it can load, send or open nothing, as an MCP app that declares no address.
+  # What no policy stops is a page sending its own frame to another address.
+  defp sent_page_sandbox, do: HalC2.McpApps.policy(%{}) <> "; sandbox allow-scripts"
+
   # A name for a quoted-string header: no quote, backslash or control byte
   # may break out of it.
   defp safe_name(name), do: String.replace(name, ~r/["\\\x00-\x1F\x7F]/, "_")
@@ -1302,10 +1323,11 @@ defmodule HalC2.Attachments do
   never changed, so a picture still draws. A download is opaque bytes in a sandbox:
   a type a browser would run as a document, or one that is not a type at all, goes
   out as octet-stream. Active content shown inline, an SVG among it, keeps its type
-  under a sandbox in which no script runs. Every asset response also carries
-  `x-content-type-options: nosniff`, so no other type is sniffed into its place.
+  under a sandbox in which no script runs, but for a page's own scripts with
+  `own_scripts?`. Every asset response also carries `x-content-type-options: nosniff`,
+  so no other type is sniffed into its place.
   """
-  def served_as(mime, disposition) do
+  def served_as(mime, disposition, own_scripts? \\ false) do
     essence = mime |> String.split(";") |> hd() |> String.trim() |> String.downcase()
     active? = essence in @active_types or String.ends_with?(essence, "+xml")
 
@@ -1315,7 +1337,8 @@ defmodule HalC2.Attachments do
          "default-src 'none'; sandbox"}
 
       essence == "text/html" ->
-        {"text/html; charset=utf-8", @inline_sandbox}
+        {"text/html; charset=utf-8",
+         if(own_scripts?, do: sent_page_sandbox(), else: @inline_sandbox)}
 
       active? ->
         {mime, @inline_sandbox}
@@ -1334,7 +1357,11 @@ defmodule HalC2.Attachments do
         else: "inline"
 
     {mime, sandbox} =
-      served_as(claims["mimeType"] || "application/octet-stream", disposition)
+      served_as(
+        claims["mimeType"] || "application/octet-stream",
+        disposition,
+        claims["ownScripts"] == true
+      )
 
     base =
       [
@@ -1475,13 +1502,17 @@ defmodule HalC2.Attachments do
   defp resolve(%{"_tag" => "draft-workspace-file", "cwd" => cwd, "path" => path} = r) do
     full = HalC2.Workspace.home_path(path)
 
-    if Path.type(full) == :absolute,
-      do: media_file(r, full, nil),
-      else: project_file(r, cwd, path)
+    cond do
+      not NetworkPath.known?(cwd) -> project_file(r, nil, path)
+      Path.type(full) == :absolute -> media_file(r, full, cwd)
+      true -> project_file(r, cwd, path)
+    end
   end
 
   # A media file may be anywhere the MC can read, but only a media type: by
   # what the path resolves to, so a link named like media reads no other file.
+  # On a share it must be in the project (`HalC2.Workspace.NetworkPath`): clients
+  # ask for the images of a reply as they show it, with no click.
   defp resolve(%{"_tag" => "media-file", "threadId" => thread_id, "path" => path} = resource),
     do: media_file(resource, HalC2.Workspace.home_path(path), thread_root(thread_id))
 
@@ -1494,11 +1525,19 @@ defmodule HalC2.Attachments do
       )
 
   defp media_file(resource, path, root) do
-    full =
-      if Path.type(path) == :absolute,
-        do: path,
-        else: Path.join(root || "/", path)
+    cond do
+      not NetworkPath.allowed?(path, [root]) ->
+        error("AssetWorkspaceAssetNotFoundError", resource, "Media file was not found.")
 
+      Path.type(path) == :absolute ->
+        host_media(resource, path)
+
+      true ->
+        host_media(resource, Path.join(root || "/", path))
+    end
+  end
+
+  defp host_media(resource, full) do
     resolved = HalC2.Workspace.real(full)
 
     cond do

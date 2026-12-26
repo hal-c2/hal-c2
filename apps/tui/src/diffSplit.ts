@@ -3,11 +3,19 @@
 // a single `filetype`, so one component per file is the only way to colour each
 // file's code correctly). Mirrors the web DiffPanel's per-file rendering.
 
+/** What happened to a file whose content was not only edited. */
+export type DiffChange = "added" | "deleted" | "renamed";
+
 export interface DiffFile {
   /** Display path (the new path; the old path for pure deletions). */
   readonly path: string;
   /** OpenTUI syntax-highlight grammar for this file, or undefined (no language). */
   readonly filetype: string | undefined;
+  /** Null for an ordinary edit. */
+  readonly change: DiffChange | null;
+  /** The lines its hunks add and delete. */
+  readonly additions: number;
+  readonly deletions: number;
   /** The file's diff text, fed to <diff>. */
   readonly body: string;
 }
@@ -55,9 +63,10 @@ const GIT_ESCAPE_BYTES: Readonly<Record<string, number>> = {
 
 /** Decode Git's C-style quoted pathname, including UTF-8 octal byte escapes. */
 function decodeGitPath(value: string): string {
-  const trimmed = value.trim();
-  if (!trimmed.startsWith('"') || !trimmed.endsWith('"')) return trimmed;
-  const source = trimmed.slice(1, -1);
+  // Git ends a name holding a space with a tab. The name's own spaces are part of it.
+  const name = value.replace(/[\t\r]+$/, "");
+  if (name.length < 2 || !name.startsWith('"') || !name.endsWith('"')) return name;
+  const source = name.slice(1, -1);
   const bytes: number[] = [];
   const encoder = new TextEncoder();
   for (let index = 0; index < source.length; index += 1) {
@@ -88,6 +97,11 @@ function decodeGitPath(value: string): string {
 
 /** Parse the two possibly quoted paths from a `diff --git` header. */
 function diffGitPaths(value: string): string[] {
+  // Unquoted, one name twice: the halves tell it apart where it has spaces of its own.
+  const half = (value.length - 1) / 2;
+  if (value[0] !== '"' && value[half] === " " && value.slice(2, half) === value.slice(half + 3)) {
+    return [value.slice(0, half), value.slice(half + 1)];
+  }
   const paths: string[] = [];
   let index = 0;
   while (index < value.length && paths.length < 2) {
@@ -124,6 +138,8 @@ function pathForSection(lines: ReadonlyArray<string>): string {
     if (line.startsWith("@@")) break;
     if (line.startsWith("+++ ")) newPath = decodeGitPath(line.slice(4));
     else if (line.startsWith("--- ")) oldPath = decodeGitPath(line.slice(4));
+    // A rename without edits has no +++ line; this one names it whole, without the prefix.
+    else if (line.startsWith("rename to ")) newPath = `b/${decodeGitPath(line.slice(10))}`;
     else if (line.startsWith("diff --git ")) {
       // `diff --git a/x b/y` — fall back to the b-path when no +++ is present.
       const parts = diffGitPaths(line.slice("diff --git ".length));
@@ -140,7 +156,56 @@ function pathForSection(lines: ReadonlyArray<string>): string {
   return chosen ? stripGitPrefix(chosen) : "(unknown)";
 }
 
+/** What the file's header lines, before its first hunk, say happened to it. */
+function changeOfSection(lines: ReadonlyArray<string>): DiffChange | null {
+  for (const line of lines) {
+    if (line.startsWith("@@")) break;
+    if (line.startsWith("new file mode ")) return "added";
+    if (line.startsWith("deleted file mode ")) return "deleted";
+    if (line.startsWith("rename from ")) return "renamed";
+  }
+  return null;
+}
+
+/** The lines the file's hunks, past its header, add and delete. */
+function countsOfSection(lines: ReadonlyArray<string>) {
+  const start = lines.findIndex((line) => line.startsWith("@@"));
+  const hunks = start < 0 ? [] : lines.slice(start);
+  return {
+    additions: hunks.filter((line) => line.startsWith("+")).length,
+    deletions: hunks.filter((line) => line.startsWith("-")).length,
+  };
+}
+
 const HUNK_HEADER = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
+
+/** What the MC ends a patch with that it cut at its size limit. */
+const CUT_MARK = "\n\n[truncated]";
+
+/** Whether the MC cut `diff` short. */
+export const isCutDiff = (diff: string): boolean => diff.endsWith(CUT_MARK);
+
+/**
+ * A cut patch up to its last whole line, with the hunk the cut fell in counted anew: its header
+ * still counts the lines that are gone, and the viewer refuses a hunk that does not add up.
+ * A file cut before its first hunk has nothing to show and goes.
+ */
+export function withoutCut(diff: string): string {
+  if (!isCutDiff(diff)) return diff;
+  const lines = diff.slice(0, -CUT_MARK.length).split("\n").slice(0, -1);
+  const at = lines.findLastIndex(
+    (line) => line.startsWith("@@ ") || line.startsWith("diff --git "),
+  );
+  const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(lines[at] ?? "");
+  if (!header) return lines.slice(0, Math.max(at, 0)).join("\n");
+  const hunk = lines.slice(at + 1).filter((line) => !line.startsWith("\\"));
+  const added = hunk.filter((line) => line.startsWith("+")).length;
+  const deleted = hunk.filter((line) => line.startsWith("-")).length;
+  const kept = hunk.length - added - deleted;
+  const [, oldStart, newStart, heading] = header;
+  lines[at] = `@@ -${oldStart},${kept + deleted} +${newStart},${kept + added} @@${heading}`;
+  return lines.join("\n");
+}
 
 /**
  * Under `diff.suppressBlankEmpty` git writes a blank context line as an empty row, not " ";
@@ -189,7 +254,15 @@ export function splitUnifiedDiff(diff: string): DiffFile[] {
 
   if (starts.length === 0) {
     const path = pathForSection(lines);
-    return [{ path, filetype: filetypeForPath(path), body: restoreBlankContext(lines).join("\n") }];
+    return [
+      {
+        path,
+        filetype: filetypeForPath(path),
+        change: changeOfSection(lines),
+        ...countsOfSection(lines),
+        body: restoreBlankContext(lines).join("\n"),
+      },
+    ];
   }
 
   const files: DiffFile[] = [];
@@ -198,7 +271,13 @@ export function splitUnifiedDiff(diff: string): DiffFile[] {
     const to = s + 1 < starts.length ? (starts[s + 1] ?? lines.length) : lines.length;
     const sectionLines = restoreBlankContext(lines.slice(from, to));
     const path = pathForSection(sectionLines);
-    files.push({ path, filetype: filetypeForPath(path), body: sectionLines.join("\n") });
+    files.push({
+      path,
+      filetype: filetypeForPath(path),
+      change: changeOfSection(sectionLines),
+      ...countsOfSection(sectionLines),
+      body: sectionLines.join("\n"),
+    });
   }
   return files;
 }

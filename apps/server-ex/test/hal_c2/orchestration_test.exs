@@ -55,7 +55,10 @@ defmodule HalC2.OrchestrationTest do
         "threadId" => thread_id,
         "projectId" => "project-1",
         "title" => "Try codex",
-        "modelSelection" => %{"instanceId" => instance, "model" => "gpt-5.4"},
+        "modelSelection" => %{
+          "instanceId" => instance,
+          "model" => if(instance == "opencode", do: "fake/one", else: "gpt-5.4")
+        },
         "runtimeMode" => mode,
         "interactionMode" => interaction,
         "workspaceStrategy" => %{"type" => "root"},
@@ -564,7 +567,7 @@ defmodule HalC2.OrchestrationTest do
 
     # The first MC was watching the Stop.
     assert_received {:trace, ^watch, :receive,
-                     {:"$gen_call", _, {:watch_stop, ^thread_id, _, 3_000}}}
+                     {:"$gen_call", _, {:posted, _, {:watch_stop, ^thread_id, _, 3_000}}}}
   after
     :erlang.trace(:processes, false, [:call, :receive])
     :erlang.trace_pattern({Orchestration, :stop_unanswered, 2}, false, [])
@@ -906,7 +909,10 @@ defmodule HalC2.OrchestrationTest do
     _ = await_statuses(thread_id, ["completed", "completed", "completed"])
 
     [_hello, _work, [%{"text" => compact} | _]] =
-      inputs |> File.read!() |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!/1)
+      (inputs <> ".whole")
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&Jason.decode!/1)
 
     assert compact =~ "work was here"
     assert String.ends_with?(compact, "/compact")
@@ -944,7 +950,11 @@ defmodule HalC2.OrchestrationTest do
     _ = await_statuses(thread_id, ["completed", "failed", "completed"])
 
     [%{"text" => last} | _] =
-      inputs |> File.read!() |> String.split("\n", trim: true) |> List.last() |> Jason.decode!()
+      (inputs <> ".whole")
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> List.last()
+      |> Jason.decode!()
 
     assert last =~ "hello"
     assert String.ends_with?(last, "say done")
@@ -983,7 +993,11 @@ defmodule HalC2.OrchestrationTest do
     _ = await_statuses(thread_id, ["completed", "completed", "completed"])
 
     [%{"text" => last} | _] =
-      inputs |> File.read!() |> String.split("\n", trim: true) |> List.last() |> Jason.decode!()
+      (inputs <> ".whole")
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> List.last()
+      |> Jason.decode!()
 
     assert last =~ "hello"
     assert String.ends_with?(last, "say done")
@@ -1813,7 +1827,7 @@ defmodule HalC2.OrchestrationTest do
                Enum.find(items, &(&1["type"] == "proposed_plan"))
 
       assert %{
-               "steps" => [%{"status" => "completed"}, %{"status" => "running"}],
+               "steps" => [%{"status" => "completed"}, %{"status" => "completed"}],
                "explanation" => "Two steps"
              } =
                Enum.find(items, &(&1["type"] == "todo_list"))
@@ -2560,7 +2574,7 @@ defmodule HalC2.OrchestrationTest do
 
     assert Enum.map(read["items"], & &1["type"]) == ["user_message", "assistant_message"]
 
-    # An idle caller cannot change things, and other projects are out of reach.
+    # An idle caller cannot change things.
     {200, %{"result" => %{"isError" => true, "content" => [%{"text" => denied}]}}} =
       rpc.(%{
         "method" => "tools/call",
@@ -2942,6 +2956,33 @@ defmodule HalC2.OrchestrationTest do
                StreamState.list(state, "provider-session")
 
       assert Registry.lookup(HalC2.Codex.Registry, thread_id) == []
+    end
+
+    # A thread is not archived while its agent runs, but a message sent to an archived
+    # one still starts a turn.
+    test "a turn ending in an archived thread stops its session, which the next turn starts again" do
+      thread_id = launch("hello")
+      _ = await_run(thread_id, "completed")
+
+      {:ok, _} = Orchestration.dispatch(%{"type" => "thread.archive", "threadId" => thread_id})
+      {:ok, _} = send_message(thread_id, "m2", "hello again")
+
+      state =
+        await_state(thread_id, fn state ->
+          match?([_, %{"status" => "completed"}], runs(state)) and
+            match?([%{"status" => "stopped"}], StreamState.list(state, "provider-session"))
+        end)
+
+      assert [%{"stopReason" => "Thread archived."}] = StreamState.list(state, "provider-session")
+
+      {:ok, _} = Orchestration.dispatch(%{"type" => "thread.unarchive", "threadId" => thread_id})
+      {:ok, _} = send_message(thread_id, "m3", "and again")
+      state = await_statuses(thread_id, ["completed", "completed", "completed"])
+
+      assert [%{"status" => status, "stopReason" => nil}] =
+               StreamState.list(state, "provider-session")
+
+      assert status != "stopped"
     end
 
     test "queued runs can be reordered, edited, and cancelled" do
@@ -6498,6 +6539,7 @@ defmodule HalC2.OrchestrationTest do
       source_id = launch("hello")
       [run] = runs(await_statuses(source_id, ["completed"]))
       link = %{"host" => "github.com", "repository" => "hal-c2/code", "number" => 7}
+      link = Map.merge(link, %{"notify" => ["checks"], "notifyPassing" => true})
 
       {:ok, _} =
         HalC2.Streams.commit(source_id, :thread, [
@@ -6506,8 +6548,10 @@ defmodule HalC2.OrchestrationTest do
 
       fork_id = ExUnit.CaptureLog.with_log(fn -> fork(source_id, run["id"]) end) |> elem(0)
 
-      assert [%{"number" => 7, "notify" => []}] =
+      assert [%{"number" => 7, "notify" => []} = copy] =
                StreamState.get(current(fork_id), "thread")[fork_id]["pullRequests"]
+
+      refute Map.has_key?(copy, "notifyPassing")
     end
 
     test "a fork's first turn does not replace the reply it inherited" do
@@ -7066,7 +7110,9 @@ defmodule HalC2.OrchestrationTest do
       Application.put_env(:hal_c2, :claude_command, claude)
 
       fn agent ->
-        for line <- agent |> log.() |> File.read!() |> String.split("\n", trim: true) do
+        log = if agent == "codex", do: log.(agent) <> ".whole", else: log.(agent)
+
+        for line <- log |> File.read!() |> String.split("\n", trim: true) do
           case Jason.decode!(line) do
             [%{"text" => text} | _] -> text
             text -> text

@@ -5,9 +5,9 @@
 //! everywhere, the open set is what is saved, a closed window's timers and
 //! subscriptions go with it, and closing the last one quits instead. A
 //! restart reopens the saved set in its order, the first saved as the
-//! first window, each where its route was. A restored window no root could
-//! be made for is set aside: closed, but still saved with its route, to come
-//! back as it was.
+//! first window, each where its route was, and keeps nothing of the shell
+//! before. A restored window no root could be made for is set aside: closed,
+//! but still saved with its route, to come back as it was.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -334,7 +334,7 @@ impl World {
             .chain(std::mem::take(&mut self.aside))
             .collect();
         // One shell at a time: the first goes before the next reads.
-        self.hub = None;
+        self.hub.take().expect("the shell runs").ends();
         self.hub = Some(World::launch(&self.dir));
         let engine = &hub!(self).engine;
         assert_eq!(
@@ -420,5 +420,6 @@ proptest! {
             world.step(op);
             world.check();
         }
+        world.hub.take().expect("the shell runs").ends();
     }
 }

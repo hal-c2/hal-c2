@@ -21,7 +21,7 @@ use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use ljos::prelude::ClipboardMode;
 use ljos::prelude::QmlValue;
@@ -314,6 +314,11 @@ fn is_file_reference(path: &str) -> bool {
 
 /// `%xx` escapes decoded, as QUrl::fromPercentEncoding does.
 pub(crate) fn percent_decode(s: &str) -> String {
+    String::from_utf8_lossy(&percent_decode_bytes(s)).into_owned()
+}
+
+/// What `s` spells, decoded once; a `%` that starts no escape stands for itself.
+pub(crate) fn percent_decode_bytes(s: &str) -> Vec<u8> {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -332,7 +337,7 @@ pub(crate) fn percent_decode(s: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
 /// `value` as QML is given it, made from `was`, what QML was given for
@@ -460,13 +465,15 @@ impl BridgeState {
     }
 }
 
-/// [`Bridge::acting_now`]: who acts, asked later.
+/// [`Bridge::acting_now`]: who acts, asked later; nobody once the engine is
+/// gone. What the bridges hold (their extensions, the controllers' states)
+/// holds the MC client this is asked from, so it keeps none of them alive.
 #[derive(Clone)]
-pub struct Acting(Rc<BridgeState>);
+pub struct Acting(Weak<BridgeState>);
 
 impl Acting {
     pub fn now(&self) -> Option<Bridge> {
-        self.0.acting.get().map(Bridge)
+        self.0.upgrade()?.acting.get().map(Bridge)
     }
 }
 
@@ -613,7 +620,7 @@ impl Bridge {
     /// Who acts, readable where there is no engine: an MC call binds its
     /// reply to the window that made it.
     pub fn acting_now(engine: &Engine) -> Acting {
-        Acting(BridgeState::of(engine))
+        Acting(Rc::downgrade(&BridgeState::of(engine)))
     }
 
     /// Runs `f` as this bridge's window if it is still open; `None` once

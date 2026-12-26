@@ -10,7 +10,8 @@
 # is read; `dd`, `sponge`, `cp`, `mv`, `install`
 # and `truncate` write files too, as does `gawk -i inplace`; an editor behind a wrapper
 # (`sudo -u me`, `timeout 10`, `xargs`, `find -exec`), in a nested shell or `eval`, with
-# its script attached (`-e's/a/b/'`) or after git's global options is read;
+# its script attached (`-e's/a/b/'`) or after git's global options is read; downloads,
+# archives, syncs, links and git's work-tree commands count as edits;
 # `programs/1` and `writes?/1` are new; QML counts as source.
 
 defmodule HalC2Plugins.TokenEconomizer.LoopGuard.ShellEdits do
@@ -22,7 +23,10 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.ShellEdits do
   Python script that writes the file back, `patch` or `git apply`, Codex's `apply_patch`
   fed a patch on stdin) would otherwise look like one that edited
   nothing, and a judge reading the digest would be told no file had been edited when four
-  had. `targets/1` reads those writes off the command; `State.fold_shell_edits/2` counts
+  had. So would one that brings files in: `curl -o`, `wget`, `ln`, and `tar -x`, `unzip`,
+  `rsync` and git's work-tree commands (`git stash pop`, `git merge`), which name none and
+  count as `(tar)` or `(git)`. What a sourced script, `make`, `npm run`, a function or an
+  alias writes is out of reach. `targets/1` reads those writes off the command; `State.fold_shell_edits/2` counts
   them after the regular update, so the call still counts once.
   """
 
@@ -59,9 +63,43 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.ShellEdits do
   # `npx`, `uv run`, `poetry run`), and the programs this reads writes off, which a wrapper
   # is unwrapped to.
   @wrappers ~w(sudo doas command env time nohup timeout nice ionice stdbuf chronic flock xargs find
-               mise npx bunx pnpx uv uvx poetry pipenv pdm)
-  @writers ~w(sed perl awk gawk tee dd sponge truncate cp mv install patch git apply_patch eval) ++
-             @shells
+               mise npx bunx pnpx uv uvx poetry pipenv pdm systemd-run setsid)
+  @writers ~w(sed perl awk gawk tee dd sponge truncate cp mv install patch git apply_patch eval
+              curl wget tar unzip rsync ln) ++ @shells
+  # Programs that run another inside a container, after one of these words.
+  @containers ~w(docker docker-compose podman nerdctl kubectl oc)
+  @container_run ~w(exec run debug)
+  # The short flags whose value may be the next word.
+  @curl_valued ~w(--output --output-dir --data --data-binary --form --header --upload-file
+                  --config) ++ for(<<c <- "AbcCdDeEFHKmoPQrtTuUwxXyYz">>, do: <<?-, c>>)
+  @wget_valued ~w(--output-document --directory-prefix) ++
+                 for(<<c <- "aAbBDeiIloOPQRtTUwX">>, do: <<?-, c>>)
+  @tar_valued ~w(--directory) ++ for(<<c <- "bCfFgHIKLNTVX">>, do: <<?-, c>>)
+  @rsync_valued ~w(-e -f -B -M -T --rsh --filter --exclude --include --exclude-from --include-from
+                   --files-from)
+  @copy_valued ~w(-t -m -o -g -S --target-directory --mode --owner --group --suffix)
+  @ssh_valued for(<<c <- "BbcDEeFIiJLlmOopQRSWw">>, do: <<?-, c>>)
+  # Programs that may be handed a script in a language of their own (`handed/2`), and
+  # `find`, which runs others.
+  @scripted ~w(sed ed ex vi vim nvim view emacs emacsclient ssh watch su runuser script flock make
+               gmake find)
+  # `find`'s flags that run a program, those that write a file, and the programs it may
+  # run that are no check: any other's exit status is lost in `find`'s own.
+  @find_run ~w(-exec -execdir -ok -okdir)
+  @find_write ~w(-fprint -fprint0 -fprintf -fls)
+  @no_check ~w(grep egrep fgrep rg cat ls head tail wc stat file basename dirname realpath readlink
+               touch rm chmod chown mkdir rmdir ln cp mv sed tee diff cmp sort md5sum sha256sum
+               du echo printf)
+  # Part of a sed script: an address, `s` or `y` with its flags, and the other commands
+  # whose words run on, to the line's end or the next command. A delimiter in brackets is
+  # the class's (`s|[|]|x|`).
+  @sed_address ~r/\A(?:[\s;{}!,~+\d$]|\/(?:\\.|\[\^?\]?[^\]]*\]|[^\/\\])*+\/[IM]*|\\([^\n])(?:\\.|(?!\1).)*+\1[IM]*)*+/s
+  @sed_subst ~r/\A[sy]([^\n\\])(?:\\.|\[\^?\]?[^\]]*\]|(?!\1).)*+\1(?:\\.|(?!\1).)*+\1(\w*)/s
+  @sed_text ~r/\A(?:[aic](?:\\.|[^\\\n])*+|[#rRwW][^\n]*|[btT:][^\n;}]*|.)/s
+  # Where an awk program, its strings emptied, runs a command: `system()`, `print | "cmd"`,
+  # `"cmd" | getline`.
+  @string ~r/"(?:\\.|[^"\\])*+"/s
+  @awk_runs ~r/\bsystem\s*\(|\|&?\s*getline\b|\bprintf?\b[^;}\n|]*\|(?!\|)/
   # The operands `find -exec` and `xargs -I` put file names in place of.
   @fed ["{}", "+", ";", "\\"]
   # Input, heredoc tags, fd duplication.
@@ -82,7 +120,7 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.ShellEdits do
   for one run as `bash -lc '<script>'`.
   """
   def targets(cmd) when is_binary(cmd) do
-    for({kind, path} <- writes(cmd), kind == :edit or Regex.match?(@source_file, path), do: path)
+    for({kind, path} <- writes(cmd), kind == :edit or source?(path), do: path)
     |> Enum.filter(&(String.starts_with?(&1, "(") or not_scratch(&1)))
     |> Enum.map(&if(String.starts_with?(&1, "("), do: &1, else: State.basename(&1)))
     |> Enum.reject(&(&1 == ""))
@@ -91,19 +129,25 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.ShellEdits do
 
   def targets(_), do: []
 
+  defp source?(path), do: String.starts_with?(path, "(") or Regex.match?(@source_file, path)
+
   @doc """
   Whether a shell command writes any file but a device (`> /dev/null`), source or not,
   scratch or not: what `targets/1` leaves out (`> out.log`, `> /tmp/a.py`, `> Makefile`)
-  is still written, and the words that write it may be the file's contents.
+  is still written, and the words that write it may be the file's contents. Not one whose
+  contents come from elsewhere (`curl -o a.py URL`, `git merge`): its words are none.
   """
-  def writes?(cmd) when is_binary(cmd),
-    do: Enum.any?(writes(cmd), fn {_, path} -> not String.starts_with?(path, "/dev/") end)
+  def writes?(cmd) when is_binary(cmd) do
+    Enum.any?(writes(cmd), fn {kind, path} ->
+      kind != :fetch and not String.starts_with?(path, "/dev/")
+    end)
+  end
 
   def writes?(_), do: false
 
   # Every path the command writes, as `{:edit, path}` for an editor's (`sed -i`, `patch`,
-  # a Python script's) and `{:capture, path}` for a redirect's or `tee`'s, which may only
-  # be capturing output.
+  # a Python script's), `{:capture, path}` for a redirect's or `tee`'s, which may only
+  # be capturing output, and `{:fetch, path}` for one whose contents come from elsewhere.
   defp writes(cmd) do
     cmd = script(cmd)
 
@@ -112,12 +156,11 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.ShellEdits do
     else
       {shell, bodies} = split_heredocs(cmd)
       {cmds, redirects} = commands(shell)
-      found = for path <- redirects, do: {:capture, path}
 
       found =
-        Enum.reduce(bare(cmds), found, fn tokens, found ->
-          found ++ written_by(head(tokens), tokens, bodies)
-        end)
+        for(path <- redirects, do: {:capture, path}) ++
+          Enum.flat_map(cmds, &found_files/1) ++
+          Enum.flat_map(bare(cmds), &written_by(head(&1), &1, bodies))
 
       if Regex.match?(@python, shell),
         do: found ++ for(p <- py_writes(Enum.join([shell | bodies], "\n")), do: {:edit, p}),
@@ -156,7 +199,9 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.ShellEdits do
   (`timeout 10 ruby -e '...'`, `find -exec perl -pe '...'`). Python's are read up to the
   script or module it runs; the words after are that program's. Whatever runs it, an
   interpreter anywhere in a command's words with an eval flag of its own after it (`pnpm
-  exec node -e '...'`), or a shell with `-c`, hands it code too.
+  exec node -e '...'`), or a shell with `-c`, hands it code too. So does the text a program
+  with a script language of its own is given (`handed/2`: `ed`, `vim -c`), and what `ssh`
+  or `watch` is given when it would be hidden, or is a write, as a command here.
   """
   def opaque?(cmd) when is_binary(cmd) do
     {shell, _} = cmd |> script() |> split_heredocs()
@@ -167,7 +212,7 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.ShellEdits do
 
       {:ok, _} ->
         {cmds, _} = commands(shell)
-        Enum.any?(bare(cmds), &runs_code?/1) or Enum.any?(cmds, &evals?/1)
+        Enum.any?(bare(cmds), &runs_code?/1) or Enum.any?(cmds, &(evals?(&1) or hands_code?(&1)))
     end
   end
 
@@ -186,8 +231,10 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.ShellEdits do
   `written` this turn (basenames) it sources or runs with a shell (`source run.sh`), a
   function it defines with `function` (one defined as `name()` is not plain), or
   a command substitution whose own command does (`$(...)`, backticks, `<(...)`, in a
-  heredoc the shell expands too). A command run whole as `bash -lc '<script>'` is its
-  script.
+  heredoc the shell expands too); or when a text it hands another program may run one
+  (`handed/2`: `ssh host '...'`, `docker exec app sh -c '...'`, awk's `system()`), or
+  `find -exec` runs a program that may be one. A command run whole as `bash -lc
+  '<script>'` is its script.
   """
   def hides_check?(cmd, written \\ [])
 
@@ -264,10 +311,13 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.ShellEdits do
       Regex.match?(@interpreter, name) ->
         inline?(name, args)
 
+      :runs in handed(name, args) ->
+        true
+
       # `timeout 60 bash -c ...`, `find . -exec sh -c ... +`, `xargs -n1 node -e ...`.
-      name in @wrappers ->
-        case Enum.drop_while(args, &(not runner?(head([&1])))) do
-          [] -> false
+      name in @wrappers or name in @containers ->
+        case carried(name, args) do
+          [] -> name == "find" and Enum.any?(exec_programs(args), &(&1 not in @no_check))
           [run | rest] -> runs_script?(head([run]), rest, written)
         end
 
@@ -425,6 +475,14 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.ShellEdits do
   defp brace([?{ | rest], d, acc), do: brace(rest, d + 1, [?{ | acc])
   defp brace([c | rest], d, acc), do: brace(rest, d, [c | acc])
 
+  # The command's own words, a wrapper's among them (`sudo -u me vim -c ...`).
+  defp hands_code?(words) do
+    case Enum.drop_while(words, &(&1 in @reserved or Regex.match?(~r/^\w+=/, &1))) do
+      [] -> false
+      run -> runs_code?(run)
+    end
+  end
+
   defp runs_code?(["eval" | _]), do: true
 
   defp runs_code?([first | args]) do
@@ -443,12 +501,12 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.ShellEdits do
           List.first(Enum.reject(args, &String.starts_with?(&1, "-"))) == "eval" or
           Enum.any?(args, &(String.starts_with?(&1, "-") and not Regex.match?(@reading_flag, &1)))
 
-      name in @awk ->
-        not Enum.any?(args, &(&1 in ~w(-f --file) or String.starts_with?(&1, "--file=")))
+      :text in handed(name, args) ->
+        true
 
       # `timeout 10 node -e ...`, `find . -exec perl -pe ... {} +`.
-      name in @wrappers ->
-        case Enum.drop_while(args, &(not runner?(head([&1])))) do
+      name in @wrappers or name in @containers ->
+        case carried(name, args) do
           [] -> false
           run -> runs_code?(run)
         end
@@ -460,6 +518,166 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.ShellEdits do
 
   defp runner?(name),
     do: name in @shells or name in @awk or name == "eval" or Regex.match?(@interpreter, name)
+
+  # The program a wrapper's or a container's words run, with its own words, when it may
+  # run code; [] when none may.
+  defp carried("find", args), do: args |> Enum.drop_while(&(&1 not in @find_run)) |> carried()
+
+  defp carried(name, args) when name in @containers,
+    do: args |> Enum.drop_while(&(&1 not in @container_run)) |> Enum.drop(1) |> carried()
+
+  defp carried(_, args), do: carried(args)
+
+  defp carried([]), do: []
+
+  defp carried([word | rest] = words) do
+    name = head([word])
+
+    if runner?(name) or name in @containers or name in @scripted,
+      do: words,
+      else: carried(rest)
+  end
+
+  # The programs `find` runs.
+  defp exec_programs(args),
+    do: for([flag, run] <- Enum.chunk_every(args, 2, 1), flag in @find_run, do: head([run]))
+
+  # What the words of a program that is neither a shell nor an interpreter hand it in a
+  # script language of its own, or for a shell elsewhere: `:text` when they may hold a
+  # text to keep from the digest, `:runs` when it may run a check whose status is not
+  # heard. A script in a file (`sed -f`, `make -f build.mk`) is neither.
+  defp handed("sed", args) do
+    {flags, operands} = options(args, ~w(-e -f -l --expression --file --line-length))
+    scripts = for {flag, script} <- flags, flag in ~w(-e --expression), do: script
+    file? = Enum.any?(flags, fn {flag, _} -> flag in ~w(-f --file) end)
+    scripts = if scripts == [] and not file?, do: Enum.take(operands, 1), else: scripts
+    scripts |> Enum.flat_map(&sed_script(&1, [])) |> Enum.uniq()
+  end
+
+  defp handed(awk, args) when awk in @awk do
+    cond do
+      Enum.any?(args, &(&1 in ~w(-f --file) or String.starts_with?(&1, "--file="))) ->
+        []
+
+      Enum.any?(args, &Regex.match?(@awk_runs, Regex.replace(@string, &1, ~s("")))) ->
+        [:text, :runs]
+
+      true ->
+        [:text]
+    end
+  end
+
+  # They read their commands from stdin, `!pytest` among them.
+  defp handed(ed, _) when ed in ~w(ed ex), do: [:text, :runs]
+
+  defp handed(vi, args) when vi in ~w(vi vim nvim view),
+    do: both_if(Enum.any?(args, &Regex.match?(~r/^(?:\+\D|-[cSs]|--cmd$|-[eE]s?$)/, &1)))
+
+  defp handed(emacs, args) when emacs in ~w(emacs emacsclient),
+    do: both_if(Enum.any?(args, &Regex.match?(~r/^(?:--?(?:eval|execute|funcall)|-[ef]$)/, &1)))
+
+  # The remote shell runs the words, or its stdin when there are none.
+  defp handed("ssh", args) do
+    case after_flags(args, @ssh_valued) do
+      [] -> []
+      [_host] -> [:runs]
+      [_host | run] -> remote(run)
+    end
+  end
+
+  # `watch` never ends with its command's status.
+  defp handed("watch", args) do
+    case after_flags(args, ~w(-n -q --interval --equexit)) do
+      [] -> []
+      run -> Enum.uniq([:runs | remote(run)])
+    end
+  end
+
+  defp handed(su, args) when su in ~w(su runuser script), do: both_if(dash_c?(args))
+
+  # `flock lock -c '...'`; the words of a command after the lock are its own.
+  defp handed("flock", args) do
+    file = after_flags(args, ~w(-w -E --timeout --wait --conflict-exit-code))
+    both_if(file |> Enum.slice(1, 1) |> dash_c?())
+  end
+
+  defp handed(make, args) when make in ~w(make gmake) do
+    {flags, _} = options(args, ~w(-f -C -I -o -W --file --makefile --eval))
+
+    both_if(
+      Enum.any?(flags, fn {flag, value} ->
+        flag == "--eval" or (value == "-" and flag in ~w(-f --file --makefile))
+      end)
+    )
+  end
+
+  defp handed(_, _), do: []
+
+  defp both_if(true), do: [:text, :runs]
+  defp both_if(false), do: []
+
+  defp dash_c?(args), do: Enum.any?(args, &Regex.match?(~r/^(?:-[a-zA-Z]*c|--command\b)/, &1))
+
+  # Words another shell joins and runs. When one holds more than a word they are a script,
+  # which may run a check, and is shown as the same command would be here. One that runs
+  # another of these programs is not followed into it.
+  defp remote(run) do
+    text = Enum.join(run, " ")
+
+    cond do
+      Regex.match?(~r/\b(?:ssh|watch)\b/, text) ->
+        [:text, :runs]
+
+      Enum.any?(run, &Regex.match?(~r/[\s;&|<>$`(]/, &1)) ->
+        if(legible?(text) and not writes?(text) and not opaque?(text), do: [], else: [:text]) ++
+          [:runs]
+
+      true ->
+        if(runs_code?(run), do: [:text], else: []) ++
+          if runs_script?(run, []), do: [:runs], else: []
+    end
+  end
+
+  # What a sed script does besides printing: writes a file (`w`, `W`, `s///w`), or runs a
+  # command (`e`, `s///e`). One this cannot read may do both.
+  defp sed_script(script, found) do
+    {_, rest} = split_match(@sed_address, script)
+
+    case rest do
+      "" ->
+        found
+
+      "e" <> _ ->
+        [:text, :runs]
+
+      <<c, _::binary>> when c in ~c"sy" ->
+        case split_match(@sed_subst, rest) do
+          {[_, _, flags], rest} -> sed_flags(flags, rest, found)
+          nil -> [:text, :runs]
+        end
+
+      <<c, _::binary>> ->
+        {_, rest} = split_match(@sed_text, rest)
+        sed_script(rest, if(c in ~c"wW", do: [:text], else: found))
+    end
+  end
+
+  defp sed_flags(flags, rest, found) do
+    cond do
+      String.contains?(flags, "e") -> [:text, :runs]
+      # The file's name runs to the end of the line.
+      String.contains?(flags, "w") -> sed_script(after_line(rest), [:text])
+      true -> sed_script(rest, found)
+    end
+  end
+
+  defp after_line(text), do: text |> String.split("\n", parts: 2) |> Enum.at(1, "")
+
+  # What a regex anchored at the text's start matched, with its groups, and the text after.
+  defp split_match(regex, text) do
+    with [all | _] = found <- Regex.run(regex, text),
+         do: {found, binary_part(text, byte_size(all), byte_size(text) - byte_size(all))}
+  end
 
   # Whether Python runs a script or a module with these words, its own flags handing it
   # no code; the words after the script or module are that program's.
@@ -581,9 +799,111 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.ShellEdits do
     if inplace?, do: edits(files), else: []
   end
 
+  defp written_by("curl", [_ | args], _) do
+    {flags, urls} = options(args, @curl_valued)
+    remote? = given?(flags, ~w(-O --remote-name --remote-name-all))
+    named = values(flags, ~w(-o --output))
+    names = if remote?, do: named ++ Enum.map(urls, &url_file/1), else: named
+    downloaded(names, values(flags, ["--output-dir"]))
+  end
+
+  defp written_by("wget", [_ | args], _) do
+    {flags, urls} = options(args, @wget_valued)
+
+    cond do
+      given?(flags, ~w(-O --output-document)) ->
+        flags |> values(~w(-O --output-document)) |> downloaded([])
+
+      given?(flags, ["--spider"]) ->
+        []
+
+      true ->
+        urls |> Enum.map(&url_file/1) |> downloaded(values(flags, ~w(-P --directory-prefix)))
+    end
+  end
+
+  # `tar xzf new.tgz`: its first word is flags without a dash too.
+  defp written_by("tar", [_, first | args], _) do
+    first = if String.starts_with?(first, "-"), do: first, else: "-" <> first
+    {flags, _} = options([first | args], @tar_valued)
+
+    if given?(flags, ~w(-x --extract --get)) and not given?(flags, ~w(-O --to-stdout)),
+      do: unpacked("(tar)", values(flags, ~w(-C --directory))),
+      else: []
+  end
+
+  defp written_by("unzip", [_ | args], _) do
+    {flags, _} = options(args, ~w(-d -P))
+
+    if given?(flags, ~w(-l -p -c -t -v -z -Z)),
+      do: [],
+      else: unpacked("(unzip)", values(flags, ["-d"]))
+  end
+
+  defp written_by("rsync", [_ | args], _) do
+    {flags, paths} = options(args, @rsync_valued)
+    {sources, dest} = Enum.split(paths, -1)
+
+    cond do
+      sources == [] or given?(flags, ~w(-n --dry-run)) -> []
+      Regex.match?(~r/^[^\/]*:/, hd(dest)) -> []
+      Enum.all?(sources, &source?/1) -> fetched(placed(paths, nil))
+      true -> unpacked("(rsync)", dest)
+    end
+  end
+
+  # One operand links to it by its own name, here.
+  defp written_by("ln", [_ | args], _) do
+    {flags, paths} = options(args, @copy_valued)
+    here = if match?([_], paths), do: "."
+    fetched(placed(paths, target_dir(flags) || here))
+  end
+
   defp written_by("patch", _, _), do: [{:edit, "(patch)"}]
   defp written_by("git", [_, "apply" | _], _), do: [{:edit, "(patch)"}]
-  defp written_by(_, tokens, _), do: edits(restored(tokens))
+
+  defp written_by("git", [_, sub | args] = tokens, _) do
+    case restored(tokens) do
+      [] -> if(rewrites_tree?(sub, args), do: fetched(["(git)"]), else: [])
+      paths -> edits(paths)
+    end
+  end
+
+  defp written_by(_, _, _), do: []
+
+  # Whether a git command rewrites files of the work tree it does not name.
+  defp rewrites_tree?(sub, _) when sub in ~w(merge cherry-pick rebase pull revert am), do: true
+
+  defp rewrites_tree?("stash", args),
+    do: args == [] or hd(args) in ~w(push save pop apply branch) or hd(args) =~ ~r/^-/
+
+  defp rewrites_tree?("reset", args), do: Enum.any?(args, &(&1 in ~w(--hard --merge --keep)))
+
+  # To another commit; a new branch from this one (`-b fix`) writes nothing.
+  defp rewrites_tree?(sub, args) when sub in ~w(checkout switch),
+    do: "-" in args or operands(args, ~w(-b -B -c -C --create --orphan)) != []
+
+  defp rewrites_tree?(_, _), do: false
+
+  # The files `find` writes itself (`-fprintf a.py '...'`), whatever it runs besides.
+  defp found_files(words) do
+    args = Enum.drop_while(words, &(head([&1]) != "find"))
+    for [flag, file] <- Enum.chunk_every(args, 2, 1), flag in @find_write, do: {:capture, file}
+  end
+
+  defp fetched(paths), do: for(p <- paths, do: {:fetch, p})
+
+  defp downloaded(names, dirs) do
+    names = Enum.reject(names, &(&1 == "-"))
+    fetched(if dirs == [], do: names, else: Enum.map(names, &Path.join(List.last(dirs), &1)))
+  end
+
+  # What an archive or a sync writes, whose files its command does not name.
+  defp unpacked(name, dirs),
+    do: if(Enum.all?(dirs, &not_scratch(&1 <> "/")), do: fetched([name]), else: [])
+
+  # The name a URL's file is saved by: its path's last part, without its query.
+  defp url_file(url), do: url |> String.split(["?", "#"]) |> hd() |> State.basename()
 
   defp edits(paths), do: for(p <- paths, do: {:edit, p})
 
@@ -601,36 +921,87 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.ShellEdits do
     Enum.reverse(found)
   end
 
-  defp target_dir("--target-directory=" <> dir), do: dir
-  defp target_dir(_), do: nil
+  # A program's words as its flags, each `{flag, value}` (short ones out of their group, a
+  # value attached or, for a flag in `valued`, the next word), and its operands.
+  defp options([], _), do: {[], []}
+  defp options(["--" | rest], _), do: {[], rest}
 
-  # The paths a `cp`, `mv` or `install` writes: its last operand, or each source's name
-  # in it when it is a directory (`-t dir`, a trailing `/`, or a name with no extension).
-  defp copied(args) do
-    paths = operands(args, ~w(-t -m -o -g -S -b))
+  defp options([<<?-, _, _::binary>> = word | rest], valued) do
+    {found, rest} = flag(word, rest, valued)
+    {flags, operands} = options(rest, valued)
+    {found ++ flags, operands}
+  end
 
-    dir =
-      case Enum.drop_while(args, &(&1 != "-t")) do
-        ["-t", dir | _] -> dir
-        _ -> Enum.find_value(args, fn a -> target_dir(a) end)
-      end
+  defp options([word | rest], valued) do
+    {flags, operands} = options(rest, valued)
+    {flags, [word | operands]}
+  end
 
-    into = fn dir, sources -> for s <- sources, do: Path.join(dir, State.basename(s)) end
+  # The words after a program's own flags: its first operand and all that follows.
+  defp after_flags(["--" | rest], _), do: rest
 
+  defp after_flags([<<?-, _, _::binary>> = word | rest], valued) do
+    {_, rest} = flag(word, rest, valued)
+    after_flags(rest, valued)
+  end
+
+  defp after_flags(words, _), do: words
+
+  defp flag("--" <> _ = long, rest, valued) do
+    case String.split(long, "=", parts: 2) do
+      [flag, value] -> {[{flag, value}], rest}
+      [flag] -> if(flag in valued, do: next_word(flag, rest), else: {[{flag, nil}], rest})
+    end
+  end
+
+  defp flag(<<short::binary-size(2), attached::binary>>, rest, valued) do
     cond do
-      is_binary(dir) and dir != "" ->
-        into.(dir, paths)
+      short in valued and attached == "" ->
+        next_word(short, rest)
 
-      length(paths) < 2 ->
-        []
+      short in valued ->
+        {[{short, attached}], rest}
+
+      attached == "" ->
+        {[{short, nil}], rest}
 
       true ->
-        {sources, [dest]} = Enum.split(paths, -1)
-
-        if String.ends_with?(dest, "/") or not String.contains?(State.basename(dest), "."),
-          do: into.(dest, sources),
-          else: [dest]
+        {more, rest} = flag("-" <> attached, rest, valued)
+        {[{short, nil} | more], rest}
     end
+  end
+
+  defp next_word(flag, rest), do: {[{flag, List.first(rest)}], Enum.drop(rest, 1)}
+
+  defp given?(flags, names), do: Enum.any?(flags, fn {flag, _} -> flag in names end)
+
+  defp values(flags, names),
+    do: for({flag, value} <- flags, flag in names and value not in [nil, ""], do: value)
+
+  defp target_dir(flags), do: flags |> values(~w(-t --target-directory)) |> List.first()
+
+  defp copied(args) do
+    {flags, paths} = options(args, @copy_valued)
+    placed(paths, target_dir(flags))
+  end
+
+  # The paths a copy, a move or a link writes: its last operand, or each source's name
+  # in it when it is a directory (`-t dir`, a trailing `/`, or a name with no extension).
+  defp placed(paths, nil) do
+    {sources, dest} = Enum.split(paths, -1)
+
+    cond do
+      sources == [] -> []
+      directory?(hd(dest)) -> placed(sources, hd(dest))
+      true -> dest
+    end
+  end
+
+  defp placed(paths, dir), do: for(p <- paths, do: Path.join(dir, State.basename(p)))
+
+  defp directory?(path) do
+    String.ends_with?(path, "/") or
+      not (path |> State.basename() |> String.trim_leading(".") |> String.contains?("."))
   end
 
   defp head([first | _]), do: first |> String.split("/") |> List.last()
@@ -683,7 +1054,7 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.ShellEdits do
     do: {shell, bodies, placed and quote == :none and pending == []}
 
   defp shell_lines(lines, quote, pending, shell, bodies, placed) do
-    {line, rest} = logical_line(lines, "", quote)
+    {line, rest} = logical_line(lines, [], quote, true)
     {docs, quote, found} = heredoc_starts(String.to_charlist(line), quote, true, [], true)
     pending = pending ++ docs
 
@@ -746,28 +1117,31 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.ShellEdits do
 
   # The next line with the lines a backslash continues it into, read from inside `quote`:
   # not in a comment (`# a \`) nor a single quote, where the backslash is text.
-  defp logical_line([line | rest], read, quote) do
-    text = read <> line
+  # `read` is the lines so far, the last first; `start` as `heredoc_starts/5`'s.
+  defp logical_line([line | rest], read, quote, start) do
+    case rest != [] and continued(String.to_charlist(line), quote, start) do
+      {quote, start} ->
+        logical_line(rest, [binary_part(line, 0, byte_size(line) - 1) | read], quote, start)
 
-    if rest != [] and continued?(String.to_charlist(text), quote, true),
-      do: logical_line(rest, binary_part(text, 0, byte_size(text) - 1), quote),
-      else: {text, rest}
+      false ->
+        {[line | read] |> Enum.reverse() |> IO.iodata_to_binary(), rest}
+    end
   end
 
-  # Whether a line ends in a backslash that continues it; `start` as `heredoc_starts/5`'s.
-  defp continued?([?\\], quote, _) when quote in [:none, ?"], do: true
+  # The quote and the start a line that ends in a backslash continues in, else false.
+  defp continued([?\\], quote, start) when quote in [:none, ?"], do: {quote, start}
 
-  defp continued?([?\\, _ | rest], quote, _) when quote in [:none, ?", :ansi],
-    do: continued?(rest, quote, false)
+  defp continued([?\\, _ | rest], quote, _) when quote in [:none, ?", :ansi],
+    do: continued(rest, quote, false)
 
-  defp continued?([?$, ?' | rest], :none, _), do: continued?(rest, :ansi, false)
-  defp continued?([q | rest], :none, _) when q in [?', ?"], do: continued?(rest, q, false)
-  defp continued?([?# | _], :none, true), do: false
-  defp continued?([c | rest], :none, _), do: continued?(rest, :none, c in @boundary)
-  defp continued?([?' | rest], :ansi, _), do: continued?(rest, :none, false)
-  defp continued?([q | rest], q, _), do: continued?(rest, :none, false)
-  defp continued?([_ | rest], quote, _), do: continued?(rest, quote, false)
-  defp continued?([], _, _), do: false
+  defp continued([?$, ?' | rest], :none, _), do: continued(rest, :ansi, false)
+  defp continued([q | rest], :none, _) when q in [?', ?"], do: continued(rest, q, false)
+  defp continued([?# | _], :none, true), do: false
+  defp continued([c | rest], :none, _), do: continued(rest, :none, c in @boundary)
+  defp continued([?' | rest], :ansi, _), do: continued(rest, :none, false)
+  defp continued([q | rest], q, _), do: continued(rest, :none, false)
+  defp continued([_ | rest], quote, _), do: continued(rest, quote, false)
+  defp continued([], _, _), do: false
 
   defp read_bodies([], lines, bodies, ended), do: {bodies, lines, ended}
 
@@ -790,19 +1164,23 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.ShellEdits do
           for line <- String.split(shell, "\n"), {:ok, toks} <- [tokens(line)], do: toks ++ ["\n"]
       end
 
-    Enum.reduce(streams, {[], []}, fn toks, {cmds, writes} ->
-      {cmds, writes, cur} = simple(toks, cmds, writes, [])
-      cmds = if cur == [], do: cmds, else: cmds ++ [Enum.reverse(cur)]
-      {cmds, writes}
-    end)
+    {cmds, writes} =
+      Enum.reduce(streams, {[], []}, fn toks, {cmds, writes} ->
+        {cmds, writes, cur} = simple(toks, cmds, writes, [])
+        {ended(cur, cmds), writes}
+      end)
+
+    {Enum.reverse(cmds), Enum.reverse(writes)}
   end
+
+  defp ended([], cmds), do: cmds
+  defp ended(cur, cmds), do: [Enum.reverse(cur) | cmds]
 
   defp simple([], cmds, writes, cur), do: {cmds, writes, cur}
 
-  defp simple([t | rest], cmds, writes, cur) when t in @ops do
-    cmds = if cur == [], do: cmds, else: cmds ++ [Enum.reverse(cur)]
-    simple(rest, cmds, writes, [])
-  end
+  # `cmds` and `writes` are the last first.
+  defp simple([t | rest], cmds, writes, cur) when t in @ops,
+    do: simple(rest, ended(cur, cmds), writes, [])
 
   defp simple([t | rest], cmds, writes, cur) when t in @out or t in @skip_operand do
     # `2>`: the fd number is not an operand.
@@ -819,11 +1197,11 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.ShellEdits do
       case rest do
         [next | _] when next not in @ops ->
           if t in @out or (t in [">&", "<&"] and not Regex.match?(~r/^(?:\d+|-)$/, next)),
-            do: writes ++ [unquote_word(next)],
+            do: [unquote_word(next) | writes],
             else: writes
 
         _ when t in @out ->
-          writes ++ ["(redirect)"]
+          ["(redirect)" | writes]
 
         _ ->
           writes
@@ -909,8 +1287,8 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.ShellEdits do
 
   defp write_mode?(mode), do: String.contains?(mode, ["w", "a", "x", "+"])
 
-  # The paths a `git checkout -- <path>` or `git restore <path>` puts back; [] for any
-  # other command.
+  # The paths a `git checkout -- <path>` or `git restore <path>` puts back, or a `git
+  # checkout` of what is named as a source file; [] for any other command.
   defp restored([first, sub | rest] = tokens)
        when sub in ["checkout", "restore"] and rest != [] do
     if head([first]) == "git" do
@@ -918,7 +1296,7 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.ShellEdits do
         case Enum.split_while(tokens, &(&1 != "--")) do
           {_, ["--" | after_dashes]} -> after_dashes
           _ when sub == "restore" -> rest
-          _ -> []
+          _ -> Enum.filter(rest, &source?/1)
         end
 
       Enum.reject(rest, &String.starts_with?(&1, "-"))

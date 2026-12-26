@@ -6,11 +6,19 @@
 // the client shows of it.
 import { expect } from "bun:test";
 import * as NodePath from "node:path";
-import type { OrchestrationThread, VcsStatusResult } from "@hal-c2/contracts";
+import type {
+  OrchestrationThread,
+  OrchestrationV2ThreadLaunchInput,
+  VcsStatusResult,
+} from "@hal-c2/contracts";
 
+import { projectKey } from "../../../src/host/sidebarState.ts";
 import { step } from "../../steps.ts";
-import { project, shell, thread as baseThread } from "../fakeClient.ts";
+import { cloning, ref } from "../cloneWorld.ts";
+import { env } from "../environment.ts";
+import { project, projectTwo, shell, thread as baseThread } from "../fakeClient.ts";
 import { gitState as git, vcsStatus } from "../gitWorld.ts";
+import { launchClient } from "../launchClient.ts";
 import { itemsOf, linesOf, settleRun, startRun, addItem, sync, turns } from "../turnWorld.ts";
 import type { TurnWorld } from "../turnWorld.ts";
 import { listedRow, selectThread, sidebar } from "../threadUi.ts";
@@ -401,5 +409,113 @@ step(
     for (const row of ctx.listed) expect(listedRow(ctx, row.title)!.thread.branch).toBe("union-2");
     // The first thread, on the worktree's own path, follows as well.
     await expectBranch(ctx, ctx.listed[0]!.title, "union-2");
+  },
+);
+
+// --- A draft opened while its project is still being cloned -------------------------------
+
+interface CloneWorld extends BranchWorld {
+  clone?: ReturnType<typeof cloning>;
+  launches?: OrchestrationV2ThreadLaunchInput[];
+}
+
+step(
+  "the user starts a new worktree draft while a repository is cloning",
+  async (ctx: CloneWorld) => {
+    ctx.launches = [];
+    ctx.fake!.override(
+      "createThread",
+      launchClient((launch) => ctx.launches!.push(launch)).createThread,
+    );
+    ctx.clone = cloning(ctx.fake!, projectTwo.id, projectTwo.workspaceRoot);
+    // The MC lists the project as soon as its clone starts.
+    ctx.fake!.emitShell(shell(ctx.listed!.map(rowOf) as never, [project, projectTwo] as never));
+    await settle();
+    ctx.host!.dispatch("thread.new", { projectKey: projectKey(projectTwo.id) });
+    await settle();
+    ctx.host!.dispatch("newThread.workspaceMode", { mode: "new-worktree" });
+    await settle();
+    expect(state(ctx, "newThread")).toMatchObject({
+      projectName: projectTwo.title,
+      workspaceMode: "new-worktree",
+      branch: null,
+    });
+    expect(await snapshot(ctx)).toContain("still being cloned");
+  },
+);
+
+step(
+  "the clone finishes with staging as its default branch and the user sends",
+  async (ctx: CloneWorld) => {
+    ctx.clone!.end("done", [ref("main"), ref("staging", { current: true, isDefault: true })]);
+    await settle();
+    await typeIntoPrompt(ctx, "Build the landing page");
+    await pressKey(ctx, "Enter");
+    await ctx.host!.settled();
+    await settle();
+  },
+);
+
+step(
+  "the worktree starts from staging without asking for a base again",
+  async (ctx: CloneWorld) => {
+    expect(ctx.launches).toHaveLength(1);
+    expect(ctx.launches![0]).toMatchObject({
+      projectId: projectTwo.id,
+      workspaceStrategy: { type: "worktree", baseRef: "staging" },
+    });
+    // One send was enough: no picker opened and the draft is gone.
+    expect(state(ctx, "select").open).toBe(false);
+    expect(state(ctx, "newThread")).toBeNull();
+  },
+);
+
+// --- Worktree threads started together ------------------------------------------------------
+
+const LAUNCHED = ["Search box", "Search index", "Search page"];
+const launchedIn = (at: number) => `/work/shop/.worktrees/launch-${at + 1}`;
+
+step("three new worktrees in one repository start together", async (ctx: BranchWorld) => {
+  const checkouts = new Checkouts();
+  const rows = LAUNCHED.map((title, at) => ({
+    id: `t${at + 1}`,
+    title,
+    branch: `hal-c2/9f3a1c7${at}`,
+    worktreePath: launchedIn(at),
+  }));
+  for (const { branch, worktreePath } of rows) {
+    checkouts.status.set(worktreePath, vcsStatus({ refName: branch }));
+  }
+  await open(ctx, rows, checkouts);
+  // The threads here are this step's, not the ones the feature's background lists.
+  env(ctx).connected = true;
+  for (const { title, branch } of rows) await expectBranch(ctx, title, branch);
+});
+
+step(
+  "all three generate the available name {string}",
+  async (ctx: BranchWorld, _generated: string) => {
+    // The MC lets one keep the name and numbers the others; the last to start was first here.
+    const named = new Map([
+      ["t3", "feat/search"],
+      ["t1", "feat/search-1"],
+      ["t2", "feat/search-2"],
+    ]);
+    for (const row of ctx.listed!) ctx.checkouts!.switchTo(row.worktreePath!, named.get(row.id)!);
+    await publishRows(ctx, (row) => ({ ...row, branch: named.get(row.id)! }));
+  },
+);
+
+step(
+  "the branches become {string}, {string} and {string} in some order",
+  async (ctx: BranchWorld, ...names: string[]) => {
+    const drawn = sidebar(ctx).rows.flatMap((row) => (row.kind === "thread" ? [row.thread] : []));
+    expect(drawn.map(({ branch }) => branch).toSorted()).toEqual(names.toSorted());
+    const screen = await snapshot(ctx);
+    // The list cuts a long name in its middle, so what tells the three apart stays on screen.
+    for (const end of ["…arch", "…ch-1", "…ch-2"]) expect(screen).toContain(`feat/${end}`);
+    expect(screen).not.toContain("hal-c…1c7");
+    // Each thread, opened, stands on the name its own worktree got.
+    for (const { title, branch } of ctx.listed!) await expectBranch(ctx, title, branch);
   },
 );

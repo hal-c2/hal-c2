@@ -86,7 +86,7 @@ Feature: The protocol 3 WebSocket
 
   # Upstream #23758: a big settings answer on a slow link took longer than the connection's
   # liveness check, so the phone dropped and reconnected in a loop.
-  @backlog @mc @shared @priority-high
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A large answer on a slow link keeps the connection alive while it arrives
     Given a client is connected over a link of 4,000 bytes a second
     When the MC answers it with a server config larger than one frame

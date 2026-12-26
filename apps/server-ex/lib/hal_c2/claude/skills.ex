@@ -9,7 +9,12 @@ defmodule HalC2.Claude.Skills do
   """
 
   alias HalC2.Claude.Provider
-  alias HalC2.Workspace
+  alias HalC2.{Paths, Workspace}
+
+  # What is read of a skill, a command or a settings file: a repository's may be anything.
+  @max_file_bytes 1_048_576
+  # Claude keeps much more than the account in `.claude.json`.
+  @max_account_bytes 67_108_864
 
   @doc """
   The skills of instance `instance` for a thread in `cwd` (project skills are
@@ -45,7 +50,7 @@ defmodule HalC2.Claude.Skills do
 
     roots
     |> Enum.flat_map(fn {root, scope} -> read_root(root, scope, overrides) end)
-    |> Kernel.++(plugin_skills(config_dir, cwd, overrides))
+    |> Kernel.++(plugin_skills(instance, config_dir, cwd, overrides))
     |> Enum.uniq_by(& &1["name"])
     |> Enum.sort_by(& &1["name"])
   end
@@ -86,12 +91,11 @@ defmodule HalC2.Claude.Skills do
 
   # Only Markdown files listed under the project's own `.claude/commands` are read, as
   # Claude Code reads them; nothing here comes from a client.
-  # sobelow_skip ["Traversal.FileModule"]
   defp read_command(path) do
     name = Path.basename(path, ".md")
 
     with true <- name =~ ~r/^[A-Za-z0-9_.:-]+$/,
-         {:ok, content} <- File.read(path),
+         {:ok, content} <- Paths.read_regular(path, @max_file_bytes),
          {:ok, frontmatter} <- frontmatter(content) do
       first_line =
         content
@@ -129,32 +133,134 @@ defmodule HalC2.Claude.Skills do
 
   # The skills of each installed plugin that the layered settings' `enabledPlugins`
   # turn on, from its install's `skills` folder, named `<plugin>:<skill>` as Claude
-  # offers them (Upstream #15662). An install for another project is not this one's.
+  # offers them (Upstream #15662), then those of the plugins Claude synced from the
+  # account's claude.ai. An install for another project is not this one's.
   # Reads only Claude's own plugin index under its config dir and the install folders
   # Claude recorded there, never a path a client sent.
   # sobelow_skip ["Traversal.FileModule"]
-  defp plugin_skills(config_dir, cwd, overrides) do
+  defp plugin_skills(instance, config_dir, cwd, overrides) do
     enabled =
       Enum.reduce(settings_paths(config_dir, cwd), %{}, &Map.merge(&2, read_enabled(&1)))
 
-    with {:ok, text} <- File.read(Path.join([config_dir, "plugins", "installed_plugins.json"])),
-         {:ok, %{"plugins" => plugins}} when is_map(plugins) <- JSON.decode(text) do
-      for {id, installs} <- plugins,
-          enabled[id] == true,
-          install = Enum.find(List.wrap(installs), &install_here?(&1, cwd)),
-          install != nil,
-          skill <-
-            read_root(
-              Path.join(install["installPath"], "skills"),
-              "plugin",
-              overrides,
-              hd(String.split(id, "@")) <> ":"
-            ),
-          do: skill
+    installed =
+      with {:ok, text} <- File.read(Path.join([config_dir, "plugins", "installed_plugins.json"])),
+           {:ok, %{"plugins" => plugins}} when is_map(plugins) <- JSON.decode(text) do
+        for {id, installs} <- plugins,
+            enabled[id] == true,
+            install = Enum.find(List.wrap(installs), &install_here?(&1, cwd)),
+            install != nil,
+            do: {hd(String.split(id, "@")), install["installPath"]}
+      else
+        _ -> []
+      end
+
+    claimed = MapSet.new(installed, fn {name, _path} -> name_key(name) end)
+
+    off =
+      for {id, false} <- enabled,
+          String.ends_with?(id, "@synced"),
+          into: claimed,
+          do: id |> String.replace_suffix("@synced", "") |> name_key()
+
+    Enum.flat_map(
+      installed ++ synced_plugins(instance, config_dir, cwd, off),
+      fn {name, path} ->
+        read_root(Path.join(path, "skills"), "plugin", overrides, name <> ":")
+      end
+    )
+  end
+
+  # Claude syncs a claude.ai account's plugins into `plugins/synced/<org>_<account>`,
+  # listed by that folder's `manifest.json` and in use while `.bucket-<org>_<account>`
+  # marks it (Upstream #28633). `taken` are the names an installed plugin holds or a
+  # `<name>@synced` setting turns off; of two synced plugins of one name the first wins.
+  # Reads only that folder under Claude's config dir: a plugin's name, the one value
+  # that names a folder in it, loses its separators and cannot start with a dot.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp synced_plugins(instance, config_dir, cwd, taken) do
+    root = Path.join([config_dir, "plugins", "synced"])
+
+    with true <- File.dir?(root) and not sync_off?(config_dir, cwd),
+         bucket when is_binary(bucket) <- synced_bucket(instance),
+         true <- File.exists?(Path.join(root, ".bucket-" <> bucket)),
+         {:ok, text} <-
+           Paths.read_regular(Path.join([root, bucket, "manifest.json"]), @max_file_bytes),
+         {:ok, %{"plugins" => rows}} when is_list(rows) <- JSON.decode(text) do
+      rows
+      |> Enum.flat_map(&synced_plugin(&1, Path.join(root, bucket)))
+      |> Enum.uniq_by(fn {name, _path} -> name_key(name) end)
+      |> Enum.reject(fn {name, _path} -> MapSet.member?(taken, name_key(name)) end)
     else
       _ -> []
     end
   end
+
+  # A row's folder is its name as Claude spells it on disk, with `~g<n>` from the
+  # second generation on; the plugin is named by its own manifest, else by the folder.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp synced_plugin(%{"name" => name} = row, bucket) when is_binary(name) do
+    folder = name |> String.replace(~r/[<>:"|?*\\\/]/, "_") |> String.replace(~r/[. ]+\z/, "")
+
+    if folder == "" or String.starts_with?(folder, ".") do
+      []
+    else
+      generation = row["generation"]
+
+      suffix =
+        if is_integer(generation) and generation >= 2, do: "~g#{generation}", else: ""
+
+      path = Path.join(bucket, folder <> suffix)
+
+      manifest = Path.join([path, ".claude-plugin", "plugin.json"])
+
+      with {:ok, text} <- Paths.read_regular(manifest, @max_file_bytes),
+           {:ok, %{"name" => own}} when is_binary(own) and own != "" <- JSON.decode(text) do
+        [{own, path}]
+      else
+        _ -> [{folder, path}]
+      end
+    end
+  end
+
+  defp synced_plugin(_row, _bucket), do: []
+
+  # Claude compares plugin names without their case.
+  defp name_key(name), do: name |> String.normalize(:nfc) |> String.downcase()
+
+  # Claude ignores the switch in a project's shared settings, and honours only false.
+  defp sync_off?(config_dir, cwd) do
+    shared = cwd && Path.join([cwd, ".claude", "settings.json"])
+
+    Enum.any?(
+      settings_paths(config_dir, cwd) -- [shared],
+      &match?(%{"syncClaudeAiPlugins" => false}, read_settings(&1))
+    )
+  end
+
+  @uuid ~r/\A[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\z/i
+
+  # The signed-in account's `<org>_<account>`. A stored claude.ai login names both;
+  # an injected token names the account in the environment, or none ("unbound").
+  defp synced_bucket(instance) do
+    env = Map.merge(System.get_env(), HalC2.Settings.instance_env(instance))
+
+    account =
+      case read_settings(Provider.account_file(instance), @max_account_bytes) do
+        %{"oauthAccount" => %{} = account} -> account
+        _ -> nil
+      end
+
+    org = env["CLAUDE_CODE_ORGANIZATION_UUID"] || account["organizationUuid"]
+
+    id =
+      if account && env["CLAUDE_CODE_OAUTH_TOKEN"] in [nil, ""],
+        do: account["accountUuid"],
+        else: uuid(env["CLAUDE_CODE_ACCOUNT_UUID"]) || "unbound"
+
+    if uuid(org) && (id == "unbound" || uuid(id)), do: String.downcase("#{org}_#{id}")
+  end
+
+  defp uuid(value), do: if(is_binary(value) and value =~ @uuid, do: value)
 
   defp install_here?(%{"installPath" => path} = install, cwd) when is_binary(path),
     do: install["projectPath"] in [nil, cwd]
@@ -162,11 +268,18 @@ defmodule HalC2.Claude.Skills do
   defp install_here?(_install, _cwd), do: false
 
   # Reads only Claude's own settings files (`settings_paths/2`), never a client's path.
-  # sobelow_skip ["Traversal.FileModule"]
   defp read_enabled(path) do
-    with {:ok, text} <- File.read(path),
-         {:ok, %{"enabledPlugins" => enabled}} when is_map(enabled) <- decode_lenient(text) do
-      enabled
+    case read_settings(path) do
+      %{"enabledPlugins" => enabled} when is_map(enabled) -> enabled
+      _ -> %{}
+    end
+  end
+
+  # A JSON object of Claude's own, else an empty one.
+  defp read_settings(path, max \\ @max_file_bytes) do
+    with {:ok, text} <- Paths.read_regular(path, max),
+         {:ok, settings} when is_map(settings) <- decode_lenient(text) do
+      settings
     else
       _ -> %{}
     end
@@ -189,7 +302,7 @@ defmodule HalC2.Claude.Skills do
     path = Path.join(dir, "SKILL.md")
 
     with true <- String.trim(entry) != "",
-         {:ok, content} <- File.read(path),
+         {:ok, content} <- Paths.read_regular(path, @max_file_bytes),
          {:ok, frontmatter} <- frontmatter(content) do
       override = overrides[name]
 
@@ -369,9 +482,12 @@ defmodule HalC2.Claude.Skills do
   when a layer of its settings (`skill_overrides/2`'s, with the remote policy Claude
   caches in its home) sets `permissions.disableBypassPermissionsMode` to `"disable"`,
   `:unreadable` when a file that is there cannot be read or parsed, else `:allowed`.
-  A missing file is no layer, nor is a blank one, which Claude reads as `{}`.
+  A missing file is no layer, nor is a blank one, which Claude reads as `{}`. Without a
+  config folder only the organisation's managed policy counts, as for a review in the
+  built-in sandbox: it has a home of its own, and is told to leave the project's settings.
   """
-  @spec bypass_permissions(String.t(), String.t() | nil) :: :allowed | :disabled | :unreadable
+  @spec bypass_permissions(String.t() | nil, String.t() | nil) ::
+          :allowed | :disabled | :unreadable
   def bypass_permissions(config_dir, cwd), do: policy(config_dir, cwd, &bypass_disabled_in?/1)
 
   @doc """
@@ -379,10 +495,8 @@ defmodule HalC2.Claude.Skills do
   as `bypass_permissions/2`: `:disabled` when one sets `disableAutoMode` to `"disable"`,
   at its top level or under `permissions`.
   """
-  @spec auto_mode(String.t(), String.t() | nil) :: :allowed | :disabled | :unreadable
+  @spec auto_mode(String.t() | nil, String.t() | nil) :: :allowed | :disabled | :unreadable
   def auto_mode(config_dir, cwd), do: policy(config_dir, cwd, &auto_disabled_in?/1)
-
-  @max_settings_bytes 1_048_576
 
   @doc """
   The prompt cache lifetime a session at `cwd` gives its subagents
@@ -397,7 +511,7 @@ defmodule HalC2.Claude.Skills do
     (user ++ Enum.filter(project, &in_project?(&1, cwd)) ++ managed)
     |> Enum.reverse()
     |> Enum.find_value(fn path ->
-      with {:ok, text} <- read_bounded(path, @max_settings_bytes),
+      with {:ok, text} <- Paths.read_regular(path, @max_file_bytes),
            {:ok, %{"subagentPromptCacheTtl" => ttl}} when ttl in ["5m", "1h"] <-
              decode_lenient(text),
            do: ttl,
@@ -408,15 +522,6 @@ defmodule HalC2.Claude.Skills do
   defp in_project?(path, cwd) do
     root = Workspace.real(repository_root(cwd) || cwd)
     Workspace.within?(root, Workspace.real(path))
-  end
-
-  # Only the settings files `settings_layers/2` names are read.
-  # sobelow_skip ["Traversal.FileModule"]
-  defp read_bounded(path, max) do
-    case File.stat(path) do
-      {:ok, %File.Stat{type: :regular, size: size}} when size <= max -> File.read(path)
-      _ -> :error
-    end
   end
 
   @doc "Whether a decoded Claude settings map turns bypassing permissions off."
@@ -432,7 +537,10 @@ defmodule HalC2.Claude.Skills do
         match?(%{"permissions" => %{"disableAutoMode" => "disable"}}, settings)
 
   defp policy(config_dir, cwd, disabled?) do
-    paths = settings_paths(config_dir, cwd) ++ [Path.join(config_dir, "remote-settings.json")]
+    paths =
+      if config_dir,
+        do: settings_paths(config_dir, cwd) ++ [Path.join(config_dir, "remote-settings.json")],
+        else: List.wrap(managed_settings_path())
 
     Enum.reduce_while(paths, :allowed, fn path, verdict ->
       case read_policy(path, disabled?) do
@@ -445,9 +553,8 @@ defmodule HalC2.Claude.Skills do
 
   # Reads only Claude's own settings files: fixed names under its config dir and
   # the project's root, never a path a client sent.
-  # sobelow_skip ["Traversal.FileModule"]
   defp read_policy(path, disabled?) do
-    with {:ok, text} <- File.read(path),
+    with {:ok, text} <- Paths.read_regular(path, @max_file_bytes),
          false <- String.trim(text) == "",
          {:ok, settings} when is_map(settings) <- decode_lenient(text) do
       if disabled?.(settings), do: :disabled, else: :allowed
@@ -497,7 +604,7 @@ defmodule HalC2.Claude.Skills do
   def default_managed_path(_os), do: "/etc/claude-code/managed-settings.json"
 
   defp read_overrides(path) do
-    with {:ok, text} <- File.read(path),
+    with {:ok, text} <- Paths.read_regular(path, @max_file_bytes),
          {:ok, %{"skillOverrides" => overrides}} when is_map(overrides) <-
            decode_lenient(text),
          true <- Enum.all?(overrides, fn {_, value} -> value in @overrides end) do

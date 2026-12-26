@@ -1228,7 +1228,6 @@ Feature: Antigravity
       | supervised        | a shell command asks for approval                           |
 
   # Upstream #19659: Antigravity chat sessions dropped the form capability the adapter offers.
-  @backlog
   Scenario: Antigravity is told its chats can ask the user to fill a form
     When a thread starts an Antigravity session
     Then Antigravity is told the clients can answer forms

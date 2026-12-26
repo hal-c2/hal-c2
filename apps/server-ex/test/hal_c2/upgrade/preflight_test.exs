@@ -17,6 +17,21 @@ defmodule HalC2.Upgrade.PreflightTest do
     assert Preflight.run(dir, "1.2.0") == :ok
   end
 
+  test "a version opens the stores up to the schema its manifest names" do
+    manifest = %{"version" => "1.2.0", "storeSchema" => 3}
+    assert Preflight.store(manifest, 0) == :ok
+    assert Preflight.store(manifest, 3) == :ok
+    assert {:error, reason} = Preflight.store(manifest, 4)
+    assert reason =~ "store schema version 4"
+    assert reason =~ "1.2.0 reads up to version 3"
+  end
+
+  test "a version from before manifests named a schema opens the first one" do
+    assert Preflight.store(%{"version" => "1.2.0"}, 1) == :ok
+    assert {:error, reason} = Preflight.store(%{"version" => "1.2.0"}, 2)
+    assert reason =~ "1.2.0 reads up to version 1"
+  end
+
   test "the staged version's answer decides", %{tmp_dir: dir} do
     assert Preflight.run(launcher(dir, ~s(test "$1 $RELEASE_VSN" = "eval 1.2.0")), "1.2.0") == :ok
 

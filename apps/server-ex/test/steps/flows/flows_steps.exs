@@ -1362,6 +1362,17 @@ defmodule HalC2.Steps.Flows.Flows do
     |> connect!({"trigger", "text"}, {"writer", "value"})
   end
 
+  step "the flow {string} with a turn trigger in {string}, a template {string} and a state writer",
+       %{args: [name, project, template]} = context do
+    context
+    |> create(name)
+    |> add("trigger", "trigger.turn", %{"projectId" => World.project(context, project).id})
+    |> add("template", "text.template", %{"template" => template})
+    |> add("writer", "state.write", %{"key" => "last"})
+    |> connect!({"trigger", "text"}, {"template", "variables"})
+    |> connect!({"template", "text"}, {"writer", "value"})
+  end
+
   step "a turn in {string} ends completed with {string}",
        %{args: [project, answer]} = context do
     finish_seeded_turn(World.project(context, project).id, answer, %{})

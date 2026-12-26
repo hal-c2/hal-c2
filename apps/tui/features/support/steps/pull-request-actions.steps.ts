@@ -7,7 +7,7 @@ import type { PullRequestDetail, PullRequestListEntry } from "@hal-c2/contracts"
 
 import { step } from "../../steps.ts";
 import { hostMode, ready, settle, statusText } from "../gitWorld.ts";
-import type { World } from "../world.ts";
+import { typeText, type World } from "../world.ts";
 import { command, pick } from "./slice-repository.steps.ts";
 import { select } from "./controls.steps.ts";
 
@@ -15,7 +15,7 @@ const REPOSITORY = "acme/shop";
 const NOTICE =
   "Letting maintainers edit the branch also gives the branch's workflows access to the repository's secrets.";
 
-const world = (ctx: World) => ctx.fake!.server.pullRequestActions;
+export const world = (ctx: World) => ctx.fake!.server.pullRequestActions;
 
 /** What the host offers a viewer who may take every action it supports. */
 const HOST_ACTIONS = [
@@ -33,7 +33,7 @@ const HOST_ACTIONS = [
   "stop-maintainer-edits",
 ];
 
-function openPullRequest(ctx: World, number: number) {
+export function openPullRequest(ctx: World, number: number) {
   const actions = world(ctx);
   actions.entry = {
     provider: "github",
@@ -72,6 +72,9 @@ function openPullRequest(ctx: World, number: number) {
     title: "Add tax to the cart",
     state: "open",
     isDraft: false,
+    additions: 12,
+    deletions: 4,
+    changedFiles: 3,
     mergeCapabilities: { merge: true, squash: true, rebase: true },
   } as unknown as PullRequestDetail;
 }
@@ -319,6 +322,59 @@ step(
     if (team) await pickMarked(ctx, team);
   },
 );
+
+// --- people past the menu's first page ---
+
+step(
+  /^a pull request on GitHub whose repository has 300 people who may be asked to review$/,
+  (ctx: World) => {
+    openPullRequest(ctx, 42);
+    const everyone = [...Array.from({ length: 299 }, (_, at) => `dev-${at + 1}`), "zed"];
+    // One the first page holds matches the search as well.
+    everyone[4] = "zeke";
+    world(ctx).reviewers.push(
+      ...everyone.map((login) => ({ id: login, login, kind: "user" as const, isRequested: false })),
+    );
+    world(ctx).reviewerPage = 100;
+  },
+);
+
+step("{string} is not among the first 100 the menu loaded", async (ctx: World, person: string) => {
+  await openActions(ctx);
+  await pick(ctx, "Ask for reviewers…");
+  await settle(ctx);
+  const names = select(ctx).options.map((option) => option.label);
+  expect(names).toHaveLength(100);
+  expect(names).not.toContain(`[ ] ${person}`);
+  expect(statusText(ctx)).toContain("type a name to look for the rest");
+});
+
+step("the user searches the reviewer menu for {string}", async (ctx: World, text: string) => {
+  await typeText(ctx, text);
+  await settle(ctx);
+});
+
+step(
+  "{string} is offered below the loaded people who match",
+  async (ctx: World, person: string) => {
+    const screen = await settle(ctx);
+    expect(select(ctx).options.map((option) => option.label)).toEqual([
+      "[ ] zeke",
+      `[ ] ${person}`,
+    ]);
+    expect(screen).toContain(`[ ] ${person}`);
+  },
+);
+
+step("the user asks {string} to review it", (ctx: World, person: string) =>
+  pickMarked(ctx, person),
+);
+
+step("{string} is marked as requested in the reviewer menu", async (ctx: World, person: string) => {
+  expect(await settle(ctx)).toContain(`▸ [x] ${person}`);
+  const requested = world(ctx).reviewers.filter((reviewer) => reviewer.isRequested);
+  expect(requested.map((reviewer) => reviewer.login)).toEqual([person]);
+});
 
 step("both are listed as requested reviewers", (ctx: World) => {
   const requested = world(ctx).reviewers.filter((reviewer) => reviewer.isRequested);
