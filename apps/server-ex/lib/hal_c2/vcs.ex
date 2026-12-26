@@ -1817,7 +1817,7 @@ defmodule HalC2.Vcs do
   Fills the submodules of the new worktree at `path` (of the checkout `cwd`) as
   deep as the settings say. Returns `:none` when it has no submodules or they stay
   empty, `:ok` when they were filled, or `{:error, detail}`. One whose place something else
-  has already is left out.
+  has already, or that the worktree's `.gitmodules` does not have, is left out.
   """
   def init_submodules(cwd, path) do
     args =
@@ -1829,7 +1829,7 @@ defmodule HalC2.Vcs do
         end
       end
 
-    case args && Git.run(path, args ++ beside_taken(path)) do
+    case args && Git.run(path, args ++ fillable(path)) do
       nil -> :none
       {:ok, %{status: 0}} -> :ok
       {:ok, %{err: err}} -> {:error, String.trim(err)}
@@ -1838,19 +1838,36 @@ defmodule HalC2.Vcs do
   end
 
   # The pathspecs leaving out the submodules git cannot fill: one of them ends its whole run,
-  # the others cloned with no files.
-  defp beside_taken(path) do
-    taken =
-      with {:ok, out} <- Git.ok(path, ~w(ls-files --stage -z)) do
+  # the others cloned with no files, or none cloned.
+  defp fillable(path) do
+    without =
+      with {:ok, out} <- Git.ok(path, ~w(ls-files --stage -z)),
+           {:ok, named} <- submodules_named(path) do
         for "160000 " <> entry <- String.split(out, <<0>>),
             [_, name] = String.split(entry, "\t", parts: 2),
-            taken?(Path.join(path, name)),
+            name not in named or taken?(Path.join(path, name)),
             do: ":(exclude,literal)" <> name
       else
         _ -> []
       end
 
-    if taken == [], do: [], else: ["--", "." | taken]
+    if without == [], do: [], else: ["--", "." | without]
+  end
+
+  # The paths of the submodules in the `.gitmodules` of the worktree at `path`; git exits
+  # with 1 where it has none.
+  defp submodules_named(path) do
+    list = ~w(config -z -f .gitmodules --get-regexp ^submodule[.].*[.]path$)
+
+    with {:ok, %{status: status, out: out}} when status in [0, 1] <- Git.run(path, list) do
+      # Each a key and its value, a line apart.
+      {:ok,
+       for(
+         entry <- String.split(out, <<0>>, trim: true),
+         [_key, name] <- [String.split(entry, "\n", parts: 2)],
+         do: name
+       )}
+    end
   end
 
   defp taken?(folder) do

@@ -1381,8 +1381,9 @@ defmodule HalC2.ThreadArchive do
 
   # A new worktree of `project` on the carried branch, put back to the thread's last
   # checkpoint. Its submodules are filled after that: one filled before would be a repository
-  # in the way of a file the checkpoint has in its place. A branch of that name that has other
-  # commits here is left alone.
+  # in the way of a file the checkpoint has in its place. The checkpoint's own `hal-c2.json`
+  # and `.gitmodules` say which, as they did where the thread was. A branch of that name that
+  # has other commits here is left alone.
   defp place_worktree(%{"worktree" => nil}, _project, _same), do: {nil, []}
   defp place_worktree(%{"worktree" => _}, _project, false), do: {nil, []}
 
@@ -1405,8 +1406,7 @@ defmodule HalC2.ThreadArchive do
          {:ok, %{"worktree" => %{"path" => path}}} <-
            HalC2.Vcs.create_worktree(%{"cwd" => root, "refName" => branch, "submodules" => false}) do
       notes = if ref = last_checkpoint(archive), do: put_back(meta, path, ref), else: []
-      HalC2.Vcs.init_submodules(root, path)
-      {path, notes}
+      {path, notes ++ submodules_note(meta, path, HalC2.Vcs.init_submodules(root, path))}
     else
       _ ->
         {nil,
@@ -1420,10 +1420,36 @@ defmodule HalC2.ThreadArchive do
   # there.
   defp put_back(meta, path, ref) do
     case Checkpoint.restore_over(path, ref, "HEAD") do
-      :ok -> left_out_notes(meta, path, Checkpoint.left_out(path, ref))
-      {:error, reason} -> [not_put_back_note(meta, path, ref, reason)]
+      :ok ->
+        left_out_notes(meta, path, Checkpoint.left_out(path, ref)) ++
+          submodule_changes_note(meta, path, Checkpoint.submodules_since(path, ref, "HEAD"))
+
+      {:error, reason} ->
+        [not_put_back_note(meta, path, ref, reason)]
     end
   end
+
+  # An archive has the checkpoints of the thread's repository and none of its submodules',
+  # whose files are filled in from where they come from.
+  defp submodule_changes_note(_meta, _path, []), do: []
+
+  defp submodule_changes_note(meta, path, names) do
+    names = Enum.map_join(names, ", ", &String.replace_invalid/1)
+
+    [
+      "What #{meta["title"]} changed in git submodules did not come along to #{path} on " <>
+        "#{label()}, where they are at their branch's commit of them: #{names}."
+    ]
+  end
+
+  defp submodules_note(meta, path, {:error, reason}) do
+    [
+      "The git submodules in the worktree of #{meta["title"]} at #{path} on #{label()} could " <>
+        "not all be filled, so files may be missing there: #{Checkpoint.failure_message(reason)}"
+    ]
+  end
+
+  defp submodules_note(_meta, _path, _filled), do: []
 
   # Without the checkpoint here (`checkpoints_note/3` says so) there is nowhere to point to.
   defp not_put_back_note(meta, path, ref, reason) do

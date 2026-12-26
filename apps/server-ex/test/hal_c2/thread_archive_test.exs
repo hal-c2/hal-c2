@@ -465,28 +465,63 @@ defmodule HalC2.ThreadArchiveTest do
   # nothing of the checkpoint was put back, and nothing said so.
   test "a thread's new worktree has the file its checkpoint has in a submodule's place",
        %{context: context, root: root} do
-    # Local submodules need the file protocol, for the MC's git as much as ours.
-    for {key, value} <- [COUNT: "1", KEY_0: "protocol.file.allow", VALUE_0: "always"],
-        do: World.put_env("GIT_CONFIG_#{key}", value)
-
-    lib = World.git_repo(context, "lib")
-    File.write!(Path.join(lib, "lib.txt"), "lib\n")
-    World.git!(lib, ~w(add lib.txt))
-    World.git!(lib, ~w(commit -q -m lib))
-
-    {bundle, _carried} =
-      feature_bundle(context, root, fn source ->
-        for path <- ["lib", "other"],
-            do: World.git!(source, ["submodule", "add", "-q", lib, path])
-      end)
-
-    source = Path.join(context.mc.home, "laptop-shop")
+    {bundle, source, _lib} = with_submodules(context, root)
     File.rm_rf!(Path.join(source, "lib"))
     File.write!(Path.join(source, "lib"), "the thread's\n")
     {path, _ref, notes} = import_at_checkpoint(context, root, bundle)
 
     assert notes == []
     assert File.read!(Path.join(path, "lib")) == "the thread's\n"
+    assert File.read!(Path.join(path, "other/lib.txt")) == "lib\n"
+  end
+
+  # The archive has the checkpoints of the repository around a submodule, and none of its own.
+  for how <- [:uncommitted, :committed] do
+    @how how
+    test "a thread's new worktree says which submodule's changes stayed behind: #{how}",
+         %{context: context, root: root} do
+      {bundle, source, _lib} = with_submodules(context, root)
+      File.write!(Path.join(source, "other/lib.txt"), "the thread's\n")
+
+      if @how == :committed do
+        identity = ~w(-c user.email=a@example.com -c user.name=A)
+        World.git!(Path.join(source, "other"), identity ++ ~w(commit -q -a -m own))
+      end
+
+      {path, _ref, notes} = import_at_checkpoint(context, root, bundle)
+      assert File.read!(Path.join(path, "lib/lib.txt")) == "lib\n"
+      assert File.read!(Path.join(path, "other/lib.txt")) == "lib\n"
+
+      assert [note] = notes
+      assert note =~ "What Cart changed in git submodules did not come along to #{path} on "
+      assert note =~ "their branch's commit of them: other."
+    end
+  end
+
+  test "a thread's new worktree says that its submodules could not be filled",
+       %{context: context, root: root} do
+    {bundle, _source, lib} = with_submodules(context, root)
+    File.rename!(lib, lib <> "-gone")
+    {path, _ref, notes} = import_at_checkpoint(context, root, bundle)
+
+    assert File.exists?(Path.join(path, ".gitmodules"))
+    assert File.ls!(Path.join(path, "other")) == []
+    assert [note] = notes
+    assert note =~ "The git submodules in the worktree of Cart at #{path} on "
+    assert note =~ "could not all be filled, so files may be missing there: "
+    assert note =~ "repository '#{lib}' does not exist"
+  end
+
+  # Its branch still has the submodule, and one git has no address of ends its whole run.
+  test "a thread's new worktree without a submodule the thread removed has the others",
+       %{context: context, root: root} do
+    {bundle, source, _lib} = with_submodules(context, root)
+    World.git!(source, ~w(rm -q lib))
+    {path, _ref, notes} = import_at_checkpoint(context, root, bundle)
+
+    assert notes == []
+    refute File.read!(Path.join(path, ".gitmodules")) =~ "path = lib"
+    refute File.exists?(Path.join(path, "lib/lib.txt"))
     assert File.read!(Path.join(path, "other/lib.txt")) == "lib\n"
   end
 
@@ -930,6 +965,27 @@ defmodule HalC2.ThreadArchiveTest do
     bundle = Path.join(context.mc.home, "worktree.bundle")
     World.git!(source, ["bundle", "create", "-q", bundle, "refs/heads/feature"])
     {bundle, World.git!(source, ~w(rev-parse HEAD))}
+  end
+
+  # A `feature_bundle/3` with the submodules `lib` and `other`: the bundle, the checkout it
+  # is of, and the repository both are clones of.
+  defp with_submodules(context, root) do
+    # Local submodules need the file protocol, for the MC's git as much as ours.
+    for {key, value} <- [COUNT: "1", KEY_0: "protocol.file.allow", VALUE_0: "always"],
+        do: World.put_env("GIT_CONFIG_#{key}", value)
+
+    lib = World.git_repo(context, "lib")
+    File.write!(Path.join(lib, "lib.txt"), "lib\n")
+    World.git!(lib, ~w(add lib.txt))
+    World.git!(lib, ~w(commit -q -m lib))
+
+    {bundle, _carried} =
+      feature_bundle(context, root, fn source ->
+        for path <- ["lib", "other"],
+            do: World.git!(source, ["submodule", "add", "-q", lib, path])
+      end)
+
+    {bundle, Path.join(context.mc.home, "laptop-shop"), lib}
   end
 
   defp trust(project, trusted) do

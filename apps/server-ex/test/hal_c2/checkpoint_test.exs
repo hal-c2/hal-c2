@@ -910,6 +910,69 @@ defmodule HalC2.CheckpointTest do
       end
     end
 
+    # Git tracks one of its files and ignores the rest, so no listing of untracked files names
+    # it. The restore takes the tracked one away, and with any of these three gone nothing
+    # tells a repository any more.
+    for {title, path, ignore} <- [
+          {"a .gitignore", "store.git", ".gitignore"},
+          {"a nested .gitignore", "new/in/store.git", "new/in/.gitignore"},
+          {"the repository's own exclude file", "store.git", ".git/info/exclude"}
+        ],
+        part <- [:head, :object, :ref],
+        kind <- [:bare, :separate] do
+      @path path
+      @ignore ignore
+      @part part
+      @kind kind
+      test "is kept with only its #{part} staged and the rest ignored by #{title}: #{kind}",
+           %{dir: dir} do
+        :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
+        nest = nest(dir, @path, @kind)
+        later = later(nest)
+        git!(dir, ["add", Path.join(@path, part(@part, later))])
+        write!(dir, @ignore, "/#{Path.basename(@path)}/\n")
+        write!(dir, "a.txt", "later\n")
+        before = everything(dir)
+        :ok = Checkpoint.capture(dir, "refs/hal-c2/snapshot")
+
+        assert :ok = Checkpoint.restore(dir, "refs/hal-c2/cp")
+        assert File.read!(Path.join(dir, "a.txt")) == "one\n"
+        assert git!(nest, ["--git-dir=.", "cat-file", "-t", later]) == "commit\n"
+        left = Map.filter(before, fn {name, _} -> String.starts_with?(name, @path <> "/") end)
+        assert everything(dir) == Map.put(left, "a.txt", "one\n")
+
+        # As a failed rewind is undone.
+        assert :ok = Checkpoint.restore_over(dir, "refs/hal-c2/snapshot", "refs/hal-c2/cp")
+        assert everything(dir) == before
+      end
+    end
+
+    # The user's index has all of it, so nothing is lost with the files.
+    test "goes as other files do with every file of it staged", %{dir: dir} do
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
+      later(nest(dir, "store.git", :bare))
+      git!(dir, ~w(add store.git))
+      write!(dir, ".gitignore", "/store.git/\n")
+
+      assert :ok = Checkpoint.restore(dir, "refs/hal-c2/cp")
+      assert everything(dir) == %{"a.txt" => "one\n"}
+    end
+
+    test "is kept in a submodule with only its HEAD staged and the rest ignored", %{dir: dir} do
+      sub = submodule(dir, "vendor/lib")
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
+      nest = nest(sub, "store.git", :bare)
+      later = later(nest)
+      git!(sub, ~w(add store.git/HEAD))
+      write!(sub, ".gitignore", "/store.git/\n")
+      before = everything(nest)
+
+      assert :ok = Checkpoint.restore(dir, "refs/hal-c2/cp")
+      assert git!(nest, ["--git-dir=.", "cat-file", "-t", later]) == "commit\n"
+      assert everything(nest) == before
+      refute File.exists?(Path.join(sub, ".gitignore"))
+    end
+
     test "is kept in a submodule", %{dir: dir} do
       sub = submodule(dir, "vendor/lib")
       :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
@@ -1085,6 +1148,15 @@ defmodule HalC2.CheckpointTest do
     commit = git!(nest, identity ++ ~w(commit-tree HEAD^{tree} -p HEAD -m later))
     git!(nest, ["--git-dir=.", "update-ref", "HEAD", String.trim(commit)])
     String.trim(commit)
+  end
+
+  # A file git tells the git folder by, or that of its commit `later`.
+  defp part(:head, _later), do: "HEAD"
+  defp part(:ref, _later), do: "refs/heads/main"
+
+  defp part(:object, later) do
+    {folder, name} = String.split_at(later, 2)
+    Path.join(["objects", folder, name])
   end
 
   defp in_the_way(dir, path, :file), do: write!(dir, path, "a file\n")

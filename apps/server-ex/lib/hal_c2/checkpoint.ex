@@ -256,6 +256,27 @@ defmodule HalC2.Checkpoint do
     end
   end
 
+  @doc """
+  The submodules that the checkpoint at `ref` has at another commit than `commit` does, or
+  that `commit` does not have: those with edits, commits of their own, or added since. None
+  when git cannot say.
+  """
+  def submodules_since(cwd, ref, commit) do
+    changes = fn ->
+      whole(cwd, ~w(diff-tree -r -z --no-renames) ++ [commit, resolved(cwd, ref)])
+    end
+
+    case bounded(:status, changes) do
+      {:ok, {:ok, out}} ->
+        for [change, name] <- out |> names_listed() |> Enum.chunk_every(2),
+            change =~ ~r/^:\d+ 160000 /,
+            do: name
+
+      _ ->
+        []
+    end
+  end
+
   # A listing of names git gives whole, or an error.
   defp whole(cwd, args, opts \\ []) do
     case HalC2.Git.run(cwd, args, [max_bytes: @listing_max_bytes] ++ opts) do
@@ -569,13 +590,21 @@ defmodule HalC2.Checkpoint do
   defp restore_through(cwd, commit, ref, left, over, opts) do
     with :ok <- nothing_lost(cwd, commit, ref, over, cwd),
          {:ok, top, prefix} <- place(cwd),
-         {:ok, untracked} <- untracked(cwd, opts, with_head(cwd)),
+         head = with_head(cwd),
+         {:ok, untracked} <- untracked(cwd, opts, head),
+         {:ok, now, then} <- tracked(cwd, commit, head, opts),
          left_now = LeftOut.present(left, top),
          found = LeftOut.find(top, prefix, untracked),
          written = written(cwd, over),
-         # Found before the restore too, which may take away the files that tell one.
-         stay = left_now ++ git_folders(top, prefix, untracked, written),
-         {:ok, kept} <- kept(cwd, commit, stay, found, opts),
+         # Found before the restore too, which may take away the files that tell one: those
+         # git tracks now among them, in a folder whose others it may ignore.
+         going = MapSet.difference(now, then),
+         goes? = &(written.(&1) or tracked_whole?(top, prefix <> &1, now)),
+         stay =
+           left_now ++
+             git_folders(top, prefix, untracked, written) ++
+             git_folders(top, prefix, going, goes?),
+         kept = kept(now, then, stay, found),
          {:ok, tracked} <-
            git(
              cwd,
@@ -600,34 +629,37 @@ defmodule HalC2.Checkpoint do
   # those the checkpoint or the user's repository tracks: the ones in the way of an
   # untracked file or cache no checkpoint would hold (`found`), the untracked ones in such
   # a cache, and the ones tracked since in what the checkpoint left out or lacks (`left`).
-  defp kept(_cwd, _commit, [], [], _opts), do: {:ok, []}
+  defp kept(_now, _then, [], []), do: []
 
-  defp kept(cwd, commit, left, found, opts) do
+  defp kept(now, then, left, found) do
+    {caches, large} = Enum.split_with(found, &match?({:cache, _}, &1))
+    large? = LeftOut.matcher(large)
+    cached? = LeftOut.matcher(caches)
+    left? = LeftOut.matcher(left)
+
+    above =
+      for {_, path} <- found, folder <- LeftOut.above(path), into: MapSet.new(), do: folder
+
+    {kept, restored} =
+      now
+      |> MapSet.union(then)
+      |> Enum.split_with(fn path ->
+        path in above or large?.(path) or (path not in now and cached?.(path)) or
+          (path not in then and left?.(path))
+      end)
+
+    LeftOut.exclusions(kept, restored)
+  end
+
+  # The files of the workspace the user's index or HEAD tracks (`head`, what `with_head/1`
+  # says), and those of the checkpoint.
+  defp tracked(cwd, commit, head, opts) do
     list = ~w(ls-files --cached --full-name -z)
 
-    with {:ok, now} <- whole(cwd, @private_index ++ list ++ with_head(cwd) ++ ["--", "."], opts),
+    with {:ok, now} <- whole(cwd, @private_index ++ list ++ head ++ ["--", "."], opts),
          {:ok, then} <-
-           whole(cwd, ["ls-tree", "-r", "-z", "--name-only", "--full-name", commit, "--", "."]) do
-      now = MapSet.new(names_listed(now))
-      then = MapSet.new(names_listed(then))
-      {caches, large} = Enum.split_with(found, &match?({:cache, _}, &1))
-      large? = LeftOut.matcher(large)
-      cached? = LeftOut.matcher(caches)
-      left? = LeftOut.matcher(left)
-
-      above =
-        for {_, path} <- found, folder <- LeftOut.above(path), into: MapSet.new(), do: folder
-
-      {kept, restored} =
-        now
-        |> MapSet.union(then)
-        |> Enum.split_with(fn path ->
-          path in above or large?.(path) or (path not in now and cached?.(path)) or
-            (path not in then and left?.(path))
-        end)
-
-      {:ok, LeftOut.exclusions(kept, restored)}
-    end
+           whole(cwd, ["ls-tree", "-r", "-z", "--name-only", "--full-name", commit, "--", "."]),
+         do: {:ok, MapSet.new(names_listed(now)), MapSet.new(names_listed(then))}
   end
 
   # The files under the workspace git neither tracks, in the index `opts` names, nor ignores.
@@ -770,16 +802,21 @@ defmodule HalC2.Checkpoint do
     end
   end
 
-  # The git folders inside the workspace that hold one of `files`, which git does not
-  # track: a clean would remove those, and with them commits nothing else may have. (One
-  # git tracks every file of is in the user's index or HEAD, whatever a restore removes.)
-  defp git_folders(top, prefix, files, written) do
+  # The git folders inside the workspace that hold one of `files`, which a restore or a
+  # clean would remove, and with them commits nothing else may have; not those that `goes?`,
+  # asked with the folder's name from the workspace, says may go.
+  defp git_folders(top, prefix, files, goes?) do
     for folder <- files |> Enum.flat_map(&LeftOut.above/1) |> Enum.uniq(),
         String.starts_with?(folder, prefix),
         git_folder?(top <> "/" <> folder),
-        not written.(String.replace_prefix(folder, prefix, "")),
+        not goes?.(String.replace_prefix(folder, prefix, "")),
         do: {:repository, folder}
   end
+
+  # Whether git tracks every file in the `folder` of the repository at `top` (`now`): the
+  # user's index or HEAD has all of them then, whatever a restore removes.
+  defp tracked_whole?(top, folder, now),
+    do: only?(top, folder, now, System.monotonic_time(:millisecond) + look_timeout_ms())
 
   # A function telling whether the folder of a name in `cwd` has nothing but files and links
   # of the commit `over` (`restore_over/3`). By name is enough: a commit made there since is a
@@ -1073,18 +1110,19 @@ defmodule HalC2.Checkpoint do
   # reporting success with files left behind.
   #
   # Each pass looks again for what no checkpoint would hold (`LeftOut`) and for git folders:
-  # what a `.gitignore` hid from the restore until now is as lost once deleted.
+  # what a `.gitignore` hid from the restore until now is as lost once deleted. What an
+  # earlier look found stays found, whatever is gone from it since.
   @clean_passes 4
 
   defp clean(cwd, top, prefix, left, written, opts) do
-    look = fn -> left_behind(cwd, top, prefix, left, written, opts) end
-    with {:ok, kept, _behind} <- look.(), do: clean_passes(cwd, kept, look, opts, 1)
+    look = &left_behind(cwd, top, prefix, &1, written, opts)
+    with {:ok, kept, _behind} <- look.(left), do: clean_passes(cwd, kept, look, opts, 1)
   end
 
   defp clean_passes(cwd, kept, look, opts, pass) do
     with :ok <- clean_once(cwd, kept, opts),
          :ok <- File.mkdir_p(cwd),
-         {:ok, kept, behind} <- look.() do
+         {:ok, kept, behind} <- look.(kept) do
       cond do
         behind == [] -> :ok
         pass < @clean_passes -> clean_passes(cwd, kept, look, opts, pass + 1)

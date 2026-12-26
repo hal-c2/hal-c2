@@ -91,11 +91,12 @@ defmodule HalC2.CheckpointPropTest do
   # HEAD and the index have at its path.
   #
   # A bare repository is plain files to git, so a clean would take it too: one new since the
-  # first checkpoint, one that a `.gitignore` of the second hides until that is gone, and
-  # what was committed since in one the first has. One that only the first has makes way
-  # again when the second is put back over it, but not once a commit was made in it, nor one
-  # made where the first has a submodule. No file of the workspace's own changes that, an
-  # index of git's (`odd`) least of all.
+  # first checkpoint, one that a `.gitignore` of the second hides until that is gone (with
+  # one of its files tracked since: its HEAD, a ref, the commit), and what was committed
+  # since in one the first has. One that only the first has makes way again when the second
+  # is put back over it, but not once a commit was made in it, nor one made where the first
+  # has a submodule. No file of the workspace's own changes that, an index of git's (`odd`)
+  # least of all.
   @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
   property "restoring a checkpoint never removes a repository inside the workspace",
     numtests: HalC2.Prop.numtests(25) do
@@ -103,10 +104,10 @@ defmodule HalC2.CheckpointPropTest do
              [
                snapshot(),
                snapshot(),
-               oneof(["vendor/lib" | @nests]),
+               oneof(["vendor/lib", oneof(@nests)]),
                oneof(
                  [:born, :unborn, :ignored, :bare, :bare_hidden, :bare_since] ++
-                   [:bare_first, :bare_again, :bare_linked]
+                   [:bare_first, :bare_again, :bare_linked, :bare_head, :bare_ref, :bare_object]
                ),
                boolean(),
                boolean(),
@@ -1249,9 +1250,25 @@ defmodule HalC2.CheckpointPropTest do
     if way && kind != :bare_since, do: File.rm(Path.join(dir, way))
     second = Map.delete(second, way)
     write_snapshot(dir, second)
-    if kind == :bare_hidden, do: File.write!(Path.join(dir, ".gitignore"), "/#{nest}/\n")
-    {second, nest!(dir, nest, kind)}
+    own = nest!(dir, nest, kind)
+    if tracked = nest_file(dir, nest, kind), do: git!(dir, ["add", tracked])
+
+    if kind in [:bare_hidden, :bare_head, :bare_ref, :bare_object],
+      do: File.write!(Path.join(dir, ".gitignore"), "/#{nest}/\n")
+
+    {second, own}
   end
+
+  # The one file git tracks of the bare repository at `nest`, if any.
+  defp nest_file(_dir, nest, :bare_head), do: nest <> "/HEAD"
+  defp nest_file(_dir, nest, :bare_ref), do: nest <> "/refs/heads/main"
+
+  defp nest_file(dir, nest, :bare_object) do
+    id = File.read!(Path.join([dir, nest, "refs/heads/main"]))
+    Path.join([nest, "objects", binary_part(id, 0, 2), binary_part(id, 2, 38)])
+  end
+
+  defp nest_file(_dir, _nest, _kind), do: nil
 
   # The workspace's files, less those of the repository at `nest` in it.
   defp around(dir, nest) do
@@ -1276,7 +1293,9 @@ defmodule HalC2.CheckpointPropTest do
     end
 
     head = Path.join(nest, if(bare, do: "HEAD", else: ".git/HEAD"))
-    commits = if bare, do: [bare_commit!(nest, kind)], else: []
+
+    commits =
+      if bare, do: [bare_commit!(nest, kind), Path.join(nest, "refs/heads/main")], else: []
 
     fn ->
       File.exists?(head) and File.read(Path.join(nest, file)) == {:ok, "lib\n"} and
