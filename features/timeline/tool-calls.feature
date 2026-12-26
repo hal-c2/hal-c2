@@ -1728,7 +1728,7 @@ Feature: Tool calls and file changes
 
   # Upstream #36793: commands that printed a JSON object shaped like a legacy Claude Bash result
   # lost their braces, keys, extra fields and trailing newline when expanded.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Command output that happens to be a JSON object stays literal when expanded
     Given a shell command prints a JSON object containing keys like "stdout" and "requestId" with a trailing newline
     When the user expands that command's output in the work log

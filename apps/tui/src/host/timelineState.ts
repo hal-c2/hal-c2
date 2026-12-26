@@ -23,7 +23,7 @@ import { replaceComposerContextReferences } from "@hal-c2/shared/composerContext
 import { CHAT_CONTENT_MAX_WIDTH } from "../layout.ts";
 import { deriveContextWindow, formatContextWindow } from "../contextWindow.ts";
 import { buildFileTree, collectDirPaths, flattenFileTree } from "../fileTree.ts";
-import { clip, oneLine, plainLines, wrapCells } from "../format.ts";
+import { breakCells, clip, oneLine, plainLines, wrapCells } from "../format.ts";
 import { runnableShellCommand } from "../shellRun.ts";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../timestampFormat.ts";
 import { fileGlyph, fileTypeColor, STATUS_ICONS, TOOL_ICONS } from "../icons.ts";
@@ -1919,6 +1919,7 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
   const head = line(text, "command.toggle", { id });
   if (!open) return [head];
   const output = ctx.commandOutput(id);
+  const room = Math.max(8, ctx.width - 6);
   const body =
     output === null
       ? ["Loading output…"]
@@ -1926,13 +1927,8 @@ function callLines(entry: WorkLogEntry, text: StyledText, ctx: RowContext): Time
         ? ["Output unavailable"]
         : output === ""
           ? ["No output"]
-          : tailLines(output);
-  return [
-    head,
-    ...body.map((row) =>
-      line(styled(chunk(`    ${clip(row, Math.max(8, ctx.width - 6))}`, { fg: ctx.palette.dim }))),
-    ),
-  ];
+          : tailLines(output, room);
+  return [head, ...body.map((row) => line(styled(chunk(`    ${row}`, { fg: ctx.palette.dim }))))];
 }
 
 /** A search's per-file results that carry a count or snippet, as "file  preview". */
@@ -2009,14 +2005,18 @@ function errorDetailRows(entry: WorkLogEntry, ctx: RowContext): string[] | null 
     : [...rows.slice(0, ERROR_DETAIL_ROWS), "… more lines"];
 }
 
-/** The last lines of an output: what an opened command shows. */
+/** The last lines of an output, a long one over several rows: what an opened command shows. */
 const COMMAND_OUTPUT_LINES = 200;
-function tailLines(output: string): string[] {
-  const rows = output.replace(/\n$/, "").split("\n");
-  const shown = rows.slice(-COMMAND_OUTPUT_LINES);
-  return shown.length < rows.length
-    ? [`… ${rows.length - shown.length} earlier lines`, ...shown]
-    : shown;
+function tailLines(output: string, width: number): string[] {
+  const lines = output.replace(/\n$/, "").split("\n");
+  const shown: string[][] = [];
+  for (let rows = 0; rows < COMMAND_OUTPUT_LINES && shown.length < lines.length;) {
+    const line = breakCells(lines[lines.length - 1 - shown.length]!, width, COMMAND_OUTPUT_LINES);
+    shown.push(line);
+    rows += line.length;
+  }
+  const earlier = lines.length - shown.length;
+  return [...(earlier > 0 ? [`… ${earlier} earlier lines`] : []), ...shown.toReversed().flat()];
 }
 
 /**
