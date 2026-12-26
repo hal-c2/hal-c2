@@ -663,7 +663,7 @@ Feature: Streaming the agent's reply
     Then the screen reader announces "Compacting context"
 
   # Upstream #36420: working time follows the MC's clock.
-  @backlog @mc @shared @priority-high
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared @priority-high
   Scenario: Working time follows the MC's clock
     Given the client's clock is an hour behind the MC
     When a turn has been running for thirty seconds on the MC

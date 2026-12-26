@@ -31,6 +31,11 @@ Scan the QR code on your phone or paste the pairing URL into the receiving app's
 pairing field. A loopback address such as `127.0.0.1` reaches only the device opening
 the link, so Settings shows no QR code for one.
 
+An address typed without `https://` or `http://` is tried over HTTPS first, and over plain HTTP
+only when nothing there speaks HTTPS. When the machine's certificate is not trusted on your
+device, pairing stops without using the link. Write the address with `http://` to pair without
+encryption.
+
 An MC listening on every interface (`HAL_C2_MC_HOST=0.0.0.0`) puts this machine's network
 address in a link made in Settings, passing over bridges for local containers and VMs.
 
@@ -138,7 +143,10 @@ choices and plugin settings.
 Choose **Move to another machine** in a thread's menu or the command palette, then the
 machine. The thread keeps its conversation, attachments and checkpoints, and continues in
 that machine's checkout of the same repository; a thread working in a worktree gets a
-worktree there. HAL-C2 asks which project to use when several fit, and tells you what
+worktree there. Changes in git submodules only come along when they are pushed and the
+thread's branch has the new submodule commit. A note in the thread names the submodules that
+had other changes at its last checkpoint, the end of its last turn, but not what you changed
+in one after that. HAL-C2 asks which project to use when several fit, and tells you what
 stays behind when none is the same repository.
 
 A thread whose agent is working is stopped first, if you agree, and so are the tasks it

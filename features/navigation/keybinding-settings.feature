@@ -92,6 +92,7 @@ Feature: Keybindings settings
         | thread.steerQueuedMessage | Queue: Send First Queued Message as Steer|
         | thread.editQueuedMessage  | Queue: Edit Last Queued Message          |
         | thread.copyReference      | Pull Request: Copy Link or Thread ID     |
+        | thread.find               | Thread: Find in Thread                   |
         | script.test.run           | Run Script: Test                         |
 
     # Upstream #35161: pressing Escape in the keybindings search cleared the query and closed

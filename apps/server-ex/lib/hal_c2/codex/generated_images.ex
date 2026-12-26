@@ -363,7 +363,7 @@ defmodule HalC2.Codex.GeneratedImages do
 
   defp opens(line) do
     cond do
-      match = Regex.run(~r/\A {0,3}(`{3,}|~{3,})/, line) ->
+      match = Regex.run(~r/\A {0,3}(`{3,}(?!.*`)|~{3,})/, line) ->
         {:fence, Enum.at(match, 1)}
 
       Regex.match?(~r/\A {0,3}<!--/, line) ->

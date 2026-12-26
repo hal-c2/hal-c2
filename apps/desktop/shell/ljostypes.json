@@ -5885,6 +5885,40 @@
               "returnType": "void"
             },
             {
+              "name": "reveal",
+              "parameters": [
+                {
+                  "name": "entryId",
+                  "type": "string"
+                }
+              ],
+              "returnType": "string"
+            },
+            {
+              "name": "entryFrom",
+              "parameters": [
+                {
+                  "name": "row",
+                  "type": "int"
+                }
+              ],
+              "returnType": "string"
+            },
+            {
+              "name": "matchesIn",
+              "parameters": [
+                {
+                  "name": "text",
+                  "type": "string"
+                },
+                {
+                  "name": "query",
+                  "type": "string"
+                }
+              ],
+              "returnType": "var"
+            },
+            {
               "name": "indexOf",
               "parameters": [
                 {

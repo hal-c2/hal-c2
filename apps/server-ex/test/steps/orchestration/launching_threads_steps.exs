@@ -32,8 +32,14 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
 
   step "a client launches a thread in {string} in existing worktree {string} on branch {string}",
        %{args: [project, path, branch]} = context do
-    strategy = %{"type" => "existing_worktree", "worktreePath" => path, "branch" => branch}
-    launch(context, project, %{"workspaceStrategy" => strategy})
+    # The name stands for a worktree of the project's repository.
+    dir = Path.join(Mc.tmp_dir(context.mc, "worktree"), "checkout")
+    World.git!(World.project(context, project).root, ["worktree", "add", "-q", "-b", branch, dir])
+    strategy = %{"type" => "existing_worktree", "worktreePath" => dir, "branch" => branch}
+
+    context
+    |> Map.update(:worktrees, %{path => dir}, &Map.put(&1, path, dir))
+    |> launch(project, %{"workspaceStrategy" => strategy})
   end
 
   step "a client launches a thread in {string} with no message", %{args: [project]} = context do
@@ -131,7 +137,8 @@ defmodule HalC2.Steps.Orchestration.LaunchingThreads do
 
   step "the new thread records worktree {string} and branch {string}",
        %{args: [path, branch]} = context do
-    assert %{"branch" => ^branch, "worktreePath" => ^path} = World.thread(context, "new")
+    dir = context.worktrees[path]
+    assert %{"branch" => ^branch, "worktreePath" => ^dir} = World.thread(context, "new")
     context
   end
 

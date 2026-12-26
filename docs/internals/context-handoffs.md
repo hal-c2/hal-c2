@@ -77,6 +77,12 @@ setting its process is started with and does not take live belongs there as well
 ends the work. The agents over ACP, Pi and Muse are not refused there: their new process loads the
 same conversation, and OpenCode's background subagents go on in it.
 
+Nothing is refused once the project's trust is not the one the process started under. The next
+message must replace that process whatever it asks for, and refusing it would leave the process
+running under trust the user took back. The trust is recorded as the process takes a turn
+(`launchedTrusted`), not as the run is decided: a process that starts while the trust cannot be
+read starts untrusted.
+
 A wake, and `/compact` or `/logout`, hands nothing over and leaves the provider thread's place
 and mark alone. Text in front of a command would hide it from the provider, and a wake sends no
 words. What the provider missed goes with the next run that sends it words. A command that is

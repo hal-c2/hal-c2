@@ -809,6 +809,14 @@ Feature: Threads that work on or link pull requests
     When the user links "https://dev.azure.com/acme/shop/_git/web/pullrequest/1"
     Then "Tax work" lists pull request 1 of "acme/shop/_git/web"
 
+  # An address may escape any character of a name, and the MC names the repository with one
+  # spelling of it.
+  @shared @backlog-tui
+  Scenario: A pull request link whose address escapes its repository's name belongs to that project
+    Given the environment also has the Azure DevOps project "dev.azure.com/acme/my%20shop/_git/web-app"
+    When the user links "https://dev.azure.com/acme/My%20Shop/_git/web%2Dapp/pullrequest/1"
+    Then "Tax work" lists pull request 1 of "acme/my%20shop/_git/web-app"
+
   @desktop @mobile
   Scenario: A pull request the MC does not link says why
     Given the thread "Tax work" has no linked pull request

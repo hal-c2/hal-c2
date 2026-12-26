@@ -573,6 +573,32 @@ Feature: The HAL-C2 MCP server agents receive
       | with no MCP address                |
       | with no credential                 |
 
+  # hal-c2#571: an agent could not find the machines of the cluster it is part of.
+  @mc
+  Scenario: An agent sees the cluster's other machines
+    Given a cluster of two MCs
+    And the cluster also holds a machine "Studio" that is offline
+    When the agent of "caller" reads the environment and asks what it can delegate to
+    Then both answers list the second MC as online and "Studio" as offline, and nothing about how to reach them
+
+  @mc
+  Scenario: An MC on its own lists no other machines
+    When the agent of "caller" reads the environment and asks what it can delegate to
+    Then both answers list no other machines
+
+  # hal-c2#513: an argument under a wrong name was dropped, so a task asked into its own
+  # worktree ran in the caller's checkout.
+  @mc
+  Scenario: A tool refuses an argument it does not have before it does anything
+    When the agent of "caller" delegates a task with the argument "worktree"
+    Then it is refused naming "worktree" and asking whether "workspace" was meant
+    And "caller" has no subagent
+
+  @mc
+  Scenario: Metadata a provider adds to a call is not refused
+    When the agent of "caller" asks what it can delegate to, sending a "_meta" argument
+    Then the capabilities are answered
+
   @mc
   Scenario: A tool can be called from a terminal in one command
     Given the terminal has the MCP address and credential of "caller"

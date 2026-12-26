@@ -40,13 +40,14 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.Turn do
   # What counts as running the project's own checks, across ecosystems. Broader than
   # `State.test_run_re/0` (the Python vocabulary the thresholds were tuned on); used only
   # for the ended-green proxy, never to change what `State` counts. A runner is often
-  # named by path (`python tests/runtests.py`, `.venv/bin/pytest`).
+  # named by path (`python tests/runtests.py`, `.venv/bin/pytest`), and a Qt test is its
+  # own runner, a `tst_` program (`./build/tst_links`).
   # A package manager's own options before its check say which package's it runs (`pnpm
   # --filter web test`, `npm --prefix web test`, `yarn workspace web test`). They are each
   # manager's, in their case, as is whether one takes a value: pnpm's `-w` is
   # `--workspace-root` and yarn's `-W` takes none, npm's `-w` names a workspace, and
   # bun's `-r` preloads a module.
-  @verify ~r/\A(?:^|[\s;&|(])(?:(?:~?\/)?(?:[\w.\-]+\/)*python\d?(?:\.\d+)?\s+)?(?:~?\/)?(?:[\w.\-]+\/)*(?:pytest|py\.test|tox|nox|python\d?(?:\.\d+)?\s+-m\s+(?:pytest|unittest)|manage\.py\s+test|runtests(?:\.py)?|jest|vitest|mocha|ava|playwright\s+test|(?-i:npm(?:\s+(?:(?:--prefix|--workspace|-w)(?:=\S+|\s+(?!-)\S+)|--workspaces|-ws|--if-present|-s|--silent))*|pnpm(?:\s+(?:(?:--filter|--dir|-F|-C)(?:=\S+|\s+(?!-)\S+)|-r|--recursive|-w|--workspace-root|--if-present|-s|--silent))*|yarn(?:\s+(?:--cwd(?:=\S+|\s+(?!-)\S+)|workspace\s+\S+|-W|-s|--silent))*|bun(?:\s+(?:--filter|--cwd|-F)(?:=\S+|\s+(?!-)\S+))*|vp(?:\s+(?:(?:--filter|--dir|-F|-C)(?:=\S+|\s+(?!-)\S+)|-r|--recursive))*)\s+(?:run\s+)?test|go\s+test|cargo\s+(?:test|nextest)|(?:mvn|mvnw|\.\/mvnw)\s+(?:\S+\s+)*test|(?:gradle|gradlew|\.\/gradlew)\s+(?:\S+\s+)*test|make\s+(?:test|check)|ctest|rspec|phpunit|dotnet\s+test|swift\s+test|mix\s+(?:test|features|prop|proof)|deno\s+test|node\s+--test|bazel\s+test|(?:\.\/)?bin\/test)(?![\w.\-\/])/i
+  @verify ~r/\A(?:^|[\s;&|(])(?:(?:~?\/)?(?:[\w.\-]+\/)*python\d?(?:\.\d+)?\s+)?(?:~?\/)?(?:[\w.\-]+\/)*(?:pytest|py\.test|tox|nox|python\d?(?:\.\d+)?\s+-m\s+(?:pytest|unittest)|manage\.py\s+test|runtests(?:\.py)?|jest|vitest|mocha|ava|playwright\s+test|(?-i:npm(?:\s+(?:(?:--prefix|--workspace|-w)(?:=\S+|\s+(?!-)\S+)|--workspaces|-ws|--if-present|-s|--silent))*|pnpm(?:\s+(?:(?:--filter|--dir|-F|-C)(?:=\S+|\s+(?!-)\S+)|-r|--recursive|-w|--workspace-root|--if-present|-s|--silent))*|yarn(?:\s+(?:--cwd(?:=\S+|\s+(?!-)\S+)|workspace\s+\S+|-W|-s|--silent))*|bun(?:\s+(?:--filter|--cwd|-F)(?:=\S+|\s+(?!-)\S+))*|vp(?:\s+(?:(?:--filter|--dir|-F|-C)(?:=\S+|\s+(?!-)\S+)|-r|--recursive))*)\s+(?:run\s+)?test|go\s+test|cargo\s+(?:test|nextest)|(?:mvn|mvnw|\.\/mvnw)\s+(?:\S+\s+)*test|(?:gradle|gradlew|\.\/gradlew)\s+(?:\S+\s+)*test|make\s+(?:test|check)|ctest|rspec|phpunit|dotnet\s+test|swift\s+test|mix\s+(?:test|features|prop|proof)|qmltestrunner|tst_\w+|deno\s+test|node\s+--test|bazel\s+test|(?:\.\/)?bin\/test)(?![\w.\-\/])/i
 
   # A command line's exit status is its last command's, so it may not be the test run's:
   # `npm test 2>&1 | tail -n 8` exits with `tail`'s status, `npm test || true` with 0.
@@ -59,14 +60,43 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.Turn do
   # A package manager's check behind an option `@verify` does not know (`npm --dry-run
   # test`), which may change what runs or whether anything does: a check, not read.
   @opaque_run ~r/\A(?:^|[\s;&|(])(?:~?\/)?(?:[\w.\-]+\/)*(?:npm|pnpm|yarn|bun|vp)\s+(?:\S+\s+)*(?:run\s+)?test(?![\w.\-\/])/i
-  # A runner asked for its help, version or test list, not to run the tests.
-  @not_a_run ~r/\s(?:-h|--help|--version|--collect-only|--co|--list\S*)(?!\S)/
+  # A runner asked for its help, version or test list, not to run the tests (`ctest -N`, a
+  # Qt test's `-functions`).
+  @not_a_run ~r/\s(?:-h|--help|--version|--collect-only|--co|--list\S*|--show-only\S*|-functions|-datatags)(?!\S)|\bctest\s(?:.*\s)?-N(?!\S)/
   # What may precede the command itself: `FOO=1 timeout 60 npm test`, and a launcher that
   # runs it in the project's environment, `uv run pytest`, `npx jest`, `bundle exec rspec`,
   # `dotenv -e .env.local -- npx vitest run`, `mise exec -- mix test`. A negation or a
   # keyword (`! pytest`, `if pytest; then`) leaves a run a run, whose status
-  # `ShellEdits.plain?/1` then calls unknown.
-  @prefix ~r/^\s*(?:(?:\w+=\S*|!|if|elif|while|until|then|else|do|time|nice|nohup|command|env|timeout(?:\s+(?:-\S+|[A-Z]+|\d\S*))+|(?:(?:uv|poetry|pipenv|pdm|hatch|rye)\s+run|npx|bunx|(?:npm|pnpm|yarn)\s+(?:exec|dlx)|bundle\s+exec|xvfb-run)(?:\s+-\S+)*|(?:dotenv|mise\s+(?:exec|x))(?:\s+(?!--(?:\s|$))\S+)*\s+--)\s+)*/
+  # `ShellEdits.plain?/1` then calls unknown. A launcher's flags are read with the values
+  # they take (`systemd-run --scope -p MemoryMax=8G`, `flock -w 60 lock`), so the command
+  # is what follows them; `systemd-run` is one only when it waits for the command, whose
+  # status is otherwise not its own.
+  @flags fn valued -> "(?:\\s+(?:(?:#{valued})\\s+\\S+|(?!(?:#{valued})\\s)-\\S+))*" end
+  @unit_flags "-[pEuMH]|--(?:property|setenv|unit|slice|uid|gid|description|nice|working-directory|machine|host|service-type)"
+  @prefix Regex.compile!(
+            "^\\s*(?:(?:" <>
+              Enum.join(
+                [
+                  "\\w+=\\S*|!|if|elif|while|until|then|else|do|nohup|command|chronic|setsid",
+                  "(?:time|stdbuf)#{@flags.("-[ioe]")}",
+                  "nice#{@flags.("-n")}",
+                  "ionice#{@flags.("-[cn]")}",
+                  "env#{@flags.("-[uC]|--unset|--chdir")}",
+                  "(?:sudo|doas)#{@flags.("-[ugC]")}",
+                  "flock#{@flags.("-[wE]|--timeout|--wait|--conflict-exit-code")}\\s+(?!-)\\S+",
+                  "systemd-run(?=#{@flags.(@unit_flags)}\\s+(?:--scope|--wait|--pipe|--pty|-[tP])\\s)" <>
+                    @flags.(@unit_flags),
+                  "timeout(?:\\s+(?:-\\S+|[A-Z]+|\\d\\S*))+",
+                  "(?:(?:uv|poetry|pipenv|pdm|hatch|rye)\\s+run|npx|bunx|(?:npm|pnpm|yarn)\\s+(?:exec|dlx)|bundle\\s+exec|xvfb-run)(?:\\s+-\\S+)*",
+                  "(?:dotenv|mise\\s+(?:exec|x))(?:\\s+(?!--(?:\\s|$))\\S+)*\\s+--"
+                ],
+                "|"
+              ) <> ")\\s+)*"
+          )
+  # A script given a command to run, `~/bin/slot.sh 900 mix test`, up to its own words.
+  @script_wrapper ~r/^\s*(?:(?:\S*\/)?(?:bash|sh|zsh|python\d?)\s+(?:-\w+\s+)*)?(?!-)\S+\.(?:sh|bash|zsh|py)\s+/
+  # Where the command may start among them.
+  @wrapper_words 40
   # What only reports on the run before it: `echo "exit=$?"`, `true`, `exit 0`.
   @pipefail_on ~r/^set\s(?:.*\s)?-[a-zA-Z]*o\s+pipefail\b/
   @pipefail_off ~r/^set\s(?:.*\s)?\+[a-zA-Z]*o\s+pipefail\b/
@@ -105,6 +135,14 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.Turn do
                     "^test result: FAILED",
                     # rspec
                     "\\b\\d+ examples?, [1-9]\\d* failures?\\b",
+                    # Qt Test
+                    "^FAIL!  *: ",
+                    "^Totals: \\d+ passed, [1-9]\\d* failed\\b",
+                    # ctest
+                    "^\\d+% tests passed, [1-9]\\d* tests? failed out of",
+                    # ExUnit
+                    "^Failed: [1-9]\\d* (?:tests?|propert)",
+                    "\\b\\d+ tests?, [1-9]\\d* failures?\\b",
                     # JUnit (Maven, Gradle)
                     "Tests run: \\d+, Failures: (?:[1-9]|0, Errors: [1-9])",
                     "BUILD FAIL(?:URE|ED)"
@@ -128,6 +166,10 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.Turn do
                     "^ok\\s+\\S+\\s+(?:\\d+(?:\\.\\d+)?s|\\(cached\\))",
                     "^test result: ok\\.",
                     "\\b\\d+ examples?, 0 failures\\b",
+                    "^Totals: \\d+ passed, 0 failed\\b",
+                    "^100% tests passed, 0 tests failed out of",
+                    "^Result: \\d+ passed\\b",
+                    "\\b\\d+ tests?, 0 failures\\b",
                     "BUILD SUCCESS"
                   ],
                   "|"
@@ -136,6 +178,13 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.Turn do
               )
 
   @not_green "Tests are still NOT green."
+
+  # How every redirect ends. It arrives as a message, and an agent that answers it and
+  # stops has ended its turn: in a delegated thread that answer is then the task's result.
+  @carry_on "\n\nThis is an automated note about how the work is going, not a question " <>
+              "and not a new task. Do not answer it or explain yourself: if you are making " <>
+              "progress, ignore it. Carry on with the task you were given, and end your " <>
+              "turn only when that task is done."
 
   def judge_base_gap, do: @judge_base_gap
   def judge_stale_s, do: @judge_stale_s
@@ -310,14 +359,45 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.Turn do
   def status_of_tests(_), do: nil
 
   defp opaque_run?(stage) do
-    stage = Regex.replace(@prefix, stage, "")
+    stage = launched(stage)
     Regex.match?(@opaque_run, stage) and not Regex.match?(@verify, stage)
   end
 
-  defp run?(stage),
-    do:
-      Regex.match?(@verify, Regex.replace(@prefix, stage, "")) and
-        not Regex.match?(@not_a_run, stage)
+  defp run?(stage) do
+    stage = launched(stage)
+    Regex.match?(@verify, stage) and not Regex.match?(@not_a_run, stage)
+  end
+
+  # The command a stage runs behind its launchers and, for a script given a test runner
+  # to run, behind the script: the runner's own words are what says how it is run.
+  defp launched(stage) do
+    stage = Regex.replace(@prefix, stage, "")
+
+    with false <- Regex.match?(@verify, stage),
+         [{0, own}] <- Regex.run(@script_wrapper, stage, return: :index),
+         rest = binary_part(stage, own, byte_size(stage) - own),
+         run when run != nil <- handed(rest, @wrapper_words) do
+      run
+    else
+      _ -> stage
+    end
+  end
+
+  # The first place in a script's words where a known runner starts.
+  defp handed(_, 0), do: nil
+
+  defp handed(words, left) do
+    run = Regex.replace(@prefix, words, "")
+
+    if Regex.match?(@verify, run) do
+      run
+    else
+      case String.split(words, ~r/\s+/, parts: 2) do
+        [_, rest] when rest != "" -> handed(rest, left - 1)
+        _ -> nil
+      end
+    end
+  end
 
   # Whether `cmd` writes one of `edits` after its last test run (`pytest && sed -i ... a.py`),
   # which that run then did not check. Quotes are masked to their own length, so a command's
@@ -520,7 +600,7 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.Turn do
             if exit_code != nil,
               do: exit_code != 0,
               # No status, or one another command gave (a pipe).
-              else: Regex.match?(State.error_re(), result || "")
+              else: State.failing?(result)
 
           %{
             g
@@ -817,12 +897,13 @@ defmodule HalC2Plugins.TokenEconomizer.LoopGuard.Turn do
 
   @doc """
   The redirect: the one the judge wrote with its verdict, else the count template
-  (`Rules.nudge_text/1`), which mirrors only the agent's own actions. `{text, guard}`.
+  (`Rules.nudge_text/1`), which mirrors only the agent's own actions. Either ends by
+  sending the agent back to its task (`@carry_on`). `{text, guard}`.
   """
   def nudge_body(%{nudge_ready: text} = g) when is_binary(text),
-    do: {text, %{g | nudge_ready: nil}}
+    do: {text <> @carry_on, %{g | nudge_ready: nil}}
 
-  def nudge_body(g), do: {Rules.nudge_text(g.st), g}
+  def nudge_body(g), do: {Rules.nudge_text(g.st) <> @carry_on, g}
 
   @doc """
   A redirect was sent: it spends the budget, and the guard decides nothing until

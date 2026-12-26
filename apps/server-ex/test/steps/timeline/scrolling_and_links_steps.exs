@@ -117,7 +117,142 @@ defmodule HalC2.Steps.Timeline.ScrollingAndLinks do
     Map.put(context, :follower, client)
   end
 
+  # --- a last turn of many tool calls ----------------------------------------------------
+  # What the MC answers a client that opens the thread through its paged history; folding
+  # the work is the client's.
+
+  step "the last turn of {string} ran {int} tool calls after the user's message",
+       %{args: [thread, count]} = context do
+    context =
+      context
+      |> World.create_thread(thread)
+      |> World.numbered_run(thread, 1, "completed", %{"userMessageId" => "msg-first"})
+      |> user_message(thread, "msg-first", "run-1", "why does the login fail?")
+      |> World.numbered_run(thread, 2, "completed", %{"userMessageId" => "msg-last"})
+      |> user_message(thread, "msg-last", "run-2", "fix the login")
+
+    id = World.thread_id(context, thread)
+    at = HalC2.Orchestration.Entities.now()
+
+    tools =
+      for n <- 1..count do
+        item = %{
+          "id" => "tool-#{n}",
+          "threadId" => id,
+          "runId" => "run-2",
+          "type" => "command_execution",
+          "status" => "completed",
+          "ordinal" => 1_000_000 + n,
+          "startedAt" => at,
+          "completedAt" => at,
+          "updatedAt" => at
+        }
+
+        {"turn-item", item["id"], %{"s" => item}}
+      end
+
+    {:ok, _} = HalC2.Streams.commit(id, :thread, tools)
+    context
+  end
+
+  step "the user's last message is shown", context do
+    assert [%{"text" => "fix the login"}] = opened(context, "message")
+
+    assert ["turn-item:user:msg-last"] =
+             for(%{"type" => "user_message", "id" => id} <- opened(context, "turn-item"), do: id)
+
+    context
+  end
+
+  step "the turn's work is shown folded, with up to {int} of its items loaded",
+       %{args: [most]} = context do
+    work =
+      for %{"type" => "command_execution", "id" => id} <- opened(context, "turn-item"), do: id
+
+    assert length(work) in 1..most
+    assert "tool-600" in work
+    # The rest is there to load.
+    assert is_binary(context.history["cursor"])
+    context
+  end
+
+  # --- a citation in the checkout the agent entered ----------------------------------------
+  # The client finds the checkout: it reads the `cd` in the agent's command and asks the MC
+  # for the file there once the project has none of that name.
+
+  step "the agent changed into another checkout and cited a relative file found only there",
+       context do
+    title = "Citing thread"
+    # Outside the scenario's home: the MC keeps clients out of its own folders.
+    checkout = Path.join(System.tmp_dir!(), "elsewhere-#{System.unique_integer([:positive])}")
+    ExUnit.Callbacks.on_exit(fn -> File.rm_rf!(checkout) end)
+    File.mkdir_p!(Path.join(checkout, "notes"))
+    World.git!(checkout, ~w(init -q -b main))
+    File.write!(Path.join(checkout, "notes/plan.md"), "# The plan\n")
+    context = context |> World.working_thread(title) |> Map.put(:current, title)
+    refute checkout in HalC2.Projects.roots()
+
+    cite = %{"type" => "agentMessage", "id" => "cite", "text" => "See [the plan](notes/plan.md)."}
+
+    World.codex_notify(context, title, "item/completed", %{
+      "item" => %{
+        "type" => "commandExecution",
+        "id" => "enter",
+        "command" => "cd #{checkout} && cat notes/plan.md",
+        "status" => "completed",
+        "exitCode" => 0,
+        "aggregatedOutput" => "# The plan\n"
+      }
+    })
+
+    World.codex_notify(context, title, "item/started", %{"item" => %{cite | "text" => ""}})
+    World.codex_notify(context, title, "item/completed", %{"item" => cite})
+
+    World.await_state(context, title, fn state ->
+      Enum.any?(HalC2.StreamState.list(state, "turn-item"), &(&1["text"] == cite["text"]))
+    end)
+
+    Map.put(context, :checkout, checkout)
+  end
+
+  step "the user follows the citation", context do
+    title = World.current(context)
+    {items, context} = World.timeline(context, title)
+    [reply] = for %{"text" => "See " <> _ = text} <- items, do: text
+    [_, cited] = Regex.run(~r/\]\(([^)]+)\)/, reply)
+
+    [entered] =
+      for %{"type" => "command_execution", "input" => "cd " <> rest} <- items,
+          do: rest |> String.split(" && ") |> hd()
+
+    root = World.project(context).root
+    {reply, context} = read_file(context, root, cited)
+    assert {:error, _, %{"_tag" => "ProjectReadFileError"}} = reply
+
+    {reply, context} = read_file(context, entered, cited)
+    Map.put(context, :followed, reply)
+  end
+
+  step "the file opens from that checkout even if it is not registered as a project",
+       context do
+    assert {:ok, %{"contents" => "# The plan\n"}} = context.followed
+    refute context.checkout in HalC2.Projects.roots()
+    context
+  end
+
+  defp read_file(context, cwd, path),
+    do: World.call(context, "projects.readFile", %{"cwd" => cwd, "relativePath" => path})
+
   # --- helpers -----------------------------------------------------------------------
+
+  defp user_message(context, thread, id, run, text) do
+    context
+    |> World.add_message(thread, "user", text, nil, %{"id" => id, "runId" => run})
+    |> World.add_item(thread, "turn-item:user:#{id}", "user_message", run, %{"messageId" => id})
+  end
+
+  defp opened(context, kind),
+    do: for([^kind, _id, entity] <- context.history["rows"], do: entity)
 
   defp message(thread_id, id, text, at) do
     %{

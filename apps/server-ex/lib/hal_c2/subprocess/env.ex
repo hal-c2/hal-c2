@@ -75,7 +75,8 @@ defmodule HalC2.Subprocess.Env do
   @doc """
   `options`, an `ELIXIR_ERL_OPTIONS`, without the flags the MC's release boots with
   (`rel/env.sh.eex`), or nil when it holds no others. The same flag with another value
-  than the release gives is the user's.
+  than the release gives is the user's, except `-ssl_dist_optfile`: its value is a path
+  of the MC's own, so any is dropped.
   """
   @spec without_boot_flags(String.t()) :: String.t() | nil
   def without_boot_flags(options) do
@@ -113,6 +114,14 @@ defmodule HalC2.Subprocess.Env do
           Map.fetch(cleaned, name) != {:ok, value},
           do: {name, Map.get(cleaned, name, "")}
   end
+
+  @doc """
+  The variables a background check of a program adds: a mise shim for a tool that is
+  not installed then fails instead of downloading it. A session keeps the plain
+  environment, where mise still installs.
+  """
+  @spec probe_vars() :: [{String.t(), String.t()}]
+  def probe_vars, do: [{"MISE_OFFLINE", "1"}]
 
   defp keep?(name, value, root) do
     cond do

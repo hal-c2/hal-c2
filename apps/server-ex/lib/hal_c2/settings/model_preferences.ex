@@ -149,6 +149,43 @@ defmodule HalC2.Settings.ModelPreferences do
       else: settings
   end
 
+  @doc """
+  `written`, a client's new settings, without the favourites of the custom models it
+  removes from `stored` (#3862).
+  """
+  @spec forget_removed(map, map) :: map
+  def forget_removed(%{@favorites => list} = written, stored) when is_list(list) do
+    kept =
+      Enum.reject(list, fn
+        %{"provider" => provider, "model" => model} ->
+          model in custom(stored, provider) and model not in custom(written, provider)
+
+        _ ->
+          false
+      end)
+
+    %{written | @favorites => kept}
+  end
+
+  def forget_removed(written, _stored), do: written
+
+  # The slugs `settings` adds to instance `id`: its `config`'s, else its driver entry's.
+  defp custom(settings, id) do
+    list =
+      dig(settings, ["providerInstances", id, "config", "customModels"]) ||
+        dig(settings, ["providers", id, "customModels"])
+
+    for entry <- List.wrap(list),
+        slug = if(is_map(entry), do: entry["slug"], else: entry),
+        is_binary(slug),
+        do: slug
+  end
+
+  # A hand-edited settings.json may hold anything on the way down.
+  defp dig(value, []), do: value
+  defp dig(%{} = map, [key | keys]), do: dig(map[key], keys)
+  defp dig(_value, _keys), do: nil
+
   defp same?(a, b), do: a["provider"] == b["provider"] and a["model"] == b["model"]
 
   # Only favourites settings.json holds as objects: anything else heals away.

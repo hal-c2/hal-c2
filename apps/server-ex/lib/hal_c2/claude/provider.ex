@@ -745,6 +745,7 @@ defmodule HalC2.Claude.Provider do
   # A health check's run of the CLI. One still running at the deadline is ended, by
   # force when it ignores SIGTERM (`HalC2.Command.run/3`), so none is left behind.
   defp run_check(exe, args, env) do
+    env = HalC2.Subprocess.Env.probe_vars() ++ Enum.to_list(env)
     timeout = Application.get_env(:hal_c2, :claude_health_timeout_ms, @health_timeout)
     HalC2.Command.run(exe, args, env: env, timeout: timeout)
   end
@@ -1024,6 +1025,7 @@ defmodule HalC2.Claude.Provider do
           id,
           Enum.to_list(HalC2.Settings.instance_env(id)) ++
             home ++
+            HalC2.Subprocess.Env.probe_vars() ++
             [
               {"ENABLE_CLAUDEAI_MCP_SERVERS", "false"},
               {"CLAUDE_CODE_AUTO_CONNECT_IDE", "0"},

@@ -15,6 +15,9 @@ import HalC2.Shell
 Item {
     id: view
 
+    // What find in thread looks for; null while it is closed.
+    readonly property var find: draft ? null : Shell.state.threadFind ?? null
+
     // The corner radius of layouts that round the centre.
     property real radius: 0
     // What a thread with no conversation yet says, and the hint under it
@@ -49,9 +52,12 @@ Item {
     // An Escape nothing over the conversation wanted folds the expanded
     // notices above the composer back to the front one, wherever in the
     // banners or timeline focus is; the composer does the same for its own.
+    // With none expanded it closes the find bar.
     Keys.onEscapePressed: event => {
         if ((Shell.state.noticeStack ?? null)?.expanded === true)
             Shell.dispatch("noticeStack.collapse", {});
+        else if (view.find !== null)
+            findBar.close();
         else
             event.accepted = false;
     }
@@ -211,11 +217,22 @@ Item {
         } : null
     }
 
+    FindBar {
+        id: findBar
+
+        anchors.top: pluginHeader.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: visible ? implicitHeight : 0
+        visible: view.find !== null
+        roomy: view.alwaysShowMeta
+    }
+
     Timeline {
         id: timeline
         objectName: "threadTimeline"
 
-        anchors.top: pluginHeader.bottom
+        anchors.top: findBar.bottom
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: agentsBanner.visible ? agentsBanner.top : settledNotice.visible ? settledNotice.top : limitBanner.visible ? limitBanner.top : parent.bottom
@@ -223,6 +240,12 @@ Item {
         model: view.model
         sending: view.sending
         showStatus: false
+        find: view.find
+        onFindReading: (query, entryId, occurrence) => Shell.dispatch("threadFind.reading", {
+                query: query,
+                entryId: entryId,
+                occurrence: occurrence
+            })
         linkPreviews: Panel.linkPreviews
         onLinkActivated: (link, external) => view.openLink(link, external)
         onFileActivated: (path, tab, rowId) => view.openFile(path, tab, rowId)

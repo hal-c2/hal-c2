@@ -106,6 +106,61 @@ defmodule HalC2.Projection.HistoryTest do
     assert MapSet.disjoint?(MapSet.new(ids), MapSet.new(page_ids))
   end
 
+  defp sent(id, run, at, fields \\ %{}) do
+    message =
+      Map.merge(%{"id" => id, "runId" => run, "role" => "user", "createdAt" => at}, fields)
+
+    item = %{"id" => "turn-item:user:#{id}", "runId" => run, "type" => "user_message"}
+    [{"message", id, message}, {"turn-item", item["id"], item}]
+  end
+
+  defp message_ids(page), do: for(["message", id, _] <- page["rows"], do: id)
+
+  test "a turn that ran many tools opens with the message that started it" do
+    [run | items] = run(1, 600)
+    state = state([run] ++ sent("m-1", "run-1", "2026-01-01T00:00:00Z") ++ items)
+    snapshot = History.snapshot(state)
+
+    assert message_ids(snapshot) == ["m-1"]
+    assert ["turn-item:user:m-1" | work] = item_ids(snapshot)
+    assert length(work) == 75
+    assert List.last(work) == "i-1-600"
+
+    # The extra rows do not move the cursor: the next slice ends right before the first.
+    {:ok, page} = History.page(state, snapshot["cursor"])
+    assert List.last(item_ids(page)) == "i-1-525"
+  end
+
+  test "a long turn the user steered opens with what they wrote last" do
+    [run | items] = run(1, 600)
+    {early, late} = Enum.split(items, 100)
+    started = sent("m-1", "run-1", "2026-01-01T00:00:00Z")
+    steer = sent("a-steer", "run-1", "2026-01-01T00:05:00Z")
+
+    # A subagent's result the MC wrote for the agent is not the user's message.
+    note =
+      sent("z-note", "run-1", "2026-01-01T00:06:00Z", %{"notification" => %{"summary" => "ok"}})
+
+    state = state([run] ++ started ++ early ++ steer ++ note ++ late)
+    assert message_ids(History.snapshot(state)) == ["a-steer"]
+  end
+
+  test "a long turn no user started still opens with the user's last message" do
+    [{"run", id, run} | items] = run(2, 600)
+    auto = [{"run", id, Map.delete(run, "userMessageId")} | items]
+    before = run(1, 3) ++ sent("m-1", "run-1", "2026-01-01T00:00:00Z")
+    snapshot = History.snapshot(state(before ++ auto))
+    assert message_ids(snapshot) == ["m-1"]
+    # The turn it started is not half loaded for it.
+    refute "i-1-1" in item_ids(snapshot)
+  end
+
+  test "a page that holds a message of the user's gains no rows" do
+    rows = run(1, 3) ++ sent("m-1", "run-1", "2026-01-01T00:00:00Z")
+    snapshot = History.snapshot(state(rows))
+    assert length(snapshot["rows"]) == length(rows)
+  end
+
   test "an ordinary turn of 400 rows stays whole" do
     snapshot = History.snapshot(state(run(1, 400)))
     assert length(item_ids(snapshot)) == 400

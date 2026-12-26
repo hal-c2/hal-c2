@@ -9,6 +9,7 @@ defmodule HalC2.Vcs do
   """
 
   alias HalC2.Git
+  alias HalC2.HomeMarker
   alias HalC2.Vcs.CheckoutLock
   alias HalC2.Vcs.Submodules
   alias HalC2.Vcs.UntrackedFailures
@@ -132,22 +133,25 @@ defmodule HalC2.Vcs do
   # `status.showUntrackedFiles` in git config must not hide them, upstream #23134). A
   # listing past the output or time limit falls back to their collapsed roots
   # (`normal`), and is not tried again until `HalC2.Vcs.UntrackedFailures` says so or
-  # the roots change (upstream #34460).
+  # the roots change (upstream #34460). Collapsed roots do not show another MC's directory
+  # inside them, so its marker is looked for once with the failure: after a listing that
+  # ran past its time that would too, and only a root that is such a directory is known, or
+  # one the failure before found.
   defp git_status(cwd, opts) do
     now = now()
 
     case UntrackedFailures.held(cwd, now) do
       nil ->
-        list_untracked(cwd, opts, now, nil)
+        list_untracked(cwd, opts, now, {nil, UntrackedFailures.markers(cwd)})
 
-      roots ->
-        collapsed = status_with(cwd, "normal", opts)
+      {roots, markers} ->
+        collapsed = status_with(cwd, "normal", opts, markers)
 
         case collapsed do
           {:ok, %{status: 0, truncated: false, out: out}} ->
             if Enum.sort(untracked_paths(out)) == roots,
               do: collapsed,
-              else: list_untracked(cwd, opts, now, collapsed)
+              else: list_untracked(cwd, opts, now, {collapsed, markers})
 
           other ->
             other
@@ -155,19 +159,31 @@ defmodule HalC2.Vcs do
     end
   end
 
-  defp list_untracked(cwd, opts, now, collapsed) do
-    case status_with(cwd, "all", opts) do
-      {:ok, %{truncated: true}} -> collapse(cwd, opts, now, collapsed)
-      {:error, "git status timed out" <> _} -> collapse(cwd, opts, now, collapsed)
-      {:ok, %{status: 0}} = listed -> tap(listed, fn _ -> UntrackedFailures.listed(cwd) end)
-      other -> other
+  # `known` is the collapsed status already read, if any, and the markers it was read with.
+  defp list_untracked(cwd, opts, now, {_collapsed, markers} = known) do
+    case status_with(cwd, "all", opts, []) do
+      {:ok, %{truncated: true}} ->
+        # None may be a look that failed; a marker that is gone leaves nothing out.
+        found = with [] <- Workspace.other_markers(cwd, timeout: opts[:timeout]), do: markers
+        collapse(cwd, opts, now, found, known)
+
+      {:error, "git status timed out" <> _} ->
+        collapse(cwd, opts, now, markers, known)
+
+      {:ok, %{status: 0}} = listed ->
+        tap(listed, fn _ -> UntrackedFailures.listed(cwd) end)
+
+      other ->
+        other
     end
   end
 
-  defp collapse(cwd, opts, now, collapsed) do
-    case collapsed || status_with(cwd, "normal", opts) do
+  defp collapse(cwd, opts, now, markers, {collapsed, read_with}) do
+    collapsed = if markers == read_with, do: collapsed
+
+    case collapsed || status_with(cwd, "normal", opts, markers) do
       {:ok, %{status: 0, truncated: false, out: out}} = read ->
-        UntrackedFailures.failed(cwd, untracked_paths(out), now)
+        UntrackedFailures.failed(cwd, untracked_paths(out), markers, now)
         read
 
       other ->
@@ -176,21 +192,34 @@ defmodule HalC2.Vcs do
   end
 
   # `unchanged` are the submodules left out of `out`, for having no change but an MC's own
-  # files. A listing of every untracked file shows by itself whether another MC's
-  # directory is there, which is left out of it after; collapsed roots do not.
-  defp status_with(cwd, untracked, opts) do
-    all? = untracked == "all"
-    scope = if all?, do: Workspace.own_scope(cwd), else: Workspace.git_scope(cwd)
+  # files. The other MCs' directories with `markers` are left out of what git is asked, and
+  # those the untracked files show of the listing after: all of them do when listed one by
+  # one, and collapsed the roots that are one.
+  defp status_with(cwd, untracked, opts, markers) do
+    scope = Workspace.git_scope(cwd, markers)
     args = ~w(status --porcelain=2 --branch -z --untracked-files=#{untracked} --) ++ scope.all
 
     with {:ok, %{status: 0, truncated: false, out: out} = read} <- Git.run(cwd, args, opts) do
       records = String.split(out, <<0>>, trim: true)
-      homes = if all?, do: Workspace.other_homes(cwd, untracked_paths(out)), else: []
-      unchanged = Submodules.unchanged(Workspace.repository_top(Workspace.real(cwd)), records)
+      top = Workspace.repository_top(Workspace.real(cwd))
+      paths = untracked_paths(out)
+      shown = if untracked == "all", do: paths, else: root_markers(top, paths)
+      homes = if shown == [], do: [], else: Workspace.other_homes(cwd, markers ++ shown)
+      unchanged = Submodules.unchanged(top, records)
 
       out = if homes == [] and unchanged == [], do: out, else: without(records, homes, unchanged)
       {:ok, Map.merge(read, %{out: out, unchanged: unchanged})}
     end
+  end
+
+  # The markers of the collapsed untracked `roots` that have one.
+  defp root_markers(nil, _roots), do: []
+
+  defp root_markers(top, roots) do
+    for root <- roots,
+        String.ends_with?(root, "/"),
+        HomeMarker.in?(Path.join(top, root)),
+        do: root <> HomeMarker.name()
   end
 
   # Status `records` without the untracked files in `homes` and the `unchanged` submodules.
@@ -1821,19 +1850,21 @@ defmodule HalC2.Vcs do
   @doc """
   Fills the submodules of the new worktree at `path` (of the checkout `cwd`) as
   deep as the settings say. Returns `:none` when it has no submodules or they stay
-  empty, `:ok` when they were filled, or `{:error, detail}`.
+  empty, `:ok` when they were filled, or `{:error, detail}`. One whose place something else
+  has already, or that the worktree's `.gitmodules` does not have, is left out. `mode` is
+  what `submodules_mode/2` said, when the worktree's files have changed since.
   """
-  def init_submodules(cwd, path) do
+  def init_submodules(cwd, path, mode \\ nil) do
     args =
       if File.exists?(Path.join(path, ".gitmodules")) do
-        case submodules(cwd, path) do
+        case mode || submodules_mode(cwd, path) do
           "none" -> nil
           "top-level" -> ~w(submodule update --init)
           _recursive -> ~w(submodule update --init --recursive)
         end
       end
 
-    case args && Git.run(path, args) do
+    case args && Git.run(path, args ++ fillable(path)) do
       nil -> :none
       {:ok, %{status: 0}} -> :ok
       {:ok, %{err: err}} -> {:error, String.trim(err)}
@@ -1841,9 +1872,51 @@ defmodule HalC2.Vcs do
     end
   end
 
-  # How deep a new worktree's submodules go: the project's settings, else the
-  # checkout's hal-c2.json, else every level.
-  defp submodules(cwd, worktree) do
+  # The pathspecs leaving out the submodules git cannot fill: one of them ends its whole run,
+  # the others cloned with no files, or none cloned.
+  defp fillable(path) do
+    without =
+      with {:ok, out} <- Git.ok(path, ~w(ls-files --stage -z)),
+           {:ok, named} <- submodules_named(path) do
+        for "160000 " <> entry <- String.split(out, <<0>>),
+            [_, name] = String.split(entry, "\t", parts: 2),
+            name not in named or taken?(Path.join(path, name)),
+            do: ":(exclude,literal)" <> name
+      else
+        _ -> []
+      end
+
+    if without == [], do: [], else: ["--", "." | without]
+  end
+
+  # The paths of the submodules in the `.gitmodules` of the worktree at `path`; git exits
+  # with 1 where it has none.
+  defp submodules_named(path) do
+    list = ~w(config -z -f .gitmodules --get-regexp ^submodule[.].*[.]path$)
+
+    with {:ok, %{status: status, out: out}} when status in [0, 1] <- Git.run(path, list) do
+      # Each a key and its value, a line apart.
+      {:ok,
+       for(
+         entry <- String.split(out, <<0>>, trim: true),
+         [_key, name] <- [String.split(entry, "\n", parts: 2)],
+         do: name
+       )}
+    end
+  end
+
+  defp taken?(folder) do
+    case File.ls(folder) do
+      {:ok, names} -> names != [] and ".git" not in names
+      {:error, reason} -> reason != :enoent
+    end
+  end
+
+  @doc """
+  How deep the submodules of a new `worktree` of the checkout `cwd` go: the project's
+  settings, else the worktree's hal-c2.json, else every level.
+  """
+  def submodules_mode(cwd, worktree) do
     HalC2.Settings.for_project(HalC2.Projects.at(cwd))["worktreeSubmodules"] ||
       with {:ok, %{"worktreeSubmodules" => mode}} <- HalC2.ProjectFile.load(worktree) do
         mode

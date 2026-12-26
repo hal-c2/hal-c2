@@ -2,8 +2,10 @@ defmodule HalC2.AttachmentsTest do
   use ExUnit.Case, async: false
   import Plug.Conn, only: [put_req_header: 3]
   import Plug.Test
+  import HalC2.Test.Env, only: [put_app: 2]
 
   alias HalC2.Attachments
+  alias HalC2.Test.CallTrace
 
   @moduletag :tmp_dir
   @png <<137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3>>
@@ -39,6 +41,38 @@ defmodule HalC2.AttachmentsTest do
       })
 
     url
+  end
+
+  # A reply's images are asked for as it shows, so a lookup would sign Windows in to a
+  # host the agent named, with no click.
+  test "on Windows media on a share outside the project is refused without a lookup" do
+    put_app(:os_type, {:win32, :nt})
+    File.write!(Path.join(files(), "cat.png"), @png)
+    CallTrace.lookups()
+
+    # From a process of its own, as the MC does for a client: the test's is not traced.
+    ask = fn resource ->
+      Task.await(Task.async(fn -> Attachments.create_url(%{"resource" => resource}) end))
+    end
+
+    for path <- [
+          "\\\\attacker.test\\share\\cat.png",
+          "//attacker.test/share/cat.png",
+          "/\\attacker.test\\share\\cat.png",
+          "\\\\?\\UNC\\attacker.test\\share\\cat.png"
+        ] do
+      media = %{"_tag" => "media-file", "threadId" => "t", "path" => path}
+      draft = %{"_tag" => "draft-workspace-file", "cwd" => files(), "path" => path}
+      assert {:error, %{"_tag" => "AssetWorkspaceAssetNotFoundError"}} = ask.(media)
+      assert {:error, _} = ask.(draft)
+      assert {:error, _} = ask.(%{draft | "cwd" => path, "path" => "cat.png"})
+      ask.(%{"_tag" => "project-favicon", "cwd" => path})
+    end
+
+    here = %{"_tag" => "media-file", "threadId" => "t", "path" => Path.join(files(), "cat.png")}
+    assert {:ok, _} = ask.(here)
+    assert CallTrace.looked_up?("cat.png")
+    refute CallTrace.looked_up?("attacker.test")
   end
 
   # Serves a signed URL as the router does: its token, under the name it carries.

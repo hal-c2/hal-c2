@@ -90,7 +90,9 @@ fn extension(mc: &mut FakeMc) {
             .push(rpc.environment.clone());
         let rpc = rpc.clone();
         let answer = move |mc: &mut FakeMc| {
-            let query = text(&rpc.payload["query"]).to_lowercase();
+            // Curly and straight apostrophes are one to the MC.
+            let folded = |said: &str| said.to_lowercase().replace('’', "'");
+            let query = folded(&text(&rpc.payload["query"]));
             let mut matches = Vec::new();
             let own = rpc.environment.is_empty() || rpc.environment == mc.environment_id;
             let fake = mc.part::<FakeMessages>();
@@ -100,7 +102,7 @@ fn extension(mc: &mut FakeMc) {
                 fake.peers.get(&rpc.environment)
             };
             for (id, said) in said.into_iter().flatten() {
-                if said.to_lowercase().contains(&query) {
+                if folded(said).contains(&query) {
                     matches.push(json!({"threadId": id, "snippet": said}));
                 }
             }

@@ -77,6 +77,42 @@ defmodule HalC2.Mcp.SchemaTest do
              Schema.validate(%{"type" => "object", "additionalProperties" => false}, %{"x" => 1})
   end
 
+  test "a refusal says which argument was most likely meant" do
+    schema = %{"properties" => %{"workspace" => %{}, "threadId" => %{}, "message" => %{}}}
+    refused = &Schema.validate(Map.put(schema, "additionalProperties", false), %{&1 => 1})
+
+    for {given, meant} <- [
+          {"worktree", "workspace"},
+          {"thread_id", "threadId"},
+          {"prompt", "message"}
+        ] do
+      assert {:error, message} = refused.(given)
+      assert message =~ ~s(Did you mean "#{meant}"?)
+    end
+
+    assert {:error, message} = refused.("colour")
+    refute message =~ "Did you mean"
+  end
+
+  test "a call takes only the arguments its tool names, however open its schema is" do
+    tool = fn name ->
+      %{
+        "name" => name,
+        "inputSchema" => %{
+          "properties" => %{"tabId" => %{}},
+          "additionalProperties" => true
+        }
+      }
+    end
+
+    arguments = %{"tabId" => "t", "_meta" => %{}}
+    assert Schema.validate_call(tool.("queue"), arguments) == :ok
+    assert {:error, _} = Schema.validate_call(tool.("queue"), %{"timeoutMs" => 1})
+    assert {:error, _} = Schema.validate_call(tool.("preview_status"), %{"cursor" => 1})
+    # Left to the preview tool, which says which tools take one.
+    assert Schema.validate_call(tool.("preview_status"), %{"timeoutMs" => 1}) == :ok
+  end
+
   test "a discriminator property picks the object branch whose bounds apply" do
     schema = %{
       "anyOf" => [

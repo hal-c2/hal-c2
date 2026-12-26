@@ -14,6 +14,7 @@ defmodule HalC2.Attachments do
   """
 
   alias HalC2.Attachments.{DocumentText, ImageSize}
+  alias HalC2.Workspace.NetworkPath
 
   @upload_ttl_ms 10 * 60_000
   @asset_ttl_ms 60 * 60_000
@@ -899,7 +900,7 @@ defmodule HalC2.Attachments do
   end
 
   defp asset_claims(%{"_tag" => "project-favicon", "cwd" => cwd} = resource, now) do
-    if File.dir?(cwd) do
+    if NetworkPath.known?(cwd) and File.dir?(cwd) do
       case HalC2.ProjectFavicon.resolve(cwd, saved_favicon(cwd)) do
         nil ->
           {:ok, %{"path" => nil, "expiresAt" => favicon_expiry(now)}, "project-favicon-missing"}
@@ -1475,13 +1476,17 @@ defmodule HalC2.Attachments do
   defp resolve(%{"_tag" => "draft-workspace-file", "cwd" => cwd, "path" => path} = r) do
     full = HalC2.Workspace.home_path(path)
 
-    if Path.type(full) == :absolute,
-      do: media_file(r, full, nil),
-      else: project_file(r, cwd, path)
+    cond do
+      not NetworkPath.known?(cwd) -> project_file(r, nil, path)
+      Path.type(full) == :absolute -> media_file(r, full, cwd)
+      true -> project_file(r, cwd, path)
+    end
   end
 
   # A media file may be anywhere the MC can read, but only a media type: by
   # what the path resolves to, so a link named like media reads no other file.
+  # On a share it must be in the project (`HalC2.Workspace.NetworkPath`): clients
+  # ask for the images of a reply as they show it, with no click.
   defp resolve(%{"_tag" => "media-file", "threadId" => thread_id, "path" => path} = resource),
     do: media_file(resource, HalC2.Workspace.home_path(path), thread_root(thread_id))
 
@@ -1494,11 +1499,19 @@ defmodule HalC2.Attachments do
       )
 
   defp media_file(resource, path, root) do
-    full =
-      if Path.type(path) == :absolute,
-        do: path,
-        else: Path.join(root || "/", path)
+    cond do
+      not NetworkPath.allowed?(path, [root]) ->
+        error("AssetWorkspaceAssetNotFoundError", resource, "Media file was not found.")
 
+      Path.type(path) == :absolute ->
+        host_media(resource, path)
+
+      true ->
+        host_media(resource, Path.join(root || "/", path))
+    end
+  end
+
+  defp host_media(resource, full) do
     resolved = HalC2.Workspace.real(full)
 
     cond do

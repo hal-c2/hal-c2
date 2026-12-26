@@ -35,9 +35,14 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
   end
 
   step "the user switched {string} to {string}", %{args: [thread, provider]} = context do
-    context = switch(context, thread, provider, @models[provider])
-    assert {:ok, _} = context.reply
-    context
+    switched(context, thread, provider)
+  end
+
+  # Codex before 0.121.0 has no `thread/inject_items`.
+  step "the user switched {string} to a Codex that does not know how to take history",
+       %{args: [thread]} = context do
+    World.put_os_env("FAKE_CODEX_NO_INJECT", "1")
+    switched(context, thread, "codex")
   end
 
   # Its newest run's checkpoint found the three files changed, one of them new.
@@ -996,6 +1001,41 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     context
   end
 
+  step "Codex is given the earlier conversation as history of its own thread", context do
+    World.await_latest_run(context, context.thread, "completed")
+    assert [%{"threadId" => given, "items" => items}] = injected(context)
+    assert %{"threadId" => ^given} = List.last(World.codex_requests(context, "turn/start"))
+
+    texts =
+      for %{"role" => "user", "content" => [%{"text" => text}]} <- items, do: text
+
+    assert [_ | _] = texts
+    history = Enum.join(texts, "\n\n")
+    assert_earlier(history)
+    context
+  end
+
+  step "the message Codex receives holds only what the user wrote", context do
+    assert %{"input" => [%{"type" => "text", "text" => "carry on"}]} =
+             List.last(World.codex_requests(context, "turn/start"))
+
+    context
+  end
+
+  # It was asked to take the history first, and the thread shows nothing of its refusal.
+  step "Codex receives the earlier conversation in front of the message", context do
+    run = World.await_latest_run(context, context.thread, "completed")
+    assert [%{"threadId" => native}] = injected(context)
+    assert %{"threadId" => ^native} = List.last(World.codex_requests(context, "turn/start"))
+    items = World.entities(context, context.thread, "turn-item")
+    refute Enum.any?(items, &(&1["runId"] == run["id"] and &1["type"] == "error"))
+
+    [%{"text" => message} | _] = List.last(World.provider_inputs(context))
+    assert_earlier(message)
+    assert String.ends_with?(message, @history_end <> "\n\ncarry on")
+    Map.put(context, :turn_thread, context.thread)
+  end
+
   step "the provider receives the earlier conversation before {string}",
        %{args: [text]} = context do
     World.await_latest_run(context, context.thread, "completed")
@@ -1304,7 +1344,7 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
       30_000
     )
 
-    prompt = hd(List.last(World.codex_requests(context, "turn/start"))["input"])["text"]
+    prompt = prompt(context)
     assert transcript(prompt) =~ "User: repeat one\n\nAssistant: repeat one"
     goal = HalC2.Codex.Goals.first_prompt(objective)
     assert String.ends_with?(prompt, @history_end <> "\n\n" <> goal)
@@ -1455,7 +1495,7 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
 
   step "it receives the user's message and the image", context do
     [%{"type" => "text", "text" => text}, %{"type" => "image", "url" => url}] =
-      List.last(World.codex_requests(context, "turn/start"))["input"]
+      List.last(World.provider_inputs(context, ".whole"))
 
     assert text =~ @history_end <> "\n\nLook at this"
     assert String.starts_with?(url, "data:image/png;base64,")
@@ -1720,8 +1760,8 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
       refute Enum.any?(handoffs, &(&1["targetRunId"] == id))
     end
 
-    for request <- World.codex_requests(context, "turn/start"),
-        do: refute(hd(request["input"])["text"] =~ "<conversation_history>")
+    for prompt <- World.provider_prompts(context, "codex"),
+        do: refute(prompt =~ "<conversation_history>")
 
     context
   end
@@ -1766,7 +1806,7 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     first = context |> finished(context.thread) |> hd()
     assert %{"status" => "completed", "providerInstanceId" => ^instance} = run
     assert run["providerThreadId"] == first["providerThreadId"]
-    assert hd(List.last(World.codex_requests(context, "turn/start"))["input"])["text"] == text
+    assert List.last(World.provider_prompts(context, "codex")) == text
     assert Enum.count(World.codex_methods(context), &(&1 == "thread/start")) == 1
     context
   end
@@ -1817,6 +1857,57 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
       end
 
     Map.put(context, :live, live(context, thread, instance))
+  end
+
+  # Codex's, until the change needs a provider that cannot take it in place.
+  step "{string} has a live provider process", %{args: [thread]} = context do
+    Map.merge(context, %{thread: thread, process: process(context, thread, "codex")})
+  end
+
+  # What each change of a thread's is, and the provider it is made on. Codex takes every
+  # setting with its turns. An agent over ACP is started in its permission mode and folder,
+  # and Claude with its account, so those start again.
+  step ~r/^the user changes (?<what>the .+) of "(?<thread>[^"]+)" and sends a message$/,
+       %{args: [what, thread]} = context do
+    context
+    |> on_provider(thread, what)
+    |> change_and_send(thread, what)
+  end
+
+  step "the provider process of {string} is restarted", %{args: [thread]} = context do
+    %{pid: old, provider: provider} = context.process
+    assert_receive {:DOWN, _, :process, ^old, _}, 5_000
+    assert %{pid: new} = process(context, thread, provider)
+    assert new != old
+    context
+  end
+
+  step "the provider conversation is resumed without a handoff", context do
+    %{native: native, provider: provider} = context.process
+    run = World.latest_run(context, context.thread)
+    assert run["status"] == "completed"
+
+    assert %{"nativeThreadRef" => %{"nativeId" => ^native}} =
+             provider_thread(context, context.thread, run)
+
+    assert native == resumed(context, provider)
+    assert prompt(context) == "where are we"
+    context
+  end
+
+  step "the same provider process takes the turn", context do
+    %{pid: pid, provider: provider} = context.process
+    assert %{pid: ^pid} = process(context, context.thread, provider)
+    refute_received {:DOWN, _, :process, ^pid, _}
+    assert World.latest_run(context, context.thread)["status"] == "completed"
+
+    # On the change, in the conversation it had.
+    [before, turn] = context |> World.codex_requests("turn/start") |> Enum.take(-2)
+    assert turn["threadId"] == before["threadId"]
+    refute context.taken.(before)
+    assert context.taken.(turn)
+    assert prompt(context) == "where are we"
+    context
   end
 
   step "{string} on the {string} instance has a subagent still running in the background",
@@ -2426,6 +2517,145 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     |> Enum.find(&(&1["type"] == type and &1["status"] in @working))
   end
 
+  # Moves the thread to `provider` before the scenario's own message. Its earlier runs are
+  # another agent's: Codex has nothing of a thread handed to it that it ran itself.
+  defp switched(context, thread, provider) do
+    context =
+      if provider == "codex" do
+        claude = %{"instanceId" => "claudeAgent", "model" => @models["claudeAgent"]}
+
+        # A thread of its own: the one of this name so far ran on Codex.
+        id = "th-claude-#{System.unique_integer([:positive])}"
+        fields = %{"threadId" => id, "modelSelection" => claude}
+        context = World.create_thread(context, thread, nil, fields)
+        Enum.reduce(["repeat one", "repeat two"], context, &run(&2, thread, &1))
+      else
+        context
+      end
+
+    context = switch(context, thread, provider, @models[provider])
+    assert {:ok, _} = context.reply
+    context
+  end
+
+  # The two runs of `switched/3`, once each.
+  defp assert_earlier(history) do
+    transcript = transcript(history)
+    asked = Regex.scan(~r/^User: (.*)$/m, transcript, capture: :all_but_first)
+    assert asked == [["repeat one"], ["repeat two"]]
+    assert [_, _] = Regex.scan(~r/^Assistant: Hello from claude$/m, transcript)
+  end
+
+  defp injected(context), do: World.codex_requests(context, "thread/inject_items")
+
+  # The process of the thread's conversation on `provider`, monitored, and that conversation.
+  defp process(context, thread, provider) do
+    id = World.thread_id(context, thread)
+
+    pid =
+      case provider do
+        "claude" <> _ ->
+          [{runtime, _}] = Registry.lookup(HalC2.Claude.Registry, id)
+          :sys.get_state(runtime).session
+
+        _ ->
+          registry = if provider == "codex", do: HalC2.Codex.Registry, else: HalC2.Acp.Registry
+          [{runtime, _}] = Registry.lookup(registry, id)
+          :sys.get_state(runtime).conn
+      end
+
+    assert is_pid(pid)
+    Process.monitor(pid)
+    thread = provider_thread(context, thread, World.latest_run(context, thread))
+    %{pid: pid, provider: provider, native: thread["nativeThreadRef"]["nativeId"]}
+  end
+
+  # Has the thread run on the provider that shows what `what` does, when not on Codex.
+  defp on_provider(context, thread, what) do
+    provider =
+      case what do
+        "the runtime mode" -> "opencode"
+        "the workspace" -> "opencode"
+        "the instance" <> _ -> "claudeAgent"
+        _ -> nil
+      end
+
+    if provider == "claudeAgent", do: shared_claude_home(context)
+
+    if provider == nil do
+      context
+    else
+      context = switch(context, thread, provider, @models[provider])
+      assert {:ok, _} = context.reply
+      context = run(context, thread, "repeat here")
+      Map.put(context, :process, process(context, thread, provider))
+    end
+  end
+
+  # Two Claude accounts on one home, a folder of the scenario's.
+  defp shared_claude_home(context) do
+    instance = %{
+      "driver" => "claudeAgent",
+      "enabled" => true,
+      "config" => %{"homePath" => HalC2.Test.Mc.tmp_dir(context.mc, "claude-home")}
+    }
+
+    World.merge_settings(%{
+      "providerInstances" => %{"claudeAgent" => instance, "claude-work" => instance}
+    })
+  end
+
+  defp change_and_send(context, thread, "the instance, to another of the same provider" <> _) do
+    context = carry_on(context, thread, "where are we", "claude-work")
+    assert World.latest_run(context, thread)["providerInstanceId"] == "claude-work"
+    context
+  end
+
+  defp change_and_send(context, thread, what) do
+    folder = HalC2.Test.Mc.tmp_dir(context.mc, "elsewhere")
+
+    # The command, and whether a Codex turn was sent the change.
+    {command, taken} =
+      case what do
+        "the runtime mode" ->
+          {%{"type" => "thread.runtime-mode.set", "runtimeMode" => "approval-required"}, nil}
+
+        "the workspace" ->
+          {%{"type" => "thread.metadata.update", "worktreePath" => folder}, nil}
+
+        "the interaction mode" ->
+          {%{"type" => "thread.interaction-mode.set", "interactionMode" => "plan"},
+           &(&1["collaborationMode"]["mode"] == "plan")}
+
+        "the model's options" ->
+          selection = World.thread(context, thread)["modelSelection"]
+          options = [%{"id" => "reasoningEffort", "value" => "high"}]
+
+          {%{
+             "type" => "thread.model-selection.set",
+             "modelSelection" => Map.put(selection, "options", options)
+           }, &(&1["effort"] == "high")}
+      end
+
+    assert {:ok, _} = change(context, thread, command)
+    context |> run(thread, "where are we") |> Map.put(:taken, taken)
+  end
+
+  # The conversation the provider's newest process was told to go on with.
+  defp resumed(context, "opencode") do
+    context
+    |> traced("acp")
+    |> Enum.filter(&(&1["method"] in ~w(session/new session/load session/resume)))
+    |> List.last()
+    |> get_in(["params", "sessionId"])
+  end
+
+  defp resumed(context, "claudeAgent") do
+    argv = List.last(World.claude_starts(context))
+    at = Enum.find_index(argv, &(&1 == "--resume"))
+    at && Enum.at(argv, at + 1)
+  end
+
   # The built-in Claude instance, as scenarios name it beside another of Claude's.
   defp instance("claude"), do: "claudeAgent"
   defp instance(name), do: name
@@ -2811,10 +3041,11 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
     )
   end
 
-  # What the latest run's provider was sent.
+  # What the latest run's provider was sent, with a conversation given to Codex as its
+  # thread's own history ahead of the message, as the agent sees it.
   defp prompt(context) do
     case World.latest_run(context, context.thread)["providerInstanceId"] do
-      "claudeAgent" ->
+      "claude" <> _ ->
         List.last(World.claude_prompts(context))
 
       "opencode" ->
@@ -2832,7 +3063,7 @@ defmodule HalC2.Steps.Orchestration.ProviderHandoff do
         end
 
       _codex ->
-        hd(List.last(World.codex_requests(context, "turn/start"))["input"])["text"]
+        hd(List.last(World.provider_inputs(context, ".whole")))["text"]
     end
   end
 

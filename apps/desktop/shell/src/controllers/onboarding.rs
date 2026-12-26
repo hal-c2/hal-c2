@@ -770,6 +770,7 @@ impl Onboarding {
                 }
             }
             Outcome::Unreachable => format!("No environment answered at {}.", result.origin),
+            Outcome::Untrusted => pairing::untrusted(&result.origin),
             Outcome::NotMc => format!("{} is not a HAL-C2 environment.", result.origin),
             Outcome::Incompatible => {
                 format!("{} runs another version of HAL-C2.", result.origin)

@@ -172,6 +172,85 @@ defmodule HalC2.Environment do
     :ok
   end
 
+  # One provider's skills for the folder `cwd` (`HalC2.SkillScans`).
+  defp scan_workspace(id, cwd) do
+    cond do
+      # A client asks for this by itself as the thread is opened, and Pi and OpenCode
+      # run what the folder's configuration names.
+      HalC2.Projects.sandboxed_review?(cwd) ->
+        :ok
+
+      HalC2.Acp.driver(id) == "cursor" ->
+        case HalC2.Acp.CursorSkills.refresh_workspace(id, cwd) do
+          :ok ->
+            :ok
+
+          {:error, detail} ->
+            {:error, refresh_error(id, detail)}
+        end
+
+      HalC2.Acp.driver(id) == "antigravity" ->
+        case HalC2.Acp.Antigravity.refresh_workspace(id, cwd) do
+          :ok ->
+            :ok
+
+          {:error, detail} ->
+            {:error,
+             %{
+               "_tag" => "ProviderSetupError",
+               "instanceId" => id,
+               "operation" => "refresh",
+               "detail" => "Could not read Antigravity workspace skills.",
+               "message" => "Could not read Antigravity workspace skills.",
+               "cause" => detail
+             }}
+        end
+
+      id in HalC2.Claude.Provider.instances() ->
+        HalC2.Claude.Provider.refresh_workspace(id, cwd)
+
+      HalC2.Acp.driver(id) == "pi" ->
+        case HalC2.Pi.refresh_workspace(id, cwd) do
+          :ok ->
+            :ok
+
+          {:error, detail} ->
+            {:error, refresh_error(id, detail)}
+        end
+
+      HalC2.Acp.driver(id) == "opencode" ->
+        case HalC2.Acp.OpenCodeWorkspace.refresh(id, cwd) do
+          :ok ->
+            :ok
+
+          {:error, detail} ->
+            {:error, refresh_error(id, detail)}
+        end
+
+      HalC2.Settings.known_instance?(id, "codex") ->
+        case HalC2.Codex.Provider.refresh_workspace(id, cwd) do
+          :ok ->
+            :ok
+
+          {:error, detail} ->
+            {:error, refresh_error(id, detail)}
+        end
+
+      true ->
+        :ok
+    end
+  end
+
+  defp refresh_error(id, detail) do
+    %{
+      "_tag" => "ProviderSetupError",
+      "instanceId" => id,
+      "operation" => "refresh",
+      "detail" => detail,
+      "message" => detail
+    }
+  end
+
   defp refresh(input) do
     case input do
       # Antigravity's and Claude's skills come from the workspace's folders
@@ -180,98 +259,9 @@ defmodule HalC2.Environment do
       # Pi's from a Pi session there (`HalC2.Pi.refresh_workspace/2`), and OpenCode's
       # from one of its own (`HalC2.Acp.OpenCodeWorkspace.refresh/2`).
       %{"cwd" => cwd, "instanceId" => id} when is_binary(cwd) and is_binary(id) ->
-        cond do
-          # A client asks for this by itself as the thread is opened, and Pi and OpenCode
-          # run what the folder's configuration names.
-          HalC2.Projects.sandboxed_review?(cwd) ->
-            :ok
-
-          HalC2.Acp.driver(id) == "cursor" ->
-            case HalC2.Acp.CursorSkills.refresh_workspace(id, cwd) do
-              :ok ->
-                :ok
-
-              {:error, detail} ->
-                {:error,
-                 %{
-                   "_tag" => "ProviderSetupError",
-                   "instanceId" => id,
-                   "operation" => "refresh",
-                   "detail" => detail,
-                   "message" => detail
-                 }}
-            end
-
-          HalC2.Acp.driver(id) == "antigravity" ->
-            case HalC2.Acp.Antigravity.refresh_workspace(id, cwd) do
-              :ok ->
-                :ok
-
-              {:error, detail} ->
-                {:error,
-                 %{
-                   "_tag" => "ProviderSetupError",
-                   "instanceId" => id,
-                   "operation" => "refresh",
-                   "detail" => "Could not read Antigravity workspace skills.",
-                   "message" => "Could not read Antigravity workspace skills.",
-                   "cause" => detail
-                 }}
-            end
-
-          id in HalC2.Claude.Provider.instances() ->
-            HalC2.Claude.Provider.refresh_workspace(id, cwd)
-
-          HalC2.Acp.driver(id) == "pi" ->
-            case HalC2.Pi.refresh_workspace(id, cwd) do
-              :ok ->
-                :ok
-
-              {:error, detail} ->
-                {:error,
-                 %{
-                   "_tag" => "ProviderSetupError",
-                   "instanceId" => id,
-                   "operation" => "refresh",
-                   "detail" => detail,
-                   "message" => detail
-                 }}
-            end
-
-          HalC2.Acp.driver(id) == "opencode" ->
-            case HalC2.Acp.OpenCodeWorkspace.refresh(id, cwd) do
-              :ok ->
-                :ok
-
-              {:error, detail} ->
-                {:error,
-                 %{
-                   "_tag" => "ProviderSetupError",
-                   "instanceId" => id,
-                   "operation" => "refresh",
-                   "detail" => detail,
-                   "message" => detail
-                 }}
-            end
-
-          HalC2.Settings.known_instance?(id, "codex") ->
-            case HalC2.Codex.Provider.refresh_workspace(id, cwd) do
-              :ok ->
-                :ok
-
-              {:error, detail} ->
-                {:error,
-                 %{
-                   "_tag" => "ProviderSetupError",
-                   "instanceId" => id,
-                   "operation" => "refresh",
-                   "detail" => detail,
-                   "message" => detail
-                 }}
-            end
-
-          true ->
-            :ok
+        case HalC2.SkillScans.run({id, cwd}, fn -> scan_workspace(id, cwd) end) do
+          {:stopped, detail} -> {:error, refresh_error(id, detail)}
+          result -> result
         end
 
       %{"cwd" => cwd} when is_binary(cwd) ->
@@ -326,39 +316,57 @@ defmodule HalC2.Environment do
   to `targets`, each the `target` of an agent's tool: a `providerInstanceId`, else a
   `driverKind`, else the caller's own instance `inherited`. A failed provider they name is
   probed once more first, since the user may have mended it after the probe it is known
-  by. A target a working provider takes probes nothing.
+  by. A target a working provider takes probes nothing, unless it names a `model` the
+  provider does not list: its models are then read again, once whatever the number of
+  targets, as the provider may have added the model since (upstream #33426).
   """
   def providers_for_targets(project_id, targets, inherited) do
+    targets = Enum.map(targets, &(&1 || %{}))
     providers = HalC2.Settings.providers_for(project_id)
+    failed = Enum.uniq(Enum.flat_map(targets, &failed(providers, &1, inherited)))
 
-    case Enum.uniq(Enum.flat_map(targets, &failed(providers, &1 || %{}, inherited))) do
+    providers =
+      if failed == [] do
+        providers
+      else
+        codex = Enum.filter(failed, &HalC2.Settings.known_instance?(&1, "codex"))
+        # Before Codex's check too: its CLI may be one that was passed over.
+        HalC2.ProviderCli.forget()
+        if codex != [], do: HalC2.Codex.Provider.load(codex)
+        probe(failed -- codex, false)
+        HalC2.Settings.providers_for(project_id)
+      end
+
+    # The probe above read the models too, but for Claude's and an Antigravity account's.
+    read =
+      Enum.reject(failed, &(&1 in HalC2.Claude.Provider.instances() or antigravity_account?(&1)))
+
+    case Enum.uniq(Enum.flat_map(targets, &unlisted(providers, &1, inherited))) -- read do
       [] ->
         providers
 
       ids ->
-        codex = Enum.filter(ids, &HalC2.Settings.known_instance?(&1, "codex"))
-        # Before Codex's check too: its CLI may be one that was passed over.
-        HalC2.ProviderCli.forget()
-        if codex != [], do: HalC2.Codex.Provider.load(codex)
-        probe(ids -- codex, false)
+        reread_models(ids)
         HalC2.Settings.providers_for(project_id)
     end
   end
 
   defp failed(providers, target, inherited) do
-    named =
-      case target do
-        %{"providerInstanceId" => id} when is_binary(id) ->
-          Enum.filter(providers, &(&1["instanceId"] == id))
-
-        %{"driverKind" => driver} when is_binary(driver) ->
-          Enum.filter(providers, &(&1["driver"] == driver and &1["enabled"] != false))
-
-        _ ->
-          Enum.filter(providers, &(&1["instanceId"] == inherited))
-      end
-
+    named = named(providers, target, inherited)
     if Enum.all?(named, &failed?/1), do: Enum.map(named, & &1["instanceId"]), else: []
+  end
+
+  defp named(providers, target, inherited) do
+    case target do
+      %{"providerInstanceId" => id} when is_binary(id) ->
+        Enum.filter(providers, &(&1["instanceId"] == id))
+
+      %{"driverKind" => driver} when is_binary(driver) ->
+        Enum.filter(providers, &(&1["driver"] == driver and &1["enabled"] != false))
+
+      _ ->
+        Enum.filter(providers, &(&1["instanceId"] == inherited))
+    end
   end
 
   # Not one that is switched off or signed out: a probe mends neither.
@@ -366,6 +374,90 @@ defmodule HalC2.Environment do
     provider["enabled"] != false and
       get_in(provider, ["auth", "status"]) != "unauthenticated" and
       (provider["installed"] == false or provider["status"] == "error")
+  end
+
+  # The provider that would take `target`, when it can run and does not list the model.
+  defp unlisted(providers, %{"model" => model} = target, inherited) when is_binary(model) do
+    able =
+      for provider <- named(providers, target, inherited),
+          provider["enabled"] != false and provider["installed"] != false and
+            provider["status"] not in ["error", "disabled"] and
+            get_in(provider, ["auth", "status"]) != "unauthenticated",
+          do: provider
+
+    with %{"instanceId" => id} = provider <-
+           Enum.find(able, List.first(able), &(&1["instanceId"] == inherited)),
+         {:error, _, _} <-
+           HalC2.Orchestration.Delegation.model_advertised(provider["models"] || [], id, model) do
+      [id]
+    else
+      _ -> []
+    end
+  end
+
+  defp unlisted(_providers, _target, _inherited), do: []
+
+  # Reads the models of `ids` again and waits for that, though not for a slow CLI: past the
+  # limit the call goes on with the models known, and the read ends by itself.
+  defp reread_models(ids) do
+    tag = make_ref()
+    reads = for id <- ids, do: Process.monitor(model_read(id), tag: tag)
+    limit = Application.get_env(:hal_c2, :model_reread_ms, 20_000)
+    until = System.monotonic_time(:millisecond) + limit
+    HalC2.Pump.run(__MODULE__, {:model_reads, tag, length(reads), until})
+    Enum.each(reads, &Process.demonitor(&1, [:flush]))
+  end
+
+  # The process reading an instance's models for `reread_models/1`. Calls that come while
+  # one reads share it: of two reads of an ACP agent only the later publishes, so the call
+  # behind the earlier would go on with the old list.
+  defp model_read(id) do
+    key = {__MODULE__, :model_read, id}
+
+    :global.trans(
+      {key, self()},
+      fn ->
+        reader = :persistent_term.get(key, nil)
+
+        if reader && Process.alive?(reader) do
+          reader
+        else
+          reader = spawn(__MODULE__, :read_models, [id])
+          HalC2.PersistentTerm.put(key, reader)
+          reader
+        end
+      end,
+      [node()]
+    )
+  end
+
+  # The wait for `left` model reads, run by `HalC2.Pump`.
+  @doc false
+  def step({:model_reads, tag, _left, until} = state, :start) do
+    ms = max(until - System.monotonic_time(:millisecond), 0)
+    {:receive, %{tag => true}, ms, state}
+  end
+
+  def step({:model_reads, tag, left, until}, {:message, _ended}) when left > 1,
+    do: step({:model_reads, tag, left - 1, until}, :start)
+
+  def step({:model_reads, _, _, _}, _last_ended_or_timeout), do: {:done, :ok}
+
+  # Read as `HalC2.ModelRefresh` reads them: a read that fails keeps the models known and
+  # leaves the provider ready.
+  @doc false
+  def read_models(id) do
+    HalC2.Plugins.provider_models([id])
+
+    cond do
+      HalC2.Settings.known_instance?(id, "codex") -> HalC2.Codex.Provider.periodic_check([id])
+      id in HalC2.Claude.Provider.instances() -> HalC2.Claude.Provider.load(id)
+      antigravity_account?(id) -> read_agent(id, true)
+      HalC2.Acp.agent?(id) -> HalC2.Acp.periodic_check([id])
+      true -> :ok
+    end
+
+    HalC2.Settings.notify_providers()
   end
 
   # Agents are probed apart, so one slow agent does not hold up the others.
@@ -401,8 +493,7 @@ defmodule HalC2.Environment do
   # signed-in instance reads the account's models in a disposable session, as
   # a refresh of that one instance does. A failure keeps the earlier models.
   defp read_agent(id, true = _models?) do
-    if HalC2.Acp.driver(id) == "antigravity" and HalC2.Acp.enabled?(id) and
-         HalC2.Acp.Antigravity.account(id) != nil do
+    if antigravity_account?(id) do
       with {:error, detail} <- HalC2.Acp.Antigravity.refresh_models(id),
            do: Logger.warning("refreshing Antigravity models (#{id}) failed: #{detail}")
     else
@@ -412,6 +503,11 @@ defmodule HalC2.Environment do
 
   defp read_agent(id, false), do: HalC2.Acp.reload(id)
 
+  defp antigravity_account?(id) do
+    HalC2.Acp.driver(id) == "antigravity" and HalC2.Acp.enabled?(id) and
+      HalC2.Acp.Antigravity.account(id) != nil
+  end
+
   @doc """
   The client's `ServerConfig` for this MC. Only what an MC serves today is
   filled in: Codex and Claude when installed, the user's keybinding rules, the installed editors, and
@@ -419,6 +515,9 @@ defmodule HalC2.Environment do
 
   The editors and SSH names are what `HalC2.HostDiscovery` found: `:read` runs it again
   in the background, `:cached` (a config pushed after a run) does not.
+
+  `serverTime` is this machine's clock as it answers, so a client whose own clock is off
+  can still count a running turn from the times this MC recorded.
   """
   @spec server_config(:read | :cached) :: map
   def server_config(discovery \\ :read) do
@@ -455,7 +554,8 @@ defmodule HalC2.Environment do
           |> put_url("otlpMetricsUrl", status["metricsUrl"])
           |> put_url("otlpLogsUrl", status["logsUrl"])
         end),
-      "settings" => HalC2.SecretProviders.client_view(HalC2.Settings.settings())
+      "settings" => HalC2.SecretProviders.client_view(HalC2.Settings.settings()),
+      "serverTime" => DateTime.to_iso8601(DateTime.utc_now(:millisecond))
     }
   end
 

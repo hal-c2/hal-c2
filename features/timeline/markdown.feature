@@ -835,7 +835,7 @@ Feature: Formatted messages
   # Upstream a12d6ed9428d8e64d76ca86d178abbf564b57cee: a network path in a reply made Windows open an SMB session to its host
   # and send the user's credentials, with no click. Network paths (\\h, //h, /\h) now resolve only
   # inside the thread's project, so a project on a share keeps working.
-  @backlog @desktop @mobile @mc @priority-high
+  @backlog-desktop @backlog-mobile @desktop @mobile @mc @priority-high
   Scenario Outline: A network path outside the project is never looked up
     Given the thread's project is "C:\work\shop"
     When the agent's reply <uses> "<path>"
@@ -859,7 +859,7 @@ Feature: Formatted messages
 
   # Upstream a12d6ed9428d8e64d76ca86d178abbf564b57cee: network paths resolve only inside the thread's project,
   # so the MC refuses a network path outside it for a file read or media.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: The MC refuses a network path outside the project for a file read or media
     Given the thread's project is "C:\work\shop"
     When a client asks for the file "\\attacker.test\share\cat.jpg" as media or to read it
@@ -2170,7 +2170,7 @@ Feature: Formatted messages
 
   # Upstream #30966: paragraph-mode response streaming treated a line starting with inline
   # triple-backtick code as an unclosed code fence and froze updates until turn completion.
-  @backlog @mc @shared @priority-high
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared @priority-high
   Scenario: Streamed replies keep updating after a line that starts with inline triple-backtick code
     Given response streaming is set to paragraph mode
     When an assistant streams a paragraph whose line starts with inline triple-backtick code followed by more paragraphs

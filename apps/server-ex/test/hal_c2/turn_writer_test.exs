@@ -15,6 +15,19 @@ defmodule HalC2.Orchestration.TurnWriterTest do
     assert TurnWriter.split_ready("a\n \nb") == {"", "a\n \nb"}
   end
 
+  test "a line that starts with inline triple-backtick code opens no fence" do
+    text = "```x()``` runs it.\n\nThen more.\n\n"
+    assert TurnWriter.split_ready(text) == {text, ""}
+    # Longer runs too; a run with no other backtick after it still opens a block.
+    assert TurnWriter.split_ready("````x```` y\n\nz") == {"````x```` y\n\n", "z"}
+    assert TurnWriter.split_ready("```js title\n\nz") == {"", "```js title\n\nz"}
+    # A tilde fence may hold backticks in its first line, and such a line is code inside one.
+    assert TurnWriter.split_ready("~~~ a`b\n\nz") == {"", "~~~ a`b\n\nz"}
+
+    assert TurnWriter.split_ready("```\n```x()``` y\n\n```\nz") ==
+             {"```\n```x()``` y\n\n```\n", "z"}
+  end
+
   test "a section title waits for the text under it" do
     # A heading or a bold-only line is held until a block follows it.
     assert TurnWriter.split_ready("Intro\n\n## Plan\n\n") == {"Intro\n\n", "## Plan\n\n"}

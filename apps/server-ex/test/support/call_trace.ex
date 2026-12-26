@@ -36,6 +36,46 @@ defmodule HalC2.Test.CallTrace do
     :ok
   end
 
+  @lookups [
+             read_file_info: 1,
+             read_file_info: 2,
+             read_link_info: 1,
+             read_link_info: 2,
+             read_link: 1,
+             read_link_all: 1,
+             list_dir: 1,
+             list_dir_all: 1,
+             read_file: 1,
+             altname: 1,
+             open: 2
+           ]
+           |> Enum.map(fn {name, arity} -> {:prim_file, name, arity} end)
+           |> Kernel.++([{Exile, :stream, 2}])
+
+  @doc """
+  From now on, notes every path any process looks up, opens or lists, and every program
+  it runs, for `looked_up?/1`. The test's one `calls/4`. The test's own process is not
+  traced: it asks from a `Task`.
+  """
+  def lookups, do: calls(@lookups, [:_])
+
+  @doc "Whether anything since `lookups/0` named `text`. Later answers cover what came before."
+  def looked_up?(text) do
+    :ok = delivered()
+    seen = Process.get({__MODULE__, :seen}, []) ++ traced([])
+    Process.put({__MODULE__, :seen}, seen)
+    Enum.any?(seen, &String.contains?(&1, text))
+  end
+
+  defp traced(seen) do
+    receive do
+      {:trace, _, :call, {_, _, args}} ->
+        traced([inspect(args, limit: :infinity, printable_limit: :infinity) | seen])
+    after
+      0 -> seen
+    end
+  end
+
   @doc """
   Blocks until every trace message for calls `tracee` has made so far is in the
   test's mailbox (trace messages are asynchronous to the calls).

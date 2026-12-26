@@ -39,6 +39,7 @@ defmodule HalC2.StorageCleanup do
   alias HalC2.Projection.PullRequests
   alias HalC2.RepositoryKey
   alias HalC2.SourceControl.RemoteHost
+  alias HalC2.Workspace.NetworkPath
 
   @day_ms 86_400_000
   # Gives a project's settle script time to open the terminal that protects its worktree.
@@ -1413,13 +1414,15 @@ defmodule HalC2.StorageCleanup do
   # yet removing them frees next to nothing; a store on another disk forces real
   # copies, which count. The virtual store to leave out, or nil. pnpm writes
   # `.modules.yaml` as JSON since 11, as YAML before.
-  # Reads a manifest inside a worktree the sweep is already measuring.
+  # Reads a manifest inside a worktree the sweep is already measuring. An agent can write
+  # it, so a store it names on a share is not looked up (`HalC2.Workspace.NetworkPath`).
   # sobelow_skip ["Traversal.FileModule"]
   defp shared_pnpm_store(root) do
     modules = Path.join(root, "node_modules")
 
     with {:ok, text} <- File.read(Path.join(modules, ".modules.yaml")),
          %{"storeDir" => store} = manifest when is_binary(store) <- pnpm_manifest(text),
+         false <- NetworkPath.network?(store) or NetworkPath.network?(manifest["virtualStoreDir"]),
          virtual = Path.expand(manifest["virtualStoreDir"] || ".pnpm", modules),
          {:ok, device} <- device(Path.expand(store, modules)),
          {:ok, ^device} <- device(virtual) do

@@ -356,6 +356,9 @@ defmodule HalC2.PullRequests.WakesTest do
     assert text =~
              "`GITLAB_HOST=git.corp.example glab api projects/team%2Fsub%2Fapp/merge_requests/12/discussions`"
 
+    text = Wakes.wake("t1", [{%{link | "host" => "2001:db8::1"}, [:merged]}])["text"]
+    assert text =~ "`GITLAB_HOST=[2001:db8::1] glab mr view 12 -R team/sub/app`"
+
     refute text =~ "gh "
   end
 

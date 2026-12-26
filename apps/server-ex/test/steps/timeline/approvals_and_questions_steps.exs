@@ -381,6 +381,116 @@ defmodule HalC2.Steps.Timeline.ApprovalsAndQuestions do
     context
   end
 
+  # --- sending a message while approvals wait (Upstream #21503) -------------------------
+
+  @commands %{"approval-a" => "rm -rf build", "approval-b" => "npm publish"}
+
+  step "the agent is waiting for the user to approve two commands", context do
+    title = World.current(context)
+    {pid, runtime} = World.codex_runtime(context, title)
+
+    for {id, command} <- @commands do
+      send(
+        pid,
+        {:json_rpc, runtime.conn,
+         {:request, id, "item/commandExecution/requestApproval",
+          %{
+            "threadId" => runtime.native_thread_id,
+            "turnId" => runtime.turn.native_turn_id,
+            "itemId" => "cmd-#{id}",
+            "command" => command
+          }}}
+      )
+    end
+
+    World.await_state(context, title, &(length(pending(&1)) == 2))
+    [run] = World.runs(context, title)
+
+    # What a client does with a message sent now: it declines what waits, then steers.
+    Map.merge(context, %{waiting_run: run["id"], send_message: &decline_and_steer/2})
+  end
+
+  # The client's own setting: the MC is told how each message is to be delivered.
+  step "follow-ups are set to queue", context do
+    World.update_settings(context, %{"followUpBehavior" => "queue"})
+  end
+
+  step "both commands are declined without running", context do
+    # Its reply to the message is the receipt that it heard the answers before it.
+    state = redirected(context)
+    assert pending(state) == []
+
+    answers =
+      for %{"id" => id, "result" => %{"decision" => decision}} <-
+            World.codex_requests(context, "response"),
+          is_map_key(@commands, id),
+          into: %{},
+          do: {id, decision}
+
+    assert answers == %{"approval-a" => "decline", "approval-b" => "decline"}
+
+    assert Enum.filter(StreamState.list(state, "turn-item"), &(&1["type"] == "command_execution")) ==
+             []
+
+    context
+  end
+
+  step "the message steers the waiting turn instead of queueing behind it", context do
+    state = redirected(context)
+    assert [%{"id" => run}] = StreamState.list(state, "run")
+    assert run == context.waiting_run
+
+    assert [%{"runId" => ^run}] =
+             Enum.filter(StreamState.list(state, "message"), &(&1["text"] == context.sent))
+
+    # The agent heard both answers before the message that redirects it.
+    log = World.codex_log(context)
+    answered = for {%{"method" => "response"}, at} <- log, do: at
+    assert [steered] = for({%{"method" => "turn/steer"}, at} <- log, do: at)
+    assert length(answered) == 2 and Enum.max(answered) < steered
+    context
+  end
+
+  defp redirected(context) do
+    World.await_state(context, World.current(context), fn state ->
+      Enum.any?(StreamState.list(state, "message"), &(&1["text"] == "steered: " <> context.sent))
+    end)
+  end
+
+  defp decline_and_steer(context, text) do
+    title = World.current(context)
+
+    context =
+      for request <- pending(World.stream(context, title)), reduce: context do
+        context ->
+          {{:ok, _}, context} =
+            World.dispatch(context, %{
+              "type" => "runtime-request.respond",
+              "threadId" => World.thread_id(context, title),
+              "requestId" => request["id"],
+              "decision" => "decline"
+            })
+
+          context
+      end
+
+    {{:ok, _}, context} =
+      World.dispatch(context, %{
+        "type" => "message.dispatch",
+        "threadId" => World.thread_id(context, title),
+        "messageId" => "msg-redirect",
+        "text" => text,
+        "attachments" => [],
+        "deliveryIntent" => "steer",
+        "dispatchMode" => %{"type" => "queue_after_active"}
+      })
+
+    Map.put(context, :sent, text)
+  end
+
+  defp pending(state),
+    do: Enum.filter(StreamState.list(state, "runtime-request"), &(&1["status"] == "pending"))
+
   defp respond(context, decision) do
     title = World.current(context)
 

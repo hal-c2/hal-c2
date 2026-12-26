@@ -157,7 +157,7 @@ Feature: Approvals and agent questions
   # Upstream #21503: the composer stays usable while an approval waits, and sending a message
   # declines every pending approval, then steers the message into the waiting turn whatever
   # the follow-up setting says.
-  @backlog @mc @shared @priority-high
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared @priority-high
   Scenario: Sending a message while approvals wait declines them and redirects the agent
     Given the agent is waiting for the user to approve two commands
     And follow-ups are set to queue

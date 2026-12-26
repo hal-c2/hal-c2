@@ -253,7 +253,7 @@ defmodule HalC2.Steps.Providers.Muse do
       "steps" => [%{"text" => "Working on it."}, %{"waitInterrupt" => true}]
     },
     %{
-      # Goes on by itself once what it left running ends (SIGUSR2), until the next one.
+      # Goes on by itself once what it left running ends (SIGCONT), until the next one.
       "match" => "leave the tests running",
       "steps" => [
         %{"text" => "Waiting for the tests."},
@@ -1667,7 +1667,7 @@ defmodule HalC2.Steps.Providers.Muse do
   # What the newest Muse waits for is over.
   defp go_on(context) do
     %{"pid" => pid} = List.last(thread_starts(context))
-    {_, 0} = System.cmd("kill", ["-USR2", "#{pid}"])
+    {_, 0} = System.cmd("kill", ["-CONT", "#{pid}"])
   end
 
   defp await_reply(context, text) do

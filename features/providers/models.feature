@@ -215,7 +215,6 @@ Feature: Models
     When the MC works out how that provider is installed and updated
     Then Homebrew's registry is not asked about it
 
-  @backlog
   Scenario: The manifest names a provider's default model
     Given a provider reports "model-a" as its default
     And the manifest names "model-b" as that provider's default
@@ -223,7 +222,6 @@ Feature: Models
     Then "model-b" is the default
     And the names that pointed at "model-a" as the default now point at "model-b"
 
-  @backlog
   Scenario: A manifest default the provider does not offer is ignored
     Given a provider reports "model-a" as its default
     And the manifest names a default that the provider does not list
@@ -236,7 +234,6 @@ Feature: Models
     When the MC has read the provider's model list
     Then the custom model is not labelled legacy
 
-  @backlog
   Scenario: A Codex model is judged by its family
     Given the manifest lists "gpt-6-astra" as a current Codex model
     And Codex reports a dated variant of "gpt-6-astra"
@@ -300,7 +297,6 @@ Feature: Models
     When the user copies the options of a built-in Claude model into "my-model"
     Then "my-model" offers the same options
 
-  @backlog
   Scenario: Removing a custom model also removes it from favourites
     Given "my-model" is a favourite
     When the user removes the custom model "my-model"
@@ -359,6 +355,14 @@ Feature: Models
     Given the user hid "Haiku" and added the custom model "my-model"
     When an agent asks the MC for its orchestrator capabilities
     Then "Haiku" is not listed and "my-model" is
+
+  # hal-c2#3070: an agent could not tell which models the user favours.
+  @mc @priority-low
+  Scenario: Favourite models are marked in the models agents delegate to
+    Given the user favourited "Opus" and "Haiku" and then hid "Haiku"
+    When an agent asks the MC for its orchestrator capabilities
+    Then "Opus" is marked as a favourite and no other model is
+    And "Haiku" is not offered to agents
 
   @mc @priority-low
   Scenario: A custom model the user hid is still offered to agents

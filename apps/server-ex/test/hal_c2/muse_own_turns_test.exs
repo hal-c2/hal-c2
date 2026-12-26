@@ -3,7 +3,7 @@ defmodule HalC2.MuseOwnTurnsTest do
   # hal-c2#1684, hal-c2#1413: Muse goes on by itself after its run completed, when a
   # workflow or a background command it started ends. That turn is a run on the thread:
   # shown, stopped and answered like any other. Driven through the fake `muse serve`,
-  # which starts a turn of its own after the run ("ownTurn"), at once or on SIGUSR2.
+  # which starts a turn of its own after the run ("ownTurn"), at once or on SIGCONT.
   use ExUnit.Case, async: false
 
   alias HalC2.{Orchestration, StreamState}
@@ -101,7 +101,7 @@ defmodule HalC2.MuseOwnTurnsTest do
     send_message("m1", "start the tests")
     await_runs(["completed"])
 
-    signal(context, "USR2")
+    signal(context, "CONT")
     state = await_text("Reading the results.")
     assert [_, %{"status" => "running"} = own_run] = runs(state)
     assert Orchestration.release_session(@tid) == :busy
@@ -293,7 +293,7 @@ defmodule HalC2.MuseOwnTurnsTest do
     assert %{"mode" => "promptUnmatched"} =
              List.last(received(context, "session/setApprovalMode"))
 
-    signal(context, "USR2")
+    signal(context, "CONT")
 
     await(
       &Enum.any?(StreamState.list(&1, "runtime-request"), fn r -> r["status"] == "pending" end)
@@ -356,7 +356,7 @@ defmodule HalC2.MuseOwnTurnsTest do
 
       send_message("m1", "start the tests")
       await(@parent, &match?([_], results(&1)))
-      signal(context, "USR2")
+      signal(context, "CONT")
 
       state = await(@parent, &match?([_, _], results(&1)))
       assert [first, second] = results(state)
@@ -382,7 +382,7 @@ defmodule HalC2.MuseOwnTurnsTest do
 
       send_message("m1", "start the tests")
       await(@parent, &match?([_], results(&1)))
-      signal(context, "USR2")
+      signal(context, "CONT")
       await_text("Reading the results.")
 
       assert [_, %{"status" => "running", "id" => task_id}] = tasks(state(@parent))
@@ -402,7 +402,7 @@ defmodule HalC2.MuseOwnTurnsTest do
       # Only the child's wake: the caller's own result is a message as well.
       HalC2.Test.Env.put_app(:wake_hook, {__MODULE__, :refuse_wake, []})
       HalC2.Test.Env.put_app(:wake_pause, {__MODULE__, :no_pause, []})
-      signal(context, "USR2")
+      signal(context, "CONT")
 
       state = await(@parent, &match?([_, %{"status" => "failed"}], tasks(&1)))
       assert List.last(tasks(state))["result"] =~ "The follow-up was not sent"
@@ -549,7 +549,7 @@ defmodule HalC2.MuseOwnTurnsTest do
     end
   end
 
-  # The steps after which Muse starts a turn of its own; "held" keeps it for SIGUSR2.
+  # The steps after which Muse starts a turn of its own; "held" keeps it for SIGCONT.
   defp own_turn(id, steps, opts \\ []),
     do: %{"ownTurn" => %{"id" => id, "steps" => steps, "held" => opts[:held] == true}}
 

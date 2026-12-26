@@ -68,6 +68,95 @@ defmodule HalC2.Steps.Timeline.PlansAndSubagents do
     context
   end
 
+  # --- a start Claude replays ----------------------------------------------------------
+
+  @survey %{
+    "type" => "system",
+    "subtype" => "task_started",
+    "uuid" => "survey-started",
+    "task_id" => "task-survey",
+    "tool_use_id" => "survey",
+    "prompt" => "Survey the repo",
+    "task_type" => "local_agent",
+    "is_backgrounded" => true
+  }
+
+  # The fake leaves a turn that says "wait" open: the steps play Claude's side of it.
+  step "a Claude subagent has finished", context do
+    title = "Claude thread"
+
+    context =
+      context
+      |> World.fake_providers()
+      |> World.launch_on(title, "claudeAgent", "wait for the survey")
+      |> Map.put(:current, title)
+
+    World.await_value(context, title, fn state ->
+      Enum.find(StreamState.list(state, "provider-thread"), & &1["nativeThreadRef"])
+    end)
+
+    input = %{"prompt" => "Survey the repo", "run_in_background" => true}
+    call = %{"type" => "tool_use", "id" => "survey", "name" => "Agent", "input" => input}
+
+    claude_says(context, %{
+      "type" => "assistant",
+      "message" => %{"id" => "launch", "content" => [call]}
+    })
+
+    claude_says(context, @survey)
+
+    claude_says(context, %{
+      "type" => "system",
+      "subtype" => "task_notification",
+      "task_id" => "task-survey",
+      "tool_use_id" => "survey",
+      "status" => "completed",
+      "summary" => "All surveyed"
+    })
+
+    assert %{"status" => "completed"} = survey(context)
+    context
+  end
+
+  step "Claude replays an older start of that subagent", context do
+    claude_says(context, @survey)
+    context
+  end
+
+  step "the subagent still reads as finished", context do
+    assert %{"status" => "completed", "result" => "All surveyed", "completedAt" => at} =
+             survey(context)
+
+    assert is_binary(at)
+    state = World.stream(context, World.current(context))
+
+    assert [%{"status" => "completed"}] =
+             Enum.filter(StreamState.list(state, "turn-item"), &(&1["type"] == "subagent"))
+
+    context
+  end
+
+  # A resume is a start of its own, with a uuid of its own.
+  step "a subagent Claude really resumes reads as running", context do
+    %{"id" => id} = survey(context)
+    claude_says(context, %{@survey | "uuid" => "survey-resumed"})
+    assert %{"id" => ^id, "status" => "running"} = survey(context)
+    context
+  end
+
+  # Handled once this returns.
+  defp claude_says(context, message) do
+    id = World.thread_id(context, World.current(context))
+    [{pid, _}] = Registry.lookup(HalC2.Claude.Registry, id)
+    send(pid, {:claude, :sys.get_state(pid).session, {:message, message}})
+    :sys.get_state(pid)
+  end
+
+  defp survey(context) do
+    [subagent] = StreamState.list(World.stream(context, World.current(context)), "subagent")
+    subagent
+  end
+
   step "the agent delegated a task and chose to carry on", context do
     context = World.working_thread(context, World.current(context))
     HalC2.Test.Mc.ensure(HalC2.Mcp)

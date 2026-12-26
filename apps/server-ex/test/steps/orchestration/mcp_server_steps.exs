@@ -2512,6 +2512,98 @@ defmodule HalC2.Steps.Orchestration.McpServer do
     context
   end
 
+  step "the agent of {string} delegates a task with the argument {string}",
+       %{args: [caller, argument]} = context do
+    arguments = %{"task" => "hello", argument => %{"type" => "worktree"}}
+
+    Map.put(
+      context,
+      :mcp_result,
+      World.mcp_tool(context, caller, "delegate_task", arguments)
+    )
+  end
+
+  step "it is refused naming {string} and asking whether {string} was meant",
+       %{args: [given, meant]} = context do
+    assert {:error, "invalid_request", message} = context.mcp_result
+    assert message =~ "arguments.#{given} is not an argument of this tool"
+    assert message =~ ~s(Did you mean "#{meant}"?)
+    context
+  end
+
+  step "{string} has no subagent", %{args: [title]} = context do
+    assert World.entities(context, title, "subagent") == []
+    context
+  end
+
+  step "the agent of {string} asks what it can delegate to, sending a {string} argument",
+       %{args: [caller, argument]} = context do
+    capabilities(context, caller, %{argument => %{"progressToken" => 1}})
+  end
+
+  step "the capabilities are answered", context do
+    assert {:ok, %{"providers" => [_ | _]}} = context.mcp_result
+    context
+  end
+
+  step "the cluster also holds a machine {string} that is offline", %{args: [label]} = context do
+    descriptor = %{
+      "environmentId" => "env-studio",
+      "label" => label,
+      "platform" => %{"os" => "darwin", "arch" => "arm64"}
+    }
+
+    # It was up when it sent this, then went down.
+    send(HalC2.Shell, {:nodeup, :"studio@127.0.0.1"})
+    GenServer.cast(HalC2.Shell, {:peer_environment, :"studio@127.0.0.1", descriptor})
+    send(HalC2.Shell, {:nodedown, :"studio@127.0.0.1"})
+    _ = HalC2.Shell.online_mcs()
+    context
+  end
+
+  step "the agent of {string} reads the environment and asks what it can delegate to",
+       %{args: [caller]} = context do
+    answers =
+      for tool <- ~w(hal_c2_environment_read orchestrator_capabilities) do
+        assert {:ok, %{"machines" => machines}} = World.mcp_tool(context, caller, tool, %{})
+        machines
+      end
+
+    Map.put(context, :machine_answers, answers)
+  end
+
+  step "both answers list the second MC as online and {string} as offline, and nothing about how to reach them",
+       %{args: [label]} = context do
+    peer = :erpc.call(context.peer, HalC2.Environment, :descriptor, [])
+
+    expected =
+      Enum.sort_by(
+        [
+          peer
+          |> Map.take(~w(environmentId label))
+          |> Map.merge(%{
+            "platform" => Map.delete(peer["platform"], "machineId"),
+            "online" => true
+          }),
+          %{
+            "environmentId" => "env-studio",
+            "label" => label,
+            "platform" => %{"os" => "darwin", "arch" => "arm64"},
+            "online" => false
+          }
+        ],
+        & &1["label"]
+      )
+
+    assert context.machine_answers == [expected, expected]
+    context
+  end
+
+  step "both answers list no other machines", context do
+    assert context.machine_answers == [[], []]
+    context
+  end
+
   step "the agent of {string} delegates a task to OpenCode with {string}",
        %{args: [caller, model]} = context do
     assert {:ok, %{"childThreadId" => child}} =

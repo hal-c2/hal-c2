@@ -520,6 +520,9 @@ defmodule HalC2.Acp.ThreadRuntime do
       not opencode?(state) ->
         {:reply, {:error, "this agent cannot be steered now"}, state}
 
+      not OpenCode.says?(message) ->
+        {:reply, {:error, "OpenCode steering requires text or an attachment"}, state}
+
       # It ended, unheard of here: what came of its turn is handled before the steer is
       # asked for again (`steer_call/3`).
       not Process.alive?(state.conn) ->
@@ -716,6 +719,9 @@ defmodule HalC2.Acp.ThreadRuntime do
 
     cond do
       state.replaying and update["sessionUpdate"] in @replayed ->
+        {:noreply, state}
+
+      OpenCode.hidden?(update) and HalC2.Acp.driver(state.agent) == "opencode" ->
         {:noreply, state}
 
       child_session?(params["sessionId"], state) ->
@@ -1547,7 +1553,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     # A run the agent itself cancelled (not the user's stop) cancels its subagents.
     cancelled = not state.interrupted and match?({:ok, %{"stopReason" => "cancelled"}}, result)
     state = record_turn(%{state | prompt: nil, agent_cancelled: cancelled})
-    state = prompt_usage(state, result)
+    state = state |> prompt_usage(result) |> turn_usage(result, status)
     state = compacted(state, status)
     state = end_turn(state, status, failure)
     # A turn that did not complete takes its background work, and earlier turns', down.
@@ -1597,6 +1603,33 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   defp prompt_usage(state, _result), do: state
+
+  # What an OpenCode turn used, with how much of the turn that counts. Subagents, this
+  # turn's and those still working from an earlier one, are named but not counted.
+  defp turn_usage(%{turn: %{ids: ids}} = state, result, status) do
+    if HalC2.Acp.driver(state.agent) == "opencode" do
+      reported = with {:ok, %{"usage" => usage}} <- result, do: usage
+
+      usage =
+        reported
+        |> OpenCode.turn_usage(Map.get(state, :opencode), status)
+        |> Map.put("hasSubagents", state.subagents != %{})
+
+      commit(state, fn stream ->
+        [
+          HalC2.StreamState.get(stream, "provider-turn")[ids[:provider_turn]] &&
+            Orchestration.upsert(
+              stream,
+              "provider-turn",
+              ids.provider_turn,
+              &Map.put(&1, "turnTokenUsage", usage)
+            )
+        ]
+      end)
+    end
+
+    state
+  end
 
   # The connection failed the call because the agent ended (`HalC2.JsonRpc.Connection`
   # marks those errors `"ended"`): it is on its way out, and the next message starts
@@ -1965,6 +1998,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     driver = turn.ids.driver
 
     with :ok <- Antigravity.check_turn(turn),
+         :ok <- OpenCode.check_turn(turn),
          :ok <- check_signed_in(state, driver),
          {:ok, state} <- ensure_session(state, turn),
          {state, turn} = settle_carried(state, turn),
@@ -2268,7 +2302,9 @@ defmodule HalC2.Acp.ThreadRuntime do
            capabilities: init["agentCapabilities"] || %{}
        }
        |> Map.put(:plan_prefixes, HalC2.Acp.GrokPlan.prefixes(env))
-       |> Map.put(:review, review?)}
+       |> Map.put(:review, review?)
+       # OpenCode's major version, nil until known (a runtime an upgrade carried has none).
+       |> Map.put(:opencode, OpenCode.major(get_in(init, ["agentInfo", "version"])))}
     else
       # An OpenCode 1 taken for a 2 (its program was put back since) starts again, with
       # its server.
@@ -2276,11 +2312,16 @@ defmodule HalC2.Acp.ThreadRuntime do
         Connection.stop(conn)
         launch(state, instance, mode, Map.put(context, :server_asked, true))
 
-      # Another installed copy takes the place of one that died as it started.
+      # Another installed copy takes the place of one that died as it started; an
+      # OpenCode whose database was locked is tried again.
       {:started, {:error, reason}, cli} ->
-        if HalC2.Acp.failover(instance, cli, reason) == :next,
-          do: launch(state, instance, mode, context),
-          else: {:error, reason, state}
+        again = Map.get(context, :again, 0)
+
+        case HalC2.Acp.failover(instance, cli, reason, again) do
+          :next -> launch(state, instance, mode, context)
+          :again -> launch(state, instance, mode, Map.put(context, :again, again + 1))
+          :none -> {:error, reason, state}
+        end
 
       {:error, reason} ->
         {:error, reason, state}
@@ -2604,7 +2645,10 @@ defmodule HalC2.Acp.ThreadRuntime do
         {:ok, id, opened(state, result, turn, true, servers)}
 
       {:ok, other} ->
-        {:error, {:unexpected, other}, state}
+        # `session/new` is OpenCode's own `session.create`.
+        if other == nil and opencode?(state),
+          do: {:error, "OpenCode session.create returned no response payload.", state},
+          else: {:error, {:unexpected, other}, state}
 
       {:error, reason} ->
         {:error, reason, state}

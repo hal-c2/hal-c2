@@ -3,6 +3,7 @@ defmodule HalC2.WorkspaceTest do
 
   import HalC2.Test.Env
 
+  alias HalC2.Test.CallTrace
   alias HalC2.Workspace
 
   @moduletag :tmp_dir
@@ -52,6 +53,90 @@ defmodule HalC2.WorkspaceTest do
 
     assert {:ok, %{"entries" => all}} = search.(%{"query" => "ignored"})
     assert all == []
+  end
+
+  # A lookup alone signs Windows in to the host, so the refusal comes first.
+  test "on Windows a file on a share outside the project is refused without a lookup",
+       %{root: root, tmp_dir: dir} do
+    start_supervised!({HalC2.Store, path: Path.join(dir, "projects.sqlite")})
+    start_supervised!(HalC2.Streams)
+    start_supervised!(HalC2.Shell)
+    put_app(:os_type, {:win32, :nt})
+    CallTrace.lookups()
+
+    # From a process of its own, as the MC reads for a client: the test's is not traced.
+    ask = fn fun, input -> Task.await(Task.async(fn -> fun.(input) end)) end
+
+    for path <- [
+          "\\\\attacker.test\\share\\cat.jpg",
+          "//attacker.test/share/cat.jpg",
+          "/\\attacker.test\\share\\cat.jpg",
+          "\\/attacker.test/share\\cat.jpg",
+          "\\\\?\\UNC\\attacker.test\\share\\cat.jpg",
+          "\\??\\UNC\\attacker.test\\share\\cat.jpg"
+        ] do
+      for encoding <- ["utf8", "base64"] do
+        input = %{"cwd" => root, "relativePath" => path, "encoding" => encoding}
+
+        assert {:error, %{"_tag" => "ProjectReadFileError"}} = ask.(&Workspace.read_file/1, input)
+      end
+
+      write = %{"cwd" => root, "relativePath" => path, "contents" => "x"}
+      assert {:error, %{"_tag" => "ProjectWriteFileError"}} = ask.(&Workspace.write_file/1, write)
+
+      # Nor as the folder a client says it works in, which no project of this MC is.
+      inside = %{
+        "cwd" => path,
+        "relativePath" => "cat.jpg",
+        "directoryPath" => "",
+        "query" => "c"
+      }
+
+      assert {:error, _} = ask.(&Workspace.read_file/1, inside)
+      assert {:error, _} = ask.(&Workspace.list_entries/1, inside)
+      assert {:error, _} = ask.(&Workspace.search_entries/1, inside)
+      assert {:error, _} = ask.(&Workspace.search_contents/1, inside)
+      refute ask.(&Workspace.project_root?/1, path)
+    end
+
+    # The trace does tell of a file that is read.
+    readme = %{"cwd" => root, "relativePath" => "README.md"}
+    assert {:ok, _} = ask.(&Workspace.read_file/1, readme)
+    assert CallTrace.looked_up?("README.md")
+    refute CallTrace.looked_up?("attacker.test")
+
+    # A URL is no whole path: it names a file in the project, which has none.
+    url = %{readme | "relativePath" => "file://attacker.test/share/cat.jpg"}
+    assert {:error, _} = ask.(&Workspace.read_file/1, url)
+    refute CallTrace.looked_up?(~s("file:))
+  end
+
+  test "on Windows a project on a share reads its own files there, and no other share's",
+       %{tmp_dir: dir} do
+    start_supervised!({HalC2.Store, path: Path.join(dir, "projects.sqlite")})
+    start_supervised!(HalC2.Streams)
+    start_supervised!(HalC2.Shell)
+    :ok = HalC2.Shell.subscribe(self())
+
+    # Written as Windows records it: here the MC would refuse the folder, which is missing.
+    share = %{"id" => "share", "title" => "Shop", "workspaceRoot" => "//nas.test/share/shop"}
+    {:ok, _} = HalC2.Streams.commit("share", :project, [{"project", "share", %{"s" => share}}])
+    assert_receive {:hal_c2_shell, {:rows, _, [{"share", _}]}}, HalC2.Test.Wait.ms()
+    put_app(:os_type, {:win32, :nt})
+    CallTrace.lookups()
+
+    read = fn cwd, path ->
+      Task.async(fn -> Workspace.read_file(%{"cwd" => cwd, "relativePath" => path}) end)
+      |> Task.await()
+    end
+
+    # Looked up, though this machine has no such share.
+    assert {:error, _} = read.("//nas.test/share/shop", "cart.ts")
+    assert CallTrace.looked_up?("nas.test/share/shop")
+
+    assert {:error, _} = read.("//nas.test/share/private", "cart.ts")
+    assert {:error, _} = read.("//nas.test/share/shop/../private", "cart.ts")
+    refute CallTrace.looked_up?("private")
   end
 
   test "a directory's children say which are ignored", %{root: root} do

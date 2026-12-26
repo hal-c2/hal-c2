@@ -10,9 +10,33 @@
 #   cuts before the last one counted. More than it holds cuts before the first.
 #
 # FAKE_CODEX_NO_INJECT is an app-server from before thread/inject_items (0.121).
-import json, os
+#
+# A conversation injected (`<external_conversation>`) is also kept until the next turn, in
+# front of whose prompt `with_given` puts it: all that turn has of the thread before it.
+import json, os, re
 
 IN_PLACE = bool(os.environ.get("FAKE_CODEX_IN_PLACE") and os.environ.get("FAKE_SESSIONS"))
+
+
+given = []
+
+
+def took(params):
+    texts = [part["text"] for item in params["items"] for part in item.get("content", [])]
+    if any(text.startswith("<external_conversation>") for text in texts):
+        given.extend(re.sub(r"\A<external_conversation>(.*)</external_conversation>\Z", r"\1", text, flags=re.S)
+                     for text in texts)
+
+
+# A turn's input with what was given ahead of its first text, which is then forgotten.
+def with_given(turn_input):
+    ahead, given[:] = list(given), []
+    texts = [at for at, part in enumerate(turn_input) if part.get("type") == "text"]
+    if not ahead or not texts:
+        return turn_input
+    first = turn_input[texts[0]]
+    whole = {**first, "text": "\n\n".join(ahead + [first["text"]])}
+    return turn_input[:texts[0]] + [whole] + turn_input[texts[0] + 1:]
 
 
 def message(role, text):
@@ -53,6 +77,7 @@ def answer(mid, method, params, rollout, thread_id):
     if params["threadId"] != thread_id:
         return refused(mid, f"thread not found: {params['threadId']}")
     if method == "thread/inject_items":
+        took(params)
         with open(rollout, "a") as f:
             for item in params["items"]:
                 f.write(json.dumps({"type": "response_item", "payload": item}) + "\n")

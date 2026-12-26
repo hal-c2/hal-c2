@@ -143,17 +143,14 @@ pub(crate) fn tls() -> Arc<rustls::ClientConfig> {
 }
 
 pub(crate) fn agent(timeout: Option<Duration>) -> Agent {
-    build_agent(timeout, false)
+    config(timeout, false).into()
 }
 
-/// [`agent`] without the environment's proxy (ureq's default reads
-/// it): for requests that carry a secret to a machine of the
-/// user's own, which an inherited proxy must not see or route.
-pub(crate) fn direct_agent(timeout: Option<Duration>) -> Agent {
-    build_agent(timeout, true)
-}
-
-fn build_agent(timeout: Option<Duration>, direct: bool) -> Agent {
+/// What every agent of this crate is built with. `direct` leaves out the
+/// environment's proxy (ureq's default reads it): for requests that carry a
+/// secret to a machine of the user's own, which an inherited proxy must not
+/// see or route.
+pub(crate) fn config(timeout: Option<Duration>, direct: bool) -> ureq::config::Config {
     let mut builder = Agent::config_builder()
         .timeout_global(timeout)
         .http_status_as_error(false)
@@ -166,7 +163,7 @@ fn build_agent(timeout: Option<Duration>, direct: bool) -> Agent {
     if direct {
         builder = builder.proxy(None);
     }
-    builder.build().into()
+    builder.build()
 }
 
 /// GETs `url` for what it serves, at most `limit` bytes of it (one more

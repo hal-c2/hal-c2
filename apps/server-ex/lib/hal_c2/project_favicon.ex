@@ -6,6 +6,8 @@ defmodule HalC2.ProjectFavicon do
   route source links to. Paths other than the saved one stay inside the checkout.
   """
 
+  alias HalC2.Workspace.NetworkPath
+
   @candidates ~w(favicon.svg favicon.ico favicon.png public/favicon.svg public/favicon.ico
                  public/favicon.png app/favicon.ico app/favicon.png app/icon.svg app/icon.png
                  app/icon.ico src/favicon.ico src/favicon.svg src/app/favicon.ico
@@ -38,7 +40,7 @@ defmodule HalC2.ProjectFavicon do
 
   defp saved(root, path) do
     full = if Path.type(path) == :absolute, do: path, else: Path.join(root, path)
-    if File.regular?(full), do: full
+    if NetworkPath.allowed?(path, [root]) and File.regular?(full), do: full
   end
 
   defp icon_path(root) do

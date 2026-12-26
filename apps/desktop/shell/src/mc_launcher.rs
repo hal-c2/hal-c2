@@ -488,26 +488,25 @@ fn descriptor_agent(timeout: Duration, direct: bool) -> ureq::Agent {
 /// A protocol-3 MC's descriptor at `origin`, nothing for anything
 /// else that answers; an error only when nothing answered at all.
 pub fn fetch_descriptor(origin: &str, timeout: Duration) -> Result<Option<()>, String> {
-    fetch_descriptor_with(origin, timeout, false)
+    fetch_descriptor_with(origin, timeout, false).map_err(|e| e.to_string())
 }
 
 /// [`fetch_descriptor`] for the MC this shell spawned on loopback:
 /// direct, so an inherited proxy that refuses loopback cannot make
 /// a healthy MC look dead until the start deadline stops it.
 fn fetch_spawned_descriptor(origin: &str, timeout: Duration) -> Result<Option<()>, String> {
-    fetch_descriptor_with(origin, timeout, true)
+    fetch_descriptor_with(origin, timeout, true).map_err(|e| e.to_string())
 }
 
 fn fetch_descriptor_with(
     origin: &str,
     timeout: Duration,
     direct: bool,
-) -> Result<Option<()>, String> {
+) -> Result<Option<()>, ureq::Error> {
     let agent = descriptor_agent(timeout, direct);
     let mut response = agent
         .get(format!("{origin}/.well-known/hal-c2/environment"))
-        .call()
-        .map_err(|e| e.to_string())?;
+        .call()?;
     if !response.status().is_success() {
         return Ok(None);
     }
@@ -1273,7 +1272,13 @@ pub fn attach(url: &str, home: Option<&Path>, live: &Live) -> Result<Access, Str
         Duration::from_secs(2),
         pairing::direct_route(&link.origin),
     )
-    .map_err(|e| format!("Cannot reach the MC at {}: {e}", link.origin))?;
+    .map_err(|e| {
+        if pairing::untrusted_certificate(&e) {
+            pairing::untrusted(&link.origin)
+        } else {
+            format!("Cannot reach the MC at {}: {e}", link.origin)
+        }
+    })?;
     if descriptor.is_none() {
         return Err(not_an_mc(&link.origin));
     }
@@ -1312,12 +1317,18 @@ pub fn attach(url: &str, home: Option<&Path>, live: &Live) -> Result<Access, Str
             origin: link.origin,
             token: result.token,
         }),
+        pairing::Outcome::Untrusted => Err(pairing::untrusted(&link.origin)),
         _ => Err(format!(
             "The pairing link for {} is invalid or expired.",
             link.origin
         )),
     }
 }
+
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../mc/tests/tls_mc/mod.rs"]
+mod tls_mc;
 
 #[cfg(test)]
 mod tests {
@@ -1854,6 +1865,28 @@ mod tests {
         );
         // The holder is not this shell's to stop.
         assert!(started.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn attaching_to_an_mc_whose_certificate_is_not_trusted_says_so() {
+        let temp = tempfile::tempdir().unwrap();
+        let (live, _home, _port) = fake_release_live(
+            &temp,
+            "exit 1",
+            Duration::from_secs(10),
+            Arc::new(|_| false),
+        );
+        let machine = tls_mc::Machine::start(tls_mc::Greeted::SelfSigned);
+        let address = machine.address();
+        let told = attach(
+            &format!("https://{address}/pair#token=one-time"),
+            None,
+            &live,
+        );
+        assert_eq!(told, Err(pairing::untrusted(&format!("https://{address}"))));
+        let heard = machine.heard();
+        assert_eq!((heard.encrypted.len(), heard.plain.len()), (0, 0));
     }
 
     #[test]

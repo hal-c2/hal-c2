@@ -188,20 +188,21 @@ Feature: Searching threads
 
   # Find in thread: searching inside the open thread, not across threads.
   # Upstream #10439: find messages and plans in the current thread
-  @backlog @desktop
+  @desktop
   Scenario: Finding text in the open thread starts at what the user is reading
     Given the open thread mentions "deploy" 30 times
     And the 28th mention is the first one in or below the visible part of the thread
     When the user presses mod+f and types "deploy"
     Then the find bar shows "28/30" and the 28th mention is highlighted
-    When the user goes to the next match twice
+    When the user goes to the next match three times
     Then the find bar shows "1/30"
 
   # Upstream #10439: find messages and plans in the current thread
-  @backlog @desktop
+  @desktop
   Scenario: Find in thread is offered from the command palette
     When the user chooses "Find in thread" in the command palette
     Then the find bar opens on the open thread
+
   # Upstream #22352: a phone had no way to open find in thread
   @backlog @shared
   Scenario: Find in thread is the first entry of the thread title's menu
@@ -219,14 +220,14 @@ Feature: Searching threads
 
 
   # Upstream #10439: find messages and plans in the current thread
-  @backlog @desktop @priority-low
+  @desktop @priority-low
   Scenario: Going back from the first match wraps to the last
     Given the find bar shows "1/5" for "deploy"
     When the user goes to the previous match
     Then the find bar shows "5/5"
 
   # Upstream #10439: find messages and plans in the current thread
-  @backlog @desktop
+  @desktop
   Scenario: A match in earlier, unloaded history is revealed in the thread
     Given the open thread's earliest turns are not loaded and one of them is collapsed
     When the user goes to a match in that collapsed turn
@@ -234,7 +235,7 @@ Feature: Searching threads
     And the turn unfolds and the thread scrolls to the match, in the normal timeline
 
   # Upstream #10439: find messages and plans in the current thread
-  @backlog @desktop @priority-low
+  @desktop @priority-low
   Scenario: New matches before the selected one do not move the selection
     Given the find bar shows "3/5" for "deploy"
     When the agent writes "deploy" in a message before the selected match
@@ -242,35 +243,35 @@ Feature: Searching threads
     And the count grows to 6
 
   # Upstream #10439: find messages and plans in the current thread
-  @backlog @desktop @priority-low
+  @desktop @priority-low
   Scenario: Several quick presses of next all count
     Given the selected match is still loading
     When the user goes to the next match three times
     Then the find bar lands three matches further on
 
   # Upstream #10439: find messages and plans in the current thread
-  @backlog @desktop @priority-low
+  @desktop @priority-low
   Scenario: Closing the find bar keeps the reading position
     Given the user went to a match in a turn that was collapsed
     When the user closes the find bar
     Then the thread stays where it is and the turn stays open
 
   # Upstream #25463: a thread opened with find open shows the match, not the remembered position.
-  @backlog @desktop
+  @desktop
   Scenario: Switching to a thread while finding shows the match
     Given the user is finding "deploy" and last read "t2" far from its matches
     When the user switches to thread "t2"
     Then the thread scrolls to its selected match of "deploy", not to where the user last read
 
   # Upstream #10439: find messages and plans in the current thread
-  @backlog @desktop @priority-low
+  @desktop @priority-low
   Scenario: Find starts afresh after switching environments
     Given the user is finding "deploy" in thread "t1" on "home"
     When the user switches to thread "t1" on "work"
     Then the find bar no longer shows the search from "home"
 
   # Upstream #10439: find messages and plans in the current thread
-  @backlog @desktop @priority-low
+  @desktop @priority-low
   Scenario: Find in thread explains when the MC is too old for it
     Given the environment's MC cannot search within a thread
     When the user presses mod+f in a thread
@@ -278,7 +279,7 @@ Feature: Searching threads
     And the command palette does not offer "Find in thread"
 
   # Upstream #10439: find messages and plans in the current thread
-  @backlog @desktop @priority-low
+  @desktop @priority-low
   Scenario: Matches follow the text as it is displayed
     Given a message has "**deploy** now" in Markdown
     When the user finds "deploy now"

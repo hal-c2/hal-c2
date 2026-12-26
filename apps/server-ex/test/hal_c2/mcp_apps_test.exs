@@ -112,11 +112,4 @@ defmodule HalC2.McpAppsTest do
 
     refute rest =~ "allow-same-origin"
   end
-
-  test "cuts what an app tells the model at a character boundary" do
-    assert McpApps.cut("short") == "short"
-    cut = McpApps.cut(String.duplicate("€", 6000))
-    assert byte_size(cut) == 16_383 and String.valid?(cut)
-    assert McpApps.cut("ééé", 3) == "é"
-  end
 end

@@ -28,7 +28,7 @@ sload model-checker
 ---   Aimed - a redirect names its run and is refused once that run is no longer under
 ---           way (Host.steer/4's targetRunId and steerOnly).
 ---   Told  - the redirect's notice is delivered after the redirect, and only once the MC
----           took it.
+---           took it, or, saying no more than that it was sent, once it is held.
 ---   Whole - a turn under way when the feed missed an event is partial, and teaches
 ---           nothing.
 ---   Green - only a turn that ended on its own, green and not offered a stop, teaches.
@@ -66,9 +66,9 @@ mod TOKEN-ECONOMIZER-LOOP-GUARD is
   op noev : -> Feed [ctor] .
   op _;_ : Feed Feed -> Feed [ctor assoc id: noev] .
 
-  --- What a delivery task does, in order: the redirect, its notice, the notice offering a
-  --- stop. A redirect refused ends the task.
-  ops notice steer offer : -> Act [ctor] .
+  --- What a delivery task does, in order: the redirect, its notice (or the unsure one of a
+  --- redirect not heard taken), the notice offering a stop. A redirect refused ends the task.
+  ops notice unsure steer offer : -> Act [ctor] .
   op done : -> Acts [ctor] .
   op _then_ : Acts Acts -> Acts [ctor assoc id: done] .
 
@@ -129,10 +129,13 @@ mod TOKEN-ECONOMIZER-LOOP-GUARD is
   --- Deliveries under way, and what landed in the thread: a redirect's notice, a
   --- redirect for one run in another, a redirect that ran as a turn of its own, a stop
   --- offer; and the task's word to the plugin of whether a redirect was taken. A redirect
-  --- the provider's runtime holds, sent but not heard taken, may still land.
+  --- the provider's runtime holds, sent but not heard taken, may still land, or be lost;
+  --- its notice (doubted) says only that it was sent.
   op task : Nat Acts -> Item .
   op held : Nat -> Item [ctor] .
   op noticed : Nat -> Item [ctor] .
+  op doubted : Nat -> Item [ctor] .
+  op lost : Nat -> Item [ctor] .
   op steered : Nat Nat -> Item [ctor] .
   op followup : Nat -> Item [ctor] .
   op offered : Nat -> Item [ctor] .
@@ -370,6 +373,7 @@ mod TOKEN-ECONOMIZER-LOOP-GUARD is
   --- has ended (Host.notice/5 needs only the run). A redirect refused ends the task. The
   --- MC may refuse any (a provider that cannot take a message while it works).
   rl [deliver] : task(R, notice then AS) => task(R, AS) noticed(R) .
+  rl [deliver] : task(R, unsure then AS) => task(R, AS) doubted(R) .
   rl [deliver] : task(R, offer then AS) => task(R, AS) offered(R) .
   rl [deliver] : { task(R, steer then AS) took(EP) cfg(KY, RS, ON, ST, AM, TO, WH, GR, WI, LA, CA, EA) C }
     => { (if lands(R, AM, C) then task(R, AS) else empty fi)
@@ -378,12 +382,13 @@ mod TOKEN-ECONOMIZER-LOOP-GUARD is
   rl [refuse] : task(R, steer then AS) => taken(R, false) .
   --- The provider's runtime did not answer the redirect in time but still holds it, as
   --- HalC2.RuntimeSteer's :held says: the receipt does not say it was taken, so the task
-  --- tells the plugin it was not, and posts no notice. The runtime hands it over while
-  --- its run is still the one under way, or never.
-  crl [hold] : { task(R, steer then AS) holds(s F) C } => { held(R) taken(R, false) holds(F) C }
+  --- tells the plugin it was not, and its notice says it was sent and not that it was
+  --- taken. The runtime hands it over while its run is still the one under way, or never.
+  crl [hold] : { task(R, steer then AS) holds(s F) C }
+    => { held(R) taken(R, false) task(R, unsure) holds(F) C }
     if running(R, C) .
   rl [late] : { held(R) active(R, LF) took(EP) C } => { active(R, LF) took(s EP) steered(R, R) C } .
-  rl [lose-held] : held(R) => empty .
+  rl [lose-held] : held(R) => lost(R) .
 
   --- handle_info of a delivery's result: a redirect taken starts the next segment of the
   --- turn it was sent in, and stops the old segment's jobs (Cancel); one refused leaves
@@ -429,16 +434,19 @@ mod TOKEN-ECONOMIZER-LOOP-GUARD is
     if N > BU or O > 1 .
   eq overrun({ C }) = false [owise] .
 
-  --- The thread says a run was redirected when no redirect reached it, nor is on its way;
-  --- one its runtime holds may still reach it.
+  --- The thread says a run was redirected when no redirect reached it, nor is on its way,
+  --- as one its runtime holds may never be; or that it was sent one when none was.
   op unfounded : Sys -> Bool .
-  op sent? : Nat Conf -> Bool .
-  eq sent?(R, steered(R, R') C) = true .
-  eq sent?(R, followup(R) C) = true .
-  eq sent?(R, task(R, AS then steer then AS') C) = true .
+  ops reached? sent? : Nat Conf -> Bool .
+  eq reached?(R, steered(R, R') C) = true .
+  eq reached?(R, followup(R) C) = true .
+  eq reached?(R, task(R, AS then steer then AS') C) = true .
+  eq reached?(R, C) = false [owise] .
   eq sent?(R, held(R) C) = true .
-  eq sent?(R, C) = false [owise] .
-  ceq unfounded({ noticed(R) C }) = true if not sent?(R, C) .
+  eq sent?(R, lost(R) C) = true .
+  eq sent?(R, C) = reached?(R, C) [owise] .
+  ceq unfounded({ noticed(R) C }) = true if not reached?(R, C) .
+  ceq unfounded({ doubted(R) C }) = true if not sent?(R, C) .
   eq unfounded({ C }) = false [owise] .
 
   --- A stop offered while the turn's redirect is still on its way.

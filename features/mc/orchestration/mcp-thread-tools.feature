@@ -357,6 +357,42 @@ Feature: Agents working with threads through MCP tools
     And its worktree is based on "feature/base"
     And its first run waits until the worktree is ready
 
+  # hal-c2#511: an agent's thread started in a checkout of another repository.
+  @mc
+  Scenario: A launch into an existing worktree takes only a checkout of the project's repository
+    Given a folder that is a checkout of another repository
+    When the agent of "caller" launches a thread in "demo" into that folder as an existing worktree
+    Then the launch is refused saying the folder is not a checkout of the project
+    And a client's launch into that folder is refused the same way
+    And no thread is made
+    But a launch into "demo"'s own folder or a detached worktree of it is accepted, by a symlink or with a trailing slash
+
+  # A plugin's thread works in a clone of its own, and a new thread or a plan's
+  # implementation starts in the workspace of the thread it came from.
+  @mc
+  Scenario: A launch into a folder a thread of the project works in is accepted
+    Given a thread of "demo" works in a clone outside its repository
+    When a client launches a thread of "demo" into the clone as an existing worktree
+    And the agent of "caller" launches a thread in "demo" into the clone as an existing worktree
+    And a client implements that thread's plan in a new thread in the clone
+    Then all three threads work in the clone
+    But the folder of another project's thread is refused to "demo"
+    And so is the folder only a deleted thread of "demo" worked in
+
+  # The launch's first run starts before the new thread's sidebar row is published.
+  @mc
+  Scenario: A launch into a thread's worktree that is gone makes it again
+    Given a thread of "demo" works in a worktree whose folder is gone
+    When a client launches a thread of "demo" into that worktree with a message
+    Then the gone folder is a worktree again and the new thread's run completes there
+
+  # hal-c2#511: the launch made a thread with no worktree and said nothing.
+  @mc
+  Scenario: A launch in a new worktree without a message is refused
+    When the agent of "caller" launches a thread in "demo" in a new worktree without a message
+    Then the launch is refused saying a new worktree needs a message
+    And no thread or worktree is created
+
   # Legacy: apps/server/src/mcp/toolkits/project/tools.ts and handlers.ts (hal_c2_thread_launch)
   @mc
   Scenario: A launch that names no workspace starts in the project root, not in the caller's worktree

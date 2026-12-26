@@ -244,6 +244,35 @@ defmodule HalC2.ClaudeSubagentTest do
              StreamState.list(World.stream(context, @thread), "subagent")
   end
 
+  # Claude sends a start again under the uuid it had; a resume is a start of its own.
+  test "a replayed start leaves a finished subagent finished, and a resume runs it again",
+       %{context: context} do
+    started = %{"uuid" => "start-1", "prompt" => "Survey", "is_backgrounded" => true}
+
+    for message <- [
+          assistant("p1", [
+            tool_use("agent-1", "Agent", %{"prompt" => "Survey", "run_in_background" => true})
+          ]),
+          task("task_started", started),
+          user([result("agent-1", "Async agent launched")]),
+          task("task_notification", %{"status" => "completed", "summary" => "All surveyed"}),
+          task("task_started", started)
+        ],
+        do: claude_says(context, message)
+
+    assert %{work: work} = :sys.get_state(runtime(context))
+    assert work == %{}
+
+    assert [%{"id" => id, "status" => "completed", "result" => "All surveyed"}] =
+             StreamState.list(World.stream(context, @thread), "subagent")
+
+    claude_says(context, task("task_started", %{started | "uuid" => "start-2"}))
+    assert %{work: %{"agent-1" => _}} = :sys.get_state(runtime(context))
+
+    assert [%{"id" => ^id, "status" => "running"}] =
+             StreamState.list(World.stream(context, @thread), "subagent")
+  end
+
   # A Stop cuts short the tool calls a subagent has open, as it does the turn's own: they
   # end interrupted, whatever the subagent's own call then says (Upstream #29801).
   @tag :hold_interrupt

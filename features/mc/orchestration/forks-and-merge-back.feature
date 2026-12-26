@@ -284,7 +284,7 @@ Feature: Forking a thread and merging work back
 
   # Upstream #29572: each summarized message was cut at 237 UTF-16 units, so an emoji at the cut
   # left a lone surrogate the provider's JSON request rejected, and the turn failed unexplained.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A summarized message cut through an emoji still reaches the provider
     Given a message of <source> is longer than 240 characters with an emoji at its 237th character
     When <transfer>
@@ -293,8 +293,13 @@ Feature: Forking a thread and merging work back
 
     Examples:
       | source                     | transfer                                                     |
-      | "t1"                       | the user asks a question in a side chat of "t1"              |
       | its fork "f1" since run 2  | the user merges "f1" back into "t1" and sends "Continue" to it |
+
+    # The MC has no side chats yet.
+    @backlog
+    Examples:
+      | source                     | transfer                                                     |
+      | "t1"                       | the user asks a question in a side chat of "t1"              |
 
   @mc
   Scenario: A newer merge from the same fork supersedes an unused one

@@ -55,7 +55,10 @@ export interface McPluginState {
   environments: FakePluginEnvironment[];
   /** Environments whose `plugins.file` fails ("" is this machine). */
   unfetchable: Set<string>;
-  /** UI part files by path, in place of what `partSource` makes. */
+  /**
+   * UI part files by path, in place of what `reviewsSource` makes; one that a single
+   * environment serves is `<environment>:<path>`.
+   */
   files: Map<string, string>;
 }
 
@@ -185,7 +188,10 @@ export function serveMcPlugins(ctx: McPluginWorld, ids: string[]): McPluginState
     return {
       path: payload.path,
       encoding: "utf8",
-      content: created.files.get(payload.path) ?? reviewsSource(target.version),
+      content:
+        created.files.get(`${environmentId ?? ""}:${payload.path}`) ??
+        created.files.get(payload.path) ??
+        reviewsSource(target.version),
       revision: target.revision ?? target.version,
     };
   });
