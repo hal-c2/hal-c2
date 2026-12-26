@@ -144,15 +144,21 @@ defmodule HalC2.SourceControl.HostTokensTest do
     File.write!(git, """
     #!/bin/sh
     case " $* " in *" fetch "*) ;; *) exec '#{System.find_executable("git")}' "$@" ;; esac
-    printf '%s\\n' "$*" >> '#{asked}.args'
+    asked=${0%/*}/asked
+    printf '%s\\n' "$*" >> "$asked.args"
     ask() {
       printf 'protocol=https\\nhost=%s\\n\\n' "$host" |
         '#{System.find_executable("git")}' "$@" credential fill 2>/dev/null |
-        sed -n "s/^password=/$host /p" >> '#{asked}'
+        sed -n "s/^password=/$host /p" >> "$asked"
     }
-    for host in github.com evil.example; do
-      ask "$1" "$2" "$3" "$4"
+    # The options before the command, which hold the sign-in.
+    fetch=
+    for arg; do
+      shift
+      [ "$arg" = fetch ] && fetch=1
+      [ "$fetch" ] || set -- "$@" "$arg"
     done
+    for host in github.com evil.example; do ask "$@"; done
     exit 1
     """)
 
@@ -320,6 +326,24 @@ defmodule HalC2.SourceControl.HostTokensTest do
       save(%{"github.com" => github("one")}, %{"enableAssistantStreaming" => true})
       stored = JSON.decode!(File.read!(settings_file()))
       assert stored["sourceControlHosts"]["git.sr.ht"] == kept
+    end
+
+    test "without a host it had forgets its token, and stays as the user wrote it", context do
+      save(%{"github.com" => github("one"), "ghe.example.com" => github("two")})
+      sealed = fn -> Path.wildcard(Path.join(context.mc.home, "**/secrets/host-token-*.bin")) end
+      assert [_, _] = sealed.()
+
+      one = %{"github.com" => %{"provider" => "github", "token" => @saved}}
+
+      for {hosts, left} <- [{one, 1}, {nil, 0}] do
+        text = JSON.encode!(%{"sourceControlHosts" => hosts, "mine" => 1}) <> "\n\n"
+        File.write!(settings_file(), text)
+        send(Settings, :check)
+        :sys.get_state(Settings)
+
+        assert File.read!(settings_file()) == text
+        assert length(sealed.()) == left
+      end
     end
   end
 

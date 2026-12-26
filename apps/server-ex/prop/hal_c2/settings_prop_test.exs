@@ -428,7 +428,7 @@ defmodule HalC2.SettingsPropTest do
             {3, {:call, __MODULE__, :rules, []}},
             {3, {:call, __MODULE__, :connect, []}},
             {3, {:call, __MODULE__, :settle, []}}
-          ] ++ after_hand_edit(state) ++ after_settings_edit(state)
+          ] ++ after_hand_edit(state) ++ after_settings_edit(state) ++ after_host_save(state)
         end
     )
   end
@@ -464,6 +464,17 @@ defmodule HalC2.SettingsPropTest do
       if state.file in [:garbage, :missing],
         do: [{15, {:call, __MODULE__, :edit_settings, [settings_document(), boolean()]}}],
         else: []
+  end
+
+  # A saved host is often removed, and what is left of it looked for, or a token file that
+  # stays behind would hardly ever be seen.
+  defp after_host_save(%{tokens: tokens}) when tokens == %{}, do: []
+
+  defp after_host_save(state) do
+    [
+      {10, {:call, __MODULE__, :remove_host, [oneof(Map.keys(state.tokens))]}},
+      {15, {:call, __MODULE__, :hosts, []}}
+    ]
   end
 
   # What happens while the server is down.

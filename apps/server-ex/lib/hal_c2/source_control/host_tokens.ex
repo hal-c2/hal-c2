@@ -246,11 +246,11 @@ defmodule HalC2.SourceControl.HostTokens do
   end
 
   @doc """
-  The settings to store for `next`, given the stored `current`, whether a token changed,
-  and the secret-file changes it calls for, as `HalC2.ProviderSecrets.seal/2`: a token
-  written out is moved to the secret store, and one that is gone, or is read from a
-  secret provider now, is forgotten. A host of a provider this MC does not know stays as
-  it is written.
+  The settings to store for `next`, given the stored `current`, whether they differ from
+  `next`, and the secret-file changes they call for: a token written out is moved to the
+  secret store, and one that is gone, or is read from a secret provider now, is forgotten.
+  Forgetting one changes no settings, so a file its host was taken out of by hand is not
+  written again. A host of a provider this MC does not know stays as it is written.
   """
   def seal(next, current) do
     case next[@key] do
@@ -263,13 +263,13 @@ defmodule HalC2.SourceControl.HostTokens do
 
         gone = Map.keys(map(current[@key])) -- Map.keys(hosts)
         pending = Enum.reduce(gone, pending, &queue(&2, &1, :forget))
-        {Map.put(next, @key, sealed), sealed != hosts or pending != %{}, pending}
+        {Map.put(next, @key, sealed), sealed != hosts, pending}
 
       _ ->
         pending =
           current[@key] |> map() |> Map.keys() |> Enum.reduce(%{}, &queue(&2, &1, :forget))
 
-        {next, pending != %{}, pending}
+        {next, false, pending}
     end
   end
 
