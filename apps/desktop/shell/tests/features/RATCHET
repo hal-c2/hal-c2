@@ -583,6 +583,7 @@ connections/local-cache.feature: Kept threads are not shown as reachable once th
 connections/local-cache.feature: Losing what the client kept loses nothing
 connections/local-cache.feature: The thread list and the open thread show before the MC answers
 connections/local-cache.feature: What a client kept of one MC is not shown for another
+connections/pairing.feature: A machine whose certificate is not trusted is not paired with in the clear
 connections/pairing.feature: A new pairing link can only be copied while its page is open
 connections/pairing.feature: Pairing again with a fresh link replaces a lost session
 desktop/idle.feature: A connected desktop wakes only to renew its lease and check for updates
