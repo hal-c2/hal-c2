@@ -14,10 +14,9 @@ defmodule HalC2.CodeReviewClaimsProofTest do
   # prop/hal_c2/code_review_claims_prop_test.exs runs the code one step at a time; this
   # explores every interleaving between machines up to the bounds.
   @reads "answers from the plugin's state; changes no claim"
-  @user "the user's own ask, which means to review or forget again (and ends a pause); the model's reviews start on their own"
+  @user "the user's own ask, which means to review or forget again (and ends a pause); the model's reviews start on their own, but it has the user's Stop"
   @pause "the pause after three failed runs holds the queue back as the usage limit's does, which the model has"
   @shown "what the page and the threads show; no part of a claim"
-  @stop "the user's Stop, which reaches the machine that took the review as well; the model's reviews are never stopped"
   @look "the parts of a look the model leaves out: which pull requests, their sizes and comments; it has one pull request, automatically reviewed"
   @agent "the review thread and its agent; the model's runs end when they claim or step back"
   @host "a host function no claim or post goes through"
@@ -60,7 +59,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2Plugins.CodeReview handle_cast {:elsewhere, _, _, _}" => ~w(elsewhere peer-claims),
       # Stopped while offered, it tells the machine that took it at once.
       "HalC2Plugins.CodeReview handle_call {:handed, _, _, _}" =>
-        ~w(offer elsewhere peer-claims take-late),
+        ~w(offer elsewhere peer-claims take-late handedOn ho),
       "HalC2Plugins.CodeReview handle_cast {:start_failed, _, _, _}" =>
         ~w(start-failed sandbox-failed),
       # The same failure, taking back an approval the checkout found stale (which the
@@ -85,12 +84,20 @@ defmodule HalC2.CodeReviewClaimsProofTest do
         ~w(start-failed sandbox-failed start-ended),
       "HalC2Plugins.CodeReview.take/1" => ~w(offer answers takes taken),
       "HalC2Plugins.CodeReview handle_call {:take, _, _}" =>
-        ~w(offer takes failedAt taken claimedThere there take-late withdrawn),
+        ~w(offer takes failedAt taken claimedThere there take-late withdrawn untook renews goes by),
       "HalC2Plugins.CodeReview handle_call {:untake, _, _}" =>
-        ~w(untake withdrawn untaken halt stops),
+        ~w(untake withdrawn untaken halt stops goesWith),
+      # A withdrawal that reached this machine: what it stops, and the machine this one
+      # handed the review on to, told in turn (`take_back/2`).
+      "HalC2Plugins.CodeReview.untake/1" => ~w(untake withdrawn),
+      "HalC2Plugins.CodeReview handle_call {:untake, _}" =>
+        ~w(untake passed withdraws ud giveBack),
+      "HalC2Plugins.CodeReview handle_call {:stop, _}" => ~w(stop halts over withdraws telling),
       # The machine a run asks to take its review, which a Stop then withdraws the take
-      # from, saved until that machine answers (`"untakes"`).
-      "HalC2Plugins.CodeReview handle_call {:offer, _, _, _}" => ~w(offer wd kept),
+      # from, saved until that machine answers (`"untakes"`), and with the review while
+      # the run is out for it (`"offer"`), which a restart then withdraws.
+      "HalC2Plugins.CodeReview handle_call {:offer, _, _, _}" =>
+        ~w(offer offered of owes wd kept),
       # A take the machine asked did not answer in time, its withdrawal saved and told
       # at once (`withdraw/3`).
       "HalC2Plugins.CodeReview handle_call {:withdrawn, _, _, _}" => ~w(offer wd try),
@@ -264,9 +271,6 @@ defmodule HalC2.CodeReviewClaimsProofTest do
       "HalC2.Plugins.Host.close_sandbox/3" => @agent,
       "HalC2.Plugins.Host.sandbox_ended/2" => @agent,
       "HalC2Plugins.CodeReview.sandboxed?/2" => @host,
-      "HalC2Plugins.CodeReview handle_call {:stop, _}" => @user,
-      "HalC2Plugins.CodeReview handle_call {:untake, _}" => @stop,
-      "HalC2Plugins.CodeReview.untake/1" => @stop,
       "HalC2.Plugins.Host.pull_request_trust/2" => @trust,
       "HalC2.Plugins.Host.pull_request_account/2" => @trust,
       "HalC2Plugins.CodeReview handle_call :trusted" => @reads,
@@ -329,6 +333,7 @@ defmodule HalC2.CodeReviewClaimsProofTest do
         "A review that needs a sandbox fails when no machine of the cluster can run it",
         "A review handed over to be sandboxed is refused by a machine that cannot open one",
         "A review handed over too late to be waited for is stopped",
+        "A stopped review stays stopped at the next look",
         "A review handed over is still reviewed when code review restarts before its run begins",
         "A review handed to a machine still running another commit stays shown there",
         "A review that failed for want of a sandbox moves to a machine that can run it once they meet",
@@ -684,6 +689,54 @@ defmodule HalC2.CodeReviewClaimsProofTest do
        %{proof: proof} do
     assert_raise ExUnit.AssertionError, ~r/untaken fails/, fn ->
       assert_ltl(proof, "firstForgot(stoppedTwo(true))", "<> [] untaken", fair: @untaken)
+    end
+  end
+
+  # A review the user stopped at a head stays so at the next looks and after a restart,
+  # whether or not an earlier head was reviewed (#3954): queued again there, as before
+  # the fix, it runs.
+  test "a review the user stopped is not started again at the head it was stopped at",
+       %{proof: proof} do
+    refute_reachable(proof, "stayed", "runsOn", [])
+    assert_reachable(proof, "restless(stayed)", "runsOn")
+  end
+
+  # a's plugin restarts as its run asks b to take the review, which then runs on b with
+  # no one to stop it: the ask is saved with the review, so a withdraws it (#3952).
+  @tag shard: :handoff
+  test "a review whose machine's plugin restarts while it hands it over runs nowhere once stopped",
+       %{proof: proof} do
+    for init <- ~w[cut(false) cut(true)] do
+      refute_reachable(proof, init, "runsOn", [])
+      refute_reachable(proof, init, "unsafe", [])
+    end
+
+    assert_reachable(proof, "unsaid(cut(true))", "runsOn")
+  end
+
+  # a hands the review to b, which cannot open its sandbox after all and hands it on to
+  # c: stopped on a, it stops on c too, whichever of them restarts, or loses its
+  # connection to the next, between the steps (#3955).
+  @chains ~w[chain(empty) chain(stumbles(a)) chain(stumbles(b)) chain(stumbles(c))
+             chain(drops(a,b)) chain(drops(b,c))]
+
+  @tag shard: :handoff
+  test "a review handed on by the machine that took it runs nowhere once stopped",
+       %{proof: proof} do
+    for init <- @chains do
+      refute_reachable(proof, init, "runsOn", [])
+      refute_reachable(proof, init, "unsafe", [])
+    end
+
+    assert_reachable(proof, "kept(chain(empty))", "runsOn")
+    assert_reachable(proof, "unsaid(chain(stumbles(b)))", "runsOn")
+  end
+
+  # Every withdrawal reaches its machine in the end.
+  @tag shard: :handoff
+  test "a stopped review's withdrawals reach every machine that took it", %{proof: proof} do
+    for init <- ["cut(true)" | @chains] do
+      assert_ltl(proof, init, "<> [] untaken", fair: @untaken ++ @handing)
     end
   end
 end

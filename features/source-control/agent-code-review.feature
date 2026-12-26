@@ -848,6 +848,18 @@ Feature: Agent code review
       Then the review of #12 is failed saying "Stopped."
       And nothing fetches #12 any more
 
+    @mc
+    Scenario: A stopped review stays stopped at the next look
+      Given "code-review" reviews new pushes
+      And #12 was reviewed at an older head commit
+      And the fetches of a review's checkout wait until they are let go
+      And "code-review" looks at "acme/api" again
+      And the checkout of #12 is being fetched
+      When the user stops the review of #12
+      Then the review of #12 is failed saying "Stopped."
+      When "code-review" looks at "acme/api" again
+      Then the review of #12 is still the failed one
+
   Rule: Every review runs in a sandbox, unless the user reviews trusted pull requests here
 
     The agent reviewing a pull request runs in the sandbox the plugin's "Review sandbox"

@@ -650,6 +650,60 @@ defmodule HalC2.CodeReviewFlowTest do
     assert closed["status"] == "not_open"
   end
 
+  # #3954: the poll sees a pushed commit more than once, and the watch's own events do
+  # not bring back what the user stopped at it.
+  test "a review the user stopped is skipped at that commit by the events of the watch, not by a comment",
+       context do
+    save_settings!(%{"reviewNewPushes" => true})
+
+    event = %{
+      "repository" => @repo,
+      "number" => 1,
+      "kind" => "pushed",
+      "headSha" => context.shas[1],
+      "item" => %{"kind" => "pullRequest"}
+    }
+
+    assert {:ok, _} = run_review_node(event)
+    finish_review!(@key)
+    push_remote!(context, 2)
+    rules!(context, head: 2)
+    event = %{event | "headSha" => context.shas[2]}
+    assert {:ok, %{"status" => status}} = run_review_node(event)
+    assert status in ~w(queued running)
+    {:ok, _} = call("stop", %{"key" => @key})
+
+    for kind <- ~w(pushed opened) do
+      assert {:ok, out} = run_review_node(%{event | "kind" => kind})
+      assert out["status"] == "skipped"
+      assert out["review"]["reason"] =~ "stopped at this commit"
+      assert %{"status" => "failed", "stopped" => true} = reviews()[@key]
+    end
+
+    comment = %{
+      "author" => %{"__typename" => "User", "login" => "maintainer", "id" => "id-maintainer"},
+      "authorAssociation" => "MEMBER",
+      "body" => "please review",
+      "createdAt" => "2026-09-02T00:00:00Z"
+    }
+
+    rules!(context, head: 2, comments: [comment])
+
+    asked =
+      Map.merge(event, %{
+        "kind" => "commented",
+        "comment" => %{
+          "author" => "maintainer",
+          "body" => comment["body"],
+          "createdAt" => comment["createdAt"]
+        }
+      })
+
+    assert {:ok, %{"status" => status}} = run_review_node(asked)
+    assert status in ~w(queued running)
+    assert finish_review!(@key, context.shas[2])["reviewedSha"] == context.shas[2]
+  end
+
   # --- helpers ---------------------------------------------------------------------------
 
   defp flow_nodes(flow_id) do

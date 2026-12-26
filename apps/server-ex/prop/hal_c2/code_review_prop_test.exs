@@ -46,6 +46,9 @@ defmodule HalC2.CodeReviewPropTest do
   - a post waits behind one of its pull request still with GitHub, so a second run's
     post of the same commit never goes beside it, and one whose run was replaced as it
     waited posts nothing;
+  - a review the user stopped, or whose run could not start, stays failed at that commit
+    at every later look, whatever was reviewed before it, until a push, the user's retry
+    or a comment made after the stop;
   - a report with nothing to post goes back to the agent as an error, and one posted
     automatically is answered once GitHub has, with how the post went;
   - a review stopped while its checkout is fetched, or once claimed as it reads the
@@ -555,6 +558,54 @@ defmodule HalC2.CodeReviewPropTest do
         {:poll, []}
       ])
     end
+  end
+
+  # From hal-c2/hal-c2#3954: with a commit before it reviewed, a review stopped at a push
+  # started again at the next look, and one that could not start at every look, until
+  # three failures paused the queue. A comment made after the stop asks anew.
+  test "a review stopped, or failed to start, at a push stays so at the next look" do
+    reviewed = [
+      {:save, [{"reviewNewPushes", true}]},
+      {:start, ["acme/api#1"]},
+      {:report, [{"acme/api#1", 1}, :findings]},
+      {:push, ["acme/api#1"]}
+    ]
+
+    # Stopped at its fetch, before it claims the commit pushed.
+    replay(
+      reviewed ++
+        [
+          {:hold, [true]},
+          {:refresh, []},
+          {:stop, ["acme/api#1"]},
+          {:hold, [false]},
+          {:refresh, []},
+          {:poll, []}
+        ]
+    )
+
+    replay(
+      reviewed ++
+        [
+          {:hold, [true]},
+          {:refresh, []},
+          {:end_start, ["acme/api#1", :exit]},
+          {:refresh, []},
+          {:poll, []},
+          {:hold, [false]},
+          {:retry, ["acme/api#1"]}
+        ]
+    )
+
+    replay([
+      {:save, [{"trustedLogins", ["hubot"]}]},
+      {:start, ["acme/api#1"]},
+      {:comment, ["acme/api#1"]},
+      {:stop, ["acme/api#1"]},
+      {:refresh, []},
+      {:comment, ["acme/api#1"]},
+      {:refresh, []}
+    ])
   end
 
   # From hal-c2/hal-c2#3714: GitHub left refs/pull/N/head behind the branch, and each
@@ -1416,15 +1467,16 @@ defmodule HalC2.CodeReviewPropTest do
         starts: m.starts |> Map.update!(repo, &(&1 - 1)) |> Map.reject(&match?({_, 0}, &1))
     }
 
-    {m |> put_review(key, r) |> cut(key, r) |> pump(), nil}
+    {m |> put_review(key, r) |> cut(key, r, r.reviewed) |> pump(), nil}
   end
 
   defp step(m, {:call, _, :end_start, [key, how]}) do
     if held_start?(m, key) do
       r = m.reviews[key]
-      r = if how == :claim, do: %{r | reviewed: checked_out(m, key)}, else: r
+      at = if how == :claim, do: checked_out(m, key)
+      r = if at, do: %{r | reviewed: at}, else: r
       m = %{m | held_runs: List.delete(m.held_runs, {key, r.run})}
-      {m |> put_review(key, %{r | status: :failed}) |> fail() |> pump(), nil}
+      {m |> put_review(key, failed(r, at || r.read || r.seen)) |> fail() |> pump(), nil}
     else
       {m, nil}
     end
@@ -1435,7 +1487,8 @@ defmodule HalC2.CodeReviewPropTest do
   defp step(m, {:call, _, :stop, [key]}) do
     case m.reviews[key] do
       %{status: :running} = r ->
-        {m |> put_review(key, %{r | status: :failed, stopped: true}) |> pump(), :ok}
+        r = failed(r, r.read || r.seen) |> Map.merge(%{stopped: true, stopped_at: m.tick})
+        {m |> put_review(key, r) |> pump(), :ok}
 
       _ ->
         {m, :error}
@@ -1772,18 +1825,22 @@ defmodule HalC2.CodeReviewPropTest do
   # The review runs again, its retries counted on it, until it has had three; the next
   # drop fails it. Each counts as a failed run all the same.
   defp over(m, key, r, how) when how in [:class, :words, :lost],
-    do: m |> cut(key, r) |> fail()
+    do: m |> cut(key, r, r.reviewed) |> fail()
 
-  defp over(m, key, r, _status), do: m |> put_review(key, %{r | status: :failed}) |> fail()
+  defp over(m, key, r, _status),
+    do: m |> put_review(key, failed(r, r.reviewed)) |> fail()
+
+  # The review failed, or was stopped, at the head `at`: a look leaves it there.
+  defp failed(r, at), do: Map.merge(r, %{status: :failed, failed_at: at})
 
   # A review whose run came to nothing through no fault of its own is queued again, until
-  # it was three times.
-  defp cut(m, key, %{drops: drops}) when drops < 3 do
+  # it was three times: then it failed at `at`.
+  defp cut(m, key, %{drops: drops}, _at) when drops < 3 do
     m = requeue(m, key)
     put_review(m, key, %{m.reviews[key] | drops: drops + 1})
   end
 
-  defp cut(m, key, r), do: put_review(m, key, %{r | status: :failed})
+  defp cut(m, key, r, at), do: put_review(m, key, failed(r, at))
 
   # A run held at its fetch, before it claimed the commit, started no agent (#2661), and
   # one cut off (`cut_off/1`) has none left: the plugin ended or turned off queues it
@@ -1796,7 +1853,7 @@ defmodule HalC2.CodeReviewPropTest do
     |> Enum.reduce(%{m | held_runs: []}, fn
       {{key, k}, :cut}, m ->
         case m.reviews[key] do
-          %{status: :running, run: ^k} = r -> cut(m, key, r)
+          %{status: :running, run: ^k} = r -> cut(m, key, r, r.read || r.seen)
           _ -> m
         end
 
@@ -1961,10 +2018,13 @@ defmodule HalC2.CodeReviewPropTest do
           Map.take(known, [:trusted, :guessed, :read, :seen_at, :trust_label, :actor])
       end
 
-    # hubot's command asks once it is trusted, if it came after the review last started.
+    # hubot's command asks once it is trusted, if it came after the review last started
+    # and the user last stopped it.
     asked =
       read? and activation(m, key) == "selective" and trusts?(m, acting(m)) and
-        pr.comment != nil and (known == nil or known.started == nil or pr.comment > known.started)
+        pr.comment != nil and
+        (known == nil or known.started == nil or
+           pr.comment > max(known.started, known[:stopped_at] || 0))
 
     {facts, asked}
   end
@@ -2075,10 +2135,13 @@ defmodule HalC2.CodeReviewPropTest do
             do: m |> queue(key, false) |> follow(key),
             else: m
 
-        # A run that could not start waits at that head for a retry or a push.
-        known != nil and known.status == :failed and known.reviewed == nil and
-            known.seen == pr.head ->
-          put_review(m, key, %{known | seen: pr.head})
+        # One stopped, or that could not start, waits at that head for a retry or a push.
+        known != nil and known.status == :failed and known.failed_at == pr.head ->
+          put_review(m, key, %{
+            known
+            | seen: pr.head,
+              changed: known.reviewed not in [nil, pr.head]
+          })
 
         known == nil or known.reviewed == nil ->
           r = %{(known || Map.merge(fresh(m, key), facts)) | seen: pr.head}
@@ -2279,7 +2342,7 @@ defmodule HalC2.CodeReviewPropTest do
 
         cond do
           head == nil ->
-            m |> put_review(key, %{r | status: :failed}) |> fail() |> pump()
+            m |> put_review(key, failed(r, r.read || r.seen)) |> fail() |> pump()
 
           # A new push that only rebased the change its review published or kept, under
           # settings that review new pushes but not rebases, is that review, carried to
@@ -2315,7 +2378,7 @@ defmodule HalC2.CodeReviewPropTest do
           # cannot open: checked out, it fails before its thread starts, and never runs
           # here instead. Codex turned off refuses its thread the same way, checked out.
           not (trusted and here) or not m.codex ->
-            r = %{r | status: :failed, reviewed: head, vouched: vouched?(r, head)}
+            r = failed(%{r | reviewed: head, vouched: vouched?(r, head)}, head)
             m |> put_review(key, r) |> fail() |> pump()
 
           true ->
