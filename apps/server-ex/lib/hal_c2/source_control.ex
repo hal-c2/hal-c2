@@ -18,7 +18,8 @@ defmodule HalC2.SourceControl do
   """
 
   alias HalC2.Orchestration.UserFacingErrors
-  alias HalC2.SourceControl.{Cli, EnvTokens, HostGate, HostTokens, Http, Probe, Publish}
+  alias HalC2.SourceControl.{Cli, EnvTokens, HostGate, HostTokens, Http, HttpsInstead}
+  alias HalC2.SourceControl.{Probe, Publish}
   alias HalC2.SourceControl.RecentTools
 
   @timeout 10_000
@@ -775,8 +776,15 @@ defmodule HalC2.SourceControl do
       [owner, repo | _] ->
         "#{owner}/#{String.replace_suffix(repo, ".git", "")}"
 
-      _ ->
-        repository
+      # A bare name, which gh takes for the signed-in account's on its default host. What is
+      # left of an address or of an odd host is no name.
+      [name] ->
+        if repository =~ ~r{://|[?#]},
+          do: repository,
+          else: String.replace_suffix(name, ".git", "")
+
+      [] ->
+        ""
     end
   end
 
@@ -983,15 +991,8 @@ defmodule HalC2.SourceControl do
 
   defp clone_into(input, dest, existed?, timeout) do
     with {:ok, url, repository} <- remote(input),
-         :ok <- HalC2.ProjectClones.still_writing(dest),
-         {:ok, _} <-
-           HalC2.Git.ok(Path.dirname(dest), ["clone", "--", url, dest],
-             timeout: timeout,
-             env: [HalC2.ProjectClones.folder_env(dest)],
-             # git's children (index-pack, remote-https) must be gone before
-             # `discard_clone/2` removes what they write into `dest`.
-             stop_children: {:clone, dest}
-           ) do
+         https = HttpsInstead.address(input, url, repository),
+         {:ok, url} <- clone_from(url, https, dest, existed?, timeout) do
       {:ok,
        %{
          "cwd" => dest,
@@ -999,12 +1000,7 @@ defmodule HalC2.SourceControl do
          "repository" => repository
        }}
     else
-      {:error, {_status, detail}} ->
-        unless existed?, do: discard_clone(dest, input)
-        repository_error(input["provider"] || "unknown", "cloneRepository", {:error, detail})
-
       {:error, detail} when is_binary(detail) ->
-        unless existed?, do: discard_clone(dest, input)
         repository_error(input["provider"] || "unknown", "cloneRepository", {:error, detail})
 
       error ->
@@ -1012,12 +1008,46 @@ defmodule HalC2.SourceControl do
     end
   end
 
+  # The address it was cloned from: `url`, or `https` once SSH refused the key, both
+  # within `timeout`.
+  defp clone_from(url, https, dest, existed?, timeout) do
+    started = System.monotonic_time(:millisecond)
+
+    with :ok <- HalC2.ProjectClones.still_writing(dest),
+         {:error, failed} <- run_clone(url, dest, timeout) do
+      said = with {_status, said} <- failed, do: said
+      unless existed?, do: discard_clone(dest, url)
+      left = timeout - (System.monotonic_time(:millisecond) - started)
+
+      refused? = is_binary(said) and HttpsInstead.refused_key?(String.split(said, "\n"))
+
+      if https && left > 0 && refused? do
+        with {:error, again} <- clone_from(https, nil, dest, existed?, left),
+             do: {:error, HttpsInstead.both_failed(said, again)}
+      else
+        {:error, said}
+      end
+    else
+      {:ok, _} -> {:ok, url}
+      error -> error
+    end
+  end
+
+  defp run_clone(url, dest, timeout) do
+    HalC2.Git.ok(Path.dirname(dest), ["clone", "--", url, dest],
+      timeout: timeout,
+      env: [HalC2.ProjectClones.folder_env(dest)],
+      # git's children (index-pack, remote-https) must be gone before
+      # `discard_clone/2` removes what they write into `dest`.
+      stop_children: {:clone, dest}
+    )
+  end
+
   # A clone that failed or timed out may leave the folder it made; clean it the
   # way a cancelled tracked clone is (`HalC2.ProjectClones.remove_checkout/1`), and
   # like that one not while something it started is still at work there.
-  defp discard_clone(dest, input) do
-    with {:ok, url, _} <- remote(input),
-         :ok <- HalC2.ProjectClones.still_writing(dest) do
+  defp discard_clone(dest, url) do
+    with :ok <- HalC2.ProjectClones.still_writing(dest) do
       HalC2.ProjectClones.remove_checkout(%{
         dest: dest,
         real: HalC2.ProjectClones.canonical(dest),

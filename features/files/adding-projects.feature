@@ -649,7 +649,7 @@ Feature: Adding projects
       And the user can cancel the clone
 
     # Upstream #22780: a clone git has gone silent on is marked stalled after 20 seconds.
-    @backlog @mc
+    @mc
     Scenario: A clone with no progress for 20 seconds is reported as stalled
       Given a clone of "acme/shop" is receiving objects at 24 percent
       When git reports no progress for 20 seconds
@@ -701,7 +701,7 @@ Feature: Adding projects
 
     # Upstream #23170: GitCafe, GitLab, Bitbucket and Azure DevOps clone over SSH, and a machine
     # with no SSH key for the host failed every time, Retry included.
-    @backlog @mc
+    @mc
     Scenario: A clone whose SSH key is refused tries once more over HTTPS
       Given the host refuses this machine's SSH key but its HTTPS credentials work
       When the user clones "acme/shop" from GitLab without choosing SSH
@@ -723,7 +723,7 @@ Feature: Adding projects
 
     # Upstream #28365: a clone the MC tracked dropped the protocol the user asked for, so a clone
     # asked over SSH still fell back to HTTPS, on Retry too.
-    @backlog @mc
+    @mc
     Scenario: A clone asked over SSH stays on SSH when it is retried
       Given the user cloned "acme/shop" over SSH and the host refused this machine's SSH key
       When the user retries the clone
@@ -1020,7 +1020,7 @@ Feature: Adding projects
       And no project is created
 
     # Upstream #17379: a bare name stopped resolving when lookups moved off the gh CLI.
-    @backlog @mc
+    @mc
     Scenario: A bare repository name is the signed-in account's repository
       Given the user is signed in to GitHub as "octocat"
       When the user looks up the GitHub repository " notes.git "
