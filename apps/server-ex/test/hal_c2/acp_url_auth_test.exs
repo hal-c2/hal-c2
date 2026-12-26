@@ -53,8 +53,13 @@ defmodule HalC2.Acp.UrlAuthTest do
   end
 
   describe "a sign-in page an agent asks for in a session" do
-    defp ask_session(state) do
-      params = %{"mode" => "url", "url" => "https://login.example.com", "elicitationId" => "e1"}
+    @page %{"mode" => "url", "url" => "https://login.example.com", "elicitationId" => "e1"}
+    @form %{
+      "mode" => "form",
+      "requestedSchema" => %{"properties" => %{"name" => %{"type" => "string"}}}
+    }
+
+    defp ask_session(state, params \\ @page) do
       message = {:json_rpc, self(), {:request, 7, "elicitation/create", params}}
 
       assert {:noreply, ^state} = HalC2.Acp.ThreadRuntime.handle_info(message, state)
@@ -74,12 +79,13 @@ defmodule HalC2.Acp.UrlAuthTest do
       for state <- [
             %{agent: "opencode", turn: %{review_sandbox: true}, review: true},
             %{agent: "opencode", turn: nil, review: true}
-          ] do
-        ask_session(state)
+          ],
+          {mode, params} <- [{"url", @page}, {"form", @form}] do
+        ask_session(state, params)
 
         # Answered before the message was handled, so nothing is left to show a page.
         assert_received {:"$gen_cast", {:respond, 7, {:error, %{"code" => -32602} = error}}}
-        assert error["message"] =~ "'url' was not advertised"
+        assert error["message"] =~ "'#{mode}' was not advertised"
         assert UrlAuth.action("opencode") == nil
       end
     end
@@ -88,9 +94,9 @@ defmodule HalC2.Acp.UrlAuthTest do
   describe "unadvertised/1" do
     test "refuses a mode the client did not advertise as invalid parameters" do
       assert {:error, %{"code" => -32602, "message" => message}} =
-               UrlAuth.unadvertised(%{"mode" => "form", "message" => "Your name?"})
+               UrlAuth.unadvertised(%{"mode" => "voice", "message" => "Your name?"})
 
-      assert message =~ "'form' was not advertised"
+      assert message =~ "'voice' was not advertised"
     end
 
     test "names a form when the mode is missing or not a string" do

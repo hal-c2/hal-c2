@@ -3,8 +3,8 @@ defmodule HalC2.Acp.FormTest do
 
   alias HalC2.Acp.Form
 
-  # As OpenCode 2.4 builds its question tool's form: a choice with a typed answer beside
-  # it, several choices, and text.
+  # `choice/2`, `several/0` and `typed/0` are fields as OpenCode 2.4 builds its question
+  # tool's form: a choice with a typed answer beside it, several choices, and text.
   defp form(properties, required \\ []),
     do: %{
       "mode" => "form",
@@ -81,11 +81,174 @@ defmodule HalC2.Acp.FormTest do
            ] = Form.questions(form(%{"q0" => field}))
   end
 
-  test "a form with a field that is no choice and no text is not shown in part" do
-    assert Form.questions(form(%{"q0" => choice(), "q1" => %{"type" => "boolean"}})) == nil
-    assert Form.questions(form(%{"q0" => "what"})) == nil
+  test "a form with a field no question can show is not shown in part" do
+    for odd <- [
+          "what",
+          %{"type" => "object"},
+          %{"type" => "array", "items" => %{"type" => "string"}},
+          %{"type" => "array", "items" => %{"anyOf" => []}},
+          %{"type" => "string", "oneOf" => [%{"const" => "a"}, %{"const" => 2}]},
+          %{"type" => "string", "enum" => ["a", nil]},
+          # Limits nothing the user answers could meet.
+          %{"type" => "number", "minimum" => 2, "maximum" => 1},
+          %{"type" => "string", "minLength" => 3, "maxLength" => 2},
+          Map.put(several(), "maxItems", 0),
+          Map.put(several(), "minItems", 3)
+        ] do
+      assert Form.questions(form(%{"q0" => choice(), "q1" => odd})) == nil, inspect(odd)
+      assert Form.questions(form(%{"q0" => choice(), "q1" => typed()})) != nil
+    end
+
+    # An id the clients would send back changed.
+    for key <- ["", " q0", String.duplicate("q", 201)],
+        do: assert(Form.questions(form(%{key => typed()})) == nil)
+
     assert Form.questions(form(%{})) == nil
     assert Form.questions(%{"mode" => "form"}) == nil
+  end
+
+  test "a form is bounded before it is stored" do
+    fields = fn count -> form(for n <- 1..count, into: %{}, do: {"q#{n}", typed()}) end
+    assert length(Form.questions(fields.(50))) == 50
+    assert Form.questions(fields.(51)) == nil
+
+    long = String.duplicate("é", 10_000)
+
+    options =
+      for n <- 1..500, do: %{"const" => "#{n}", "title" => "#{long}#{n}", "description" => long}
+
+    field = %{"type" => "string", "title" => long, "description" => long, "oneOf" => options}
+    params = form(%{"q0" => field})
+    assert [question] = Form.questions(params)
+    assert String.length(question["header"]) == 200
+    assert String.length(question["question"]) == 2_000
+    assert length(question["options"]) == 100
+
+    labels = Enum.map(question["options"], & &1["label"])
+    assert Enum.uniq(labels) == labels
+    assert Enum.all?(labels, &(String.length(&1) <= 210))
+    assert Enum.all?(question["options"], &(String.length(&1["description"]) == 500))
+    assert Form.content(params, %{"q0" => Enum.at(labels, 41)}) == {:ok, %{"q0" => "42"}}
+  end
+
+  test "a field that describes nothing is asked in the form's own words" do
+    params =
+      Map.put(form(%{"a" => %{"type" => "string"}, "b" => typed()}), "message", "Who are you?")
+
+    assert [
+             %{"header" => "Question 1", "question" => "Who are you?"},
+             %{"header" => "Or your own", "question" => "Who are you?"}
+           ] = Form.questions(params)
+  end
+
+  test "a yes or no, a number and plain values are questions too" do
+    params =
+      form(%{
+        "a" => %{"type" => "boolean", "title" => "Seed it"},
+        "b" => %{"type" => "integer", "title" => "Port"},
+        "c" => %{"type" => "string", "enum" => ["s", "l"], "enumNames" => ["Small", "Large"]},
+        "d" => %{"type" => "array", "items" => %{"type" => "string", "enum" => ["x", "y"]}}
+      })
+
+    assert [
+             %{
+               "options" => [%{"label" => "Yes"}, %{"label" => "No"}],
+               "allowCustomAnswer" => false
+             },
+             %{"options" => [], "allowCustomAnswer" => true, "multiSelect" => false},
+             %{"options" => [%{"label" => "Small"}, %{"label" => "Large"}]},
+             %{"options" => [%{"label" => "x"}, %{"label" => "y"}], "multiSelect" => true}
+           ] = Form.questions(params)
+
+    assert Form.content(params, %{
+             "a" => "No",
+             "b" => " 5432 ",
+             "c" => "Large",
+             "d" => ["y", "x", "y"]
+           }) ==
+             {:ok, %{"a" => false, "b" => 5432, "c" => "l", "d" => ["y", "x"]}}
+
+    assert Form.content(params, %{"a" => "maybe"}) == :no_option
+  end
+
+  test "options that would read the same stay apart" do
+    for {values, labels} <- [
+          {[" a", "a", "b"], [~s(" a"), ~s("a"), "b"]},
+          {[" a", "a", ~s("a")], [~s(" a"), ~s("a"), ~S("\"a\"")]},
+          {["a", "a", "b"], ["a", "b"]}
+        ] do
+      params = form(%{"q0" => %{"type" => "string", "enum" => values}})
+      assert [%{"options" => options}] = Form.questions(params)
+      assert Enum.map(options, & &1["label"]) == labels
+
+      for {value, label} <- Enum.zip(Enum.uniq(values), labels),
+          do: assert(Form.content(params, %{"q0" => label}) == {:ok, %{"q0" => value}})
+    end
+
+    # One option's value is the other's name: what the user sees is what is sent.
+    params = form(%{"q0" => choice("Swap", [{"on", "off"}, {"off", "on"}])})
+    assert Form.content(params, %{"q0" => "on"}) == {:ok, %{"q0" => "off"}}
+
+    params = form(%{"q0" => choice("Same", [{"1", "Keep"}, {"2", "Keep"}])})
+    assert [%{"options" => [%{"label" => ~s|Keep ("1")|}, _]}] = Form.questions(params)
+  end
+
+  test "a number goes back as one, or not at all" do
+    number = fn spec, text ->
+      Form.content(form(%{"q0" => Map.put_new(spec, "type", "number")}), %{"q0" => text})
+    end
+
+    whole = %{"type" => "integer"}
+
+    for {spec, text, value} <- [
+          {%{}, "3", 3},
+          {%{}, "-1.5", -1.5},
+          {%{}, ".5", 0.5},
+          {%{}, "1e3", 1.0e3},
+          {whole, "4.0", 4},
+          {%{"minimum" => 1, "maximum" => 3}, "3", 3}
+        ],
+        do: assert(number.(spec, text) === {:ok, %{"q0" => value}})
+
+    for {spec, text} <- [
+          {%{}, "three"},
+          {%{}, "3 apples"},
+          {%{}, "NaN"},
+          {%{}, "1e999"},
+          {whole, "4.5"},
+          {%{"minimum" => 1}, "0.5"},
+          {%{"maximum" => 3}, "4"}
+        ],
+        do: assert(number.(spec, text) == :unfit, text)
+  end
+
+  test "text keeps the limits its field declares" do
+    for {spec, fits, unfit} <- [
+          {%{"minLength" => 2, "maxLength" => 3}, "né", "nées"},
+          {%{"pattern" => "^[a-z]+$"}, "abc", "abc\n"},
+          {%{"format" => "email"}, "a@acme.test", "acme.test"},
+          {%{"format" => "uri"}, "https://acme.test/a", "acme"},
+          {%{"format" => "date"}, "2026-12-26", "26 December"},
+          {%{"format" => "date-time"}, "2026-12-26T10:00:00Z", "2026-12-26"}
+        ] do
+      params = form(%{"q0" => Map.put(spec, "type", "string")})
+      assert Form.content(params, %{"q0" => fits}) == {:ok, %{"q0" => fits}}
+      assert Form.content(params, %{"q0" => unfit}) == :unfit
+    end
+
+    # Limits this side cannot read are the agent's to check.
+    for spec <- [%{"pattern" => "("}, %{"format" => "hostname"}],
+        params = form(%{"q0" => Map.put(spec, "type", "string")}),
+        do: assert(Form.content(params, %{"q0" => "x y"}) == {:ok, %{"q0" => "x y"}})
+  end
+
+  test "too few or too many choices, and a required field left out, do not fit" do
+    params = form(%{"q0" => Map.merge(several(), %{"minItems" => 2, "maxItems" => 2})})
+    assert Form.content(params, %{"q0" => ["Linux"]}) == :unfit
+    assert Form.content(params, %{"q0" => ["Linux", "Mac"]}) == {:ok, %{"q0" => ["l", "m"]}}
+    assert Form.content(params, %{}) == {:ok, %{}}
+
+    assert Form.content(form(%{"q0" => typed()}, ["q0"]), %{"q0" => " "}) == :unfit
   end
 
   test "answers go back as the form's own values" do
@@ -96,20 +259,20 @@ defmodule HalC2.Acp.FormTest do
              "q0" => ["Postgres"],
              "q1" => ["Linux", "Mac"],
              "q2" => "words"
-           }) == %{"q0" => "pg", "q1" => ["l", "m"], "q2" => "words"}
+           }) == {:ok, %{"q0" => "pg", "q1" => ["l", "m"], "q2" => "words"}}
 
     # Typed beside a choice, alone or with one picked; the value itself is taken too.
-    assert Form.content(params, %{"q0" => ["Oracle"]}) == %{"q0_custom" => "Oracle"}
+    assert Form.content(params, %{"q0" => ["Oracle"]}) == {:ok, %{"q0_custom" => "Oracle"}}
 
     assert Form.content(params, %{"q0" => ["sq", "on disk"]}) ==
-             %{"q0" => "sq", "q0_custom" => "on disk"}
+             {:ok, %{"q0" => "sq", "q0_custom" => "on disk"}}
   end
 
   test "an unanswered question is left out, and typed text a choice does not take is refused" do
     params = form(%{"q0" => choice(), "q1" => several()})
 
-    assert Form.content(params, %{"q0" => " ", "q1" => []}) == %{}
-    assert Form.content(params, %{"q0" => ["Oracle"]}) == nil
-    assert Form.content(params, %{"q1" => ["Linux", "BSD"]}) == nil
+    assert Form.content(params, %{"q0" => " ", "q1" => []}) == {:ok, %{}}
+    assert Form.content(params, %{"q0" => ["Oracle"]}) == :no_option
+    assert Form.content(params, %{"q1" => ["Linux", "BSD"]}) == :no_option
   end
 end

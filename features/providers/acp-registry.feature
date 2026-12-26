@@ -1669,26 +1669,23 @@ Feature: ACP registry agents
     And a request id longer than 256 characters is cut to 256
 
   # AcpAdapterV2.ts: behaviour every ACP agent shares (registry agents, Grok, Antigravity).
-  @backlog
   Scenario: A form an agent asks the user to fill becomes questions
     When "acme" asks the user for a form with a text field, a choice and a yes-or-no field
     Then the user is asked one question per field
     And the choice offers the form's options and the yes-or-no field offers "Yes" and "No"
     And a field without a title is headed by its position, such as "Question 2"
 
-  @backlog
   Scenario Outline: An agent's form is answered, declined or dismissed
     Given "acme" asked the user to fill a form
     When the user <does>
     Then "acme" is told the form was <told>
 
     Examples:
-      | does                    | told                       |
-      | answers every question  | accepted, with the answers |
-      | dismisses the questions | cancelled                  |
+      | does                     | told                       |
+      | answers every question   | accepted, with the answers |
+      | dismisses every question | cancelled                  |
 
   # Upstream #19659: titled multi-selects became questions and answers kept the form's declared types.
-  @backlog
   Scenario: A form's answers go back with the types the form declared
     When "acme" asks the user for a form with a multi-select of "PostgreSQL" and "SQLite", a yes-or-no field and a number field
     Then the multi-select is one question that takes several of its options
@@ -1696,7 +1693,6 @@ Feature: ACP registry agents
     And options whose values differ only by spaces or quotes stay apart
 
   # Upstream #19659: a required field left invalid cancels; a form the clients cannot show is declined.
-  @backlog
   Scenario Outline: A form that cannot be answered goes back to the agent
     Given "acme" asked the user to fill a form <form>
     Then "acme" is told the form was <told>

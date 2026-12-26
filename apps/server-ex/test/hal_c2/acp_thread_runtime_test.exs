@@ -285,7 +285,6 @@ defmodule HalC2.Acp.ThreadRuntimeTest do
            }
   end
 
-  # OpenCode's own capabilities name one, over what every agent is offered.
   test "an OpenCode in a sandboxed review is not offered to ask the user",
        %{work: work, dir: dir, trace: trace} do
     thread_id = create_thread(work, "opencode", "fake/one")

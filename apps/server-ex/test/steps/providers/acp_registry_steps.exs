@@ -6184,6 +6184,242 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     context
   end
 
+  # --- forms -------------------------------------------------------------------------
+
+  defp form(properties, fields \\ %{}) do
+    Map.merge(
+      %{
+        "mode" => "form",
+        "message" => "Set up the project",
+        "requestedSchema" => %{"type" => "object", "properties" => properties}
+      },
+      fields
+    )
+  end
+
+  # A turn of "acme" that asks `params` of the user, up to where it waits on them:
+  # `:request` is the thread's pending request and `:questions` what it asks.
+  defp ask_form(context, params) do
+    text = "ask elicitation/create #{JSON.encode!(params)}"
+
+    ctx =
+      if Map.has_key?(context.threads, "Acme"),
+        do: Acp.follow_up(context, "Acme", text),
+        else: context |> acme() |> run_on_acme(text)
+
+    request =
+      Acp.await_stream(thread(ctx), fn state ->
+        Enum.find(HalC2.StreamState.list(state, "runtime-request"), &(&1["status"] == "pending"))
+      end)
+
+    item = form_item(ctx, request)
+    assert %{"type" => "user_input_request", "status" => "waiting"} = item
+    Map.merge(ctx, %{request: request, questions: item["questions"]})
+  end
+
+  defp form_item(ctx, request) do
+    Acp.stream(thread(ctx))
+    |> HalC2.StreamState.list("turn-item")
+    |> Enum.find(&(&1["requestId"] == request["id"]))
+  end
+
+  # Answers the open form; `:answers` is every answer "acme" got to what it asked, in order.
+  defp answer_form(ctx, answers) do
+    respond_form(ctx, %{"type" => "runtime-request.respond", "answers" => answers})
+  end
+
+  defp respond_form(ctx, command) do
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(
+        Map.merge(command, %{
+          "commandId" => "cmd-#{System.unique_integer([:positive])}",
+          "threadId" => thread(ctx),
+          "requestId" => ctx.request["id"]
+        })
+      )
+
+    form_answers(ctx)
+  end
+
+  # The turn carries on with the answer, and ends.
+  defp form_answers(ctx) do
+    runs = Acp.await_runs(thread(ctx), length(Acp.runs(thread(ctx))))
+    assert Enum.all?(runs, &(&1["status"] == "completed"))
+
+    answers =
+      for %{"event" => "response", "id" => "ask-" <> _} = answer <- Acp.log(ctx, "acme"),
+          do: answer["result"] || answer["error"]
+
+    assert length(answers) == length(runs)
+    Map.put(ctx, :answers, answers)
+  end
+
+  defp request_status(ctx, request),
+    do: HalC2.StreamState.get(Acp.stream(thread(ctx)), "runtime-request")[request["id"]]["status"]
+
+  step "{string} asks the user for a form with a text field, a choice and a yes-or-no field",
+       %{args: [_]} = context do
+    ask_form(
+      context,
+      form(%{
+        "a_name" => %{"type" => "string", "title" => "Name", "description" => "Its name?"},
+        "b_base" => %{
+          "type" => "string",
+          "oneOf" => [
+            %{"const" => "pg", "title" => "PostgreSQL", "description" => "A server"},
+            %{"const" => "sq", "title" => "SQLite"}
+          ]
+        },
+        "c_seed" => %{"type" => "boolean", "title" => "Seed it"}
+      })
+    )
+  end
+
+  step "the user is asked one question per field", context do
+    [%{"params" => init} | _] = Acp.requests(context, "acme", "initialize")
+    assert init["clientCapabilities"]["elicitation"] == %{"url" => %{}, "form" => %{}}
+
+    assert [
+             %{"id" => "a_name", "header" => "Name", "question" => "Its name?", "options" => []},
+             %{"id" => "b_base", "question" => "Set up the project", "multiSelect" => false},
+             %{"id" => "c_seed", "header" => "Seed it"}
+           ] = context.questions
+
+    assert Enum.map(context.questions, & &1["allowCustomAnswer"]) == [true, false, false]
+    context
+  end
+
+  step "the choice offers the form's options and the yes-or-no field offers {string} and {string}",
+       %{args: [yes, no]} = context do
+    [_, choice, seed] = context.questions
+
+    assert choice["options"] == [
+             %{"label" => "PostgreSQL", "description" => "A server"},
+             %{"label" => "SQLite", "description" => "SQLite"}
+           ]
+
+    assert Enum.map(seed["options"], & &1["label"]) == [yes, no]
+    context
+  end
+
+  step "a field without a title is headed by its position, such as {string}",
+       %{args: [header]} = context do
+    assert Enum.at(context.questions, 1)["header"] == header
+    context
+  end
+
+  step "{string} asked the user to fill a form", %{args: [_]} = context do
+    ask_form(
+      context,
+      form(%{
+        "base" => %{"type" => "string", "oneOf" => [%{"const" => "pg", "title" => "PostgreSQL"}]},
+        "name" => %{"type" => "string", "title" => "Name"}
+      })
+    )
+  end
+
+  step "the user answers every question", context do
+    ctx = answer_form(context, %{"base" => "PostgreSQL", "name" => "acme-db"})
+    Map.put(ctx, :accepted, %{"base" => "pg", "name" => "acme-db"})
+  end
+
+  step "the user dismisses every question", context do
+    respond_form(context, %{"type" => "thread.user-input.dismiss"})
+  end
+
+  step "{string} is told the form was accepted, with the answers", %{args: [_]} = context do
+    assert context.answers == [%{"action" => "accept", "content" => context.accepted}]
+    assert request_status(context, context.request) == "resolved"
+    context
+  end
+
+  step "{string} is told the form was cancelled", %{args: [_]} = context do
+    assert context.answers == [%{"action" => "cancel"}]
+    assert request_status(context, context.request) == "cancelled"
+    context
+  end
+
+  step "{string} is told the form was declined", %{args: [_]} = context do
+    ctx = form_answers(context)
+    assert ctx.answers == [%{"action" => "decline"}]
+    assert HalC2.StreamState.list(Acp.stream(thread(ctx)), "runtime-request") == []
+    ctx
+  end
+
+  step "{string} asks the user for a form with a multi-select of {string} and {string}, a yes-or-no field and a number field",
+       %{args: [_ | names]} = context do
+    values = for name <- names, do: %{"const" => String.downcase(name), "title" => name}
+
+    ask_form(
+      context,
+      form(%{
+        "bases" => %{"type" => "array", "title" => "Databases", "items" => %{"anyOf" => values}},
+        "seeded" => %{"type" => "boolean", "title" => "Seed it"},
+        "version" => %{"type" => "number", "title" => "Version"}
+      })
+    )
+  end
+
+  step "the multi-select is one question that takes several of its options", context do
+    assert [%{"id" => "bases", "multiSelect" => true, "options" => options}, _, _] =
+             context.questions
+
+    assert Enum.map(options, & &1["label"]) == ["PostgreSQL", "SQLite"]
+    context
+  end
+
+  step "{string} is sent a list for the multi-select, true or false for the yes-or-no field and a number for the number field",
+       %{args: [_]} = context do
+    ctx =
+      answer_form(context, %{
+        "bases" => ["PostgreSQL", "SQLite"],
+        "seeded" => "No",
+        "version" => "16.5"
+      })
+
+    assert ctx.answers == [
+             %{
+               "action" => "accept",
+               "content" => %{
+                 "bases" => ["postgresql", "sqlite"],
+                 "seeded" => false,
+                 "version" => 16.5
+               }
+             }
+           ]
+
+    ctx
+  end
+
+  # In a turn of its own, each option picked by the name it is shown under.
+  step "options whose values differ only by spaces or quotes stay apart", context do
+    values = [" a", "a", ~s("a")]
+    items = %{"type" => "string", "enum" => values}
+    ctx = ask_form(context, form(%{"which" => %{"type" => "array", "items" => items}}))
+
+    assert [%{"options" => options}] = ctx.questions
+    labels = Enum.map(options, & &1["label"])
+    assert length(labels) == 3 and Enum.uniq_by(labels, &String.trim/1) == labels
+
+    ctx = answer_form(ctx, %{"which" => labels})
+    assert %{"action" => "accept", "content" => %{"which" => ^values}} = List.last(ctx.answers)
+    ctx
+  end
+
+  step "{string} asked the user to fill a form and the user left a required number invalid",
+       %{args: [_]} = context do
+    params = form(%{"port" => %{"type" => "integer", "title" => "Port"}})
+    params = put_in(params["requestedSchema"]["required"], ["port"])
+    context |> ask_form(params) |> answer_form(%{"port" => "the usual one"})
+  end
+
+  step "{string} asked the user to fill a form with a field kind no question can show",
+       %{args: [_]} = context do
+    fields = %{"name" => %{"type" => "string"}, "place" => %{"type" => "object"}}
+    ask = "ask elicitation/create #{JSON.encode!(form(fields))}"
+    context |> acme() |> run_on_acme(ask)
+  end
+
   step "the MC advertised only URL requests to an ACP agent", context do
     acme(context)
   end
