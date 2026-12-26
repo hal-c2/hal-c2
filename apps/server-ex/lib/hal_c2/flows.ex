@@ -109,8 +109,8 @@ defmodule HalC2.Flows do
   def set_enabled(_id, _enabled), do: invalid("enabled is true or false.")
 
   @doc """
-  Sets whether the flow `id`'s runs keep the raw values their triggers passed on in their
-  stored outputs and checkpoints (`HalC2.Flows.Run`). Absent, as on a flow made before
+  Sets whether the flow `id`'s runs keep the values their triggers passed on, and what
+  their nodes built from them, in what they store (`HalC2.Flows.Run`). Absent, as on a flow made before
   the setting, they are kept.
   """
   def set_keep_trigger_values(id, keep) when is_boolean(keep),
@@ -118,8 +118,26 @@ defmodule HalC2.Flows do
 
   def set_keep_trigger_values(_id, _keep), do: invalid("keepTriggerValues is true or false.")
 
-  @doc "Whether the runs of `flow` keep its triggers' raw values."
+  @doc "Whether the runs of `flow` keep its triggers' values."
   def keeps_trigger_values?(flow), do: not is_map(flow) or flow["keepTriggerValues"] != false
+
+  @doc """
+  What a run of `trigger`, or an error about it, says started it: the trigger's
+  `summary`, or its node type's name in a flow that does not keep its triggers' values,
+  whose summaries hold some of them (a person's name, a thread's title). `own_summary`
+  marks one the MC worded with none.
+  """
+  def shown_summary(flow_id, trigger) when is_binary(flow_id) do
+    node = graph(Streams.state(stream_id(flow_id))).nodes[trigger.node_id]
+    shown_summary(get(flow_id), node, trigger)
+  end
+
+  @doc "`shown_summary/2` for a flow and its trigger's node as already read."
+  def shown_summary(flow, node, trigger) do
+    if trigger[:own_summary] || keeps_trigger_values?(flow),
+      do: trigger.summary,
+      else: (node && NodeTypes.spec(node["type"]))["label"] || "Its trigger"
+  end
 
   # A flow turned off watches nothing, so it has nothing to say about it. One turned
   # on from off is stamped with when, which its GitHub triggers hear from however late
@@ -709,6 +727,7 @@ defmodule HalC2.Flows do
               payload: inputs,
               key: "manual:" <> HalC2.Environment.uuid4(),
               summary: "Run by hand",
+              own_summary: true,
               coalesce: true,
               by_hand: true
             })
@@ -967,7 +986,7 @@ defmodule HalC2.Flows do
       release_fn.(claim_key)
 
       Logger.warning(
-        "Flow #{flow_id} exited before taking trigger #{trigger.key}: #{Exception.format_exit(reason)}"
+        "Flow #{flow_id} exited before taking trigger #{trigger.key}: #{Live.exit_text(reason)}"
       )
 
       {:error, {:exit, reason}}
@@ -1661,6 +1680,7 @@ defmodule HalC2.Flows do
       payload: if(is_map(arguments), do: arguments, else: %{}),
       key: "mcp:" <> HalC2.Environment.uuid4(),
       summary: "An agent called #{name}",
+      own_summary: true,
       coalesce: false
     }
   end
@@ -1716,6 +1736,7 @@ defmodule HalC2.Flows do
       payload: payload,
       key: "schedule:" <> fire_key,
       summary: summary,
+      own_summary: true,
       coalesce: true,
       by_hand: by_hand
     }

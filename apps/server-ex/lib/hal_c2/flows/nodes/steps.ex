@@ -24,6 +24,9 @@ defmodule HalC2.Flows.Nodes.Template do
   def run(inputs, config, _ctx),
     do: {:ok, %{"text" => render(config["template"] || "", inputs["variables"])}}
 
+  @impl true
+  def recompute(inputs, config), do: run(inputs, config, %{})
+
   @doc "Fills `template` from `variables`."
   def render(template, variables) when is_binary(template) do
     vars =
@@ -114,6 +117,10 @@ defmodule HalC2.Flows.Nodes.AgentRun do
   end
 
   defp bad, do: {:error, "The report fields are a list of names."}
+
+  # The thread's id; its turn's text and report hold what the prompt gave the agent.
+  @impl true
+  def own_outputs, do: ["thread"]
 
   @impl true
   def run(inputs, config, ctx) do
@@ -803,6 +810,10 @@ defmodule HalC2.Flows.Nodes.AgentSend do
   def validate(_config), do: :ok
 
   defp blank?(value), do: not (is_binary(value) and String.trim(value) != "")
+
+  # The thread its settings name or it started, never one it was given.
+  @impl true
+  def own_outputs, do: ["thread"]
 
   @impl true
   def run(inputs, config, ctx) do
