@@ -313,12 +313,58 @@ Feature: Codex
       | the MC checks Codex's version         |
       | Codex writes a title for a new thread |
 
+  # #3919: `codex app-server`, which runs a thread, refuses `--oss`, `--local-provider` and
+  # `--profile`; `codex exec` takes them.
+  Scenario Outline: A Codex thread runs on the provider its launch arguments name
+    Given Codex has a profile "work" on the model provider "acme"
+    And Codex's own local provider is "lmstudio"
+    And the Codex instance has the launch arguments "<arguments>"
+    When the user sends a message to a Codex thread
+    Then the Codex thread runs on the model provider "<provider>"
+
+    Examples:
+      | arguments                                            | provider |
+      | --oss                                                | lmstudio |
+      | --oss --local-provider ollama                        | ollama   |
+      | --local-provider=ollama                              | ollama   |
+      | --profile work                                       | acme     |
+      | -p work --config model_provider=mine                 | mine     |
+      | --config model_provider=mine --oss                   | lmstudio |
+
+  Scenario Outline: A launch argument Codex cannot follow fails the turn and names it
+    Given the Codex instance has the launch arguments "<arguments>"
+    When the user sends a message to a Codex thread
+    Then the turn fails before Codex starts, naming "<argument>" and "<remedy>"
+
+    Examples:
+      | arguments      | argument       | remedy           |
+      | --profile gone | --profile gone | gone.config.toml |
+      | --oss          | --oss          | --local-provider |
+
   # Upstream #15839: MCP servers in Codex's launch arguments are kept beside HAL-C2's own
-  @backlog
   Scenario: MCP servers named in Codex's launch arguments stay alongside HAL-C2's
     Given the Codex instance's launch arguments add the MCP server "docs"
     When a Codex thread starts, resumes, forks or is rolled back
     Then Codex has both "docs" and HAL-C2's tools
+
+  Scenario Outline: A feature turned on in Codex's launch arguments stays on when agents use HAL-C2 workers
+    Given the project allows the HAL-C2 tools
+    And the subagents setting is HAL-C2 workers
+    And the Codex instance has the launch arguments "<arguments>"
+    When a Codex turn starts
+    Then Codex is started with "memories" on and its subagent features turned off
+
+    Examples:
+      | arguments                 |
+      | --enable memories         |
+      | -c features.memories=true |
+
+  Scenario: Codex's launch arguments do not turn its subagents back on when agents use HAL-C2 workers
+    Given the project allows the HAL-C2 tools
+    And the subagents setting is HAL-C2 workers
+    And the Codex instance has the launch arguments "--enable multi_agent -c features.multi_agent_v2=true"
+    When a Codex turn starts
+    Then Codex is started with its subagent features turned off
 
   Scenario: Reverting a Codex turn rolls Codex back too
     Given a Codex thread with three turns

@@ -99,6 +99,8 @@ defmodule HalC2.Prop.ThreadMoveCluster do
       HalC2.Test.PeerEnv.app_env(
         start_mc: true,
         home: home,
+        # A result a case leaves untold stays so until the case has it told (`tell_tasks/1`).
+        auto_actions: false,
         port: 0,
         agent_sessions_home: user,
         codex_command: [
@@ -252,6 +254,7 @@ defmodule HalC2.Prop.ThreadMoveCluster do
     item = %{
       "id" => "#{id}-app",
       "threadId" => id,
+      "ordinal" => 1,
       "mcpApp" => %{"attachmentId" => app, "server" => "weather", "tool" => "forecast"}
     }
 
@@ -445,8 +448,154 @@ defmodule HalC2.Prop.ThreadMoveCluster do
     do: HalC2.Orchestration.dispatch(%{"type" => "queue.resume", "threadId" => id})
 
   @doc """
+  The agent of the thread `id` delegates the task `n`: the task is in the thread's stream
+  and its child a thread in `project`, as `HalC2.Orchestration.Delegation` records and
+  launches them. A thread that moves, or has moved, is refused, as there.
+  """
+  def start_task(id, n, project) do
+    child = child(id, n)
+    at = HalC2.Orchestration.Entities.now()
+
+    recorded =
+      HalC2.Streams.transact(id, :thread, fn state ->
+        thread = HalC2.StreamState.get(state, "thread")[id] || %{}
+
+        if thread["moving"] || thread["movedTo"] do
+          {[], {:error, "the thread is moving, or has moved"}}
+        else
+          task = %{
+            "id" => task(id, n),
+            "threadId" => id,
+            "origin" => "app_owned",
+            "childThreadId" => child,
+            # The fake Codex answers this at once when it hears the result; the "ask" in
+            # "task" alone has it ask the user a question and wait.
+            "title" => "where are we with task #{n}",
+            "status" => "running",
+            "runId" => "#{id}-asked-#{n}",
+            "completionWake" => "always",
+            "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil},
+            "startedAt" => at
+          }
+
+          node = %{"id" => task(id, n), "kind" => "subagent", "status" => "running"}
+
+          {[
+             HalC2.Orchestration.upsert(state, "subagent", task["id"], fn _ -> task end),
+             HalC2.Orchestration.upsert(state, "node", node["id"], fn _ -> node end)
+           ], :ok}
+        end
+      end)
+
+    with :ok <- recorded do
+      {:ok, _} =
+        HalC2.Orchestration.dispatch(%{
+          "type" => "thread.create",
+          "threadId" => child,
+          "projectId" => project,
+          "title" => "task #{n}",
+          "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"}
+        })
+
+      lineage = %{"relationshipToParent" => "subagent", "parentThreadId" => id}
+      {:ok, _} = commit(child, "thread", child, %{"lineage" => lineage})
+      :ok
+    end
+  end
+
+  @doc """
+  The task `n` of the thread `id` ends: its child's turn does, and the thread is told
+  (`:told`), or the MC stopped before it told it (`:untold`), as `tell_tasks/1` then does.
+  Returns once the turn that hears the result, if any, is over.
+  """
+  def end_task(id, n, :told) do
+    child = child(id, n)
+    at = HalC2.Orchestration.Entities.now()
+
+    run = %{
+      "id" => "run:" <> child,
+      "threadId" => child,
+      "ordinal" => 1,
+      "status" => "completed",
+      "startedAt" => at,
+      "completedAt" => at
+    }
+
+    {:ok, _} = commit(child, "run", run["id"], run)
+    HalC2.Orchestration.Delegation.finished(child, run["id"], "completed")
+    idle(id)
+    # The turn that heard it tells the thread the other results it has not heard as it
+    # ends, maybe a moment later.
+    tell_tasks(id)
+  end
+
+  def end_task(id, n, :untold) do
+    ended = %{"status" => "completed", "result" => "Done"}
+    {:ok, _} = commit(id, "subagent", task(id, n), ended)
+    :ok
+  end
+
+  @doc "Tells the thread `id` the results it has not heard, as the MC does by itself."
+  def tell_tasks(id) do
+    HalC2.Orchestration.Delegation.flush_pending(id)
+    idle(id)
+  end
+
+  defp task(id, n), do: "#{id}-task-#{n}"
+  defp child(id, n), do: "#{id}-child-#{n}"
+
+  defp commit(id, kind, eid, fields),
+    do: HalC2.Streams.commit(id, :thread, [{kind, eid, %{"s" => fields}}])
+
+  # Returns once no turn of the thread `id` waits or works.
+  defp idle(id) do
+    :ok = HalC2.Streams.watch(id, self())
+    await_idle(id)
+  end
+
+  defp await_idle(id) do
+    runs = HalC2.StreamState.list(state(id), "run")
+
+    if Enum.any?(runs, &(&1["status"] in ~w(queued starting running waiting))) do
+      receive do
+        {:hal_c2_stream, ^id, _} -> await_idle(id)
+      after
+        30_000 -> raise "the turn that hears a result never ended: #{inspect(runs)}"
+      end
+    else
+      :ok
+    end
+  end
+
+  defp state(id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
+
+  # Each task of the thread by its number: `:going`, `:untold`, `:told` once a message of
+  # the thread has its result, or `:lost` when it counts as told and none has.
+  defp tasks(id, state) do
+    told =
+      state
+      |> HalC2.StreamState.list("message")
+      |> Enum.flat_map(&(get_in(&1, ["delegatedCompletion", "taskIds"]) || []))
+
+    for task <- HalC2.StreamState.list(state, "subagent"), into: %{} do
+      n = task["id"] |> String.replace_prefix("#{id}-task-", "") |> String.to_integer()
+
+      how =
+        cond do
+          task["status"] == "running" -> :going
+          task["id"] in told -> :told
+          task["completionDelivery"]["state"] == "pending" -> :untold
+          true -> :lost
+        end
+
+      {n, how}
+    end
+  end
+
+  @doc """
   What this machine has of the thread `id`: `:none`, `:forward` (a forwarding record),
-  `{:moving, title}` or `{:live, title, messages, attachment, plugin}`, where
+  `{:moving, title}` or `{:live, title, messages, attachment, plugin, tasks}`, where
+  `messages` are those it was made with, `tasks` how each task it delegated stands,
   `attachment` is `{sha256 of the first message's attachment, the thread's MCP app
   document}` as stored here and
   `plugin` the mark of the plugin that started it, or nil.
@@ -463,8 +612,12 @@ defmodule HalC2.Prop.ThreadMoveCluster do
         {:moving, thread["title"]}
 
       thread ->
-        state = HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
-        messages = HalC2.StreamState.list(state, "message")
+        state = state(id)
+
+        messages =
+          for m <- HalC2.StreamState.list(state, "message"),
+              String.starts_with?(m["id"], "#{id}-m"),
+              do: m
 
         app = HalC2.Attachments.thread_segment(id) <> "-mcp-app-prop"
 
@@ -479,7 +632,7 @@ defmodule HalC2.Prop.ThreadMoveCluster do
            end}
 
         {:live, thread["title"], messages |> Enum.map(& &1["text"]) |> Enum.sort(), attachment,
-         thread["plugin"]}
+         thread["plugin"], tasks(id, state)}
     end
   end
 

@@ -6,12 +6,14 @@
 # FAKE_CODEX_CONFIG is the whole config (JSON) it answers with instead; "error" fails it.
 # config/read also has the `model_reasoning_summary` and `mcp_optional_startup_grace_ms` of
 # the `.codex/config.toml` in the directory it asks about, and fails when either has no value.
+# `includeLayers` also answers the launch arguments as a layer of their own.
 # FAKE_CODEX_CATALOG plays Codex's shared model catalog (pingdotgg/t3code#18200):
 # initialize reports CODEX_HOME as `codexHome`, model/list answers from
 # `$CODEX_HOME/models_cache.json`, and the first model/list refreshes that file as the
 # backend would for this process's originator: Ultrafast only for an account entitled
 # to it (FAKE_ULTRAFAST_ENTITLED=1) on an app's originator, never the plain CLI's.
 import json, os, re, time
+import fake_codex_launch
 from datetime import datetime, timezone
 
 refreshed = False
@@ -57,8 +59,9 @@ def handle(method, mid, params, send):
         if given == "error":
             send({"id": mid, "error": {"code": -32603, "message": "config"}})
             return True
+        layers = {"layers": fake_codex_launch.layers()} if params.get("includeLayers") else {}
         if given:
-            send({"id": mid, "result": {"config": json.loads(given)}})
+            send({"id": mid, "result": {"config": json.loads(given), **layers}})
             return True
         tier = os.environ.get("FAKE_CODEX_SERVICE_TIER")
         config = {"service_tier": tier} if tier else {}
@@ -70,6 +73,6 @@ def handle(method, mid, params, send):
                     send({"id": mid, "error": {"code": -32603, "message": "error loading config: missing value"}})
                     return True
                 config[key] = json.loads(found[1]) if found else None
-        send({"id": mid, "result": {"config": config}})
+        send({"id": mid, "result": {"config": config, **layers}})
         return True
     return False

@@ -185,6 +185,23 @@ defmodule HalC2.Acp.OpenCodeTest do
              {:error, "OpenCode could not refuse the permission request (HTTP 503)"}
   end
 
+  test "an ask is granted for one time only" do
+    {server, log} =
+      server(%{
+        "/permission/per_1/reply" => {200, true},
+        "/permission/per_2/reply" => {503, %{}}
+      })
+
+    assert OpenCode.grant(server, "/srv/a", "per_1") == :ok
+    assert [%{"method" => "POST", "body" => body}] = FakeHttp.requests(log)
+    assert JSON.decode!(body) == %{"reply" => "once"}
+
+    assert OpenCode.grant(server, "/srv/a", "per_gone") == :gone
+
+    assert OpenCode.grant(server, "/srv/a", "per_2") ==
+             {:error, "OpenCode could not grant the permission request (HTTP 503)"}
+  end
+
   describe "whether a program has a server" do
     # A command no other test uses: what is known of one is kept for the MC.
     defp command, do: ["/opencode-#{System.unique_integer([:positive])}", "acp"]

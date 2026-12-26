@@ -1704,6 +1704,15 @@ Feature: OpenCode
     And the turn completes without a permission prompt
     And the parent thread shows which permission was refused and how to allow it
 
+  # In Full access the main agent is never asked about anything, and neither is its subagent.
+  @priority-high
+  Scenario: An OpenCode 1 child in Full access is granted what it asks for
+    Given the user started OpenCode with Full access
+    When a new subagent reads the project's .env file
+    Then the read is granted that one time
+    And the turn completes without a permission prompt
+    And the parent thread shows no refusal
+
   # Upstream #33640: OpenCode keeps its cached models when a cold probe lists none.
   @shared @priority-high
   Scenario: OpenCode keeps cached models through an empty startup probe

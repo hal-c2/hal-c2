@@ -40,6 +40,7 @@ defmodule HalC2.ThreadMoveProofTest do
       "HalC2.ThreadMove state :task" => "asked",
       "HalC2.ThreadMove state :asked" => "asked",
       "HalC2.ThreadMove state :queue" => "settle",
+      "HalC2.ThreadMove hook(:marking)" => ~w(begin owes?),
       "HalC2.ThreadMove hook(:sending)" => "begin",
       "HalC2.ThreadMove hook(:accepted)" => "moved",
       "HalC2.ThreadMove hook(:staged)" => "stage",
@@ -98,7 +99,10 @@ defmodule HalC2.ThreadMoveProofTest do
         "an MC is removed from the cluster: it stops, its links break, it never rejoins",
       "switch-off" =>
         "an MC is switched off: it stops and its links break, but it stays in the member table",
-      "switch-on" => "it is switched back on and starts again"
+      "switch-on" => "it is switched back on and starts again",
+      "delegate" => "the thread's agent delegates a task (HalC2.Orchestration.Delegation)",
+      "task-end" => "the task's child ends, on the MC it was started on",
+      "tell" => "that MC tells the thread the task's result"
     },
     scenarios: %{
       "threads/moving-between-machines.feature" => [
@@ -113,6 +117,8 @@ defmodule HalC2.ThreadMoveProofTest do
         "The source restarting while the destination takes the thread does not undo the move",
         "The source going offline after the destination confirmed does not undo the move",
         "A thread cannot be moved twice at once",
+        "A thread that waits for a task it delegated is not moved",
+        "A thread that has not heard the result of a task it delegated is not moved",
         "A thread its plugin keeps on the machine is not moved",
         "A thread its plugin keeps is refused by the machine it would arrive on"
       ]
@@ -122,7 +128,7 @@ defmodule HalC2.ThreadMoveProofTest do
   @faults ~w(crash partition time-out mover-died remove switch-off)
   @fair ~w(begin moved forward called-off broke-off taking taking-gone stage
            take import import-failed refused gave-up answer settle let-go again release forsake found
-           restart heal drop switch-on)
+           restart heal drop switch-on task-end tell)
 
   # Each searches every state for all of twice, lost, hurts and wrong at once.
   for init <- ["two(2, 2)", "three(2, 2)"] do
@@ -151,6 +157,28 @@ defmodule HalC2.ThreadMoveProofTest do
 
   test "a move a destination refuses for its plugin never gets stuck", %{proof: proof} do
     refute_deadlock(proof, "old(2, 1)", "settled", besides: @faults)
+  end
+
+  # A task's result is told where the task was started, so the thread must still be there.
+  test "a thread never goes on elsewhere while it waits for a task it delegated",
+       %{proof: proof} do
+    refute_reachable(proof, "owing(2, 1, 2)", "broken", [])
+  end
+
+  test "a task's result is told, whatever becomes of the thread's moves", %{proof: proof} do
+    refute_deadlock(proof, "owing(2, 1, 1)", "settled", besides: @faults)
+  end
+
+  # Both halves are needed: begin/4 asking for the tasks as it marks the thread, and a
+  # thread that moves taking on none.
+  test "a move that did not ask for the thread's tasks would leave a result behind",
+       %{proof: proof} do
+    assert_reachable(proof, "careless(1, 0, 1)", "missed", [])
+  end
+
+  test "a thread that delegated while it moves would leave the result behind",
+       %{proof: proof} do
+    assert_reachable(proof, "rash(1, 0, 1)", "missed", [])
   end
 
   # The thread keeps only the last move from each MC. Keeping only the last of all fails
