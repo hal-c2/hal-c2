@@ -756,8 +756,9 @@ defmodule HalC2.Mcp.Tools.Threads do
   # launch's to refuse, as it is for every client.
   defp model_offered(project_id, %{"instanceId" => instance, "model" => model})
        when is_binary(model) do
-    provider =
-      Enum.find(HalC2.Settings.providers_for(project_id), &(&1["instanceId"] == instance))
+    target = %{"providerInstanceId" => instance, "model" => model}
+    providers = HalC2.Environment.providers_for_targets(project_id, [target], nil)
+    provider = Enum.find(providers, &(&1["instanceId"] == instance))
 
     HalC2.Orchestration.Delegation.model_advertised(
       (provider && provider["models"]) || [],
