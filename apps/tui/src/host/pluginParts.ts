@@ -419,7 +419,7 @@ export function createPluginParts(options: PluginPartsOptions) {
       if (!same) stale.add(key);
       made.reach.set(same ? tab.machines : []);
     }
-    for (const [key, made] of [...built]) {
+    for (const [key, made] of built) {
       if (!stale.has(key)) {
         made.reach.announce();
         continue;
@@ -514,7 +514,7 @@ export function createPluginParts(options: PluginPartsOptions) {
       .join("\n");
     const rebuildSections = signature !== sectionsSignature;
     sectionsSignature = signature;
-    for (const [key, made] of [...extras]) {
+    for (const [key, made] of extras) {
       const extra = wanted.find((known) => known.key === key);
       const same = extra && digestOf(sources.of(extra)) === made.digest;
       if (!same || (rebuildSections && made.extra.slot === "sections")) dropExtra(key);
@@ -832,7 +832,7 @@ export function createPluginParts(options: PluginPartsOptions) {
       sources.keep([]);
       for (const made of built.values()) letGo(made);
       built.clear();
-      for (const key of [...extras.keys()]) dropExtra(key);
+      for (const key of extras.keys()) dropExtra(key);
       planner?.dispose();
       planner = null;
       reviews?.dispose();
