@@ -50,6 +50,16 @@ defmodule HalC2.AntigravityAttachmentsTest do
         do: assert(Antigravity.attachment_blocks([attached(name, mime, size)], true) == {:ok, []})
   end
 
+  test "a link keeps the whole path of a file in a folder named with a # or a ?", %{tmp_dir: tmp} do
+    Application.put_env(:hal_c2, :home, Path.join(tmp, "a #1?"))
+    File.mkdir_p!(HalC2.Attachments.dir())
+    video = attached("demo.mp4", "video/mp4", @mib)
+
+    assert {:ok, [%{"uri" => uri}]} = Antigravity.attachment_blocks([video], true)
+    assert %URI{path: path, query: nil, fragment: nil} = URI.parse(uri)
+    assert URI.decode(path) == video.path
+  end
+
   test "only files past the budget lose their own form, and an image is refused" do
     audio = for n <- 1..4, do: attached("clip-#{n}.mp3", "audio/mpeg", 15 * @mib)
     image = attached("photo.png", "image/png", 6 * @mib)
