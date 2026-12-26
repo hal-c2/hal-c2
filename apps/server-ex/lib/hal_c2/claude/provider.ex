@@ -1204,7 +1204,7 @@ defmodule HalC2.Claude.Provider do
 
   defp stop_after(session, ms) do
     Process.unlink(session)
-    {:ok, _timer} = :timer.apply_after(ms, GenServer, :stop, [session])
+    {:ok, _timer} = :timer.apply_after(ms, fn -> stop(session) end)
     :ok
   end
 
