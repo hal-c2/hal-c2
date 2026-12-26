@@ -4,6 +4,7 @@ defmodule HalC2.MuseTest do
 
   alias HalC2.Muse
   alias HalC2.Muse.ThreadRuntime
+  alias HalC2.Orchestration.{NativeSubagent, TurnWriter}
   alias HalC2.StreamState
 
   test "command ids are UUIDv7s that sort by time" do
@@ -153,7 +154,7 @@ defmodule HalC2.MuseTest do
   # A host a v4 runtime started was started trusted, so it serves on until the
   # project's trust says otherwise.
   test "a v4 runtime's host keeps serving a trusted project after a hot update" do
-    assert {:ok, %{v: 6, host: {"muse", "full-access", "/w", true}}} =
+    assert {:ok, %{v: 7, host: {"muse", "full-access", "/w", true}}} =
              ThreadRuntime.code_change(
                4,
                %{v: 4, host: {"muse", "full-access", "/w"}, turn: nil},
@@ -162,22 +163,10 @@ defmodule HalC2.MuseTest do
   end
 
   test "a v1 runtime state keeps working after a hot update" do
-    assert {:ok, %{v: 6, last_ids: nil, started: true, subs: %{}} = state} =
+    assert {:ok, %{v: 7, last_ids: nil, started: true, subs: %{}} = state} =
              ThreadRuntime.code_change(1, %{v: 1, last_turn: "provider-turn:x", turn: nil}, nil)
 
     refute Map.has_key?(state, :last_turn)
-  end
-
-  test "a subagent that a v3 runtime showed as a tool call stays one after a hot update" do
-    muse = %{
-      "sa" => %{"itemId" => "sa", "kind" => "subagent"},
-      "t" => %{"itemId" => "t", "kind" => "toolCall"}
-    }
-
-    assert {:ok, %{v: 6, subs: %{"sa" => :tool} = subs}} =
-             ThreadRuntime.code_change(3, %{v: 3, muse: muse, turn: nil}, nil)
-
-    assert map_size(subs) == 1
   end
 
   # The migrated `:tool` routing itself: a later revision of that subagent is shown
@@ -189,7 +178,7 @@ defmodule HalC2.MuseTest do
     started = subagent_item(%{"status" => "inProgress", "revision" => 1})
 
     {:ok, state} =
-      ThreadRuntime.code_change(3, runtime_state(%{v: 3, muse: %{"sa" => started}}), nil)
+      ThreadRuntime.code_change(3, shown_as_tool(%{v: 3, muse: %{"sa" => started}}), nil)
 
     {:noreply, _state} = item_completed(state, %{"revision" => 2})
     stream = HalC2.Streams.Server.state(HalC2.Streams.ensure("thread-1"))
@@ -197,6 +186,38 @@ defmodule HalC2.MuseTest do
 
     assert [%{"type" => "dynamic_tool", "status" => "completed"}] =
              StreamState.list(stream, "turn-item")
+  end
+
+  # v7 keeps a subagent past its turn: one a v6 runtime had running goes on as the same.
+  @tag :tmp_dir
+  test "a subagent a v6 runtime had running answers after its turn", %{tmp_dir: dir} do
+    start_streams(dir)
+    started = subagent_item(%{"status" => "inProgress", "revision" => 1})
+    request = {:approval, %{"approvalId" => "a1"}}
+
+    {:ok, state} =
+      ThreadRuntime.code_change(6, Map.put(v6(started), :requests, %{"r1" => request}), nil)
+
+    assert %{v: 7, answered: [], requests: %{"r1" => {:approval, %{ids: %{run: "run-1"}}}}} =
+             state
+
+    {:noreply, state} = ended(%{state | requests: %{}}, "turn-1")
+    {:noreply, _state} = item_completed(state, %{"revision" => 2})
+
+    stream = HalC2.Streams.Server.state(HalC2.Streams.ensure("thread-1"))
+
+    assert [%{"status" => "completed", "result" => "Done."}] =
+             StreamState.list(stream, "subagent")
+  end
+
+  @tag :tmp_dir
+  test "a subagent a v6 runtime had seen end stays ended", %{tmp_dir: dir} do
+    start_streams(dir)
+    {:ok, state} = ThreadRuntime.code_change(6, v6(subagent_item(%{"revision" => 2})), nil)
+    assert state.subs == %{}
+    {:noreply, _state} = item_event(state, "item/updated", %{"revision" => 3})
+    stream = HalC2.Streams.Server.state(HalC2.Streams.ensure("thread-1"))
+    assert [_] = StreamState.list(stream, "subagent")
   end
 
   # The two together: a subagent migrated to `:tool` by the hot update, whose
@@ -209,7 +230,7 @@ defmodule HalC2.MuseTest do
     started = subagent_item(%{"status" => "inProgress", "revision" => 1})
 
     {:ok, state} =
-      ThreadRuntime.code_change(3, runtime_state(%{v: 3, muse: %{"sa" => started}}), nil)
+      ThreadRuntime.code_change(3, shown_as_tool(%{v: 3, muse: %{"sa" => started}}), nil)
 
     {:noreply, _state} =
       item_completed(state, %{
@@ -430,7 +451,7 @@ defmodule HalC2.MuseTest do
         runtime_state(%{v: 5, turn: nil, joined: MapSet.new(["joined"])})
         |> Map.drop([:wakes, :ended])
 
-      assert {:ok, %{v: 6} = state} = ThreadRuntime.code_change(5, v5, nil)
+      assert {:ok, %{v: 7} = state} = ThreadRuntime.code_change(5, v5, nil)
 
       state =
         for id <- ["turn-1", "joined"], reduce: state do
@@ -516,6 +537,22 @@ defmodule HalC2.MuseTest do
       },
       fields
     )
+  end
+
+  # A runtime that shows the subagent "sa" as a tool call, as one before v4 did.
+  defp shown_as_tool(fields),
+    do: fields |> runtime_state() |> TurnWriter.ensure_item("run-1:sa", :tool, %{"title" => "sa"})
+
+  # A v6 runtime at a turn with the subagent "sa" running.
+  defp v6(item) do
+    state = runtime_state()
+    task = %{"title" => "Review the diff", "prompt" => "Review the diff"}
+    sub = NativeSubagent.start(state.turn.ids, "run-1:sa", task)
+    entry = %{sub: sub, progress: nil, prompt: "Review the diff", done: false}
+
+    state
+    |> Map.drop([:children, :answered])
+    |> Map.merge(%{v: 6, muse: %{"sa" => item}, subs: %{"sa" => entry}})
   end
 
   defp item_completed(state, fields), do: item_event(state, "item/completed", fields)

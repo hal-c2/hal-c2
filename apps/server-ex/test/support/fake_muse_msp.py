@@ -19,6 +19,7 @@
 #   context   {"usedTokens", "windowTokens"}: every turn says so as it starts (session/contextUsage).
 #             Without it the MC keeps room for an answer it knows nothing of per turn, and
 #             leaves the session for a new one after a few
+#   refuseDecide  n: the first n answers to a child's request (`childAsk`) are refused
 #   mismatch  "session/start", "session/resume" or "turn/start": answered under another id
 #
 # Turn steps: {"text": s}, {"shell": command} and {"edit": path} (asked first unless
@@ -44,6 +45,15 @@
 # without "id"; "held" keeps it until SIGCONT, which starts the oldest one held, or else ends the
 # wait of the running turn, which goes on). Without a match the reply names the conversation so
 # far.
+#
+# Subagents and workflows that go on after their turn are scripted item by item:
+#   {"item": {"as": name, "kind", ...}}  the next revision of the item called `name`: the
+#             fields given over those it had (null drops one), under the turn it began in.
+#             Its first is item/started, one whose status is not inProgress item/completed
+#   {"childAsk": {"as": name, "command", "then": [steps]}}  that item's agent asks to run
+#             a command, and `then` follows once Muse has taken an answer
+#   {"after": [[steps], ...]}  what comes once the turn is over: each SIGCONT plays the next
+#             of these, of the two steps above and "ownTurn"
 #
 # Turns run one after another: a turn/start that comes while one runs is queued behind it, and
 # interrupted there it ends without having started.
@@ -116,7 +126,8 @@ log({"start": {
     "env": {k: v for k, v in os.environ.items() if k.startswith(ENV_PREFIXES)},
 }})
 
-state = {"session": None, "turn": None, "late": [], "overloaded": {}, "waiting": [], "held": []}
+state = {"session": None, "turn": None, "late": [], "overloaded": {}, "waiting": [], "held": [],
+         "items": {}, "asks": {}, "after": [], "refused": 0}
 # Held while a turn starts or ends, so its turn/completed is out before the next one starts.
 TURNS = threading.Lock()
 # What the running turn waits on, by its id: decisions, answers, interrupts and steers.
@@ -207,10 +218,61 @@ def start_own(sid, own):
 
 
 def release():
-    if state["held"]:
+    if state["after"]:
+        play(*state["after"].pop(0))
+    elif state["held"]:
         start_own(*state["held"].pop(0))
     else:
         put(("go",))
+
+
+def play(sid, turn, steps):
+    for step in steps:
+        if "ownTurn" in step:
+            start_own(sid, step["ownTurn"])
+        elif "item" in step:
+            revise(sid, turn, dict(step["item"]))
+        else:
+            child_ask(sid, dict(step["childAsk"]))
+
+
+def revise(sid, turn, fields):
+    name = fields.pop("as")
+    was = state["items"].get(name) or {
+        "itemId": "item-" + name, "turnId": turn, "status": "inProgress", "revision": 0}
+    it = {k: v for k, v in dict(was, **fields).items() if v is not None}
+    it["revision"] = was["revision"] + 1
+    state["items"][name] = it
+    ended = it["status"] != "inProgress"
+    emit_item(sid, "item/completed" if ended else "item/updated" if was["revision"] else "item/started", it)
+
+
+def child_ask(sid, asked):
+    it = state["items"][asked["as"]]
+    request = {
+        "sessionId": sid, "turnId": it["turnId"], "approvalId": "approval-" + uuid.uuid4().hex[:8],
+        "currentRequirementId": "req-1", "subject": {"kind": "shell", "command": asked["command"]},
+        "availableChoices": [{"choiceId": "once", "decision": "approved", "scope": "once"},
+                             {"choiceId": "reject", "decision": "abort", "scope": "once"}],
+        "subagentOrigin": {"agentId": asked.get("agentId") or it.get("subagentId") or it["itemId"]},
+    }
+    state["asks"][request["approvalId"]] = (it["turnId"], request, asked)
+    notify("approval/requested", request)
+
+
+# The answer to a child's request, which needs no turn to run. Its error, if Muse refuses it.
+def child_answer(sid, params, reply):
+    turn, request, asked = state["asks"][params["approvalId"]]
+    if state["refused"] < config().get("refuseDecide", 0):
+        state["refused"] += 1
+        return "the agent does not take this answer"
+    del state["asks"][params["approvalId"]]
+    choice = next(c for c in request["availableChoices"] if c["choiceId"] == params["choiceId"])
+    reply({})
+    notify("approval/resolved", {"sessionId": sid, "approvalId": params["approvalId"],
+                                 "decision": choice["decision"]})
+    log({"tool": {"name": "shell", "approved": choice["decision"] == "approved", "asked": True}})
+    play(sid, turn, asked.get("then", []))
 
 
 def interrupt(sid, turn):
@@ -332,6 +394,10 @@ def run_turn(sid, turn, text, steps):
                         controlStatus="resultReady", failureReason=sub.get("failure"),
                         result={"summary": sub.get("summary", ""), "text": sub["answer"],
                                 "artifactRefs": [], "evidenceRefs": []}))
+        elif "item" in step or "childAsk" in step:
+            play(sid, turn, [step])
+        elif "after" in step:
+            state["after"] += [(sid, turn, steps) for steps in step["after"]]
         elif "todos" in step:
             notify("session/todoListChanged", {"sessionId": sid, "items": step["todos"]})
         elif "contextAfter" in step and step.get("late"):
@@ -455,8 +521,9 @@ def handle(msg):
         if state["turn"] != params.get("expectedTurnId"):
             return error(-32010, "no such turn")
         text = "".join(p.get("text", "") for p in params["input"] if p["type"] == "text")
+        queued = bool(config().get("queueSteers"))  # before a test that waits for the reply clears it
         reply({"turnId": state["turn"]})
-        put(("steer", text, params.get("commandId"), bool(config().get("queueSteers"))))
+        put(("steer", text, params.get("commandId"), queued))
     elif method == "turn/interrupt" and config().get("interruptFails"):
         error(-32603, "internal error")
     elif method == "turn/interrupt" and config().get("interruptHangs"):
@@ -466,6 +533,10 @@ def handle(msg):
     elif method == "turn/interrupt":
         reply({})
         interrupt(sid, params.get("turnId"))
+    elif method == "approval/decide" and params.get("approvalId") in state["asks"]:
+        refusal = child_answer(sid, params, reply)
+        if refusal:
+            error(-32012, refusal)
     elif method == "approval/decide":
         request, count = requirements.get(params.get("approvalId"), (None, 1))
         if request and params.get("requirementId") != request["currentRequirementId"]:
@@ -480,7 +551,8 @@ def handle(msg):
             return reply({})
         requirements.pop(params.get("approvalId"), None)
         reply({})
-        put(("decide", params))
+        if request:  # not one of the fake's own: no turn waits on it
+            put(("decide", params))
     elif method == "userInput/answer":
         reply({})
         put(("answer", params))

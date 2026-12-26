@@ -413,6 +413,143 @@ defmodule HalC2.MuseOwnTurnsTest do
     end
   end
 
+  # What a completed turn leaves running (`HalC2.Muse.Children`).
+  describe "a subagent that goes on after its turn" do
+    @started %{"kind" => "subagent", "subagentId" => "sub-1", "objective" => "Check the tests"}
+
+    test "is stopped between turns with Muse, once", context do
+      left_running(context)
+      [run] = runs(state())
+      interrupt(run["id"])
+      assert [%{"status" => "cancelled", "result" => nil}] = subagents(state())
+      assert %{conn: nil} = :sys.get_state(runtime())
+      # The run it came from ended before, and stays as it did.
+      assert [^run] = runs(state())
+
+      stopped = subagents(state())
+      interrupt(run["id"])
+      send_message("m2", "go on")
+      await_runs(["completed", "completed"])
+      assert subagents(state()) == stopped
+    end
+
+    test "ends with a runtime the thread no longer needs", context do
+      left_running(context)
+      assert Orchestration.release_session(@tid) == :ok
+      state = await(&match?([%{"status" => "interrupted"}], subagents(&1)))
+      assert [%{"status" => "completed"}] = runs(state)
+    end
+
+    test "answers the MC that takes Muse over", context do
+      durable_programs()
+      left_running(context)
+      leave(runtime())
+      assert Recovery.run() == []
+      Recovery.start_reattach()
+      :ok = Wake.drain()
+      assert [%{"status" => "running"}] = subagents(state())
+
+      signal(context, "CONT")
+      state = await(&match?([%{"status" => "completed"}], subagents(&1)))
+      assert [%{"result" => "All 12 passed."}] = subagents(state)
+      stop_durable(runtime())
+    end
+
+    test "is not asked for again once its request is answered", context do
+      left_running(context)
+      request = asked("approval-1", %{"agentId" => "sub-1"})
+      heard("approval/requested", request)
+      assert [%{"approvalId" => "approval-1"}] = received(context, "approval/decide")
+
+      heard("approval/updated", request)
+      heard("approval/resolved", %{"approvalId" => "approval-1", "decision" => "approved"})
+      heard("approval/requested", request)
+      assert [_] = received(context, "approval/decide")
+      assert StreamState.list(state(), "runtime-request") == []
+
+      # A further requirement of an approval in Muse is a question of its own.
+      left = asked("approval-2", %{"agentId" => "sub-1"})
+      heard("approval/requested", left)
+      heard("approval/updated", %{left | "currentRequirementId" => "req-2"})
+      assert [_, %{"requirementId" => "req-1"} | _] = received(context, "approval/decide")
+    end
+
+    test "keeps running as a later turn stops, which takes its own requests", context do
+      left_running(context, "approval-required")
+      send_message("m2", "wait")
+      await_text("Waiting.")
+      %{native: native} = :sys.get_state(runtime())
+
+      # An agent Muse has not named before asks for the turn, the subagent for itself.
+      unknown = Map.put(asked("approval-1", %{"agentId" => "other"}), "turnId", native)
+      heard("approval/requested", unknown)
+      heard("approval/requested", asked("approval-2", %{"agentId" => "sub-1"}))
+      assert ["pending", "pending"] = requests(state())
+
+      interrupt(List.last(runs(state()))["id"])
+      state = await_runs(["completed", "interrupted"])
+      assert ["cancelled", "pending"] = requests(state)
+      assert [%{"status" => "running"}] = subagents(state)
+
+      signal(context, "CONT")
+      state = await(&(requests(&1) == ["cancelled", "cancelled"]))
+      assert [%{"status" => "completed"}] = subagents(state)
+      assert received(context, "approval/decide") == []
+    end
+  end
+
+  # A thread whose first turn is over and left a subagent running, which answers on SIGCONT.
+  defp left_running(context, mode \\ "full-access") do
+    answer = %{"as" => "look", "status" => "completed", "result" => %{"text" => "All 12 passed."}}
+
+    steps = [
+      %{"item" => Map.put(@started, "as", "look")},
+      %{"text" => "Started."},
+      %{"after" => [[%{"item" => answer}]]}
+    ]
+
+    wait = %{"match" => "wait", "steps" => [%{"text" => "Waiting."}, %{"waitInterrupt" => true}]}
+    start_thread(context, steps, %{"turns" => [wait]})
+
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.runtime-mode.set",
+        "threadId" => @tid,
+        "runtimeMode" => mode
+      })
+
+    send_message("m1", "start the tests")
+    state = await_runs(["completed"])
+    assert [%{"status" => "running"}] = subagents(state)
+  end
+
+  defp asked(id, origin) do
+    %{
+      "approvalId" => id,
+      "currentRequirementId" => "req-1",
+      "subject" => %{"kind" => "shell", "command" => "npm test"},
+      "availableChoices" => [%{"choiceId" => "once", "decision" => "approved", "scope" => "once"}],
+      "subagentOrigin" => origin
+    }
+  end
+
+  # The runtime takes in what Muse says before this returns.
+  defp heard(method, params) do
+    %{conn: conn, session: session} = :sys.get_state(runtime())
+    params = Map.put(params, "sessionId", session)
+    send(runtime(), {:json_rpc, conn, {:notification, method, params}})
+    %{conn: ^conn} = :sys.get_state(runtime())
+  end
+
+  defp subagents(state), do: StreamState.list(state, "subagent")
+
+  defp requests(state) do
+    state
+    |> StreamState.list("runtime-request")
+    |> Enum.sort_by(& &1["id"])
+    |> Enum.map(& &1["status"])
+  end
+
   # A thread at a turn Muse started by itself, which waits for a steer, a stop or SIGUSR1.
   defp waiting(context) do
     own = [%{"text" => "Reading the results."}, %{"waitInterrupt" => true}]

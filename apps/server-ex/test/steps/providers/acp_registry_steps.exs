@@ -1028,6 +1028,12 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
   end
 
   step "the request is approved without asking the user", context do
+    if context[:provider] == "muse",
+      do: HalC2.Steps.Providers.MuseChildren.approved_for_user(context, "agent-1"),
+      else: approved_for_user(context)
+  end
+
+  defp approved_for_user(context) do
     [run] = Acp.await_runs(thread(context), 1)
     assert run["status"] == "completed"
     assert Acp.assistant_text(thread(context)) =~ "allowed"

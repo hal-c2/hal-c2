@@ -33,9 +33,14 @@ defmodule HalC2.MuseRuntimePropTest do
   releases. After each command the test waits on the thread's stream until the turn
   reached the point the fake stops at (a reply, a pending request, or the end of the
   runs the command ended) and compares the runs, the pending request, the replies and
-  the thread's subagents with the model: a subagent a turn started ends with that turn,
-  whatever ended it (the interim #447 records changing for completed turns, whose
-  subagents upstream keeps as background work; the model changes with it). Only a turn
+  the thread's subagents with the model.
+
+  A subagent goes on after a turn that completed, until it answers or fails, its host
+  goes or the user stops the idle thread; a turn that ends any other way ends its own.
+  What Muse says of one is handed to the runtime as from `muse serve`, at any point: that
+  it goes on, under its item's id or its session's, what it answered, an item said again,
+  and approvals, also of one that ended and said more than once. A request is open until
+  the user answers or its subagent ends, and Muse gets one answer to it at most. Only a turn
   Muse reported that late usage for carries it; whether the report lands depends on the
   process living on to the next turn, so the model names where it may.
   """
@@ -179,6 +184,7 @@ defmodule HalC2.MuseRuntimePropTest do
             {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
             Process.put(:work, work)
             Process.put(:mode, "approval-required")
+            Process.delete(:settled)
             bin = install_fake(home)
 
             HalC2.Prop.start_services([
@@ -258,6 +264,11 @@ defmodule HalC2.MuseRuntimePropTest do
   # quota: the last run was refused on the quota, so the thread is limited;
   # history: what Muse's session has been sent, oldest first;
   # replies: the replies naming that history, in order;
+  # host: the {mode, trust} the live `muse serve` runs under, or nil;
+  # known: the messages whose subagents that host ran; unsure: those last heard of in a
+  # status Muse is not known to use, which end with their turn;
+  # said: [{id, msg}] the approvals that host's subagents asked for; asks: those open;
+  # decided: [{id, choice}] the answers Muse got to them, ever;
   # late: the messages whose turns Muse reports usage for as the next turn starts;
   # the turn's held: the steers Muse accepted and keeps queued, never taken in;
   # notices: [{msg, texts}] the steers each stopped or failed run quoted as never read;
@@ -277,11 +288,18 @@ defmodule HalC2.MuseRuntimePropTest do
       trusted: false,
       host_trusted: nil,
       notices: [],
-      died: []
+      died: [],
+      host: nil,
+      known: [],
+      unsure: [],
+      said: [],
+      asks: [],
+      decided: []
     }
 
-  def command(%{turn: turn, next: next}) do
+  def command(%{turn: turn, next: next} = state) do
     msg = "m#{next}"
+    children = if match?(%{kind: :dry}, turn), do: [], else: child_commands(state)
 
     idle = [
       {6,
@@ -362,8 +380,39 @@ defmodule HalC2.MuseRuntimePropTest do
             ]
         end
 
-    frequency(if(turn == nil, do: idle, else: busy))
+    frequency(if(turn == nil, do: idle, else: busy) ++ children)
   end
+
+  defp child_commands(%{known: []}), do: []
+
+  defp child_commands(state) do
+    child = oneof(state.known)
+
+    events =
+      oneof([:progress, :queued, :renamed, :answer, :fail, :repeat])
+
+    [
+      {5, {:call, __MODULE__, :child, [child, events]}},
+      {4, {:call, __MODULE__, :child_asks, [child, "child-#{state.next}"]}}
+    ] ++
+      if(state.said == [],
+        do: [],
+        else: [{2, {:call, __MODULE__, :child_asks_again, [oneof(ids(state.said))]}}]
+      ) ++
+      if(state.asks == [],
+        do: [],
+        else: [
+          {4, {:call, __MODULE__, :decide, [oneof(ids(state.asks)), oneof(~w(accept decline))]}}
+        ]
+      ) ++
+      if(state.turn == nil and live(state) != [],
+        do: [{1, {:call, __MODULE__, :stop_idle, []}}],
+        else: []
+      )
+  end
+
+  defp ids(asks), do: for({id, _msg} <- asks, do: id)
+  defp live(state), do: for({msg, "running"} <- state.subs, msg in state.known, do: msg)
 
   def precondition(%{turn: turn}, {:call, _, fun, _})
       when fun in [:send, :send_crossing, :send_refused, :release, :set_trust],
@@ -394,18 +443,39 @@ defmodule HalC2.MuseRuntimePropTest do
     do: match?(%{kind: :wait}, turn) and Map.get(turn, :held, []) == []
 
   def precondition(%{turn: turn}, {:call, _, :outlast, _}), do: match?(%{kind: :dry}, turn)
+
+  def precondition(%{turn: %{kind: :dry}}, {:call, _, fun, _})
+      when fun in [:child, :child_asks, :child_asks_again, :decide],
+      do: false
+
+  def precondition(state, {:call, _, fun, [msg, _]}) when fun in [:child, :child_asks],
+    do: msg in state.known
+
+  def precondition(state, {:call, _, :child_asks_again, [id]}), do: id in ids(state.said)
+  def precondition(state, {:call, _, :decide, [id, _]}), do: id in ids(state.asks)
+
+  def precondition(state, {:call, _, :stop_idle, _}),
+    do: state.turn == nil and live(state) != []
+
   def precondition(_state, {:call, _, :host_exit, _}), do: true
   def precondition(%{turn: turn}, {:call, _, _, _}), do: turn != nil
 
   def next_state(state, _result, {:call, _, :send, [msg, kind]}) do
     text = "#{kind} #{msg}"
+    host = {state.mode, state.trusted}
+    # Another access or trust takes another `muse serve`.
+    state = if state.host in [nil, host], do: state, else: lose(state, "interrupted")
+    known = if kind in [:delegate, :hold, :finish], do: [msg], else: []
 
     state = %{
       state
       | next: state.next + 1,
         history: state.history ++ [text],
         quota: false,
-        host_trusted: state.trusted
+        host_trusted: state.trusted,
+        host: host,
+        known: state.known ++ known,
+        unsure: if(kind == :hold, do: [msg | state.unsure], else: state.unsure)
     }
 
     case kind do
@@ -493,9 +563,10 @@ defmodule HalC2.MuseRuntimePropTest do
 
   # A turn the store failed fails, however it ends, and the next run records as usual.
   def next_state(%{turn: %{kind: :dry}} = state, _result, {:call, _, :interrupt, _}),
-    do: end_turn(state, "failed")
+    do: state |> end_turn("failed") |> lose("interrupted")
 
-  def next_state(state, _result, {:call, _, :outlast, _}), do: end_turn(state, "failed")
+  def next_state(state, _result, {:call, _, :outlast, _}),
+    do: state |> end_turn("failed") |> lose("interrupted")
 
   # A stop, a failure or the host going quotes the steers Muse never took in; a crash
   # takes the runtime's word with it, and a turn that completes took its last steer in.
@@ -505,24 +576,85 @@ defmodule HalC2.MuseRuntimePropTest do
   def next_state(state, _result, {:call, _, :fail, _}),
     do: state |> quote_held() |> end_turn("failed")
 
-  def next_state(state, _result, {:call, _, :crash, _}), do: end_turn(state, "failed")
-  def next_state(state, _result, {:call, _, :release, _}), do: state
+  def next_state(state, _result, {:call, _, :crash, _}),
+    do: state |> end_turn("failed") |> lose("interrupted")
+
+  def next_state(state, _result, {:call, _, :release, _}), do: lose(state, "interrupted")
+  def next_state(state, _result, {:call, _, :stop_idle, _}), do: lose(state, "cancelled")
 
   def next_state(state, _result, {:call, _, :set_trust, [trusted]}),
     do: %{state | trusted: trusted}
 
   def next_state(state, _result, {:call, _, :set_mode, [mode, true]}),
-    do: end_turn(%{state | mode: mode}, "completed")
+    do: %{state | mode: mode} |> accept_asks() |> end_turn("completed")
 
-  def next_state(state, _result, {:call, _, :set_mode, [mode, false]}), do: %{state | mode: mode}
+  def next_state(state, _result, {:call, _, :set_mode, [mode, false]}),
+    do: accept_asks(%{state | mode: mode})
 
-  def next_state(%{turn: nil} = state, _result, {:call, _, :host_exit, _}), do: state
+  def next_state(%{turn: nil} = state, _result, {:call, _, :host_exit, _}),
+    do: lose(state, "failed")
 
   # The run says how `muse serve` ended.
   def next_state(state, _result, {:call, _, :host_exit, _}) do
     died = if state.turn.kind == :dry, do: [], else: [state.turn.msg]
-    %{state | died: state.died ++ died} |> quote_held() |> end_turn("failed")
+
+    %{state | died: state.died ++ died}
+    |> quote_held()
+    |> end_turn("failed")
+    |> lose("failed")
   end
+
+  def next_state(state, _result, {:call, _, :child, [_msg, :repeat]}), do: state
+
+  def next_state(state, _result, {:call, _, :child, [msg, event]}) do
+    ended = %{answer: "completed", fail: "failed"}[event]
+
+    cond do
+      msg not in live(state) -> state
+      ended -> end_subs(state, [msg], ended)
+      event == :queued -> %{state | unsure: Enum.uniq([msg | state.unsure])}
+      true -> %{state | unsure: state.unsure -- [msg]}
+    end
+  end
+
+  # Nobody waits for the answer to a subagent that ended.
+  def next_state(state, _result, {:call, _, :child_asks, [msg, id]}) do
+    state = %{state | next: state.next + 1, said: state.said ++ [{id, msg}]}
+
+    cond do
+      msg not in live(state) -> decided(state, id, "decline")
+      state.mode == "full-access" -> decided(state, id, "accept")
+      true -> %{state | asks: state.asks ++ [{id, msg}]}
+    end
+  end
+
+  def next_state(state, _result, {:call, _, :child_asks_again, _}), do: state
+
+  def next_state(state, _result, {:call, _, :decide, [id, decision]}),
+    do: decided(state, id, decision)
+
+  defp decided(state, id, decision) do
+    choice = %{"accept" => "once", "decline" => "reject"}[decision]
+    asks = Enum.reject(state.asks, &(elem(&1, 0) == id))
+    %{state | asks: asks, decided: state.decided ++ [{id, choice}]}
+  end
+
+  defp accept_asks(%{mode: "full-access"} = state),
+    do: Enum.reduce(ids(state.asks), state, &decided(&2, &1, "accept"))
+
+  defp accept_asks(state), do: state
+
+  # The subagents of `msgs` still running end as `status`, and what they ask with them.
+  defp end_subs(state, msgs, status) do
+    subs =
+      for {m, s} <- state.subs, do: {m, if(s == "running" and m in msgs, do: status, else: s)}
+
+    %{state | subs: subs, asks: Enum.reject(state.asks, &(elem(&1, 1) in msgs))}
+  end
+
+  # The host is gone.
+  defp lose(state, status),
+    do: %{end_subs(state, state.known, status) | host: nil, known: [], said: []}
 
   defp own(msg), do: "own after #{msg}"
 
@@ -533,24 +665,16 @@ defmodule HalC2.MuseRuntimePropTest do
     end
   end
 
-  # Interim (#447): a subagent the turn ends before it answers is interrupted, even
-  # by a turn that completed; one that already answered keeps its completed status
-  # whatever ends the turn (a steer after it, an interrupt, a crash, the host going).
+  # A turn that completed leaves its subagent running; any other end is its end too.
   defp end_turn(%{turn: %{msg: msg}} = state, status) do
-    ended = fn status -> fn {m, s} -> if m == msg, do: {m, status}, else: {m, s} end end
-    sub_status = if status == "completed", do: "interrupted", else: status
+    ended = fn {m, s} -> {m, if(m == msg, do: status, else: s)} end
+    state = %{state | runs: Enum.map(state.runs, ended), turn: nil}
 
-    sub_ended = fn
-      {m, "running"} when m == msg -> {m, sub_status}
-      entry -> entry
+    cond do
+      status != "completed" -> end_subs(state, [msg], status)
+      msg in state.unsure -> end_subs(state, [msg], "interrupted")
+      true -> state
     end
-
-    %{
-      state
-      | runs: Enum.map(state.runs, ended.(status)),
-        subs: Enum.map(state.subs, sub_ended),
-        turn: nil
-    }
   end
 
   # A wait that timed out (`{:timeout, projection}`) fails it.
@@ -568,6 +692,8 @@ defmodule HalC2.MuseRuntimePropTest do
         end,
       replies: model.replies,
       subs: model.subs,
+      asks: Enum.sort(ids(model.asks)),
+      decided: Enum.sort(model.decided),
       limited: model.quota,
       host_trusted: model.host_trusted,
       notices: model.notices,
@@ -606,8 +732,143 @@ defmodule HalC2.MuseRuntimePropTest do
         (kind in [:shell, :guarded, :workflow] and Process.get(:mode) == "full-access")
 
     ending = if(ends?, do: [run_of(msg)], else: [])
-    reply(result, ending ++ if(kind in [:wake, :rouse], do: [{:own, msg}], else: []))
+    reply = reply(result, ending ++ if(kind in [:wake, :rouse], do: [{:own, msg}], else: []))
+    if kind in [:delegate, :hold, :finish], do: learn_child(msg)
+    reply
   end
+
+  # The names Muse gave the subagent the turn of `msg` just started.
+  defp learn_child(msg) do
+    [{runtime, _}] = Registry.lookup(HalC2.Muse.Registry, @tid)
+    %{native: turn, children: children} = :sys.get_state(runtime)
+    ids = for(%{turn: ^turn, names: names} <- Map.values(children.live), do: names)
+    ended = for(%{turn: ^turn, ids: ids} <- children.ended, do: ids)
+    names = List.flatten(ids ++ ended)
+
+    Process.put({:child, msg}, %{
+      turn: turn,
+      agent: Enum.find(names, &String.starts_with?(&1, "sub-")),
+      session: Enum.find(names, &String.starts_with?(&1, "child-")),
+      # The item Muse last said of it: the one its turn started it with.
+      last: {"item-look", 1},
+      revision: 10
+    })
+  end
+
+  # Muse's next word of the subagent the turn of `msg` started.
+  def child(msg, event) do
+    child = Process.get({:child, msg})
+
+    {id, revision} =
+      case event do
+        :repeat -> child.last
+        :renamed -> {child.session, child.revision + 1}
+        _ -> {"item-look", child.revision + 1}
+      end
+
+    Process.put(
+      {:child, msg},
+      %{child | last: {id, revision}, revision: max(revision, child.revision)}
+    )
+
+    item = %{
+      "kind" => "subagent",
+      "itemId" => id,
+      "turnId" => child.turn,
+      "childSessionId" => child.session,
+      "revision" => revision,
+      "status" => "inProgress",
+      "fallbackText" => "Looking at #{revision}"
+    }
+
+    {method, fields} =
+      case event do
+        :answer -> {"item/completed", %{"status" => "completed", "result" => %{"text" => "Ok."}}}
+        :fail -> {"item/completed", %{"status" => "failed", "failureReason" => "Lost."}}
+        # The last item said again, with another end.
+        :repeat -> {"item/completed", %{"status" => "cancelled"}}
+        :queued -> {"item/updated", %{"status" => "queued"}}
+        _ -> {"item/updated", %{}}
+      end
+
+    heard(method, %{"item" => Map.merge(item, fields)})
+    reply({:ok, %{}}, [])
+  end
+
+  def child_asks(msg, id) do
+    child = Process.get({:child, msg})
+
+    approval = %{
+      "approvalId" => id,
+      "turnId" => child.turn,
+      "currentRequirementId" => "req-1",
+      "subject" => %{"kind" => "shell", "command" => "make"},
+      "availableChoices" => [
+        %{"choiceId" => "once", "decision" => "approved", "scope" => "once"},
+        %{"choiceId" => "reject", "decision" => "abort", "scope" => "once"}
+      ],
+      "subagentOrigin" => %{"agentId" => child.agent}
+    }
+
+    Process.put({:asked, id}, approval)
+    heard("approval/requested", approval)
+    reply({:ok, %{}}, [])
+  end
+
+  # Muse lists an approval again as it changes, and what it had asked as it reconnects.
+  def child_asks_again(id) do
+    approval = Process.get({:asked, id})
+    heard("approval/updated", approval)
+    heard("approval/requested", approval)
+    reply({:ok, %{}}, [])
+  end
+
+  def decide(id, decision) do
+    request = Enum.find(pending(current()), &String.ends_with?(&1["id"], ":approval:" <> id))
+    request |> respond_to(%{"decision" => decision}) |> reply([])
+  end
+
+  # The user stops a thread whose turn is over and whose subagents are not.
+  def stop_idle,
+    do: reply(Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid}), [])
+
+  # Hands the runtime what Muse says, and returns once it took it in.
+  defp heard(method, params) do
+    [{runtime, _}] = Registry.lookup(HalC2.Muse.Registry, @tid)
+    %{conn: conn, session: session} = :sys.get_state(runtime)
+    params = Map.put(params, "sessionId", session)
+    Kernel.send(runtime, {:json_rpc, conn, {:notification, method, params}})
+    :sys.get_state(runtime)
+  end
+
+  # Muse settles each approval of a subagent's it got an answer to.
+  defp settle_approvals do
+    # An access switch reaches the runtime as a cast.
+    with [{runtime, _}] <- Registry.lookup(HalC2.Muse.Registry, @tid), do: runtime_state(runtime)
+    settled = Process.get(:settled, [])
+    ids = for {id, _} <- decisions(), do: id
+    Process.put(:settled, ids)
+
+    with [_ | _] = ids <- ids -- settled,
+         [{runtime, _}] <- Registry.lookup(HalC2.Muse.Registry, @tid),
+         %{conn: conn} when is_pid(conn) <- runtime_state(runtime) do
+      for id <- ids, do: heard("approval/resolved", %{"approvalId" => id})
+    end
+  end
+
+  # What Muse was answered to the approvals of subagents, in order.
+  defp decisions do
+    for %{"recv" => %{"method" => "approval/decide", "params" => params}} <- fake_log(),
+        "child-" <> _ = id <- [params["approvalId"]],
+        do: {id, params["choiceId"]}
+  end
+
+  defp pending(state),
+    do: for(r <- StreamState.list(state, "runtime-request"), r["status"] == "pending", do: r)
+
+  # The requests of the running turn itself.
+  defp own_pending(state),
+    do: Enum.reject(pending(state), &String.contains?(&1["id"], ":approval:child-"))
 
   # Muse goes on by itself after `a`, and `b` gets to the thread before that turn's run
   # does; Muse then fails the turn, and runs `b`'s.
@@ -736,10 +997,7 @@ defmodule HalC2.MuseRuntimePropTest do
   def dismiss do
     ending = active_runs()
 
-    request =
-      current()
-      |> StreamState.list("runtime-request")
-      |> Enum.find(&(&1["status"] == "pending"))
+    request = List.first(own_pending(current()))
 
     Orchestration.dispatch(%{
       "type" => "thread.user-input.dismiss",
@@ -752,25 +1010,21 @@ defmodule HalC2.MuseRuntimePropTest do
   defp respond(response, ends? \\ true) do
     ending = if ends?, do: active_runs(), else: []
 
-    request =
-      current()
-      |> StreamState.list("runtime-request")
-      |> Enum.find(&(&1["status"] == "pending"))
+    current() |> own_pending() |> List.first() |> respond_to(response) |> reply(ending)
+  end
 
-    result =
-      Orchestration.dispatch(
-        Map.merge(
-          %{
-            "type" => "runtime-request.respond",
-            "commandId" => "cmd-#{System.unique_integer([:positive])}",
-            "threadId" => @tid,
-            "requestId" => request && request["id"]
-          },
-          response
-        )
+  defp respond_to(request, response) do
+    Orchestration.dispatch(
+      Map.merge(
+        %{
+          "type" => "runtime-request.respond",
+          "commandId" => "cmd-#{System.unique_integer([:positive])}",
+          "threadId" => @tid,
+          "requestId" => request && request["id"]
+        },
+        response
       )
-
-    reply(result, ending)
+    )
   end
 
   def interrupt do
@@ -858,14 +1112,16 @@ defmodule HalC2.MuseRuntimePropTest do
 
   # The fake's last thread host start (not a read-only one, as titles use), or nil.
   defp last_host do
-    log = Path.join(Process.get(:fake_dir), "log.jsonl")
-
-    # A last line without its newline is one the fake is still writing.
-    for %{"start" => %{"argv" => argv} = start} <-
-          HalC2.Test.Jsonl.decode(if(File.exists?(log), do: File.read!(log), else: "")),
+    for %{"start" => %{"argv" => argv} = start} <- fake_log(),
         "--disable-write" not in argv,
         reduce: nil,
         do: (_ -> start)
+  end
+
+  # A last line without its newline is one the fake is still writing.
+  defp fake_log do
+    log = Path.join(Process.get(:fake_dir), "log.jsonl")
+    HalC2.Test.Jsonl.decode(if(File.exists?(log), do: File.read!(log), else: ""))
   end
 
   def set_trust(trusted) do
@@ -881,6 +1137,9 @@ defmodule HalC2.MuseRuntimePropTest do
   end
 
   def release do
+    held = Registry.lookup(HalC2.Muse.Registry, @tid)
+    ref = with [{runtime, _}] <- held, do: Process.monitor(runtime)
+
     case Orchestration.release_session(@tid) do
       :ok ->
         # Released means gone from the registry too, not only dead: the next message
@@ -888,6 +1147,15 @@ defmodule HalC2.MuseRuntimePropTest do
         case Registry.lookup(HalC2.Muse.Registry, @tid) do
           [] -> :ok
           held -> raise("the released session of #{@tid} is still registered: #{inspect(held)}")
+        end
+
+        # It ends what it left running after it answered.
+        if is_reference(ref) do
+          receive do
+            {:DOWN, ^ref, _, _, _} -> :ok
+          after
+            @wait_ms -> :ok
+          end
         end
 
         reply({:ok, %{}}, [])
@@ -943,6 +1211,7 @@ defmodule HalC2.MuseRuntimePropTest do
         other -> {:unexpected, other}
       end
 
+    settle_approvals()
     {reply, settled(ending, deadline())}
   end
 
@@ -958,7 +1227,7 @@ defmodule HalC2.MuseRuntimePropTest do
     by_id = Map.new(runs, &{&1["id"], &1})
 
     waiting? = fn run ->
-      Enum.any?(StreamState.list(state, "runtime-request"), &(&1["status"] == "pending")) or
+      own_pending(state) != [] or
         Enum.any?(
           StreamState.list(state, "message"),
           &(&1["runId"] == run["id"] and &1["text"] == "Working on it.")
@@ -1016,7 +1285,7 @@ defmodule HalC2.MuseRuntimePropTest do
     %{
       runs: for({msg, run} <- runs, do: {msg, run["status"]}),
       request:
-        case Enum.filter(StreamState.list(state, "runtime-request"), &(&1["status"] == "pending")) do
+        case own_pending(state) do
           [] -> nil
           [request] -> request["kind"]
           many -> {:many, Enum.map(many, & &1["kind"])}
@@ -1034,6 +1303,11 @@ defmodule HalC2.MuseRuntimePropTest do
           sub["runId"] == run["id"],
           do: {msg, sub["status"]}
         ),
+      asks:
+        (pending(state) -- own_pending(state))
+        |> Enum.map(&(&1["id"] |> String.split(":") |> List.last()))
+        |> Enum.sort(),
+      decided: Enum.sort(decisions()),
       limited: HalC2.Projection.Shell.thread_shell(state)["lastErrorClass"] == "usage_limit",
       host_trusted: with(%{"argv" => argv} <- last_host(), do: "--trust-workspace" in argv),
       died:
