@@ -1,6 +1,8 @@
 defmodule HalC2.Acp.CatalogTest do
   use ExUnit.Case, async: false
 
+  alias HalC2.Acp.{Catalog, InstallLock}
+
   @moduletag :tmp_dir
   @fake_acp Path.expand("../support/fake_acp.py", __DIR__)
 
@@ -327,18 +329,7 @@ defmodule HalC2.Acp.CatalogTest do
 
   test "installing a package agent leaves the caller's exit trapping and mailbox alone",
        %{served: served, base: base, sha: sha, tmp_dir: dir} do
-    bin = Path.join(dir, "fake-bin")
-    File.mkdir_p!(bin)
-
-    File.write!(Path.join(bin, "npm"), """
-    #!/bin/sh
-    mkdir -p "$npm_config_prefix/lib/node_modules/agent" "$npm_config_prefix/bin"
-    printf '{"name":"agent","version":"2.0.0","bin":{"agent":"index.js"}}' > "$npm_config_prefix/lib/node_modules/agent/package.json"
-    printf '#!/bin/sh\\nexit 0\\n' > "$npm_config_prefix/bin/agent"
-    chmod +x "$npm_config_prefix/bin/agent"
-    """)
-
-    File.chmod!(Path.join(bin, "npm"), 0o755)
+    bin = fake_npm(dir)
     path = System.get_env("PATH")
     on_exit(fn -> if path, do: System.put_env("PATH", path), else: System.delete_env("PATH") end)
     System.put_env("PATH", bin <> ":" <> (path || ""))
@@ -389,6 +380,271 @@ defmodule HalC2.Acp.CatalogTest do
 
     home = Application.fetch_env!(:hal_c2, :home)
     assert Path.wildcard(Path.join(home, "tools/fake-agent/**/bin/fake")) == []
+  end
+
+  describe "limits on an install" do
+    test "are 1 GB, 20 minutes for the answer and for the archive, and 30 seconds for the lock" do
+      assert Catalog.limits() == %{
+               max_bytes: 1_073_741_824,
+               answer_ms: 20 * 60_000,
+               read_ms: 20 * 60_000,
+               lock_ms: 30_000
+             }
+    end
+
+    for {answer, limits, reason} <- [
+          {{:announces, 1_073_741_825}, %{},
+           "ACP Registry agent fake-agent archive exceeds 1073741824 bytes."},
+          {:silent, %{answer_ms: 50},
+           "Timed out downloading ACP Registry agent fake-agent 1.2.3."},
+          {:stalls, %{read_ms: 50}, "Timed out reading ACP Registry agent fake-agent download."}
+        ] do
+      test "give up a download that #{inspect(answer)}", %{served: served, base: base} do
+        lower_limits(unquote(Macro.escape(limits)))
+        url = HalC2.Test.ArchiveServer.start(unquote(Macro.escape(answer)))
+        publish(served, [archived_at(fake(base, nil), url)])
+
+        assert {:error, %{"message" => unquote(reason)}} =
+                 Catalog.prepare(%{"agentId" => "fake-agent"})
+
+        assert files_of("fake-agent") == []
+        refute_received {:http, _}
+      end
+    end
+
+    # The size a server announces is only what it says.
+    test "count what arrives when no size is announced", %{served: served, base: base, sha: sha} do
+      lower_limits(%{max_bytes: 10})
+      publish(served, [fake(base, sha)])
+
+      assert {:error, %{"message" => message}} = Catalog.prepare(%{"agentId" => "fake-agent"})
+      assert message =~ "archive exceeds 10 bytes"
+      assert files_of("fake-agent") == []
+    end
+  end
+
+  describe "another install of the agent" do
+    setup %{served: served, base: base, sha: sha} do
+      publish(served, [fake(base, sha)])
+    end
+
+    test "that gets no further is not waited for past the limit" do
+      lower_limits(%{lock_ms: 20})
+      holder = hold_install("fake-agent")
+
+      timed_out = "Timed out waiting for ACP Registry install lock fake-agent."
+
+      assert {:error, %{"reason" => "install_failed", "message" => ^timed_out}} =
+               Catalog.prepare(%{"agentId" => "fake-agent"})
+
+      assert {:error, %{"message" => ^timed_out}} =
+               Catalog.uninstall(%{"agentId" => "fake-agent"})
+
+      # Nothing is left to take over once the process that held it is gone.
+      Process.exit(holder, :kill)
+      assert {:ok, %{"prepared" => true}} = Catalog.prepare(%{"agentId" => "fake-agent"})
+    end
+
+    test "that gets further is waited for" do
+      # Each turn the holder gets further, and the waiter looks once more: together the
+      # turns take longer than the waiter's patience.
+      patience = 600
+      lock = {{InstallLock, "moving"}, self()}
+      true = :global.set_lock(lock, [node()])
+
+      HalC2.Test.CallTrace.calls({:global, :set_lock, 3}, [[{{InstallLock, "moving"}, :_}, :_, 0]])
+
+      started = System.monotonic_time(:millisecond)
+      waiter = Task.async(fn -> InstallLock.run("moving", patience, fn -> :ran end) end)
+      move_until(started + 2 * patience)
+      :global.del_lock(lock, [node()])
+      assert Task.await(waiter) == :ran
+    end
+
+    test "outlasts a check that stopped waiting for it, and the next check finds the agent" do
+      instance = "acpRegistry_slow"
+      limits = Application.get_env(:hal_c2, :acp_check_limits)
+
+      on_exit(fn ->
+        Application.put_env(:hal_c2, :acp_check_limits, limits)
+        HalC2.Acp.forget(instance)
+      end)
+
+      config = %{"driver" => "acpRegistry", "config" => %{"agentId" => "fake-agent"}}
+      {:ok, _} = HalC2.Settings.put(%{"providerInstances" => %{instance => config}}, 0)
+      holder = hold_install("fake-agent")
+      HalC2.Test.CallTrace.calls({InstallLock, :run, 3}, [["fake-agent", :_, :_]])
+
+      Application.put_env(:hal_c2, :acp_check_limits, Map.put(limits, :session_ms, 50))
+      :ok = HalC2.Acp.reload(instance)
+
+      assert %{"status" => "warning", "message" => "The ACP agent did not resolve" <> _} =
+               HalC2.Acp.entry(instance)
+
+      # The install the check began is still there, waiting its turn.
+      assert_receive {:trace, install, :call, _}, HalC2.Test.Wait.ms()
+      ref = Process.monitor(install)
+      Process.exit(holder, :kill)
+      assert_receive {:DOWN, ^ref, :process, _, :normal}, HalC2.Test.Wait.ms()
+      assert [_ | _] = files_of("fake-agent")
+
+      Application.put_env(:hal_c2, :acp_check_limits, limits)
+      :ok = HalC2.Acp.reload(instance)
+
+      assert %{"status" => "ready", "models" => [_ | _]} = HalC2.Acp.entry(instance)
+    end
+
+    test "keeps its files from an uninstall that was asked for first" do
+      assert {:ok, _} = Catalog.prepare(%{"agentId" => "fake-agent"})
+      lock = {{InstallLock, "fake-agent"}, self()}
+      true = :global.set_lock(lock, [node()])
+      HalC2.Test.CallTrace.calls({InstallLock, :run, 3}, [["fake-agent", :_, :_]])
+      uninstall = Task.async(fn -> Catalog.uninstall(%{"agentId" => "fake-agent"}) end)
+      pid = uninstall.pid
+      assert_receive {:trace, ^pid, :call, _}, HalC2.Test.Wait.ms()
+
+      assert {:ok, _} = Catalog.prepare(%{"agentId" => "fake-agent"})
+      :global.del_lock(lock, [node()])
+
+      assert {:ok, %{"removed" => false}} = Task.await(uninstall)
+      assert [_ | _] = files_of("fake-agent")
+
+      # Asked for again, it goes.
+      assert {:ok, %{"removed" => true}} = Catalog.uninstall(%{"agentId" => "fake-agent"})
+    end
+  end
+
+  describe "an instance's own PATH" do
+    setup %{tmp_dir: dir, served: served, base: base, sha: sha} do
+      mc_path = System.get_env("PATH")
+      on_exit(fn -> System.put_env("PATH", mc_path) end)
+      empty = Path.join(dir, "empty")
+      File.mkdir_p!(empty)
+      System.put_env("PATH", empty)
+
+      publish(served, [
+        fake(base, sha, %{"distribution" => %{"npx" => %{"package" => "agent@2.0.0"}}})
+      ])
+
+      %{env: [{"PATH", fake_npm(dir) <> ":" <> mc_path}]}
+    end
+
+    test "is where npm is looked up and what it runs with", %{env: env} do
+      config = %{"agentId" => "fake-agent"}
+      assert {:error, message} = Catalog.readiness(config)
+      assert message =~ "requires 'npm'"
+      assert Catalog.readiness(config, env) == :ok
+
+      assert {:error, %{"reason" => "runner_unavailable"}} = Catalog.command(config)
+      assert {:ok, [exe], run_env} = Catalog.command(config, env)
+      assert exe =~ ~r{/tools/fake-agent/1\.2\.3/npm/bin/agent$}
+
+      [{"PATH", own}] = env
+      assert List.keyfind(run_env, "PATH", 0) == {"PATH", Path.dirname(exe) <> ":" <> own}
+    end
+
+    test "is where a chosen command is looked up", %{env: env} do
+      config = %{"agentId" => "fake-agent", "commandPath" => "npm"}
+      assert {:error, %{"reason" => "runner_unavailable"}} = Catalog.command(config)
+      assert {:ok, [exe], _} = Catalog.command(config, env)
+      assert exe =~ ~r{/fake-bin/npm$}
+    end
+  end
+
+  test "the folders for a terminal hold the command of the newest install of each agent",
+       %{served: served, base: base, sha: sha} do
+    assert Catalog.command_dirs() == []
+
+    for version <- ["1.2.3", "1.3.0"] do
+      publish(served, [fake(base, sha, %{"version" => version})])
+      :persistent_term.erase({Catalog, :index})
+      assert {:ok, _} = Catalog.prepare(%{"agentId" => "fake-agent"})
+    end
+
+    old =
+      Path.join([HalC2.Paths.cache_dir(), "tools/fake-agent/1.2.3", Catalog.platform(), "bin"])
+
+    File.touch!(old, 1_000_000_000)
+
+    assert [dir] = Catalog.command_dirs()
+    assert dir == String.replace(old, "1.2.3", "1.3.0")
+
+    # Files left behind without a command are nothing to run.
+    File.rm!(Path.join(dir, "fake"))
+    assert Catalog.command_dirs() == [old]
+  end
+
+  test "an instance with no agent chosen has nothing to run" do
+    for config <- [%{}, %{"agentId" => nil}, %{"agentId" => " "}] do
+      assert {:error, %{"message" => "ACP Registry provider requires a registry agent ID."}} =
+               Catalog.command(config)
+    end
+  end
+
+  test "an agent that cannot be looked up is not ready, and says why", %{served: served} do
+    File.write!(Path.join(served, "registry.json"), "not json")
+
+    assert Catalog.readiness(%{"agentId" => "fake-agent"}) ==
+             {:error, "Could not inspect ACP Registry agent: ACP Registry returned invalid JSON."}
+  end
+
+  defp lower_limits(limits) do
+    Application.put_env(:hal_c2, :acp_install_limits, limits)
+    on_exit(fn -> Application.delete_env(:hal_c2, :acp_install_limits) end)
+  end
+
+  defp archived_at(agent, url) do
+    target = ["distribution", "binary", Catalog.platform()]
+    agent |> put_in(target ++ ["archive"], url) |> update_in(target, &Map.delete(&1, "sha256"))
+  end
+
+  defp files_of(id) do
+    [HalC2.Paths.cache_dir(), "tools", id, "**"]
+    |> Path.join()
+    |> Path.wildcard(match_dot: true)
+    |> Enum.filter(&File.regular?/1)
+  end
+
+  # A process that installs the agent and gets no further.
+  defp hold_install(id) do
+    test = self()
+
+    holder =
+      start_supervised!(
+        {Task,
+         fn ->
+           InstallLock.run(id, 0, fn ->
+             send(test, :held)
+             Process.sleep(:infinity)
+           end)
+         end}
+      )
+
+    assert_receive :held
+    holder
+  end
+
+  defp move_until(deadline) do
+    InstallLock.progress("moving")
+    assert_receive {:trace, _, :call, _}, HalC2.Test.Wait.ms()
+    if System.monotonic_time(:millisecond) < deadline, do: move_until(deadline)
+  end
+
+  # An npm that installs a package "agent" 2.0.0 with one command; returns its folder.
+  defp fake_npm(dir) do
+    bin = Path.join(dir, "fake-bin")
+    File.mkdir_p!(bin)
+
+    File.write!(Path.join(bin, "npm"), """
+    #!/bin/sh
+    mkdir -p "$npm_config_prefix/lib/node_modules/agent" "$npm_config_prefix/bin"
+    printf '{"name":"agent","version":"2.0.0","bin":{"agent":"index.js"}}' > "$npm_config_prefix/lib/node_modules/agent/package.json"
+    printf '#!/bin/sh\\nexit 0\\n' > "$npm_config_prefix/bin/agent"
+    chmod +x "$npm_config_prefix/bin/agent"
+    """)
+
+    File.chmod!(Path.join(bin, "npm"), 0o755)
+    bin
   end
 
   # An MC that loads new code keeps the index it read before: the new code's entries

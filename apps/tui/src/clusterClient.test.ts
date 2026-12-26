@@ -3,7 +3,13 @@ import { describe, expect, it } from "bun:test";
 import type { ClusterStatus } from "@hal-c2/contracts";
 
 import { makeClusterClient } from "./clusterClient.ts";
-import type { OrchestrationShellSnapshot, TuiClient, TuiConnectionPhase } from "./connection.ts";
+import {
+  makeTuiClient,
+  type OrchestrationShellSnapshot,
+  type TuiClient,
+  type TuiConnectionPhase,
+  type TuiRuntime,
+} from "./connection.ts";
 
 interface Row {
   readonly id: string;
@@ -22,7 +28,9 @@ function machine(name: string, status?: () => ClusterStatus) {
   const calls: string[] = [];
   const threadSubs = new Set<string>();
   const onThreads = new Map<string, (thread: Row) => void>();
-  const local = { here: true };
+  const onTerminals = new Set<(event: unknown) => void>();
+  // Whether paths are hosted here, and what its pull request answers wait for.
+  const local = { here: true, answers: Promise.resolve() };
   const client = {
     subscribeShell: (callback: typeof onShell) => {
       onShell = callback;
@@ -87,6 +95,62 @@ function machine(name: string, status?: () => ClusterStatus) {
         path: environmentId ? `/machines/${environmentId}${path}` : path,
       });
     },
+    updateProject: (projectId: string, change: { readonly title?: string }) => {
+      calls.push(`updateProject ${projectId} ${change.title}`);
+      return Promise.resolve();
+    },
+    deleteProject: (projectId: string) => {
+      calls.push(`deleteProject ${projectId}`);
+      return Promise.resolve();
+    },
+    listPullRequests: (projectId: string) => {
+      calls.push(`listPullRequests ${projectId}`);
+      return local.answers.then(() => ({
+        entries: [{ projectId, number: 42 }],
+        errors: [{ projectId, message: "rate limited" }],
+        providers: [],
+      }));
+    },
+    pullRequestDetail: (ref: { readonly projectId: string; readonly number: number }) => {
+      calls.push(`pullRequestDetail ${ref.projectId} ${ref.number}`);
+      return local.answers.then(() => ({ projectId: ref.projectId, number: ref.number }));
+    },
+    runPullRequestAction: (input: { readonly projectId: string; readonly action: string }) => {
+      calls.push(`runPullRequestAction ${input.projectId} ${input.action}`);
+      return Promise.resolve();
+    },
+    snoozeThread: (threadId: string, until: string) => {
+      calls.push(`snoozeThread ${threadId} ${until}`);
+      return Promise.resolve();
+    },
+    terminalOpen: (input: { readonly threadId: string }) => {
+      calls.push(`terminalOpen ${input.threadId}`);
+      return Promise.resolve();
+    },
+    publishRepository: (input: { readonly cwd: string }) => {
+      calls.push(`publishRepository ${input.cwd}`);
+      return Promise.resolve({});
+    },
+    discoverSourceControl: () => {
+      calls.push("discoverSourceControl");
+      return Promise.resolve({});
+    },
+    runGitStackedAction: (
+      input: { readonly cwd: string },
+      onProgress?: (event: string) => void,
+    ) => {
+      calls.push(`runGitStackedAction ${input.cwd}`);
+      onProgress?.(`${name} commits`);
+      return Promise.resolve(null);
+    },
+    subscribeVcsStatus: (cwd: string) => {
+      calls.push(`subscribeVcsStatus ${cwd}`);
+      return () => {};
+    },
+    subscribeTerminalMetadata: (onEvent: (event: unknown) => void) => {
+      onTerminals.add(onEvent);
+      return () => onTerminals.delete(onEvent);
+    },
     dispose: () => {
       calls.push("dispose");
       return Promise.resolve();
@@ -100,6 +164,10 @@ function machine(name: string, status?: () => ClusterStatus) {
     local,
     pushShell: (snapshot: OrchestrationShellSnapshot) => onShell?.(snapshot),
     pushThread: (thread: Row) => onThreads.get(thread.id)?.(thread),
+    onTerminals,
+    pushTerminals: (event: unknown) => {
+      for (const onEvent of onTerminals) onEvent(event);
+    },
     connected: () => onPhase?.("connected" as TuiConnectionPhase),
   };
 }
@@ -147,6 +215,49 @@ async function clustered() {
     },
   };
 }
+
+const NAMES_ITS_MACHINE = "takes the environment it is for, this machine's when none is named";
+const ADDS_HERE = "a project is added on this machine";
+const PAIRED_MC = "is about the MC this client is paired with, not a thread or project";
+
+/**
+ * What the merged client leaves to this machine's MC on purpose, each with why. A method that is
+ * about a thread, a project or a path belongs in `makeClusterClient` instead.
+ */
+const HOME_ON_PURPOSE: Partial<Record<keyof TuiClient, string>> = {
+  hostPlatform: "is the machine this client runs on",
+  uploadToMc: "goes to the address an MC signed",
+  subscribeSpacePresence: "the MC this client is paired with serves the Spaces it shows",
+  mcCall: NAMES_ITS_MACHINE,
+  subscribeScheduledTasks: NAMES_ITS_MACHINE,
+  subscribeMcStream: NAMES_ITS_MACHINE,
+  subscribeStoreSpace: NAMES_ITS_MACHINE,
+  subscribePlugins: NAMES_ITS_MACHINE,
+  subscribePluginTopic: NAMES_ITS_MACHINE,
+  lookupRepository: ADDS_HERE,
+  cloneRepository: ADDS_HERE,
+  createProject: ADDS_HERE,
+  subscribeConnection: PAIRED_MC,
+  subscribeCluster: PAIRED_MC,
+  clusterInvite: PAIRED_MC,
+  clusterUpdate: PAIRED_MC,
+  readSettings: PAIRED_MC,
+  writeSettings: PAIRED_MC,
+  updateSettings: PAIRED_MC,
+  listModels: PAIRED_MC,
+  refreshProviders: PAIRED_MC,
+  updateProvider: PAIRED_MC,
+  getSessionScopes: PAIRED_MC,
+  subscribeServerSettings: PAIRED_MC,
+  subscribeEnvironmentThemes: PAIRED_MC,
+  subscribeUsageLimits: PAIRED_MC,
+  subscribeProviders: PAIRED_MC,
+  subscribeProviderAuth: PAIRED_MC,
+  subscribeAuthAccess: PAIRED_MC,
+  subscribeOpenShellOperation: PAIRED_MC,
+  subscribeResourceTelemetry: PAIRED_MC,
+  subscribeAws: PAIRED_MC,
+};
 
 const rows = (snapshot: OrchestrationShellSnapshot) =>
   snapshot.threads.map((thread) => `${thread.id}@${thread.machine}`);
@@ -557,6 +668,181 @@ describe("makeClusterClient", () => {
     expect(moved).toMatchObject({ status: "moved", projectId: "env-desktop:p1" });
   });
 
+  describe("a project on another machine", () => {
+    type Ref = Parameters<TuiClient["pullRequestDetail"]>[0];
+    const THEIRS = "env-desktop:p1" as Ref["projectId"];
+    const ref = (projectId: string) => ({ projectId, number: 42 }) as Ref;
+
+    /** Both machines call their project `p1`, each at a path of its own. */
+    const withProjects = async () => {
+      const setup = await clustered();
+      setup.laptop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/site" }], [{ id: "alpha" }]));
+      setup.desktop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], [{ id: "beta" }]));
+      return setup;
+    };
+
+    it("Given two machines with the same project id, when one's is renamed, then only that machine renames it", async () => {
+      const { laptop, desktop, client } = await withProjects();
+
+      await client.updateProject(THEIRS, { title: "Shop" });
+
+      expect(desktop.calls).toEqual(["updateProject p1 Shop"]);
+      expect(laptop.calls).toEqual([]);
+    });
+
+    it("Given two machines with the same project id, when one's is removed, then only that machine removes it", async () => {
+      const { laptop, desktop, client } = await withProjects();
+
+      await client.deleteProject(THEIRS);
+
+      expect(desktop.calls).toEqual(["deleteProject p1"]);
+      expect(laptop.calls).toEqual([]);
+    });
+
+    it("Given its pull requests, when they are listed, read and acted on, then its machine is asked and the answers name the project as the list does", async () => {
+      const { laptop, desktop, client } = await withProjects();
+
+      const listing = await client.listPullRequests(THEIRS);
+      expect<unknown>(listing.entries.map((entry) => entry.projectId)).toEqual([THEIRS]);
+      expect<unknown>(listing.errors.map((entry) => entry.projectId)).toEqual([THEIRS]);
+      expect((await client.pullRequestDetail(ref(THEIRS))).projectId).toBe(THEIRS);
+      await client.runPullRequestAction({ ...ref(THEIRS), action: "close" } as never);
+
+      expect(desktop.calls).toEqual([
+        "listPullRequests p1",
+        "pullRequestDetail p1 42",
+        "runPullRequestAction p1 close",
+      ]);
+      expect(laptop.calls).toEqual([]);
+
+      // This machine's own go by their own id, both ways.
+      expect((await client.pullRequestDetail(ref("p1"))).projectId as string).toBe("p1");
+      expect(laptop.calls).toEqual(["pullRequestDetail p1 42"]);
+    });
+
+    it("Given its threads and checkouts, when one is snoozed, given a terminal, published or committed, then its machine does it", async () => {
+      const { laptop, desktop, client } = await withProjects();
+      const beta = "beta" as Parameters<TuiClient["interrupt"]>[0];
+
+      await client.snoozeThread(beta, "2026-12-27T09:00:00.000Z");
+      await client.terminalOpen({ threadId: beta, terminalId: "t", cwd: "/src/shop" } as never);
+      await client.publishRepository({ cwd: "/src/shop" } as never, THEIRS);
+      await client.discoverSourceControl({ cwd: "/src/shop", projectId: THEIRS });
+      const phases: unknown[] = [];
+      await client.runGitStackedAction({ cwd: "/src/shop", action: "commit" }, (event) =>
+        phases.push(event),
+      );
+
+      expect(desktop.calls).toEqual([
+        "snoozeThread beta 2026-12-27T09:00:00.000Z",
+        "terminalOpen beta",
+        "publishRepository /src/shop",
+        "discoverSourceControl",
+        "runGitStackedAction /src/shop",
+      ]);
+      expect(phases).toEqual(["desktop commits"]);
+      expect(laptop.calls).toEqual([]);
+
+      // Adding a project looks at this machine's tools, whatever is on screen.
+      client.viewProject(THEIRS);
+      await client.discoverSourceControl();
+      expect(laptop.calls).toEqual(["discoverSourceControl"]);
+    });
+
+    it("Given its machine leaves while its pull requests are read, when the answers come, then they still name the project as its machine's", async () => {
+      const { desktop, client, setStatus } = await withProjects();
+
+      const answers = Promise.withResolvers<void>();
+      desktop.local.answers = answers.promise;
+      const listing = client.listPullRequests(THEIRS);
+      const detail = client.pullRequestDetail(ref(THEIRS));
+      setStatus(cluster([]));
+      await client.clusterStatus();
+      answers.resolve();
+
+      expect<unknown>((await listing).entries.map((entry) => entry.projectId)).toEqual([THEIRS]);
+      expect((await detail).projectId).toBe(THEIRS);
+      expect(desktop.calls).toEqual(["listPullRequests p1", "pullRequestDetail p1 42", "dispose"]);
+    });
+
+    it("Given both machines have a checkout at one path, when one's is published, then its own machine is asked, also after it left", async () => {
+      const { laptop, desktop, client, setStatus } = await withProjects();
+      laptop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], [{ id: "alpha" }]));
+      const checkout = { cwd: "/src/shop", projectId: THEIRS };
+
+      await client.discoverSourceControl(checkout);
+      await client.publishRepository({ cwd: checkout.cwd } as never, THEIRS);
+      expect(desktop.calls).toEqual(["discoverSourceControl", "publishRepository /src/shop"]);
+
+      setStatus(cluster([]));
+      await client.clusterStatus();
+      const reason = "This project's MC cannot be reached: desktop has left the cluster.";
+      await expect(
+        client.publishRepository({ cwd: checkout.cwd } as never, THEIRS),
+      ).rejects.toThrow(reason);
+      expect(laptop.calls).toEqual([]);
+    });
+
+    it.each([
+      ["was never reachable", "env-server", "server"],
+      ["has left the cluster", "env-desktop", "desktop"],
+    ])(
+      "Given a machine that %s, when its project is asked for, then the call says so and this machine is not asked",
+      async (_why, machineId, label) => {
+        const { laptop, desktop, client, setStatus } = await withProjects();
+        setStatus(cluster([member("env-server", "server", false)]));
+        await client.clusterStatus();
+        desktop.calls.length = 0;
+        const theirs = `${machineId}:p1` as Ref["projectId"];
+        const reason = `This project's MC cannot be reached: ${label} has left the cluster.`;
+
+        await expect(client.updateProject(theirs, { title: "Shop" })).rejects.toThrow(reason);
+        await expect(client.deleteProject(theirs)).rejects.toThrow(reason);
+        await expect(client.pullRequestDetail(ref(theirs))).rejects.toThrow(reason);
+        await expect(
+          client.createThread({ projectId: theirs } as Parameters<TuiClient["createThread"]>[0]),
+        ).rejects.toThrow(reason);
+        // A checkout of a draft in that project is on that machine too: watching it shows nothing.
+        client.viewProject(theirs);
+        await expect(client.listRefs("/src/none")).rejects.toThrow(reason);
+        client.subscribeVcsStatus("/src/none", () => {})();
+
+        expect(laptop.calls).toEqual([]);
+        expect(desktop.calls).toEqual([]);
+      },
+    );
+  });
+
+  it("Given terminals on two machines, when they come and go, then the terminal hears of both", async () => {
+    const { laptop, desktop, client, setStatus } = await clustered();
+    const terminal = (threadId: string) => ({ threadId, terminalId: "term-1" });
+    const told: unknown[] = [];
+    const stop = client.subscribeTerminalMetadata((event) => told.push(event));
+
+    laptop.pushTerminals({ type: "snapshot", terminals: [terminal("alpha")] });
+    desktop.pushTerminals({ type: "snapshot", terminals: [terminal("beta")] });
+    desktop.pushTerminals({ type: "upsert", terminal: terminal("gamma") });
+    desktop.pushTerminals({ type: "remove", ...terminal("beta") });
+    // A snapshot starts one machine's list over, not the other's.
+    laptop.pushTerminals({ type: "snapshot", terminals: [] });
+
+    expect(told).toEqual([
+      { type: "snapshot", terminals: [terminal("alpha")] },
+      { type: "snapshot", terminals: [terminal("alpha"), terminal("beta")] },
+      { type: "upsert", terminal: terminal("gamma") },
+      { type: "remove", ...terminal("beta") },
+      { type: "snapshot", terminals: [terminal("gamma")] },
+    ]);
+
+    // One that leaves the cluster is no longer heard, nor is any once nobody listens.
+    setStatus(cluster([]));
+    await client.clusterStatus();
+    expect(told.at(-1)).toEqual({ type: "snapshot", terminals: [] });
+    expect(desktop.onTerminals.size).toBe(0);
+    stop();
+    expect(laptop.onTerminals.size).toBe(0);
+  });
+
   it("Given an open thread of a member, when that member leaves the cluster and comes back, then the thread says so meanwhile", async () => {
     const { laptop, desktop, client, setStatus } = await clustered();
     laptop.pushShell(shell([], []));
@@ -604,5 +890,33 @@ describe("makeClusterClient", () => {
 
     expect(rows(last())).toEqual(["beta@workstation"]);
     expect(last().projects.map((project) => project.machine)).toEqual(["workstation"]);
+  });
+
+  it("Given a thread moving between machines, when the one it leaves lets its terminal go last, then the terminal stays", async () => {
+    const { laptop, desktop, client } = await clustered();
+    const id = { threadId: "alpha", terminalId: "term-1" };
+    const told: unknown[] = [];
+    client.subscribeTerminalMetadata((event) => told.push(event));
+
+    laptop.pushTerminals({ type: "upsert", terminal: { ...id, cwd: "/old" } });
+    desktop.pushTerminals({ type: "upsert", terminal: { ...id, cwd: "/new" } });
+    laptop.pushTerminals({ type: "remove", ...id });
+    expect(told.at(-1)).toEqual({ type: "upsert", terminal: { ...id, cwd: "/new" } });
+
+    desktop.pushTerminals({ type: "remove", ...id });
+    expect(told.at(-1)).toEqual({ type: "remove", ...id });
+  });
+
+  it("Given every request the client can make, when one is not sent to the machine it is about, then it is listed here with why", () => {
+    // Making a client asks nothing of its runtime, so its methods can be read without one.
+    const own = makeTuiClient({} as TuiRuntime);
+    const merged = makeClusterClient(own, () => own);
+    const untouched = (Object.keys(own) as Array<keyof TuiClient>).filter(
+      (method) => merged[method] === own[method],
+    );
+
+    expect(untouched.toSorted()).toEqual(
+      (Object.keys(HOME_ON_PURPOSE) as Array<keyof TuiClient>).toSorted(),
+    );
   });
 });

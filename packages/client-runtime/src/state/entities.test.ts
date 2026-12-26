@@ -1,13 +1,4 @@
-import {
-  EnvironmentId,
-  MessageId,
-  NodeId,
-  ProviderInstanceId,
-  ProviderSessionId,
-  RunId,
-  RuntimeRequestId,
-  TurnItemId,
-} from "@hal-c2/contracts";
+import { EnvironmentId, MessageId, ProviderInstanceId, RunId, TurnItemId } from "@hal-c2/contracts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "bun:test";
 
@@ -443,12 +434,22 @@ describe("V2 client presentation", () => {
       deriveThreadRuntime({
         ...v2Projection,
         runs: [run],
-        turnItems: [backgroundItem],
+        turnItems: [{ ...backgroundItem, awaited: true }],
       }),
     ).toMatchObject({
       status: "idle",
       activeRunId: null,
     });
+    // One the agent does not wait on leaves the status to the run, as the MC's row does.
+    for (const status of ["waiting", "failed"] as const) {
+      expect(
+        deriveThreadRuntime({
+          ...v2Projection,
+          runs: [{ ...run, status }],
+          turnItems: [backgroundItem],
+        }),
+      ).toMatchObject({ status, activeRunId: null });
+    }
     expect(
       deriveThreadRuntime({
         ...v2Projection,

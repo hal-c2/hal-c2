@@ -373,7 +373,8 @@ defmodule HalC2.Environment do
   defp failed?(provider) do
     provider["enabled"] != false and
       get_in(provider, ["auth", "status"]) != "unauthenticated" and
-      (provider["installed"] == false or provider["status"] == "error")
+      (provider["installed"] == false or provider["status"] == "error" or
+         HalC2.Acp.failed?(provider["instanceId"]))
   end
 
   # The provider that would take `target`, when it can run and does not list the model.
@@ -637,7 +638,7 @@ defmodule HalC2.Environment do
   # Why an instance does not work often quotes what its CLI or its plugin said, which
   # can hold a key the instance gave it.
   defp without_secrets(%{"instanceId" => id} = entry, settings) do
-    if entry["status"] == "error" or entry["availability"] == "unavailable" do
+    if entry["status"] in ["error", "warning"] or entry["availability"] == "unavailable" do
       instance = (settings["providerInstances"] || %{})[id] || %{}
 
       secret =

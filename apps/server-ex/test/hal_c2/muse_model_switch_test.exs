@@ -93,6 +93,21 @@ defmodule HalC2.MuseModelSwitchTest do
     assert reply =~ "remember the walrus"
   end
 
+  # hal-c2#4185: Muse refused the model before the turn was sent, so it has not read it.
+  test "a message whose model switch failed goes along with the next one, once",
+       %{fake: fake} do
+    assert {"completed", _} = turn("m1", "fake/one", "remember the walrus")
+    assert {"failed", ""} = turn("m2", "fake/broken", "never sent")
+    refute sent(fake) =~ "never sent"
+
+    assert {"completed", _} = turn("m3", "fake/one", "what was it")
+    assert [_before, told] = String.split(sent(fake), "never sent")
+    assert told =~ "what was it"
+
+    assert {"completed", _} = turn("m4", "fake/one", "and now")
+    assert [_before, _after] = String.split(sent(fake), "never sent")
+  end
+
   # HalC2.AcpModelSwitchPropTest found it in ACP: "Stop session" took the runtime that
   # still owed the new session the thread, and the next turn resumed that session.
   test "a lost session is handed the thread after a failed switch and a stopped session",
@@ -151,6 +166,15 @@ defmodule HalC2.MuseModelSwitchTest do
     |> HalC2.Streams.Server.state()
     |> StreamState.list("run")
     |> Enum.find(&(&1["userMessageId"] == message))
+  end
+
+  # What Muse was asked to start turns with.
+  defp sent(fake) do
+    Path.join(fake, "log.jsonl")
+    |> File.read!()
+    |> HalC2.Test.Jsonl.decode()
+    |> Enum.filter(&(get_in(&1, ["recv", "method"]) == "turn/start"))
+    |> Enum.map_join("\n", &JSON.encode!(get_in(&1, ["recv", "params", "input"])))
   end
 
   defp turn(id, model, text) do

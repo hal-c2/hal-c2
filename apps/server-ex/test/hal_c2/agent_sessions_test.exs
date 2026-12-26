@@ -816,6 +816,50 @@ defmodule HalC2.AgentSessionsTest do
     end
   end
 
+  describe "unpacking a compressed transcript" do
+    setup %{tmp_dir: dir} do
+      plain = Path.join(dir, "rollout.jsonl")
+      File.write!(plain, for(k <- 1..40_000, do: ["line ", Integer.to_string(k), "\n"]))
+      text = File.read!(plain)
+      compress(plain)
+      %{packed: plain <> ".zst", text: text, to: Path.join(dir, "unpacked")}
+    end
+
+    test "gives back what was compressed, for its owner alone", ctx do
+      assert AgentSessions.unpack(ctx.packed, ctx.to) == :ok
+      assert File.read!(ctx.to) == ctx.text
+      assert Bitwise.band(File.stat!(ctx.to).mode, 0o777) == 0o600
+    end
+
+    test "takes one as large as the limit and none larger", ctx do
+      limit(:agent_sessions_max_unpacked_bytes, byte_size(ctx.text))
+      assert AgentSessions.unpack(ctx.packed, ctx.to) == :ok
+      File.rm!(ctx.to)
+      limit(:agent_sessions_max_unpacked_bytes, byte_size(ctx.text) - 1)
+      assert AgentSessions.unpack(ctx.packed, ctx.to) == {:error, :bytes}
+      refute File.exists?(ctx.to)
+    end
+
+    test "leaves nothing of a damaged one", ctx do
+      whole = File.read!(ctx.packed)
+      size = byte_size(whole)
+      cut = for left <- [5, 9, div(size, 2), size - 1], do: binary_part(whole, 0, left)
+
+      for damaged <- ["", "not zstd at all", whole <> "more" | cut] do
+        File.write!(ctx.packed, damaged)
+        assert AgentSessions.unpack(ctx.packed, ctx.to) == {:error, :damaged}
+        refute File.exists?(ctx.to)
+      end
+    end
+
+    test "never writes over a file", ctx do
+      File.write!(ctx.to, "kept")
+      assert AgentSessions.unpack(ctx.packed, ctx.to) == {:error, :eexist}
+      assert File.read!(ctx.to) == "kept"
+      assert {:error, :enoent} = AgentSessions.unpack(ctx.packed <> "x", ctx.to <> "x")
+    end
+  end
+
   describe "a Pi session" do
     setup %{tmp_dir: dir} do
       sessions = Path.join(dir, "pi")

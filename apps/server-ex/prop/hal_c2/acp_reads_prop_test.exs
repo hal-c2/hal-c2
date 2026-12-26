@@ -15,7 +15,10 @@ defmodule HalC2.AcpReadsPropTest do
   (#459); and a read that fails leaves the models shown before it. A periodic check
   (`periodic_check/1`) that fails over an agent then ready changes nothing and names the
   instance, unless it says it is signed out or the failure of one before it was held back
-  and no read has published since.
+  and no read has published since. An automatic check (`reuse: true`) starts a registry
+  agent only when what it last answered does not stand: 15 minutes have passed since that
+  read began, the registry has another version, it failed, it is signed out, or it was
+  forgotten.
 
   A live session's writers (`put_models/2`, `put_commands/2`,
   `put_unauthenticated/1`) land at any point between: they stand until a forget or a
@@ -34,6 +37,7 @@ defmodule HalC2.AcpReadsPropTest do
   @instance "acpRegistry_prop"
   @agent_id "prop-agent"
   @max_reads 3
+  @reuse_minutes 15
 
   property "the latest read and the session's writers stand, whatever order they land in",
     numtests: HalC2.Prop.numtests(120),
@@ -94,24 +98,20 @@ defmodule HalC2.AcpReadsPropTest do
     Process.put(:reads, %{})
     Process.put(:driver, driver)
 
-    # A registry instance, as only those take `put_commands/2`; the catalog is in memory
-    # and the agent comes from `:acp_commands`, so nothing reaches the network.
-    :persistent_term.put(
-      {HalC2.Acp.Catalog, :index},
-      {System.system_time(:millisecond),
-       [
-         %{
-           "id" => @agent_id,
-           "name" => "Prop agent",
-           "version" => "1.0.0",
-           # A build for this machine, so the instance counts as ready to run.
-           "distribution" => %{
-             "binary" => %{HalC2.Acp.Catalog.platform() => %{"archive" => "", "cmd" => "./prop"}}
-           }
-         }
-       ]}
+    clock = :atomics.new(1, [])
+    Process.put(:clock, clock)
+    Application.put_env(:hal_c2, :acp_check_clock, fn -> :atomics.get(clock, 1) end)
+    # No case's clock gets as far as a check's own limit, which the model leaves out.
+    limits = Application.get_env(:hal_c2, :acp_check_limits)
+    Process.put(:limits, limits)
+
+    Application.put_env(
+      :hal_c2,
+      :acp_check_limits,
+      Map.put(limits, :session_ms, :timer.hours(24))
     )
 
+    publish_version("1.0.0")
     HalC2.Acp.forget(@instance)
     configure(:a)
   end
@@ -122,6 +122,8 @@ defmodule HalC2.AcpReadsPropTest do
     close_strays()
     HalC2.Acp.forget(@instance)
     Application.delete_env(:hal_c2, :acp_commands)
+    Application.delete_env(:hal_c2, :acp_check_clock)
+    Application.put_env(:hal_c2, :acp_check_limits, Process.get(:limits))
     :persistent_term.erase({HalC2.Acp.Catalog, :index})
     {acceptor, listen} = Process.get(:acceptor)
     Process.unlink(acceptor)
@@ -204,7 +206,8 @@ defmodule HalC2.AcpReadsPropTest do
   # refusal. signed_out and commands: what a read or a session said of them. loading:
   # whether a read is under way that a listing must not duplicate. held: whether a
   # failure was held back and nothing published or forgotten since. driver: the
-  # instance's, the same for a whole case.
+  # instance's, the same for a whole case. minutes: the check clock. version: the
+  # registry's. answered: when the read that stands began, and the version then.
   def initial_state do
     %{
       driver: "acpRegistry",
@@ -216,7 +219,10 @@ defmodule HalC2.AcpReadsPropTest do
       commands: [],
       loading: false,
       held: false,
-      agent: :a
+      agent: :a,
+      minutes: 0,
+      version: "1.0.0",
+      answered: nil
     }
   end
 
@@ -227,6 +233,7 @@ defmodule HalC2.AcpReadsPropTest do
           {3, {:call, __MODULE__, :reload, [state.next]}},
           {1, {:call, __MODULE__, :boot, [state.next]}},
           {if(ready?(state), do: 6, else: 1), {:call, __MODULE__, :periodic, [state.next]}},
+          {4, {:call, __MODULE__, :automatic, [state.next, not reusable?(state)]}},
           {if(ready?(state), do: 4, else: 1),
            {:call, __MODULE__, :checks, [state.next, vector(4, check_outcome())]}},
           {3, {:call, __MODULE__, :list, [state.next, starts_read?(state)]}}
@@ -263,6 +270,8 @@ defmodule HalC2.AcpReadsPropTest do
         [
           {1, {:call, __MODULE__, :configure, [other]}},
           {1, {:call, __MODULE__, :forget, []}},
+          {2, {:call, __MODULE__, :wait, [oneof([5, @reuse_minutes])]}},
+          {1, {:call, __MODULE__, :publish_version, [oneof(["1.0.0", "2.0.0"])]}},
           {1, {:call, __MODULE__, :put_models, [oneof(["s0", "s1"])]}},
           {1, {:call, __MODULE__, :put_unauthenticated, []}}
         ] ++
@@ -288,6 +297,11 @@ defmodule HalC2.AcpReadsPropTest do
   def precondition(state, {:call, _, :list, [n, starts]}),
     do: n == state.next and starts == starts_read?(state)
 
+  def precondition(state, {:call, _, :automatic, [n, starts]}),
+    do:
+      n == state.next and starts == not reusable?(state) and
+        (not starts or length(state.reads) < @max_reads)
+
   def precondition(state, {:call, _, :release, [n, _outcome]}),
     do: Enum.any?(state.reads, &(&1.n == n))
 
@@ -301,6 +315,17 @@ defmodule HalC2.AcpReadsPropTest do
 
   # `holds`: a first failure is held back.
   def next_state(state, _result, {:call, _, :periodic, [n]}), do: start(state, n, nil, true)
+
+  def next_state(state, _result, {:call, _, :automatic, [n, true]}),
+    do: start(state, n, nil, true)
+
+  def next_state(state, _result, {:call, _, :automatic, [_n, false]}), do: state
+
+  def next_state(state, _result, {:call, _, :wait, [minutes]}),
+    do: %{state | minutes: state.minutes + minutes}
+
+  def next_state(state, _result, {:call, _, :publish_version, [version]}),
+    do: %{state | version: version}
 
   def next_state(state, _result, {:call, _, :checks, [n, outcomes]}) do
     for call <- check_calls(n, outcomes),
@@ -333,7 +358,9 @@ defmodule HalC2.AcpReadsPropTest do
         state |> answered(n, outcome) |> kept(read.kept)
 
       true ->
-        %{state | held: false} |> answered(n, outcome) |> kept(read.kept)
+        %{state | held: false, answered: read.asked}
+        |> answered(n, outcome)
+        |> kept(read.kept)
     end
   end
 
@@ -366,16 +393,25 @@ defmodule HalC2.AcpReadsPropTest do
       read.current and read.holds and outcome in [:refuses, :dies, :hangs_up, :lists_none] and
         ready?(state) and not state.held
 
+  defp reusable?(%{driver: "acpRegistry", answered: {began, version}} = state),
+    do:
+      state.failure == nil and not state.signed_out and not state.held and
+        state.minutes - began < @reuse_minutes and version == state.version
+
+  defp reusable?(_state), do: false
+
   defp ready?(state),
     do: state.shown != nil and state.failure == nil and not state.signed_out
 
   # A reload keeps the models shown before it (`kept`), for a check that fails.
   defp start(state, n, kept \\ nil, holds \\ false) do
     state = supersede(state)
+    asked = {state.minutes, state.version}
+    read = %{n: n, current: true, kept: kept, holds: holds, asked: asked}
 
     %{
       state
-      | reads: state.reads ++ [%{n: n, current: true, kept: kept, holds: holds}],
+      | reads: state.reads ++ [read],
         next: n + 1,
         loading: true
     }
@@ -391,7 +427,8 @@ defmodule HalC2.AcpReadsPropTest do
         signed_out: false,
         commands: [],
         loading: false,
-        held: false
+        held: false,
+        answered: nil
     }
   end
 
@@ -462,6 +499,39 @@ defmodule HalC2.AcpReadsPropTest do
   def periodic(n),
     do: started(n, Task.async(fn -> HalC2.Acp.periodic_check([@instance]) end))
 
+  def automatic(n, true) do
+    check = fn -> HalC2.Acp.periodic_check([@instance], reuse: true) end
+    started(n, Task.async(check))
+  end
+
+  # A read takes its generation as it starts, so one that should not have shows here.
+  def automatic(_n, false) do
+    before = generation()
+    [] = HalC2.Acp.periodic_check([@instance], reuse: true)
+    if generation() != before, do: raise("a check that could be reused was made again")
+    drain_strays()
+  end
+
+  def wait(minutes),
+    do: :atomics.add(Process.get(:clock), 1, :timer.minutes(minutes))
+
+  # A registry instance, as only those take `put_commands/2`; the catalog is in memory
+  # and the agent comes from `:acp_commands`, so nothing reaches the network.
+  def publish_version(version) do
+    # A build for this machine, so the instance counts as ready to run.
+    build = %{HalC2.Acp.Catalog.platform() => %{"archive" => "", "cmd" => "./prop"}}
+
+    agent = %{
+      "id" => @agent_id,
+      "name" => "Prop agent",
+      "version" => version,
+      "distribution" => %{"binary" => build}
+    }
+
+    index = {System.system_time(:millisecond), [agent]}
+    :persistent_term.put({HalC2.Acp.Catalog, :index}, index)
+  end
+
   def checks(n, outcomes) do
     for {:call, _, cmd, args} <- check_calls(n, outcomes), do: apply(__MODULE__, cmd, args)
   end
@@ -482,7 +552,7 @@ defmodule HalC2.AcpReadsPropTest do
 
     %{
       models: slugs(entry["models"]),
-      failure: failure(if(entry["status"] == "error", do: entry["message"])),
+      failure: failure(if(entry["status"] in ["error", "warning"], do: entry["message"])),
       signed_out: entry["auth"]["status"] == "unauthenticated",
       commands: names(entry["slashCommands"])
     }

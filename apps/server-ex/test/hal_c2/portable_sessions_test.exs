@@ -314,6 +314,90 @@ defmodule HalC2.PortableSessionsTest do
     refute File.exists?(Path.join(dir, "out.jsonl"))
   end
 
+  # #4194: Codex compresses an old rollout beside it and then removes the plain one.
+  describe "a Codex rollout" do
+    @rollout "rollout-2026-09-26T10-00-00-abc.jsonl"
+
+    for folder <- ["sessions/2026/09/26", "archived_sessions"], packed <- [false, true] do
+      test "in #{folder} is found#{if packed, do: " compressed"}", %{tmp_dir: dir, from: from} do
+        path = rollout(dir, unquote(folder), "own\n")
+        if unquote(packed), do: compress(path)
+        source = if unquote(packed), do: {:compressed, path <> ".zst"}, else: path
+
+        assert %{"nativeId" => "abc", "files" => files} = export(native("abc"), from)
+        assert files == [{"sessions/2026/09/26/" <> @rollout, source}]
+      end
+    end
+
+    test "is the plain one while both are there, wherever each is", %{tmp_dir: dir, from: from} do
+      plain = rollout(dir, "archived_sessions", "own\n")
+      packed = rollout(dir, "sessions/2026/09/26", "half written")
+      File.rename!(packed, packed <> ".zst")
+      assert %{"files" => [{_name, ^plain}]} = export(native("abc"), from)
+    end
+
+    test "carried here and compressed before it ran is found again",
+         %{tmp_dir: dir, from: from} do
+      path = rollout(dir, "sessions/2026/09/26", "own\n")
+      carried = %{"carriedSession" => %{"nativeId" => "abc", "path" => path}}
+      assert %{"files" => [{_name, ^path}]} = export(carried, from)
+
+      compress(path)
+      packed = path <> ".zst"
+      assert %{"files" => [{_name, {:compressed, ^packed}}]} = export(carried, from)
+    end
+
+    # Its first file alone would bring back the turns the user took out.
+    test "that was rewound stays behind, saying so", %{tmp_dir: dir, from: from} do
+      rollout(dir, "sessions/2026/09/26", "own\n")
+
+      rewound =
+        Path.join([dir, "codex", "sessions/2026/09/27/rollout-2026-09-27T10-00-00-abc_def.jsonl"])
+
+      File.mkdir_p!(Path.dirname(rewound))
+      File.write!(rewound, "own\n")
+
+      assert {:refused, "Codex's session was rewound on " <> _} = export(native("abc"), from)
+      compress(rewound)
+      assert {:refused, _note} = export(native("abc"), from)
+    end
+
+    test "the machine has compressed is its own copy, with none put beside it",
+         %{tmp_dir: dir, from: from, to: to} do
+      path = rollout(dir, "sessions/2026/09/26", "own\n")
+      compress(path)
+      own = File.read!(path <> ".zst")
+      files = [{"sessions/2026/09/26/" <> @rollout, [%{"type" => "session_meta"}]}]
+
+      assert {%{"carriedSession" => %{"path" => ^path}, "placed" => placed}, []} =
+               PortableSessions.place(session("codex", "abc", files, from), to, %{}, "shop")
+
+      assert placed == %{"files" => [], "dirs" => []}
+      refute File.exists?(path)
+      assert File.read!(path <> ".zst") == own
+    end
+
+    defp rollout(dir, folder, text) do
+      path = Path.join([dir, "codex", folder, @rollout])
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, text)
+      path
+    end
+
+    defp compress(path) do
+      File.write!(path <> ".zst", :zstd.compress(File.read!(path)))
+      File.rm!(path)
+    end
+
+    defp native(id), do: %{"nativeThreadRef" => %{"nativeId" => id}}
+
+    defp export(fields, cwd) do
+      provider_thread = Map.merge(%{"id" => "pt1", "driver" => "codex"}, fields)
+      state = %HalC2.StreamState{entities: %{"provider-thread" => %{"pt1" => provider_thread}}}
+      PortableSessions.export(state, %{"id" => "t1", "activeProviderThreadId" => "pt1"}, cwd)
+    end
+  end
+
   test "a provider that cannot carry its session places nothing", %{to: to} do
     assert {nil, []} =
              PortableSessions.place(%{"driver" => "cursor", "files" => []}, to, %{}, "shop")

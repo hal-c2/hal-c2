@@ -5057,7 +5057,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
 
   step "the check says {string} exited with code {int} and printed {string}",
        %{args: [_agent, code, said]} = context do
-    assert %{"status" => "error", "message" => message} = context.entry
+    assert %{"status" => "warning", "message" => message} = context.entry
     assert message == "ACP process exited with code #{code}\n#{said}"
     refute inspect(context.entry) =~ "sk-ant-api03"
     context

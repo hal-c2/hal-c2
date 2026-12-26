@@ -1266,9 +1266,19 @@ defmodule HalC2.Terminal do
       |> without_fish_queries()
       |> Map.put("TERM", "xterm-256color")
       |> Map.put_new("COLORTERM", "truecolor")
+      |> with_registry_agents()
 
     for {key, value} <- env, value != "" or key == "COLORTERM", do: {key, value}
   end
+
+  # The commands of installed registry agents, so `acme login` runs by name. They come
+  # last: one never hides a tool of the user's.
+  defp with_registry_agents(%{"PATH" => path} = env) when path != "" do
+    dirs = HalC2.Acp.Catalog.command_dirs() -- String.split(path, ":")
+    %{env | "PATH" => Enum.join([path | dirs], ":")}
+  end
+
+  defp with_registry_agents(env), do: env
 
   # fish 4.1 and newer asks the terminal what it can do before its first prompt, and
   # waits about ten seconds for an answer that may not come. `fish_features` is a comma

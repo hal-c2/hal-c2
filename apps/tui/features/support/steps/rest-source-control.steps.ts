@@ -256,6 +256,7 @@ step(
           visibility: "public",
           protocol: "ssh",
         },
+        "p1",
       ],
     ]);
     expect(statusText(ctx)).toBe(

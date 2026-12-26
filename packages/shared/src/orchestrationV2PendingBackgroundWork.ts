@@ -13,25 +13,11 @@ const BACKGROUND_TURN_ITEM_TYPES = new Set<OrchestrationV2TurnItem["type"]>([
 ]);
 
 /**
- * True terminal run statuses (includes `rolled_back`). Retained as the
- * canonical terminal set for this module; do not widen or reuse it as the
- * background-wait gate — that gate intentionally excludes `rolled_back`.
- */
-const TERMINAL_RUN_STATUSES = new Set<OrchestrationV2Run["status"]>([
-  "cancelled",
-  "completed",
-  "failed",
-  "interrupted",
-  "rolled_back",
-]);
-
-/**
  * Run statuses that allow a pending-background roster to surface.
  * Includes `waiting`: a successful turn persists as waiting until checkpoint
  * capture flips it to completed, and waiting is only set from completed.
  * Excludes `rolled_back`: the provider-thread roster is not run-tied, so a
  * rolled-back latest run must fail the gate entirely (not only item filter).
- * Built explicitly rather than spreading or deleting from TERMINAL_RUN_STATUSES.
  */
 const SETTLED_FOR_BACKGROUND_WAIT_RUN_STATUSES = new Set<OrchestrationV2Run["status"]>([
   "cancelled",
@@ -41,9 +27,17 @@ const SETTLED_FOR_BACKGROUND_WAIT_RUN_STATUSES = new Set<OrchestrationV2Run["sta
   "waiting",
 ]);
 
-// Keep TERMINAL_RUN_STATUSES referenced so the true-terminal set stays defined
-// next to the background-wait subset (rolled_back is terminal, not wait-settled).
-void TERMINAL_RUN_STATUSES;
+/** Commands and monitors, as items and as roster task types: they hold only when awaited. */
+const HOLDS_WHEN_AWAITED = new Set([
+  "command_execution",
+  "dynamic_tool",
+  "local_bash",
+  "monitor",
+  "command",
+]);
+
+const LONGEST_DESCRIPTION = 200;
+const graphemes = new Intl.Segmenter();
 
 export type PendingBackgroundWorkTask = OrchestrationV2PendingBackgroundTask;
 
@@ -66,6 +60,8 @@ type PendingBackgroundWorkTurnItem = {
   } | null;
   readonly input?: unknown;
   readonly prompt?: string | undefined;
+  readonly toolName?: string | null | undefined;
+  readonly awaited?: boolean | undefined;
 };
 
 function isLatestRunSettledForBackgroundWait(
@@ -77,21 +73,38 @@ function isLatestRunSettledForBackgroundWait(
   return SETTLED_FOR_BACKGROUND_WAIT_RUN_STATUSES.has(latestRun.status);
 }
 
-function isPersistentDynamicToolInput(input: unknown): boolean {
-  if (input === null || typeof input !== "object" || Array.isArray(input)) {
-    return false;
+function inputField(input: unknown, key: string): unknown {
+  return input === null || typeof input !== "object" ? undefined : Reflect.get(input, key);
+}
+
+/** A monitor by name (Grok's say what they watch in it), or by running as long as its session. */
+function isMonitor(item: PendingBackgroundWorkTurnItem): boolean {
+  return (
+    item.type === "dynamic_tool" &&
+    (item.toolName === "Monitor" ||
+      item.toolName?.startsWith("Monitor: ") === true ||
+      inputField(item.input, "persistent") === true)
+  );
+}
+
+function cut(line: string): string {
+  if (line.length <= LONGEST_DESCRIPTION) return line;
+  let kept = 0;
+  for (const { index } of graphemes.segment(line)) {
+    if (kept === LONGEST_DESCRIPTION) return line.slice(0, index);
+    kept += 1;
   }
-  return Reflect.get(input, "persistent") === true;
+  return line;
 }
 
 // A description is one line, the first that says anything: a subagent's
 // prompt or a heredoc command is many, and clients show it in a single row.
-// Mirrors HalC2.Projection.BackgroundWork.
+// A long one is cut there.
 function firstLine(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   for (const line of value.split(/\r\n|\n|\r/)) {
     const trimmed = line.trim();
-    if (trimmed.length > 0) return trimmed;
+    if (trimmed.length > 0) return cut(trimmed);
   }
   return undefined;
 }
@@ -100,7 +113,10 @@ function descriptionFromTurnItem(item: PendingBackgroundWorkTurnItem): string | 
   const title = firstLine(item.title);
   if (title !== undefined) return title;
   if (item.type === "command_execution") return firstLine(item.input);
-  if (item.type === "dynamic_tool") return firstLine(Reflect.get(item, "toolName"));
+  if (item.type === "dynamic_tool") {
+    const watched = isMonitor(item) ? firstLine(inputField(item.input, "description")) : undefined;
+    return watched ?? firstLine(item.toolName);
+  }
   if (item.type === "subagent") return firstLine(item.prompt);
   return undefined;
 }
@@ -114,7 +130,11 @@ function nativeTaskIdFromTurnItem(item: PendingBackgroundWorkTurnItem): string {
 }
 
 /**
- * Derive one normalized pending-background-work list for post-settlement UI.
+ * The work still running once a thread's latest run settled, as the MC's
+ * `HalC2.Projection.BackgroundWork.derive/1`: the two change together, and their tests
+ * hold the same cases in the same order. The MC sends its answer on thread list rows
+ * only, so a client showing an open thread derives it here. What of it keeps the thread
+ * Working is `holdingBackgroundWork`.
  *
  * Sources:
  * - Provider-thread roster (Claude SDK background tasks)
@@ -122,8 +142,7 @@ function nativeTaskIdFromTurnItem(item: PendingBackgroundWorkTurnItem): string {
  *
  * Gated on latest root run settlement. Dedupes by native task ID. Excludes
  * the roster while any interruptible foreground run remains active. Excludes
- * Grok persistent monitors (`dynamic_tool` input with `persistent: true`).
- * Excludes turn items whose run resolves to `rolled_back` (abandoned work);
+ * turn items whose run resolves to `rolled_back` (abandoned work);
  * items with a null or absent run id stay eligible (matches SQL shell path).
  * Does not consult subagent entities (those double-count turn items).
  *
@@ -184,6 +203,7 @@ export function derivePendingBackgroundWork(input: {
         taskId: task.taskId,
         ...(description === undefined ? {} : { description }),
         ...(task.taskType === undefined ? {} : { taskType: task.taskType }),
+        ...(task.awaited === true ? { awaited: true } : {}),
       });
     }
   }
@@ -193,9 +213,6 @@ export function derivePendingBackgroundWork(input: {
       continue;
     }
     if (!isOrchestrationV2WorkActive(item.status)) {
-      continue;
-    }
-    if (item.type === "dynamic_tool" && isPersistentDynamicToolInput(item.input)) {
       continue;
     }
     // Null/absent run id stays eligible; only known rolled_back runs drop.
@@ -222,27 +239,26 @@ export function derivePendingBackgroundWork(input: {
     byTaskId.set(taskId, {
       taskId,
       ...(description === undefined ? {} : { description }),
-      taskType: item.type,
+      taskType: isMonitor(item) ? "monitor" : item.type,
+      ...(item.awaited === true ? { awaited: true } : {}),
     });
   }
 
   return Array.from(byTaskId.values());
 }
 
-export function formatPendingBackgroundWorkLabel(
+/**
+ * The tasks that hold a thread Working, as the MC's `BackgroundWork.holding/1`. A command
+ * or a monitor is as often a dev server as a wait, so one holds only when the agent
+ * marked it as awaited; subagents and other tasks always hold.
+ */
+export function holdingBackgroundWork(
   tasks: ReadonlyArray<PendingBackgroundWorkTask>,
-): string | null {
-  if (tasks.length === 0) {
-    return null;
-  }
-  const firstDescription = tasks[0]?.description?.trim();
-  if (tasks.length === 1) {
-    return firstDescription && firstDescription.length > 0
-      ? `Waiting on background task: ${firstDescription}`
-      : "Waiting on a background task";
-  }
-  if (firstDescription && firstDescription.length > 0) {
-    return `Waiting on ${tasks.length} background tasks: ${firstDescription}, …`;
-  }
-  return `Waiting on ${tasks.length} background tasks`;
+): ReadonlyArray<PendingBackgroundWorkTask> {
+  return tasks.filter(
+    (task) =>
+      task.awaited === true ||
+      task.taskType === undefined ||
+      !HOLDS_WHEN_AWAITED.has(task.taskType),
+  );
 }
