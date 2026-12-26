@@ -1147,6 +1147,24 @@ defmodule HalC2.Orchestration.HandoffTest do
 
       # A thread's first run has nothing before it.
       assert %{handed_history: false} = plan_run(state([{"thread", %{"id" => "t"}}]), 1)
+
+      # A fork goes on with its source, also when the source's turns left no text to copy.
+      silent = {"run", %{"id" => "run-1", "ordinal" => 1, "status" => "completed"}}
+
+      forked =
+        {"context-transfer",
+         %{
+           "id" => "transfer",
+           "type" => "fork",
+           "status" => "pending",
+           "sourceThreadId" => "source",
+           "sourcePoint" => %{"runId" => "run-1"}
+         }}
+
+      assert %{handed_history: true, fork: nil, context: nil} =
+               plan_run(state([silent, forked]), 2)
+
+      assert %{handed_history: false} = plan_run(state([silent]), 2)
     end
 
     # A wake's turn is the provider thread's own: it answered it itself.

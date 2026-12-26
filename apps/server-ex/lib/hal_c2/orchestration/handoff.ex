@@ -87,7 +87,8 @@ defmodule HalC2.Orchestration.Handoff do
   transfers the run consumes and `unconfirmed_since` is the run through which the
   conversation holds the thread should the handoff not reach it. `handed_history` says
   whether `context` has the thread's earlier conversation, whole or as much of it as
-  fits, for a conversation that holds none of it or may lack it. A Pi or OpenCode
+  fits, for a conversation that holds none of it or may lack it, and is true of every
+  fork that starts from the transcript. A Pi or OpenCode
   fork also names the entry to cut the copy `before` (nil keeps all of it), and a native
   fork the `shape` plugins gave the conversation it continues, when they gave one. A
   carried session's fork has `carried: true` and the `fallback` context for a new
@@ -286,8 +287,9 @@ defmodule HalC2.Orchestration.Handoff do
       # The refusal is that of `left_busy/2`: a queued run holds the queue for it.
       hold: hold,
       sent_tokens: tokens(context) + room.message,
+      # A fork not made natively goes on with its source, however little of it is text.
       handed_history:
-        legacy != nil or
+        legacy != nil or (forked != nil and fork == nil) or
           (conversation in [:new, :replace, :given, :resend] and history not in [nil, ""]),
       changes:
         Enum.reject(
