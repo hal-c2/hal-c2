@@ -877,6 +877,7 @@ defmodule HalC2.Settings do
     sealed = HalC2.Plugins.Host.seal_records(settings, settings, false)
     {settings, records_changed} = {sealed, sealed != settings}
     # A legacy hub key written in plain text (by hand, or before keys were sealed) moves out now.
+    unsealed = settings
     {settings, keys_changed, key_pending} = HalC2.UsageLimitSources.seal_keys(settings, %{})
 
     {settings, secrets_changed, secret_pending} =
@@ -886,6 +887,12 @@ defmodule HalC2.Settings do
       HalC2.ProviderSecrets.seal_server_passwords(settings, settings)
 
     {settings, hosts_changed, host_pending} = HostTokens.seal(settings, settings)
+
+    # A secret only forgotten leaves the file as the user wrote it.
+    sealed_out =
+      settings != unsealed and
+        (keys_changed or secrets_changed or password_changed or hosts_changed)
+
     {sealed, connector_secrets} = HalC2.Mcp.Connectors.seal(settings, settings)
     # A value with nowhere to be sealed is dropped from the document without a secret
     # changing: the file must still be rewritten without it.
@@ -902,8 +909,7 @@ defmodule HalC2.Settings do
     # One that cannot be read is not written over.
     write? =
       not held and
-        (records_changed or keys_changed or secrets_changed or password_changed or
-           hosts_changed or connectors_changed)
+        (records_changed or sealed_out or connectors_changed)
 
     pending =
       Enum.reduce([secret_pending, password_pending, host_pending], key_pending, &Map.merge/2)
@@ -1606,6 +1612,7 @@ defmodule HalC2.Settings do
     # A secret provider's config clients never saw comes back, and what read from a
     # removed one is cleared (`HalC2.SecretProviders.store/2`).
     settings = HalC2.SecretProviders.store(settings, state.settings)
+    unsealed = settings
 
     {settings, keys_changed, key_pending} =
       HalC2.UsageLimitSources.seal_keys(settings, state.settings)
@@ -1617,6 +1624,12 @@ defmodule HalC2.Settings do
       HalC2.ProviderSecrets.seal_server_passwords(settings, state.settings)
 
     {settings, hosts_changed, host_pending} = HostTokens.seal(settings, state.settings)
+
+    # A secret only forgotten leaves the file as the user wrote it.
+    sealed_out =
+      settings != unsealed and
+        (keys_changed or secrets_changed or password_changed or hosts_changed)
+
     {sealed, connector_secrets} = HalC2.Mcp.Connectors.seal(settings, state.settings)
 
     connectors_changed =
@@ -1635,8 +1648,7 @@ defmodule HalC2.Settings do
       Enum.reduce([secret_pending, password_pending, host_pending], key_pending, &Map.merge/2)
 
     write? =
-      how != :adopt or records_changed or locations_changed or keys_changed or
-        secrets_changed or password_changed or hosts_changed or connectors_changed
+      how != :adopt or records_changed or locations_changed or sealed_out or connectors_changed
 
     shared = local_shared(shared || state.shared, settings, Shared.document_keys(), state)
     file = {state.path, settings, {:only_over, state.stamp}}

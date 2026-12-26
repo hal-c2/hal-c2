@@ -94,6 +94,65 @@ defmodule HalC2.SettingsTest do
     assert JSON.decode!(File.read!(path)) == Map.put(current, "other", true)
   end
 
+  # The secret goes from the store; the file the user edited or removed stays theirs.
+  describe "secrets taken out by hand are forgotten, not written about," do
+    setup %{tmp_dir: dir} do
+      {:ok, 1} =
+        Settings.put(
+          %{
+            "providers" => %{"opencode" => %{"serverPassword" => "pw-1"}},
+            "providerInstances" => %{
+              "work" => %{
+                "driver" => "claudeAgent",
+                "environment" => [%{"name" => "TOKEN", "value" => "sk-1", "sensitive" => true}]
+              }
+            }
+          },
+          0
+        )
+
+      secrets = fn -> Path.wildcard(Path.join(dir, "**/secrets/*.bin")) end
+      assert [_, _] = secrets.()
+      %{secrets: secrets}
+    end
+
+    test "in an edit", %{path: path, secrets: secrets} do
+      File.write!(path, ~s({"other": true}\n\n))
+      send(Settings, :check)
+      :sys.get_state(Settings)
+
+      assert {%{"other" => true}, _} = Settings.get()
+      assert secrets.() == []
+      assert File.read!(path) == ~s({"other": true}\n\n)
+    end
+
+    test "in an edit made while the MC was down", %{path: path, secrets: secrets} do
+      :ok = stop_supervised(Settings)
+
+      edited =
+        ~s({"providers": {"opencode": {"serverPassword": ""}}, "providerInstances": {"work": ) <>
+          ~s({"driver": "claudeAgent", "environment": [{"name": "TOKEN", "value": "plain"}]}}}\n\n)
+
+      File.write!(path, edited)
+      start_supervised!(Settings)
+
+      assert secrets.() == []
+      assert File.read!(path) == edited
+    end
+
+    # Still missing at a second check, it is a machine starting over.
+    test "in a file removed", %{path: path, secrets: secrets} do
+      File.rm!(path)
+      for _ <- 1..2, do: send(Settings, :check)
+      :sys.get_state(Settings)
+
+      assert {settings, _} = Settings.get()
+      assert settings == %{}
+      assert secrets.() == []
+      refute File.exists?(path)
+    end
+  end
+
   # A settings.json that is a link into a dotfiles repository is written where the link
   # leads, through a temporary file beside that target, and stays a link.
   test "a save through a symbolic link rewrites the target and keeps the link", %{
