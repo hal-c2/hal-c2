@@ -676,13 +676,20 @@ defmodule HalC2.TextGeneration do
         &if(option(selection, "fastMode") == true, do: Map.put(&1, "fastMode", true), else: &1)
       )
 
-    # An effort the model has no option for is left out.
+    # An effort the model has no option for is left out, and so is a gateway model's
+    # "default", which asks for none.
     model = selection["model"] || @default_models["claudeAgent"]
     instance = selection["instanceId"] || "claudeAgent"
     effort = option(selection, "effort")
-    effort = if HalC2.Claude.Provider.offers_option?(model, "effort", instance), do: effort
+
+    effort =
+      if effort != "default" and
+           HalC2.Claude.Provider.offers_option?(model, "effort", instance),
+         do: effort
+
     # The level a selection saved before Ultracode was a switch ran at.
     effort = if effort == "ultracode", do: "xhigh", else: effort
+
     settings = Map.merge(settings, HalC2.Claude.Provider.alias_settings(model, instance))
 
     args =
@@ -1304,7 +1311,8 @@ defmodule HalC2.TextGeneration do
   end
 
   # Picks the model when the agent offers it; an alias such as `grok-build` keeps the
-  # session's. Antigravity refuses a model its account does not list.
+  # session's. Antigravity refuses a model its account does not list, and a model saved
+  # with its thinking level in one id sets both (`AntigravitySession.model_and_level/3`).
   defp acp_model(conn, session_id, session, model, antigravity) do
     option = Enum.find(session["configOptions"] || [], &(&1["id"] == "model")) || %{}
 
@@ -1313,14 +1321,15 @@ defmodule HalC2.TextGeneration do
           name <- [value | HalC2.Acp.model_aliases(choice)],
           do: name
 
+    {model, level} =
+      if antigravity,
+        do: AntigravitySession.split_level(model, offered),
+        else: {model, nil}
+
     cond do
       model in offered and model != option["currentValue"] ->
-        params = %{"sessionId" => session_id, "configId" => "model", "value" => model}
-
-        case Connection.call(conn, "session/set_config_option", params) do
-          {:ok, _} -> :ok
-          error -> error
-        end
+        with {:ok, result} <- acp_option(conn, session_id, "model", model),
+             do: acp_level(conn, session_id, result || session, level)
 
       antigravity and is_binary(model) and model not in ["", "default", "antigravity-default"] and
           model not in offered ->
@@ -1328,8 +1337,20 @@ defmodule HalC2.TextGeneration do
          "Antigravity model '#{model}' is unavailable for this Google account. Select an available model."}
 
       true ->
-        :ok
+        acp_level(conn, session_id, session, level)
     end
+  end
+
+  defp acp_level(conn, session_id, session, level) do
+    with {id, value} <- AntigravitySession.level_option(session["configOptions"], level),
+         {:error, _} = error <- acp_option(conn, session_id, id, value),
+         do: error,
+         else: (_ -> :ok)
+  end
+
+  defp acp_option(conn, session_id, id, value) do
+    params = %{"sessionId" => session_id, "configId" => id, "value" => value}
+    Connection.call(conn, "session/set_config_option", params)
   end
 
   # Other agents have their tool and permission requests refused and go on. Antigravity

@@ -1,0 +1,110 @@
+defmodule HalC2.Acp.Antigravity.TurnRecordTest do
+  use ExUnit.Case, async: true
+
+  alias HalC2.Acp.Antigravity.TurnRecord
+
+  @now 1_760_000_000_000
+  @quota "You have reached your Antigravity quota for this period."
+
+  # An error step as Antigravity keeps one: protobuf around the error and its stack.
+  defp read(error, now \\ @now) do
+    TurnRecord.read(
+      <<0x0A, 0x24>> <>
+        "Agent execution terminated due to error.\u0012" <>
+        "agent executor error: #{error}: #{error}\n(1) attached stack trace\n  -- stack trace:" <>
+        <<0xFF, 0x01>>,
+      now
+    )
+  end
+
+  defp reset_in(error) do
+    %{"class" => "usage_limit", "resetAt" => at} = read(error)
+    at && ms(at) - @now
+  end
+
+  defp ms(at), do: at |> DateTime.from_iso8601() |> elem(1) |> DateTime.to_unix(:millisecond)
+
+  defp limited(details),
+    do: "Error 429, Message: Too many., Status: RESOURCE_EXHAUSTED, Details: [#{details}]"
+
+  test "a spent quota is a usage limit until the time Google gives" do
+    error =
+      limited(
+        "map[retryDelay:42s] map[metadata:map[quotaResetDelay:3600s " <>
+          "quotaResetTimeStamp:2026-12-26T10:00:00Z] reason:QUOTA_EXHAUSTED]"
+      )
+
+    assert %{
+             "class" => "usage_limit",
+             "message" => @quota,
+             "code" => "RESOURCE_EXHAUSTED",
+             "resetAt" => "2026-12-26T10:00:00Z"
+           } = read(error)
+
+    # Without a time that reads as one, the quota's own delay, not the retry's.
+    assert reset_in(String.replace(error, "2026-12-26T10:00:00Z", "soon")) == 3_600_000
+
+    json = ~s({"reason": "QUOTA_EXHAUSTED", "metadata": {"quotaResetDelay": "1h0m0.5s"}})
+    assert reset_in(json) == 3_600_500
+  end
+
+  test "a rate limit keeps Google's message and its retry delay" do
+    assert %{"class" => "usage_limit", "message" => "Too many."} =
+             read(limited("map[reason:RATE_LIMIT_EXCEEDED] map[retryDelay:42s]"))
+
+    assert reset_in(limited("map[retryDelay:42s]")) == 42_000
+    assert reset_in(limited("map[retryDelay:250ms]")) == 250
+    assert reset_in(limited("")) == nil
+  end
+
+  test "the form without the error's fields is read too" do
+    said = "Individual quota reached. Please upgrade your subscription. Resets in 4h42m7s."
+
+    for prefix <- ["request failed", "RESOURCE_EXHAUSTED"] do
+      assert %{"class" => "usage_limit", "message" => message} =
+               read("#{prefix} (code 429): #{said}")
+
+      assert message =~ "Individual quota reached."
+      assert reset_in("#{prefix} (code 429): #{said}") == (4 * 3600 + 42 * 60 + 7) * 1000
+    end
+
+    assert %{"class" => "provider_error", "retryable" => true, "message" => message} =
+             read("request failed (code 503): The service is currently unavailable.")
+
+    assert message =~ "The service is currently unavailable."
+  end
+
+  test "another refused request fails with Google's words for it" do
+    assert %{
+             "class" => "provider_error",
+             "message" => "Request contains an invalid argument.",
+             "code" => "INVALID_ARGUMENT",
+             "retryable" => false
+           } =
+             read(
+               "Error 400, Message: Request contains an invalid argument., " <>
+                 "Status: INVALID_ARGUMENT, Details: []"
+             )
+
+    assert %{"message" => "Bad Gateway: Failed to connect", "retryable" => true} =
+             read(
+               "Error 502, Message: Bad Gateway: Failed to connect, " <>
+                 "Status: 502 Bad Gateway, Details: []"
+             )
+  end
+
+  test "an error of Antigravity's own is told in ours" do
+    assert %{
+             "class" => "provider_error",
+             "message" => "Antigravity stopped this turn because of an error."
+           } = read("could not find doneCh for checkpoint")
+  end
+
+  test "a delay counts from nothing when it is not known when the error came" do
+    assert %{"class" => "usage_limit", "resetAt" => nil} =
+             read(limited("map[retryDelay:42s]"), nil)
+
+    assert %{"resetAt" => "2026-12-26T10:00:00Z"} =
+             read(limited("map[quotaResetTimeStamp:2026-12-26T10:00:00Z]"), nil)
+  end
+end

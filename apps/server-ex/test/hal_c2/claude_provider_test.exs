@@ -456,7 +456,6 @@ defmodule HalC2.ClaudeProviderTest do
   # Upstream #32951: where the MC looks, which a relative folder alone does not say.
   test "the sign-in hint of an instance names its folder in full" do
     for name <- ["API_KEY", "AUTH_TOKEN"], do: with_env("ANTHROPIC_#{name}", nil)
-    with_env("CLAUDE_CONFIG_DIR", nil)
     with_env("FAKE_CLAUDE_AUTH_STATUS", ~s({"loggedIn":false,"authMethod":"none"}))
     on_exit(fn -> HalC2.Settings.update(&Map.delete(&1, "providerInstances")) end)
 
@@ -802,6 +801,110 @@ defmodule HalC2.ClaudeProviderTest do
 
     assert thinking_launch.model == "claude-haiku-4-5-proxy"
     assert thinking_launch.settings["alwaysThinkingEnabled"] == true
+  end
+
+  # A gateway in Claude's settings file, whose models Claude Code asks for behind its
+  # answer. The FIFO reads "saved" once it has them and ends with that Claude's process.
+  defp behind_gateway(dir, env, rows) do
+    File.write!(Path.join(dir, "settings.json"), JSON.encode!(%{"env" => env}))
+    fifo = Path.join(dir, "gateway")
+    {_, 0} = System.cmd("mkfifo", [fifo])
+    HalC2.Test.Env.put_system("CLAUDE_CONFIG_DIR", dir)
+    HalC2.Test.Env.put_system("FAKE_CLAUDE_GATEWAY_MODELS", JSON.encode!(rows))
+    HalC2.Test.Env.put_system("FAKE_CLAUDE_GATEWAY_FIFO", fifo)
+    Task.async(fn -> System.cmd("timeout", ["20", "cat", fifo]) end)
+  end
+
+  @gateway %{
+    "ANTHROPIC_BASE_URL" => "https://gateway.test",
+    "ANTHROPIC_AUTH_TOKEN" => "[REDACTED]",
+    "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY" => 1,
+    "CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS" => "2000"
+  }
+  @relay %{
+    "value" => "claude-relay-1",
+    "displayName" => "Relay 1",
+    "supportsEffort" => true,
+    "supportedEffortLevels" => ~w(low high),
+    "supportsFastMode" => true
+  }
+
+  test "a check leaves Claude Code the time to ask its gateway for models, and no more",
+       %{tmp_dir: dir} do
+    reports([
+      %{"value" => "default", "displayName" => "Default", "resolvedModel" => "claude-opus-5-5"}
+    ])
+
+    gateway = behind_gateway(dir, @gateway, [@relay])
+
+    :ok = Provider.load()
+    assert model("claude-relay-1") == nil
+    # The whole of it: the process ended by itself, with nothing reading it again.
+    assert {"saved", 0} = Task.await(gateway, HalC2.Test.Wait.ms() + 20_000)
+
+    :ok = Provider.load()
+
+    assert %{"name" => "Relay 1", "isCustom" => false, "isDefault" => false} =
+             model("claude-relay-1")
+
+    assert descriptor_ids(model("claude-relay-1")) == ["effort"]
+    assert option_ids(model("claude-relay-1"), "effort") == ~w(default low high)
+
+    # Its default asks Claude Code for none, and so does no choice at all.
+    for {picked, sent} <- [
+          {%{}, nil},
+          {%{"effort" => "default"}, nil},
+          {%{"effort" => "high"}, "high"}
+        ],
+        do: assert(Provider.launch("claude-relay-1", picked).effort == sent)
+  end
+
+  test "behind a gateway, the CLI's default pointer is the model it points at", %{tmp_dir: dir} do
+    default = &%{"value" => "default", "displayName" => "Default", "resolvedModel" => &1}
+    behind_gateway(dir, @gateway, [])
+    # One the manifest's default runs on.
+    HalC2.Test.Env.put_system("FAKE_CLAUDE_VERSION", "2.1.400")
+
+    for {resolved, slug, run} <- [
+          {"claude-opus-4-6[1m]", "claude-opus-4-6", "claude-opus-4-6[1m]"},
+          {"claude-relay-1", "claude-relay-1", "default"},
+          {"acme-opus", "acme-opus", "default"}
+        ] do
+      reports([default.(resolved), @relay])
+      :ok = Provider.load()
+
+      assert model("default") == nil
+      assert [%{"slug" => ^slug, "aliases" => aliases}] = Enum.filter(models(), & &1["isDefault"])
+      # A thread saved on the pointer still finds a model, and still starts on it.
+      assert "default" in aliases
+      assert Provider.launch("default", %{}).model == run
+    end
+
+    # A pointer that names no model leaves the manifest's default.
+    reports([%{"value" => "default"}, @relay])
+    :ok = Provider.load()
+    assert model("default") == nil
+    assert [%{"slug" => "claude-" <> _}] = Enum.filter(models(), & &1["isDefault"])
+  end
+
+  test "a gateway Claude Code asks for no models lists the CLI's rows as they are", %{
+    tmp_dir: dir
+  } do
+    reports([%{"value" => "default", "resolvedModel" => "claude-opus-5-5"}, @relay])
+    behind_gateway(dir, @gateway, [])
+
+    for changed <- [
+          %{"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY" => false},
+          %{"CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY" => "0"},
+          %{"CLAUDE_CODE_USE_VERTEX" => "1"},
+          %{"ANTHROPIC_BASE_URL" => "https://api.anthropic.com"}
+        ] do
+      env = Map.merge(@gateway, changed)
+      File.write!(Path.join(dir, "settings.json"), JSON.encode!(%{"env" => env}))
+      :ok = Provider.load()
+      assert model("default"), inspect(Map.keys(changed))
+      assert option_ids(model("claude-relay-1"), "effort") == ~w(low high)
+    end
   end
 
   # The account's own config directory is set by the dispatcher, so asked of the CLI

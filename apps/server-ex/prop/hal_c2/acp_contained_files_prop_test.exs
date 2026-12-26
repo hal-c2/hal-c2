@@ -87,7 +87,7 @@ defmodule HalC2.AcpContainedFilesPropTest do
     do: sandbox[:contain] != nil or sandbox[:sandbox] == true or sandbox[:review_sandbox] == true
 
   defp ask(agent, turn, method, params) do
-    state = %{agent: agent, turn: turn}
+    state = %{agent: agent, turn: turn, items: %{}}
     message = {:json_rpc, self(), {:request, 1, method, params}}
     {:noreply, ^state} = ThreadRuntime.handle_info(message, state)
 
