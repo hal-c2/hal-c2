@@ -8,7 +8,7 @@
 #   apps/server-ex/lib/hal_c2/flows/nodes/triggers.ex (trigger.turn's includeText)
 #   apps/server-ex/lib/hal_c2/flows/run.ex (ctx.approved?: a person approved the proposal)
 #   plugins/memory/ui/MemoryPage.qml (scopes, provenance, the review queue, edit and delete)
-#   apps/server-ex/lib/hal_c2/plugins/host.ex (await_feed/2, thread_project/2, delegated_by/2, history/3, turn_answer/3, projects/1 for plugins)
+#   apps/server-ex/lib/hal_c2/plugins/host.ex (await_feed/2, thread_project/2, lineage/2, handed_history?/3, history/3, turn_answer/3, projects/1 for plugins)
 #   apps/server-ex/lib/hal_c2/plugins/feed.ex (turn events reach a plugin in order, one at a time)
 #   docs/user/memory.md
 #
@@ -222,6 +222,79 @@ Feature: Memory
       Then the agent is told its change waits for the user because the thread that delegated it took in outside content
       When the agent in "Lead" remembers that "auth-service" "Issues JWTs"
       Then the agent in "Lead" finds "auth-service" in memory
+
+    @mc
+    Scenario: A fork of a conversation that took in outside content proposes from its first turn
+      Given a Codex thread "Lead" in "api" whose earlier turn called "WebFetch" while the memory plugin was off
+      And the user forks "Lead" into "Spin-off"
+      When the agent in "Spin-off" answers a message
+      And the agent in "Spin-off" remembers that "auth-service" "Tokens last a day"
+      Then the agent is told its change waits for the user because it called "WebFetch"
+
+    @mc
+    Scenario: A fork taken from before the outside content came in writes straight to memory
+      Given a Codex thread "Lead" in "api" that ran a turn, then one calling "WebFetch", while the memory plugin was off
+      And the user forks "Lead" into "Spin-off" from its first turn
+      When the agent in "Spin-off" answers a message
+      And the agent in "Spin-off" remembers that "auth-service" "Issues JWTs"
+      Then the agent in "Spin-off" finds "auth-service" in memory
+
+    @mc
+    Scenario: A fork of a thread tainted by the thread that delegated it proposes, and so does a fork of that fork
+      Given a Codex thread "Lead" in "api" whose agent called "WebFetch"
+      And the agent in "Lead" delegated a Codex thread "Helper"
+      And the first turn in "Helper" ends
+      And the user forks "Helper" into "Spin-off"
+      When the agent in "Spin-off" answers a message
+      And the agent in "Spin-off" remembers that "auth-service" "Tokens last a day"
+      Then the agent is told its change waits for the user because the conversation it was forked from took in outside content
+      When the user forks "Spin-off" into "Second spin-off"
+      And the agent in "Second spin-off" answers a message
+      And the agent in "Second spin-off" remembers that "auth-service" "Tokens last a day"
+      Then the agent is told its change waits for the user because the conversation it was forked from took in outside content
+
+    @mc
+    Scenario: After a restart, a fork is judged as it was before
+      Given a Codex thread "Lead" in "api" whose earlier turn called "WebFetch" while the memory plugin was off
+      And the agent in "Lead" continues its conversation
+      And the agent in "Lead" delegated a Codex thread "Helper"
+      And the first turn in "Helper" ends
+      And the user forks "Helper" into "Spin-off"
+      And the agent in "Spin-off" answers a message
+      When the memory plugin restarts
+      And the agent in "Spin-off" continues its conversation
+      And the agent in "Spin-off" remembers that "auth-service" "Tokens last a day"
+      Then the agent is told its change waits for the user because the conversation it was forked from took in outside content
+
+    @mc
+    Scenario: A fork whose source is gone when it first runs proposes
+      Given a Codex thread "Lead" in "api"
+      And the first turn in "Lead" ends
+      And the user forks "Lead" into "Spin-off"
+      And the user deletes the thread "Lead"
+      When the agent in "Spin-off" answers a message
+      And the agent in "Spin-off" remembers that "auth-service" "Issues JWTs"
+      Then the agent is told its change waits for the user because the conversation it was forked from is no longer here
+
+    @mc
+    Scenario: A thread delegated by a fork proposes with it
+      Given a Codex thread "Lead" in "api" whose earlier turn called "WebFetch" while the memory plugin was off
+      And the user forks "Lead" into "Spin-off"
+      When the agent in "Spin-off" answers a message
+      And the agent in "Spin-off" delegated a Codex thread "Helper"
+      And the agent in "Helper" remembers that "auth-service" "Tokens last a day"
+      Then the agent is told its change waits for the user because the thread that delegated it took in outside content
+
+    @mc
+    Scenario: A new conversation of a fork writes straight to memory again
+      Given a Codex thread "Lead" in "api" whose agent called "WebFetch"
+      And the agent in "Lead" delegated a Codex thread "Helper"
+      And the first turn in "Helper" ends
+      And the user forks "Helper" into "Spin-off"
+      And the agent in "Spin-off" answers a message
+      When the agent in "Spin-off" starts a new conversation
+      And the agent in "Spin-off" remembers that "auth-service" "Issues JWTs"
+      Then the agent in "Spin-off" finds "auth-service" in memory
 
   Rule: Memory never keeps a secret
 

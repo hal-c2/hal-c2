@@ -101,8 +101,16 @@ reads. Nothing of a turn is kept.
   subagent, as the thread's lineage records it) starts as tainted as the thread
   that delegated it, and becomes tainted when that thread does, for as long as
   the plugin knows it, whichever conversation it is in. The plugin asks the MC
-  for the thread's lineage when its turn starts (`Host.delegated_by/2`). A fork
-  is not delegated: it starts from its source's history, not on its behalf.
+  for the thread's lineage when its turn starts (`Host.lineage/2`).
+- A fork goes on with its source's conversation, even where its provider starts
+  a new one handed the transcript (`Host.handed_history?/3`). It is judged once,
+  at its first turn the plugin hears, by what it carries over: the turns it
+  copied, which tell a fork taken before the outside content came in from one
+  taken after, then what reached its source that no turn shows (from the thread
+  that delegated it, through missed events, or from the source it was itself
+  forked from). A source that was deleted or moved to another machine by then
+  cannot be asked, so its fork's writes wait. What reaches the source later does
+  not reach the fork.
 - A tool is judged by its name only. A shell command that downloads a page
   (`curl` in `Bash`) is not seen as outside content, and neither is what a
   file in the repository says.

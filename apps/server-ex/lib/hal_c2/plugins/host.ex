@@ -1755,6 +1755,59 @@ defmodule HalC2.Plugins.Host do
   end
 
   @doc """
+  Where `thread_id` came from, from its stream: `{:ok, %{"parent", "relationship",
+  "here", "running"}}`. `"relationship"` is `"subagent"` for a thread `"parent"`
+  delegated (`delegated_by/2`) and `"fork"` for one forked from it; both are nil for any
+  other. They are kept once the thread is deleted or moved away; `"here"` is false then,
+  and for a thread this MC never had. `"running"` says whether a run of it is under way,
+  which `history/3` leaves out. Needs `turns:observe`.
+  """
+  def lineage(id, thread_id) do
+    with :ok <- permit(id, "turns:observe") do
+      HalC2.Streams.read(thread_id, fn stream ->
+        thread = HalC2.StreamState.get(stream, "thread")[thread_id]
+
+        {parent, relationship} =
+          case thread do
+            %{"lineage" => %{"relationshipToParent" => relationship, "parentThreadId" => parent}}
+            when relationship in ["subagent", "fork"] and is_binary(parent) ->
+              {parent, relationship}
+
+            _thread ->
+              {nil, nil}
+          end
+
+        {:ok,
+         %{
+           "parent" => parent,
+           "relationship" => relationship,
+           "here" =>
+             thread != nil and thread["deletedAt"] == nil and not is_map(thread["movedTo"]),
+           "running" =>
+             stream
+             |> HalC2.StreamState.list("run")
+             |> Enum.any?(&HalC2.Orchestration.run_under_way?/1)
+         }}
+      end)
+    end
+  end
+
+  @doc """
+  Whether run `run_id` of `thread_id` was handed the thread's whole conversation as a
+  transcript: its provider started a new conversation (`turn.started`'s
+  `"newConversation"`) that goes on with what came before, as a fork's first turn does on
+  a provider that cannot fork its own. Needs `turns:observe`; without it, false.
+  """
+  def handed_history?(id, thread_id, run_id) do
+    granted?(id, "turns:observe") and
+      HalC2.Streams.read(thread_id, fn stream ->
+        stream
+        |> HalC2.StreamState.list("context-handoff")
+        |> Enum.any?(&(&1["targetRunId"] == run_id and &1["strategy"] == "full_thread_summary"))
+      end)
+  end
+
+  @doc """
   The project a thread is in, from its stream: `{:ok, project id}`, kept once the
   thread is deleted or moved away. When its record names none, `{:error, {:gone,
   message}}` for a thread deleted or never here, `{:error, {:away, message}}` for one

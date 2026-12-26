@@ -78,6 +78,11 @@ A thread an agent delegated work to inherits this: once the thread that
 delegated it has taken in outside content, its changes wait for you too, even
 after either agent starts a new conversation.
 
+A fork carries on the conversation it was forked from, so its changes wait too
+when that conversation had taken in outside content by the point you forked it
+at. They also wait when the original thread was deleted or moved to another
+machine before the fork's first turn.
+
 Changes also wait when the plugin could not follow the conversation: one that
 was already running when you turned the plugin on or restarted it (and a
 thread it delegated, until that conversation runs another turn or starts a new

@@ -8,7 +8,8 @@ defmodule HalC2.Steps.Plugins.Memory do
   tool it "calls" is a `turn.item` of that turn. The agents' memory tools are called
   through HAL-C2's MCP server as the thread's agent would; what the Memory page shows
   is the plugin's `memory` topic, watched from the start, and what the user does on it
-  goes through `plugins.call`.
+  goes through `plugins.call`. A fork's turn, where the agent "answers a message", is a
+  real one: it runs on the fake Codex, and the MC's own feed tells the plugin of it.
   """
   use Cucumber.StepDefinition
   import ExUnit.Assertions
@@ -131,6 +132,55 @@ defmodule HalC2.Steps.Plugins.Memory do
     context
     |> World.put_entity(title, "thread", id, %{"s" => %{"lineage" => lineage}})
     |> turn(title, true)
+  end
+
+  # A turn that brought nothing in, then one that called `tool`; both are in the thread's
+  # history, for a fork to be taken from after either.
+  step "a Codex thread {string} in {string} that ran a turn, then one calling {string}, while the memory plugin was off",
+       %{args: [title, project, tool]} = context do
+    context
+    |> create(title, project, "codex")
+    |> ended_turn(title, nil)
+    |> ended_turn(title, tool)
+  end
+
+  # The turn the plugin heard start ends, so a fork can be taken after it.
+  step "the first turn in {string} ends", %{args: [title]} = context do
+    World.add_run(context, title, "completed", nil, %{"id" => context.runs[title]})
+  end
+
+  step "the user forks {string} into {string}", %{args: [source, title]} = context do
+    forked(context, source, title, %{})
+  end
+
+  step "the user forks {string} into {string} from its first turn",
+       %{args: [source, title]} = context do
+    [first | _] = World.runs(context, source)
+    point = %{"type" => "run", "runId" => first["id"]}
+    forked(context, source, title, %{"sourcePoint" => point})
+  end
+
+  step "the user deletes the thread {string}", %{args: [title]} = context do
+    id = World.thread_id(context, title)
+    {:ok, _} = Orchestration.dispatch(%{"type" => "thread.delete", "threadId" => id})
+    World.await_row(id, & &1["deletedAt"])
+    context
+  end
+
+  # A real turn, on the fake Codex CLI: the MC's own turn feed tells the plugin it started.
+  step "the agent in {string} answers a message", %{args: [title]} = context do
+    before = MapSet.new(World.runs(context, title), & &1["id"])
+    context = World.send_turn(context, title, "Go on")
+    ended = &(&1["id"] not in before and &1["status"] in ~w(completed failed interrupted))
+
+    state =
+      World.await_state(context, title, fn state ->
+        state |> StreamState.list("run") |> Enum.any?(ended)
+      end)
+
+    run = state |> StreamState.list("run") |> Enum.find(ended)
+    assert run["status"] == "completed", inspect(run)
+    Map.update(context, :runs, %{title => run["id"]}, &Map.put(&1, title, run["id"]))
   end
 
   # Codex's own web search (an ACP `fetch` alike): the item says what it is, and names
@@ -276,6 +326,20 @@ defmodule HalC2.Steps.Plugins.Memory do
        context do
     assert %{"pending" => "p" <> _, "message" => message} = answer!(context)
     assert message =~ "(the thread that delegated it took in outside content)"
+    context
+  end
+
+  step "the agent is told its change waits for the user because the conversation it was forked from took in outside content",
+       context do
+    assert %{"pending" => "p" <> _, "message" => message} = answer!(context)
+    assert message =~ "(the conversation it was forked from took in outside content)"
+    context
+  end
+
+  step "the agent is told its change waits for the user because the conversation it was forked from is no longer here",
+       context do
+    assert %{"pending" => "p" <> _, "message" => message} = answer!(context)
+    assert message =~ "(the conversation it was forked from is no longer here to judge)"
     context
   end
 
@@ -665,6 +729,14 @@ defmodule HalC2.Steps.Plugins.Memory do
       World.create_thread(context, title, project, %{"modelSelection" => @on[instance]})
 
     Map.update(context, :instances, %{title => instance}, &Map.put(&1, title, instance))
+  end
+
+  defp forked(context, source, title, fields) do
+    context = World.fork_thread(context, source, title, fields)
+    lineage = World.thread(context, title)["lineage"]
+    assert lineage["relationshipToParent"] == "fork"
+    assert lineage["parentThreadId"] == World.thread_id(context, source)
+    put_in(context, [:instances, title], "codex")
   end
 
   # A turn of the thread that ended, calling `tool` (or nothing) on the way, that the

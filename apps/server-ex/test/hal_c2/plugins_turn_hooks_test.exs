@@ -1061,6 +1061,95 @@ defmodule HalC2.PluginsTurnHooksTest do
     assert {:error, {:gone, _}} = Host.history("reader", thread_id)
   end
 
+  test "a plugin reads where a thread came from, kept once the thread is gone, and whether it runs",
+       %{thread_id: thread_id} do
+    grant(%{"reader" => ["turns:observe"], "stranger" => []})
+    {:ok, _} = send_message(thread_id, "m1", "wait m1")
+    [run] = await_statuses(thread_id, ["running"])
+
+    top = %{"parent" => nil, "relationship" => nil, "here" => true}
+    assert Host.lineage("reader", thread_id) == {:ok, Map.put(top, "running", true)}
+    :ok = HalC2.Claude.ThreadRuntime.interrupt(thread_id, run["id"])
+    await_statuses(thread_id, ["interrupted"])
+    assert Host.lineage("reader", thread_id) == {:ok, Map.put(top, "running", false)}
+
+    for relationship <- ["subagent", "fork"] do
+      lineage = %{"parentThreadId" => thread_id, "relationshipToParent" => relationship}
+      {:ok, _} = commit_thread(relationship, %{"id" => relationship, "lineage" => lineage})
+
+      from = %{
+        "parent" => thread_id,
+        "relationship" => relationship,
+        "here" => true,
+        "running" => false
+      }
+
+      assert Host.lineage("reader", relationship) == {:ok, from}
+
+      gone =
+        if relationship == "fork",
+          do: %{"deletedAt" => "2026-12-26T00:00:00.000Z"},
+          else: %{"movedTo" => %{"mc" => "elsewhere@host", "label" => "Elsewhere"}}
+
+      {:ok, _} = commit_thread(relationship, gone)
+      assert Host.lineage("reader", relationship) == {:ok, %{from | "here" => false}}
+    end
+
+    assert Host.lineage("reader", "thread-none") ==
+             {:ok, %{top | "here" => false} |> Map.put("running", false)}
+
+    assert {:error, message} = Host.lineage("stranger", thread_id)
+    assert message =~ "turns:observe"
+  end
+
+  test "a plugin learns that a fork's first turn was handed the conversation, its others not",
+       %{thread_id: thread_id} do
+    grant(%{"reader" => ["turns:observe"], "stranger" => []})
+    feed("reader")
+
+    {:ok, _} = send_message(thread_id, "m1", "one")
+    [first] = await_statuses(thread_id, ["completed"])
+    refute Host.handed_history?("reader", thread_id, first["id"])
+
+    fork = "#{thread_id}-fork"
+    :ok = HalC2.Streams.subscribe(fork, self(), nil)
+
+    :ok =
+      HalC2.Orchestration.Fork.fork(%{
+        "commandId" => "fork-1",
+        "sourceThreadId" => thread_id,
+        "targetThreadId" => fork,
+        "sourcePoint" => %{"type" => "run", "runId" => first["id"]}
+      })
+
+    # On a provider that did not run the source, so it cannot fork its conversation.
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "message.dispatch",
+        "threadId" => fork,
+        "messageId" => "m2",
+        "text" => "two",
+        "attachments" => [],
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+        "dispatchMode" => %{"type" => "queue_after_active"}
+      })
+
+    # As the plugin hears the turn start, the handoff is on record.
+    assert_receive {:observed,
+                    %{"type" => "turn.started", "threadId" => ^fork, "newConversation" => true} =
+                      started},
+                   5_000
+
+    assert Host.handed_history?("reader", fork, started["runId"])
+    refute Host.handed_history?("stranger", fork, started["runId"])
+    [_copied, _second] = await_statuses(fork, ["completed", "completed"])
+    refute Host.handed_history?("reader", fork, first["id"])
+
+    {:ok, _} = send_message(fork, "m3", "three")
+    third = fork |> await_statuses(["completed", "completed", "completed"]) |> List.last()
+    refute Host.handed_history?("reader", fork, third["id"])
+  end
+
   test "a plugin reads a turn's answer, until its thread moves away or is deleted",
        %{thread_id: thread_id} do
     grant(%{"reader" => ["turns:observe"]})
@@ -1280,6 +1369,9 @@ defmodule HalC2.PluginsTurnHooksTest do
 
     {:ok, _} = HalC2.Settings.put(Map.put(settings, "plugins", plugins), version, :host)
   end
+
+  defp commit_thread(id, fields),
+    do: HalC2.Streams.commit(id, :thread, [{"thread", id, %{"s" => fields}}])
 
   # A feed for the extension `id`, as the plugin host starts one; it tells the test
   # process what it heard, by its `tag` when it has one, and shapes runs with `shape`

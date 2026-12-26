@@ -5,7 +5,10 @@ defmodule HalC2.MemoryPropTest do
   @moduledoc """
   The memory plugin's process (`plugins/memory/mc/memory.ex`) as a state machine:
   turns starting (a new conversation or not, with earlier turns that took in outside
-  content or not), threads delegated by other threads and by those in turn, agents calling tools that bring outside content in or do not, turn
+  content or not), threads delegated by other threads and by those in turn, threads
+  forked from a delegated one and from a fork, handed the conversation as a transcript or
+  not, a thread a fork delegated, threads deleted, agents calling tools that bring
+  outside content in or do not, turn
   events dropped (with events the feed still held that may have been sent before
   them), the feed going down and a new one taking its place, agents writing (with the turn feed caught up or not), the user
   approving, rejecting, editing, adding, deleting and forgetting on the page, the
@@ -20,7 +23,10 @@ defmodule HalC2.MemoryPropTest do
   followed both, with every such thread followed, and only with the feed caught up; everything else
   waits for the user. What reached a delegated thread from its parent stays through
   the child's own new conversations, and a parent the plugin did not follow that starts
-  a new conversation has its earlier one judged for the threads it delegated. Nothing kept holds a secret. What is on disk reads back as the
+  a new conversation has its earlier one judged for the threads it delegated. A fork is
+  kept from writing too when what it carries over took in outside content: by the turns
+  it copied, or because its source was delegated that content, may have taken some in
+  unheard, or is gone. Nothing kept holds a secret. What is on disk reads back as the
   graph. Held memory refuses every change, the page's included, and starting afresh
   keeps the unreadable file it was given and never gives a proposal an id one had
   before. An approval or rejection a page sends for a proposal of memory set aside
@@ -30,9 +36,9 @@ defmodule HalC2.MemoryPropTest do
   over restarts too. Memory started afresh does not know what the memory it set aside
   forgot, so it refuses every candidate read before.
 
-  Turn events reach the plugin from a feed process of the test's, as the MC's feed
-  calls the plugin's `observe/2`, with the thread's earlier turns judged as the
-  command says rather than read from a host.
+  Turn events reach the plugin's `observe/2` from a feed process of the test's, as the
+  MC's feed calls it. The threads are streams of a store of the case's, so the plugin
+  reads their lineage and earlier turns from the host.
 
   The tools' MCP side, scopes keyed by remote and the host are covered by
   `features/plugins/memory.feature`.
@@ -63,6 +69,12 @@ defmodule HalC2.MemoryPropTest do
     :web_search_item => true
   }
 
+  @threads ~w(t1 t2 c1 c2 f1 f2 c3)
+  # Who delegated each thread that was delegated, and what each fork was forked from: a
+  # thread's lineage never changes.
+  @parents %{"c1" => "t1", "c2" => "c1", "c3" => "f1"}
+  @sources %{"f1" => "c1", "f2" => "f1"}
+
   property "memory keeps what the model says, and only from threads it may trust",
     numtests: HalC2.Prop.numtests(60) do
     trap_exit do
@@ -77,7 +89,16 @@ defmodule HalC2.MemoryPropTest do
             Process.put(:kept, [])
             Process.put(:set_aside, [])
             Process.put(:candidates, [])
-            HalC2.Prop.start_services([{Memory, %{}}])
+
+            HalC2.Prop.start_services([
+              HalC2.Settings,
+              {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
+              HalC2.Streams,
+              {Memory, %{}}
+            ])
+
+            grant()
+            for t <- @threads, do: create_thread(t)
 
             {history, state, result} =
               try do
@@ -110,7 +131,9 @@ defmodule HalC2.MemoryPropTest do
   # conversation the plugin follows, newest first; started: every {thread, run} that
   # started, and seq the next run's number; candidates: what flows read, in order, as
   # {scope, entity, content, live?}, live? false once its scope was forgotten since or
-  # memory was started afresh.
+  # memory was started afresh; outside: threads whose turns so far called a tool that
+  # brings outside content in, as the host keeps them; unshown: tainted threads whose
+  # taint no turn of theirs shows; gone: threads deleted since.
   def initial_state,
     do: %{
       runs: %{},
@@ -125,13 +148,14 @@ defmodule HalC2.MemoryPropTest do
       set_aside: 0,
       inherited: MapSet.new(),
       passed: MapSet.new(),
-      unfollowed: MapSet.new()
+      unfollowed: MapSet.new(),
+      outside: MapSet.new(),
+      unshown: MapSet.new(),
+      gone: MapSet.new()
     }
 
-  # Who delegated each thread that was delegated: a thread's lineage never changes.
-  @parents %{"c1" => "t1", "c2" => "c1"}
-
-  defp thread, do: elements(~w(t1 t2 c1 c2))
+  defp thread, do: elements(@threads)
+  defp outside, do: frequency([{3, false}, {1, true}])
   defp scope, do: elements(["user", @api])
   defp entity, do: elements(~w(auth billing))
   defp text, do: elements(Map.keys(@kept))
@@ -139,7 +163,11 @@ defmodule HalC2.MemoryPropTest do
   def command(s) do
     frequency(
       [
-        {5, {:call, __MODULE__, :start_turn, [thread(), boolean(), boolean(), "r#{s.seq}"]}},
+        {5, {:call, __MODULE__, :start_turn, [thread(), boolean(), outside(), "r#{s.seq}"]}},
+        {2,
+         {:call, __MODULE__, :start_turn,
+          [elements(Map.keys(@sources)), :handed_history, outside(), "r#{s.seq}"]}},
+        {1, {:call, __MODULE__, :delete_thread, [thread()]}},
         {3, {:call, __MODULE__, :tool, [thread(), elements(Map.keys(@tools))]}},
         {1, {:call, __MODULE__, :dropped, [integer(0, 2)]}},
         {1, {:call, __MODULE__, :feed_restart, []}},
@@ -201,6 +229,8 @@ defmodule HalC2.MemoryPropTest do
   def precondition(s, {:call, _, name, [index]}) when name in [:approve, :reject],
     do: index < length(s.pending)
 
+  # A deleted thread runs no more turns.
+  def precondition(s, {:call, _, :start_turn, [t | _]}), do: t not in s.gone
   def precondition(s, {:call, _, :stale, [_, index]}), do: index < s.set_aside
   def precondition(s, {:call, _, :edit, [at, _]}), do: Map.has_key?(s.facts, at)
   def precondition(s, {:call, _, :extract, [run | _]}), do: run in s.started
@@ -216,7 +246,12 @@ defmodule HalC2.MemoryPropTest do
   # new conversations. A new conversation of a thread the plugin does not follow has
   # the earlier one judged: its own writes start afresh, but the threads it delegated,
   # those it delegates later included, took in what it did.
-  defp step(s, :start_turn, [t, new?, outside_before?, run]) do
+  # A fork whose provider starts a new conversation handed the earlier one as a
+  # transcript goes on with it.
+  defp step(s, :start_turn, [t, new, outside_before?, run]) do
+    new? = new == true
+    s = if outside_before?, do: %{s | outside: MapSet.put(s.outside, t)}, else: s
+    tainted_before? = MapSet.member?(s.outside, t) or carried?(s, @sources[t], :fork)
     known = s.threads[t]
     # A new conversation's runs, or one the plugin did not follow, start with this one.
     runs = if new? or known == nil, do: [], else: s.runs[t] || []
@@ -241,17 +276,21 @@ defmodule HalC2.MemoryPropTest do
     s =
       cond do
         new? and unsure? and known == :tainted -> s
-        new? -> put_in(s.threads[t], :clean)
+        new? -> %{put_in(s.threads[t], :clean) | unshown: MapSet.delete(s.unshown, t)}
         known != nil -> s
         true -> put_in(s.threads[t], :clean)
       end
 
     s = %{s | unfollowed: MapSet.delete(s.unfollowed, t)}
-    s = if unsure? or inherits?, do: taint(s, t), else: s
-    s = if not new? and known == nil and outside_before?, do: taint(s, t), else: s
+    s = if unsure? or inherits?, do: taint(s, t, :unshown), else: s
 
     s =
-      if new? and unjudged? and outside_before?,
+      if not new? and known == nil and tainted_before?,
+        do: taint(s, t, if(MapSet.member?(s.outside, t), do: :shown, else: :unshown)),
+        else: s
+
+    s =
+      if new? and unjudged? and tainted_before?,
         do: pass_on(%{s | passed: MapSet.put(s.passed, t)}, t),
         else: s
 
@@ -259,8 +298,10 @@ defmodule HalC2.MemoryPropTest do
   end
 
   defp step(s, :tool, [t, tool]) do
-    if @tools[tool], do: {heard(taint(s, t)), :ok}, else: {heard(s), :ok}
+    if @tools[tool], do: {heard(taint(s, t, :shown)), :ok}, else: {heard(s), :ok}
   end
+
+  defp step(s, :delete_thread, [t]), do: {%{s | gone: MapSet.put(s.gone, t)}, :ok}
 
   # The event carrying the drop, and the `waiting` behind it, may have been sent first.
   defp step(s, :dropped, [waiting]),
@@ -353,7 +394,8 @@ defmodule HalC2.MemoryPropTest do
            unsure: 0,
            inherited: MapSet.new(),
            passed: MapSet.new(),
-           unfollowed: MapSet.new()
+           unfollowed: MapSet.new(),
+           unshown: MapSet.new()
        }, :ok}
 
   defp step(s, :restart_unreadable, []),
@@ -364,7 +406,9 @@ defmodule HalC2.MemoryPropTest do
            set_aside: s.set_aside + length(s.pending),
            started: s.started,
            seq: s.seq,
-           candidates: s.candidates
+           candidates: s.candidates,
+           outside: s.outside,
+           gone: s.gone
        }, :ok}
 
   # Held or not, a proposal of memory set aside is no proposal here.
@@ -387,10 +431,13 @@ defmodule HalC2.MemoryPropTest do
 
   # A thread took in outside content, and with it each thread it delegated that the
   # plugin follows, and theirs. One the plugin never heard start is not followed.
-  defp taint(s, t) do
+  # `shown?` is whether a turn of its own shows it.
+  defp taint(s, t, shown?) do
     if s.threads[t] == :tainted do
       s
     else
+      s = if shown? == :unshown, do: %{s | unshown: MapSet.put(s.unshown, t)}, else: s
+
       s =
         if Map.has_key?(s.threads, t),
           do: s,
@@ -407,9 +454,38 @@ defmodule HalC2.MemoryPropTest do
         Map.has_key?(s.threads, child),
         not MapSet.member?(s.inherited, child),
         reduce: s do
-      s -> %{s | inherited: MapSet.put(s.inherited, child)} |> taint(child) |> pass_on(child)
+      s ->
+        %{s | inherited: MapSet.put(s.inherited, child)}
+        |> taint(child, :unshown)
+        |> pass_on(child)
     end
   end
+
+  # Whether a fork of `t` (`:fork`), or of a thread `t` delegated (`:delegated`), carries
+  # outside content its copied turns need not show. A source the plugin knows was
+  # tainted some other way than by a call of its own passes that on, and so does one that
+  # is gone. A delegator the plugin follows has told all it knows; one it does not is
+  # judged by its turns. What neither settles is up to the thread before.
+  defp carried?(_s, nil, _edge), do: false
+
+  defp carried?(s, t, :fork) do
+    MapSet.member?(s.gone, t) or MapSet.member?(s.inherited, t) or
+      MapSet.member?(s.unshown, t) or carried_up?(s, t)
+  end
+
+  defp carried?(s, t, :delegated) do
+    cond do
+      s.threads[t] == :tainted or MapSet.member?(s.passed, t) -> true
+      followed?(s, t) and lineage_followed?(s, t) -> false
+      MapSet.member?(s.gone, t) or MapSet.member?(s.outside, t) -> true
+      true -> carried_up?(s, t)
+    end
+  end
+
+  defp carried_up?(s, t),
+    do: carried?(s, @sources[t], :fork) or carried?(s, @parents[t], :delegated)
+
+  defp followed?(s, t), do: Map.has_key?(s.threads, t) and not MapSet.member?(s.unfollowed, t)
 
   # Every thread up the lineage is one the plugin follows.
   defp lineage_followed?(s, t) do
@@ -418,12 +494,19 @@ defmodule HalC2.MemoryPropTest do
         true
 
       parent ->
-        Map.has_key?(s.threads, parent) and not MapSet.member?(s.unfollowed, parent) and
-          lineage_followed?(s, parent)
+        followed?(s, parent) and lineage_followed?(s, parent)
     end
   end
 
-  defp missed(s), do: %{s | threads: Map.new(s.threads, &{elem(&1, 0), :tainted})}
+  defp missed(s) do
+    clean = for {t, :clean} <- s.threads, into: MapSet.new(), do: t
+
+    %{
+      s
+      | threads: Map.new(s.threads, &{elem(&1, 0), :tainted}),
+        unshown: MapSet.union(s.unshown, clean)
+    }
+  end
 
   # A fact the entity holds word for word is not added again.
   defp remember(s, at, content, tier) do
@@ -516,39 +599,70 @@ defmodule HalC2.MemoryPropTest do
 
   # --- the commands -----------------------------------------------------------------------
 
-  # As `Memory.observe/2` does in the feed, with the thread's earlier turns judged as
-  # the command says.
-  def start_turn(t, new?, outside_before?, run) do
-    event = %{
+  # The turn starts in the feed, once the host has an earlier turn that called a tool
+  # bringing outside content in, or the handoff of the conversation to this one.
+  def start_turn(t, new, outside_before?, run) do
+    if outside_before?, do: earlier_turn(t, "before-" <> run)
+    if new == :handed_history, do: handed_history(t, run)
+
+    observed(%{
       "type" => "turn.started",
       "threadId" => t,
       "runId" => run,
       "provider" => "codex",
       "model" => "gpt-5.4",
-      "newConversation" => new?
-    }
+      "newConversation" => new != false
+    })
+  end
 
-    # As `Memory.observe/2` adds it from the host.
-    event = if @parents[t], do: Map.put(event, "parent", @parents[t]), else: event
+  defp observed(event), do: fed(fn -> Memory.observe(event, %{}) end)
 
-    judged = if outside_before?, do: {:tainted, "it called WebFetch"}, else: :clean
+  defp grant do
+    {settings, version} = HalC2.Settings.get()
 
-    fed(fn ->
-      case GenServer.call(Memory, {:heard, event}) do
-        :ok -> :ok
-        {:judge, ^t} -> GenServer.call(Memory, {:judged, t, judged})
+    memory = %{"enabled" => true, "granted" => ["turns:observe"], "settings" => %{}}
+    settings = Map.put(settings, "plugins", %{"memory" => memory})
+    {:ok, _} = HalC2.Settings.put(settings, version, :host)
+  end
+
+  defp create_thread(t) do
+    lineage =
+      cond do
+        parent = @parents[t] ->
+          %{"parentThreadId" => parent, "relationshipToParent" => "subagent"}
+
+        source = @sources[t] ->
+          %{"parentThreadId" => source, "relationshipToParent" => "fork"}
+
+        true ->
+          %{"parentThreadId" => nil, "relationshipToParent" => nil}
       end
-    end)
+
+    commit(t, [{"thread", t, %{"s" => %{"id" => t, "lineage" => lineage}}}])
+  end
+
+  defp earlier_turn(t, run) do
+    ordinal = System.unique_integer([:positive, :monotonic])
+    ended = %{"id" => run, "ordinal" => ordinal, "status" => "completed"}
+    call = %{"runId" => run, "ordinal" => 1, "type" => "dynamic_tool", "toolName" => "WebFetch"}
+    commit(t, [{"run", run, %{"s" => ended}}, {"turn-item", "i-" <> run, %{"s" => call}}])
+  end
+
+  defp handed_history(t, run) do
+    handoff = %{"id" => "h-" <> run, "targetRunId" => run, "strategy" => "full_thread_summary"}
+    commit(t, [{"context-handoff", "h-" <> run, %{"s" => handoff}}])
+  end
+
+  def delete_thread(t),
+    do: commit(t, [{"thread", t, %{"s" => %{"deletedAt" => "2026-12-26T00:00:00.000Z"}}}])
+
+  defp commit(t, changes) do
+    {:ok, _} = HalC2.Streams.commit(t, :thread, changes)
+    :ok
   end
 
   def tool(t, tool),
-    do:
-      fed(fn ->
-        GenServer.call(
-          Memory,
-          {:heard, Map.merge(%{"type" => "turn.item", "threadId" => t}, item(tool))}
-        )
-      end)
+    do: observed(Map.merge(%{"type" => "turn.item", "threadId" => t}, item(tool)))
 
   defp item(:web_search_item), do: %{"itemType" => "web_search"}
   defp item(tool), do: %{"tool" => tool}
@@ -562,7 +676,7 @@ defmodule HalC2.MemoryPropTest do
       "waiting" => waiting
     }
 
-    fed(fn -> GenServer.call(Memory, {:heard, event}) end)
+    observed(event)
   end
 
   # The feed goes down, and a new one starts.
