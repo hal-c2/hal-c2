@@ -275,6 +275,71 @@ defmodule HalC2.OpenShell.ReviewTest do
     assert_gone(g)
   end
 
+  # #3990: the connection a piece went on broke, with no answer from the gateway: that
+  # one, every one the gateway had, the MC's own among them, or only the piece's stream.
+  for {broken, which} <- [
+        closed: "connection",
+        down: "and every other connection",
+        ended: "stream alone"
+      ] do
+    test "an upload whose #{which} broke is tried again on a new one, and opens", %{
+      gateway: g,
+      repo: repo
+    } do
+      FakeOpenShell.put_env(openshell_setup_backoff: 0)
+      FakeOpenShell.answer_pieces(g, [:ok, unquote(broken), unquote(broken)])
+
+      assert {:ok, %{sandbox: name}} = Review.open(spec(large!(repo)))
+      assert Map.has_key?(FakeOpenShell.sandboxes(g), name)
+      assert pieces() == ["cat >", "cat >>", "cat >", "cat >", "cat >>"]
+      assert_received {:openshell_request, "CreateSandbox", _}
+      refute_received {:openshell_request, "CreateSandbox", _}
+    end
+  end
+
+  test "a sandbox whose upload's connection keeps breaking is lost, and deleted", %{
+    gateway: g,
+    repo: repo
+  } do
+    FakeOpenShell.put_env(openshell_setup_backoff: 0)
+    FakeOpenShell.answer_pieces(g, List.duplicate(:closed, 4))
+
+    assert {:error, %{"lost" => true, "message" => message}} = Review.open(spec(repo))
+    assert message =~ "OpenShell did not answer (the connection is closed)"
+    assert pieces() == ["cat >", "cat >", "cat >"]
+    assert_gone(g)
+  end
+
+  test "a sandbox whose upload gets no new connection is lost, and deleted", %{
+    gateway: g,
+    repo: repo
+  } do
+    FakeOpenShell.put_env(openshell_setup_backoff: 0)
+    FakeOpenShell.answer_pieces(g, [:refused])
+
+    assert {:error, %{"lost" => true, "message" => message}} = Review.open(spec(repo))
+
+    assert message ==
+             "The connection to OpenShell broke while the review's checkout went into its sandbox. Starting the review again may get through."
+
+    assert pieces() == ["cat >"]
+    assert_gone(g)
+  end
+
+  test "an upload whose connection broke has only what is left of the review's time", %{
+    gateway: g,
+    repo: repo
+  } do
+    FakeOpenShell.put_env(openshell_setup_backoff: 1_100)
+    FakeOpenShell.answer_pieces(g, [:closed])
+
+    assert {:error, "The review's checkout did not reach its sandbox in time."} =
+             Review.open(%{spec(repo) | minutes: 1 / 60})
+
+    assert pieces() == ["cat >"]
+    assert_gone(g)
+  end
+
   # What 0.1.7 answers for a sandbox whose supervisor went, or that it no longer has.
   test "a sandbox that went during its upload is lost at once, and deleted", %{
     gateway: g,

@@ -14,7 +14,8 @@ defmodule HalC2.OpenShellReviewPropTest do
     * a review whose setup calls the gateway answered too late, a provider or sandbox
       made before its answer was lost among them, still opens once tried again
       (#1900), as does one whose sandbox Podman refused as busy, its record kept
-      (#2543), or whose checkout's upload was dropped (#3924);
+      (#2543), or whose checkout's upload was dropped (#3924), or cut off with its
+      connection or stream (#3990);
     * a review whose sandbox was lost before its agent could start is refused as one a
       new sandbox may get through, and leaves nothing, also when the gateway refuses to
       delete the sandbox at first; its thread can open again (#3924);
@@ -65,7 +66,8 @@ defmodule HalC2.OpenShellReviewPropTest do
   @owners ~w(code-review other)
   # Setup calls whose answers come too late, fewer for each than `Review` tries it, and
   # creates Podman refuses as busy (`:busy`, each keeping the gateway's record), and
-  # uploads of the checkout dropped once they were written (`:dropped`).
+  # uploads of the checkout dropped once they were written (`:dropped`), or whose
+  # connection (`:closed`) or stream (`:ended`) broke then (#3990).
   @losses [
     [],
     ["CreateProvider"],
@@ -73,13 +75,15 @@ defmodule HalC2.OpenShellReviewPropTest do
     ["CreateSandbox"],
     [:busy, :busy],
     [:dropped, :dropped],
+    [:closed, :ended],
     ["CreateSandbox", :dropped]
   ]
   # What the gateway answers each upload of a checkout whose sandbox is lost.
   @lost [
     [{5, "sandbox not found"}],
     [{9, "sandbox is not ready"}],
-    List.duplicate({14, "relay channel dropped"}, 3)
+    List.duplicate({14, "relay channel dropped"}, 3),
+    [:closed, :ended, :ended]
   ]
 
   property "a review sandbox is open exactly while its review is, and ends once",
@@ -494,10 +498,14 @@ defmodule HalC2.OpenShellReviewPropTest do
   def open(t, owner, lost) do
     g = Process.get(:review_prop).gateway
     {busy, lost} = Enum.split_with(lost, &(&1 == :busy))
-    {dropped, lost} = Enum.split_with(lost, &(&1 == :dropped))
+    {pieces, lost} = Enum.split_with(lost, &(&1 in [:dropped, :closed, :ended]))
     FakeOpenShell.lose(g, lost)
     FakeOpenShell.busy(g, length(busy))
-    FakeOpenShell.answer_pieces(g, Enum.map(dropped, fn _ -> {14, "relay channel dropped"} end))
+
+    FakeOpenShell.answer_pieces(
+      g,
+      Enum.map(pieces, &if(&1 == :dropped, do: {14, "relay channel dropped"}, else: &1))
+    )
 
     observe(
       fn ->
