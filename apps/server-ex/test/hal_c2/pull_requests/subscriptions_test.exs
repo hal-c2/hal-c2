@@ -202,6 +202,94 @@ defmodule HalC2.PullRequests.SubscriptionsTest do
     assert {_, _, []} = Wakes.hear([resubscribed], false, true)
   end
 
+  # Checks that pass without having failed: news only for a link that asked (`notifyPassing`).
+  describe "passing checks" do
+    defp passes(head, count),
+      do: %{"checksState" => "passing", "headSha" => head, "checksPassed" => count}
+
+    # `link` once the host said `snapshot`, and what an idle thread is then told of it.
+    defp told(link, snapshot) do
+      link = %{link | "snapshot" => Map.merge(link["snapshot"], snapshot)}
+      {_, [link], news} = Wakes.hear([link], false, true)
+      {link, Enum.flat_map(news, &elem(&1, 1))}
+    end
+
+    defp asked(notify \\ nil), do: Wakes.resubscribe(link(:all, passes("a", 1)), notify, true)
+
+    test "wake a link that asked once for a head, and again as more of its checks pass" do
+      assert Wakes.passing?(asked())
+      assert {link, [:checks_passed]} = told(asked(), passes("a", 1))
+      assert link["heard"]["checksPassed"] == %{"head" => "a", "count" => 1}
+
+      # Run again, or read with no head, or no count, they are the checks already told.
+      {link, []} = told(link, %{"checksState" => "pending"})
+      {link, []} = told(link, passes("a", 1))
+      {link, []} = told(link, passes(nil, 1))
+      {link, []} = told(link, passes("a", nil))
+
+      assert {link, [:checks_passed]} = told(link, passes("a", 2))
+      assert {link, [:checks_passed]} = told(link, passes("b", 1))
+      assert {link, [:checks_failing]} = told(link, %{"checksState" => "failing"})
+      assert {link, [:checks_passed]} = told(link, passes("b", 1))
+
+      # A read that named no head told of the one already known.
+      assert {link, [:checks_passed]} = told(link, passes(nil, 2))
+      assert link["heard"]["checksPassed"] == %{"head" => "b", "count" => 2}
+      assert {_, []} = told(link, passes("b", 2))
+    end
+
+    test "wait for a busy thread" do
+      waiting = asked()
+      assert {[^waiting], _, []} = Wakes.hear([waiting], false, false)
+      assert {_, [:checks_passed]} = told(waiting, %{})
+    end
+
+    test "wake nothing on a link that did not ask, as every link saved before the option" do
+      old = link(:all, %{})
+      refute Wakes.passing?(old)
+      assert {old, []} = told(old, passes("a", 1))
+      assert {old, [:checks_failing]} = told(old, %{"checksState" => "failing"})
+      assert {_, [:checks_passing]} = told(old, passes("a", 1))
+    end
+
+    test "subscribing again turns it on and off, telling nothing twice" do
+      {link, [:checks_passed]} = told(asked(), %{})
+      assert {_, []} = told(Wakes.resubscribe(link, nil, true), %{})
+
+      off = Wakes.resubscribe(link, nil)
+      refute Wakes.passing?(off)
+      assert {off, []} = told(off, passes("b", 1))
+      assert {_, [:checks_passed]} = told(Wakes.resubscribe(off, nil, true), %{})
+    end
+
+    test "that pass as a link starts to ask are told, even had they failed while muted" do
+      {muted, []} = told(link([], %{}), %{})
+      {muted, []} = told(muted, passes("a", 1))
+      assert {_, [:checks_passed]} = told(Wakes.resubscribe(muted, nil, true), %{})
+
+      failed = put_in(link([], passes("a", 1)), ["heard", "checksFailed"], true)
+      assert {_, [:checks_passed]} = told(Wakes.resubscribe(failed, nil, true), %{})
+      assert {_, []} = told(Wakes.resubscribe(failed, nil), %{})
+    end
+
+    test "go with the checks: a link that hears of none does not ask for passing ones" do
+      refute Wakes.passing?(asked(["reviews"]))
+      refute Wakes.passing?(Wakes.resubscribe(asked(), ["reviews"], true))
+      assert Wakes.passing?(asked(["checks"]))
+    end
+
+    test "are told with how many passed, as a success" do
+      wake = &Wakes.wake("t1", [{link(:all, &1), [:checks_passed]}])
+
+      assert wake.(passes("a", 2))["text"] =~ "- All 2 checks passed."
+      assert wake.(passes("a", 1))["text"] =~ "- All checks passed."
+      assert wake.(passes("a", nil))["text"] =~ "- All checks passed."
+
+      assert %{"outcome" => "completed", "summary" => "acme/shop#7: checks passed"} =
+               wake.(passes("a", 2))["notification"]
+    end
+  end
+
   test "notify names known kinds in their order, and refuses others" do
     assert Wakes.notify(["merged", "reviews", "merged"]) == {:ok, ["reviews", "merged"]}
     assert Wakes.notify(nil) == {:ok, nil}

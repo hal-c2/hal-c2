@@ -9,7 +9,7 @@ agent can use this endpoint to:
 - wait for or poll the sub-agent's durable result;
 - cancel an active delegated task; and
 - create one or more ordinary top-level HAL-C2 threads;
-- list and incrementally read project threads;
+- list and incrementally read threads;
 - rename threads, regenerate titles, and link or unlink pull requests;
 - send or steer follow-up messages; and
 - wait for or interrupt ordinary thread runs.
@@ -21,7 +21,7 @@ the same tool call. Parent conversation history is not copied into the child.
 
 The tools are thin over the same commands the clients send.
 [`HalC2.Mcp.Tools`](../../apps/server-ex/lib/hal_c2/mcp/tools.ex) and its area modules own
-project-scoped lookup, listing, send-mode selection, wait polling, and interrupt selection, and
+thread lookup and access, listing, send-mode selection, wait polling, and interrupt selection, and
 call [`HalC2.Orchestration`](../../apps/server-ex/lib/hal_c2/orchestration.ex) for the commands
 themselves. [`HalC2.Mcp`](../../apps/server-ex/lib/hal_c2/mcp.ex) only authenticates, routes the
 JSON-RPC request, and shapes the response.
@@ -46,8 +46,12 @@ after a day without MCP traffic unless the thread has a run in progress, and is 
 thread's provider session stops. A project turns the whole server off for its threads with
 `enableAgentBrowserAccess` in its settings overrides, and then the runtime gets no server.
 
-The tools check what the caller may touch, not a credential capability: a caller sees only threads
-of its own project, and changing another thread needs a caller that is itself running.
+The tools check what the caller may touch, not a credential capability, and `reach/3` in
+`HalC2.Mcp.Tools` is the one place that says which threads those are. A caller reaches every
+project's threads, except that an agent outside any thread that was given a project, and a plugin's
+sandboxed agent, stay in theirs, and that a plugin's run or review is changed only from its own
+project. Changing another thread needs a caller that is itself running, with modes at least as broad
+as the target's.
 
 ## Provider Injection
 
@@ -134,7 +138,11 @@ task that ends failed stops its child's provider.
 
 Delegation requires an active parent run owned by the MCP credential's
 provider session. The request becomes the
-`delegated_task.request` command.
+`delegated_task.request` command. A provider's own subagent shares its thread's
+credential, and nothing can wake it when a child ends, so its call is refused where
+the MC can tell it from the thread's own: Claude names the tool call behind each MCP
+call, and Codex names the thread that started the calling one. The other providers
+send nothing that tells the two apart.
 
 `mode: "async"` returns the current durable state immediately.
 `mode: "wait"` waits for the task result, including nested work and completion follow-ups, or until
@@ -206,10 +214,10 @@ Callers can filter by title, run status, settled and snoozed state, and whether
 app-owned sub-agent threads are included. Results are bounded and
 offset-paginated. Deleted threads are never exposed.
 
-Like upstream, the project is the list's default, not an access limit: read and
-organize reach any thread on the MC, so whatever an all-projects list returns
-can be read and woken. Sending, interrupting and the other writes stay in the
-calling project.
+Like upstream, the project is the list's default, not an access limit: whatever
+an all-projects list returns can be read, messaged, interrupted and organized
+under the rules above. Moving a thread to another machine stays in the calling
+project.
 
 ### `hal_c2_thread_read`
 
@@ -228,10 +236,11 @@ distinguishable from human-authored messages.
 
 ### `hal_c2_thread_update`
 
-Updates metadata for the calling thread or another thread in the same project.
+Updates metadata for the calling thread or another thread on the MC.
 The typed actions are `rename`, `regenerate_title`, `link_pull_request`, and
-`unlink_pull_request`. A link input supplies the repository, number, and URL;
-the server records the target thread's project ID. Branch and workspace changes
+`unlink_pull_request`; the last two act on the calling thread only, as the pull
+request tools do. A link input supplies the repository, number, and URL; the
+server records the thread's project ID. Branch and workspace changes
 are outside this tool.
 
 The result includes the command ID and durable event sequence together with the
@@ -242,7 +251,7 @@ detail also exposes an in-flight title regeneration.
 
 ### `hal_c2_thread_send`
 
-Sends a message to an ordinary or delegated thread in the calling project:
+Sends a message to an ordinary or delegated thread of any project on the MC:
 
 - `auto` starts an idle thread, steers a fully active turn, or queues behind a
   turn that is not yet steerable;
@@ -322,9 +331,8 @@ results use the latest assistant content from the final work turn.
   mode. It may not escalate privileges.
 - A child interaction mode may stay equal to or narrow from `default` to
   `plan`. It may not escalate from `plan` to `default`.
-- General thread management is limited to the calling thread's project. Send
-  additionally enforces the same runtime and interaction privilege ceiling as
-  child creation.
+- General thread management reaches every project's threads. Each write
+  enforces the same runtime and interaction privilege ceiling as child creation.
 - Provider instances must be enabled, installed, available, authenticated, and
   backed by a runtime.
 - A requested model must be advertised by the selected provider when the

@@ -406,6 +406,74 @@ defmodule HalC2.Steps.Orchestration.McpServer do
     context
   end
 
+  step "threads in two projects", context do
+    context
+    |> World.create_project("elsewhere")
+    |> World.create_thread("ours", "demo", %{"runtimeMode" => "full-access"})
+    |> World.create_thread("theirs", "elsewhere", %{"runtimeMode" => "full-access"})
+  end
+
+  step "an agent reads, updates or messages a thread of the other project", context do
+    id = World.thread_id(context, "theirs")
+    call = &World.mcp_tool(context, "caller", &1, Map.put(&2, "threadId", id))
+
+    Map.put(context, :replies, %{
+      read: call.("hal_c2_thread_read", %{}),
+      update: call.("hal_c2_thread_update", %{"action" => "rename", "title" => "Renamed there"}),
+      message: call.("hal_c2_thread_send", %{"message" => "say from demo"})
+    })
+  end
+
+  step "the tool targets it", context do
+    id = World.thread_id(context, "theirs")
+    assert {:ok, %{"thread" => %{"threadId" => ^id}}} = context.replies.read
+    assert {:ok, %{"title" => "Renamed there"}} = context.replies.update
+    assert {:ok, %{"runId" => run}} = context.replies.message
+    World.await_row(id, &(&1["title"] == "Renamed there"))
+    assert %{"id" => ^run} = World.await_latest_run(context, "theirs", "completed")
+
+    assert Enum.any?(
+             World.entities(context, "theirs", "message"),
+             &(&1["text"] == "say from demo")
+           )
+
+    context
+  end
+
+  step "listing covers one project, the one named or else the caller's", context do
+    listed = fn args ->
+      assert {:ok, %{"threads" => threads}} =
+               World.mcp_tool(context, "caller", "hal_c2_thread_list", args)
+
+      threads |> Enum.map(& &1["threadId"]) |> Enum.sort()
+    end
+
+    ids = &Enum.sort(Enum.map(&1, fn title -> World.thread_id(context, title) end))
+    elsewhere = World.project(context, "elsewhere").id
+    assert listed.(%{}) == ids.(["caller", "ours"])
+    assert listed.(%{"projectId" => elsewhere}) == ids.(["theirs"])
+    context
+  end
+
+  step "writing to another thread needs the caller's live run and a target whose modes are no broader than the caller's",
+       context do
+    rename = fn ->
+      World.mcp_tool(context, "caller", "hal_c2_thread_update", %{
+        "threadId" => World.thread_id(context, "theirs"),
+        "action" => "rename",
+        "title" => "Again"
+      })
+    end
+
+    context = set_mode(context, "caller", "thread.runtime-mode.set", "runtimeMode", "auto")
+    assert {:error, "runtime_mode_escalation_denied", _} = rename.()
+    context = set_mode(context, "theirs", "thread.runtime-mode.set", "runtimeMode", "auto")
+    assert {:ok, _} = rename.()
+    end_turn(context, "caller")
+    assert {:error, "parent_not_active", _} = rename.()
+    context
+  end
+
   # --- access rules ----------------------------------------------------------------
 
   step("{string} has no run starting, running or waiting", %{args: [thread]} = context,

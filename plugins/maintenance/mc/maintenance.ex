@@ -702,16 +702,11 @@ defmodule HalC2Plugins.Maintenance do
   end
 
   defp git(cwd, args) do
-    case System.cmd("git", args,
-           cd: cwd,
-           stderr_to_stdout: true,
-           env: HalC2.Subprocess.Env.overlay([{"GIT_TERMINAL_PROMPT", "0"}])
-         ) do
-      {out, 0} -> {:ok, String.trim(out)}
-      {out, _} -> {:error, "git #{hd(args)} failed: " <> said(out)}
+    case HalC2.Git.run(cwd, args, unattended: true) do
+      {:ok, %{status: 0, out: out}} -> {:ok, String.trim(out)}
+      {:ok, %{out: out, err: err}} -> {:error, "git #{hd(args)} failed: " <> said(out <> err)}
+      {:error, reason} -> {:error, "git #{hd(args)} failed: " <> said(to_string(reason))}
     end
-  rescue
-    e in [ErlangError, File.Error] -> {:error, "git #{hd(args)} failed: " <> Exception.message(e)}
   end
 
   defp said(out),

@@ -109,7 +109,12 @@ defmodule HalC2.Orchestration.Fork do
   defp unwatched(%{"pullRequests" => links} = thread) when is_list(links),
     do: %{
       thread
-      | "pullRequests" => for(link <- links, is_map(link), do: Map.put(link, "notify", []))
+      | "pullRequests" =>
+          for(
+            link <- links,
+            is_map(link),
+            do: link |> Map.put("notify", []) |> Map.delete("notifyPassing")
+          )
     }
 
   defp unwatched(thread), do: thread

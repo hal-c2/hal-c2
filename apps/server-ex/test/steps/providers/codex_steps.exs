@@ -3696,6 +3696,43 @@ Red"} <- StreamState.get(state, "message")[message],
 
   # --- subagents -------------------------------------------------------------------------------------
 
+  # `delegate_task` with the metadata Codex 0.180 puts in a call: `thread` is the calling
+  # thread and `parent` the one that spawned it, which only a subagent's call names.
+  defp codex_delegates(context, thread, parent) do
+    metadata =
+      if parent,
+        do: %{
+          "parent_thread_id" => parent,
+          "subagent_kind" => "thread_spawn",
+          "thread_source" => "subagent"
+        },
+        else: %{"thread_source" => "user"}
+
+    params = %{
+      "name" => "delegate_task",
+      "arguments" => %{"task" => "wait for it"},
+      "_meta" => %{
+        "threadId" => thread,
+        "sessionId" => parent || thread,
+        "x-codex-turn-metadata" => Map.put(metadata, "thread_id", thread)
+      }
+    }
+
+    case World.mcp(context, @thread, "tools/call", params) do
+      {200, %{"result" => %{"isError" => true, "structuredContent" => failure}}} ->
+        {:error, failure["code"], failure["message"]}
+
+      {200, %{"result" => %{"structuredContent" => result}}} ->
+        {:ok, result}
+    end
+  end
+
+  defp workers(context) do
+    for task <- StreamState.list(World.stream(context, @thread), "subagent"),
+        task["origin"] != "provider_native",
+        do: task
+  end
+
   defp spawn_subagent(context, call_id, child, states) do
     notify_item(context, "started", %{
       "type" => "collabAgentToolCall",
@@ -3958,6 +3995,33 @@ Red"} <- StreamState.get(state, "message")[message],
       length(subagents) == 2 and Enum.all?(subagents, &(&1["status"] == "interrupted"))
     end)
 
+    context
+  end
+
+  step "one of the subagents calls delegate_task", context do
+    root = ctx_params(context)["threadId"]
+    Map.put(context, :delegated, codex_delegates(context, "native-child-1", root))
+  end
+
+  step "Codex calls delegate_task itself", context do
+    root = ctx_params(context)["threadId"]
+    Map.put(context, :delegated, codex_delegates(context, root, nil))
+  end
+
+  step "the call is refused because a native subagent can't own HAL-C2 workers", context do
+    assert {:error, "capability_denied", message} = context.delegated
+    assert message =~ "A native subagent can't own HAL-C2 workers"
+    context
+  end
+
+  step "no worker was started for the thread", context do
+    assert workers(context) == []
+    context
+  end
+
+  step "a worker was started for the thread", context do
+    assert {:ok, %{"taskId" => task}} = context.delegated
+    assert [%{"id" => ^task}] = workers(context)
     context
   end
 
