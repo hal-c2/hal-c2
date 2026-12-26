@@ -5100,13 +5100,17 @@ defmodule HalC2.Orchestration do
   end
 
   def decide_dispatch(state, thread_id, command) do
+    began = System.os_time(:millisecond)
+
     case decide_message(state, thread_id, command) do
       {[], {:ok, :sent}} = sent ->
         sent
 
       {changes, {:ok, decided} = result} ->
         saved = if steered?(command, decided), do: steered_selection(state, thread_id, command)
-        {Enum.reject([woken(state, thread_id, command) | changes] ++ [saved], &is_nil/1), result}
+
+        {Enum.reject([woken(state, thread_id, command, began) | changes] ++ [saved], &is_nil/1),
+         result}
 
       refused ->
         refused
@@ -5260,7 +5264,7 @@ defmodule HalC2.Orchestration do
   # A message brings a settled or snoozed thread back to the active list: it is neither settled nor held active by hand any more.
   # A message wakes the thread. One from the user also drops a settle its agent asked
   # for during its turn (`requested_settle/5`): the user wants more work.
-  defp woken(state, thread_id, command) do
+  defp woken(state, thread_id, command, began) do
     thread = StreamState.get(state, "thread")[thread_id]
 
     unsettled =
@@ -5290,7 +5294,7 @@ defmodule HalC2.Orchestration do
     # until the user opens the thread (a /compact or /logout starts no conversation).
     watermark =
       if thread["lastVisitedAt"] == nil and maintenance(command) == nil,
-        do: %{"lastVisitedAt" => JS.iso(System.os_time(:millisecond) - 1)},
+        do: %{"lastVisitedAt" => JS.iso(began - 1)},
         else: %{}
 
     upsert(

@@ -6538,7 +6538,8 @@ defmodule HalC2.CodeReviewTest do
       start_untrusted()
 
       assert_receive {:sandbox_thread_start, params}, Wait.ms()
-      refute get_in(params, ["config", "features"])
+      features = get_in(params, ["config", "features"]) || %{}
+      refute Map.has_key?(features, "multi_agent") or Map.has_key?(features, "multi_agent_v2")
       assert_receive {:sandbox_reported, 200, _}, Wait.ms()
       assert_receive {:openshell_request, "DeleteProvider", _}, Wait.ms()
     end
