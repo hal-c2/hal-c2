@@ -1663,6 +1663,147 @@ defmodule HalC2.Web.SocketTest do
     assert_receive {:old_mc_unsubscribed, ^socket}, 5_000
   end
 
+  # HAL-C2 #1760: the unsubscribe is sent by a cast of its own process, so it may land
+  # after the client offered its browser again.
+  test "a browser offered again stays offered when the earlier offer's end lands late",
+       %{port: port} do
+    broker = start_supervised!(HalC2.PreviewAutomation)
+    1 = :erlang.trace(broker, true, [:receive])
+    {client, _connection} = port |> connect() |> offer_browser(1, node())
+    assert :connect = elem(next_request(broker), 0)
+    client = WsClient.send_json(client, %{"t" => "unsub", "id" => 1})
+    let_go = next_request(broker)
+    assert :disconnect = elem(let_go, 0)
+
+    {client, connection} = offer_browser(client, 2, node())
+    GenServer.cast(broker, let_go)
+    assert [%{connection_id: ^connection}] = Map.values(:sys.get_state(broker).clients)
+
+    # And its own end drops it.
+    WsClient.send_json(client, %{"t" => "unsub", "id" => 2})
+    assert :connect = elem(next_request(broker), 0)
+    assert ^let_go = next_request(broker)
+    assert :disconnect = elem(next_request(broker), 0)
+    assert :sys.get_state(broker).clients == %{}
+  end
+
+  test "a browser the MC dropped as gone quiet is offered again by its client", %{port: port} do
+    broker = start_supervised!(HalC2.PreviewAutomation)
+    {client, connection} = port |> connect() |> offer_browser(1, node())
+    caller = %{thread_id: "th-1", instance: "codex"}
+    call = Task.async(fn -> HalC2.PreviewAutomation.invoke(caller, "status", %{}) end)
+    request? = &(&1["event"]["type"] == "request")
+    {%{"id" => 1, "event" => event}, _, client} = WsClient.recv_until(client, request?)
+    send(broker, {:timeout, event["request"]["requestId"]})
+    {%{"id" => 1, "event" => event}, _, client} = WsClient.recv_until(client, request?)
+    send(broker, {:probe_timeout, connection, event["request"]["requestId"]})
+    assert {:error, _} = Task.await(call)
+
+    assert {%{"t" => "end", "id" => 1}, [], client} =
+             WsClient.recv_until(client, &(&1["id"] == 1))
+
+    {_client, again} = offer_browser(client, 1, node())
+    assert [%{connection_id: ^again}] = Map.values(:sys.get_state(broker).clients)
+  end
+
+  # A cluster member whose update failed: its broker knows a browser by the socket alone,
+  # sends its events bare, and drops whichever one the socket offered last. So letting go
+  # is over before the socket reads its client's next frame. This process is the socket.
+  test "a browser is offered to an MC from before refs, and let go of before anything else" do
+    {_peer, old} = HalC2.Test.OldMc.start(self())
+
+    [_] =
+      :erpc.call(old, Code, :compile_string, [
+        ~S"""
+        defmodule HalC2.PreviewAutomation do
+          def connect(host, socket) do
+            event = %{"type" => "connected", "connectionId" => "conn-old"}
+            send(socket, {:hal_c2_preview_automation, node(), host["clientId"], event})
+            {:ok, "conn-old"}
+          end
+
+          def disconnect(client_id, socket) do
+            send(socket, {:let_go, client_id})
+            :ok
+          end
+        end
+        """
+      ])
+
+    {:push, _hello, state} = HalC2.Web.Socket.init([])
+    offer = {JSON.encode!(offer(1, old)), [opcode: :text]}
+    unsub = {JSON.encode!(%{"t" => "unsub", "id" => 1}), [opcode: :text]}
+    assert {:ok, state} = HalC2.Web.Socket.handle_in(offer, state)
+    assert_receive {:hal_c2_preview_automation, ^old, "desk-1", _connected} = message
+    assert {:push, frames, state} = HalC2.Web.Socket.handle_info(message, state)
+
+    assert [%{"t" => "previewAutomation", "id" => 1, "event" => %{"connectionId" => "conn-old"}}] =
+             decoded(frames)
+
+    assert {:ok, state} = HalC2.Web.Socket.handle_in(unsub, state)
+    assert_received {:let_go, "desk-1"}
+    assert state.subs == %{}
+  end
+
+  # Upgraded in place: the hosts version 14 kept by client alone, offered without refs.
+  test "a browser offered before an update in place still answers agents and can be let go of" do
+    start_supervised!(HalC2.PreviewAutomation)
+    {:push, _hello, state} = HalC2.Web.Socket.init([])
+    host = %{"clientId" => "desk-1", "environmentId" => "env"}
+    {:ok, connection} = HalC2.PreviewAutomation.connect(host, self())
+    assert_receive {:hal_c2_preview_automation, _, "desk-1", %{"type" => "connected"}} = message
+    key = {:preview_automation, node(), "desk-1"}
+    v14 = %{state | v: 14, subs: %{1 => key}, by_terminal: %{key => 1}}
+
+    assert {:push, frames, state} = HalC2.Web.Socket.handle_info(message, v14)
+
+    assert [%{"t" => "previewAutomation", "id" => 1, "event" => %{"connectionId" => ^connection}}] =
+             decoded(frames)
+
+    unsub = {JSON.encode!(%{"t" => "unsub", "id" => 1}), [opcode: :text]}
+    assert {:ok, state} = HalC2.Web.Socket.handle_in(unsub, state)
+    assert state.subs == %{}
+    assert state.by_terminal == %{}
+    assert :sys.get_state(HalC2.PreviewAutomation).clients == %{}
+  end
+
+  test "a browser offered before an update in place is offered again when its MC comes back" do
+    {_peer, mc} = HalC2.Test.OldMc.start(self())
+    :ok = HalC2.Test.OldMc.start_supervisor(mc)
+    :ok = HalC2.Test.OldMc.start_broker(mc, self())
+    {:push, _hello, state} = HalC2.Web.Socket.init([])
+    key = {:preview_automation, mc, "desk-1"}
+    v14 = %{state | v: 14, subs: %{1 => key}, by_terminal: %{key => 1}}
+
+    # The install's end has it ask again after every MC here: one may have come back unheard.
+    assert {:ok, state} = HalC2.Web.Socket.handle_info(:hal_c2_code_installed, v14)
+    assert_receive {:nodeup, ^mc, []}
+
+    assert {:push, frames, state} = HalC2.Web.Socket.handle_info({:hal_c2_mc_ready, mc}, state)
+    assert [%{"t" => "resync", "id" => 1}] = decoded(frames)
+    assert state.subs == %{}
+    assert_receive {:browser_let_go, {:disconnect, "desk-1", _socket, nil}}, 5_000
+  end
+
+  defp decoded(frames) do
+    for {:text, text} <- List.wrap(frames),
+        do: text |> IO.iodata_to_binary() |> JSON.decode!()
+  end
+
+  # Offers the client's browser to agents on `mc`, once it is registered there.
+  defp offer_browser(client, id, mc) do
+    client = WsClient.send_json(client, offer(id, mc))
+    {frame, _, client} = WsClient.recv_until(client, &(&1["id"] == id))
+    assert %{"t" => "previewAutomation", "event" => %{"type" => "connected"} = event} = frame
+    {client, event["connectionId"]}
+  end
+
+  defp offer(id, mc) do
+    host = %{"clientId" => "desk-1", "environmentId" => "env"}
+    shape = %{"type" => "previewAutomation", "mc" => Atom.to_string(mc), "host" => host}
+    %{"t" => "sub", "id" => id, "shape" => shape}
+  end
+
   # A service slow to be sent the subscribe (Vcs.Watch starting its server first) takes
   # it after the socket gave up waiting; an unsubscribe sent when it did lands first.
   test "a subscribe taken after the socket gave up on it is let go of after it", %{port: port} do

@@ -339,8 +339,9 @@ defmodule HalC2.Steps.Parity.Protocol do
           {[complete, frame], World.put_client(context, client)}
 
         "the MC drops the client as its host" ->
+          %{"parity-host" => %{ref: ref}} = :sys.get_state(HalC2.PreviewAutomation).clients
           {frame, context} = Shapes.trigger(context, "end")
-          {[frame], context}
+          {[frame], Map.put(context, :host_ref, ref)}
       end
 
     Map.put(context, :last, last)
@@ -402,7 +403,8 @@ defmodule HalC2.Steps.Parity.Protocol do
           {:hal_c2_server_update, node(), %{"type" => "progress"}}
 
         "previewAutomation" ->
-          {:hal_c2_preview_automation, node(), "parity-host", %{"type" => "x"}}
+          event = {:hal_c2_preview_automation, node(), "parity-host", %{"type" => "x"}}
+          {:hal_c2_watched, [context.host_ref], event}
       end
 
     send(socket, late)
