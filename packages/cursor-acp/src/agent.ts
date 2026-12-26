@@ -176,6 +176,15 @@ class RpcError extends Error {
   }
 }
 
+/**
+ * What `@cursor/sdk` (1.2.0) says when it was asked for its sandbox and has none to
+ * run in. It gives no code or class of its own, so this whole sentence is all there is
+ * to know that failure by; one that only mentions a sandbox is another failure.
+ */
+const SANDBOX_REFUSED =
+  "Local SDK sandboxing was requested, but sandboxing is not supported in this environment. " +
+  "Disable local.sandboxOptions.enabled or remove ~/.cursor/sandbox.json to run without sandboxing.";
+
 // ACP's "authentication required".
 const authRequired = () => new RpcError(-32000, "Sign in to Cursor to use this agent.");
 
@@ -726,11 +735,15 @@ export function makeCursorAcp(input: {
     } catch (cause) {
       const code = cause instanceof RpcError ? cause.code : -32603;
       const text = cause instanceof Error ? cause.message : String(cause);
-      const data = cause instanceof RpcError ? cause.data : undefined;
+      const data = {
+        ...(cause instanceof RpcError ? cause.data : undefined),
+        // The MC runs text generation again without the sandbox on this mark alone.
+        ...(text === SANDBOX_REFUSED ? { sandboxRefused: true } : {}),
+      };
       write({
         jsonrpc: "2.0",
         id: message.id,
-        error: { code, message: text, ...(data === undefined ? {} : { data }) },
+        error: { code, message: text, ...(Object.keys(data).length === 0 ? {} : { data }) },
       });
     }
   };

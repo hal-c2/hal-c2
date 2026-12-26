@@ -19,7 +19,8 @@ defmodule HalC2.RestartNotePropTest do
     thread's `restartNote`), and the turn after it does not; a turn the restart's own
     continuation starts, whose message says so, consumes the note without repeating it;
     a scheduled task's fresh-session run (`Handoff.fresh_session/6`) hears it as the
-    user's turn would;
+    user's turn would, and a fresh session the user sends, which starts with its message
+    alone, consumes it unheard;
   - a turn its provider never confirms (one that could not start, or a prompt it never
     started a turn for) hears the note and leaves it to the next, whichever unconfirmed
     turn before it confirms late;
@@ -134,11 +135,13 @@ defmodule HalC2.RestartNotePropTest do
 
   defp work, do: resize(3, list(oneof(@kinds)))
 
-  # What starts the turn: the user, a scheduled task's fresh session, or, once a restart
-  # left a note, the continuation it asked for (a continuation not sent leaves the note
-  # to the next turn).
-  defp started_by(%{note: nil}), do: frequency([{3, :user}, {1, :fresh}])
-  defp started_by(_state), do: frequency([{2, :user}, {1, :continuation}, {1, :fresh}])
+  # What starts the turn: the user, a fresh session the user or a scheduled task sent, or,
+  # once a restart left a note, the continuation it asked for (a continuation not sent
+  # leaves the note to the next turn).
+  defp started_by(%{note: nil}), do: frequency([{3, :user}, {1, :fresh}, {1, :scheduled}])
+
+  defp started_by(_state),
+    do: frequency([{2, :user}, {1, :continuation}, {1, :fresh}, {1, :scheduled}])
 
   def precondition(state, {:call, _, :turn, [n, _, _]}),
     do: not starting?(state) and n == state.runs + 1
@@ -241,7 +244,7 @@ defmodule HalC2.RestartNotePropTest do
 
   # What the prompt says of the ended work: its note when one is due, else nothing.
   defp hears?(state, how, context) do
-    case if(how == :continuation, do: nil, else: state.note) do
+    case if(how in [:continuation, :fresh], do: nil, else: state.note) do
       nil ->
         context == nil or not String.contains?(context, "<server_restart>")
 
@@ -312,7 +315,8 @@ defmodule HalC2.RestartNotePropTest do
   end
 
   # What run `n` hands over as it starts. A continuation's message says what the restart
-  # ended itself, so its run hears no note.
+  # ended itself, so its run hears no note, and a fresh session the user sent is told
+  # nothing of the thread.
   defp hand_over(n, how) do
     run = "run-#{n}"
 
@@ -332,13 +336,19 @@ defmodule HalC2.RestartNotePropTest do
         provider_thread: @provider_thread
       }
 
-      handoff = if how == :fresh, do: &Handoff.fresh_session/6, else: &Handoff.plan/6
-      message = %{text: "", attachments: [], scheduled?: how == :fresh}
-      plan = handoff.(state, provider_thread, ids, n, at(n, 0), message)
+      handoff =
+        if how in [:fresh, :scheduled], do: &Handoff.fresh_session/6, else: &Handoff.plan/6
+
+      sent = %{text: "", attachments: [], scheduled?: how == :scheduled}
+      plan = handoff.(state, provider_thread, ids, n, at(n, 0), sent)
 
       # The run reads every field of either plan (`hold` once went missing from one).
-      # A fresh session's says so with one more, which no other plan has.
-      unless Enum.sort(Map.keys(plan) -- [:fresh_session]) == @plan_fields,
+      # Only a fresh session says so, which a scheduled one is unless the thread has
+      # something to settle.
+      fresh? = how == :fresh or (how == :scheduled and plan[:fresh_session] == true)
+      fields = if fresh?, do: Enum.sort([:fresh_session | @plan_fields]), else: @plan_fields
+
+      unless Enum.sort(Map.keys(plan)) == fields,
         do: raise("#{how} plan fields: #{inspect(Enum.sort(Map.keys(plan)))}")
 
       {plan.changes, plan.context}

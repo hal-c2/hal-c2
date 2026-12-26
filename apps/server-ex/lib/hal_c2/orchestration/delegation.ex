@@ -10,6 +10,18 @@ defmodule HalC2.Orchestration.Delegation do
   child's last answer, and the caller hears about it: an async task (`always`)
   sends the result as a message that runs once the caller is free, and a waiting
   one (`settled_only`) only when the caller's own run is already over.
+
+  What tasks still owe is given up only at the user's own Stop of the caller
+  (`stop_wakes/2`, hal-c2#3173): `run.interrupt` with `stopDelegated`, which the clients'
+  Stop button, a cancelled task's stop of its child and a page's Stop send, and
+  `run.force-stop`, also when it finishes a stop someone else asked for. Archiving or
+  deleting the caller gives it up too (`stop_tasks/1`). Nothing else does: not a
+  `run.interrupt` without that mark (another client's, an agent's
+  `hal_c2_thread_interrupt`, the clean-up of a scheduled prompt or of a flow's step), an
+  urgent steer or a retry that restarts the turn, nor any of them on a turn that itself
+  brings results. A result not yet delivered then wakes the caller once the turn has
+  ended, and one that was is not sent again. The request to interrupt records whose it
+  was (`stopDelegated`), for a restart of the MC in between.
   """
 
   require Logger
@@ -1683,44 +1695,26 @@ defmodule HalC2.Orchestration.Delegation do
   end
 
   @doc """
-  Stops the wakes of the run `run_id` of `thread_id` (the thread's active run
-  when none is named), as stopping that turn does: a wake still queued for it
-  is cancelled, and its tasks, whenever they finish, no longer wake the caller.
-  Their results stay readable from their status.
-
-  The user's Stop (`stop: true`) on a wake run also stops the cohort it was waking
-  for. A plain interrupt does not: results of that cohort the wake did not carry
-  still wake the caller once it ends (Upstream #28204).
+  Gives up what tasks delegated by the run `run_id` of `thread_id` (its active run when
+  none is named) still owe it, as the user's Stop of that turn does: a wake still queued
+  is cancelled, and its tasks, whenever they finish, no longer wake the caller. Their
+  results stay readable from their status. A run that is itself a wake gives up the
+  results of the turn it was waking for as well.
   """
-  def stop_wakes(thread_id, run_id \\ nil, opts \\ []) do
+  def stop_wakes(thread_id, run_id \\ nil) do
     state = stream(thread_id)
     messages = StreamState.get(state, "message")
-    runs = StreamState.list(state, "run")
-
-    stopped =
-      case run_id do
-        nil ->
-          runs |> Enum.filter(&(&1["status"] in @active)) |> Enum.map(& &1["id"])
-
-        id ->
-          [id]
-      end
-
-    # Stopping a wake run itself stops the cohort it was waking for.
-    stop? = opts[:stop] == true
 
     cohorts =
-      Enum.flat_map(stopped, fn id ->
-        case Enum.find(runs, &(&1["id"] == id)) do
-          %{"userMessageId" => message_id} when stop? ->
-            [id, get_in(messages, [message_id, "delegatedCompletion", "parentRunId"])]
-
-          _ ->
-            [id]
-        end
-      end)
-      |> Enum.reject(&is_nil/1)
-      |> Enum.uniq()
+      for run <- StreamState.list(state, "run"),
+          if(run_id, do: run["id"] == run_id, else: run["status"] in @active),
+          id <- [
+            run["id"],
+            get_in(messages, [run["userMessageId"], "delegatedCompletion", "parentRunId"])
+          ],
+          id != nil,
+          uniq: true,
+          do: id
 
     dispose_wakes(thread_id, cohorts)
   end
@@ -2349,6 +2343,32 @@ defmodule HalC2.Orchestration.Delegation do
   caller to act on: a result it is owed would keep that task open while nothing can run.
   """
   def returned(state, run, %{"code" => "provider_turned_off"}) do
+    subagent? =
+      Enum.any?(
+        StreamState.list(state, "thread"),
+        &(get_in(&1, ["lineage", "relationshipToParent"]) == "subagent")
+      )
+
+    owe_again(state, run, not subagent?)
+  end
+
+  def returned(_state, _run, _failure), do: []
+
+  @doc """
+  The changes that make what the message of `run` said of delegated tasks owed again, as
+  that run is interrupted before its agent got the message. The user's Stop gives them up
+  instead (`stop_wakes/2`).
+  """
+  def unheard(state, run) do
+    case StreamState.get(state, "turn-item")[
+           "turn-item:run:#{run["id"]}:signal:interrupt-request"
+         ] do
+      %{"stopDelegated" => true} -> []
+      _ -> owe_again(state, run, true)
+    end
+  end
+
+  defp owe_again(state, run, results?) do
     message = StreamState.fetch(state, "message", run["userMessageId"]) || %{}
     tasks = StreamState.get(state, "subagent")
 
@@ -2360,14 +2380,8 @@ defmodule HalC2.Orchestration.Delegation do
 
     case message do
       %{"delegatedCompletion" => %{"taskIds" => task_ids}} ->
-        subagent? =
-          Enum.any?(
-            StreamState.list(state, "thread"),
-            &(get_in(&1, ["lineage", "relationshipToParent"]) == "subagent")
-          )
-
         for task_id <- task_ids,
-            not subagent?,
+            results?,
             get_in(tasks, [task_id, "completionDelivery", "state"]) == "delivered" do
           owe.(task_id, %{
             "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil},
@@ -2384,8 +2398,6 @@ defmodule HalC2.Orchestration.Delegation do
         []
     end
   end
-
-  def returned(_state, _run, _failure), do: []
 
   @doc """
   Whether a thread whose stream is `state` has a task it delegated that has not ended,

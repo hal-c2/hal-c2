@@ -825,7 +825,7 @@ defmodule HalC2.Flows.GitHubPoll do
 
         {:error, reason} ->
           {:error,
-           "Could not coordinate \"#{trigger.summary}\" across cluster: #{inspect(reason)}"}
+           "Could not coordinate \"#{Flows.shown_summary(flow_id, trigger)}\" across cluster: #{inspect(reason)}"}
       end
     end
   end
@@ -848,7 +848,7 @@ defmodule HalC2.Flows.GitHubPoll do
       if claim_key, do: Coordinator.release(claim_key)
 
       {:error,
-       "Could not start the flow for \"#{trigger.summary}\": #{Exception.format_exit(reason)}"}
+       "Could not start the flow for \"#{Flows.shown_summary(flow_id, trigger)}\": #{Live.exit_text(reason)}"}
   end
 
   # GitHub Enterprise as much as github.com is the github plugin's `gh`.

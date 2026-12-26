@@ -266,6 +266,7 @@ mod PROVIDER-HANDOFF is
 
   --- The run resumes the provider's conversation with what it has not seen. With nothing
   --- to hand over the provider makes room itself (it compacts), so only a handoff needs it.
+  --- Its own messages that never reached it go along as part of the message (S).
   crl [resume] : { next(N) idle todo(N, S) mc(P, K, Q, M, E, G) cfg(MK, RM, FR, KY, QU, BS, SI)
                   win(W) C }
     => { next(N) active(N, P, S) cfg(MK, RM, FR, KY, QU, BS, SI) win(W) leave(P, N, C)

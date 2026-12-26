@@ -1271,7 +1271,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
     if stopping?(state) or run_ended?(state) do
       {:noreply, state} =
-        answered(%{unsent_fresh(state, sent) | interrupted: true}, met_with(met))
+        answered(%{unsent(unsent_fresh(state, sent)) | interrupted: true}, met_with(met))
 
       state
     else
@@ -1291,7 +1291,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
           # The start may have taken long enough for a stop, or for the thread's delete.
           if stopping?(state) or run_ended?(state) do
-            end_turn(unsent_fresh(state, turn), "interrupted", nil)
+            end_turn(unsent(unsent_fresh(state, turn)), "interrupted", nil)
           else
             state = prompt(state, turn)
             if state.turn, do: Enum.reduce(steers, state, &steer_sent(&2, &1)), else: state
@@ -1305,9 +1305,12 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # A stopped turn whose agent was started for it.
   defp resend(state, met) do
-    {:noreply, state} = answered(%{state | interrupted: true}, met_with(met))
+    {:noreply, state} = answered(%{unsent(state) | interrupted: true}, met_with(met))
     state
   end
+
+  # The turn as one whose prompt the agent never got, which its run then records.
+  defp unsent(state), do: put_in(state.turn[:unsent], true)
 
   # The agent ended between turns, unheard of here until this one: it is let go of as when
   # its exit is heard then.
