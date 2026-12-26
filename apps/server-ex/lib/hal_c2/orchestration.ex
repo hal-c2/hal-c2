@@ -8853,6 +8853,7 @@ defmodule HalC2.Orchestration do
               )
               |> Map.merge(if(quiet?, do: %{"lastRunOrdinal" => 0}, else: %{}))
               |> Map.merge(Map.take(carried || %{}, ["nativeThreadRef", "pluginShape"]))
+              |> Map.merge(if(handoff.new_conversation, do: replaced, else: %{}))
               |> marked.()
             )
           ]

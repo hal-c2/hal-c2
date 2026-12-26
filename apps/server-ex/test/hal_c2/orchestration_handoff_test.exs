@@ -2172,6 +2172,106 @@ defmodule HalC2.Orchestration.HandoffTest do
       assert times(plan_run(state(refused), 3), ["Fix the cart"]) == [0]
     end
 
+    # What the thread did since the imported messages: "po" is another account on the home
+    # of "pt", so both go on in the conversation "n" (`provider_thread/1`).
+    defp shared(specs, own, other) do
+      record = fn id, fields ->
+        {_kind, record} = provider_thread(Map.merge(%{"firstRunOrdinal" => 1}, fields))
+        {"provider-thread", Map.put(record, "id", id)}
+      end
+
+      state(
+        runs(for {n, owner, status} <- specs, do: {n, owner, status, "run #{n}.", @began}) ++
+          [record.("po", other)] ++ if(own, do: [record.("pt", own)], else: [])
+      )
+    end
+
+    defp told(plan, runs), do: times(plan, for(n <- runs, do: "User: run #{n}."))
+
+    test "an account's first run in a conversation it shares is handed what that missed" do
+      ids = %{driver: "claudeAgent", run: "run-4", thread: "t", provider_thread: "pt"}
+      native = %{"nativeThreadRef" => %{"driver" => "claudeAgent", "nativeId" => "n"}}
+      message = %{text: "next", attachments: []}
+      at = "2026-10-01T10:09:00Z"
+      ran = [{1, "px", "completed"}, {2, "po", "completed"}]
+
+      # The other account was handed run 1 and answered run 2.
+      plan = Handoff.plan(shared(ran, nil, %{"lastRunOrdinal" => 2}), native, ids, 3, at, message)
+      assert {plan.context, plan.changes, plan.new_conversation} == {nil, [], false}
+
+      # A third agent's run since is all that is missing.
+      since = shared(ran ++ [{3, "px", "completed"}], nil, %{"lastRunOrdinal" => 2})
+      plan = Handoff.plan(since, native, ids, 4, at, message)
+      assert {told(plan, 1..3), plan.unconfirmed_since} == {[0, 0, 1], 2}
+
+      # The history the other account was sent may never have arrived.
+      mark = %{"lastRunOrdinal" => 2, "unconfirmedRunId" => "run-2", "unconfirmedSince" => 0}
+      plan = Handoff.plan(shared(ran, nil, mark), native, ids, 3, at, message)
+      assert {told(plan, 1..2), plan.new_conversation} == {[1, 1], true}
+    end
+
+    test "an account that comes back to a conversation it shares is not told what that holds" do
+      ran = [{1, "pt", "completed"}, {2, "po", "completed"}, {3, "po", "completed"}]
+      own = %{"lastRunOrdinal" => 1}
+
+      plan = plan_run(shared(ran, own, %{"lastRunOrdinal" => 3}), 4)
+      assert {plan.context, plan.changes} == {nil, []}
+
+      since = shared(ran ++ [{4, "px", "completed"}], own, %{"lastRunOrdinal" => 3})
+      assert told(plan_run(since, 5), 1..4) == [0, 0, 0, 1]
+
+      # Its own mark was settled by the run the other account was handed it with.
+      mark = %{"lastRunOrdinal" => 1, "unconfirmedRunId" => "run-1", "unconfirmedSince" => 0}
+      assert plan_run(shared(ran, mark, %{"lastRunOrdinal" => 3}), 4).context == nil
+
+      # The run of the other account that the agent never read is still owed.
+      refused = [{1, "pt", "completed"}, {2, "po", "failed"}]
+      assert told(plan_run(shared(refused, own, %{"lastRunOrdinal" => nil}), 3), 1..2) == [0, 1]
+
+      # An account of another home has a conversation of its own.
+      apart = %{"lastRunOrdinal" => 3, "nativeThreadRef" => %{"nativeId" => "m"}}
+      assert told(plan_run(shared(ran, own, apart), 4), 1..3) == [0, 1, 1]
+    end
+
+    # The other account rewound the conversation to run 1, from before run 2 was told to it.
+    test "an account that shares a conversation is told again what a rewind took out of it" do
+      ran = [{1, "po", "completed"}, {2, "px", "completed"}]
+      dropped = [{3, "po", "rolled_back"}, {4, "pt", "rolled_back"}]
+      state = shared(ran ++ dropped, %{"lastRunOrdinal" => 4}, %{"lastRunOrdinal" => 1})
+      assert told(plan_run(state, 5), 1..4) == [0, 1, 0, 0]
+    end
+
+    test "how full a conversation is counts what every account sent there" do
+      ran =
+        shared(
+          [{1, "pt", "completed"}, {2, "po", "completed"}, {3, "px", "completed"}],
+          %{"lastRunOrdinal" => 1},
+          %{"lastRunOrdinal" => 2}
+        )
+
+      report = %{"usedTokens" => 195_000, "maxTokens" => 200_000}
+
+      full =
+        HalC2.StreamState.apply_event(ran, %{
+          seq: 1_000,
+          kind: "provider-turn",
+          entity: "turn-2",
+          patch: %{
+            "s" => %{
+              "id" => "turn-2",
+              "providerThreadId" => "po",
+              "ordinal" => 2,
+              "tokenUsage" => report
+            }
+          }
+        })
+
+      refute plan_run(ran, 4).new_conversation
+      # Run 3 has no room there, so a new conversation gets the whole thread.
+      plan = plan_run(full, 4)
+      assert {told(plan, 1..3), plan.new_conversation} == {[1, 1, 1], true}
+    end
+
     test "is not handed over once a Claude /clear dropped it" do
       cleared = %{"providerInstanceId" => "claudeAgent"}
       specs = [{1, "po", "completed", "/clear", cleared}, {2, "po", "completed", "two", cleared}]

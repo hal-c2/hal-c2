@@ -107,7 +107,11 @@ defmodule HalC2.Orchestration.Handoff do
   def plan(state, provider_thread, ids, ordinal, at, message) do
     {driver, run_id} = {Orchestration.Entities.driver(ids), ids.run}
     clears = rewound_clears(state)
-    provider_thread = held(state, unsent_mark(state, provider_thread), clears)
+    own = unsent_mark(state, provider_thread)
+    provider_thread = held(state, own, clears)
+    # What its conversation holds, and how full it is, with what the instances that share
+    # it sent there.
+    {sent, shared} = together(state, own, ids) || {state, provider_thread}
 
     transfers =
       state
@@ -125,7 +129,7 @@ defmodule HalC2.Orchestration.Handoff do
     {moved, moved_changes} = moved(state)
     {restart, restart_changes} = restart_note(state, ids)
 
-    marked? = (provider_thread || %{})["unconfirmedRunId"] != nil
+    marked? = (shared || %{})["unconfirmedRunId"] != nil
 
     {fork, fork_changes} =
       case carried(provider_thread, driver, fresh) do
@@ -149,7 +153,7 @@ defmodule HalC2.Orchestration.Handoff do
       end
 
     owed = if native_fork?(fork), do: owed(state, forked, ids, ordinal, clears)
-    room = room(state, provider_thread, message)
+    room = room(sent, shared, message)
     {merged, merge_changes} = merge_backs(state, transfers, ids, at, merged_chars(room))
 
     # How the conversation goes on: `:fork` and `:given` as a fork says, `:new` in the
@@ -174,8 +178,8 @@ defmodule HalC2.Orchestration.Handoff do
         # hold everything (`unconfirmedSince`): that goes into it again, when it fits.
         marked? ->
           if background?(state, provider_thread, run_id) do
-            since = provider_thread["unconfirmedSince"] || 0
-            text = missed(state, provider_thread, ordinal, since)
+            since = shared["unconfirmedSince"] || 0
+            text = missed(sent, shared, ordinal, since)
             context = wrap(text, merged, moved, nil, restart)
 
             if context == nil or fits?(room, context),
@@ -186,7 +190,7 @@ defmodule HalC2.Orchestration.Handoff do
           end
 
         true ->
-          {text, changes} = delta(state, provider_thread, run_id, ordinal, at)
+          {text, changes} = delta(sent, shared, run_id, ordinal, at)
           context = wrap(text, merged, moved, nil, restart)
 
           # With nothing to hand over the provider makes room in its conversation
@@ -271,8 +275,8 @@ defmodule HalC2.Orchestration.Handoff do
              not background?(state, provider_thread, run_id)),
       unconfirmed_since:
         case conversation do
-          :resume when legacy == nil -> seen(state, provider_thread, ordinal)
-          :resend -> provider_thread["unconfirmedSince"] || 0
+          :resume when legacy == nil -> seen(sent, shared, ordinal)
+          :resend -> shared["unconfirmedSince"] || 0
           # What goes with a native fork (a merge-back, a note) may be lost, not what the
           # source's conversation held. A carried copy that does not open holds nothing.
           :fork when owed != nil -> owed["lastRunOrdinal"]
@@ -759,6 +763,54 @@ defmodule HalC2.Orchestration.Handoff do
           })
 
         {text, [handoff]}
+    end
+  end
+
+  # Instances on one Claude home share a conversation, each with a provider thread of its
+  # own (`holds_none?/4`). The thread as if they had one between them, and that one, whose
+  # place (and mark) is that of the instance whose run was sent there last: each run was
+  # handed what the conversation lacked by then, whoever ran it. nil when no other shares
+  # it.
+  defp together(state, provider_thread, ids) do
+    native = get_in(provider_thread || %{}, ["nativeThreadRef", "nativeId"])
+
+    others =
+      for other <- StreamState.list(state, "provider-thread"),
+          native != nil and other["id"] != provider_thread["id"] and
+            get_in(other, ["nativeThreadRef", "nativeId"]) == native,
+          do: unsent_mark(state, other)
+
+    if others != [] do
+      id = provider_thread["id"] || ids.provider_thread
+      members = if provider_thread["id"], do: [provider_thread | others], else: others
+      runs = Map.new(StreamState.list(state, "run"), &{&1["ordinal"], &1})
+
+      # One that records no place was sent nothing that arrived. A rewind moves the place of
+      # the instance that made it alone: another's may then name a run it dropped.
+      last =
+        Enum.max_by(members, fn member ->
+          place = Map.get_lazy(member, "lastRunOrdinal", fn -> seen(state, member, :all) end) || 0
+          {runs[place]["status"] != "rolled_back", place}
+        end)
+
+      ids = for %{"id" => other} <- others, other != id, do: other
+
+      sent =
+        StreamState.with_changes(
+          state,
+          for kind <- ["run", "provider-turn"],
+              entity <- StreamState.list(state, kind),
+              entity["providerThreadId"] in ids do
+            Orchestration.upsert(state, kind, entity["id"], &Map.put(&1, "providerThreadId", id))
+          end
+        )
+
+      since = members |> Enum.map(&(&1["nativeSinceRunOrdinal"] || 0)) |> Enum.max()
+
+      shared =
+        Map.merge(last, %{"id" => id, "nativeSinceRunOrdinal" => if(since > 0, do: since)})
+
+      {sent, held(sent, shared, rewound_clears(sent))}
     end
   end
 
