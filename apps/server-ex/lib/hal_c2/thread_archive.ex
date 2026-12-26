@@ -370,10 +370,14 @@ defmodule HalC2.ThreadArchive do
   Imports the archive at `path`; see `import_archive/2`. The files it carries are
   written to this machine's disk a piece at a time as the file is read, so a large
   thread file is not held in memory.
+
+  This MC's database is copied first, and the `notes` say where to. The copy stays
+  until the user removes it; an import that changed nothing takes its copy back.
   """
   @spec import_file(Path.t(), keyword) :: {:ok, map} | {:error, String.t()}
   def import_file(path, opts \\ []) do
     path = Path.expand(path)
+    opts = Keyword.put(opts, :copy_first, true)
     dir = scratch()
 
     try do
@@ -489,7 +493,72 @@ defmodule HalC2.ThreadArchive do
          :ok <- not_here(archive, opts),
          :ok <- no_clash(archive),
          {:ok, project} <- resolve_project(archive, opts[:project]) do
-      write(archive, project, opts)
+      if opts[:copy_first],
+        do: copied_first(archive, fn -> write(archive, project, opts) end),
+        else: write(archive, project, opts)
+    end
+  end
+
+  # Runs `write` once this MC's database is copied whole. The copy is taken back only
+  # when `write` answers that nothing was imported: one that is stopped leaves it. The
+  # path is this MC's own.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp copied_first(archive, write) do
+    with {:ok, copy} <- copy_store(archive) do
+      case write.() do
+        {:ok, result} ->
+          note = "A copy of this machine's data from before the import is at #{copy}."
+          {:ok, Map.update!(result, :notes, &(&1 ++ [note]))}
+
+        {:error, _} = failed ->
+          File.rm(copy)
+          failed
+      end
+    end
+  end
+
+  # A new file each time, made before SQLite writes to it so that it is the owner's
+  # alone from its first byte, and on the disk before anything is changed.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp copy_store(archive) do
+    store = Store.path()
+    dir = Path.join(Path.dirname(store), "before-import")
+    at = DateTime.utc_now() |> DateTime.to_iso8601(:basic)
+    copy = Path.join(dir, "hal-c2-#{at}.sqlite")
+
+    try do
+      HalC2.Paths.mkdir_private!(dir)
+      File.write!(copy, "", [:exclusive])
+
+      try do
+        File.chmod!(copy, 0o600)
+        :ok = vacuum_into(store, copy)
+        :ok = File.open!(copy, [:read, :write, :raw], &:file.sync/1)
+        {:ok, copy}
+      rescue
+        error ->
+          File.rm(copy)
+          reraise error, __STACKTRACE__
+      end
+    rescue
+      error ->
+        {:error,
+         "This machine's data could not be copied before the import of " <>
+           "#{archive["thread"]["title"]}: #{Exception.message(error)}. Nothing was imported."}
+    end
+  end
+
+  defp vacuum_into(store, copy) do
+    {:ok, db} = Exqlite.Sqlite3.open(store, mode: :readonly)
+
+    try do
+      :ok = Exqlite.Sqlite3.execute(db, "PRAGMA busy_timeout = 10000")
+
+      with {:error, reason} <-
+             Exqlite.Sqlite3.execute(db, "VACUUM INTO '#{String.replace(copy, "'", "''")}'"),
+           do: raise("#{inspect(reason)}")
+    after
+      Exqlite.Sqlite3.close(db)
     end
   end
 
@@ -1528,7 +1597,11 @@ defmodule HalC2.ThreadArchive do
     case PortableSessions.export(state, thread, cwd) do
       %{"files" => files} = session ->
         files = for {name, source} <- files, do: session_file(name, source)
-        {%{session | "files" => files}, nil}
+
+        case List.keyfind(files, :refused, 0) do
+          nil -> {%{session | "files" => files}, nil}
+          {:refused, note} -> {nil, note}
+        end
 
       {:refused, note} ->
         {nil, note}
@@ -1546,7 +1619,26 @@ defmodule HalC2.ThreadArchive do
     made(name, path)
   end
 
+  # A rollout Codex compressed, the only file of its session, goes unpacked.
+  defp session_file(name, {:compressed, path}) do
+    to = scratch()
+
+    case HalC2.AgentSessions.unpack(path, to) do
+      :ok ->
+        made(name, to)
+
+      {:error, reason} ->
+        Logger.warning("Codex's session at #{path} was not carried: #{inspect(reason)}")
+        {:refused, "Codex's session could not be read on #{label()}: #{unreadable(reason)}."}
+    end
+  end
+
   defp session_file(name, path), do: carried(name, path)
+
+  defp unreadable(:bytes), do: "it is too large to unpack"
+  defp unreadable(:damaged), do: "its compressed file is damaged"
+  defp unreadable(:changed), do: "it changed while it was read"
+  defp unreadable(_reason), do: "its compressed file could not be unpacked"
 
   defp place_session(%{"session" => session} = archive, root, project, opts) do
     cond do
