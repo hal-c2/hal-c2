@@ -4,14 +4,19 @@ defmodule HalC2.AntigravityTurnPropTest do
   `HalC2.Acp.Antigravity.Reads`): Antigravity announces reads of a few files, asks HAL-C2
   for one of them (one of the files is missing, so it is refused), reports reads
   completed or failed, in any order and as often as it likes, and asks the user to approve
-  commands, which the user declines sooner or later. Now and then the turn has said nothing
+  commands, which the user declines sooner or later. It edits files of its own accord: it
+  announces an edit before or after the file holds it, or asks about it without a word
+  before, and says it again and reports it as it likes. Now and then the turn has said nothing
   for as long as it may (`HalC2.Acp.Antigravity.Silence`), or for less.
 
   The promise: a read HAL-C2 served is completed and stays so whatever is reported of it
   later, a served file completes exactly one read of it (the oldest still open, else the
-  oldest reported failed), and every other read is as Antigravity last reported it. The
-  turn fails for its silence exactly when it said nothing for the whole limit while no
-  read ran and no approval waited, and its process is then gone.
+  oldest reported failed), and every other read is as Antigravity last reported it. An
+  edit shows the diff it was announced or asked about with, and keeps it once the file
+  holds the edit; one that was in the file already shows none; one only asked about ends
+  when it is declined. The turn fails for its silence exactly when it said nothing for the
+  whole limit while no read or edit ran and no approval waited, and its process is then
+  gone.
 
   The turn runs on the scripted fake in `test/support/fake_acp_scripted.py`, which holds
   it; the test hands the runtime what Antigravity's connection would.
@@ -58,10 +63,11 @@ defmodule HalC2.AntigravityTurnPropTest do
 
   # --- model -------------------------------------------------------------------
 
-  # reads: `{n, file, status, served?}` in the order they were announced. asks: the
-  # approvals waiting for the user, `next` the number of the next one. stalled: the turn
-  # failed for its silence, which ends the case.
-  def initial_state, do: %{reads: [], asks: [], next: 1, stalled: false}
+  # reads: `{n, file, status, served?}` in the order they were announced. edits:
+  # `{n, status, diff?}` likewise. asks: the approvals waiting for the user, `n` for a
+  # command and `{:edit, n}` for an edit, `next` the number of the next command's.
+  # stalled: the turn failed for its silence, which ends the case.
+  def initial_state, do: %{reads: [], edits: [], asks: [], next: 1, stalled: false}
 
   def command(%{stalled: true}), do: {:call, __MODULE__, :status, []}
 
@@ -71,6 +77,7 @@ defmodule HalC2.AntigravityTurnPropTest do
         {4, {:call, __MODULE__, :read, [length(state.reads) + 1, file()]}},
         {4, {:call, __MODULE__, :ask, [file()]}},
         {5, {:call, __MODULE__, :approve, [state.next]}},
+        {4, {:call, __MODULE__, :edit, [length(state.edits) + 1, oneof(~w(new late asked)a)]}},
         # Mostly while the turn waits: a silent one that does not ends the case.
         {if(waits?(state), do: 5, else: 1), {:call, __MODULE__, :quiet, [boolean()]}}
       ] ++
@@ -82,15 +89,30 @@ defmodule HalC2.AntigravityTurnPropTest do
               [oneof(numbers(state)), oneof(~w(in_progress completed failed))]}}
           ],
           else: []
+        ) ++
+        if(state.edits != [],
+          do: [
+            {5,
+             {:call, __MODULE__, :report_edit,
+              [
+                oneof(edit_numbers(state)),
+                oneof(~w(pending in_progress completed failed)),
+                boolean()
+              ]}}
+          ],
+          else: []
         )
     )
   end
 
-  defp waits?(state),
-    do: state.asks != [] or Enum.any?(state.reads, &(elem(&1, 2) == "running"))
+  defp waits?(state) do
+    state.asks != [] or Enum.any?(state.reads, &(elem(&1, 2) == "running")) or
+      Enum.any?(state.edits, &(elem(&1, 1) == "running"))
+  end
 
   defp file, do: oneof(@files ++ [@missing])
   defp numbers(state), do: Enum.map(state.reads, &elem(&1, 0))
+  defp edit_numbers(state), do: Enum.map(state.edits, &elem(&1, 0))
 
   def precondition(%{stalled: stalled}, {:call, _, :status, []}), do: stalled
   def precondition(%{stalled: true}, _call), do: false
@@ -100,14 +122,34 @@ defmodule HalC2.AntigravityTurnPropTest do
   def precondition(state, {:call, _, :read, [n, _]}), do: n == length(state.reads) + 1
   def precondition(state, {:call, _, :report, [n, _]}), do: n in numbers(state)
   def precondition(_state, {:call, _, :ask, _}), do: true
+  def precondition(state, {:call, _, :edit, [n, _]}), do: n == length(state.edits) + 1
+  def precondition(state, {:call, _, :report_edit, [n, _, _]}), do: n in edit_numbers(state)
 
   def next_state(state, _result, {:call, _, :status, []}), do: state
 
   def next_state(state, _result, {:call, _, :approve, [n]}),
     do: %{state | asks: state.asks ++ [n], next: n + 1}
 
-  def next_state(state, _result, {:call, _, :decline, [n]}),
-    do: %{state | asks: List.delete(state.asks, n)}
+  def next_state(state, _result, {:call, _, :decline, [ask]}) do
+    state = %{state | asks: List.delete(state.asks, ask)}
+
+    case ask do
+      {:edit, n} -> put_edit(state, n, "cancelled")
+      _command -> state
+    end
+  end
+
+  def next_state(state, _result, {:call, _, :edit, [n, how]}) do
+    asks = if how == :asked, do: state.asks ++ [{:edit, n}], else: state.asks
+    %{state | edits: state.edits ++ [{n, "running", how != :late}], asks: asks}
+  end
+
+  def next_state(state, _result, {:call, _, :report_edit, [_, status, _]})
+      when status in ~w(pending in_progress),
+      do: state
+
+  def next_state(state, _result, {:call, _, :report_edit, [n, status, _]}),
+    do: put_edit(state, n, status)
 
   def next_state(state, _result, {:call, _, :quiet, [whole_limit?]}) do
     %{state | stalled: whole_limit? and not waits?(state)}
@@ -144,11 +186,20 @@ defmodule HalC2.AntigravityTurnPropTest do
     end
   end
 
-  def postcondition(state, call, {run, reads}) do
+  defp put_edit(state, n, status),
+    do: %{state | edits: List.keyreplace(state.edits, n, 0, {n, status, diff?(state, n)})}
+
+  defp diff?(state, n), do: state.edits |> List.keyfind(n, 0) |> elem(2)
+
+  def postcondition(state, call, {run, reads, edits}) do
     case next_state(state, nil, call) do
       # What a turn that ends does to its open items is not this model's.
-      %{stalled: true} -> run == "failed"
-      state -> run != "failed" and reads == Enum.map(state.reads, &{elem(&1, 0), elem(&1, 2)})
+      %{stalled: true} ->
+        run == "failed"
+
+      state ->
+        run != "failed" and edits == state.edits and
+          reads == Enum.map(state.reads, &{elem(&1, 0), elem(&1, 2)})
     end
   end
 
@@ -175,14 +226,59 @@ defmodule HalC2.AntigravityTurnPropTest do
 
   def ask(file), do: agent({:request, "ask", "fs/read_text_file", %{"path" => file}})
 
-  def approve(n) do
+  def approve(n),
+    do:
+      permission("approve-#{n}", %{
+        "toolCallId" => "cmd-#{n}",
+        "title" => "npm test",
+        "kind" => "execute"
+      })
+
+  # An edit of a file of its own, which holds it already when it is told `:late`.
+  def edit(n, how) do
+    File.write!(edited_file(n), if(how == :late, do: "fee = 2\n", else: "fee = 1\n"))
+
+    case how do
+      :asked -> permission("approve-edit-#{n}", edit_call(n, "pending"))
+      _ -> update(Map.put(edit_call(n, "pending"), "sessionUpdate", "tool_call"))
+    end
+  end
+
+  # A report of an edit, whole again or only its status, once the file holds the edit.
+  def report_edit(n, status, whole?) do
+    File.write!(edited_file(n), "fee = 2\n")
+    call = edit_call(n, status)
+    call = if whole?, do: call, else: Map.take(call, ~w(toolCallId status))
+    update(Map.put(call, "sessionUpdate", "tool_call_update"))
+  end
+
+  defp edit_call(n, status) do
+    %{
+      "toolCallId" => "edit-#{n}",
+      "title" => "Edit edit-#{n}.ts",
+      "kind" => "edit",
+      "status" => status,
+      "content" => [
+        %{
+          "type" => "diff",
+          "path" => edited_file(n),
+          "oldText" => "fee = 1",
+          "newText" => "fee = 2"
+        }
+      ]
+    }
+  end
+
+  defp edited_file(n), do: Path.join(work(), "edit-#{n}.ts")
+
+  defp permission(id, call) do
     {_, state} = runtime()
 
     agent(
-      {:request, "approve-#{n}", "session/request_permission",
+      {:request, id, "session/request_permission",
        %{
          "sessionId" => state.session_id,
-         "toolCall" => %{"toolCallId" => "cmd-#{n}", "title" => "npm test", "kind" => "execute"},
+         "toolCall" => call,
          "options" => [
            %{"optionId" => "allow", "name" => "Allow", "kind" => "allow_once"},
            %{"optionId" => "reject", "name" => "Reject", "kind" => "reject_once"}
@@ -191,9 +287,10 @@ defmodule HalC2.AntigravityTurnPropTest do
     )
   end
 
-  def decline(n) do
+  def decline(ask) do
     {pid, state} = runtime()
-    {id, _} = Enum.find(state.requests, fn {_, held} -> inspect(held) =~ ~s("approve-#{n}") end)
+    rpc = with {:edit, n} <- ask, do: "edit-#{n}"
+    {id, _} = Enum.find(state.requests, fn {_, held} -> inspect(held) =~ ~s("approve-#{rpc}") end)
     :ok = HalC2.Acp.ThreadRuntime.respond(@tid, id, %{"decision" => "decline"})
     seen(:sys.get_state(pid))
   end
@@ -232,7 +329,8 @@ defmodule HalC2.AntigravityTurnPropTest do
     seen(:sys.get_state(pid))
   end
 
-  # The run's status, and each read's in the thread, by number.
+  # The run's status, each read's in the thread and each edit's, with whether the thread
+  # shows what it changes as a diff, by number.
   defp seen(state) do
     thread = HalC2.Streams.Server.state(HalC2.Streams.ensure(@tid))
     items = StreamState.get(thread, "turn-item")
@@ -242,7 +340,13 @@ defmodule HalC2.AntigravityTurnPropTest do
       for {"read-" <> n, %{id: id}} <- state.items,
           do: {String.to_integer(n), items[id]["status"]}
 
-    {run["status"], Enum.sort(reads)}
+    edits =
+      for {"edit-" <> n, %{id: id}} <- state.items do
+        diff = items[id]["diffStr"] || ""
+        {String.to_integer(n), items[id]["status"], diff =~ "\n-fee = 1\n+fee = 2\n"}
+      end
+
+    {run["status"], Enum.sort(reads), Enum.sort(edits)}
   end
 
   defp work, do: Path.join(Application.fetch_env!(:hal_c2, :home), "work")

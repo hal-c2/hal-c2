@@ -44,16 +44,20 @@ defmodule HalC2.Acp.Antigravity.ReleaseInfo do
   """
   @spec client(String.t() | nil) :: map
   def client(version) do
-    if knows_hal_c2?(version),
+    if at_least?(version, [1, 5, 1]),
       do: %{"name" => "hal-c2", "title" => "HAL-C2", "version" => HalC2.Upgrade.version()},
       else: %{"name" => "zed", "version" => "0.0.0"}
   end
 
-  # "1.5.1", or a release's name such as "agy_acp_server_1.1.1".
-  defp knows_hal_c2?(version) do
+  @doc """
+  Whether `version` ("1.5.1", or a release's name such as "agy_acp_server_1.1.1") is
+  `least` or newer. One that is not known is not.
+  """
+  @spec at_least?(String.t() | nil, [non_neg_integer]) :: boolean
+  def at_least?(version, least) do
     case Regex.run(~r/(\d+)\.(\d+)\.(\d+)/, version || "", capture: :all_but_first) do
       nil -> false
-      parts -> Enum.map(parts, &String.to_integer/1) >= [1, 5, 1]
+      parts -> Enum.map(parts, &String.to_integer/1) >= least
     end
   end
 end

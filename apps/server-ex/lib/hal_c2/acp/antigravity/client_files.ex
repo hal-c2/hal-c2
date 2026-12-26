@@ -10,6 +10,7 @@ defmodule HalC2.Acp.Antigravity.ClientFiles do
   """
 
   @max_bytes 8 * 1024 * 1024
+  @max_edited 1024 * 1024
 
   @doc """
   `fs/read_text_file` for `cwd`: the file's text, or one range of its lines
@@ -51,6 +52,33 @@ defmodule HalC2.Acp.Antigravity.ClientFiles do
 
   def write(_cwd, _params),
     do: {:error, %{"code" => -32602, "message" => "fs/write_text_file needs a path and content"}}
+
+  @doc """
+  A workspace file as an edit finds it: `{:ok, path, text}`, its path in `cwd` with its
+  links resolved, and nil for the text of a file not made yet. `:error` for one outside
+  the workspace, larger than 1 MiB, or not text.
+  """
+  @spec before_edit(String.t(), String.t()) :: {:ok, String.t(), String.t() | nil} | :error
+  def before_edit(cwd, requested) do
+    with {:ok, path} <- resolve(cwd, requested, [cwd]),
+         {:ok, root} <- HalC2.Paths.real(cwd) do
+      case File.stat(path) do
+        {:error, :enoent} ->
+          {:ok, Path.relative_to(path, root), nil}
+
+        {:ok, %File.Stat{size: size}} when size > @max_edited ->
+          :error
+
+        _ ->
+          with {:ok, text} <- read_file(path, requested),
+               do: {:ok, Path.relative_to(path, root), text}
+      end
+    end
+    |> case do
+      {:ok, _path, _text} = found -> found
+      _ -> :error
+    end
+  end
 
   # A relative path is read against the workspace. Every link along the path is
   # followed and each `..` leaves what the parts before it resolved to, as the
@@ -114,12 +142,11 @@ defmodule HalC2.Acp.Antigravity.ClientFiles do
       {:ok, %File.Stat{type: :regular, size: size}} when size <= @max_bytes ->
         case File.read(path) do
           {:ok, text} ->
-            if String.valid?(text),
-              do: {:ok, text},
-              else:
-                refuse(
-                  "File '#{requested}' is not a readable text file under #{@max_bytes} bytes."
-                )
+            cond do
+              not String.valid?(text) -> refuse("File '#{requested}' is not a UTF-8 text file.")
+              String.contains?(text, <<0>>) -> refuse("File '#{requested}' contains binary data.")
+              true -> {:ok, text}
+            end
 
           _ ->
             refuse("Could not read '#{requested}'.")
