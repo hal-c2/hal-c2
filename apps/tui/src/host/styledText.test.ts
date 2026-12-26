@@ -48,6 +48,11 @@ describe("markdownLines", () => {
     expect(lines[0]!.chunks[0]!.fg).toEqual(THEME.warning);
   });
 
+  it("reads a line that starts with inline triple-backtick code as prose", () => {
+    const lines = render("```npm ci``` installs it.\n\n**Two.**");
+    expect(lines.map(plainText)).toEqual(["npm ci installs it.", "", "Two."]);
+  });
+
   it("keeps list markers as written, bold in the accent colour", () => {
     const [star, number] = render("* star\n10. ten");
     expect([star, number].map((line) => plainText(line!))).toEqual(["* star", "10. ten"]);

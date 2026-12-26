@@ -4,12 +4,14 @@ defmodule HalC2.HandoffDeltaPropTest do
   Claude accounts, which share a home and so start out in one conversation. Each run
   finishes as it was delivered: completed, or failed or cancelled after the provider read
   it; failed with no word of whether the provider read it (`:unsure`); refused before the
-  provider read it; or taken out of the queue. A refused run hands its provider thread's
-  place back, as Claude's `ThreadRuntime.unsent/2` does.
+  provider read it; interrupted after the provider read it, or before (`:unsent`,
+  hal-c2#4060); or taken out of the queue. A refused run hands its provider thread's
+  place back, as Claude's `ThreadRuntime.unsent/2` does. An unsent one leaves it moved, as
+  every other runtime does, and its run says so.
 
   The promise of `Handoff.plan/6`: a run is handed every message the conversation it goes
   on in does not surely hold, whoever ran it: each run by a provider thread of another
-  conversation, and each one refused in its own (Upstream #16287). It is handed none the
+  conversation, and each one refused or unsent in its own (Upstream #16287). It is handed none the
   conversation surely holds (but for what only an account knew that has left it since, for
   a new one: that costs a repeat, never a loss), and only a conversation that may lack history it was sent is
   left for a new one, which gets the whole thread. A message taken out of the queue is
@@ -31,7 +33,7 @@ defmodule HalC2.HandoffDeltaPropTest do
   alias HalC2.Orchestration.Handoff
   alias HalC2.StreamState
 
-  @outcomes [:completed, :failed, :cancelled, :unsure, :refused, :unqueued]
+  @outcomes [:completed, :failed, :cancelled, :interrupted, :unsure, :refused, :unsent, :unqueued]
   # A conversation: the run it began with, the runs it surely holds, whether what it was
   # last handed may not have arrived, and whether an account left it for a new one.
   @empty %{since: 0, runs: [], unsure?: false, left?: false}
@@ -134,6 +136,8 @@ defmodule HalC2.HandoffDeltaPropTest do
       "freshSession" => fresh? and outcome != :unqueued
     }
 
+    run = if outcome == :unsent, do: Map.put(run, "unsent", true), else: run
+
     message = %{
       "id" => "message:user-#{n}",
       "role" => "user",
@@ -169,6 +173,21 @@ defmodule HalC2.HandoffDeltaPropTest do
 
         outcome == :refused ->
           []
+
+        # The run's start moved its provider thread on, and marked what it handed over; its
+        # end moved nothing back.
+        outcome == :unsent ->
+          [
+            {"provider-thread",
+             %{
+               "id" => thread,
+               "lastRunOrdinal" => n,
+               "nativeThreadRef" => if(not new?, do: %{"driver" => driver, "nativeId" => native}),
+               "nativeSinceRunOrdinal" => if(new?, do: n, else: record["nativeSinceRunOrdinal"]),
+               "unconfirmedRunId" => if(plan.context != nil, do: "run-#{n}"),
+               "unconfirmedSince" => if(plan.context != nil, do: plan.unconfirmed_since)
+             }}
+          ]
 
         true ->
           {native, before} =
@@ -237,6 +256,7 @@ defmodule HalC2.HandoffDeltaPropTest do
 
   defp status(:completed), do: "completed"
   defp status(outcome) when outcome in [:cancelled, :unqueued], do: "cancelled"
+  defp status(outcome) when outcome in [:interrupted, :unsent], do: "interrupted"
   defp status(_outcome), do: "failed"
 
   defp text(n), do: "message number #{n}."

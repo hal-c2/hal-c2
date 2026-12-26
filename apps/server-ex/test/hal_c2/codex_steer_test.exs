@@ -59,6 +59,18 @@ defmodule HalC2.CodexSteerTest do
     assert catch_exit(ThreadRuntime.steer("thread-1", "run-1", %{text: "hi", attachments: []}))
   end
 
+  # Between a run's provider turns, as a goal goes on, there is no turn to name: Codex is
+  # not asked, and the refusal has the message queued (`Orchestration.steer/4`).
+  test "a steer between the run's provider turns is refused without asking Codex" do
+    state = %{turn: %{ids: %{run: "run-1"}, native_turn_id: nil, stopping: nil}, conn: self()}
+    message = %{text: "hi", attachments: []}
+
+    assert {:reply, {:error, "no running turn"}, ^state} =
+             ThreadRuntime.handle_call({:steer, "run-1", message}, nil, state)
+
+    refute_received _
+  end
+
   # A process standing in for the runtime in its registry: it answers the steer
   # with `steer_reply` (`:hold` never answers it) and never answers `:settle`, as
   # a runtime busy with the notifications ahead of that call would not.

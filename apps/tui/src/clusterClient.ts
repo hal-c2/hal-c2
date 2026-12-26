@@ -112,6 +112,9 @@ export function makeClusterClient(
     ];
     return owners.length === 1 ? owners[0]! : current();
   };
+  /** The machine a checkout of the project `projectId` is on; by its path when none is known. */
+  const clientForCheckout = (cwd: string, projectId: string | null): TuiClient =>
+    projectId === null ? clientForPath(cwd) : projectOwner(projectId).client;
 
   /**
    * Where the threads went that left these machines (by environment id) for one with no list
@@ -387,6 +390,23 @@ export function makeClusterClient(
     },
     browseFilesystem: (partialPath, cwd) => clientForPath(cwd).browseFilesystem(partialPath, cwd),
     subscribeVcsStatus: (cwd, onStatus) => clientForPath(cwd).subscribeVcsStatus(cwd, onStatus),
+    subscribeProjectClones: (cwd, onClones) => {
+      const client = clientForPath(cwd);
+      return client.subscribeProjectClones(cwd, (clones) =>
+        onClones(clones.map((clone) => keyed(client, clone))),
+      );
+    },
+    refreshVcsStatus: (cwd) => clientForPath(cwd).refreshVcsStatus(cwd),
+    initRepository: (cwd) => clientForPath(cwd).initRepository(cwd),
+    createRef: (cwd, refName) => clientForPath(cwd).createRef(cwd, refName),
+    createWorktree: (cwd, ...rest) => clientForPath(cwd).createWorktree(cwd, ...rest),
+    removeWorktree: (cwd, path) => clientForPath(cwd).removeWorktree(cwd, path),
+    // Asked for a thread's project, whichever project a draft over it is in.
+    resolvePullRequest: (cwd, reference, projectId) =>
+      clientForCheckout(cwd, projectId).resolvePullRequest(cwd, reference, projectId),
+    preparePullRequest: (input, projectId) =>
+      clientForCheckout(input.cwd, projectId).preparePullRequest(input, projectId),
+    reviewDiff: (cwd, ...rest) => clientForPath(cwd).reviewDiff(cwd, ...rest),
     runGitStackedAction: (input) => clientForPath(input.cwd).runGitStackedAction(input),
     runGitPull: (cwd) => clientForPath(cwd).runGitPull(cwd),
     listRefs: (cwd) => clientForPath(cwd).listRefs(cwd),

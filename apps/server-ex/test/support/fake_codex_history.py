@@ -68,7 +68,8 @@ def refused(mid, text):
     return {"id": mid, "error": {"code": -32600, "message": text}}
 
 
-# The answer to `method` when it reads or changes what the thread holds, or None.
+# The answer to `method` when it reads or changes what the thread holds, or None. `rollout`
+# is the thread's rollout, open to read and append.
 def answer(mid, method, params, rollout, thread_id):
     if method == "thread/inject_items" and os.environ.get("FAKE_CODEX_NO_INJECT"):
         return refused(mid, "Invalid request: unknown variant `thread/inject_items`, expected one of `initialize`, `turn/start`")
@@ -78,16 +79,17 @@ def answer(mid, method, params, rollout, thread_id):
         return refused(mid, f"thread not found: {params['threadId']}")
     if method == "thread/inject_items":
         took(params)
-        with open(rollout, "a") as f:
-            for item in params["items"]:
-                f.write(json.dumps({"type": "response_item", "payload": item}) + "\n")
+        for item in params["items"]:
+            rollout.write(json.dumps({"type": "response_item", "payload": item}) + "\n")
+        rollout.flush()
         return {"id": mid, "result": {}}
-    with open(rollout) as f:
-        records = [json.loads(line) for line in f if line.strip()]
+    rollout.seek(0)
+    records = [json.loads(line) for line in rollout if line.strip()]
     at = cut_at(method, params, records)
     if at is None:
         return refused(mid, f"turn not found: {params['beforeTurnId']}")
-    with open(rollout, "w") as f:
-        for record in records[:at]:
-            f.write(json.dumps(record) + "\n")
+    rollout.truncate(0)
+    for record in records[:at]:
+        rollout.write(json.dumps(record) + "\n")
+    rollout.flush()
     return {"id": mid, "result": {"thread": {"id": thread_id, "turns": []}}}

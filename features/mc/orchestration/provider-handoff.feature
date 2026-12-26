@@ -14,6 +14,7 @@
 #   https://github.com/hal-c2/hal-c2/issues/3378
 #   https://github.com/hal-c2/hal-c2/issues/3397
 #   https://github.com/hal-c2/hal-c2/issues/3754
+#   https://github.com/hal-c2/hal-c2/issues/4060
 #   features/providers/claude.feature ("A Claude thread resumes the new session started by native /clear")
 #   packages/contracts/src/orchestrationV2.ts (thread.model-selection.set, thread.model-selection-updated,
 #     provider.switch, thread.provider-switched, context-handoff.updated, provider-thread.updated,
@@ -664,6 +665,26 @@ Feature: Changing model and provider mid-thread
     When the user's next message switches the thread to Codex
     Then Codex is given that run's prompt and response
     But a queued message cancelled before it started is not handed off
+
+  # hal-c2#4060: the message stands in the thread, so an agent that never heard of it
+  # would answer another conversation than the one the user sees. The MC decides it from
+  # what the run records of its prompt, not from the run being interrupted: a message
+  # the agent did read is not said twice.
+  @mc
+  Scenario Outline: A message stopped before its agent got it goes along with the next one
+    Given the user sent "never read" to "t1" and stopped it before Codex got it
+    When the user sends "Carry on" to "t1" for <agent>
+    Then the agent is given "never read" once, ahead of "Carry on"
+    And it is told that the user stopped that run
+    When the user sends "And now" to "t1" for <agent>
+    Then the agent is not given "never read" again
+
+    Examples:
+      | agent                    |
+      | the same agent           |
+      | another account of Codex |
+      | another agent            |
+
   # Upstream #28195: when the provider's conversation could not be resumed, a fresh one was
   # started from a summary and the thread did not say so.
   @backlog @mc @shared

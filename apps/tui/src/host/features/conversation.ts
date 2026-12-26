@@ -1,18 +1,24 @@
 import type { AssistantCitation } from "@hal-c2/contracts";
 
 import { citationOf, renderedReply, replyParts, splitCitations } from "../../citation.ts";
+import { enteredCheckouts } from "../../enteredCheckouts.ts";
 import { clip, oneLine, plainLines } from "../../format.ts";
 import { drawnMessageText } from "../../orchestrationV2Adapter.ts";
 import { parseThreadLink } from "../../threadLinks.ts";
 import { threadKey } from "../sidebarState.ts";
 import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
 
-/** `src/cart.ts:42`, `./lib/a.test.tsx:7:3`: a path with an extension, then a line. */
-const FILE_REFERENCE = /(?<![\w/.-])((?:\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]+):(\d+)/g;
+/**
+ * `[the cart](src/cart.ts#L42)`, whose line may be missing, or `src/cart.ts:42`,
+ * `./lib/a.test.tsx:7:3`: a path with an extension, then a line.
+ */
+const FILE_REFERENCE =
+  /\]\(((?:\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]+)(?:#(?:L(\d+))?[^)]*)?\)|(?<![\w/.-])((?:\.{1,2}\/)?[\w@.-]+(?:\/[\w@.-]+)*\.[A-Za-z0-9]+):(\d+)/g;
 
 export interface FileReference {
   readonly path: string;
-  readonly line: number;
+  /** Null for a link that names no line. */
+  readonly line: number | null;
 }
 
 /** The file locations a message names, in order, each once. */
@@ -20,10 +26,12 @@ export function fileReferences(text: string): FileReference[] {
   const seen = new Set<string>();
   const references: FileReference[] = [];
   for (const match of text.matchAll(FILE_REFERENCE)) {
-    const key = `${match[1]}:${match[2]}`;
+    const path = (match[1] ?? match[3])!.replace(/^\.\//, "");
+    const line = match[2] ?? match[4];
+    const key = `${path}:${line ?? ""}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    references.push({ path: match[1]!.replace(/^\.\//, ""), line: Number(match[2]) });
+    references.push({ path, line: line === undefined ? null : Number(line) });
   }
   return references;
 }
@@ -276,13 +284,26 @@ export function createConversationFeature(kit: FeatureKit): Feature {
   };
 
   const openReference = () => {
+    const activities = kit.store.getState().detail?.activities ?? [];
+    const cwd = kit.workspace()?.cwd;
+    const entered = cwd ? enteredCheckouts(activities, cwd) : () => [];
     const references = messages()
       .toReversed()
-      .flatMap((message) => fileReferences(message.text));
+      .flatMap((message) =>
+        fileReferences(message.text).map((reference) => ({
+          ...reference,
+          // The agent names files as seen from the checkout it entered.
+          checkouts: entered(message.createdAt),
+        })),
+      );
+    type Reference = (typeof references)[number];
+    const named = (one: Reference, other: Reference) =>
+      one.path === other.path && one.line === other.line;
+    // The same name cited from two checkouts can be two files.
     const unique = references.filter(
       (reference, index) =>
         references.findIndex(
-          (other) => other.path === reference.path && other.line === reference.line,
+          (other) => named(other, reference) && other.checkouts[0] === reference.checkouts[0],
         ) === index,
     );
     if (unique.length === 0) {
@@ -292,11 +313,19 @@ export function createConversationFeature(kit: FeatureKit): Feature {
     kit.menu({
       title: "open in editor",
       searchable: true,
-      options: unique.map((reference) => ({
-        label: `${reference.path}:${reference.line}`,
-        value: JSON.stringify(reference),
+      options: unique.map((reference, at) => ({
+        label: reference.line === null ? reference.path : `${reference.path}:${reference.line}`,
+        value: String(at),
+        ...(unique.some((other) => other !== reference && named(other, reference))
+          ? { description: `Cited from ${reference.checkouts[0] ?? cwd}` }
+          : {}),
       })),
-      onChoose: (value) => kit.dispatch("file.edit", JSON.parse(value) as FileReference),
+      onChoose: (at) => {
+        const chosen = unique[Number(at)];
+        if (!chosen) return;
+        const { path, line, checkouts } = chosen;
+        kit.dispatch("file.edit", { path, line, checkouts });
+      },
     });
   };
 

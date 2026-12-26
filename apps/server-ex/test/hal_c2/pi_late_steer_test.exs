@@ -37,8 +37,10 @@ defmodule HalC2.PiLateSteerTest do
             "match" => "after the stop",
             "steps" => [%{"text" => "Using staging."}, %{"waitAbort" => true}]
           },
+          %{"match" => "compact after", "compactAfter" => 600, "steps" => [%{"text" => "Done."}]},
           %{"match" => "work", "steps" => [%{"text" => "Working on it."}, %{"waitAbort" => true}]}
-        ]
+        ],
+        "rejectWhileCompacting" => true
       })
     )
 
@@ -319,6 +321,29 @@ defmodule HalC2.PiLateSteerTest do
     assert Enum.any?(log, &(&1["cleared"] == [text]))
     refute Enum.any?(log, &(&1["delivered"] == text))
     stop(thread_id)
+  end
+
+  # hal-c2#4060: Pi compacts after a turn, so the next prompt waits in the runtime, and a
+  # stop finds it there.
+  test "a turn stopped while its prompt waits for Pi's compaction says Pi never got it",
+       %{work: work, dir: dir} do
+    thread_id = create_thread(work)
+    queue = %{"type" => "queue_after_active"}
+    {:ok, _} = dispatch(thread_id, "m1", "compact after this", queue)
+    ended = &Enum.map(StreamState.list(&1, "run"), fn run -> run["status"] end)
+    await(thread_id, &(ended.(&1) == ["completed"]))
+
+    {:ok, _} = dispatch(thread_id, "m2", "please work", queue)
+    await(thread_id, &(ended.(&1) == ["completed", "running"]))
+    [{runtime, _}] = Registry.lookup(HalC2.Pi.Registry, thread_id)
+    assert :sys.get_state(runtime).prompt_held == :unsent
+
+    stop(thread_id)
+    state = await(thread_id, &(ended.(&1) == ["completed", "interrupted"]))
+    assert [nil, true] = Enum.map(StreamState.list(state, "run"), & &1["unsent"])
+
+    log = Path.join(dir, "log.jsonl") |> File.read!() |> HalC2.Test.Jsonl.decode()
+    refute Enum.any?(log, &match?(%{"recv" => %{"message" => "please work" <> _}}, &1))
   end
 
   # Pi outlives its runtime, as across an MC restart, and its watcher looks once a second,

@@ -646,8 +646,7 @@ defmodule HalC2.GitActions do
 
   # Stages everything, or the picked paths alone. During a merge, cherry-pick or
   # revert (`:whole`) the picked paths are every changed file, and those with
-  # changes the index lacks are added as they are (a deletion already staged is
-  # in neither the index nor the working tree, and `git add` refuses its path);
+  # changes the index lacks are staged as they are;
   # otherwise (`:only`) the index is first reset to HEAD, and the paths the picked
   # renames left are taken out of it. The real index is reset with
   # `git reset`; a scratch one (`env` names it) with `read-tree`, which leaves the
@@ -664,7 +663,7 @@ defmodule HalC2.GitActions do
     unstage_mc!(cwd, Workspace.git_scope(cwd).held, env)
     picked = picked(paths)
 
-    add!(
+    update!(
       cwd,
       for({[_x, y], path} <- changes(cwd, env), y != ?\s, covered?(path, picked), do: path),
       env
@@ -687,39 +686,40 @@ defmodule HalC2.GitActions do
     end
 
     remove!(cwd, moved, env)
-    add!(cwd, there(cwd, paths, env), env)
+    update!(cwd, paths, env)
   end
 
-  # `paths` without those neither on disk nor in the index, on which `git add` fails: a
-  # file staged as new and deleted since, which status lists, or the path a picked rename
-  # left, already taken out.
+  # Stages `paths` as the working tree has them. `git add` refuses a path in neither the
+  # index nor the working tree, and another git can stage a deletion at any moment before
+  # it runs, so what is gone from disk is taken out of the index by name instead, which
+  # holds whether or not it is still there. A path in neither (a file staged as new and
+  # deleted since, which status lists) has nothing to stage.
   # sobelow_skip ["Traversal.FileModule"]
-  defp there(cwd, paths, env) do
+  defp update!(cwd, paths, env) do
     top = top(cwd)
 
-    case Enum.filter(paths, &match?({:error, _}, File.lstat(Path.join(top, &1)))) do
-      [] ->
-        paths
+    {gone, there} =
+      Enum.split_with(paths, fn path ->
+        match?({:error, why} when why in [:enoent, :enotdir], File.lstat(Path.join(top, path)))
+      end)
 
-      missing ->
-        # The files in the index and every folder that holds one.
-        indexed =
-          missing
-          |> Enum.map(&top_literal/1)
-          |> batches()
-          |> Enum.flat_map(&listed!(cwd, ~w(ls-files -z --full-name --) ++ &1, env))
-          |> Enum.flat_map(
-            &(&1
-              |> Path.split()
-              |> Enum.scan(fn part, dir -> dir <> "/" <> part end))
-          )
-          |> MapSet.new()
+    remove!(cwd, deleted(cwd, gone, env), env)
+    add!(cwd, there, env)
+  end
 
-        gone =
-          missing |> MapSet.new() |> MapSet.reject(&(String.trim_trailing(&1, "/") in indexed))
+  # The files in the index that `paths`, files or folders gone from disk, name: without
+  # the MC's own, and without those a sparse checkout leaves out.
+  defp deleted(_cwd, [], _env), do: []
 
-        Enum.reject(paths, &(&1 in gone))
-    end
+  defp deleted(cwd, paths, env) do
+    exclude = Workspace.git_scope(cwd).exclude
+
+    paths
+    |> Enum.map(&top_literal/1)
+    |> batches()
+    |> Enum.flat_map(
+      &listed!(cwd, ~w(ls-files -z --deleted --full-name --) ++ &1 ++ exclude, env)
+    )
   end
 
   # Puts the MC's own files someone staged by hand back to HEAD's in the index. One

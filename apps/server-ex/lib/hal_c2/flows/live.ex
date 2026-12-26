@@ -106,6 +106,16 @@ defmodule HalC2.Flows.Live do
   defp not_started(reason), do: "The flow could not start: " <> inspect(reason)
 
   @doc """
+  Why a call to a flow's Live exited with `reason`, for a log line or an error a person
+  reads: without the call, which holds the trigger's values.
+  """
+  def exit_text({:not_started, message}) when is_binary(message), do: message
+  def exit_text({reason, {GenServer, :call, _}}), do: exit_text(reason)
+  def exit_text({%{__exception__: true} = error, _}), do: inspect(error.__struct__)
+  def exit_text(reason) when is_atom(reason), do: Exception.format_exit(reason)
+  def exit_text(_reason), do: "it stopped"
+
+  @doc """
   Cancels the flow's run and what waited, disarms its triggers, and stops it. The Live
   drops its own arm records as it stops, before another can start and write its own.
   """
@@ -216,9 +226,9 @@ defmodule HalC2.Flows.Live do
       taken(ref)
       answer
     catch
-      :exit, {reason, {GenServer, :call, _}} = stopped ->
+      :exit, {reason, {GenServer, :call, _}} ->
         cond do
-          taken(ref) -> exit(stopped)
+          taken(ref) -> exit({reason, {GenServer, :call, [pid]}})
           # One stopping as it went idle, as in `live_call/4`: a new one takes it.
           reason in [:noproc, :normal] and tries > 1 -> take(flow_id, trigger, tries - 1)
           true -> {:error, :not_started}
@@ -241,6 +251,10 @@ defmodule HalC2.Flows.Live do
   catch
     :exit, {reason, {GenServer, :call, _}} when reason in [:noproc, :normal] and tries > 1 ->
       live_call(flow_id, message, timeout, tries - 1)
+
+    # The caller's crash log would show the message, which holds what the trigger passed on.
+    :exit, {reason, {GenServer, :call, [live, ^message | _]}} ->
+      exit({reason, {GenServer, :call, [live]}})
   end
 
   @doc """
@@ -463,6 +477,29 @@ defmodule HalC2.Flows.Live do
     Enum.each(left, &stop_turns/1)
     waiting
   end
+
+  # A crash logs the state and the last message, and both hold what triggers passed on.
+  @impl true
+  def format_status(status) do
+    status
+    |> Map.replace_lazy(:state, &shown_state/1)
+    |> Map.replace_lazy(:message, &shown_message/1)
+  end
+
+  defp shown_state(%{queue: queue} = state),
+    do: %{state | queue: Enum.map(queue, &Map.delete(&1, :payload))}
+
+  defp shown_state(state), do: state
+
+  defp shown_message({:fire, trigger, wait?}),
+    do: {:fire, Map.take(trigger, [:node_id, :key]), wait?}
+
+  defp shown_message({ref, {_run, _answer}}) when is_reference(ref), do: {ref, :ran}
+
+  defp shown_message({:DOWN, ref, :process, pid, {:shutdown, _}}),
+    do: {:DOWN, ref, :process, pid, :shutdown}
+
+  defp shown_message(message), do: message
 
   @impl true
   def handle_call(:rearm, _from, state), do: {:reply, :ok, arm(state)}
@@ -793,16 +830,6 @@ defmodule HalC2.Flows.Live do
   defp queue(state, trigger, waiters) do
     run_id = HalC2.Environment.uuid4()
 
-    run =
-      Run.queued(
-        state.flow_id,
-        run_id,
-        trigger.node_id,
-        trigger.key,
-        trigger.summary,
-        Map.get(trigger, :by_hand, false)
-      )
-
     # What the node was armed as, with its `revision` (`bind/2`) for a turn or page
     # activation: one edited and edited back since is not the node it was read under.
     armed =
@@ -830,9 +857,11 @@ defmodule HalC2.Flows.Live do
     reply =
       Streams.transact(Flows.stream_id(state.flow_id), :flow, fn stream ->
         node = Flows.graph(stream).nodes[trigger.node_id]
+        # Read once: a turning off that commits after it is `admit/7`'s to see.
+        flow = Flows.get(state.flow_id)
 
         cond do
-          not on?(trigger, Flows.get(state.flow_id)) ->
+          not on?(trigger, flow) ->
             {[], :off}
 
           armed != nil and armed != [node && as_armed(node, armed)] ->
@@ -840,6 +869,16 @@ defmodule HalC2.Flows.Live do
 
           true ->
             gone = pruned(stream, @runs_kept - 1)
+
+            run =
+              Run.queued(
+                state.flow_id,
+                run_id,
+                trigger.node_id,
+                trigger.key,
+                Flows.shown_summary(flow, node, trigger),
+                Map.get(trigger, :by_hand, false)
+              )
 
             {[
                {"flowRun", run_id, Patch.diff(nil, run)}

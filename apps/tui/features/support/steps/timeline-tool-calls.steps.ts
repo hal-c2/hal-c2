@@ -22,6 +22,7 @@ import {
   turns,
   type ShownItem,
   type TurnWorld,
+  time,
 } from "../turnWorld.ts";
 
 interface ToolWorld extends TurnWorld {
@@ -992,6 +993,80 @@ step(
     expect(rest).toHaveLength(0);
     const colour = (text: NonNullable<typeof call>["text"], at: number) => text.chunks[at]!.fg;
     expect(colour(result!.text, 0)).not.toEqual(colour(call!.text, 1));
+  },
+);
+
+// --- output that is itself a JSON object ---------------------------------------------------
+
+/** What `cat result.json` printed: it reads like the result Claude's Bash tool wraps output in. */
+const PRINTED_JSON = `{"stdout":"built\\n","stderr":"","interrupted":false,"requestId":"r-1"}\n`;
+
+/** The rows under the last command's own, without their indent. */
+function outputRows(ctx: CommandWorld): string[] {
+  const rows = linesOf(lastOf(ctx, "work"));
+  return rows
+    .slice(rows.findLastIndex((row) => row.includes("bun test cart-")) + 1)
+    .map((row) => row.slice(4));
+}
+
+step(
+  "a shell command prints a JSON object containing keys like {string} and {string} with a trailing newline",
+  async (ctx: CommandWorld, ...keys: string[]) => {
+    expect(Object.keys(JSON.parse(PRINTED_JSON))).toEqual(expect.arrayContaining(keys));
+    await startRun(ctx);
+    ctx.printed = PRINTED_JSON;
+    servesOutput(ctx, false);
+    await addCommand(ctx, 1);
+  },
+);
+
+step("the user expands that command's output in the work log", async (ctx: CommandWorld) => {
+  await clickText(ctx, "bun test cart-1");
+  await settle();
+});
+
+step(
+  "the literal JSON object including its braces, {string} field and trailing newline is preserved verbatim",
+  async (ctx: CommandWorld, field: string) => {
+    expect(PRINTED_JSON).toContain(`"${field}":`);
+    // A line longer than the timeline goes on in the next row, all of it on screen.
+    const rows = outputRows(ctx);
+    expect(rows.length).toBeGreaterThan(1);
+    expect(`${rows.join("")}\n`).toBe(PRINTED_JSON);
+    const screen = await snapshot(ctx);
+    for (const row of rows) expect(screen).toContain(row);
+    // Its newlines are not trimmed: one more is one more row.
+    ctx.printed = `${PRINTED_JSON}\n`;
+    await setItem(ctx, "call-1", { outputSize: ctx.printed.length });
+    await Bun.sleep(150);
+    await settle();
+    expect(outputRows(ctx)).toEqual([...rows, ""]);
+  },
+);
+
+step(
+  "legacy Claude envelope unpacking applies only to rows recorded by Claude before October 8, 2026",
+  async (ctx: CommandWorld) => {
+    // The MC unpacks (`kept_output/1` of orchestration.ex); the client shows what it answers.
+    const rows = [
+      ["claudeAgent", "2026-10-07T23:59:59.999Z", "built\n"],
+      ["codex", "2026-10-07T23:59:59.999Z", PRINTED_JSON],
+      ["claudeAgent", "2026-10-08T00:00:00.000Z", PRINTED_JSON],
+    ] as const;
+    for (const [index, [driver, at, answered]] of rows.entries()) {
+      const id = `call-${index + 2}`;
+      ctx.printed = answered;
+      await addCommand(ctx, index + 2);
+      await setItem(ctx, id, {
+        nativeItemRef: { driver, nativeId: `native-${index}`, strength: "strong" },
+        output: PRINTED_JSON,
+        startedAt: time(Date.parse(at)),
+        completedAt: time(Date.parse(at)),
+      });
+      await clickText(ctx, `bun test cart-${index + 2}`);
+      await settle();
+      expect(`${outputRows(ctx).join("")}\n`).toBe(answered);
+    }
   },
 );
 
