@@ -150,7 +150,6 @@ defmodule HalC2.AgentSessions do
         newest =
           source
           |> session_files(home)
-          |> within_home(source, home)
           |> Enum.flat_map(&stat(source, &1))
           |> Enum.sort_by(& &1.mtime, :desc)
 
@@ -197,12 +196,12 @@ defmodule HalC2.AgentSessions do
   defp config(key, default), do: Application.get_env(:hal_c2, key, default)
 
   defp session_files("claudeAgent", home),
-    do: Path.wildcard(Path.join([sessions_folder("claudeAgent", home), "*", "*.jsonl"]))
+    do: Path.wildcard(Path.join([home, "projects", "*", "*.jsonl"]))
 
   # Codex compresses an old rollout beside it and then removes it: while both are there,
   # the plain one is the session.
   defp session_files("codex", home) do
-    rollouts = Path.join([sessions_folder("codex", home), "*", "*", "*", "rollout-*.jsonl"])
+    rollouts = Path.join([home, "sessions", "*", "*", "*", "rollout-*.jsonl"])
     plain = Path.wildcard(rollouts)
     held = MapSet.new(plain)
     packed = Path.wildcard(rollouts <> ".zst")
@@ -212,27 +211,6 @@ defmodule HalC2.AgentSessions do
   # Pi keeps a folder per project, or, told where to keep them, all in that one.
   defp session_files("pi", home),
     do: Path.wildcard(Path.join(home, "*.jsonl")) ++ Path.wildcard(Path.join(home, "*/*.jsonl"))
-
-  defp sessions_folder("claudeAgent", home), do: Path.join(home, "projects")
-  defp sessions_folder("codex", home), do: Path.join(home, "sessions")
-  defp sessions_folder("pi", home), do: home
-
-  # The transcripts really in the home's sessions folder: a link in it to a file or a
-  # folder elsewhere is not followed. The sessions folder itself may be a link.
-  defp within_home(paths, source, home) do
-    root = real_path(sessions_folder(source, home))
-    folders = paths |> Enum.map(&Path.dirname/1) |> Enum.uniq() |> Map.new(&{&1, real_path(&1)})
-
-    Enum.filter(paths, fn path ->
-      real =
-        case :file.read_link(path) do
-          {:ok, _target} -> real_path(path)
-          _ -> folders[Path.dirname(path)]
-        end
-
-      within?(real, root)
-    end)
-  end
 
   defp compressed?(path), do: String.ends_with?(path, ".zst")
 

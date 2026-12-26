@@ -770,7 +770,7 @@ defmodule HalC2.AgentSessionsTest do
       assert {:ok, %{"importedCount" => 1, "skippedCount" => 1}} =
                AgentSessions.import_project(%{"projectId" => "p1"})
 
-      assert HalC2.Shell.row(node(), "import:codex:#{@rollout}") == nil
+      refute imported?("import:codex:#{@rollout}")
     end
 
     test "counts against an import's bytes as what it unpacks to", %{app: app, plain: plain} do
@@ -912,7 +912,7 @@ defmodule HalC2.AgentSessionsTest do
                AgentSessions.import_project(%{"projectId" => "p1"})
 
       for id <- ~w(left between runs),
-          do: assert(HalC2.Shell.row(node(), "import:pi:#{id}") == nil, id)
+          do: refute(imported?("import:pi:#{id}"), id)
 
       assert texts(thread("import:pi:other")) == [{"user", "Hi"}]
     end
@@ -950,7 +950,7 @@ defmodule HalC2.AgentSessionsTest do
       assert {:ok, %{"importedCount" => 0, "skippedCount" => 2}} =
                AgentSessions.import_project(%{"projectId" => "p1"})
 
-      assert HalC2.Shell.row(node(), "import:claudeAgent:#{@claude_session}") == nil
+      refute imported?("import:claudeAgent:#{@claude_session}")
     end
 
     # Codex records each prompt twice; the thread shows it once, and so counts it.
@@ -987,26 +987,26 @@ defmodule HalC2.AgentSessionsTest do
     assert {:ok, %{"createdCount" => 1}} =
              AgentSessions.import_project(%{"projectId" => "p1"})
 
-    assert HalC2.Shell.row(node(), "import:claudeAgent:#{@claude_session}") == nil
+    refute imported?("import:claudeAgent:#{@claude_session}")
   end
 
-  # What a link in the sessions folder points at is not a session of that agent.
+  # As a user leaves them who keeps some of an agent's sessions elsewhere.
   for what <- ["file", "folder"] do
-    test "a transcript behind a linked #{what} out of the sessions folder is not read",
+    test "a transcript behind a linked #{what} in the sessions folder is read",
          %{tmp_dir: dir, app: app} do
       outside = Path.join([dir, "outside", "rollout-elsewhere.jsonl"])
       meta = %{"id" => "codex-elsewhere", "cwd" => app}
-      jsonl(outside, [%{"type" => "session_meta", "payload" => meta}, typed("Not yours")])
+      jsonl(outside, [%{"type" => "session_meta", "payload" => meta}, typed("Kept elsewhere")])
       sessions = Path.join([dir, "codex", "sessions", "2026", "09"])
 
       if unquote(what) == "file",
         do: File.ln_s!(outside, Path.join([sessions, "20", "rollout-linked.jsonl"])),
         else: File.ln_s!(Path.dirname(outside), Path.join(sessions, "21"))
 
-      assert_scanned_threads(app, 2)
+      assert_scanned_threads(app, 3)
       project("p1", app)
-      assert {:ok, %{"importedCount" => 2}} = AgentSessions.import_project(%{"projectId" => "p1"})
-      assert HalC2.Shell.row(node(), "import:codex:codex-elsewhere") == nil
+      assert {:ok, %{"importedCount" => 3}} = AgentSessions.import_project(%{"projectId" => "p1"})
+      assert texts(thread("import:codex:codex-elsewhere")) == [{"user", "Kept elsewhere"}]
     end
   end
 
@@ -1333,6 +1333,7 @@ defmodule HalC2.AgentSessionsTest do
     do: state |> StreamState.list("message") |> Enum.sort_by(& &1["id"]) |> Enum.map(& &1["text"])
 
   defp thread(id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(id))
+  defp imported?(id), do: StreamState.list(thread(id), "thread") != []
   defp thread_entity(state), do: state |> StreamState.list("thread") |> hd()
 
   defp texts(state),
