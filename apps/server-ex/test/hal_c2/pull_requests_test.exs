@@ -167,6 +167,40 @@ defmodule HalC2.PullRequestsTest do
         do: assert(PullRequests.parse_remote(url) == nil, url)
   end
 
+  test "a remote on an IPv6 host names its repository in ssh's form and in a URL" do
+    for url <- [
+          "git@[2001:db8::1]:org/repo.git",
+          "[2001:DB8::1]:org/repo.git",
+          "git@[2001:db8:0:0:0:0:0:1]:org/repo",
+          "ssh://git@[2001:db8::1]:2222/org/repo.git",
+          "https://[2001:db8::1]:3000/org/repo.git"
+        ] do
+      assert %{host: "2001:db8::1", repository: "org/repo", kind: "unknown"} =
+               PullRequests.parse_remote(url),
+             url
+    end
+
+    # What stands in brackets is an address, never another host's name with a port.
+    refute match?(%{kind: "github"}, PullRequests.parse_remote("[git@github.com:22]:o/r.git"))
+    refute match?(%{kind: "github"}, PullRequests.parse_remote("git@[github.com]:o/r.git"))
+
+    for host <- ["2001:db8::1", "[2001:db8::1]", "[2001:db8::1]:3000"],
+        do: assert(PullRequests.host_kind(host) == "unknown", host)
+
+    assert PullRequests.host_kind("GitHub.com:443") == "github"
+    assert PullRequests.host_kind("[github.com]:443") == "unknown"
+  end
+
+  test "a web server's name keeps its port, and an IPv6 address its brackets with one" do
+    for {url, server} <- [
+          {"https://[2001:DB8::1]:8443/a/b", "[2001:db8::1]:8443"},
+          {"https://[2001:db8:0:0:0:0:0:1]/a/b", "2001:db8::1"},
+          {"https://GitHub.Acme.dev:8443/a/b", "github.acme.dev:8443"},
+          {"https://github.acme.dev:443/a/b", "github.acme.dev"}
+        ],
+        do: assert(PullRequests.web_server(url) == server, url)
+  end
+
   test "GitHub Enterprise hosts need an explicit gh host entry", %{dir: dir} do
     config = Path.join(dir, "gh-config")
     File.mkdir_p!(config)

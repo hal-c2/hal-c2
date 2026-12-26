@@ -32,6 +32,7 @@ use super::rows::{ListRows, RowChange, RowSource, int};
 use super::time::{Clock, parse_iso, relative_time};
 use crate::json::Json;
 use crate::mc::{Mc, McError};
+use crate::repository_key::{self, host_name};
 use crate::store;
 
 pub const ROLES: &[&str] = &[
@@ -82,15 +83,29 @@ fn snapshot_of(link: &Json) -> &Json {
         .unwrap_or(&NONE)
 }
 
-/// `host/repository#number`, lowercased: what names a linked pull request
-/// here and in the panel's review tabs.
+/// `host/repository` as keys spell it, however either is written.
+fn name_of(host: &str, repository: &str) -> String {
+    let path = repository_key::path(repository.trim());
+    format!("{}/{path}", host.trim().to_lowercase())
+}
+
+/// `host/repository#number`, the repository as keys spell it: what names a
+/// pull request here and in the panel's review tabs.
+pub fn key(host: &str, repository: &str, number: i64) -> String {
+    format!("{}#{number}", name_of(host, repository))
+}
+
+/// [`key`] of a linked pull request.
 pub fn key_of(link: &Json) -> String {
-    format!(
-        "{}/{}#{}",
-        text(link, "host").to_lowercase(),
-        text(link, "repository").to_lowercase(),
-        int_of(link, "number", 0)
-    )
+    let number = int_of(link, "number", 0);
+    key(text(link, "host"), text(link, "repository"), number)
+}
+
+/// Whether `link` is the pull request `key` ([`key`]) names, by either of
+/// Azure DevOps' addresses.
+pub fn is(link: &Json, key: &str) -> bool {
+    let own = key_of(link);
+    own == key || canonical_key(&own) == canonical_key(key)
 }
 
 fn row_key(link: &Json) -> RowKey {
@@ -119,6 +134,13 @@ pub struct Target {
     pub repository: String,
     pub number: i64,
     pub url: String,
+}
+
+impl Target {
+    /// The project's name for its repository: Forgejo's port is the host's.
+    fn name(&self) -> String {
+        canonical_key(&name_of(host_name(&self.host), &self.repository))
+    }
 }
 
 fn host_of(host: &str, apex: &str, label: &str) -> bool {
@@ -186,7 +208,8 @@ pub fn canonical_key(key: &str) -> String {
 }
 
 /// The host, repository and number behind a pull request URL, as the MC
-/// parses it (projection/pull_requests.ex parse_change_request_url/1).
+/// parses it (projection/pull_requests.ex parse_change_request_url/1), the
+/// repository as the address writes it.
 pub fn parse_url(url: &str) -> Option<Target> {
     parse(url).map(|(target, _)| target)
 }
@@ -216,7 +239,9 @@ pub fn parse(url: &str) -> Option<(Target, &'static str)> {
     if !matches!(parsed.scheme(), "http" | "https") {
         return None;
     }
-    let mut host = parsed.host_str().filter(|h| !h.is_empty())?.to_lowercase();
+    // An IPv6 host has brackets only beside a port, as the MC names it.
+    let authority = parsed.host_str().filter(|h| !h.is_empty())?.to_lowercase();
+    let mut host = host_name(&authority).to_owned();
     let path = match parsed.path() {
         "" => "/",
         path => path,
@@ -227,7 +252,7 @@ pub fn parse(url: &str) -> Option<(Target, &'static str)> {
         // Forgejo and Gitea keep a port that is not the scheme's (which
         // the URL already leaves out).
         if let Some(port) = parsed.port() {
-            host = format!("{host}:{port}");
+            host = format!("{authority}:{port}");
         }
         (Some(found), "forgejo")
     } else if let Some(found) = GITLAB.captures(path) {
@@ -243,7 +268,7 @@ pub fn parse(url: &str) -> Option<(Target, &'static str)> {
     let number = found[2].parse::<i32>().ok().filter(|n| *n > 0)?;
     let target = Target {
         host,
-        repository: found[1].to_lowercase(),
+        repository: found[1].to_owned(),
         number: number.into(),
         url: trimmed.to_owned(),
     };
@@ -277,7 +302,7 @@ pub fn claim(url: &str) -> Option<Target> {
     parsed.set_fragment(None);
     Some(Target {
         host,
-        repository: repository.to_lowercase(),
+        repository,
         number,
         url: parsed.to_string(),
     })
@@ -287,8 +312,8 @@ pub fn claim(url: &str) -> Option<Target> {
 /// else one on its host, which lends the MC its credentials there (not on
 /// Azure DevOps, read with the checkout's own organization). Empty for none.
 pub fn project_for(projects: &[&Map<String, Json>], target: &Target, any_host: bool) -> String {
-    let host = target.host.split(':').next().unwrap_or("");
-    let wanted = canonical_key(&format!("{host}/{}", target.repository));
+    let host = host_name(&target.host);
+    let wanted = target.name();
     let id = |project: &Map<String, Json>| text_in(project, "id");
     for project in projects {
         let (h, r) = repository_of(project);
@@ -347,8 +372,8 @@ pub fn resolve(input: &str, repositories: &Repositories) -> Result<Target, Strin
         return Err("Paste a pull request URL or enter 123 / #123.".into());
     }
     if let Some(target) = parse_url(trimmed) {
-        let host = target.host.split(':').next().unwrap_or("");
-        let wanted = canonical_key(&format!("{host}/{}", target.repository));
+        let host = host_name(&target.host);
+        let wanted = target.name();
         let azure = wanted.starts_with("dev.azure.com/");
         let readable = repositories.readable.iter().any(|(h, r)| {
             if azure {
@@ -417,22 +442,13 @@ struct Chain {
     layers: Vec<Json>,
 }
 
-fn repository_key(link: &Json) -> String {
-    format!(
-        "{}/{}",
-        text(link, "host").to_lowercase(),
-        text(link, "repository").to_lowercase()
-    )
-}
-
 fn synced(link: &Json) -> bool {
     link.get("snapshot").is_some_and(Json::is_object)
 }
 
-/// packages/shared threadPullRequests.ts resolveThreadPullRequestChains: the
-/// host's stacks win; the rest chain by matching one link's base branch to
-/// another's head in the same repository. A head several links share names
-/// no parent, and links in a cycle stand alone.
+/// The stacks a thread's links make: the host's stacks win; the rest chain by
+/// matching one link's base branch to another's head in the same repository. A
+/// head several links share names no parent, and links in a cycle stand alone.
 fn chains_of(links: &[Json]) -> Vec<Chain> {
     let mut chains = Vec::new();
     let mut placed = HashSet::new();
@@ -452,7 +468,10 @@ fn chains_of(links: &[Json]) -> Vec<Chain> {
             Some(Json::Bool(id)) => id.to_string(),
             _ => String::new(),
         };
-        let key = format!("{}#stack:{id}", repository_key(link));
+        let key = format!(
+            "{}#stack:{id}",
+            name_of(text(link, "host"), text(link, "repository"))
+        );
         if !stacks.contains_key(&key) {
             order.push(key.clone());
         }
@@ -483,7 +502,7 @@ fn chains_of(links: &[Json]) -> Vec<Chain> {
     let branch_key = |link: &Json, field: &str| {
         format!(
             "{}:{}",
-            repository_key(link),
+            name_of(text(link, "host"), text(link, "repository")),
             text(snapshot_of(link), field)
         )
     };
@@ -874,7 +893,7 @@ impl PullRequests {
     }
 
     pub fn index_of(&self, key: &str) -> Option<usize> {
-        self.links.iter().position(|link| key_of(link) == key)
+        self.links.iter().position(|link| is(link, key))
     }
 
     /// The page of pull request `key` (`host/repository#number`): its link's,
@@ -883,8 +902,8 @@ impl PullRequests {
         let listed = self
             .find(key)
             .into_iter()
-            .chain(self.dismissed.iter().filter(|link| key_of(link) == key))
-            .chain(self.project.iter().filter(|entry| key_of(entry) == key))
+            .chain(self.dismissed.iter().filter(|link| is(link, key)))
+            .chain(self.project.iter().filter(|entry| is(entry, key)))
             .map(|link| text(link, "url"))
             .find(|url| !url.is_empty());
         if let Some(url) = listed {

@@ -13,6 +13,7 @@ use crate::controllers::drafts;
 use crate::controllers::navigation::{self, Navigation, Route};
 use crate::controllers::sidebar;
 use crate::controllers::toasts::Toasts;
+use crate::repository_key;
 use crate::sidebar_model::ProjectGroup;
 use crate::store;
 use ljos::prelude::Engine;
@@ -29,7 +30,7 @@ pub enum PromptLink {
     /// `host/owner/name` in lower case), else the one a new thread starts in.
     New {
         prompt: Prompt,
-        repository: Option<String>,
+        repository: Option<Repository>,
     },
     /// An existing thread, `environment:thread`.
     Thread { key: String, prompt: Prompt },
@@ -68,8 +69,8 @@ pub fn parse(url: &str) -> Option<PromptLink> {
         [new] if new == "new" => Some(PromptLink::New {
             prompt,
             repository: read("repo")
-                .map(|repo| repository_key(&repo))
-                .filter(|key| !key.is_empty()),
+                .map(|repo| repository_of(&repo))
+                .filter(|repository| !repository.key.is_empty()),
         }),
         [kind, environment, thread] if kind == "thread" || kind == "threads" => {
             Some(PromptLink::Thread {
@@ -81,26 +82,34 @@ pub fn parse(url: &str) -> Option<PromptLink> {
     }
 }
 
-/// The repository key `repo` names, as the MC's `canonicalKey` spells it:
-/// `owner/name` is GitHub's, else a URL's host and path. Whatever it cannot
-/// read stays as written, which names no project.
-fn repository_key(repo: &str) -> String {
+/// The repository a link asks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Repository {
+    /// As the MC's `canonicalKey` spells it, to compare with one.
+    pub key: String,
+    /// As the link writes it, for the reader.
+    pub shown: String,
+}
+
+/// The repository `repo` names: `owner/name` is GitHub's, else a remote's
+/// address. Whatever it cannot read stays as written, which names no project.
+fn repository_of(repo: &str) -> Repository {
     let repo = repo.trim();
     let short = repo
         .split_once('/')
         .filter(|(owner, name)| short_owner(owner) && short_name(name));
-    let key = match short {
-        Some((owner, name)) => format!("{SHORT_FORM_HOST}/{owner}/{name}"),
-        None => match url::Url::parse(repo) {
-            Ok(url) if url.host_str().is_some() => format!(
-                "{}{}",
-                url.host_str().unwrap_or_default(),
-                url.path().trim_end_matches('/')
-            ),
-            _ => repo.to_owned(),
-        },
+    let address = match short {
+        Some((owner, name)) => format!("https://{SHORT_FORM_HOST}/{owner}/{name}"),
+        None => repo.to_owned(),
     };
-    key.trim_end_matches(".git").to_lowercase()
+    Repository {
+        key: repository_key::of(&address),
+        // Without the user and password an address may carry.
+        shown: match repository_key::parts(&address) {
+            Some((host, path)) => format!("{host}/{path}"),
+            None => address,
+        },
+    }
 }
 
 fn short_owner(owner: &str) -> bool {
@@ -176,14 +185,16 @@ fn open_now(engine: &Engine, link: PromptLink) {
     match link {
         PromptLink::New { prompt, repository } => {
             let group = match &repository {
-                Some(key) => sidebar::groups(engine)
+                Some(repository) => sidebar::groups(engine)
                     .into_iter()
-                    .find(|group| names_repository(group, key)),
+                    .find(|group| names_repository(group, &repository.key)),
                 None => drafts::default_group(engine),
             };
             let Some(group) = group else {
                 let missing = match repository {
-                    Some(key) => format!("No project here is a checkout of {key}."),
+                    Some(Repository { shown, .. }) => {
+                        format!("No project here is a checkout of {shown}.")
+                    }
                     None => "Add a project, then open the link again.".to_owned(),
                 };
                 controller::with::<Toasts, _>(engine, |t, e| {
@@ -222,7 +233,9 @@ mod tests {
 
     fn new(url: &str) -> (String, Option<String>) {
         match parse(url) {
-            Some(PromptLink::New { prompt, repository }) => (prompt.text, repository),
+            Some(PromptLink::New { prompt, repository }) => {
+                (prompt.text, repository.map(|r| r.key))
+            }
             other => panic!("{url}: {other:?}"),
         }
     }
@@ -310,8 +323,29 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_repository_names_none() {
-        assert_eq!(repository_key("not a repo"), "not a repo");
-        assert_eq!(repository_key("-bad/name"), "-bad/name");
+    fn a_repository_is_compared_by_its_key_and_shown_as_written() {
+        for (repo, key, shown) in [
+            ("Acme/Shop", "github.com/acme/shop", "github.com/Acme/Shop"),
+            (
+                "acme/my.git.git",
+                "github.com/acme/my.git",
+                "github.com/acme/my.git",
+            ),
+            (
+                "https://me:secret@GitLab.com/Acme/My%20Shop.git/",
+                "gitlab.com/acme/my%20shop",
+                "gitlab.com/Acme/My%20Shop",
+            ),
+            (
+                "git@example.com:o/a%62",
+                "example.com/o/a%2562",
+                "example.com/o/a%62",
+            ),
+            ("not a repo", "not a repo", "not a repo"),
+            ("-bad/name", "-bad/name", "-bad/name"),
+        ] {
+            let read = repository_of(repo);
+            assert_eq!((read.key.as_str(), read.shown.as_str()), (key, shown));
+        }
     }
 }

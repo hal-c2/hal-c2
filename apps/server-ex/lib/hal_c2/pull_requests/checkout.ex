@@ -36,6 +36,7 @@ defmodule HalC2.PullRequests.Checkout do
     Git,
     PullRequests,
     PullRequests.GitHub,
+    RepositoryKey,
     SourceControl,
     TextGeneration
   }
@@ -128,7 +129,7 @@ defmodule HalC2.PullRequests.Checkout do
     with %URI{scheme: scheme, host: name, path: path} when scheme in ["http", "https"] <-
            URI.parse(String.trim(reference)),
          true <- is_binary(name) and checkout != nil,
-         name = String.downcase(name),
+         name = RepositoryKey.host_name(name),
          server = PullRequests.web_server(reference),
          true <- elsewhere?(name, server, checkout, host.url),
          [_, repository, segment] <-
@@ -176,8 +177,11 @@ defmodule HalC2.PullRequests.Checkout do
     end
   end
 
-  defp clone_url(name, _server, repository, true), do: "git@#{name}:#{repository}.git"
-  defp clone_url(_name, server, repository, false), do: "https://#{server}/#{repository}.git"
+  defp clone_url(name, _server, repository, true),
+    do: "git@#{RepositoryKey.url_host(name)}:#{repository}.git"
+
+  defp clone_url(_name, server, repository, false),
+    do: "https://#{RepositoryKey.url_host(server)}/#{repository}.git"
 
   # Another host's repository gets a remote of its own, named after its owner.
   defp host_remote(cwd, %{remote: nil, hostname: _} = host) do
@@ -255,7 +259,10 @@ defmodule HalC2.PullRequests.Checkout do
 
   # The GitLab server the merge request is on: another host's its URL named, else the
   # checkout's primary remote's, so glab does not pick one from the other remotes.
-  defp gitlab_host(host), do: Map.get(host, :hostname) || Map.get(host, :host)
+  defp gitlab_host(host) do
+    host = Map.get(host, :hostname) || Map.get(host, :host)
+    host && RepositoryKey.url_host(host)
+  end
 
   # gh goes to an address's host without its port, so one with a port is given in parts.
   defp viewed(reference) do

@@ -742,7 +742,9 @@ defmodule HalC2.Steps.Settings.Updates do
       Path.join(bin, "mise.json"),
       JSON.encode!(%{
         "node" => [%{"install_path" => Path.join(context.mc.home, "mise/installs/node/22.0.0")}],
-        "npm:@openai/codex" => [%{"install_path" => installs}]
+        "npm:@openai/codex" => [
+          %{"install_path" => installs, "active" => true, "requested_version" => "latest"}
+        ]
       })
     )
 
@@ -752,6 +754,7 @@ defmodule HalC2.Steps.Settings.Updates do
     echo "$@" >> "$dir/mise.log"
     case "$1" in
       ls) cat "$dir/mise.json" ;;
+      latest) echo 9.9.9 ;;
       upgrade) echo 9.9.9 > #{sh(Path.join(installs, "bin/version"))} ;;
     esac
     """)

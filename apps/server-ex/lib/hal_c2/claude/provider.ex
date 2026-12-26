@@ -717,7 +717,10 @@ defmodule HalC2.Claude.Provider do
         try do
           {:ok,
            System.cmd(exe, ["auth", "status"],
-             env: HalC2.Subprocess.Env.overlay(env),
+             env:
+               HalC2.Subprocess.Env.overlay(
+                 HalC2.Subprocess.Env.probe_vars() ++ Enum.to_list(env)
+               ),
              stderr_to_stdout: true
            )}
         rescue
@@ -856,7 +859,7 @@ defmodule HalC2.Claude.Provider do
   end
 
   defp run_version(path) do
-    env = HalC2.Subprocess.Env.overlay()
+    env = HalC2.Subprocess.Env.overlay(HalC2.Subprocess.Env.probe_vars())
 
     case System.cmd(path, ["--version"], stderr_to_stdout: true, env: env) do
       {output, 0} -> {:ok, version_token(output) || "unknown"}
@@ -1028,6 +1031,7 @@ defmodule HalC2.Claude.Provider do
           id,
           Enum.to_list(HalC2.Settings.instance_env(id)) ++
             home ++
+            HalC2.Subprocess.Env.probe_vars() ++
             [
               {"ENABLE_CLAUDEAI_MCP_SERVERS", "false"},
               {"CLAUDE_CODE_AUTO_CONNECT_IDE", "0"},

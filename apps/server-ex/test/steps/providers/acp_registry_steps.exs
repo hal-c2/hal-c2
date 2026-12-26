@@ -5791,6 +5791,62 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
   sys.stdin.read()
   """
 
+  # An agent that answers its one request with no newline after it, then ends.
+  @unterminated_agent """
+  import json, sys
+  msg = json.loads(sys.stdin.readline())
+  sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"text": "done"}}))
+  sys.stdout.flush()
+  """
+
+  # Both ways the MC runs an agent: piped to it (a probe), and kept running for a
+  # thread, its output read from a file (`HalC2.Subprocess.Durable`).
+  step "an ACP agent answers a pending request without a trailing newline and then closes its output",
+       context do
+    script = Path.join(context.mc.home, "unterminated_agent.py")
+    File.write!(script, @unterminated_agent)
+    previous = Application.get_env(:hal_c2, :durable_programs)
+    Application.put_env(:hal_c2, :durable_programs, true)
+    ExUnit.Callbacks.on_exit(fn -> Application.put_env(:hal_c2, :durable_programs, previous) end)
+    Map.put(context, :unterminated, ["python3", script])
+  end
+
+  step "the MC reads the agent's output", context do
+    replies =
+      for opts <- [[], [durable: "unterminated"]] do
+        {:ok, conn} =
+          HalC2.JsonRpc.Connection.start_link(
+            [cmd: context.unterminated, handler: self(), dialect: :v2] ++ opts
+          )
+
+        # The connection stops once the agent's output has ended.
+        monitor = Process.monitor(conn)
+        reqids = :gen_server.reqids_new()
+        reqids = HalC2.JsonRpc.Connection.request(conn, "session/prompt", %{}, :prompt, reqids)
+
+        assert {{:reply, reply}, :prompt, _} =
+                 :gen_server.receive_response(reqids, 10_000, true)
+
+        assert_receive {:DOWN, ^monitor, :process, ^conn, _}, 10_000
+        {opts, reply}
+      end
+
+    Map.put(context, :replies, replies)
+  end
+
+  step "the request receives the agent's answer", context do
+    for {_opts, reply} <- context.replies do
+      assert {:ok, %{"text" => "done"}} = reply
+    end
+
+    context
+  end
+
+  step "it does not fail as though the agent's output ended unanswered", context do
+    refute Enum.any?(context.replies, fn {_, reply} -> match?({:error, _}, reply) end)
+    context
+  end
+
   step "the MC sent {string} a request with the id 1", %{args: [_]} = context do
     script = Path.join(context.mc.home, "text_id_agent.py")
     File.write!(script, @text_id_agent)
@@ -5822,6 +5878,81 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
       "modeDescriptions" => %{"ask" => "Asks before it changes anything", "code" => nil}
     })
     |> tap(fn _ -> assert Acp.check("acme")["status"] == "ready" end)
+  end
+
+  step "an ACP agent's session offers its own thinking levels, a mode and an on or off option",
+       context do
+    with_session_options(
+      context,
+      [
+        select_option("thinking", "Thinking depth", ["low", "high"], %{
+          "category" => "thought_level"
+        }),
+        %{"id" => "web", "name" => "Web search", "type" => "boolean", "currentValue" => true},
+        select_option("model", "Model", ["a", "b"], %{"category" => "model"}),
+        select_option("collab", "Collaboration", ["pair", "solo"], %{
+          "category" => "collaboration_mode"
+        })
+      ],
+      %{"legacyModes" => ["ask", "code"]}
+    )
+  end
+
+  step "the MC lists the agent's models", context do
+    models = Acp.provider("acme")["models"]
+    assert models != []
+    Map.put(context, :listed_models, models)
+  end
+
+  step "each model offers the agent's options under the agent's own ids and names", context do
+    for model <- context.listed_models do
+      offered = get_in(model, ["capabilities", "optionDescriptors"]) || []
+
+      assert Enum.map(offered, &{&1["id"], &1["label"]}) ==
+               [{"thinking", "Thinking depth"}, {"web", "Web search"}, {"mode", "Mode"}]
+    end
+
+    context
+  end
+
+  step "the thinking levels are marked as the model's effort", context do
+    offered = model_options()
+    assert %{"role" => "reasoning", "options" => levels} = descriptor(offered, "thinking")
+    assert Enum.map(levels, & &1["id"]) == ["low", "high"]
+    assert Enum.filter(offered, & &1["role"]) == [descriptor(offered, "thinking")]
+    context
+  end
+
+  step "the on or off option is a switch", context do
+    assert %{"type" => "boolean", "currentValue" => true} = descriptor(model_options(), "web")
+    context
+  end
+
+  step "the agent's session modes are one Mode option, unless the agent already offers them as an option",
+       context do
+    assert [%{"id" => "mode", "options" => modes}] =
+             Enum.filter(model_options(), &(&1["label"] == "Mode"))
+
+    assert Enum.map(modes, & &1["id"]) == ["ask", "code"]
+
+    # The same modes offered as an option of the agent's own are not offered twice.
+    own = select_option("agent_mode", "Agent mode", ["ask", "code"])
+    Acp.control(context, "acme", %{"sessionOptions" => [own]})
+    assert Acp.check("acme")["status"] == "ready"
+    assert Enum.map(model_options(), & &1["id"]) == ["agent_mode"]
+    context
+  end
+
+  step "the model and collaboration-mode options are left to the model and plan controls",
+       context do
+    ids =
+      Enum.flat_map(context.listed_models, fn model ->
+        Enum.map(model["capabilities"]["optionDescriptors"], & &1["id"])
+      end)
+
+    refute "model" in ids
+    refute "collab" in ids
+    context
   end
 
   step "the session starts", context do

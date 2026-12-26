@@ -256,8 +256,8 @@ export type ThreadTitleRegeneration = typeof ThreadTitleRegeneration.Type;
 
 /**
  * Legacy single-PR link. Still emitted as the thread's derived current pull
- * request (see `@hal-c2/shared/threadPullRequests`) so clients from before
- * `pullRequests` keep working independently of their release schedule.
+ * request so clients from before `pullRequests` keep working independently of
+ * their release schedule.
  */
 export const ThreadLinkedPullRequest = Schema.Struct({
   projectId: ProjectId,

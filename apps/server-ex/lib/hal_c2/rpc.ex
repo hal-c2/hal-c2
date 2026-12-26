@@ -51,6 +51,7 @@ defmodule HalC2.Rpc do
       settings
       |> HalC2.Settings.KnownKeys.written(stored)
       |> HalC2.Claude.IdleCompaction.written(stored)
+      |> HalC2.Settings.ModelPreferences.forget_removed(stored)
 
     # A client that read an older version is told to read again, never that its settings
     # are wrong: they may only be so over what another client saved since.

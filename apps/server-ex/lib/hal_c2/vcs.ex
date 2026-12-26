@@ -1850,19 +1850,21 @@ defmodule HalC2.Vcs do
   @doc """
   Fills the submodules of the new worktree at `path` (of the checkout `cwd`) as
   deep as the settings say. Returns `:none` when it has no submodules or they stay
-  empty, `:ok` when they were filled, or `{:error, detail}`.
+  empty, `:ok` when they were filled, or `{:error, detail}`. One whose place something else
+  has already, or that the worktree's `.gitmodules` does not have, is left out. `mode` is
+  what `submodules_mode/2` said, when the worktree's files have changed since.
   """
-  def init_submodules(cwd, path) do
+  def init_submodules(cwd, path, mode \\ nil) do
     args =
       if File.exists?(Path.join(path, ".gitmodules")) do
-        case submodules(cwd, path) do
+        case mode || submodules_mode(cwd, path) do
           "none" -> nil
           "top-level" -> ~w(submodule update --init)
           _recursive -> ~w(submodule update --init --recursive)
         end
       end
 
-    case args && Git.run(path, args) do
+    case args && Git.run(path, args ++ fillable(path)) do
       nil -> :none
       {:ok, %{status: 0}} -> :ok
       {:ok, %{err: err}} -> {:error, String.trim(err)}
@@ -1870,9 +1872,51 @@ defmodule HalC2.Vcs do
     end
   end
 
-  # How deep a new worktree's submodules go: the project's settings, else the
-  # checkout's hal-c2.json, else every level.
-  defp submodules(cwd, worktree) do
+  # The pathspecs leaving out the submodules git cannot fill: one of them ends its whole run,
+  # the others cloned with no files, or none cloned.
+  defp fillable(path) do
+    without =
+      with {:ok, out} <- Git.ok(path, ~w(ls-files --stage -z)),
+           {:ok, named} <- submodules_named(path) do
+        for "160000 " <> entry <- String.split(out, <<0>>),
+            [_, name] = String.split(entry, "\t", parts: 2),
+            name not in named or taken?(Path.join(path, name)),
+            do: ":(exclude,literal)" <> name
+      else
+        _ -> []
+      end
+
+    if without == [], do: [], else: ["--", "." | without]
+  end
+
+  # The paths of the submodules in the `.gitmodules` of the worktree at `path`; git exits
+  # with 1 where it has none.
+  defp submodules_named(path) do
+    list = ~w(config -z -f .gitmodules --get-regexp ^submodule[.].*[.]path$)
+
+    with {:ok, %{status: status, out: out}} when status in [0, 1] <- Git.run(path, list) do
+      # Each a key and its value, a line apart.
+      {:ok,
+       for(
+         entry <- String.split(out, <<0>>, trim: true),
+         [_key, name] <- [String.split(entry, "\n", parts: 2)],
+         do: name
+       )}
+    end
+  end
+
+  defp taken?(folder) do
+    case File.ls(folder) do
+      {:ok, names} -> names != [] and ".git" not in names
+      {:error, reason} -> reason != :enoent
+    end
+  end
+
+  @doc """
+  How deep the submodules of a new `worktree` of the checkout `cwd` go: the project's
+  settings, else the worktree's hal-c2.json, else every level.
+  """
+  def submodules_mode(cwd, worktree) do
     HalC2.Settings.for_project(HalC2.Projects.at(cwd))["worktreeSubmodules"] ||
       with {:ok, %{"worktreeSubmodules" => mode}} <- HalC2.ProjectFile.load(worktree) do
         mode

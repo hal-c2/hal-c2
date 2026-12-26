@@ -240,9 +240,18 @@ defmodule HalC2.Steps.Navigation.EnvironmentThemes do
     context
   end
 
+  # A theme, or in the model scenarios (`models_manifest_steps.exs`) a Codex model.
   step "{string} is the default", %{args: [id]} = context do
-    assert context.operator_error == nil
-    assert {:ok, %{"defaultTheme" => ^id}} = HalC2.Settings.saved()
+    case context do
+      %{manifest_codex: true, models: models} ->
+        slug = %{"model-b" => "gpt-6-astra"}[id]
+        assert for(%{"isDefault" => true, "slug" => slug} <- models, do: slug) == [slug]
+
+      _ ->
+        assert context.operator_error == nil
+        assert {:ok, %{"defaultTheme" => ^id}} = HalC2.Settings.saved()
+    end
+
     context
   end
 

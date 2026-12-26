@@ -228,6 +228,8 @@ defmodule HalC2.Application do
       HalC2.Vcs.Fetches,
       # The reads of a status refresh, shared per checkout.
       HalC2.Vcs.Refreshes,
+      # One scan of a folder's skills at a time, shared by the composers asking.
+      HalC2.SkillScans,
       # Checkouts whose untracked files failed to list, so status does not list them again.
       HalC2.Vcs.UntrackedFailures,
       # One git action or branch change at a time per checkout.

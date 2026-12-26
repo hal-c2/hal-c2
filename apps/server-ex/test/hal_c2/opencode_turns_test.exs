@@ -153,6 +153,19 @@ defmodule HalC2.Acp.OpencodeTurnsTest do
                answers(fake)
     end
 
+    test "is not closed by an answer without answers, or one for another request", %{fake: fake} do
+      id = request()["id"]
+      message = "OpenCode question request #{id} requires answers"
+      assert {:error, ^message} = respond(%{"decision" => "accept"})
+
+      assert {:error, "No pending OpenCode request r9"} =
+               respond(%{"answers" => %{"q0" => ["SQLite"]}}, "r9")
+
+      assert %{"id" => ^id, "status" => "pending"} = request()
+      assert {:ok, _} = respond(%{"answers" => %{"q0" => ["SQLite"]}})
+      assert [%{"result" => %{"content" => %{"q0" => "sq"}}}] = answers(fake)
+    end
+
     test "ends when the user stops what is left running" do
       {pid, _} = runtime()
       :ok = GenServer.call(pid, :interrupt)
@@ -227,6 +240,22 @@ defmodule HalC2.Acp.OpencodeTurnsTest do
     child(%{"type" => "status", "status" => "completed"})
     assert %{"status" => "completed", "result" => "First answer."} = call("call-1")
     assert %{"status" => "completed", "result" => "Second answer."} = call("call-2")
+  end
+
+  # The usage counts the main agent alone, so a turn that had subagents says so.
+  test "a turn's token usage says whether subagents worked beside it", %{fake: fake} do
+    configure(fake, subagent("call-1"))
+    send_message("m1")
+    await(fn -> ended?(1) end)
+    send_message("m2")
+    await(fn -> ended?(2) end)
+    child(%{"type" => "status", "status" => "completed"})
+    configure(fake, [%{"text" => "Alone."}])
+    send_message("m3")
+    await(fn -> ended?(3) end)
+
+    usage = for turn <- StreamState.list(stream(), "provider-turn"), do: turn["turnTokenUsage"]
+    assert [true, true, false] == Enum.map(usage, & &1["hasSubagents"])
   end
 
   # --- what OpenCode sends --------------------------------------------------------
@@ -371,13 +400,13 @@ defmodule HalC2.Acp.OpencodeTurnsTest do
       })
   end
 
-  defp respond(answer) do
+  defp respond(answer, request \\ request()["id"]) do
     Orchestration.dispatch(
       Map.merge(answer, %{
         "type" => "runtime-request.respond",
         "commandId" => "cmd-#{System.unique_integer([:positive])}",
         "threadId" => @tid,
-        "requestId" => request()["id"]
+        "requestId" => request
       })
     )
   end
