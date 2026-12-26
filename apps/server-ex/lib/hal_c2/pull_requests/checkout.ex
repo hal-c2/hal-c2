@@ -55,7 +55,7 @@ defmodule HalC2.PullRequests.Checkout do
   end
 
   @doc "`git.preparePullRequestThread`."
-  def prepare(%{"cwd" => cwd, "reference" => reference, "mode" => mode}) do
+  def prepare(%{"cwd" => cwd, "reference" => reference, "mode" => mode} = input) do
     prepare = fn ->
       host = host(cwd, reference)
 
@@ -74,7 +74,7 @@ defmodule HalC2.PullRequests.Checkout do
 
     with {:ok, %{"branch" => branch, "pullRequest" => %{"url" => url}}} when is_binary(url) <-
            result,
-         do: HalC2.Vcs.write_config(cwd, ["config", checked_out_key(branch), url])
+         do: record(cwd, branch, url, input["threadId"])
 
     HalC2.Vcs.Watch.refresh(cwd)
     result
@@ -92,7 +92,29 @@ defmodule HalC2.PullRequests.Checkout do
     end
   end
 
+  @doc """
+  The URL of the pull request checked out onto `branch` for the thread `thread_id`, or
+  nil. A client names the thread it is about to launch when it prepares the checkout.
+  """
+  def started_for(cwd, branch, thread_id) do
+    with {:ok, asked} <- Git.ok(cwd, ["config", "--get", started_for_key(branch)]),
+         true <- String.trim(asked) == thread_id,
+         {:ok, url} <- Git.ok(cwd, ["config", "--get", checked_out_key(branch)]) do
+      String.trim(url)
+    else
+      _ -> nil
+    end
+  end
+
+  defp record(cwd, branch, url, thread_id) do
+    HalC2.Vcs.write_config(cwd, ["config", checked_out_key(branch), url])
+
+    if is_binary(thread_id),
+      do: HalC2.Vcs.write_config(cwd, ["config", started_for_key(branch), thread_id])
+  end
+
   defp checked_out_key(branch), do: "branch.#{branch}.hal-c2-pull-request"
+  defp started_for_key(branch), do: "branch.#{branch}.hal-c2-pull-request-thread"
 
   # --- reading -------------------------------------------------------------------------
 
