@@ -101,6 +101,7 @@ defmodule HalC2.Steps.SourceControl.Errors do
     # git 2.46 gives up on `credential.interactive`, an older one on the terminal prompt.
     assert message =~
              ~r/unable to get password from user|could not read Username.*terminal prompts disabled/
+
     assert HalC2.Test.FakeHttp.requests(context.requests) != []
     context
   end

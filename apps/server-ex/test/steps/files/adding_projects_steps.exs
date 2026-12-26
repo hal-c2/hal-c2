@@ -353,6 +353,8 @@ defmodule HalC2.Steps.Files.AddingProjects do
     context = start_clone(context, url, "/home/sam/cart")
     assert {:ok, _} = context.reply
     context = Map.put(context, :gate, CloneGate.await("fetch-cart"))
+    # A draft is opened from the project's row in the sidebar.
+    World.await_row(context.clone.id, & &1["workspaceRoot"])
 
     for spec <- [
           {Registry, keys: :unique, name: HalC2.Vcs.Registry},
@@ -376,7 +378,6 @@ defmodule HalC2.Steps.Files.AddingProjects do
                    10_000
 
     id = "thread-draft-cart"
-    context = context |> World.thread_worktrees() |> World.agents()
 
     {reply, context} =
       call(context, "orchestration.launchThread", %{
