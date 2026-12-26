@@ -277,7 +277,14 @@ defmodule HalC2.Steps.Platform.EventStore do
   end
 
   # Every write the store holds up logs at once, as one held up past the threshold does.
+  # The sidebar row the turn's start scheduled is written first, once the runtime is done
+  # with that start: due while the store is stalled, it would be the write held up, with
+  # the turn's or the stop's behind it.
   step "the store's writer is stalled", context do
+    thread_id = World.thread_id(context, "main")
+    [{runtime, _}] = Registry.lookup(HalC2.Codex.Registry, thread_id)
+    :sys.get_state(runtime)
+    :ok = HalC2.Streams.flush_shell(thread_id)
     World.put_app_env(:store_slow_write_ms, 0)
     HalC2.Test.LogTap.attach()
     :ok = :sys.suspend(Store)

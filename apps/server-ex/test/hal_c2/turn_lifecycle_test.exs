@@ -596,7 +596,7 @@ defmodule HalC2.TurnLifecycleTest do
     {:ok, _} = send_message(thread_id, "m1", "answer from gate")
     await_statuses(thread_id, ["running"])
     [{runtime, _}] = Registry.lookup(HalC2.Codex.Registry, thread_id)
-    store = suspend_store()
+    store = suspend_store(thread_id)
 
     # The agent answers and ends its turn; the runtime's commit waits on the store,
     # and so does a client reading the thread behind it.
@@ -616,7 +616,7 @@ defmodule HalC2.TurnLifecycleTest do
   test "a turn whose store is slow can still be stopped", %{thread_id: thread_id} do
     {:ok, _} = send_message(thread_id, "m1")
     [running] = await_statuses(thread_id, ["running"])
-    store = suspend_store()
+    store = suspend_store(thread_id)
     test = self()
 
     spawn(fn ->
@@ -625,6 +625,37 @@ defmodule HalC2.TurnLifecycleTest do
     end)
 
     assert_receive {:logged, :warning, "a store append has waited" <> _}, 5_000
+    resume_store(store)
+
+    assert_receive {:stopped, {:ok, _}}, 5_000
+    await_statuses(thread_id, ["interrupted"])
+  end
+
+  # The thread's stream writes its sidebar row itself, so while the store holds the row up
+  # a stop waits behind it, and lands once the store catches up.
+  @tag capture_log: true
+  test "a turn whose store holds up the thread's sidebar row can still be stopped",
+       %{thread_id: thread_id} do
+    {:ok, _} = send_message(thread_id, "m1")
+    [running] = await_statuses(thread_id, ["running"])
+    stream = HalC2.Streams.ensure(thread_id)
+    store = suspend_store(thread_id)
+    test = self()
+
+    send(stream, :shell)
+    assert_receive {:logged, :warning, "a store put_shell has waited" <> _}, 5_000
+
+    :erlang.trace(stream, true, [:receive])
+
+    stopper =
+      spawn(fn ->
+        stop = %{"type" => "run.interrupt", "threadId" => thread_id, "runId" => running["id"]}
+        send(test, {:stopped, Orchestration.dispatch(stop)})
+      end)
+
+    await_call(stream, stopper)
+    :erlang.trace(stream, false, [:receive])
+    refute_received {:stopped, _}
     resume_store(store)
 
     assert_receive {:stopped, {:ok, _}}, 5_000
@@ -1662,8 +1693,13 @@ defmodule HalC2.TurnLifecycleTest do
 
   defp current(thread_id), do: HalC2.Streams.Server.state(HalC2.Streams.ensure(thread_id))
 
-  # Suspends the store, and has every write it holds up log at once.
-  defp suspend_store do
+  # Suspends the store, and has every write it holds up log at once. The sidebar row the
+  # turn's start scheduled is written first, once the runtime is done with that start, so
+  # the next write held up is the one the test makes.
+  defp suspend_store(thread_id) do
+    [{runtime, _}] = Registry.lookup(HalC2.Codex.Registry, thread_id)
+    :sys.get_state(runtime)
+    :ok = HalC2.Streams.flush_shell(thread_id)
     Application.put_env(:hal_c2, :store_slow_write_ms, 0)
     on_exit(fn -> Application.delete_env(:hal_c2, :store_slow_write_ms) end)
     HalC2.Test.LogTap.attach()
