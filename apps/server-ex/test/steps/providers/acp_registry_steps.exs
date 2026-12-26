@@ -2046,6 +2046,47 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     context
   end
 
+  # ACP's tool kinds; `nil` is a tool whose agent names none.
+  @described %{
+    "running something" => ["execute"],
+    "editing, deleting or moving" => ["edit", "delete", "move"],
+    "reading or searching" => ["read", "search"],
+    "fetching" => ["fetch"],
+    "anything else, or nothing" => ["think", "switch_mode", "other", "mystery", nil]
+  }
+
+  @shown %{
+    "a command" => "command_execution",
+    "a file change" => "file_change",
+    "a file search" => "file_search",
+    "a web search" => "web_search",
+    "a tool call" => "dynamic_tool"
+  }
+
+  step ~r/^"acme" runs a tool it describes as (.+)$/, %{args: [described]} = context do
+    kinds = Map.fetch!(@described, described)
+
+    updates =
+      for {kind, n} <- Enum.with_index(kinds) do
+        call = %{"title" => "Tool #{n}", "status" => "completed", "rawInput" => %{}}
+        tool_call("t#{n}", if(kind, do: Map.put(call, "kind", kind), else: call))
+      end
+
+    context |> send_updates(updates) |> Map.put(:tools, Enum.map(updates, & &1["toolCallId"]))
+  end
+
+  step ~r/^the thread shows it as (a command|a file change|a file search|a web search|a tool call)$/,
+       %{args: [as]} = context do
+    shown =
+      for item <- HalC2.StreamState.list(Acp.stream(thread(context)), "turn-item"),
+          id = get_in(item, ["nativeItemRef", "nativeId"]),
+          id in context.tools,
+          do: {id, item["type"]}
+
+    assert Enum.sort(shown) == Enum.map(context.tools, &{&1, Map.fetch!(@shown, as)})
+    context
+  end
+
   defp run_command(context, input, title \\ "Run") do
     call = %{"title" => title, "kind" => "execute", "status" => "completed"}
     call = if input, do: Map.put(call, "rawInput", input), else: call

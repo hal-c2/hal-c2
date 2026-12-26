@@ -2509,7 +2509,6 @@ Feature: ACP registry agents
       | carries only the program "npm"                               | npm          |
       | names the command only between backticks in its title        | npm test     |
 
-  @backlog
   Scenario Outline: A tool is shown as the kind of work the agent says it is
     When "acme" runs a tool it describes as <described>
     Then the thread shows it as <shown>
@@ -2518,7 +2517,8 @@ Feature: ACP registry agents
       | described                   | shown         |
       | running something           | a command     |
       | editing, deleting or moving | a file change |
-      | searching or fetching       | a web search  |
+      | reading or searching        | a file search |
+      | fetching                    | a web search  |
       | anything else, or nothing   | a tool call   |
 
   Scenario: A linked resource in an agent's answer is shown by its name and address
