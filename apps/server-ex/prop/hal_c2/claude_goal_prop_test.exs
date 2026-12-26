@@ -9,7 +9,8 @@ defmodule HalC2.ClaudeGoalPropTest do
   before saving the prompt it was sent, or the MC cannot confirm the history it handed
   over reached Claude, so the next turn starts a new conversation. A goal may also have
   delegated a task, which is still working as its turn ends: other turns come meanwhile,
-  and the task completes, fails, is cancelled on its own or ends with the user's Stop.
+  and the task completes, fails, is cancelled on its own, loses its thread or ends with the
+  user's Stop.
 
   The promise: the thread shows the goal Claude has, active until a turn Claude worked
   in ends normally with no background subagent left running, then complete
@@ -173,9 +174,7 @@ defmodule HalC2.ClaudeGoalPropTest do
         ) ++
         if(state.task,
           do: [
-            {3,
-             {:call, __MODULE__, :task_ends,
-              [state.task, oneof([:completed, :failed, :cancelled, :stopped])]}}
+            {3, {:call, __MODULE__, :task_ends, [state.task, oneof(task_ends(state))]}}
           ],
           else: []
         ) ++
@@ -198,8 +197,8 @@ defmodule HalC2.ClaudeGoalPropTest do
   def precondition(state, {:call, _, :set_goal, [_n, :for_a_task]}),
     do: state.background == [] and state.task == nil and not state.lost
 
-  def precondition(state, {:call, _, :task_ends, [task, _how]}),
-    do: state.task == task and not state.lost
+  def precondition(state, {:call, _, :task_ends, [task, how]}),
+    do: state.task == task and not state.lost and how in task_ends(state)
 
   def precondition(state, {:call, _, :look_at_goal, [_n]}),
     do: delegating?(state) and not state.lost
@@ -253,8 +252,9 @@ defmodule HalC2.ClaudeGoalPropTest do
     do: %{state | task: nil, held: false}
 
   # With no result to give, the task's end starts a turn only for a goal it held.
-  def next_state(%{held: false} = state, _result, {:call, _, :task_ends, [_task, :cancelled]}),
-    do: %{state | task: nil}
+  def next_state(%{held: false} = state, _result, {:call, _, :task_ends, [_task, how]})
+      when how in [:cancelled, :deleted],
+      do: %{state | task: nil}
 
   def next_state(state, _result, {:call, _, :task_ends, [_task, _how]}) do
     state = %{state | task: nil, turns: state.turns + 1, fake_turns: state.fake_turns + 1}
@@ -286,6 +286,11 @@ defmodule HalC2.ClaudeGoalPropTest do
         runs: state.runs ++ [status]
     }
   end
+
+  # The user's Stop finds the thread at rest: with a background subagent running it stops
+  # that one too, which is not what is asked here.
+  defp task_ends(%{background: []}), do: [:completed, :failed, :cancelled, :deleted, :stopped]
+  defp task_ends(_state), do: [:completed, :failed, :cancelled, :deleted]
 
   # Whether the goal is one Claude delegated for, whose turns end through the Stop hooks.
   defp delegating?(%{goal: {objective, "active", _}}), do: objective =~ "with a delegated task"
@@ -401,6 +406,18 @@ defmodule HalC2.ClaudeGoalPropTest do
     held = if held?(), do: 1, else: 0
     delivery = %{"state" => "disposed", "observedByRunId" => nil}
     commit_task(task, %{"status" => "cancelled", "completionDelivery" => delivery})
+    Delegation.flush_pending(@tid)
+    settled(runs + held)
+  end
+
+  # The task's thread is deleted before it ran, so nothing in it says how the task ended.
+  def task_ends("task-" <> n = task, :deleted) do
+    runs = run_count()
+    held = if held?(), do: 1, else: 0
+    gone = %{"s" => %{"deletedAt" => "2026-09-23T10:05:00.000Z"}}
+    {:ok, _} = HalC2.Streams.commit("child-#{n}", :thread, [{"thread", "child-#{n}", gone}])
+    Delegation.child_gone("child-#{n}")
+    await(fn -> StreamState.get(current(), "subagent")[task]["status"] == "failed" end)
     Delegation.flush_pending(@tid)
     settled(runs + held)
   end
