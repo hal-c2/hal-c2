@@ -138,7 +138,7 @@ defmodule HalC2.McpAppContextPropTest do
       thread
       |> HalC2.Codex.McpApps.context_entries()
       |> Enum.all?(fn {_, %{"kind" => "untrusted", "value" => value}} ->
-        byte_size(value) <= HalC2.Mcp.Instructions.codex_entry_bytes() and String.valid?(value)
+        byte_size(value) <= HalC2.Mcp.Instructions.codex_entry_bytes() and whole?(value)
       end)
 
     Map.new(actual) == expected and length(actual) == map_size(expected) and joined == expected and
@@ -227,22 +227,29 @@ defmodule HalC2.McpAppContextPropTest do
   # --- texts -----------------------------------------------------------------------
 
   # Small to print: a blank update, a short one, or a character repeated, over 16 KiB
-  # for some, of one to four UTF-8 bytes so the cut can land inside one.
+  # for some, of one to four UTF-8 bytes so the cut can land inside one, or joined of
+  # several (11 bytes), as an emoji can be.
   defp text do
     oneof([
       {:text, oneof(["", "  \n"])},
       {:text, oneof(["sunny", "rain in Oslo", "ünïcödé"])},
-      {:repeat, oneof(["a", "é", "€", "𝄞"]), oneof([10, 4_000, 5_000, 16_384, 17_000])}
+      {:repeat, oneof(["a", "é", "€", "𝄞", "👩‍💻"]), oneof([10, 4_000, 5_000, 16_384, 17_000])}
     ])
   end
 
   defp expand({:text, text}), do: text
   defp expand({:repeat, char, count}), do: String.duplicate(char, count)
 
+  # Neither end is inside a character: none is broken, and no joiner is left over.
+  defp whole?(text),
+    do:
+      String.valid?(text) and not String.starts_with?(text, "\u200D") and
+        not String.ends_with?(text, "\u200D")
+
   # The longest run of whole characters within 16 KiB.
   defp cut(text) do
     text
-    |> String.codepoints()
+    |> String.graphemes()
     |> Enum.reduce_while({"", 0}, fn char, {kept, bytes} ->
       if bytes + byte_size(char) <= 16 * 1024,
         do: {:cont, {kept <> char, bytes + byte_size(char)}},

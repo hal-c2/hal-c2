@@ -2326,7 +2326,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   # or other options that the session cannot take live (`HalC2.Claude.LiveSettings`)
   # waits until the user stops that work, and so does one on the same selection after a
   # change Claude may have half taken: only a new process sets the session sure again.
-  # A turn that needs a new process for the rest of the launch still gets one. One in
+  # A turn that needs a new process for the rest of the launch still gets one, and one
+  # after a change of the project's trust does in another folder too. Any other turn in
   # another folder is refused before it gets here (`HalC2.Orchestration.Handoff`), but
   # for a session that started before the MC recorded what it runs with.
   defp background_change(%{session: session} = state, turn) when session != nil do
@@ -2336,7 +2337,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       not background?(state) ->
         nil
 
-      moved?(state, turn) ->
+      moved?(state, turn) and state.launch[:trusted] == turn.launch[:trusted] ->
         HalC2.Orchestration.Handoff.left_busy_refusal()["message"]
 
       not LiveSettings.picked_restart?(state.launch, turn.launch) ->

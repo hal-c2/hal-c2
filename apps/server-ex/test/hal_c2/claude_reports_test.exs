@@ -121,6 +121,7 @@ defmodule HalC2.ClaudeReportsTest do
       claude_says(context, %{
         "type" => "system",
         "subtype" => "init",
+        "session_id" => "the session",
         "claude_code_version" => runs
       })
 
