@@ -262,6 +262,7 @@ defmodule HalC2.Orchestration.RewindUnrecordedTest do
       assert notice =~ "HAL-C2 cannot tell whether the agent's conversation was rewound"
       assert notice =~ "still shows the later turns"
       assert notice =~ "`git restore --source=#{ref} -- .` in #{work}"
+      assert notice =~ "deletes a git repository standing where one of those files was"
       {_, 0} = System.cmd("git", ["restore", "--source=#{ref}", "--", "."], cd: work)
       assert File.read!(Path.join(work, "notes.txt")) == "the user's notes\n"
 

@@ -2205,6 +2205,47 @@ defmodule HalC2.Steps.Orchestration.Delegation do
     context |> with_muse() |> delegate(caller, %{"target" => %{"providerInstanceId" => "muse"}})
   end
 
+  step "the MC's list of Muse models was read before {string} was added",
+       %{args: [model]} = context do
+    context = with_muse(context)
+    listed = %{"modelId" => "fake/one", "providerId" => "meta", "displayLabel" => "Fake One"}
+    added = %{"modelId" => model, "providerId" => "meta", "displayLabel" => model}
+    HalC2.Test.FakeAcp.configure(context, "muse", &Map.put(&1, "models", [listed, added]))
+    refute model in muse_models()
+    Map.put(context, :muse_reads, muse_reads(context))
+  end
+
+  step "the agent delegates a task to {string}", %{args: [model]} = context do
+    target = %{"providerInstanceId" => "muse", "model" => model}
+    delegate(context, "parent", %{"target" => target})
+  end
+
+  step "the MC reads Muse's models again", context do
+    assert muse_reads(context) == context.muse_reads + 1
+    assert length(muse_models()) == 2
+    context
+  end
+
+  step "the task starts on {string}", %{args: [model]} = context do
+    assert {:ok, %{"taskId" => _}} = context.mcp_result
+
+    assert %{"instanceId" => "muse", "model" => ^model} =
+             World.thread(context, "subagent")["modelSelection"]
+
+    assert [%{"params" => %{"modelId" => ^model}}] =
+             HalC2.Test.FakeAcp.received(context, "session/start", "muse")
+
+    context
+  end
+
+  defp muse_reads(context),
+    do: length(HalC2.Test.FakeAcp.received(context, "model/list", "muse"))
+
+  defp muse_models do
+    muse = Enum.find(HalC2.Environment.providers(), &(&1["instanceId"] == "muse"))
+    Enum.map(muse["models"], & &1["slug"])
+  end
+
   step "the tool fails and lists the access modes Muse Code offers", context do
     assert {:error, "runtime_mode_unsupported", message} = context.mcp_result
 
