@@ -1319,7 +1319,7 @@ Feature: The thread list
     Then the hidden-thread count hides while the button is focused and reappears when focus leaves
 
   # Upstream #33873: last user message sort ignores agent-posted messages.
-  @backlog @mc @shared @priority-high
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
   Scenario: Agent messages do not move threads in last user message order
     Given threads are ordered by the user's last message
     When an agent posts a wake in an older thread under the user role

@@ -22,6 +22,7 @@ defmodule HalC2.Mcp.Tools.Threads do
       no_escalation: 2,
       offered: 3,
       orchestration: 1,
+      machines: 0,
       project_row: 1,
       project_thread: 2,
       stream: 1,
@@ -77,6 +78,8 @@ defmodule HalC2.Mcp.Tools.Threads do
            ),
          retry? = args["clientRequestId"] != nil and thread(id) != nil,
          strategy = worktree_strategy(project, args["workspaceStrategy"]),
+         :ok <- prepared_by_message(strategy, args["message"] != nil or attachments != []),
+         :ok <- if(retry?, do: :ok, else: checkout(project, strategy)),
          :ok <- if(retry?, do: :ok, else: base_ref(project, strategy)),
          :ok <- if(retry?, do: :ok, else: model_offered(project_id, args["modelSelection"])),
          # Only a first message starts the setup, and its fetch.
@@ -449,6 +452,7 @@ defmodule HalC2.Mcp.Tools.Threads do
          "interactionMode" => parent["interactionMode"],
          "maxWaitMs" => HalC2.Mcp.max_wait_ms(caller.instance),
          "providers" => listed,
+         "machines" => machines(),
          "features" => %{
            "appOwnedSubagents" => true,
            "completionNotifications" => true,
@@ -660,6 +664,31 @@ defmodule HalC2.Mcp.Tools.Threads do
     end)
   end
 
+  # An existing worktree is held to delegation's check, as a client's launch is.
+  defp checkout(project, %{"type" => "existing_worktree"} = strategy) do
+    path = strategy["worktreePath"]
+
+    case HalC2.Orchestration.Delegation.check_checkout(
+           path,
+           project["id"],
+           project["workspaceRoot"]
+         ) do
+      :ok -> :ok
+      {:error, message} -> {:error, "invalid_request", message}
+    end
+  end
+
+  defp checkout(_project, _strategy), do: :ok
+
+  # A new worktree is made and set up by the run its first message starts.
+  defp prepared_by_message(%{"type" => "worktree"}, false),
+    do:
+      {:error, "invalid_request",
+       "A new worktree is made for a thread's first message, so this launch needs `message` " <>
+         "(or an attachment). Without one, use workspaceStrategy `root` or `existing_worktree`."}
+
+  defp prepared_by_message(_strategy, _message?), do: :ok
+
   # A new worktree's strategy as the launch runs it: from the project's default branch
   # when it names no base (never the caller's branch, Upstream #31819), and fetched first
   # as the project's new-worktree setting says when it does not say (Upstream #30226).
@@ -812,14 +841,15 @@ defmodule HalC2.Mcp.Tools.Threads do
   # user or the caller chose; a shorter one shows every current model. Legacy models stay
   # out of the default list, counted apart; a search, a model id or the provider's full
   # list still finds them. Models the user hid from the pickers are left out altogether,
-  # but for a chosen one.
+  # favourites too, but for a custom one and the caller's own. A favourite is marked.
   defp capabilities_provider(provider, args, options?, all?, own, preferences) do
     constraints = constraints(provider)
     models = provider["models"] || []
     wanted = if is_binary(args["model"]), do: args["model"]
 
-    chosen? =
-      &(&1["isCustom"] == true or &1["slug"] == own or &1["slug"] in preferences.favorites)
+    # Hiding outlasts a favourite; a custom model and the caller's own are always there.
+    kept? = &(&1["isCustom"] == true or &1["slug"] == own)
+    chosen? = &(kept?.(&1) or &1["slug"] in preferences.favorites)
 
     legacy? = &(&1["isLegacy"] == true and not chosen?.(&1))
     place = preferences.order |> Enum.with_index() |> Map.new()
@@ -828,7 +858,7 @@ defmodule HalC2.Mcp.Tools.Threads do
       models
       |> Enum.filter(
         &((wanted == nil or &1["slug"] == wanted) and
-            (&1["slug"] not in preferences.hidden or chosen?.(&1)))
+            (&1["slug"] not in preferences.hidden or kept?.(&1)))
       )
       |> Enum.sort_by(&Map.get(place, &1["slug"], map_size(place)))
 
@@ -869,6 +899,12 @@ defmodule HalC2.Mcp.Tools.Threads do
 
           %{"id" => model["slug"], "label" => model["name"]}
           |> then(&if(model["isLegacy"] == true, do: Map.put(&1, "legacy", true), else: &1))
+          |> then(
+            &if(model["slug"] in preferences.favorites,
+              do: Map.put(&1, "favorite", true),
+              else: &1
+            )
+          )
           |> then(&if(options? and options, do: Map.put(&1, "options", options), else: &1))
         end,
       # As `Delegation` checks a requested mode: an empty list offers every mode.

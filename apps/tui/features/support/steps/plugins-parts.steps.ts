@@ -12,6 +12,8 @@ import {
   addPage,
   fakePlugin,
   plugin,
+  REVIEWS_PAGE,
+  reviewsSource,
   state,
   type FakePlugin,
   type McPluginWorld,
@@ -22,6 +24,8 @@ import { runPaletteCommand } from "./controls.steps.ts";
 
 const PLUGIN = "code-review";
 const SECOND = { id: "work", label: "Work" };
+/** What the second environment's own page says it is, whatever version its MC reports. */
+const SECONDS_OWN = "of-its-own";
 /** A machine that joins this one's cluster while the shell is up. */
 const JOINED = { id: "env-studio", label: "Studio" };
 
@@ -312,6 +316,43 @@ step("a second environment runs another version of {string}", (ctx: PartsWorld, 
   expect(id).toBe(PLUGIN);
   linkSecond(ctx, "2.0.0");
 });
+
+step(
+  "a second environment reports the version of {string} the first one runs, with a {string} page of its own",
+  (ctx: PartsWorld, id: string, title: string) => {
+    expect([id, title]).toEqual([PLUGIN, "Reviews"]);
+    const first = plugin(ctx, id);
+    const second = linkSecond(ctx, first.version);
+    first.revision = second.revision!;
+    state(ctx).files.set(`${SECOND.id}:${REVIEWS_PAGE}`, reviewsSource(SECONDS_OWN));
+  },
+);
+
+step("each tab shows the page its own environment served", async (ctx: PartsWorld) => {
+  for (const [environment, served] of [
+    ["local", plugin(ctx, PLUGIN).version],
+    [SECOND.id, SECONDS_OWN],
+  ] as const) {
+    await selectTabOf(ctx, environment);
+    expect(objectText(shownPage(ctx), "reviewsVersion")).toBe(`Reviews v${served}`);
+    expect(await snapshot(ctx)).toContain(`Reviews v${served}`);
+  }
+});
+
+step(
+  "the second environment's page is refused when it asks the first environment for something",
+  async (ctx: PartsWorld) => {
+    await selectTabOf(ctx, SECOND.id);
+    const page = shownPage(ctx);
+    page.call("ask", "local");
+    await settle(ctx);
+    expect(page.get("answer")).toMatch(/^error: .* on local cannot be reached: /);
+    // It still works with its own.
+    page.call("ask", SECOND.id);
+    await settle(ctx);
+    expect(page.get("answer")).toBe(SECOND.id);
+  },
+);
 
 step(/^there is one "([^"]+)" tab$/, (ctx: PartsWorld, title: string) => {
   expect(tabTitles(ctx)).toEqual(["Threads", title]);

@@ -94,19 +94,23 @@ export function isUnsupportedWindowsProjectPath(value: string, platform: string)
   return isWindowsAbsolutePath(value) && !isWindowsPlatform(platform);
 }
 
+/**
+ * The folder a typed path names. Spaces before the path are no part of it; those after it may
+ * be the folder's own, which the MC tells: it opens the folder without them when none has them.
+ */
 export function resolveProjectPathForDispatch(value: string, cwd?: string | null): string {
-  const trimmedValue = value.trim();
-  if (!isExplicitRelativePath(trimmedValue) || !cwd) {
-    return normalizeProjectPathForDispatch(trimmedValue);
+  const typed = value.trimStart();
+  if (!isExplicitRelativePath(typed.trimEnd()) || !cwd) {
+    return normalizeProjectPathForDispatch(typed);
   }
 
   const absoluteBase = splitAbsolutePath(normalizeProjectPathForDispatch(cwd));
   if (!absoluteBase) {
-    return normalizeProjectPathForDispatch(trimmedValue);
+    return normalizeProjectPathForDispatch(typed);
   }
 
   const nextSegments = [...absoluteBase.segments];
-  for (const segment of trimmedValue.split(/[\\/]+/)) {
+  for (const segment of typed.split(/[\\/]+/)) {
     if (segment.length === 0 || segment === ".") continue;
     if (segment === "..") {
       nextSegments.pop();
@@ -136,7 +140,7 @@ export function findProjectByPath<T extends { workspaceRoot?: string; cwd?: stri
 }
 
 export function inferProjectTitleFromPath(value: string): string {
-  const normalized = normalizeProjectPathForDispatch(value);
+  const normalized = normalizeProjectPathForDispatch(value.trim());
   const absolutePath = splitAbsolutePath(normalized);
   if (absolutePath) {
     return absolutePath.segments.findLast(Boolean) ?? normalized;
@@ -164,16 +168,14 @@ export function getBrowseDirectoryPath(currentPath: string): string {
 }
 
 export function ensureBrowseDirectoryPath(currentPath: string): string {
-  const trimmed = currentPath.trim();
-  if (trimmed.length === 0 || hasTrailingPathSeparator(trimmed)) {
-    return trimmed;
-  }
-  return `${trimmed}${preferredPathSeparator(trimmed)}`;
+  if (currentPath.trim().length === 0) return "";
+  if (hasTrailingPathSeparator(currentPath)) return currentPath;
+  return `${currentPath}${preferredPathSeparator(currentPath)}`;
 }
 
 export function getBrowseParentPath(currentPath: string): string | null {
-  const trimmed = normalizeProjectPathForDispatch(currentPath);
-  const absolutePath = splitAbsolutePath(trimmed);
+  const folder = normalizeProjectPathForDispatch(currentPath);
+  const absolutePath = splitAbsolutePath(folder);
   if (absolutePath) {
     if (absolutePath.segments.length === 0) return null;
     if (absolutePath.segments.length === 1) return absolutePath.root;
@@ -182,12 +184,12 @@ export function getBrowseParentPath(currentPath: string): string | null {
   }
 
   const separator = preferredPathSeparator(currentPath);
-  const lastSeparatorIndex = getLastPathSeparatorIndex(trimmed);
+  const lastSeparatorIndex = getLastPathSeparatorIndex(folder);
   if (lastSeparatorIndex < 0) return null;
-  if (lastSeparatorIndex === 2 && /^[a-zA-Z]:/.test(trimmed)) {
-    return `${trimmed.slice(0, 2)}${separator}`;
+  if (lastSeparatorIndex === 2 && /^[a-zA-Z]:/.test(folder)) {
+    return `${folder.slice(0, 2)}${separator}`;
   }
-  return trimmed.slice(0, lastSeparatorIndex + 1);
+  return folder.slice(0, lastSeparatorIndex + 1);
 }
 
 export function canNavigateUp(currentPath: string): boolean {

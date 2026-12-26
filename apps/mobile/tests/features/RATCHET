@@ -2,13 +2,60 @@
 # `cargo test -p hal_c2_mobile --test features` fails when one of them stops
 # passing; `-- --raise` adds the ones that newly pass. Never remove a line to
 # make a run pass: fix the regression.
+composer/attachments.feature: A failed upload blocks sending until it is retried or removed
+composer/context-references.feature: A bare @ opens the menu and says nothing matches
+composer/context-references.feature: A bare currency sign or a skill name starting with a digit opens the skill menu [$1password]
+composer/context-references.feature: A bare currency sign or a skill name starting with a digit opens the skill menu [$2fa]
+composer/context-references.feature: A bare currency sign or a skill name starting with a digit opens the skill menu [$]
+composer/context-references.feature: A path typed in the composer does not open the slash menu
+composer/context-references.feature: A slash typed after other text searches skills
+composer/context-references.feature: A slash typed after other text that starts no name is sent as typed [fix /this]
+composer/context-references.feature: A slash typed after other text that starts no name is sent as typed [look in /tmp]
+composer/context-references.feature: A slash typed after other text that starts no name is sent as typed [summarise /thread]
+composer/context-references.feature: A slash typed after other text that starts no name is sent as typed [that'll go great /s]
+composer/context-references.feature: The @ menu says it cannot search while the environment is away, and answers when it returns
+composer/context-references.feature: Typing a price does not open the skill menu [It costs $5]
+composer/context-references.feature: Typing a price does not open the skill menu [about €20]
+composer/context-references.feature: Typing a price does not open the skill menu [budget $9.99]
+composer/context-references.feature: Typing a price does not open the skill menu [raise $10k]
+composer/context-references.feature: Typing a price does not open the skill menu [£1,000 a month]
+composer/drafting-and-sending.feature: A message over 120,000 characters is sent whole
+composer/drafting-and-sending.feature: A send the MC rejects restores the draft
+composer/drafting-and-sending.feature: Each thread keeps its own draft
+composer/drafting-and-sending.feature: Sending while disconnected keeps the draft
+composer/drafting-and-sending.feature: The thread says a message is sending until its MC takes it
+composer/model-and-mode.feature: A composer that falls back to another account keeps the effort picked for the model
+composer/model-and-mode.feature: A custom model named like a Codex alias stays the model the user picked
+composer/model-and-mode.feature: A draft follows a model change made on another client
+composer/model-and-mode.feature: A fallback account takes no options that were not picked for what it shows ["Claude Team", with high effort of its own, "Claude Team" at its own high effort]
+composer/model-and-mode.feature: A fallback account takes no options that were not picked for what it shows [only a Codex account, the Codex model at its default effort]
 composer/model-and-mode.feature: A model picked in the composer runs the next turn however it starts [another agent sends a message to the thread]
 composer/model-and-mode.feature: A model picked in the composer runs the next turn however it starts [the user answers the agent's question]
+composer/model-and-mode.feature: A new thread on another machine shows that machine's defaults
 composer/model-and-mode.feature: A new thread says which permissions its first message uses
 composer/model-and-mode.feature: A newly chosen model starts with its own traits
+composer/model-and-mode.feature: A pick reaches the thread on an MC that keeps no selection revision
+composer/model-and-mode.feature: A project that is not a Git repository starts its thread in its folder
+composer/model-and-mode.feature: A provider's older models are shown in place from the end of the list
+composer/model-and-mode.feature: A send picked against a selection that moved elsewhere is refused
+composer/model-and-mode.feature: A send with no pick keeps a change made on another client
+composer/model-and-mode.feature: A short name the model manifest gives wins over the worked-out one
 composer/model-and-mode.feature: A started thread always names its permissions
+composer/model-and-mode.feature: A started thread can move to another provider
+composer/model-and-mode.feature: A thread saved under a model alias keeps its effort
+composer/model-and-mode.feature: A thread saved without model options keeps the model's defaults
+composer/model-and-mode.feature: A thread whose account is off keeps it rather than move to another
+composer/model-and-mode.feature: An existing thread offers every account its conversation can continue on
+composer/model-and-mode.feature: Every saved custom model is offered
+composer/model-and-mode.feature: Favourite models are listed first and can be unfavourited
+composer/model-and-mode.feature: In a cluster, each machine's answers decide only its own threads' picks
+composer/model-and-mode.feature: New threads start with the default permissions
+composer/model-and-mode.feature: The model button shows the name the user would say [Claude, Claude Opus 5.5, Opus 5.5]
+composer/model-and-mode.feature: The model button shows the name the user would say [Codex, GPT-5.5, GPT-5.5]
+composer/model-and-mode.feature: The model button shows the name the user would say [OpenCode, NVIDIA: Nemotron 3 Super, Nemotron 3 Super]
 composer/model-and-mode.feature: The model picker says which version an alias runs
 composer/model-and-mode.feature: The phone's back leaves the permissions menu before the model control
+composer/model-and-mode.feature: The user's own access change keeps their unsent pick
 composer/model-and-mode.feature: Typing after choosing a new thread's permissions writes the prompt
 composer/prompt-links.feature: A prompt link asks before replacing what the user already wrote
 composer/prompt-links.feature: A prompt link cannot change how the thread runs [a new worktree, workspace choice]
@@ -32,6 +79,8 @@ composer/question-answers.feature: Questions in one request are sent only when e
 composer/question-answers.feature: Review comments attached to a question answer reach the agent with their full text
 composer/question-answers.feature: Stopping or expiring a question recovers an edited custom answer into the thread draft [the turn ends without an answer]
 composer/question-answers.feature: Stopping or expiring a question recovers an edited custom answer into the thread draft [the user stops the turn]
+composer/question-answers.feature: The answer button moves on while a question still waits
+composer/question-answers.feature: The answer button on the last question goes back to one left unanswered
 composer/question-answers.feature: The question panel can be folded away to read the conversation
 composer/question-answers.feature: Undo restores an answer without leaving a second copy
 composer/queue-and-steer.feature: A queued message can be removed on the phone
@@ -115,7 +164,9 @@ connections/connection-health.feature: What the environment answers decides whet
 connections/connection-health.feature: What the environment answers decides whether the client keeps trying [the environment has no such authentication endpoint, stops retrying, The environment endpoint could not be found.]
 connections/connection-health.feature: What the environment answers decides whether the client keeps trying [the environment rejects the authentication request, stops retrying, The environment rejected the authentication request.]
 connections/connection-health.feature: What the environment answers decides whether the client keeps trying [the environment says the credential is invalid, stops retrying, The environment credential is invalid.]
+connections/pairing.feature: A machine whose certificate is not trusted is not paired with in the clear
 files/adding-projects.feature: A clone on another machine of the cluster shows its progress too
+files/adding-projects.feature: A clone that finishes shows the repository's icon without a restart
 files/adding-projects.feature: A failed or cancelled clone offers to remove the project it created
 files/adding-projects.feature: A finished clone offers to open its project
 files/adding-projects.feature: A folder the environment refuses to add says why
@@ -673,6 +724,7 @@ plugins/cliproxyapi.feature: The page signs in by asking for the address the bro
 plugins/plugin-contributions.feature: A UI part follows the state its MC part publishes
 plugins/plugin-contributions.feature: A disabled package can be checked to compile without enabling it
 plugins/plugin-contributions.feature: A failed plugin can be restarted from its settings
+plugins/plugin-contributions.feature: A machine cannot supply the plugin page of another machine
 plugins/plugin-contributions.feature: A page that could not be fetched is asked for again once its environment is back
 plugins/plugin-contributions.feature: A page whose UI part fails to load shows the error in its tab
 plugins/plugin-contributions.feature: A plugin adds a section to the sidebar
@@ -862,6 +914,7 @@ source-control/push-pull-and-default-branch.feature: A tracked branch honours it
 source-control/push-pull-and-default-branch.feature: Create PR publishes to a separate push address
 source-control/push-pull-and-default-branch.feature: Push and create PR checks the configured destination
 source-control/push-pull-and-default-branch.feature: The default-branch confirmation on the terminal client and phone
+source-control/repository-discovery-clone-publish.feature: A clone given an earlier clone's project opens that project
 source-control/review-diffs.feature: Choosing what to compare against
 source-control/review-diffs.feature: Commenting on lines adds review context to the composer
 source-control/review-diffs.feature: Switching between stacked and split views on the desktop and phone
@@ -1449,6 +1502,7 @@ timeline/tool-calls.feature: A tool of another server with the same name is not 
 timeline/tool-calls.feature: A turn that failed says why in the activity log [at a provider usage limit that resets at 17:00, "Usage limit reached. Retry after" that time, without the message]
 timeline/tool-calls.feature: A turn that failed says why in the activity log [at a provider usage limit with no reset time, "Usage limit reached." alone]
 timeline/tool-calls.feature: A turn that failed says why in the activity log [with an error, the error's title, its message and when it happened]
+timeline/tool-calls.feature: A turn's changed files say how many more are only in the full diff
 timeline/tool-calls.feature: A turn's failure cannot be opened for more detail
 timeline/tool-calls.feature: A usage limit is not marked as a failed call
 timeline/tool-calls.feature: An ACP agent's read, search and fetch tools keep their meaning [fetch, a web search]

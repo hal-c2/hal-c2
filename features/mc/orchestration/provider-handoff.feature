@@ -412,14 +412,14 @@ Feature: Changing model and provider mid-thread
     And "t1" shows no goal
 
   # CodexAdapterV2.ts injectHistory (thread/inject_items).
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: Codex takes a handed-over conversation as its own history
     Given the user switched "t1" to "codex"
     When the user sends a message to "t1"
     Then Codex is given the earlier conversation as history of its own thread
     And the message Codex receives holds only what the user wrote
 
-  @backlog @mc @plugin-codex
+  @mc @plugin-codex
   Scenario: A Codex too old to take history gets it with the message instead
     Given the user switched "t1" to a Codex that does not know how to take history
     When the user sends a message to "t1"
@@ -561,7 +561,7 @@ Feature: Changing model and provider mid-thread
       | sets another model for                 |
       | sends a message on another model to    |
 
-  @backlog @mc
+  @mc
   Scenario Outline: A change the provider cannot take in place restarts it on the same conversation
     Given "t1" has a live provider process
     When the user changes <what> of "t1" and sends a message
@@ -574,7 +574,7 @@ Feature: Changing model and provider mid-thread
       | the workspace                                                                              |
       | the instance, to another of the same provider that shares its home and so its conversation |
 
-  @backlog @mc
+  @mc
   Scenario Outline: A change the provider takes in place keeps its process
     Given "t1" has a live provider process
     When the user changes <what> of "t1" and sends a message

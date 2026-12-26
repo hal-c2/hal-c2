@@ -233,6 +233,20 @@ fn effort_id(world: &World) -> String {
         )
 }
 
+/// A second thread, on Codex, and its key.
+pub fn other_thread(world: &mut World) -> Outcome<String> {
+    let id = "thread-2";
+    if !world.mc.threads.contains_key(id) {
+        let row = json!({"id": id, "title": "Other", "projectId": PROJECT,
+                         "createdAt": "2026-09-23T09:00:00Z", "updatedAt": "2026-09-23T09:00:00Z",
+                         "modelSelection": {"instanceId": "codex", "model": "gpt-5"}});
+        world.mc.threads.insert(id.into(), row.clone());
+        world.mc.send_row(id, &row);
+        world.sync()?;
+    }
+    Ok(format!("{}:{id}", world.mc.environment_id))
+}
+
 pub fn register(steps: &mut Steps) {
     register_traits(steps);
     // The MC's providers.
@@ -650,18 +664,6 @@ pub fn register(steps: &mut Steps) {
     });
 
     // A draft's pick gives way once the thread runs it (ComposerDraftFollowsSteps.cpp).
-    let other_thread = |world: &mut World| -> Outcome<String> {
-        let id = "thread-2";
-        if !world.mc.threads.contains_key(id) {
-            let row = json!({"id": id, "title": "Other", "projectId": PROJECT,
-                             "createdAt": "2026-09-23T09:00:00Z", "updatedAt": "2026-09-23T09:00:00Z",
-                             "modelSelection": {"instanceId": "codex", "model": "gpt-5"}});
-            world.mc.threads.insert(id.into(), row.clone());
-            world.mc.send_row(id, &row);
-            world.sync()?;
-        }
-        Ok(format!("{}:{id}", world.mc.environment_id))
-    };
     let set_model = |world: &mut World, instance_id: &str, model: &str| -> Outcome {
         update_thread(
             world,
@@ -863,6 +865,7 @@ fn picker_steps(steps: &mut Steps) {
                 composer: false,
                 editable: true,
                 preview: false,
+                files: false,
             },
         )
     });
@@ -907,13 +910,14 @@ fn picker_steps(steps: &mut Steps) {
                 composer: true,
                 editable: true,
                 preview: false,
+                files: false,
             },
         )
     });
 }
 
 /// The effort the composer shows now.
-fn effort_value(world: &World) -> String {
+pub fn effort_value(world: &World) -> String {
     let id = effort_id(world);
     composer(world)["options"]
         .as_array()
@@ -968,6 +972,11 @@ fn seed_default(world: &mut World, selection: Value) -> Outcome {
 /// What the scenario's last send ran on.
 #[derive(Default)]
 struct LastSend(Value);
+
+/// Notes what the turn `commands` sent runs on, for the `Then` that reads it.
+pub fn note_sent(world: &mut World, commands: &[Value]) {
+    world.part::<LastSend>().0 = ran_on(world, commands);
+}
 
 /// The selection the turn `commands` sent runs on: the message's, or with
 /// none (nothing picked) the thread's own, which the MC runs.

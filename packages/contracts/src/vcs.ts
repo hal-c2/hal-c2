@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { ExactPath, FolderPath, NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 export const VcsDriverKind = Schema.Literals(["git", "jj", "unknown"]);
 export type VcsDriverKind = typeof VcsDriverKind.Type;
@@ -31,14 +31,14 @@ export type VcsDriverCapabilities = typeof VcsDriverCapabilities.Type;
 
 export const VcsRepositoryIdentity = Schema.Struct({
   kind: VcsDriverKind,
-  rootPath: TrimmedNonEmptyString,
-  metadataPath: Schema.NullOr(TrimmedNonEmptyString),
+  rootPath: FolderPath,
+  metadataPath: Schema.NullOr(FolderPath),
   freshness: VcsFreshness,
 });
 export type VcsRepositoryIdentity = typeof VcsRepositoryIdentity.Type;
 
 export const VcsListWorkspaceFilesResult = Schema.Struct({
-  paths: Schema.Array(TrimmedNonEmptyString),
+  paths: Schema.Array(ExactPath),
   truncated: Schema.Boolean,
   freshness: VcsFreshness,
 });

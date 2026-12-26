@@ -208,6 +208,13 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context |> open(number, %{"author" => %{"login" => author}}) |> refresh()
   end
 
+  step "\#{int} by a collaborator who can only {string} is opened on {string}",
+       %{args: [number, role, _repo]} = context do
+    context
+    |> open(number, %{"authorAssociation" => "COLLABORATOR", "authorRole" => role})
+    |> refresh()
+  end
+
   step "\#{int} changing {int} lines is opened on {string}",
        %{args: [number, lines, _]} = context do
     context
@@ -527,6 +534,20 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
       "unsignedCommits" => true,
       "isCrossRepository" => true,
       "headOwner" => owner
+    })
+    |> refresh()
+  end
+
+  step "a commit signed by {string} is pushed to \#{int} while its review runs",
+       %{args: [signer, number]} = context do
+    files = %{"src/limits.ts" => @limits <> "export const later = 1;\n"}
+
+    context
+    |> put_in([:heads, number], push_head(context, number, files))
+    |> open(number, %{
+      "unsignedCommits" => false,
+      "committers" => [signer],
+      "updatedAt" => "2026-09-05T00:00:00Z"
     })
     |> refresh()
   end
@@ -1521,6 +1542,12 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   step "a member left the unresolved review comment {string} on \#{int}",
        %{args: [body, number]} = context do
     review_comment(context, number, "octocat", "MEMBER", body)
+  end
+
+  step "a member's HAL-C2 posted the finding {string} on \#{int} from a sandboxed review",
+       %{args: [body, number]} = context do
+    marker = "<!-- hal-c2-code-review:acme/api##{number}@#{String.duplicate("a", 40)} -->"
+    review_comment(context, number, "octocat", "MEMBER", "#{body}\n\n#{marker}")
   end
 
   step "someone who is not a member or collaborator left the unresolved review comment {string} on \#{int}",
@@ -2603,6 +2630,13 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
   end
 
+  step "the new review's prompt does not include {string}", %{args: [text]} = context do
+    {review, context} = await_review(context, 12, &(&1["threadId"] != context.thread))
+    prompt = prompt(review["threadId"])
+    refute prompt =~ text, prompt
+    context
+  end
+
   step "the review of \#{int} is failed saying the agent gave no findings",
        %{args: [number]} = context do
     {review, context} = await_review(context, number, &(&1["status"] == "failed"))
@@ -3171,11 +3205,29 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     save(context, %{"verdictAsComment" => true})
   end
 
+  step "the user posts verdicts as decisions", context do
+    save(context, %{"verdictAsComment" => false})
+  end
+
+  step "the user posts verdicts of {string} as comments", %{args: [repo]} = context do
+    save(context, %{"verdictAsCommentByRepository" => %{repo => true}})
+  end
+
+  step "the user posts verdicts of {string} as decisions", %{args: [repo]} = context do
+    save(context, %{"verdictAsCommentByRepository" => %{repo => false}})
+  end
+
   step "the user publishes the review of \#{int} with the verdict {string}",
        %{args: [number, verdict]} = context do
     context = context |> running(number) |> report(findings(@verdicts[verdict], 1))
     context = await_review!(context, number, &(&1["status"] == "waiting"))
     publish(context, number)
+  end
+
+  step "\#{int} gets a request for changes", %{args: [number]} = context do
+    assert [call] = World.cli_calls(context, "pulls/#{number}/reviews")
+    assert JSON.decode!(call["stdin"])["event"] == "REQUEST_CHANGES"
+    context
   end
 
   step "\#{int} gets a commented review rather than a request for changes",
@@ -4438,7 +4490,8 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     }
 
   # GitHub's answers when code review reads who stands behind pull request `pr`: its
-  # author, a user unless `authorType` says, and a member unless `pr` says otherwise (`authorAssociation`), added each of
+  # author, a user unless `authorType` says, and a member unless `pr` says otherwise (`authorAssociation`),
+  # who can write to the repository unless `authorRole` says what they can do, added each of
   # its labels (or `labeledBy` did, or `labelEvents` say who added which) and asked for
   # each of its reviews; its commits come from `headOwner`'s fork when it
   # `isCrossRepository`, and were signed by its author unless `committers` (logins)
@@ -4540,42 +4593,61 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
         end)
       end
 
-    [
-      %{
-        "args" => ["compare/", "...#{pr["headRefOid"]}"],
-        "stdout" => %{"merge_base_commit" => %{"sha" => merge_base}}
-      },
-      %{
-        "args" => ["api graphql"],
-        "stdin" => ["PullRequestTrust", ~s("number":#{pr["number"]},)],
-        "stdout" => %{
-          "data" => %{
-            "viewer" => %{"login" => "monalisa", "id" => "id-monalisa"},
-            "repository" => %{
-              "pullRequest" => %{
-                "author" => author,
-                "authorAssociation" => pr["authorAssociation"] || "MEMBER",
-                "isCrossRepository" => pr["isCrossRepository"] == true,
-                "headRefOid" => pr["headRefOid"],
-                "baseRefName" => base,
-                "baseRef" => %{"target" => %{"oid" => base_sha}},
-                "headRepositoryOwner" =>
-                  if(owner = pr["headOwner"],
-                    do: account(pr, "User", owner),
-                    else: account(pr, "Organization", "acme")
-                  ),
-                "commits" => %{"pageInfo" => %{"hasNextPage" => false}, "nodes" => committers},
-                "comments" => %{"nodes" => comments},
-                "timelineItems" => %{
-                  "pageInfo" => %{"hasPreviousPage" => pr["timelineCut"] == true},
-                  "nodes" => events
+    association = pr["authorAssociation"] || "MEMBER"
+    role = pr["authorRole"] || "write"
+
+    permission =
+      if association in ~w(MEMBER COLLABORATOR),
+        do: [
+          %{
+            "args" => ["collaborators/#{author["login"]}/permission"],
+            "stdout" => %{
+              # GitHub gives triage as `read` here, and by its name only in `role_name`.
+              "permission" => if(role == "triage", do: "read", else: role),
+              "role_name" => role,
+              "user" => %{"login" => author["login"], "node_id" => author["id"]}
+            }
+          }
+        ],
+        else: []
+
+    permission ++
+      [
+        %{
+          "args" => ["compare/", "...#{pr["headRefOid"]}"],
+          "stdout" => %{"merge_base_commit" => %{"sha" => merge_base}}
+        },
+        %{
+          "args" => ["api graphql"],
+          "stdin" => ["PullRequestTrust", ~s("number":#{pr["number"]},)],
+          "stdout" => %{
+            "data" => %{
+              "viewer" => %{"login" => "monalisa", "id" => "id-monalisa"},
+              "repository" => %{
+                "pullRequest" => %{
+                  "author" => author,
+                  "authorAssociation" => association,
+                  "isCrossRepository" => pr["isCrossRepository"] == true,
+                  "headRefOid" => pr["headRefOid"],
+                  "baseRefName" => base,
+                  "baseRef" => %{"target" => %{"oid" => base_sha}},
+                  "headRepositoryOwner" =>
+                    if(owner = pr["headOwner"],
+                      do: account(pr, "User", owner),
+                      else: account(pr, "Organization", "acme")
+                    ),
+                  "commits" => %{"pageInfo" => %{"hasNextPage" => false}, "nodes" => committers},
+                  "comments" => %{"nodes" => comments},
+                  "timelineItems" => %{
+                    "pageInfo" => %{"hasPreviousPage" => pr["timelineCut"] == true},
+                    "nodes" => events
+                  }
                 }
               }
             }
           }
         }
-      }
-    ]
+      ]
   end
 
   # GitHub's answer when pull request `pr` (as `gh pr list --json` gives it) is read on its own.
@@ -4664,13 +4736,16 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
   end
 
   # Hubot, with the `association` GitHub gives them, comments `body` on `number`.
-  defp comment(context, number, body, association) do
-    comment = %{
+  defp said(body, association, at),
+    do: %{
       "author" => %{"__typename" => "User", "login" => "hubot", "id" => "id-hubot"},
       "authorAssociation" => association,
       "body" => body,
-      "createdAt" => DateTime.utc_now() |> DateTime.to_iso8601()
+      "createdAt" => at
     }
+
+  defp comment(context, number, body, association) do
+    comment = said(body, association, DateTime.utc_now() |> DateTime.to_iso8601())
 
     context
     |> Map.update(
@@ -5109,6 +5184,48 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     context
   end
 
+  step "the shipped review flow hears comments only", context do
+    graph = HalC2.Flows.graph(HalC2.Streams.state(HalC2.Flows.stream_id(@shipped_flow_id)))
+
+    {_, context} =
+      World.call!(context, "flow.node.update", %{
+        "flowId" => @shipped_flow_id,
+        "nodeId" => "trigger",
+        "config" => Map.put(graph.nodes["trigger"]["config"], "events", ["commented"])
+      })
+
+    :ok = HalC2.Flows.GitHubPoll.poll_now()
+    context
+  end
+
+  step "GitHub delivers a comment {string} on \#{int} of {string} to the flow, by someone who is not a member or collaborator",
+       %{args: [body, number, repo]} = context do
+    now = advance_flow_clock(context, 60)
+    said = said(body, "NONE", now)
+
+    Agent.update(context.flow_github, fn world ->
+      %{
+        world
+        | comments: [
+            %{
+              "id" => 1,
+              "issue_url" => "https://api.github.com/repos/#{repo}/issues/#{number}",
+              "html_url" => "https://github.com/#{repo}/pull/#{number}#issuecomment-1",
+              "body" => body,
+              "user" => %{"login" => said["author"]["login"]},
+              "created_at" => now,
+              "updated_at" => now
+            }
+          ]
+      }
+    end)
+
+    context
+    |> Map.put(:comments, %{number => [said]})
+    |> open(number)
+    |> deliver_flow_pr(repo, number)
+  end
+
   step "GitHub delivers pull request \#{int} opened on {string} to the flow",
        %{args: [number, repo]} = context do
     context
@@ -5184,7 +5301,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     github =
       ExUnit.Callbacks.start_supervised!(
         Supervisor.child_spec(
-          {Agent, fn -> %{issues: [], pulls: %{}} end},
+          {Agent, fn -> %{issues: [], comments: [], pulls: %{}} end},
           id: :code_review_flow_github
         )
       )
@@ -5312,7 +5429,7 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
         {:ok, rows, "\"#{:erlang.phash2(rows)}\""}
 
       String.ends_with?(path, "/issues/comments") ->
-        {:ok, [], "\"empty\""}
+        {:ok, world.comments, "\"#{:erlang.phash2(world.comments)}\""}
 
       match = Regex.run(~r{/pulls/(\d+)$}, path) ->
         number = String.to_integer(List.last(match))

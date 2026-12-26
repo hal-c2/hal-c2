@@ -316,8 +316,6 @@ defmodule HalC2.PullRequests.GitHub do
         commits(first: 100) {
           pageInfo { hasNextPage }
           nodes { commit {
-            committer { user { __typename login id } }
-            author { user { __typename login id } }
             signature {
               isValid
               wasSignedByGitHub
@@ -3127,24 +3125,27 @@ defmodule HalC2.PullRequests.GitHub do
   Who stands behind a pull request, for deciding whether to act on it: `%{"viewer",
   "viewerId", "author", "isCrossRepository", "headOwner", "headOwnerId",
   "headOwnerType", "headSha", "baseRef", "baseSha", "mergeBase", "committers",
-  "committersComplete", "pusher", "comments", "labeled", "requested"}`. An actor is
+  "committersComplete", "committersInferred", "pusher", "comments", "labeled",
+  "requested"}`. An actor is
   `%{"login", "id", "type", "isBot", "isUser", "association", "role"}`: `id` is the
   account's immutable node id and `type` its kind (`User`, `Bot`, `Organization`,
   `Mannequin`), so a renamed account keeps its identity and a recycled login does
   not take it. `association` is GitHub's `authorAssociation` (`OWNER`, `MEMBER`,
   `COLLABORATOR`, `CONTRIBUTOR`, `NONE`, ...), known for the author and each
   commenter; `role` is the actor's permission on the repository (`admin`, `maintain`,
-  `write`, `triage`, `read`), read for whoever last added `label`, last asked the
+  `write`, `triage`, `read`), read for an author who is a member or collaborator, as
+  neither says what they can do, and for whoever last added `label`, last asked the
   viewer for a review, last force-pushed the head and supplied its commits, and nil
   where GitHub would not say. `committers` are the distinct accounts that supplied
   the head's commits, never by Git's own author or committer fields: a commit's
-  signer where GitHub verified a user's signature; for a commit GitHub signed itself
-  (`web-flow`, the update-branch button), the account it made it for, where it links
-  one (a commit GitHub made for a bot links none); for any other,
-  whoever can push to the head repository: no one added on a branch of the
-  repository itself, whose writers alone can push there, and the owner of a fork. A
-  supplier GitHub links to no account (a gone fork) is an actor with a nil `login`. `committersComplete` is false when the head has more commits
-  than one read holds. `pusher` is whoever last force-pushed the head, or nil; an
+  signer where GitHub verified a user's signature; for any other, one GitHub signed
+  itself (`web-flow`) included, whoever can push to the head repository: no one added
+  on a branch of the repository itself, whose writers alone can push there, and the
+  owner of a fork. A supplier GitHub links to no account (a gone fork) is an actor
+  with a nil `login`. `committersComplete` is false when the head has more commits
+  than one read holds, and `committersInferred` is true when a fork's owner was
+  named for a commit no signature vouches for: anyone the owner lets push to the
+  fork may have supplied it. `pusher` is whoever last force-pushed the head, or nil; an
   actor with a nil `login` when the last hundred events may have left it out or its
   account is gone.
   `baseRef` and `baseSha` are the base branch and its tip as read, and `mergeBase`
@@ -3162,7 +3163,7 @@ defmodule HalC2.PullRequests.GitHub do
     with {:ok, data} <- graphql(ctx, @trust_query, vars(ctx)),
          %{} = pr <- get_in(data, ["repository", "pullRequest"]) do
       viewer = trimmed(get_in(data, ["viewer", "login"]))
-      author = trust_actor(pr["author"], pr["authorAssociation"])
+      author = trust_author(ctx, trust_actor(pr["author"], pr["authorAssociation"]))
       events = get_in(pr, ["timelineItems", "nodes"]) || []
       label = trimmed(label)
       # A full page GitHub does not say is all there is may have left older events out:
@@ -3207,7 +3208,7 @@ defmodule HalC2.PullRequests.GitHub do
           _ -> event_actors(ctx, pushed, author) || %{"login" => nil}
         end
 
-      {committers, complete} = trust_committers(ctx, pr["commits"], author, pr)
+      {committers, complete, inferred} = trust_committers(ctx, pr["commits"], author, pr)
 
       # The merge-base the diff is taken from, as GitHub compares the base's tip
       # with the head: it moves only when the head is rebased onto the base or the
@@ -3237,6 +3238,7 @@ defmodule HalC2.PullRequests.GitHub do
          "mergeBase" => merge_base,
          "committers" => committers,
          "committersComplete" => complete,
+         "committersInferred" => inferred,
          "pusher" => pusher,
          "comments" => trust_comments(get_in(pr, ["comments", "nodes"]) || []),
          "labeled" => event_actors(ctx, labeled, author),
@@ -3268,18 +3270,31 @@ defmodule HalC2.PullRequests.GitHub do
     end
   end
 
+  # The author with their role, where their association leaves it open: `OWNER` says it,
+  # and no other association is one of the repository's own people.
+  defp trust_author(ctx, %{"association" => association} = author)
+       when association in ~w(MEMBER COLLABORATOR),
+       do: with_role(author, ctx)
+
+  defp trust_author(_ctx, author), do: author
+
   # How many distinct suppliers of a head have their permission read: each is a call
   # of its own, and one past them keeps no role, which only keeps it untrusted.
   @committer_roles 10
 
   # The distinct accounts that supplied the head's commits (`supplier/2`), each with
-  # its standing in the repository, and whether every commit was read. No `commits`
-  # at all reads as none read.
+  # its standing in the repository, whether every commit was read, and whether any was
+  # put down to a fork's owner without a signature. No `commits` at all reads as none
+  # read.
   defp trust_committers(ctx, %{"nodes" => nodes} = commits, author, pr) when is_list(nodes) do
+    supplied =
+      nodes |> Enum.filter(&is_map/1) |> Enum.map(&supplier(get_in(&1, ["commit"]) || %{}))
+
+    pushers = pushers(pr)
+
     suppliers =
-      nodes
-      |> Enum.filter(&is_map/1)
-      |> Enum.map(&supplier(get_in(&1, ["commit"]) || %{}, pr))
+      supplied
+      |> Enum.map(&if(&1 == :pushers, do: pushers, else: &1))
       |> Enum.reject(&(&1 == :writers))
       |> Enum.uniq_by(&supplier_key/1)
 
@@ -3297,49 +3312,30 @@ defmodule HalC2.PullRequests.GitHub do
           end
       end)
 
-    {committers, get_in(commits, ["pageInfo", "hasNextPage"]) != true}
+    {committers, get_in(commits, ["pageInfo", "hasNextPage"]) != true,
+     :pushers in supplied and pushers != :writers}
   end
 
-  defp trust_committers(_ctx, _commits, _author, _pr), do: {[], false}
+  defp trust_committers(_ctx, _commits, _author, _pr), do: {[], false, true}
 
-  # Who supplied one commit of `pr`'s head. Never an account linked solely by the
+  # Who supplied one commit of a pull request's head. Never an account linked solely by the
   # commit's self-reported email, which anyone can forge:
   # - signed with a user's key GitHub verified (`signature.signer`), that signer;
-  # - signed by GitHub itself (`signature.wasSignedByGitHub`), the authenticated
-  #   account GitHub made it for (`author.user` for `web-flow`, else `committer.user`);
-  #   when it links none, as one GitHub made for a bot (Dependabot, a GitHub App)
-  #   never does, whoever can push to the head repository, as for an unsigned
-  #   commit. Such a commit's `author.user` is linked by its email alone, which a
-  #   commit made on a fork can carry too, so it names no one;
-  # - anything else, whoever can push to the head repository: on a branch of the
-  #   repository itself only its writers can, so `:writers`, which adds no supplier;
-  #   on a fork its owner, or `:unlinked` when the fork or its owner is gone.
-  defp supplier(commit, pr) do
+  # - anything else, one GitHub signed itself included (`signature.wasSignedByGitHub`,
+  #   signer `web-flow`: an edit on its site, a merge, a bot's commit), whoever can
+  #   push to the head repository. GitHub's signature does not vouch for the author:
+  #   a squash merge names whoever opened the pull request, whoever merged it and
+  #   whatever was pushed to it. On a branch of the repository itself only its writers
+  #   can push, so `:writers`, which adds no supplier; on a fork its owner, or
+  #   `:unlinked` when the fork or its owner is gone.
+  defp supplier(commit) do
     sig = commit["signature"]
     signer = is_map(sig) && sig["signer"]
 
-    cond do
-      not match?(%{"isValid" => true}, sig) ->
-        pushers(pr)
-
-      is_map(signer) and not same_login?(signer["login"], "web-flow") ->
-        {:account, signer}
-
-      sig["wasSignedByGitHub"] == true ->
-        committer = get_in(commit, ["committer", "user"])
-
-        actor =
-          cond do
-            not is_map(committer) -> nil
-            same_login?(committer["login"], "web-flow") -> get_in(commit, ["author", "user"])
-            true -> committer
-          end
-
-        if is_map(actor), do: {:account, actor}, else: pushers(pr)
-
-      true ->
-        pushers(pr)
-    end
+    if match?(%{"isValid" => true}, sig) and sig["wasSignedByGitHub"] != true and
+         is_map(signer) and not same_login?(signer["login"], "web-flow"),
+       do: {:account, signer},
+       else: :pushers
   end
 
   # Whoever can push to `pr`'s head repository, for a commit no signature vouches for.
@@ -3368,32 +3364,30 @@ defmodule HalC2.PullRequests.GitHub do
       is_map(author) and actor["type"] == author["type"] and
         same_login?(actor["login"], author["login"])
 
-  # `actor` with its standing in the repository: the author's association when it is
-  # the author, else a user's permission read by login. Only a user's is read, and a
+  # `actor` with its standing in the repository: the author's own when it is the author,
+  # else its permission.
+  defp standing(actor, ctx, author) do
+    if same_account?(actor, author) and match?(%{"isUser" => true}, actor),
+      do: Map.merge(actor, Map.take(author, ~w(association role))),
+      else: with_role(actor, ctx)
+  end
+
+  # `actor` with its permission, read by login. Only a user's is read, and a
   # user goes by no other account's: a bot, a mannequin of an import or any other
   # kind of account may share its login with a user it is not. The permission is
   # read by login, so it is the actor's only when GitHub says it is of the account
   # with the actor's id: the login may have changed hands since the actor was read.
-  defp standing(actor, ctx, author) do
-    cond do
-      same_account?(actor, author) and match?(%{"isUser" => true}, actor) ->
-        %{actor | "association" => author["association"]}
+  defp with_role(%{"isUser" => true, "id" => own} = actor, ctx) do
+    case rest(ctx, "collaborators/#{encode(actor["login"])}/permission") do
+      {:ok, %{"user" => %{"node_id" => ^own}} = answer} when is_binary(own) ->
+        %{actor | "role" => collaborator_role(answer)}
 
-      actor["isUser"] != true ->
+      _ ->
         actor
-
-      true ->
-        own = actor["id"]
-
-        case rest(ctx, "collaborators/#{encode(actor["login"])}/permission") do
-          {:ok, %{"user" => %{"node_id" => ^own}} = answer} when is_binary(own) ->
-            %{actor | "role" => collaborator_role(answer)}
-
-          _ ->
-            actor
-        end
     end
   end
+
+  defp with_role(actor, _ctx), do: actor
 
   @doc """
   The account holding `login` on the pull request's host now, as

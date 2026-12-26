@@ -58,6 +58,32 @@ defmodule HalC2.ProjectClonesTest do
              HalC2.StreamState.get(project, "project")["project-9"]
   end
 
+  # hal-c2#3971
+  test "a clone goes into the empty folder whose name ends in a space, not the one beside it",
+       %{origin: origin, dir: dir} do
+    {:ok, []} = HalC2.ProjectClones.subscribe(self())
+    beside = Path.join(dir, "checkout")
+    for folder <- [beside, beside <> " "], do: File.mkdir_p!(folder)
+    dest = beside <> " "
+
+    assert {:ok, %{"cwd" => ^dest}} = start("spaced", origin, dest)
+
+    assert_receive {:hal_c2_project_clones, _, [%{"phase" => "done", "projectId" => "spaced"}]},
+                   10_000
+
+    assert File.read!(Path.join(dest, "README.md")) == "hello\n"
+    assert File.ls!(beside) == []
+    assert [%{"id" => "spaced", "workspaceRoot" => ^dest}] = HalC2.Projects.stored()
+
+    # With no folder of that name, the spaces were a stray paste.
+    shop = Path.join(dir, "shop")
+    assert {:ok, %{"cwd" => ^shop}} = start("pasted", origin, shop <> " \n")
+
+    assert_receive {:hal_c2_project_clones, _,
+                    [_, %{"phase" => "done", "projectId" => "pasted"}]},
+                   10_000
+  end
+
   # hal-c2#3112
   test "a token in the address's query reaches git and no client", %{origin: origin, dir: dir} do
     # The host's address leads to `origin`, under a name that keeps the query.

@@ -160,6 +160,31 @@ defmodule HalC2.PluginsHostProvidersTest do
              HalC2.Plugins.providers() |> Enum.find(&(&1["instanceId"] == "acme"))
   end
 
+  # A provider from a package is not there when settings are first read, so what only its
+  # description calls a secret is moved into the secret store once it is.
+  test "a provider that comes later has its secret settings sealed", %{tmp_dir: dir} do
+    config = %{"phrase" => "open sesame", "region" => "eu"}
+    instance = %{"driver" => "acme", "config" => config}
+
+    {:ok, _} =
+      HalC2.Settings.update(&put_in(&1, ["providerInstances", "acme-work"], instance))
+
+    shown = fn -> HalC2.Settings.settings()["providerInstances"]["acme-work"]["config"] end
+    assert shown.() == config
+
+    acme_provider(~s([%{key: "phrase", type: "secret"}, %{key: "region", type: "text"}]))
+    HalC2.Plugins.handle("rescan", %{})
+
+    assert {:ok, _} =
+             HalC2.Plugins.handle("enable", %{"id" => "acme", "acceptPermissions" => []})
+
+    # A call behind what the host told the settings.
+    _ = :sys.get_state(HalC2.Settings)
+    assert shown.() == %{config | "phrase" => "••••••"}
+    refute File.read!(Path.join(dir, "settings.json")) =~ "sesame"
+    assert HalC2.Settings.instance_setting("acme-work", "phrase") == "open sesame"
+  end
+
   test "an instance's environment and settings are not shown" do
     entries = listed()
     encoded = JSON.encode!(entries)
@@ -202,7 +227,7 @@ defmodule HalC2.PluginsHostProvidersTest do
   # A provider plugin of the user's own (not a bundled one), as a file in the
   # plugins directory. Its process holds a start the test armed through
   # `:persistent_term`, once, until the test releases it.
-  defp acme_provider do
+  defp acme_provider(instance_settings \\ "[]") do
     File.mkdir_p!(plugins_dir())
 
     File.write!(Path.join(plugins_dir(), "acme.ex"), """
@@ -221,7 +246,8 @@ defmodule HalC2.PluginsHostProvidersTest do
             driver: "acme",
             name: "Acme",
             capabilities: [],
-            models: [%{slug: "acme-1", name: "Acme One"}]
+            models: [%{slug: "acme-1", name: "Acme One"}],
+            instance_settings: #{instance_settings}
           }
         }
       end

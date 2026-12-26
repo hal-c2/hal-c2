@@ -6,6 +6,10 @@ defmodule HalC2.Test.OldMc do
 
   The stub tells `observer` (`reset/2`) `{:old_mc_unsubscribed, pid}` for each
   unsubscribe it takes, so a test can wait on a socket letting go of it.
+
+  It can also run this release's `HalC2.PreviewAutomation` (`start_broker/2`), as a
+  member clients offer their browsers to: parted from their MC, restarted alone, and
+  as a broker from before refs left its state.
   """
 
   @stub ~S"""
@@ -97,4 +101,98 @@ defmodule HalC2.Test.OldMc do
 
   @doc "The pids the old member tells its changes to."
   def watchers(node), do: :erpc.call(node, HalC2.PullRequests.Refreshes, :watchers, [])
+
+  @broker HalC2.PreviewAutomation
+
+  @doc """
+  Starts a `HalC2.Supervisor` on the member, running nothing: a socket follows a member
+  again only once that answers, and `start_broker/2` needs it.
+  """
+  def start_supervisor(node), do: :erpc.call(node, __MODULE__, :supervisor_here, [])
+
+  @doc false
+  def supervisor_here do
+    options = [strategy: :one_for_one, name: HalC2.Supervisor, max_restarts: 1_000_000]
+    {:ok, pid} = Supervisor.start_link([], options)
+    Process.unlink(pid)
+    :ok
+  end
+
+  @doc """
+  Starts a fresh broker of clients' browsers under the member's `HalC2.Supervisor`. It
+  tells `observer` `{:browser_let_go, request}` for each `disconnect` it is sent, before
+  it handles it.
+  """
+  def start_broker(node, observer), do: :erpc.call(node, __MODULE__, :broker_here, [observer])
+
+  @doc "Kills the broker; answers once its supervisor has started it again."
+  def restart_broker(node, observer),
+    do: :erpc.call(node, __MODULE__, :restart_broker_here, [observer])
+
+  @doc "The broker hears every client's MC part from the member."
+  def part_browsers(node), do: :erpc.call(node, __MODULE__, :part_browsers_here, [])
+
+  @doc "Leaves the broker's hosts as one from before refs kept them."
+  def forget_browser_refs(node), do: :erpc.call(node, __MODULE__, :forget_refs_here, [])
+
+  @doc "The connection each client's browser is registered under, by client."
+  def browsers(node) do
+    for {client_id, client} <- :erpc.call(node, :sys, :get_state, [@broker]).clients,
+        into: %{},
+        do: {client_id, client.connection_id}
+  end
+
+  @doc false
+  def broker_here(observer) do
+    _ = Supervisor.terminate_child(HalC2.Supervisor, @broker)
+    _ = Supervisor.delete_child(HalC2.Supervisor, @broker)
+    {:ok, _} = Supervisor.start_child(HalC2.Supervisor, @broker)
+    observe(observer)
+  end
+
+  @doc false
+  def restart_broker_here(observer) do
+    pid = Process.whereis(@broker)
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+
+    receive do
+      {:DOWN, ^ref, :process, _, _} -> :ok
+    end
+
+    true = HalC2.Web.Socket.await_service(@broker, HalC2.Supervisor)
+    observe(observer)
+  end
+
+  defp observe(observer) do
+    tell = fn
+      observer, {:in, {:"$gen_cast", request}}, _process when elem(request, 0) == :disconnect ->
+        send(observer, {:browser_let_go, request})
+        observer
+
+      observer, _event, _process ->
+        observer
+    end
+
+    :sys.install(@broker, {tell, observer})
+  end
+
+  @doc false
+  def part_browsers_here do
+    for {_, %{monitor: monitor, pid: pid}} <- :sys.get_state(@broker).clients,
+        do: send(@broker, {:DOWN, monitor, :process, pid, :noconnection})
+
+    _ = :sys.get_state(@broker)
+    :ok
+  end
+
+  @doc false
+  def forget_refs_here do
+    :sys.replace_state(@broker, fn state ->
+      clients = Map.new(state.clients, fn {id, client} -> {id, Map.delete(client, :ref)} end)
+      %{state | clients: clients}
+    end)
+
+    :ok
+  end
 end

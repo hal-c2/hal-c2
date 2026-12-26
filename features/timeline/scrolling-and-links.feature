@@ -247,7 +247,7 @@ Feature: Moving through a thread and following links
   # Upstream #26240: long tool histories filled the first window before the latest user message,
   # so that prompt was missing. The latest user message is always loaded, large finished work
   # groups load when expanded, and loading earlier pages on until it reaches a user message.
-  @backlog @mc @shared @priority-high
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared @priority-high
   Scenario: A thread whose last turn ran many tools opens with the user's last message
     Given the last turn of "Fix login" ran 600 tool calls after the user's message
     When the user opens "Fix login"
@@ -1073,7 +1073,7 @@ Feature: Moving through a thread and following links
     Then the timeline keeps following new text
 
   # Upstream #36364: relative citations resolve in the checkout the agent entered.
-  @backlog @mc @shared @priority-high
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared @priority-high
   Scenario: Relative citations resolve in the checkout the agent entered
     Given the agent changed into another checkout and cited a relative file found only there
     When the user follows the citation

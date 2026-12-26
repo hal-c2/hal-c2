@@ -25,6 +25,41 @@ composer/model-and-mode.feature:The phone's back leaves the permissions menu*
 composer/model-and-mode.feature:Typing after choosing a new thread's permissions*
 composer/model-and-mode.feature:A model picked in the composer runs the next turn however it starts*
 composer/model-and-mode.feature:The model picker says which version an alias runs
+composer/drafting-and-sending.feature:Each thread keeps its own draft
+composer/drafting-and-sending.feature:The thread says a message is sending until its MC takes it
+composer/drafting-and-sending.feature:A message over 120,000 characters is sent whole
+composer/drafting-and-sending.feature:Sending while disconnected keeps the draft
+composer/drafting-and-sending.feature:A send the MC rejects restores the draft
+composer/context-references.feature:A slash typed after other text searches skills
+composer/context-references.feature:A slash typed after other text that starts no name is sent as typed*
+composer/context-references.feature:A path typed in the composer does not open the slash menu
+composer/context-references.feature:A bare @ opens the menu and says nothing matches
+composer/context-references.feature:The @ menu says it cannot search while the environment is away, and answers when it returns
+composer/context-references.feature:Typing a price does not open the skill menu*
+composer/context-references.feature:A bare currency sign or a skill name starting with a digit opens the skill menu*
+composer/attachments.feature:A failed upload blocks sending until it is retried or removed
+composer/model-and-mode.feature:The model button shows the name the user would say*
+composer/model-and-mode.feature:A short name the model manifest gives wins over the worked-out one
+composer/model-and-mode.feature:Favourite models are listed first and can be unfavourited
+composer/model-and-mode.feature:Every saved custom model is offered
+composer/model-and-mode.feature:A started thread can move to another provider
+composer/model-and-mode.feature:A draft follows a model change made on another client
+composer/model-and-mode.feature:A send picked against a selection that moved elsewhere is refused
+composer/model-and-mode.feature:A send with no pick keeps a change made on another client
+composer/model-and-mode.feature:A pick reaches the thread on an MC that keeps no selection revision
+composer/model-and-mode.feature:The user's own access change keeps their unsent pick
+composer/model-and-mode.feature:In a cluster, each machine's answers decide only its own threads' picks
+composer/model-and-mode.feature:A thread whose account is off keeps it rather than move to another
+composer/model-and-mode.feature:A new thread on another machine shows that machine's defaults
+composer/model-and-mode.feature:New threads start with the default permissions
+composer/model-and-mode.feature:A project that is not a Git repository starts its thread in its folder
+composer/model-and-mode.feature:A provider's older models are shown in place from the end of the list
+composer/model-and-mode.feature:An existing thread offers every account its conversation can continue on
+composer/model-and-mode.feature:A composer that falls back to another account keeps the effort picked for the model
+composer/model-and-mode.feature:A fallback account takes no options that were not picked for what it shows*
+composer/model-and-mode.feature:A thread saved under a model alias keeps its effort
+composer/model-and-mode.feature:A custom model named like a Codex alias stays the model the user picked
+composer/model-and-mode.feature:A thread saved without model options keeps the model's defaults
 files/adding-projects.feature
 flows/mobile.feature
 flows/editor.feature
@@ -37,6 +72,7 @@ planning/planner.feature
 source-control/agent-code-review.feature
 files/file-viewer-and-editing.feature
 mobile/pairing-and-environments.feature
+connections/pairing.feature:A machine whose certificate is not trusted is not paired with in the clear
 connections/connection-health.feature:An app that starts with its environment*
 connections/connection-health.feature:A network that comes back is tried at once
 connections/connection-health.feature:An environment on this machine is reached without a network
@@ -259,3 +295,4 @@ threads/sidebar-list.feature:The list starts over when its MC restarted
 threads/sidebar-list.feature:Threads on an offline environment are still listed
 threads/sidebar-list.feature:A thread row's time keeps clear of a long title at large text
 threads/sidebar-list.feature:A thread's status has a spoken name
+source-control/repository-discovery-clone-publish.feature:A clone given an earlier clone's project opens that project

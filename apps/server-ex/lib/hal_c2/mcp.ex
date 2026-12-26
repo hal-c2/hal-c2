@@ -504,6 +504,9 @@ defmodule HalC2.Mcp do
       {:done, response} ->
         {:done, send_http(conn, response)}
 
+      {:last, thread_id, response} ->
+        {:done, last(thread_id, fn -> send_http(conn, response) end)}
+
       {:receive, tags, timeout, wait} ->
         {:receive, tags, timeout, {:http_wait, conn, wait}}
     end
@@ -513,6 +516,9 @@ defmodule HalC2.Mcp do
     case begin_request(authorization, headers, body) do
       {:done, response} ->
         {:done, response}
+
+      {:last, thread_id, response} ->
+        {:done, last(thread_id, fn -> response end)}
 
       {:receive, tags, timeout, wait} ->
         {:receive, tags, timeout, {:direct_wait, wait}}
@@ -537,6 +543,14 @@ defmodule HalC2.Mcp do
       {:receive, tags, timeout, next} ->
         {:receive, tags, timeout, {:direct_wait, next}}
     end
+  end
+
+  # A review in the built-in sandbox is over once its report is taken: its sandbox closes
+  # after the answer, sent or not (Bandit raises when its peer is gone).
+  defp last(thread_id, answer) do
+    answer.()
+  after
+    HalC2.ReviewSandbox.close(thread_id, "reported")
   end
 
   defp send_http(conn, {status, reply_headers, reply}) do
@@ -719,7 +733,11 @@ defmodule HalC2.Mcp do
         do: stateless(request, method, caller, headers),
         else: answer(request, method, caller, headers)
 
-    with {:done, response} <- answer, do: {:done, Protocol.answered(response, request)}
+    case answer do
+      {:done, response} -> {:done, Protocol.answered(response, request)}
+      {:last, thread_id, response} -> {:last, thread_id, Protocol.answered(response, request)}
+      waiting -> waiting
+    end
   catch
     kind, reason ->
       {:done, failed_request(request, method, caller, kind, reason, __STACKTRACE__)}
@@ -820,11 +838,24 @@ defmodule HalC2.Mcp do
     end
   end
 
+  # A provider that gives up on a tool call says so (its turn was steered or stopped, or
+  # its own limit on the call ran out): the call's answer reaches nobody any more.
+  defp answer(
+         %{"params" => %{"requestId" => id}} = request,
+         "notifications/cancelled",
+         %{thread_id: thread_id} = caller,
+         headers
+       )
+       when not is_map_key(request, "id") and is_binary(thread_id) do
+    HalC2.Orchestration.Delegation.cancel_wait(thread_id, call_key(id, caller, headers))
+    {:done, {202, %{}, nil}}
+  end
+
   # Notifications have no id and get no answer.
   defp answer(request, _method, _caller, _headers) when not is_map_key(request, "id"),
     do: {:done, {202, %{}, nil}}
 
-  defp answer(%{"id" => id} = request, method, caller, _headers) do
+  defp answer(%{"id" => id} = request, method, caller, headers) do
     case method do
       "initialize" ->
         session_id = Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
@@ -854,6 +885,7 @@ defmodule HalC2.Mcp do
       "tools/call" ->
         %{"name" => name} = params = request["params"] || %{}
         tool_use = get_in(params, ["_meta", "claudecode/toolUseId"])
+        caller = Map.put(caller, :call, call_key(id, caller, headers))
         begin_call(request, name, params["arguments"] || %{}, caller, tool_use)
 
       _ ->
@@ -861,15 +893,22 @@ defmodule HalC2.Mcp do
     end
   end
 
-  # A call outside its tool's advertised input schema never reaches the tool:
-  # refused as an `invalid_request` tool failure, as the Node server's
-  # toolkits refused it before their handlers ran. What it accepts reaches the
+  # What names one tool call of a thread, kept with a result it took: a client counts its
+  # request ids anew in each session, whose own id is not for a record clients read.
+  defp call_key(id, caller, headers) do
+    session = to_string(headers["mcp-session-id"] || caller.instance)
+    :crypto.hash(:sha256, [session, 0, JSON.encode!(id)]) |> Base.url_encode64(padding: false)
+  end
+
+  # A call outside its tool's advertised input schema, or with an argument the
+  # schema does not name (whether or not the published copy says so), never
+  # reaches the tool: refused as an `invalid_request` tool failure, as the Node
+  # server's toolkits refused it before their handlers ran. What it accepts reaches the
   # tool as `HalC2.Mcp.Tools.arguments/2` reads it. Tools this MC does not
   # advertise (a plugin's, an unknown name) keep their own answers.
   defp accept(name, arguments) do
-    with %{"inputSchema" => schema} <-
-           Enum.find(HalC2.Mcp.Tools.list(), &(&1["name"] == name)),
-         :ok <- HalC2.Mcp.Schema.validate(schema, arguments) do
+    with %{} = tool <- Enum.find(HalC2.Mcp.Tools.list(), &(&1["name"] == name)),
+         :ok <- HalC2.Mcp.Schema.validate_call(tool, arguments) do
       HalC2.Mcp.Tools.arguments(name, arguments)
     else
       nil -> {:ok, arguments}
@@ -904,7 +943,11 @@ defmodule HalC2.Mcp do
         {:error, "capability_denied",
          "This thread has only the tools of the plugin that started it, and #{name} is not one."}
 
-    {:done, {200, %{}, result(request["id"], content(answer, name))}}
+    response = {200, %{}, result(request["id"], content(answer, name))}
+
+    if match?({:ok, _}, answer) and HalC2.ReviewSandbox.report_tool?(caller.thread_id, name),
+      do: {:last, caller.thread_id, response},
+      else: {:done, response}
   end
 
   defp begin_call(request, name, arguments, caller, tool_use) do

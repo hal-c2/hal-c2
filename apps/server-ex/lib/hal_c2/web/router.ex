@@ -222,6 +222,13 @@ defmodule HalC2.Web.Router do
       {:error, :scope_not_granted} ->
         json(conn, 400, %{"error" => "invalid_scope"})
 
+      # The credential is not spent: the same request may be made again.
+      {:error, :busy} ->
+        json(conn, 503, %{
+          "error" => "temporarily_unavailable",
+          "error_description" => HalC2.Auth.describe(:busy)
+        })
+
       {:error, :dpop, reason} ->
         conn
         |> put_resp_header("www-authenticate", "DPoP")
@@ -262,6 +269,9 @@ defmodule HalC2.Web.Router do
         |> Map.merge(HalC2.Auth.granted(session.scopes))
         |> then(&json(conn, 200, &1))
 
+      {:error, "unavailable", dpop} ->
+        auth_refused(conn, "unavailable", dpop)
+
       {:error, _reason, _dpop} ->
         json(conn, 200, %{"authenticated" => false, "auth" => auth})
     end
@@ -281,6 +291,7 @@ defmodule HalC2.Web.Router do
     else
       {:error, reason, dpop} -> auth_refused(conn, reason, dpop)
       :error -> auth_refused(conn, "invalid_credential", nil)
+      {:error, :busy} -> auth_waits(conn, :busy)
     end
   end
 
@@ -325,7 +336,7 @@ defmodule HalC2.Web.Router do
   post "/api/auth/pairing-links/revoke" do
     with_scope(conn, "access:write", fn _session ->
       with {:ok, %{"id" => id}} <- json_body(conn),
-           do: {200, %{"revoked" => HalC2.Auth.revoke_pairing_link(id)}}
+           do: revoked("revoked", HalC2.Auth.revoke_pairing_link(id))
     end)
   end
 
@@ -352,7 +363,7 @@ defmodule HalC2.Web.Router do
            }}
 
         {:ok, %{"sessionId" => id}} ->
-          {200, %{"revoked" => HalC2.Auth.revoke_client(id)}}
+          revoked("revoked", HalC2.Auth.revoke_client(id))
 
         error ->
           error
@@ -362,9 +373,12 @@ defmodule HalC2.Web.Router do
 
   post "/api/auth/clients/revoke-others" do
     with_scope(conn, "access:write", fn session ->
-      {200, %{"revokedCount" => HalC2.Auth.revoke_other_clients(session.id)}}
+      revoked("revokedCount", HalC2.Auth.revoke_other_clients(session.id))
     end)
   end
+
+  defp revoked(_key, {:error, _} = waits), do: waits
+  defp revoked(key, answer), do: {200, %{key => answer}}
 
   # The cluster of this person's machines (`HalC2.Cluster`). Remote joins authenticate
   # the inviter, then carry an encrypted entry and a cluster-only one-time proof.
@@ -606,7 +620,7 @@ defmodule HalC2.Web.Router do
          {:ok, session} <- socket_session(conn, conn.query_params) do
       conn
       |> WebSockAdapter.upgrade(
-        HalC2.Web.Socket,
+        socket(conn.query_params),
         %{
           session: session,
           client: HalC2.Auth.client_report(conn.query_params),
@@ -639,6 +653,10 @@ defmodule HalC2.Web.Router do
         send_resp(conn, 401, "unauthorized")
     end
   end
+
+  # A client that takes large messages in parts says so (`HalC2.Web.Protocol`).
+  defp socket(%{"frameParts" => "1"}), do: HalC2.Web.PartedSocket
+  defp socket(_params), do: HalC2.Web.Socket
 
   # The trace id of the client's attempt, from its W3C `traceparent`.
   defp socket_trace(conn) do
@@ -704,6 +722,8 @@ defmodule HalC2.Web.Router do
       json(conn, 200, %{"ticket" => ticket, "expiresAt" => iso(expires_at)})
     else
       {:error, reason, dpop} -> auth_refused(conn, reason, dpop)
+      # Revoked since the request was let in.
+      :error -> auth_refused(conn, "invalid_credential", nil)
     end
   end
 
@@ -758,6 +778,9 @@ defmodule HalC2.Web.Router do
             {status, body} when is_integer(status) ->
               json(conn, status, body)
 
+            {:error, reason} when reason in [:busy, :revoke_waits] ->
+              auth_waits(conn, reason)
+
             {:error, _} ->
               json(conn, 400, %{
                 "_tag" => "EnvironmentRequestInvalidError",
@@ -778,6 +801,13 @@ defmodule HalC2.Web.Router do
         auth_refused(conn, reason, dpop)
     end
   end
+
+  # A sign-in write a long save held up (`HalC2.Auth.describe/1`).
+  defp auth_waits(conn, reason), do: json(conn, 503, %{"message" => HalC2.Auth.describe(reason)})
+
+  # Nothing is wrong with the credential, so a client is not to drop it.
+  defp auth_refused(conn, "unavailable", _dpop),
+    do: json(conn, 503, %{"message" => Exception.message(%HalC2.Auth.Unavailable{})})
 
   # A refused DPoP request is challenged for DPoP, whatever the scheme's case
   # (`HalC2.Auth.credential/1` lowercases it, RFC 9110 section 11.1).

@@ -2294,6 +2294,7 @@ Feature: Claude
 
   # Only what the user picks (model and options) is refused. A restart for a change
   # the user did not make, such as HAL-C2's MCP config, still ends the background work.
+  # So does the next message after a change of the project's trust, whatever it picks.
   @mc @priority-high
   Scenario: A model change that would kill background agents is refused
     Given Claude has a background agent or shell still running

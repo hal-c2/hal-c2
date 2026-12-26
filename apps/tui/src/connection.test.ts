@@ -107,6 +107,23 @@ describe("new-thread bootstrap", () => {
     expect(bootstrap.prepareWorktree).toBeUndefined();
     expect(bootstrap.runSetupScript).toBeUndefined();
   });
+
+  it("Given a folder whose name ends in a space, when building the first turn, then it is sent exactly", () => {
+    const at = "2026-07-15T12:00:00.000Z";
+    const prepared = buildThreadCreationBootstrap(
+      { ...input, projectCwd: "/workspace/notes " },
+      at,
+      "hal-c2/1234abcd",
+    );
+    const current = buildThreadCreationBootstrap(
+      { ...input, createWorktree: false, worktreePath: "/workspace/notes " },
+      at,
+      null,
+    );
+
+    expect(prepared.prepareWorktree?.projectCwd).toBe("/workspace/notes ");
+    expect(current.createThread?.worktreePath).toBe("/workspace/notes ");
+  });
 });
 
 describe("reply turn model selection", () => {

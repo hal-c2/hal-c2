@@ -2,7 +2,8 @@
 //! apps/desktop-qt/tests/prop/tst_PairingExchangeProp.cpp: exchanges against
 //! MCs the model scripts (real sockets on 127.0.0.1), that describe
 //! themselves or not, speak another protocol, take a token, turn it down, hang
-//! up or hold on, with addresses ahead of them that nothing answers at,
+//! up or hold on, with addresses ahead of them that nothing answers at, that
+//! speak no HTTPS, or whose certificate is not trusted,
 //! several exchanges at once (each on a thread of its own, as the screen
 //! runs it), and some left behind by the screen that started them. It checks
 //! what each exchange comes to, what every MC was sent (the token only ever
@@ -22,9 +23,11 @@ use std::thread::JoinHandle;
 
 use proptest::prelude::*;
 use serde_json::{Value, json};
+use tokio::net::TcpSocket;
 
 use crate::PROTOCOL;
 use crate::pairing::{Client, Link, Outcome, Pairing, exchange};
+use crate::tls_mc::{Greeted, Machine};
 
 const MCS: usize = 2;
 const MOST_EXCHANGES: usize = 12;
@@ -38,6 +41,23 @@ enum At {
     Nothing,
     HangsUp,
     WebServer,
+    /// Asked over HTTPS, a machine whose certificate is not trusted.
+    Untrusted,
+    /// Asked over HTTPS, one that drops the greeting without a byte.
+    ResetsTls,
+    /// Asked over HTTPS, one that answers in plain HTTP.
+    PlainHttp,
+}
+
+impl At {
+    /// Whether the origin says anything a client can hold it to. The token
+    /// is never sent to one after it.
+    fn answers(self) -> bool {
+        match self {
+            At::Mc(_) | At::WebServer | At::Untrusted => true,
+            At::Nothing | At::HangsUp | At::ResetsTls | At::PlainHttp => false,
+        }
+    }
 }
 
 /// How an MC answers who it is.
@@ -95,6 +115,9 @@ fn action() -> impl Strategy<Value = Action> {
         2 => Just(At::Nothing),
         1 => Just(At::HangsUp),
         1 => Just(At::WebServer),
+        2 => Just(At::Untrusted),
+        1 => Just(At::ResetsTls),
+        1 => Just(At::PlainHttp),
     ];
     prop_oneof![
         3 => (
@@ -211,8 +234,9 @@ impl Model {
         for at in &origins {
             let at = *at;
             let done = match at {
-                At::Nothing | At::HangsUp => continue,
+                At::Nothing | At::HangsUp | At::ResetsTls | At::PlainHttp => continue,
                 At::WebServer => Expected::of(Outcome::NotMc, at),
+                At::Untrusted => Expected::of(Outcome::Untrusted, at),
                 At::Mc(mc) => match self.mcs[mc].describes {
                     Describes::Mc => {
                         self.mcs[mc].sent.push(token.clone());
@@ -493,10 +517,13 @@ impl Drop for Server {
     }
 }
 
-/// An origin nothing listens at.
-fn closed_origin() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
-    format!("http://{}", listener.local_addr().unwrap())
+/// An origin nothing listens at, while its socket is kept: it holds the port, or the next
+/// server to ask for a free one, another test's, could be given it and answer.
+fn closed_origin() -> (TcpSocket, String) {
+    let held = TcpSocket::new_v4().unwrap();
+    held.bind(([127, 0, 0, 1], 0).into()).expect("a free port");
+    let origin = format!("http://{}", held.local_addr().unwrap());
+    (held, origin)
 }
 
 // ---- The system under test -------------------------------------------------
@@ -517,6 +544,11 @@ struct World {
     mcs: [Arc<Mc>; MCS],
     // Kept for their listeners.
     servers: Vec<Server>,
+    untrusted: Machine,
+    resets_tls: Machine,
+    plain_http: Machine,
+    // Kept for its port, which nothing may listen at.
+    _closed: TcpSocket,
     addresses: Addresses,
     client: Client,
     running: Vec<Running>,
@@ -527,6 +559,9 @@ struct Addresses {
     nothing: String,
     hangs_up: String,
     web: String,
+    untrusted: String,
+    resets_tls: String,
+    plain_http: String,
 }
 
 impl World {
@@ -548,18 +583,28 @@ impl World {
                 respond(stream, 404, "text/html", "<html>Not found</html>");
             }
         });
-        // Once the others listen, so that none of them comes to answer there.
+        let untrusted = Machine::start(Greeted::SelfSigned);
+        let resets_tls = Machine::start(Greeted::Reset);
+        let plain_http = Machine::start(Greeted::PlainHttp);
+        let (closed, nothing) = closed_origin();
         let addresses = Addresses {
             mcs: [servers[0].origin.clone(), servers[1].origin.clone()],
-            nothing: closed_origin(),
+            nothing,
             hangs_up: hangs_up.origin.clone(),
             web: web.origin.clone(),
+            untrusted: format!("https://{}", untrusted.address()),
+            resets_tls: format!("https://{}", resets_tls.address()),
+            plain_http: format!("https://{}", plain_http.address()),
         };
         servers.extend([hangs_up, web]);
         Self {
             model: Model::new(),
             mcs,
             servers,
+            untrusted,
+            resets_tls,
+            plain_http,
+            _closed: closed,
             addresses,
             client: Client {
                 label: "HAL-C2 desk & top=é".into(),
@@ -576,6 +621,9 @@ impl World {
             At::Nothing => &self.addresses.nothing,
             At::HangsUp => &self.addresses.hangs_up,
             At::WebServer => &self.addresses.web,
+            At::Untrusted => &self.addresses.untrusted,
+            At::ResetsTls => &self.addresses.resets_tls,
+            At::PlainHttp => &self.addresses.plain_http,
         }
     }
 
@@ -629,7 +677,11 @@ impl World {
                 .collect(),
             token,
         };
-        let client = self.client.clone();
+        // Each says which exchange it is, for the MC's forms to tell.
+        let client = Client {
+            label: self.label(index),
+            ..self.client.clone()
+        };
         let (to_finished, finished) = channel();
         let (to_screen, screen) = channel();
         let thread = std::thread::spawn(move || {
@@ -752,6 +804,14 @@ impl World {
                 self.says_who_the_client_is(form);
             }
         }
+        for index in 0..self.model.exchanges.len() {
+            self.sent_its_token_once(index);
+        }
+        for machine in [&self.untrusted, &self.resets_tls, &self.plain_http] {
+            let heard = machine.heard();
+            assert_eq!(heard.encrypted, Vec::<String>::new());
+            assert_eq!(heard.plain, Vec::<String>::new());
+        }
         assert_eq!(self.running.len(), self.model.exchanges.len());
         for (running, model) in self.running.iter().zip(&self.model.exchanges) {
             match &model.done {
@@ -768,6 +828,36 @@ impl World {
         }
     }
 
+    fn label(&self, index: usize) -> String {
+        format!("{} {index}", self.client.label)
+    }
+
+    /// Whatever the model has it come to: the exchange sent its token to one
+    /// origin at most, and to none after an origin that answered.
+    fn sent_its_token_once(&self, index: usize) {
+        let label = self.label(index);
+        let sent: Vec<usize> = (0..MCS)
+            .flat_map(|mc| {
+                let state = self.mcs[mc].lock();
+                let forms = state.forms.iter();
+                forms
+                    .filter(|form| field(form, "client_label") == Some(&label))
+                    .map(|_| mc)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        assert!(sent.len() <= 1, "exchange {index} sent to {sent:?}");
+        if let [mc] = sent[..] {
+            let origins = &self.model.exchanges[index].origins;
+            let earlier = origins.iter().take_while(|at| **at != At::Mc(mc));
+            let answered: Vec<_> = earlier.filter(|at| at.answers()).collect();
+            assert!(
+                answered.is_empty(),
+                "exchange {index} sent its token to {mc} after {answered:?}"
+            );
+        }
+    }
+
     fn says_who_the_client_is(&self, form: &[(String, String)]) {
         assert_eq!(
             field(form, "grant_type"),
@@ -777,9 +867,9 @@ impl World {
             field(form, "subject_token_type"),
             Some("urn:hal-c2:params:oauth:token-type:environment-bootstrap")
         );
-        assert_eq!(
-            field(form, "client_label"),
-            Some(self.client.label.as_str())
+        assert!(
+            (0..self.model.exchanges.len())
+                .any(|index| field(form, "client_label") == Some(&self.label(index)))
         );
         assert_eq!(field(form, "client_device_type"), Some("desktop"));
         let os = (!self.client.os.is_empty()).then_some(self.client.os.as_str());

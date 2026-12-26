@@ -52,7 +52,7 @@ defmodule HalC2.Vcs.CheckoutLock do
   @doc "The checkout `cwd` is in: its worktree root as git resolves it, else the expanded path."
   def key(cwd) do
     case Git.ok(cwd, ~w(rev-parse --show-toplevel)) do
-      {:ok, root} when root != "" -> String.trim(root)
+      {:ok, root} when root != "" -> Git.path(root)
       _ -> Path.expand(cwd)
     end
   end
