@@ -34,6 +34,40 @@ defmodule HalC2.Test.GoneAtSend do
   end
 
   @doc """
+  Holds what is written to the durable program of `conn` in its helper until `conn` has
+  written the notification of `method`: a write after the program ended may otherwise find
+  the helper gone, or not, by who is faster.
+  """
+  def held_until_written(conn, method) do
+    {:ok, helper} = Exile.Process.os_pid(:sys.get_state(conn).sub.proc)
+    {listed, 0} = System.cmd("ps", ["-A", "-o", "pid=,ppid=,comm="])
+
+    [cat] =
+      for line <- String.split(listed, "\n", trim: true),
+          [pid, parent, command] <- [String.split(line, ~r/\s+/, trim: true, parts: 3)],
+          parent == Integer.to_string(helper) and Path.basename(command) == "cat",
+          do: String.to_integer(pid)
+
+    signal(cat, "STOP")
+
+    :ok =
+      :sys.install(
+        conn,
+        {fn
+           :waiting, {:in, {:"$gen_cast", {:notify, ^method, _params}}}, _name ->
+             :writing
+
+           :writing, {:noreply, _state}, _name ->
+             signal(cat, "CONT")
+             :done
+
+           state, _event, _name ->
+             state
+         end, :waiting}
+      )
+  end
+
+  @doc """
   The program and its connection end once `method` is answered, before `runtime`, which
   waits on that answer, goes on: its next call finds no connection. Returns the task
   that holds the runtime meanwhile.
@@ -121,19 +155,22 @@ defmodule HalC2.Test.GoneAtSend do
   @doc "Ends the program `os_pid` with `signal`, and returns once it has gone."
   def finish(os_pid, signal \\ "KILL") do
     fn ->
-      # In a process of its own: the one this runs in may trap exits, the port's too.
-      {pid, ref} =
-        spawn_monitor(fn ->
-          {_, 0} = System.cmd("kill", ["-#{signal}", Integer.to_string(os_pid)])
-        end)
-
-      receive do
-        {:DOWN, ^ref, :process, ^pid, :normal} -> :ok
-      after
-        @wait_ms -> raise "#{os_pid} was never signalled"
-      end
-
+      signal(os_pid, signal)
       gone(os_pid, System.monotonic_time(:millisecond) + @wait_ms)
+    end
+  end
+
+  defp signal(os_pid, signal) do
+    # In a process of its own: the one this runs in may trap exits, the port's too.
+    {pid, ref} =
+      spawn_monitor(fn ->
+        {_, 0} = System.cmd("kill", ["-#{signal}", Integer.to_string(os_pid)])
+      end)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, :normal} -> :ok
+    after
+      @wait_ms -> raise "#{os_pid} was never signalled"
     end
   end
 
