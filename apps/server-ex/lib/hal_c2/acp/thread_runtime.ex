@@ -582,13 +582,13 @@ defmodule HalC2.Acp.ThreadRuntime do
           state
       end
 
-    state = end_work(state, "interrupted")
+    state = work_gone(state, "interrupted")
     if state.conn, do: Connection.stop(state.conn)
     {:reply, :ok, released(%{state | conn: nil, session_id: nil, prompt: nil, server: nil})}
   end
 
   def handle_call(:rollback, _from, %{turn: nil} = state),
-    do: {:reply, :ok, %{stop_work(state, "interrupted") | session_id: nil}}
+    do: {:reply, :ok, %{stop_work(state, "interrupted", &end_work/2) | session_id: nil}}
 
   def handle_call(:rollback, _from, state),
     do: {:reply, {:error, "Interrupt the current turn before rewinding."}, state}
@@ -1102,10 +1102,10 @@ defmodule HalC2.Acp.ThreadRuntime do
             "failed",
             ProviderEnding.exited(label, reason) || "#{label} exited unexpectedly"
           )
-          |> end_work("failed")
+          |> work_gone("failed")
 
         true ->
-          end_work(state, "failed")
+          work_gone(state, "failed")
       end
 
     {:noreply, released(%{state | conn: nil, session_id: nil, prompt: nil, server: nil})}
@@ -1128,7 +1128,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       {:noreply,
        released(%{
-         end_work(state, "failed")
+         work_gone(state, "failed")
          | conn: nil,
            session_id: nil,
            prompt: nil,
@@ -4406,11 +4406,8 @@ defmodule HalC2.Acp.ThreadRuntime do
 
     # Between turns that may be the last thing a delegated task of this thread waited
     # on, as Grok's background work is (`end_task/3`).
-    if ended and state.turn == nil do
-      thread_id = state.thread_id
-      HalC2.Streams.Tasks.start(fn -> Orchestration.Delegation.report(thread_id, nil, nil) end)
-      HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
-    end
+    if ended and state.turn == nil,
+      do: Orchestration.Delegation.work_ended(state.thread_id)
 
     wire = %{wire | dir: dir, offsets: offsets, pending: Enum.reverse(waiting), timer: timer}
     %{state | subagents: subagents, wire: wire}
@@ -4625,24 +4622,21 @@ defmodule HalC2.Acp.ThreadRuntime do
           state
       end
 
-    if ended != state and ended.turn == nil do
-      thread_id = state.thread_id
-      HalC2.Streams.Tasks.start(fn -> Orchestration.Delegation.report(thread_id, nil, nil) end)
-      HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
-    end
+    if ended != state and ended.turn == nil,
+      do: Orchestration.Delegation.work_ended(state.thread_id)
 
     ended
   end
 
-  defp end_subagent(state, id, status, result \\ nil) do
+  defp end_subagent(state, id, status, result, opts \\ []) do
     entry = state.subagents[id]
-    sub = NativeSubagent.finish(entry.sub, status, result)
+    sub = NativeSubagent.finish(entry.sub, status, result, opts)
     %{state | subagents: Map.put(state.subagents, id, %{entry | sub: sub, done: true})}
   end
 
   # While its turn runs the tool call is one of the turn's items; after, its own.
   # `fun` fills in what the end reported.
-  defp end_tool_task(state, task, status, fun \\ & &1) do
+  defp end_tool_task(state, task, status, fun) do
     {ref, tasks} = Map.pop(state.tasks, task)
     state = %{state | tasks: tasks}
 
@@ -4706,12 +4700,24 @@ defmodule HalC2.Acp.ThreadRuntime do
       state.tasks != %{} or state.requests != %{} or
         Enum.any?(state.subagents, fn {_, e} -> background?(e) and not e.done end)
 
+  # Ends the background work cut off with the program that ran it. No run is coming to
+  # end the task the thread was delegated, so it ends here if it waited on that work.
+  defp work_gone(state, status) do
+    if work?(state) do
+      state = end_work(state, status)
+      Orchestration.Delegation.work_ended(state.thread_id)
+      state
+    else
+      state
+    end
+  end
+
   # Ends all background work, running subagents with it, as `status`.
   defp end_work(state, status) do
     state = end_tool_tasks(state, status)
 
     Enum.reduce(state.subagents, state, fn {id, e}, state ->
-      if e.done, do: state, else: end_subagent(state, id, status)
+      if e.done, do: state, else: end_subagent(state, id, status, nil, cut_off: true)
     end)
   end
 
@@ -4723,7 +4729,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     Enum.reduce(state.subagents, state, fn {id, e}, state ->
       if e.done or Map.get(e, :parent) == session_id,
         do: state,
-        else: end_subagent(state, id, "interrupted")
+        else: end_subagent(state, id, "interrupted", nil, cut_off: true)
     end)
   end
 
@@ -4732,14 +4738,15 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp end_tool_tasks(state, status) do
     {forms, requests} = Map.split_with(state.requests, &match?({_, {:form, _, _, _}}, &1))
     state = %{cancel_requests(%{state | requests: forms}) | requests: requests}
-    Enum.reduce(Map.keys(state.tasks), state, &end_tool_task(&2, &1, status))
+    cut_off = &Orchestration.Recovery.cut_off/1
+    Enum.reduce(Map.keys(state.tasks), state, &end_tool_task(&2, &1, status, cut_off))
   end
 
   # Grok keeps background work through a cancel; only stopping its process ends it.
-  # The next turn starts it again on the same session.
-  defp stop_work(state, status) do
+  # The next turn starts it again on the same session. `ending` ends the work.
+  defp stop_work(state, status, ending \\ &work_gone/2) do
     if work?(state) do
-      state = end_work(state, status)
+      state = ending.(state, status)
       if state.conn, do: Connection.stop(state.conn)
       released(%{state | conn: nil, session_id: nil, prompt: nil, server: nil})
     else
