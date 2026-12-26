@@ -715,6 +715,17 @@ defmodule HalC2.ProviderUsageLimitsTest do
       end
     end
 
+    test "notices a sign-in variable that changed while Claude's settings set it too" do
+      settings = Path.join(System.get_env("CLAUDE_CONFIG_DIR"), "settings.json")
+      File.write!(settings, ~s({"env": {"ANTHROPIC_API_KEY": "sk-ant-settings"}}))
+      System.put_env("ANTHROPIC_API_KEY", "sk-ant-first")
+      :ok = Limits.refresh(["claudeAgent"])
+      assert Limits.account_checked_at("claudeAgent")
+
+      System.put_env("ANTHROPIC_API_KEY", "sk-ant-second")
+      refute Limits.account_checked_at("claudeAgent")
+    end
+
     test "keeps what a version before setups were recorded left" do
       forget({:checked, "claudeAgent"})
       fail_check()

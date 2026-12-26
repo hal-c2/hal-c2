@@ -339,7 +339,6 @@ defmodule HalC2.Claude.Provider do
       System.get_env()
       |> Map.merge(HalC2.Settings.instance_env(instance))
       |> Map.take(@setup_env_keys)
-      |> Map.merge(settings_env(instance, @setup_env_keys))
 
     settings = HalC2.Claude.Skills.read_settings(Path.join(config_dir(instance), "settings.json"))
 
@@ -347,8 +346,11 @@ defmodule HalC2.Claude.Provider do
       with %{} = account <- HalC2.Claude.Skills.account(instance),
            do: Map.take(account, ["accountUuid", "organizationUuid"])
 
+    # A variable set in both places counts in each: a change of either is a new setup,
+    # whichever of them Claude goes by.
     decides =
-      {config_dir(instance), Enum.sort(variables), account,
+      {config_dir(instance), Enum.sort(variables),
+       Enum.sort(settings_env(instance, @setup_env_keys)), account,
        Map.take(settings, ["apiKeyHelper", "forceLoginOrgUUID"])}
 
     binary_part(:crypto.hash(:sha256, :erlang.term_to_binary(decides, [:deterministic])), 0, 8)
