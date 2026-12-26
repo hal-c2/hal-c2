@@ -4847,6 +4847,39 @@ defmodule HalC2.CodeReviewTest do
     assert %{"status" => "failed", "stopped" => true, "untakes" => nil} = kept()
   end
 
+  # The laptop had the review and is asked to take it again as the user stops it. Told of
+  # the take still out along with the one it had, it answered, and the plugin forgot a
+  # withdrawal the take could still land after.
+  @tag :laptop
+  test "a stopped review another machine had is withdrawn there from the take it holds only once answered",
+       %{laptop: laptop} = context do
+    for {key, value} <- [notify: self(), takes: true, take_hold: true],
+        do: :ok = :erpc.call(laptop.node, :persistent_term, :put, [key, value])
+
+    rules!(context, head: 1, association: "NONE")
+    start_untrusted()
+    assert_receive {:take_held, held}, Wait.ms()
+    %{"status" => "running", "threadId" => ask} = review()
+    had = "an earlier run"
+
+    :sys.replace_state(@server, fn state ->
+      handed = [%{"node" => to_string(laptop.node), "ask" => had}]
+      put_in(state.reviews[@key]["handedOn"], handed)
+    end)
+
+    [run] = Map.keys(:sys.get_state(@server).runs)
+    {:ok, _} = call("stop", %{"key" => @key})
+    assert_receive {:untaken, %{"ask" => ^had}}, Wait.ms()
+    settle([run])
+    refute_received {:untaken, _}
+    assert %{"stopped" => true, "untakes" => [%{"ask" => ^ask}]} = kept()
+
+    send(held, :release)
+    assert_receive {:untaken, %{"ask" => ^ask}}, Wait.ms()
+    settle()
+    assert %{"status" => "failed", "stopped" => true, "untakes" => nil} = kept()
+  end
+
   # #3955: the machine that handed this one its review withdraws it once this one has
   # handed it on to the laptop, its sandboxes gone meanwhile.
   describe "a withdrawn review this machine handed on" do

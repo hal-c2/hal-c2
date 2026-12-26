@@ -2248,17 +2248,16 @@ defmodule HalC2Plugins.CodeReview do
   # The review stops here, and on each machine this one handed it to that may have it
   # still (`"handedOn"`): those are told now, or once they are back
   # (`untake_withdrawn/2`). One still being asked to take it is told as it answers
-  # (`{:handed, ...}`).
+  # (`{:handed, ...}`), also one that had it before: told of that take while it is out,
+  # it would answer, the withdrawal be forgotten here, and the take could still land.
   defp stop(state, review),
     do: take_back(state, review |> Map.put("offer", offer(state, review)) |> stopped())
 
-  defp take_back(state, review) do
+  defp take_back(state, %{"key" => key} = review) do
     handed = review["handedOn"] || []
     review = Map.put(review, "handedOn", nil)
-
-    state
-    |> put(Enum.reduce(handed, review, &untaking(&2, &1["node"], &1["ask"])))
-    |> untake_withdrawn(Enum.map(handed, & &1["node"]))
+    state = put(state, Enum.reduce(handed, review, &untaking(&2, &1["node"], &1["ask"])))
+    Enum.reduce(handed, state, &untake_again(&2, key, &1["node"], &1["ask"]))
   end
 
   # `review` as the user's Stop leaves it.
