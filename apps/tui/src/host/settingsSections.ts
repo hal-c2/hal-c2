@@ -16,6 +16,7 @@ import {
   wrapChunks,
   type StyledText,
 } from "./styledText.ts";
+import { type KeyNameOf } from "../keymap.ts";
 
 // The settings pages the terminal can change (scheduled tasks, diagnostics,
 // storage, …). Each page is a list of rows in the conversation's place: ↑/↓
@@ -122,6 +123,8 @@ export interface SectionHost {
   readonly origin?: string;
   readonly now: () => number;
   readonly store: Store;
+  /** The keys as they are bound now, for the text that names one. */
+  readonly keyName: KeyNameOf;
 }
 
 export interface SettingsSection {
@@ -411,6 +414,7 @@ export function createSettingsSections(ctx: {
   readonly copyToClipboard: ((text: string) => boolean) | undefined;
   readonly origin?: string;
   readonly now: () => number;
+  readonly keyName: KeyNameOf;
   readonly publish: (state: TuiSettingsSectionState) => void;
   /** A page opened or closed: the layout hides the detail panel under it. */
   readonly openChanged: () => void;
@@ -553,6 +557,7 @@ export function createSettingsSections(ctx: {
     copyToClipboard: (text) => ctx.copyToClipboard?.(text) === true,
     ...(ctx.origin ? { origin: ctx.origin } : {}),
     now: ctx.now,
+    keyName: ctx.keyName,
   });
 
   const cancelDrag = () => {

@@ -77,6 +77,7 @@ step("the user runs the palette command {string}", async (ctx: World, name: stri
 
 step("the palette does not offer {string}", async (ctx: World, name: string) => {
   await pressKey(ctx, "Ctrl+K");
+  expect(palette(ctx).open).toBe(true);
   await typeText(ctx, name);
   expect(palette(ctx).commands.map((command) => command.title)).not.toContain(name);
   await pressKey(ctx, "Esc");

@@ -23,6 +23,8 @@ Rectangle {
     readonly property var detail: source?.detail ?? ({})
     // `#12`, or a GitLab merge request's `!12`.
     readonly property string reference: LinkNames.sigil(detail.url || source?.url) + (source?.number ?? 0)
+    // The kinds of review the host takes from the viewer.
+    readonly property var verdicts: detail.verdicts ?? []
     readonly property var threads: source?.threads ?? null
     readonly property bool online: source !== null && source.online
     readonly property color foreground: Theme.palette.color("text", "#e4e4e7")
@@ -51,8 +53,38 @@ Rectangle {
         return root.muted;
     }
 
+    // What is written stays until the host has it, and with its pull request
+    // when the panel turns to another one: `drafts` keeps the others', by key.
+    readonly property string key: source?.key ?? ""
+    property string draftKey: ""
+    property var drafts: ({})
+
+    function turnReply() {
+        if (root.key === root.draftKey)
+            return;
+        root.drafts[root.draftKey] = reply.text;
+        root.draftKey = root.key;
+        reply.text = root.drafts[root.key] ?? "";
+    }
+
+    onKeyChanged: root.turnReply()
+    Component.onCompleted: root.turnReply()
+
     objectName: "pullRequestReviewPanel"
     color: Theme.palette.color("surface", "#0f0f11")
+
+    Connections {
+        target: root.source
+
+        function onPosted(key, body) {
+            if (key !== root.draftKey) {
+                if (root.drafts[key] === body)
+                    delete root.drafts[key];
+            } else if (reply.text === body) {
+                reply.clear();
+            }
+        }
+    }
 
     // What DiffPanel reads of a source, for the pull request's code.
     QtObject {
@@ -737,6 +769,7 @@ Rectangle {
                             objectName: "reviewSubmit"
                             text: qsTr("Review")
                             chevron: true
+                            visible: root.verdicts.length > 0
                             enabled: root.online && !root.source.busy
                             onClicked: verdicts.open()
 
@@ -745,23 +778,20 @@ Rectangle {
 
                                 y: -implicitHeight
 
-                                ShellMenuItem {
+                                Verdict {
+                                    verdict: "comment"
                                     text: qsTr("Comment")
                                     iconName: "message-square"
-                                    onTriggered: if (root.source.submitReview("comment", reply.text))
-                                        reply.clear()
                                 }
-                                ShellMenuItem {
+                                Verdict {
+                                    verdict: "approve"
                                     text: qsTr("Approve")
                                     iconName: "circle-check"
-                                    onTriggered: if (root.source.submitReview("approve", reply.text))
-                                        reply.clear()
                                 }
-                                ShellMenuItem {
+                                Verdict {
+                                    verdict: "request-changes"
                                     text: qsTr("Request changes")
                                     iconName: "circle-x"
-                                    onTriggered: if (root.source.submitReview("request-changes", reply.text))
-                                        reply.clear()
                                 }
                             }
                         }
@@ -770,8 +800,7 @@ Rectangle {
                             primary: true
                             text: qsTr("Comment")
                             enabled: root.online && !root.source.busy && reply.text.trim().length > 0
-                            onClicked: if (root.source.comment(reply.text))
-                                reply.clear()
+                            onClicked: root.source.comment(reply.text)
                         }
                     }
                 }
@@ -784,6 +813,18 @@ Rectangle {
                 source: code
             }
         }
+    }
+
+    // A kind of review, where the host takes it: the one that was refused
+    // stays checked.
+    component Verdict: ShellMenuItem {
+        required property string verdict
+
+        objectName: `reviewVerdict-${verdict}`
+        visible: root.verdicts.includes(verdict)
+        height: visible ? implicitHeight : 0
+        current: root.source?.verdict === verdict
+        onTriggered: root.source.submitReview(verdict, reply.text)
     }
 
     // A stack action says what it will do before it does it.

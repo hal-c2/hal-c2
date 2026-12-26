@@ -761,6 +761,13 @@ for line in sys.stdin:
         lifecycle("started")
         send({"type": "assistant", "session_id": session, "uuid": f"half-uuid-{turn}", "message": {"id": f"m{turn}h", "role": "assistant", "content": [{"type": "text", "text": "Half an answer"}]}})
         continue
+    # "stop halfway yourself": Claude writes part of its answer, then reports that the turn
+    # was aborted, which no one asked of it.
+    if "stop halfway yourself" in text.split("</conversation_history>")[-1]:
+        lifecycle("started")
+        send({"type": "assistant", "session_id": session, "uuid": f"half-uuid-{turn}", "message": {"id": f"m{turn}h", "role": "assistant", "content": [{"type": "text", "text": "Half an answer"}]}})
+        send({"type": "result", "subtype": "error_during_execution", "is_error": True, "terminal_reason": "aborted_streaming", "session_id": session})
+        continue
     # "hold the turn": Claude starts the turn and answers once the test lets it end (the
     # gate file "turn-released" in FAKE_CLAUDE_GATE), so messages can queue behind it.
     if text.split("</conversation_history>")[-1].strip() == "hold the turn":

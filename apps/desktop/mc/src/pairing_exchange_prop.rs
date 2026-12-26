@@ -23,6 +23,7 @@ use std::thread::JoinHandle;
 
 use proptest::prelude::*;
 use serde_json::{Value, json};
+use tokio::net::TcpSocket;
 
 use crate::PROTOCOL;
 use crate::pairing::{Client, Link, Outcome, Pairing, exchange};
@@ -516,10 +517,13 @@ impl Drop for Server {
     }
 }
 
-/// An origin nothing listens at.
-fn closed_origin() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a free port");
-    format!("http://{}", listener.local_addr().unwrap())
+/// An origin nothing listens at, while its socket is kept: it holds the port, or the next
+/// server to ask for a free one, another test's, could be given it and answer.
+fn closed_origin() -> (TcpSocket, String) {
+    let held = TcpSocket::new_v4().unwrap();
+    held.bind(([127, 0, 0, 1], 0).into()).expect("a free port");
+    let origin = format!("http://{}", held.local_addr().unwrap());
+    (held, origin)
 }
 
 // ---- The system under test -------------------------------------------------
@@ -543,6 +547,8 @@ struct World {
     untrusted: Machine,
     resets_tls: Machine,
     plain_http: Machine,
+    // Kept for its port, which nothing may listen at.
+    _closed: TcpSocket,
     addresses: Addresses,
     client: Client,
     running: Vec<Running>,
@@ -580,10 +586,10 @@ impl World {
         let untrusted = Machine::start(Greeted::SelfSigned);
         let resets_tls = Machine::start(Greeted::Reset);
         let plain_http = Machine::start(Greeted::PlainHttp);
-        // Once the others listen, so that none of them comes to answer there.
+        let (closed, nothing) = closed_origin();
         let addresses = Addresses {
             mcs: [servers[0].origin.clone(), servers[1].origin.clone()],
-            nothing: closed_origin(),
+            nothing,
             hangs_up: hangs_up.origin.clone(),
             web: web.origin.clone(),
             untrusted: format!("https://{}", untrusted.address()),
@@ -598,6 +604,7 @@ impl World {
             untrusted,
             resets_tls,
             plain_http,
+            _closed: closed,
             addresses,
             client: Client {
                 label: "HAL-C2 desk & top=é".into(),

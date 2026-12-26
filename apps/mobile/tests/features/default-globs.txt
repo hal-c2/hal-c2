@@ -167,6 +167,7 @@ source-control/worktrees-and-setup-scripts.feature
 source-control/review-diffs.feature
 source-control/pull-request-threads.feature
 source-control/pull-request-review.feature
+source-control/pull-request-actions.feature:Merging a pull request that was pushed to*
 timeline/tool-calls.feature
 timeline/approvals-and-questions.feature
 providers/claude.feature:A Claude monitor shows as background work, not as a command

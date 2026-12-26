@@ -129,6 +129,20 @@ step("the user's terminal does not support OSC 52", (ctx: World) => {
 
 // --- the panel ---
 
+/** The text may wrap: the panel's own rows, read as one line. */
+step("the client shows all of {string}", async (ctx: World, text: string) => {
+  const screen = await settle(ctx);
+  const { width } = geometry(findObject(ctx, "sourceControlPanel"));
+  const lines = screen.split("\n");
+  // The panel's left border, found beside its title.
+  const left = lines.find((line) => line.includes("│ Source Control"))!.indexOf("│ Source Control");
+  const panel = lines
+    .map((line) => line.slice(left + 2, left + width - 2).trim())
+    .join(" ")
+    .replace(/\s+/g, " ");
+  expect(panel).toContain(text);
+});
+
 step("the source-control panel is open", focusPanel);
 step("the source-control panel has focus", focusPanel);
 step("the user looks at the thread's git actions", focusPanel);

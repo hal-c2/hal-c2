@@ -1251,15 +1251,15 @@ defmodule HalC2.Plugins.Host do
 
   @doc """
   Why the sandbox of thread `thread_id` went before its agent was done, as a
-  sentence (a time, output or token limit, or that the sandbox server could not tell),
-  or nil.
+  sentence (a time, output, token or storage limit, a disk almost full, or that the
+  sandbox server could not tell), or nil.
   """
   def sandbox_ended(id, thread_id) do
     with :ok <- permit(id, "threads:create") do
       cond do
         HalC2.ReviewSandbox.opener(thread_id) == id ->
           case HalC2.ReviewSandbox.ended_settled(thread_id) do
-            reason when reason in ~w(time output tokens) ->
+            reason when reason in ~w(time tokens storage disk) ->
               HalC2.ReviewSandbox.ended_text(reason)
 
             :unsettled ->

@@ -635,6 +635,29 @@ defmodule HalC2.Projects do
 
   def at(_path), do: nil
 
+  @doc """
+  Whether a folder is, or is inside, the folder of a review that runs in a sandbox. The
+  review's agent works there for whoever wrote the pull request, so nothing outside the
+  sandbox may take its configuration from it: no provider is started in it, and none of
+  its settings or skills are read.
+  """
+  @spec sandboxed_review?(String.t()) :: boolean
+  def sandboxed_review?(path) do
+    path = Path.expand(path)
+
+    Enum.any?(
+      HalC2.Shell.query(mc: :local, kind: "thread", present: ["worktreePath", "plugin"]),
+      fn
+        {_key, {"thread", %{"worktreePath" => root, "plugin" => %{"sandboxed" => true}}}}
+        when is_binary(root) ->
+          within?(path, root)
+
+        _ ->
+          false
+      end
+    )
+  end
+
   # `{root, id}` of every live project.
   defp workspaces do
     for {_key, {"project", %{"workspaceRoot" => root, "id" => id} = row}} <-
