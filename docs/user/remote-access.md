@@ -141,7 +141,9 @@ that machine's checkout of the same repository; a thread working in a worktree g
 worktree there. HAL-C2 asks which project to use when several fit, and tells you what
 stays behind when none is the same repository.
 
-A thread whose agent is working is stopped first, if you agree. While it moves it says
+A thread whose agent is working is stopped first, if you agree, and so are the tasks it
+delegated. A thread that waits for a task it delegated moves once the task has ended and the
+thread has its result: stop the task or wait for it. While it moves it says
 where it is going and takes no messages. A move that is cut off leaves the thread where it
 was; if the other machine had already started taking it, the thread stays read-only until
 that machine is reachable again and says whether it has it. Once moved, the agent continues its own session

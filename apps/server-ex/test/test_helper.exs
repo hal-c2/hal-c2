@@ -39,6 +39,8 @@ ExUnit.start(
 
 # Keep the MC's git include, if we run inside one, out of the tests.
 HalC2.Test.GitEnv.scrub()
+# The launch arguments of the developer's own Codex are not a test's.
+System.delete_env("HAL_C2_CODEX_LAUNCH_ARGS")
 # The live tests keep the sign-in they were started with (`mix test --include claude`).
 unless Enum.any?(ExUnit.configuration()[:include], &(&1 == :claude or match?({:claude, _}, &1))),
   do: HalC2.Test.ClaudeEnv.scrub()

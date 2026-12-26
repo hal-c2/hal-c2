@@ -632,7 +632,9 @@ impl ThreadMenu {
             };
             mc.dispatch_command(
                 &thread.environment_id,
-                json!({"type": "run.interrupt", "threadId": thread.id, "runId": run_id}),
+                // As the composer's Stop: a thread does not move while what it delegated goes on.
+                json!({"type": "run.interrupt", "threadId": thread.id, "runId": run_id,
+                       "stopDelegated": true}),
                 Box::new(move |engine, result| {
                     let Err(error) = result else {
                         return;

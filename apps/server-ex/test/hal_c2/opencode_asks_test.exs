@@ -1,11 +1,12 @@
 defmodule HalC2.Acp.OpencodeAsksTest do
   # OpenCode 1 sends a subagent's permission ask to nobody and waits for its answer
-  # forever (#3139). The MC refuses it over OpenCode's own server, and leaves the main
-  # agent's asks, which are in the same place, to the user.
+  # forever (#3139). The MC refuses it over OpenCode's own server, or grants it in Full
+  # access, and leaves the main agent's asks, which are in the same place, to the user.
   use ExUnit.Case, async: false
 
   import HalC2.Test.Shell, only: [sh: 1]
 
+  alias HalC2.Acp.OpenCode
   alias HalC2.Acp.OpenCode.Asks
   alias HalC2.{Orchestration, StreamState}
   alias HalC2.Orchestration.Recovery
@@ -181,18 +182,61 @@ defmodule HalC2.Acp.OpencodeAsksTest do
   end
 
   # Work outside the project is allowed there, by OpenCode's own rule; the rest may ask.
-  test "in Full access a subagent's ask is refused too", %{fake: fake} do
-    {:ok, _} =
-      Orchestration.dispatch(%{
-        "type" => "thread.runtime-mode.set",
-        "threadId" => @tid,
-        "runtimeMode" => "full-access"
-      })
+  for {kind, pattern} <- [{"read", ".env"}, {"doom_loop", "grep"}, {"bash", "git push"}] do
+    test "in Full access a subagent's #{kind} ask is granted once", %{fake: fake} do
+      mode("full-access")
 
-    configure(fake, [child_ask(%{"rule" => "read", "patterns" => [".env"]})])
+      # Two at once, and then two found by the list, as the event stream ended.
+      ask = %{"rule" => unquote(kind), "patterns" => [unquote(pattern)], "asks" => 2}
+      configure(fake, [child_ask(ask), child_ask(Map.put(ask, "missed", true))])
+
+      assert ended(prompt("m1")) == "completed"
+      assert [_, _, _, _] = replies(fake)
+
+      for reply <- replies(fake) do
+        assert %{"session" => "ses_child", "permission" => unquote(kind)} = reply
+        assert %{"reply" => "once", "message" => nil} = reply
+      end
+
+      # The runtime has handled whatever the watcher told it.
+      runtime()
+      assert notices() == []
+      assert StreamState.list(stream(), "runtime-request") == []
+    end
+  end
+
+  test "a grant the server fails is told of as that, and sent again", %{fake: fake} do
+    mode("full-access")
+    configure(fake, [child_ask(%{"rule" => "read"})], %{"asksFail" => %{"reply" => [503]}})
 
     assert ended(prompt("m1")) == "completed"
-    assert [%{"permission" => "read", "reply" => "reject"}] = replies(fake)
+    assert [%{"reply" => "once"}] = replies(fake)
+    assert [failed] = await(fn -> found(notices()) end)
+    assert failed =~ "could not grant"
+  end
+
+  # The agent and its watcher are of one mode, and the next mode has its own.
+  test "asks go by the mode the thread changed to", %{fake: fake} do
+    configure(fake, [child_ask(%{"rule" => "read"})])
+
+    for {mode, reply} <- [
+          {"full-access", "once"},
+          {"approval-required", "reject"},
+          {"full-access", "once"},
+          {"auto-accept-edits", "reject"}
+        ],
+        reduce: nil do
+      old ->
+        mode(mode)
+        before = length(replies(fake))
+        assert ended(prompt("m-#{before}")) == "completed"
+        assert [%{"reply" => ^reply}] = Enum.drop(replies(fake), before)
+
+        # The old agent's watcher is gone with it, and the new one's is the only one.
+        if old, do: assert_receive({:DOWN, ^old, _, _, _}, HalC2.Test.Wait.ms())
+        assert [watcher] = watchers()
+        Process.monitor(watcher)
+    end
   end
 
   # OpenCode 1 goes on in the folder the session was started in, and keeps its asks there.
@@ -218,11 +262,33 @@ defmodule HalC2.Acp.OpencodeAsksTest do
   end
 
   test "an ask made while the MC was gone is refused once it is back", %{fake: fake} do
+    assert [%{"reply" => "reject"}] = back(fake, & &1)
+  end
+
+  test "one of an agent in Full access is granted once the MC is back", %{fake: fake} do
+    mode("full-access")
+
+    # What the thread is set to by then is for its next agent.
+    assert [%{"reply" => "once"}] =
+             back(fake, fn state ->
+               mode("approval-required")
+               state
+             end)
+  end
+
+  test "one of an agent whose mode is not known is refused once the MC is back", %{fake: fake} do
+    mode("full-access")
+    assert [%{"reply" => "reject"}] = back(fake, &%{&1 | mode: nil})
+  end
+
+  # The answers to a subagent that asks for a read while the MC is gone, and is adopted
+  # with the state `change` makes of the one it left.
+  defp back(fake, change) do
     Env.put_app(:durable_programs, true)
     Env.put_app(:durable_look_seconds, 1)
     on_exit(fn -> Recovery.leaving(false) end)
 
-    [opened | rest] = child_ask(%{})
+    [opened | rest] = child_ask(%{"rule" => "read"})
     configure(fake, [opened, %{"waitFile" => "gone"} | rest])
     prompt("m1")
     await(fn -> found(StreamState.list(stream(), "subagent")) end)
@@ -236,21 +302,23 @@ defmodule HalC2.Acp.OpencodeAsksTest do
     File.write!(Path.join(fake, "gone"), "")
 
     survivor = Map.fetch!(HalC2.Subprocess.Durable.survivors_peek(), @tid)
+    survivor = update_in(survivor.snapshot.state, change)
     :ok = HalC2.Acp.ThreadRuntime.adopt(@tid, survivor)
 
     assert ended("m1") == "completed"
-    assert [%{"reply" => "reject"}] = replies(fake)
+    answered = replies(fake)
 
     # Not leaving now, so its program goes with it.
     [{pid, _}] = Registry.lookup(HalC2.Acp.Registry, @tid)
     ref = Process.monitor(:sys.get_state(pid).conn)
     GenServer.stop(pid, :shutdown)
     assert_receive {:DOWN, ^ref, _, _, _}, 5_000
+    answered
   end
 
   # --- the watcher ---------------------------------------------------------------
 
-  describe "watch/3" do
+  describe "watch/4" do
     test "refuses the asks waiting already, but none of the thread's own" do
       own = %{"id" => "per_own", "sessionID" => "ses_own", "permission" => "bash"}
       child = %{"id" => "per/child", "sessionID" => "ses_child", "permission" => "read"}
@@ -274,6 +342,29 @@ defmodule HalC2.Acp.OpencodeAsksTest do
       refute_received {:opencode_asks, _, _}
     end
 
+    test "grants only for an agent in Full access" do
+      ask = %{"id" => "per_1", "sessionID" => "ses_child", "permission" => "read"}
+      test = self()
+
+      for mode <- ["full-access", "approval-required", "auto-accept-edits", "auto", nil] do
+        watch(
+          %{
+            "/session/ses_own" => {200, %{"directory" => "/srv/a"}},
+            "/event" => &events(&1, test, [~s({"type":"server.connected"})]),
+            "/permission" => {200, [ask]},
+            "/permission/per_1/reply" => fn conn ->
+              send(test, {:reply, mode, JSON.decode!(conn.assigns.fake_http_body)["reply"]})
+              {200, true}
+            end
+          },
+          mode
+        )
+
+        expected = if mode == "full-access", do: "once", else: "reject"
+        assert_receive {:reply, ^mode, ^expected}, 5_000
+      end
+    end
+
     test "says why it cannot follow the server, and ends with the agent" do
       {conn, _log} = watch(%{"/session/ses_own" => {200, %{"directory" => "/srv/a"}}})
 
@@ -287,11 +378,79 @@ defmodule HalC2.Acp.OpencodeAsksTest do
     end
   end
 
+  # An MC upgraded in place keeps the watchers of #4092's version, which knew no mode and
+  # noted a refusal under way as `{:refuse, ask}`. Each goes on from the state it was in.
+  describe "a watcher the version before left" do
+    for doing <- [:idle, :listing, :refusing] do
+      test "goes on and refuses, found #{doing}" do
+        [left, new] =
+          for id <- ["per_left", "per_new"],
+              do: %{"id" => id, "sessionID" => "ses_child", "permission" => "read"}
+
+        test = self()
+        asked = JSON.encode!(%{"type" => "permission.asked", "properties" => new})
+
+        {url, log} =
+          HalC2.Test.FakeHttp.start(%{
+            "/event" => &events(&1, test, [asked]),
+            "/permission" => {200, [left]},
+            "/permission/per_left/reply" => {200, true},
+            "/permission/per_new/reply" => {200, true}
+          })
+
+        server = %{url: url, password: "pw"}
+        conn = start_supervised!({Agent, fn -> nil end}, restart: :temporary)
+
+        {action, asks} =
+          case unquote(doing) do
+            :idle ->
+              tags = %{tcp: true, tcp_closed: true, tcp_error: true, DOWN: true}
+              {&{:receive, tags, 60_000, %{&1 | doing: nil}}, [new]}
+
+            :listing ->
+              call = {OpenCode, :asks, [server, "/srv/a"]}
+              {&{:call, call, %{&1 | doing: :list}}, [left, new]}
+
+            :refusing ->
+              call = {OpenCode, :refuse, [server, "/srv/a", "per_left", "Refused."]}
+              {&{:call, call, %{&1 | doing: {:refuse, left}}}, [left, new]}
+          end
+
+        spawn_link(fn ->
+          Process.monitor(conn)
+          {:ok, stream} = OpenCode.listen(server, "/srv/a")
+
+          state = %{
+            runtime: test,
+            conn: conn,
+            server: server,
+            session: "ses_own",
+            folder: "/srv/a",
+            stream: stream,
+            buffer: "",
+            todo: [],
+            doing: nil
+          }
+
+          HalC2.Pump.resume(Asks, action.(state))
+        end)
+
+        for ask <- asks, do: assert_receive({:opencode_asks, ^conn, {:refused, ^ask}}, 5_000)
+
+        replies =
+          for %{"method" => "POST", "body" => body} <- HalC2.Test.FakeHttp.requests(log),
+              do: JSON.decode!(body)["reply"]
+
+        assert replies == Enum.map(asks, fn _ -> "reject" end)
+      end
+    end
+  end
+
   # A watcher of a server with `routes`, of a connection that is only a process.
-  defp watch(routes) do
+  defp watch(routes, mode \\ "approval-required") do
     {url, log} = HalC2.Test.FakeHttp.start(routes)
-    conn = start_supervised!({Agent, fn -> nil end}, restart: :temporary)
-    Process.put(:watcher, Asks.watch(%{url: url, password: "pw"}, conn, "ses_own"))
+    conn = start_supervised!({Agent, fn -> nil end}, restart: :temporary, id: make_ref())
+    Process.put(:watcher, Asks.watch(%{url: url, password: "pw"}, conn, "ses_own", mode))
     {conn, log}
   end
 
@@ -386,10 +545,8 @@ defmodule HalC2.Acp.OpencodeAsksTest do
   defp replies(fake), do: for(%{"reply" => reply} <- log(fake), do: reply)
 
   defp log(fake) do
-    fake
-    |> Path.join("log.jsonl")
-    |> File.stream!()
-    |> Enum.map(&JSON.decode!/1)
+    path = Path.join(fake, "log.jsonl")
+    if File.exists?(path), do: path |> File.stream!() |> Enum.map(&JSON.decode!/1), else: []
   end
 
   # --- the thread ----------------------------------------------------------------
@@ -409,6 +566,15 @@ defmodule HalC2.Acp.OpencodeAsksTest do
     id
   end
 
+  defp mode(mode) do
+    {:ok, _} =
+      Orchestration.dispatch(%{
+        "type" => "thread.runtime-mode.set",
+        "threadId" => @tid,
+        "runtimeMode" => mode
+      })
+  end
+
   # How the run of message `id` ended.
   defp ended(id) do
     await(fn ->
@@ -424,6 +590,19 @@ defmodule HalC2.Acp.OpencodeAsksTest do
   defp runtime do
     [{pid, _}] = Registry.lookup(HalC2.Acp.Registry, @tid)
     :sys.get_state(pid)
+  end
+
+  # The processes of the runtime that watch its agent's connection.
+  defp watchers do
+    [{pid, _}] = Registry.lookup(HalC2.Acp.Registry, @tid)
+    %{conn: conn} = :sys.get_state(pid)
+    {:links, links} = Process.info(pid, :links)
+
+    for link <- links,
+        is_pid(link),
+        {:monitors, monitors} <- [Process.info(link, :monitors)],
+        {:process, conn} in monitors,
+        do: link
   end
 
   defp notices do

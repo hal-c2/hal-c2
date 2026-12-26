@@ -1284,7 +1284,7 @@ Feature: Threads that work on or link pull requests
     Then the request names the missing command and saves no watch
 
   # Upstream #33214: a watched PR stops holding its thread once its checks finish.
-  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: Finished checks release the thread without ending the watch
     Given the agent has finished and only its pull request watch is keeping the thread working
     When the last check finishes or needs human approval
@@ -1292,7 +1292,7 @@ Feature: Threads that work on or link pull requests
     And the watch can still wake the agent for comments or conflicts
 
   # Upstream #33214: a watched PR stops holding its thread once its checks finish.
-  @mc @shared @priority-high @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @priority-high @backlog-desktop @backlog-mobile
   Scenario: A push invalidates the previous checks
     Given the agent pushes a fix while an earlier check read is in flight
     When the old result arrives as the agent finishes

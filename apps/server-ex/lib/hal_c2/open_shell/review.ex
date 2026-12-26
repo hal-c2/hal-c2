@@ -353,7 +353,7 @@ defmodule HalC2.OpenShell.Review do
            Process.whereis(__MODULE__) != nil ||
              {:error, "Review sandboxes are not running on this MC."},
          :ok <- installed(),
-         {:ok, model} <- model(driver, spec.instance),
+         {:ok, model} <- model(driver, spec.instance, spec.clone),
          :ok <- Service.reaped(),
          {:ok, disk} <- disk(),
          :ok <- GenServer.call(__MODULE__, {:opening, thread_id, Map.get(spec, :owner)}),
@@ -807,13 +807,13 @@ defmodule HalC2.OpenShell.Review do
   # take (`Route.pick/4`): its API's own host, or the CLIProxyAPI plugin's proxy. The
   # provider holds the key under the variable the upstream API's takes either way, so
   # the profile and the sign-in are the same.
-  defp model(driver, instance) do
+  defp model(driver, instance, cwd \\ nil) do
     settings = HalC2.Settings.settings()
     plugin = Host.added_instances(settings, "cliproxyapi")
     runtime = HalC2.OpenShell.state()["driver"]
 
     with {:ok, model} <- driver_model(driver),
-         {:ok, args} <- launch_args(driver, instance),
+         {:ok, args} <- launch_args(driver, instance, cwd),
          {:ok, route} <-
            Route.pick(
              driver,
@@ -872,12 +872,12 @@ defmodule HalC2.OpenShell.Review do
     end
   end
 
-  defp launch_args("codex", instance) do
-    with {:error, why} <- HalC2.Codex.Provider.launch_args(instance),
+  defp launch_args("codex", instance, cwd) do
+    with {:error, why} <- HalC2.Codex.Provider.app_server_args(instance, cwd),
          do: {:error, "This provider's Codex launch arguments cannot be read: #{why}."}
   end
 
-  defp launch_args(_driver, _instance), do: {:ok, []}
+  defp launch_args(_driver, _instance, _cwd), do: {:ok, []}
 
   # The policy's model endpoint (`Policy.review/1`'s, without binaries and provider)
   # and the agent's `{command, environment}`. A proxy on this machine is reached as the

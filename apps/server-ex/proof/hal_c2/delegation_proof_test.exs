@@ -117,6 +117,10 @@ defmodule HalC2.DelegationProofTest do
         "a result whose message started no turn, the caller's provider being off, is owed again: to the model a caller that refused it, as a moving one does (told); prop/hal_c2/delegation_prop_test.exs runs it in sequence",
       "HalC2.Orchestration.Delegation.owes?/1" =>
         "reads whether a thread has a task that has not ended or a result it was not given, for its sidebar row; changes nothing",
+      "HalC2.Orchestration.Delegation.owed_tasks/1" =>
+        "reads those tasks and results, for a move of the thread to refuse (thread_move.maude); changes nothing",
+      "HalC2.Orchestration.Delegation.end_lost/2" =>
+        "ends a task whose child left this MC or was deleted, or that is marked to stop, before the thread moves (`end_lost/1`) or once it arrived; the model has one MC and its children stay",
       "HalC2.Orchestration.Delegation.stale_notices/1" =>
         "reads which queued notices of a child's question or approval were answered or closed, or outlived the child's task, before they ran, for the queue to drop as it starts; as request_opened/2's notice, changes no task or delivery; the model lacks the question",
       "HalC2.Orchestration.Delegation.open_tasks/1" =>

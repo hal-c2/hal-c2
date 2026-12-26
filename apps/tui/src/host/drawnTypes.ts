@@ -20,6 +20,7 @@ import {
   printableContent,
   printableSource,
 } from "../controlCharacters.ts";
+import { keyedRepeater } from "./keyedRepeater.ts";
 
 type Guard = (renderable: Renderable) => void;
 
@@ -142,7 +143,10 @@ const GUARDS: Readonly<Record<string, ReadonlyArray<Guard>>> = {
   TextArea: field,
 };
 
-/** The `types` of the QML app (`runShell`, `testQml`): OpenTUI's own, cleaning what they draw. */
+/**
+ * The `types` of the QML app (`runShell`, `testQml`): OpenTUI's own, cleaning what they draw,
+ * and the app's `KeyedRepeater`.
+ */
 export const drawnTypes: Readonly<Record<string, QmlTypeFactory>> = (() => {
   // opentui-qml does not export its text types; an engine knows them by name.
   const engine = createQmlEngine();
@@ -161,5 +165,5 @@ export const drawnTypes: Readonly<Record<string, QmlTypeFactory>> = (() => {
     return [name, Drawn as unknown as QmlTypeFactory] as const;
   });
   engine.destroy();
-  return Object.fromEntries(types);
+  return { ...Object.fromEntries(types), KeyedRepeater: keyedRepeater };
 })();

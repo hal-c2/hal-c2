@@ -176,22 +176,18 @@ defmodule HalC2.Space.ImageGeneration do
 
     case TextGeneration.driver(id) do
       "codex" ->
-        launch =
-          case HalC2.Codex.Provider.launch_args(id) do
-            {:ok, args} -> HalC2.Codex.Provider.exec_args(args)
-            {:error, _} -> []
-          end
+        with {:ok, launch} <- TextGeneration.codex_exec_args(id) do
+          args =
+            ["exec"] ++
+              launch ++
+              ~w(--skip-git-repo-check -s workspace-write) ++
+              ["--model", TextGeneration.default_model("codex")] ++
+              ["--config", ~s(model_reasoning_effort="low"), "-"]
 
-        args =
-          ["exec"] ++
-            launch ++
-            ~w(--skip-git-repo-check -s workspace-write) ++
-            ["--model", TextGeneration.default_model("codex")] ++
-            ["--config", ~s(model_reasoning_effort="low"), "-"]
-
-        TextGeneration.run_cli([TextGeneration.codex_command(id) | args], dir, instruction,
-          timeout: timeout()
-        )
+          TextGeneration.run_cli([TextGeneration.codex_command(id) | args], dir, instruction,
+            timeout: timeout()
+          )
+        end
 
       "grok" ->
         with {:ok, [command | _], env} <- HalC2.Acp.command(id) do
