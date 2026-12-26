@@ -6,9 +6,10 @@ defmodule HalC2.Mcp.Tools do
   area modules (`HalC2.Mcp.Tools.Threads`, `Queue`, `Projects`, `PullRequests` and
   `Pages`), which share the access helpers below, are advertised.
 
-  The access rules: a caller sees only threads of its own
-  project; changing another thread needs a caller that is itself running, and never
-  gives the target broader runtime or interaction modes than the caller has.
+  The access rules: a caller reaches the threads of every project of this MC, bar a
+  few callers and threads kept to their project (`reach/3`); a list or search starts
+  from its own project. Changing another thread needs a caller that is itself running,
+  and never one whose runtime or interaction modes are broader than the caller's.
   """
 
   alias HalC2.{Orchestration, StreamState}
@@ -455,7 +456,7 @@ defmodule HalC2.Mcp.Tools do
   end
 
   def run("hal_c2_thread_read", args, %{row: me} = caller) do
-    with {:ok, row} <- mc_thread(me, args["threadId"]),
+    with {:ok, row} <- named_thread(me, args["threadId"], :look),
          :here <- on_owner(row, "hal_c2_thread_read", args, caller) do
       view = args["view"] || "messages"
       limit = args["limit"] || @read_page
@@ -594,7 +595,7 @@ defmodule HalC2.Mcp.Tools do
   end
 
   def run("hal_c2_thread_send", args, %{row: me} = caller) do
-    with {:ok, row} <- project_thread(me, args["threadId"]),
+    with {:ok, row} <- named_thread(me, args["threadId"], :change),
          :ok <- live(caller) do
       deliver(row["id"], me, args)
     end
@@ -604,7 +605,7 @@ defmodule HalC2.Mcp.Tools do
     do: HalC2.Pump.run(__MODULE__, {:run_wait, args, caller})
 
   def run("hal_c2_thread_interrupt", args, %{row: me} = caller) do
-    with {:ok, row} <- project_thread(me, args["threadId"]),
+    with {:ok, row} <- named_thread(me, args["threadId"], :change),
          :ok <- live(caller),
          :ok <- no_escalation(me, thread(row["id"]) || row) do
       interrupt(row["id"], args, me["id"])
@@ -746,15 +747,15 @@ defmodule HalC2.Mcp.Tools do
 
   # --- scheduled tasks ----------------------------------------------------------------
 
-  # Only the calling project's tasks, narrowed to the task and project asked for:
-  # a task is found only when both match it.
+  # The tasks the caller manages, narrowed to the task and project asked for: a task
+  # is found only when both match it.
   def run("list_scheduled_tasks", args, %{row: me}) do
     {:ok, %{"tasks" => tasks}} = HalC2.ScheduledTasks.list()
 
     tasks =
       Enum.filter(
         tasks,
-        &(&1["projectId"] == me["projectId"] and
+        &(manages?(me, &1) and
             args["projectId"] in [nil, &1["projectId"]] and
             args["scheduledTaskId"] in [nil, &1["id"]])
       )
@@ -763,25 +764,26 @@ defmodule HalC2.Mcp.Tools do
   end
 
   def run("schedule_task", args, %{row: me} = caller) do
+    project = args["projectId"] || me["projectId"]
+
     with :ok <- live(caller),
-         :ok <- fresh_needs_thread(args["freshSession"], args["bindToCurrentThread"] != false) do
+         :ok <- schedules_in(me, project),
+         {:ok, bound?} <- bound(me, project, args["bindToCurrentThread"]),
+         :ok <- fresh_needs_thread(args["freshSession"], bound?) do
       input =
         %{
           "title" => args["title"] || String.slice(args["prompt"] || "", 0, 60),
           "prompt" => args["prompt"],
           "enabled" => args["enabled"] != false,
           "schedule" => args["schedule"],
-          "projectId" => me["projectId"],
-          "threadId" => if(args["bindToCurrentThread"] == false, do: nil, else: me["id"]),
-          "workspaceStrategy" =>
-            if(args["bindToCurrentThread"] == false,
-              do: fresh_worktree(),
-              else: %{"type" => "root"}
-            ),
+          "projectId" => project,
+          "threadId" => if(bound?, do: me["id"]),
+          "workspaceStrategy" => if(bound?, do: %{"type" => "root"}, else: fresh_worktree()),
           "modelSelection" => me["modelSelection"],
           "runtimeMode" => me["runtimeMode"],
           "interactionMode" => me["interactionMode"],
           "createdBy" => "agent",
+          "createdByThreadId" => me["id"],
           "creationSource" => "mcp"
         }
         |> then(
@@ -805,9 +807,11 @@ defmodule HalC2.Mcp.Tools do
 
     with :ok <- live(caller),
          %{} = task <-
-           Enum.find(tasks, &(&1["id"] == id and &1["projectId"] == me["projectId"])) ||
+           Enum.find(tasks, &(&1["id"] == id and manages?(me, &1))) ||
              {:error, "task_not_found",
               "Scheduled task #{id} was not found in the calling project."},
+         :ok <- no_broader_task(me, task),
+         {:ok, _} <- bound(me, task["projectId"], bind),
          bound? = if(bind == nil, do: task["threadId"] != nil, else: bind),
          :ok <- fresh_needs_thread(args["freshSession"], bound?) do
       # Only what the call passes: the user may have the rest of the task open.
@@ -843,7 +847,7 @@ defmodule HalC2.Mcp.Tools do
 
   def run("delete_scheduled_task", %{"scheduledTaskId" => id}, %{row: me} = caller) do
     with :ok <- live(caller),
-         :ok <- own_task(me, id) do
+         {:ok, _task} <- own_task(me, id) do
       case HalC2.ScheduledTasks.delete(%{"id" => id}) do
         {:ok, _} -> {:ok, %{"taskId" => id, "deleted" => true}}
         {:error, %{"message" => message}} -> {:error, "orchestration_error", message}
@@ -853,7 +857,8 @@ defmodule HalC2.Mcp.Tools do
 
   def run("run_scheduled_task_now", %{"taskId" => id}, %{row: me} = caller) do
     with :ok <- live(caller),
-         :ok <- own_task(me, id) do
+         {:ok, task} <- own_task(me, id),
+         :ok <- no_broader_task(me, task) do
       case HalC2.ScheduledTasks.run_now(%{"id" => id}) do
         {:ok, %{"task" => task} = ran} ->
           # The run's thread, not the task's: a task that starts a thread each run has none.
@@ -937,29 +942,85 @@ defmodule HalC2.Mcp.Tools do
     end
   end
 
-  @doc "A thread of the caller's project (the caller itself for nil), as its sidebar row."
-  def project_thread(%{"id" => nil}, nil), do: no_own_thread()
-  def project_thread(me, nil), do: {:ok, me}
+  @elsewhere "The thread was not found in the calling project."
 
-  # An outside caller with no project of its own reaches any project's threads.
-  def project_thread(%{"id" => nil, "projectId" => nil}, id) do
-    case HalC2.Shell.row(node(), id) do
-      {"thread", %{"deletedAt" => nil} = row} -> {:ok, row}
-      _ -> {:error, "thread_not_found", "The thread was not found."}
+  @doc """
+  Whether the caller `me` may do `access` to the thread `row`, both as sidebar rows
+  whose `plugin` mark is the one they run under (`plugin_mark/1`):
+
+  - `:look` reads its messages and moves it in the sidebar: any thread;
+  - `:read` reads its configuration, queue, requests and transfers, or waits for it;
+  - `:change` messages, stops or changes it;
+  - `:move` takes it to another machine: only a thread of the caller's project.
+
+  A caller reaches every project's threads. An agent outside any thread that was given
+  a project, and a plugin's sandboxed agent, stay in theirs; and a plugin's run or
+  review is changed only from its own project.
+  """
+  def reach(_me, _row, :look), do: :ok
+  def reach(%{"id" => nil, "projectId" => nil}, _row, _access), do: :ok
+  def reach(%{"projectId" => project}, %{"projectId" => project}, _access), do: :ok
+
+  def reach(me, row, access) do
+    cond do
+      kept?(me) or access == :move ->
+        {:error, "thread_not_found", @elsewhere}
+
+      access == :change and is_map(row["plugin"]) ->
+        {:error, "capability_denied",
+         "Thread \"#{row["id"]}\" is a plugin's work in another project. " <>
+           "You can read it, but only its own project's threads can message or change it."}
+
+      true ->
+        :ok
     end
   end
 
-  def project_thread(%{"projectId" => project}, id) do
+  defp kept?(%{"id" => nil}), do: true
+  defp kept?(me), do: match?(%{"plugin" => %{"sandboxed" => true}}, me)
+
+  @doc """
+  The thread an agent names (the caller itself for nil) as its sidebar row, when it is
+  not deleted and the caller may do `access` to it (`reach/3`).
+  """
+  def named_thread(%{"id" => nil}, nil, _access), do: no_own_thread()
+  def named_thread(me, nil, _access), do: {:ok, me}
+
+  def named_thread(me, id, access) do
+    me = plugin_mark(me)
+    reaches? = &(reach(me, plugin_mark(&1), access) == :ok)
+    # What a caller kept to its project is told of a thread it cannot reach, there or not.
+    own_only? = access != :look and (access == :move or kept?(me)) and me["projectId"] != nil
+
     case HalC2.Shell.row(node(), id) do
-      {"thread", %{"deletedAt" => nil, "projectId" => ^project} = row} ->
-        {:ok, row}
+      {"thread", %{"deletedAt" => nil} = row} ->
+        with :ok <- reach(me, plugin_mark(row), access), do: {:ok, row}
+
+      {"thread", _} when not own_only? ->
+        {:error, "thread_not_found", "Thread #{id} is no longer available."}
 
       _ ->
-        {:error, "thread_not_found",
-         "The thread was not found in the calling project." <>
-           did_you_mean(id, &(&1["projectId"] == project))}
+        missing = if own_only?, do: @elsewhere, else: "The thread was not found."
+        {:error, "thread_not_found", missing <> did_you_mean(id, reaches?)}
     end
   end
+
+  # A delegated worker has no plugin mark of its own: it works under its parent's.
+  defp plugin_mark(row, depth \\ 0)
+  defp plugin_mark(%{"plugin" => %{}} = row, _depth), do: row
+
+  defp plugin_mark(
+         %{"lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => id}} = row,
+         depth
+       )
+       when is_binary(id) and depth < 16 do
+    with {"thread", parent} <- HalC2.Shell.row(node(), id),
+         %{"plugin" => %{} = mark} <- plugin_mark(parent, depth + 1),
+         do: Map.put(row, "plugin", mark),
+         else: (_ -> row)
+  end
+
+  defp plugin_mark(row, _depth), do: row
 
   defp no_own_thread,
     do:
@@ -982,29 +1043,6 @@ defmodule HalC2.Mcp.Tools do
 
   defp foreign_credential,
     do: {:error, "capability_denied", "This credential belongs to another environment."}
-
-  @doc """
-  A thread of this MC that is not deleted (the caller itself for nil), of any
-  project, as its sidebar row: what `hal_c2_thread_list` with `allProjects`
-  finds, `hal_c2_thread_read` and `hal_c2_thread_organize` reach. The caller's
-  project is only the default the list starts from, as upstream (#26442).
-  """
-  def mc_thread(%{"id" => nil}, nil), do: no_own_thread()
-  def mc_thread(me, nil), do: {:ok, me}
-
-  def mc_thread(_me, id) do
-    case HalC2.Shell.row(node(), id) do
-      {"thread", %{"deletedAt" => nil} = row} ->
-        {:ok, row}
-
-      {"thread", _} ->
-        {:error, "thread_not_found", "Thread #{id} is no longer available."}
-
-      _ ->
-        {:error, "thread_not_found",
-         "The thread was not found." <> did_you_mean(id, fn _ -> true end)}
-    end
-  end
 
   # An agent that names a thread by the bare part of its `mcp:` id, or a delegated
   # thread's id with its command id's colons unescaped, is pointed at the stored id,
@@ -1034,11 +1072,11 @@ defmodule HalC2.Mcp.Tools do
   end
 
   @doc """
-  A thread the caller may change: of its project, with the caller running and the
+  A thread the caller may change: one it reaches, with the caller running and the
   target's modes no broader than its own.
   """
   def writable(%{row: me} = caller, id) do
-    with {:ok, row} <- project_thread(me, id),
+    with {:ok, row} <- named_thread(me, id, :change),
          :ok <- live(caller),
          :ok <- no_escalation(me, row),
          do: {:ok, row}
@@ -1108,7 +1146,9 @@ defmodule HalC2.Mcp.Tools do
   # Names the target and both modes, and the way forward: no approval request is
   # made, so only a user acting in the target thread can do it (upstream #36934).
   defp above_caller(me, target) do
-    "Thread \"#{target["id"]}\" runs in #{target["runtimeMode"]}/#{target["interactionMode"]}, " <>
+    what = if target["schedule"], do: "Scheduled task", else: "Thread"
+
+    "#{what} \"#{target["id"]}\" runs in #{target["runtimeMode"]}/#{target["interactionMode"]}, " <>
       "above this caller's #{me["runtimeMode"]}/#{me["interactionMode"]} limit. " <>
       "This call does not create an approval request. " <>
       "Have the user act directly in the target thread through an authorized client."
@@ -1181,16 +1221,58 @@ defmodule HalC2.Mcp.Tools do
     {:ok, %{"tasks" => tasks}} = HalC2.ScheduledTasks.list()
 
     case Enum.find(tasks, &(&1["id"] == id)) do
-      nil -> {:error, "invalid_request", HalC2.ScheduledTasks.not_found()}
-      task -> own_project(task, me)
+      nil ->
+        {:error, "invalid_request", HalC2.ScheduledTasks.not_found()}
+
+      task ->
+        if manages?(me, task),
+          do: {:ok, task},
+          else: {:error, "invalid_request", "The task was not found in the calling project."}
     end
   end
 
-  defp own_project(task, me) do
-    if task["projectId"] == me["projectId"],
-      do: :ok,
-      else: {:error, "invalid_request", "The task was not found in the calling project."}
+  # Outside its own project a caller sends nothing through a task whose runs have
+  # broader modes than its own, as it messages no such thread (`no_escalation/2`).
+  defp no_broader_task(%{"projectId" => project}, %{"projectId" => project}), do: :ok
+  defp no_broader_task(me, task), do: no_escalation(me, task)
+
+  @doc """
+  Whether the caller `me` lists, changes, deletes and runs the scheduled task `task`:
+  one of its own project, or one it made (`schedule_task`), whichever project that is in.
+  """
+  def manages?(me, task) do
+    task["projectId"] == me["projectId"] or
+      (is_binary(me["id"]) and task["createdByThreadId"] == me["id"])
   end
+
+  # Whether the caller may schedule a task in the project: its own, or another of this
+  # MC unless it is kept to its own as `reach/3` keeps it.
+  defp schedules_in(%{"projectId" => project}, project), do: :ok
+
+  defp schedules_in(me, project) do
+    cond do
+      kept?(plugin_mark(me)) ->
+        {:error, "capability_denied", "This agent schedules tasks in its own project only."}
+
+      project_row(project) == nil ->
+        {:error, "invalid_request", "The project was not found."}
+
+      true ->
+        :ok
+    end
+  end
+
+  # Whether a task's runs post into the caller's thread, as `bindToCurrentThread` says:
+  # unless it says no in the caller's own project, never in another.
+  defp bound(%{"projectId" => project}, project, bind), do: {:ok, bind != false}
+
+  defp bound(_me, _project, true) do
+    {:error, "invalid_request",
+     "A task in another project cannot post into this thread. Leave bindToCurrentThread " <>
+       "out: each run then starts a new thread in that project."}
+  end
+
+  defp bound(_me, _project, _bind), do: {:ok, false}
 
   # --- helpers --------------------------------------------------------------------------
 
@@ -1868,7 +1950,7 @@ defmodule HalC2.Mcp.Tools do
   end
 
   defp begin_thread_wait(args, %{row: me} = caller, outside?) do
-    case project_thread(me, args["threadId"]) do
+    case named_thread(me, args["threadId"], :read) do
       {:ok, %{"movedTo" => %{"mc" => mc, "projectId" => project}}}
       when is_binary(mc) and is_binary(project) ->
         begin_remote_thread_wait(mc, project, args, caller, outside?)
@@ -2114,7 +2196,8 @@ defmodule HalC2.Mcp.Tools do
   defp fresh_needs_thread(true, false),
     do:
       {:error, "invalid_request",
-       "freshSession needs a task bound to this thread; leave bindToCurrentThread on."}
+       "freshSession needs a task bound to this thread: one in this project, " <>
+         "with bindToCurrentThread left on."}
 
   defp fresh_needs_thread(_fresh, _bound?), do: :ok
 

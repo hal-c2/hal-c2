@@ -852,7 +852,9 @@ Feature: The MC working with its host machine
       | Claude   | the user force stops the thread |
 
   # Upstream #21299: servers shared by several agents keep their helpers when one session ends.
-  @backlog @mc @priority-low
+  # Dropped: each thread runs a provider process of its own (HalC2.Codex.ThreadRuntime,
+  # HalC2.Acp.ThreadRuntime), so no server is shared by several agents (#2250).
+  @dropped @mc @priority-low
   Scenario: Agents that share one server keep their helpers when a session ends
     Given Codex and OpenCode serve several threads from one server
     When one of their sessions ends
@@ -973,7 +975,7 @@ Feature: The MC working with its host machine
 
   # Upstream #35617: login-shell environment probing failed when the user's shell profile replaced
   # PATH without standard system directories such as /usr/bin.
-  @backlog @mc
+  @mc
   Scenario: Login-shell environment probing captures values even when the profile replaces PATH
     Given the user's login shell profile replaces PATH with a custom path that omits "/usr/bin"
     When the MC probes the login shell for environment variables

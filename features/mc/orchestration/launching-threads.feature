@@ -192,6 +192,13 @@ Feature: Launching a thread with its first message
     And no setup progress is reported for that thread
 
   @mc
+  Scenario: A run whose worktree setup crashes fails rather than wait for good
+    Given a launched thread's first run is preparing its worktree
+    When the worktree setup crashes
+    Then the run is failed because the worktree setup stopped
+    And no setup progress is reported for that thread
+
+  @mc
   Scenario: Reusing an existing thread needs its id
     When a client launches a thread in "demo" asking to reuse an existing thread without naming one
     Then it fails with "Reusing an existing thread requires a thread id."

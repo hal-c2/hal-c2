@@ -15,6 +15,11 @@ defmodule HalC2.CodexGeneratedImagesPropTest do
   an app-server that died, an image still generating never shows. A sandboxed
   review's turn (#1412) shows none: the paths its Codex saves are in its sandbox.
 
+  Each image is one tool call of the turn's, in the order started: running until it is
+  saved, failed or its turn ends, then with the file saved (never a sandbox's), why it
+  failed, or cut off with its turn, cancelled when the turn completed. One awaited after
+  its turn ends as Codex then reports it.
+
   The turn runs on the fake app-server in `test/support/fake_codex.py`, which
   leaves a turn saying "wait" open; the test then plays Codex's side itself.
   """
@@ -136,7 +141,8 @@ defmodule HalC2.CodexGeneratedImagesPropTest do
 
   # phase: :running; :reported (Codex reported the turn's end as `ended`, and
   # may still save an image); or :gone (the app-server died). images: image n's
-  # state (:running, :saved or :failed); saved: images in the order first saved;
+  # state (:running, :saved or :failed); calls: what each image's tool call shows, by
+  # n; saved: images in the order first saved;
   # late: the images still generating when the turn ended. answers: the phase of
   # each reply sent, in order. sandboxed: the turn is a sandboxed review's.
   def initial_state,
@@ -144,6 +150,7 @@ defmodule HalC2.CodexGeneratedImagesPropTest do
       phase: :running,
       ended: nil,
       images: %{},
+      calls: %{},
       saved: [],
       late: [],
       answers: [],
@@ -216,7 +223,11 @@ defmodule HalC2.CodexGeneratedImagesPropTest do
   def precondition(_state, _call), do: true
 
   def next_state(state, _result, {:call, _, :start_image, [n]}),
-    do: %{state | images: Map.put(state.images, n, :running)}
+    do: %{
+      state
+      | images: Map.put(state.images, n, :running),
+        calls: Map.put(state.calls, n, {"running", nil})
+    }
 
   # An image saved after a stopped or failed turn ended is not shown.
   def next_state(%{phase: :reported, ended: ended} = state, _result, {:call, _, :save, [n]})
@@ -227,11 +238,16 @@ defmodule HalC2.CodexGeneratedImagesPropTest do
     do: %{
       state
       | images: Map.put(state.images, n, :saved),
+        calls: ended_call(state, n, {"completed", if(!state.sandboxed, do: shown(n))}),
         saved: if(n in state.saved, do: state.saved, else: state.saved ++ [n])
     }
 
   def next_state(state, _result, {:call, _, :fail, [n]}),
-    do: %{state | images: Map.put(state.images, n, :failed)}
+    do: %{
+      state
+      | images: Map.put(state.images, n, :failed),
+        calls: ended_call(state, n, {"failed", %{"error" => "content policy"}})
+    }
 
   def next_state(state, _result, {:call, _, :answer, [_k, phase]}),
     do: %{state | answers: state.answers ++ [phase]}
@@ -239,6 +255,9 @@ defmodule HalC2.CodexGeneratedImagesPropTest do
   # Codex can still report the images it was generating unless its app-server died.
   def next_state(state, _result, {:call, _, :end_turn, [kind]}) do
     generating = for {n, :running} <- state.images, do: n
+    status = %{completed: "cancelled", interrupted: "interrupted"}[kind] || "failed"
+    calls = Map.merge(state.calls, Map.new(generating, &{&1, {status, nil}}))
+    state = %{state | calls: calls}
 
     if kind == :stream,
       do: %{state | phase: :gone, ended: kind},
@@ -247,9 +266,20 @@ defmodule HalC2.CodexGeneratedImagesPropTest do
 
   def next_state(state, _result, _call), do: state
 
+  # Only a completed turn outside a sandbox still awaits its images.
+  defp ended_call(%{phase: :reported, ended: ended, sandboxed: sandboxed} = state, _n, _call)
+       when ended != :completed or sandboxed,
+       do: state.calls
+
+  defp ended_call(state, n, call), do: Map.put(state.calls, n, call)
+
+  defp shown(n), do: [%{"type" => "image", "path" => path(n)}]
+
   def postcondition(state, call, seen) do
     expected = next_state(state, nil, call)
-    seen.replies == replies(expected)
+
+    seen.replies == replies(expected) and
+      seen.calls == for({_n, {status, output}} <- Enum.sort(expected.calls), do: {status, output})
   end
 
   # The replies the thread shows: Codex's own, and once the turn ended, the saved
@@ -283,7 +313,12 @@ defmodule HalC2.CodexGeneratedImagesPropTest do
   def start_image(n), do: image(n, "item/started", %{"status" => "inProgress"})
 
   def save(n),
-    do: image(n, "item/completed", %{"status" => "completed", "savedPath" => path(n)})
+    do:
+      image(n, "item/completed", %{
+        "status" => "completed",
+        "savedPath" => path(n),
+        "result" => "aW1hZ2U="
+      })
 
   def fail(n),
     do: image(n, "item/completed", %{"status" => "failed", "failure" => "content policy"})
@@ -365,7 +400,13 @@ defmodule HalC2.CodexGeneratedImagesPropTest do
     %{
       run: run && run["status"],
       replies:
-        for(m <- StreamState.list(state, "message"), m["role"] == "assistant", do: m["text"])
+        for(m <- StreamState.list(state, "message"), m["role"] == "assistant", do: m["text"]),
+      calls:
+        for(
+          %{"type" => "dynamic_tool", "toolName" => "image_generation"} = item <-
+            state |> StreamState.list("turn-item") |> Enum.sort_by(& &1["ordinal"]),
+          do: {item["status"], item["output"]}
+        )
     }
   end
 

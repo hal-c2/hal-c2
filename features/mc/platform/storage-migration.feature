@@ -292,7 +292,7 @@ Feature: Moving in from T3 Code and the old HAL-C2 home
       Then it copies from "~/.t3" from the beginning
       And the unfinished copy is not used
     # Upstream #25301: every start killed during the copy left a database-sized copy behind.
-    @backlog @mc
+    @mc
     Scenario: Copies left by interrupted starts are removed on the next start
       Given two starts were stopped partway through copying from the old home
       And another HAL-C2 that is still running is making a copy of its own
@@ -303,7 +303,7 @@ Feature: Moving in from T3 Code and the old HAL-C2 home
 
 
     # Upstream #30823: a malformed timestamp on a legacy V1 thread row crashed MC startup after upgrade.
-    @backlog @mc
+    @mc
     Scenario: A malformed timestamp on a legacy thread row does not block MC startup
       Given an existing legacy database contains a thread row with a malformed timestamp
       When the MC starts up and migrates legacy records
@@ -372,7 +372,7 @@ Feature: Moving in from T3 Code and the old HAL-C2 home
       Then the service definition names no HAL-C2 home and no T3CODE_HOME
 
     # Upstream #35684: running uninstall against one home silently left another home's background service installed without telling the user.
-    @backlog @mc
+    @mc
     Scenario: Uninstalling one home names any other home's background service it leaves installed
       Given a background service is installed for a different HAL-C2 home
       When the user runs uninstall targeting this HAL-C2 home

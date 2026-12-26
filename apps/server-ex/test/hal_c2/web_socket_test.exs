@@ -1207,12 +1207,11 @@ defmodule HalC2.Web.SocketTest do
   test "terminate ends a shared terminal attach and a shared config watch", %{tmp_dir: dir} do
     start_terminals()
     start_supervised!(HalC2.Settings)
-    input = %{"threadId" => "th-end", "terminalId" => "term-1", "cwd" => dir}
-    {:ok, _} = HalC2.Terminal.attach(input, self())
+    key = {"th-end", "term-1"}
+    {:ok, _} = HalC2.Terminal.attach(terminal_input(key, dir), self())
     :ok = HalC2.Settings.watch(self())
 
     {:push, _hello, state} = HalC2.Web.Socket.init([])
-    key = {"th-end", "term-1"}
 
     state = %{
       state
@@ -1227,8 +1226,42 @@ defmodule HalC2.Web.SocketTest do
 
     assert :ok = HalC2.Web.Socket.terminate(:normal, state)
 
-    [{session, _}] =
-      Registry.lookup(HalC2.Terminal.Registry, {"th-end", "term-1"})
+    await_let_go(key)
+  end
+
+  # Upgraded in place and closed before its next message: `terminate/2` is the first to
+  # migrate the state, which must reach the version it reads in that one call.
+  test "a socket opened before an update in place lets go of what it followed as it closes",
+       %{tmp_dir: dir} do
+    start_terminals()
+    start_supervised!(HalC2.Settings)
+    key = {"th-end", "term-1"}
+    {:ok, _} = HalC2.Terminal.attach(terminal_input(key, dir), self())
+    :ok = HalC2.Settings.watch(self())
+
+    {:push, _hello, state} = HalC2.Web.Socket.init([])
+
+    # Version 7, without the keys later versions added.
+    v7 =
+      state
+      |> Map.take(~w(scopes by_stream monitors buffers shell flush_scheduled)a)
+      |> Map.merge(%{
+        v: 7,
+        session: "session-1",
+        subs: %{1 => {:terminal, node(), key}, 2 => {:config, node()}},
+        by_terminal: %{key => %{1 => nil}, {:settings, node()} => [2]}
+      })
+
+    assert :ok = HalC2.Web.Socket.terminate(:remote, v7)
+    await_let_go(key)
+  end
+
+  defp terminal_input({thread_id, terminal_id}, dir),
+    do: %{"threadId" => thread_id, "terminalId" => terminal_id, "cwd" => dir}
+
+  # Neither the terminal nor the settings hold this process any more.
+  defp await_let_go(key) do
+    [{session, _}] = Registry.lookup(HalC2.Terminal.Registry, key)
 
     await_true(
       fn ->

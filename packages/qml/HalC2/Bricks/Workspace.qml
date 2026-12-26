@@ -253,6 +253,9 @@ Rectangle {
                     objectName: "titleSlot"
 
                     property bool editing: false
+                    // The thread being renamed: the header may show another
+                    // by the time the title is entered.
+                    property string editedThread: ""
                     // The request already answered: one made before this strip
                     // was (in a layout without one) is not its to answer.
                     property int handledRenameRequest: 0
@@ -272,6 +275,7 @@ Rectangle {
 
                     function startEditing() {
                         editing = true;
+                        editedThread = strip.model.threadKey;
                         titleEditor.text = strip.model.threadTitle;
                         titleEditor.forceActiveFocus();
                         titleEditor.selectAll();
@@ -384,6 +388,7 @@ Rectangle {
 
                     ShellTextField {
                         id: titleEditor
+                        objectName: "titleEditor"
 
                         anchors.fill: parent
                         visible: titleSlot.editing
@@ -392,6 +397,7 @@ Rectangle {
                         onAccepted: {
                             titleSlot.editing = false;
                             Shell.dispatch("workspace.rename", {
+                                threadKey: titleSlot.editedThread,
                                 title: text
                             });
                         }

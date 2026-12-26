@@ -996,7 +996,7 @@ Feature: Worktrees and setup scripts
     Then setup reports success and the waiting agent starts
 
   # Upstream #31662: parallel worktree launches no longer leave all but one branch on its t3/ name.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Parallel launches get distinct generated branch names
     Given three new worktrees in one repository start together
     When all three generate the available name "feat/search"

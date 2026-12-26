@@ -447,6 +447,84 @@ defmodule HalC2.StorageCleanupTest do
     end
   end
 
+  describe "what Git does not mention" do
+    # A thread whose worktree has the tracked folder `lib` and ignores `cache/`.
+    setup %{repo: repo} do
+      path = thread(repo, "unseen", %{"deletedAt" => "2026-01-02T00:00:00.000Z"})
+      File.mkdir_p!(Path.join(path, "lib"))
+      File.write!(Path.join(path, "lib/x.txt"), "x\n")
+      File.write!(Path.join(path, ".gitignore"), "cache/\nnode_modules/\n")
+      git(path, ~w(add .))
+      git(path, ~w(-c user.name=t -c user.email=t@t commit -q -m lib))
+      %{path: path}
+    end
+
+    # Under any-local-files an ignored folder is reason enough by itself.
+    for {choice, locked} <- [
+          {"any-local-files", "lib/locked"},
+          {"uncommitted-changes", "cache/locked"},
+          {"tracked-changes", "cache/locked"}
+        ] do
+      test "a repository in a tracked folder keeps the worktree under #{choice}", %{path: path} do
+        git(Path.join(path, "lib"), ~w(init -q))
+        settings(%{"worktreeOnDelete" => true, "worktreeKeepWhen" => unquote(choice)})
+
+        :ok = HalC2.StorageCleanup.sweep()
+        assert kept(path) == "Has a nested repository (lib/)"
+        assert File.dir?(Path.join(path, "lib/.git"))
+      end
+
+      test "a folder that cannot be read keeps the worktree under #{choice}", %{path: path} do
+        locked = Path.join(path, unquote(locked))
+        File.mkdir_p!(locked)
+        File.write!(Path.join(locked, "data.txt"), "mine\n")
+        File.chmod!(locked, 0o000)
+        on_exit(fn -> File.chmod(locked, 0o755) end)
+        settings(%{"worktreeOnDelete" => true, "worktreeKeepWhen" => unquote(choice)})
+
+        :ok = HalC2.StorageCleanup.sweep()
+        assert kept(path) == "Has a folder that cannot be read (#{unquote(locked)}/)"
+        File.chmod!(locked, 0o755)
+        assert File.read!(Path.join(locked, "data.txt")) == "mine\n"
+      end
+    end
+
+    for {where, choice} <- [
+          {"cache/mirror.git", "uncommitted-changes"},
+          {"cache/mirror.git", "tracked-changes"},
+          {"mirror.git", "tracked-changes"}
+        ] do
+      test "a bare repository at #{where} keeps the worktree under #{choice}", %{path: path} do
+        git(path, ~w(init -q --bare) ++ [unquote(where)])
+        settings(%{"worktreeOnDelete" => true, "worktreeKeepWhen" => unquote(choice)})
+
+        :ok = HalC2.StorageCleanup.sweep()
+        assert kept(path) == "Has a nested repository (#{unquote(where)}/)"
+        assert File.exists?(Path.join([path, unquote(where), "HEAD"]))
+      end
+    end
+
+    test "a bare repository committed whole and one in node_modules let the worktree go",
+         %{path: path} do
+      for {file, content} <- [
+            {"fixture.git/HEAD", "ref: refs/heads/main\n"},
+            {"fixture.git/objects/info/packs", "\n"},
+            {"fixture.git/refs/heads/main", String.duplicate("0", 40) <> "\n"}
+          ] do
+        File.mkdir_p!(Path.dirname(Path.join(path, file)))
+        File.write!(Path.join(path, file), content)
+      end
+
+      git(path, ~w(add -f fixture.git))
+      git(path, ~w(-c user.name=t -c user.email=t@t commit -q -m fixture))
+      git(path, ~w(init -q --bare node_modules/pkg/mirror.git))
+      settings(%{"worktreeOnDelete" => true, "worktreeKeepWhen" => "uncommitted-changes"})
+
+      :ok = HalC2.StorageCleanup.sweep()
+      refute File.exists?(path)
+    end
+  end
+
   test "a tracked edit made between the clean and the removal keeps the worktree",
        %{repo: repo} do
     settings(%{"worktreeOnDelete" => true, "worktreeKeepWhen" => "tracked-changes"})

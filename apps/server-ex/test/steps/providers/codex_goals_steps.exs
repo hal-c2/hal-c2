@@ -188,6 +188,26 @@ defmodule HalC2.Steps.Providers.CodexGoals do
     context
   end
 
+  step "Codex is told the goal {string} is already set and is not to create it",
+       %{args: [objective]} = context do
+    World.await_runs(context, @thread, ["completed"], 10_000)
+
+    turn_start =
+      World.await_provider_log(context, "codex", &(get_in(&1, ["in", "method"]) == "turn/start"))
+
+    [text] = for %{"text" => text} <- get_in(turn_start, ["in", "params", "input"]), do: text
+    assert text =~ "goal is already set, so do not create it again"
+    assert String.ends_with?(text, "Start working toward this goal: #{objective}")
+    context
+  end
+
+  # The fake calls Codex's own tool for a new goal when the prompt reads as asking for one.
+  step "Codex does not try to create a second goal", context do
+    items = context |> World.stream(@thread) |> StreamState.list("turn-item")
+    refute Enum.any?(items, &(&1["toolName"] == "create_goal"))
+    context
+  end
+
   step "a Codex thread is working toward {string}", %{args: [objective]} = context do
     context = World.fake_providers(context)
     World.put_env("FAKE_CODEX_GOAL", JSON.encode!(%{objective: objective, status: "active"}))

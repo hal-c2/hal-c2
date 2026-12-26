@@ -102,7 +102,7 @@ defmodule HalC2.PullRequests.Forgejo do
           end
         end)
 
-      {checks_state, failed_checks} =
+      {checks_state, failed_checks, passed} =
         check_summary(
           cwd,
           target,
@@ -146,6 +146,7 @@ defmodule HalC2.PullRequests.Forgejo do
           do: summary,
           else: Map.put(summary, "failedChecks", failed_checks)
       end)
+      |> then(&if(passed == nil, do: &1, else: Map.put(&1, "checksPassed", passed)))
     else
       :missing ->
         nil
@@ -217,7 +218,8 @@ defmodule HalC2.PullRequests.Forgejo do
   # read — a page of successes says nothing of the next) and the ones that
   # failed, named with their links, for a wake to name. When the base branch
   # requires checks (`required/2`), only the statuses they match count, and
-  # one with no status yet keeps them pending (upstream #18775).
+  # one with no status yet keeps them pending (upstream #18775). Last, how many
+  # passed once they all do.
   defp check_summary(cwd, target, base, pull, required) do
     with {:ok, statuses} <- commit_statuses(cwd, target, base, get_in(pull, ["head", "sha"])) do
       counted = Enum.filter(statuses, &required?(required, &1["context"]))
@@ -248,9 +250,9 @@ defmodule HalC2.PullRequests.Forgejo do
           true -> nil
         end
 
-      {state, failed}
+      {state, failed, if(state == "passing", do: Enum.count(states, &(&1 == "success")))}
     else
-      _ -> {nil, []}
+      _ -> {nil, [], nil}
     end
   end
 
@@ -1520,13 +1522,33 @@ defmodule HalC2.PullRequests.Forgejo do
     with {:ok, %{"user" => %{} = user, "permission" => permission}} <-
            get(ctx.cwd, target(ctx), "#{base(ctx)}/collaborators/#{login}/permission"),
          ^own <- account_id(user) do
-      %{actor | "role" => role(permission)}
+      Map.put(actor, "role", role(permission))
     else
       _ -> actor
     end
   end
 
   defp with_role(actor, _ctx), do: actor
+
+  @doc """
+  What `actors` can do in the repository, as `GitHub.roles/2` answers it. Only a
+  collaborator's is read, and Forgejo tells it only to one that administers the
+  repository.
+  """
+  def roles(ctx, actors) do
+    asked =
+      actors
+      |> Enum.filter(&(&1["association"] == "COLLABORATOR"))
+      |> Enum.take(@committer_roles)
+
+    {:ok,
+     for(
+       actor <- asked,
+       %{"id" => id, "role" => role} when is_binary(role) <- [with_role(actor, ctx)],
+       into: %{},
+       do: {id, role}
+     )}
+  end
 
   # Forgejo's access modes by the names GitHub gives the same roles.
   defp role("owner"), do: "admin"

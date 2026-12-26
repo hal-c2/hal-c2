@@ -13,13 +13,14 @@ defmodule HalC2.CodeReviewQuotesPropTest do
   request (`HalC2Plugins.CodeReview.existing_comments/4` and `prompt/3`).
 
   A pull request has up to six review threads of up to four comments, each by this
-  machine's own account, a member, a listed bot or a stranger, and each plain, with a
+  machine's own account, a member who can write, one who can only read, one whose role the
+  host did not say, a listed bot or a stranger, and each plain, with a
   severity's badge, or ending in the plugin's marker of a sandboxed review, of one
   outside a sandbox, or of the latter with more text after it. Its last run, if any, was
   in a sandbox, was not, or does not say.
 
   - An agent in a sandbox is told all of it.
-  - An agent on this machine is told a comment's text only when its author is trusted (the
+  - An agent on this machine is told a comment's text only when its author can write (the
     first of the plugin's own thread counts as such) and it is not a finding a sandboxed
     review may have made, and the last run's summary and findings only when that run says
     it was outside a sandbox. It is told that there was such a run either way.
@@ -31,7 +32,7 @@ defmodule HalC2.CodeReviewQuotesPropTest do
   @here "<!-- hal-c2-code-review:acme/api#1@abc unsandboxed -->"
   @boxed "<!-- hal-c2-code-review:acme/api#1@abc -->"
 
-  property "an agent on this machine is told no words of a stranger or a sandboxed agent",
+  property "an agent on this machine is told no words of who cannot write or a sandboxed agent",
     numtests: HalC2.Prop.numtests(300) do
     forall {sandboxed, threads, previous} <- {boolean(), threads(), previous()} do
       threads = number(threads)
@@ -58,11 +59,11 @@ defmodule HalC2.CodeReviewQuotesPropTest do
   end
 
   # Whether an agent on this machine is told comment `i` of `thread`. A thread is there at
-  # all when its first comment is its own or a trusted person's.
+  # all when its first comment is its own or by someone who can write.
   defp quoted?([{first, first_kind, _} | _], author, kind, i) do
-    trusted? = &(&1 in [:own, :member, :bot])
+    writes? = &(&1 in [:own, :member, :bot])
 
-    trusted?.(first) and trusted?.(author) and
+    writes?.(first) and writes?.(author) and
       case kind do
         :plain -> true
         # A badge alone says a finding only of this plugin's own thread.
@@ -132,7 +133,10 @@ defmodule HalC2.CodeReviewQuotesPropTest do
   end
 
   defp account(:own), do: %{"login" => "monalisa", "isUser" => true, "id" => "id-monalisa"}
-  defp account(:member), do: %{"login" => "octocat", "isUser" => true, "association" => "MEMBER"}
+
+  defp account(:member), do: Map.put(account(:unsaid), "role", "write")
+  defp account(:reader), do: Map.put(account(:unsaid), "role", "read")
+  defp account(:unsaid), do: %{"login" => "octocat", "isUser" => true, "association" => "MEMBER"}
 
   defp account(:bot),
     do: %{"login" => "hubot", "isBot" => true, "id" => "id-hubot", "type" => "Bot"}
@@ -162,7 +166,9 @@ defmodule HalC2.CodeReviewQuotesPropTest do
   end
 
   defp comment,
-    do: {oneof([:own, :member, :bot, :stranger]), oneof([:plain, :badge, :boxed, :here, :edited])}
+    do:
+      {oneof([:own, :member, :reader, :unsaid, :bot, :stranger]),
+       oneof([:plain, :badge, :boxed, :here, :edited])}
 
   defp previous, do: oneof([:none, :unsaid, :boxed, :here])
 end

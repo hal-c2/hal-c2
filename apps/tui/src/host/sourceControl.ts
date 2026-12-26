@@ -242,10 +242,11 @@ export function createSourceControl(deps: {
     return {
       title: `Commit ${chosenFiles().length} of ${files.length} files`,
       status: files.length > 0 ? ("ready" as const) : ("empty" as const),
-      options: files.map((file) => ({
-        label: `${isLeftOut(file) ? "[ ]" : "[x]"} ${clipMiddle(printable(file.path), room)}`,
-        value: file.path,
-      })),
+      options: files.map((file) => {
+        const counts = `  +${file.insertions} -${file.deletions}`;
+        const path = clipMiddle(printable(file.path), room - counts.length);
+        return { label: `${isLeftOut(file) ? "[ ]" : "[x]"} ${path}${counts}`, value: file.path };
+      }),
     };
   };
 

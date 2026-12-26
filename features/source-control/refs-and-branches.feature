@@ -72,7 +72,7 @@ Feature: Picking, switching and creating branches
 
   # Upstream #27438: the MC answered from a two-minute snapshot of the branches, so a branch
   # created or deleted in a terminal or by an agent was missing or still listed.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: Opening the branch list shows branches created and deleted outside HAL-C2
     Given the user opened the branch list of "shop" a moment ago
     And the user ran "git branch round-1 && git branch -D feature/old" in a terminal
@@ -153,7 +153,9 @@ Feature: Picking, switching and creating branches
     But it is listed when the user asks for matching remote refs too
 
   # Legacy: apps/server/src/vcs/GitVcsDriverCore.ts (listRefs: snapshot cache, epoch bumps)
-  @mc @backlog @priority-low
+  # Dropped: checking that a kept list is still true costs most of a fresh read, so each page reads
+  # the refs (#3984).
+  @dropped @mc @priority-low
   Scenario: Paging through a long branch list does not read the repository again
     Given "shop" has 400 branches
     When a client reads every page of the branch list
@@ -183,7 +185,8 @@ Feature: Picking, switching and creating branches
     Then both lists show "fix-tax" with its worktree
 
   # Legacy: apps/server/src/vcs/GitVcsDriverCore.ts (LIST_REFS_REFRESH_COALESCE_TTL, LIST_REFS_REFRESH_FAILURE_COOLDOWN)
-  @mc @backlog @priority-low
+  # Dropped: a list kept for five seconds would hide a branch just made in a terminal (#3984).
+  @dropped @mc @priority-low
   Scenario: Asking for a fresh branch list again and again does not hammer the repository
     Given clients ask for a fresh branch list of "shop" several times within five seconds
     Then the repository's refs are read once
@@ -564,7 +567,7 @@ Feature: Picking, switching and creating branches
     Then the new branch appears as current
 
   # Upstream #36347: the previous branch can be selected after an outside checkout.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared @backlog-desktop @backlog-mobile
   Scenario: The previous branch can be selected after an outside checkout
     Given the thread last showed main but the shell switched to topic
     When the user chooses main in the thread
