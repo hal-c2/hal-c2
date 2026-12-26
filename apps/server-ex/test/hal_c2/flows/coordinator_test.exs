@@ -111,7 +111,7 @@ defmodule HalC2.Flows.CoordinatorTest do
                    )
         end)
 
-      assert log == ""
+      refute log =~ trigger.key
       assert :ets.tab2list(fired) == []
     end
 

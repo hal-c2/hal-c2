@@ -23,7 +23,8 @@ defmodule HalC2.Pair do
   up in a log (`show/2`).
 
   An MC on another orchestration protocol is refused before anything is written, with the
-  command that pairs with it: the one it left in its runtime record.
+  command that pairs with it: the one it left in its runtime record. So is one whose store
+  this version would have to change first (`HalC2.StoreGuard`).
 
   From a checkout with no HAL-C2 home configured it pairs with the MC that is running,
   whether that is the installed one or a development one (`HalC2.RuntimeRecord.locate/2`).
@@ -166,7 +167,7 @@ defmodule HalC2.Pair do
       dirs = HalC2.Paths.mc_dirs(home, System.get_env(), HalC2.Paths.user_home())
 
       with {:ok, base} <- base(opts[:tailscale], port, serve_port, rest, running, dirs),
-           {:ok, minted} <- mint_for(opts, serve_port, dirs, running) do
+           {:ok, minted} <- mint_for(opts, serve_port, dirs, home, running) do
         # The token rides in the fragment, which a browser never sends: the address a
         # server, proxy or log sees holds no credential (`HalC2.Web.Router`'s `/pair`).
         link = "#{String.trim_trailing(base, "/")}/pair#token=#{minted["credential"]}"
@@ -235,10 +236,10 @@ defmodule HalC2.Pair do
   # A `--tailscale` mint failure happens after `publish/3` made or reused the
   # Serve mapping (it does not say which): the refusal names the mapping and
   # how to undo it, without claiming this call made it.
-  defp mint_for(opts, serve_port, dirs, running) do
+  defp mint_for(opts, serve_port, dirs, home, running) do
     tailscale = opts[:tailscale]
 
-    case mint(opts, dirs, running) do
+    case mint(opts, dirs, home, running) do
       {:error, message} when tailscale ->
         {:error,
          message <>
@@ -259,16 +260,19 @@ defmodule HalC2.Pair do
     }
   end
 
-  defp mint(opts, dirs, running) do
+  defp mint(opts, dirs, home, running) do
     with {:ok, ttl_ms} <- ttl(opts[:ttl]) do
       # Minting ahead of a first start: the store's directory may not be there yet.
       if running == nil, do: HalC2.Paths.ensure!(dirs)
 
-      {:ok,
-       HalC2.Auth.mint_pairing_link(Path.join(dirs.data, "hal-c2.sqlite"),
-         ttl_ms: ttl_ms,
-         label: opts[:label]
-       )}
+      store = Path.join(dirs.data, "hal-c2.sqlite")
+      mint = fn -> HalC2.Auth.mint_pairing_link(store, ttl_ms: ttl_ms, label: opts[:label]) end
+
+      case HalC2.StoreGuard.rows(store, &HalC2.Auth.ensure_schema/1, mint) do
+        {:refused, message} when running == nil -> {:error, message}
+        {:refused, message} -> {:error, "#{message} #{advice(running, home)}"}
+        minted -> {:ok, minted}
+      end
     end
   rescue
     error ->

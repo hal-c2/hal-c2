@@ -73,6 +73,8 @@ ShellWindow {
     // A piece of the status line. It is read as its text unless it says
     // otherwise; the pieces that only decorate are left out.
     component Segment: Text {
+        // A branch's name can read as markup.
+        textFormat: Text.PlainText
         color: root.dim
         font.family: Theme.fontMono
         font.pixelSize: Theme.type.meta.size
@@ -203,13 +205,17 @@ ShellWindow {
                 }
 
                 // The branch is read with what it carries, as one: "Branch
-                // main, 3 changes, 2 ahead".
+                // main, 3 changes, 2 ahead, against origin/main".
                 Segment {
                     id: branchName
+
+                    objectName: "branchName"
 
                     readonly property int changes: root.git?.hasWorkingTreeChanges === true ? Math.max(1, root.git.changedFiles ?? 0) : 0
                     readonly property int ahead: root.git?.hasUpstream === true ? root.git.aheadCount : 0
                     readonly property int behind: root.git?.hasUpstream === true ? root.git.behindCount : 0
+                    // What they are counted against, when the MC names it.
+                    readonly property string upstream: ahead > 0 || behind > 0 ? root.git?.upstreamRef ?? "" : ""
 
                     Layout.leftMargin: Theme.space.xs
                     Layout.fillWidth: true
@@ -218,7 +224,7 @@ ShellWindow {
                     color: root.magenta
                     elide: Text.ElideMiddle
                     text: root.workspace?.branch ?? ""
-                    Accessible.name: [qsTr("Branch %1").arg(text), changes === 1 ? qsTr("1 change") : changes > 1 ? qsTr("%1 changes").arg(changes) : "", ahead > 0 ? qsTr("%1 ahead").arg(ahead) : "", behind > 0 ? qsTr("%1 behind").arg(behind) : ""].filter(part => part.length > 0).join(", ")
+                    Accessible.name: [qsTr("Branch %1").arg(text), changes === 1 ? qsTr("1 change") : changes > 1 ? qsTr("%1 changes").arg(changes) : "", ahead > 0 ? qsTr("%1 ahead").arg(ahead) : "", behind > 0 ? qsTr("%1 behind").arg(behind) : "", upstream.length > 0 ? qsTr("against %1").arg(upstream) : ""].filter(part => part.length > 0).join(", ")
                 }
 
                 // Uncommitted changes, then how far the branch is from its
@@ -236,6 +242,16 @@ ShellWindow {
                     visible: branchName.ahead > 0 || branchName.behind > 0
                     color: root.cyan
                     text: [branchName.ahead > 0 ? "↑" + branchName.ahead : "", branchName.behind > 0 ? "↓" + branchName.behind : ""].filter(part => part.length > 0).join(" ")
+                    Accessible.ignored: true
+                }
+
+                Segment {
+                    objectName: "upstreamName"
+                    Layout.leftMargin: 6
+                    Layout.maximumWidth: 180
+                    visible: text.length > 0
+                    elide: Text.ElideMiddle
+                    text: branchName.upstream
                     Accessible.ignored: true
                 }
 

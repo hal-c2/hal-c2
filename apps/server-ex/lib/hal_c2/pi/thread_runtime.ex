@@ -3402,7 +3402,7 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   defp format(reason) when is_binary(reason), do: detail(reason)
   defp format(%{"message" => message}) when is_binary(message), do: detail(message)
-  defp format(reason), do: detail(inspect(reason))
+  defp format(reason), do: detail(ProviderEnding.words(reason))
 
   @detail_chars 200
 

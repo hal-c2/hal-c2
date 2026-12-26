@@ -24,7 +24,8 @@ defmodule HalC2.DelegationPropTest do
     (hal-c2/hal-c2#508), or a restart's
     continuation still to be sent (upstream #15323); a monitor left running unmarked
     never holds it (upstream #27468);
-  - it ended as and when the child's last run not rolled back did, never when a report
+  - it ended as and when the last of the child's runs not rolled back that started did,
+    whatever was queued behind it and cancelled since (hal-c2#3844), never when a report
     got through or the MC started, with the child's last answer in such a run, after
     the failure when it failed (upstream #34915); a run
     that ended to wait on background work a restart ended was interrupted (upstream
@@ -35,7 +36,8 @@ defmodule HalC2.DelegationPropTest do
     and the child is checked (hal-c2#2988);
   - the caller of a task whose child a restart cut short, with nothing continuing it, is
     sent its result (hal-c2#3649), whether the MC crashed or stopped cleanly first,
-    whatever the caller was doing, and though a sibling's result waits in the queue the
+    whatever the caller was doing, however the turn that left the work had ended
+    (hal-c2#3909), and though a sibling's result waits in the queue the
     restart holds, or the MC stopped again before its boot was done; one whose child had
     ended before is not, nor for a sibling that had;
   - a caller that is moving to another machine takes no result: the task ends with its
@@ -207,6 +209,8 @@ defmodule HalC2.DelegationPropTest do
     # Mostly while the child waits for its usage limit to reset, which a check meets quiet
     # but for the resume.
     checked_weight = if limited_run(state) != nil and state.auto, do: 6, else: 1
+    # Mostly while a turn that ended left work running, which a restart then cuts short.
+    unresumed_weight = if open != [], do: 12, else: 1
 
     frequency(
       [
@@ -276,7 +280,7 @@ defmodule HalC2.DelegationPropTest do
           ]
         ) ++
         if(ended != [] and not working?(state),
-          do: [{1, {:call, __MODULE__, :restart_unresumed, stop()}}],
+          do: [{unresumed_weight, {:call, __MODULE__, :restart_unresumed, stop()}}],
           else: []
         ) ++
         if(waiting?(state),
@@ -315,10 +319,10 @@ defmodule HalC2.DelegationPropTest do
           ]
         ) ++
         if(running != [] and queued == [],
-          do: [{1, {:call, __MODULE__, :queue, [next(state)]}}],
+          do: [{2, {:call, __MODULE__, :queue, [next(state)]}}],
           else: []
         ) ++
-        if(queued == [], do: [], else: [{1, {:call, __MODULE__, :cancel_queued, [hd(queued)]}}]) ++
+        if(queued == [], do: [], else: [{4, {:call, __MODULE__, :cancel_queued, [hd(queued)]}}]) ++
         if(running == [],
           do: [],
           else: [
@@ -426,11 +430,21 @@ defmodule HalC2.DelegationPropTest do
 
   # The child's turn ended (completed) with a background command of it still running.
   defp waiting?(state) do
-    latest =
-      state.runs |> Enum.reject(&(&1.status in ~w(held held_said discarded))) |> List.last()
+    latest = latest_run(state)
 
     not working?(state) and latest != nil and latest.status == "completed" and
       Enum.any?(state.commands, &(&1.open and &1.run == latest.id))
+  end
+
+  # The last run, but for those that never started: held for the user, or cancelled in the
+  # queue or while their worktree was prepared.
+  defp latest_run(state) do
+    state.runs
+    |> Enum.reject(
+      &(&1.status in ~w(held held_said discarded) or
+          (&1.status == "cancelled" and &1.ended_as == nil))
+    )
+    |> List.last()
   end
 
   defp held_runs(state),
@@ -455,8 +469,7 @@ defmodule HalC2.DelegationPropTest do
 
   # The child's latest run, when a usage limit with a reset ended it and nothing works.
   defp limited_run(state) do
-    latest =
-      state.runs |> Enum.reject(&(&1.status in ~w(held held_said discarded))) |> List.last()
+    latest = latest_run(state)
 
     if not working?(state) and match?(%{limited: true, status: "failed"}, latest), do: latest.id
   end
@@ -903,9 +916,8 @@ defmodule HalC2.DelegationPropTest do
       end
   end
 
-  # The child's latest run, a rolled back one too but none held that never started.
-  defp latest(child),
-    do: List.last(Enum.reject(runs(child), &HalC2.Projection.Shell.held_never_started?/1)) || %{}
+  # The child's latest run, a rolled back one too but none that never started.
+  defp latest(child), do: List.last(Enum.reject(runs(child), &never_started?/1)) || %{}
 
   # A usage limit that said when it resets ended the child's latest run.
   defp limited?(child) do
@@ -1002,10 +1014,7 @@ defmodule HalC2.DelegationPropTest do
   defp cut_short_told?(_call, _state, _before, _task, _child), do: true
 
   # A stop cut short the last turn of the child's that started.
-  defp stop_cut?(child) do
-    ran = Enum.reject(kept_runs(child), &(&1["status"] == "cancelled" and &1["startedAt"] == nil))
-    (List.last(ran) || %{})["cutOffBy"] != nil
-  end
+  defp stop_cut?(child), do: (List.last(kept_runs(child)) || %{})["cutOffBy"] != nil
 
   defp delivery(task), do: get_in(task, ["subagent", "completionDelivery", "state"])
 
@@ -1255,13 +1264,19 @@ defmodule HalC2.DelegationPropTest do
 
   defp runs(child), do: StreamState.list(child, "run") |> Enum.sort_by(& &1["ordinal"])
 
-  # Runs not rolled back, but for one boot held in the queue and that never started.
-  defp kept_runs(child),
-    do:
-      Enum.reject(
-        runs(child),
-        &(&1["status"] == "rolled_back" or HalC2.Projection.Shell.held_never_started?(&1))
-      )
+  # The runs the caller hears of, the last as how the task ended: those not rolled back that
+  # started. What never did was no work on the task, unless nothing else was ever asked of
+  # the child: then its cancel is how the task ended.
+  defp kept_runs(child) do
+    kept = Enum.reject(runs(child), &(&1["status"] == "rolled_back"))
+
+    with [] <- Enum.reject(kept, &never_started?/1),
+         do: Enum.filter(kept, &(&1["status"] == "cancelled" and &1["queueHeld"] != true))
+  end
+
+  # Waiting in the queue, or cancelled there or while its worktree was prepared.
+  defp never_started?(run),
+    do: run["status"] in ~w(queued cancelled) and run["startedAt"] == nil
 
   # A wake held for the user is never started, so it is no work the task owes. A held
   # message someone wrote still is.
@@ -1560,7 +1575,7 @@ defmodule HalC2.DelegationPropTest do
   def resume_held(id),
     do:
       observe(fn ->
-        commit(@child, [{"run", id, %{"status" => "running", "queueHeld" => false}}])
+        commit(@child, [{"run", id, Map.put(run(id, "running"), "queueHeld", false)}])
       end)
 
   # The user discards it: it never starts.
@@ -2080,7 +2095,7 @@ defmodule HalC2.DelegationPropTest do
   end
 
   # The user stops the caller: its task is marked as being stopped, then cancelled
-  # (`Delegation.stop_delegated/1`, which cancels in a process of its own).
+  # (`Delegation.stop_delegated/2`, which cancels in a process of its own).
   def stop_caller do
     observe(fn ->
       ended = settled?(task())
@@ -2096,7 +2111,7 @@ defmodule HalC2.DelegationPropTest do
   end
 
   # The user stopped the caller, which marked its task as being stopped
-  # (`Delegation.stop_delegated/1`), and the MC stopped before the task was cancelled.
+  # (`Delegation.stop_delegated/2`), and the MC stopped before the task was cancelled.
   # Boot finishes the cancel. A task that had ended is not marked.
   def restart_stopped do
     observe(fn ->

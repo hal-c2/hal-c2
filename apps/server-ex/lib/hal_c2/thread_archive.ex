@@ -28,6 +28,8 @@ defmodule HalC2.ThreadArchive do
 
   alias HalC2.{Attachments, Patch, PortableSessions, Store, StreamState, Streams, Terminal}
   alias HalC2.Checkpoint
+  alias HalC2.Checkpoint.LeftOut
+  alias HalC2.Orchestration.ContinuationRetry
 
   @format "hal-c2-thread-export"
   @version 2
@@ -58,6 +60,12 @@ defmodule HalC2.ThreadArchive do
 
       # The checkpoints, worktree, session and scrollback do git and file work and
       # read only what memory holds, so they run once the read has let go of the disk.
+      {session, session_note} =
+        if Keyword.get(opts, :session, true), do: session(state, thread, cwd), else: {nil, nil}
+
+      # An MC from before `sessionNote` reads past it.
+      archive = if session_note, do: Map.put(archive, "sessionNote", session_note), else: archive
+
       {:ok,
        Map.merge(archive, %{
          "terminalLogs" =>
@@ -67,7 +75,7 @@ defmodule HalC2.ThreadArchive do
            ),
          "checkpoints" => checkpoints(state, root, have),
          "worktree" => worktree(thread, have),
-         "session" => if(Keyword.get(opts, :session, true), do: session(state, thread, cwd))
+         "session" => session
        })}
     end
   end
@@ -77,6 +85,11 @@ defmodule HalC2.ThreadArchive do
   defp pinned(state, id, ref) do
     with %{} = thread <- StreamState.get(state, "thread")[id] || {:error, "No thread #{ref}."},
          {:ok, meta} <- describe(thread) do
+      # What the MC here waits to continue again (`ContinuationRetry`) it continues here or
+      # not at all, so the copy neither waits nor says that it is tried again.
+      {withdrawn, _run} = ContinuationRetry.withdrawn(state)
+      state = StreamState.with_changes(state, withdrawn)
+
       {:ok, state, thread,
        %{
          "format" => @format,
@@ -791,7 +804,9 @@ defmodule HalC2.ThreadArchive do
 
     {checkpoint_notes, checkpoints_ok?} = place_checkpoints(archive, project, same_repo?)
     {worktree, worktree_notes} = place_worktree(archive, project, same_repo?)
-    {carried_session, session_notes} = place_session(archive, worktree || dest_root, opts)
+
+    {carried_session, session_notes} =
+      place_session(archive, worktree || dest_root, project["id"], opts)
 
     to_root = rewriter(meta["projectRoot"], dest_root, meta["projectId"], project["id"])
     to_worktree = rewriter(meta["worktreePath"], worktree, nil, nil)
@@ -833,11 +848,13 @@ defmodule HalC2.ThreadArchive do
     end)
     |> case do
       {:error, _} = failed ->
+        # Before the worktree goes: a provider takes its session back by running there.
+        PortableSessions.unplace(carried_session)
+
         if worktree,
           do:
             HalC2.Vcs.remove_worktree(%{"cwd" => dest_root, "path" => worktree, "force" => true})
 
-        PortableSessions.unplace(carried_session)
         restore_refs(dest_root, refs)
         failed
 
@@ -895,7 +912,7 @@ defmodule HalC2.ThreadArchive do
 
     entity =
       entity
-      |> Map.drop(["movedTo", "moving", "plugin", "spacePage"])
+      |> Map.drop(["movedTo", "moving", "plugin", "spacePage", "continuationRetry"])
       |> Map.put("worktreePath", worktree)
       |> then(&if(arrived, do: Map.put(&1, "arrived", arrived), else: &1))
 
@@ -962,10 +979,11 @@ defmodule HalC2.ThreadArchive do
       {:ok, _} = Streams.commit(id, :thread, changes)
       Streams.flush_shell(id)
     else
-      HalC2.Search.storing_thread(id, fn ->
-        {:ok, _} = Store.append([{:thread, id, changes}])
-      end)
-
+      {:ok, _} = Store.append([{:thread, id, changes}])
+      # Nothing else writes the thread, so it is loaded as its stream would load it, the older
+      # runs written to disk. Cut off here, the next start indexes it (`Search.backfill/0`).
+      state = StreamState.load(Store.path(), id, store: Store, max_legacy: :infinity)
+      :ok = HalC2.Search.index_thread(id, state)
       HalC2.Projection.rebuild(id)
     end
 
@@ -1259,7 +1277,12 @@ defmodule HalC2.ThreadArchive do
   defp known(_cwd, []), do: []
 
   defp known(cwd, have) do
-    case HalC2.Git.ok(cwd, ["rev-list", "--no-walk=unsorted", "--ignore-missing" | have]) do
+    case HalC2.Git.ok(cwd, [
+           "rev-list",
+           "--no-walk=unsorted",
+           "--ignore-missing",
+           "--end-of-options" | have
+         ]) do
       {:ok, out} -> String.split(out, "\n", trim: true)
       _ -> []
     end
@@ -1370,8 +1393,12 @@ defmodule HalC2.ThreadArchive do
     with {:ok, _} <- fetched,
          {:ok, %{"worktree" => %{"path" => path}}} <-
            HalC2.Vcs.create_worktree(%{"cwd" => root, "refName" => branch}) do
-      if ref = last_checkpoint(archive), do: Checkpoint.restore(path, ref)
-      {path, []}
+      if ref = last_checkpoint(archive) do
+        Checkpoint.restore(path, ref)
+        {path, left_out_notes(meta, path, Checkpoint.left_out(path, ref))}
+      else
+        {path, []}
+      end
     else
       _ ->
         {nil,
@@ -1379,6 +1406,16 @@ defmodule HalC2.ThreadArchive do
            "#{meta["title"]} could not get its own worktree on the branch #{branch} in #{project["title"]} on #{label()}; it works in the project's checkout."
          ]}
     end
+  end
+
+  defp left_out_notes(_meta, _path, []), do: []
+
+  defp left_out_notes(meta, path, entries) do
+    [
+      "Not everything in the worktree of #{meta["title"]} came along to #{path} on " <>
+        "#{label()}, as checkpoints leave out build caches and large untracked files: " <>
+        "#{LeftOut.describe(entries)}."
+    ]
   end
 
   defp last_checkpoint(%{"checkpoints" => %{"refs" => refs}, "entities" => entities}) do
@@ -1404,9 +1441,19 @@ defmodule HalC2.ThreadArchive do
     do:
       "Checkpoints of #{meta["title"]} could not be copied into #{project["title"]} on #{label()}, so runs from before the move have no diff and cannot be rewound to."
 
+  # The session the archive carries, or nil and, where the user should know why, a note.
   defp session(state, thread, cwd) do
-    with %{"files" => files} = session <- PortableSessions.export(state, thread, cwd),
-         do: %{session | "files" => for({name, source} <- files, do: session_file(name, source))}
+    case PortableSessions.export(state, thread, cwd) do
+      %{"files" => files} = session ->
+        files = for {name, source} <- files, do: session_file(name, source)
+        {%{session | "files" => files}, nil}
+
+      {:refused, note} ->
+        {nil, note}
+
+      nil ->
+        {nil, nil}
+    end
   end
 
   # What a provider's own export printed goes to disk like the rest an archive makes.
@@ -1419,12 +1466,12 @@ defmodule HalC2.ThreadArchive do
 
   defp session_file(name, path), do: carried(name, path)
 
-  defp place_session(%{"session" => nil}, _root, _opts), do: {nil, []}
-
-  defp place_session(%{"session" => session} = archive, root, opts) do
-    if Keyword.get(opts, :session, true),
-      do: PortableSessions.place(session, root, archive),
-      else: {nil, []}
+  defp place_session(%{"session" => session} = archive, root, project, opts) do
+    cond do
+      not Keyword.get(opts, :session, true) -> {nil, []}
+      session == nil -> {nil, Enum.filter([archive["sessionNote"]], &is_binary/1)}
+      true -> PortableSessions.place(session, root, archive, project)
+    end
   end
 
   @doc """

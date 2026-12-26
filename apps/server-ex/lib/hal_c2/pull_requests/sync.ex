@@ -132,6 +132,7 @@ defmodule HalC2.PullRequests.Sync do
 
   @impl true
   def handle_cast({:request, ref}, state) do
+    ref = named(ref)
     {state, keys} = requested_keys(state, threads(), ref)
 
     state =
@@ -145,8 +146,8 @@ defmodule HalC2.PullRequests.Sync do
   def handle_cast({:seen, pulls}, state) do
     seen =
       Map.new(pulls, fn pull ->
-        {{String.downcase(pull["repository"]), pull["number"]},
-         {pull["host"] && String.downcase(pull["host"]), pull["state"]}}
+        %{"host" => host, "repository" => repository, "number" => number} = named(pull)
+        {{repository, number}, {host, pull["state"]}}
       end)
 
     # The pull request a link is to, when the read saw it, and whether the link shows
@@ -212,17 +213,23 @@ defmodule HalC2.PullRequests.Sync do
 
   def handle_info(_other, state), do: {:noreply, state}
 
-  # The groups of the links in `rows` to the pull request a request names, shown or left
-  # out: the sweep that follows looks through those left out anyway.
+  # `ref`, however its repository is written, as a link's key names it
+  # (`Links.normalize/1`), so the two compare; its host is nil when not known.
+  defp named(ref) do
+    ref = Map.merge(ref, %{"host" => ref["host"] || "", "repository" => ref["repository"] || ""})
+
+    case Links.normalize(ref) do
+      %{"host" => ""} = named -> %{named | "host" => nil}
+      named -> named
+    end
+  end
+
+  # The groups of the links in `rows` to the pull request a request names (`named/1`),
+  # shown or left out: the sweep that follows looks through those left out anyway.
   defp requested_keys(state, rows, ref) do
-    repository = String.downcase(ref["repository"] || "")
-    host = ref["host"] && String.downcase(ref["host"])
-
     match? = fn link ->
-      %{"host" => link_host, "repository" => link_repository, "number" => number} =
-        Links.normalize(link)
-
-      link_repository == repository and number == ref["number"] and host in [nil, link_host]
+      link = Links.normalize(link)
+      ref in [link, %{link | "host" => nil}]
     end
 
     shown =
@@ -367,7 +374,10 @@ defmodule HalC2.PullRequests.Sync do
   defp unsettled?(row), do: row["settledOverride"] != "settled" and row["settledAt"] == nil
 
   # `only` is nil for every due link, else the set of groups to read.
-  defp sweep(state, only) do
+  defp sweep(state, only),
+    do: HalC2.CommandTurns.background(fn -> sweep_links(state, only) end)
+
+  defp sweep_links(state, only) do
     now = System.system_time(:millisecond)
 
     rows = for row <- threads(), row["archivedAt"] == nil, do: row

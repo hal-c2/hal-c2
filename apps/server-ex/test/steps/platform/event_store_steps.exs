@@ -8,7 +8,7 @@ defmodule HalC2.Steps.Platform.EventStore do
   alias HalC2.{Doctor, Store, StreamState, Streams}
   alias HalC2.Projection.Check
   alias HalC2.Store.{Compaction, Compactor}
-  alias HalC2.Test.{Mc, Storage, WsClient}
+  alias HalC2.Test.{ForeignMc, LargeStore, Mc, SlowSave, Storage, WsClient}
   alias HalC2.Test.Mc.World
 
   # --- offsets --------------------------------------------------------------------------
@@ -772,13 +772,14 @@ defmodule HalC2.Steps.Platform.EventStore do
       """)
     end
 
-    {mc, log} = ExUnit.CaptureLog.with_log(fn -> Mc.restart(context.mc, corrupt) end)
-    context = %{context | mc: mc, clients: %{}}
+    # Whatever reads the thread first logs the row: the start, or the queue after it.
+    context = World.capture_log(context)
+    context = %{context | mc: Mc.restart(context.mc, corrupt), clients: %{}}
 
     {:ok, queue} =
       World.mcp_tool(context, "main", "hal_c2_queue_list", %{"threadId" => context.stream})
 
-    Map.merge(context, %{queue: queue, log: log})
+    Map.put(context, :queue, queue)
   end
 
   step "it reports one queued message", context do
@@ -790,8 +791,9 @@ defmodule HalC2.Steps.Platform.EventStore do
     assert state.seq >= context.malformed
     assert StreamState.get(state, "message")["msg-queued"]["text"] == "the queued message"
     refute StreamState.get(state, "message")["msg-malformed"]
-    assert context.log =~ "#{context.malformed}"
-    assert context.log =~ "msg-malformed"
+    log = World.logged(context)
+    assert log =~ "unreadable patch at seq #{context.malformed} "
+    assert log =~ "msg-malformed"
     context
   end
 
@@ -824,8 +826,10 @@ defmodule HalC2.Steps.Platform.EventStore do
       """)
     end
 
-    {mc, log} = ExUnit.CaptureLog.with_log(fn -> Mc.restart(context.mc, damage) end)
-    Map.merge(context, %{mc: mc, clients: %{}, log: log})
+    # A start leaves a thread the search index is up to date with unread, so the change is
+    # read, and logged, when the thread is opened.
+    context = World.capture_log(context)
+    %{context | mc: Mc.restart(context.mc, damage), clients: %{}}
   end
 
   step "the thread opens without that message and search does not find it", context do
@@ -834,8 +838,10 @@ defmodule HalC2.Steps.Platform.EventStore do
     assert {[_], context} = searched(context, "kept walrus")
     assert indexed(context, "walrus") == ["msg-kept"]
 
-    # The log names the change, once.
-    assert [_] = Regex.scan(~r/unreadable patch at seq #{context.lost.seq} /, context.log)
+    # The log names the change, once, however often it was read since the start.
+    assert [_] =
+             Regex.scan(~r/unreadable patch at seq #{context.lost.seq} /, World.logged(context))
+
     context
   end
 
@@ -976,7 +982,7 @@ defmodule HalC2.Steps.Platform.EventStore do
     # Index casts land before this call returns.
     Store.path()
     sql!(context, "DELETE FROM messages")
-    sql!(context, "DELETE FROM meta WHERE key = 'messages_typed_2'")
+    sql!(context, "UPDATE streams SET searched = NULL")
     assert Store.search_messages(context.mc.store, "%flux%", 10) == []
     context
   end
@@ -988,13 +994,13 @@ defmodule HalC2.Steps.Platform.EventStore do
     assert found |> Enum.map(&elem(&1, 0)) |> Enum.sort() ==
              Enum.sort([World.thread_id(context, "main"), World.thread_id(context, "other")])
 
-    assert Store.meta(context.mc.store, "messages_typed_2") == "1"
+    assert Store.unread_threads(context.mc.store) == []
 
     # A later start does not index them again.
     sql!(context, "DELETE FROM messages")
     backfill()
     assert Store.search_messages(context.mc.store, "%flux%", 10) == []
-    sql!(context, "DELETE FROM meta WHERE key = 'messages_typed_2'")
+    sql!(context, "UPDATE streams SET searched = NULL")
     backfill()
     context
   end
@@ -1802,7 +1808,243 @@ defmodule HalC2.Steps.Platform.EventStore do
     context
   end
 
+  # --- another release's command --------------------------------------------------------
+
+  # The home of an MC that is another OS process, with this scenario's project and thread.
+  step "an MC is running on the home {string}", %{args: [name]} = context do
+    dir = Mc.tmp_dir(context.mc, name)
+    store = Path.join(dir, "hal-c2.sqlite")
+    context = stopped(context)
+    File.cp!(context.mc.store, store)
+    World.put_app_env(:home, dir)
+    Map.merge(context, %{work: %{name: name, dir: dir, store: store}, old: context.mc.store})
+  end
+
+  # This VM's commands are the newer release's, so the running MC's store is what one
+  # before it made.
+  step "a newer MC release changes the store's format", %{work: work} = context do
+    ForeignMc.older(work.store)
+    mc = ForeignMc.start(work.dir, work.store)
+    put_in(context.work[:mc], mc) |> put_in([:work, :before], ForeignMc.files(work.store))
+  end
+
+  step "the user runs a command of the newer release against {string}",
+       %{args: [name], work: %{name: name} = work} = context do
+    file = Path.join(Mc.tmp_dir(context.mc), "thread.export")
+    thread = World.thread_id(context, "main")
+
+    refusals =
+      for {task, args} <- [
+            {Mix.Tasks.HalC2.Auth, ["session", "list"]},
+            {Mix.Tasks.HalC2.Auth, ["session", "issue", "ci"]},
+            {Mix.Tasks.HalC2.Auth, ["pairing", "list"]},
+            {Mix.Tasks.HalC2.Thread.Export, [thread, file]}
+          ],
+          do: {task, Mc.run_task(task, args), ForeignMc.files(work.store)}
+
+    pair = {HalC2.Pair, HalC2.Pair.command([]), ForeignMc.files(work.store)}
+    refute File.exists?(file)
+    Map.put(context, :refusals, [pair | refusals])
+  end
+
+  step "the command refuses, saying to use the running MC's own command or to stop it first",
+       %{work: work} = context do
+    for {command, result, _files} <- context.refusals do
+      assert {:error, message} = result, "#{inspect(command)} answered #{inspect(result)}"
+      assert message =~ "The HAL-C2 home #{work.dir} is in use by a running MC"
+      assert message =~ "Run the command of the version that MC runs, or stop the MC first"
+    end
+
+    context
+  end
+
+  step "the store of {string} is unchanged",
+       %{args: [name], work: %{name: name} = work} = context do
+    for {command, _result, files} <- context.refusals,
+        do: assert(files == work.before, "#{inspect(command)} changed the store")
+
+    ForeignMc.stop(work.mc)
+    context
+  end
+
+  # --- slow saves -----------------------------------------------------------------------
+
+  # It lasts until the scenario ends, so longer than any wait of the MC's.
+  step "a database write takes longer than 15 seconds", context do
+    access = Mc.pair()
+    client = Mc.connect_as(context.mc, access)
+    Map.merge(context, %{client: client, access: access, saving: SlowSave.hold()})
+  end
+
+  step "a connected client checks the connection during the write", context do
+    # Those that come while the MC saves are connected clients too, and the second finds
+    # the MC with the first one's connection still to be noted in the store.
+    new = for _ <- 1..2, do: Mc.connect_as(context.mc, context.access)
+    Map.put(context, :checking, Enum.map([context.client | new], &ping/1))
+  end
+
+  # The desktop drops a connection whose check has no answer for 20 seconds.
+  step "the MC answers in time to keep the client connected", context do
+    for client <- context.checking,
+        do: assert({%{"t" => "pong"}, _, _} = WsClient.recv_until(client, &pong?/1, 5_000))
+
+    # The MC still counts their device as connected, and says so without waiting.
+    assert [%{"connected" => true}] = HalC2.Auth.clients()
+
+    # The write was still under way.
+    assert {:current_function, {SlowSave, :wait, 3}} =
+             Process.info(context.saving, :current_function)
+
+    SlowSave.release(context.saving)
+    context
+  end
+
+  # --- an outside reader ----------------------------------------------------------------
+
+  step "an outside process holds an open read transaction on the MC SQLite database while the WAL exceeds its checkpoint threshold",
+       context do
+    commit_title(context, "before the reader")
+    assert {:ok, %{log: all, checkpointed: all}} = Store.checkpoint()
+    sqlite3 = System.find_executable("sqlite3") || flunk("the outside reader is sqlite3")
+    reader = Port.open({:spawn_executable, sqlite3}, [:binary, args: [context.mc.store]])
+    Port.command(reader, "BEGIN;\nSELECT 'reading' FROM events LIMIT 1;\n")
+    assert_receive {^reader, {:data, "reading" <> _}}, 5_000
+
+    # SQLite's own threshold is 1000 pages.
+    stream_message(context, "m-wal", 30, 200_000)
+    %{size: size} = File.stat!(context.mc.store <> "-wal")
+    assert size > 1000 * 4096
+    Map.put(context, :outside_reader, reader)
+  end
+
+  step "the checkpoint worker cannot truncate the WAL because of that reader", context do
+    assert {:ok, %{log: log, checkpointed: checkpointed}} = Store.checkpoint()
+    assert checkpointed < log
+    context
+  end
+
+  step "it releases writer admission so MC writes keep moving and retries checkpointing once the reader finishes",
+       context do
+    for n <- 1..20, do: commit_title(context, "beside the reader #{n}")
+    title = commit_title(context, "last beside the reader")
+    refute checkpointed?(context, title)
+
+    # The worker's next round comes on its own, and is over when it waits again.
+    %{checkpointer: worker} = :sys.get_state(Store)
+    Port.close(context.outside_reader)
+    :erlang.trace_pattern({Store, :checkpoint_loop, 2}, true, [])
+    :erlang.trace(worker, true, [:call])
+    assert_receive {:trace, ^worker, :call, {Store, :checkpoint_loop, _}}, 30_000
+    :erlang.trace(worker, false, [:call])
+    assert checkpointed?(context, title)
+    context
+  end
+
+  # --- a store copied from an old home --------------------------------------------------
+
+  step "a SQLite state database was created by migrating an older database with auto_vacuum disabled",
+       context do
+    stream_message(context, "m-big", 50, 20_000)
+    context = stopped(context)
+    home = Mc.tmp_dir(context.mc, "user")
+    old = Path.join(home, ".hal-c2/elixir/hal-c2.sqlite")
+    File.mkdir_p!(Path.dirname(old))
+    File.cp!(context.mc.store, old)
+    ForeignMc.sql(old, ["PRAGMA auto_vacuum = NONE", "VACUUM"])
+    assert Store.space(old).vacuum == :none
+
+    dirs = Map.new(~w(config data state cache)a, &{&1, Path.join(home, "new/#{&1}")})
+    assert {:migrated, _} = HalC2.Migration.run(dirs: dirs, env: %{}, user_home: home)
+    Map.put(context, :migrated, Path.join(dirs.data, "hal-c2.sqlite"))
+  end
+
+  step "the MC initializes the migrated database", context do
+    Map.put(context, :migrated_store, start_supervised!({Store, path: context.migrated}))
+  end
+
+  step "incremental auto-vacuum is enabled so reclaimed freelist pages can be returned to disk",
+       %{migrated: path} = context do
+    assert Store.space(path).vacuum == :incremental
+
+    # Pages freed while it runs leave the file while it runs.
+    {:ok, _} =
+      Store.append([
+        {:project, "scratch", [{"project", "scratch", %{"s" => %{"id" => "scratch"}}}]}
+      ])
+
+    :ok = Store.put_meta("scratch", String.duplicate("x", 1_000_000))
+    :ok = Store.delete_meta("scratch")
+    {:ok, _} = Store.checkpoint()
+    %{size: before} = File.stat!(path)
+    assert Store.space(path).free >= 900_000
+    assert {:ok, 0} = Store.reclaim(1_000)
+    {:ok, _} = Store.checkpoint()
+    assert File.stat!(path).size <= before - 900_000
+    stop_supervised!(Store)
+    context
+  end
+
+  # --- the doctor's reclaim -------------------------------------------------------------
+
+  step "a store of several gigabytes that cannot shrink online", context do
+    context = stopped(context)
+    LargeStore.grow(context.mc.store, 3_000_000_000)
+    assert %{vacuum: :none, size: size} = Store.space(context.mc.store)
+    assert size > 2_900_000_000
+    context
+  end
+
+  step "the user runs the doctor command's reclaim", context do
+    args = ["--fix", "--store", context.mc.store]
+    printed = ExUnit.CaptureIO.capture_io(fn -> Doctor.main(args) end)
+    assert Store.space(context.mc.store).vacuum == :incremental
+    Map.put(context, :printed, String.split(printed, "\n", trim: true))
+  end
+
+  step "it first warns that the reclaim needs time and free space in proportion to the store",
+       context do
+    [warning | _] = context.printed
+    assert warning =~ "Shrinking writes the store's 3.0 GB anew"
+    assert warning =~ "it takes longer the larger the store is"
+    # A copy is the store and a tenth, twice over when both are on one disk.
+    assert warning =~ ~r/needs up to (6\.6|3\.3) GB of free disk space/
+    context
+  end
+
+  step "it prints each step as it runs, with the time it took", context do
+    [_warning | lines] = context.printed
+
+    for {step, n} <-
+          Enum.with_index([
+            "Checking the projections",
+            "Checking the projections again",
+            "Shrinking the store (3.0 GB)"
+          ]) do
+      assert Enum.at(lines, 2 * n) == step
+      assert Enum.at(lines, 2 * n + 1) =~ ~r/^  done in \d+\.\d s$/
+    end
+
+    context
+  end
+
   # --- helpers --------------------------------------------------------------------------
+
+  defp ping(client), do: WsClient.send_json(client, %{"t" => "ping"})
+  defp pong?(frame), do: frame["t"] == "pong"
+
+  defp commit_title(context, title) do
+    commit(context, [{"thread", World.thread_id(context, "main"), %{"s" => %{"title" => title}}}])
+  end
+
+  # Whether an event is in the database file itself, whatever its WAL holds.
+  defp checkpointed?(context, seq) do
+    {:ok, db} = Sqlite3.open("file:#{context.mc.store}?immutable=1", mode: :readonly)
+    {:ok, stmt} = Sqlite3.prepare(db, "SELECT max(seq) FROM events")
+    {:ok, [[last]]} = Sqlite3.fetch_all(db, stmt)
+    Sqlite3.release(db, stmt)
+    Sqlite3.close(db)
+    last >= seq
+  end
 
   defp on_store_db(store, sql) do
     :sys.replace_state(store, fn state ->

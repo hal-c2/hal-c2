@@ -253,6 +253,24 @@ defmodule HalC2.Steps.Providers.Muse do
       "steps" => [%{"text" => "Working on it."}, %{"waitInterrupt" => true}]
     },
     %{
+      # Goes on by itself once what it left running ends (SIGUSR2), until the next one.
+      "match" => "leave the tests running",
+      "steps" => [
+        %{"text" => "Waiting for the tests."},
+        %{
+          "ownTurn" => %{
+            "held" => true,
+            "steps" => [
+              %{"text" => "Reading the results."},
+              %{"waitInterrupt" => true},
+              %{"shell" => "mix test --failed"},
+              %{"text" => "All 12 tests passed."}
+            ]
+          }
+        }
+      ]
+    },
+    %{
       "match" => "use the quota",
       "steps" => [
         %{
@@ -1544,6 +1562,134 @@ defmodule HalC2.Steps.Providers.Muse do
 
     assert [%{"turnId" => ^turn}] = received(context, "turn/interrupt")
     context
+  end
+
+  # --- turns Muse starts by itself ---
+
+  step "a Muse Code thread whose turn ended with a command still running", context do
+    context |> install() |> FakeAcp.thread() |> turn("leave the tests running")
+  end
+
+  step "the command ends and Muse Code goes on by itself", context do
+    go_on(context)
+    context
+  end
+
+  step "the thread is working again and shows what Muse Code says", context do
+    World.await_row(World.thread_id(context, context.thread), &(&1["status"] == "running"))
+    await_reply(context, "Reading the results.")
+    assert [%{"status" => "completed"}, %{"status" => "running"}] = ordered_runs(context)
+    assert replies(context) == ["Waiting for the tests.", "Reading the results."]
+    context
+  end
+
+  step "the thread is done with all of it shown once Muse Code ends that turn", context do
+    go_on(context)
+    FakeAcp.await_runs(context, 2)
+    World.await_row(World.thread_id(context, context.thread), &(&1["status"] == "completed"))
+    assert [_, %{"id" => own, "status" => "completed"}] = ordered_runs(context)
+
+    assert ["Waiting for the tests.", "Reading the results.", "All 12 tests passed."] =
+             replies(context)
+
+    assert [%{"runId" => ^own, "input" => "mix test --failed", "status" => "completed"}] =
+             items(context, "command_execution")
+
+    # The user's message is the only one Muse was sent.
+    assert [_] = received(context, "turn/start")
+    context
+  end
+
+  step "Muse Code went on by itself after its turn ended", context do
+    context = context |> install() |> FakeAcp.thread() |> turn("leave the tests running")
+    go_on(context)
+    await_reply(context, "Reading the results.")
+    context
+  end
+
+  step "Muse Code stops that work and it is shown as interrupted", context do
+    FakeAcp.await_run(context, "interrupted")
+    assert [%{"status" => "completed"}, %{"status" => "interrupted"}] = ordered_runs(context)
+    [%{"commandId" => first}] = received(context, "turn/start")
+    assert [%{"turnId" => own}] = received(context, "turn/interrupt")
+    assert own != first
+    refute "All 12 tests passed." in replies(context)
+    context
+  end
+
+  step "a delegated Muse Code task whose subagent answered that it waits for a command it left running",
+       context do
+    context =
+      context |> install() |> FakeAcp.thread("parent") |> FakeAcp.send_message("a long task")
+
+    FakeAcp.await_run(context, "running", "parent")
+    :ok = HalC2.Streams.flush_shell(World.thread_id(context, "parent"))
+
+    input = %{
+      "task" => "leave the tests running",
+      "mode" => "async",
+      "target" => %{"providerInstanceId" => "muse"}
+    }
+
+    assert {:ok, %{"childThreadId" => child}} =
+             World.mcp_tool(context, "parent", "delegate_task", input, "muse")
+
+    context = put_in(context, [:threads, "subagent"], child)
+    assert [first] = await_results(context, 1)
+    assert first =~ "Waiting for the tests."
+    Map.put(context, :thread, "subagent")
+  end
+
+  step "the command ends and the subagent's Muse Code goes on by itself to its answer", context do
+    go_on(context)
+    await_reply(context, "Reading the results.")
+    go_on(context)
+    context
+  end
+
+  step "the caller receives that answer as the subagent's result, once", context do
+    assert [_, second] = await_results(context, 2)
+    assert second =~ "All 12 tests passed."
+    refute second =~ "Waiting for the tests."
+    FakeAcp.await_runs(context, 2)
+    :ok = HalC2.Orchestration.Wake.drain()
+    assert [_, _] = await_results(context, 2)
+
+    assert ["completed", "completed"] =
+             for(
+               task <- StreamState.list(state(context, "parent"), "subagent"),
+               do: task["status"]
+             )
+
+    context
+  end
+
+  # What the newest Muse waits for is over.
+  defp go_on(context) do
+    %{"pid" => pid} = List.last(thread_starts(context))
+    {_, 0} = System.cmd("kill", ["-USR2", "#{pid}"])
+  end
+
+  defp await_reply(context, text) do
+    World.await_stream(World.thread_id(context, context.thread), fn state ->
+      Enum.any?(StreamState.list(state, "message"), &(&1["text"] == text))
+    end)
+  end
+
+  defp ordered_runs(context),
+    do: context |> state() |> StreamState.list("run") |> Enum.sort_by(& &1["ordinal"])
+
+  # The results of its tasks the thread "parent" got, oldest first, once there are `count`.
+  defp await_results(context, count) do
+    World.await_stream(World.thread_id(context, "parent"), fn state ->
+      results =
+        for %{"text" => text, "role" => "user"} = message <- StreamState.list(state, "message"),
+            text =~ "<delegated_task_result",
+            do: message
+
+      if length(results) >= count,
+        do: results |> Enum.sort_by(& &1["createdAt"]) |> Enum.map(& &1["text"])
+    end)
   end
 
   step "the user sends {string} to Muse Code", %{args: [text]} = context do

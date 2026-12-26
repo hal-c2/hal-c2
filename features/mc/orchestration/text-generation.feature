@@ -614,6 +614,12 @@ Feature: Generated titles, branch names and source control text
     Then the writer is not told the thread is a fork
     And the writer is given the history the fork holds
 
+  @mc
+  Scenario: A title leaves out the messages the thread took back
+    Given "Sidebar re-renders" rolled a turn back and cancelled a queued message
+    When a title is generated for it
+    Then the writer is given only the messages the thread still shows
+
   # Legacy: apps/server/src/textGeneration/ThreadTitleContext.ts (formatThreadTitleContext), ThreadTitleContext.test.ts
   @mc @priority-high
   Scenario: Long assistant output cannot push out what the user asked

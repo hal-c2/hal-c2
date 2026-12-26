@@ -601,7 +601,9 @@ defmodule HalC2.TerminalTest do
 
       assert {:error, %{"_tag" => "TerminalProviderEnvironmentError"}} = Terminal.open(codex)
 
+      # Gone for one check can be an editor's save half done; for two, it was removed.
       File.rmdir!(settings)
+      send(server, :check)
       send(server, :check)
       _ = :sys.get_state(server)
 

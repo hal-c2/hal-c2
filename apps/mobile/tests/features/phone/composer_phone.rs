@@ -26,6 +26,10 @@ use crate::{expect, fail};
 
 const NOW: &str = "2026-09-23T10:00:00Z";
 
+/// The fewest excerpts of 64,000 control characters over the 16,000,000 a
+/// message's context can be as JSON, which writes each as six.
+const OVERFLOWING_EXCERPTS: usize = 42;
+
 /// What these steps carry from one step to the next (a World part).
 #[derive(Default)]
 struct PhoneComposing {
@@ -997,24 +1001,32 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         "the draft carries more referenced context than a message can hold",
         |world, _, _| {
-            // One excerpt past the 16M characters a message carries: a
-            // hundred chips would each republish the whole strip.
             let engine = world.engine().clone();
-            hal_c2_shell::bridge::Bridge::of(&engine).dispatch(
-                &engine,
-                "composer.terminalContext.add",
-                json!({
-                    "terminalId": "term-1",
-                    "terminalLabel": "Shell",
-                    "lineStart": 1,
-                    "lineEnd": 1,
-                    "text": "x".repeat(16_000_001),
-                }),
-            );
+            for _ in 0..OVERFLOWING_EXCERPTS {
+                hal_c2_shell::bridge::Bridge::of(&engine).dispatch(
+                    &engine,
+                    "composer.terminalContext.add",
+                    json!({
+                        "terminalId": "term-1",
+                        "terminalLabel": "Shell",
+                        "lineStart": 1,
+                        "lineEnd": 1,
+                        "text": "\u{1}".repeat(64_000),
+                    }),
+                );
+            }
             world.sync()?;
             world.wait_until(
-                |w| composer(w)["terminalContexts"].as_array().map(Vec::len) == Some(1),
-                |w| format!("1 context; the composer is {}", show(&composer(w))),
+                |w| {
+                    composer(w)["terminalContexts"].as_array().map(Vec::len)
+                        == Some(OVERFLOWING_EXCERPTS)
+                },
+                |w| {
+                    format!(
+                        "{OVERFLOWING_EXCERPTS} contexts; the composer is {}",
+                        show(&composer(w))
+                    )
+                },
             )
         },
     );
@@ -1025,7 +1037,10 @@ pub fn register(steps: &mut Steps) {
             let count = composer(world)["terminalContexts"]
                 .as_array()
                 .map_or(0, Vec::len);
-            expect!(count == 1, "the draft kept {count} contexts");
+            expect!(
+                count == OVERFLOWING_EXCERPTS,
+                "the draft kept {count} contexts"
+            );
             expect!(
                 turn(world)["waiting"].as_array().is_none_or(Vec::is_empty),
                 "the message waited in the outbox: {}",

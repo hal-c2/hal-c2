@@ -311,6 +311,75 @@ defmodule HalC2.Steps.Providers.PortableSessions do
     context
   end
 
+  step "the session the import placed in OpenCode on {string} is removed",
+       %{args: [machine]} = context do
+    store = opencode_store(context, machine)
+    native = context.session.native
+
+    # It was imported, and OpenCode said so: there was something to remove.
+    imports = Machines.on(context, machine, File, :read!, [Path.join(store, "imports.jsonl")])
+    assert [%{"id" => ^native}] = json_lines(imports)
+    commands = Machines.on(context, machine, File, :read!, [Path.join(store, "commands.jsonl")])
+    assert ["session", "delete", native] in Enum.map(json_lines(commands), & &1["argv"])
+
+    assert {said, 1} = opencode_export(context, machine)
+    assert said =~ "Session not found: #{native}"
+    kept = Machines.on(context, machine, File, :ls!, [store])
+    refute Enum.any?(kept, &String.starts_with?(&1, "ses_"))
+    context
+  end
+
+  # The import is at `opencode import`, held there by the fake (`fake_opencode_cli.py`).
+  step "an import of the file on {string} waits for OpenCode, which will stop part way",
+       %{args: [machine]} = context do
+    store = opencode_store(context, machine)
+    Machines.on(context, machine, File, :mkdir_p!, [store])
+    [at_import, go] = for name <- ["at-import", "go"], do: Path.join(store, name)
+    {_, 0} = System.cmd("mkfifo", [at_import, go])
+    env = ["FAKE_OPENCODE_FAULT=held,half" | opencode_env(context, machine)]
+    args = [acp_dir(context, machine), "opencode", nil, "fake_acp.py", env]
+    Machines.on(context, machine, Machines, :install_acp, args)
+
+    file = [context.thread_file, [project: "shop"]]
+
+    import =
+      Task.async(fn -> Machines.on(context, machine, HalC2.ThreadArchive, :import_file, file) end)
+
+    assert {"held\n", 0} = System.cmd("timeout", ["30", "cat", at_import])
+    Map.put(context, :waiting_import, %{task: import, go: go, machine: machine})
+  end
+
+  step "the waiting import goes on", context do
+    %{task: import, go: go, machine: machine} = context.waiting_import
+    # The other import came to its end while this one waited.
+    assert {:ok, _} = context.imported
+    {_, 0} = System.cmd("timeout", ["30", "sh", "-c", ~s(echo > "$1"), "sh", go])
+
+    # It brings no session. Where the other one brought none either, the thread is as it
+    # would leave it, and there is no event for the destination to refuse.
+    case Task.await(import, 60_000) do
+      {:error, message} -> assert message =~ "The import of Alpha failed: the disk is full."
+      {:ok, imported} -> assert imported.session == false
+    end
+
+    Machines.on(context, machine, Machines, :refuse_changes, [nil])
+    context
+  end
+
+  step ~r/^"(?<title>[^"]+)" on "(?<machine>[^"]+)" continues no session that OpenCode there lacks$/,
+       %{args: [title, machine]} = context do
+    id = World.thread_id(context, title)
+    [pt] = Machines.on(context, machine, Machines, :entities, [id, "provider-thread"])
+    store = opencode_store(context, machine)
+
+    for native <- [pt["carriedSession"]["nativeId"], pt["nativeThreadRef"]["nativeId"]], native do
+      path = Path.join(store, "#{native}.json")
+      assert Machines.on(context, machine, File, :exists?, [path]), "OpenCode lost #{native}"
+    end
+
+    context
+  end
+
   step "OpenCode on {string} has an older copy of the session, in another folder",
        %{args: [machine]} = context do
     store = opencode_store(context, machine)
@@ -964,6 +1033,9 @@ defmodule HalC2.Steps.Providers.PortableSessions do
       failed -> failed
     end
   end
+
+  defp json_lines(text),
+    do: text |> String.split("\n", trim: true) |> Enum.map(&JSON.decode!/1)
 
   # What the user said in a stored OpenCode session, oldest first.
   defp opencode_said(text) do

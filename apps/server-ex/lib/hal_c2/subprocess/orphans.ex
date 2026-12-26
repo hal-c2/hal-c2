@@ -327,9 +327,21 @@ defmodule HalC2.Subprocess.Orphans do
   seconds.
   """
   def started(pid) do
-    case process(pid) do
-      {_state, started, _group} -> started
-      nil -> nil
+    case start_time(pid) do
+      {:ok, started} -> started
+      _gone_or_unknown -> nil
+    end
+  end
+
+  @doc """
+  `started/1` for a caller that treats a process that has ended, `:gone`, otherwise than
+  one whose start time cannot be read, `:unknown`.
+  """
+  @spec start_time(pos_integer) :: {:ok, String.t()} | :gone | :unknown
+  def start_time(pid) do
+    case process_result(pid) do
+      {:ok, {_state, started, _group}} -> {:ok, started}
+      gone_or_unknown -> gone_or_unknown
     end
   end
 
@@ -460,21 +472,12 @@ defmodule HalC2.Subprocess.Orphans do
     end
   end
 
-  # `{state, started, process group}` of the process `pid`, or nil. Only
-  # `started/1` collapses the tri-state this way, where nil fails closed (a
-  # start time that cannot be read tracks nothing); every path that decides a
-  # kill or a record's fate reads `process_result/1` itself, so unreadable is
-  # never taken for gone there.
-  defp process(pid) do
-    case process_result(pid) do
-      {:ok, process} -> process
-      _ -> nil
-    end
-  end
-
   # `{:ok, {state, started, process group}}`, `:gone` when there is no such
   # process, or `:unknown` when its identity cannot be read (a stat that does
   # not parse, a read error other than a missing pid, `ps` that cannot run).
+  # Only `started/1` takes the last two for one, where nil fails closed (a start
+  # time that cannot be read tracks nothing); every path that decides a kill or
+  # a record's fate tells them apart, so unreadable is never taken for gone there.
   defp process_result(pid) do
     case File.read("/proc/#{pid}/stat") do
       {:ok, stat} ->
@@ -1183,20 +1186,17 @@ defmodule HalC2.Subprocess.Orphans do
 
   @doc """
   The pid of something a program left at work in the folder `dir` (a canonical path): a
-  process with its `mark`, in any group, whose working directory or an open file is `dir`
-  or inside it. nil when there is none, and where nobody can look (no `/proc`, as on
-  macOS; no mark). Nothing is signalled. `since` (`stamp/0`) is from before the program
-  started, and passes over everything older. A process whose environment, working
-  directory or files cannot be read, as an agent that protects its memory, is not seen.
+  process with `entry` in its environment (`{name, value}`, which the program was started
+  with), in any group, whose working directory or an open file is `dir` or inside it. nil
+  when there is none, and where nobody can look (no `/proc`, as on macOS). Nothing is
+  signalled. A process whose environment, working directory or files cannot be read, as
+  an agent that protects its memory, is not seen.
 
   What is found has about `wait` ms to go first: one just killed takes a moment to.
   """
-  @spec left_behind(String.t() | nil, String.t() | nil, String.t(), integer) ::
-          pos_integer | nil
-  def left_behind(mark, since, dir, wait) do
-    if is_binary(mark) and mark != "",
-      do: look({"#{@mark_var}=#{mark}", since, dir}, wait, 10, MapSet.new())
-  end
+  @spec left_behind({String.t(), String.t()}, String.t(), integer) :: pos_integer | nil
+  def left_behind({name, value}, dir, wait),
+    do: look({"#{name}=#{value}", dir}, wait, 10, MapSet.new())
 
   # `strangers`: the pids known not to count, not read again, so each look reads only
   # what is new. A process gone by the time it was read may have started another since
@@ -1232,9 +1232,8 @@ defmodule HalC2.Subprocess.Orphans do
 
   # `pid` is a number listed in `/proc`. One `:outside` may still move into the folder.
   # sobelow_skip ["Traversal.FileModule"]
-  defp trace(pid, {entry, since, dir}) do
-    with {:ok, {state, started, _}} when state not in ["Z", "X"] <- process_result(pid),
-         false <- older?(started, since),
+  defp trace(pid, {entry, dir}) do
+    with {:ok, {state, _, _}} when state not in ["Z", "X"] <- process_result(pid),
          {:ok, environ} <- File.read("/proc/#{pid}/environ"),
          # Empty also for a moment while the process starts a program.
          true <- environ == "" or has?(environ, entry),

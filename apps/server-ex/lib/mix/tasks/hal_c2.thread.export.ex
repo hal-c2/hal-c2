@@ -9,7 +9,7 @@ defmodule Mix.Tasks.HalC2.Thread.Export do
   `THREAD` is the thread's id or title. A file already at `FILE` is never replaced.
   Terminal scrollback can hold secrets, so it goes only with `--terminal-scrollback`.
   Import the file on another machine with `mix hal_c2.thread.import`. The MC need not
-  be stopped.
+  be stopped, unless it is of another version whose store this one cannot read as it is.
   """
 
   use Mix.Task
@@ -25,11 +25,16 @@ defmodule Mix.Tasks.HalC2.Thread.Export do
   end
 
   defp export(thread, file, opts) do
-    start_store()
+    Mix.Task.run("app.config")
 
-    case HalC2.ThreadArchive.export_file(thread, file,
-           terminal_logs: Keyword.get(opts, :terminal_scrollback, false)
-         ) do
+    exported =
+      HalC2.StoreGuard.reading(HalC2.Store.home_path(), fn ->
+        HalC2.ThreadArchive.export_file(thread, file,
+          terminal_logs: Keyword.get(opts, :terminal_scrollback, false)
+        )
+      end)
+
+    case exported do
       {:ok, summary} ->
         Mix.shell().info(
           "Exported #{summary.title} (#{summary.thread}) to #{summary.path} " <>
@@ -37,30 +42,8 @@ defmodule Mix.Tasks.HalC2.Thread.Export do
             "#{summary.checkpoints} checkpoints#{if summary.session, do: ", the agent's session"})"
         )
 
-      {:error, message} ->
+      {reason, message} when reason in [:error, :refused] ->
         Mix.raise(message)
-    end
-  end
-
-  @doc false
-  def start_store do
-    Mix.Task.run("app.config")
-
-    home = HalC2.Store.home_path()
-
-    cond do
-      !Process.whereis(HalC2.Store) ->
-        {:ok, _} = Application.ensure_all_started(:exqlite)
-        {:ok, _} = HalC2.Store.start_link(path: home)
-
-      # An earlier task in this VM (`mix do`) opened another home's store.
-      Path.expand(HalC2.Store.path()) != Path.expand(home) ->
-        Mix.raise(
-          "The store open in this VM is #{HalC2.Store.path()}, not #{home}. Run each home's command on its own."
-        )
-
-      true ->
-        :ok
     end
   end
 end

@@ -680,6 +680,9 @@ defmodule HalC2.Steps.Parity.Fixtures do
       "orchestration.getCommandOutput" ->
         {%{"threadId" => f.thread, "itemId" => "turn-item:none"}, context}
 
+      "orchestration.searchThread" ->
+        {%{"threadId" => f.thread, "query" => "Work"}, context}
+
       "orchestration.searchThreads" ->
         {%{"query" => "Work"}, context}
 

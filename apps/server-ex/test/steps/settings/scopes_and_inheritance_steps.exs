@@ -715,6 +715,95 @@ defmodule HalC2.Steps.Settings.ScopesAndInheritance do
     context
   end
 
+  step "another member shares a newer change to the default runtime mode", context do
+    context = Map.put(context, :shared_before, HalC2.Settings.shared_records())
+    now = System.os_time(:millisecond)
+    member_shares(context, %{"defaultRuntimeMode" => member_record(now, "full-access")})
+  end
+
+  step "the user repairs settings.json", context do
+    # Nothing of what the member sent is taken as merged while it is not in the file.
+    assert HalC2.Settings.shared_records() == context.shared_before
+    repaired = %{"timestampFormat" => "24-hour", "environmentIcon" => "laptop"}
+    File.write!(settings_path(), JSON.encode!(repaired))
+    context
+  end
+
+  step "the other member shares its settings again", context do
+    member_shares(context, context.member_records)
+  end
+
+  step "settings.json holds both the user's repair and the member's change", context do
+    settings = %{
+      "timestampFormat" => "24-hour",
+      "environmentIcon" => "laptop",
+      "defaultRuntimeMode" => "full-access"
+    }
+
+    assert saved() == settings
+    assert HalC2.Settings.settings() == settings
+
+    assert HalC2.Settings.shared_records()["defaultRuntimeMode"] ==
+             context.member_records["defaultRuntimeMode"]
+
+    context
+  end
+
+  step "another member shares older changes to the edited setting and another one before the MC has read the edit",
+       context do
+    an_hour_ago = System.os_time(:millisecond) - 3_600_000
+
+    member_shares(context, %{
+      "defaultThreadEnvMode" => member_record(an_hour_ago, "local"),
+      "defaultRuntimeMode" => member_record(an_hour_ago, "full-access")
+    })
+  end
+
+  step "settings.json holds the hand edit and the member's other change", context do
+    settings = %{
+      "timestampFormat" => "24-hour",
+      "defaultThreadEnvMode" => "worktree",
+      "defaultRuntimeMode" => "full-access"
+    }
+
+    assert saved() == settings
+    assert HalC2.Settings.settings() == settings
+
+    # The edit is this machine's own change now, which the member takes in turn.
+    records = HalC2.Settings.shared_records()
+    here = HalC2.Environment.id()
+    assert %{"by" => ^here, "value" => "worktree"} = records["defaultThreadEnvMode"]
+    assert records["defaultRuntimeMode"] == context.member_records["defaultRuntimeMode"]
+    context
+  end
+
+  step "the user's editor moves settings.json aside and the MC looks before it writes the new one",
+       context do
+    context =
+      World.update_settings(context, %{
+        "timestampFormat" => "24-hour",
+        "defaultRuntimeMode" => "full-access"
+      })
+
+    shared = HalC2.Settings.shared_records()
+    assert_receive {:hal_c2_settings, _, _}
+    text = File.read!(settings_path())
+    File.rename!(settings_path(), settings_path() <> "~")
+    check()
+    refute File.exists?(settings_path())
+    assert HalC2.Settings.settings()["defaultRuntimeMode"] == "full-access"
+    assert HalC2.Settings.shared_records() == shared
+    File.write!(settings_path(), text)
+    check()
+    Map.put(context, :shared_before, shared)
+  end
+
+  step "the other members are not told of a change", context do
+    assert HalC2.Settings.settings()["defaultRuntimeMode"] == "full-access"
+    assert HalC2.Settings.shared_records() == context.shared_before
+    context
+  end
+
   # The MC is stopped and started again by "the MC starts".
   step "settings.json is not valid JSON", context do
     context = World.update_settings(context, %{"timestampFormat" => "24-hour"})
@@ -1101,6 +1190,15 @@ defmodule HalC2.Steps.Settings.ScopesAndInheritance do
     :sys.get_state(HalC2.Settings)
     :ok
   end
+
+  # What `HalC2.Cluster` hands on from a member, waited for.
+  defp member_shares(context, records) do
+    HalC2.Settings.merge_shared(records)
+    :sys.get_state(HalC2.Settings)
+    Map.put(context, :member_records, records)
+  end
+
+  defp member_record(at, value), do: %{"at" => at, "by" => "mc-other", "value" => value}
 
   defp read(context, client) do
     {{:ok, read}, context} = World.call(context, "hal-c2.readSettings", %{}, client)

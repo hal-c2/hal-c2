@@ -1,10 +1,10 @@
 defmodule HalC2.SettingsSharedProofTest do
   # Shared settings between two or three MCs: records cast in any order, lost when the
   # receiving process is down, connections dropping and coming back, processes crashing
-  # with their records saved, documents edited or broken while their MC is down, and
-  # clocks that disagree. prop/hal_c2/settings_shared_prop_test.exs checks the merge and
-  # convergence over many members and writes; this explores every interleaving up to
-  # the bounds.
+  # with their records saved, documents edited while their MC is down or
+  # broken at any time, and clocks that disagree. prop/hal_c2/settings_shared_prop_test.exs
+  # checks the merge and convergence over many members and writes; this explores every
+  # interleaving up to the bounds.
   @members "the member table; cluster.maude models it, and the model's MCs are all members"
   @watch "tells watchers of something else; no part of the shared records"
   @reads "reads; changes nothing"
@@ -72,7 +72,11 @@ defmodule HalC2.SettingsSharedProofTest do
       "HalC2.Settings state :version" =>
         "advances on every save, a merged one included; the stale check is settings_prop_test's",
       "HalC2.Settings state :stamp" =>
-        "the file's hash, which the check compares; put stands for the check adopting an edit",
+        "the hash of the file last taken up, which the check and a merge compare and every write goes over; put stands for an edit being taken up",
+      "HalC2.Settings state :gone" =>
+        "whether the last check found settings.json missing, which the next one takes up; the model's edits are whole",
+      "HalC2.Settings state :keybindings" =>
+        "what was last taken up of keybindings.json: its hash, which the check compares, the rules and issues clients are given, and whether the last check found it unusable or empty; the model's one document and its hold stand for that file too",
       "HalC2.Settings state :document_at" =>
         "the settings file's time when this MC started, at which start_shared stamps an offline edit; the model's edit carries its own time into restart",
       "HalC2.Cluster handle_call :status" => @reads,
@@ -97,7 +101,8 @@ defmodule HalC2.SettingsSharedProofTest do
     environment: %{
       "crash" => "an MC's processes die, and their mailboxes with them; connections stay",
       "disconnect" => "a connection drops, and the casts in flight on it",
-      "edit" => "settings.json is edited or broken while its MC is down",
+      "edit" =>
+        "settings.json or keybindings.json is edited or broken while its MC is down, or broken while it runs",
       "clock" => "time passes",
       "pick" => "draws records for the laws of merge/2"
     },

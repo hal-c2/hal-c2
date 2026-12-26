@@ -541,6 +541,23 @@ defmodule HalC2.Steps.SourceControl.Maintenance do
     context
   end
 
+  step "the MC keeps its own files in the submodule {string} of its worktree",
+       %{args: [name]} = context do
+    path = await_worktree(context.thread)
+    submodule = Path.join(path, name)
+    File.mkdir_p!(submodule)
+    World.git!(submodule, ~w(init -q))
+    World.commit!(submodule, %{"a.txt" => "one\n"}, "one")
+    World.git!(path, ["-c", "advice.addEmbeddedRepo=false", "add", name])
+    World.git!(path, ["commit", "-q", "-m", "chore(deps): add #{name}"])
+    home = Path.join(submodule, "mc-home")
+    File.mkdir_p!(home)
+    File.write!(Path.join(home, "access-token"), "secret\n")
+    World.put_app_env(:home, home)
+    assert World.git!(path, ~w(status --porcelain)) =~ name
+    context
+  end
+
   # A merge whose tree is HEAD's, so only the merge itself says there is something
   # to commit.
   step "a merge with no changes against HEAD waits in its worktree", context do

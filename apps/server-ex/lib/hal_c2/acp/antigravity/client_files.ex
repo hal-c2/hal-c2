@@ -91,15 +91,12 @@ defmodule HalC2.Acp.Antigravity.ClientFiles do
     end
   end
 
-  # A new file is opened exclusively, which no link at its place can redirect.
-  # `path` is the resolved one `resolve/3` found inside the workspace.
-  # sobelow_skip ["Traversal.FileModule"]
+  # A new file is renamed into place, which no link there can redirect. `path` is the
+  # resolved one `resolve/3` found inside the workspace.
   defp write_file(path, content) do
-    case File.lstat(path) do
-      {:error, :enoent} -> File.write(path, content, [:exclusive])
-      {:ok, %File.Stat{type: :regular}} -> File.write(path, content)
-      _ -> :error
-    end
+    if match?({:ok, %File.Stat{type: type}} when type != :regular, File.lstat(path)),
+      do: :error,
+      else: HalC2.FileSave.write(path, content)
   end
 
   defp inside?(real, root) do

@@ -5724,10 +5724,9 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp prompt_unstarted?(_state), do: false
 
   # The run's failure when its session could not start: how its program ended, or why
-  # none was started, without the terms such a reason may hold (`ProviderEnding.summary/1`).
+  # none was started, without the terms such a reason may hold (`ProviderEnding.words/1`).
   defp start_refused({:shutdown, _} = reason), do: ProviderEnding.failure("Claude", reason)
-  defp start_refused(why) when is_binary(why), do: start_failure("Claude", why)
-  defp start_refused(reason), do: start_failure("Claude", ProviderEnding.summary(reason))
+  defp start_refused(reason), do: start_failure("Claude", ProviderEnding.words(reason))
 
   # Where a Claude that cannot be started is fixed.
   defp binary_hint, do: HalC2.Subprocess.Priority.binary_hint("Claude")

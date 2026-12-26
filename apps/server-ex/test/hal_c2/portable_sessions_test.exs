@@ -51,7 +51,8 @@ defmodule HalC2.PortableSessionsTest do
              PortableSessions.place(
                session("codex", "abc", [{name, lines}], from),
                to,
-               %{"thread" => %{"machine" => "laptop"}}
+               %{"thread" => %{"machine" => "laptop"}},
+               "shop"
              )
 
     path = Path.join([dir, "codex", name])
@@ -81,7 +82,7 @@ defmodule HalC2.PortableSessionsTest do
     ]
 
     in_memory = session("codex", "abc", [{name, lines}], from)
-    PortableSessions.place(in_memory, to, %{"thread" => %{"machine" => "laptop"}})
+    PortableSessions.place(in_memory, to, %{"thread" => %{"machine" => "laptop"}}, "shop")
     placed = Path.join([dir, "codex", name])
     expected = File.read!(placed)
     File.rm!(placed)
@@ -90,7 +91,7 @@ defmodule HalC2.PortableSessionsTest do
     arrived = Path.join(dir, "arrived")
     File.write!(arrived, String.trim_trailing(jsonl(lines)))
     on_disk = %{in_memory | "files" => [%{"fileName" => name, "path" => arrived}]}
-    PortableSessions.place(on_disk, to, %{"thread" => %{"machine" => "laptop"}})
+    PortableSessions.place(on_disk, to, %{"thread" => %{"machine" => "laptop"}}, "shop")
 
     assert File.read!(placed) == String.trim_trailing(expected)
     assert [%{"payload" => %{"cwd" => ^to}}, untouched] = read(placed)
@@ -105,7 +106,7 @@ defmodule HalC2.PortableSessionsTest do
     ]
 
     assert {%{"carriedSession" => %{"path" => path}}, []} =
-             PortableSessions.place(session("claudeAgent", "s1", files, from), to, %{})
+             PortableSessions.place(session("claudeAgent", "s1", files, from), to, %{}, "shop")
 
     folder = Path.join([dir, "claude", "projects", String.replace(to, ~r/[^A-Za-z0-9]/, "-")])
     assert path == Path.join(folder, "s1.jsonl")
@@ -206,7 +207,12 @@ defmodule HalC2.PortableSessionsTest do
       files = [{"s1.jsonl", [%{"cwd" => from <> "/lib"}]}]
 
       assert {%{"carriedSession" => %{"path" => path}}, []} =
-               PortableSessions.place(session("claudeAgent", "s1", files, from), link, %{})
+               PortableSessions.place(
+                 session("claudeAgent", "s1", files, from),
+                 link,
+                 %{},
+                 "shop"
+               )
 
       assert path == Path.join([dir, "claude", "projects", dashed(real), "s1.jsonl"])
       assert read(path) == [%{"cwd" => real <> "/lib"}]
@@ -235,7 +241,7 @@ defmodule HalC2.PortableSessionsTest do
       to = Path.join(Path.dirname(real), "elsewhere")
 
       assert {%{"carriedSession" => %{"path" => placed}}, []} =
-               PortableSessions.place(%{exported | "files" => files}, to, %{})
+               PortableSessions.place(%{exported | "files" => files}, to, %{}, "shop")
 
       assert read(placed) == [%{"cwd" => to <> "/lib"}, %{"cwd" => to}]
     end
@@ -252,7 +258,7 @@ defmodule HalC2.PortableSessionsTest do
         |> Map.put("realCwd", "/real/src")
 
       assert {%{"carriedSession" => %{"path" => path}}, []} =
-               PortableSessions.place(moved, link, %{})
+               PortableSessions.place(moved, link, %{}, "shop")
 
       folder = "--" <> (real |> String.trim_leading("/") |> String.replace("/", "-")) <> "--"
       assert path == Path.join([dir, "pi", "sessions", folder, name])
@@ -282,7 +288,7 @@ defmodule HalC2.PortableSessionsTest do
     lines = [%{"type" => "session", "id" => "p1", "cwd" => from}, %{"type" => "message"}]
 
     assert {%{"carriedSession" => %{"nativeId" => path, "path" => path}}, []} =
-             PortableSessions.place(session("pi", "p1", [{name, lines}], from), to, %{})
+             PortableSessions.place(session("pi", "p1", [{name, lines}], from), to, %{}, "shop")
 
     folder = "--" <> (to |> String.trim_leading("/") |> String.replace("/", "-")) <> "--"
     assert path == Path.join([dir, "pi", "sessions", folder, name])
@@ -302,15 +308,17 @@ defmodule HalC2.PortableSessionsTest do
     ]
 
     assert {%{"carriedSession" => _}, []} =
-             PortableSessions.place(session("codex", "abc", files, from), to, %{})
+             PortableSessions.place(session("codex", "abc", files, from), to, %{}, "shop")
 
     assert File.read!(path) == "kept\n"
     refute File.exists?(Path.join(dir, "out.jsonl"))
   end
 
   test "a provider that cannot carry its session places nothing", %{to: to} do
-    assert {nil, []} = PortableSessions.place(%{"driver" => "cursor", "files" => []}, to, %{})
-    assert {nil, []} = PortableSessions.place(nil, to, %{})
+    assert {nil, []} =
+             PortableSessions.place(%{"driver" => "cursor", "files" => []}, to, %{}, "shop")
+
+    assert {nil, []} = PortableSessions.place(nil, to, %{}, "shop")
   end
 
   test "taking a placed session back removes only the files and folders it made",
@@ -324,7 +332,9 @@ defmodule HalC2.PortableSessionsTest do
       {"s1/subagents/agent-1.jsonl", [%{"cwd" => from}]}
     ]
 
-    {placed, []} = PortableSessions.place(session("claudeAgent", "s1", files, from), to, %{})
+    {placed, []} =
+      PortableSessions.place(session("claudeAgent", "s1", files, from), to, %{}, "shop")
+
     assert File.exists?(Path.join(folder, "s1/subagents/agent-1.jsonl"))
 
     PortableSessions.unplace(placed)

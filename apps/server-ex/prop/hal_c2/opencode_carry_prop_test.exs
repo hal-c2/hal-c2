@@ -11,6 +11,11 @@ defmodule HalC2.OpenCodeCarryPropTest do
   wrongly says it lacks the session it has. The one exception is an OpenCode 2 that stores
   an import and fails before saying so: whose the session is cannot be told, so it stays.
   No move leaves a file of the conversation behind.
+
+  Where a later step of the thread's import fails, the machine is as it was before the move,
+  unless something happened to the session since, or it cannot be asked: then it stays, and
+  so does a session that came from it. Of two moves that bring the session to one machine at
+  the same time, the first ends as it would alone and the second carries nothing.
   """
 
   use ExUnit.Case, async: false
@@ -24,6 +29,9 @@ defmodule HalC2.OpenCodeCarryPropTest do
   @id "ses_4afffffffffeABCDEFGHIJKLMN"
   @versions %{old_a: "1.19.0", old_b: "1.19.0", new_a: "2.4.5", new_b: "2.4.5"}
   @machines Map.keys(@versions)
+
+  # Only OpenCode 2 answers an import wrongly with exit 0, so only its answer is checked.
+  @only_two ["taken", "elsewhere", "short"]
 
   property "a move carries the session whole or changes nothing",
     numtests: HalC2.Prop.numtests(25),
@@ -63,15 +71,34 @@ defmodule HalC2.OpenCodeCarryPropTest do
          {:call, __MODULE__, :carry, [from, to, fault(to)]}}
       end
 
-    frequency([
-      {6, frequency(moves)},
-      {3, {:call, __MODULE__, :say, [holder, state.next]}},
-      {2, {:call, __MODULE__, :forget, [holder]}}
-    ])
+    # A machine that has the session, or cannot read it, never gets as far as these do.
+    broken =
+      for from <- Map.keys(state.held),
+          to <- @machines,
+          imports?(state, from, to),
+          command <- [
+            {3, {:call, __MODULE__, :take_back, [from, to, since(), state.next]}},
+            {2, {:call, __MODULE__, :overlap, [from, to, breaks(to)]}}
+          ],
+          do: command
+
+    frequency(
+      [
+        {6, frequency(moves)},
+        {3, {:call, __MODULE__, :say, [holder, state.next]}},
+        {2, {:call, __MODULE__, :forget, [holder]}}
+      ] ++ broken
+    )
   end
 
-  # Only OpenCode 2 answers an import wrongly with exit 0, so only its answer is checked.
-  @only_two ["taken", "elsewhere", "short"]
+  # What happens between the session's import and the end of the thread's: nothing, a
+  # message, a rewind, a session that comes from it, a second move of it, or an OpenCode
+  # that no longer answers.
+  defp since, do: frequency([{4, nil}, {5, oneof([:said, :rewound, :child, :again, :locked])}])
+
+  # How the first of two moves at once ends.
+  defp breaks(to),
+    do: oneof([nil, "half", "late"] ++ if(two?(to), do: @only_two, else: []))
 
   # A machine that wrongly says it lacks the session is as likely as a sound one: the move
   # then goes on to an import, which is where the machine's own copy could be lost.
@@ -88,6 +115,17 @@ defmodule HalC2.OpenCodeCarryPropTest do
     do:
       from != to and Map.has_key?(state.held, from) and (fault not in @only_two or two?(to)) and
         (fault != "short" or length(state.held[from]) > 1)
+
+  def precondition(state, {:call, _, :overlap, [from, to, fault]}),
+    do:
+      Map.has_key?(state.held, from) and imports?(state, from, to) and
+        precondition(state, {:call, __MODULE__, :carry, [from, to, fault]})
+
+  # A session of one message has none to take back.
+  def precondition(state, {:call, _, :take_back, [from, to, since, _n]}),
+    do:
+      Map.has_key?(state.held, from) and imports?(state, from, to) and
+        (since != :rewound or length(state.held[from]) > 1)
 
   # The last copy stays, or there would be nothing left to move.
   def precondition(state, {:call, _, :forget, [machine]}),
@@ -107,13 +145,39 @@ defmodule HalC2.OpenCodeCarryPropTest do
       else: state
   end
 
+  def next_state(state, _result, {:call, _, :overlap, [from, to, fault]}),
+    do: next_state(state, nil, {:call, __MODULE__, :carry, [from, to, fault]})
+
+  def next_state(state, _result, {:call, _, :take_back, [from, to, since, n]}) do
+    session = state.held[from]
+
+    held =
+      case since do
+        since when since in [nil, :again] -> state.held
+        :said -> Map.put(state.held, to, session ++ [n])
+        :rewound -> Map.put(state.held, to, Enum.take(session, 1))
+        since when since in [:child, :locked] -> Map.put(state.held, to, session)
+      end
+
+    %{state | held: held, next: max(state.next, n + 1)}
+  end
+
   def postcondition(state, call, result) do
     expected = next_state(state, nil, call).held
 
     carried_ok? =
       case call do
-        {:call, _, :carry, _} -> result.carried == carries?(state, call)
-        _ -> true
+        {:call, _, :carry, _} ->
+          result.carried == carries?(state, call)
+
+        {:call, _, :overlap, args} ->
+          result.carried == {carries?(state, {:call, __MODULE__, :carry, args}), false}
+
+        {:call, _, :take_back, [_, _, since, _]} ->
+          result.carried and result.child == (since == :child)
+
+        _ ->
+          true
       end
 
     carried_ok? and result.held == expected and result.left == []
@@ -134,23 +198,68 @@ defmodule HalC2.OpenCodeCarryPropTest do
   # --- the commands, each answering what every machine then keeps --------------------
 
   def carry(from, to, fault) do
-    use_opencode(from, nil)
     session = export(from)
     use_opencode(to, fault)
-
-    placed =
-      PortableSessions.place(session, at(to, "shop"), %{
-        "thread" => %{"machine" => to_string(from)}
-      })
-
-    carried =
-      case placed do
-        {%{"carriedSession" => %{"nativeId" => @id}}, []} -> true
-        {nil, []} -> false
-      end
-
+    carried = carried?(place(session, from, to))
     Map.put(world(), :carried, carried)
   end
+
+  # The second move begins and ends while the first is at its import, and only the first
+  # has the `fault`.
+  def overlap(from, to, fault) do
+    session = export(from)
+    fifos = [at_import, go] = for name <- ["at-import", "go"], do: at(to, "store/#{name}")
+    {_, 0} = System.cmd("mkfifo", fifos)
+    use_opencode(to, Enum.join(["held" | List.wrap(fault)], ","))
+    first = Task.async(fn -> carried?(place(session, from, to)) end)
+    {"held\n", 0} = System.cmd("timeout", ["30", "cat", at_import])
+    second = carried?(place(session, from, to))
+    {_, 0} = System.cmd("timeout", ["30", "sh", "-c", ~s(echo > "$1"), "sh", go])
+    first = Task.await(first, 60_000)
+    for file <- [at(to, "store/held") | fifos], do: File.rm!(file)
+    Map.put(world(), :carried, {first, second})
+  end
+
+  # The session is placed, `since` happens, and then a later step of the import fails.
+  def take_back(from, to, since, n) do
+    session = export(from)
+    use_opencode(to, nil)
+    {placed, []} = place(session, from, to)
+
+    case since do
+      nil ->
+        :ok
+
+      :said ->
+        write(to, read(to) ++ [n])
+
+      :rewound ->
+        write(to, Enum.take(read(to), 1))
+
+      :child ->
+        for {ext, text} <- child(to), do: File.write!(at(to, "store/ses_child#{ext}"), text)
+
+      :again ->
+        {nil, []} = place(session, from, to)
+
+      :locked ->
+        use_opencode(to, "locked")
+    end
+
+    :ok = PortableSessions.unplace(placed)
+    kept = for {ext, _} <- child(to), File.rm(at(to, "store/ses_child#{ext}")) == :ok, do: ext
+    Map.merge(world(), %{carried: carried?({placed, []}), child: length(kept) == 3})
+  end
+
+  defp child(machine), do: [{".json", "[]"}, {".dir", at(machine, "shop")}, {".parent", @id}]
+
+  defp place(session, from, to) do
+    archive = %{"thread" => %{"machine" => to_string(from)}}
+    PortableSessions.place(session, at(to, "shop"), archive, nil)
+  end
+
+  defp carried?({%{"carriedSession" => %{"nativeId" => @id}}, []}), do: true
+  defp carried?({nil, []}), do: false
 
   def say(machine, n) do
     write(machine, read(machine) ++ [n])
@@ -211,6 +320,8 @@ defmodule HalC2.OpenCodeCarryPropTest do
 
   # What `machine` exports, as the archive hands it to the destination.
   defp export(machine) do
+    use_opencode(machine, nil)
+
     provider_thread = %{
       "id" => "pt",
       "driver" => "opencode",

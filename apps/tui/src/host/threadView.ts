@@ -4,6 +4,7 @@ import type {
   TimestampFormat,
   KnownComposerContextRecord,
 } from "@hal-c2/contracts";
+import { checkpointFileTotals } from "@hal-c2/client-runtime/state/thread-checkpoints";
 import { formatComposerContextReference } from "@hal-c2/shared/composerContextReferences";
 import type { PropertyMap } from "opentui-qml";
 
@@ -1361,7 +1362,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       emptyText: "No checkpoints to revert to yet.",
       rows: list.slice(windowStart, windowStart + windowSize).map((checkpoint, offset) => {
         const active = windowStart + offset === index;
-        const fileCount = checkpoint.files.length;
+        const fileCount = checkpointFileTotals(checkpoint).count;
         return {
           turnCount: checkpoint.checkpointTurnCount,
           active,

@@ -3,6 +3,8 @@ defmodule HalC2.Steps.Settings.AgentMicroVM do
   Real-KVM steps for `features/settings/agent-microvm.feature`. The provider is
   a guest shell or Python script started through the same `Subprocess :contain`
   path as the adapters. The only host listener is the scenario's TCP test server.
+  The run folder scenarios need no KVM: their launcher boots no guest
+  (`HalC2.Test.FakeMicroVM`).
   """
 
   use Cucumber.StepDefinition
@@ -10,8 +12,9 @@ defmodule HalC2.Steps.Settings.AgentMicroVM do
   import ExUnit.Assertions
 
   alias HalC2.AgentSandbox.MicroVM
+  alias HalC2.AgentSandbox.MicroVM.RunDirs
   alias HalC2.Subprocess
-  alias HalC2.Test.Mc
+  alias HalC2.Test.{FakeMicroVM, Mc}
   alias HalC2.Test.Mc.World
 
   @fake_codex Path.expand("../../support/fake_codex.py", __DIR__)
@@ -211,6 +214,95 @@ defmodule HalC2.Steps.Settings.AgentMicroVM do
     refute start["boot_id"] == File.read!("/proc/sys/kernel/random/boot_id") |> String.trim()
     assert start["proxy"] =~ ~r{^http://127\.0\.0\.1:\d+$}
     context
+  end
+
+  # --- run folders ----------------------------------------------------------------
+
+  step "{string} runs its agents in a stand-in microVM", %{args: [title]} = context do
+    context = proxy(context)
+    # Short, since a run folder holds sockets.
+    root = Path.join(System.tmp_dir!(), "r#{System.unique_integer([:positive])}")
+    ExUnit.Callbacks.on_exit(fn -> File.rm_rf!(root) end)
+    image = FakeMicroVM.image(Mc.tmp_dir(context.mc, "microvm"), :locking)
+    World.put_app_env(:system_architecture, "x86_64-pc-linux-gnu")
+    World.put_app_env(:agent_microvm, [run_dir: root] ++ image)
+
+    context
+    |> choose(title, %{"agentSandbox" => "microvm"})
+    |> Map.put(:run_folders, root)
+  end
+
+  step "an agent of {string} is running in its microVM", %{args: [title]} = context do
+    :telemetry_test.attach_event_handlers(self(), [[:hal_c2, :agent_microvm, :removed]])
+    # What a Force stop kills.
+    Mc.ensure({Registry, keys: :duplicate, name: HalC2.Subprocess.Threads})
+    # The MC sweeps by itself here, only sooner.
+    Mc.ensure({RunDirs, every_ms: 20})
+    {:ok, spec} = spec(context, title)
+
+    {:ok, %{reader: reader} = sub} =
+      Subprocess.start(["agent"], contain: spec, cd: spec.workspace, durable: spec.thread_id)
+
+    assert_receive {:subprocess_lines, ^reader, ["ready"]}, 10_000
+    Subprocess.ack(sub)
+    assert [folder] = File.ls!(context.run_folders)
+    Map.merge(context, %{agent: sub, agent_thread: spec.thread_id, agent_folder: folder})
+  end
+
+  step "that agent is force stopped", %{agent: %{reader: reader}} = context do
+    Subprocess.kill_thread(context.agent_thread)
+    assert_receive {:subprocess_eof, ^reader}, 10_000
+    # Killed, its launcher took nothing with it.
+    assert File.ls!(context.run_folders) == [context.agent_folder]
+    context
+  end
+
+  step "the run folders have been untouched for a while", context do
+    FakeMicroVM.age(context.run_folders)
+    context
+  end
+
+  step "the MC has removed the agent's run folder", context do
+    folder = Path.join(context.run_folders, context.agent_folder)
+    assert_receive {[:hal_c2, :agent_microvm, :removed], _, _, %{dir: ^folder}}, 10_000
+    assert File.ls!(context.run_folders) == []
+    context
+  end
+
+  step "a microVM agent of {string} that outlives the MC is running",
+       %{args: [title]} = context do
+    # Its first sweep finds nothing yet, and the next is far off.
+    Mc.ensure({RunDirs, []})
+    {_launcher, folder} = launch(context, title)
+    Map.put(context, :running_folder, folder)
+  end
+
+  step "another microVM agent of {string} was killed with its launcher",
+       %{args: [title]} = context do
+    {launcher, folder} = launch(context, title)
+    FakeMicroVM.stop(launcher, :kill)
+    assert folder in File.ls!(context.run_folders)
+    Map.put(context, :killed_folder, folder)
+  end
+
+  step "the running agent still has its run folder", context do
+    # The sweep of the MC's start is over once the service answers.
+    :sys.get_state(RunDirs)
+    assert context.running_folder in File.ls!(context.run_folders)
+    context
+  end
+
+  step "the killed agent's run folder is gone", context do
+    :sys.get_state(RunDirs)
+    refute context.killed_folder in File.ls!(context.run_folders)
+    context
+  end
+
+  # A launch of `title`'s agent that no part of the MC holds; ends with the scenario.
+  defp launch(context, title) do
+    {:ok, spec} = spec(context, title)
+    [_launcher, request] = argv = MicroVM.wrap(["agent"], [], spec)
+    {FakeMicroVM.start(argv), request |> Path.dirname() |> Path.basename()}
   end
 
   defp run_network(context, title, mode) do

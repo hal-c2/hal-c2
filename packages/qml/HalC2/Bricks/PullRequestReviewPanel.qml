@@ -251,6 +251,22 @@ Rectangle {
             color: root.warningColor
             font.pixelSize: Theme.type.meta.size
         }
+        // Reading it again failed: what was read before is still shown.
+        Text {
+            readonly property string reason: root.source?.status === "ready" && root.source.message ? root.source.message : root.source?.codeStatus === "ready" ? root.source.codeMessage : ""
+
+            objectName: "reviewStale"
+            Layout.fillWidth: true
+            Layout.leftMargin: 12
+            Layout.rightMargin: 12
+            Layout.bottomMargin: Theme.space.sm
+            visible: root.online && reason.length > 0
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: qsTr("%1 The pull request shows as last read.").arg(reason)
+            color: root.warningColor
+            font.pixelSize: Theme.type.meta.size
+        }
 
         Rectangle {
             Layout.fillWidth: true

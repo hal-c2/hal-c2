@@ -2,6 +2,7 @@ defmodule HalC2.WakeTest do
   use ExUnit.Case, async: false
 
   alias HalC2.Orchestration.Wake
+  alias HalC2.StreamState
 
   @moduletag :tmp_dir
 
@@ -78,6 +79,41 @@ defmodule HalC2.WakeTest do
     assert_received {:tried, %{"modelSelection" => ^codex}}
     assert_received {:tried, %{"modelSelection" => ^codex}}
     refute_received {:tried, _}
+  end
+
+  # A follow-up of a subagent's is a task of its caller's (hal-c2#1413), but not once the
+  # subagent was put away.
+  test "a follow-up wake of an archived subagent is dropped and is no task", %{thread_id: id} do
+    caller = "caller-of-" <> id
+
+    child = %{
+      "lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => caller},
+      "archivedAt" => "2026-12-01T10:00:00.000Z"
+    }
+
+    {:ok, _} = HalC2.Streams.commit(id, :thread, [{"thread", id, %{"s" => child}}])
+
+    task = %{
+      "id" => "task",
+      "threadId" => caller,
+      "origin" => "app_owned",
+      "childThreadId" => id,
+      "status" => "completed"
+    }
+
+    {:ok, _} = HalC2.Streams.commit(caller, :thread, [{"subagent", "task", %{"s" => task}}])
+    Application.put_env(:hal_c2, :wake_hook, {__MODULE__, :refuse_first, [self()]})
+    test = self()
+
+    Wake.deliver(id, %{"text" => "Background command completed"},
+      follow_up: true,
+      on_dropped: fn -> send(test, :dropped) end
+    )
+
+    :ok = Wake.drain()
+    assert_received :dropped
+    refute_received {:tried, _}
+    assert [%{"id" => "task"}] = StreamState.list(HalC2.Streams.state(caller), "subagent")
   end
 
   describe "begin_work/3" do

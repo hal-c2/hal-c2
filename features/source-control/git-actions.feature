@@ -140,7 +140,7 @@ Feature: Recommended git action and the git menu
   # Upstream #15625: unrelated local files no longer block a pull request for what the branch
   # already committed. The "Create PR" row above then holds only for a branch with nothing
   # committed of its own.
-  @backlog @mc @desktop @mobile
+  @mc @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: A pull request can be created from committed work while other files are changed
     Given a feature branch with commits of its own and staged, unstaged and untracked files besides
     When the user creates a pull request
@@ -149,7 +149,7 @@ Feature: Recommended git action and the git menu
 
   # Upstream #28494: squash and rebase merges land new commits, so a merged branch still counted
   # its own commit as unpushed and offered "Push & create PR", which then failed.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A branch whose pull request was <merged> offers nothing to ship
     Given the branch's pull request was <merged> into the default branch
     And the branch has no commits since the pull request's head and no changed files
@@ -256,7 +256,7 @@ Feature: Recommended git action and the git menu
 
   # Upstream #23242: a pull request whose lookup failed right after it was opened was reported as
   # a failed action; it is now reported as created, without its link.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A pull request whose lookup fails after it opens is reported as created
     Given the checkout has commits on a feature branch with a remote
     And the host fails to list pull requests once the new one is opened
@@ -325,7 +325,7 @@ Feature: Recommended git action and the git menu
     And it lands on the pull request's branch
 
   # Upstream #33695: Commit, push & PR on the base branch pushed the base into itself.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Commit, push and open a pull request refuses on the base branch
     Given the thread's checkout is on "main", the repository's base branch
     When the user runs Commit, push & PR
@@ -340,7 +340,7 @@ Feature: Recommended git action and the git menu
     But it opens when it has a note to show, such as a detached HEAD or a branch behind its upstream
   # Upstream #29651: an action that failed partway left the git panel showing the state from
   # before it, though a commit or a branch had already been made.
-  @backlog @mc
+  @mc
   Scenario: A git action that fails partway refreshes the git status
     Given "Commit & push" commits and then the push is rejected
     When the action fails
@@ -349,7 +349,7 @@ Feature: Recommended git action and the git menu
 
 
   # Upstream #34324: Git remote URLs containing spaces were dropped when listing or ensuring remotes.
-  @backlog @mc
+  @mc
   Scenario: Git remote URLs containing spaces are preserved
     Given a repository has a remote whose URL is a path containing spaces
     When the MC lists remotes or ensures that remote exists

@@ -14,9 +14,9 @@
 # is gone (the end of its stdout git reads closes), so a killed git is reported.
 #
 # "hold" first instead has a held gate outlive the git it holds, as a helper git
-# started that has not exited yet: once git is gone the gate says "gone" and waits
-# for the test to close the connection. It leaves git's process group, so killing
-# that does not end it.
+# started that has not exited yet: the gate says "held" once it has left git's process
+# group, so killing that does not end it, then "gone" once git is, and waits for the test
+# to close the connection.
 #
 # "leave DIR" first has a held gate leave a helper behind: a process in a session of its
 # own, with DIR as its working directory, holding none of git's pipes, which git's end
@@ -98,6 +98,7 @@ while True:
     # helper that went off on its own.
     os.setsid()
     hold = True
+    conn.sendall(b"held\n")
 
 if verdict != "ok":
     sys.stderr.write("fatal: %s\n" % (verdict or "the gate closed"))

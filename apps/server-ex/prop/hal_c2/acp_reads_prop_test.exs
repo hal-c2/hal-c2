@@ -20,6 +20,9 @@ defmodule HalC2.AcpReadsPropTest do
   A live session's writers (`put_models/2`, `put_commands/2`,
   `put_unauthenticated/1`) land at any point between: they stand until a forget or a
   current read's own answer replaces them, and no superseded read touches them.
+
+  Cursor's agent also answers when its model list failed, with what it offers without
+  one: that read fails, and what it offered shows only where no models were known.
   """
 
   use ExUnit.Case, async: false
@@ -35,11 +38,21 @@ defmodule HalC2.AcpReadsPropTest do
   property "the latest read and the session's writers stand, whatever order they land in",
     numtests: HalC2.Prop.numtests(120),
     max_size: 25 do
-    forall cmds <- commands(__MODULE__) do
+    reads("acpRegistry")
+  end
+
+  property "a Cursor read whose model list failed drops no model",
+    numtests: HalC2.Prop.numtests(60),
+    max_size: 25 do
+    reads("cursor")
+  end
+
+  defp reads(driver) do
+    forall cmds <- commands(__MODULE__, %{initial_state() | driver: driver}) do
       trap_exit do
         HalC2.Prop.explain(
           fn ->
-            start_case()
+            start_case(driver)
             {history, state, result} = run_commands(__MODULE__, cmds)
             end_case()
 
@@ -55,7 +68,7 @@ defmodule HalC2.AcpReadsPropTest do
 
   # Every probe of the instance's agent connects to the case, says the case's token and
   # where it runs, and waits for the label it then answers as its only model.
-  defp start_case do
+  defp start_case(driver) do
     dir = HalC2.Prop.scratch_home("acp-reads")
     HalC2.Prop.start_services([HalC2.Settings])
     :ok = HalC2.Settings.watch(self())
@@ -79,6 +92,7 @@ defmodule HalC2.AcpReadsPropTest do
     Process.put(:agents, agents)
     Process.put(:acceptor, {acceptor, listen})
     Process.put(:reads, %{})
+    Process.put(:driver, driver)
 
     # A registry instance, as only those take `put_commands/2`; the catalog is in memory
     # and the agent comes from `:acp_commands`, so nothing reaches the network.
@@ -168,8 +182,10 @@ defmodule HalC2.AcpReadsPropTest do
         session = {"sessionId": "s", "models": {"currentModelId": label, "availableModels": [{"modelId": label, "name": label}]}}
     else:
         session = {"sessionId": "s", "configOptions": [model]}
+    if outcome == "lists_none":
+        session["_meta"] = {"catalogError": "failed"}
     request = json.loads(sys.stdin.readline())
-    if outcome == "answers":
+    if outcome in ("answers", "lists_none"):
         answer(request, session)
     elif outcome == "raises":
         answer(request, 42)
@@ -187,9 +203,11 @@ defmodule HalC2.AcpReadsPropTest do
   # superseded them. shown: the models the instance shows. failure: its current read's
   # refusal. signed_out and commands: what a read or a session said of them. loading:
   # whether a read is under way that a listing must not duplicate. held: whether a
-  # failure was held back and nothing published or forgotten since.
+  # failure was held back and nothing published or forgotten since. driver: the
+  # instance's, the same for a whole case.
   def initial_state do
     %{
+      driver: "acpRegistry",
       reads: [],
       next: 0,
       shown: nil,
@@ -224,14 +242,16 @@ defmodule HalC2.AcpReadsPropTest do
          {:call, __MODULE__, :release,
           [
             read.n,
-            frequency([
-              {3, :answers},
-              {3, :raises},
-              {failing, :refuses},
-              {failing, :signed_out},
-              {failing, :dies},
-              {failing, :hangs_up}
-            ])
+            frequency(
+              [
+                {3, :answers},
+                {3, :raises},
+                {failing, :refuses},
+                {failing, :signed_out},
+                {failing, :dies},
+                {failing, :hangs_up}
+              ] ++ if(state.driver == "cursor", do: [{4, :lists_none}], else: [])
+            )
           ]}}
       end
 
@@ -244,9 +264,12 @@ defmodule HalC2.AcpReadsPropTest do
           {1, {:call, __MODULE__, :configure, [other]}},
           {1, {:call, __MODULE__, :forget, []}},
           {1, {:call, __MODULE__, :put_models, [oneof(["s0", "s1"])]}},
-          {1, {:call, __MODULE__, :put_commands, [oneof(["c0", "c1"])]}},
           {1, {:call, __MODULE__, :put_unauthenticated, []}}
-        ]
+        ] ++
+        if(state.driver == "acpRegistry",
+          do: [{1, {:call, __MODULE__, :put_commands, [oneof(["c0", "c1"])]}}],
+          else: []
+        )
     )
   end
 
@@ -299,6 +322,12 @@ defmodule HalC2.AcpReadsPropTest do
       holds?(state, read, outcome) ->
         %{state | held: true}
 
+      # Offered only where no models were known, those from before the read included.
+      outcome == :lists_none ->
+        state = kept(%{state | held: false, signed_out: false}, read.kept)
+        failure = "Cursor SDK catalog request failed. Check server logs for details."
+        %{state | shown: state.shown || label(n), failure: failure}
+
       # A read that raised published nothing.
       outcome == :raises ->
         state |> answered(n, outcome) |> kept(read.kept)
@@ -334,7 +363,7 @@ defmodule HalC2.AcpReadsPropTest do
 
   defp holds?(state, read, outcome),
     do:
-      read.current and read.holds and outcome in [:refuses, :dies, :hangs_up] and
+      read.current and read.holds and outcome in [:refuses, :dies, :hangs_up, :lists_none] and
         ready?(state) and not state.held
 
   defp ready?(state),
@@ -373,13 +402,16 @@ defmodule HalC2.AcpReadsPropTest do
   defp answered(state, n, :refuses), do: %{state | failure: label(n) <> " refused"}
 
   defp answered(state, _n, :dies),
-    do: %{state | failure: "ACP process exited with code 137"}
+    do: %{state | failure: "#{program(state)} process exited with code 137"}
 
   defp answered(state, _n, :hangs_up),
-    do: %{state | failure: "ACP stopped taking input (write failed: epipe)"}
+    do: %{state | failure: "#{program(state)} stopped taking input (write failed: epipe)"}
 
   defp answered(state, _n, :signed_out), do: %{state | failure: :signed_out, signed_out: true}
   defp answered(state, _n, :raises), do: %{state | loading: false}
+
+  defp program(%{driver: "cursor"}), do: "Cursor"
+  defp program(_state), do: "ACP"
 
   # A current reload that read no models (it failed, and no session reported any
   # meanwhile) leaves the models from before it shown.
@@ -507,7 +539,7 @@ defmodule HalC2.AcpReadsPropTest do
 
   # A sign-out says the MC's own message; any other failure is read as it is shown, so
   # one the model does not expect shows up as itself.
-  defp failure("Sign in to use this agent."), do: :signed_out
+  defp failure("Sign in " <> _), do: :signed_out
   defp failure(message), do: message
 
   def configure(agent) do
@@ -520,7 +552,7 @@ defmodule HalC2.AcpReadsPropTest do
         %{
           "providerInstances" => %{
             @instance => %{
-              "driver" => "acpRegistry",
+              "driver" => Process.get(:driver),
               "enabled" => true,
               "config" => %{"agentId" => @agent_id, "binaryPath" => path}
             }

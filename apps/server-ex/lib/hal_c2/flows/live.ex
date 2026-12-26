@@ -72,10 +72,13 @@ defmodule HalC2.Flows.Live do
 
   defp via(flow_id), do: {:via, Registry, {HalC2.Flows.Registry, flow_id}}
 
-  # No registry yet (scheduled tasks boot before the flows) means no Live either.
+  # No registry yet (scheduled tasks boot before the flows) means no Live either. The
+  # registry forgets a Live a moment after it stops: one found there that has stopped
+  # is no Live, or a flow whose Live just died would not be started again.
   defp whereis(flow_id) do
     with reg when is_pid(reg) <- Process.whereis(HalC2.Flows.Registry),
-         [{pid, _}] <- Registry.lookup(HalC2.Flows.Registry, flow_id) do
+         [{pid, _}] <- Registry.lookup(HalC2.Flows.Registry, flow_id),
+         true <- Process.alive?(pid) do
       pid
     else
       _ -> nil

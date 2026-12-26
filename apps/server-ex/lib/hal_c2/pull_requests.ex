@@ -36,6 +36,7 @@ defmodule HalC2.PullRequests do
     Identities,
     Reads,
     Refreshes,
+    SeenCommit,
     ViewedMarks
   }
 
@@ -1231,9 +1232,9 @@ defmodule HalC2.PullRequests do
   `pullRequests.preview`: the hover card of a pull request, from the host's narrow
   read. One read in the last 15 seconds answers it, a preview or one cut from a full
   details read (`HalC2.PullRequests.Held`); a details read still in flight is never
-  waited on. While the host's rate limit pauses reads (GitHub's, every call to it:
-  `HalC2.GitHub.Limits`), held previews are still answered and the rest refused until
-  it resets.
+  waited on. While the host's rate limit pauses reads (`HalC2.GitHub.Limits`,
+  `HalC2.SourceControl.Glab`), held previews are still answered and the rest refused
+  until it resets.
   """
   def preview(ref) do
     read(
@@ -1246,9 +1247,6 @@ defmodule HalC2.PullRequests do
           {:ok, preview} ->
             {:ok, preview}
 
-          {:paused, until} ->
-            paused(project, until)
-
           {:miss, token} ->
             read_at = now()
 
@@ -1259,8 +1257,11 @@ defmodule HalC2.PullRequests do
                 if project.kind == "gitlab", do: ViewedMarks.forget_finished(project, [preview])
                 {:ok, preview}
 
+              {:error, {:rate_limited, detail}} ->
+                refuse("preview", detail)
+
               error ->
-                limited(error, project)
+                error
             end
         end
       end,
@@ -1293,33 +1294,8 @@ defmodule HalC2.PullRequests do
   defp held_key(project, number),
     do: {lower(project.host), lower(project.repository), number, project.id}
 
-  # A host's rate limit pauses its previews until it resets: GitHub's every call, in
-  # `HalC2.GitHub.Limits`; another host's previews, in `Held`.
-  defp limited({:error, {:rate_limited, detail}}, %{kind: "github"}),
-    do: refuse("preview", detail)
-
-  defp limited(error, project) do
-    if rate_limited?(error),
-      do: paused(project, Held.rate_limited(lower(project.host), now())),
-      else: error
-  end
-
-  defp rate_limited?({:error, {_, detail}}) when is_binary(detail),
-    do: detail =~ ~r/HTTP 429|rate limit/i
-
-  defp rate_limited?(_), do: false
-
   defp lower(nil), do: ""
   defp lower(text), do: String.downcase(text)
-
-  defp paused(project, until) do
-    resets = DateTime.from_unix!(until, :millisecond) |> Calendar.strftime("%H:%M:%S UTC")
-
-    refuse(
-      "preview",
-      "#{project.host}'s rate limit was reached; previews are paused until it resets at #{resets}."
-    )
-  end
 
   # Milliseconds since the epoch; `:pull_requests_clock` stands in for the system clock.
   defp now, do: (Application.get_env(:hal_c2, :pull_requests_clock) || (&system_ms/0)).()
@@ -1428,24 +1404,42 @@ defmodule HalC2.PullRequests do
         ["github", "gitlab"]
       )
 
+  @doc """
+  `pullRequests.setFilesViewed`: marks files viewed, or takes the marks back. With
+  `expectedHeadSha` a file is marked as that commit has it: one that changed since is not
+  marked, or reads as changed where this environment keeps the marks. The rest of the
+  batch is done even when the answer is that some were not.
+  """
   # Ticking a file says nothing about the pull request, so nobody is told to read again
   # and only the marks are forgotten.
-  def set_files_viewed(input),
-    do:
+  def set_files_viewed(input) do
+    files = input["files"] || []
+
+    naming_commit(input, "setFilesViewed", fn seen ->
       read(
         input,
         "setFilesViewed",
         fn project, ctx ->
           try do
             if project.kind == "gitlab",
-              do: ViewedMarks.set_files_viewed(project, ctx.number, input["files"] || []),
-              else: GitHub.set_files_viewed(ctx, input["files"] || [])
+              do: ViewedMarks.set_files_viewed(project, ctx.number, files, seen),
+              else: GitHub.set_files_viewed(ctx, files, seen)
           after
             Reads.forget_kinds(project.host, project.repository, ctx.number, [:files_viewed])
           end
         end,
         ["github", "gitlab"]
       )
+    end)
+  end
+
+  # `fun.(seen)` with the commit the client was shown, nil when it named none.
+  defp naming_commit(input, operation, fun) do
+    case SeenCommit.named(input["expectedHeadSha"]) do
+      {:ok, seen} -> fun.(seen)
+      {:error, detail} -> refuse(operation, detail)
+    end
+  end
 
   @doc "`POST /api/pull-requests/diff`: a slice of the patch (`PullRequestDiffResult`)."
   def diff(input) do
@@ -1765,7 +1759,8 @@ defmodule HalC2.PullRequests do
 
   @doc """
   `pullRequests.runAction`: refused when the host cannot do it or this account may not,
-  asked of the host fresh. Stack actions are served on GitHub alone.
+  asked of the host fresh. Stack actions are served on GitHub alone. A merge or auto-merge
+  with `expectedHeadSha` is of that commit or not made at all.
   """
   def run_action(input) do
     kind = ref_kind(input)
@@ -1775,19 +1770,24 @@ defmodule HalC2.PullRequests do
       has != nil and input["action"] not in has ->
         refuse("runAction", "This host cannot #{input["action"]} a change request.")
 
-      kind == "forgejo" ->
-        run_forgejo_action(input)
+      # A stack goes by the heads of its layers (`expectedStackHeads`).
+      input["action"] in ["merge", "enable-auto-merge"] and input["stackNumber"] == nil ->
+        naming_commit(input, "runAction", &run_action_on(kind, input, &1))
 
       true ->
-        run_host_action(input)
+        run_action_on(kind, input, nil)
     end
     # Linked threads show what the action did without waiting for the next sweep.
     |> tap(&if(match?({:ok, _}, &1), do: HalC2.PullRequests.Sync.request(input)))
   end
 
+  # `seen` is the commit a merge is of, nil for any.
+  defp run_action_on("forgejo", input, seen), do: run_forgejo_action(input, seen)
+  defp run_action_on(_kind, input, seen), do: run_host_action(input, seen)
+
   # A merge uses a method the repository allows, read fresh with the account's standing:
   # one whose settings cannot be read is not made.
-  defp run_forgejo_action(input) do
+  defp run_forgejo_action(input, seen) do
     change(
       input,
       "runAction",
@@ -1831,7 +1831,7 @@ defmodule HalC2.PullRequests do
                     )
 
                   true ->
-                    Forgejo.action(ctx, repo, action, method, update)
+                    Forgejo.action(ctx, repo, action, method, update, seen)
                 end
             end)
         end
@@ -1840,20 +1840,20 @@ defmodule HalC2.PullRequests do
     )
   end
 
-  defp run_host_action(input) do
+  defp run_host_action(input, seen) do
     input
     |> change(
       "runAction",
       fn
-        %{kind: "azure-devops"} = project, ctx -> azure_action(project, ctx, input)
-        _project, ctx -> github_action(ctx, input)
+        %{kind: "azure-devops"} = project, ctx -> azure_action(project, ctx, input, seen)
+        _project, ctx -> github_action(ctx, input, seen)
       end,
       ["github", "azure-devops"]
     )
   end
 
   # Azure says nothing of what the user may do, so an action it has is asked of it.
-  defp azure_action(project, ctx, input) do
+  defp azure_action(project, ctx, input, seen) do
     action = input["action"]
     capabilities = Azure.capabilities()
 
@@ -1871,11 +1871,11 @@ defmodule HalC2.PullRequests do
         refuse("runAction", "This host cannot merge with the #{input["mergeMethod"]} strategy.")
 
       true ->
-        Azure.action(project, ctx.number, action, input["mergeMethod"])
+        Azure.action(project, ctx.number, action, input["mergeMethod"], seen)
     end
   end
 
-  defp github_action(ctx, input) do
+  defp github_action(ctx, input, seen) do
     action = input["action"]
     capabilities = GitHub.capabilities()
 
@@ -1925,8 +1925,13 @@ defmodule HalC2.PullRequests do
             action == "approve-workflows" ->
               GitHub.approve_workflows(ctx, input["expectedHeadSha"])
 
+            # The read just made says so without asking GitHub to merge.
+            seen != nil and viewer["headSha"] != nil and
+                not SeenCommit.head?(seen, viewer["headSha"]) ->
+              SeenCommit.refuse(action)
+
             true ->
-              GitHub.action(ctx, action, input["mergeMethod"], input["updateMethod"])
+              GitHub.action(ctx, action, input["mergeMethod"], input["updateMethod"], seen)
           end
         end
     end
@@ -2355,7 +2360,7 @@ defmodule HalC2.PullRequests do
         host =
           ref["host"] && ref["host"] |> String.trim() |> String.downcase() |> azure_host()
 
-        if String.downcase(repository) == selector && host in [nil, canonical["host"]],
+        if HalC2.RepositoryKey.path(repository) == selector && host in [nil, canonical["host"]],
           do: canonical
 
       true ->
@@ -2514,14 +2519,8 @@ defmodule HalC2.PullRequests do
   defp key(project), do: "#{project.host} #{String.downcase(project.repository)}"
 
   defp remote(root) do
-    with {:ok, out} <- HalC2.Git.ok(root, ~w(remote -v)),
-         remotes =
-           for(
-             line <- String.split(out, "\n"),
-             [name, url | _] <- [String.split(line)],
-             do: {name, url}
-           ),
-         {_, url} <- List.keyfind(remotes, "origin", 0) || List.first(remotes),
+    with remotes = HalC2.Git.listed_remotes(root),
+         {_, url, _} <- List.keyfind(remotes, "origin", 0) || List.first(remotes),
          %{} = parsed <- url |> parse_remote() |> resolve_ssh_alias() do
       # The remote the project was told by, which a Forgejo read is pointed at.
       Map.put(parsed, :remote_url, url)
@@ -2678,7 +2677,8 @@ defmodule HalC2.PullRequests do
     {host, path} =
       cond do
         String.contains?(url, "://") ->
-          case URI.new(url) do
+          # Git takes a space in an address, which a URI writes as %20.
+          case URI.new(String.replace(url, " ", "%20")) do
             {:ok, %URI{host: host, path: path}} when is_binary(host) and host != "" ->
               {host, path || ""}
 

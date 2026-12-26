@@ -560,18 +560,21 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
         if (value === "reviewers") return reviewerMenu(entry);
         if (value === "labels") return labelMenu(entry);
         const action = value as PullRequestAction;
+        // A merge or a workflow run is of the commit that was shown, never one pushed since.
+        const seen = detail.headSha ? { expectedHeadSha: detail.headSha } : {};
         // A host that names no method for an action it offers uses its own default.
         if (action === "merge" || action === "enable-auto-merge") {
           const methods = (["merge", "squash", "rebase", "fast-forward"] as const).filter(
             (method) => detail.mergeCapabilities[method] === true,
           );
-          if (methods.length === 0) return runPullRequestAction(entry, action);
+          if (methods.length === 0) return runPullRequestAction(entry, action, seen);
           kit.menu({
             title: action === "merge" ? "merge method" : "auto-merge method",
             options: methods.map((method) => ({ label: method, description: "", value: method })),
             onChoose: (method) =>
               runPullRequestAction(entry, action, {
                 mergeMethod: method as PullRequestMergeMethod,
+                ...seen,
               }),
           });
         } else if (action === "update-branch") {
@@ -599,12 +602,12 @@ export function createRepositoryFeature(kit: FeatureKit): Feature {
         } else {
           // The host's notice about secrets goes with either choice: it is what the setting is.
           const isEdits = action === "allow-maintainer-edits" || action === "stop-maintainer-edits";
-          // Workflows run the commit that was shown, never one pushed since.
-          const seen =
-            action === "approve-workflows" && detail.headSha
-              ? { expectedHeadSha: detail.headSha }
-              : {};
-          runPullRequestAction(entry, action, seen, isEdits ? edits?.notice : undefined);
+          runPullRequestAction(
+            entry,
+            action,
+            action === "approve-workflows" ? seen : {},
+            isEdits ? edits?.notice : undefined,
+          );
         }
       },
     });

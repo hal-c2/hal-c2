@@ -82,7 +82,12 @@ defmodule HalC2.Test.CloneGate do
   exited: once git is killed the gate says so (`await_gone/2`) and runs on until
   `let_go/1`.
   """
-  def hold(socket), do: :ok = :gen_tcp.send(socket, "hold\n")
+  def hold(socket) do
+    :ok = :gen_tcp.send(socket, "hold\n")
+    # Out of git's group by now, so what kills that does not end it.
+    {:ok, "held\n"} = :gen_tcp.recv(socket, 0, 5_000)
+    :ok
+  end
 
   @doc "Waits until the git a held gate holds is gone."
   def await_gone(socket, timeout \\ HalC2.Test.Wait.ms()),

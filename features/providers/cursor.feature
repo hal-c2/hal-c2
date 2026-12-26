@@ -872,21 +872,21 @@ Feature: Cursor
     When Cursor commits through HAL-C2
     Then the commit carries no Cursor co-author trailer
   # Upstream #34553: one slow read of Cursor's models flipped the provider to unavailable.
-  @backlog @mc @plugin-cursor
+  @mc @plugin-cursor
   Scenario: A read of Cursor's models that times out once is tried again
     Given Cursor's model list does not answer within 15 seconds once
     When the MC checks the Cursor provider
     Then it reads the model list again
     And Cursor is reported unavailable only if the second read times out too
   # Upstream #28018: refreshing the Cursor catalog only merged models so removed models stayed forever.
-  @backlog @mc @plugin-cursor
+  @mc @plugin-cursor
   Scenario: A completed Cursor catalog refresh drops models Cursor no longer lists
     Given a previous Cursor refresh listed "old-model"
     When a fresh Cursor model catalog completes without "old-model"
     Then "old-model" is removed from the Cursor model list
 
   # Upstream #25938: a failed Cursor browser sign-in always showed a generic message instead of the failure reason.
-  @backlog @mc @plugin-cursor
+  @mc @plugin-cursor
   Scenario: A failed Cursor sign-in shows why it failed
     Given Cursor browser sign-in fails with a specific error
     When the settings panel shows the sign-in failure
@@ -942,7 +942,7 @@ Feature: Cursor
     Then the thread shows the command's stdout and stderr lines as they arrive
   # Upstream #34999: Cursor hides disable-model-invocation skills from the model catalog, so
   # rewriting $name to /name alone never loaded them; the adapter now appends the skill body.
-  @backlog @mc @plugin-cursor
+  @mc @plugin-cursor
   Scenario: User-invoked skills hidden from the model reach the Cursor prompt
     Given a discovered Cursor skill "release" is marked for user invocation only
     When the user sends a prompt invoking "$release" or "/release"
@@ -966,14 +966,14 @@ Feature: Cursor
 
   # Upstream #28722: Cursor runs and text generation omitted the model catalog's default model
   # parameters unless the user explicitly changed them.
-  @backlog @mc
+  @mc
   Scenario: Cursor runs and text generation send the catalog default model parameters
     Given a Cursor model in the catalog declares default model parameters
     When a user starts a Cursor turn or text generation without overriding those parameters
     Then the MC sends the catalog's default parameters to Cursor
 
   # Upstream #25338: Cursor turns hung or failed ALPN negotiation behind HTTP/1.1-only proxies because network.useHttp1ForAgent from cli-config.json was ignored.
-  @backlog @mc @plugin-cursor
+  @mc @plugin-cursor
   Scenario: Cursor honors HTTP/1.1 transport configured in its CLI config
     Given Cursor's "cli-config.json" sets "network.useHttp1ForAgent" to true
     When the MC initializes the Cursor runtime for chat turns or text generation
@@ -989,7 +989,7 @@ Feature: Cursor
     And the turn sends with the stored model and options intact
 
   # Upstream #24505: Cursor project MCP servers defined with ${workspaceFolder} in .cursor/mcp.json failed to start because editor variables were left literal.
-  @backlog @mc @plugin-cursor
+  @mc @plugin-cursor
   Scenario: Cursor threads resolve editor variables in project MCP server definitions
     Given a project's ".cursor/mcp.json" defines a stdio MCP server whose command or arguments use "${workspaceFolder}"
     When a Cursor thread starts in that workspace
@@ -1031,7 +1031,7 @@ Feature: Cursor
 
   # Upstream #36752: Cursor model discovery decoded catalog aliases and then dropped them, so
   # prompt links naming an advertised alias fell back to the default model with a warning.
-  @backlog @mc @plugin-cursor
+  @mc @plugin-cursor
   Scenario: Cursor model discovery preserves catalog aliases for prompt links
     Given Cursor's model catalog advertises a model alias such as "composer-2"
     When a prompt link selects that Cursor model by its alias
@@ -1039,7 +1039,7 @@ Feature: Cursor
 
   # Upstream #29785: Cursor reports failed shell commands with status "success" and a non-zero
   # exitCode, so stored tool items showed as completed when read via hal_c2_thread_read.
-  @backlog @mc @plugin-cursor
+  @mc @plugin-cursor
   Scenario: Cursor shell commands that exit non-zero are recorded as failed
     Given a Cursor turn runs a shell command that returns status "success" with a non-zero exit code
     When the turn item is stored and inspected through the timeline or hal_c2_thread_read

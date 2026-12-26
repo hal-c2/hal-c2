@@ -150,11 +150,10 @@ defmodule HalC2.EnvironmentThemesPropTest do
   def publish(id, kind), do: observe(fn -> EnvironmentThemes.publish(source(kind), id) end)
 
   def publish_unsaved(id, kind) do
-    blocker = Path.join(home(), "settings.json.hal-c2.tmp")
-    File.mkdir_p!(blocker)
-    observed = observe(fn -> EnvironmentThemes.publish(source(kind), id) end)
-    File.rmdir!(blocker)
-    observed
+    Application.put_env(:hal_c2, :file_rename, fn _tmp, _path -> {:error, :eio} end)
+    observe(fn -> EnvironmentThemes.publish(source(kind), id) end)
+  after
+    Application.delete_env(:hal_c2, :file_rename)
   end
 
   # The call's result, whether the folder and the settings are as before, and what the

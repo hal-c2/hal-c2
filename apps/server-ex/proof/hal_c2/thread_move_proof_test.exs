@@ -76,6 +76,8 @@ defmodule HalC2.ThreadMoveProofTest do
       "HalC2.Orchestration.Handoff.select/2" => @handoff,
       "HalC2.Orchestration.Handoff.ahead/2" => @handoff,
       "HalC2.Orchestration.Handoff.fork_boundary/3" => @handoff,
+      "HalC2.Orchestration.Handoff.goes_on/2" => @handoff,
+      "HalC2.Orchestration.Handoff.source_held/3" => @handoff,
       "HalC2.Orchestration.Handoff.next_turn/2" => @handoff,
       "HalC2.Orchestration.Handoff.latest_run?/2" => @handoff,
       "HalC2.Orchestration.Handoff.fresh_start/2" => @handoff,

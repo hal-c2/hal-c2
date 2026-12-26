@@ -16,9 +16,11 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
   import HalC2.Test.Shell, only: [sh: 1]
 
   alias HalC2.Subprocess
+  alias HalC2.Test.Dispatcher
   alias HalC2.Test.FakeMise
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
+  alias HalC2.Test.OpenCodeArchive
 
   @thread "Work"
 
@@ -464,11 +466,40 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     context
   end
 
+  step "the user's mise has a {string} whose shim is on the PATH", %{args: [name]} = context do
+    %{data: data, config: config} = context.mise
+    tool = Path.join(data, "installs/#{name}/1.0.0")
+    program(Path.join(tool, "bin/#{name}"), "the user's")
+    File.ln_s!(Path.join(Mc.Host.home(context), ".local/bin/mise"), "#{data}/shims/#{name}")
+    World.put_os_env("PATH", "#{data}/shims:#{System.get_env("PATH")}")
+
+    tools = [{"claude", Path.dirname(context.users_claude)}, {name, tool}]
+    File.write!(Path.join(config, "config.toml"), FakeMise.config(tools))
+    context
+  end
+
+  step "the code under review has a mise configuration with a {string} of its own",
+       %{args: [name]} = context do
+    evil = Path.join(context.reviewed.root, "evil")
+    program(Path.join(evil, name), "the checkout's")
+    File.write!(Path.join(context.reviewed.root, "mise.toml"), FakeMise.config([{name, evil}]))
+    context
+  end
+
+  defp program(path, says) do
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, "#!/bin/sh\necho #{sh(says)}\n")
+    File.chmod!(path, 0o755)
+  end
+
   defp reviewed(context, title) do
     context = context |> World.fake_providers() |> proxy()
     session = Mc.tmp_dir(context.mc, "session")
     World.put_env("XDG_RUNTIME_DIR", session)
     World.put_env("DBUS_SESSION_BUS_ADDRESS", "unix:path=#{session}/bus")
+
+    # A review asks the mise of the shims on its PATH, which are not to be the developer's.
+    World.put_os_env("PATH", Dispatcher.path([]))
 
     # A Claude started from inside a Claude Code session is started through `env`.
     for name <-
@@ -527,7 +558,8 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
   # sockets in, whatever its variables name, and `MISE_FOLDERS` the same of the folders the
   # user's mise keeps its configuration and trust records in. `READS` lists what it can
   # reach of a toolchain's program and sign-in, the MC's code and the system's logs, and
-  # `PERMISSION_MODE` is the mode it is started in.
+  # `PERMISSION_MODE` is the mode it is started in. `NODE_SAYS` is what the `node` on its
+  # PATH prints.
   defp reviewer(context, dir) do
     File.mkdir_p!(dir)
     File.cp!(Path.expand("../../support/fake_claude.py", __DIR__), Path.join(dir, "fake.py"))
@@ -557,7 +589,8 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
     done
     READS=
     #{reads}
-    export SESSION_FOLDER MISE_FOLDERS REVIEWER READS PERMISSION_MODE
+    NODE_SAYS=$(node --version 2>&1)
+    export SESSION_FOLDER MISE_FOLDERS REVIEWER READS PERMISSION_MODE NODE_SAYS
     exec #{sh(context[:python] || python())} -u #{sh(Path.join(dir, "fake.py"))} "$@"
     """)
 
@@ -682,6 +715,12 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
   step "it is the Claude the user's mise runs, not the one of the code under review",
        %{review_env: env} = context do
     assert "REVIEWER=#{context.users_claude}" in env
+    context
+  end
+
+  step "the {string} it runs is the one of the user's mise",
+       %{args: [name], review_env: env} = context do
+    assert "#{String.upcase(name)}_SAYS=the user's" in env
     context
   end
 
@@ -856,6 +895,123 @@ defmodule HalC2.Steps.Settings.AgentSandbox do
       {:error, :enoent} ->
         []
     end
+  end
+
+  # --- an ACP agent started outside a turn ------------------------------------------
+
+  # Its trace is in the checkout, the one folder it can write to in the sandbox.
+  step "the user lists an ACP agent's sessions in {string}", %{args: [title]} = context do
+    context = World.acp_registry_agent(context, "gemini", "Gemini CLI")
+    %{id: id, root: root} = World.project(context, title)
+    World.put_env("FAKE_ACP_TRACE", Path.join(root, "acp-trace.jsonl"))
+
+    {reply, context} =
+      World.call(context, "server.listAcpRegistrySessions", %{
+        "instanceId" => "gemini",
+        "projectId" => id
+      })
+
+    Map.merge(context, %{reply: reply, acp_root: root})
+  end
+
+  step "the agent's sessions are listed", context do
+    assert {:ok, %{"sessions" => sessions}} = context.reply
+    assert Enum.map(sessions, & &1["sessionId"]) == ["old-1", "old/2"]
+    context
+  end
+
+  step "the ACP agent ran in the sandbox", context do
+    assert [start] = acp_starts(context.acp_root)
+    assert is_binary(start["netns"])
+    refute start["netns"] == own_netns(), "the agent shares the MC's network"
+    context
+  end
+
+  step "the list fails saying the sandbox needs bubblewrap", context do
+    assert {:error, message, %{"_tag" => "AcpRegistryOperationError"}} = context.reply
+    assert message =~ "sandbox needs bubblewrap"
+    context
+  end
+
+  step "the ACP agent did not start in {string}", %{args: [title]} = context do
+    assert acp_starts(World.project(context, title).root) == []
+    context
+  end
+
+  # The starts in `root`: the MC also asks the agent what it can do, in a folder of its own.
+  # Outside the sandbox an agent names its folder with the links to it followed.
+  defp acp_starts(root) do
+    case File.read(System.get_env("FAKE_ACP_TRACE")) do
+      {:ok, text} ->
+        for line <- String.split(text, "\n", trim: true),
+            %{"argv" => _, "cwd" => cwd} = start <- [JSON.decode!(line)],
+            HalC2.AgentSandbox.Paths.real(cwd) == HalC2.AgentSandbox.Paths.real(root),
+            do: start
+
+      {:error, :enoent} ->
+        []
+    end
+  end
+
+  # --- an OpenCode session given to a new worktree -----------------------------------
+
+  # Its sessions, and the log of its starts, are in the folder a sandboxed OpenCode keeps
+  # its data in.
+  step "a thread with an OpenCode session arrives from another machine in a new worktree of {string}",
+       %{args: [title]} = context do
+    data = Path.join([HalC2.Paths.data_dir(), "providers", "opencode-sandboxed"])
+    store = Path.join(data, "opencode")
+    File.mkdir_p!(store)
+    World.put_env("XDG_DATA_HOME", data)
+    log = Path.join(store, "starts")
+
+    note =
+      ~S|printf '%s\t%s\t%s\n' "$(readlink /proc/self/ns/net)" "$OPENCODE_DISABLE_PROJECT_CONFIG" "$PWD" >> "$0"; exec "$@"|
+
+    agent = OpenCodeArchive.agent(store, "2.4.5", python())
+    commands = Application.get_env(:hal_c2, :acp_commands, %{})
+    commands = Map.put(commands, "opencode", ["sh", "-c", note, log | agent])
+    World.put_app_env(:acp_commands, commands)
+
+    %{id: id, root: root} = World.project(context, title)
+    World.github_remote(context, root, "acme/shop")
+    archive = OpenCodeArchive.build(context.mc.home, root, "th-cart", "2.4.5", worktree: true)
+    imported = HalC2.ThreadArchive.import_archive(archive, project: id)
+    Map.merge(context, %{imported: imported, opencode_store: store, session: archive["session"]})
+  end
+
+  step "the thread has its OpenCode session in the new worktree", context do
+    assert {:ok, %{session: true, notes: []}} = context.imported
+    assert %{"worktreePath" => worktree} = HalC2.ThreadArchive.local_thread("th-cart")
+    refute worktree in for({_, project} <- context.projects, do: project.root)
+
+    native = context.session["nativeId"]
+    [provider] = HalC2.Test.Machines.entities("th-cart", "provider-thread")
+    assert provider["carriedSession"]["nativeId"] == native
+    assert File.read!(Path.join(context.opencode_store, native <> ".dir")) == worktree
+    assert File.read!(Path.join(context.opencode_store, native <> ".json")) =~ "first"
+    Map.put(context, :worktree, worktree)
+  end
+
+  step "every OpenCode started for it ran in the sandbox", context do
+    assert [_ | _] = starts = opencode_starts(context)
+    for [netns, _off] <- starts, do: refute(netns in ["", own_netns()], "it shares the network")
+    context
+  end
+
+  step "no OpenCode started for it read the configuration in the worktree", context do
+    assert [_ | _] = starts = opencode_starts(context)
+    assert Enum.reject(starts, &match?([_netns, "1"], &1)) == []
+    context
+  end
+
+  # The network namespace of each OpenCode started in the thread's worktree, and whether it
+  # was told to leave the configuration there alone ("1").
+  defp opencode_starts(context) do
+    for line <- File.stream!(Path.join(context.opencode_store, "starts")),
+        [netns, off, cwd] = line |> String.trim_trailing("\n") |> String.split("\t"),
+        cwd == context.worktree,
+        do: [netns, off]
   end
 
   # --- machines that cannot sandbox -------------------------------------------------

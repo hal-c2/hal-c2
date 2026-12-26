@@ -18,7 +18,7 @@ defmodule HalC2.SourceControl do
   """
 
   alias HalC2.Orchestration.UserFacingErrors
-  alias HalC2.SourceControl.{BitbucketGate, Cli, Http, Probe, Publish, RecentTools}
+  alias HalC2.SourceControl.{Cli, EnvTokens, HostGate, Http, Probe, Publish, RecentTools}
 
   @timeout 10_000
   @bitbucket_timeout 30_000
@@ -67,7 +67,7 @@ defmodule HalC2.SourceControl do
 
             auth =
               if item["status"] == "available",
-                do: auth(kind, Probe.run(exe, auth_args)),
+                do: auth(kind, exe, auth_args),
                 else: auth_json("unknown", nil, nil, nil)
 
             Map.merge(item, %{"kind" => kind, "auth" => auth})
@@ -190,7 +190,7 @@ defmodule HalC2.SourceControl do
   `:unauthenticated` (HTTP 401), `:forbidden` (HTTP 403, a private repository this
   account may not read), `:not_found` or `:failed`. What a request created is `{:ok,
   %{}}` when Bitbucket's description of it cannot be read. It waits
-  its turn at `HalC2.SourceControl.BitbucketGate`, as a background read unless `user:
+  its turn at `HalC2.SourceControl.HostGate`, as a background read unless `user:
   true` (a request the user made), which goes out while Bitbucket's rate limit pauses
   the rest. A read's redirect is followed only on the same Bitbucket, a few times.
   """
@@ -201,7 +201,8 @@ defmodule HalC2.SourceControl do
     timeout = opts[:timeout] || bitbucket_timeout()
     kind = if opts[:user], do: :user, else: :background
 
-    BitbucketGate.run(
+    HostGate.run(
+      "bitbucket.org",
       kind,
       fn -> url |> bitbucket_send(headers, timeout, opts) |> bitbucket_answer(timeout) end,
       &bitbucket_now/0
@@ -443,6 +444,34 @@ defmodule HalC2.SourceControl do
       "#{path} is built for another processor and cannot run on this machine. " <>
         "Remove it, or replace it with a #{label} build for this machine."
 
+  # A sign-in check asks every server a tool knows, so a token in the environment that is
+  # for one of them is kept from it (`EnvTokens`) and that server is asked again with it.
+  defp auth(kind, exe, args) do
+    apart = EnvTokens.apart(exe, args)
+
+    [args, apart]
+    |> Enum.filter(& &1)
+    |> Task.async_stream(&Probe.run(exe, &1), timeout: :infinity)
+    |> Enum.map(fn {:ok, result} -> result end)
+    |> then(&auth(kind, both(kind, &1)))
+  end
+
+  defp both(_kind, [all]), do: all
+
+  # gh leaves a server out of its answer rather than fail, or reports it signed out.
+  defp both("github", [all, own]) do
+    with {:ok, out, err} <- all,
+         {:ok, own, _} <- own,
+         {:ok, %{"hosts" => %{} = hosts}} <- JSON.decode(out),
+         {:ok, %{"hosts" => %{} = its}} <- JSON.decode(own) do
+      {:ok, JSON.encode!(%{"hosts" => Map.merge(hosts, its)}), err}
+    else
+      _ -> all
+    end
+  end
+
+  defp both("gitlab", [all, own]), do: if(gitlab_login(own), do: own, else: all)
+
   # With nobody signed in `gh` still names its hosts, as an empty object.
   defp auth("github", {:ok, out, _}) do
     with {:ok, %{"hosts" => %{} = hosts}} <- JSON.decode(out),
@@ -563,11 +592,16 @@ defmodule HalC2.SourceControl do
 
   @doc "`sourceControl.lookupRepository`: a repository's name and clone URLs."
   def lookup(%{"provider" => provider, "repository" => given} = input) do
-    repository = if provider == "github", do: github_repository_name(given), else: given
+    {repository, host} =
+      case provider do
+        "github" -> {github_repository_name(given), nil}
+        "gitlab" -> gitlab_repository(given)
+        _ -> {given, nil}
+      end
 
     result =
       if safe_repository?(repository),
-        do: lookup_repository(provider, repository, input),
+        do: lookup_repository(provider, repository, Map.put(input, "host", host)),
         else: repository_error(provider, "lookupRepository", {:error, "invalid repository name"})
 
     naming(result, given, [given, repository])
@@ -625,11 +659,32 @@ defmodule HalC2.SourceControl do
 
   defp github_repository_name(repository), do: repository
 
+  # A pasted GitLab address (upstream #35209) is the project at its path, on its own
+  # host: `{path, host}`, the host with a port it names. A page of the project (`/-/...`)
+  # is the project. So is `HOST/group/project` for a server glab knows.
+  defp gitlab_repository(given) when is_binary(given) do
+    address = String.trim(given)
+
+    with [_, authority] <- Regex.run(~r{\Ahttps?://(?:[^/?#]*@)?([^/?#]+)}i, address),
+         [project | _] = String.split(address, "/-/", parts: 2),
+         {_host, path} <- HalC2.RepositoryKey.parts(project) do
+      {path, String.downcase(authority)}
+    else
+      _ -> EnvTokens.gitlab_path(address) || {given, nil}
+    end
+  end
+
+  defp gitlab_repository(given), do: {given, nil}
+
   defp lookup_repository(provider, repository, input) do
     case provider do
       "github" ->
         with {:ok, out} <-
-               gh(input["cwd"], ["repo", "view", repository, "--json", "nameWithOwner,url,sshUrl"]),
+               gh(
+                 input["cwd"],
+                 ["repo", "view", repository, "--json", "nameWithOwner,url,sshUrl"],
+                 signed_in: true
+               ),
              {:ok, %{"nameWithOwner" => name, "url" => url, "sshUrl" => ssh}} <- JSON.decode(out) do
           {:ok, repo("github", name, url, ssh)}
         else
@@ -637,8 +692,7 @@ defmodule HalC2.SourceControl do
         end
 
       "gitlab" ->
-        with {:ok, out, _} <-
-               cmd("glab", ["repo", "view", repository, "-F", "json"], cd: input["cwd"]),
+        with {:ok, out, _} <- gitlab_view(repository, input),
              {:ok, info} <- JSON.decode(out),
              %{} = found <- repository("gitlab", info) do
           {:ok, found}
@@ -651,7 +705,7 @@ defmodule HalC2.SourceControl do
           ~w(repos show --detect true --repository) ++
             [repository | ~w(--only-show-errors --output json)]
 
-        with {:ok, out, _} <- cmd("az", args, cd: input["cwd"]),
+        with {:ok, out, _} <- cli("az", args, cd: input["cwd"]),
              {:ok, info} <- JSON.decode(out),
              %{} = found <- repository("azure-devops", info) do
           {:ok, found}
@@ -786,8 +840,8 @@ defmodule HalC2.SourceControl do
   def protocol(%{"protocol" => protocol}) when protocol in ["ssh", "https"], do: protocol
 
   def protocol(_input) do
-    case cmd("gh", ~w(config get git_protocol)) do
-      {:ok, out, _} -> if String.trim(out) == "ssh", do: "ssh", else: "https"
+    case gh(nil, ~w(config get git_protocol), timeout: @timeout) do
+      {:ok, out} -> if String.trim(out) == "ssh", do: "ssh", else: "https"
       _ -> "https"
     end
   end
@@ -814,9 +868,11 @@ defmodule HalC2.SourceControl do
 
   defp clone_into(input, dest, existed?, timeout) do
     with {:ok, url, repository} <- remote(input),
+         :ok <- HalC2.ProjectClones.still_writing(dest),
          {:ok, _} <-
            HalC2.Git.ok(Path.dirname(dest), ["clone", "--", url, dest],
              timeout: timeout,
+             env: [HalC2.ProjectClones.folder_env(dest)],
              # git's children (index-pack, remote-https) must be gone before
              # `discard_clone/2` removes what they write into `dest`.
              stop_children: {:clone, dest}
@@ -842,9 +898,11 @@ defmodule HalC2.SourceControl do
   end
 
   # A clone that failed or timed out may leave the folder it made; clean it the
-  # way a cancelled tracked clone is (`HalC2.ProjectClones.remove_checkout/1`).
+  # way a cancelled tracked clone is (`HalC2.ProjectClones.remove_checkout/1`), and
+  # like that one not while something it started is still at work there.
   defp discard_clone(dest, input) do
-    with {:ok, url, _} <- remote(input) do
+    with {:ok, url, _} <- remote(input),
+         :ok <- HalC2.ProjectClones.still_writing(dest) do
       HalC2.ProjectClones.remove_checkout(%{
         dest: dest,
         real: HalC2.ProjectClones.canonical(dest),
@@ -900,48 +958,36 @@ defmodule HalC2.SourceControl do
 
   # GitHub's API is asked through `HalC2.GitHub`, past its rate limit gate, in the
   # shape `repository_error/3` takes.
-  defp gh(cwd, args) do
-    with {:error, {_, detail}} <- HalC2.GitHub.gh(cwd, args), do: {:error, detail}
+  defp gh(cwd, args, opts) do
+    with {:error, {_, detail}} <- HalC2.GitHub.gh(cwd, args, opts), do: {:error, detail}
+  end
+
+  # A public project is shown to anyone, so a server the user is not signed in to is
+  # asked, and only its refusal says that they are not.
+  defp gitlab_view(repository, input) do
+    args = ["repo", "view", repository, "-F", "json"]
+
+    with {:error, said} <- cli("glab", args, cd: input["cwd"], host: input["host"]) do
+      case EnvTokens.signed_out("glab", args, host: input["host"]) do
+        nil ->
+          {:error, said}
+
+        host ->
+          {:error,
+           "You are not signed in to #{host}. Run `glab auth login --hostname #{host}` to " <>
+             "sign in. Without a sign-in it said: #{said}"}
+      end
+    end
+  end
+
+  # `Cli.run/3` in the shape `repository_error/3` takes.
+  defp cli(exe, args, opts) do
+    with {:error, {_, detail}} <- Cli.run(exe, args, [timeout: @timeout] ++ opts),
+         do: {:error, detail}
   end
 
   # The command standing in for a CLI: `Application.get_env(:hal_c2, :gh_command)` and so on.
   defp command(exe), do: Application.get_env(:hal_c2, :"#{exe}_command", exe)
-
-  # Runs a CLI, giving up after `@timeout`: `{:ok, stdout, stderr}` when it exits 0,
-  # else `{:error, first line of what it said}`.
-  defp cmd(exe, args, opts \\ []) do
-    with path when is_binary(path) <-
-           System.find_executable(command(exe)) || {:error, "#{exe} is not installed"} do
-      cd = if opts[:cd] && File.dir?(opts[:cd]), do: [cd: opts[:cd]], else: []
-
-      task =
-        Task.async(fn ->
-          [path | args]
-          |> Exile.stream(
-            [stderr: :consume, ignore_epipe: true, env: HalC2.Subprocess.Env.overlay()] ++ cd
-          )
-          |> Enum.reduce({[], [], nil}, fn
-            {:stdout, data}, {out, err, status} -> {[out, data], err, status}
-            {:stderr, data}, {out, err, status} -> {out, [err, data], status}
-            {:exit, status}, {out, err, _} -> {out, err, status}
-          end)
-        end)
-
-      case Task.yield(task, @timeout) || Task.shutdown(task, :brutal_kill) do
-        {:ok, {out, err, {:status, 0}}} ->
-          {:ok, IO.iodata_to_binary(out), IO.iodata_to_binary(err)}
-
-        {:ok, {out, err, _}} ->
-          said = first_line(IO.iodata_to_binary(err)) || first_line(IO.iodata_to_binary(out))
-          {:error, said || "#{exe} failed"}
-
-        nil ->
-          {:error, "#{exe} did not answer in time"}
-      end
-    end
-  rescue
-    error -> {:error, Exception.message(error)}
-  end
 
   # A tool's output can be bytes that are not text (a binary for another processor that
   # `/bin/sh` reads back), and what it said goes over the socket as a string.

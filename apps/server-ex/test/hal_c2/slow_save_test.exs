@@ -1,0 +1,79 @@
+defmodule HalC2.SlowSaveTest do
+  # Upstream #35728: a save that takes long holds the store's process and the database's
+  # write lock. It may delay the clients that wait for it, and no one else.
+  use ExUnit.Case, async: false
+
+  alias HalC2.Test.{Mc, SlowSave, WsClient}
+
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: dir} do
+    mc = Mc.start(dir)
+    access = Mc.pair()
+    {:ok, mc: mc, access: access}
+  end
+
+  test "a connected client's check is answered while a save holds the store", %{
+    mc: mc,
+    access: access
+  } do
+    client = Mc.connect_as(mc, access)
+    store = SlowSave.hold()
+    assert %{"t" => "pong"} = pong(client)
+    SlowSave.release(store)
+  end
+
+  test "clients that connect during a save are answered, and noted once it is done", %{
+    mc: mc,
+    access: access
+  } do
+    down = Process.monitor(HalC2.Auth)
+
+    {:ok, _, %{"clientSessions" => [%{"sessionId" => id} = before]}} =
+      HalC2.Auth.subscribe(self())
+
+    refute before["lastConnectedAt"]
+    store = SlowSave.hold()
+
+    client = connect(mc, access, "mobile")
+
+    assert %{"t" => "pong"} =
+             client
+             |> WsClient.send_json(%{"t" => "sub", "id" => 1, "shape" => %{"type" => "shell"}})
+             |> WsClient.send_json(%{"t" => "sub", "id" => 2, "shape" => %{"type" => "config"}})
+             |> pong()
+
+    # Auth, which every device signs in through, still answers: a second client too.
+    connect(mc, access, "desktop")
+    assert [%{"connected" => true, "lastConnectedAt" => nil}] = clients()
+    SlowSave.release(store)
+
+    assert_receive {:hal_c2_auth_access,
+                    %{
+                      "type" => "clientUpserted",
+                      "payload" => %{"sessionId" => ^id, "lastConnectedAt" => "" <> _} = noted
+                    }},
+                   5_000
+
+    # The newest report wins, as it would have without the save.
+    assert %{"connected" => true, "client" => %{"surface" => "desktop"}} = noted
+    refute_received {:DOWN, ^down, :process, _, _}
+  end
+
+  defp clients,
+    do: for(client <- HalC2.Auth.clients(), do: Map.put_new(client, "lastConnectedAt", nil))
+
+  defp connect(mc, access, surface) do
+    {:ok, ticket, _} = HalC2.Auth.issue_ticket(access)
+    Mc.connect(mc, "wsTicket=#{ticket}&clientSurface=#{surface}")
+  end
+
+  defp pong(client) do
+    {pong, _, _} =
+      client
+      |> WsClient.send_json(%{"t" => "ping"})
+      |> WsClient.recv_until(&(&1["t"] == "pong"), 5_000)
+
+    pong
+  end
+end

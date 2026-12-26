@@ -22,6 +22,7 @@ import {
   OrchestrationGetFullThreadDiffError,
   OrchestrationGetTurnDiffError,
   OrchestrationSearchThreadsError,
+  OrchestrationV2SearchThreadError,
   ProjectListEntriesError,
   type ProjectListEntriesInput,
   ProjectMutationError,
@@ -821,6 +822,11 @@ export function makeV3Session(input: {
       (_request: object, message) => new OrchestrationGetTurnDiffError({ message }),
     );
 
+    const searchThread = forward(
+      ORCHESTRATION_V2_WS_METHODS.searchThread,
+      (_request: object, message) => new OrchestrationV2SearchThreadError({ cause: message }),
+    );
+
     const searchThreads = forward(
       ORCHESTRATION_V2_WS_METHODS.searchThreads,
       (_request: object, message) => new OrchestrationSearchThreadsError({ message }),
@@ -1408,6 +1414,7 @@ export function makeV3Session(input: {
       [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: shell,
       [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: thread,
       [ORCHESTRATION_V2_WS_METHODS.getThreadProjection]: threadProjection,
+      [ORCHESTRATION_V2_WS_METHODS.searchThread]: searchThread,
       [ORCHESTRATION_V2_WS_METHODS.searchThreads]: searchThreads,
       [ORCHESTRATION_V2_WS_METHODS.getWorkflowScript]: workflowScript,
       [WS_METHODS.providerUploadFeedback]: uploadFeedback,

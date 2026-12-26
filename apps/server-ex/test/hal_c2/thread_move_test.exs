@@ -4,7 +4,7 @@ defmodule HalC2.ThreadMoveTest do
 
   alias HalC2.Orchestration.{Effects, Entities}
   alias HalC2.StreamState
-  alias HalC2.Test.{Env, Machines, Mc}
+  alias HalC2.Test.{Env, FakeBwrap, Machines, Mc}
   alias HalC2.Test.Mc.World
 
   @moduletag :tmp_dir
@@ -128,6 +128,36 @@ defmodule HalC2.ThreadMoveTest do
 
     assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(id, "desktop")
     assert message =~ "Look goes on with its task once its usage limit resets."
+
+    {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => id})
+    assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(id, "desktop")
+    assert message =~ "no machine desktop"
+  end
+
+  # As one that waits for a reset does: HAL-C2 tries its refused continuation again.
+  test "a subagent whose continuation is tried again stays until it is stopped", %{
+    context: context
+  } do
+    Mc.ensure(HalC2.ThreadMove)
+    root = Path.join(context.mc.home, "shop")
+    Machines.shop_checkout(root)
+    context = World.create_project(context, "shop", %{"workspaceRoot" => root})
+    context = World.create_thread(context, "Plan", "shop")
+    context = World.create_thread(context, "Look", "shop")
+    [caller, id] = Enum.map(["Plan", "Look"], &World.thread_id(context, &1))
+    limited_child(caller, id, nil)
+    # Its latest run is the continuation, and no limit stopped that one.
+    wait = %{"runId" => "again", "dueAt" => "2099-01-01T07:00:00.000Z", "hint" => "Later."}
+    again = %{"id" => "again", "ordinal" => 2, "status" => "failed", "rootNodeId" => "again"}
+
+    {:ok, _} =
+      HalC2.Streams.commit(id, :thread, [
+        {"run", "again", %{"s" => again}},
+        {"thread", id, %{"s" => %{"continuationRetry" => wait}}}
+      ])
+
+    assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(id, "desktop")
+    assert message =~ "Look goes on with its task when HAL-C2 continues it again."
 
     {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => id})
     assert {:error, %{"message" => message}} = HalC2.ThreadMove.move(id, "desktop")
@@ -754,10 +784,59 @@ defmodule HalC2.ThreadMoveTest do
     assert note =~ "The uncommitted changes in shop stay on laptop"
     refute note =~ "mc-home"
 
-    # With nothing of the user's to tell them about, it moves without asking.
+    # With nothing of the user's to tell them about, it moves without asking: neither for
+    # the MC's own files nor for a submodule they are in (hal-c2#3841).
     File.rm!(mine)
     assert World.git!(root, ~w(status --porcelain)) =~ "mc-home/"
+    sub = Path.join(root, "lib")
+    File.mkdir_p!(sub)
+    World.git!(sub, ~w(init -q))
+    World.commit!(sub, %{"lib.txt" => "lib\n"}, "lib")
+    World.git!(root, ~w(-c advice.addEmbeddedRepo=false add lib))
+    World.git!(root, ~w(commit -q -m lib))
+    File.rename!(home, Path.join(sub, "mc-home"))
+    World.put_app_env(:home, Path.join(sub, "mc-home"))
+    assert World.git!(root, ~w(status --porcelain)) =~ "lib"
     assert {:ok, %{"status" => "moved", "notes" => []}} = HalC2.ThreadMove.move(id, "desktop")
+  end
+
+  # The refusal used to be in the source machine's log alone.
+  test "a move says why the sandbox kept OpenCode's session from being read", %{
+    context: context
+  } do
+    {context, id} = plan(context, ["desktop"])
+    log = Path.join(context.mc.home, "starts")
+    Env.put_app(:acp_commands, %{"opencode" => FakeBwrap.logged(["false"], log)})
+
+    {:ok, _} =
+      HalC2.Streams.commit(id, :thread, [
+        {"thread", id, %{"s" => %{"activeProviderThreadId" => "pt"}}},
+        {"provider-thread", "pt",
+         %{
+           "s" => %{
+             "id" => "pt",
+             "appThreadId" => id,
+             "driver" => "opencode",
+             "nativeThreadRef" => %{"nativeId" => "ses_4afffffffffeABCDEFGHIJKLMN"}
+           }
+         }}
+      ])
+
+    Mc.ensure(HalC2.Settings)
+    FakeBwrap.sandbox(context.mc.home, "shop")
+    note = "OpenCode's session could not be read on laptop. #{FakeBwrap.missing()}"
+
+    assert {:ok, %{"status" => "confirm", "notes" => [^note, handoff]}} =
+             HalC2.ThreadMove.move(id, "desktop")
+
+    assert handoff =~ "on desktop will get a summary of the conversation"
+
+    # The thread moves all the same.
+    assert {:ok, %{"status" => "moved", "notes" => [^note, ^handoff]}} =
+             HalC2.ThreadMove.move(id, "desktop", confirmed: true)
+
+    assert %{} = Machines.on(context, "desktop", HalC2.ThreadArchive, :local_thread, [id])
+    assert FakeBwrap.starts(log, World.project(context, "shop").root) == []
   end
 
   # Starts moving a thread "Plan" from "laptop" to "desktop" and holds it at `stage`.

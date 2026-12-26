@@ -1,22 +1,29 @@
 defmodule HalC2.AgentSandbox.Shim do
   @moduledoc """
-  The program a review starts when its agent, or the interpreter of its agent's script, is
-  a mise shim (hal-c2/hal-c2#3707).
+  What a review runs in place of mise's shims: its agent and the interpreter of its agent's
+  script (`resolve/3`, hal-c2/hal-c2#3707), and the tools the agent finds on the PATH
+  (`with_tools/2`, hal-c2/hal-c2#3779).
 
   A shim is a link to mise, which reads the user's configuration and trust records to find
   the program it stands for. A review sees neither, and shown them mise would set the
   user's `[env]` in the review and let a config in the checkout choose the program. So the
   MC asks mise before the sandbox is made, from the user's home folder where nothing in
-  the checkout applies, and the review starts the answer. A shim that leads nowhere is an
-  error for the user: the review does not start another way.
+  the checkout applies, and the review gets the answer. An agent's shim that leads nowhere
+  is an error for the user: the review does not start another way. The tools are not worth
+  that: when mise cannot be asked for them, the review starts with the PATH it was given.
 
   Any other program is started as it was given.
   """
+
+  require Logger
 
   alias HalC2.{AgentSandbox, ProviderCli, ProviderInstall}
   alias HalC2.AgentSandbox.Paths
 
   @mise_ms 5_000
+
+  # Each of the two questions about the tools, which take mise some 10 ms.
+  @tools_ms 2_000
 
   @typedoc """
   What to start in place of the launch's `argv` and `env`, and the folders of the tools
@@ -43,6 +50,72 @@ defmodule HalC2.AgentSandbox.Shim do
     with {:ok, program, mise, launch} <- program(found, prefix, command, launch, reviewed),
          do: interpreter(program, mise, launch, reviewed)
   end
+
+  @doc """
+  `launch` with the folders of the user's mise tools on its PATH in place of the shims
+  (`in_place/2`), and their install folders in `readable`. `reviewed` as in `resolve/3`:
+  no folder there, or reached through a link there, is asked, added or shown. mise names
+  folders alone, never the user's `[env]`.
+  """
+  @spec with_tools(launch, [String.t()]) :: launch
+        when launch: %{
+               :env => [{String.t(), String.t()}],
+               :readable => [String.t()],
+               optional(atom) => term
+             }
+  def with_tools(launch, reviewed) do
+    folders =
+      for dir <- launch.env |> path() |> String.split(":") |> Enum.uniq(),
+          do: folder(dir, reviewed)
+
+    with mise when mise != nil <- Enum.find_value(folders, & &1.mise),
+         {:ok, tools} <- tools(mise, reviewed) do
+      dirs = in_place(folders, tools)
+      installs = for tool <- tools, tool.dir in dirs, do: tool.install
+
+      # A sandbox may show a folder at the spelling it is given alone.
+      readable =
+        for install <- installs,
+            spelling <- [install, Paths.real(install)],
+            path <- Paths.install_for_review(spelling),
+            do: path
+
+      %{put_path(launch, Enum.join(dirs, ":")) | readable: Enum.uniq(launch.readable ++ readable)}
+    else
+      nil ->
+        launch
+
+      {:error, why} ->
+        Logger.warning("A review starts without the tools mise installed: #{why}")
+        launch
+    end
+  end
+
+  @doc """
+  The PATH of `folders` with each of `tools` where the first shim of one of its programs
+  is. A folder of nothing but shims goes: a shim no tool is for would hide the program
+  behind it, which is what mise runs then. One with programs of its own (`own`) stays, and
+  ahead of a tool that has a program of the same name.
+  """
+  @spec in_place(
+          [%{:dir => String.t(), :shims => names, :own => names, optional(atom) => term}],
+          [%{:dir => String.t(), :names => names, optional(atom) => term}]
+        ) :: [String.t()]
+        when names: MapSet.t(String.t())
+  def in_place(folders, tools) do
+    {dirs, _unused} =
+      Enum.flat_map_reduce(folders, tools, fn folder, tools ->
+        {placed, left} = Enum.split_with(tools, &shared?(&1.names, folder.shims))
+        {behind, ahead} = Enum.split_with(placed, &shared?(&1.names, folder.own))
+        only_shims? = MapSet.size(folder.shims) > 0 and MapSet.size(folder.own) == 0
+        kept = if only_shims?, do: [], else: [folder]
+        {Enum.map(ahead ++ kept ++ behind, & &1.dir), left}
+      end)
+
+    Enum.uniq(dirs)
+  end
+
+  defp shared?(names, others), do: not MapSet.disjoint?(names, others)
 
   # `env -u NAME` ahead of the program takes an inherited variable away.
   defp unset_prefix(["env" | rest]) do
@@ -115,16 +188,148 @@ defmodule HalC2.AgentSandbox.Shim do
   end
 
   defp first_on_path(launch, tool, name) do
-    path = ProviderCli.ahead(path(launch.env), tool, name)
-    %{launch | env: Enum.reject(launch.env, &match?({"PATH", _}, &1)) ++ [{"PATH", path}]}
+    put_path(launch, ProviderCli.ahead(path(launch.env), tool, name))
   end
 
-  # A tool is its whole install folder (`<data>/installs/<tool>/<version>`), but for a
-  # registry's token: an npm package's launcher loads what is beside it.
+  defp put_path(launch, path),
+    do: %{launch | env: Enum.reject(launch.env, &match?({"PATH", _}, &1)) ++ [{"PATH", path}]}
+
   defp shown(launch, tool) do
-    case Regex.run(~r{\A.+/installs/[^/]+/[^/]+(?=/)}, tool) do
-      [install] -> %{launch | readable: launch.readable ++ Paths.install_for_review(install)}
+    case install_folder(tool) do
       nil -> launch
+      install -> %{launch | readable: launch.readable ++ Paths.install_for_review(install)}
+    end
+  end
+
+  # A tool is its whole install folder (`<data>/installs/<tool>/<version>`), shown without a
+  # registry's token: an npm package's launcher loads what is beside it.
+  defp install_folder(path) do
+    case Regex.run(~r{\A.+/installs/[^/]+/[^/]+(?=/)}, path) do
+      [install] -> install
+      nil -> nil
+    end
+  end
+
+  # --- the tools -----------------------------------------------------------------------
+
+  # A folder on the PATH, with its shims and the mise they run through. What the code under
+  # review may have written holds none, whatever its links are named.
+  defp folder(dir, reviewed) do
+    names = if Path.type(dir) == :absolute and not in_any?(dir, reviewed), do: ls(dir), else: []
+
+    shims =
+      for name <- names,
+          mise = mise_behind(Path.join(dir, name)),
+          ProviderInstall.executable?(mise),
+          into: %{},
+          do: {name, mise}
+
+    own =
+      if shims == %{},
+        do: [],
+        else:
+          Enum.filter(
+            names,
+            &(not is_map_key(shims, &1) and ProviderInstall.executable?(Path.join(dir, &1)))
+          )
+
+    %{
+      dir: dir,
+      mise: shims |> Map.values() |> List.first(),
+      shims: MapSet.new(shims, &elem(&1, 0)),
+      own: MapSet.new(own)
+    }
+  end
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp ls(dir) do
+    case File.ls(dir) do
+      {:ok, names} -> names
+      {:error, _} -> []
+    end
+  end
+
+  # The folders of the tools mise has installed for the user's home folder. None at all is
+  # an answer; output with no folder in it is not one.
+  defp tools(mise, reviewed) do
+    with :ok <- not_reviewed(mise, "mise", reviewed),
+         {:ok, configs} <- configs(mise, reviewed),
+         {:ok, out} <- answer(mise, ["bin-paths"]) do
+      private = configs ++ private()
+
+      case String.split(out, "\n", trim: true) do
+        [] ->
+          {:ok, []}
+
+        lines ->
+          tools = Enum.flat_map(lines, &tool_folder(&1, reviewed, private))
+
+          if tools == [],
+            do: {:error, "mise names no folder a review can use"},
+            else: {:ok, tools}
+      end
+    end
+  end
+
+  # A configuration kept in the checkout (a dotfiles repository, say) is the reviewed code's.
+  defp configs(mise, reviewed) do
+    with {:ok, out} <- answer(mise, ["config", "ls", "--json"]) do
+      case JSON.decode(out) do
+        {:ok, configs} when is_list(configs) ->
+          files = for %{"path" => file} when is_binary(file) <- configs, do: file
+
+          with nil <- Enum.find(files, &in_any?(&1, reviewed)),
+               do: {:ok, files},
+               else: (file -> not_reviewed(file, "mise's #{Path.basename(file)}", reviewed))
+
+        _ ->
+          {:error, "mise does not say which configuration it reads"}
+      end
+    end
+  end
+
+  defp not_reviewed(path, what, reviewed) do
+    if in_any?(path, reviewed),
+      do: {:error, "#{what} at #{say(path)} is in the code under review"},
+      else: :ok
+  end
+
+  # What no tool's folder may hold: the user's own files, the MC's and mise's trust records.
+  defp private do
+    home = HalC2.Paths.user_home()
+    state = System.get_env("XDG_STATE_HOME") || Path.join(home, ".local/state")
+
+    [home, System.get_env("MISE_STATE_DIR") || Path.join(state, "mise")] ++
+      Map.values(HalC2.Paths.dirs())
+  end
+
+  # A `:` would make one folder two on the PATH, and `..` lead elsewhere than it reads.
+  defp tool_folder(line, reviewed, private) do
+    dir = String.trim_trailing(line, "/")
+    install = install_folder(dir <> "/") || dir
+
+    if Path.type(dir) == :absolute and Path.expand(dir) == dir and
+         not String.contains?(dir, ":") and File.dir?(dir) and
+         not in_any?(dir, reviewed) and not in_any?(install, reviewed) and
+         not Enum.any?(private, &in_any?(&1, [install])),
+       do: [%{dir: dir, install: install, names: MapSet.new(ls(dir))}],
+       else: []
+  end
+
+  # Offline: for a version it has not resolved yet, mise would wait on the network.
+  defp answer(mise, args) do
+    opts = [
+      cd: HalC2.Paths.user_home(),
+      input: "",
+      timeout: @tools_ms,
+      env: [{"MISE_OFFLINE", "1"}]
+    ]
+
+    case HalC2.Command.run(mise, args, opts) do
+      {:ok, %{code: 0, stdout: out}} -> {:ok, out}
+      {:ok, %{stderr: said}} -> {:error, "mise #{hd(args)} failed#{quoted(said)}"}
+      {:error, {:timed_out, _}} -> {:error, "mise did not answer in time"}
+      {:error, {_reason, said}} -> {:error, "mise could not be asked#{quoted(said)}"}
     end
   end
 
@@ -191,11 +396,11 @@ defmodule HalC2.AgentSandbox.Shim do
     end
   end
 
-  # At either spelling, for a folder reached through a link.
+  # Itself, or a link on the way to it.
   defp in_any?(path, dirs) do
-    Enum.any?(dirs, fn dir ->
-      AgentSandbox.within?(path, dir) or AgentSandbox.within?(Paths.real(path), Paths.real(dir))
-    end)
+    {real, links} = Paths.follow(path)
+    dirs = Enum.map(dirs, &Paths.real/1)
+    Enum.any?([real | links], fn at -> Enum.any?(dirs, &AgentSandbox.within?(at, &1)) end)
   end
 
   defp install(name),

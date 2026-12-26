@@ -10,8 +10,8 @@ import { objectRows } from "../design.ts";
 import { thread } from "../fakeClient.ts";
 import { chooseCommand } from "../threadUi.ts";
 import { checkpoint, updateThread, type ThreadWorld } from "../threadWorld.ts";
-import { pressKey, settle, typeText, type World } from "../world.ts";
-import { openDrawer, type TerminalWorld } from "./terminal.steps.ts";
+import { pressKey, resize, settle, typeText, type World } from "../world.ts";
+import { openDrawer, openThread, printToTerminal, type TerminalWorld } from "./terminal.steps.ts";
 
 const composer = (ctx: World) => ctx.host!.state.get("composer") as TuiComposerState;
 const select = (ctx: World) => ctx.host!.state.get("select") as TuiSelectState;
@@ -105,6 +105,70 @@ step("a bounded chip with that output is attached to the prompt", async (ctx: Wo
   });
   // The prompt is clear again.
   expect(composer(ctx).contexts).toEqual([]);
+});
+
+// What a record holds of a terminal, and what ends one cut to fit.
+const TERMINAL_TEXT_MAX = 64_000;
+const TRUNCATED = "\n… truncated …";
+
+interface LogWorld extends TerminalWorld {
+  log?: string;
+  sentLog?: Record<string, unknown>;
+}
+
+step(
+  "the user added 90,000 characters of a build log from {string} to the chat",
+  async (ctx: LogWorld, name: string) => {
+    // 100 lines on one screen, with an emoji where the cut falls.
+    const at = TERMINAL_TEXT_MAX - TRUNCATED.length - 1;
+    const plain = Array.from({ length: 100 }, (_, line) => `${line} `.padEnd(899, "x"));
+    const lines = `${plain.join("\n")}x`;
+    ctx.log = `${lines.slice(0, at)}😀${lines.slice(at + 2)}`;
+    expect(ctx.log).toHaveLength(90_000);
+    await openThread(ctx);
+    await resize(ctx, 950, 125);
+    await openDrawer(ctx);
+    ctx.host!.dispatch("terminal.resize", { height: 110 });
+    ctx.fake!.emitThread(thread());
+    await settle(ctx);
+    await printToTerminal(ctx, ctx.log.replaceAll("\n", "\r\n"));
+    await settle(ctx);
+    await chooseCommand(ctx, "Add terminal output to the prompt…");
+    await settle(ctx);
+    await pick(ctx, "The screen (100 lines)");
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+    expect(composer(ctx).contexts).toHaveLength(1);
+    expect(composer(ctx).contexts[0]).toMatchObject({ label: `${name} · 100 lines` });
+    expect(status(ctx)).toEqual({
+      kind: "warning",
+      text: "Added 100 terminal lines to the prompt. The output was cut to 64,000 characters.",
+    });
+    await resize(ctx, 120, 40);
+  },
+);
+
+step("the user sends the message", async (ctx: LogWorld) => {
+  const { context } = await send(ctx, "Why does this fail?");
+  expect(context?.records).toHaveLength(1);
+  ctx.sentLog = context!.records[0]!;
+});
+
+// The marker counts among the 64,000 the contract allows, as upstream has it.
+step(
+  "the message is sent with the first 64,000 characters of the selection followed by a truncated marker",
+  (ctx: LogWorld) => {
+    const text = ctx.sentLog!.text as string;
+    expect(text.endsWith(TRUNCATED)).toBe(true);
+    const kept = text.slice(0, -TRUNCATED.length);
+    expect(ctx.log!.startsWith(kept)).toBe(true);
+    // One short of it: the emoji the cut fell in went whole.
+    expect(text).toHaveLength(TERMINAL_TEXT_MAX - 1);
+  },
+);
+
+step("the cut does not split a character in two", (ctx: LogWorld) => {
+  expect((ctx.sentLog!.text as string).isWellFormed()).toBe(true);
 });
 
 // --- A note on a diff line ----------------------------------------------------------------

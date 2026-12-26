@@ -10,31 +10,101 @@ defmodule HalC2.PullRequests.Opened do
   require Logger
 
   alias HalC2.Projection.PullRequests, as: Links
+  alias HalC2.PullRequests.ShellCommands
   alias HalC2.StreamState
-
-  # `gh pr create` (or `gh pr new`), and the same in GitLab's, Forgejo's and hub's CLIs.
-  @creates ~r/(?:^|[\s;&|(`'"])(?:gh\s+pr\s+(?:create|new)|glab\s+mr\s+(?:create|new)|tea\s+(?:pulls?|pr)\s+create|hub\s+pull-request)\b/
 
   @doc """
   The pull request URLs a command printed as it created them: `input` runs a create
-  command, and a line of its `output` is a pull request URL alone, as `gh pr create`
-  prints the one it opened (or the one already open for the branch). A command that only
-  reads pull requests, such as `gh pr view`, gives none.
+  command (`gh pr create` or `gh pr new`, and the same in GitLab's, Forgejo's and hub's
+  CLIs), and a line of its `output` is a pull request URL alone, as those print the one
+  they opened (or the one already open for the branch).
+
+  A wrong link is worse than a missing one, so an address that may be another command's is
+  not given: one of another host's kind, one whose number the rest of the script names
+  (`gh pr view 120 && gh pr create`), and all of them when the script also runs a command
+  that may print any pull request, or printed more of them than it runs create commands.
   """
   def urls(input, output) when is_binary(input) and is_binary(output) do
-    if Regex.match?(@creates, input) do
-      output
-      |> String.replace(~r/\e\[[0-9;?]*[A-Za-z]/, "")
-      |> String.split(~r/\R/)
-      |> Enum.map(&String.trim/1)
-      |> Enum.filter(&Links.parse_change_request_url/1)
-      |> Enum.uniq()
+    with [_ | _] = printed <- printed(output),
+         commands = Enum.map(ShellCommands.parse(input), &{act(&1), &1}),
+         {earlier, [_ | _] = rest} <- Enum.split_while(commands, &(not create?(&1))),
+         {creates, later} = Enum.split_with(rest, &create?/1),
+         false <- Enum.any?(earlier, &shows_any?/1) or Enum.any?(later, &shows_another?/1) do
+      paths = for {{:create, path}, _words} <- creates, do: path
+      named = Enum.flat_map(earlier ++ later, &numbers/1)
+
+      created =
+        for {url, path, number} <- printed, path in paths, number not in named, do: url
+
+      if length(created) <= length(creates), do: created, else: []
     else
-      []
+      _ -> []
     end
   end
 
   def urls(_input, _output), do: []
+
+  # The pull request addresses alone on a line, each once, with the part of their path
+  # that tells the CLIs' hosts apart. One with a fragment is a comment's.
+  defp printed(output) do
+    for line <- output |> String.replace(~r/\e\[[0-9;?]*[A-Za-z]/, "") |> String.split(~r/\R/),
+        url = String.trim(line),
+        [_, path, number] <- [Regex.run(~r{/(pull|pulls|merge_requests)/([0-9]+)/?\z}, url)],
+        Links.parse_change_request_url(url) != nil,
+        uniq: true,
+        do: {url, path, number}
+  end
+
+  # What a command does to pull requests: creates one (whose address has `path`), lists
+  # any of them, or acts on the one its arguments name, or the branch's.
+  defp act([program | words]) do
+    case {Path.basename(program), without_repository(words)} do
+      {"gh", ["pr", verb | _]} when verb in ~w(create new) -> {:create, "pull"}
+      {"hub", ["pull-request" | _]} -> {:create, "pull"}
+      {"glab", ["mr", verb | _]} when verb in ~w(create new) -> {:create, "merge_requests"}
+      {"tea", [noun, "create" | _]} when noun in ~w(pulls pull pr) -> {:create, "pulls"}
+      {"gh", ["pr", verb | _]} when verb in ~w(list ls status) -> :lists
+      {"glab", ["mr", verb | _]} when verb in ~w(list ls) -> :lists
+      {cli, [noun | _]} when cli in ~w(gh glab) and noun in ~w(api search) -> :lists
+      {"gh", ["pr", _verb | arguments]} -> {:one, arguments}
+      {"glab", ["mr", _verb | arguments]} -> {:one, arguments}
+      {"tea", [noun | _]} when noun in ~w(pulls pull pr) -> :lists
+      {"hub", ["pr" | _]} -> :lists
+      _ -> :other
+    end
+  end
+
+  defp without_repository([flag, _name | rest]) when flag in ~w(-R --repo),
+    do: without_repository(rest)
+
+  defp without_repository(["--repo=" <> _ | rest]), do: without_repository(rest)
+  defp without_repository([word | rest]), do: [word | without_repository(rest)]
+  defp without_repository([]), do: []
+
+  defp create?({act, _words}), do: match?({:create, _}, act)
+
+  # Before the create, the branch's pull request is an older one.
+  defp shows_any?({:lists, _words}), do: true
+  defp shows_any?({{:one, _arguments}, _words} = command), do: numbers(command) == []
+  defp shows_any?(_command), do: false
+
+  # After it, the branch's pull request is the one created; another branch's is not.
+  defp shows_another?({{:one, [argument | _]}, _words} = command),
+    do: not String.starts_with?(argument, "-") and numbers(command) == []
+
+  defp shows_another?({act, _words}), do: act == :lists
+
+  # The pull request numbers a command names, in the text it carries too.
+  defp numbers({act, words}) do
+    bare = if match?({:one, _}, act), do: Enum.filter(words, &(&1 =~ ~r/\A[0-9]+\z/)), else: []
+
+    linked =
+      Regex.scan(~r{(?:/(?:pulls?|merge_requests)/|[#!])([0-9]+)}, Enum.join(words, "\n"),
+        capture: :all_but_first
+      )
+
+    bare ++ List.flatten(linked)
+  end
 
   # `git push`, with git's own `-C`/`-c` before it, and the stack tools that push.
   @pushes ~r/(?:^|[\s;&|(`'"])(?:git(?:\s+-[cC]\s+\S+)*\s+push|gh\s+stack\s+(?:push|submit)|cafe\s+stack\s+submit|jj\s+git\s+push)(?=$|[\s;&|)`'"])/

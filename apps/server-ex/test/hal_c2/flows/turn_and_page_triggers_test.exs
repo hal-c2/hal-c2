@@ -2154,6 +2154,44 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
       assert runs(flow_b) == []
     end
 
+    # The agent's edit names its thread and no run, so its turn is looked up.
+    test "an agent's edit is its turn's flow's, whatever was queued behind the turn and cancelled" do
+      {:ok, space} = Space.create("Agent Space")
+      {:ok, page} = Space.create_page(space["id"], "Spec")
+
+      {flow_a, _ta, _wa} = recording_flow("Flow A", "trigger.page", %{"spaceId" => "elsewhere"})
+
+      {flow_c, _tc, _wc} =
+        recording_flow("Flow C", "trigger.page", %{
+          "spaceId" => space["id"],
+          "pageId" => page["id"],
+          "ignoreFlowWrites" => false
+        })
+
+      ran = %{"status" => "completed", "ordinal" => 1, "startedAt" => "2026-01-01T00:00:00Z"}
+
+      seed_active_turn("agent-thread-a", "run-a",
+        user_extra: %{"flowId" => flow_a},
+        run_extra: ran
+      )
+
+      seed_active_turn("agent-thread-a", "run-b",
+        run_extra: %{"status" => "cancelled", "ordinal" => 2}
+      )
+
+      {:ok, _} =
+        Space.insert_block(
+          space["id"],
+          page["id"],
+          %{"kind" => "paragraph", "text" => "Agent note"},
+          :last,
+          Space.agent("agent-thread-a")
+        )
+
+      wait_runs(flow_c, 1)
+      assert %{"originFlowId" => ^flow_a, "fromFlow" => true} = state_value(flow_c, "last")
+    end
+
     test "turning a flow off disarms its page trigger" do
       {:ok, space} = Space.create("Quiet")
 

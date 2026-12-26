@@ -7,14 +7,15 @@ defmodule HalC2.Vcs.Watch do
   something changed. Local status is read again when told (`refresh/1`: a turn
   ended, a git action ran); remote status is fetched on the background activity
   settings' `automaticGitFetchInterval` (never at 0) while a client in front shows
-  this checkout (`HalC2.BackgroundPolicy`), and a clean checkout of its default branch
+  this checkout (`HalC2.BackgroundPolicy`), less often from a remote that keeps failing
+  (`HalC2.Vcs.Fetches`), and a clean checkout of its default branch
   that fell behind is fast-forwarded when the project says `defaultAutoPull`; the local
   status is read again after, so it is never older than the counts beside it. An MC
   without automatic actions
   (`HAL_C2_MC_NO_AUTO_ACTIONS`) only fetches when asked (`vcs.refreshStatus`).
 
   The status is read in several places at once (a turn's end looks the pull request up
-  off this process, `vcs.refreshStatus` reads it all in its caller), so each read is
+  off this process, `vcs.refreshStatus` in `HalC2.Vcs.Refreshes`), so each read is
   stamped when it begins (`stamp/0`). One that began before the status held was read
   leaves its local status and counts out, and one that began before the pull request
   held was read leaves the pull request: a slow read cannot put back a branch switched
@@ -167,6 +168,9 @@ defmodule HalC2.Vcs.Watch do
        local: nil,
        remote: nil,
        timer: schedule_fetch(),
+       # When the timed fetch last fired: that is when it was due, however long it waits
+       # behind a read (`HalC2.Vcs.Fetches`).
+       ticked: nil,
        pr_branch: nil,
        read: read,
        pr_read: read,
@@ -228,25 +232,26 @@ defmodule HalC2.Vcs.Watch do
     local = if match?({:ok, _}, local), do: elem(local, 1), else: state.local
     branch = local["refName"]
     same? = branch == state.pr_branch
-    remote = remote && Map.put(remote, "pr", if(same?, do: state.remote && state.remote["pr"]))
+    pr = if(same?, do: state.remote && state.remote["pr"])
     pr_read = if same?, do: state.pr_read, else: read_at
     state = %{state | pr_branch: branch, read: read_at, pr_read: pr_read}
-    {:noreply, update(state, local, remote)}
+    {:noreply, state |> update(local, remote && Map.put(remote, "pr", pr)) |> recount(remote)}
   end
 
   def handle_cast({:read, _read_at, _local, _remote}, state), do: {:noreply, state}
 
-  # The timed fetch's read lands as a stamped one (`publish/4`). Its pull request was
-  # looked up on `branch`, HEAD when the read began: one read on a branch left meanwhile is
-  # not the local status's, and a status git cannot give now keeps the last one, on HEAD.
-  def handle_cast({:fetched, read_at, branch, local, remote}, state) do
-    {local, remote} =
-      case local do
-        {:ok, %{"refName" => ^branch} = local} -> {local, remote}
-        {:ok, local} -> {local, remote && Map.put(remote, "pr", nil)}
-        {:error, _} -> {on_branch(state.local, branch), remote}
-      end
+  # The timed fetch's read lands as a stamped one (`publish/4`). Its remote half was read on
+  # `branch`, HEAD when the read began: with the branch switched meanwhile it is not the
+  # local status's, whose own is read next. A status git cannot give now keeps the last
+  # one, on HEAD.
+  def handle_cast({:fetched, read_at, branch, {:ok, %{"refName" => now} = local}, remote}, state)
+      when now != branch and not state.closed do
+    remote = remote && Vcs.empty_remote()
+    handle_cast({:publish, local, remote, read_at}, read(state, :read))
+  end
 
+  def handle_cast({:fetched, read_at, branch, local, remote}, state) do
+    local = if match?({:ok, _}, local), do: elem(local, 1), else: on_branch(state.local, branch)
     handle_cast({:publish, local, remote, read_at}, state)
   end
 
@@ -273,8 +278,9 @@ defmodule HalC2.Vcs.Watch do
   # Only the pull request is the lookup's: counts a refresh published meanwhile stay.
   def handle_cast({:pr_found, branch, found, read_at}, %{pr_branch: branch} = state)
       when read_at > state.pr_read do
-    remote = Map.put(state.remote || found, "pr", found["pr"])
-    {:noreply, update(%{state | pr_read: read_at}, state.local, remote)}
+    counted = state.remote || found
+    remote = Map.put(counted, "pr", found["pr"])
+    {:noreply, %{state | pr_read: read_at} |> update(state.local, remote) |> recount(counted)}
   end
 
   def handle_cast({:pr_found, _branch, _remote, _read_at}, state), do: {:noreply, state}
@@ -309,11 +315,12 @@ defmodule HalC2.Vcs.Watch do
             pr_read: max(read_at, state.pr_read)
         }
 
-        {:noreply, update(state, local, remote && Map.put(remote, "pr", pr))}
+        {:noreply, state |> update(local, remote && Map.put(remote, "pr", pr)) |> recount(remote)}
 
       newer_pr? and state.remote != nil and local["refName"] == state.pr_branch ->
-        remote = Map.put(state.remote, "pr", remote && remote["pr"])
-        {:noreply, update(%{state | pr_read: read_at}, state.local, remote)}
+        counted = state.remote
+        remote = Map.put(counted, "pr", remote && remote["pr"])
+        {:noreply, %{state | pr_read: read_at} |> update(state.local, remote) |> recount(counted)}
 
       true ->
         {:noreply, state}
@@ -340,16 +347,20 @@ defmodule HalC2.Vcs.Watch do
      |> Map.put_new(:followed, nil)
      |> Map.put_new(:reading, nil)
      |> Map.put_new(:git_dir, nil)
-     |> Map.put_new(:closed, false)}
+     |> Map.put_new(:closed, false)
+     |> Map.put_new(:ticked, nil)}
   end
 
   # The fetch runs off this process like a refresh's full read (`start_read/2`), so a
   # refresh meanwhile still shows HEAD at once.
   @impl true
   def handle_info(tick, state) when tick in [:fetch, :fetch_off] do
+    # Read before the next one is armed, so two are never less than the interval apart.
+    at = Vcs.now()
+
     if state.closed or gone?(state),
       do: {:noreply, check_open(state)},
-      else: {:noreply, tick(tick, %{state | timer: schedule_fetch()})}
+      else: {:noreply, tick(tick, %{state | ticked: at, timer: schedule_fetch()})}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, _}, %{lookup: {ref, again?, _}} = state) do
@@ -392,10 +403,11 @@ defmodule HalC2.Vcs.Watch do
   defp first_read(%{cwd: cwd} = state) do
     {git_dir, local, remote, branch} =
       case bounded(fn ->
-             {git_dir(cwd), Vcs.local_status(cwd), Vcs.remote_status(cwd, pr: true),
+             {git_dir(cwd), Vcs.read_halves(cwd, pr: true, check_lock: false),
               Git.current_branch(cwd)}
            end) do
-        {:ok, read} -> read
+        {:ok, {git_dir, {{:ok, local}, remote}, branch}} -> {git_dir, local, remote, branch}
+        {:ok, {git_dir, {_error, remote}, branch}} -> {git_dir, Vcs.not_a_repo(), remote, branch}
         _ -> {nil, Vcs.not_a_repo(), nil, nil}
       end
 
@@ -507,6 +519,23 @@ defmodule HalC2.Vcs.Watch do
     %{state | lookup: {ref, false, pid}}
   end
 
+  # A merged pull request's commits are not counted as ahead (`Vcs.remote_status/2`), so
+  # counts read beside another pull request (`counted`'s) than the one now held are read
+  # again when either is merged. That read is given the one held, so it is the last.
+  defp recount(state, counted) do
+    prs = [counted && counted["pr"], state.remote && state.remote["pr"]]
+
+    if counted != nil and match?([_, _], Enum.uniq(prs)) and
+         Enum.any?(prs, &match?(%{"state" => "merged"}, &1)),
+       do: read(state, :read),
+       else: state
+  end
+
+  # Counts name the pull request their read was given, whatever branch it found: a read
+  # that cannot finish (a locked index) then never asks for itself again.
+  defp given(nil, _held), do: nil
+  defp given(remote, {_branch, pr}), do: Map.put(remote, "pr", pr)
+
   # One full read at a time, `kind` `:read` or `:fetch`; those asked for meanwhile share
   # the one that follows it, a fetch when any of them was.
   defp read(%{reading: {ref, next, pid}} = state, kind),
@@ -517,12 +546,12 @@ defmodule HalC2.Vcs.Watch do
   defp start_read(state, :read) do
     watcher = self()
     {cwd, read_at} = {state.cwd, stamp()}
+    held = {state.pr_branch, state.remote && state.remote["pr"]}
 
     {pid, ref} =
       spawn_monitor(fn ->
-        with {:ok, {local, remote}} <-
-               bounded(fn -> {Vcs.read_status(cwd), Vcs.remote_status(cwd)} end),
-             do: GenServer.cast(watcher, {:read, read_at, local, remote})
+        with {:ok, {local, remote}} <- bounded(fn -> Vcs.read_halves(cwd, held: held) end),
+             do: GenServer.cast(watcher, {:read, read_at, local, given(remote, held)})
       end)
 
     %{state | reading: {ref, false, pid}}
@@ -534,10 +563,11 @@ defmodule HalC2.Vcs.Watch do
   defp start_read(state, :fetch) do
     watcher = self()
     cwd = state.cwd
+    {at, interval} = {state.ticked || Vcs.now(), fetch_interval()}
 
     {pid, ref} =
       spawn_monitor(fn ->
-        Vcs.fetch_upstream(cwd)
+        Vcs.fetch_upstream_timed(cwd, at, interval)
         read_at = stamp()
 
         with {:ok, {branch, remote}} <-
@@ -554,13 +584,14 @@ defmodule HalC2.Vcs.Watch do
     read_at = stamp()
     same? = branch == state.pr_branch
 
-    # A switched branch has no pull request yet; none read before the switch is its.
+    # Nothing of a switched branch's remote half is read yet, and what is held (the
+    # upstream, the counts, the pull request) is the branch's that was left.
     pr_read = if same?, do: state.pr_read, else: read_at
     state = %{state | pr_branch: branch, read: read_at, pr_read: pr_read}
 
     case on_branch(state.local, branch) do
       same when same == state.local -> state
-      local -> update(state, local, state.remote && Map.put(state.remote, "pr", nil))
+      local -> update(state, local, state.remote && Vcs.empty_remote())
     end
   end
 
@@ -636,9 +667,17 @@ defmodule HalC2.Vcs.Watch do
   # Checked again every 30 s while fetching is off, so turning it on takes effect.
   # The timer is kept as `{message, ref}`: what fires next, and when.
   defp schedule_fetch do
+    case fetch_interval() do
+      0 -> {:fetch_off, Process.send_after(self(), :fetch_off, 30_000)}
+      ms -> {:fetch, Process.send_after(self(), :fetch, ms)}
+    end
+  end
+
+  # 0 for never.
+  defp fetch_interval do
     case HalC2.BackgroundPolicy.settings()["automaticGitFetchInterval"] do
-      ms when is_integer(ms) and ms > 0 -> {:fetch, Process.send_after(self(), :fetch, ms)}
-      _ -> {:fetch_off, Process.send_after(self(), :fetch_off, 30_000)}
+      ms when is_integer(ms) and ms > 0 -> ms
+      _ -> 0
     end
   end
 

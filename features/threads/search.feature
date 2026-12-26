@@ -293,7 +293,7 @@ Feature: Searching threads
 
   # Upstream #34991: in-thread find indexed "(empty response)" for an empty assistant message even
   # when that run rendered an inline HTML page or MCP app.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: In-thread search skips the empty-response placeholder when a run rendered an HTML page or MCP app
     Given a turn has an empty assistant text reply alongside an inline HTML render or MCP app
     When the user searches the thread for "empty response"

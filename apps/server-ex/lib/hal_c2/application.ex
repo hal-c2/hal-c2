@@ -83,6 +83,10 @@ defmodule HalC2.Application do
       # Before any agent starts: the sandboxed agents' only way out, listening again
       # for those an earlier MC left running.
       HalC2.AgentSandbox.Proxy,
+      # Removes the folders of microVM launches that are over, an earlier MC's first.
+      {HalC2.AgentSandbox.MicroVM.RunDirs, []},
+      # Turns for the git and `gh` commands, so asking at once does not flood the machine.
+      HalC2.CommandTurns,
       # Turns for the streams migrating an older MC's long snapshot, one at a time.
       HalC2.Streams.Migrations,
       HalC2.Streams,
@@ -100,14 +104,19 @@ defmodule HalC2.Application do
       HalC2.Orchestration.CommandTail,
       # The checkouts rollbacks are restoring files in, which starting turns wait on.
       HalC2.Checkpoint.Restores,
-      # Removes the private indexes killed MCs left in the repositories captures reach.
+      # Removes the private indexes and object folders killed MCs left in the
+      # repositories captures reach.
       HalC2.Checkpoint.IndexFiles,
       # The recorded side effects of accepted commands, replayed or cancelled
       # for what the last boot left unfinished.
       HalC2.Orchestration.Effects,
       # Wakes threads for work their provider finished in the background.
       HalC2.Orchestration.Wake,
-      Supervisor.child_spec({Task, &HalC2.Search.backfill/0}, id: :search_backfill),
+      # Named by the column that says what is read, so a release upgrade that reads every
+      # thread again does it at once.
+      Supervisor.child_spec({Task, &HalC2.Search.backfill/0},
+        id: {:search_backfill, :searched}
+      ),
       {Registry, keys: :duplicate, name: HalC2.Traces.Registry},
       # Again here, so a release upgrade that brings them installs them too (`observe/0`).
       Supervisor.child_spec({Task, &__MODULE__.observe/0}, id: :observe),
@@ -158,7 +167,7 @@ defmodule HalC2.Application do
       HalC2.ProviderLog.Retention,
       HalC2.PullRequests.Refreshes,
       HalC2.GitHub.Limits,
-      HalC2.SourceControl.BitbucketGate,
+      HalC2.SourceControl.HostGate,
       HalC2.SourceControl.RecentTools,
       HalC2.PullRequests.Held,
       HalC2.PullRequests.Reads,
@@ -217,6 +226,8 @@ defmodule HalC2.Application do
       {DynamicSupervisor, name: HalC2.ProviderAuth.Supervisor, strategy: :one_for_one},
       # Background fetches for branch status, shared per repository.
       HalC2.Vcs.Fetches,
+      # The reads of a status refresh, shared per checkout.
+      HalC2.Vcs.Refreshes,
       # Checkouts whose untracked files failed to list, so status does not list them again.
       HalC2.Vcs.UntrackedFailures,
       # One git action or branch change at a time per checkout.

@@ -641,7 +641,7 @@ Feature: Pull requests linked to a thread
 
   # Upstream #22861: a worktree cut from a non-default base such as "dev" tracked "origin/dev" and
   # showed the newest merged "dev" release pull request, though the branch had none.
-  @backlog @mc
+  @mc
   Scenario: A worktree cut from a non-default base is not given the base's pull request
     Given "feature/cart" was cut from "dev" and tracks "origin/dev"
     And "dev" has a merged pull request into "main"
@@ -650,7 +650,7 @@ Feature: Pull requests linked to a thread
   # Upstream #34218: a new thread on a long-lived branch took a pull request of that branch that
   # was merged or closed before the thread existed. A thread checked out from a finished pull
   # request keeps it.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A new thread takes a finished pull request of its branch only when it checked it out
     Given pull request "acme/app#12" of branch "develop" was <state> before the thread was created
     When a thread is created on "develop" <how>
@@ -679,14 +679,14 @@ Feature: Pull requests linked to a thread
     Then the MC refreshes the checks for the agent and open clients before the next sweep
 
   # Upstream #36309: a feature branch does not inherit the fork's main pull request.
-  @backlog @mc @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
   Scenario: A feature branch does not inherit the fork's main pull request
     Given a feature branch tracks the fork's main branch which has an open pull request
     When the user views the feature branch
     Then the thread does not claim the main branch's pull request
 
   # Upstream #32042: threads show the new branch's pull request after a branch switch.
-  @backlog @mc @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @mc @shared
   Scenario: Visiting during branch discovery still shows the new pull request
     Given a thread switched branches and the MC is looking up the new branch's pull request
     When the user visits the thread before the lookup returns
@@ -700,7 +700,7 @@ Feature: Pull requests linked to a thread
     Then the MC skips that pull request
 
   # Upstream #24099: warm periodic PR sync re-read git state every minute for threads whose linked PR was already merged or closed with automatic settlement off.
-  @backlog @mc
+  @mc
   Scenario: Periodic PR sync does not re-read git state for already merged or closed pull requests
     Given a thread has a saved linked pull request that is already merged or closed
     And automatic merge settlement is disabled

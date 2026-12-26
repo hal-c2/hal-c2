@@ -727,12 +727,14 @@ defmodule HalC2.Settings do
   catch
     :exit, {:noproc, _} ->
       path = path()
+      file = read_document(path)
 
-      case read(path) do
+      case parse(file) do
         {:ok, settings} ->
           try do
-            write!(path, fun.(settings))
-            :ok
+            # Under a name of its own: the MC, or another tool, can be saving too.
+            own = ".#{Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)}.hal-c2.tmp"
+            path |> stage!(fun.(settings), own) |> commit_waiting!(text_stamp(file))
           rescue
             error in File.Error -> {:error, Exception.message(error)}
           end
@@ -764,10 +766,22 @@ defmodule HalC2.Settings do
     do: GenServer.cast(__MODULE__, {:usage_limit_sources_changed, sources})
 
   @doc """
-  Changes the keybinding rules with `fun` (`HalC2.Keybindings`), in turn with a member's
-  rules arriving, so neither writes over the other.
+  Changes the entries of keybindings.json with `fun` (`HalC2.Keybindings`), in turn with a
+  member's rules arriving, so neither writes over the other. Refused while the file cannot
+  be read as a list, which the user is left to repair.
   """
   def edit_keybindings(fun), do: GenServer.call(__MODULE__, {:edit_keybindings, fun})
+
+  @doc """
+  The keybinding rules and what is wrong with their file, as this server last took them up
+  (`HalC2.Keybindings.config/1`): a client connecting is given what those connected were
+  told, whatever the file holds by now. Nil where no settings server has said.
+  """
+  def keybindings do
+    :ets.lookup_element(__MODULE__, :keybindings, 2, nil)
+  rescue
+    ArgumentError -> nil
+  end
 
   @doc "The stamped records of the shared settings (`HalC2.Settings.Shared`), for members."
   def shared_records do
@@ -782,17 +796,58 @@ defmodule HalC2.Settings do
   """
   def merge_shared(records), do: GenServer.cast(__MODULE__, {:merge_shared, records})
 
+  # What a write refused because its file changed since it was read says it was doing.
+  @changed_meanwhile "replace a file changed meanwhile"
+  # How often a start reads a document again that someone saved while it was cleaned up.
+  @start_tries 5
+
   @impl true
   def init(nil) do
     path = path()
-
     shared = read_shared()
+
+    %{settings: settings, held: held, stamp: stamp, document_at: document_at} =
+      start_document!(path, shared, @start_tries)
+
+    schedule_check()
+
+    claimed = HalC2.Heir.claim(@heirs, [__MODULE__, @watchers])
+
+    # Readers kept the last run's settings through the gap; this run's replace them.
+    if __MODULE__ not in claimed,
+      do: :ets.new(__MODULE__, settings_table_options())
+
+    publish(settings, 0, held)
+
+    state = %{
+      path: path,
+      settings: settings,
+      version: 0,
+      watchers: claim_watchers(claimed),
+      stamp: stamp,
+      gone: false,
+      document_at: document_at,
+      id: HalC2.Environment.id(),
+      shared: shared,
+      held: held,
+      keybindings: nil
+    }
+
+    {:ok, start_shared(state), {:continue, :watchers}}
+  end
+
+  # The document this MC starts with, cleaned up and written over what was read of it. One
+  # saved by hand meanwhile is read again, up to `tries_left` times, and the secrets taken
+  # out of the first go back: a document that names a secret as kept elsewhere means the
+  # one that was there, not one from a text the user has just replaced.
+  defp start_document!(path, shared, tries_left) do
+    file = read_document(path)
 
     # Until a document that cannot be read can be (`held`), the shared settings stand in
     # for it as their records say: a write meanwhile is then compared with them, not
     # with nothing, which would reset every one of them across the cluster.
     {settings, held} =
-      case read(path) do
+      case parse(file) do
         {:ok, settings} ->
           {settings, false}
 
@@ -821,46 +876,44 @@ defmodule HalC2.Settings do
       connector_secrets != %{} or sealed["mcpConnectors"] != settings["mcpConnectors"]
 
     settings = sealed
-    HalC2.Mcp.Connectors.store(connector_secrets)
-
-    HalC2.ProviderSecrets.store(
-      key_pending
-      |> Map.merge(secret_pending)
-      |> Map.merge(password_pending)
-    )
 
     # Taken before the startup write below replaces the file: what changed while this
     # MC was down is stamped at the time its file changed, not at this restart, or an
     # offline edit would outrank a member's newer one (`start_shared/1`).
     document_at = file_ms(path)
 
-    if records_changed or keys_changed or secrets_changed or password_changed or
-         connectors_changed,
-       do: write!(path, settings)
+    # One that cannot be read is not written over.
+    write? =
+      not held and
+        (records_changed or keys_changed or secrets_changed or password_changed or
+           connectors_changed)
 
-    schedule_check()
+    pending = key_pending |> Map.merge(secret_pending) |> Map.merge(password_pending)
+    replaced = HalC2.Mcp.Connectors.store(connector_secrets)
 
-    claimed = HalC2.Heir.claim(@heirs, [__MODULE__, @watchers])
+    try do
+      HalC2.ProviderSecrets.with_stored(pending, fn ->
+        if write?, do: path |> stage!(settings) |> commit_waiting!(text_stamp(file))
+      end)
+    rescue
+      error ->
+        HalC2.Mcp.Connectors.undo(replaced)
 
-    # Readers kept the last run's settings through the gap; this run's replace them.
-    if __MODULE__ not in claimed,
-      do: :ets.new(__MODULE__, settings_table_options())
+        if match?(%File.Error{action: @changed_meanwhile}, error) and tries_left > 0,
+          do: start_document!(path, shared, tries_left - 1),
+          else: reraise(error, __STACKTRACE__)
+    else
+      _ ->
+        # One that cannot be read is not taken up (nil), so the check goes on trying it.
+        stamp =
+          cond do
+            held -> nil
+            write? -> written_stamp(settings)
+            true -> text_stamp(file)
+          end
 
-    publish(settings, 0, held)
-
-    state = %{
-      path: path,
-      settings: settings,
-      version: 0,
-      watchers: claim_watchers(claimed),
-      stamp: stamp(path),
-      document_at: document_at,
-      id: HalC2.Environment.id(),
-      shared: shared,
-      held: held
-    }
-
-    {:ok, start_shared(state), {:continue, :watchers}}
+        %{settings: settings, held: held, stamp: stamp, document_at: document_at}
+    end
   end
 
   # Watchers that outlived a crash of this server are told the settings and keybinding
@@ -871,12 +924,14 @@ defmodule HalC2.Settings do
   def handle_continue(:watchers, state) do
     if state.watchers != %{} do
       HalC2.Watchers.notify(state.watchers, {:hal_c2_settings, node(), state.settings})
-      rules = HalC2.Keybindings.rules()
-      HalC2.Watchers.notify(state.watchers, {:hal_c2_keybindings, node(), rules})
+      tell_keybindings(state, state.keybindings.config.rules)
     end
 
     {:noreply, state}
   end
+
+  defp tell_keybindings(state, rules),
+    do: HalC2.Watchers.notify(state.watchers, {:hal_c2_keybindings, node(), rules})
 
   # The watchers the last run kept (plus any added while it was down), each monitored
   # by this one; none when no heir held them (`claimed`, the tables `init/1` claimed).
@@ -932,7 +987,7 @@ defmodule HalC2.Settings do
   # their file changed. A document that cannot be read holds nothing to compare, and
   # until it can be (`held`) nothing a member sends is saved over it. A missing file is
   # a machine starting over, not a reset to tell the members: it forgets its records
-  # and learns the shared settings from them.
+  # and learns the shared settings from them. keybindings.json goes by the same three.
   defp start_shared(state) do
     shared =
       cond do
@@ -952,24 +1007,84 @@ defmodule HalC2.Settings do
           )
       end
 
-    file = HalC2.Keybindings.path()
-
-    shared =
-      if File.exists?(file),
-        do:
-          local_shared(
-            shared,
-            keybindings(HalC2.Keybindings.rules()),
-            ["keybindings"],
-            state,
-            file_ms(file)
-          ),
-        else: Map.delete(shared, "keybindings")
+    file = read_keybindings()
+    parsed = HalC2.Keybindings.parse(file)
+    at = file_ms(HalC2.Keybindings.path())
+    shared = keybindings_records(shared, file, parsed, state, at)
 
     if shared != state.shared, do: write!(shared_path(), shared)
     :ets.insert(__MODULE__, {:shared, shared})
-    %{state | shared: shared}
+    # Whoever watches already is told in `handle_continue/2`.
+    %{state | shared: shared, keybindings: followed(file, parsed)}
   end
+
+  # The path is this MC's own keybindings file.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp read_keybindings, do: File.read(HalC2.Keybindings.path())
+
+  # `records` as `file`, a read of keybindings.json, has them. One that cannot be used keeps
+  # the record it last had.
+  defp keybindings_records(records, {:error, :enoent}, _parsed, _state, _at),
+    do: Map.delete(records, "keybindings")
+
+  defp keybindings_records(records, _file, {:ok, entries}, state, at) do
+    rules = entries |> HalC2.Keybindings.rules() |> keybindings()
+    local_shared(records, rules, ["keybindings"], state, at)
+  end
+
+  defp keybindings_records(records, _file, {:error, message}, _state, _at) do
+    Logger.warning("keybindings not read: #{message}")
+    records
+  end
+
+  # What this server last took up of keybindings.json (`state.keybindings`): the file by
+  # its stamp, and what a client is given of it (`keybindings/0`), published here, so before
+  # any watcher is told: a client that watches first and reads then ends on the newest.
+  # `doubted` is what the last check found that may be a save half done.
+  defp followed(file, parsed) do
+    config = HalC2.Keybindings.config(parsed)
+    :ets.insert(__MODULE__, {:keybindings, config})
+    %{stamp: text_stamp(file), config: config, doubted: nil}
+  end
+
+  # Takes `file`, parsed, up as what every client goes by, telling those connected where the
+  # rules are not the ones they have.
+  defp take_up_keybindings(%{keybindings: last} = state, file, parsed) do
+    keybindings = followed(file, parsed)
+    rules = keybindings.config.rules
+    if rules != last.config.rules, do: tell_keybindings(state, rules)
+    %{state | keybindings: keybindings}
+  end
+
+  # Takes up a keybindings.json changed since, and answers with what was read, nil for a
+  # file that is missing, empty or cannot be used where it was not. That can be an editor
+  # halfway through a save, so only a file two checks in a row find so is taken up: missing
+  # or empty, the user removed the rules; unusable, there are none until it is repaired.
+  defp follow_keybindings(%{keybindings: last} = state, by) do
+    file = read_keybindings()
+    parsed = HalC2.Keybindings.parse(file)
+    doubted = doubted(file, parsed)
+
+    cond do
+      text_stamp(file) == last.stamp ->
+        {%{state | keybindings: %{last | doubted: nil}}, file}
+
+      doubted != nil and by == :merge ->
+        {state, nil}
+
+      doubted != nil and last.doubted != doubted ->
+        {%{state | keybindings: %{last | doubted: doubted}}, nil}
+
+      true ->
+        shared = keybindings_records(state.shared, file, parsed, state, nil)
+        {state |> take_up_keybindings(file, parsed) |> put_shared(shared), file}
+    end
+  end
+
+  # What makes `file` one an editor may not be done with, the same for two finds of the same
+  # kind: half a list grows between two checks. Nil for a list.
+  defp doubted(_file, {:error, _message}), do: :unusable
+  defp doubted(file, {:ok, _}), do: if(HalC2.Keybindings.blank?(file), do: text_stamp(file))
 
   # `records` with a local write for each of `units` whose value in `values` is not the
   # one its record holds, stamped now, or at `at` (a file's time) when given.
@@ -990,72 +1105,96 @@ defmodule HalC2.Settings do
     end
   end
 
-  # A rules file that cannot be written fails the edit, not the table every service reads.
-  # The path is this MC's own keybindings file.
-  # sobelow_skip ["Traversal.FileModule"]
+  # A rules file that cannot be read or written fails the edit, not the table every service
+  # reads.
   defp edit_keybindings_file(fun) do
-    path = HalC2.Keybindings.path()
-    seen = File.read(path)
-    rules = fun.(HalC2.Keybindings.rules())
-    path |> stage!(rules) |> commit_waiting!(seen)
-    {:ok, rules}
+    seen = read_keybindings()
+
+    case HalC2.Keybindings.parse(seen) do
+      {:ok, entries} ->
+        entries = fun.(entries)
+        HalC2.Keybindings.path() |> stage!(entries) |> commit_waiting!(text_stamp(seen))
+        {:ok, entries}
+
+      {:error, message} ->
+        {:error, message <> ". Fix or remove it, then save again."}
+    end
   rescue
     exception -> {:error, Exception.message(exception)}
   catch
     kind, reason -> {:error, Exception.format_banner(kind, reason)}
   end
 
-  # A member's records are taken up all or nothing. Every file they change is written
-  # beside itself before any is moved into place, so one this MC cannot write lets the
-  # merge go, not the table every service reads: the member's next gossip brings it
-  # again. A records file left behind its values would have them stamped later as this
-  # MC's own edit, over a newer one from another member.
-  defp merge_shared(state, records) do
-    # A rules file unlike its record was edited by hand since. It is stamped first, so
-    # the merge weighs the edit rather than writing over it.
-    ours =
-      if File.exists?(HalC2.Keybindings.path()),
-        do: local_keybindings(state.shared, state),
-        else: state.shared
+  # A member's records are taken up file by file, each all or nothing: its values and their
+  # records are written beside themselves before either is moved into place, so a file this
+  # MC cannot write lets that part go, not the table every service reads, and the member's
+  # next gossip brings it again. A records file left behind its values would have them
+  # stamped later as this MC's own edit, over a newer one from another member. The values
+  # go only over the file as it was taken up here: one saved by hand since moves nothing
+  # either. While a file cannot be used (`follow_keybindings/2`, `follow_document/2`) its
+  # part is let go the same way, and the other's is not.
+  defp merge_keybindings(state, _theirs, nil), do: state
 
-    merged = Shared.merge(ours, Shared.sanitize(records))
+  defp merge_keybindings(state, theirs, file) do
+    merged = Shared.merge(state.shared, theirs)
 
-    if merged == state.shared do
-      state
-    else
+    with true <- merged != state.shared,
+         {:ok, entries} <- HalC2.Keybindings.parse(file) do
       rules = merged["keybindings"]["value"] || []
 
-      rules? =
-        merged["keybindings"] != state.shared["keybindings"] and
-          rules != HalC2.Keybindings.rules()
-
-      settings = Shared.apply(state.settings, merged)
-      shared = local_shared(merged, settings, Shared.document_keys(), state)
-
-      # Moved into place records last, like a save: a crash in between then reads as a
-      # local edit of the new value.
-      [
-        rules? && {HalC2.Keybindings.path(), rules},
-        settings != state.settings && {state.path, settings},
-        {shared_path(), shared}
-      ]
-      |> Enum.filter(& &1)
-      |> write_all!()
-
-      :ets.insert(__MODULE__, {:shared, shared})
-      HalC2.Cluster.share_settings()
-      state = %{state | shared: shared}
-      if rules?, do: HalC2.Watchers.notify(state.watchers, {:hal_c2_keybindings, node(), rules})
-      if settings == state.settings, do: state, else: save(state, settings, false)
+      if rules == HalC2.Keybindings.rules(entries) do
+        put_merged(state, merged, [])
+      else
+        placed = HalC2.Keybindings.place(entries, rules)
+        file = {HalC2.Keybindings.path(), placed, {:only_over, state.keybindings.stamp}}
+        state |> put_merged(merged, [file]) |> saved_keybindings(placed)
+      end
+    else
+      _ -> state
     end
   rescue
-    exception ->
-      Logger.error("member's shared settings not merged: #{Exception.message(exception)}")
-      state
+    exception -> not_merged(state, exception)
   end
 
-  defp local_keybindings(records, state),
-    do: local_shared(records, keybindings(HalC2.Keybindings.rules()), ["keybindings"], state)
+  defp merge_document(state, _theirs, false), do: state
+
+  defp merge_document(state, theirs, true) do
+    merged = Shared.merge(state.shared, theirs)
+    # Only what the member changed is applied: a value typed by hand that no member could
+    # take up (`Shared.local/5`) has no record, and stays.
+    newer = Map.filter(merged, fn {unit, record} -> state.shared[unit] != record end)
+    settings = Shared.apply(state.settings, newer)
+
+    cond do
+      merged == state.shared -> state
+      settings == state.settings -> put_merged(state, merged, [])
+      true -> save(state, settings, :merge, merged)
+    end
+  rescue
+    exception -> not_merged(state, exception)
+  end
+
+  defp not_merged(state, exception) do
+    Logger.error("member's shared settings not merged: #{Exception.message(exception)}")
+    state
+  end
+
+  # The records come last, like a save's: a crash in between then reads as a local edit of
+  # the new value. Once the values are in place, records that cannot follow are kept and
+  # shared as merged (`put_shared/2`): let go, the next check would find the member's value
+  # in the file and stamp it as this MC's own edit.
+  defp put_merged(state, shared, files) do
+    over = if files == [], do: :over_any, else: :over_any_if_it_can
+    write_all!(files ++ [{shared_path(), shared, over}])
+    tell_shared(state, shared)
+  end
+
+  # Takes up `entries` once they were written: what was written, not what the file holds by
+  # now, which a hand edit can have changed again.
+  defp saved_keybindings(state, entries) do
+    text = entries |> JSON.encode_to_iodata!() |> IO.iodata_to_binary()
+    take_up_keybindings(state, {:ok, text}, {:ok, entries})
+  end
 
   defp keybindings([]), do: %{}
   defp keybindings(rules), do: %{"keybindings" => rules}
@@ -1085,18 +1224,28 @@ defmodule HalC2.Settings do
       exception -> Logger.error("shared settings not saved: #{Exception.message(exception)}")
     end
 
+    tell_shared(state, shared)
+  end
+
+  defp tell_shared(state, shared) do
     :ets.insert(__MODULE__, {:shared, shared})
     HalC2.Cluster.share_settings()
     %{state | shared: shared}
   end
 
   @doc "The document as settings.json holds it, for tools running beside an MC."
-  def saved, do: read(path())
+  def saved, do: path() |> read_document() |> parse()
 
   defp path, do: Path.join(HalC2.Paths.config_dir(), "settings.json")
 
-  defp read(path) do
-    with {:ok, text} <- File.read(path),
+  # `path` is this MC's own settings file.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp read_document(path), do: File.read(path)
+
+  # The document `file`, a read of settings.json, holds: none for a missing one. An empty one
+  # is no document but a save half done, as is any text cut short.
+  defp parse(file) do
+    with {:ok, text} <- file,
          {:ok, %{} = settings} <- HalC2.TextJSON.decode_file(text) do
       {:ok, current(settings)}
     else
@@ -1135,14 +1284,15 @@ defmodule HalC2.Settings do
     end
   end
 
-  # The file's contents, hashed. Its inode, size and mtime (in whole seconds) miss an
-  # editor that rewrites it in place to the same size within the second.
-  defp stamp(path) do
-    case File.read(path) do
-      {:ok, text} -> :erlang.md5(text)
-      _ -> nil
-    end
-  end
+  # What a read of a file found: its contents, hashed, or why there are none. Its inode, size
+  # and mtime (in whole seconds) miss an editor that rewrites it in place to the same size
+  # within the second.
+  defp text_stamp({:ok, text}), do: :erlang.md5(text)
+  defp text_stamp(error), do: error
+
+  # The same of a file `stage!/2` wrote `data` to.
+  defp written_stamp(data),
+    do: text_stamp({:ok, data |> JSON.encode_to_iodata!() |> IO.iodata_to_binary()})
 
   # The part of the `plugins` key a client could mean to change: whether each plugin is
   # on, what it was granted and its settings. The host's records of the instances it
@@ -1216,11 +1366,12 @@ defmodule HalC2.Settings do
 
   def handle_call({:edit_keybindings, fun}, _from, state) do
     case edit_keybindings_file(fun) do
-      {:ok, rules} ->
-        HalC2.Watchers.notify(state.watchers, {:hal_c2_keybindings, node(), rules})
+      {:ok, entries} ->
+        rules = HalC2.Keybindings.rules(entries)
+        shared = local_shared(state.shared, keybindings(rules), ["keybindings"], state)
 
         {:reply, {:ok, %{"rules" => rules}},
-         put_shared(state, local_keybindings(state.shared, state))}
+         state |> saved_keybindings(entries) |> put_shared(shared)}
 
       error ->
         {:reply, error, state}
@@ -1242,9 +1393,15 @@ defmodule HalC2.Settings do
     {:noreply, Map.put(state, :providers_pending, true)}
   end
 
-  def handle_cast({:merge_shared, _records}, %{held: true} = state), do: {:noreply, state}
-
-  def handle_cast({:merge_shared, records}, state), do: {:noreply, merge_shared(state, records)}
+  # A file edited by hand since is taken up first, so the merge weighs the edit rather than
+  # writing over it.
+  def handle_cast({:merge_shared, records}, state) do
+    {rules, document} = records |> Shared.sanitize() |> Map.split(["keybindings"])
+    {state, file} = follow_keybindings(state, :merge)
+    state = merge_keybindings(state, rules, file)
+    {state, usable?} = follow_document(state, :merge)
+    {:noreply, merge_document(state, document, usable?)}
+  end
 
   def handle_cast({:usage_limit_sources_changed, sources}, state) do
     HalC2.Watchers.notify(state.watchers, {:hal_c2_usage_limit_sources, node(), sources})
@@ -1287,26 +1444,56 @@ defmodule HalC2.Settings do
     {:noreply, Map.put(state, :providers_pending, false)}
   end
 
-  # The file changed under the MC: adopt it unless it is unreadable. While held it is
-  # tried every time: one that could not be read at all has no stamp, so its removal
-  # changes nothing the stamp can see.
+  # Either file changed under the MC: what it says now is taken up.
   def handle_info(:check, state) do
     schedule_check()
-    stamp = stamp(state.path)
-
-    with true <- stamp != state.stamp or state.held,
-         {:ok, settings} when settings != state.settings or state.held <- read(state.path) do
-      # A deleted file is a machine starting over, as at start (`start_shared/1`).
-      shared =
-        if stamp == nil,
-          do: Map.drop(state.shared, Shared.document_keys()),
-          else: state.shared
-
-      {:noreply, save(state, settings, false, shared)}
-    else
-      _ -> {:noreply, %{state | stamp: stamp}}
-    end
+    {state, _usable?} = follow_document(state, :check)
+    {state, _file} = follow_keybindings(state, :check)
+    {:noreply, state}
   end
+
+  # Takes up a settings.json changed since, and answers whether it is now what `state` holds.
+  # One that cannot be read never is taken up, nor written over: the MC runs on with the
+  # settings it has until the file is repaired or removed. A missing one may be an editor's
+  # save half done, as a missing rules file may (`follow_keybindings/2`), so it is taken up
+  # once two checks in a row find it gone. One that cannot be taken up now (its secrets
+  # cannot be sealed out of it, or it was saved again meanwhile) is left to the next check.
+  defp follow_document(state, by) do
+    file = read_document(state.path)
+    gone = file == {:error, :enoent}
+
+    cond do
+      text_stamp(file) == state.stamp ->
+        {%{state | gone: false}, true}
+
+      gone and by == :merge ->
+        {state, false}
+
+      gone and not state.gone ->
+        {%{state | gone: true}, false}
+
+      true ->
+        case parse(file) do
+          {:ok, settings} ->
+            {take_up_document(%{state | stamp: text_stamp(file), gone: false}, settings), true}
+
+          {:error, _reason} ->
+            {%{state | gone: false}, false}
+        end
+    end
+  rescue
+    exception ->
+      Logger.error("#{state.path} not taken up: #{Exception.message(exception)}")
+      {state, false}
+  end
+
+  defp take_up_document(%{held: false, settings: settings} = state, settings), do: state
+
+  # A deleted file is a machine starting over, as at start (`start_shared/1`).
+  defp take_up_document(%{stamp: {:error, :enoent}} = state, settings),
+    do: save(state, settings, :adopt, Map.drop(state.shared, Shared.document_keys()))
+
+  defp take_up_document(state, settings), do: save(state, settings, :adopt)
 
   # Saves what `settings.(disk)` returns and replies with the new version, `disk` being the
   # document settings.json holds now, which a hand edit the check has not noticed yet can
@@ -1314,9 +1501,11 @@ defmodule HalC2.Settings do
   # left for them to repair; so is any document that cannot be built or written, and
   # nothing changes.
   defp save_reply(state, settings) do
-    case disk(state) do
+    file = read_document(state.path)
+
+    case disk(state, file) do
       {:ok, disk} ->
-        state = save(state, settings.(disk), true)
+        state = save(%{state | stamp: text_stamp(file)}, settings.(disk), :save)
         {:reply, {:ok, state.version}, state}
 
       {:error, reason} ->
@@ -1331,11 +1520,9 @@ defmodule HalC2.Settings do
     kind, reason -> {:reply, {:error, Exception.format_banner(kind, reason)}, state}
   end
 
-  # The document on disk. A file that is gone, or that holds the MC's own document, is the
-  # MC's document.
-  defp disk(state) do
-    if File.exists?(state.path), do: read(state.path), else: {:ok, state.settings}
-  end
+  # The document on disk, in `file`. A file that is gone is the MC's document.
+  defp disk(state, {:error, :enoent}), do: {:ok, state.settings}
+  defp disk(_state, file), do: parse(file)
 
   # What a client changed from the `base` it read, put on the `disk` document: a hand edit
   # the MC has not noticed yet stays unless the client changed that very setting. Objects
@@ -1378,9 +1565,13 @@ defmodule HalC2.Settings do
          do: HalC2.Watchers.notify(state.watchers, {:hal_c2_themes, node(), themes})
   end
 
+  # Takes `settings` as the MC's document, `state.stamp` being the file they were made from:
+  # what is written goes over that and nothing else. An `:adopt` is of the file itself, which
+  # is written only where something had to be taken out of it; a `:save` always writes; a
+  # `:merge` writes with the records it was made of, both or neither.
   # `shared` is what the records are before this document's shared keys are compared
   # with them: a member's newer records, saved together with the keys they change.
-  defp save(state, settings, write?, shared \\ nil) do
+  defp save(state, settings, how, shared \\ nil) do
     settings = current(settings)
     tell_themes_first(state, settings)
 
@@ -1421,24 +1612,31 @@ defmodule HalC2.Settings do
     replaced = HalC2.Mcp.Connectors.store(connector_secrets)
     pending = key_pending |> Map.merge(secret_pending) |> Map.merge(password_pending)
 
-    try do
-      HalC2.ProviderSecrets.with_stored(pending, fn ->
-        if write? or records_changed or locations_changed or keys_changed or secrets_changed or
-             password_changed or
-             connectors_changed,
-           do: write!(state.path, settings)
-      end)
-    rescue
-      exception ->
-        HalC2.Mcp.Connectors.undo(replaced)
-        reraise exception, __STACKTRACE__
-    end
+    write? =
+      how != :adopt or records_changed or locations_changed or keys_changed or
+        secrets_changed or password_changed or connectors_changed
+
+    shared = local_shared(shared || state.shared, settings, Shared.document_keys(), state)
+    file = {state.path, settings, {:only_over, state.stamp}}
+    stamp = if write?, do: written_stamp(settings), else: state.stamp
 
     state =
-      put_shared(
-        state,
-        local_shared(shared || state.shared, settings, Shared.document_keys(), state)
-      )
+      try do
+        HalC2.ProviderSecrets.with_stored(pending, fn ->
+          if how == :merge do
+            put_merged(state, shared, [file])
+          else
+            if write?, do: write_all!([file])
+            state
+          end
+        end)
+      rescue
+        exception ->
+          HalC2.Mcp.Connectors.undo(replaced)
+          reraise exception, __STACKTRACE__
+      end
+
+    state = put_shared(state, shared)
 
     # Published before anything below reacts, so what it reads is the new settings.
     publish(settings, state.version + 1, false)
@@ -1485,7 +1683,8 @@ defmodule HalC2.Settings do
       state
       | settings: settings,
         version: state.version + 1,
-        stamp: stamp(state.path),
+        stamp: stamp,
+        gone: false,
         held: false
     }
   end
@@ -1495,18 +1694,33 @@ defmodule HalC2.Settings do
   # watchers were kept in a table makes it, and one from before its settings were kept
   # gives that table an heir. The document it holds may have values this version retired:
   # the next check reads the file again (no `stamp` is its own), and finds the records
-  # already saying the same.
+  # already saying the same. One from before the check read keybindings.json has told its
+  # watchers what the record says, and that check finds whatever changed by hand since.
   @impl true
   def code_change(_old, %{shared: _} = state, _extra) do
     state = %{state | stamp: nil, shared: Shared.sanitize(state.shared)}
     :ets.insert(__MODULE__, {:shared, state.shared})
     :ets.insert(__MODULE__, {:held, state.held})
     :ets.setopts(__MODULE__, HalC2.Heir.option(@heirs))
+    told = get_in(state.shared, ["keybindings", "value"]) || []
+    config = %{rules: told, issues: []}
+    state = Map.put_new(state, :keybindings, %{stamp: nil, config: config, doubted: nil})
+    state = Map.put_new(state, :gone, false)
+    :ets.insert(__MODULE__, {:keybindings, state.keybindings.config})
     {:ok, keep_watchers_table(state)}
   end
 
   def code_change(_old, state, _extra) do
-    state = Map.merge(state, %{id: HalC2.Environment.id(), shared: read_shared(), held: false})
+    state =
+      Map.merge(state, %{
+        id: HalC2.Environment.id(),
+        shared: read_shared(),
+        held: false,
+        stamp: nil,
+        gone: false,
+        keybindings: nil
+      })
+
     :ets.setopts(__MODULE__, HalC2.Heir.option(@heirs))
     {:ok, state |> keep_watchers_table() |> start_shared()}
   end
@@ -1543,10 +1757,10 @@ defmodule HalC2.Settings do
       raise File.Error, reason: :eloop, action: "write", path: path
   end
 
-  defp stage!(path, settings) do
+  defp stage!(path, settings, suffix \\ ".hal-c2.tmp") do
     path = target!(path)
     File.mkdir_p!(Path.dirname(path))
-    tmp = path <> ".hal-c2.tmp"
+    tmp = path <> suffix
     File.write!(tmp, JSON.encode_to_iodata!(settings))
     File.chmod!(tmp, 0o600)
     {tmp, path}
@@ -1556,15 +1770,18 @@ defmodule HalC2.Settings do
   # that cannot be written moves none. Whatever fails, nothing this call wrote is left
   # beside them, and nothing it did not write is removed: a link's target can sit in a
   # dotfiles folder whose other files are the user's.
-  # `files` are this MC's own: the settings, shared settings and keybindings files.
+  # `files` are this MC's own: the settings, shared settings and keybindings files, each
+  # with whether it goes over whatever is there, or only over what was read of it, by its
+  # `text_stamp/1` (`commit_waiting!/2`), or over whatever is there if it can, which fails
+  # nothing once the files before it are in place.
   defp write_all!(files), do: files |> stage_all!([]) |> commit_all!()
 
   defp stage_all!([], staged), do: Enum.reverse(staged)
 
-  defp stage_all!([{path, data} | rest], staged) do
+  defp stage_all!([{path, data, over} | rest], staged) do
     moves =
       try do
-        [stage!(path, data) | staged]
+        [{stage!(path, data), over} | staged]
       rescue
         exception ->
           unstage(staged)
@@ -1576,9 +1793,13 @@ defmodule HalC2.Settings do
 
   defp commit_all!([]), do: :ok
 
-  defp commit_all!([move | rest] = left) do
+  defp commit_all!([{move, over} | rest] = left) do
     try do
-      commit!(move)
+      case over do
+        :over_any -> commit!(move)
+        :over_any_if_it_can -> commit_or_log(move)
+        {:only_over, seen} -> commit_waiting!(move, seen)
+      end
     rescue
       exception ->
         unstage(left)
@@ -1589,55 +1810,44 @@ defmodule HalC2.Settings do
   end
 
   # sobelow_skip ["Traversal.FileModule"]
-  defp unstage(moves), do: for({tmp, _path} <- moves, do: File.rm(tmp))
+  defp unstage(moves), do: for({{tmp, _path}, _over} <- moves, do: File.rm(tmp))
 
   defp commit!({tmp, path}), do: File.rename!(tmp, path)
 
-  # On Windows a program that holds the file open (a virus scanner, a sync client) makes
-  # the rename fail for a moment: the save retries every `@hold_wait_ms` for about two
-  # seconds (`@hold_tries`). A save never writes over a file another program changed since
-  # `seen` was read: it fails and leaves theirs. `config :hal_c2, file_rename:` is the
-  # rename (tests make a holder with it), `hold_wait_ms:` the wait between tries.
-  @hold_tries 20
-  @hold_wait_ms 100
-  @held [:eacces, :ebusy, :eperm]
-
-  # `path` and `tmp` are this MC's own keybindings file and its staged copy.
+  # `tmp` is this MC's own staged copy.
   # sobelow_skip ["Traversal.FileModule"]
-  defp commit_waiting!({tmp, path}, seen), do: commit_waiting!({tmp, path}, seen, @hold_tries)
+  defp commit_or_log({tmp, _path} = move) do
+    commit!(move)
+  rescue
+    exception ->
+      File.rm(tmp)
+      Logger.error("shared settings not saved: #{Exception.message(exception)}")
+  end
 
+  # A program holding the file on Windows is waited out (`HalC2.Paths.rename_waiting/3`).
+  # A save never writes over a file another program changed since `seen` was read: it fails
+  # and leaves theirs. No system compares and renames in one step, so an edit saved between
+  # the two, moments apart, is still lost.
+  # `path` and `tmp` are this MC's own settings or keybindings file and its staged copy.
   # sobelow_skip ["Traversal.FileModule"]
-  defp commit_waiting!({tmp, path} = move, seen, tries_left) do
-    rename = Application.get_env(:hal_c2, :file_rename, &File.rename/2)
+  defp commit_waiting!({tmp, path}, seen) do
+    held = HalC2.Paths.held()
 
     # A holder can block reads too: that is the hold, not a change.
-    result =
-      case File.read(path) do
-        ^seen -> rename.(tmp, path)
-        {:error, reason} when reason in @held -> {:error, reason}
-        _ -> {:changed, path}
+    unchanged = fn ->
+      case path |> File.read() |> text_stamp() do
+        ^seen -> :ok
+        {:error, reason} -> {:error, if(reason in held, do: reason, else: :changed)}
+        _ -> {:error, :changed}
       end
+    end
 
-    case result do
-      :ok ->
-        :ok
+    with {:error, reason} <- HalC2.Paths.rename_waiting(tmp, path, unchanged) do
+      File.rm(tmp)
 
-      {:changed, path} ->
-        File.rm(tmp)
-        raise File.Error, reason: :eexist, action: "replace a file changed meanwhile", path: path
-
-      {:error, reason} when reason in @held and tries_left > 0 ->
-        if Application.get_env(:hal_c2, :os_type, :os.type()) == {:win32, :nt} do
-          Process.sleep(Application.get_env(:hal_c2, :hold_wait_ms, @hold_wait_ms))
-          commit_waiting!(move, seen, tries_left - 1)
-        else
-          File.rm(tmp)
-          raise File.Error, reason: reason, action: "rename", path: path
-        end
-
-      {:error, reason} ->
-        File.rm(tmp)
-        raise File.Error, reason: reason, action: "rename", path: path
+      if reason == :changed,
+        do: raise(File.Error, reason: :eexist, action: @changed_meanwhile, path: path),
+        else: raise(File.Error, reason: reason, action: "rename", path: path)
     end
   end
 end

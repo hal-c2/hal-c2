@@ -596,7 +596,7 @@ defmodule HalC2Plugins.Maintenance do
   # Nothing in the worktree at `path` is left out of its branch. A merge is asked
   # for apart from the files: one resolved to HEAD's tree changes none. What counts
   # as changed is what Create PR counts: untracked files too, a submodule whatever
-  # `diff.ignoreSubmodules` says, ignored files and the MC's own never. git only warns
+  # `diff.ignoreSubmodules` says, ignored files and an MC's own never. git only warns
   # of a folder it may not read, and lists nothing for it.
   # sobelow_skip ["Traversal.FileModule"]
   defp committed(path) do
@@ -606,9 +606,7 @@ defmodule HalC2Plugins.Maintenance do
     with {:ok, git_dir, _} <- read_git(path, ["rev-parse", "--absolute-git-dir"]),
          {:ok, status, warned} <- read_git(path, status),
          :ok <- read_whole(warned) do
-      files =
-        for <<_::binary-size(3), file::binary>> <- :binary.split(status, <<0>>, [:global]),
-            do: file
+      files = for {_xy, file} <- HalC2.Vcs.Submodules.changes(path, status), do: file
 
       case File.stat(Path.join(String.trim_trailing(git_dir, "\n"), "MERGE_HEAD")) do
         {:ok, _} ->
@@ -664,7 +662,7 @@ defmodule HalC2Plugins.Maintenance do
         do: "origin/#{run["base"]}",
         else: run["base"]
 
-    case git(path, ["rev-list", "--count", "#{base}..#{commit}"]) do
+    case git(path, ["rev-list", "--count", "--end-of-options", "#{base}..#{commit}"]) do
       {:ok, "0"} -> {:error, "#{run["branch"]} has no commits on #{run["base"]}."}
       {:ok, _count} -> {:ok, base}
       error -> error

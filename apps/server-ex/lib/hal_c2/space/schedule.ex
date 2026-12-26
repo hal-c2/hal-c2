@@ -10,7 +10,7 @@ defmodule HalC2.Space.Schedule do
   fails, or finds its page in the trash, leaves the page as it was.
   """
 
-  alias HalC2.{Patch, ScheduledTasks, Shell, Space, StreamState, Streams, TextGeneration}
+  alias HalC2.{Patch, ScheduledTasks, Shell, Space, Streams, TextGeneration}
   alias HalC2.Space.{Blocks, Markdown, Pages}
   alias HalC2.TextGeneration.Prompts
 
@@ -180,7 +180,7 @@ defmodule HalC2.Space.Schedule do
       messages =
         Streams.read(id, fn state ->
           state
-          |> StreamState.all("message")
+          |> HalC2.Projection.Timeline.shown_messages()
           |> Enum.filter(&(&1["role"] in ["user", "assistant"] and &1["streaming"] != true))
         end)
 

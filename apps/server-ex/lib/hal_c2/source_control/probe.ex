@@ -8,7 +8,7 @@ defmodule HalC2.SourceControl.Probe do
   Each command is stopped, with what it started, after `timeout/1`.
   """
 
-  alias HalC2.SourceControl.Cli
+  alias HalC2.SourceControl.{Cli, EnvTokens}
 
   @timeout 5_000
   # `az` starts slowly.
@@ -58,14 +58,15 @@ defmodule HalC2.SourceControl.Probe do
   @doc """
   Runs `exe args`: `{:ok, stdout, stderr}` when it exits 0, `:absent` when there is no
   `exe` on the PATH, else `{:failed, failure}`. `opts`: `:cd`. A failure's `said` is fit
-  to show; its `output` is all of it, to be read and never sent anywhere.
+  to show; its `output` is all of it, to be read and never sent anywhere. A token in the
+  MC's environment is only given to a check of its own server (`EnvTokens`).
   """
   @spec run(String.t(), [String.t()], keyword) ::
           {:ok, String.t(), String.t()} | :absent | {:failed, failure}
   def run(exe, args, opts \\ []) do
     case path(exe) do
       nil -> :absent
-      path -> ask(path, args, timeout(exe), opts)
+      path -> ask(path, args, timeout(exe), opts, EnvTokens.env(exe, args))
     end
   end
 
@@ -91,7 +92,7 @@ defmodule HalC2.SourceControl.Probe do
   defp path(exe),
     do: System.find_executable(Application.get_env(:hal_c2, :"#{exe}_command", exe))
 
-  defp ask(path, args, timeout, opts) do
+  defp ask(path, args, timeout, opts, env) do
     cd = if opts[:cd] && File.dir?(opts[:cd]), do: [cd: opts[:cd]], else: []
 
     failed =
@@ -107,7 +108,7 @@ defmodule HalC2.SourceControl.Probe do
     case HalC2.Command.run(
            path,
            args,
-           [timeout: timeout, max_bytes: @max_bytes, output: :truncate] ++ cd
+           [timeout: timeout, max_bytes: @max_bytes, output: :truncate, env: env] ++ cd
          ) do
       {:ok, %{code: 0, stdout: out, stderr: err}} -> {:ok, out, err}
       {:ok, %{code: code, stdout: out, stderr: err}} -> failed.({:exit, code}, [out, err])

@@ -575,7 +575,7 @@ defmodule HalC2.Rpc do
   @reads ~w(
     orchestration.getWorkflowScript orchestration.getTurnDiff orchestration.getFullThreadDiff
     orchestration.getCommandOutput
-    orchestration.searchThreads orchestration.getArchivedShellSnapshot
+    orchestration.searchThreads orchestration.searchThread orchestration.getArchivedShellSnapshot
     orchestration.getThreadProjection server.getSettings hal-c2.readSettings hal-c2.threadRows
     hal-c2.threadHistory hal-c2.threadFamily
     hal-c2.placeThread hal-c2.registerPush hal-c2.unregisterPush

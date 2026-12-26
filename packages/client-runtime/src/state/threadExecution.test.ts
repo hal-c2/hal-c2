@@ -158,6 +158,20 @@ describe("thread execution presentation", () => {
     expect(latestUnheldRun({ ...v2Projection, runs: [older, newer] })?.id).toBe(newer.id);
   });
 
+  it("passes over a run cancelled before it started, unless there is no other", () => {
+    const limited = run("run-limited", 1, "failed");
+    const cancelled = { ...run("run-cancelled", 2, "cancelled"), startedAt: null };
+    const both = { ...v2Projection, runs: [limited, cancelled], updatedAt: now };
+
+    expect(latestUnheldRun(both)?.id).toBe(limited.id);
+    expect(deriveLatestThreadRun(both)).toMatchObject({ runId: limited.id, status: "failed" });
+    expect(deriveThreadActivityRun(both)?.runId).toBe(limited.id);
+    // One cancelled while it worked is how the thread was left.
+    const stopped = run("run-stopped", 2, "cancelled");
+    expect(latestUnheldRun({ ...v2Projection, runs: [limited, stopped] })?.id).toBe(stopped.id);
+    expect(latestUnheldRun({ ...v2Projection, runs: [cancelled] })?.id).toBe(cancelled.id);
+  });
+
   it("does not expose a queued-only run as interruptible", () => {
     const queuedRun = run("run-queued", 1, "queued");
     const projection = { ...v2Projection, runs: [queuedRun], updatedAt: now };

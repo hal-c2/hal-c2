@@ -117,6 +117,14 @@ Feature: Agents working with threads through MCP tools
     And messages the user typed name no sending thread
 
   @mc
+  Scenario: Reading a rolled-back thread marks the messages it no longer shows
+    Given "t2" has 5 messages
+    And "t2" is rolled back to its first turn
+    When the agent of "caller" reads all of "t2"
+    Then the two messages of the second turn are marked as rolled back and the rest are not marked
+    And every message keeps its position
+
+  @mc
   Scenario: The activity view includes tool work, not just messages
     When the agent of "caller" reads "t2" in the activity view
     Then commands, file changes and other items are included
@@ -1009,6 +1017,13 @@ Feature: Agents working with threads through MCP tools
     When the parent agent calls hal_c2_thread_read
     Then the returned payload fits within 30,000 UTF-8 bytes
     And the child result is not acknowledged until the agent reads its untruncated final turn
+
+  @mc
+  Scenario: Reading an answer the child took back does not acknowledge its result
+    Given a delegated child thread finished its task and then rolled that turn back
+    When the parent agent calls hal_c2_thread_read
+    Then the answer is read, marked as rolled back
+    And the child result is still to be delivered
 
   # Upstream #35858: thread reads now preview at most 5 open linked pull requests alongside
   # openPullRequestCount, and list_thread_pull_requests supports state filtering and offset/limit

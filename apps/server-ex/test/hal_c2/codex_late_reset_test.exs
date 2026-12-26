@@ -4,11 +4,12 @@ defmodule HalC2.CodexLateResetTest do
   # `learn_reset/2`). One stopped at its retry deadline (`TurnWriter.retry_deadline/2`)
   # never did: the late reading looked at the turn's own failure, not the retry's it
   # ended with, so the thread kept no reset and could not resume on its own.
-  # `prop/hal_c2/codex_plan_limits_prop_test.exs` holds the model.
+  # `prop/hal_c2/codex_plan_limits_prop_test.exs` holds the model, and
+  # `prop/hal_c2/codex_delegated_limit_prop_test.exs` a delegated child's.
   use ExUnit.Case, async: false
 
   alias HalC2.{Orchestration, StreamState}
-  alias HalC2.Orchestration.{LimitRecovery, TurnWatch}
+  alias HalC2.Orchestration.{Delegation, Entities, LimitRecovery, Recovery, TurnWatch}
   alias HalC2.Test.Mc.World
 
   @moduletag :tmp_dir
@@ -20,7 +21,10 @@ defmodule HalC2.CodexLateResetTest do
   setup %{tmp_dir: dir} do
     work = Path.join(dir, "work")
     File.mkdir_p!(work)
-    {_, 0} = System.cmd("git", ~w(init -q -b main), cd: work)
+
+    {_, 0} =
+      System.cmd("git", ~w(init -q -b main), cd: work, env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}])
+
     World.put_app_env(:home, dir)
     World.put_app_env(:codex_command, ["python3", "-u", @fake_codex])
 
@@ -245,6 +249,458 @@ defmodule HalC2.CodexLateResetTest do
     assert unix(failure["resetAt"]) == reset
   end
 
+  # Upstream #27791 and hal-c2#3188 together: the reset is asked for as the child's turn
+  # stops, and its run ends with the answer, or without one once Codex took too long.
+  describe "a delegated child whose limit Codex named no reset of" do
+    setup %{work: work, tmp_dir: dir} do
+      start_supervised!(HalC2.Settings)
+
+      start_supervised!({Registry, keys: :duplicate, name: Delegation.Waits},
+        id: Delegation.Waits
+      )
+
+      {settings, version} = HalC2.Settings.get()
+      on = Map.put(settings, "autoResumeLimitedThreads", true)
+      {:ok, _} = HalC2.Settings.put(on, version)
+      # Only what a test does ends the wait, never the time it takes.
+      World.put_app_env(:codex_reset_answer_ms, 600_000)
+      # The app-server reads the variable as it starts and the file as it is asked.
+      limits_file(dir, "silence")
+      {pid, runtime} = running_turn(work)
+      delegated_by("p")
+      %{pid: pid, runtime: runtime}
+    end
+
+    test "waits for the reset Codex answers with and is reported once, as its resumed run ends",
+         %{pid: pid, runtime: runtime, tmp_dir: dir} do
+      reset = in_hours(3)
+      limits_file(dir, %{"limitId" => "codex", "primary" => used(100, 300, reset)})
+      stop_on_limit(pid, runtime)
+      waits_for_reset(reset)
+
+      :ok = HalC2.Streams.flush_shell(@tid)
+      assert [%{"threadId" => @tid}] = LimitRecovery.sweep((reset + 1) * 1000)
+
+      assert %{"status" => "completed"} = await(&ended_task/0)
+      assert [_] = told()
+    end
+
+    test "waits for the reset a report names before the answer",
+         %{pid: pid, runtime: runtime} do
+      stop_on_limit(pid, runtime)
+      assert %{} = held(pid)
+      reset = in_hours(2)
+      windows(pid, runtime, reset)
+      waits_for_reset(reset)
+    end
+
+    test "keeps waiting for the answer on a report that names no reset",
+         %{pid: pid, runtime: runtime} do
+      stop_on_limit(pid, runtime)
+
+      notify(pid, runtime, "account/rateLimits/updated", %{
+        "rateLimits" => %{"limitId" => "codex", "primary" => used(40, 300, in_hours(2))}
+      })
+
+      assert %{} = held(pid)
+      assert told() == []
+    end
+
+    for {answer, given} <- [
+          {"no reset", %{"limitId" => "codex"}},
+          {"an error", "error"},
+          {"the app-server's end", "exit"}
+        ] do
+      test "fails its task once when the answer is #{answer}",
+           %{pid: pid, runtime: runtime, tmp_dir: dir} do
+        limits_file(dir, unquote(Macro.escape(given)))
+        stop_on_limit(pid, runtime)
+        failed_once()
+      end
+    end
+
+    test "fails its task once when Codex never answers", %{pid: pid, runtime: runtime} do
+      World.put_app_env(:codex_reset_answer_ms, 0)
+      stop_on_limit(pid, runtime)
+      failed_once()
+    end
+
+    test "fails its task once when the store refuses the end of its wait",
+         %{pid: pid, runtime: runtime} do
+      World.put_app_env(:unrecorded_retry_ms, 20)
+      on_exit(fn -> HalC2.Test.Machines.refuse_changes(nil) end)
+      stop_on_limit(pid, runtime)
+      %{hold: hold} = held(pid)
+
+      HalC2.Test.Machines.refuse_changes(@tid)
+      send(pid, {:reset_unanswered, hold})
+      assert {:unrecorded, _} = TurnWatch.attempted(runtime.turn.ids.run)
+      HalC2.Test.Machines.refuse_changes(nil)
+
+      failed_once()
+      assert ended_run?(runtime)
+    end
+
+    test "waits at its retry deadline too", %{pid: pid, runtime: runtime} do
+      notify(pid, runtime, "error", %{
+        "turnId" => runtime.turn.native_turn_id,
+        "willRetry" => true,
+        "error" => %{
+          "message" => "Reconnecting... 1/5",
+          "codexErrorInfo" => "usageLimitExceeded"
+        }
+      })
+
+      %{turn: %{retry_window: %{token: token, timer: timer}}} =
+        await_state(pid, &match?(%{turn: %{retry_window: %{}}}, &1))
+
+      # The stop's end is the fake app-server's, and a held run commits nothing.
+      :ok = :sys.install(pid, {&relay_end/3, self()})
+      Process.cancel_timer(timer)
+      send(pid, {:retry_deadline, token})
+      assert_receive :turn_completed, 5_000
+      assert %{} = held(pid)
+      assert told() == []
+      reset = in_hours(2)
+      windows(pid, runtime, reset)
+      waits_for_reset(reset)
+    end
+
+    # Its caller was told of the failure already: nobody waits for more of its work.
+    test "leaves a reset named after its task failed to the user",
+         %{pid: pid, runtime: runtime} do
+      stop_on_limit(pid, runtime)
+      %{hold: hold} = held(pid)
+      run = runtime.turn.ids.run
+
+      # The report is in the runtime's mailbox before the end that releases the session.
+      :sys.suspend(pid)
+      send(pid, {:reset_unanswered, hold})
+      reset = in_hours(2)
+
+      notify(pid, runtime, "account/rateLimits/updated", %{
+        "rateLimits" => %{"limitId" => "codex", "primary" => used(100, 300, reset)}
+      })
+
+      :sys.resume(pid)
+      assert %{"usageLimitResetAt" => at} = await(&reset_known/0)
+      assert unix(at) == reset
+
+      assert %{"runId" => ^run, "resetAt" => ^at, "autoResume" => false} =
+               thread()["limitRecovery"]
+
+      failed_once()
+      :ok = HalC2.Streams.flush_shell(@tid)
+      assert LimitRecovery.sweep((reset + 1) * 1000) == []
+    end
+
+    test "ends at once on a Stop, and a late answer resumes nothing",
+         %{pid: pid, runtime: runtime} do
+      stop_on_limit(pid, runtime)
+      %{hold: hold} = held(pid)
+
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "run.interrupt",
+          "threadId" => @tid,
+          "runId" => runtime.turn.ids.run
+        })
+
+      assert ended_run?(runtime)
+      answer(pid, runtime, hold, in_hours(2))
+      assert %{"status" => "failed"} = await(&ended_task/0)
+      assert [_] = told()
+      refute resumes?()
+    end
+
+    test "ends at once on a cancel of its task, and a late answer resumes nothing",
+         %{pid: pid, runtime: runtime} do
+      stop_on_limit(pid, runtime)
+      %{hold: hold} = held(pid)
+      assert {:ok, _} = Delegation.cancel("p", "task")
+      answer(pid, runtime, hold, in_hours(2))
+      assert %{"status" => "cancelled"} = await(&ended_task/0)
+      assert ended_run?(runtime)
+      refute resumes?()
+    end
+
+    test "gives a message steered in a run of its own, and is reported once",
+         %{pid: pid, runtime: runtime} do
+      stop_on_limit(pid, runtime)
+      %{hold: hold} = held(pid)
+
+      {:ok, _} =
+        Orchestration.dispatch(%{
+          "type" => "message.dispatch",
+          "threadId" => @tid,
+          "messageId" => "m2",
+          "text" => "hello",
+          "attachments" => [],
+          "modelSelection" => @selection,
+          "dispatchMode" => %{"type" => "steer_active", "targetRunId" => runtime.turn.ids.run}
+        })
+
+      await(fn -> ended_run?(runtime) end)
+      answer(pid, runtime, hold, in_hours(2))
+      refute resumes?()
+      # The task ends with the limit or with the message's run, whichever its end saw.
+      assert %{} = await(&ended_task/0)
+      assert [_] = told()
+
+      assert [%{"status" => "completed"}] =
+               await(fn ->
+                 for %{"userMessageId" => "m2", "completedAt" => at} = run when at != nil <-
+                       StreamState.list(state(), "run"),
+                     do: run
+               end)
+    end
+
+    test "is not put away while it waits", %{pid: pid, runtime: runtime} do
+      stop_on_limit(pid, runtime)
+
+      for type <- ["thread.archive", "thread.settle"] do
+        assert {:error, _} = Orchestration.dispatch(%{"type" => type, "threadId" => @tid})
+      end
+
+      assert %{} = held(pid)
+      assert told() == []
+    end
+
+    test "fails its task once when the MC restarts while it waits",
+         %{pid: pid, runtime: runtime} do
+      stop_on_limit(pid, runtime)
+      assert %{} = held(pid)
+
+      # The MC goes with the runtime, so nothing settles the run before the next boot.
+      stop_supervised!(TurnWatch)
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, _, _, _}, 5_000
+      refute ended_run?(runtime)
+
+      for id <- ["p", @tid], do: :ok = HalC2.Streams.flush_shell(id)
+      Recovery.run()
+      Recovery.continue()
+      assert %{"status" => "interrupted"} = await(&ended_task/0)
+      assert [_] = told()
+      refute resumes?()
+    end
+  end
+
+  # Whose end nobody waits for, or whose limit has nothing to ask.
+  describe "a run whose limit named no reset ends at once" do
+    setup %{tmp_dir: dir} do
+      start_supervised!(HalC2.Settings)
+
+      start_supervised!({Registry, keys: :duplicate, name: Delegation.Waits},
+        id: Delegation.Waits
+      )
+
+      World.put_app_env(:codex_reset_answer_ms, 600_000)
+      limits_file(dir, "silence")
+      :ok
+    end
+
+    test "in a thread nobody delegated", %{work: work} do
+      {pid, runtime} = running_turn(work)
+      stop_on_limit(pid, runtime)
+      ends_at_once(pid, runtime)
+    end
+
+    test "in a delegated child whose task is over", %{work: work} do
+      {pid, runtime} = running_turn(work)
+      delegated_by("p", "completed")
+      stop_on_limit(pid, runtime)
+      ends_at_once(pid, runtime)
+    end
+
+    test "on a sharing limit, which has no reset", %{work: work} do
+      {pid, runtime} = running_turn(work)
+      delegated_by("p")
+
+      notify(pid, runtime, "error", %{
+        "turnId" => runtime.turn.native_turn_id,
+        "willRetry" => false,
+        "error" => %{
+          "message" => "Codex could not continue.",
+          "codexErrorInfo" => "other",
+          "additionalDetails" => "subscription_sharing_usage_limit_exceeded"
+        }
+      })
+
+      notify(pid, runtime, "turn/completed", %{
+        "turn" => %{"id" => runtime.turn.native_turn_id, "status" => "failed"}
+      })
+
+      failed_once()
+    end
+
+    # Codex would answer for the home's ChatGPT login.
+    test "on an instance with another endpoint", %{work: work} do
+      :ets.new(HalC2.ProviderUsageLimits, [:named_table])
+      limits = %{"windows" => [], "unavailable" => %{"reason" => "unsupported"}}
+      :ets.insert(HalC2.ProviderUsageLimits, {"codex", limits})
+
+      {pid, runtime} = running_turn(work)
+      delegated_by("p")
+      stop_on_limit(pid, runtime)
+      ends_at_once(pid, runtime)
+    end
+
+    test "with the reset Codex already named", %{work: work} do
+      {pid, runtime} = running_turn(work)
+      delegated_by("p")
+      windows(pid, runtime, in_hours(2))
+      stop_on_limit(pid, runtime)
+      ends_at_once(pid, runtime)
+    end
+
+    test "as its app-server is gone", %{work: work} do
+      {pid, runtime} = running_turn(work)
+      delegated_by("p")
+
+      notify(pid, runtime, "error", %{
+        "turnId" => runtime.turn.native_turn_id,
+        "willRetry" => false,
+        "error" => %{
+          "message" => "You've hit your usage limit.",
+          "codexErrorInfo" => "usageLimitExceeded"
+        }
+      })
+
+      send(pid, {:EXIT, runtime.conn, :normal})
+      failed_once()
+    end
+  end
+
+  # The runtime is asked right after the turn's end, with no other message to end the run.
+  defp ends_at_once(pid, runtime) do
+    assert %{turn: nil} = :sys.get_state(pid)
+    assert ended_run?(runtime)
+  end
+
+  # A `:sys` hook that tells `test` of each turn Codex reports ended.
+  defp relay_end(
+         test,
+         {:in, {:json_rpc, _, {:notification, "turn/completed", _}}},
+         _process
+       ) do
+    send(test, :turn_completed)
+    test
+  end
+
+  defp relay_end(test, _event, _process), do: test
+
+  # The hold of a run whose turn stopped, once the runtime took everything sent to it.
+  defp held(pid) do
+    GenServer.call(pid, :settle)
+    :sys.get_state(pid).reset_hold
+  end
+
+  # Codex's answer to the read `hold` waited for, as the connection passes it on.
+  defp answer(pid, runtime, hold, reset) do
+    windows = %{"rateLimits" => %{"limitId" => "codex", "primary" => used(100, 300, reset)}}
+    send(pid, {:json_rpc, runtime.conn, {:reply, {:limits_read, hold}, {:ok, windows}}})
+    GenServer.call(pid, :settle)
+  catch
+    # The task's end released the session.
+    :exit, _ -> :ok
+  end
+
+  defp waits_for_reset(reset) do
+    # The run's end is decided once: the child is armed, or its caller is told.
+    await(fn -> thread()["limitRecovery"] || told() != [] end)
+    assert {:ok, status} = Delegation.task_status("p", "task")
+    assert %{"status" => "running", "workState" => "waiting_for_usage_limit"} = status
+    assert unix(status["resumesAt"]) == reset
+    assert told() == []
+  end
+
+  defp failed_once do
+    assert %{"status" => "failed"} = await(&ended_task/0)
+    assert [_] = told()
+    refute resumes?()
+  end
+
+  defp ended_task do
+    task = StreamState.get(HalC2.Streams.state("p"), "subagent")["task"]
+    if task["status"] != "running" and task["completedAt"], do: task
+  end
+
+  defp ended_run?(runtime),
+    do: StreamState.get(state(), "run")[runtime.turn.ids.run]["completedAt"] != nil
+
+  defp resumes?, do: thread()["limitRecovery"]["autoResume"] == true
+
+  # Caller "p", its turn running, has a task whose child is the test's thread.
+  defp delegated_by(caller, status \\ "running") do
+    :ok = HalC2.Streams.subscribe(caller, self(), nil)
+    at = Entities.now()
+    task = %{"id" => "task", "status" => status}
+
+    {:ok, _} =
+      HalC2.Streams.commit(caller, :thread, [
+        {"thread", caller,
+         %{
+           "s" => %{
+             "id" => caller,
+             "title" => caller,
+             "runtimeMode" => "full-access",
+             "interactionMode" => "default",
+             "createdAt" => at,
+             "updatedAt" => at
+           }
+         }},
+        {"run", "caller-run",
+         %{
+           "s" => %{
+             "id" => "caller-run",
+             "ordinal" => 1,
+             "status" => "running",
+             "requestedAt" => at
+           }
+         }},
+        {"subagent", "task",
+         %{
+           "s" =>
+             Map.merge(task, %{
+               "origin" => "app_owned",
+               "childThreadId" => @tid,
+               "completionWake" => "always",
+               "completionDelivery" => %{"state" => "pending", "observedByRunId" => nil},
+               "runId" => "caller-run",
+               "startedAt" => at
+             })
+         }},
+        {"node", "task", %{"s" => Map.put(task, "kind", "subagent")}},
+        {"turn-item", "turn-item:subagent:task",
+         %{
+           "s" => %{
+             "id" => "turn-item:subagent:task",
+             "nodeId" => "task",
+             "ordinal" => 1,
+             "type" => "subagent",
+             "status" => "running"
+           }
+         }}
+      ])
+
+    lineage = %{"relationshipToParent" => "subagent", "parentThreadId" => caller}
+
+    {:ok, _} =
+      HalC2.Streams.commit(@tid, :thread, [{"thread", @tid, %{"s" => %{"lineage" => lineage}}}])
+
+    # Arming reads whether the caller was put away from its sidebar row.
+    :ok = HalC2.Streams.flush_shell(caller)
+  end
+
+  # The results the caller was told, in order.
+  defp told do
+    for {"message:delegate-result:" <> _, message} <-
+          StreamState.get(HalC2.Streams.state("p"), "message"),
+        do: message["text"]
+  end
+
   # Sends this test each failure the thread's commits write from here on.
   defp relay_commits do
     test = self()
@@ -388,12 +844,12 @@ defmodule HalC2.CodexLateResetTest do
 
   defp state, do: @tid |> HalC2.Streams.ensure() |> HalC2.Streams.Server.state()
 
-  # Wakes on the thread's own commits.
+  # Wakes on the commits of the thread, and of the caller that delegated it.
   defp await(fun, deadline \\ System.monotonic_time(:millisecond) + 5_000) do
     case fun.() do
       result when result in [nil, false, []] ->
         receive do
-          {:hal_c2_stream, @tid, _} -> await(fun, deadline)
+          {:hal_c2_stream, _, _} -> await(fun, deadline)
         after
           max(deadline - System.monotonic_time(:millisecond), 0) -> flunk("never happened")
         end

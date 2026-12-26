@@ -45,7 +45,9 @@ mix hal_c2.thread.import alpha.hal-c2-thread --project shop
 
 The file carries the conversation, attachments, checkpoints and, when the provider can carry it,
 the agent's own session. Terminal scrollback can hold secrets, so it comes along only with
-`--terminal-scrollback`. Only you can read the file, and an export never overwrites a file that is
+`--terminal-scrollback`. An export can run beside the MC. Stop the MC of the machine you
+import on first: an import adds to the threads a running MC already has open, so it refuses
+until then and changes nothing. Only you can read the file, and an export never overwrites a file that is
 already there. Exporting leaves the thread where it was. Without
 `--project`, the thread goes into the one project that is a checkout of the same repository; if
 there are several or none, name one. Checkpoints only come along into a checkout of the same

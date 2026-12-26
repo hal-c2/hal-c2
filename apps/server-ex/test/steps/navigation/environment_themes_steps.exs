@@ -350,9 +350,8 @@ defmodule HalC2.Steps.Navigation.EnvironmentThemes do
     Map.put(context, :earlier, File.read!(Path.join(themes_dir(context), "#{id}.json")))
   end
 
-  # A folder where the MC writes its next settings.json.
   step "the MC's settings cannot be written", context do
-    File.mkdir_p!(Path.join(context.mc.home, "settings.json.hal-c2.tmp"))
+    World.put_app_env(:file_rename, fn _tmp, _path -> {:error, :eio} end)
     context
   end
 
@@ -365,7 +364,7 @@ defmodule HalC2.Steps.Navigation.EnvironmentThemes do
   end
 
   step "the command fails", context do
-    assert context.operator_error =~ "settings.json.hal-c2.tmp"
+    assert context.operator_error =~ "settings.json"
     context
   end
 

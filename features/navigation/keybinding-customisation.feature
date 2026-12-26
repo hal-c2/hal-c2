@@ -82,20 +82,20 @@ Feature: Customising keybindings
       When the MC reads the keybindings
       Then only the rule is returned
 
-    @backlog @mc
+    @mc
     Scenario: Editing keybindings.json by hand reaches connected clients
       Given a client is connected to the MC
       When the user saves a new rule into keybindings.json with a text editor
       Then the client receives the updated keybindings without the MC restarting
 
-    @backlog @mc
+    @mc
     Scenario: A rule that cannot be read is reported by its position
       Given keybindings.json holds a valid rule and then an entry with no command
       When a client reads the MC's keybindings
       Then the valid rule is returned
       And the client is told the second entry is invalid
 
-    @backlog @mc
+    @mc
     Scenario Outline: A keybindings file that is not a list is never overwritten by a change
       Given keybindings.json holds a document that is not a list of rules
       When a client <change>
@@ -107,14 +107,14 @@ Feature: Customising keybindings
         | adds a keybinding rule       |
         | removes a keybinding rule    |
 
-    @backlog @mc
+    @mc
     Scenario: A keybinding change that cannot be written is reported and leaves the file alone
       Given keybindings.json cannot be written
       When a client adds a keybinding rule
       Then the client is told the keybindings could not be saved
       And keybindings.json still holds the earlier rules
 
-    @backlog @mc
+    @mc
     Scenario: Rules added at the same moment are all kept
       Given two clients are connected to the MC
       When both add a different keybinding rule at the same moment
@@ -122,11 +122,29 @@ Feature: Customising keybindings
 
     # Upstream #23775: touching or revalidating an unchanged keybindings.json (for example an
     # atime update) emitted a redundant keybindings change event.
-    @backlog @mc
+    @mc
     Scenario: Revalidating an unchanged keybindings file emits no redundant update
       Given keybindings.json has already been loaded by connected clients
       When the MC revalidates keybindings.json and its resolved rules have not changed
       Then no redundant keybindings change event is broadcast to clients
+
+    @mc
+    Scenario: A client connecting halfway through a save is given the rules the others have
+      Given keybindings.json has already been loaded by connected clients
+      When the MC finds keybindings.json half written by an editor
+      And a client reads the MC's keybindings
+      Then it is given the rules the connected clients have, and told of nothing wrong
+      When the editor finishes the save with one more rule
+      Then every client is sent both rules, and nothing before them
+
+    @mc
+    Scenario: A keybindings file left unusable means no custom rules for any client until it is repaired
+      Given keybindings.json has already been loaded by connected clients
+      When the user leaves keybindings.json as something that is not a list of rules
+      Then the connected clients are sent no custom rules
+      And a client that connects now is given none either, and told the file is malformed
+      When the user puts keybindings.json back as it was
+      Then every client is sent the earlier rules again
 
   Rule: Clients merge custom rules with the defaults
 
@@ -239,7 +257,7 @@ Feature: Customising keybindings
 
     # Upstream #34799: a custom keybinding using Space was trimmed to empty over the wire,
     # causing clients to fall back to defaults.
-    @backlog @mc @desktop
+    @mc @desktop @backlog-desktop
     Scenario: A custom keybinding using Space reaches clients without reverting to defaults
       Given the user binds a command to "Mod+Space" in keybindings.json
       When the MC sends the resolved keybindings to a client

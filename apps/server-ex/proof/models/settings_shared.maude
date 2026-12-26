@@ -3,8 +3,8 @@ sload model-checker
 --- Shared settings (HalC2.Settings.Shared, carried by HalC2.Cluster) between two or
 --- three MCs: one shared key, its record saved beside the document, one FIFO channel
 --- per ordered pair that loses what reaches a process that is down, connections that
---- drop and come back, crashes, documents edited or broken while their MC is down, and
---- clocks that disagree. Keys merge one by one, so one key stands for them all.
+--- drop and come back, crashes, documents edited while their MC is down or broken at any
+--- time, and clocks that disagree. Keys merge one by one, so one key stands for them all.
 --- proof/hal_c2/settings_shared_proof_test.exs maps it to the code and checks it.
 
 mod SETTINGS-SHARED is
@@ -26,7 +26,7 @@ mod SETTINGS-SHARED is
 
   --- settings.json: the value it holds, as the MC last wrote or read it; one edited
   --- while the MC was down, at a time on that machine's clock (its mtime); or one that
-  --- cannot be read.
+  --- cannot be read. keybindings.json is the document of its own key, `keybindings`.
   op d : Nat -> Doc [ctor] .
   op edited : Nat Nat -> Doc [ctor] .
   op garbled : -> Doc [ctor] .
@@ -248,6 +248,14 @@ mod SETTINGS-SHARED is
     => { mc(N, false, H, edited(W, T + K), R) value(W) time(T) skew(N, K) edits(E) C } .
   rl [edit] :
     { mc(N, false, H, D, R) breaks(s G) C } => { mc(N, false, H, garbled, R) breaks(G) C } .
+
+  --- settings.json or keybindings.json broken by hand while its MC runs: every edit and
+  --- every member's record reads the file first, so it is held from then on, its record as
+  --- it was. One saved by hand between that read and the write, or found missing for now,
+  --- lets the member's record go, as if it had not arrived: the member's next gossip
+  --- brings it again.
+  rl [edit] :
+    { mc(N, true, H, D, R) breaks(s G) C } => { mc(N, true, true, garbled, R) breaks(G) C } .
 
   rl [clock] : time(T) later(s F) => time(s T) later(F) .
 

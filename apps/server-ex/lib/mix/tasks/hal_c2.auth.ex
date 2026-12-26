@@ -18,7 +18,9 @@ defmodule Mix.Tasks.HalC2.Auth do
   Works with the MC running or stopped: it reads and writes the MC's store directly,
   except that a revoke goes through the running MC (over its HTTP port with its access
   token), which closes the revoked session's sockets at once and tells the clients
-  showing Connections. With no MC answering, it revokes in the store.
+  showing Connections. With no MC answering, it revokes in the store. Beside a running MC
+  of another version whose store this one would have to change first, it refuses
+  (`HalC2.StoreGuard`).
   Bearer tokens and pairing tokens of what already exists are never printed, as the
   store keeps only their hashes.
   """
@@ -35,25 +37,25 @@ defmodule Mix.Tasks.HalC2.Auth do
 
     case rest do
       ["session", "list"] ->
-        list_sessions(store)
+        store |> in_store(&HalC2.Auth.list_sessions/1) |> list_sessions()
 
       ["session", "issue", subject] ->
-        issue(store, subject, opts)
+        store |> in_store(&HalC2.Auth.issue_session(&1, subject)) |> issue(subject, opts)
 
       ["session", "revoke", id] ->
         revoked =
           through_mc("/api/auth/clients/revoke", %{"sessionId" => id}, "revoked") ||
-            HalC2.Auth.revoke_session(store, id)
+            in_store(store, &HalC2.Auth.revoke_session(&1, id))
 
         revoke(revoked, id, "session")
 
       ["pairing", "list"] ->
-        list_pairing(store)
+        store |> in_store(&HalC2.Auth.pairing_links/1) |> list_pairing()
 
       ["pairing", "revoke", id] ->
         revoked =
           through_mc("/api/auth/pairing-links/revoke", %{"id" => id}, "revoked") ||
-            HalC2.Auth.revoke_pairing_link(store, id)
+            in_store(store, &HalC2.Auth.revoke_pairing_link(&1, id))
 
         revoke(revoked, id, "pairing")
 
@@ -64,8 +66,15 @@ defmodule Mix.Tasks.HalC2.Auth do
 
   defp usage, do: Mix.raise(@moduledoc |> String.split("\n\n") |> Enum.at(1) |> String.trim())
 
-  defp list_sessions(store) do
-    case HalC2.Auth.list_sessions(store) do
+  defp in_store(store, fun) do
+    case HalC2.StoreGuard.rows(store, &HalC2.Auth.ensure_schema/1, fn -> fun.(store) end) do
+      {:refused, message} -> Mix.raise(message)
+      result -> result
+    end
+  end
+
+  defp list_sessions(sessions) do
+    case sessions do
       [] ->
         Mix.shell().info("No active sessions.")
 
@@ -90,8 +99,8 @@ defmodule Mix.Tasks.HalC2.Auth do
     end
   end
 
-  defp list_pairing(store) do
-    case HalC2.Auth.pairing_links(store) do
+  defp list_pairing(links) do
+    case links do
       [] ->
         Mix.shell().info("No active pairing credentials.")
 
@@ -112,9 +121,7 @@ defmodule Mix.Tasks.HalC2.Auth do
     end
   end
 
-  defp issue(store, subject, opts) do
-    session = HalC2.Auth.issue_session(store, subject)
-
+  defp issue(session, subject, opts) do
     cond do
       opts[:token] ->
         Mix.shell().info(session.token)

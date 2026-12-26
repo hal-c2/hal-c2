@@ -97,6 +97,65 @@ defmodule HalC2.StreamsColdTest do
              })
   end
 
+  # An earlier install kept Claude's whole Bash result as the output for a few days.
+  test "only Claude's rows from before October 8, 2026 are read as a Bash result" do
+    output = fn id, fields ->
+      item =
+        Map.merge(
+          %{
+            "runId" => "r0",
+            "threadId" => "th",
+            "type" => "command_execution",
+            "status" => "completed",
+            "startedAt" => "2026-10-07T23:59:59.999Z",
+            "nativeItemRef" => %{"driver" => "claudeAgent", "nativeId" => id}
+          },
+          fields
+        )
+
+      {:ok, _} = Streams.commit("th", :thread, [{"turn-item", id, %{"s" => item}}])
+
+      {:ok, %{"output" => output}} =
+        HalC2.Orchestration.handle("orchestration.getCommandOutput", %{
+          "threadId" => "th",
+          "itemId" => id
+        })
+
+      output
+    end
+
+    result = fn out, err ->
+      ~s({"stdout":#{JSON.encode!(out)},"stderr":#{JSON.encode!(err)},"interrupted":false})
+    end
+
+    both = result.("built\n", "a warning")
+
+    assert output.("both", %{"output" => both}) == "built\na warning"
+    assert output.("out", %{"output" => result.("built\n", " ")}) == "built\n"
+    assert output.("err", %{"output" => result.("", "a warning")}) == "a warning"
+    assert output.("none", %{"output" => result.("", "")}) == ""
+
+    assert output.("later", %{"output" => both, "startedAt" => "2026-10-08T00:00:00.000Z"}) ==
+             both
+
+    assert output.("codex", %{"output" => both, "nativeItemRef" => %{"driver" => "codex"}}) ==
+             both
+
+    assert output.("undated", %{"output" => both, "startedAt" => nil}) == both
+
+    # An import keeps the times it was given: the same instant in another offset, or none.
+    before = "2026-10-07T23:59:59.999Z"
+    zoned = &%{"output" => both, "startedAt" => &1, "updatedAt" => &2}
+
+    assert output.("east", zoned.("2026-10-08T01:59:59+02:00", nil)) == "built\na warning"
+    assert output.("west", zoned.("2026-10-07T19:00:00-05:00", before)) == both
+    assert output.("blank", zoned.("", before)) == "built\na warning"
+    assert output.("no time", zoned.("earlier", "")) == both
+
+    other = ~s({"stdout":"built","requestId":"r-1"}\n)
+    assert output.("other", %{"output" => other}) == other
+  end
+
   test "a whole client and a windowed one that pages back hold what a fold holds", %{path: path} do
     for i <- 1..8, do: run("th", i, 3)
 
@@ -327,7 +386,7 @@ defmodule HalC2.StreamsColdTest do
     sql!(path, "DELETE FROM hot_snapshots")
     sql!(path, "DELETE FROM cold")
     put_legacy(path, "th", legacy.seq, legacy)
-    :ok = HalC2.Search.read_again()
+    sql!(path, "UPDATE streams SET searched = NULL")
 
     :ok = HalC2.Search.backfill()
 

@@ -343,11 +343,8 @@ defmodule HalC2.Codex.Provider do
         {:error, %{"message" => message}} ->
           {:failed, message}
 
-        {:error, message} when is_binary(message) ->
-          {:failed, message}
-
         {:error, reason} ->
-          {:failed, inspect(reason)}
+          {:failed, HalC2.ProviderEnding.words(reason)}
 
         {:ok, _other} ->
           {:failed, "invalid response"}
@@ -575,7 +572,8 @@ defmodule HalC2.Codex.Provider do
   Reads the skills Codex loads in `cwd` (`skills/list` on a short-lived
   app-server) and keeps them as the instance's snapshot for that folder. A
   Codex that does not answer within 20 seconds fails the read naming the
-  folder; the instance's checked status is not the read's to hold up.
+  folder; the instance's checked status is not the read's to hold up. It reads them in
+  the project's agent sandbox, and an untrusted project's own are left out.
   """
   @spec refresh_workspace(String.t(), String.t()) :: :ok | {:error, String.t()}
   def refresh_workspace(id, cwd) do
@@ -604,6 +602,10 @@ defmodule HalC2.Codex.Provider do
         HalC2.Settings.notify_providers()
         :ok
 
+      {:skills, {:uncontained, reason}} ->
+        Process.demonitor(ref, [:flush])
+        {:error, reason}
+
       {:skills, {:error, _reason}} ->
         Process.demonitor(ref, [:flush])
         {:error, "Failed to probe Codex skills for '#{cwd}'"}
@@ -624,12 +626,15 @@ defmodule HalC2.Codex.Provider do
     with [_ | _] = cmd <- command(id),
          {:ok, args} <- launch_args(id),
          {:ok, home} <- HalC2.Codex.Home.env(id),
+         {:contain, {:ok, contain}} <-
+           {:contain, HalC2.AgentSandbox.outside_turn(id, cwd)},
          {:ok, conn} <-
            Connection.start_link(
-             cmd: cmd ++ args,
+             cmd: cmd ++ args ++ untrusted_args(cwd),
              handler: self(),
              cd: cwd,
-             env: app_server_env(home ++ env)
+             env: app_server_env(home ++ env),
+             contain: contain
            ),
          {:ok, _} <-
            Connection.call(
@@ -655,6 +660,7 @@ defmodule HalC2.Codex.Provider do
 
       {:ok, Enum.map(skills["skills"] || [], &skill_entry/1)}
     else
+      {:contain, {:error, reason}} -> {:uncontained, reason}
       other -> {:error, other}
     end
   catch
@@ -722,6 +728,18 @@ defmodule HalC2.Codex.Provider do
        HalC2.Codex.Home.login_args(instance)}
   rescue
     RuntimeError -> {:error, "the launch arguments in settings have a quote that is never closed"}
+  end
+
+  @doc """
+  The arguments that keep the `.codex` configuration of an untrusted project out of a
+  Codex started in `cwd`, none for a trusted one. The folder is named in a table: Codex
+  splits an override's key at every dot, quoted or not.
+  """
+  @spec untrusted_args(String.t()) :: [String.t()]
+  def untrusted_args(cwd) do
+    if HalC2.Projects.trusted?(HalC2.Projects.at(cwd)),
+      do: [],
+      else: ["--config", ~s(projects={#{JSON.encode!(cwd)}={trust_level="untrusted"}})]
   end
 
   defp apply_route_args(instance, args) when is_binary(instance) do

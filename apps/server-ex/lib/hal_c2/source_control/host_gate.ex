@@ -1,11 +1,14 @@
-defmodule HalC2.SourceControl.BitbucketGate do
+defmodule HalC2.SourceControl.HostGate do
   @moduledoc """
-  The MC's requests to Bitbucket's API (`HalC2.SourceControl.bitbucket_request/2`) go
-  through here, so a rate limit is not met by every queued read at once.
+  The MC's requests to a host that limits them, Bitbucket's API
+  (`HalC2.SourceControl.bitbucket_request/2`) and each GitLab host's
+  (`HalC2.SourceControl.Glab`), go through here, so a rate limit is not met by every
+  queued read at once. Each host has its own turns, pause and backoff: one host's limit
+  holds back no other's requests.
 
-  - At most 4 requests are out at once; the rest wait their turn, the user's own
-    (`:user`) ahead of background reads (`:background`).
-  - A `429 Too Many Requests` pauses background reads until its `Retry-After`, or for
+  - At most 4 requests to a host are out at once; the rest wait their turn, the user's
+    own (`:user`) ahead of background reads (`:background`).
+  - A rate limit pauses the host's background reads for as long as the host said, or for
     30 seconds doubling with each limit in a row up to 15 minutes. A limit reported
     while a pause holds changes nothing, and the first answer after a pause ends the
     doubling.
@@ -13,10 +16,10 @@ defmodule HalC2.SourceControl.BitbucketGate do
     every background read waiting its turn when the limit comes. What the user asked
     for still goes out.
 
-  Times are the caller's (`now`, ms); nothing here keeps a timer. A caller that dies
-  holding a turn gives it back, and one that died waiting is passed over. A restart
-  forgets the pause and the requests out, as the MC forgets them when it restarts, and
-  while the gate is down requests go out ungated.
+  Times are the caller's (`now`, ms, one clock per host); nothing here keeps a timer. A
+  caller that dies holding a turn gives it back, and one that died waiting is passed
+  over. A restart forgets the pauses and the requests out, as the MC forgets them when
+  it restarts, and while the gate is down requests go out ungated.
   """
   use GenServer
 
@@ -30,15 +33,15 @@ defmodule HalC2.SourceControl.BitbucketGate do
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
   @doc """
-  Runs `fun` (returning `{outcome, result}`) once a turn is free: `result`, or
+  Runs `fun` (returning `{outcome, result}`) once a turn at `host` is free: `result`, or
   `{:error, {:rate_limited, until}}` when a background read is held back by a pause
   that lasts until `until` (ms on the caller's clock).
   """
-  @spec run(kind(), (-> {outcome(), result}), (-> integer())) ::
+  @spec run(String.t(), kind(), (-> {outcome(), result}), (-> integer())) ::
           result | {:error, {:rate_limited, integer()}}
         when result: term()
-  def run(kind, fun, now) do
-    case call({:acquire, kind, now.()}) do
+  def run(host, kind, fun, now) do
+    case call({:acquire, host, kind, now.()}) do
       {:error, {:rate_limited, _}} = held ->
         held
 
@@ -50,7 +53,7 @@ defmodule HalC2.SourceControl.BitbucketGate do
             error -> {:failed, {:error, {:failed, Exception.message(error)}}}
           end
 
-        with {:ok, ref} <- turn, do: call({:release, ref, outcome, now.()})
+        with {:ok, ref} <- turn, do: call({:release, host, ref, outcome, now.()})
         result
     end
   end
@@ -63,48 +66,61 @@ defmodule HalC2.SourceControl.BitbucketGate do
     :exit, _ -> :ungated
   end
 
-  @doc "How many requests are out now, and until when background reads are paused (or nil)."
-  def state, do: GenServer.call(__MODULE__, :state)
+  @doc """
+  How many requests to `host` are out now, and until when its background reads are
+  paused (or nil); `:ungated` while the gate is down.
+  """
+  def state(host), do: call({:state, host})
 
   @impl true
-  def init(nil) do
-    {:ok,
-     %{
-       out: %{},
-       waiting: %{user: :queue.new(), background: :queue.new()},
-       until: nil,
-       backoff: nil
-     }}
+  def init(nil), do: {:ok, %{}}
+
+  # A host not asked yet.
+  @idle %{
+    out: %{},
+    waiting: %{user: :queue.new(), background: :queue.new()},
+    until: nil,
+    backoff: nil
+  }
+
+  @impl true
+  def handle_call({:state, host}, _from, hosts) do
+    state = Map.get(hosts, host, @idle)
+    {:reply, %{out: map_size(state.out), until: state.until}, hosts}
   end
 
-  @impl true
-  def handle_call(:state, _from, state),
-    do: {:reply, %{out: map_size(state.out), until: state.until}, state}
+  def handle_call({:acquire, host, kind, now}, {pid, _} = from, hosts) do
+    state = Map.get(hosts, host, @idle)
 
-  def handle_call({:acquire, kind, now}, {pid, _} = from, state) do
     cond do
       kind == :background and paused?(state, now) ->
-        {:reply, {:error, {:rate_limited, state.until}}, state}
+        {:reply, {:error, {:rate_limited, state.until}}, hosts}
 
       map_size(state.out) < @slots ->
         {ref, state} = grant(state, pid)
-        {:reply, {:ok, ref}, state}
+        {:reply, {:ok, ref}, Map.put(hosts, host, state)}
 
       true ->
         waiting = Map.update!(state.waiting, kind, &:queue.in({from, now}, &1))
-        {:noreply, %{state | waiting: waiting}}
+        {:noreply, Map.put(hosts, host, %{state | waiting: waiting})}
     end
   end
 
-  def handle_call({:release, ref, outcome, now}, _from, state) do
+  def handle_call({:release, host, ref, outcome, now}, _from, hosts) do
     Process.demonitor(ref, [:flush])
-    state = %{state | out: Map.delete(state.out, ref)} |> answered(outcome, now)
-    {:reply, :ok, admit(state, now)}
+    state = hosts |> Map.get(host, @idle) |> free(ref) |> answered(outcome, now)
+    {:reply, :ok, Map.put(hosts, host, admit(state, now))}
   end
 
   @impl true
-  def handle_info({:DOWN, ref, :process, _pid, _}, state),
-    do: {:noreply, admit(%{state | out: Map.delete(state.out, ref)}, nil)}
+  def handle_info({:DOWN, ref, :process, _pid, _}, hosts) do
+    {:noreply,
+     Map.new(hosts, fn {host, state} ->
+       {host, if(is_map_key(state.out, ref), do: state |> free(ref) |> admit(nil), else: state)}
+     end)}
+  end
+
+  defp free(state, ref), do: %{state | out: Map.delete(state.out, ref)}
 
   defp grant(state, pid) do
     ref = Process.monitor(pid)
@@ -113,14 +129,15 @@ defmodule HalC2.SourceControl.BitbucketGate do
 
   defp paused?(%{until: until}, now), do: is_integer(until) and is_integer(now) and now < until
 
-  # A limit while a pause holds changes nothing. Else it pauses until Retry-After, or
-  # for the next step of the backoff, and fails the background reads waiting their turn.
+  # A limit while a pause holds changes nothing. Else it pauses for as long as the host
+  # said, or for the next step of the backoff, and fails the background reads waiting
+  # their turn.
   defp answered(state, {:limited, _}, now) when state.until != nil and now < state.until,
     do: state
 
-  defp answered(state, {:limited, retry_after}, now) do
+  defp answered(state, {:limited, said}, now) do
     {wait, backoff} =
-      case retry_after do
+      case said do
         ms when is_integer(ms) -> {ms, state.backoff}
         nil -> next_backoff(state.backoff) |> then(&{&1, &1})
       end

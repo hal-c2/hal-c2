@@ -924,32 +924,26 @@ defmodule HalC2.SourceControl.Forgejo do
 
   # The one HTTP remote on `host` (or the one origin its remotes share).
   defp host_remote(cwd, host) do
-    case HalC2.Git.ok(cwd, ~w(remote -v)) do
-      {:ok, out} ->
-        urls =
-          for line <- String.split(out, "\n"),
-              [_, url] <- [Regex.run(~r/^\S+\s+(https?:\/\/\S+)\s+\(fetch\)$/, String.trim(line))],
-              match?(%{host: ^host}, parse_remote(url)),
-              uniq: true,
-              do: url
+    urls =
+      for {_name, url, "fetch"} <- HalC2.Git.listed_remotes(cwd),
+          String.starts_with?(url, ["http://", "https://"]),
+          match?(%{host: ^host}, parse_remote(url)),
+          uniq: true,
+          do: url
 
-        origins =
-          urls
-          |> Enum.map(
-            &(URI.parse(&1)
-              |> Map.merge(%{path: nil, query: nil, userinfo: nil})
-              |> URI.to_string())
-          )
-          |> Enum.uniq()
+    origins =
+      urls
+      |> Enum.map(
+        &(URI.parse(&1)
+          |> Map.merge(%{path: nil, query: nil, userinfo: nil})
+          |> URI.to_string())
+      )
+      |> Enum.uniq()
 
-        case {urls, origins} do
-          {[url], _} -> url
-          {_, [origin]} -> origin
-          _ -> nil
-        end
-
-      _ ->
-        nil
+    case {urls, origins} do
+      {[url], _} -> url
+      {_, [origin]} -> origin
+      _ -> nil
     end
   end
 

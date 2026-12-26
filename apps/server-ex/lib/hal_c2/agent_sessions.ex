@@ -429,17 +429,22 @@ defmodule HalC2.AgentSessions do
     end
   end
 
+  # The folder that holds the history of the linked worktree a `gitdir:` target is of
+  # (`<common>/worktrees/<name>`), or nil for any other target.
+  defp common(target) do
+    if Regex.match?(~r{/worktrees/[^/]+/?$}, target) do
+      case read_regular(Path.join(target, "commondir")) do
+        {:ok, text} -> Path.expand(String.trim(text), target)
+        _ -> target |> Path.dirname() |> Path.dirname()
+      end
+    end
+  end
+
   # A `gitdir:` target: a linked worktree's (`<common>/worktrees/<name>`), whose
   # identity is its bare repository's, else `{:worktree, main, target}` with the main
   # checkout (nil when unknown); or any other (a submodule's) as it is.
   defp linked(target) do
-    if Regex.match?(~r{/worktrees/[^/]+/?$}, target) do
-      common =
-        case read_regular(Path.join(target, "commondir")) do
-          {:ok, text} -> Path.expand(String.trim(text), target)
-          _ -> target |> Path.dirname() |> Path.dirname()
-        end
-
+    if common = common(target) do
       main = if Path.basename(common) == ".git", do: Path.dirname(common)
 
       case read_regular(Path.join(common, "config")) do
@@ -448,6 +453,29 @@ defmodule HalC2.AgentSessions do
       end
     else
       {:ok, target}
+    end
+  end
+
+  @doc """
+  The checkout `dir` is in, by its git files alone: `{root, repository, linked?}`, where
+  `repository` is the folder that holds its history, which its linked worktrees share, and
+  `linked?` whether it is one of those. Nil outside a checkout.
+  """
+  def checkout_of(dir) do
+    dot_git = Path.join(dir, ".git")
+
+    case File.stat(dot_git) do
+      {:ok, %{type: :directory}} ->
+        {dir, real_path(dot_git), false}
+
+      {:ok, _} ->
+        with target when target != nil <- gitdir(dot_git, dir) do
+          common = common(target)
+          {dir, real_path(common || target), common != nil}
+        end
+
+      _ ->
+        if dir not in [Path.dirname(dir), "."], do: checkout_of(Path.dirname(dir))
     end
   end
 
@@ -467,12 +495,20 @@ defmodule HalC2.AgentSessions do
     end
   end
 
+  @doc """
+  The folder that holds the checkout `dir`'s own HEAD and its reflog, by its git files
+  alone: its `.git`, or the one that file names in a linked worktree. Nil when `dir` is
+  not the top of a checkout.
+  """
+  def git_dir(dir) do
+    dot_git = Path.join(dir, ".git")
+    if File.dir?(dot_git), do: dot_git, else: gitdir(dot_git, dir)
+  end
+
   # The branch checked out in the linked worktree `real`, or nil when its HEAD is
   # detached or unreadable.
   defp worktree_branch(real) do
-    dot_git = Path.join(real, ".git")
-
-    with target when target != nil <- gitdir(dot_git, real),
+    with target when target != nil <- git_dir(real),
          {:ok, head} <- read_regular(Path.join(target, "HEAD")),
          [_, branch] <- Regex.run(~r{^ref:\s*refs/heads/(.+?)\s*$}m, head) do
       branch
@@ -481,12 +517,14 @@ defmodule HalC2.AgentSessions do
     end
   end
 
-  # Only a regular file is opened: a FIFO, a socket or a device at `.git/config`
-  # would block the scan on its open.
+  @doc """
+  Reads the git file at `path`. Only a regular file is opened: a FIFO, a socket or a
+  device at `.git/config` would block the reader on its open.
+  """
   # `path` is a git file (`.git`, `commondir`, `config`) of a folder a session on this
   # machine ran in, only ever read.
   # sobelow_skip ["Traversal.FileModule"]
-  defp read_regular(path) do
+  def read_regular(path) do
     case File.stat(path) do
       {:ok, %{type: :regular}} -> File.read(path)
       {:ok, _} -> {:error, :not_regular}
@@ -629,40 +667,8 @@ defmodule HalC2.AgentSessions do
     |> String.trim()
   end
 
-  @doc "A remote URL as `host/owner/repo`, shared by every clone of it."
-  def remote_key(url) do
-    normalized =
-      url
-      |> String.trim()
-      |> String.replace(~r{/+$}, "")
-      |> String.replace(~r/\.git$/i, "")
-      |> String.downcase()
-
-    cond do
-      Regex.match?(~r{^(ssh|https?|git)://}i, normalized) ->
-        uri = URI.parse(normalized)
-        segments = String.split(uri.path || "", "/", trim: true)
-
-        if uri.host && length(segments) > 1,
-          do: azure_key(uri.host, segments) || "#{uri.host}/#{Enum.join(segments, "/")}",
-          else: normalized
-
-      match = Regex.run(~r{^[a-zA-Z0-9._-]+@([^:/\s]+):([^/\s]+(?:/[^/\s]+)+)$}i, normalized) ->
-        [_, host, path] = match
-        azure_key(host, String.split(path, "/")) || "#{host}/#{path}"
-
-      true ->
-        normalized
-    end
-  end
-
-  defp azure_key("ssh.dev.azure.com", ["v3", org, project, repo]),
-    do: "dev.azure.com/#{org}/#{project}/_git/#{repo}"
-
-  defp azure_key("vs-ssh.visualstudio.com", ["v3", org, project, repo]),
-    do: "#{org}.visualstudio.com/#{project}/_git/#{repo}"
-
-  defp azure_key(_, _), do: nil
+  @doc "A remote URL as `host/owner/repo`, shared by every clone of it (`HalC2.RepositoryKey`)."
+  defdelegate remote_key(url), to: HalC2.RepositoryKey, as: :of
 
   defp github_repository(nil), do: nil
 

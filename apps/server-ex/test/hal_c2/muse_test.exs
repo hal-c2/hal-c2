@@ -153,7 +153,7 @@ defmodule HalC2.MuseTest do
   # A host a v4 runtime started was started trusted, so it serves on until the
   # project's trust says otherwise.
   test "a v4 runtime's host keeps serving a trusted project after a hot update" do
-    assert {:ok, %{v: 5, host: {"muse", "full-access", "/w", true}}} =
+    assert {:ok, %{v: 6, host: {"muse", "full-access", "/w", true}}} =
              ThreadRuntime.code_change(
                4,
                %{v: 4, host: {"muse", "full-access", "/w"}, turn: nil},
@@ -162,7 +162,7 @@ defmodule HalC2.MuseTest do
   end
 
   test "a v1 runtime state keeps working after a hot update" do
-    assert {:ok, %{v: 5, last_ids: nil, started: true, subs: %{}} = state} =
+    assert {:ok, %{v: 6, last_ids: nil, started: true, subs: %{}} = state} =
              ThreadRuntime.code_change(1, %{v: 1, last_turn: "provider-turn:x", turn: nil}, nil)
 
     refute Map.has_key?(state, :last_turn)
@@ -174,7 +174,7 @@ defmodule HalC2.MuseTest do
       "t" => %{"itemId" => "t", "kind" => "toolCall"}
     }
 
-    assert {:ok, %{v: 5, subs: %{"sa" => :tool} = subs}} =
+    assert {:ok, %{v: 6, subs: %{"sa" => :tool} = subs}} =
              ThreadRuntime.code_change(3, %{v: 3, muse: muse, turn: nil}, nil)
 
     assert map_size(subs) == 1
@@ -369,6 +369,104 @@ defmodule HalC2.MuseTest do
     assert message =~ ~s("use the staging database")
     refute message =~ "read this one"
   end
+
+  # hal-c2#1684: a turn Muse starts by itself becomes a run of its own only when no run
+  # shows it (`muse_own_turns_test.exs` drives the whole of it).
+  describe "a turn Muse starts by itself" do
+    @describetag :tmp_dir
+
+    setup %{tmp_dir: dir} do
+      start_streams(dir)
+      start_supervised!(HalC2.Orchestration.Wake)
+      HalC2.Test.Env.put_app(:wake_hook, {__MODULE__, :take_wake, [self()]})
+      :ok
+    end
+
+    test "to compact in is over with the compaction" do
+      state = runtime_state(%{compact: true})
+      {:noreply, state} = notify(state, "turn/started", %{"turnId" => "compacting"})
+
+      item = %{
+        "itemId" => "c",
+        "kind" => "compaction",
+        "turnId" => "compacting",
+        "revision" => 1,
+        "status" => "completed",
+        "outcome" => "compacted"
+      }
+
+      {:noreply, state} = notify(state, "item/completed", %{"item" => item})
+      assert %{turn: nil, wakes: []} = state
+
+      {:noreply, state} = ended(state, "compacting")
+      assert %{turn: nil, wakes: []} = state
+      assert wakes() == 0
+    end
+
+    test "while a run ran goes on in a run of its own once that run ends" do
+      {:noreply, state} = notify(runtime_state(), "turn/started", %{"turnId" => "own"})
+      {:noreply, state} = ended(state, "turn-1")
+      assert %{turn: nil, wakes: [%{id: "own", open: true, by: %{run: "run-1"}}]} = state
+
+      # Muse saying so again asks for no second run.
+      {:noreply, state} = notify(state, "turn/started", %{"turnId" => "own"})
+      assert [_] = state.wakes
+      {:noreply, state} = ended(state, "own")
+      assert [%{open: false}] = state.wakes
+      assert wakes() == 1
+    end
+
+    test "that ended while a run ran asks for none" do
+      {:noreply, state} = notify(runtime_state(), "turn/started", %{"turnId" => "own"})
+      {:noreply, state} = ended(state, "own")
+      {:noreply, state} = ended(state, "turn-1")
+      {:noreply, state} = notify(state, "turn/started", %{"turnId" => "own"})
+      assert %{turn: nil, wakes: []} = state
+      assert wakes() == 0
+    end
+
+    test "is told from one a v5 runtime had seen end" do
+      v5 =
+        runtime_state(%{v: 5, turn: nil, joined: MapSet.new(["joined"])})
+        |> Map.drop([:wakes, :ended])
+
+      assert {:ok, %{v: 6} = state} = ThreadRuntime.code_change(5, v5, nil)
+
+      state =
+        for id <- ["turn-1", "joined"], reduce: state do
+          state ->
+            {:noreply, state} = notify(state, "turn/started", %{"turnId" => id})
+            {:noreply, state} = ended(state, id)
+            state
+        end
+
+      assert wakes() == 0
+      {:noreply, state} = notify(state, "turn/started", %{"turnId" => "own"})
+      assert [%{id: "own"}] = state.wakes
+      assert wakes() == 1
+    end
+  end
+
+  @doc false
+  # Stands in for the engine taking a wake.
+  def take_wake(test, command) do
+    send(test, {:wake, command})
+    {:ok, :sent}
+  end
+
+  # How many wakes were sent.
+  defp wakes(count \\ 0) do
+    :ok = HalC2.Orchestration.Wake.drain()
+
+    receive do
+      {:wake, _} -> wakes(count + 1)
+    after
+      0 -> count
+    end
+  end
+
+  defp ended(state, turn),
+    do: notify(state, "turn/completed", %{"turnId" => turn, "terminal" => "completed"})
 
   defp notify(state, method, params) do
     params = Map.put(params, "sessionId", "session-1")

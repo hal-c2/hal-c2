@@ -899,7 +899,6 @@ defmodule HalC2.Subprocess.OrphansTest do
     {real, 0} = System.cmd("pwd", ["-P"], cd: tmp)
     dir = Path.join(String.trim(real), "shop")
     for path <- [dir <> "/src", dir <> "-2"], do: File.mkdir_p!(path)
-    since = Orphans.stamp()
 
     for {script, found?} <- [
           {"cd #{sh(dir)}", true},
@@ -911,29 +910,28 @@ defmodule HalC2.Subprocess.OrphansTest do
           {"cd #{sh(dir)}-2", false},
           {"cd #{sh(dir)}; rm -r #{sh(dir)}", true}
         ] do
-      {mark, entry} = Orphans.new_mark()
+      {_, entry} = Orphans.new_mark()
       {_, pid} = helper = detached([entry], script)
-      assert {script, Orphans.left_behind(mark, since, dir, 0)} == {script, if(found?, do: pid)}
+      assert {script, Orphans.left_behind(entry, dir, 0)} == {script, if(found?, do: pid)}
       refute Orphans.gone?(pid)
 
       # Another program's is not this one's.
-      {other, _} = Orphans.new_mark()
-      assert Orphans.left_behind(other, since, dir, 0) == nil
+      {_, other} = Orphans.new_mark()
+      assert Orphans.left_behind(other, dir, 0) == nil
       kill(helper)
-      assert Orphans.left_behind(mark, since, dir, 0) == nil
+      assert Orphans.left_behind(entry, dir, 0) == nil
     end
   end
 
   test "what a program left at work that ends during the wait is not found", %{tmp_dir: tmp} do
     {real, 0} = System.cmd("pwd", ["-P"], cd: tmp)
     dir = String.trim(real)
-    since = Orphans.stamp()
-    {mark, entry} = Orphans.new_mark()
+    {_, entry} = Orphans.new_mark()
     helper = detached([entry], "cd #{sh(dir)}")
 
     look =
       Task.async(fn ->
-        receive do: (:look -> Orphans.left_behind(mark, since, dir, 60_000))
+        receive do: (:look -> Orphans.left_behind(entry, dir, 60_000))
       end)
 
     # Its first pause says a look has found the helper.
@@ -945,11 +943,6 @@ defmodule HalC2.Subprocess.OrphansTest do
 
     kill(helper)
     assert Task.await(look, 10_000) == nil
-  end
-
-  test "without a mark there is nothing to look for" do
-    assert Orphans.left_behind(nil, Orphans.stamp(), "/", 0) == nil
-    assert Orphans.left_behind("", Orphans.stamp(), "/", 0) == nil
   end
 
   test "tracking a program already gone is fine, and gone? tells it from a running one" do

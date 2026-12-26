@@ -20,6 +20,9 @@ defmodule HalC2.Acp.CursorSkills do
   @max_stats 100_000
   @max_bytes 8_000_000
 
+  # A skill file's header, which only discovery reads.
+  @header ~r/\A---\r?\n(.*?)\r?\n---(?:\r?\n|\z)/s
+
   @doc """
   The skills discovered for `cwd`, sorted by name: what a mention may name.
   A scan that could not finish still gives what it found.
@@ -50,6 +53,18 @@ defmodule HalC2.Acp.CursorSkills do
   def home(id) do
     case List.keyfind(HalC2.Acp.instance_env(id), "HOME", 0) do
       {_name, home} when home != "" -> home
+      _ -> nil
+    end
+  end
+
+  @doc "What a discovered `skill` tells the agent: its file without the header, or nil."
+  # The path is one discovery found under the fixed roots, never one a client sent.
+  # sobelow_skip ["Traversal.FileModule"]
+  def instructions(%{"path" => path}) do
+    with {:ok, file} <- File.read(path),
+         body when body != "" <- file |> String.replace(@header, "") |> String.trim() do
+      body
+    else
       _ -> nil
     end
   end
@@ -368,7 +383,7 @@ defmodule HalC2.Acp.CursorSkills do
   # `metadata.surfaces`, as a flow list, a comma list, or a block list in the
   # small indented header below `metadata:` (the scalar header reader skips it).
   defp metadata_surfaces(body) do
-    case Regex.run(~r/\A---\r?\n(.*?)\r?\n---(?:\r?\n|\z)/s, body) do
+    case Regex.run(@header, body) do
       [_, header] -> surfaces_in(String.split(header, ~r/\r?\n/))
       _ -> []
     end

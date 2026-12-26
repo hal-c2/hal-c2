@@ -296,58 +296,176 @@ defmodule HalC2.ComposerContextTest do
     end
   end
 
-  test "each limit on a preview annotation is the contract's, at it and one over" do
-    text = fn units -> String.duplicate("a", units - 2) <> "😀" end
-    list = fn count, item -> List.duplicate(item, count) end
-    element = fn key, value -> %{"elements" => [%{key => value}]} end
-    change = fn key, value -> %{"styleChangeDetails" => [%{key => value}]} end
+  # `composerContext.ts` states these limits. Each is measured in UTF-16 code units, so the
+  # emoji every text ends in is two.
+  describe "check/1" do
+    test "each limit on each kind of record is the contract's, at it and one over" do
+      element = [
+        {"pageUrl", 2_048},
+        {"pageTitle", 2_048},
+        {"tagName", 255},
+        {"selector", 2_048},
+        {"htmlPreview", 8_000},
+        {"componentName", 2_048},
+        {["source", "functionName"], 2_048},
+        {["source", "fileName"], 2_048},
+        {"styles", 8_000}
+      ]
 
-    annotation = fn fields ->
-      record = Map.merge(%{"kind" => "preview-annotation", "contextId" => "a1"}, fields)
-      ComposerContext.check(%{"version" => 1, "records" => [record]})
+      limits = %{
+        {"image", "An image"} => [{"attachmentId", 128}, {"name", 255}, {"mimeType", 100}],
+        {"file", "A file"} => [{"attachmentId", 128}, {"name", 255}, {"mimeType", 100}],
+        {"terminal", "A terminal excerpt"} => [
+          {"terminalId", 255},
+          {"terminalLabel", 255},
+          {"text", 64_000}
+        ],
+        {"element", "A picked element"} => element,
+        {"preview-annotation", "A preview annotation"} =>
+          [
+            {"annotationId", 2_048},
+            {"pageUrl", 2_048},
+            {"pageTitle", 2_048},
+            {"comment", 8_000},
+            {"targetSummary", 2_048},
+            {["styleChanges"], 2_048},
+            {["elementIds"], 2_048},
+            {"screenshotContextId", 128}
+          ] ++
+            for({key, max} <- element, do: {["elements" | List.wrap(key)], max}) ++
+            for(
+              {key, max} <- [
+                {"targetId", 2_048},
+                {"selector", 2_048},
+                {"property", 2_048},
+                {"previousValue", 8_000},
+                {"value", 8_000}
+              ],
+              do: {["styleChangeDetails", key], max}
+            ),
+        {"review-comment", "A review comment"} =>
+          [
+            {"sectionId", 255},
+            {"sectionTitle", 2_048},
+            {"filePath", 2_048},
+            {"rangeLabel", 2_048},
+            {"text", 16_000},
+            {"diff", 32_000},
+            {"fenceLanguage", 64}
+          ] ++ for(key <- ~w(title url headBranch baseBranch), do: {["pullRequest", key], 2_048}),
+        {"mention", "A mention"} => [{"path", 2_048}],
+        {"skill", "A skill"} => [{"name", 255}],
+        {"thread", "A thread"} => [{"title", 200}],
+        {"later-kind", "A context record"} => []
+      }
+
+      for {{kind, name}, fields} <- limits,
+          {path, max} <- fields ++ [{"contextId", 128}, {"label", 200}] do
+        record = fn units -> kind |> record() |> put_text(List.wrap(path), units) end
+        field = path |> List.wrap() |> List.last()
+
+        assert check([record.(max)]) == :ok, "#{kind} #{field} at #{max}"
+
+        assert check([record.(max + 1)]) ==
+                 {:error, "#{name}'s #{field} can be at most #{thousands(max)} characters."}
+      end
     end
 
-    limits =
-      [
-        {"label", 200, &%{"label" => text.(&1)}},
-        {"annotationId", 2_048, &%{"annotationId" => text.(&1)}},
-        {"pageUrl", 2_048, &%{"pageUrl" => text.(&1)}},
-        {"pageTitle", 2_048, &%{"pageTitle" => text.(&1)}},
-        {"comment", 8_000, &%{"comment" => text.(&1)}},
-        {"targetSummary", 2_048, &%{"targetSummary" => text.(&1)}},
-        {"styleChanges", 200, &%{"styleChanges" => list.(&1, "color")}},
-        {"styleChanges", 2_048, &%{"styleChanges" => [text.(&1)]}},
-        {"elements", 50, &%{"elements" => list.(&1, %{})}},
-        {"elementIds", 50, &%{"elementIds" => list.(&1, "e")}},
-        {"elementIds", 2_048, &%{"elementIds" => [text.(&1)]}},
-        {"styleChangeDetails", 200, &%{"styleChangeDetails" => list.(&1, %{})}},
-        {"tagName", 255, &element.("tagName", " " <> text.(&1) <> " ")},
-        {"htmlPreview", 8_000, &element.("htmlPreview", text.(&1))},
-        {"styles", 8_000, &element.("styles", text.(&1))},
-        {"fileName", 2_048, &element.("source", %{"fileName" => text.(&1)})},
-        {"functionName", 2_048, &element.("source", %{"functionName" => text.(&1)})},
-        {"previousValue", 8_000, &change.("previousValue", text.(&1))},
-        {"value", 8_000, &change.("value", text.(&1))}
-      ] ++
-        for(
-          key <- ~w(pageUrl pageTitle selector componentName),
-          do: {key, 2_048, &element.(key, text.(&1))}
-        ) ++
-        for key <- ~w(targetId selector property), do: {key, 2_048, &change.(key, text.(&1))}
+    test "lists in a preview annotation are counted" do
+      for {field, item, max} <- [
+            {"styleChanges", "color", 200},
+            {"elements", %{}, 50},
+            {"elementIds", "e", 50},
+            {"styleChangeDetails", %{}, 200}
+          ] do
+        record = &Map.put(record("preview-annotation"), field, List.duplicate(item, &1))
+        assert check([record.(max)]) == :ok
 
-    for {field, max, fields} <- limits do
-      assert annotation.(fields.(max)) == :ok, "#{field} at #{max}"
-      assert {:error, message} = annotation.(fields.(max + 1)), "#{field} over #{max}"
-      assert message =~ "preview annotation's #{field} can be at most "
+        assert check([record.(max + 1)]) ==
+                 {:error, "A preview annotation's #{field} can be at most #{max} entries."}
+      end
     end
 
-    records = fn count -> %{"records" => list.(count, @skill)} end
-    assert ComposerContext.check(records.(200)) == :ok
-    assert {:error, "A message can carry at most 200" <> _} = ComposerContext.check(records.(201))
+    # The contract trims these before it measures them, and no others.
+    test "space around an id or a name does not count, and around a text it does" do
+      padded = &("  " <> text(&1) <> "\n")
 
-    # Another kind's record, and a context that is not one, are not this check's.
-    long = %{"kind" => "review-comment", "comment" => text.(9_000)}
-    assert ComposerContext.check(%{"records" => [long, "junk"]}) == :ok
-    assert ComposerContext.check(nil) == :ok
+      for {kind, field, max} <- [
+            {"terminal", "terminalLabel", 255},
+            {"mention", "path", 2_048},
+            {"element", "tagName", 255},
+            {"skill", "contextId", 128}
+          ] do
+        assert check([Map.put(record(kind), field, padded.(max))]) == :ok
+        assert {:error, _} = check([Map.put(record(kind), field, padded.(max + 1))])
+      end
+
+      assert {:error, _} = check([Map.put(record("terminal"), "text", padded.(64_000))])
+    end
+
+    test "a kind this MC does not know is held to its payload's size as JSON" do
+      # {"a":"…"}: eight characters around the text, and a quote in it is written as two.
+      record = &Map.put(record("later-kind"), "payload", %{"a" => &1})
+      over = {:error, "A context record's payload can be at most 64,000 characters."}
+
+      assert check([record.(text(63_992))]) == :ok
+      assert check([record.(text(63_993))]) == over
+      assert check([record.(String.duplicate("\"", 31_996))]) == :ok
+      assert check([record.(String.duplicate("\"", 31_997))]) == over
+
+      assert check([%{"contextId" => "c1", "kind" => text(40)}]) == :ok
+
+      assert check([%{"contextId" => "c1", "kind" => text(41)}]) ==
+               {:error, "A context record's kind can be at most 40 characters."}
+    end
+
+    test "the records are counted, and measured together as JSON" do
+      assert check(List.duplicate(record("skill"), 200)) == :ok
+
+      assert check(List.duplicate(record("skill"), 201)) ==
+               {:error, "A message can carry at most 200 context records."}
+
+      # 200 excerpts within their own limit, whose quotes are written as two characters
+      # each: the last one takes the whole to the limit, then past it.
+      excerpt = &Map.put(record("terminal"), "text", &1)
+      full = List.duplicate(excerpt.(String.duplicate("\"", 40_070)), 199)
+      left = 16_000_000 - byte_size(JSON.encode!([excerpt.("") | full]))
+
+      assert check([excerpt.(text(left)) | full]) == :ok
+
+      assert check([excerpt.(text(left + 1)) | full]) ==
+               {:error, "A message's context can be at most 16,000,000 characters."}
+    end
+
+    test "what is no context is left to whoever reads it" do
+      assert ComposerContext.check(nil) == :ok
+      assert ComposerContext.check(%{"records" => "none"}) == :ok
+      assert check(["junk", nil, 1, %{"kind" => 7}]) == :ok
+      assert check([%{"kind" => "terminal", "text" => nil}]) == :ok
+    end
+
+    defp check(records), do: ComposerContext.check(%{"version" => 1, "records" => records})
+
+    defp record(kind), do: %{"contextId" => "c1", "kind" => kind}
+
+    defp text(units), do: String.duplicate("a", units - 2) <> "😀"
+
+    # The text `units` long at `path`, whose lists hold what follows them.
+    defp put_text(%{} = record, [key | rest], units),
+      do: Map.put(record, key, nested(key, rest, units))
+
+    defp nested(key, rest, units) when key in ~w(elements styleChangeDetails),
+      do: [put_text(%{}, rest, units)]
+
+    defp nested(key, [], units) when key in ~w(styleChanges elementIds), do: ["a", text(units)]
+    defp nested(_key, [], units), do: text(units)
+    defp nested(_key, rest, units), do: put_text(%{}, rest, units)
+
+    defp thousands(number) when number < 1_000, do: "#{number}"
+
+    defp thousands(number) do
+      rest = number |> rem(1_000) |> Integer.to_string() |> String.pad_leading(3, "0")
+      "#{div(number, 1_000)},#{rest}"
+    end
   end
 end

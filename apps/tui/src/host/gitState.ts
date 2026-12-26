@@ -10,7 +10,7 @@ import {
   resolveGitQuickAction,
   type GitPanelAction,
 } from "../gitActions.logic.ts";
-import { clip } from "../format.ts";
+import { clip, clipMiddle } from "../format.ts";
 import { gitElapsed, type GitLogLine, type GitProgress } from "../store.ts";
 import { sigil } from "../linkNames.ts";
 
@@ -44,7 +44,10 @@ export interface TuiGitState extends Omit<ShellGitState, "progress"> {
   readonly selectedIndex: number;
   /** The highlighted action's hint (why it is disabled, or how it opens), indented and clipped. */
   readonly selectedHint: string | null;
-  /** "↑2 ↓1 upstream", "up to date with upstream", or "" without an upstream. */
+  /**
+   * "↑2 ↓1 origin/main" or "up to date with main", the upstream's name losing its middle to
+   * fit the panel; the word "upstream" when the MC names none, and "" without an upstream.
+   */
   readonly syncLine: string;
   /** "◰ PR #12 " (GitLab: "!12") in the state's colour, then "open ↗" dimmed; "" without a PR. */
   readonly prLabel: string;
@@ -143,7 +146,7 @@ export function buildTuiGitState(input: {
     selectedHint: actions[selectedIndex]?.hint
       ? clip(`  ${actions[selectedIndex]!.hint}`, room)
       : null,
-    syncLine: status ? syncLine(status) : "",
+    syncLine: status ? syncLine(status, room) : "",
     prLabel: pr ? `◰ PR ${sigil(pr.url)}${pr.number} ` : "",
     prStateLabel: pr ? `${pr.state} ↗` : "",
     prState: pr?.state ?? null,
@@ -188,21 +191,22 @@ function remedyAction(remedy: GitActionFailureCta, room: number): TuiGitAction {
   };
 }
 
-function syncLine(status: VcsStatusResult): string {
-  const { aheadCount: ahead, behindCount: behind } = status;
-  if (ahead > 0 || behind > 0) {
-    return [ahead > 0 ? `↑${ahead}` : "", behind > 0 ? `↓${behind}` : ""]
-      .filter(Boolean)
-      .concat("upstream")
-      .join(" ");
-  }
-  return status.hasUpstream ? "up to date with upstream" : "";
+function syncLine(status: VcsStatusResult, room: number): string {
+  const { aheadCount: ahead, behindCount: behind, upstreamRef } = status;
+  if (ahead === 0 && behind === 0 && !status.hasUpstream) return "";
+  const counts = [ahead > 0 ? `↑${ahead}` : "", behind > 0 ? `↓${behind}` : ""];
+  const lead = ahead > 0 || behind > 0 ? counts.filter(Boolean).join(" ") : "up to date with";
+  const nameRoom = Math.max(MIN_UPSTREAM_COLUMNS, room - Bun.stringWidth(lead) - 1);
+  return `${lead} ${upstreamRef === undefined ? "upstream" : clipMiddle(upstreamRef, nameRoom)}`;
 }
 
 export function clampIndex(index: number, length: number): number {
   if (length <= 0) return 0;
   return Math.min(Math.max(0, index), length - 1);
 }
+
+/** The least a shortened upstream name is drawn in: as wide as the word it stands in for. */
+const MIN_UPSTREAM_COLUMNS = "upstream".length;
 
 /** What running a stacked action from the panel does, given the checkout. */
 export type GitRunPlan =

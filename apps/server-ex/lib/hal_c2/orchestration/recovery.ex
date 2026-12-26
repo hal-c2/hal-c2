@@ -25,8 +25,9 @@ defmodule HalC2.Orchestration.Recovery do
   A caller that was still owed a result, or word of a child's held queue, when the MC
   stopped gets it from `continue/0` (`Delegation.flush_pending/1`).
 
-  Only threads whose sidebar row shows an active run, background work or a task it
-  delegated that is not over (`owedResults`) are opened, with the children of those tasks.
+  Only threads whose sidebar row shows an active run, an open request, background work
+  or a task it delegated that is not over (`owedResults`) are opened, with the children
+  of those tasks.
   An MC killed outright leaves rows behind its log, so those are made again first
   (`catch_up/0`): what is settled here, and what a client is first sent, is what the log
   says. A live upgrade does not run this; its streams go on and write their own rows.
@@ -222,8 +223,9 @@ defmodule HalC2.Orchestration.Recovery do
         do: thread_id
   end
 
-  # This MC's threads (of `rows`) whose sidebar row shows an active run or background
-  # work, but those in `except`.
+  # This MC's threads (of `rows`) whose sidebar row shows an active run, background work or
+  # a question or approval still open, but those in `except`. OpenCode asks between turns
+  # too, when its background work wakes it, and waits for the answer with no run active.
   defp active_threads(rows, except) do
     for {thread_id, row} <- rows,
         thread_id not in except,
@@ -231,6 +233,7 @@ defmodule HalC2.Orchestration.Recovery do
         # one behind it; `activityRunStatus` is the latest active run's. A row stored
         # before `runningBackgroundTasks` listed all background work as pending.
         row["status"] in @active_runs or row["activityRunStatus"] != nil or
+          is_map(row["pendingRuntimeRequest"]) or
           (row["runningBackgroundTasks"] || row["pendingBackgroundTasks"] || []) != [],
         do: thread_id
   end
@@ -1073,13 +1076,14 @@ defmodule HalC2.Orchestration.Recovery do
   # a message queued behind it, held by this very settle — still counts as
   # newer-sent, so no continuation jumps it: creation order (the order of
   # `StreamState.list/2`) tells the two apart where the ordinal no longer can. A wake
-  # that never started (`lost_wake?/2`) is nobody's message.
+  # that never started (`lost_wake?/2`) is nobody's message, and one cancelled before it
+  # started waits for nothing.
   defp latest?(state, run) do
     runs = StreamState.list(state, "run")
     made = Map.new(Enum.with_index(runs, &{&1["id"], &2}))
 
     Enum.all?(runs, fn other ->
-      lost_wake?(state, other) or
+      lost_wake?(state, other) or HalC2.Projection.Shell.cancelled_unstarted?(other) or
         (HalC2.Projection.Shell.held_never_started?(other) and
            made[other["id"]] <= made[run["id"]]) or
         (other["ordinal"] || 0) <= (run["ordinal"] || 0)

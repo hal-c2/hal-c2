@@ -15,7 +15,7 @@ defmodule HalC2.Review do
   nothing to review; one under Jujutsu without Git is refused, as it cannot be read.
   """
 
-  alias HalC2.Git
+  alias HalC2.{Git, Workspace}
 
   @patch_max 120_000
   @file_max 1024 * 1024
@@ -89,29 +89,32 @@ defmodule HalC2.Review do
     branch = Git.current_branch(root)
     base = input["baseRef"] || (branch && Git.base_branch(root, branch))
 
-    scope = HalC2.Workspace.git_scope(input["cwd"])
-
-    paths =
+    paths = fn scope ->
       if file,
         do:
           for(p <- [file["path"], file["previousPath"]], p, do: ":(top,literal)#{p}") ++
             scope.exclude,
         else: scope.all
+    end
 
     limit = if file, do: @file_max, else: @patch_max
     ignore_ws = if input["ignoreWhitespace"], do: ["--ignore-all-space"], else: []
-    diff = fn ref, env -> tracked_diff(root, ref, paths, limit, ignore_ws, env) end
+    diff = fn ref, paths, env -> tracked_diff(root, ref, paths, limit, ignore_ws, env) end
+
+    working_tree = fn paths ->
+      if input["trackedOnly"] == true,
+        do: diff.("HEAD", paths, []),
+        else: dirty_diff(root, paths, file, &diff.(&1, paths, &2))
+    end
 
     dirty =
-      cond do
-        file && file["sourceKind"] == "branch-range" -> empty_diff()
-        input["trackedOnly"] == true -> diff.("HEAD", [])
-        true -> dirty_diff(root, paths, file, diff)
-      end
+      if file && file["sourceKind"] == "branch-range",
+        do: empty_diff(),
+        else: without_mc_submodules(root, paths.(Workspace.git_scope(input["cwd"])), working_tree)
 
     against_base =
       if base && branch && (file == nil or file["sourceKind"] != "working-tree"),
-        do: diff.("#{base}...HEAD", []),
+        do: diff.("#{base}...HEAD", paths.(Workspace.own_scope(input["cwd"])), []),
         else: empty_diff()
 
     %{
@@ -128,6 +131,18 @@ defmodule HalC2.Review do
         )
       ]
     }
+  end
+
+  # The `diff` of `paths` without the submodules that are changed for an MC's own files
+  # alone, taken again only when it has one. A diff too large for its files to be listed
+  # keeps them.
+  defp without_mc_submodules(root, paths, diff) do
+    shown = diff.(paths)
+
+    case HalC2.Vcs.Submodules.among(root, for(%{"path" => p} <- shown.files || [], do: p)) do
+      [] -> shown
+      subs -> diff.(with([] <- paths, do: [":(top)"]) ++ Workspace.excluding(subs))
+    end
   end
 
   # `files` is nil when the statistics would not cover every change.
@@ -292,7 +307,9 @@ defmodule HalC2.Review do
     args = @diff_args ++ ignore_ws
 
     stat =
-      case Git.run(root, args ++ ["--raw", "--numstat", "-z", ref, "--"] ++ paths,
+      case Git.run(
+             root,
+             args ++ ["--raw", "--numstat", "-z", "--end-of-options", ref, "--"] ++ paths,
              env: env,
              max_bytes: @stats_max
            ) do
@@ -312,7 +329,10 @@ defmodule HalC2.Review do
 
       {:ok, ref, files} ->
         {:ok, %{out: out, truncated: truncated}} =
-          Git.run(root, args ++ ["--patch", ref, "--"] ++ paths, env: env, max_bytes: limit)
+          Git.run(root, args ++ ["--patch", "--end-of-options", ref, "--"] ++ paths,
+            env: env,
+            max_bytes: limit
+          )
 
         %{
           diff: if(truncated, do: out <> @truncated_marker, else: out),
@@ -484,10 +504,12 @@ defmodule HalC2.Review do
   # Git takes `path` from the repository's top, and one starting with `./` or `../`
   # from the folder it runs in.
   defp at_revision(input, root, revision, path) do
-    if Enum.any?([root, input["cwd"]], &HalC2.Workspace.mc_protected?(Path.join(&1, path || ""))) do
+    if Enum.any?([root, input["cwd"]], &Workspace.mc_protected?(Path.join(&1, path || ""))) do
       {:error, outside(input, path)}
     else
-      case Git.run(input["cwd"], ["show", "#{revision}:#{path}"], max_bytes: @file_max) do
+      case Git.run(input["cwd"], ["show", "--end-of-options", "#{revision}:#{path}"],
+             max_bytes: @file_max
+           ) do
         {:ok, %{status: 0, out: out}} ->
           if String.contains?(out, <<0>>),
             do: {:error, git_error(input, "Cannot expand binary file '#{path}'.")},
@@ -508,7 +530,7 @@ defmodule HalC2.Review do
     path = Path.expand(input["newPath"], root)
 
     cond do
-      not inside?(path, root) or HalC2.Workspace.mc_protected?(path) ->
+      not inside?(path, root) or Workspace.mc_protected?(path) ->
         {:error, outside(input, input["newPath"])}
 
       true ->

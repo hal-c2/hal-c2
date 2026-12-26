@@ -268,4 +268,60 @@ defmodule HalC2.Web.WireTest do
       assert Wire.replay_patch("turn-item", %{"a" => %{"output" => "x"}}, grown) == :replacement
     end
   end
+
+  describe "the files a turn changed" do
+    defp files(count) do
+      for n <- 1..count//1,
+          do: %{"path" => "f#{n}", "kind" => "modified", "additions" => n, "deletions" => 2}
+    end
+
+    defp checkpoint(files), do: %{"id" => "c", "type" => "checkpoint", "files" => files}
+
+    # The checkpoint and the timeline's item for it both carry the list.
+    for kind <- ["checkpoint", "turn-item"] do
+      test "go as the first 200 with the totals of all, in a #{kind}" do
+        all = files(15_000)
+        sent = Wire.entity(unquote(kind), checkpoint(all))
+
+        assert sent["files"] == Enum.take(all, 200)
+
+        assert sent["filesTotal"] ==
+                 %{"count" => 15_000, "additions" => 112_507_500, "deletions" => 30_000}
+
+        assert Wire.entity(unquote(kind), sent) == sent
+      end
+
+      test "go whole and without totals up to 200, in a #{kind}" do
+        for count <- [0, 1, 200] do
+          whole = checkpoint(files(count))
+          assert Wire.entity(unquote(kind), whole) == whole
+        end
+      end
+
+      test "are the same from patches as from a snapshot, in a #{kind}" do
+        patches = [
+          %{"s" => %{"files" => files(201)}},
+          %{"s" => %{"status" => "ready"}},
+          %{"s" => %{"files" => files(200)}},
+          %{"s" => %{"files" => files(300)}},
+          %{"u" => ["files"]},
+          %{"s" => %{"files" => files(250)}},
+          %{"d" => true, "s" => checkpoint(files(3))},
+          %{"d" => true, "s" => checkpoint(files(203))}
+        ]
+
+        Enum.reduce(patches, {checkpoint([]), checkpoint([])}, fn patch, {server, client} ->
+          server = Patch.apply(server, patch)
+
+          # A replay sends the patch without what the client held before it.
+          sent = Wire.patch(unquote(kind), patch, "checkpoint", nil)
+          assert Wire.replay_patch(unquote(kind), patch, server) == {:patch, sent}
+
+          client = Patch.apply(client, sent)
+          assert client == Wire.entity(unquote(kind), server)
+          {server, client}
+        end)
+      end
+    end
+  end
 end

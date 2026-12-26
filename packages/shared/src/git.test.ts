@@ -273,4 +273,35 @@ describe("applyGitStatusStreamEvent", () => {
       pr: null,
     });
   });
+
+  it("keeps the upstream's name through a local update, and drops it with the counts", () => {
+    const local = {
+      isRepo: true,
+      hasPrimaryRemote: true,
+      isDefaultRef: false,
+      refName: "feature/demo",
+      hasWorkingTreeChanges: false,
+      workingTree: { files: [], insertions: 0, deletions: 0 },
+    };
+    const remote: VcsStatusRemoteResult = {
+      hasUpstream: true,
+      upstreamRef: "main",
+      aheadCount: 2,
+      behindCount: 1,
+      pr: null,
+    };
+    const named = applyGitStatusStreamEvent(null, { _tag: "snapshot", local, remote });
+
+    const edited = applyGitStatusStreamEvent(named, {
+      _tag: "localUpdated",
+      local: { ...local, hasWorkingTreeChanges: true },
+    });
+    expect(edited).toMatchObject({ upstreamRef: "main", aheadCount: 2, behindCount: 1 });
+
+    const gone = applyGitStatusStreamEvent(edited, {
+      _tag: "remoteUpdated",
+      remote: { hasUpstream: true, aheadCount: 0, behindCount: 0, pr: null },
+    });
+    expect(gone).not.toHaveProperty("upstreamRef");
+  });
 });

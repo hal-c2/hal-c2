@@ -85,6 +85,10 @@ defmodule HalC2.ProviderHandoffProofTest do
       "HalC2.Orchestration.Handoff.ahead/2" => @handoff,
       "HalC2.Orchestration.Handoff.fork_boundary/3" =>
         "a fork starts its conversation from its source's, which no run here does",
+      "HalC2.Orchestration.Handoff.goes_on/2" =>
+        "a fork starts its conversation from its source's, which no run here does",
+      "HalC2.Orchestration.Handoff.source_held/3" =>
+        "a fork starts its conversation from its source's, which no run here does",
       "HalC2.Orchestration.Handoff.next_turn/2" =>
         "a fork starts its conversation from its source's, which no run here does",
       "HalC2.Orchestration.Handoff.latest_run?/2" =>
@@ -124,8 +128,11 @@ defmodule HalC2.ProviderHandoffProofTest do
         "the status a turn ends with once its retry ran out of budget; finish/3 fails it",
       "HalC2.Orchestration.TurnWriter.stopped_limit/4" =>
         "arms a usage limit's recovery on a failed run's thread; recovery is not a handoff, and the run has ended as fail",
-      "HalC2.Orchestration.TurnWriter.learned_reset/3" =>
+      "HalC2.Orchestration.TurnWriter.learned_reset/4" =>
         "fills in an ended run's usage-limit reset once the provider reports it; the run has already ended as fail",
+      "HalC2.Orchestration.TurnWriter.rearm_retry/1" =>
+        "arms a taken-over turn's retry budget again, as retrying/2 does; no run changes",
+      "HalC2.Orchestration.TurnWriter.went_on/1" => @items,
       "HalC2.Orchestration.TurnWriter.holding_retry/2" => @items,
       "HalC2.Orchestration.TurnWriter.message_request?/1" => @items,
       "HalC2.Orchestration.TurnWriter.answerable_question?/1" => "reads a question's options",

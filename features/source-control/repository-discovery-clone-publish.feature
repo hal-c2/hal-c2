@@ -78,6 +78,20 @@ Feature: Finding hosting tools, cloning and publishing repositories
     When the user asks which source control tools are available
     Then GitHub is reported not authenticated and the user is told to run gh auth login
 
+  # hal-c2#3894: the check asks every server the CLI knows, and sent each one the token.
+  @mc @priority-high
+  Scenario Outline: A sign-in check sends a token from the environment to its own server alone
+    Given the login of <tool> on "git.example.org" has expired
+    And the MC's environment has a <tool> token for "git.example.com"
+    When the user asks which source control tools are available
+    Then "git.example.org" is asked without that token
+    And <name> is reported signed in to "git.example.com"
+
+    Examples:
+      | tool | name   |
+      | gh   | GitHub |
+      | glab | GitLab |
+
   # Upstream #27733: GitHub reads sent the GitHub CLI's placeholder token straight to GitHub, past its configured Unix socket.
   @backlog @mc @plugin-github @priority-low
   Scenario: GitHub requests go through the Unix socket the GitHub CLI is set to use
@@ -295,6 +309,19 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | evil.com#.ghe.com/o/n     |
       | evil.com?.ghe.com/o/n     |
       | user@evil.com.ghe.com/o/n |
+
+  # hal-c2#3894: the lookup sent GH_ENTERPRISE_TOKEN or GITLAB_TOKEN to whichever server it named.
+  @mc @priority-high
+  Scenario Outline: A repository lookup on another server is not given the environment's token
+    Given the MC's environment has a <tool> token for "git.example.com"
+    When the user looks up "https://git.example.net/acme/app" on <name> with only that token
+    Then the token is not sent to "git.example.net"
+    And the user is told that they are not signed in to "git.example.net"
+
+    Examples:
+      | tool | name   |
+      | gh   | GitHub |
+      | glab | GitLab |
 
   # Legacy: packages/shared/src/sourceControl.ts (detectSourceControlProviderFromRemoteUrl, isSshRemoteUrl)
   @mc
@@ -634,6 +661,14 @@ Feature: Finding hosting tools, cloning and publishing repositories
       | it already has a remote "backup" that points at another repository    | the remote is added as "backup-1" and "backup" is not changed    |
       | it already has the remote "mirror" that points at the new repository | "mirror" is used and no remote is added                          |
 
+  # A push to that remote would go to the other repository.
+  @mc
+  Scenario: Publishing leaves alone a remote that pushes to another repository
+    Given the project "notes" is a git repository with commits
+    And its remote "backup" points at the new repository but pushes to another
+    When the user publishes "notes" to GitHub with the remote name "backup"
+    Then the remote is added as "backup-1" and "backup" is not changed
+
   # Legacy: apps/server/src/sourceControl/SourceControlRepositoryService.ts (publishRepository: createRepository fails first)
   @mc
   Scenario: A repository the host refuses to create leaves the checkout as it was
@@ -754,7 +789,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
     When the user chooses to publish the repository
     Then publishing begins for "notes"
 
-  @backlog @mc
+  @mc
   Scenario: A clone address or folder that starts with a dash is not read as a git option
     When the user clones the repository "--bare" into the folder "-checkout"
     Then both are taken as the repository and the destination
@@ -793,16 +828,36 @@ Feature: Finding hosting tools, cloning and publishing repositories
 
   # Upstream #33439: a failed or cancelled clone left its project and an empty folder; after a
   # restart that project had no Retry, and every new clone into the folder failed.
-  @backlog @mc
+  @mc
   Scenario: Cloning into the empty folder of a failed clone's project reuses that project
     Given the clone of "acme/shop" into "~/code/shop" failed and left the folder empty
     And the MC restarted since
     When the user clones "acme/shop" into "~/code/shop" again
     Then the clone runs for the project the failed clone left
     And no second project is added for that folder
+
+  @mc
+  Scenario: Cloning into a folder waits while something an earlier clone started still works there
+    Given the clone of "acme/shop" into "~/code/shop" failed and left the folder empty
+    But a helper that clone's git started still works in the folder
+    And the MC restarted since
+    When the user clones "acme/shop" into "~/code/shop" again
+    Then that clone is refused before git starts, naming the helper
+    And the file the helper then writes is kept
+    When the helper has ended and the user clones "acme/shop" into the emptied folder
+    Then the clone runs for the project the failed clone left
+
+  # Were it cloned into, a clone that then failed would keep new threads out of the project.
+  @mc
+  Scenario: Cloning into the empty folder of a project that has threads is refused
+    Given the project "shop" has a thread and its folder "~/code/shop" is empty
+    When the user clones "acme/shop" into "~/code/shop"
+    Then the clone is refused, as the folder is the project's
+    And "shop" is as it was, and takes another thread
+
   # Upstream #34857: a query string or fragment after ".git" broke repository identity
   # normalisation, and a repo named "*.git" had both ".git" suffixes stripped.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: Normalising a remote URL keeps repository identity across query strings and ".git" suffixes
     Given a checkout has the remote URL "<url>"
     When the MC identifies its repository
@@ -822,7 +877,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
     Then the path is updated and publishing waits for a separate confirmation
 
   # Upstream #35209: a pasted repository URL is looked up by its project path on its host.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A pasted GitLab URL selects the project on its own host
     Given the user adds a GitLab project
     When the user pastes "https://git.example.org/group/sub/app"
@@ -839,7 +894,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
 
   # Upstream #36547: bracketed IPv6 SCP-style remotes (such as git@[2001:db8::1]:org/repo.git)
   # failed to normalise to the same repository identity as ssh://git@[2001:db8::1]/org/repo.git.
-  @backlog @mc
+  @mc
   Scenario: Bracketed IPv6 SCP remotes match equivalent ssh:// repository identities
     Given a repository remote is configured as "git@[2001:db8::1]:acme/shop.git"
     When the MC normalises its repository identity
@@ -847,7 +902,7 @@ Feature: Finding hosting tools, cloning and publishing repositories
 
   # Upstream #36929: repository paths whose segments were percent-encoded differently between a
   # Git remote and a pull request or commit URL failed to match the same project.
-  @backlog @mc
+  @mc
   Scenario: Repository paths match regardless of how their segments are percent-encoded
     Given a project's remote URL and a pull request or commit URL name the same repository with different percent-encoding or casing
     When the MC resolves the canonical repository key for both URLs

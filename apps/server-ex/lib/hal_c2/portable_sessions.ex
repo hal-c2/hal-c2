@@ -4,7 +4,7 @@ defmodule HalC2.PortableSessions do
   picks up where it left off instead of receiving a handoff.
 
   `export/3` reads the files the provider keeps for the thread's native session;
-  `place/3` writes a copy where the destination's instance of that provider looks
+  `place/4` writes a copy where the destination's instance of that provider looks
   for sessions of the destination project, with every recorded working directory
   rewritten, and returns the `carriedSession` the thread's provider thread keeps
   until its next run branches a new session from the copy (`HalC2.Orchestration.Handoff`).
@@ -25,7 +25,10 @@ defmodule HalC2.PortableSessions do
     * OpenCode: a store of its own, read with `opencode export <id>` and written with
       `opencode import <file>` run in the destination project. OpenCode 2 calls them
       `session export` and `session import`, and neither version reads the other's
-      export: such a thread gets the handoff.
+      export: such a thread gets the handoff. Both run in the project's agent sandbox,
+      which shows OpenCode its store, and without an untrusted project's configuration;
+      where the sandbox cannot be made they do not run, and the thread gets the handoff
+      and a note that says why.
     * A provider plugin that declares `native_sessions` says itself, with its
       `session_files/2` and `place_session/3` (`HalC2.Plugins.ProviderAdapter`).
 
@@ -50,14 +53,16 @@ defmodule HalC2.PortableSessions do
   cwd, realCwd, files}` (`realCwd` is `cwd` with links followed, which a Claude
   session records) with each file as `{name, path on this machine}`, or `{name, {:data,
   bytes}}` for what a provider's own export printed, or nil when the thread's agent
-  has no session this machine can carry.
+  has no session this machine can carry. `{:refused, note}` when it may have one that the
+  agent sandbox of the thread's project kept the MC from reading, with what to tell the
+  user.
   """
   def export(state, thread, cwd) do
     with %{} = provider_thread <- provider_thread(state, thread),
          driver = provider_thread["driver"],
          instance = provider_thread["providerInstanceId"] || driver,
          {native_id, [{_, main} | _] = found} <-
-           session_files(driver, instance, provider_thread, cwd),
+           session_files(driver, instance, provider_thread, cwd, thread["projectId"]),
          true <- held?(main) do
       %{
         "driver" => driver,
@@ -69,39 +74,68 @@ defmodule HalC2.PortableSessions do
         "files" => Enum.filter(found, fn {_name, source} -> held?(source) end)
       }
     else
+      {:refused, _note} = refused -> refused
       _ -> nil
     end
   end
 
   @doc """
   Places a carried session (decoded: each file's bytes under `"data"`, or the file at
-  `"path"` on this machine) for the project at `root`:
-  `{%{providerThreadId, carriedSession} | nil, notes}`.
+  `"path"` on this machine) for `project` (its id) in `root`, its workspace or a worktree
+  of it that no thread may be recorded in yet: `{%{providerThreadId, carriedSession} |
+  nil, notes}`.
   """
-  def place(%{"driver" => driver, "files" => [_ | _]} = session, root, archive) do
+  def place(%{"driver" => driver, "files" => [_ | _]} = session, root, archive, project) do
     cond do
-      module = plugin(driver) -> place_plugin(module, session, root, archive)
-      driver in @drivers -> place_own(session, root, archive)
-      gemini?(session["instanceId"] || driver) -> place_gemini(session, root, archive)
-      opencode?(session["instanceId"] || driver) -> place_opencode(session, root, archive)
-      true -> {nil, []}
+      module = plugin(driver) ->
+        place_plugin(module, session, root, archive)
+
+      driver in @drivers ->
+        place_own(session, root, archive)
+
+      gemini?(session["instanceId"] || driver) ->
+        place_gemini(session, root, archive)
+
+      opencode?(session["instanceId"] || driver) ->
+        place_opencode(session, root, archive, project)
+
+      true ->
+        {nil, []}
     end
   end
 
-  def place(_session, _root, _archive), do: {nil, []}
+  def place(_session, _root, _archive, _project), do: {nil, []}
 
   @doc """
-  Takes back what `place/3` wrote (its first element): the files it made and the
-  folders it made for them. A file the machine already had is left as it was, and so
-  is a copy a provider's own import or a plugin stored.
+  Takes back what `place/4` wrote (its first element): the files it made and the
+  folders it made for them, or the session OpenCode's own import stored. A file the
+  machine already had is left as it was, and so are a copy a plugin stored and an
+  OpenCode session that is no longer just what the import brought, which is logged.
+  Call it in the process that placed the session, whose sandbox closes with it, and
+  while the folder it was placed for is still there.
+
+  Always `:ok`: the thread's import failed for a reason of its own, which it reports.
   """
-  # The paths are only those `place/3` wrote, each checked by `safe?/1` under the
+  # The paths are only those `place/4` wrote, each checked by `safe?/1` under the
   # provider's own session folder.
   # sobelow_skip ["Traversal.FileModule"]
   def unplace(%{"placed" => %{"files" => files, "dirs" => dirs}}) do
     Enum.each(files, &File.rm/1)
     # Deepest first, and only while empty.
     dirs |> Enum.sort_by(&String.length/1, :desc) |> Enum.each(&File.rmdir/1)
+  end
+
+  def unplace(%{"placed" => %{"opencode" => placed}}) do
+    %{instance: instance, dialect: dialect, id: id, root: root, held: held} = placed
+    delete = fn -> opencode_delete?(instance, dialect, id, root, &opencode_same?(&1, held)) end
+
+    unless cleaned?(fn -> once_free(id, delete) end) do
+      Logger.warning(
+        "The import of a thread failed, and its OpenCode session #{id} may be left over on this machine"
+      )
+    end
+
+    :ok
   end
 
   def unplace(_placed), do: :ok
@@ -132,22 +166,45 @@ defmodule HalC2.PortableSessions do
   # which one a machine runs: a remembered version can be stale, and the program a wrapper.
   @opencode_dialects [[], ["session"]]
 
+  # The instance as the functions below take it, for one export, or for one placement in
+  # `cwd` and its taking back: its `id`, the sandbox of `project` it is contained in and
+  # whether that project is trusted, decided once for every command. `{:refused, reason}`
+  # when the sandbox cannot be made.
+  defp opencode_instance(id, cwd, project) do
+    project = project || HalC2.Projects.at(cwd)
+
+    case HalC2.AgentSandbox.outside_turn(id, cwd, project) do
+      {:ok, contain} ->
+        {:ok, %{id: id, contain: contain, trusted: HalC2.Projects.trusted?(project)}}
+
+      {:error, reason} ->
+        {:refused, reason}
+    end
+  end
+
   # `{session id, [{name, {:data, export}}]}`: what OpenCode's export of it prints.
-  defp opencode_source(instance, provider_thread, cwd) do
+  defp opencode_source(instance, provider_thread, cwd, project) do
     with id when is_binary(id) <-
            get_in(provider_thread, ["nativeThreadRef", "nativeId"]) ||
              get_in(provider_thread, ["carriedSession", "nativeId"]),
+         {:ok, instance} <- opencode_instance(instance, cwd, project),
          {:found, text, _export} <- opencode_export(instance, id, cwd) do
       {id, [{@opencode_file, {:data, text}}]}
     else
-      _ -> nil
+      {:refused, reason} ->
+        Logger.warning("OpenCode's session was not exported from #{cwd}. #{reason}")
+        machine = HalC2.ThreadArchive.label()
+        {:refused, "OpenCode's session could not be read on #{machine}. #{reason}"}
+
+      _ ->
+        nil
     end
   end
 
   # What the instance's OpenCode says of session `id`: `{:found, its export as printed,
-  # decoded}`, `{:missing, dialect}` when it says it has none, or `:unknown`. OpenCode 1
-  # says "not found" for any session it cannot read, so `opencode_lacks?/4` has the last
-  # word on a missing one.
+  # decoded}`, `{:missing, dialect}` when it says it has none, `{:refused, reason}` when its
+  # sandbox refuses to start it, or `:unknown`. OpenCode 1 says "not found" for any session it
+  # cannot read, so `opencode_lacks/4` has the last word on a missing one.
   defp opencode_export(instance, id, cwd, dialects \\ @opencode_dialects) do
     Enum.reduce_while(dialects, :unknown, fn dialect, unknown ->
       case opencode(instance, dialect ++ ["export", id], cwd) do
@@ -162,6 +219,9 @@ defmodule HalC2.PortableSessions do
             do: {:halt, {:missing, dialect}},
             else: {:cont, unknown}
 
+        {:refused, _reason} = refused ->
+          {:halt, refused}
+
         # It cannot be run or does not come back: the other command would not either.
         nil ->
           {:halt, unknown}
@@ -173,47 +233,110 @@ defmodule HalC2.PortableSessions do
   # change one of its own. OpenCode 1 needs asking: its import moves a session it already
   # has to this project and adds the messages it lacks. Its store answers with no rows, or
   # fails, where its export calls every failure "not found". OpenCode 2 needs no asking:
-  # its import leaves a session it already has as it is.
-  defp opencode_lacks?(instance, [], id, root) do
+  # its import leaves a session it already has as it is. `{:ok, []}` when it is certain.
+  defp opencode_lacks(instance, [], id, root), do: opencode_rows(instance, "id", id, root)
+  defp opencode_lacks(_instance, ["session"], _id, _root), do: {:ok, []}
+
+  # The sessions in OpenCode 1's store whose `column` is `id`: `{:ok, rows}`, `:error`, or
+  # `{:refused, reason}` when its sandbox refuses to start it.
+  defp opencode_rows(instance, column, id, root) do
     # The id comes from another machine and is put into a query.
     with true <- id =~ ~r/\A[\w-]+\z/,
-         query = "SELECT id FROM session WHERE id = '#{id}'",
+         query = "SELECT id FROM session WHERE #{column} = '#{id}'",
          {0, out, _err} <- opencode(instance, ["db", query, "--format", "json"], root) do
-      JSON.decode(out) == {:ok, []}
+      JSON.decode(out)
     else
-      _ -> false
+      {:refused, _reason} = refused -> refused
+      _ -> :error
     end
   end
 
-  defp opencode_lacks?(_instance, ["session"], _id, _root), do: true
-
   # OpenCode keeps sessions in a store of its own, so its own import puts the copy
   # there, run in the destination project so the session belongs to it. A session the
-  # destination already has is its own copy: it stays, and nothing is carried.
-  defp place_opencode(%{"files" => [file | _]} = session, root, archive) do
-    instance = session["instanceId"] || session["driver"]
+  # destination already has is its own copy: it stays, and nothing is carried. Nor is one
+  # that another move is bringing at this moment: the thread moves with the handoff
+  # instead of waiting for how that ends.
+  defp place_opencode(%{"files" => [file | _]} = session, root, archive, project) do
+    instance_id = session["instanceId"] || session["driver"]
     id = session["nativeId"]
 
     with {:ok, data} <- bytes(file),
          {:ok, %{"info" => %{"id" => ^id}} = export} <- JSON.decode(data),
-         {:missing, dialect} <- opencode_export(instance, id, root),
-         true <- opencode_lacks?(instance, dialect, id, root),
+         {:ok, instance} <- opencode_instance(instance_id, root, project),
          export = rehome(export, session["cwd"], root),
-         :ok <- opencode_import(instance, dialect, export, root) do
+         {:ok, dialect, held} <- alone(id, fn -> opencode_bring(instance, export, root) end) do
       {%{
          "providerThreadId" => session["providerThreadId"],
          "carriedSession" => %{
            "driver" => session["driver"],
-           "instanceId" => instance,
+           "instanceId" => instance_id,
            "nativeId" => id,
            "path" => nil,
            "from" => get_in(archive, ["thread", "machine"])
+         },
+         "placed" => %{
+           "opencode" => %{instance: instance, dialect: dialect, id: id, root: root, held: held}
          }
        }, []}
     else
+      {:refused, reason} -> {nil, ["OpenCode's session was not carried. #{reason}"]}
       _ -> {nil, []}
     end
   end
+
+  # `{:ok, dialect, what OpenCode now has of the session}`, `{:refused, reason}` when its
+  # sandbox refused to start a command before the import, the import, or the one that asks
+  # for what it left, or anything else when it was not brought.
+  defp opencode_bring(instance, %{"info" => %{"id" => id}} = export, root) do
+    with {:missing, dialect} <- opencode_export(instance, id, root),
+         {:ok, []} <- opencode_lacks(instance, dialect, id, root),
+         {:ok, held} <- opencode_import(instance, dialect, export, root),
+         do: {:ok, dialect, held}
+  end
+
+  # Runs `fun`, which asks for session `id`, imports it or cleans it up, while no other
+  # move on this machine does: `{:error, :held}` while one does. Another MC with a home of
+  # its own, and a person's own `opencode`, take no such lock. The id is another machine's,
+  # so the file is not named after it as it is; the file stays, as removing it could let
+  # two moves each lock one of that name.
+  defp alone(id, fun) do
+    name = :crypto.hash(:sha256, id) |> Base.encode16(case: :lower)
+    HalC2.HomeLock.with_lock(Path.join([HalC2.Paths.data_dir(), "session-locks", name]), fun)
+  end
+
+  # As `alone/2`, waiting for the other move to end. `cleaned?/1` ends the wait.
+  defp once_free(id, fun) do
+    with {:error, :held} <- alone(id, fun) do
+      Process.sleep(200)
+      once_free(id, fun)
+    end
+  end
+
+  # Whether the clean-up `fun` says that nothing is left. It has as long as one command of
+  # OpenCode, and one that breaks or takes longer only means "no".
+  defp cleaned?(fun) do
+    task =
+      Task.async(fn ->
+        try do
+          fun.()
+        catch
+          kind, reason ->
+            Logger.warning(
+              "A clean-up of an OpenCode session broke: " <>
+                Exception.format(kind, reason, __STACKTRACE__)
+            )
+
+            false
+        end
+      end)
+
+    case Task.yield(task, opencode_limit_ms()) || Task.shutdown(task, :brutal_kill) do
+      {:ok, gone?} -> gone?
+      _ -> false
+    end
+  end
+
+  defp opencode_limit_ms, do: Application.get_env(:hal_c2, :opencode_limit_ms, 30_000)
 
   # An import that exits 0 may have done nothing (OpenCode 2 answers so for a session
   # that "already exists"), so only one that says it imported this session counts. What a
@@ -224,49 +347,60 @@ defmodule HalC2.PortableSessions do
   #   * OpenCode 2 stores all of it or nothing, and says "Imported session" only of one it
   #     made. When it fails instead, a session found there may be the machine's own, which
   #     its export missed, or this one, stored before the answer was lost: it stays.
+  #
+  # `{:ok, what OpenCode now has of the session}` once it is there whole.
   defp opencode_import(instance, dialect, %{"info" => %{"id" => id}} = export, root) do
     result = opencode(instance, dialect ++ ["import"], root, JSON.encode!(export))
     said_made? = match?({0, _, _}, result) and elem(result, 1) =~ "Imported session: #{id}"
 
     cond do
-      said_made? and opencode_arrived?(instance, dialect, export, root) -> :ok
-      match?({0, _, _}, result) and not said_made? and dialect != [] -> :error
-      true -> opencode_take_back(instance, dialect, export, root, said_made? or dialect == [])
+      # It was never started, so there is nothing to take back.
+      match?({:refused, _reason}, result) ->
+        result
+
+      said_made? ->
+        case opencode_arrived(instance, dialect, export, root) do
+          {:ok, held} ->
+            {:ok, held}
+
+          failed ->
+            opencode_take_back(instance, dialect, export, root, true)
+            failed
+        end
+
+      match?({0, _, _}, result) and dialect != [] ->
+        :error
+
+      true ->
+        opencode_take_back(instance, dialect, export, root, dialect == [])
     end
   end
 
-  # Whether the whole session is in the project at `root`, by what OpenCode 2 says of it.
-  # OpenCode 1 always imports into the folder it runs in, and is not asked again.
-  defp opencode_arrived?(_instance, [], _export, _root), do: true
+  # `{:ok, the session}` when all of it is in the project at `root`, by what OpenCode 2 says
+  # of it, or `{:refused, reason}` when its sandbox refuses to start it to say so. OpenCode 1
+  # always imports into the folder it runs in, and is not asked again.
+  defp opencode_arrived(_instance, [], export, root),
+    do: {:ok, put_in(export, ["info", "directory"], root)}
 
-  defp opencode_arrived?(instance, dialect, %{"info" => %{"id" => id}} = export, root) do
+  defp opencode_arrived(instance, dialect, %{"info" => %{"id" => id}} = export, root) do
     with {:found, _text, %{"info" => %{"location" => %{"directory" => dir}}} = held} <-
-           opencode_export(instance, id, root, [dialect]) do
-      is_binary(dir) and Paths.real(dir) == Paths.real(root) and
-        opencode_messages(held) == opencode_messages(export)
+           opencode_export(instance, id, root, [dialect]),
+         true <- is_binary(dir) and Paths.real(dir) == Paths.real(root),
+         true <- opencode_messages(held) == opencode_messages(export) do
+      {:ok, held}
     else
-      _ -> false
+      {:refused, _reason} = refused -> refused
+      _ -> :error
     end
   end
 
   # Removes what a failed import left of the session if the import `made?` it, and logs
   # whatever stays. One with a message that was not carried has been worked in since: it
-  # stays too.
+  # stays too. Always `:error`, the import's own answer.
   defp opencode_take_back(instance, dialect, %{"info" => %{"id" => id}} = export, root, made?) do
-    gone? =
-      case opencode_export(instance, id, root, [dialect]) do
-        {:missing, _dialect} ->
-          opencode_lacks?(instance, dialect, id, root)
+    ours? = &(made? and MapSet.subset?(opencode_messages(&1), opencode_messages(export)))
 
-        {:found, _text, held} ->
-          made? and MapSet.subset?(opencode_messages(held), opencode_messages(export)) and
-            match?({0, _, _}, opencode(instance, ["session", "delete", id], root))
-
-        :unknown ->
-          false
-      end
-
-    unless gone? do
+    unless cleaned?(fn -> opencode_delete?(instance, dialect, id, root, ours?) end) do
       Logger.warning(
         "OpenCode could not import session #{id}. What this machine has of it may be left over"
       )
@@ -274,6 +408,53 @@ defmodule HalC2.PortableSessions do
 
     :error
   end
+
+  # Deletes session `id` where what OpenCode has of it is `ours?` and no session came from
+  # it, as `session delete` takes those along: whether it is certain that none is left.
+  defp opencode_delete?(instance, dialect, id, root, ours?) do
+    case opencode_export(instance, id, root, [dialect]) do
+      {:missing, _dialect} ->
+        opencode_lacks(instance, dialect, id, root) == {:ok, []}
+
+      {:found, _text, held} ->
+        ours?.(held) and opencode_childless?(instance, dialect, id, root) and
+          match?({0, _, _}, opencode(instance, ["session", "delete", id], root))
+
+      {:refused, reason} ->
+        Logger.warning("OpenCode's session #{id} was not taken back. #{reason}")
+        false
+
+      :unknown ->
+        false
+    end
+  end
+
+  # OpenCode 2's `api` asks the server its `session` commands use, so it answers in a
+  # sandbox where they do.
+  defp opencode_childless?(instance, [], id, root),
+    do: opencode_rows(instance, "parent_id", id, root) == {:ok, []}
+
+  defp opencode_childless?(instance, ["session"], id, root) do
+    address = "/api/session?parentID=" <> URI.encode_www_form(id)
+
+    with {0, out, _err} <- opencode(instance, ["api", "get", address], root) do
+      match?({:ok, %{"data" => []}}, JSON.decode(out))
+    else
+      _ -> false
+    end
+  end
+
+  # Whether the session OpenCode has now is the one the import left. OpenCode 2 said then
+  # what it has, with the time of its last change. OpenCode 1 is compared with what it was
+  # given, except for what its import sets itself: the project and the folder in it.
+  defp opencode_same?(now, then), do: opencode_kept(now) == opencode_kept(then)
+
+  defp opencode_kept(%{"info" => %{"directory" => dir} = info} = export) when is_binary(dir) do
+    info = info |> Map.drop(["projectID", "path"]) |> Map.put("directory", Paths.real(dir))
+    %{export | "info" => info}
+  end
+
+  defp opencode_kept(export), do: export
 
   defp opencode_messages(export) do
     for message <- List.wrap(export["messages"]), into: MapSet.new() do
@@ -313,16 +494,17 @@ defmodule HalC2.PortableSessions do
   defp rehome(export, _from, _to), do: export
 
   # Runs the instance's `opencode` with `args` in `cwd`, and `input` as a file it is given
-  # last: `{status, stdout, stderr}`, or nil when it cannot be run or does not come back
-  # (the thread then moves with the handoff). The conversation is in those files, so they
-  # are the owner's alone from the start and gone when this returns.
+  # last: `{status, stdout, stderr}`, `{:refused, reason}` when its agent sandbox refuses to
+  # start it, or nil when it cannot be run or does not come back (the thread then moves with
+  # the handoff). The conversation is in those files, so they are the owner's alone from the
+  # start and gone when this returns.
   # The files are named here, in a new scratch folder.
   # sobelow_skip ["Traversal.FileModule"]
-  defp opencode(instance, args, cwd, input \\ nil) do
-    [program | rest] =
-      case Application.get_env(:hal_c2, :acp_commands, %{})[instance] do
+  defp opencode(%{contain: contain} = instance, args, cwd, input \\ nil) do
+    command =
+      case Application.get_env(:hal_c2, :acp_commands, %{})[instance.id] do
         [_ | _] = command -> command
-        _ -> [HalC2.Acp.binary_path(instance)]
+        _ -> [HalC2.Acp.binary_path(instance.id)]
       end
 
     HalC2.Scratch.with_dir("hal-c2-opencode", fn dir ->
@@ -332,15 +514,29 @@ defmodule HalC2.PortableSessions do
       Enum.each(files, &HalC2.Paths.create_private!/1)
       if input, do: File.write!(file, input)
       args = if input, do: args ++ [file], else: args
+      env = HalC2.Acp.instance_env(instance.id)
+      env = if instance.trusted, do: env, else: HalC2.Acp.OpenCode.without_project_config(env)
 
       # Output goes to files: OpenCode 1 exits before a pipe has taken all of a large
-      # export, and says 0. With nothing to read, so it never waits for input.
-      script = ~s(out=$1 err=$2; shift 2; exec "$@" </dev/null >"$out" 2>"$err")
-      argv = ["-c", script, "sh", out, err, program | rest ++ args]
-      env = HalC2.Acp.instance_env(instance)
+      # export, and says 0. With nothing to read, so it never waits for input. The shell
+      # opens the files outside the sandbox, which shows only the one given as input: the
+      # microVM leaves out a path in the arguments that is outside the home folder.
+      contain =
+        if contain && input, do: Map.update!(contain, :readable, &[file | &1]), else: contain
 
-      case HalC2.Command.run("sh", argv, cd: cwd, env: env, timeout: 30_000) do
-        {:ok, %{code: code}} -> {code, File.read!(out), File.read!(err)}
+      script = ~s(out=$1 err=$2; shift 2; exec "$@" </dev/null >"$out" 2>"$err")
+      limit = opencode_limit_ms()
+
+      # An Omarchy dispatcher finds the CLI it runs through its environment.
+      env = if contain, do: HalC2.ProviderCli.env(command, env), else: env
+
+      with {:ok, argv, env} <- HalC2.AgentSandbox.launch(command ++ args, env, contain),
+           argv = ["-c", script, "sh", out, err | argv],
+           {:ok, %{code: code}} <-
+             HalC2.Command.run("sh", argv, cd: cwd, env: env, timeout: limit) do
+        {code, File.read!(out), File.read!(err)}
+      else
+        {:error, reason} when is_binary(reason) -> {:refused, reason}
         {:error, _reason} -> nil
       end
     end)
@@ -579,7 +775,7 @@ defmodule HalC2.PortableSessions do
   end
 
   # `{native id, [{name, path}]}` with the main file first, or nil.
-  defp session_files(driver, instance, provider_thread, cwd) do
+  defp session_files(driver, instance, provider_thread, cwd, project) do
     cond do
       module = plugin(driver) ->
         with id when is_binary(id) <-
@@ -595,7 +791,7 @@ defmodule HalC2.PortableSessions do
         gemini_source(instance, provider_thread)
 
       opencode?(instance) ->
-        opencode_source(instance, provider_thread, cwd)
+        opencode_source(instance, provider_thread, cwd, project)
 
       true ->
         nil
@@ -634,7 +830,7 @@ defmodule HalC2.PortableSessions do
       else: projects |> Path.join("*/#{id}.jsonl") |> Path.wildcard() |> List.first()
   end
 
-  # `[{name, path}]`, the main file first; a name is relative to where `place/3` puts it.
+  # `[{name, path}]`, the main file first; a name is relative to where `place/4` puts it.
   defp files("codex", instance, main),
     do: [{Path.relative_to(main, codex_home(instance)), main}]
 

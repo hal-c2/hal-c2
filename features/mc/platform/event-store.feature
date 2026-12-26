@@ -404,7 +404,7 @@ Feature: The MC's event store and projections
 
   # Upstream #26763: a CLI command run beside a running server applied its own build's pending
   # migrations to that server's database, and the server later refused to start.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A command of another MC release leaves a running MC's store alone
     Given an MC is running on the home "work"
     And a newer MC release changes the store's format
@@ -413,21 +413,21 @@ Feature: The MC's event store and projections
     And the store of "work" is unchanged
   # Upstream #29956: the doctor's reclaim gave no warning of how long it takes and printed nothing
   # while it ran.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: The doctor warns how long reclaiming takes and reports each step
     Given a store of several gigabytes that cannot shrink online
     When the user runs the doctor command's reclaim
     Then it first warns that the reclaim needs time and free space in proportion to the store
     And it prints each step as it runs, with the time it took
   # Upstream #23496: an external read transaction pinning the SQLite WAL blocked MC writes indefinitely once the WAL crossed its checkpoint threshold.
-  @backlog @mc
+  @mc
   Scenario: An external reader pinning the SQLite WAL does not indefinitely stall MC writes
     Given an outside process holds an open read transaction on the MC SQLite database while the WAL exceeds its checkpoint threshold
     When the checkpoint worker cannot truncate the WAL because of that reader
     Then it releases writer admission so MC writes keep moving and retries checkpointing once the reader finishes
 
   # Upstream #35728: a slow database write no longer freezes the server.
-  @backlog @mc @shared @priority-high
+  @backlog-tui @backlog-desktop @backlog-mobile @mc @shared @priority-high
   Scenario: A slow save does not disconnect clients
     Given a database write takes longer than 15 seconds
     When a connected client checks the connection during the write
@@ -451,7 +451,7 @@ Feature: The MC's event store and projections
 
   # Upstream #30066: SQLite databases migrated via page-level backup retained auto_vacuum=NONE and
   # never returned freed pages to disk.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Migrated SQLite databases enable incremental auto-vacuum so freed space returns to disk
     Given a SQLite state database was created by migrating an older database with auto_vacuum disabled
     When the MC initializes the migrated database

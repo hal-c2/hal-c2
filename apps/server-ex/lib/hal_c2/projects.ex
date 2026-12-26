@@ -44,6 +44,33 @@ defmodule HalC2.Projects do
     end
   end
 
+  @doc """
+  Readies project `id` for a clone into its folder `root`: what it holds is about to
+  change, so trust given to it is asked for again. `:in_use` when it has threads (as an
+  unforced `project.delete` sees them), an error when it is no longer at `root`; the
+  project is then left as it is.
+  """
+  @spec take_for_clone(String.t(), String.t()) :: :ok | :in_use | {:error, String.t()}
+  def take_for_clone(id, root) do
+    if threads(id) == [] do
+      taken =
+        update(id, fn
+          %{"workspaceRoot" => ^root, "trusted" => false} = current ->
+            current
+
+          %{"workspaceRoot" => ^root} = current ->
+            Map.merge(current, %{"trusted" => false, "updatedAt" => Entities.now()})
+
+          _moved ->
+            {:error, "Project #{id} has just moved to another folder. Clone again."}
+        end)
+
+      with {:ok, _} <- taken, do: :ok
+    else
+      :in_use
+    end
+  end
+
   defp apply_mutation(%{"type" => "project.create", "projectId" => id} = m, opts) do
     root = workspace_root(m["workspaceRoot"] || "")
 
@@ -226,6 +253,7 @@ defmodule HalC2.Projects do
     end
   end
 
+  # `fun` answers the project as it is to be, or an error that leaves it as it is.
   defp update(id, fun) do
     HalC2.Streams.transact(id, :project, fn state ->
       case StreamState.get(state, "project")[id] do
@@ -237,15 +265,16 @@ defmodule HalC2.Projects do
           {[], {:error, "unknown project #{id}"}}
 
         current ->
-          next = fun.(current)
-
-          case Patch.diff(current, next) do
-            :unchanged -> {[], {:ok, contract(next)}}
-            patch -> {[{"project", id, patch}], {:ok, contract(next)}}
+          case fun.(current) do
+            {:error, _} = error -> {[], error}
+            next -> changed(id, Patch.diff(current, next), next)
           end
       end
     end)
   end
+
+  defp changed(_id, :unchanged, project), do: {[], {:ok, contract(project)}}
+  defp changed(id, patch, project), do: {[{"project", id, patch}], {:ok, contract(project)}}
 
   defp identify(nil), do: &Map.delete(&1, "repositoryIdentity")
   defp identify(identity), do: &Map.put(&1, "repositoryIdentity", identity)
@@ -327,7 +356,12 @@ defmodule HalC2.Projects do
       key = HalC2.AgentSessions.remote_key(url)
       # `host/owner/.../name` without the host, in the capitals the remote writes
       # (the key is lowercase, so grouping ignores them).
-      path = display_path(url, key)
+      path =
+        case HalC2.RepositoryKey.parts(url) do
+          {_host, path} -> path
+          nil -> display_path(url, key)
+        end
+
       segments = String.split(path, "/", trim: true)
 
       %{
@@ -576,8 +610,9 @@ defmodule HalC2.Projects do
   end
 
   @doc """
-  The id of this MC's project a directory belongs to: a thread's worktree, or
-  the project whose workspace holds it (the deepest one). Nil when none does.
+  The id of this MC's project a directory belongs to: a thread's worktree, the
+  project whose workspace holds it (the deepest one), or that of another checkout of
+  the repository it is a linked worktree of. Nil when none does.
   """
   def at(path) when is_binary(path) do
     path = Path.expand(path)
@@ -595,18 +630,7 @@ defmodule HalC2.Projects do
         end
       )
 
-    worktree ||
-      HalC2.Shell.query(mc: :local, kind: "project", present: "workspaceRoot")
-      |> Enum.flat_map(fn
-        {_key, {"project", %{"workspaceRoot" => root, "id" => id} = row}}
-        when is_binary(root) ->
-          if row["deletedAt"] == nil and within?(path, root), do: [{root, id}], else: []
-
-        _ ->
-          []
-      end)
-      |> Enum.max_by(fn {root, _} -> byte_size(root) end, fn -> {nil, nil} end)
-      |> elem(1)
+    worktree || in_workspace(path, workspaces())
   end
 
   def at(_path), do: nil
@@ -634,6 +658,61 @@ defmodule HalC2.Projects do
     )
   end
 
+  # `{root, id}` of every live project.
+  defp workspaces do
+    for {_key, {"project", %{"workspaceRoot" => root, "id" => id} = row}} <-
+          HalC2.Shell.query(mc: :local, kind: "project", present: "workspaceRoot"),
+        is_binary(root) and row["deletedAt"] == nil,
+        do: {root, id}
+  end
+
+  # The paths are compared as they are written, and only when that finds none with their
+  # links followed, as git gives them.
+  defp in_workspace(path, workspaces) do
+    with nil <- holding(path, workspaces) do
+      real = &(HalC2.Paths.canonical(&1) || &1)
+      path = real.(path)
+      workspaces = for {root, id} <- workspaces, do: {real.(root), id}
+      holding(path, workspaces) || in_worktree(path, workspaces)
+    end
+  end
+
+  defp holding(path, workspaces) do
+    workspaces
+    |> Enum.filter(fn {root, _id} -> within?(path, root) end)
+    |> Enum.max_by(fn {root, _id} -> byte_size(root) end, fn -> {nil, nil} end)
+    |> elem(1)
+  end
+
+  # A linked worktree is in no workspace and, until a thread is recorded in it, in no
+  # thread's either. Its project is the one that has the same folder in another checkout
+  # of the repository, else the one nearest that checkout's root.
+  defp in_worktree(path, workspaces) do
+    with {top, repository, true} <- HalC2.AgentSessions.checkout_of(path) do
+      here = below(path, top)
+
+      candidates =
+        for {root, id} <- workspaces,
+            {other, ^repository, _linked?} when other != top <-
+              [HalC2.AgentSessions.checkout_of(root)],
+            do: {below(root, other), id}
+
+      candidates
+      |> Enum.max_by(
+        fn {folder, _id} ->
+          if List.starts_with?(here, folder), do: length(folder), else: -length(folder)
+        end,
+        fn -> {nil, nil} end
+      )
+      |> elem(1)
+    else
+      _ -> nil
+    end
+  end
+
+  # The folders from `top` down to `path`, which is `top` or in it.
+  defp below(path, top), do: Enum.drop(Path.split(path), length(Path.split(top)))
+
   @doc "Every folder of this MC's projects: thread worktrees and live project workspaces."
   def roots do
     worktrees =
@@ -642,13 +721,7 @@ defmodule HalC2.Projects do
           is_binary(row["worktreePath"]),
           do: row["worktreePath"]
 
-    workspaces =
-      for {{_mc, _id}, {"project", row}} <-
-            HalC2.Shell.query(mc: :local, kind: "project", present: "workspaceRoot"),
-          row["deletedAt"] == nil and is_binary(row["workspaceRoot"]),
-          do: row["workspaceRoot"]
-
-    worktrees ++ workspaces
+    worktrees ++ for({root, _id} <- workspaces(), do: root)
   end
 
   defp within?(path, root) do

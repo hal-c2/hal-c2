@@ -44,6 +44,10 @@ defmodule HalC2.Auth do
   @ticket_ttl :timer.minutes(5)
   # Expired pairing tokens, sessions, tickets and proofs are dropped this often.
   @prune_every :timer.minutes(10)
+  # How long noting a connection waits for the database, in ms, and how long until it is
+  # tried again (`save_connections/2`).
+  @brief_wait 100
+  @retry_every 1_000
   @standard_scopes ~w(orchestration:read orchestration:operate terminal:operate review:write relay:read)
   @admin_scopes @standard_scopes ++ ~w(access:read access:write relay:write)
   @desktop_ttl :timer.hours(24)
@@ -896,14 +900,13 @@ defmodule HalC2.Auth do
     if session_exists?(state.path, id) do
       Process.monitor(socket)
       :ets.insert(@live, {{:socket, socket}, id})
+      connection = {id, now(), client}
 
-      with_db(state.path, fn db ->
-        exec(
-          db,
-          "UPDATE auth_sessions SET last_connected_at = ?1, surface = COALESCE(?3, surface), app_version = COALESCE(?4, app_version) WHERE id = ?2",
-          [now(), id, client[:surface], client[:app_version]]
-        )
-      end)
+      state =
+        case state do
+          %{unsaved: earlier} -> %{state | unsaved: earlier ++ [connection]}
+          _ -> save_connections(state, [connection])
+        end
 
       {:noreply, broadcast(state, client_events(state, id))}
     else
@@ -929,6 +932,20 @@ defmodule HalC2.Auth do
     {:noreply, broadcast(state, removed_clients(expired))}
   end
 
+  # Connections a slow save kept out of the store (`save_connections/2`).
+  def handle_info(:save_connections, state) do
+    connections = Map.get(state, :unsaved, [])
+
+    case save_connections(state, connections) do
+      %{unsaved: _} = state ->
+        {:noreply, state}
+
+      state ->
+        ids = connections |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
+        {:noreply, broadcast(state, Enum.flat_map(ids, &client_events(state, &1)))}
+    end
+  end
+
   # A watcher left, or a socket closed (its session may now be offline).
   @impl true
   def handle_info({:DOWN, _ref, :process, pid, _}, state) do
@@ -947,6 +964,30 @@ defmodule HalC2.Auth do
   def handle_info({:"ETS-TRANSFER", _table, _from, _data}, state), do: {:noreply, state}
 
   # --- store -------------------------------------------------------------------
+
+  # Notes when sessions connected and what their clients reported: `{id, at, report}`,
+  # oldest first. Those a slow save keeps out of the store wait in `:unsaved` for
+  # `:save_connections`, as everyone who asks Auth something would wait for that save
+  # otherwise.
+  defp save_connections(state, connections) do
+    saved =
+      try_write(state.path, fn db ->
+        for {id, at, client} <- connections do
+          exec(
+            db,
+            "UPDATE auth_sessions SET last_connected_at = ?1, surface = COALESCE(?3, surface), app_version = COALESCE(?4, app_version) WHERE id = ?2",
+            [at, id, client[:surface], client[:app_version]]
+          )
+        end
+      end)
+
+    if saved == :busy do
+      Process.send_after(self(), :save_connections, @retry_every)
+      Map.put(state, :unsaved, connections)
+    else
+      Map.delete(state, :unsaved)
+    end
+  end
 
   defp prune_expired(path) do
     now = now()
@@ -1275,7 +1316,12 @@ defmodule HalC2.Auth do
 
   # --- helpers -----------------------------------------------------------------
 
-  defp ensure_schema(db) do
+  @doc """
+  Creates in `db` every table and column of this release that it lacks, and fills what
+  older rows left out. `HalC2.StoreGuard` asks it what the format is.
+  """
+  @spec ensure_schema(reference) :: term
+  def ensure_schema(db) do
     Enum.each(@schema, &(:ok = Sqlite3.execute(db, &1)))
 
     for {table, column, type} <- @columns do
@@ -1372,6 +1418,25 @@ defmodule HalC2.Auth do
     after
       Sqlite3.close(db)
     end
+  end
+
+  # Writes at once, or answers `:busy` when a save has held the database for `@brief_wait`.
+  defp try_write(path, fun) do
+    with_db(path, fn db ->
+      :ok = Sqlite3.execute(db, "PRAGMA busy_timeout = #{@brief_wait}")
+
+      case Sqlite3.execute(db, "BEGIN IMMEDIATE") do
+        :ok ->
+          result = fun.(db)
+          :ok = Sqlite3.execute(db, "COMMIT")
+          result
+
+        {:error, reason} ->
+          if to_string(reason) =~ ~r/locked|busy/i,
+            do: :busy,
+            else: raise("the store at #{path} could not be written: #{reason}")
+      end
+    end)
   end
 
   # All or nothing: `fun` returning `{:rollback, result}` rolls the statements back and

@@ -398,8 +398,12 @@ defmodule HalC2.Codex.ThreadRuntime do
        # Codex started for a goal no run waits on (`stop_goal_turn/2`) has no provider turn.
        leftover: nil,
        # A usage-limit failure whose reset Codex had not named when the turn
-       # stopped: `%{ids: the turn's ids}` while its reset is still unknown.
+       # stopped: `%{ids: the turn's ids, reported: whether it ended a delegated task}`
+       # while its reset is still unknown.
        usage_failure: nil,
+       # A delegated child's turn Codex ended on a limit, its run going on until Codex
+       # says when the limit resets (`hold_for_reset/4`): how the turn ended.
+       reset_hold: nil,
        # Codex's goal for the native thread (`HalC2.Codex.Goals.from_codex/1`), the
        # provider thread it is shown on, the follow-up turn a goal's run waits for
        # (`hold_for_goal/1`), and whether a turn Codex starts for the goal now is
@@ -463,6 +467,10 @@ defmodule HalC2.Codex.ThreadRuntime do
       with %{overload: %{hold: hold, attempt: attempt}} when hold != nil <- restored,
            do: Process.send_after(self(), {:overload_retry, hold}, overload_delay_ms(attempt))
 
+      # And as does one waiting for Codex to say when its limit resets.
+      with %{reset_hold: %{hold: hold}} <- restored,
+           do: Process.send_after(self(), {:reset_unanswered, hold}, reset_answer_ms())
+
       state = Durable.restored(restored, :conn, conn, snapshot)
       {:reply, :ok, resend_stop(state)}
     else
@@ -523,6 +531,7 @@ defmodule HalC2.Codex.ThreadRuntime do
         interrupting: nil,
         stopped: false,
         usage_failure: nil,
+        reset_hold: nil,
         goal_hold: nil,
         goal_stop: false,
         overload: nil,
@@ -596,6 +605,13 @@ defmodule HalC2.Codex.ThreadRuntime do
     {:reply, :ok, end_turn(state, "interrupted", nil)}
   end
 
+  # Codex ended the turn already, on a limit: the run ends with it, not waiting to hear
+  # when it resets.
+  def handle_call(:interrupt, _from, %{turn: %{}, reset_hold: %{}} = state) do
+    state = state |> pause_goal() |> Map.put(:stopped, true)
+    {:reply, :ok, end_turn(state, "failed", nil)}
+  end
+
   # A turn held for a left-over one to end (`stop_leftover/1`) has not started: it ends.
   def handle_call(:interrupt, _from, %{turn: %{}, leftover: %{hold: _} = leftover} = state) do
     finish(state, "interrupted", nil)
@@ -651,6 +667,15 @@ defmodule HalC2.Codex.ThreadRuntime do
       )
       when hold != nil,
       do: {:reply, :ok, %{state | overload: %{overload | steers: overload.steers ++ [message]}}}
+
+  # Nor is there a turn to steer while the run waits to hear when its limit resets: it
+  # ends, and the message starts a run of its own.
+  def handle_call(
+        {:steer, run_id, _message},
+        _from,
+        %{turn: %{ids: %{run: run_id}}, reset_hold: %{}} = state
+      ),
+      do: {:reply, {:error, "no running turn"}, end_turn(state, "failed", nil)}
 
   # Codex refuses the steer if its turn has moved on, so a late steer fails cleanly.
   # One it accepts waits until the turn's next step records it as a `userMessage`; a
@@ -1093,17 +1118,24 @@ defmodule HalC2.Codex.ThreadRuntime do
     {:noreply, state}
   end
 
-  # The limits a turn stopped on, which Codex had not reported (`ask_reset/1`).
-  def handle_info({:json_rpc, _conn, {:reply, :limits_read, reply}}, state) do
-    case reply do
-      {:ok, %{} = response} ->
-        snapshot = HalC2.ProviderUsageLimits.Codex.snapshot(response) || %{}
-        {:noreply, notification("account/rateLimits/updated", %{"rateLimits" => snapshot}, state)}
+  # The limits a turn stopped on, which Codex had not reported (`ask_reset/2`). The run
+  # held for them ends, whether or not they name a reset.
+  def handle_info({:json_rpc, _conn, {:reply, {:limits_read, hold}, reply}}, state) do
+    state =
+      case reply do
+        {:ok, %{} = response} ->
+          snapshot = HalC2.ProviderUsageLimits.Codex.snapshot(response) || %{}
+          notification("account/rateLimits/updated", %{"rateLimits" => snapshot}, state)
 
-      _ ->
-        {:noreply, state}
-    end
+        _ ->
+          state
+      end
+
+    {:noreply, reset_answered(state, hold)}
   end
+
+  # Codex did not say in time.
+  def handle_info({:reset_unanswered, hold}, state), do: {:noreply, reset_answered(state, hold)}
 
   # Codex did not end the left-over turn in time: the turn held for it fails, and the
   # left-over turn is stopped again before the next one.
@@ -1153,6 +1185,10 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     {:noreply, state |> end_background("failed") |> GeneratedImages.forget()}
   end
+
+  # Codex ended the turn already.
+  def handle_info({:retry_deadline, _token}, %{turn: %{}, reset_hold: %{}} = state),
+    do: {:noreply, state}
 
   # A turn stuck in a provider retry past its window stops as the user's Stop does, and
   # fails with the retry's failure (`HalC2.Orchestration.TurnWriter.retrying/2`).
@@ -1300,6 +1336,7 @@ defmodule HalC2.Codex.ThreadRuntime do
      |> Map.put_new(:interrupting, nil)
      |> Map.put_new(:stopped, false)
      |> Map.put_new(:usage_failure, nil)
+     |> Map.put_new(:reset_hold, nil)
      |> Map.put_new(:leftover, nil)
      |> Map.put_new(:goal, nil)
      |> Map.put_new(:goal_thread, nil)
@@ -1621,11 +1658,12 @@ defmodule HalC2.Codex.ThreadRuntime do
           stream,
           "provider-thread",
           ids.provider_thread,
-          &Map.merge(&1, %{
-            "status" => "active",
-            "nativeThreadRef" => Entities.provider_ref(state.native_thread_id),
-            "updatedAt" => at
-          })
+          &(Map.merge(&1, %{
+              "status" => "active",
+              "nativeThreadRef" => Entities.provider_ref(state.native_thread_id),
+              "updatedAt" => at
+            })
+            |> took(turn))
         ),
         Orchestration.upsert(
           stream,
@@ -1658,6 +1696,12 @@ defmodule HalC2.Codex.ThreadRuntime do
               "run",
               ids.run,
               &(&1 && Map.update(&1, "startedAt", at, fn started -> started || at end))
+            ),
+            Orchestration.upsert(
+              stream,
+              "provider-thread",
+              ids.provider_thread,
+              &(&1 && took(&1, turn))
             )
           ] ++ Orchestration.run_taken(stream, ids.run)
         end)
@@ -1668,7 +1712,8 @@ defmodule HalC2.Codex.ThreadRuntime do
         })
 
         # A conversation the turn opened holds its prompt under an id the MC never
-        # learnt, which no handoff counts: the next turn opens its own instead.
+        # learnt, which no handoff counts: the next turn opens its own instead. A fork's
+        # it did learn (`forked/2`): the next turn resumes that one by it.
         native = if state.native_thread_id == turn.native_thread_id, do: turn.native_thread_id
 
         {:ok, %{state | turn: nil, native_thread_id: native}}
@@ -1920,7 +1965,7 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp rpc_message({step, reason}) when step in [:open_session, :resume_thread, :turn_start],
     do: rpc_message(reason)
 
-  defp rpc_message(reason), do: inspect(reason)
+  defp rpc_message(reason), do: ProviderEnding.words(reason)
 
   # The app-server request id a pending request is waiting to answer.
   defp request_rpc_id({:question, id, _question_ids}), do: id
@@ -2364,6 +2409,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       {:ok, %{"thread" => %{"id" => id}}} -> trim_fork(state, fork, source, id)
       {:error, reason} -> {:error, reason, state}
     end
+    |> forked(turn)
     |> opened_with(opened)
   end
 
@@ -2421,6 +2467,38 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     Connection.call(state.conn, "thread/start", params)
   end
+
+  # The conversation a fork's first turn opened holds the thread up to the fork point
+  # whatever becomes of the turn: kept at once, so the run after one Codex refused, or
+  # exited before, goes on in it (#3812). Codex starting the turn moves it on (`took/2`).
+  # A session carried from another machine is no fork of a thread, and a later run decided
+  # meanwhile, as this one ended, was handed the thread already.
+  defp forked({:ok, state}, %{fork: fork, ids: ids, run_ordinal: ordinal})
+       when not is_map_key(fork, :carried) do
+    opened = %{
+      "nativeThreadRef" => Entities.provider_ref(state.native_thread_id),
+      "lastRunOrdinal" => ordinal - 1,
+      "forkedRunId" => ids.run
+    }
+
+    commit(state, fn stream ->
+      [
+        Orchestration.upsert(stream, "provider-thread", ids.provider_thread, fn row ->
+          if row && (row["lastRunOrdinal"] || 0) <= ordinal, do: Map.merge(row, opened)
+        end)
+      ]
+    end)
+
+    {:ok, state}
+  end
+
+  defp forked(result, _turn), do: result
+
+  # The provider thread once Codex took `turn`: a fork's first is no longer owed.
+  defp took(%{"forkedRunId" => run} = provider_thread, %{ids: %{run: run}} = turn),
+    do: Map.update!(provider_thread, "lastRunOrdinal", &max(&1 || 0, turn.run_ordinal))
+
+  defp took(provider_thread, _turn), do: provider_thread
 
   defp opened_with({:ok, state}, params), do: {:ok, Map.put(state, :resume_params, params)}
   defp opened_with(failed, _params), do: failed
@@ -2923,8 +3001,18 @@ defmodule HalC2.Codex.ThreadRuntime do
         else: state
 
     # A turn that stopped on a limit before Codex named its reset learns it from
-    # this report; a reset already named does not move.
-    learn_reset(state, Map.get(state, :rate_limits) || snapshot)
+    # this report; a reset already named does not move. A run held for it ends with it.
+    named = Map.get(state, :rate_limits) || snapshot
+
+    case state do
+      %{reset_hold: %{hold: hold}} ->
+        if usage_limit_reset(named, DateTime.utc_now()),
+          do: reset_answered(state, hold),
+          else: state
+
+      _ ->
+        learn_reset(state, named)
+    end
   end
 
   # A background command ended, between turns or during a later one. Its output
@@ -3337,6 +3425,17 @@ defmodule HalC2.Codex.ThreadRuntime do
        when hold != nil,
        do: state
 
+  # Nor, while a run waits to hear when its limit resets, are those of the turn that
+  # stopped on it. A turn Codex starts meanwhile for a goal is not the run's: it ends.
+  defp notification(
+         "turn/started" = method,
+         %{"threadId" => thread} = params,
+         %{native_thread_id: thread, turn: %{}, reset_hold: %{}} = state
+       ),
+       do: notification(method, params, end_turn(state, "failed", nil))
+
+  defp notification(_method, _params, %{turn: %{}, reset_hold: %{}} = state), do: state
+
   # Nor are the left-over turn's reports the turn held for it (`stop_leftover/1`), which
   # has not started: everything above (its end, background commands, subagents) lands.
   defp notification(_method, _params, %{turn: %{}, leftover: %{hold: _}} = state), do: state
@@ -3702,6 +3801,8 @@ defmodule HalC2.Codex.ThreadRuntime do
        when hold != nil,
        do: false
 
+  defp this_turn?(_params, %{reset_hold: %{}}), do: false
+
   defp this_turn?(
          %{"threadId" => thread, "turnId" => turn_id},
          %{native_thread_id: thread, turn: %{native_turn_id: current}}
@@ -3991,7 +4092,32 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # `stream` is `:ended` when the turn ends because its app-server (and with
   # it the event stream) is gone, not because Codex reported the turn's end.
-  defp end_turn(state, status, failure, stream \\ :open) do
+  defp end_turn(state, status, failure, stream \\ :open)
+
+  # The turn ended already, and its run waited to hear when its limit resets
+  # (`hold_for_reset/4`): it ends as that turn did, whatever ends the wait.
+  defp end_turn(%{turn: turn, reset_hold: %{} = held} = state, _status, _failure, stream) do
+    turn = %{turn | native_turn_id: held.turn}
+    close_turn(%{state | turn: turn, reset_hold: nil}, held.status, held.failure, stream)
+  end
+
+  defp end_turn(state, status, failure, stream) do
+    state = state |> flush() |> named_retry_reset()
+    failure = named_reset(state, failure)
+
+    with :open <- stream,
+         true <- unnamed_reset?(state, status, failure),
+         hold = System.unique_integer([:positive]),
+         :asked <- ask_reset(state, hold),
+         true <- reset_awaited?(state) do
+      hold_for_reset(state, status, failure, hold)
+    else
+      _ -> close_turn(state, status, failure, stream)
+    end
+  end
+
+  # Settles the turn and its run.
+  defp close_turn(state, status, failure, stream) do
     state = state |> flush() |> named_retry_reset()
     failure = named_reset(state, failure)
 
@@ -4032,23 +4158,15 @@ defmodule HalC2.Codex.ThreadRuntime do
         else: state
 
     # A usage-limit stop whose reset Codex had not named learns it from a later
-    # report (`learn_reset/2`), the failure being the one the run ends with: a turn
-    # stopped at its retry deadline ends with the retry's (`retry_ending/3`).
+    # report (`learn_reset/2`).
     state =
-      case retry_ending(state, status, failure) do
-        {"failed", %{"class" => "usage_limit"} = ending} ->
-          # A sharing limit has no reset of its own: an ordinary usage
-          # window's reset reported later is not taken as its.
-          if ending["resetAt"] != nil or Map.get(state, :sharing_limit) do
-            state
-          else
-            state = Map.put(state, :usage_failure, %{ids: state.turn.ids})
-            if stream == :open, do: ask_reset(state), else: state
-          end
-
-        _ ->
-          state
-      end
+      if unnamed_reset?(state, status, failure),
+        do:
+          Map.put(state, :usage_failure, %{
+            ids: state.turn.ids,
+            reported: delegated?(state.thread_id)
+          }),
+        else: state
 
     state = hear_unfinished_images(state)
     state = GeneratedImages.turn_ended(state, status, stream)
@@ -4091,18 +4209,83 @@ defmodule HalC2.Codex.ThreadRuntime do
     Map.put(state, :limits_passed, {instance, Map.merge(passed, now)})
   end
 
+  # Whether a turn ending so ends on a usage limit whose reset Codex has not named. The
+  # failure is the one the run ends with: a turn stopped at its retry deadline ends with
+  # the retry's (`retry_ending/3`). A sharing limit has no reset of its own: an ordinary
+  # usage window's reset reported later is not taken as its.
+  defp unnamed_reset?(state, status, failure) do
+    case retry_ending(state, status, failure) do
+      {"failed", %{"class" => "usage_limit"} = ending} ->
+        ending["resetAt"] == nil and !Map.get(state, :sharing_limit)
+
+      _ ->
+        false
+    end
+  end
+
   # A turn can stop on a limit whose windows Codex did not report (the first request of a
   # session, upstream #27791): the reset is asked for, and `learn_reset/2` takes it from
   # the answer unless a report names one first. An instance on another endpoint is not
   # asked: its answer would be the home's ChatGPT login's.
-  defp ask_reset(%{conn: conn} = state) when conn != nil do
-    if not HalC2.ProviderUsageLimits.unsupported?(with_instance(state).instance),
-      do: Connection.ask(conn, "account/rateLimits/read", nil, :limits_read)
-
-    state
+  defp ask_reset(%{conn: conn} = state, hold) when conn != nil do
+    if HalC2.ProviderUsageLimits.unsupported?(with_instance(state).instance) do
+      :unsupported
+    else
+      Connection.ask(conn, "account/rateLimits/read", nil, {:limits_read, hold})
+      :asked
+    end
   end
 
-  defp ask_reset(state), do: state
+  defp ask_reset(_state, _hold), do: :gone
+
+  # Whether the run's end waits for the answer. Only a delegated child's does: its caller
+  # is told of the end once, and one that resumes at the reset has not ended yet
+  # (`HalC2.Orchestration.Delegation.finished/3`). Any other thread shows the reset when
+  # it is known. Nor does a run that was stopped wait, or one the store already failed; a
+  # stop at a retry's deadline is nobody's.
+  defp reset_awaited?(state) do
+    stopped? = state.stopped and not is_map_key(state.turn, :retry_failure)
+
+    not stopped? and not is_map_key(state, :unrecorded) and not stop_requested?(state) and
+      delegated?(state.thread_id)
+  end
+
+  # Whether the thread is a delegated child whose task is still open.
+  defp delegated?(thread_id) do
+    thread = HalC2.StreamState.get(HalC2.Streams.state(thread_id), "thread")[thread_id]
+
+    case thread["lineage"] do
+      %{"relationshipToParent" => "subagent", "parentThreadId" => caller}
+      when is_binary(caller) ->
+        Orchestration.Delegation.working_task?(caller, thread_id)
+
+      _ ->
+        false
+    end
+  end
+
+  # The turn is over but its run goes on until Codex answers, names the reset in a report,
+  # goes, or takes longer than `reset_answer_ms/0`; a stop or a message ends it at once.
+  # Nothing of the turn is settled before that, so it all ends in one step.
+  defp hold_for_reset(state, status, failure, hold) do
+    Process.send_after(self(), {:reset_unanswered, hold}, reset_answer_ms())
+    held = %{hold: hold, turn: state.turn.native_turn_id, status: status, failure: failure}
+
+    %{
+      state
+      | turn: %{state.turn | native_turn_id: nil},
+        interrupting: nil,
+        reset_hold: held
+    }
+  end
+
+  defp reset_answered(%{turn: %{}, reset_hold: %{hold: hold}} = state, hold),
+    do: end_turn(state, "failed", nil)
+
+  defp reset_answered(state, _hold), do: state
+
+  # How long a delegated child's end waits for Codex to say when its limit resets.
+  defp reset_answer_ms, do: Application.get_env(:hal_c2, :codex_reset_answer_ms, 5_000)
 
   # `failure` with the reset Codex named since it reported it. The run ends with it, as a
   # delegated task's child must: with none, its caller is told at once that it failed.
@@ -4135,7 +4318,9 @@ defmodule HalC2.Codex.ThreadRuntime do
   # takes it from `snapshot`, the first reading of Codex's windows that names one, as
   # if the windows had been there when it stopped: its failure, and with it the
   # thread's `usageLimitResetAt` and limit recovery (`HalC2.Orchestration.LimitRecovery`).
-  defp learn_reset(%{usage_failure: %{ids: ids}} = state, snapshot) do
+  # A delegated child whose task ended without one is not resumed on its own: its caller
+  # was told it failed, and nobody waits for more of its work.
+  defp learn_reset(%{usage_failure: %{ids: ids} = stopped} = state, snapshot) do
     at = DateTime.utc_now()
 
     case usage_limit_reset(snapshot, at) do
@@ -4144,7 +4329,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
       reset ->
         fields = %{"message" => usage_limit_message(snapshot, at), "resetAt" => reset}
-        commit(state, &learned_reset(&1, ids, fields))
+        commit(state, &learned_reset(&1, ids, fields, Map.get(stopped, :reported, false)))
         Map.put(state, :usage_failure, nil)
     end
   end
@@ -4345,11 +4530,12 @@ defmodule HalC2.Codex.ThreadRuntime do
           stream,
           "provider-thread",
           ids.provider_thread,
-          &Map.merge(&1, %{
-            "status" => "active",
-            "nativeThreadRef" => Entities.provider_ref(state.native_thread_id),
-            "updatedAt" => at
-          })
+          &(Map.merge(&1, %{
+              "status" => "active",
+              "nativeThreadRef" => Entities.provider_ref(state.native_thread_id),
+              "updatedAt" => at
+            })
+            |> took(turn))
         ),
         Orchestration.upsert(
           stream,

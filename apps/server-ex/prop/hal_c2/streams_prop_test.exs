@@ -19,7 +19,10 @@ defmodule HalC2.StreamsPropTest do
   provider-defined tools, whose output the wire sends only as the ids it names and
   whether it failed; it grows by appends, several in one commit too, that may make it
   parse only once whole, and a client folding what it is sent holds the same summary
-  a snapshot shows.
+  a snapshot shows. Others are the files a turn changed, which the wire sends the first
+  200 of with the totals of all: the list is set, set again longer or shorter, and
+  unset, on either side of 200, and a client that resumes or folds holds the list and
+  the totals a snapshot shows.
 
   Memory holds a single run's turn items, so settled runs go cold and are read back
   from disk (`HalC2.StreamState`, "Hot and cold"): nothing a subscriber is sent, and
@@ -319,6 +322,7 @@ defmodule HalC2.StreamsPropTest do
       {2,
        {:tool_stream, oneof(@items), oneof([:held, ~s({"threadId":), ~s({"messageId":)]),
         resize(4, non_empty(list(tool_suffix())))}},
+      {3, {:files, oneof(@items), file_counts()}},
       {1, {:message, oneof(@messages)}},
       {2, {:thread, oneof(["T", "U"])}},
       {1,
@@ -365,6 +369,14 @@ defmodule HalC2.StreamsPropTest do
     ])
   end
 
+  # How many files a turn changed, each time the list is set (or unset): around the 200
+  # the wire sends of them, and mostly from one side of that to the other.
+  defp file_counts do
+    let [over <- oneof([201, 250]), under <- oneof([:unset, 0, 1, 199, 200])] do
+      oneof([[over, under], [under, over], [over, under, over], [over], [under]])
+    end
+  end
+
   # What a provider streams onto a tool's text output: the piece that makes it parse
   # whole, a piece after it, or nothing at all.
   defp tool_suffix, do: oneof(["", "x", ~s("t-9"}), ~s("m-1"}), ~s(","isError":true}), "}"])
@@ -390,6 +402,19 @@ defmodule HalC2.StreamsPropTest do
             end
 
           Enum.flat_map_reduce(started ++ Enum.map(suffixes, &{:tool_grow, id, &1}), st, &step/2)
+
+        # A turn's changed files set, and set again or unset by the changes after it,
+        # onto the checkpoint the item is or one the commit makes first.
+        {:files, id, counts}, st ->
+          run = @run_of[id]
+
+          started =
+            case StreamState.get(st, "turn-item")[id] do
+              %{"type" => "checkpoint"} -> []
+              _ -> [{:run, run, "running"}, {:checkpoint, id}]
+            end
+
+          Enum.flat_map_reduce(started ++ Enum.map(counts, &{:set_files, id, &1}), st, &step/2)
 
         {:finished, run}, st ->
           # The run, each of its items, then the run completed: one change at a time.
@@ -490,6 +515,19 @@ defmodule HalC2.StreamsPropTest do
     end
   end
 
+  defp change({:checkpoint, id}, st) do
+    item = %{"id" => id, "type" => "checkpoint", "files" => []}
+    with %{} = item <- with_run(item, st), do: {"turn-item", id, %{"d" => true, "s" => item}}
+  end
+
+  defp change({:set_files, id, count}, st) do
+    case StreamState.get(st, "turn-item")[id] do
+      %{"type" => "checkpoint"} when count == :unset -> {"turn-item", id, %{"u" => ["files"]}}
+      %{"type" => "checkpoint"} -> {"turn-item", id, %{"s" => %{"files" => changed_files(count)}}}
+      _ -> nil
+    end
+  end
+
   # A subagent text emptied and grown again in one patch, by an unset or by a
   # delete that replaces the item.
   defp change({:reset, id, key, suffix, form}, st) do
@@ -523,6 +561,9 @@ defmodule HalC2.StreamsPropTest do
   defp change({:void, id}, _st), do: {"turn-item", id, %{"s" => nil}}
 
   defp change({:unchanged, {kind, id}}, _st), do: {kind, id, :unchanged}
+
+  defp changed_files(count),
+    do: for(n <- 1..count//1, do: %{"path" => "f#{n}", "additions" => n, "deletions" => 1})
 
   # Items are made after their run, so one whose run does not exist yet waits.
   defp with_run(entity, st) do

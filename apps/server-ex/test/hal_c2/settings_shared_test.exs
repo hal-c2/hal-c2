@@ -3,6 +3,7 @@ defmodule HalC2.SettingsSharedTest do
 
   alias HalC2.Settings
   alias HalC2.Settings.Shared
+  alias HalC2.Test.AfterRead
 
   @moduletag :tmp_dir
 
@@ -241,6 +242,44 @@ defmodule HalC2.SettingsSharedTest do
       assert Settings.shared_records() == incoming
       # The watch survived the merge that failed.
       assert_received {:hal_c2_keybindings, _, ^theirs}
+    end
+
+    test "a member's value in place stays the member's when its records do not follow",
+         %{path: path, records: records} do
+      {:ok, 1} = Settings.put(%{"defaultRuntimeMode" => "full-access"}, 0)
+      %{"defaultRuntimeMode" => %{"at" => at}} = Settings.shared_records()
+      incoming = %{"defaultRuntimeMode" => record(at + 1, "zz", "approval-required")}
+      # The records are written beside their file, and then cannot take its place.
+      File.rm!(records)
+      File.mkdir!(records)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          Settings.merge_shared(incoming)
+          _ = :sys.get_state(Settings)
+        end)
+
+      assert log =~ "shared settings not saved"
+      assert JSON.decode!(File.read!(path)) == %{"defaultRuntimeMode" => "approval-required"}
+      assert {%{"defaultRuntimeMode" => "approval-required"}, 2} = Settings.get()
+      assert Settings.shared_records() == incoming
+      refute File.exists?(records <> ".hal-c2.tmp")
+
+      # The next check does not stamp the value as this MC's own edit, made now.
+      File.rmdir!(records)
+      send(Settings, :check)
+      _ = :sys.get_state(Settings)
+      assert Settings.shared_records() == incoming
+
+      # And the next save of the records writes them.
+      {:ok, 3} =
+        Settings.put(
+          %{"defaultRuntimeMode" => "approval-required", "worktreeSubmodules" => "none"},
+          2
+        )
+
+      assert %{"defaultRuntimeMode" => saved} = JSON.decode!(File.read!(records))
+      assert saved == incoming["defaultRuntimeMode"]
     end
 
     test "a member's merge whose records cannot be written changes nothing, not even later",
@@ -486,6 +525,344 @@ defmodule HalC2.SettingsSharedTest do
       assert JSON.decode!(File.read!(path))["defaultTheme"] == "y"
     end
 
+    test "a member's newer setting is not written over a document broken while the MC runs", %{
+      path: path
+    } do
+      ours = %{"defaultRuntimeMode" => "approval-required", "environmentIcon" => "laptop"}
+      {:ok, 1} = Settings.put(ours, 0)
+      held = Settings.shared_records()
+      :ok = Settings.watch(self())
+      rules = [%{"key" => "mod+j", "command" => "terminal.toggle"}]
+      ahead = System.os_time(:millisecond) + 3_600_000
+
+      incoming = %{
+        "defaultRuntimeMode" => record(ahead, "zz", "full-access"),
+        "keybindings" => record(ahead, "zz", rules)
+      }
+
+      for broken <- [~s({"defaultRuntimeMode": "auto-accept-edits",), "", "[]"],
+          check? <- [false, true] do
+        File.write!(path, broken)
+        if check?, do: send(Settings, :check)
+        Settings.merge_shared(incoming)
+        _ = :sys.get_state(Settings)
+
+        assert File.read!(path) == broken
+        # The MC runs on, no looser than before, and tells the members what it told them.
+        assert {^ours, 1} = Settings.get()
+        refute Settings.unreadable?()
+        assert Map.delete(Settings.shared_records(), "keybindings") == held
+      end
+
+      # The rules, whose own file is fine, are taken up.
+      assert HalC2.Keybindings.rules() == rules
+      assert Settings.shared_records()["keybindings"] == incoming["keybindings"]
+      refute_received {:hal_c2_settings, _, _}
+
+      # Repaired without a change, it takes the member's newer setting at its next gossip.
+      File.write!(path, JSON.encode!(ours))
+      Settings.merge_shared(incoming)
+      _ = :sys.get_state(Settings)
+      expected = %{ours | "defaultRuntimeMode" => "full-access"}
+      assert {^expected, 2} = Settings.get()
+      assert JSON.decode!(File.read!(path)) == expected
+      assert Settings.shared_records() == incoming
+    end
+
+    test "a member's rules are taken up while the document cannot be read since the start", %{
+      path: path,
+      records: records
+    } do
+      :ok = stop_supervised(Settings)
+      seeded = %{"defaultRuntimeMode" => record(5, "zz", "approval-required")}
+      File.write!(records, JSON.encode!(seeded))
+      File.write!(path, "{not json")
+      start_supervised!(Settings)
+
+      rules = [%{"key" => "mod+j", "command" => "terminal.toggle"}]
+
+      Settings.merge_shared(%{
+        "defaultRuntimeMode" => record(6, "zz", "full-access"),
+        "keybindings" => record(6, "zz", rules)
+      })
+
+      _ = :sys.get_state(Settings)
+
+      assert HalC2.Keybindings.rules() == rules
+      assert File.read!(path) == "{not json"
+      assert Settings.unreadable?()
+      assert {%{"defaultRuntimeMode" => "approval-required"}, 0} = Settings.get()
+      expected = Map.put(seeded, "keybindings", record(6, "zz", rules))
+      assert Settings.shared_records() == expected
+      assert JSON.decode!(File.read!(records)) == expected
+    end
+
+    test "a hand edit to the document is weighed against a member's older setting, not written over",
+         %{path: path, id: id} do
+      {:ok, 1} = Settings.put(%{"worktreeSubmodules" => true}, 0)
+      hand = %{"defaultRuntimeMode" => "approval-required", "environmentIcon" => "laptop"}
+      File.write!(path, JSON.encode!(hand))
+
+      # Newer than nothing this MC holds, but older than the edit; the other is newer.
+      ahead = System.os_time(:millisecond) + 3_600_000
+
+      Settings.merge_shared(%{
+        "defaultRuntimeMode" => record(1, "zz", "full-access"),
+        "defaultThreadEnvMode" => record(ahead, "zz", "worktree")
+      })
+
+      _ = :sys.get_state(Settings)
+
+      expected = Map.put(hand, "defaultThreadEnvMode", "worktree")
+      assert Settings.settings() == expected
+      assert JSON.decode!(File.read!(path)) == expected
+
+      assert %{
+               "defaultRuntimeMode" => %{"by" => ^id, "value" => "approval-required"},
+               "worktreeSubmodules" => %{"by" => ^id} = reset
+             } = Settings.shared_records()
+
+      refute Map.has_key?(reset, "value")
+    end
+
+    test "a hand edit of the document made while a member's setting is taken up is kept", %{
+      path: path,
+      records: records,
+      id: id
+    } do
+      ours = %{"defaultRuntimeMode" => "approval-required"}
+      {:ok, 1} = Settings.put(ours, 0)
+      held = Settings.shared_records()
+      :ok = Settings.watch(self())
+      ahead = System.os_time(:millisecond) + 3_600_000
+      incoming = %{"defaultRuntimeMode" => record(ahead, "zz", "full-access")}
+
+      # Saved by hand after the merge read the file and before it writes.
+      edited = JSON.encode!(Map.put(ours, "environmentIcon", "laptop"))
+      edit = AfterRead.write(Process.whereis(Settings), path, edited)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        Settings.merge_shared(incoming)
+        _ = :sys.get_state(Settings)
+      end)
+
+      assert AfterRead.made?(edit)
+      assert File.read!(path) == edited
+      assert {^ours, 1} = Settings.get()
+      assert Settings.shared_records() == held
+      assert JSON.decode!(File.read!(records)) == held
+      assert Path.wildcard(Path.join(Path.dirname(path), "*.tmp"), match_dot: true) == []
+      refute_received {:hal_c2_settings, _, _}
+
+      # A client's save at such a moment is refused with a reason, and leaves the edit too.
+      again = JSON.encode!(Map.put(ours, "environmentIcon", "desktop"))
+      edit = AfterRead.write(Process.whereis(Settings), path, again)
+      assert {:error, message} = Settings.update(&Map.put(&1, "defaultTheme", "x"))
+      assert AfterRead.made?(edit)
+      assert message =~ "changed meanwhile"
+      assert File.read!(path) == again
+
+      # The edit is taken up as any other, and the member's next gossip merged with it.
+      Settings.merge_shared(incoming)
+      _ = :sys.get_state(Settings)
+      expected = %{"defaultRuntimeMode" => "full-access", "environmentIcon" => "desktop"}
+      assert Settings.settings() == expected
+      assert JSON.decode!(File.read!(path)) == expected
+      assert Settings.shared_records() == incoming
+      assert Settings.shared_records()["defaultRuntimeMode"]["by"] != id
+    end
+
+    test "a hand edit made while another is taken up with a secret in it is kept", %{path: path} do
+      with_key = fn icon ->
+        JSON.encode!(%{
+          "environmentIcon" => icon,
+          "providerInstances" => %{
+            "codex" => %{
+              "driver" => "codex",
+              "environment" => [
+                %{"name" => "OPENAI_API_KEY", "value" => "sk-" <> icon, "sensitive" => true}
+              ]
+            }
+          }
+        })
+      end
+
+      server = Process.whereis(Settings)
+      File.write!(path, with_key.("laptop"))
+      edit = AfterRead.write(server, path, with_key.("desktop"))
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        send(Settings, :check)
+        _ = :sys.get_state(Settings)
+      end)
+
+      assert AfterRead.made?(edit)
+      assert File.read!(path) == with_key.("desktop")
+      assert Process.whereis(Settings) == server
+      assert {%{}, 0} = Settings.get()
+
+      # The next check takes the later one up, its secret sealed out of the file.
+      send(Settings, :check)
+      _ = :sys.get_state(Settings)
+      assert Settings.settings()["environmentIcon"] == "desktop"
+      refute File.read!(path) =~ "sk-"
+      assert HalC2.ProviderSecrets.value("codex", "OPENAI_API_KEY") == "sk-desktop"
+    end
+
+    test "a hand edit made as the MC starts is not written over", %{path: path} do
+      :ok = stop_supervised(Settings)
+      # The start ends the record of an instance deleted by hand, so it writes the file.
+      plugins = %{"probe" => %{"providerInstances" => ["plugin_probe_work"]}}
+      File.write!(path, JSON.encode!(%{"plugins" => plugins}))
+      edited = JSON.encode!(%{"plugins" => plugins, "environmentIcon" => "laptop"})
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        start = fn ->
+          edit = AfterRead.write(self(), path, edited)
+          {:ok, state, _} = Settings.init(nil)
+          {AfterRead.made?(edit), state}
+        end
+
+        # The start reads the document again, and writes the edit cleaned up.
+        assert {true, state} = start |> Task.async() |> Task.await()
+        assert state.settings["environmentIcon"] == "laptop"
+        assert JSON.decode!(File.read!(path)) == state.settings
+        assert state.stamp == :erlang.md5(File.read!(path))
+      end)
+
+      start_supervised!(Settings)
+      assert Settings.settings()["environmentIcon"] == "laptop"
+      assert Settings.settings()["plugins"]["probe"]["providerInstances"] == []
+    end
+
+    test "a document put back as the MC starts keeps the secrets it stands for", %{path: path} do
+      plain = &%{"name" => "TOKEN", "value" => &1, "sensitive" => true}
+
+      doc = fn entry, password ->
+        %{
+          "providers" => %{"opencode" => %{"serverPassword" => password}},
+          "providerInstances" => %{"work" => %{"driver" => "codex", "environment" => [entry]}},
+          "mcpConnectors" => [
+            %{"id" => "c1", "name" => "docs", "command" => "docs", "env" => [entry]}
+          ]
+        }
+      end
+
+      {:ok, 1} = Settings.put(doc.(plain.("kept"), "kept"), 0)
+      :ok = stop_supervised(Settings)
+      redacted = File.read!(path)
+      refute redacted =~ "kept"
+
+      # Other secrets typed into the file, taken back by hand as the MC starts with them.
+      File.write!(path, JSON.encode!(doc.(plain.("typed"), "typed")))
+
+      start = fn ->
+        edit = AfterRead.write(self(), path, redacted)
+        {:ok, state, _} = Settings.init(nil)
+        {AfterRead.made?(edit), state}
+      end
+
+      assert {true, state} = start |> Task.async() |> Task.await()
+      assert File.read!(path) == redacted
+      assert state.settings == JSON.decode!(redacted)
+
+      assert HalC2.ProviderSecrets.value("work", "TOKEN") == "kept"
+      password = state.settings["providers"]["opencode"]["serverPassword"]
+      assert HalC2.ProviderSecrets.server_password({:provider, "opencode"}, password) == "kept"
+      [id, name] = Enum.map(["c1", "TOKEN"], &Base.url_encode64(&1, padding: false))
+      assert HalC2.Secrets.get("mcp-connector-#{id}-env-#{name}") == "kept"
+    end
+
+    test "a command's save beside the MC does not touch what the MC is writing", %{path: path} do
+      :ok = stop_supervised(Settings)
+      File.write!(path, JSON.encode!(%{"environmentIcon" => "laptop"}))
+      # The MC's own next document, not in place yet.
+      File.write!(path <> ".hal-c2.tmp", "the MC's")
+
+      assert :ok = Settings.update(&Map.put(&1, "environmentIcon", "desktop"))
+      assert JSON.decode!(File.read!(path)) == %{"environmentIcon" => "desktop"}
+      assert File.read!(path <> ".hal-c2.tmp") == "the MC's"
+
+      # One that fails leaves nothing of its own either.
+      HalC2.Test.Env.put_app(:file_rename, fn _tmp, _path -> {:error, :eio} end)
+      assert {:error, message} = Settings.update(&Map.put(&1, "environmentIcon", "x"))
+      assert message =~ "settings.json"
+      assert Path.wildcard(path <> ".*", match_dot: true) == [path <> ".hal-c2.tmp"]
+    end
+
+    test "a document an editor moved aside for a moment resets nothing", %{path: path} do
+      ours = %{"defaultRuntimeMode" => "approval-required", "environmentIcon" => "laptop"}
+      {:ok, 1} = Settings.put(ours, 0)
+      held = Settings.shared_records()
+      :ok = Settings.watch(self())
+      ahead = System.os_time(:millisecond) + 3_600_000
+      incoming = %{"defaultRuntimeMode" => record(ahead, "zz", "full-access")}
+      text = File.read!(path)
+
+      # Gone, half written and back, with a check and a member's change at each moment.
+      for moment <- [:gone, "", binary_part(text, 0, 9), :gone] do
+        if moment == :gone, do: File.rm!(path), else: File.write!(path, moment)
+        Settings.merge_shared(incoming)
+        send(Settings, :check)
+        _ = :sys.get_state(Settings)
+
+        assert File.read(path) == if(moment == :gone, do: {:error, :enoent}, else: {:ok, moment})
+        assert {^ours, 1} = Settings.get()
+        assert Settings.shared_records() == held
+      end
+
+      File.write!(path, text)
+      send(Settings, :check)
+      _ = :sys.get_state(Settings)
+      assert {^ours, 1} = Settings.get()
+      assert Settings.shared_records() == held
+      refute_received {:hal_c2_settings, _, _}
+    end
+
+    test "a member's change leaves a hand-typed value no member could take up", %{path: path} do
+      {:ok, 1} = Settings.put(%{"snoozeOptions" => [%{"kind" => "after", "minutes" => 60}]}, 0)
+      held = Settings.shared_records()["snoozeOptions"]
+      File.write!(path, JSON.encode!(%{"snoozeOptions" => "an hour"}))
+      send(Settings, :check)
+      ahead = System.os_time(:millisecond) + 3_600_000
+
+      Settings.merge_shared(%{"defaultRuntimeMode" => record(ahead, "zz", "full-access")})
+      _ = :sys.get_state(Settings)
+
+      assert JSON.decode!(File.read!(path)) ==
+               %{"snoozeOptions" => "an hour", "defaultRuntimeMode" => "full-access"}
+
+      assert Settings.shared_records()["snoozeOptions"] == held
+    end
+
+    test "a server from before the merge read the document takes up what changed by hand", %{
+      path: path
+    } do
+      {:ok, 1} = Settings.put(%{"defaultRuntimeMode" => "approval-required"}, 0)
+      held = Settings.shared_records()
+      ahead = System.os_time(:millisecond) + 3_600_000
+      incoming = %{"defaultRuntimeMode" => record(ahead, "zz", "full-access")}
+
+      :sys.replace_state(Settings, &Map.delete(&1, :gone))
+      :ok = :sys.suspend(Settings)
+      :ok = :sys.change_code(Settings, Settings, nil, :hot)
+      :ok = :sys.resume(Settings)
+
+      File.write!(path, "{not json")
+      Settings.merge_shared(incoming)
+      send(Settings, :check)
+      _ = :sys.get_state(Settings)
+      assert File.read!(path) == "{not json"
+      assert Settings.shared_records() == held
+
+      File.write!(path, JSON.encode!(%{"environmentIcon" => "laptop"}))
+      Settings.merge_shared(incoming)
+      _ = :sys.get_state(Settings)
+
+      assert Settings.settings() ==
+               %{"environmentIcon" => "laptop", "defaultRuntimeMode" => "full-access"}
+    end
+
     test "a client's edit queued behind a member's rules is made on top of them", %{id: id} do
       :ok = Settings.watch(self())
       ours = %{"key" => "mod+k", "command" => "commandPalette.toggle"}
@@ -523,6 +900,188 @@ defmodule HalC2.SettingsSharedTest do
       assert %{"keybindings" => %{"by" => ^id, "value" => ^ours}} = Settings.shared_records()
     end
 
+    test "a member's newer rules are not written over a rules file that cannot be used", %{
+      path: path
+    } do
+      ours = %{"key" => "mod+k", "command" => "commandPalette.toggle"}
+      {:ok, _} = HalC2.Keybindings.upsert(ours)
+      held = Settings.shared_records()["keybindings"]
+      file = HalC2.Keybindings.path()
+      theirs = [%{"key" => "mod+j", "command" => "terminal.toggle"}]
+      ahead = System.os_time(:millisecond) + 3_600_000
+
+      incoming = %{
+        "keybindings" => record(ahead, "zz", theirs),
+        "defaultRuntimeMode" => record(ahead, "zz", "full-access")
+      }
+
+      broken = ~s([{"key": "mod+k", "command": "commandPalette.toggle"},)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        File.write!(file, broken)
+        Settings.merge_shared(incoming)
+        _ = :sys.get_state(Settings)
+      end)
+
+      # The rest of what the member sent is taken up, and the members are still told the
+      # rules this MC last read.
+      assert File.read!(file) == broken
+      assert JSON.decode!(File.read!(path)) == %{"defaultRuntimeMode" => "full-access"}
+      assert Settings.shared_records()["keybindings"] == held
+
+      # A restart on the broken file forgets nothing either.
+      ExUnit.CaptureLog.capture_log(fn ->
+        :ok = stop_supervised(Settings)
+        start_supervised!(Settings)
+      end)
+
+      assert Settings.shared_records()["keybindings"] == held
+
+      # Repaired without a change, it takes the member's newer rules at its next gossip.
+      File.write!(file, JSON.encode!([ours]))
+      Settings.merge_shared(incoming)
+      _ = :sys.get_state(Settings)
+      assert HalC2.Keybindings.rules() == theirs
+      assert Settings.shared_records() == incoming
+    end
+
+    test "a hand edit made while a member's rules are taken up lets the rules go, not the rest",
+         %{
+           path: path,
+           records: records,
+           id: id
+         } do
+      ours = %{"key" => "mod+k", "command" => "commandPalette.toggle"}
+      hand = %{"key" => "mod+p", "command" => "diff.toggle"}
+      theirs = [%{"key" => "mod+j", "command" => "terminal.toggle"}]
+      {:ok, _} = HalC2.Keybindings.upsert(ours)
+      held = Settings.shared_records()
+      :ok = Settings.watch(self())
+      file = HalC2.Keybindings.path()
+      ahead = System.os_time(:millisecond) + 3_600_000
+
+      incoming = %{
+        "keybindings" => record(ahead, "zz", theirs),
+        "defaultRuntimeMode" => record(ahead, "zz", "full-access")
+      }
+
+      # Saved by hand after the merge read the file and before it writes.
+      edited = JSON.encode!([ours, hand])
+      edit = AfterRead.write(Process.whereis(Settings), file, edited)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        Settings.merge_shared(incoming)
+        _ = :sys.get_state(Settings)
+      end)
+
+      assert AfterRead.made?(edit)
+      assert File.read!(file) == edited
+      assert JSON.decode!(File.read!(path)) == %{"defaultRuntimeMode" => "full-access"}
+      left = Map.put(held, "defaultRuntimeMode", incoming["defaultRuntimeMode"])
+      assert Settings.shared_records() == left
+      assert JSON.decode!(File.read!(records)) == left
+      assert {%{"defaultRuntimeMode" => "full-access"}, 1} = Settings.get()
+      assert Path.wildcard(Path.join(Path.dirname(file), "*.tmp"), match_dot: true) == []
+      refute_received {:hal_c2_keybindings, _, _}
+
+      # The edit is taken up as any other, and the member's next gossip weighed against it.
+      send(Settings, :check)
+      _ = :sys.get_state(Settings)
+      assert_received {:hal_c2_keybindings, _, [^ours, ^hand]}
+
+      assert %{"keybindings" => %{"by" => ^id, "value" => [^ours, ^hand]}} =
+               Settings.shared_records()
+
+      Settings.merge_shared(incoming)
+      _ = :sys.get_state(Settings)
+      assert HalC2.Keybindings.rules() == [ours, hand]
+
+      # The edit is the newer one; what the member changes after it is taken up.
+      later = %{"keybindings" => record(ahead + 3_600_000, "zz", theirs)}
+      Settings.merge_shared(later)
+      _ = :sys.get_state(Settings)
+      assert HalC2.Keybindings.rules() == theirs
+      assert Settings.shared_records() == Map.merge(incoming, later)
+      assert JSON.decode!(File.read!(path)) == %{"defaultRuntimeMode" => "full-access"}
+    end
+
+    test "a member's rules are not written over a rules file an editor just emptied" do
+      ours = %{"key" => "mod+k", "command" => "commandPalette.toggle"}
+      {:ok, _} = HalC2.Keybindings.upsert(ours)
+      held = Settings.shared_records()
+      theirs = [%{"key" => "mod+j", "command" => "terminal.toggle"}]
+      ahead = System.os_time(:millisecond) + 3_600_000
+
+      File.write!(HalC2.Keybindings.path(), "")
+      Settings.merge_shared(%{"keybindings" => record(ahead, "zz", theirs)})
+      _ = :sys.get_state(Settings)
+
+      assert File.read!(HalC2.Keybindings.path()) == ""
+      assert Settings.shared_records() == held
+    end
+
+    test "a member's rules leave what else the user wrote in the file" do
+      ours = %{"key" => "mod+k", "command" => "commandPalette.toggle"}
+      theirs = %{"key" => "mod+j", "command" => "terminal.toggle"}
+      commented = Map.put(ours, "comment", "mine")
+      File.write!(HalC2.Keybindings.path(), JSON.encode!(["// mine", commented]))
+      ahead = System.os_time(:millisecond) + 3_600_000
+
+      Settings.merge_shared(%{"keybindings" => record(ahead, "zz", [ours, theirs])})
+      _ = :sys.get_state(Settings)
+
+      assert JSON.decode!(File.read!(HalC2.Keybindings.path())) == ["// mine", commented, theirs]
+    end
+
+    test "a server from before the check read the rules file takes up what changed by hand" do
+      :ok = Settings.watch(self())
+      ours = %{"key" => "mod+k", "command" => "commandPalette.toggle"}
+      {:ok, _} = HalC2.Keybindings.upsert(ours)
+      assert_received {:hal_c2_keybindings, _, [^ours]}
+
+      upgrade = fn ->
+        :sys.replace_state(Settings, &Map.delete(&1, :keybindings))
+        :ok = :sys.suspend(Settings)
+        :ok = :sys.change_code(Settings, Settings, nil, :hot)
+        :ok = :sys.resume(Settings)
+        send(Settings, :check)
+        _ = :sys.get_state(Settings)
+      end
+
+      # The rules its watchers were told are the record's, so nothing is said of them again.
+      upgrade.()
+      refute_received {:hal_c2_keybindings, _, _}
+
+      theirs = %{"key" => "mod+j", "command" => "terminal.toggle"}
+      File.write!(HalC2.Keybindings.path(), JSON.encode!([ours, theirs]))
+      upgrade.()
+      assert_received {:hal_c2_keybindings, _, [^ours, ^theirs]}
+      assert %{"keybindings" => %{"value" => [^ours, ^theirs]}} = Settings.shared_records()
+    end
+
+    test "a hand edit is announced and stamped once, however often members gossip", %{id: id} do
+      :ok = Settings.watch(self())
+      ours = [%{"key" => "mod+k", "command" => "commandPalette.toggle"}]
+      File.write!(HalC2.Keybindings.path(), JSON.encode!(ours))
+      send(Settings, :check)
+      _ = :sys.get_state(Settings)
+
+      assert %{"keybindings" => %{"by" => ^id, "value" => ^ours}} =
+               shared = Settings.shared_records()
+
+      assert_received {:hal_c2_keybindings, _, ^ours}
+
+      # What a member that took the edit up sends back.
+      for _ <- 1..2 do
+        Settings.merge_shared(shared)
+        send(Settings, :check)
+        _ = :sys.get_state(Settings)
+      end
+
+      assert Settings.shared_records() == shared
+      refute_received {:hal_c2_keybindings, _, _}
+    end
+
     test "a member's empty rule list is kept as it arrived, not stamped over by the file" do
       {:ok, _} = HalC2.Keybindings.upsert(%{"key" => "mod+k", "command" => "x"})
       _ = :sys.get_state(Settings)
@@ -554,10 +1113,15 @@ defmodule HalC2.SettingsSharedTest do
     } do
       {:ok, 1} = Settings.put(%{"defaultRuntimeMode" => "full-access"}, 0)
       %{"defaultRuntimeMode" => %{"at" => at}} = Settings.shared_records()
+      held = Settings.shared_records()
       File.rm!(path)
       send(Settings, :check)
       _ = :sys.get_state(Settings)
 
+      # Gone at one check, it can be an editor's save half done; gone at the next, it is not.
+      assert Settings.shared_records() == held
+      send(Settings, :check)
+      _ = :sys.get_state(Settings)
       assert Settings.shared_records() == %{}
 
       Settings.merge_shared(%{"defaultRuntimeMode" => record(at - 1, "zz", "approval-required")})

@@ -9,7 +9,7 @@ defmodule HalC2.SourceControl.RemoteHost do
   """
 
   alias HalC2.PullRequests
-  alias HalC2.SourceControl.{Cli, Forgejo, HeldAsk}
+  alias HalC2.SourceControl.{Cli, EnvTokens, Forgejo, HeldAsk}
 
   # An SSH alias for one account of a well-known host, as `git@github.com-work:o/r`.
   @account_alias ~r/^(github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)-[a-z0-9_-]+$/
@@ -96,24 +96,22 @@ defmodule HalC2.SourceControl.RemoteHost do
 
   defp gitlab?(logins, %{host: host}), do: host in logins
 
-  # The servers glab, fj and tea are signed in to. glab is never told which host to
-  # check: with a token in the environment it would send that to the one named, and
-  # this one was named by a repository.
+  # The servers glab, fj and tea are signed in to. glab is not told the repository's host:
+  # it answers for all of them at once, and a token kept from that check is tried on its
+  # own server.
   defp logins do
-    glab = Task.async(fn -> Cli.run("glab", ~w(auth status), timeout: 10_000, any_exit: true) end)
+    glab =
+      for args <- [~w(auth status), EnvTokens.apart("glab", ~w(auth status))], args do
+        Task.async(fn -> Cli.run("glab", args, timeout: 10_000, any_exit: true) end)
+      end
 
     {:ok, fj} = with {:error, _} <- Forgejo.fj_logins(), do: {:ok, []}
     {:ok, tea} = with {:error, _} <- Forgejo.tea_logins(nil), do: {:ok, []}
 
     gitlab =
-      case Task.await(glab, 15_000) do
-        {:ok, out, err} ->
-          for [_, host] <- Regex.scan(~r/Logged in to (\S+) as /, out <> "\n" <> err),
-              do: String.downcase(host)
-
-        _ ->
-          []
-      end
+      for {:ok, out, err} <- Task.await_many(glab, 15_000),
+          [_, host] <- Regex.scan(~r/Logged in to (\S+) as /, out <> "\n" <> err),
+          do: String.downcase(host)
 
     %{gitlab: gitlab, forgejo: fj ++ tea}
   end

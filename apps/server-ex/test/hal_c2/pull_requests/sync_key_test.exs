@@ -53,6 +53,13 @@ defmodule HalC2.PullRequests.SyncKeyTest do
     end
   end
 
+  test "an Azure DevOps bare name with a space keys its repository" do
+    identity = PullRequests.parse_remote("https://dev.azure.com/org/project/_git/My%20Repo")
+
+    assert %{"repository" => "org/project/_git/my%20repo"} =
+             PullRequests.sync_key(%{"repository" => "My Repo", "number" => 7}, identity)
+  end
+
   test "every spelling of an Azure DevOps remote names the same pull request" do
     for remote <- [
           "https://dev.azure.com/org/project/_git/web",

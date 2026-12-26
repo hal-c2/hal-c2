@@ -66,6 +66,9 @@ defmodule HalC2.ReviewSandboxTest do
 
     on_exit(fn -> File.rm_rf(tmp) end)
 
+    # A review asks the mise of the shims on its PATH, which are not to be the developer's.
+    HalC2.Test.Env.put_system("PATH", HalC2.Test.Dispatcher.path([]))
+
     # A Linux machine with bubblewrap and socat, whatever this one has: these tests never
     # run them, and the namespace probe runs `true`.
     HalC2.Test.Env.put_app(:os_type, {:unix, :linux})

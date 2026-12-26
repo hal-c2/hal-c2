@@ -306,10 +306,12 @@ defmodule HalC2.VcsTest do
   end
 
   # Upstream #36072: the timed fetch runs off the watcher, so a branch switched while the
-  # remote is slow shows at once, and the fetch reads the checkout once it is through.
+  # remote is slow shows at once, with nothing of the branch left (its upstream, its
+  # counts), and the fetch reads the checkout once it is through.
   test "a branch switched during a slow background fetch shows at once", %{repo: repo} do
     test = self()
     hold_fetch_wait()
+    commit!(repo, "local", ["--allow-empty"])
 
     start_supervised!(
       {HalC2.Vcs.Fetches,
@@ -319,7 +321,9 @@ defmodule HalC2.VcsTest do
        end}
     )
 
-    HalC2.Vcs.Watch.subscribe(repo, self())
+    assert %{"remote" => %{"upstreamRef" => "origin/main", "aheadCount" => 1}} =
+             HalC2.Vcs.Watch.subscribe(repo, self())
+
     [{pid, _}] = Registry.lookup(HalC2.Vcs.Registry, repo)
     send(pid, :fetch)
     assert_receive {:fetching, fetch}, 30_000
@@ -329,6 +333,9 @@ defmodule HalC2.VcsTest do
 
     assert_received {:hal_c2_vcs, ^repo,
                      %{"_tag" => "localUpdated", "local" => %{"refName" => "feature/tax"}}}
+
+    assert_received {:hal_c2_vcs, ^repo, %{"_tag" => "remoteUpdated", "remote" => remote}}
+    assert_nothing_read(remote)
 
     send(fetch, :go)
 
@@ -340,31 +347,9 @@ defmodule HalC2.VcsTest do
   # what it read before it: here the pull request of the branch switched away from.
   test "a background fetch that lands after a newer refresh does not show what it read before",
        %{repo: repo} do
-    test = self()
     HalC2.Vcs.Watch.subscribe(repo, self())
     [{pid, _}] = Registry.lookup(HalC2.Vcs.Registry, repo)
-    git!(repo, ~w(remote set-url origin https://github.com/acme/app.git))
-    start_supervised!({HalC2.Vcs.Fetches, run: fn _cwd, _remote -> :ok end})
-
-    open = %{
-      "number" => 12,
-      "state" => "open",
-      "headRef" => "main",
-      "crossRepository" => false,
-      "url" => "https://github.com/acme/app/pull/12"
-    }
-
-    start_supervised!(
-      {HalC2.PullRequests.Branches,
-       fetch: fn _cwd, _branch -> {:ok, nil} end,
-       fetch_open: fn _cwd, _host, _repo ->
-         send(test, {:asking, self()})
-         receive(do: (:go -> {:ok, %{pulls: [open], complete: true}}))
-       end}
-    )
-
-    send(pid, :fetch)
-    assert_receive {:asking, host}, 30_000
+    host = fetch_asking_host(repo, pid)
 
     git!(repo, ~w(switch -q -c feature/tax))
     :ok = HalC2.Vcs.Watch.switched(repo)
@@ -378,6 +363,28 @@ defmodule HalC2.VcsTest do
              HalC2.Test.VcsWatch.settle(pid)
 
     assert remote["hasUpstream"] == false
+  end
+
+  # The fetch reads the upstream, the counts and the pull request, then the working tree: a
+  # terminal that switches the branch in between leaves the first three another branch's,
+  # and the new branch's own are read at once.
+  test "a background fetch the branch was switched under shows nothing of the one left",
+       %{repo: repo} do
+    commit!(repo, "local", ["--allow-empty"])
+
+    assert %{"remote" => %{"upstreamRef" => "origin/main", "aheadCount" => 1}} =
+             HalC2.Vcs.Watch.subscribe(repo, self())
+
+    [{pid, _}] = Registry.lookup(HalC2.Vcs.Registry, repo)
+    host = fetch_asking_host(repo, pid)
+    git!(repo, ~w(switch -q -c feature/tax --track main))
+    send(host, :go)
+
+    assert %{local: %{"refName" => "feature/tax"}, remote: %{"upstreamRef" => "main"}} =
+             HalC2.Test.VcsWatch.settle(pid)
+
+    assert_received {:hal_c2_vcs, ^repo, %{"_tag" => "remoteUpdated", "remote" => remote}}
+    assert_nothing_read(remote)
   end
 
   # hal-c2#2861: the newest read shows a branch the watcher has not read yet, with that
@@ -441,6 +448,79 @@ defmodule HalC2.VcsTest do
 
     assert {:ok, %{"aheadCount" => 1, "behindCount" => 1, "refName" => "main"}} =
              Vcs.refresh_status(%{"cwd" => repo})
+  end
+
+  describe "the upstream the counts are against" do
+    test "is named as git names it, a remote's and a local branch", %{repo: repo} do
+      File.write!(Path.join(repo, "c.txt"), "c\n")
+      git!(repo, ~w(add c.txt))
+      commit!(repo, "local")
+
+      assert %{"upstreamRef" => "origin/main", "aheadCount" => 1} = Vcs.remote_status(repo)
+
+      assert %{"upstreamRef" => "origin/main", "aheadCount" => 1} =
+               Vcs.remote_status(repo, fetch: true)
+
+      git!(repo, ~w(switch -q -c feature/tax --track main))
+      File.write!(Path.join(repo, "tax.txt"), "tax\n")
+      git!(repo, ~w(add tax.txt))
+      commit!(repo, "tax")
+
+      for opts <- [[], [fetch: true]] do
+        assert %{"upstreamRef" => "main", "aheadCount" => 1, "behindCount" => 0} =
+                 Vcs.remote_status(repo, opts)
+      end
+
+      # A tag of the same name does not take the branch's place in the count.
+      git!(repo, ~w(tag main HEAD))
+
+      assert %{"upstreamRef" => "heads/main", "aheadCount" => 1} =
+               Vcs.remote_status(repo, fetch: true)
+    end
+
+    # Git takes 40 hex digits for a commit's id wherever a revision is asked for.
+    test "is counted as the branch it is when its name reads as a commit's id", %{repo: repo} do
+      id = String.duplicate("a", 40)
+      git!(repo, ["update-ref", "refs/heads/#{id}", "HEAD"])
+      git!(repo, ~w(switch -q -c feature/tax))
+      git!(repo, ~w(config branch.feature/tax.remote .))
+      git!(repo, ["config", "branch.feature/tax.merge", "refs/heads/#{id}"])
+      commit!(repo, "tax", ["--allow-empty"])
+
+      for opts <- [[], [fetch: true]] do
+        assert %{"upstreamRef" => ^id, "aheadCount" => 1, "behindCount" => 0} =
+                 Vcs.remote_status(repo, opts)
+      end
+
+      # Nor does a tag of the same name take its place.
+      git!(repo, ["update-ref", "refs/tags/#{id}", "HEAD"])
+
+      for opts <- [[], [fetch: true]] do
+        assert %{"upstreamRef" => "heads/" <> ^id, "aheadCount" => 1, "behindCount" => 0} =
+                 Vcs.remote_status(repo, opts)
+      end
+    end
+
+    test "is left out when the branch tracks nothing", %{repo: repo} do
+      git!(repo, ~w(switch -q -c feature/tax))
+      assert %{"hasUpstream" => false} = status = Vcs.remote_status(repo)
+      refute Map.has_key?(status, "upstreamRef")
+    end
+
+    test "is left out once its ref is gone, before the fetch or by it",
+         %{repo: repo, other: other} do
+      git!(repo, ~w(switch -q -c feature/tax))
+      git!(repo, ~w(push -q -u origin feature/tax))
+      assert %{"upstreamRef" => "origin/feature/tax"} = Vcs.remote_status(repo)
+
+      git!(other, ~w(push -q origin --delete feature/tax))
+      git!(repo, ~w(config fetch.prune true))
+
+      for opts <- [[fetch: true], []] do
+        assert %{"hasUpstream" => true} = status = Vcs.remote_status(repo, opts)
+        refute Map.has_key?(status, "upstreamRef")
+      end
+    end
   end
 
   # The branch, its upstream and its repository are read for the fetch before git status,
@@ -1401,6 +1481,159 @@ defmodule HalC2.VcsTest do
     assert Enum.join(hd(pr_list_calls)["args"], " ") =~ "--head feat/merged"
   end
 
+  # Upstream #28494: squash and rebase merges land new commits, so the branch's own were
+  # counted as unshipped for good.
+  describe "a branch whose pull request was merged" do
+    setup %{repo: repo, tmp_dir: dir} do
+      git!(repo, ~w(checkout -q -b feat/tax))
+      File.write!(Path.join(repo, "tax.txt"), "tax\n")
+      git!(repo, ~w(add tax.txt))
+      commit!(repo, "tax")
+      git!(repo, ~w(push -q -u origin feat/tax))
+
+      # Squash-merged on the host: a new commit on main with the branch's tree.
+      git!(repo, ~w(checkout -q main))
+      git!(repo, ~w(merge -q --squash feat/tax))
+      commit!(repo, "tax (#4)")
+      git!(repo, ~w(push -q origin main))
+      git!(repo, ~w(checkout -q feat/tax))
+
+      rules = Path.join(dir, "gh-rules.json")
+      put_app_env(:gh_command, @fake_gh)
+      put_os_env("FAKE_GH_RULES", rules)
+      put_os_env("FAKE_GH_LOG", Path.join(dir, "gh.log"))
+      start_supervised!(HalC2.PullRequests.Branches)
+
+      head = String.trim(git!(repo, ~w(rev-parse HEAD)))
+
+      listed = fn pull ->
+        File.write!(
+          rules,
+          JSON.encode!([
+            %{
+              "args" => ["pr list"],
+              "stdout" => [
+                Map.merge(
+                  %{
+                    "number" => 4,
+                    "title" => "tax",
+                    "url" => "https://github.com/acme/app/pull/4",
+                    "baseRefName" => "main",
+                    "headRefName" => "feat/tax",
+                    "headRefOid" => head,
+                    "state" => "MERGED",
+                    "isDraft" => false,
+                    "isCrossRepository" => false,
+                    "updatedAt" => "2026-08-24T00:00:00Z"
+                  },
+                  pull
+                )
+              ]
+            },
+            %{"repository" => "acme/app", "pulls" => []}
+          ])
+        )
+      end
+
+      listed.(%{})
+      %{listed: listed, log: Path.join(dir, "gh.log")}
+    end
+
+    test "has nothing to ship, its remote branch kept or deleted", %{repo: repo} do
+      on_github!(repo)
+
+      assert %{"pr" => %{"state" => "merged"}, "hasUpstream" => true} =
+               status = Vcs.remote_status(repo, pr: true)
+
+      assert %{"aheadCount" => 0, "aheadOfDefaultCount" => 0} = status
+
+      tracked = String.trim(git!(repo, ~w(rev-parse --symbolic-full-name @{upstream})))
+      sha = String.trim(git!(repo, ["rev-parse", tracked]))
+      git!(repo, ["update-ref", "-d", tracked])
+
+      assert %{"pr" => %{"state" => "merged"}, "aheadCount" => 0, "aheadOfDefaultCount" => 0} =
+               Vcs.remote_status(repo, pr: true)
+
+      git!(repo, ["update-ref", tracked, sha])
+      git!(repo, ~w(branch -q --unset-upstream))
+
+      assert %{"hasUpstream" => false, "aheadCount" => 0, "aheadOfDefaultCount" => 0} =
+               Vcs.remote_status(repo, pr: true)
+    end
+
+    test "has a commit made after the merge to ship", %{repo: repo} do
+      on_github!(repo)
+      File.write!(Path.join(repo, "more.txt"), "more\n")
+      git!(repo, ~w(add more.txt))
+      commit!(repo, "more")
+
+      assert %{"pr" => %{"state" => "merged"}, "aheadCount" => 1, "aheadOfDefaultCount" => 2} =
+               Vcs.remote_status(repo, pr: true)
+    end
+
+    test "still has its commits to ship when it is open, closed or merged elsewhere", %{
+      repo: repo,
+      listed: listed
+    } do
+      on_github!(repo)
+
+      for pull <- [
+            %{"state" => "OPEN"},
+            %{"state" => "CLOSED"},
+            %{"baseRefName" => "release"},
+            %{"headRefOid" => nil}
+          ] do
+        listed.(pull)
+
+        assert %{"pr" => %{"number" => 4}, "aheadOfDefaultCount" => 1} =
+                 Vcs.remote_status(repo, pr: :fresh),
+               inspect(pull)
+      end
+    end
+
+    # The watcher reads the counts on every change and the pull request now and then, and
+    # joins the two.
+    test "has nothing to ship once its watcher finds it merged, however often it is read", %{
+      repo: repo,
+      listed: listed,
+      log: log
+    } do
+      on_github!(repo)
+      listed.(%{"state" => "OPEN"})
+      HalC2.Vcs.Watch.subscribe(repo, self())
+      [{pid, _}] = Registry.lookup(HalC2.Vcs.Registry, repo)
+
+      assert %{remote: %{"pr" => %{"state" => "open"}, "aheadOfDefaultCount" => 1}} =
+               HalC2.Test.VcsWatch.settle(pid)
+
+      listed.(%{})
+      %{"pr" => merged} = found = Vcs.remote_status(repo, pr: :fresh)
+      asked = length(gh_calls(log, fn _ -> true end))
+      GenServer.cast(pid, {:pr_found, "feat/tax", found, HalC2.Vcs.Watch.stamp()})
+
+      assert %{remote: %{"pr" => %{"state" => "merged"}, "aheadOfDefaultCount" => 0}} =
+               HalC2.Test.VcsWatch.settle(pid)
+
+      :ok = HalC2.Vcs.Watch.refresh(repo)
+
+      assert %{remote: %{"pr" => ^merged, "aheadCount" => 0, "aheadOfDefaultCount" => 0}} =
+               HalC2.Test.VcsWatch.settle(pid)
+
+      File.write!(Path.join(repo, "more.txt"), "more\n")
+      git!(repo, ~w(add more.txt))
+      commit!(repo, "more")
+      :ok = HalC2.Vcs.Watch.refresh(repo)
+
+      assert %{remote: %{"pr" => ^merged, "aheadCount" => 1, "aheadOfDefaultCount" => 2}} =
+               HalC2.Test.VcsWatch.settle(pid)
+
+      assert length(gh_calls(log, fn _ -> true end)) == asked
+    end
+  end
+
+  defp on_github!(repo),
+    do: git!(repo, ~w(remote set-url origin https://github.com/acme/app.git))
+
   describe "asking GitHub again after a failure" do
     setup %{repo: repo} do
       git!(repo, ~w(remote set-url origin https://github.com/acme/app.git))
@@ -1588,6 +1821,46 @@ defmodule HalC2.VcsTest do
         :error -> Application.delete_env(:hal_c2, :vcs_status_fetch_wait)
       end
     end)
+  end
+
+  # What the watcher shows of a branch whose upstream, counts and pull request nobody read.
+  defp assert_nothing_read(remote) do
+    assert %{"hasUpstream" => false, "aheadCount" => 0, "behindCount" => 0, "pr" => nil} = remote
+    refute Map.has_key?(remote, "upstreamRef")
+  end
+
+  # The watcher's timed fetch, held where it asks GitHub for the pull request of `main`,
+  # which has one; the process to send `:go`.
+  defp fetch_asking_host(repo, watcher) do
+    test = self()
+    git!(repo, ~w(remote set-url origin https://github.com/acme/app.git))
+    start_supervised!({HalC2.Vcs.Fetches, run: fn _cwd, _remote -> :ok end})
+
+    open = %{
+      "number" => 12,
+      "state" => "open",
+      "headRef" => "main",
+      "crossRepository" => false,
+      "url" => "https://github.com/acme/app/pull/12"
+    }
+
+    start_supervised!(
+      {HalC2.PullRequests.Branches,
+       fetch: fn _cwd, _branch -> {:ok, nil} end,
+       fetch_open: fn _cwd, _host, _repo ->
+         send(test, {:asking, self()})
+
+         receive do
+           :go -> {:ok, %{pulls: [open], complete: true}}
+         after
+           30_000 -> {:error, :never_let_go}
+         end
+       end}
+    )
+
+    send(watcher, :fetch)
+    assert_receive {:asking, host}, 30_000
+    host
   end
 
   defp publish!(repo, branch),

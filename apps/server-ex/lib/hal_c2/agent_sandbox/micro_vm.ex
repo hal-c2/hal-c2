@@ -6,6 +6,10 @@ defmodule HalC2.AgentSandbox.MicroVM do
   the launch request cross virtio-vsock, so provider adapters keep their normal
   subprocess protocol and durable sessions still work.
 
+  A launch runs in a private folder of its own. The request in it holds the agent's whole
+  environment, so the launcher removes it as soon as it has read it; the folder goes with
+  the launch (`HalC2.AgentSandbox.MicroVM.RunDirs`).
+
   The image is never downloaded during a turn. `mix hal_c2.microvm.image` builds
   it under the MC's cache directory; a missing KVM device, VMM, launcher or image
   fails the turn instead of falling back to an uncontained process, and so does an
@@ -14,7 +18,7 @@ defmodule HalC2.AgentSandbox.MicroVM do
 
   @behaviour HalC2.AgentSandbox
 
-  alias HalC2.AgentSandbox.MicroVM.Mounts
+  alias HalC2.AgentSandbox.MicroVM.{Mounts, RunDirs}
 
   @purpose "The agent microVM"
   @proxy_port 39_281
@@ -84,7 +88,20 @@ defmodule HalC2.AgentSandbox.MicroVM do
          {:ok, paths} <- image_paths(),
          {:ok, mounts} <- Mounts.resolve(spec, argv, env),
          :ok <- create_writable_mounts(mounts),
-         {:ok, run_dir} <- make_run_dir() do
+         {:ok, run_dir} <- RunDirs.make() do
+      with {:error, _} = error <- write_request(run_dir, argv, env, spec, paths, mounts) do
+        RunDirs.remove(run_dir)
+        error
+      end
+    end
+  end
+
+  defp write_request(run_dir, argv, env, spec, paths, mounts) do
+    # The longest socket path the launcher binds in the folder.
+    if byte_size(Path.join(run_dir, "vsock.sock_1026")) > 100 do
+      {:error,
+       "#{@purpose}'s runtime socket path is too long; set XDG_RUNTIME_DIR to a shorter path."}
+    else
       %{uid: uid, gid: gid} = File.stat!(HalC2.Paths.user_home())
 
       request = %{
@@ -117,14 +134,21 @@ defmodule HalC2.AgentSandbox.MicroVM do
 
       path = Path.join(run_dir, "request.json")
 
-      case HalC2.Paths.write_replace(path, JSON.encode!(request), 0o600) do
-        :ok ->
-          {:ok, path, paths["hal-c2-agent-microvm"]}
-
+      with {:ok, json} <- encode(request),
+           :ok <- HalC2.Paths.write_replace(path, json, 0o600) do
+        {:ok, path, paths["hal-c2-agent-microvm"]}
+      else
         {:error, reason} ->
           {:error, "#{@purpose} could not write its launch request: #{inspect(reason)}"}
       end
     end
+  end
+
+  # The reason names nothing of the request, which holds the agent's environment.
+  defp encode(request) do
+    {:ok, JSON.encode!(request)}
+  rescue
+    _ -> {:error, :not_text}
   end
 
   # JavaScript and Python installs can stay on their host mounts, but their
@@ -183,33 +207,6 @@ defmodule HalC2.AgentSandbox.MicroVM do
           end
       end
     end)
-  end
-
-  defp make_run_dir do
-    root =
-      config(:run_dir) ||
-        Path.join(
-          System.get_env("XDG_RUNTIME_DIR") || System.tmp_dir!(),
-          "hal-c2-mv-" <> hash(HalC2.Paths.data_dir(), 6)
-        )
-
-    unique = Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)
-    dir = Path.join(root, unique)
-
-    try do
-      HalC2.Paths.mkdir_private!(dir)
-
-      if byte_size(Path.join(dir, "vsock.sock_1026")) > 100 do
-        File.rm_rf!(dir)
-
-        {:error,
-         "#{@purpose}'s runtime socket path is too long; set XDG_RUNTIME_DIR to a shorter path."}
-      else
-        {:ok, dir}
-      end
-    rescue
-      error in File.Error -> {:error, Exception.message(error)}
-    end
   end
 
   defp image_paths do
@@ -287,7 +284,4 @@ defmodule HalC2.AgentSandbox.MicroVM do
   defp executable?(path), do: File.stat!(path).mode |> Bitwise.band(0o111) != 0
 
   defp config(key), do: Application.get_env(:hal_c2, :agent_microvm, [])[key]
-
-  defp hash(text, size),
-    do: :crypto.hash(:sha256, text) |> Base.encode16(case: :lower) |> binary_part(0, size)
 end

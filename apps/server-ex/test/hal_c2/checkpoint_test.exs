@@ -5,6 +5,12 @@ defmodule HalC2.CheckpointTest do
 
   @moduletag :tmp_dir
 
+  # No test here is about a baseline that takes too long: a busy disk outlasts its 5 s.
+  setup_all do
+    Application.put_env(:hal_c2, :checkpoint_baseline_timeout_ms, 60_000)
+    on_exit(fn -> Application.delete_env(:hal_c2, :checkpoint_baseline_timeout_ms) end)
+  end
+
   setup %{tmp_dir: dir} do
     git!(dir, ~w(init -q -b main))
     File.write!(Path.join(dir, "a.txt"), "one\n")
@@ -564,6 +570,18 @@ defmodule HalC2.CheckpointTest do
     assert git!(fresh, ~w(status --porcelain)) == "?? file.txt\n"
   end
 
+  test "a checkout whose path holds a newline is captured and restored", %{tmp_dir: tmp} do
+    dir = Path.join(tmp, "two\nlines")
+    File.mkdir_p!(dir)
+    git!(dir, ~w(init -q -b main))
+    File.write!(Path.join(dir, "a.txt"), "one\n")
+
+    assert :ok = Checkpoint.capture(dir, "refs/hal-c2/test/newline")
+    File.write!(Path.join(dir, "a.txt"), "two\n")
+    assert :ok = Checkpoint.restore(dir, "refs/hal-c2/test/newline")
+    assert File.read!(Path.join(dir, "a.txt")) == "one\n"
+  end
+
   # The capture's private object directory was listed with a glob on its absolute path,
   # so a checkout named like a pattern published nothing and the checkpoint was lost.
   test "a capture in a checkout whose path holds glob characters is kept", %{tmp_dir: dir} do
@@ -635,6 +653,23 @@ defmodule HalC2.CheckpointTest do
       git!(dir, ~w(-c protocol.file.allow=always submodule add -q) ++ [source, "vendor/lib"])
       git!(dir, ~w(-c user.name=t -c user.email=t@t commit -q -m lib))
       %{sub: Path.join(dir, "vendor/lib")}
+    end
+
+    # A linked worktree inside the workspace is staged as a link too, and shares the
+    # repository's refs: a restore found the checkpoint's own ref there and wrote the
+    # workspace's files into it.
+    test "a restore leaves a linked worktree beside it alone", %{dir: dir} do
+      nested = Path.join(dir, "worktrees/n")
+      git!(dir, ["worktree", "add", "-q", "-b", "n", nested])
+      :ok = Checkpoint.capture(dir, "refs/hal-c2/cp")
+      File.write!(Path.join(nested, "a.txt"), "being written\n")
+      File.write!(Path.join(nested, "new.txt"), "new\n")
+      File.write!(Path.join(dir, "a.txt"), "changed\n")
+
+      assert :ok = Checkpoint.restore(dir, "refs/hal-c2/cp")
+      assert File.read!(Path.join(dir, "a.txt")) == "one\n"
+      assert File.read!(Path.join(nested, "a.txt")) == "being written\n"
+      assert File.read!(Path.join(nested, "new.txt")) == "new\n"
     end
 
     # With `submodule.recurse` set, the workspace's `git restore` checked each

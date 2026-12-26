@@ -116,6 +116,26 @@ defmodule HalC2.Projection.PullRequestsTest do
     end
   end
 
+  # Upstream #36929
+  test "one repository is one link however its path is escaped" do
+    url = "https://git.example.org/team/my%20shop/-/merge_requests/7"
+    link = %{"host" => "git.example.org", "number" => 7}
+    key = "git.example.org/team/my%20shop#7"
+
+    assert PullRequests.parse_change_request_url(url).repository == "team/my%20shop"
+
+    for repository <- ["team/my%20shop", "Team/My shop", "te%61m/my%20shop"] do
+      assert PullRequests.key(Map.put(link, "repository", repository)) == key
+
+      assert %{"repository" => "team/my%20shop"} =
+               PullRequests.legacy_key(%{"repository" => repository, "url" => nil, "number" => 7})
+    end
+
+    # The route is found past a path whose canonical spelling has another length.
+    assert PullRequests.sibling_url(String.replace(url, "team", "te%61m"), 8) ==
+             "https://git.example.org/team/my%20shop/-/merge_requests/8"
+  end
+
   describe "parse_change_request_url/1 on GitCafe" do
     test "claims both /pull/ and /pulls/ on its hosts" do
       for url <- [

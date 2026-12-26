@@ -19,7 +19,8 @@
 # it): each prompt adds a user message, and each turn's end an assistant message.
 # GET /session/:id/message[?limit=n], PATCH /session/:id ({title}) and POST /session/:id/fork ({messageID}: the
 # messages before it, with new ids, less any marked "lostOnFork") are served; each request is traced as
-# {"http": {method, path, body}}.
+# {"http": {method, path, body}}. So are, untraced, OpenCode's permission asks, of which it
+# has none (fake_opencode_asks.py).
 #
 # FAKE_ACP_VERSION is the version it reports, "1.18.0" without it. A "2.x" is OpenCode 2:
 # it refuses `--port` and `--hostname`, has no HTTP API, names its sessions itself and
@@ -125,7 +126,7 @@ def set_directory(sid, cwd):
         f.write(cwd)
 
 # OpenCode's own commands over those sessions (`fake_opencode_cli.py`).
-if sys.argv[1:2] and sys.argv[1] in ("db", "export", "import", "session") and os.environ.get("FAKE_ACP_SESSIONS"):
+if sys.argv[1:2] and sys.argv[1] in ("api", "db", "export", "import", "session") and os.environ.get("FAKE_ACP_SESSIONS"):
     sys.dont_write_bytecode = True
     import fake_opencode_cli
     fake_opencode_cli.run(sys.argv[1:])
@@ -162,6 +163,8 @@ class Api(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def handle_any(self, method):
+        if asks.handle(self, method):
+            return
         length = int(self.headers.get("content-length") or 0)
         body = json.loads(self.rfile.read(length)) if length else None
         trace({"http": {"method": method, "path": self.path, "body": body}})
@@ -212,6 +215,9 @@ class Api(BaseHTTPRequestHandler):
         self.handle_any("PATCH")
 
 if PORT:
+    sys.dont_write_bytecode = True
+    import fake_opencode_asks
+    asks = fake_opencode_asks.Asks(lambda sid: os.getcwd())
     api = ThreadingHTTPServer(("127.0.0.1", PORT), Api)
     threading.Thread(target=api.serve_forever, daemon=True).start()
 
@@ -295,7 +301,15 @@ def answer_title():
     else:
         send({"id": pid, "result": {"stopReason": ending or "end_turn"}})
 
-trace({"argv": sys.argv[1:], "env": {"OPENCODE_DISABLE_PROJECT_CONFIG": os.environ.get("OPENCODE_DISABLE_PROJECT_CONFIG")}})
+# The network namespace it runs in: the agent sandbox gives it one of its own.
+def netns():
+    try:
+        return os.readlink("/proc/self/ns/net")
+    except OSError:
+        return None
+
+trace({"argv": sys.argv[1:], "cwd": os.getcwd(), "netns": netns(),
+       "env": {"OPENCODE_DISABLE_PROJECT_CONFIG": os.environ.get("OPENCODE_DISABLE_PROJECT_CONFIG")}})
 for line in sys.stdin:
     msg = json.loads(line)
     trace({"in": msg})

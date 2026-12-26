@@ -18,26 +18,31 @@ defmodule HalC2.Doctor do
   recommended ones chosen; anything else gets the list. `--home-dir <dir>` and
   `--base-dir <dir>` pick the home as they do for the MC (`HalC2.Paths.home_flags/1`);
   `--store <file>` names a store outside any home's layout, which no service runs.
+
+  Shrinking a large store takes minutes and room for copies of it, so the doctor says
+  what it needs before it starts, and names each step as it begins and ends.
   """
 
   alias Exqlite.Sqlite3
-  alias HalC2.{HomeLock, RuntimeRecord, Store}
+  alias HalC2.{HomeLock, RuntimeRecord, Store, StoreSpace}
   alias HalC2.Projection.Check
   alias HalC2.Store.Compaction
 
   # The least free space worth shrinking a store that gives space back as it runs.
   @free_bytes 1_000_000
 
+  # `:needs` is what a repair that takes long asks of the machine.
   @type repair :: %{
-          id: :rebuild | :compact | :shrink,
-          text: String.t(),
-          recommended: boolean,
-          streams: [String.t()]
+          required(:id) => :rebuild | :compact | :shrink,
+          required(:text) => String.t(),
+          required(:recommended) => boolean,
+          required(:streams) => [String.t()],
+          optional(:needs) => String.t()
         }
 
   @doc "Runs the doctor on argv and prints its outcome; exits 1 on failure."
   def main(args) do
-    case command(args, tty?: tty?()) do
+    case command(args, tty?: tty?(), say: &IO.puts/1) do
       {:ok, text} ->
         IO.puts(text)
 
@@ -50,9 +55,9 @@ defmodule HalC2.Doctor do
   @doc """
   Runs the doctor as `{:ok, report}` or `{:error, message}`. Options: `:path` the store
   (this home's by default), `:lock` the home's lock, `:record` the home's runtime record
-  (this home's when `:path` is not given), `:tty?` whether to ask, and
-  `:choose`, given the repairs and returning those to make (it asks on the terminal by
-  default).
+  (this home's when `:path` is not given), `:tty?` whether to ask, `:choose`, given the
+  repairs and returning those to make (it asks on the terminal by default), and `:say`,
+  given each line about a repair under way (by default they go nowhere).
   """
   @spec command([String.t()], keyword) :: {:ok, String.t()} | {:error, String.t()}
   def command(args, opts \\ []) do
@@ -140,6 +145,8 @@ defmodule HalC2.Doctor do
   end
 
   defp doctor(path, mode, opts) do
+    say = Keyword.get(opts, :say, fn _line -> :ok end)
+
     if open?(path) do
       {:error, open(path)}
     else
@@ -153,12 +160,14 @@ defmodule HalC2.Doctor do
           {:ok, list(repairs) <> "\nNothing was changed. Run with --fix to make these repairs."}
 
         {_, :fix} ->
-          {:ok, repair(path, Enum.filter(repairs, & &1.recommended))}
+          chosen = Enum.filter(repairs, & &1.recommended)
+          for %{needs: needs} <- chosen, do: say.(needs)
+          {:ok, repair(path, chosen, say)}
 
         {_, :ask} ->
           case Keyword.get(opts, :choose, &ask/1).(repairs) do
             [] -> {:ok, "Nothing was changed."}
-            chosen -> {:ok, repair(path, chosen)}
+            chosen -> {:ok, repair(path, chosen, say)}
           end
       end
     end
@@ -250,6 +259,7 @@ defmodule HalC2.Doctor do
               id: :shrink,
               recommended: true,
               streams: [],
+              needs: needs(path, space),
               text:
                 "Shrink the store (#{bytes(space.size)}) and let it give space back while the MC runs"
             }
@@ -263,6 +273,7 @@ defmodule HalC2.Doctor do
               id: :shrink,
               recommended: true,
               streams: [],
+              needs: needs(path, space),
               text: "Shrink the store: #{bytes(space.free)} free"
             }
           ]
@@ -274,14 +285,31 @@ defmodule HalC2.Doctor do
     rebuild ++ compact ++ shrink
   end
 
-  defp list(repairs), do: "Repairs:\n" <> Enum.map_join(repairs, "\n", &("  - " <> &1.text))
+  # What shrinking a store with `space` asks of the machine, in proportion to it.
+  defp needs(path, space) do
+    room =
+      path
+      |> StoreSpace.room(space.size - space.free)
+      |> Enum.map_join(" and ", fn {dir, needed, free} ->
+        "up to #{bytes(needed)} of free disk space in #{dir}" <>
+          if(free > 0, do: " (#{bytes(free)} is free)", else: "")
+      end)
+
+    "Shrinking writes the store's #{bytes(space.size - space.free)} anew: it takes longer " <>
+      "the larger the store is, and needs #{room} while it runs."
+  end
+
+  defp list(repairs), do: "Repairs:\n" <> Enum.map_join(repairs, "\n", &("  - " <> explain(&1)))
+
+  defp explain(%{needs: needs, text: text}), do: text <> "\n    " <> needs
+  defp explain(%{text: text}), do: text
 
   # Asks for each repair in turn on the terminal, the recommended ones chosen.
   defp ask(repairs) do
     for repair <- repairs,
         answer =
           IO.gets(
-            "#{repair.text}\n  Make this repair? #{if repair.recommended, do: "[Y/n]", else: "[y/N]"} "
+            "#{explain(repair)}\n  Make this repair? #{if repair.recommended, do: "[Y/n]", else: "[y/N]"} "
           ),
         is_binary(answer),
         yes?(String.trim(answer), repair.recommended),
@@ -293,7 +321,7 @@ defmodule HalC2.Doctor do
 
   # Makes the repairs: projections and compaction through a store of the doctor's own,
   # then shrinking on a connection of its own once that store has closed.
-  defp repair(path, repairs) do
+  defp repair(path, repairs, say) do
     chosen = MapSet.new(repairs, & &1.id)
     size = size(path)
 
@@ -301,13 +329,21 @@ defmodule HalC2.Doctor do
 
     lines =
       try do
-        problems = Check.run(path)
+        problems = step(say, "Checking the projections", fn -> Check.run(path) end)
 
         rebuilt =
-          if :rebuild in chosen, do: Check.rebuild(store, Check.streams(problems)), else: []
+          if :rebuild in chosen,
+            do:
+              step(say, "Rebuilding projections", fn ->
+                Check.rebuild(store, Check.streams(problems))
+              end),
+            else: []
 
-        report = if :compact in chosen, do: Compaction.run(store, all: true)
-        again = Check.run(path)
+        report =
+          if :compact in chosen,
+            do: step(say, "Compacting the log", fn -> Compaction.run(store, all: true) end)
+
+        again = step(say, "Checking the projections again", fn -> Check.run(path) end)
 
         [
           "Checked the projections: #{problems(problems)}" <>
@@ -319,13 +355,22 @@ defmodule HalC2.Doctor do
         GenServer.stop(store)
       end
 
-    if :shrink in chosen, do: shrink(path)
+    if :shrink in chosen,
+      do: step(say, "Shrinking the store (#{bytes(size(path))})", fn -> shrink(path) end)
 
     Enum.join(
       Enum.reject(lines, &is_nil/1) ++
         ["Store size: #{bytes(size)} before, #{bytes(size(path))} after"],
       "\n"
     )
+  end
+
+  # Says a step as it starts, as the next may take minutes, and how long it took.
+  defp step(say, name, fun) do
+    say.(name)
+    {micros, result} = :timer.tc(fun)
+    say.("  done in #{:erlang.float_to_binary(micros / 1_000_000, decimals: 1)} s")
+    result
   end
 
   defp problems([]), do: "they match the log"

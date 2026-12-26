@@ -34,6 +34,8 @@ changing files; answer its approvals and questions in the conversation.
 
 - Send a message while Muse Code is working to steer the running turn.
 - Stop a turn to interrupt Muse Code.
+- When a workflow or command Muse Code left running ends, it may go on by itself. That work is a turn
+  in the thread, which you can steer or stop like any other.
 - Send `/compact` to compact the conversation.
 - Muse Code can use HAL-C2's tools, such as delegating work to another provider.
 

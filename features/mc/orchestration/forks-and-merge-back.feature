@@ -148,12 +148,50 @@ Feature: Forking a thread and merging work back
     Then the provider forks its own thread at the turn of run 2
     And the fork transfer is consumed as a native fork
 
+  # Issue #3812: only a started turn recorded the conversation Codex had forked, so the next
+  # run handed the whole history to a conversation that held it already.
+  @mc @plugin-codex
+  Scenario Outline: A fork whose first turn Codex does not start goes on in the conversation it forked
+    Given "f1" is a fork of "t1" at run 2 on "codex"
+    And the user sent "<message>" to "f1", and Codex forked its thread and then <ending>
+    When the user sends "Try again" to "f1" on "codex"
+    Then Codex runs the message in the conversation it forked
+    And Codex is told of "<message>" once and of nothing "t1" said
+
+    Examples:
+      | message              | ending           |
+      | refuse to start      | refused the turn |
+      | exit before starting | exited           |
+
+  @mc @plugin-codex
+  Scenario: A fork Codex could not make starts from a transcript the next time
+    Given "f1" is a fork of "t1" at run 2 on "codex"
+    And Codex refused to fork its thread for the first message to "f1"
+    When the user sends "Try again" to "f1" on "codex"
+    Then the provider receives a transcript of the copied history before the message
+
   @mc
   Scenario: A fork on another provider starts from a transcript
     Given "f1" is a fork of "t1" at run 2 on "codex"
     When the user sends "Try again" to "f1" on "claudeAgent"
     Then the provider receives a transcript of the copied history before the message
     And the fork transfer is consumed as portable context with a full thread summary handoff
+
+  # Issue #3812: whether a copied /clear cleared the conversation was read from the account's
+  # name, so one on an account of the user's own brought the cleared conversation back.
+  @mc
+  Scenario Outline: A fork leaves behind what a native /clear on another Claude account cleared
+    Given "t3" ran "repeat before the clear", native "/clear" and "repeat after the clear" on the Claude account "claude-work"
+    And "f1" is a fork of "t3" at run 3
+    And "f2" is a fork of "f1" at run 3
+    And the Claude account "claude-work" was removed from the settings
+    When the user sends "Try again" to "<fork>" on "codex"
+    Then the provider receives "repeat after the clear" and nothing from before the /clear
+
+    Examples:
+      | fork |
+      | f1   |
+      | f2   |
 
   @mc
   Scenario: A fork of a provider that cannot fork natively starts from a transcript

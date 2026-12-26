@@ -417,6 +417,7 @@ defmodule HalC2.Environment do
   @spec server_config(:read | :cached) :: map
   def server_config(discovery \\ :read) do
     found = HalC2.HostDiscovery.found(discovery)
+    keybindings = HalC2.Keybindings.config()
 
     %{
       "environment" => descriptor(),
@@ -425,8 +426,8 @@ defmodule HalC2.Environment do
       "keybindingsConfigPath" => Path.join(HalC2.Paths.config_dir(), "keybindings.json"),
       # Clients compile the rules with the defaults into `keybindings`.
       "keybindings" => [],
-      "keybindingRules" => HalC2.Keybindings.rules(),
-      "issues" => [],
+      "keybindingRules" => keybindings.rules,
+      "issues" => keybindings.issues,
       "providers" => providers(),
       "availableEditors" => found["availableEditors"],
       "remoteOpenTargets" => found["remoteOpenTargets"],

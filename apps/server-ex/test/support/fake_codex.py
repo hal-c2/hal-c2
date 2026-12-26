@@ -154,6 +154,15 @@ def refusal(name):
 REFUSE_CODE = int(os.environ.get("FAKE_CODEX_REFUSE_CODE", "-32600"))
 
 
+def limits_given():
+    """What FAKE_CODEX_LIMITS_FILE holds now, or None."""
+    path = os.environ.get("FAKE_CODEX_LIMITS_FILE", "")
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        return json.load(f)
+
+
 def limits_fail():
     """Whether this quota read, after a redemption, is one FAKE_CODEX_LIMITS_FAIL still fails."""
     path = os.environ.get("FAKE_CODEX_LIMITS_FAIL", "")
@@ -532,6 +541,9 @@ for line in sys.stdin:
                 send({"id": mid, "error": {"code": -32600, "message": f"no rollout found for thread id {params['threadId']}"}})
                 continue
             thread_id = params["threadId"]
+        elif method == "thread/resume" and params["threadId"].startswith("forked-"):
+            # As Codex keeps a thread it forked, a later app-server resumes it by its id.
+            thread_id = params["threadId"]
         start_mcp_servers()
         own_grace_ms = fake_codex_models.startup_grace_ms(params.get("cwd"))
         mcp_grace_ms = (params.get("config") or {}).get("mcp_optional_startup_grace_ms", own_grace_ms)
@@ -753,6 +765,15 @@ for line in sys.stdin:
         if text.startswith("write-all "):
             for name in text.split()[1:]:
                 open(name, "w").write(text + "\n")
+        # "swap NAME for N files" removes NAME and writes N new files of one line each, the
+        # same line, so git keeps one blob for all of them.
+        swap = re.fullmatch(r"swap (\S+) for (\d+) files", text)
+        if swap:
+            os.remove(swap.group(1))
+            for n in range(int(swap.group(2))):
+                os.makedirs(f"many/{n // 100}", exist_ok=True)
+                with open(f"many/{n // 100}/{n}.txt", "w") as file:
+                    file.write("new\n")
         # 'put NAME "text"' writes exactly the JSON string given to NAME; "remove NAME" deletes it.
         if text.startswith("put "):
             _, name, contents = text.split(" ", 2)
@@ -996,6 +1017,9 @@ for line in sys.stdin:
         # While FAKE_CODEX_KEEP_TURN's file exists, the turn keeps working after a steer.
         if not os.path.exists(os.environ.get("FAKE_CODEX_KEEP_TURN", "/nonexistent")):
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
+    elif method == "thread/fork" and refusal("FAKE_CODEX_REFUSE_FORK") is not None:
+        # While the file FAKE_CODEX_REFUSE_FORK names exists, forking is refused with its text.
+        send({"id": mid, "error": {"code": -32600, "message": refusal("FAKE_CODEX_REFUSE_FORK")}})
     elif method == "thread/fork" and SESSIONS:
         # A fork by `path` reads that rollout; the new thread works in the given cwd.
         path = params.get("path") or rollout_find(params["threadId"])
@@ -1054,8 +1078,15 @@ for line in sys.stdin:
     # FAKE_CODEX_RESET_CREDITS sets how many reset credits are banked (default two);
     # FAKE_CODEX_CONSUME_OUTCOME is what a redemption answers (default "reset").
     # FAKE_CODEX_LIMITS_DELAY_MS delays the quota answer. A FAKE_CODEX_LIMITS_FILE holds the
-    # allowance to report instead (JSON), and a FAKE_CODEX_LIMITS_FAIL file how many more
-    # reads after a redemption fail.
+    # allowance to report instead (JSON), or "error", "silence" (no answer) or "exit" (the
+    # app-server dies on the read), and a FAKE_CODEX_LIMITS_FAIL file how many more reads
+    # after a redemption fail.
+    elif method == "account/rateLimits/read" and isinstance(limits_given(), str):
+        given = limits_given()
+        if given == "error":
+            send({"id": mid, "error": {"code": -32000, "message": "usage is unavailable"}})
+        elif given == "exit":
+            os._exit(1)
     elif method == "account/rateLimits/read" and limits_fail():
         send({"id": mid, "error": {"code": -32000, "message": "usage is briefly unavailable for me@example.com"}})
     elif method == "account/rateLimits/read":
@@ -1085,10 +1116,7 @@ for line in sys.stdin:
         if individual:
             main = {"limitId": "codex", "planType": usage_plan,
                     "individualLimit": {"remainingPercent": float(individual), "resetsAt": 1792000000}}
-        given = os.environ.get("FAKE_CODEX_LIMITS_FILE", "")
-        if given and os.path.exists(given):
-            with open(given) as f:
-                main = json.load(f)
+        main = limits_given() or main
         # FAKE_CODEX_WORKSPACE is the workspace (`accountId`) the quota belongs to.
         workspace = os.environ.get("FAKE_CODEX_WORKSPACE")
         send({"id": mid, "result": {

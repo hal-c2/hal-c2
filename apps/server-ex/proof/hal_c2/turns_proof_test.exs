@@ -93,6 +93,10 @@ defmodule HalC2.TurnsProofTest do
       # The wait before retrying a turn Codex ended as overloaded: the retry goes on with
       # the run, and a retry Codex does not start ends it as a failed turn's end does.
       "HalC2.Codex.ThreadRuntime handle_info {:overload_retry, _}" => "finish",
+      # A delegated child's end that waited to hear when its limit resets.
+      "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:reply, {:limits_read, _}, _}}" =>
+        "finish",
+      "HalC2.Codex.ThreadRuntime handle_info {:reset_unanswered, _}" => "finish",
       # A provider retry that never recovered within its budget: the runtime's own
       # interrupt, whose end finish/3 turns into the retry's failure.
       "HalC2.Codex.ThreadRuntime handle_info {:retry_deadline, _}" => "interrupted",
@@ -138,8 +142,6 @@ defmodule HalC2.TurnsProofTest do
         "lists the claims for Force stop to find a plugin runtime; changes no run",
       "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:reply, {:interrupt_answered, _}, _}}" =>
         "arms the {:interrupt_deadline, _} fallback once Codex acknowledges a stop; ends no run",
-      "HalC2.Codex.ThreadRuntime handle_info {:json_rpc, _, {:reply, :limits_read, _}}" =>
-        "names when the limit a stopped turn hit resets, as Codex's own report of it does; ends no run",
       "HalC2.Orchestration.stop_unanswered/2" =>
         "marks a stop's request unanswered after its grace, for the Force stop offer; changes no run",
       "HalC2.Orchestration.TurnWatch.watch_stop/3" => @stop_watch,
@@ -224,10 +226,13 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWriter.close_open_items/3" => @items,
       "HalC2.Orchestration.TurnWriter.retrying/2" =>
         "arms the retry budget's timer, whose expiry is {:retry_deadline, _}; no run changes",
+      "HalC2.Orchestration.TurnWriter.rearm_retry/1" =>
+        "arms a taken-over turn's retry budget again, as retrying/2 does; no run changes",
+      "HalC2.Orchestration.TurnWriter.went_on/1" => @items,
       "HalC2.Orchestration.TurnWriter.holding_retry/2" => @items,
       "HalC2.Orchestration.TurnWriter.stopped_limit/4" =>
         "arms a usage limit's recovery on the thread of a run that already finished failed; no run changes",
-      "HalC2.Orchestration.TurnWriter.learned_reset/3" =>
+      "HalC2.Orchestration.TurnWriter.learned_reset/4" =>
         "fills in a finished run's usage-limit reset once the provider reports it; no run changes",
       "HalC2.Orchestration.TurnWriter.message_request?/1" => @items,
       "HalC2.Orchestration.TurnWriter.answerable_question?/1" => "reads a question's options",

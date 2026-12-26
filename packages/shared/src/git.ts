@@ -357,6 +357,7 @@ export function mergeGitStatusParts(
 function toRemoteStatusPart(status: VcsStatusResult): VcsStatusRemoteResult {
   return {
     hasUpstream: status.hasUpstream,
+    ...(status.upstreamRef === undefined ? {} : { upstreamRef: status.upstreamRef }),
     aheadCount: status.aheadCount,
     behindCount: status.behindCount,
     ...(status.aheadOfDefaultCount === undefined

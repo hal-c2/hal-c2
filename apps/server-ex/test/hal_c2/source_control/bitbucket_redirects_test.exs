@@ -6,7 +6,7 @@ defmodule HalC2.SourceControl.BitbucketRedirectsTest do
   alias HalC2.Test.FakeHttp
 
   setup do
-    HalC2.Test.Mc.ensure(HalC2.SourceControl.BitbucketGate)
+    HalC2.Test.Mc.ensure(HalC2.SourceControl.HostGate)
     {elsewhere, elsewhere_log} = FakeHttp.start(%{"/2.0/there" => {200, %{"stolen" => true}}})
     {:ok, target} = Agent.start_link(fn -> nil end)
 

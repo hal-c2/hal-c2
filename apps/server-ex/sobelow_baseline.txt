@@ -60,7 +60,6 @@ Traversal.FileModule: Directory Traversal in `File.chmod!` | lib/hal_c2/settings
 Traversal.FileModule: Directory Traversal in `File.chmod` | lib/hal_c2/acp/antigravity.ex | dir
 Traversal.FileModule: Directory Traversal in `File.chmod` | lib/hal_c2/portable_sessions.ex | path
 Traversal.FileModule: Directory Traversal in `File.chmod` | lib/hal_c2/portable_sessions.ex | path
-Traversal.FileModule: Directory Traversal in `File.chmod` | lib/hal_c2/space/files.ex | temp
 Traversal.FileModule: Directory Traversal in `File.chmod` | lib/hal_c2/thread_archive.ex | path
 Traversal.FileModule: Directory Traversal in `File.chmod` | lib/hal_c2/thread_archive.ex | path
 Traversal.FileModule: Directory Traversal in `File.chmod` | lib/hal_c2/thread_archive.ex | path
@@ -245,8 +244,6 @@ Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/runtime_re
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/scheduled_tasks.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/secrets.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/service.ex | path
-Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/settings.ex | path
-Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/settings.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/settings.ex | shared_path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/source_control/forgejo.ex | path
 Traversal.FileModule: Directory Traversal in `File.read` | lib/hal_c2/space/files.ex | path
@@ -335,7 +332,6 @@ Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/scheduled_ta
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/secrets.ex | file
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/secrets.ex | path
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/service.ex | restart_pending_path
-Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/space/files.ex | temp
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/space/image_file.ex | path
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/storage_cleanup.ex | path
 Traversal.FileModule: Directory Traversal in `File.rm` | lib/hal_c2/subprocess/orphans.ex | path
@@ -440,14 +436,11 @@ Traversal.FileModule: Directory Traversal in `File.write` | lib/hal_c2/desktop_u
 Traversal.FileModule: Directory Traversal in `File.write` | lib/hal_c2/git.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.write` | lib/hal_c2/mcp/preview.ex | path
 Traversal.FileModule: Directory Traversal in `File.write` | lib/hal_c2/model_manifest.ex | path
-Traversal.FileModule: Directory Traversal in `File.write` | lib/hal_c2/project_file.ex | file
 Traversal.FileModule: Directory Traversal in `File.write` | lib/hal_c2/scheduled_tasks.ex | tmp
-Traversal.FileModule: Directory Traversal in `File.write` | lib/hal_c2/space/files.ex | temp
 Traversal.FileModule: Directory Traversal in `File.write` | lib/hal_c2/subprocess/durable.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.write` | lib/hal_c2/subprocess/orphans.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.write` | lib/hal_c2/usage.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.write` | lib/hal_c2/usage/pricing.ex | path
-Traversal.FileModule: Directory Traversal in `File.write` | lib/hal_c2/workspace.ex | path
 XSS.Raw: XSS | lib/hal_c2/space/markdown.ex | lines
 XSS.Raw: XSS | lib/hal_c2/space/markdown.ex | lines
 XSS.SendResp: XSS in `send_resp` | lib/hal_c2/web/router.ex | body

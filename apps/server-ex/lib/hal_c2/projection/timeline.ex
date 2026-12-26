@@ -2,15 +2,17 @@ defmodule HalC2.Projection.Timeline do
   @moduledoc """
   Which turn items a thread's transcript shows.
 
-  Build an `index/3` once per thread, then ask `visible?/2` of each item. Items of a
-  rolled-back run are hidden, as are queued messages whose run was cancelled and the
-  unpaired interrupt result of a superseded attempt.
+  Build an `index/3` once per thread, then ask `visible?/2` of each item, or `hidden/2`
+  for why one is not. Items of a rolled-back run are hidden, as are queued messages whose
+  run was cancelled and the unpaired interrupt result of a superseded attempt.
 
   `visible_items/2` is the transcript as the thread view numbers it: for a thread
   forked from a run, the source's items through that run and a fork marker come
-  before the thread's own visible items. `local_count/1` and `visible_count/2` count
-  the same items without reading older runs' from disk, from the stream's
-  `HalC2.StreamState.tally/1`.
+  before the thread's own visible items. A fork that copied that history into its own
+  stream, as `HalC2.Orchestration.Fork` does, has the run there, and its source is not
+  read; one that only inherits it reads it from the source. `local_count/1` and
+  `visible_count/2` count the same items without reading older runs' from disk, from the
+  stream's `HalC2.StreamState.tally/1`.
   """
 
   import HalC2.Projection.JS, only: [get: 2]
@@ -43,20 +45,87 @@ defmodule HalC2.Projection.Timeline do
   end
 
   @spec visible?(index, map) :: boolean
-  def visible?(index, item) do
+  def visible?(index, item), do: hidden(index, item) == nil
+
+  @doc """
+  Why the transcript leaves an item out, or `nil` when it shows it: its turn was
+  `rolled_back`, it is a queued message that was `cancelled`, or it is the interrupt
+  result of a `superseded` attempt.
+  """
+  @spec hidden(index, map) :: String.t() | nil
+  def hidden(index, item) do
     status = if run_id = get(item, "runId"), do: index.statuses[run_id]
 
     cond do
       status == "rolled_back" ->
-        false
+        "rolled_back"
 
       status == "cancelled" and get(item, "type") == "user_message" and
           get(item, "inputIntent") == "queued_turn" ->
-        false
+        "cancelled"
+
+      superseded_interrupt?(index, item) ->
+        "superseded"
 
       true ->
-        not superseded_interrupt?(index, item)
+        nil
     end
+  end
+
+  # The run statuses `visible?/2` hides something for.
+  @hiding ~w(rolled_back cancelled)
+
+  @doc "Whether a run in this state hides any of what was said in it."
+  @spec hides?(map | nil) :: boolean
+  def hides?(run), do: get(run, "status") in @hiding
+
+  @doc """
+  Whether the transcript shows each message of `runs` (run ids), by message id: what
+  `visible?/2` says of the turn item that shows it. A message no item shows is still the
+  queue's, as one cancelled before its run started is.
+  """
+  @spec visible_messages(StreamState.t(), [String.t()]) :: %{String.t() => boolean}
+  def visible_messages(_state, []), do: %{}
+
+  def visible_messages(state, runs) do
+    {messages, items} =
+      state
+      |> StreamState.run_rows(runs)
+      |> Enum.reduce({%{}, %{}}, fn
+        {"message", id, message}, {messages, items} ->
+          queued = %{
+            "type" => "#{get(message, "role")}_message",
+            "inputIntent" => "queued_turn",
+            "runId" => get(message, "runId")
+          }
+
+          {Map.put(messages, id, queued), items}
+
+        {"turn-item", id, item}, {messages, items} ->
+          # A notification does not name the message it stands for but in its id.
+          message = String.replace_prefix(id, "turn-item:user:", "")
+          shown = Map.take(item, ~w(type inputIntent runId))
+          {messages, Map.put(items, get(item, "messageId") || message, shown)}
+
+        _row, acc ->
+          acc
+      end)
+
+    index = index(StreamState.list(state, "run"), [], [])
+    Map.new(messages, fn {id, queued} -> {id, visible?(index, items[id] || queued)} end)
+  end
+
+  @doc """
+  The thread's messages the transcript shows, in creation order: what may be said about
+  the thread (a title, a summary). Of the older runs, only those that hide something are
+  read apart from the messages themselves.
+  """
+  @spec shown_messages(StreamState.t()) :: Enumerable.t()
+  def shown_messages(state) do
+    hiding = for run <- StreamState.list(state, "run"), hides?(run), do: run["id"]
+    shown = visible_messages(state, hiding)
+
+    state |> StreamState.all("message") |> Stream.filter(&Map.get(shown, &1["id"], true))
   end
 
   @doc """
@@ -103,6 +172,17 @@ defmodule HalC2.Projection.Timeline do
   # What is in memory, and an index that knows of the cold interrupt requests too.
   defp counting(state) do
     items = StreamState.list(state, "turn-item")
+    {items, index(state, items)}
+  end
+
+  @doc """
+  The `t:index/0` of every item of `state`, for a reader that asks of them a page at a time:
+  made of what is in memory and the tally of what is not, without reading older runs' items.
+  """
+  @spec index(StreamState.t()) :: index
+  def index(%StreamState{} = state), do: index(state, StreamState.list(state, "turn-item"))
+
+  defp index(state, items) do
     index = index(StreamState.list(state, "run"), StreamState.list(state, "run-attempt"), items)
 
     requested =
@@ -110,7 +190,7 @@ defmodule HalC2.Projection.Timeline do
           into: index.interrupted_runs,
           do: run_id
 
-    {items, %{index | interrupted_runs: requested}}
+    %{index | interrupted_runs: requested}
   end
 
   # `visible?/2` of a cold item by its `HalC2.StreamState` tag.
@@ -129,33 +209,67 @@ defmodule HalC2.Projection.Timeline do
   defp visible_items(state, resolve, seen) do
     thread = thread(state)
 
-    with %{"type" => "run", "threadId" => source_id, "runId" => run_id} <-
-           get(thread, "forkedFrom"),
-         false <- MapSet.member?(seen, source_id),
-         %StreamState{} = source <- resolve.(source_id) do
-      inherited = through_run(source, run_id, resolve, MapSet.put(seen, get(thread, "id")))
-      inherited ++ [fork_marker(thread, source_id, run_id) | local_items(state)]
-    else
-      _ -> local_items(state)
+    case get(thread, "forkedFrom") do
+      %{"type" => "run", "threadId" => source_id, "runId" => run_id} ->
+        marker = fork_marker(thread, source_id, run_id)
+
+        cond do
+          run = copied_run(state, run_id) ->
+            ordinals = ordinals(StreamState.list(state, "run"))
+            history_origin = get(thread, "historyOrigin")
+
+            {inherited, own} =
+              Enum.split_with(
+                local_items(state),
+                &at_or_before_run?(history_origin, &1, ordinals, run)
+              )
+
+            inherited ++ [marker | own]
+
+          source = not MapSet.member?(seen, source_id) && resolve.(source_id) ->
+            through_run(source, run_id, resolve, MapSet.put(seen, get(thread, "id"))) ++
+              [marker | local_items(state)]
+
+          true ->
+            local_items(state)
+        end
+
+      _ ->
+        local_items(state)
     end
   end
+
+  # The run a fork was made at, when the fork's own stream holds the history up to it.
+  defp copied_run(state, run_id),
+    do: Enum.find(StreamState.list(state, "run"), &(get(&1, "id") == run_id))
+
+  defp ordinals(runs), do: Map.new(runs, &{get(&1, "id"), get(&1, "ordinal")})
 
   @doc "How many items `visible_items/2` holds, counted without reading older runs'."
   @spec visible_count(StreamState.t(), resolve) :: non_neg_integer
   def visible_count(state, resolve),
     do: inherited_count(state, resolve, MapSet.new()) + local_count(state)
 
-  # How many items a thread inherits from a run fork's source, its fork marker included.
+  # What a run fork shows beside `local_count/1`: its fork marker, and the history it
+  # inherits from its source when it holds no copy of its own.
   defp inherited_count(state, resolve, seen) do
     thread = thread(state)
 
-    with %{"type" => "run", "threadId" => source_id, "runId" => run_id} <-
-           get(thread, "forkedFrom"),
-         false <- MapSet.member?(seen, source_id),
-         %StreamState{} = source <- resolve.(source_id) do
-      count_through_run(source, run_id, resolve, MapSet.put(seen, get(thread, "id"))) + 1
-    else
-      _ -> 0
+    case get(thread, "forkedFrom") do
+      %{"type" => "run", "threadId" => source_id, "runId" => run_id} ->
+        cond do
+          copied_run(state, run_id) ->
+            1
+
+          source = not MapSet.member?(seen, source_id) && resolve.(source_id) ->
+            count_through_run(source, run_id, resolve, MapSet.put(seen, get(thread, "id"))) + 1
+
+          true ->
+            0
+        end
+
+      _ ->
+        0
     end
   end
 
@@ -171,7 +285,7 @@ defmodule HalC2.Projection.Timeline do
 
       run ->
         history_origin = get(thread(source), "historyOrigin")
-        ordinals = Map.new(runs, &{get(&1, "id"), get(&1, "ordinal")})
+        ordinals = ordinals(runs)
         {items, index} = counting(source)
 
         hot =
@@ -203,7 +317,7 @@ defmodule HalC2.Projection.Timeline do
       run ->
         source_thread = thread(source)
         source_id = get(source_thread, "id")
-        ordinals = Map.new(runs, &{get(&1, "id"), get(&1, "ordinal")})
+        ordinals = ordinals(runs)
         items = source |> StreamState.all("turn-item") |> Enum.to_list()
         index = index(runs, StreamState.list(source, "run-attempt"), items)
 

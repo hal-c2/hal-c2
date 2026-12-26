@@ -3174,6 +3174,7 @@ source-control/pull-request-review.feature: Copying the number of the reviewed p
 source-control/pull-request-review.feature: Resolving and reopening a thread from the review page
 source-control/pull-request-review.feature: The pull request number cannot be copied
 source-control/pull-request-review.feature: The review page
+source-control/pull-request-review.feature: The review page keeps what was read when reading it again fails
 source-control/pull-request-review.feature: The review page refuses what cannot be sent
 source-control/pull-request-review.feature: The review page while the environment is unreachable
 source-control/pull-request-review.feature: Unmarking a viewed file on the review page
@@ -3366,6 +3367,7 @@ source-control/stacked-pull-requests.feature: Confirming a stack merge shows sco
 source-control/stacked-pull-requests.feature: Confirming a stack rebase warns it rewrites history
 source-control/stacked-pull-requests.feature: The thread's pull request shows its stack
 source-control/status-and-changes.feature: Initializing a repository in a plain folder
+source-control/status-and-changes.feature: Status counts divergence from a local upstream
 source-control/status-and-changes.feature: Status follows the checkout while the thread is open
 source-control/worktrees-and-setup-scripts.feature: A new worktree started from origin is based on the default branch
 source-control/worktrees-and-setup-scripts.feature: A new worktree starts as the setting says, and the thread can differ
@@ -3663,6 +3665,7 @@ space/visualize.feature: The user visualises data on a page
 space/visualize.feature: Without a provider nothing is drawn
 terminal/composer-context.feature: A draft holding only expired terminal excerpts is not sent
 terminal/composer-context.feature: A one-line selection names a single line
+terminal/composer-context.feature: A very large terminal selection is cut so the message still sends
 terminal/composer-context.feature: Adding to chat is not offered where there is no draft to add to
 terminal/composer-context.feature: An excerpt whose text is gone is dropped when the message is sent
 terminal/composer-context.feature: Selecting only blank lines adds nothing

@@ -259,11 +259,18 @@ defmodule HalC2.Subprocess do
     contained_in(cmd, opts, spec)
   end
 
-  defp without_shims(cmd, env, spec) when is_list(cmd),
-    do: Shim.resolve(cmd, env, [spec.workspace | spec.writable])
+  defp without_shims(cmd, env, spec) do
+    reviewed = [spec.workspace | spec.writable]
 
-  # Not known before the launch: a shim it names finds no configuration in the review.
-  defp without_shims(cmd, env, _spec), do: {:ok, %{argv: cmd, env: env, readable: []}}
+    with {:ok, launch} <- program(cmd, env, reviewed),
+         do: {:ok, Shim.with_tools(launch, reviewed)}
+  end
+
+  defp program(cmd, env, reviewed) when is_list(cmd), do: Shim.resolve(cmd, env, reviewed)
+
+  # Not known before the launch: one it names by a shim's path finds no configuration in
+  # the review.
+  defp program(cmd, env, _reviewed), do: {:ok, %{argv: cmd, env: env, readable: []}}
 
   # How `systemd-run --user`, which starts an agent's scope outside the sandbox, finds
   # the user manager.
@@ -622,8 +629,8 @@ defmodule HalC2.Subprocess do
 
   @spec os_pid(t) :: pos_integer | nil
   def os_pid(%__MODULE__{durable: %{dir: dir}}) do
-    %{"pid" => pid} = JSON.decode!(File.read!(Path.join(dir, "meta")))
-    pid
+    # None for a program that had ended before its start time was read (`Durable.launch/3`).
+    JSON.decode!(File.read!(Path.join(dir, "meta")))["pid"]
   end
 
   # A sandboxed program's process is the sandbox's, not this machine's.

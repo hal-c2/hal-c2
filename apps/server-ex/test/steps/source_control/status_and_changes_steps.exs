@@ -325,6 +325,68 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
     context
   end
 
+  # --- a remote that keeps failing ------------------------------------------------------
+
+  step "the remote of {string} cannot be reached", %{args: [title]} = context do
+    assert World.project(context, title).root == context.cwd
+    Mc.ensure(HalC2.Vcs.Fetches)
+    clock = :atomics.new(1, signed: true)
+    World.put_app_env(:vcs_clock, fn -> :atomics.get(clock, 1) end)
+    git(context, ["remote", "set-url", "origin", context.bare <> "-gone"])
+    context |> record_git() |> Map.put(:fetch_clock, clock)
+  end
+
+  step "a client in front keeps showing a thread in {string}", %{args: [title]} = context do
+    assert World.project(context, title).root == context.cwd
+    show(context, true)
+  end
+
+  step "the fetch is retried after 30 seconds, then 60 seconds, doubling up to 15 minutes",
+       context do
+    # The first fetch of all, then one after each wait.
+    fetched_after(context, 30, [30, 30, 60, 120, 240, 480, 900, 900])
+    context
+  end
+
+  step "a longer configured interval is never shortened", context do
+    fetch_interval(context, 1_200)
+    # The remote is past its longest wait here: it is asked when the timer fires, no
+    # sooner and no later.
+    fetched_after(context, 1_200, [1_200, 1_200, 1_200])
+    assert {:fetch, remaining} = elapse(context)
+    assert remaining > 1_100_000
+    context
+  end
+
+  step "the first fetch that succeeds returns to the configured interval", context do
+    fetch_interval(context, 30)
+    git(context, ["remote", "set-url", "origin", context.bare])
+    fetched_after(context, 30, [900, 30, 30, 30])
+
+    # The failures before are forgotten: the next one waits as a first one does.
+    git(context, ["remote", "set-url", "origin", context.bare <> "-gone"])
+    fetched_after(context, 30, [30, 30, 60])
+    context
+  end
+
+  # The MC fetches once after each of `waits`, in seconds, while its timer fires every
+  # `interval`: at the last time it fires within the wait, not at the one before it.
+  defp fetched_after(context, interval, waits) do
+    for wait <- waits do
+      if wait > interval, do: assert(fetched_on_tick(context, wait - interval) == 0)
+      assert {wait, fetched_on_tick(context, min(wait, interval))} == {wait, 1}
+    end
+  end
+
+  defp fetched_on_tick(context, seconds) do
+    :atomics.add(context.fetch_clock, 1, seconds * 1_000)
+    before = fetches(context)
+    assert {:fetch, _remaining} = elapse(context)
+    fetches(context) - before
+  end
+
+  defp fetches(context), do: Enum.count(git_calls(context), &(&1 =~ " fetch "))
+
   # --- counts and totals after a turn or a fetch (upstream #31342, #28600, #26125) ----------
 
   # A clone of the remote that commits and pushes as someone else.
@@ -1671,6 +1733,301 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
 
   # --- watchers ---------------------------------------------------------------------------------------
 
+  # --- many clients asking at once ------------------------------------------------------
+
+  @askers ~w(one two three four five)
+
+  # Five clients open the status of one checkout. (Refreshes asked for by hand are the
+  # next scenario's: each needs a read that begins after it.)
+  step "five clients ask for the status of {string} within one second",
+       %{args: [title]} = context do
+    assert World.project(context, title).root == context.cwd
+    File.write!(Path.join(context.cwd, "new.txt"), "new\n")
+    context = record_git(context)
+    shape = %{"type" => "vcs", "mc" => Atom.to_string(node()), "cwd" => context.cwd}
+
+    asked =
+      for name <- @askers, do: {name, context |> World.client(name) |> Mc.sub(1, shape)}
+
+    answers =
+      for {_name, client} <- asked do
+        {frame, _client} = Mc.await(client, &(&1["t"] == "vcs" and &1["id"] == 1), 10_000)
+        assert %{"_tag" => "snapshot"} = frame["event"]
+        frame["event"]
+      end
+
+    Map.put(context, :answers, answers)
+  end
+
+  step "git is asked once for the checkout's status", context do
+    assert [_once] = status_reads(context)
+    context
+  end
+
+  step "all five get the same answer", context do
+    assert [answer, answer, answer, answer, answer] = context.answers
+    assert [%{"path" => "new.txt"}] = answer["local"]["workingTree"]["files"]
+    context
+  end
+
+  # The first client's read is held inside git until the five others have asked.
+  step "clients ask to refresh the status of {string} five times while one read is running",
+       %{args: [title]} = context do
+    assert World.project(context, title).root == context.cwd
+    Mc.ensure(HalC2.Vcs.Fetches)
+    refreshes = Mc.ensure(HalC2.Vcs.Refreshes)
+    {context, started, held} = context |> record_git() |> hold_first_status()
+    cwd = context.cwd
+    ask = &Mc.rpc(&1, context.mc.environment, 1, "vcs.refreshStatus", %{"cwd" => cwd})
+
+    first = context |> World.client("first") |> ask.()
+    assert HalC2.Test.Fifo.read!(started) == "started\n"
+    File.write!(Path.join(cwd, "asked-after.txt"), "after\n")
+    others = for name <- @askers, do: context |> World.client(name) |> ask.()
+
+    HalC2.Test.StateWait.until(
+      refreshes,
+      &(length(get_in(&1, [:reads, cwd, :next]) || []) == 5),
+      HalC2.Test.Wait.ms()
+    )
+
+    {_, 0} = System.cmd("timeout", ["10", "sh", "-c", ~S(echo go > "$1"), "sh", held])
+
+    [_first | answers] =
+      for client <- [first | others] do
+        {frame, _client} = Mc.await(client, Mc.reply?(1), 30_000)
+        assert %{"t" => "rpc.result", "result" => status} = frame
+        status
+      end
+
+    Map.put(context, :answers, answers)
+  end
+
+  step "the checkout's status is read at most twice", context do
+    assert length(status_reads(context)) <= 2
+    context
+  end
+
+  step "every client gets a status read after its own request", context do
+    assert length(context.answers) == 5
+
+    for status <- context.answers do
+      assert "asked-after.txt" in Enum.map(status["workingTree"]["files"], & &1["path"])
+    end
+
+    context
+  end
+
+  # The first `git status` says it started on one fifo, has read the checkout by then, and
+  # answers once told to on the other.
+  defp hold_first_status(context) do
+    dir = Mc.tmp_dir(context.mc, "held-git")
+    [started, held, once, out] = for name <- ~w(started held once out), do: Path.join(dir, name)
+    for fifo <- [started, held], do: {_, 0} = System.cmd("mkfifo", [fifo])
+    script = Path.join(dir, "git")
+    git = Application.fetch_env!(:hal_c2, :git_command)
+
+    File.write!(script, """
+    #!/bin/sh
+    for arg; do
+      if [ "$arg" = status ] && mkdir #{sh(once)} 2>/dev/null; then
+        #{sh(git)} "$@" > #{sh(out)}
+        code=$?
+        echo started > #{sh(started)}
+        read _ < #{sh(held)}
+        cat #{sh(out)}
+        exit $code
+      fi
+    done
+    exec #{sh(git)} "$@"
+    """)
+
+    File.chmod!(script, 0o755)
+    World.put_app_env(:git_command, script)
+    {context, started, held}
+  end
+
+  defp status_reads(context), do: Enum.filter(git_calls(context), &(&1 =~ ~r/ status /))
+
+  # --- commands taking turns ------------------------------------------------------------
+
+  @topics for n <- 1..10, do: "topic-#{n}"
+
+  # Each thread's status is asked for in a worktree and on a branch of its own, so none
+  # shares another's read. All of git waits first, then the pull request lookups.
+  step "many threads ask for git work at the same moment", context do
+    context = shared_answers(context)
+    Mc.ensure(HalC2.Vcs.Fetches)
+    Mc.ensure(HalC2.Vcs.Refreshes)
+    turns = command_turns()
+
+    worktrees =
+      for topic <- @topics do
+        worktree = Path.join(Mc.tmp_dir(context.mc, topic), "worktree")
+        git(context, ["worktree", "add", "-q", "-b", topic, worktree])
+        git(context, ["update-ref", "refs/remotes/origin/#{topic}", "HEAD"])
+        worktree
+      end
+
+    git = hold(context, :git_command, "git", "")
+    gh = hold(context, :gh_command, "gh", "--head topic-")
+
+    clients =
+      for cwd <- worktrees do
+        context
+        |> World.client(cwd)
+        |> Mc.rpc(context.mc.environment, 1, "vcs.refreshStatus", %{"cwd" => cwd})
+      end
+
+    # More are asked for than may run, and as many as may do.
+    for {kind, held, limit} <- [{:git, git, 8}, {:gh, gh, 4}] do
+      asked_for(turns, kind, limit + 1)
+      started(held, limit)
+      let_go(held)
+    end
+
+    for {client, topic} <- Enum.zip(clients, @topics) do
+      {frame, _client} = Mc.await(client, Mc.reply?(1), 60_000)
+      assert %{"t" => "rpc.result", "result" => %{"refName" => ^topic}} = frame
+    end
+
+    Map.merge(context, %{held_git: git, held_gh: gh})
+  end
+
+  step "no more than {int} version control commands run at once", %{args: [most]} = context do
+    assert most_at_once(context.held_git) == most
+    context
+  end
+
+  step "no more than {int} GitHub CLI commands run at once", %{args: [most]} = context do
+    assert most_at_once(context.held_gh) == most
+    context
+  end
+
+  # The sweep a started MC begins with, its lookups held inside git.
+  step "the MC has just restarted and is looking up the pull requests of many threads' branches",
+       context do
+    context = shared_answers(context)
+    Mc.ensure(HalC2.Vcs.Fetches)
+    Mc.ensure(HalC2.Vcs.Refreshes)
+    World.put_app_env(:auto_actions, true)
+    turns = command_turns()
+
+    context =
+      for topic <- @topics, reduce: context do
+        context ->
+          git(context, ["branch", "-q", topic])
+          git(context, ["update-ref", "refs/remotes/origin/#{topic}", "HEAD"])
+          context = World.create_thread(context, topic, nil, %{"branch" => topic})
+          HalC2.Streams.flush_shell(World.thread_id(context, topic))
+          context
+      end
+
+    git = Application.get_env(:hal_c2, :git_command) || "git"
+    held = hold(context, :git_command, "git", "topic-")
+    Mc.ensure(HalC2.PullRequests.Discovery)
+    asked_for(turns, :git, 3)
+    started(held, 2)
+
+    # Only the lookups are held: the git that starts from here on, the status's, is not.
+    World.put_app_env(:git_command, git)
+    Map.put(context, :held_git, held)
+  end
+
+  step "the status is read without waiting for those lookups", context do
+    assert status(context)["refName"] == "main"
+    assert events(context.held_git) == ~w(start start)
+    context
+  end
+
+  step "the background lookups run no more than two git processes at a time", context do
+    World.put_app_env(:git_command, context.held_git.command)
+    let_go(context.held_git)
+    # Answered once the sweep under way is done.
+    :ok = HalC2.PullRequests.Discovery.sweep()
+    for topic <- @topics, do: assert(asked(context, topic) >= 1)
+    assert most_at_once(context.held_git) == 2
+    context
+  end
+
+  # The MC's turns, which a command held here for long keeps.
+  defp command_turns, do: Mc.ensure({HalC2.CommandTurns, overdue: 600_000})
+
+  # Waits until `count` commands of `kind` run or wait their turn.
+  defp asked_for(turns, kind, count) do
+    HalC2.Test.StateWait.until(
+      turns,
+      fn %{kinds: %{^kind => lane}} -> map_size(lane.running) + length(lane.waiting) >= count end,
+      HalC2.Test.Wait.ms()
+    )
+  end
+
+  # Makes the MC run `program` through a script whose calls with `args` in them say when
+  # they start and end, and wait in between until `let_go/1`.
+  defp hold(context, key, program, args) do
+    dir = Mc.tmp_dir(context.mc, "held-#{program}")
+    [gate, started, log, command] = for name <- ~w(gate started log run), do: Path.join(dir, name)
+    for fifo <- [gate, started], do: {_, 0} = System.cmd("mkfifo", [fifo])
+    File.write!(log, "")
+
+    File.write!(command, """
+    #!/bin/sh
+    case " $* " in
+      *#{sh(args)}*)
+        exec 3< #{sh(gate)}
+        echo start >> #{sh(log)}
+        echo start > #{sh(started)}
+        read _ <&3
+        #{sh(program)} "$@" 3<&-
+        code=$?
+        echo end >> #{sh(log)}
+        exit $code ;;
+    esac
+    exec #{sh(program)} "$@"
+    """)
+
+    File.chmod!(command, 0o755)
+    World.put_app_env(key, command)
+
+    # Holds the gate until its port closes, and tells of each call that starts.
+    keeper = ~S(exec 3<> "$1"; cat 3>&- <> "$2" & read _; kill $!)
+
+    port =
+      Port.open({:spawn_executable, System.find_executable("sh")}, [
+        :binary,
+        line: 100,
+        args: ["-c", keeper, "sh", gate, started]
+      ])
+
+    %{command: command, gate: gate, started: started, log: log, port: port}
+  end
+
+  defp started(%{port: port}, count) do
+    for _ <- 1..count, do: assert_receive({^port, {:data, {:eol, "start"}}}, HalC2.Test.Wait.ms())
+  end
+
+  # Those held go on, and those to come do not wait.
+  defp let_go(held) do
+    for fifo <- [held.gate, held.started] do
+      File.ln_s!("/dev/null", fifo <> "-open")
+      File.rename!(fifo <> "-open", fifo)
+    end
+
+    Port.close(held.port)
+  end
+
+  defp events(held), do: held.log |> File.read!() |> String.split("\n", trim: true)
+
+  defp most_at_once(held) do
+    held
+    |> events()
+    |> Enum.scan(0, fn
+      "start", running -> running + 1
+      "end", running -> running - 1
+    end)
+    |> Enum.max()
+  end
+
   step "a client is watching the status of {string}", %{args: [title]} = context do
     assert World.project(context, title).root == context.cwd
     HalC2.Vcs.Watch.subscribe(context.cwd, self())
@@ -2082,8 +2439,14 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
   step "the upstream is {string} with its ahead and behind counts",
        %{args: [upstream]} = context do
     assert HalC2.Git.upstream(context.cwd, context.branch) == %{remote: nil, ref: upstream}
-    assert status(context)["hasUpstream"] == true
-    assert {status(context)["aheadCount"], status(context)["behindCount"]} == {1, 1}
+
+    assert %{
+             "hasUpstream" => true,
+             "upstreamRef" => ^upstream,
+             "aheadCount" => 1,
+             "behindCount" => 1
+           } = status(context)
+
     context
   end
 

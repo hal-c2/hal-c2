@@ -347,6 +347,8 @@ defmodule HalC2.Streams.Server do
         path: path,
         stream: state,
         snapshot_seq: state.seq,
+        # How far this stream has told the message index of its log (`HalC2.Search.index/5`).
+        searched: state.seq,
         # The process writing an older MC's cold rows (`migrate/3`), and who waits on it.
         migration: nil,
         cold_waiters: [],
@@ -569,9 +571,9 @@ defmodule HalC2.Streams.Server do
     # event applies to what its entity is, and `before` says what each was.
     before = StreamState.promote(state.stream, for(e <- events, do: {e.kind, e.entity}))
     stream = Enum.reduce(events, before, &StreamState.apply_event(&2, &1))
-    HalC2.Search.index(state.id, events, stream)
+    searched = HalC2.Search.index(state.id, events, before, stream, state.searched)
     broadcast(%{state | stream: before}, stream, events)
-    state = schedule_shell(compact(%{state | stream: stream}))
+    state = schedule_shell(compact(%{state | stream: stream, searched: searched}))
     {:reply, {:ok, last}, state, timeout(state)}
   end
 
@@ -807,6 +809,7 @@ defmodule HalC2.Streams.Server do
     for {_pid, relay} <- state.relays, do: Process.exit(relay, :kill)
 
     if state.shell_scheduled, do: handle_info(:shell, state)
+    HalC2.Search.caught_up(state.id, state.stream, state.searched)
 
     # A migration not finished leaves the older MC's snapshot to the next start.
     if migration = Process.get(:hal_c2_migration) || Map.get(state, :migration),
@@ -851,6 +854,7 @@ defmodule HalC2.Streams.Server do
      |> Map.put_new(:migration, nil)
      |> Map.put_new(:cold_waiters, [])
      |> Map.put_new(:pins, [])
+     |> Map.put_new(:searched, state.stream.seq)
      |> Map.merge(%{
        v: @state_version,
        # A stream still migrating keeps its marker: its cold rows are not all written.

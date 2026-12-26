@@ -10,6 +10,7 @@ defmodule HalC2.McStateInRepositoryTest do
   @moduletag :tmp_dir
   @secret "mc-master-secret"
   @state ~w(access-token secrets/key hal-c2.sqlite settings.json)
+  @marker ".hal-c2-mc"
 
   setup %{tmp_dir: dir} do
     start_supervised!({HalC2.Store, path: Path.join(dir, "store.sqlite")})
@@ -24,6 +25,10 @@ defmodule HalC2.McStateInRepositoryTest do
     git!(repo, ~w(config user.email t@t))
     write!(repo, "a.txt", "one\n")
     commit!(repo, "init")
+
+    # The MC marks each git it runs with a short-lived file here, which can go while a
+    # test's own `git add -A` reads the folder.
+    File.write!(Path.join(repo, ".git/info/exclude"), "/mc-home/git/\n")
 
     home = Path.join(repo, "mc-home")
     put_env(:home, home)
@@ -199,7 +204,8 @@ defmodule HalC2.McStateInRepositoryTest do
       git!(repo, ~w(commit -q -m topic))
       git!(repo, ~w(checkout -q main))
 
-      Application.put_env(:hal_c2, :home, nil)
+      # Somewhere of the test's: unset, it is the developer's own.
+      Application.put_env(:hal_c2, :home, Path.join(Path.dirname(repo), "home-elsewhere"))
       :ok = Checkpoint.baseline(repo, scope, 0)
       Application.put_env(:hal_c2, :home, home)
       assert git!(repo, ["ls-tree", "-r", Checkpoint.ref(scope, 0)]) =~ "mc-home/access-token"
@@ -578,6 +584,508 @@ defmodule HalC2.McStateInRepositoryTest do
     assert File.read!(Path.join(repo, "nest/mc-home/access-token")) == @secret
   end
 
+  # A second MC, run with a scratch home inside a project (#3834). This MC knows its
+  # home by the marker the other wrote there when it started.
+  describe "another MC's home" do
+    setup %{repo: repo, home: home, tmp_dir: dir} do
+      File.rm_rf!(home)
+      put_env(:home, Path.join(dir, "own"))
+      other = other_home!(repo, "tools/mc-home")
+      %{other: other}
+    end
+
+    test "is left out of status, the review, commits and checkpoints", %{repo: repo, other: other} do
+      theirs = Enum.sort(for name <- @state, do: "docs/" <> name)
+      assert status_paths(repo) == theirs
+      hidden!(status!(repo))
+
+      project!(repo)
+      assert {:ok, %{"sources" => [dirty, _]} = preview} = Review.diff_preview(%{"cwd" => repo})
+      assert Enum.map(dirty["files"], & &1["path"]) == theirs
+      hidden!(preview)
+
+      :ok = Checkpoint.capture(repo, "refs/hal-c2/test/one")
+      hidden!(git!(repo, ~w(ls-tree -r --name-only refs/hal-c2/test/one)))
+      write!(other, "access-token", "live\n")
+      write!(other, "made/later", "live\n")
+      write!(repo, "a.txt", "changed\n")
+      write!(repo, "extra.txt", "extra\n")
+      assert :ok = Checkpoint.restore(repo, "refs/hal-c2/test/one")
+      assert File.read!(Path.join(repo, "a.txt")) == "one\n"
+      refute File.exists?(Path.join(repo, "extra.txt"))
+      assert File.read!(Path.join(other, "access-token")) == "live\n"
+      assert File.read!(Path.join(other, "made/later")) == "live\n"
+
+      assert {:ok, %{"toast" => %{"description" => told}}} =
+               commit(repo, %{"commitMessage" => "All"})
+
+      assert told == "All\nLeft out as another MC's: tools/mc-home."
+      assert committed(repo) == theirs
+      assert %{"hasWorkingTreeChanges" => false} = status!(repo)
+    end
+
+    test "is left out of a status whose untracked files are too many to list", %{repo: repo} do
+      write!(repo, "many/" <> String.duplicate("n", 200), "n\n")
+      for n <- 1..30, do: write!(repo, "many/#{String.duplicate("n", 200)}#{n}", "n\n")
+      limit!(5_000)
+      assert status_paths(repo) == ["docs/", "many/"]
+      write!(repo, "tools/mine.txt", "mine\n")
+      assert status_paths(repo) == ["docs/", "many/", "tools/"]
+    end
+
+    test "counts from a folder of the repository, beside it or not", %{repo: repo} do
+      hidden!(status!(Path.join(repo, "docs")))
+      write!(repo, "tools/mine.txt", "mine\n")
+      tools = Path.join(repo, "tools")
+      assert "tools/mine.txt" in status_paths(tools)
+      hidden!(status!(tools))
+      :ok = Checkpoint.capture(tools, "refs/hal-c2/test/one")
+      hidden!(git!(repo, ~w(ls-tree -r --name-only refs/hal-c2/test/one)))
+    end
+
+    test "before the first commit is left out too", %{tmp_dir: dir} do
+      young = Path.join(dir, "young")
+      git!(dir, ["init", "-q", "-b", "main", young])
+      write!(young, "a.txt", "a\n")
+      other_home!(young, "mc-home")
+      assert status_paths(young) == ["a.txt"]
+      assert %{held: [":(top,literal)mc-home"]} = Workspace.git_scope(young)
+      git!(young, ~w(add mc-home/access-token))
+      assert Workspace.git_scope(young).held == []
+    end
+
+    test "with a name git would read as a pattern is left out alone", %{repo: repo} do
+      odd = ~S(o*d [x] \!? home)
+      other_home!(repo, odd)
+      write!(repo, "odd x home/mine.txt", "mine\n")
+      paths = status_paths(repo)
+      assert "odd x home/mine.txt" in paths
+      refute Enum.any?(paths, &String.starts_with?(&1, odd))
+
+      :ok = Checkpoint.capture(repo, "refs/hal-c2/test/one")
+      File.rm_rf!(Path.join(repo, "odd x home"))
+      assert :ok = Checkpoint.restore(repo, "refs/hal-c2/test/one")
+      assert File.exists?(Path.join(repo, "odd x home/mine.txt"))
+      assert File.read!(Path.join([repo, odd, "access-token"])) == @secret <> "\n"
+    end
+
+    test "with a name that breaks the line is told on one", %{repo: repo} do
+      other_home!(repo, "a\nb")
+
+      assert {:ok, %{"toast" => %{"description" => told}}} =
+               commit(repo, %{"commitMessage" => "All"})
+
+      assert told == "All\nLeft out as another MC's: a\uFFFDb, tools/mc-home."
+    end
+
+    # No git command can be given its name, so only the guard can keep it.
+    test "with a name that is no text hides nothing, and stays closed", %{repo: repo} do
+      odd = other_home!(repo, "bad" <> <<255>>)
+      assert Workspace.git_scope(repo).held == [":(top,literal)tools/mc-home"]
+      assert Workspace.mc_protected?(Path.join(odd, "access-token"))
+      assert %{"hasWorkingTreeChanges" => true} = status!(repo)
+      assert {:ok, _} = commit(repo, %{"commitMessage" => "All"})
+      hidden!(git!(repo, ~w(show --name-only)))
+    end
+
+    test "a commit of picked files says nothing of it", %{repo: repo} do
+      input = %{"commitMessage" => "One", "filePaths" => ["docs/access-token"]}
+      assert {:ok, %{"toast" => %{"description" => "One"}}} = commit(repo, input)
+      assert committed(repo) == ["docs/access-token"]
+      hidden!(status!(repo))
+    end
+
+    test "in a worktree keeps the worktree from being removed", %{repo: repo, tmp_dir: dir} do
+      worktree = Path.join(dir, "worktree")
+      git!(repo, ["worktree", "add", "-q", "-b", "topic", worktree])
+      home = other_home!(worktree, "scratch")
+      input = %{"cwd" => repo, "path" => worktree, "force" => true}
+      assert {:error, %{"message" => message}} = Vcs.remove_worktree(input)
+      assert message =~ "holds the files of another MC in 'scratch' and is kept"
+      File.rm_rf!(home)
+      assert {:ok, _} = Vcs.remove_worktree(input)
+    end
+
+    # The checkpoint is from before the other MC marked its home.
+    test "a checkpoint with files of it is not restored over it, and says why", %{
+      repo: repo,
+      other: other
+    } do
+      File.rm!(Path.join(other, @marker))
+      :ok = Checkpoint.capture(repo, "refs/hal-c2/test/one")
+      mark!(other)
+      write!(other, "access-token", "live\n")
+      write!(repo, "a.txt", "changed\n")
+
+      assert {:error, {1, message}} = Checkpoint.restore(repo, "refs/hal-c2/test/one")
+      assert message =~ "has files in tools/mc-home, which is marked as another MC's folder"
+      assert message =~ "remove tools/mc-home/.hal-c2-mc"
+      assert File.read!(Path.join(repo, "a.txt")) == "changed\n"
+      assert File.read!(Path.join(other, "access-token")) == "live\n"
+
+      File.rm!(Path.join(other, @marker))
+      assert :ok = Checkpoint.restore(repo, "refs/hal-c2/test/one")
+      assert File.read!(Path.join(other, "access-token")) == @secret <> "\n"
+    end
+
+    # Ignored when the turn began, not by the `.gitignore` the restore brings back.
+    test "a home the restored .gitignore no longer ignores is not cleaned away", %{
+      repo: repo,
+      other: other
+    } do
+      :ok = Checkpoint.capture(repo, "refs/hal-c2/test/one")
+      write!(repo, ".gitignore", "/tools/\n")
+      assert :ok = Checkpoint.restore(repo, "refs/hal-c2/test/one")
+      refute File.exists?(Path.join(repo, ".gitignore"))
+      assert File.read!(Path.join(other, "access-token")) == @secret <> "\n"
+    end
+
+    test "clients may not read, list or search it", %{repo: repo, other: other} do
+      assert Workspace.mc_protected?(other)
+      assert Workspace.mc_protected?(Path.join(other, "settings.json"))
+      assert Workspace.mc_protected?(Path.join(other, "not/there/yet"))
+      assert Workspace.mc_credential?(Path.join(other, "secrets/key"))
+      refute Workspace.mc_credential?(Path.join(other, "settings.json"))
+      refute Workspace.mc_protected?(Path.join(repo, "tools"))
+      refute Workspace.mc_protected?(Path.join(repo, "docs/access-token"))
+
+      check = Workspace.mc_protected_check([other, Path.join(repo, "docs")])
+      assert check.(other)
+      refute check.(Path.join(repo, "docs"))
+
+      File.ln_s!(other, Path.join(repo, "docs/link"))
+      assert Workspace.mc_protected?(Path.join(repo, "docs/link/access-token"))
+    end
+
+    test "no file call answers with it, whatever way it is asked for", %{repo: repo, other: other} do
+      start_supervised!({Task.Supervisor, name: HalC2.TaskSupervisor})
+      start_supervised!(Workspace)
+      project!(repo)
+      File.ln_s!("../tools/mc-home/access-token", Path.join(repo, "docs/link"))
+      write!(repo, ".gitignore", "*.sqlite\n")
+      tools = Path.join(repo, "tools")
+
+      for {cwd, path} <- [
+            {repo, "tools/mc-home/access-token"},
+            {repo, "docs/link"},
+            {tools, "mc-home/settings.json"},
+            {tools, Path.join(other, "secrets/key")},
+            {other, "access-token"}
+          ] do
+        input = %{"cwd" => cwd, "relativePath" => path}
+        assert {:error, %{"_tag" => "ProjectReadFileError"}} = Workspace.read_file(input)
+
+        assert {:error, %{"_tag" => "ProjectWriteFileError"}} =
+                 Workspace.write_file(Map.put(input, "contents", "x"))
+      end
+
+      assert File.read!(Path.join(other, "access-token")) == @secret <> "\n"
+      assert {:error, _} = Workspace.list_entries(%{"cwd" => other})
+
+      listed = fn {:ok, %{"entries" => entries}} -> Enum.map(entries, & &1["path"]) end
+      all = listed.(Workspace.list_entries(%{"cwd" => repo}))
+      assert "docs/access-token" in all
+      hidden!(all)
+      refute "docs/link" in all
+      assert listed.(Workspace.list_entries(%{"cwd" => repo, "directoryPath" => "tools"})) == []
+      search = %{"cwd" => repo, "query" => "access-token", "limit" => 50}
+      assert listed.(Workspace.search_entries(search)) == ["docs/access-token"]
+
+      assert {:ok, %{"files" => [%{"path" => "docs/hal-c2.sqlite"}]}} =
+               Workspace.list_ignored_files(%{"cwd" => repo})
+
+      hidden!(elem(Workspace.search_contents(%{"cwd" => repo, "query" => "mc-master"}), 1))
+      assert {:error, _} = Workspace.search_contents(%{"cwd" => other, "query" => "mc-master"})
+    end
+
+    # What this MC's own rule leaves open, another's does: threads' worktrees, and a
+    # project registered inside it, all but the credentials.
+    test "worktrees and a registered project inside it stay open", %{repo: repo, other: other} do
+      write!(other, "worktrees/shop/topic/a.txt", "a\n")
+      refute Workspace.mc_protected?(Path.join(other, "worktrees/shop/topic/a.txt"))
+
+      project = Path.join(other, "shell/mine")
+      write!(project, "shell.qml", "Item {}\n")
+      write!(other, "shell/theirs", @secret)
+      project!(project)
+      refute Workspace.mc_protected?(Path.join(project, "shell.qml"))
+      assert Workspace.mc_protected?(Path.join(other, "shell/theirs"))
+
+      # Its files are the user's in git too, without what is beside it.
+      paths = status_paths(project)
+      assert "tools/mc-home/shell/mine/shell.qml" in paths
+      refute Enum.any?(paths, &(&1 =~ ~r{mc-home/(?!shell/mine/)}))
+      refute JSON.encode!(status!(project)) =~ @secret
+      # From outside the home it is all the other MC's.
+      hidden!(status!(repo))
+    end
+  end
+
+  # Anyone who can write a file can write a marker: an agent, or whoever made the
+  # repository. None of them may hide what the user is to review.
+  describe "a marker someone planted" do
+    setup %{home: home, repo: repo, tmp_dir: dir} do
+      File.rm_rf!(home)
+      File.rm_rf!(Path.join(repo, "docs"))
+      put_env(:home, Path.join(dir, "own"))
+      write!(repo, "src/app.txt", "one\n")
+      commit!(repo, "app")
+      :ok
+    end
+
+    test "among tracked files hides nothing", %{repo: repo} do
+      mark!(Path.join(repo, "src"))
+      write!(repo, "src/app.txt", "two\n")
+      write!(repo, "src/new.txt", "new\n")
+      shown!(repo, ["src/.hal-c2-mc", "src/app.txt", "src/new.txt"])
+      refute Workspace.mc_protected?(Path.join(repo, "src/app.txt"))
+    end
+
+    test "that git tracks hides nothing", %{repo: repo} do
+      mark!(Path.join(repo, "lib"))
+      commit!(repo, "a cloned repository brings one")
+      write!(repo, "lib/new.txt", "new\n")
+      shown!(repo, ["lib/new.txt"])
+      refute Workspace.mc_protected?(Path.join(repo, "lib/new.txt"))
+    end
+
+    test "that is staged hides nothing", %{repo: repo} do
+      mark!(Path.join(repo, "lib"))
+      write!(repo, "lib/new.txt", "new\n")
+      git!(repo, ~w(add -f lib/.hal-c2-mc))
+      shown!(repo, ["lib/.hal-c2-mc", "lib/new.txt"])
+    end
+
+    test "above tracked files hides nothing", %{repo: repo} do
+      write!(repo, "deep/er/mine.txt", "mine\n")
+      commit!(repo, "deeper")
+      mark!(Path.join(repo, "deep"))
+      write!(repo, "deep/new.txt", "new\n")
+      shown!(repo, ["deep/.hal-c2-mc", "deep/new.txt"])
+    end
+
+    # HEAD still has the files, so what became of them is the user's to see.
+    test "in a folder taken out of the index hides no deletion", %{repo: repo} do
+      git!(repo, ~w(rm -q -r --cached src))
+      mark!(Path.join(repo, "src"))
+      assert "src/app.txt" in status_paths(repo)
+      git!(repo, ~w(add -A))
+      git!(repo, ~w(rm -q -r --cached src))
+      File.rm!(Path.join(repo, "src/app.txt"))
+      assert "src/app.txt" in status_paths(repo)
+    end
+
+    test "at the repository's top hides nothing", %{repo: repo} do
+      mark!(repo)
+      write!(repo, "new.txt", "new\n")
+      shown!(repo, [".hal-c2-mc", "new.txt"])
+      refute Workspace.mc_protected?(Path.join(repo, "new.txt"))
+    end
+
+    test "above the folder someone works in hides nothing there", %{repo: repo} do
+      work = Path.join(repo, "work/here")
+      write!(work, "new.txt", "new\n")
+      mark!(Path.join(repo, "work"))
+      assert "work/here/new.txt" in status_paths(work)
+      :ok = Checkpoint.capture(work, "refs/hal-c2/test/one")
+      assert git!(repo, ~w(ls-tree -r --name-only refs/hal-c2/test/one)) =~ "work/here/new.txt"
+    end
+
+    test "at the top of a repository inside hides nothing of that one", %{repo: repo} do
+      inner = Path.join(repo, "inner")
+      repository!(inner)
+      mark!(inner)
+      write!(inner, "new.txt", "new\n")
+      assert "inner/" in status_paths(repo)
+      assert "new.txt" in status_paths(inner)
+      refute Workspace.mc_protected?(Path.join(inner, "new.txt"))
+    end
+
+    test "that is no file with the marker's line hides nothing", %{repo: repo} do
+      write!(repo, "wrong/#{@marker}", "This folder belongs to someone.\n")
+      write!(repo, "empty/#{@marker}", "")
+      write!(repo, "dir/#{@marker}/x", "x\n")
+      File.mkdir_p!(Path.join(repo, "link"))
+      mark!(Path.join(repo, "away"))
+      File.ln_s!("../away/#{@marker}", Path.join(repo, "link/#{@marker}"))
+      # Reading it would never end.
+      File.mkdir_p!(Path.join(repo, "pipe"))
+      {_, 0} = System.cmd("mkfifo", [Path.join(repo, "pipe/#{@marker}")])
+
+      for folder <- ~w(wrong empty dir link pipe), do: write!(repo, folder <> "/new.txt", "new\n")
+
+      paths = status_paths(repo)
+      for folder <- ~w(wrong empty dir link pipe), do: assert("#{folder}/new.txt" in paths)
+      refute "away/#{@marker}" in paths
+      refute Workspace.mc_protected?(Path.join(repo, "pipe/new.txt"))
+    end
+
+    # Each adds pathspecs to every git run there, and a command has room for only so many.
+    test "in more folders than anyone runs MCs hides none of them", %{repo: repo} do
+      for n <- 1..65, do: mark!(Path.join(repo, "h#{n}"))
+      assert length(status_paths(repo)) == 65
+      assert Workspace.git_scope(repo).held == []
+      File.rm!(Path.join(repo, "h65/#{@marker}"))
+      assert status_paths(repo) == []
+    end
+
+    # Neither side of these diffs is the working tree, so the marker says nothing of them.
+    test "where committed files were hides their deletion from no diff", %{repo: repo} do
+      project!(repo)
+      git!(repo, ~w(checkout -q -b topic))
+      :ok = Checkpoint.capture(repo, "refs/hal-c2/test/one")
+      git!(repo, ~w(rm -q -r src))
+      git!(repo, ~w(commit -q -m gone))
+      mark!(Path.join(repo, "src"))
+      write!(repo, "src/app.txt", "hidden\n")
+
+      assert {:ok, %{"sources" => [_, branch]}} = Review.diff_preview(%{"cwd" => repo})
+      assert Enum.map(branch["files"], & &1["path"]) == ["src/app.txt"]
+      assert %{"deletions" => 1} = status!(repo)["branchChanges"]
+
+      :ok = Checkpoint.capture(repo, "refs/hal-c2/test/two")
+
+      checkpoint = fn n, ref ->
+        %{
+          "id" => Checkpoint.checkpoint_id("s", n),
+          "scopeId" => "s",
+          "runId" => "run-#{n}",
+          "appRunOrdinal" => n,
+          "ordinalWithinScope" => n,
+          "status" => "ready",
+          "ref" => ref
+        }
+      end
+
+      state = %HalC2.StreamState{
+        entities: %{
+          "run" => Map.new(["run-0", "run-1"], &{&1, %{"id" => &1, "status" => "completed"}}),
+          "checkpoint" =>
+            Map.new(
+              [
+                checkpoint.(0, "refs/hal-c2/test/one"),
+                checkpoint.(1, "refs/hal-c2/test/two")
+              ],
+              &{&1["id"], &1}
+            ),
+          "checkpoint-scope" => %{
+            "s" => Checkpoint.scope("t", "run-1", "n", "pt", repo, "2026-01-01T00:00:00Z")
+          }
+        }
+      }
+
+      assert {:ok, %{"diff" => diff}} = Checkpoint.turn_diff(state, "t", 1, 2)
+      assert diff =~ "-one"
+    end
+  end
+
+  # #3841: the MC's files show the submodule as changed, and nothing in it can be committed.
+  describe "a submodule whose only change is the MC's own files" do
+    setup %{repo: repo, home: home, tmp_dir: dir} do
+      File.rm_rf!(home)
+      File.rm_rf!(Path.join(repo, "docs"))
+      sub = Path.join(repo, "src/sub")
+      nest!(:submodule, repo, sub, dir)
+      put_env(:home, Path.join(sub, "mc-home"))
+      for name <- @state, do: write!(sub, "mc-home/" <> name, @secret <> "\n")
+      %{sub: sub}
+    end
+
+    test "is unchanged in the repository around it", %{repo: repo} do
+      assert %{"hasWorkingTreeChanges" => false, "workingTree" => %{"files" => []}} =
+               status!(repo)
+
+      assert %{"insertions" => 0, "deletions" => 0} = status!(repo)["branchChanges"]
+
+      project!(repo)
+      assert {:ok, %{"sources" => [dirty, _]}} = Review.diff_preview(%{"cwd" => repo})
+      assert %{"files" => [], "diff" => ""} = dirty
+
+      assert {:ok, %{"commit" => %{"status" => "skipped_no_changes"}}} =
+               commit(repo, %{"commitMessage" => "Nothing"})
+
+      write!(repo, "a.txt", "two\n")
+      assert status_paths(repo) == ["a.txt"]
+      assert {:ok, %{"sources" => [dirty, _]}} = Review.diff_preview(%{"cwd" => repo})
+      assert Enum.map(dirty["files"], & &1["path"]) == ["a.txt"]
+    end
+
+    test "is unchanged when the files are another MC's", %{repo: repo, sub: sub, tmp_dir: dir} do
+      put_env(:home, Path.join(dir, "own"))
+      assert status_paths(repo) == ["src/sub"]
+      mark!(Path.join(sub, "mc-home"))
+      assert status_paths(repo) == []
+      # A marker in a folder of the submodule's own files changes nothing.
+      mark!(sub)
+      assert status_paths(repo) == ["src/sub"]
+    end
+
+    test "is unchanged with the files in a submodule of its own", %{repo: repo, tmp_dir: dir} do
+      outer = Path.join(dir, "outer")
+      repository!(outer)
+      git!(outer, ~w(-c protocol.file.allow=always submodule add -q) ++ [repo, "mid"])
+      git!(outer, ~w(-c protocol.file.allow=always submodule update -q --init --recursive))
+      git!(outer, ~w(commit -q -m mid))
+      put_env(:home, Path.join(outer, "mid/src/sub/mc-home"))
+      write!(outer, "mid/src/sub/mc-home/access-token", @secret)
+      assert git!(outer, ~w(status --porcelain)) =~ "mid"
+      assert status_paths(outer) == []
+      write!(outer, "mid/src/sub/lib.txt", "changed\n")
+      assert status_paths(outer) == ["mid"]
+    end
+
+    test "shows with the user's own changes, or another commit", %{repo: repo, sub: sub} do
+      write!(sub, "new.txt", "new\n")
+      assert status_paths(repo) == ["src/sub"]
+      File.rm!(Path.join(sub, "new.txt"))
+      assert status_paths(repo) == []
+
+      write!(sub, "lib.txt", "changed\n")
+      assert status_paths(repo) == ["src/sub"]
+      git!(sub, ~w(checkout -q lib.txt))
+      assert status_paths(repo) == []
+
+      git!(sub, ~w(commit -q --allow-empty -m next))
+      assert status_paths(repo) == ["src/sub"]
+      project!(repo)
+      assert {:ok, %{"sources" => [dirty, _]}} = Review.diff_preview(%{"cwd" => repo})
+      assert Enum.map(dirty["files"], & &1["path"]) == ["src/sub"]
+
+      git!(repo, ~w(add src/sub))
+      assert status_paths(repo) == ["src/sub"]
+      assert {:ok, _} = commit(repo, %{"commitMessage" => "Next"})
+      assert committed(repo) == ["src/sub"]
+      assert %{"hasWorkingTreeChanges" => false} = status!(repo)
+    end
+
+    test "counts in the branch's totals when the branch moved it", %{repo: repo, sub: sub} do
+      git!(repo, ~w(checkout -q -b topic))
+      git!(sub, ~w(commit -q --allow-empty -m next))
+      git!(repo, ~w(commit -q -a -m next))
+      assert %{"hasWorkingTreeChanges" => false, "branchChanges" => totals} = status!(repo)
+      assert %{"baseRef" => "main", "insertions" => 1, "deletions" => 1} = totals
+    end
+
+    test "does not keep picked files from being all there is", %{repo: repo} do
+      write!(repo, "a.txt", "two\n")
+      input = %{"commitMessage" => "One", "filePaths" => ["a.txt"]}
+      assert {:ok, _} = commit(repo, input)
+      assert committed(repo) == ["a.txt"]
+    end
+
+    test "is the same in checkpoints before and after the files", %{repo: repo, home: home} do
+      sub = Path.join(repo, "src/sub")
+      File.rm_rf!(home)
+      File.rm_rf!(Path.join(sub, "mc-home"))
+      :ok = Checkpoint.capture(repo, "refs/hal-c2/test/one")
+      write!(sub, "mc-home/access-token", @secret)
+      :ok = Checkpoint.capture(repo, "refs/hal-c2/test/two")
+      assert git!(repo, ~w(diff refs/hal-c2/test/one refs/hal-c2/test/two)) == ""
+      assert :ok = Checkpoint.restore(repo, "refs/hal-c2/test/one")
+      assert File.read!(Path.join(sub, "mc-home/access-token")) == @secret
+    end
+  end
+
   describe "a repository that holds no MC directory" do
     test "is asked as before, one inside an MC directory included", %{repo: repo, tmp_dir: dir} do
       none = %{all: [], exclude: [], held: [], clean: []}
@@ -661,6 +1169,29 @@ defmodule HalC2.McStateInRepositoryTest do
     assert File.read!(Path.join(worktree, "mc-home/access-token")) == @secret
   end
 
+  # A home as another MC keeps it, marked as that MC marks it.
+  defp other_home!(repo, name) do
+    other = Path.join(repo, name)
+    for file <- @state, do: write!(other, file, @secret <> "\n")
+    mark!(other)
+    other
+  end
+
+  # `paths` are what the user is shown of the repository, and what a commit takes.
+  defp shown!(repo, paths) do
+    assert status_paths(repo) == paths
+    assert Workspace.git_scope(repo).held == []
+    :ok = Checkpoint.capture(repo, "refs/hal-c2/test/planted")
+    stored = git!(repo, ~w(ls-tree -r --name-only refs/hal-c2/test/planted))
+    for path <- paths, do: assert(path in String.split(stored, "\n"))
+    assert {:ok, _} = commit(repo, %{"commitMessage" => "All"})
+    assert committed(repo) == paths
+  end
+
+  defp limit!(bytes), do: put_env(:vcs_status_limits, max_bytes: bytes)
+
+  defp mark!(dir), do: write!(dir, @marker, "This folder belongs to a HAL-C2 MC.\n")
+
   # A repository of its own at `sub`, inside `repo`: recorded in its last commit, as a
   # submodule or as no more than a gitlink, or not tracked there at all.
   defp nest!(:submodule, repo, sub, dir) do
@@ -736,10 +1267,11 @@ defmodule HalC2.McStateInRepositoryTest do
     Checkpoint.turn_diff(state, "t", 0, 1)
   end
 
-  # Neither the name of a state file nor what one holds is anywhere in `answer`.
+  # Neither the name of a state file nor what one holds is anywhere in `answer`, which
+  # may name the checkout the tests run in, itself called something like `fix-mc-home`.
   defp hidden!(answer) do
     text = if is_binary(answer), do: answer, else: JSON.encode!(answer)
-    refute text =~ "mc-home/"
+    refute text =~ ~r{(?<![\w-])mc-home/}
     refute text =~ @secret
   end
 
@@ -761,7 +1293,8 @@ defmodule HalC2.McStateInRepositoryTest do
   end
 
   defp git!(cwd, args) do
-    {out, 0} = System.cmd("git", args, cd: cwd, stderr_to_stdout: true)
+    env = [{"GIT_CONFIG_GLOBAL", "/dev/null"}]
+    {out, 0} = System.cmd("git", args, cd: cwd, env: env, stderr_to_stdout: true)
     out
   end
 end

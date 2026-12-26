@@ -1526,7 +1526,10 @@ defmodule HalC2.ThreadOrganizationPropTest do
               (fn runs ->
                  HalC2.Projection.Shell.latest_run(runs)["completedAt"] ||
                    runs
-                   |> Enum.reject(&HalC2.Projection.Shell.held_never_started?/1)
+                   |> Enum.reject(
+                     &(HalC2.Projection.Shell.held_never_started?(&1) or
+                         (&1["status"] == "cancelled" and &1["startedAt"] == nil))
+                   )
                    |> Enum.map(& &1["completedAt"])
                    |> Enum.filter(&is_binary/1)
                    |> Enum.max_by(&JS.epoch_ms/1, fn -> nil end)

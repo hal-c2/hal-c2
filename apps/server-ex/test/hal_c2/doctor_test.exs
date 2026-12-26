@@ -3,6 +3,7 @@ defmodule HalC2.DoctorTest do
 
   alias Exqlite.Sqlite3
   alias HalC2.{Doctor, Store}
+  alias HalC2.Test.LargeStore
 
   @moduletag :tmp_dir
 
@@ -125,5 +126,64 @@ defmodule HalC2.DoctorTest do
     end
 
     assert {:ok, _} = Doctor.fix(path)
+  end
+
+  # Upstream #29956. The store's pages past its real ones cost no disk: the file is sparse.
+  test "it warns what a reclaim needs before one starts, and says each step", %{tmp_dir: dir} do
+    for gigabytes <- [2, 4] do
+      path = dir |> Path.join("#{gigabytes}") |> tap(&File.mkdir_p!/1) |> store()
+      LargeStore.grow(path, gigabytes * 1_000_000_000)
+
+      # Listed, and so asked about too, before anything is chosen.
+      assert {:ok, listed} = Doctor.command(["--dry-run"], path: path)
+      test = self()
+
+      say = fn line -> send(test, {:said, line, Store.space(path).vacuum}) end
+      assert {:ok, report} = Doctor.command(["--fix"], path: path, say: say)
+      assert Store.space(path).vacuum == :incremental
+
+      [{warning, :none} | steps] = said()
+      assert listed =~ warning
+      # Two copies when the disk holds SQLite's temporary files too, one on each when not.
+      assert [_, needed, free] =
+               Regex.run(
+                 ~r/takes longer the larger .* up to ([\d.]+) GB .*\(([\d.]+) .?B is free/,
+                 warning
+               )
+
+      assert (String.to_float(needed) / gigabytes / 1.1) in [1.0, 2.0]
+      assert String.to_float(free) > 0
+
+      names = for {line, _} <- steps, not (line =~ "done in"), do: line
+
+      assert names == [
+               "Checking the projections",
+               "Checking the projections again",
+               "Shrinking the store (#{gigabytes}.0 GB)"
+             ]
+
+      for [{_, _}, {took, _}] <- Enum.chunk_every(steps, 2),
+          do: assert(took =~ ~r/^  done in [\d.]+ s$/)
+
+      # Said as it starts, not once the store was shrunk.
+      assert {_, :none} = Enum.at(steps, 4)
+      assert report =~ "Store size: #{gigabytes}.0 GB before"
+    end
+  end
+
+  test "a repair that shrinks nothing gives no warning about space", %{tmp_dir: dir} do
+    path = store(dir)
+    test = self()
+    say = &send(test, {:said, &1, nil})
+    assert {:ok, "Nothing to repair"} = Doctor.command(["--fix"], path: path, say: say)
+    assert said() == []
+  end
+
+  defp said do
+    receive do
+      {:said, line, vacuum} -> [{line, vacuum} | said()]
+    after
+      0 -> []
+    end
   end
 end

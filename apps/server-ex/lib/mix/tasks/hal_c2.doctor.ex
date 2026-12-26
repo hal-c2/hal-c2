@@ -14,7 +14,7 @@ defmodule Mix.Tasks.HalC2.Doctor do
   def run(args) do
     Mix.Task.run("app.config")
 
-    case HalC2.Doctor.command(args) do
+    case HalC2.Doctor.command(args, say: &Mix.shell().info(&1)) do
       {:ok, text} -> Mix.shell().info(text)
       {:error, message} -> Mix.raise(message)
     end

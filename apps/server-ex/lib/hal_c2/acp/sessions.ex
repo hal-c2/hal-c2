@@ -2,7 +2,11 @@ defmodule HalC2.Acp.Sessions do
   @moduledoc """
   An ACP agent's own sessions and model providers, managed from a project: the
   `server.*AcpRegistry*` session, provider, and logout RPCs. Each request starts the
-  agent in the project's root (`HalC2.Acp.with_agent/3`), makes one call, and stops it.
+  agent in the project's root (`HalC2.Acp.with_agent/5`), makes one call, and stops it.
+  The start is contained as the project's threads are, and keeps an untrusted project's
+  configuration out; when the sandbox cannot be made, nothing starts and the request
+  fails with why. An agent whose sessions are outside the folders its sandbox shows then
+  lists none, as its threads there find none.
 
   Importing a session creates a thread whose provider thread points at the session,
   so the first message resumes or loads it; the history
@@ -22,7 +26,7 @@ defmodule HalC2.Acp.Sessions do
 
     with {:ok, root} <- project_root(project_id),
          {:ok, {result, caps}} <-
-           call(instance, root, "session/list", Map.put(params, "cwd", root), :list) do
+           call(instance, {project_id, root}, "session/list", Map.put(params, "cwd", root), :list) do
       {:ok,
        %{
          "sessions" =>
@@ -140,7 +144,13 @@ defmodule HalC2.Acp.Sessions do
         )
       else
         with {:ok, _} <-
-               call(instance, root, "session/delete", %{"sessionId" => session_id}, :delete),
+               call(
+                 instance,
+                 {project_id, root},
+                 "session/delete",
+                 %{"sessionId" => session_id},
+                 :delete
+               ),
              do: {:ok, %{"deleted" => true}}
       end
     end
@@ -149,7 +159,8 @@ defmodule HalC2.Acp.Sessions do
   @doc "`server.listAcpRegistryProviders`: the model providers the agent can use."
   def providers(%{"instanceId" => instance, "projectId" => project_id}) do
     with {:ok, root} <- project_root(project_id),
-         {:ok, {result, _}} <- call(instance, root, "providers/list", %{}, :providers_list) do
+         {:ok, {result, _}} <-
+           call(instance, {project_id, root}, "providers/list", %{}, :providers_list) do
       {:ok,
        %{
          "providers" =>
@@ -180,7 +191,7 @@ defmodule HalC2.Acp.Sessions do
 
     with :ok <- headers(params["headers"]),
          {:ok, root} <- project_root(project_id),
-         {:ok, _} <- call(instance, root, "providers/set", params, :providers_set) do
+         {:ok, _} <- call(instance, {project_id, root}, "providers/set", params, :providers_set) do
       HalC2.Acp.forget(instance)
       {:ok, %{"configured" => true}}
     end
@@ -218,7 +229,7 @@ defmodule HalC2.Acp.Sessions do
          {:ok, _} <-
            call(
              instance,
-             root,
+             {project_id, root},
              "providers/disable",
              Map.take(input, ["providerId"]),
              :providers_disable
@@ -234,7 +245,7 @@ defmodule HalC2.Acp.Sessions do
   close; the threads keep their history, and their next message starts the agent again.
   """
   def logout(%{"instanceId" => instance}) do
-    with {:ok, _} <- call(instance, System.tmp_dir!(), "logout", %{}, :logout) do
+    with {:ok, _} <- call(instance, {nil, System.tmp_dir!()}, "logout", %{}, :logout) do
       HalC2.Acp.Antigravity.stop_sessions(instance)
       HalC2.Acp.forget(instance)
       HalC2.Settings.notify_providers()
@@ -310,7 +321,25 @@ defmodule HalC2.Acp.Sessions do
   # Tests shorten the minute with `:acp_session_timeout_ms`.
   defp timeout, do: Application.get_env(:hal_c2, :acp_session_timeout_ms, @timeout)
 
-  defp call(instance, cwd, method, params, op) do
+  # Signing out belongs to no project: it starts in the temp folder, where there is no
+  # project's configuration to load.
+  defp start_opts(_instance, _place, :logout), do: {:ok, []}
+
+  defp start_opts(instance, {project_id, root}, _op) do
+    with {:ok, contain} <- HalC2.AgentSandbox.outside_turn(instance, root, project_id),
+         do: {:ok, contain: contain, trusted: HalC2.Projects.trusted?(project_id)}
+  end
+
+  # `place` is `{project id, folder}`: the project the user chose, which may lie in a
+  # worktree of another one's.
+  defp call(instance, {_project_id, cwd} = place, method, params, op) do
+    case start_opts(instance, place, op) do
+      {:ok, opts} -> call(instance, cwd, method, params, op, opts)
+      {:error, reason} -> error(elem(@needs[op], 2), reason)
+    end
+  end
+
+  defp call(instance, cwd, method, params, op, opts) do
     {path, {unsupported, unsupported_message}, failed, request, could_not} = @needs[op]
 
     # An agent that dies says why (hal-c2#3362): its exit and last lines are the cause.
@@ -329,7 +358,7 @@ defmodule HalC2.Acp.Sessions do
           end
         end,
         nil,
-        last_words: true
+        [last_words: true] ++ opts
       )
 
     case result do
@@ -382,8 +411,7 @@ defmodule HalC2.Acp.Sessions do
   defp reason_for(_reason, failed), do: failed
 
   defp message(%{"message" => message}) when is_binary(message), do: message
-  defp message(reason) when is_binary(reason), do: reason
-  defp message(reason), do: inspect(reason)
+  defp message(reason), do: HalC2.ProviderEnding.words(reason)
 
   defp text(value, max) when is_binary(value) and value != "", do: String.slice(value, 0, max)
   defp text(_, _), do: nil

@@ -246,7 +246,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestPreviews do
     |> World.cli_rules([
       %{
         "cmd" => "glab",
-        "args" => ["mr view 42"],
+        "args" => ["api projects/acme%2Fnotes/merge_requests/42 "],
         "stdout" => %{
           "iid" => 42,
           "title" => "Charge tax at checkout",
@@ -279,7 +279,12 @@ defmodule HalC2.Steps.SourceControl.PullRequestPreviews do
              "createdAt" => "2026-09-01T00:00:00Z"
            }
 
-    assert [_] = for(%{"cmd" => "glab"} = call <- World.cli_calls(context, "mr view"), do: call)
+    assert [_] =
+             for(
+               %{"cmd" => "glab"} = call <- World.cli_calls(context, "merge_requests/42"),
+               do: call
+             )
+
     context
   end
 

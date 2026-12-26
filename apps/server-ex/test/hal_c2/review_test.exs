@@ -368,6 +368,41 @@ defmodule HalC2.ReviewTest do
             }} = Review.diff_preview(%{"cwd" => repo, "trackedOnly" => true})
   end
 
+  test "a ref that is written as a git option is a ref, never one", %{repo: repo} do
+    for {base, head, written} <- [
+          {"--output=stolen", "feature", "stolen...feature"},
+          {"main", "--output=stolen", "stolen:b.txt"},
+          {"--output=stolen", "--output=stolen", "stolen:a.txt"}
+        ] do
+      Review.diff_preview(%{"cwd" => repo, "baseRef" => base})
+
+      Review.file_contents(%{
+        "cwd" => repo,
+        "sourceKind" => "branch-range",
+        "changeType" => "change",
+        "baseRef" => base,
+        "headRef" => head,
+        "oldPath" => "a.txt",
+        "newPath" => "b.txt"
+      })
+
+      refute File.exists?(Path.join(repo, written))
+    end
+
+    # Nothing resolves the ref of a working tree's file before `git show` is given it.
+    assert {:error, %{"detail" => "Could not read 'a.txt' at --output=stolen."}} =
+             Review.file_contents(%{
+               "cwd" => repo,
+               "sourceKind" => "working-tree",
+               "changeType" => "change",
+               "baseRef" => "--output=stolen",
+               "oldPath" => "a.txt",
+               "newPath" => "a.txt"
+             })
+
+    assert Enum.sort(File.ls!(repo)) == [".git", "a.txt", "b.txt"]
+  end
+
   # One file of the working tree's diff, asked for on its own.
   defp file(repo, path),
     do: %{

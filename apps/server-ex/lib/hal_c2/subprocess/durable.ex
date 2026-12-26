@@ -93,7 +93,9 @@ defmodule HalC2.Subprocess.Durable do
   # arguments (`set --`), and the program's subshell shifts them all away.
   # A program that ends on the watcher's TERM must not take the watcher with it before
   # it has ended the scope: the watcher marks `stale` first, and the shim then leaves it
-  # to finish (it kills the shim's group last) instead of killing it.
+  # to finish (it kills the shim's group last) instead of killing it. The same goes for
+  # one whose dir is gone, which cannot be marked: `touch`, because a redirection that
+  # fails on `:` ends a shell, and the watcher with it.
   # `kill -s`, because dash reads `kill -TERM -- -1` as a bad pid.
   #
   # The program alone reads `in` and writes `stdout`: both are opened in its subshell,
@@ -120,7 +122,7 @@ defmodule HalC2.Subprocess.Durable do
         stale=0
       fi
       if [ "$stale" -ge 2 ]; then
-        : >"$dir/stale"
+        touch "$dir/stale" 2>/dev/null
         kill -s TERM -- "-$shim" 2>/dev/null
         sleep 5
         if [ -n "$scope" ]; then
@@ -159,7 +161,7 @@ defmodule HalC2.Subprocess.Durable do
   wait "$4"
   trap '' TERM INT HUP
   kill -s KILL "$!" 2>/dev/null
-  [ -e "$2/stale" ] || kill -s KILL "$3" 2>/dev/null
+  [ ! -d "$2" ] || [ -e "$2/stale" ] || kill -s KILL "$3" 2>/dev/null
   printf '%s' "$1" >"$2/status.tmp"
   mv "$2/status.tmp" "$2/status"
   printf '\n\001hal-c2-exit %s\n' "$1" >>"$2/out"
@@ -172,7 +174,8 @@ defmodule HalC2.Subprocess.Durable do
   # kill of its whole group) gets one written here, so what is left of the output is
   # still read to its end, however much that is. Stderr is read from its start by a
   # helper that reads the output from its start too: a program the spawner could not
-  # exec has written its line before any helper attached.
+  # exec has written its line before any helper attached. A shim that had ended before
+  # its start time was read comes with no pid (`launch/3`): it may be another's by now.
   @helper ~S"""
   dir=$1; offset=$2; prefix=$3; shim=$4; ready=
   if [ -e "$dir/alive" ]; then ready=1; fi
@@ -186,7 +189,7 @@ defmodule HalC2.Subprocess.Durable do
     err=$!
   fi
   (
-    while kill -0 "$shim" 2>/dev/null; do
+    while [ -n "$shim" ] && kill -0 "$shim" 2>/dev/null; do
       touch "$dir/alive"
       sleep 2
     done
@@ -238,23 +241,30 @@ defmodule HalC2.Subprocess.Durable do
   launch files can live and be removed with it. `opts`: `:cd`, `:env`, `:scope`, and
   `:agent_sandbox`, the agent sandbox key (or `"off"`) the program starts in, which the
   next MC reads back (`sandboxes/0`).
+
+  A program that ended before its start time could be read is a program all the same,
+  with `pid` and `started` nil: its dir holds what it wrote and its status, as any that
+  ended early, and its pid, which another process may have by now, is on no record and
+  is never signalled. One still running whose start time cannot be read is stopped:
+  `{:error, :no_start_time}`.
   """
   def launch(thread_id, cmd, opts) do
     dir = new_dir(thread_id)
     {mark, entry} = Orphans.new_mark()
     opts = Keyword.update(opts, :env, [entry], &(Enum.to_list(&1 || []) ++ [entry]))
     scope = if Keyword.get(opts, :scope, true) and Scopes.available?(), do: Scopes.new_unit()
+    # Nothing the program leaves is older, whatever becomes of its own start time.
+    since = Orphans.stamp()
 
     try do
       with :ok <- make_dir(dir),
            :ok <- touch_files(dir),
            cmd = command(cmd, dir),
            {:ok, {group, pid}} <- detach(dir, cmd, opts, scope),
-           started when is_binary(started) <- Orphans.started(pid) do
+           :ok <- spawned(pid) do
         meta = %{
           "thread" => thread_id,
-          "pid" => pid,
-          "started" => started,
+          "started" => since,
           "group" => group,
           "mark" => mark,
           "created" => now()
@@ -267,14 +277,28 @@ defmodule HalC2.Subprocess.Durable do
             do: Map.put(meta, "agentSandbox", sandbox),
             else: meta
 
-        File.write!(Path.join(dir, "meta"), JSON.encode!(meta))
-        {:ok, %{dir: dir, pid: pid, started: started, group: group, scope: scope}}
-      else
-        nil ->
-          if scope, do: Scopes.stop(scope, :kill)
-          kill_dir(dir)
-          {:error, :no_start_time}
+        program = %{dir: dir, pid: nil, started: nil, group: group, scope: scope}
 
+        # One that reported its end has ended, whatever can be read of its pid.
+        time =
+          with :unknown <- Orphans.start_time(pid),
+               do: if(status(dir), do: :gone, else: :unknown)
+
+        case time do
+          {:ok, started} ->
+            write_meta(dir, Map.merge(meta, %{"pid" => pid, "started" => started}))
+            {:ok, %{program | pid: pid, started: started}}
+
+          :gone ->
+            write_meta(dir, meta)
+            {:ok, program}
+
+          :unknown ->
+            write_meta(dir, meta)
+            refuse(dir)
+            {:error, :no_start_time}
+        end
+      else
         {:error, reason} ->
           if scope, do: Scopes.stop(scope, :kill)
           File.rm_rf(dir)
@@ -286,6 +310,27 @@ defmodule HalC2.Subprocess.Durable do
         remove(dir)
         {:error, {:durable, Exception.message(e)}}
     end
+  end
+
+  defp write_meta(dir, meta), do: File.write!(Path.join(dir, "meta"), JSON.encode!(meta))
+
+  # Ends a program that cannot be named by its start time: its scope, and what carries its
+  # mark. The shim's watcher ends one whose mark cannot be read either, once its dir is
+  # gone. A dir whose scope could not be stopped stays, as in `kill_dir/1`. `dir` is the
+  # one `launch/3` made, never a caller's path.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp refuse(dir) do
+    with :ok <- kill_dir(dir),
+         true <- File.exists?(dir) do
+      File.rm_rf(dir)
+      HalC2.AgentSandbox.Proxy.durable_gone()
+    end
+  end
+
+  # Tests hold a launch here, between the program's start and the read of its start time.
+  defp spawned(pid) do
+    if hook = Application.get_env(:hal_c2, :durable_spawned_hook), do: hook.(pid)
+    :ok
   end
 
   @doc "Where a new program of `thread_id` runs: a fresh dir under `root/0`, not yet made."
@@ -379,7 +424,7 @@ defmodule HalC2.Subprocess.Durable do
 
   @doc "The argv of the helper that connects an MC to `dir` from byte `offset` of its output."
   def attach_args(dir, offset, prefix \\ nil) do
-    shim = (meta(dir) || %{})["pid"] || 0
+    shim = (meta(dir) || %{"pid" => 0})["pid"]
     ["sh", "-c", @helper, "helper", dir, "#{offset}", prefix || "", "#{shim}"]
   end
 
@@ -519,7 +564,8 @@ defmodule HalC2.Subprocess.Durable do
 
   @doc """
   A runtime's saved state ready to run on `channel`, the process now holding its
-  program: what timers it held are gone, so what they guarded runs now.
+  program: what timers it held are gone, so what they guarded runs now, but for a
+  provider retry's deadline, which starts again.
   """
   def restored(state, field, channel, snapshot) do
     {mcp, held} = snapshot.mcp |> still_lapsed(snapshot.dir) |> unrevoked(snapshot.dir)
@@ -538,7 +584,11 @@ defmodule HalC2.Subprocess.Durable do
 
     # `text_at` is the old VM's monotonic time, which means nothing here: kept, it would
     # hold back every paragraph until this VM had been up as long as that one.
-    state |> Map.put(field, channel) |> Map.put(:flush_timer, nil) |> Map.delete(:text_at)
+    state
+    |> Map.put(field, channel)
+    |> Map.put(:flush_timer, nil)
+    |> Map.delete(:text_at)
+    |> HalC2.Orchestration.TurnWriter.rearm_retry()
   end
 
   @doc """

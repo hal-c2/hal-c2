@@ -5,7 +5,7 @@ defmodule HalC2.ThreadArchiveTest do
   import Plug.Test, only: [conn: 2]
 
   alias HalC2.{Attachments, Orchestration, ThreadArchive}
-  alias HalC2.Test.{Machines, Mc}
+  alias HalC2.Test.{Env, FakeBwrap, Machines, Mc, OpenCodeArchive}
   alias HalC2.Test.Mc.World
 
   @moduletag :tmp_dir
@@ -400,6 +400,112 @@ defmodule HalC2.ThreadArchiveTest do
              ~r/\Aworktree [^\n]+\n(?!.*worktree )/s
   end
 
+  test "a thread's new worktree says what its checkpoint left out (#623)",
+       %{context: context, root: root} do
+    {bundle, _carried} = feature_bundle(context, root)
+    source = Path.join(context.mc.home, "laptop-shop")
+    ref = @checkpoints <> "/ordinal/1"
+    File.write!(Path.join(source, "notes.txt"), "untracked\n")
+    File.mkdir_p!(Path.join(source, "target"))
+
+    File.write!(
+      Path.join(source, "target/CACHEDIR.TAG"),
+      "Signature: 8a477f597d28d172789f06886806bc55"
+    )
+
+    :ok = HalC2.Checkpoint.capture(source, ref)
+    refs = Path.join(context.mc.home, "checkpoints.bundle")
+    World.git!(source, ["bundle", "create", "-q", refs, ref])
+
+    checkpoint = %{"id" => "c1", "ref" => ref, "status" => "ready", "appRunOrdinal" => 1}
+    plain = archive(root, %{})
+
+    archive =
+      Map.merge(plain, %{
+        "thread" => Map.put(plain["thread"], "worktreePath", "/home/a/code/shop-feature"),
+        "entities" => plain["entities"] ++ [["checkpoint", "c1", checkpoint]],
+        "checkpoints" => %{
+          "refs" => [ref],
+          "bundle" => file("checkpoints.bundle", File.read!(refs))
+        },
+        "worktree" => %{
+          "branch" => "feature",
+          "path" => "/home/a/code/shop-feature",
+          "bundle" => file("worktree.bundle", File.read!(bundle))
+        }
+      })
+
+    assert {:ok, %{notes: notes}} = ThreadArchive.import_archive(archive, project: "shop")
+
+    [_, worktree] =
+      World.git!(root, ~w(worktree list --porcelain)) |> String.split("\n\n", trim: true)
+
+    ["worktree " <> path | _] = String.split(worktree, "\n")
+    assert File.read!(Path.join(path, "notes.txt")) == "untracked\n"
+    refute File.exists?(Path.join(path, "target"))
+    assert [note] = Enum.filter(notes, &(&1 =~ "left out" or &1 =~ "leave out"))
+    assert note =~ "Not everything in the worktree of Cart came along to #{path} on "
+    assert note =~ "large untracked files: target/ (build cache)."
+  end
+
+  # OpenCode ran in the thread's new worktree, so the session goes before the worktree does.
+  for version <- ["1.19.0", "2.4.5"] do
+    @tag version: version
+    test "a failed import takes back the session OpenCode #{version} imported (#1123)",
+         %{context: context, root: root, tmp_dir: dir, version: version} do
+      before = Application.get_env(:hal_c2, :acp_commands)
+
+      on_exit(fn ->
+        if before,
+          do: Application.put_env(:hal_c2, :acp_commands, before),
+          else: Application.delete_env(:hal_c2, :acp_commands)
+      end)
+
+      store = Path.join(dir, "opencode")
+      fake = Path.expand("../support/fake_acp.py", __DIR__)
+      env = ["env", "FAKE_ACP_SESSIONS=#{store}", "FAKE_ACP_VERSION=#{version}"]
+      Application.put_env(:hal_c2, :acp_commands, %{"opencode" => env ++ ["python3", fake]})
+
+      {info, message} =
+        if version == "1.19.0",
+          do:
+            {%{"slug" => "calm-otter", "directory" => "/home/a/code/shop-feature"},
+             %{
+               "info" => %{"id" => "msg_1", "role" => "user"},
+               "parts" => [%{"type" => "text", "text" => "first"}]
+             }},
+          else:
+            {%{"location" => %{"directory" => "/home/a/code/shop-feature"}},
+             %{"id" => "msg_1", "type" => "user", "text" => "first"}}
+
+      export = %{"info" => Map.put(info, "id", "ses_cart"), "messages" => [message]}
+
+      session = %{
+        "driver" => "opencode",
+        "instanceId" => "opencode",
+        "providerThreadId" => "pt-cart",
+        "nativeId" => "ses_cart",
+        "cwd" => "/home/a/code/shop-feature",
+        "files" => [file("opencode-session.json", JSON.encode!(export))]
+      }
+
+      {bundle, _carried} = feature_bundle(context, root)
+      refuse_worktree(root, bundle, session)
+
+      # It was imported into the thread's worktree, and nothing of it or the worktree is left.
+      assert [import] =
+               store
+               |> Path.join("imports.jsonl")
+               |> File.read!()
+               |> String.split("\n", trim: true)
+
+      assert %{"id" => "ses_cart", "cwd" => cwd} = JSON.decode!(import)
+      refute cwd == root
+      refute File.exists?(cwd)
+      assert Path.wildcard(Path.join(store, "ses_*")) == []
+    end
+  end
+
   # An export or a move used to carry the attachments of messages only, so the MCP app
   # document and the tool image a turn item names were missing where the thread arrived.
   test "an archive carries the app document and tool images its turn items name",
@@ -550,6 +656,76 @@ defmodule HalC2.ThreadArchiveTest do
              ~r/\Aworktree [^\n]+\n(?!.*worktree )/s
   end
 
+  # The session is placed before the thread is recorded, so no thread names the worktree yet.
+  for version <- ["1.19.0", "2.4.5"] do
+    @tag version: version
+    test "OpenCode #{version} is given the session in a new worktree as its project asks",
+         %{context: context, root: root, version: version} do
+      store = Mc.tmp_dir(context.mc, "opencode")
+      log = Path.join(store, "starts")
+      agent = OpenCodeArchive.agent(store, version)
+      Env.put_app(:acp_commands, %{"opencode" => FakeBwrap.logged(agent, log)})
+      start_supervised!(HalC2.Settings)
+      FakeBwrap.sandbox(context.mc.home, "shop")
+      trust("shop", false)
+      archive = OpenCodeArchive.build(context.mc.home, root, "th-cart", version, worktree: true)
+
+      assert {:ok, %{session: true, notes: []}} =
+               ThreadArchive.import_archive(archive, project: "shop")
+
+      assert %{"worktreePath" => worktree} = ThreadArchive.local_thread("th-cart")
+      assert worktree != root
+      assert [_, _ | _] = starts = FakeBwrap.starts(log, worktree)
+      assert Enum.reject(starts, & &1.contained) == []
+      assert Enum.filter(starts, & &1.project_config) == []
+      assert FakeBwrap.starts(log, root) == []
+    end
+
+    @tag version: version
+    test "a failed import takes the session of OpenCode #{version} back as its project asks",
+         %{context: context, root: root, version: version} do
+      store = Mc.tmp_dir(context.mc, "opencode")
+      log = Path.join(store, "starts")
+      agent = OpenCodeArchive.agent(store, version)
+      Env.put_app(:acp_commands, %{"opencode" => FakeBwrap.logged(agent, log)})
+      start_supervised!(HalC2.Settings)
+      FakeBwrap.sandbox(context.mc.home, "shop")
+      trust("shop", false)
+      archive = OpenCodeArchive.build(context.mc.home, root, "th-cart", version, worktree: true)
+      Machines.refuse_changes("th-cart")
+
+      assert ThreadArchive.import_archive(archive, project: "shop") ==
+               {:error, "The import of Cart failed: the disk is full. Nothing was imported."}
+
+      assert [import] = store |> Path.join("imports.jsonl") |> File.stream!() |> Enum.to_list()
+      assert %{"cwd" => worktree} = JSON.decode!(import)
+      starts = FakeBwrap.starts(log, worktree)
+      assert List.last(starts).command =~ "session delete"
+      assert Enum.reject(starts, & &1.contained) == []
+      assert Enum.filter(starts, & &1.project_config) == []
+      assert Path.wildcard(Path.join(store, "ses_*")) == []
+      refute File.exists?(worktree)
+    end
+  end
+
+  # One from an MC that knows no `sessionNote` has none, and an MC that knows none reads
+  # past it.
+  test "an archive without its session is imported, saying why when it knows", %{root: root} do
+    note = "OpenCode's session could not be read on laptop. The sandbox needs bubblewrap."
+
+    for {fields, notes} <- [
+          {%{}, []},
+          {%{"sessionNote" => nil}, []},
+          {%{"sessionNote" => %{"text" => note}}, []},
+          {%{"sessionNote" => note}, [note]}
+        ] do
+      assert {:ok, %{session: false, notes: ^notes}} =
+               ThreadArchive.import_archive(archive(root, fields), project: "shop", replace: true)
+
+      assert %{"title" => "Cart"} = ThreadArchive.local_thread("th-cart")
+    end
+  end
+
   # An archive is whole or damaged, so what an import from an install would leave out or
   # keep without its time stops this one.
   test "a version 1 archive with an event that cannot be read is not imported", %{root: root} do
@@ -601,6 +777,40 @@ defmodule HalC2.ThreadArchiveTest do
     assert ThreadArchive.local_thread("th-legacy") == nil
   end
 
+  # As the import command stores one with no MC running: no stream indexes what it says.
+  test "a thread imported with no streams running can be searched, and holds what came last",
+       %{root: root} do
+    stop_supervised!(HalC2.Streams)
+    path = HalC2.Store.path()
+
+    found = fn ->
+      Enum.sort(for {_, id, _, _, _} <- HalC2.Store.search_messages(path, "%cart%", 10), do: id)
+    end
+
+    thread = ["thread", "th-cart", %{"id" => "th-cart", "title" => "Cart", "projectId" => "shop"}]
+
+    [m1, m2] =
+      for id <- ~w(m1 m2),
+          do: ["message", id, %{"id" => id, "role" => "user", "text" => "the cart, #{id}"}]
+
+    import = &ThreadArchive.import_archive(archive(root, %{"entities" => &1}), project: "shop")
+
+    assert {:ok, _} = import.([thread, m1, m2])
+    assert found.() == ~w(m1 m2)
+    assert HalC2.Store.unread_threads(path) == []
+
+    # It moved on, lost a message there, and comes back.
+    {:ok, _} =
+      HalC2.Store.append([
+        {:thread, "th-cart",
+         [{"thread", "th-cart", %{"s" => %{"movedTo" => %{"label" => "laptop"}}}}]}
+      ])
+
+    assert {:ok, _} = import.([thread, m2])
+    assert found.() == ~w(m2)
+    assert HalC2.Store.unread_threads(path) == []
+  end
+
   # A bundle of the branch `feature` of a laptop's clone of `root`, a commit ahead of it,
   # and that commit.
   defp feature_bundle(context, root) do
@@ -618,10 +828,19 @@ defmodule HalC2.ThreadArchiveTest do
     {bundle, World.git!(source, ~w(rev-parse HEAD))}
   end
 
+  defp trust(project, trusted) do
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.update",
+        "projectId" => project,
+        "trusted" => trusted
+      })
+  end
+
   # Imports a thread with its worktree that the store refuses. Returns the branches `root`
   # had when the store refused it: what the import placed before it failed.
 
-  defp refuse_worktree(root, bundle) do
+  defp refuse_worktree(root, bundle, session \\ nil) do
     archive =
       archive(root, %{
         "thread" => %{
@@ -637,7 +856,8 @@ defmodule HalC2.ThreadArchiveTest do
           "branch" => "feature",
           "path" => "/home/a/code/shop-feature",
           "bundle" => file("worktree.bundle", File.read!(bundle))
-        }
+        },
+        "session" => session
       })
 
     Application.put_env(:hal_c2, :store_hook, {__MODULE__, :refuse_seeing, [self(), root]})

@@ -197,6 +197,17 @@ defmodule HalC2.GitHubTest do
       assert File.read!(calls) == "asked\n"
     end
 
+    # An address is read whole (upstream #34324), though it is no URL as written.
+    test "a checkout of an address with a space in it asks the host it names",
+         %{calls: calls, tmp_dir: dir} do
+      {_, 0} = System.cmd("git", ~w(init -q), cd: dir)
+      url = "https://ghe.test/our team/shop.git"
+      {_, 0} = System.cmd("git", ["remote", "add", "origin", url], cd: dir)
+
+      assert {:ok, _} = GitHub.gh(dir, ~w(pr view 1))
+      assert File.read!(calls) == "asked\n"
+    end
+
     test "a failed read whose answer quotes a rate limit is not one", %{tmp_dir: dir} do
       # gh prints a GraphQL answer carrying `errors` on stdout, titles and all.
       File.write!(Path.join(dir, "gh"), """

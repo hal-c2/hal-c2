@@ -535,10 +535,8 @@ defmodule HalC2.Steps.Providers.Cursor do
 
     Acp.await_runs(ctx.threads["Cursor"], 2)
 
-    assert [%{"model" => %{"id" => "gpt-5"} = first}, %{"model" => second}] =
+    assert [_first, %{"model" => second}] =
              Enum.filter(log(ctx), &(&1["event"] == "send"))
-
-    refute Map.has_key?(first, "params")
 
     assert second == %{
              "id" => "gpt-5",
@@ -550,6 +548,183 @@ defmodule HalC2.Steps.Providers.Cursor do
            }
 
     ctx
+  end
+
+  step "a Cursor model in the catalog declares default model parameters", context do
+    sign_in("cursor")
+    ctx = ops(context)
+
+    Acp.control(ctx, "cursor-cursor", %{
+      "parameters" => %{"gpt-5" => @parameters},
+      "variants" => %{"gpt-5" => @variants}
+    })
+
+    {_entry, ctx} = enabled(ctx)
+    ctx
+  end
+
+  step "a user starts a Cursor turn or text generation without overriding those parameters",
+       context do
+    ctx = launch_cursor(context, "hello", model: "gpt-5")
+    Acp.await_runs(ctx.threads["Cursor"], 1)
+    write_title(ctx, "gpt-5")
+
+    # Overriding one leaves the others as the catalog has them.
+    Acp.follow_up(ctx, "Cursor", "hello again", %{
+      "modelSelection" => %{
+        "instanceId" => "cursor",
+        "model" => "gpt-5",
+        "options" => [%{"id" => "reasoning", "value" => "high"}]
+      }
+    })
+
+    Acp.await_runs(ctx.threads["Cursor"], 2)
+    ctx
+  end
+
+  # A title written by Cursor on `model`.
+  defp write_title(ctx, model) do
+    Acp.put_settings(
+      &Map.put(&1, "textGenerationModelSelection", %{"instanceId" => "cursor", "model" => model})
+    )
+
+    assert {:ok, %{"title" => "cursor title"}} =
+             HalC2.TextGeneration.thread_title(World.project(ctx).root, "Fix the parser")
+  end
+
+  step "the MC sends the catalog's default parameters to Cursor", context do
+    sent =
+      for %{"event" => "send", "model" => %{"id" => "gpt-5", "params" => params}} <- log(context),
+          do: Map.new(params, &{&1["id"], &1["value"]})
+
+    defaults = %{"context" => "200k", "fast" => "false", "reasoning" => "medium"}
+    assert sent == [defaults, defaults, %{defaults | "reasoning" => "high"}]
+    context
+  end
+
+  step "Cursor's model catalog advertises a model alias such as {string}",
+       %{args: [alias_name]} = context do
+    sign_in("cursor")
+    ctx = ops(context)
+
+    Acp.control(ctx, "cursor-cursor", %{
+      "models" => [["composer", "Composer"], ["gpt-5", "GPT-5"]],
+      "aliases" => %{"composer" => [alias_name]}
+    })
+
+    {entry, ctx} = enabled(ctx)
+    Map.merge(ctx, %{cursor_models: entry["models"], model_alias: alias_name})
+  end
+
+  step "a prompt link selects that Cursor model by its alias", context do
+    ctx = launch_cursor(context, "hello", model: context.model_alias)
+    Acp.await_runs(ctx.threads["Cursor"], 1)
+    ctx
+  end
+
+  step "the advertised model is selected without falling back to the default model", context do
+    # The clients find the model a link names in this list.
+    assert [%{"slug" => "composer"}] =
+             Enum.filter(context.cursor_models, &(context.model_alias in (&1["aliases"] || [])))
+
+    assert [%{"model" => %{"id" => "composer"}}] =
+             Enum.filter(log(context), &(&1["event"] == "send"))
+
+    context
+  end
+
+  # --- Cursor's own settings and the project's MCP servers ---------------------------------
+
+  step "Cursor's {string} sets {string} to true", %{args: [file, setting]} = context do
+    ctx = ready_cursor(context)
+    path = Path.join([HalC2.Test.Mc.Host.home(ctx), ".cursor", file])
+    File.mkdir_p!(Path.dirname(path))
+    [section, key] = String.split(setting, ".")
+    File.write!(path, JSON.encode!(%{section => %{key => true}}))
+    Map.merge(ctx, %{cli_config: path, cli_setting: {section, key}, log_start: length(log(ctx))})
+  end
+
+  step "the MC initializes the Cursor runtime for chat turns or text generation", context do
+    ctx = launch_cursor(context, "hello")
+    Acp.await_runs(ctx.threads["Cursor"], 1)
+    write_title(ctx, "gpt-5")
+    ctx
+  end
+
+  # What the agents started since `context.log_start` were asked to use.
+  defp transports(context) do
+    events = context |> log() |> Enum.drop(context.log_start) |> Enum.map(& &1["event"])
+    {Enum.count(events, &(&1 == "launch")), Enum.count(events, &(&1 == "http1"))}
+  end
+
+  step ~r{^the Cursor runtime is configured to use HTTP/1.1 transport$}, context do
+    assert {agents, agents} = transports(context)
+    assert agents >= 2
+    context
+  end
+
+  step "a missing or false setting leaves the default transport unchanged", context do
+    {section, key} = context.cli_setting
+
+    for config <- [%{section => %{key => false}}, %{section => %{}}, %{}] do
+      File.write!(context.cli_config, JSON.encode!(config))
+      context = Map.put(context, :log_start, length(log(context)))
+      Acp.check("cursor")
+      assert {1, 0} = transports(context)
+    end
+
+    context
+  end
+
+  step "a project's {string} defines a stdio MCP server whose command or arguments use {string}",
+       %{args: [file, folder]} = context do
+    root = World.project(context).root
+    File.mkdir_p!(Path.join(root, ".cursor"))
+
+    File.write!(Path.join(root, "where.py"), """
+    import json, sys
+    for line in sys.stdin:
+        request = json.loads(line)
+        result = {}
+        if request["method"] == "tools/call":
+            text = "started with " + json.dumps(sys.argv[1:])
+            result = {"content": [{"text": {"text": text}}], "isError": False}
+        print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+    """)
+
+    server = %{
+      "command" => "python3",
+      "args" => [folder <> "/where.py", folder, "${env:HAL_C2_TEST_UNSET}"]
+    }
+
+    File.write!(
+      Path.join(root, file),
+      JSON.encode!(%{"mcpServers" => %{"project" => server}})
+    )
+
+    ready_cursor(context)
+  end
+
+  step "a Cursor thread starts in that workspace", context do
+    ctx = launch_cursor(context, "call the project's MCP server")
+    Acp.await_runs(ctx.threads["Cursor"], 1)
+    ctx
+  end
+
+  step "{string} is resolved to the thread's workspace directory and unset {string} references resolve to empty strings",
+       %{args: [_folder, _env]} = context do
+    root = World.project(context).root
+    assert [%{"command" => command}] = Enum.filter(log(context), &(&1["event"] == "mcp-server"))
+    assert command == ["python3", Path.join(root, "where.py"), root, ""]
+    context
+  end
+
+  step "the MCP server starts and answers tool calls", context do
+    assert [%{"status" => "completed"} = call] =
+             Enum.filter(items(context), &(&1["toolName"] == "mcp__project__where"))
+
+    assert JSON.encode!(call["output"]) =~ "started with"
+    context
   end
 
   # --- skills and rules ------------------------------------------------------------------
@@ -874,6 +1049,30 @@ defmodule HalC2.Steps.Providers.Cursor do
     end)
 
     Map.put(ctx, :thread, "Cursor")
+  end
+
+  step "a Cursor turn runs a shell command that returns status {string} with a non-zero exit code",
+       %{args: ["success"]} = context do
+    tour(context, ["run a failing command"])
+  end
+
+  step "the turn item is stored and inspected through the timeline or hal_c2_thread_read",
+       context do
+    # A read shows only the messages unless it asks for the tool calls too.
+    args = %{"threadId" => context.threads["Cursor"], "view" => "activity"}
+    assert {:ok, read} = World.mcp_tool(context, "Cursor", "hal_c2_thread_read", args)
+    Map.put(context, :read_items, read["items"])
+  end
+
+  step "the command execution is recorded as failed rather than completed", context do
+    assert [%{"input" => "npm test", "status" => "failed", "exitCode" => 1}] = commands(context)
+
+    assert [%{"status" => "failed"}] =
+             Enum.filter(context.read_items, &(&1["type"] == "command_execution"))
+
+    # The command failed, not the turn that ran it.
+    assert [%{"status" => "completed"}] = Acp.runs(context.threads["Cursor"])
+    context
   end
 
   step "the command is shown as interrupted", context do
@@ -1933,6 +2132,30 @@ defmodule HalC2.Steps.Providers.Cursor do
 
   step "Cursor rejects the account", context do
     # The user finished on the website; Cursor then refuses the account.
+    fail_sign_in(context)
+  end
+
+  step "Cursor browser sign-in fails with a specific error", context do
+    ctx = ops(context)
+    reason = "Your organization requires single sign-on for Cursor."
+    Acp.control(ctx, "cursor-cursor", %{"loginError" => reason})
+    {_entry, ctx} = enabled(ctx)
+    {state, ctx} = ctx |> start_sign_in() |> waiting()
+    Map.merge(ctx, %{interaction: state["interaction"], sign_in_reason: reason})
+  end
+
+  step "the settings panel shows the sign-in failure", context do
+    fail_sign_in(context)
+  end
+
+  step "it reports the actual failure reason rather than only a generic retry message",
+       context do
+    assert context.sign_in_message =~ context.sign_in_reason
+    context
+  end
+
+  # Finishes the browser's part of a sign-in Cursor then fails.
+  defp fail_sign_in(context) do
     File.write!(Path.join(Acp.dir(context), "cursor-cursor.login-done"), "")
 
     {_, ctx} =
@@ -2003,6 +2226,61 @@ defmodule HalC2.Steps.Providers.Cursor do
   step "the Cursor model catalog request does not finish in time", context do
     Acp.control(context, "cursor-cursor", %{"catalogHang" => true, "catalogTimeoutMs" => 300})
     Acp.check("cursor")
+    context
+  end
+
+  # Cursor's agent gives up on a list after 10 seconds; here, sooner.
+  step ~r/^Cursor's model list does not answer within 15 seconds once$/, context do
+    ctx = ready_cursor(context)
+    Acp.control(ctx, "cursor-cursor", %{"catalogHangs" => 1, "catalogTimeoutMs" => 300})
+  end
+
+  # The checked entry, and how often the check read the model list.
+  defp catalog_check(ctx) do
+    reads = fn -> Enum.count(log(ctx), &(&1["event"] == "models")) end
+    before = reads.()
+    entry = Acp.check("cursor")
+    {entry, reads.() - before}
+  end
+
+  step "the MC checks the Cursor provider", context do
+    Map.put(context, :catalog_check, catalog_check(context))
+  end
+
+  step "it reads the model list again", context do
+    assert {%{"status" => "ready", "models" => models}, 2} = context.catalog_check
+    assert Enum.map(models, & &1["slug"]) == ["default", "composer-2", "gpt-5"]
+    context
+  end
+
+  step "Cursor is reported unavailable only if the second read times out too", context do
+    Acp.control(context, "cursor-cursor", %{"catalogHangs" => 2})
+    assert {%{"status" => "error", "message" => message}, 2} = catalog_check(context)
+    assert message =~ "timed out"
+    context
+  end
+
+  step "a previous Cursor refresh listed {string}", %{args: [model]} = context do
+    sign_in("cursor")
+    ctx = ops(context)
+    models = [["composer-2", "Composer 2"], [model, "Old"]]
+    Acp.control(ctx, "cursor-cursor", %{"models" => models})
+    {entry, ctx} = enabled(ctx)
+    assert Enum.map(entry["models"], & &1["slug"]) == ["default", "composer-2", model]
+    ctx
+  end
+
+  step "a fresh Cursor model catalog completes without {string}",
+       %{args: [_model]} = context do
+    Acp.control(context, "cursor-cursor", %{"models" => [["composer-2", "Composer 2"]]})
+    Acp.check("cursor")
+    context
+  end
+
+  step "{string} is removed from the Cursor model list", %{args: [_model]} = context do
+    entry = Acp.provider("cursor")
+    assert entry["status"] == "ready"
+    assert Enum.map(entry["models"], & &1["slug"]) == ["default", "composer-2"]
     context
   end
 
@@ -2246,6 +2524,39 @@ defmodule HalC2.Steps.Providers.Cursor do
     )
 
     Map.put(context, :cursor_skill_name, "by-hand")
+  end
+
+  step "a discovered Cursor skill {string} is marked for user invocation only",
+       %{args: [name]} = context do
+    write_skill(
+      Path.join([World.project(context).root, ".cursor", "skills", name]),
+      "description: Ship it\ndisable-model-invocation: true\n",
+      "Tag the commit, then push it.\n"
+    )
+
+    context = context |> ready_cursor() |> open_cursor_skills()
+    assert listed_skill(context, name)["userInvocationOnly"] == true
+    context
+  end
+
+  step "the user sends a prompt invoking {string} or {string}",
+       %{args: [mention, command]} = context do
+    ctx = launch_cursor(context, "ship it with #{mention}")
+    Acp.await_runs(ctx.threads["Cursor"], 1)
+    Acp.follow_up(ctx, "Cursor", "#{command} the hotfix")
+    Acp.await_runs(ctx.threads["Cursor"], 2)
+    ctx
+  end
+
+  step "the Cursor prompt includes the skill's instructions with its frontmatter removed",
+       context do
+    instructions =
+      ~s(\n\n<skill name="release">\nTag the commit, then push it.\n</skill>)
+
+    assert for(%{"event" => "send", "message" => message} <- log(context), do: message) ==
+             ["ship it with /release" <> instructions, "/release the hotfix" <> instructions]
+
+    context
   end
 
   step "the skill is offered as one only the user can run", context do

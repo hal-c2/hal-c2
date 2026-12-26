@@ -14,16 +14,18 @@ defmodule HalC2.Orchestration.Rollback do
   thread says what is known.
 
   Restoring files resets the whole checkout, so it needs a worktree only this
-  thread uses, and a snapshot of the files as they are to go back to: without one
-  nothing is restored (#3181).
+  thread uses, no other thread's turn at work in it, and a snapshot of the files as they
+  are to go back to: without one nothing is restored (#3181).
   """
 
+  alias HalC2.Checkpoint.LeftOut
   alias HalC2.Checkpoint.Restores
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{Effects, Entities}
   alias HalC2.StreamState
 
   @shared_workspace "File restore requires an isolated worktree. This workspace may contain changes from another thread. Rewind the conversation without restoring files instead."
+  @own_turn "Interrupt the current turn before rewinding."
   @active ~w(preparing starting running waiting)
   @finished ~w(completed failed interrupted)
 
@@ -136,7 +138,8 @@ defmodule HalC2.Orchestration.Rollback do
       "stale" => Enum.map(plan.stale, &Map.take(&1, ~w(id ref))),
       "carried" => plan.fork != nil,
       "patch" => patch,
-      "undo" => undo,
+      "undo" => undo[:ref],
+      "kept" => kept(undo[:kept] || []),
       "cwd" => plan.cwd
     }
   end
@@ -156,11 +159,24 @@ defmodule HalC2.Orchestration.Rollback do
     HalC2.Streams.Unrecorded -> {:retry, notice}
   end
 
-  defp record(%{"threadId" => thread_id, "id" => id}, %{"notice" => notice}),
-    do: HalC2.Streams.transact(thread_id, :thread, &{notice(&1, id, notice), :ok})
+  defp record(%{"threadId" => thread_id, "id" => id}, %{"notice" => notice}) do
+    fields = %{"title" => "Rewind not finished", "message" => notice, "level" => "error"}
 
-  defp record(%{"threadId" => thread_id}, progress) do
-    :ok = HalC2.Streams.transact(thread_id, :thread, &{settle(&1, progress), :ok})
+    HalC2.Streams.transact(
+      thread_id,
+      :thread,
+      &{notice(&1, id, latest_run(&1, []), fields), :ok}
+    )
+  end
+
+  defp record(%{"threadId" => thread_id} = effect, progress) do
+    :ok =
+      HalC2.Streams.transact(
+        thread_id,
+        :thread,
+        &{settle(&1, progress) ++ kept_notice(&1, effect, progress), :ok}
+      )
+
     %{"cwd" => cwd, "undo" => undo} = progress
 
     for checkpoint <- progress["stale"], do: HalC2.Checkpoint.delete_ref(cwd, checkpoint["ref"])
@@ -178,15 +194,41 @@ defmodule HalC2.Orchestration.Rollback do
     :ok
   end
 
-  # On the thread's latest run, once.
-  defp notice(state, effect_id, message) do
-    id = "turn-item:rewind:#{effect_id}"
+  # What the restore left as it was, for the user to know the rewind did not change it.
+  defp kept([]), do: nil
 
-    run =
-      state
-      |> StreamState.list("run")
-      |> Enum.reject(&(&1["status"] == "rolled_back"))
-      |> Enum.max_by(& &1["ordinal"], fn -> nil end)
+  defp kept(entries) do
+    "Checkpoints leave out build caches and untracked files over " <>
+      "#{div(LeftOut.max_file_bytes(), 1024 * 1024)} MB, so the rewind left these as they " <>
+      "are: #{LeftOut.describe(entries)}."
+  end
+
+  # Said on the run the rewind went back to, or on the thread when it dropped them all. A
+  # rewind noted before rewinds kept anything has no `kept`.
+  defp kept_notice(state, %{"id" => effect_id, "threadId" => thread_id}, progress) do
+    if message = progress["kept"] do
+      run =
+        latest_run(state, Enum.map(progress["runs"], & &1["id"])) ||
+          %{"threadId" => thread_id, "providerThreadId" => progress["providerThreadId"]}
+
+      fields = %{"title" => "Not kept in this checkpoint", "message" => message}
+      notice(state, effect_id, run, fields)
+    else
+      []
+    end
+  end
+
+  # The thread's latest run but for those rolled back, `dropped` (ids) among them.
+  defp latest_run(state, dropped) do
+    state
+    |> StreamState.list("run")
+    |> Enum.reject(&(&1["status"] == "rolled_back" or &1["id"] in dropped))
+    |> Enum.max_by(& &1["ordinal"], fn -> nil end)
+  end
+
+  # Once for each rewind, and not at all without a run to say it on.
+  defp notice(state, effect_id, run, fields) do
+    id = "turn-item:rewind:#{effect_id}"
 
     if run == nil or StreamState.fetch(state, "turn-item", id) != nil do
       []
@@ -201,11 +243,15 @@ defmodule HalC2.Orchestration.Rollback do
       ordinal = Orchestration.next_ordinal(state)
 
       item =
-        Entities.turn_item(ids, id, "system_notice", ordinal, "completed", Entities.now(), %{
-          "title" => "Rewind not finished",
-          "message" => message,
-          "level" => "error"
-        })
+        Entities.turn_item(
+          ids,
+          id,
+          "system_notice",
+          ordinal,
+          "completed",
+          Entities.now(),
+          fields
+        )
 
       [Orchestration.create("turn-item", id, item)]
     end
@@ -260,13 +306,22 @@ defmodule HalC2.Orchestration.Rollback do
   defp new_undo_ref, do: "#{@undo_refs}/#{HalC2.Environment.uuid4()}"
 
   # A turn starting in this checkout, or one overlapping it, waits until the files are
-  # back and the provider has rewound (or the files returned).
+  # back and the provider has rewound (or the files returned). One already at work there
+  # refuses the restore instead: it may go on for hours.
   defp restore_and_rewind(%{restore: false} = plan), do: rewound(plan)
-  defp restore_and_rewind(plan), do: Restores.hold(plan.cwd, fn -> rewound(plan) end)
+
+  defp restore_and_rewind(plan) do
+    Restores.claim(plan.cwd, fn others ->
+      with :ok <- check_idle(plan, others.turns),
+           :ok <- check_isolated(plan),
+           :ok <- check_placed(others.unplaced),
+           :ok <- check_unclaimed(plan, others.holds),
+           do: rewound(plan)
+    end)
+  end
 
   defp rewound(plan) do
-    with :ok <- check_isolated(plan),
-         {:ok, undo} <- restore(plan),
+    with {:ok, undo} <- restore(plan),
          {:ok, patch} <- rewind_checked(plan) |> reported(plan) |> or_undo(plan, undo),
          do: {:ok, undo, patch}
   end
@@ -297,7 +352,7 @@ defmodule HalC2.Orchestration.Rollback do
   # where it is: what to add to the rewind's error.
   defp undo(_plan, nil), do: ""
 
-  defp undo(plan, ref) do
+  defp undo(plan, %{ref: ref}) do
     case HalC2.Checkpoint.restore(plan.cwd, ref) do
       :ok ->
         HalC2.Checkpoint.delete_ref(plan.cwd, ref)
@@ -329,7 +384,7 @@ defmodule HalC2.Orchestration.Rollback do
         {:error, "Thread #{command["threadId"]} was not found."}
 
       Enum.any?(runs, &(&1["status"] in @active)) ->
-        {:error, "Interrupt the current turn before rewinding."}
+        {:error, @own_turn}
 
       checkpoint == nil or checkpoint["status"] != "ready" ->
         {:error, "Checkpoint #{command["checkpointId"]} cannot be restored."}
@@ -515,19 +570,20 @@ defmodule HalC2.Orchestration.Rollback do
     end
   end
 
-  # Restores the files when asked: `{:ok, ref}` names a snapshot of the worktree as it
-  # was (nil when nothing was restored), for `undo/2`. A checkpoint that cannot be
-  # restored says so before the snapshot is taken.
+  # Restores the files when asked: `{:ok, undo}` names a snapshot of the worktree as it
+  # was (`ref`), for `undo/2`, and what the restore left as it was (`kept`); nil when
+  # nothing was restored. A checkpoint that cannot be restored says so before the snapshot
+  # is taken.
   defp restore(%{restore: false}), do: {:ok, nil}
 
   defp restore(%{undo: ref} = plan) do
     with :ok <- HalC2.Checkpoint.restorable(plan.cwd, plan.checkpoint["ref"]) |> restored(),
          :ok <- snapshot(plan, ref),
-         :ok <-
-           HalC2.Checkpoint.restore(plan.cwd, plan.checkpoint["ref"])
+         {:ok, kept} <-
+           HalC2.Checkpoint.restore_keeping(plan.cwd, plan.checkpoint["ref"])
            |> restored()
-           |> or_undo(plan, ref),
-         do: {:ok, ref}
+           |> or_undo(plan, %{ref: ref}),
+         do: {:ok, %{ref: ref, kept: kept}}
   end
 
   # The user's files as they are, kept at `ref`. A capture that fails may already have
@@ -544,10 +600,10 @@ defmodule HalC2.Orchestration.Rollback do
     end
   end
 
-  defp restored(:ok), do: :ok
-
   defp restored({:error, reason}),
     do: {:error, "Could not restore the checkpoint: #{detail(reason)}"}
+
+  defp restored(ok), do: ok
 
   # Why a capture or restore failed. One another git process blocks says so, instead of
   # leaving the user to read git's lock complaint.
@@ -712,24 +768,116 @@ defmodule HalC2.Orchestration.Rollback do
     |> Map.merge(%{"status" => "pending", "updatedAt" => at})
   end
 
-  defp check_isolated(%{restore: false}), do: :ok
+  # No turn of `turns`, let go in an overlapping checkout, still works on this one's
+  # files. This thread's own is one that began since the plan was made.
+  defp check_idle(plan, turns) do
+    turns = Enum.sort_by(turns, &(&1.thread != plan.thread_id))
+
+    turns
+    |> Enum.zip(Restores.ask(turns, &at_work?/1))
+    |> Enum.find_value(:ok, fn {%{thread: id, path: path} = turn, work} ->
+      cond do
+        work == {:ok, false} or standing(plan, path) == :apart -> nil
+        work == :unread -> unsure("whether #{title(id)} is still running a turn in #{path}")
+        id == plan.thread_id -> {:error, @own_turn}
+        true -> {:error, running(plan, turn)}
+      end
+    end)
+  end
+
+  defp at_work?(%{thread: id, run: run}),
+    do: Orchestration.run_under_way?(HalC2.Streams.get(id, "run", run))
+
+  # A turn whose folder could not be read may be at work anywhere, in this checkout too.
+  defp check_placed([]), do: :ok
+  defp check_placed([nil | _]), do: unsure("which turns are running")
+  defp check_placed([id | _]), do: unsure("where #{title(id)} is running its turn")
+
+  defp unsure(what) do
+    {:error,
+     "The files were not restored: HAL-C2 could not tell #{what}, and restoring files " <>
+       "could overwrite a turn's work. Wait a moment and try again, or rewind the " <>
+       "conversation without restoring files."}
+  end
+
+  # From the sidebar's row, as the thread itself may not answer.
+  defp title(id) do
+    case HalC2.Shell.row(node(), id) do
+      {"thread", %{"title" => title}} when is_binary(title) and title != "" -> ~s("#{title}")
+      _ -> "Thread #{id}"
+    end
+  end
+
+  # Waiting for the turn to end helps only where the workspace is not shared besides.
+  defp running(plan, %{thread: id, path: path}) do
+    "The files were not restored: #{title(id)} is running a turn in #{path}, and restoring " <>
+      "files could overwrite its work. " <>
+      if(isolated?(plan),
+        do:
+          "Stop that turn or wait for it to end and rewind again, or rewind the " <>
+            "conversation without restoring files.",
+        else: "Rewind the conversation without restoring files instead."
+      )
+  end
+
+  # Two restores in one checkout would each undo the other's.
+  defp check_unclaimed(plan, holds) do
+    if Enum.all?(holds, &(standing(plan, &1) == :apart)),
+      do: :ok,
+      else:
+        {:error,
+         "The files were not restored: another restore is still putting files back in this " <>
+           "workspace. Try again in a moment."}
+  end
+
+  # How the folder `path` another thread works in stands to the checkout being restored:
+  # `:shared` is the same files (the checkout itself, a folder inside it or the checkout
+  # around it); `:around` a plain folder holding the checkout, no checkout itself, so its
+  # thread shares nothing until its agent works there; `:apart` one git keeps separate,
+  # such as a linked worktree inside a project's main checkout, or one that is gone. A
+  # folder git cannot tell of is taken for a checkout.
+  defp standing(plan, path) do
+    cwd = Restores.real(plan.cwd)
+    path = Restores.real(path)
+
+    cond do
+      path == cwd -> :shared
+      not (Restores.overlap?(path, cwd) and File.dir?(path) and File.dir?(cwd)) -> :apart
+      not String.starts_with?(cwd, path) -> inside(cwd, path, plan.checkpoint["ref"])
+      HalC2.Checkpoint.no_checkout?(path) -> :around
+      true -> inside(path, cwd, "HEAD")
+    end
+  end
+
+  defp inside(outer, inner, commit),
+    do: if(HalC2.Checkpoint.separate?(outer, inner, commit), do: :apart, else: :shared)
 
   defp check_isolated(plan),
     do: if(isolated?(plan), do: :ok, else: {:error, @shared_workspace})
 
   # The thread's own worktree, which no other thread on this MC uses or has
   # used: a thread still pointing at it (archived ones included, through a
-  # symbolic link or directly), or one whose checkpoints were taken in it
-  # before it moved elsewhere, makes the workspace shared, since restoring
-  # would reset the whole checkout under both.
+  # symbolic link or directly, or at a folder inside or around it), or one whose
+  # checkpoints were taken in it before it moved elsewhere, makes the workspace
+  # shared, since restoring would reset the whole checkout under both.
   defp isolated?(plan) do
     cwd = Restores.real(plan.cwd)
 
     plan.worktree != nil and cwd == Restores.real(plan.worktree) and
-      not Enum.any?(other_threads(plan.thread_id), fn {id, row} ->
-        (row["worktreePath"] != nil and Restores.real(row["worktreePath"]) == cwd) or
-          Enum.any?(scope_cwds(id), &(&1 != nil and Restores.real(&1) == cwd))
-      end)
+      not Enum.any?(other_folders(plan.thread_id), &(standing(plan, &1) == :shared))
+  end
+
+  # Each folder once, as many threads share one and asking git about it takes several
+  # runs, and only as far as the caller reads: the threads' own are at hand, while those
+  # of their checkpoints are read from the log.
+  defp other_folders(thread_id) do
+    threads = other_threads(thread_id)
+
+    threads
+    |> Stream.map(fn {_id, row} -> row["worktreePath"] end)
+    |> Stream.concat(Stream.flat_map(threads, fn {id, _row} -> scope_cwds(id) end))
+    |> Stream.reject(&is_nil/1)
+    |> Stream.uniq()
   end
 
   defp other_threads(thread_id) do

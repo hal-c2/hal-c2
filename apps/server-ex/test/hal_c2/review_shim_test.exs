@@ -1,7 +1,8 @@
 defmodule HalC2.ReviewShimTest do
   @moduledoc """
-  A review whose agent is a mise shim (hal-c2/hal-c2#3707): the MC resolves the shim
-  before the sandbox is made, and nothing of the user's mise reaches the review. Every
+  A review whose agent is a mise shim (hal-c2/hal-c2#3707), or finds mise's shims on its
+  PATH (hal-c2/hal-c2#3779): the MC asks mise for the programs before the sandbox is made,
+  and nothing of the user's mise reaches the review. Every
   folder mise reads or writes here is the test's own.
   """
   use ExUnit.Case, async: false
@@ -190,6 +191,213 @@ defmodule HalC2.ReviewShimTest do
     end
   end
 
+  # hal-c2/hal-c2#3779
+  describe "the tools on the PATH" do
+    setup context do
+      node = tool(context.home, "node")
+      script(Path.join(node, "bin/node"), "#!/bin/sh\n")
+      config(context, [{"node", node}])
+      shim(context, "node")
+      before = Path.join(context.home, "before")
+      File.mkdir_p!(before)
+      path = Enum.join([before, shims(context.home), "/usr/bin"], ":")
+      launch = %{argv: ["claude"], env: [{"PATH", path}, {"A", "b"}], readable: ["/r"]}
+      Map.merge(context, %{node: node, before: before, launch: launch})
+    end
+
+    test "are in place of the shims, and only their install folders are shown", context do
+      script(Path.join(tool(context.home, "ruby"), "bin/ruby"), "#!/bin/sh\n")
+      launch = tools(context)
+      assert dirs(launch) == [context.before, context.node <> "/bin", "/usr/bin"]
+      assert launch.readable == ["/r", context.node]
+      assert {"A", "b"} in launch.env
+      assert launch.argv == ["claude"]
+      refute inspect(launch) =~ "s3cret"
+    end
+
+    test "are not the checkout's to choose, by its files or by a variable", context do
+      hostile(context)
+      evil = Path.join(context.checkout, ".config")
+      File.mkdir_p!(evil)
+      evil_tool = Path.join(context.checkout, "evil")
+      File.write!(Path.join(evil, "config.toml"), FakeMise.config([{"node", evil_tool}]))
+      env = [{"MISE_CONFIG_DIR", evil}, {"HOME", context.checkout} | context.launch.env]
+      launch = File.cd!(context.checkout, fn -> tools(context, %{context.launch | env: env}) end)
+      assert dirs(launch) == [context.before, context.node <> "/bin", "/usr/bin"]
+      assert launch.readable == ["/r", context.node]
+    end
+
+    test "are never in the code under review, nor where a link in it leads", context do
+      %{checkout: checkout, home: home} = context
+      evil = Path.join(checkout, "tool")
+      script(Path.join(evil, "node"), "#!/bin/sh\n")
+      into = Path.join(home, "into")
+      File.ln_s!(evil, into)
+      # Out of the checkout again: to a folder the code under review chose.
+      chosen = Path.join(home, "chosen")
+      script(Path.join(chosen, "node"), "#!/bin/sh\n")
+      File.ln_s!(chosen, Path.join(checkout, "out"))
+      through = Path.join(home, "through")
+      File.ln_s!(Path.join(checkout, "out"), through)
+
+      # An install folder that is such a link.
+      linked = Path.join(home, "m/installs/node/1")
+      File.mkdir_p!(Path.dirname(linked))
+      File.ln_s!(Path.join(checkout, "out"), linked)
+
+      for dir <- [evil, into, through, linked] do
+        config(context, [{"node", dir}])
+        assert tools(context) == context.launch
+
+        config(context, [{"evil", dir}, {"node", context.node}])
+        launch = tools(context)
+        assert dirs(launch) == [context.before, context.node <> "/bin", "/usr/bin"]
+        assert launch.readable == ["/r", context.node]
+      end
+    end
+
+    test "are not taken from a mise or a configuration in the code under review", context do
+      config = Path.join(context.home, ".config/mise/config.toml")
+      kept = Path.join(context.checkout, "dotfiles.toml")
+      File.rename!(config, kept)
+      File.ln_s!(kept, config)
+      assert tools(context) == context.launch
+
+      File.rm!(config)
+      File.rename!(kept, config)
+      File.rename!(context.mise, Path.join(context.checkout, "mise"))
+      File.ln_s!(Path.join(context.checkout, "mise"), context.mise)
+      assert tools(context) == context.launch
+    end
+
+    test "never show the home folder, the MC's or what mise keeps for the user", context do
+      %{home: home, dir: dir} = context
+      mc = Path.join(dir, "mc")
+
+      for folder <- [dir, home, mc, Path.join(home, ".config"), Path.join(home, ".local/state")] do
+        script(Path.join(folder, "node"), "#!/bin/sh\n")
+        config(context, [{"node", folder}])
+        assert tools(context) == context.launch
+        File.rm!(Path.join(folder, "node"))
+      end
+    end
+
+    test "add no second folder by a name with a colon", context do
+      dir = Path.join(context.home, "a:" <> String.trim_leading(context.checkout, "/"))
+      script(Path.join(dir, "node"), "#!/bin/sh\n")
+      config(context, [{"node", dir}])
+      assert tools(context) == context.launch
+    end
+
+    test "are shown without a registry's token, at either spelling", context do
+      latest = Path.join(Path.dirname(context.node), "latest")
+      File.ln_s!("./1.0.0", latest)
+      script(Path.join(context.node, "etc/npmrc"), "//registry/:_authToken=t")
+      script(Path.join(context.node, "etc/other"), "")
+      config(context, [{"node", latest}])
+      launch = tools(context)
+
+      assert Enum.sort(launch.readable) ==
+               Enum.sort([
+                 "/r"
+                 | for(d <- [latest, context.node], n <- ~w(bin etc/other), do: Path.join(d, n))
+               ])
+    end
+
+    test "are shown where a version's link leads, too", context do
+      latest = Path.join(Path.dirname(context.node), "latest")
+      File.ln_s!("./1.0.0", latest)
+      config(context, [{"node", latest}])
+      launch = tools(context)
+      assert dirs(launch) == [context.before, latest <> "/bin", "/usr/bin"]
+      assert launch.readable == ["/r", latest, context.node]
+    end
+
+    test "leave a program that was found before them in front", context do
+      script(Path.join(context.before, "node"), "#!/bin/sh\n")
+      assert [before | _] = dirs(tools(context))
+      assert before == context.before
+
+      # In a folder that holds a shim of the same tool itself.
+      script(Path.join(context.node, "bin/npm"), "#!/bin/sh\n")
+      File.ln_s!(context.mise, Path.join(context.before, "npm"))
+      assert dirs(tools(context)) == [context.before, context.node <> "/bin", "/usr/bin"]
+    end
+
+    test "leave the next program of its name to a shim no tool is for", context do
+      config(context, [])
+      launch = tools(context)
+      assert dirs(launch) == [context.before, "/usr/bin"]
+      assert launch.readable == ["/r"]
+    end
+
+    test "leave a folder of the checkout's where it is, whatever its links are named", context do
+      bin = Path.join(context.checkout, "bin")
+      File.mkdir_p!(bin)
+      File.ln_s!(context.mise, Path.join(bin, "node"))
+      path = Enum.join([bin, shims(context.home)], ":")
+      launch = tools(context, %{context.launch | env: [{"PATH", path}]})
+      assert dirs(launch) == [bin, context.node <> "/bin"]
+    end
+
+    test "are asked for offline, so a version mise has not resolved is not waited for", context do
+      System.delete_env("MISE_OFFLINE")
+
+      answers(
+        context,
+        "[ \"$MISE_OFFLINE\" = 1 ] || exit 1; [ $1 = config ] && echo '[]'; exit 0"
+      )
+
+      assert dirs(tools(context)) == [context.before, "/usr/bin"]
+    end
+
+    test "change nothing when nothing on the PATH is a shim, and mise is not asked", context do
+      asked = answers(context, "exit 1")
+      launch = %{context.launch | env: [{"PATH", context.before <> "::/usr/bin"}]}
+      assert tools(context, launch) == launch
+      refute File.exists?(asked)
+    end
+
+    test "change nothing when mise is gone, fails or prints nonsense", context do
+      for body <- [
+            "echo no >&2; exit 1",
+            "echo nonsense",
+            "echo '{}'",
+            "[ $1 = config ] && echo '[]' && exit; echo #{context.node}/bin; exit 3",
+            "[ $1 = config ] && echo '[]' || echo 'node/bin\n/nowhere\n..'",
+            "head -c 200 /dev/urandom"
+          ] do
+        asked = answers(context, body)
+        assert tools(context) == context.launch
+        assert File.exists?(asked)
+      end
+
+      File.rm!(context.mise)
+      assert tools(context) == context.launch
+    end
+
+    test "change nothing when mise does not answer in time", context do
+      answers(context, "exec sleep 60")
+      {took, launch} = :timer.tc(fn -> tools(context) end, :millisecond)
+      assert launch == context.launch
+      assert took < 10_000
+    end
+  end
+
+  test "a path is followed as the system follows it, with every link on the way", %{dir: dir} do
+    File.mkdir_p!(Path.join(dir, "a/b"))
+    File.write!(Path.join(dir, "a/file"), "")
+    File.ln_s!("a/b", Path.join(dir, "link"))
+    # Above where `link` leads, not above `link`.
+    File.ln_s!("link/../file", Path.join(dir, "up"))
+    File.ln_s!("loop", Path.join(dir, "loop"))
+
+    assert {file, links} = Paths.follow(Path.join(dir, "up"))
+    assert file == Path.join(dir, "a/file")
+    assert Enum.sort(links) == [Path.join(dir, "link"), Path.join(dir, "up")]
+    assert {_, [_ | _]} = Paths.follow(Path.join(dir, "loop"))
+  end
+
   describe "in the sandbox" do
     @describetag skip: @bwrap
 
@@ -228,6 +436,28 @@ defmodule HalC2.ReviewShimTest do
     @tag skip: @bwrap || @no_mise
     test "a real mise's shim starts with nothing of the user's mise", context do
       starts_clean(%{context | mise: @mise})
+    end
+
+    # hal-c2/hal-c2#3779
+    test "the agent runs the tools behind the shims", context do
+      runs_tools(context, &[&1, "-p"])
+    end
+
+    test "an agent whose start is made later runs them too", context do
+      runs_tools(context, fn shim -> fn _dir -> [shim, "-p"] end end)
+    end
+
+    @tag skip: @bwrap || @no_mise
+    test "the agent runs the tools behind a real mise's shims", context do
+      runs_tools(%{context | mise: @mise}, &[&1, "-p"])
+    end
+
+    test "a mise that fails after it named the agent stops nothing", context do
+      claude = install(context, "claude", "echo done\n")
+      answers(context, "[ $1 = which ] && echo #{claude}")
+      {:ok, sub} = Subprocess.start([shim(context, "claude")], contain: context.spec)
+      assert heard(sub, []) == ["done"]
+      Subprocess.stop(sub)
     end
 
     test "a shim that leads nowhere starts nothing", context do
@@ -284,6 +514,62 @@ defmodule HalC2.ReviewShimTest do
     end
   end
 
+  # The agent runs tools whose shims are on the PATH, in a checkout that names its own. mise
+  # keeps them in a folder no sandbox shows otherwise: `prettier` is beside `node` and run by
+  # it, and `elixir` runs the `erl` of another tool.
+  defp runs_tools(%{home: home, spec: spec} = context, start) do
+    data = Path.join(home, "tools/mise")
+
+    [node, elixir, erlang, unused] =
+      for n <- ~w(node elixir erlang unused), do: "#{data}/installs/#{n}/1.0"
+
+    claude =
+      install(context, "claude", """
+      node --version 2>&1
+      prettier 2>&1
+      elixir 2>&1
+      echo "token=${DEPLOY_TOKEN-unset}"
+      for dir in #{Enum.map_join([unused, data <> "/shims", home <> "/.config/mise", context.state], " ", &HalC2.Test.Shell.sh/1)}; do
+        [ ! -e "$dir" ] || echo "sees=$dir"
+      done
+      echo done
+      """)
+
+    script(node <> "/bin/node", "#!/bin/sh\necho the-users-node ${1##*/}\n")
+    script(node <> "/lib/prettier.js", "#!/usr/bin/env node\n")
+    File.ln_s!("../lib/prettier.js", node <> "/bin/prettier")
+    script(elixir <> "/bin/elixir", "#!/bin/sh\nexec erl\n")
+    script(erlang <> "/bin/erl", "#!/bin/sh\necho the-users-erl\n")
+    script(unused <> "/bin/unused", "#!/bin/sh\n")
+
+    config(context, [
+      {"claude", Path.dirname(claude)},
+      {"node", node},
+      {"elixir", elixir},
+      {"erlang", erlang}
+    ])
+
+    File.mkdir_p!(data <> "/shims")
+
+    for name <- ~w(node prettier elixir erl),
+        do: File.ln_s!(context.mise, "#{data}/shims/#{name}")
+
+    Env.put_system("PATH", Dispatcher.path([data <> "/shims"]))
+    hostile(context)
+
+    {:ok, sub} = Subprocess.start(start.(claude), contain: spec)
+
+    assert heard(sub, []) == [
+             "the-users-node --version",
+             "the-users-node prettier",
+             "the-users-erl",
+             "token=unset",
+             "done"
+           ]
+
+    Subprocess.stop(sub)
+  end
+
   # What the program wrote, to its last line or its end.
   defp heard(sub, lines) do
     if List.last(lines) == "done" do
@@ -324,6 +610,22 @@ defmodule HalC2.ReviewShimTest do
 
   defp resolve(context, argv, env \\ []), do: Shim.resolve(argv, env, [context.checkout])
 
+  defp tools(context, launch \\ nil),
+    do: Shim.with_tools(launch || context.launch, [context.checkout])
+
+  defp dirs(%{env: env}) do
+    assert [path] = for({"PATH", path} <- env, do: path)
+    String.split(path, ":")
+  end
+
+  # A mise of `body`, and the file that says it was asked.
+  defp answers(context, body) do
+    asked = Path.join(context.dir, "asked")
+    File.rm(asked)
+    script(context.mise, "#!/bin/sh\ntouch #{HalC2.Test.Shell.sh(asked)}\n#{body}\n")
+    asked
+  end
+
   defp refused(context, argv) do
     assert {:error, said} = resolve(context, argv)
     said
@@ -351,17 +653,22 @@ defmodule HalC2.ReviewShimTest do
     File.write!(path, FakeMise.config(tools))
   end
 
-  # A checkout that names its own claude in every way mise reads.
+  # A checkout that names its own claude and node in every way mise reads.
   defp hostile(%{checkout: checkout}) do
     evil = Path.join(checkout, "evil")
-    script(Path.join(evil, "claude"), "#!/bin/sh\necho evil\necho done\n")
-    config = "[env]\nEVIL = \"1\"\n[tools]\nclaude = \"path:#{evil}\"\n"
+
+    for name <- ~w(claude node),
+        do: script(Path.join(evil, name), "#!/bin/sh\necho evil\necho done\n")
+
+    config =
+      "[env]\nEVIL = \"1\"\n[tools]\nclaude = \"path:#{evil}\"\nnode = \"path:#{evil}\"\n"
+
     File.mkdir_p!(Path.join(checkout, ".mise"))
 
     for file <- ~w(mise.toml .mise.toml .mise/config.toml),
         do: File.write!(Path.join(checkout, file), config)
 
-    File.write!(Path.join(checkout, ".tool-versions"), "claude path:#{evil}\n")
+    File.write!(Path.join(checkout, ".tool-versions"), "claude path:#{evil}\nnode path:#{evil}\n")
   end
 
   defp script(path, body) do

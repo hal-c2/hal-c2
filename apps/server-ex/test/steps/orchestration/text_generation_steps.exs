@@ -816,6 +816,57 @@ defmodule HalC2.Steps.Orchestration.TextGeneration do
     context
   end
 
+  step "{string} rolled a turn back and cancelled a queued message", %{args: [title]} = context do
+    context =
+      context
+      |> fork_writer()
+      |> World.create_thread(title)
+      |> turn(title, "say Profile which views render too often")
+      |> World.rollback(title, 0, %{"restoreFiles" => false})
+      |> rolled_back()
+      |> turn(title, "say Memoize the sidebar rows")
+      |> World.running_turn(title)
+      |> World.queue_message(title, "paint it purple")
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "queued-run.cancel",
+        "commandId" => "cmd-cancel-queued",
+        "threadId" => World.thread_id(context, title),
+        "runId" => List.last(context.queued)
+      })
+
+    Map.put(context, :titled, title)
+  end
+
+  step "a title is generated for it", context do
+    id = World.thread_id(context, context.titled)
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "thread.metadata.update",
+        "commandId" => "cmd-title",
+        "threadId" => id,
+        "regenerateTitle" => true
+      })
+
+    World.await_state(context, context.titled, fn state ->
+      thread = HalC2.StreamState.get(state, "thread")[id]
+      thread["title"] == "Mobile sidebar re-renders" and thread["titleRegeneration"] == nil
+    end)
+
+    context
+  end
+
+  step "the writer is given only the messages the thread still shows", context do
+    prompt = prompt(context)
+    assert prompt =~ "USER:\nsay Memoize the sidebar rows"
+    assert prompt =~ "ASSISTANT:\nMemoize the sidebar rows"
+    refute prompt =~ "Profile which views"
+    refute prompt =~ "paint it purple"
+    context
+  end
+
   step "a title is generated for the fork", context do
     id = World.thread_id(context, "the fork")
 

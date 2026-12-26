@@ -54,7 +54,8 @@ defmodule HalC2.Orchestration.TurnWriter do
   def start_failure(label, reason) when is_binary(reason),
     do: "#{label} could not start: #{reason}"
 
-  def start_failure(label, reason), do: "#{label} could not start: #{inspect(reason)}"
+  def start_failure(label, reason),
+    do: "#{label} could not start: #{HalC2.ProviderEnding.words(reason)}"
 
   defp explanation(%{"message" => message}), do: explanation(message)
 
@@ -404,11 +405,7 @@ defmodule HalC2.Orchestration.TurnWriter do
           item[:kind] == :command && Opened.pushed(stream, state.thread_id, ended["input"], at)
         ]
 
-        opened =
-          if item[:kind] == :command and ended != nil,
-            do: Opened.urls(ended["input"], ended["output"]),
-            else: []
-
+        opened = if item[:kind] == :command, do: opened(ended), else: []
         current = observing && heard_end(before, ended, heard)
         input = if item[:kind] == :command and ended != nil, do: ended["input"]
         {Enum.filter(changes, &is_tuple/1), {opened, input, current}}
@@ -424,15 +421,16 @@ defmodule HalC2.Orchestration.TurnWriter do
   @doc """
   Ends an item its turn no longer holds, such as a command left running in the
   background after its turn: turn item `item_id` and its node `node_id` take `status`,
-  with `fun` applied to the item. Plugins that hear turns hear it, in the run it ran in,
-  unless it had ended already.
+  with `fun` applied to the item. A command is read for pull requests as `finish_item/5`
+  reads one. Plugins that hear turns hear it, in the run it ran in, unless it had ended
+  already.
   """
   def end_item(state, item_id, node_id, status, fun \\ & &1) do
     at = Entities.now()
     done = %{"status" => status, "completedAt" => at}
     observing = HalC2.Plugins.observing?()
 
-    {input, current} =
+    {opened, input, current} =
       HalC2.Streams.transact(state.thread_id, :thread, fn stream ->
         {before, ended} = ending(stream, item_id, fun, Map.put(done, "updatedAt", at))
 
@@ -449,11 +447,14 @@ defmodule HalC2.Orchestration.TurnWriter do
 
         project = (StreamState.get(stream, "thread")[state.thread_id] || %{})["projectId"]
         heard = observing && heard_end(before, ended, %{})
-        input = if ended["type"] == "command_execution", do: ended["input"]
+        command? = ended["type"] == "command_execution"
+        opened = if command?, do: opened(ended), else: []
+        input = if command?, do: ended["input"]
 
-        {Enum.filter(changes, &is_tuple/1), {input, heard && {heard, provider, project}}}
+        {Enum.filter(changes, &is_tuple/1), {opened, input, heard && {heard, provider, project}}}
       end)
 
+    if opened != [], do: Opened.link(state.thread_id, opened)
     ShellMerge.ended(state.thread_id, input)
 
     with {item, provider, project} <- current,
@@ -461,6 +462,9 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     state
   end
+
+  # The pull requests a command item that ends printed as it created them.
+  defp opened(ended), do: Opened.urls(ended["input"], ended["output"])
 
   # The turn item `item_id` as it was, and as it ends: `fun` applied to it once, for
   # the thread and for plugins alike, with `done` over it. Nils for an item not there.
@@ -1319,23 +1323,26 @@ defmodule HalC2.Orchestration.TurnWriter do
     request = "turn-item:run:#{ids.run}:signal:interrupt-request"
 
     if StreamState.get(stream, "turn-item")[request] != nil and failure["resetAt"] != nil,
-      do: [
-        Orchestration.upsert(
-          stream,
-          "thread",
-          ids.thread,
-          &Map.put(&1, "limitRecovery", %{
-            "runId" => ids.run,
-            "resetAt" => failure["resetAt"],
-            "autoResume" => false,
-            "snooze" => false
-          })
-        )
-      ],
+      do: [unresumed(stream, ids, failure["resetAt"])],
       else: []
   end
 
   def stopped_limit(_stream, _ids, _status, _failure), do: []
+
+  # Leaves the choice to resume run `ids.run` at `reset` with the user.
+  defp unresumed(stream, ids, reset) do
+    Orchestration.upsert(
+      stream,
+      "thread",
+      ids.thread,
+      &Map.put(&1, "limitRecovery", %{
+        "runId" => ids.run,
+        "resetAt" => reset,
+        "autoResume" => false,
+        "snooze" => false
+      })
+    )
+  end
 
   # An automatic resume the provider rejects with a limit that names no reset leaves the
   # reset time of the stop it continued, so the thread still says when the limit lifts.
@@ -2175,9 +2182,10 @@ defmodule HalC2.Orchestration.TurnWriter do
   failure on the run's error item, the run's and its provider session's error text follow
   while they still read the old message (the thread's `usageLimitResetAt` is read only
   while they agree), and the thread's limit recovery is armed as `finish/3` would have
-  (`stopped_limit/4`). None when the item is gone.
+  (`stopped_limit/4`), or, when the run's end was `reported?` as a delegated task's
+  failure, left to the user as a stopped run's is. None when the item is gone.
   """
-  def learned_reset(stream, ids, fields) do
+  def learned_reset(stream, ids, fields, reported?) do
     item_id = failure_item_id(ids)
 
     case StreamState.get(stream, "turn-item")[item_id] do
@@ -2193,7 +2201,10 @@ defmodule HalC2.Orchestration.TurnWriter do
           Orchestration.upsert(stream, "turn-item", item_id, &Map.put(&1, "failure", failure)),
           follow.("run", ids.run, "failure"),
           follow.("provider-session", session_id(stream, ids), "lastError")
-          | stopped_limit(stream, ids, "failed", failure)
+          | if(reported?,
+              do: [unresumed(stream, ids, failure["resetAt"])],
+              else: stopped_limit(stream, ids, "failed", failure)
+            )
         ]
 
       _ ->
@@ -2349,11 +2360,14 @@ defmodule HalC2.Orchestration.TurnWriter do
           Orchestration.next_ordinal(stream),
           "completed",
           at,
-          %{
-            "checkpointId" => checkpoint["id"],
-            "scopeId" => checkpoint["scopeId"],
-            "files" => checkpoint["files"]
-          }
+          Map.merge(
+            %{
+              "checkpointId" => checkpoint["id"],
+              "scopeId" => checkpoint["scopeId"],
+              "files" => checkpoint["files"]
+            },
+            Map.take(checkpoint, ~w(leftOut leftOutTotal))
+          )
         )
       )
     ]
@@ -2561,6 +2575,15 @@ defmodule HalC2.Orchestration.TurnWriter do
   def retrying(state, _native), do: state
 
   @doc """
+  A turn taken over from an earlier MC still in its retry window (`retrying/2`): that
+  window's timer went with the old MC, so it is given a whole new one.
+  """
+  def rearm_retry(%{turn: %{retry_window: %{native: native}} = turn} = state),
+    do: retrying(%{state | turn: Map.delete(turn, :retry_window)}, native)
+
+  def rearm_retry(state), do: state
+
+  @doc """
   The runtime's `{:retry_deadline, token}` (`retrying/2`): `{:stop, state}` when the
   turn is to be stopped now, its end then failing with the retry's failure, or `state`
   as it was when that window has closed since or the turn is already stopping (a user's
@@ -2605,6 +2628,12 @@ defmodule HalC2.Orchestration.TurnWriter do
   end
 
   def holding_retry(state, fun), do: fun.(state)
+
+  @doc """
+  The provider went on with the turn in a way no item of its own shows, such as a
+  question it asks: a retry the turn was in recovered.
+  """
+  def went_on(state), do: recovered(state, :tool, [])
 
   # A new item other than a provider's notice or error: the provider went on with the
   # turn, so a retry it was in recovered. Its entry reads so and closes the window; a

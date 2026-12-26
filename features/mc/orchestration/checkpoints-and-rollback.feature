@@ -29,6 +29,7 @@
 #     checkpoint.rollback, checkpoint.rollback-requested, run.updated, provider-thread.updated)
 #   packages/contracts/src/rpc.ts (orchestration.getTurnDiff, orchestration.getFullThreadDiff)
 #   apps/server-ex/lib/hal_c2/checkpoint.ex
+#   apps/server-ex/lib/hal_c2/checkpoint/left_out.ex (https://github.com/hal-c2/hal-c2/issues/623)
 #   apps/server-ex/lib/hal_c2/orchestration/rollback.ex
 #   apps/server/src/checkpointing/ (checkpoint reactor, rollback)
 #   apps/server/src/checkpointing/CheckpointStore.ts, CheckpointDiffQuery.ts (file summaries,
@@ -442,6 +443,23 @@ Feature: Checkpoints, diffs and rewinding
     And "build/out.js" is still there
     And nothing is left staged
 
+  # hal-c2#623: a build cache or a large data file nobody ignored went into git with every turn.
+  @mc
+  Scenario: A checkpoint leaves out build caches and very large untracked files
+    Given the worktree of "t1" holds the build cache "target", the untracked file "model.bin" over 50 MB and the tracked file "assets.bin" over 50 MB
+    When a run of "t1" completes after changing "a.txt"
+    Then the checkpoint holds "a.txt" and "assets.bin" and nothing of "target" or "model.bin"
+    And the checkpoint says it left out the build cache "target" and the large file "model.bin"
+
+  @mc
+  Scenario: Restoring files keeps the build caches and very large files checkpoints leave out
+    Given run 1 of "t1" completed beside the build cache "target" and the untracked file "model.bin" over 50 MB
+    And run 2 of "t1" created "new.txt", rebuilt "target" and left "later.bin" over 50 MB and the build cache "dist"
+    When the user rewinds "t1" to run 1
+    Then the file "new.txt" is gone
+    And "target", "dist", "model.bin" and "later.bin" are as they were before the rewind
+    And the thread names them as not kept in the checkpoint
+
   # Upstream #28647: in a repository with no commits yet, a restore left every file from the
   # checkpoint staged, so a plain commit took files the user never added.
   @mc @priority-high
@@ -521,6 +539,30 @@ Feature: Checkpoints, diffs and rewinding
       | an archived thread "t2" also points at the worktree of "t1"            |
       | thread "t2" points at the worktree of "t1" through a symbolic link     |
       | thread "t2" ran turns in the worktree of "t1" before moving elsewhere  |
+
+  # hal-c2#3168: only another thread at exactly the same folder was looked for, so a restore
+  # wrote over the files a running turn was working on.
+  @mc
+  Scenario Outline: Restoring files is refused while another thread's turn runs in an overlapping folder
+    Given thread "t2" is running a turn in <folder>
+    When the user rewinds "t1" to run 1 restoring files
+    Then the command fails saying that "t2" is running a turn in that folder
+    And no file in the worktree of "t1" is changed
+
+    Examples:
+      | folder                                          |
+      | a folder inside the worktree of "t1"            |
+      | a folder around the worktree of "t1"            |
+      | the worktree of "t1" through a symbolic link    |
+
+  # hal-c2#3169: git keeps a linked worktree apart from the checkout it sits in, such as a
+  # project that keeps its worktrees in a folder of its own.
+  @mc
+  Scenario: A linked worktree inside another thread's worktree is not shared with it
+    Given thread "t2" is running a turn in a linked worktree inside the worktree of "t1"
+    When the user rewinds "t1" to run 1 restoring files
+    Then the worktree of "t1" holds its files as of run 1
+    And the files in the folder of "t2" are as they were
 
   @mc
   Scenario: A rewind is refused when the thread moved to another provider meanwhile
@@ -775,6 +817,15 @@ Feature: Checkpoints, diffs and rewinding
     And another MC is capturing a checkpoint of the repository of "t1"
     When a run of "t1" completes after changing "a.txt"
     Then the repository's metadata folder holds only the running MC's temporary index
+
+  # hal-c2#3826: a capture also writes its objects to a folder of its own.
+  @mc
+  Scenario: Temporary object folders a killed MC left are removed, a running one's are not
+    Given an MC was killed while it captured a checkpoint of the repository of "t1"
+    And another MC is capturing a checkpoint of the repository of "t1"
+    When a run of "t1" completes after changing "a.txt"
+    Then the repository's object store holds only the running MC's temporary folder
+    And the repository keeps its other objects
 
   # Upstream #36687: interrupted checkpoint restores no longer leave files staged.
   @mc @priority-high

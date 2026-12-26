@@ -98,14 +98,8 @@ defmodule HalC2.Acp.OpenCodeWorkspace do
   defp read(id, cwd, timeout, answer) do
     deadline = now() + timeout
 
-    # Outside a turn, so the read asks for the project's sandbox itself.
-    case HalC2.AgentSandbox.for_turn(%{
-           project_id: HalC2.Projects.at(cwd),
-           cwd: cwd,
-           ids: %{instance: id, thread: nil}
-         }) do
-      nil -> read(id, cwd, nil, deadline, timeout, answer)
-      {:ok, spec} -> read(id, cwd, spec, deadline, timeout, answer)
+    case HalC2.AgentSandbox.outside_turn(id, cwd) do
+      {:ok, contain} -> read(id, cwd, contain, deadline, timeout, answer)
       {:error, reason} -> answer.({:uncontained, reason})
     end
   end
@@ -181,13 +175,13 @@ defmodule HalC2.Acp.OpenCodeWorkspace do
       case Connection.call(conn, "session/delete", %{"sessionId" => session}, 5_000) do
         {:ok, _} -> :ok
         {:error, %{"message" => message}} when is_binary(message) -> undeleted(message)
-        {:error, reason} -> undeleted(inspect(reason))
+        {:error, reason} -> undeleted(HalC2.ProviderEnding.words(reason))
       end
     else
       OpenCode.delete(server, session)
     end
   catch
-    :exit, reason -> undeleted(inspect(reason))
+    :exit, reason -> undeleted(HalC2.ProviderEnding.words(reason))
   end
 
   defp undeleted(why), do: {:error, "OpenCode could not delete the session: #{why}"}

@@ -14,6 +14,14 @@ defmodule HalC2.Muse.ThreadRuntime do
   notifications and are answered with `approval/decide` and `userInput/answer`.
   Steering is `turn/steer`, interrupt `turn/interrupt`. Muse cannot rewind a
   session, so rollback is refused.
+
+  Muse also starts turns by itself, as when a workflow or a background command it
+  left running ends. A running run shows such a turn as its own (`joined`). With no run
+  it is a *wake* (`wakes`): what Muse says in it is held until the run
+  `HalC2.Orchestration.Wake` asks for comes, which replays it and follows the turn to
+  its end. A message of the user's that gets there first takes the turn over instead,
+  as its run would have joined it, and the wake's run then shows nothing. A wake with
+  no run to come is stopped: Muse is never at work where nobody sees it.
   """
 
   use GenServer, restart: :temporary
@@ -29,7 +37,7 @@ defmodule HalC2.Muse.ThreadRuntime do
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, Entities, NativeSubagent, UnreadSteers}
 
-  @state_version 5
+  @state_version 6
   @registry HalC2.Muse.Registry
   # Muse's "overloaded" and "backpressured": the command may be sent again.
   @retryable [-32001, -32031]
@@ -106,6 +114,16 @@ defmodule HalC2.Muse.ThreadRuntime do
   @spec rollback(String.t(), map) :: {:error, String.t()}
   def rollback(_thread_id, _plan), do: {:error, "Muse Code cannot rewind its conversation."}
 
+  @doc """
+  The queued run waiting for a turn Muse started by itself was cancelled: the turn has
+  no run to come, and is stopped if Muse is still at it.
+  """
+  @spec queued_run_cancelled(String.t(), String.t()) :: :ok
+  def queued_run_cancelled(thread_id, message_id) do
+    if pid = lookup(thread_id), do: send(pid, {:wake_refused, message_id})
+    :ok
+  end
+
   # A deleted thread gets no runtime, not even one asked for just before the delete
   # (#612): whatever asked for it gets `:noproc` (`ensure/1`).
   def start_link(thread_id) do
@@ -162,6 +180,14 @@ defmodule HalC2.Muse.ThreadRuntime do
        # own that this run shows too.
        native: nil,
        joined: MapSet.new(),
+       # Turns Muse started on its own with no run to show them, oldest first, each
+       # until its run comes: `%{id, message, by, buffer, open, cut}`, with the message
+       # its run answers, the ids of the run before it, the notifications so far (newest
+       # first), whether Muse is still at it and the failure that cut it short. Only the
+       # last can be open, and only between turns: a turn that starts takes it over.
+       wakes: [],
+       # Muse's turns that are over, newest first: what still comes of one starts nothing.
+       ended: [],
        # A `/compact`: the compaction item ends the turn instead of `turn/completed`.
        compact: false,
        items: %{},
@@ -204,30 +230,41 @@ defmodule HalC2.Muse.ThreadRuntime do
       # A stop the save does not hold is sent once adopted: Muse's stop waits on its
       # answer, which must not hold the boot's reattach (`:resend_stop`).
       if restored.turn != nil and not restored.interrupted, do: send(self(), :resend_stop)
+      Enum.each(restored.wakes, &redeliver(restored, &1))
       {:reply, :ok, Durable.restored(restored, :conn, conn, snapshot)}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
 
+  # The run of a turn Muse started by itself: nothing is sent to Muse.
   @impl true
-  def handle_call({:start_turn, turn}, _from, state) do
-    ids = Map.put(turn.ids, :provider_turn, "provider-turn:#{turn.ids.driver}:#{turn.ids.run}")
-    turn = %{turn | ids: ids, cwd: canonical(turn.cwd)}
+  def handle_call({:start_turn, %{wake: true} = turn}, _from, state) do
+    {wake, wakes} = pop_wake(state.wakes, turn.ids.message)
+    # Set aside, so what is replayed is this run's and no other wake's.
+    state = begin_turn(%{state | wakes: []}, turn, (wake && wake.id) || Muse.command_id())
 
-    state = %{
-      state
-      | turn: turn,
-        items: %{},
-        muse: %{},
-        subs: %{},
-        native: Muse.command_id(),
-        joined: MapSet.new(),
-        compact: false,
-        interrupted: false,
-        usage: %{},
-        started: false
-    }
+    case started(state) do
+      # A message of the user's took the turn over: this run has nothing left to show.
+      :ok when wake == nil ->
+        finish(state, "completed", nil)
+        {:reply, :ok, %{state | turn: nil, wakes: wakes}}
+
+      :ok ->
+        state = if state.model, do: AppliedModel.record(state, state.model), else: state
+        state = replay(%{state | started: true}, wake)
+        state = if state.turn && wake.cut, do: end_turn(state, "failed", wake.cut), else: state
+        {:reply, :ok, %{state | wakes: wakes ++ state.wakes}}
+
+      # Stopped before it started, so Muse stops too.
+      :ended ->
+        {:reply, :ok, stop_wake(%{state | turn: nil, wakes: wakes}, wake)}
+    end
+  end
+
+  def handle_call({:start_turn, turn}, _from, state) do
+    state = begin_turn(state, turn, Muse.command_id())
+    turn = state.turn
 
     with {:ok, state} <- ensure_session(state, turn),
          {:ok, state} <- select_model(state, turn.model) do
@@ -240,8 +277,12 @@ defmodule HalC2.Muse.ThreadRuntime do
       # A run that ended while the session opened never reaches Muse, nor does the
       # thread it was to hand a new session.
       case started(state) do
-        :ok -> {:reply, :ok, send_turn(state, turn)}
-        :ended -> {:reply, :ok, %{unsent_fresh(state, turn) | turn: nil}}
+        :ok ->
+          state = take_over(state)
+          {:reply, :ok, send_turn(state, state.turn)}
+
+        :ended ->
+          {:reply, :ok, %{unsent_fresh(state, turn) | turn: nil}}
       end
     else
       {:error, reason, state} ->
@@ -253,13 +294,14 @@ defmodule HalC2.Muse.ThreadRuntime do
     end
   end
 
-  # IdleSessions' release: a runtime that took a turn since the thread looked idle keeps it.
+  # IdleSessions' release: a runtime that took a turn since the thread looked idle keeps it,
+  # and so does one with a turn of Muse's own whose run is still to come.
   # It leaves the registry before it answers: the registry drops a dead runtime's key
   # only when it gets to its exit, so a lookup right after the release would find a pid
   # that is gone. `terminate/2` runs after that, with the key free: a turn may start a
   # new runtime meanwhile, so for a moment two run for the thread, and nothing in
   # `terminate/2` may count on having the thread to itself.
-  def handle_call(:release, _from, %{turn: nil} = state) do
+  def handle_call(:release, _from, %{turn: nil, wakes: []} = state) do
     Registry.unregister(@registry, state.thread_id)
     {:stop, {:shutdown, :released}, :ok, state}
   end
@@ -297,7 +339,12 @@ defmodule HalC2.Muse.ThreadRuntime do
       # the user's stop always stops.
       {:error, reason} ->
         require Logger
-        Logger.warning("Muse refused to stop its turn, closing its host: #{format(reason)}")
+
+        Logger.warning(
+          "Muse refused to stop its turn, closing its host: " <>
+            ProviderEnding.summary(reason)
+        )
+
         state = %{state | interrupted: true} |> end_turn("interrupted", nil) |> close_host()
         {:reply, :ok, state}
     end
@@ -385,12 +432,25 @@ defmodule HalC2.Muse.ThreadRuntime do
 
       {:error, reason} ->
         require Logger
-        Logger.warning("a running Muse turn kept its access mode: #{format(reason)}")
+
+        Logger.warning(
+          "a running Muse turn kept its access mode: #{ProviderEnding.summary(reason)}"
+        )
+
         {:noreply, state}
     end
   end
 
-  # Between turns the next turn's session takes the mode as it opens.
+  # Between turns the next turn's session takes the mode as it opens, but a turn Muse
+  # starts by itself opens none.
+  def handle_cast({:runtime_mode, mode}, %{session: session} = state) when is_binary(session) do
+    with {:error, reason} <-
+           command(state, "session/setApprovalMode", %{"mode" => Muse.approval_mode(mode)}),
+         do: Logger.warning("an idle Muse session kept its access mode: #{format(reason)}")
+
+    {:noreply, state}
+  end
+
   def handle_cast({:runtime_mode, _mode}, state), do: {:noreply, state}
 
   @impl true
@@ -428,22 +488,20 @@ defmodule HalC2.Muse.ThreadRuntime do
   end
 
   def handle_info({:EXIT, conn, reason}, %{conn: conn} = state) do
-    ProviderEnding.log("muse", state.thread_id, state.turn != nil, reason)
+    at_work? = state.turn != nil or Enum.any?(state.wakes, & &1.open)
+    ProviderEnding.log("muse", state.thread_id, at_work?, reason)
+    # The session and model were the dead host's; the next host resumes the session.
+    state = %{state | conn: nil, host: nil, session: nil, model: nil}
 
     # The MC ending Muse on the way down leaves the run for the next boot's recovery
     # (`HalC2.Orchestration.Recovery.stopping?/0`).
-    state =
-      if state.turn && not HalC2.Orchestration.Recovery.stopping?(),
-        do:
-          end_turn(
-            state,
-            "failed",
-            ProviderEnding.exited("Muse Code", reason) || "Muse Code exited unexpectedly"
-          ),
-        else: state
-
-    # The session and model were the dead host's; the next host resumes the session.
-    {:noreply, %{state | conn: nil, host: nil, session: nil, model: nil}}
+    if HalC2.Orchestration.Recovery.stopping?() do
+      {:noreply, state}
+    else
+      failure = ProviderEnding.exited("Muse Code", reason) || "Muse Code exited unexpectedly"
+      state = if state.turn, do: end_turn(state, "failed", failure), else: state
+      {:noreply, cut_wake(state, failure)}
+    end
   end
 
   # A turn Muse has not ended in time after answering its stop is ended as
@@ -477,6 +535,13 @@ defmodule HalC2.Muse.ThreadRuntime do
       state ->
         {:noreply, state}
     end
+  end
+
+  # A wake no run will come for: the thread was put away, the engine never took it, or
+  # its run was cancelled from the queue.
+  def handle_info({:wake_refused, message_id}, state) do
+    {wake, wakes} = pop_wake(state.wakes, message_id)
+    {:noreply, stop_wake(%{state | wakes: wakes}, wake)}
   end
 
   def handle_info(:flush, state),
@@ -523,6 +588,13 @@ defmodule HalC2.Muse.ThreadRuntime do
   # Every older state shape migrates forward here.
   defp migrate(%{v: @state_version} = state), do: state
 
+  # v6 keeps the turns Muse starts by itself between runs, and which turns are over. A
+  # joined turn may be: v5 did not note its end.
+  defp migrate(%{v: 5} = state) do
+    ended = Enum.reject([state[:native] | Enum.to_list(state[:joined] || [])], &is_nil/1)
+    state |> Map.merge(%{v: 6, wakes: [], ended: ended}) |> migrate()
+  end
+
   # v5 starts a host for the project's workspace trust; one started before it was
   # started trusted.
   defp migrate(%{v: 4} = state) do
@@ -543,6 +615,137 @@ defmodule HalC2.Muse.ThreadRuntime do
   # v2 keeps the last turn's ids, not only its provider turn.
   defp migrate(%{v: 1} = state),
     do: state |> Map.delete(:last_turn) |> Map.merge(%{v: 2, last_ids: nil}) |> migrate()
+
+  # --- turns -------------------------------------------------------------------
+
+  # The run of `turn` drives Muse's turn `native`.
+  defp begin_turn(state, turn, native) do
+    ids = Map.put(turn.ids, :provider_turn, "provider-turn:#{turn.ids.driver}:#{turn.ids.run}")
+
+    %{
+      state
+      | turn: %{turn | ids: ids, cwd: canonical(turn.cwd)},
+        items: %{},
+        muse: %{},
+        subs: %{},
+        native: native,
+        joined: MapSet.new(),
+        compact: false,
+        interrupted: false,
+        usage: %{},
+        started: false
+    }
+  end
+
+  # Muse is at turn `id` by itself: asks the thread for a run of it, queued behind any
+  # other, which `handle_call({:start_turn, %{wake: true}})` hands what Muse said so far.
+  defp wake(state, id, buffer) do
+    wake = %{
+      id: id,
+      message: Entities.new_id("message"),
+      by: state.last_ids,
+      buffer: buffer,
+      open: true,
+      cut: nil
+    }
+
+    deliver(state, wake)
+    %{state | wakes: state.wakes ++ [wake]}
+  end
+
+  # The run before it is the one whose work Muse goes on with.
+  defp deliver(state, %{message: id, by: by}) do
+    runtime = self()
+
+    HalC2.Orchestration.Wake.deliver(
+      state.thread_id,
+      %{
+        "text" => "Muse Code continued on its own.",
+        "providerWake" => true,
+        "notification" => %{
+          "source" => %{"kind" => "background_task"},
+          "outcome" => "updated",
+          "summary" => "Muse Code continued on its own"
+        }
+      },
+      instance: by && Entities.instance(by),
+      message_id: id,
+      origin_run_id: by && by.run,
+      follow_up: true,
+      on_dropped: fn -> send(runtime, {:wake_refused, id}) end
+    )
+  end
+
+  # The MC that was to deliver the wake is gone: this one does, unless the message is on
+  # the thread. A run that ended without this runtime will not come again.
+  defp redeliver(state, %{message: id} = wake) do
+    run =
+      state.thread_id
+      |> HalC2.Streams.state()
+      |> HalC2.StreamState.list("run")
+      |> Enum.find(&(&1["userMessageId"] == id))
+
+    cond do
+      run == nil -> deliver(state, wake)
+      run["completedAt"] != nil -> send(self(), {:wake_refused, id})
+      true -> :ok
+    end
+  end
+
+  defp pop_wake(wakes, message_id) do
+    case Enum.split_with(wakes, &(&1.message == message_id)) do
+      {[wake], others} -> {wake, others}
+      {[], others} -> {nil, others}
+    end
+  end
+
+  defp replay(state, %{buffer: buffer}),
+    do: List.foldr(buffer, state, fn {method, params}, s -> notification(method, params, s) end)
+
+  # The turn Muse is at by itself joins the run that starts (see `joined`), which shows
+  # what Muse said in it before; the run's own turn, sent next, has not started.
+  defp take_over(state) do
+    case List.last(state.wakes) do
+      %{open: true} = wake ->
+        state = %{state | wakes: List.delete(state.wakes, wake), started: true}
+        %{replay(state, wake) | started: false}
+
+      _ ->
+        state
+    end
+  end
+
+  # No run shows the wake. Like the user's stop, it closes a host that refuses.
+  defp stop_wake(state, %{open: true, id: id}) do
+    state = over(state, [id])
+
+    case command(state, "turn/interrupt", %{"turnId" => id}) do
+      {:ok, _} ->
+        state
+
+      {:error, reason} ->
+        Logger.warning("Muse refused to stop its own turn, closing its host: #{format(reason)}")
+        close_host(state)
+    end
+  end
+
+  defp stop_wake(state, _wake), do: state
+
+  # Muse's host is gone, and with it the turn it was at by itself: the run to come fails.
+  defp cut_wake(state, failure) do
+    case List.last(state.wakes) do
+      %{open: true} = wake ->
+        put_wake(over(state, [wake.id]), %{wake | open: false, cut: failure})
+
+      _ ->
+        state
+    end
+  end
+
+  defp put_wake(state, wake), do: %{state | wakes: List.replace_at(state.wakes, -1, wake)}
+
+  # Turns of Muse's that are over. The last few are enough: what comes late comes soon.
+  defp over(state, ids), do: %{state | ended: Enum.take(ids ++ state.ended, 20)}
 
   # --- session -------------------------------------------------------------------
 
@@ -615,13 +818,14 @@ defmodule HalC2.Muse.ThreadRuntime do
     Process.send_after(self(), {:settle_interrupt, turn.ids.run}, settle)
   end
 
-  defp close_host(%{conn: nil} = state), do: state
+  defp close_host(state, why \\ "Muse Code was stopped before its turn ended.")
+  defp close_host(%{conn: nil} = state, _why), do: state
 
   # The connection may already be gone: `command/5` stops it when Muse does not answer.
-  defp close_host(state) do
+  defp close_host(state, why) do
     close_conn(state.conn)
     flush_exit(state.conn)
-    %{state | conn: nil, host: nil, session: nil, model: nil}
+    cut_wake(%{state | conn: nil, host: nil, session: nil, model: nil}, why)
   end
 
   defp flush_exit(conn) do
@@ -832,13 +1036,14 @@ defmodule HalC2.Muse.ThreadRuntime do
         state
 
       {:ok, %{"status" => "noop"} = r} ->
-        end_turn(state, "failed", r["reason"] || "Nothing to compact.")
+        end_turn(%{state | compact: false}, "failed", r["reason"] || "Nothing to compact.")
 
       {:ok, other} ->
-        end_turn(state, "failed", "Muse could not compact: #{inspect(other)}")
+        failure = "Muse could not compact: #{inspect(other)}"
+        end_turn(%{state | compact: false}, "failed", failure)
 
       {:error, reason} ->
-        end_turn(state, "failed", format(reason))
+        end_turn(%{state | compact: false}, "failed", format(reason))
     end
   end
 
@@ -864,8 +1069,8 @@ defmodule HalC2.Muse.ThreadRuntime do
       # A turn this run does not own may still be running there: the host stops.
       {:ok, _} ->
         unsent_fresh(state, turn)
-        |> end_turn("failed", "Muse started the turn under another id")
         |> close_host()
+        |> end_turn("failed", "Muse started the turn under another id")
 
       # A refusal on the subscription quota carries it in the error's data, as the
       # turn's own failure does: the thread is Limited, not just failed.
@@ -916,10 +1121,9 @@ defmodule HalC2.Muse.ThreadRuntime do
 
   # Muse lost events this client needs: the session's view cannot be trusted.
   defp notification("view/gap", _params, state) do
-    state =
-      if state.turn, do: end_turn(state, "failed", "Muse Code lost session events."), else: state
-
-    close_host(state)
+    lost = "Muse Code lost session events."
+    state = close_host(state, lost)
+    if state.turn, do: end_turn(state, "failed", lost), else: state
   end
 
   # Muse may report the context after `turn/completed`; it goes to the turn just ended.
@@ -932,12 +1136,42 @@ defmodule HalC2.Muse.ThreadRuntime do
         do: Map.put(usage, "maxTokens", params["windowTokens"]),
         else: usage
 
-    if state.turn != nil and not state.started,
-      do: last_turn_usage(state, usage),
-      else: token_usage(state, usage)
+    between? = state.turn == nil or not state.started
+
+    case List.last(state.wakes) do
+      # The last turn is one whose run is still to come: the usage is that run's.
+      %{id: id} = wake when between? and (wake.open or id == hd(state.ended)) ->
+        hold(state, wake, "session/contextUsage", params)
+
+      _ when state.turn != nil and between? ->
+        last_turn_usage(state, usage)
+
+      _ ->
+        token_usage(state, usage)
+    end
   end
 
-  defp notification(_method, _params, %{turn: nil} = state), do: state
+  # A turn Muse starts by itself, for work it left running (hal-c2#1684).
+  defp notification("turn/started", %{"turnId" => id} = params, %{turn: nil} = state) do
+    if id in state.ended or Enum.any?(state.wakes, &(&1.id == id)),
+      do: state,
+      else: wake(state, id, [{"turn/started", params}])
+  end
+
+  defp notification(method, params, %{turn: nil} = state) do
+    id = params["turnId"] || get_in(params, ["item", "turnId"])
+
+    case List.last(state.wakes) do
+      %{open: true, id: own} = wake when method == "turn/completed" and id == own ->
+        state |> over([own]) |> hold(%{wake | open: false}, method, params)
+
+      %{open: true, id: own} = wake when id in [nil, own] ->
+        hold(state, wake, method, params)
+
+      _ ->
+        state
+    end
+  end
 
   # Muse took the prompt: `turn/start` answers a queued one too.
   defp notification("turn/started", %{"turnId" => id}, state) when id == state.native do
@@ -946,9 +1180,11 @@ defmodule HalC2.Muse.ThreadRuntime do
   end
 
   # Muse starts a turn of its own when a workflow finishes; the running run shows it.
-  defp notification("turn/started", %{"turnId" => id}, state)
-       when id != state.native and not state.compact,
-       do: %{state | joined: MapSet.put(state.joined, id)}
+  defp notification("turn/started", %{"turnId" => id}, state) do
+    if id in state.ended,
+      do: state,
+      else: %{state | joined: MapSet.put(state.joined, id)}
+  end
 
   defp notification(method, %{"item" => %{"itemId" => _} = item}, state)
        when method in ["item/started", "item/updated", "item/completed"] do
@@ -995,6 +1231,12 @@ defmodule HalC2.Muse.ThreadRuntime do
     failure = if status == "failed", do: failure(params)
 
     end_turn(state, status, failure)
+  end
+
+  defp notification("turn/completed", %{"turnId" => id}, state) do
+    if MapSet.member?(state.joined, id),
+      do: over(%{state | joined: MapSet.delete(state.joined, id)}, [id]),
+      else: state
   end
 
   defp notification("session/tokenUsage", %{"turnId" => id, "usage" => usage}, state)
@@ -1066,6 +1308,9 @@ defmodule HalC2.Muse.ThreadRuntime do
   end
 
   defp notification(_method, _params, state), do: state
+
+  defp hold(state, wake, method, params),
+    do: put_wake(state, %{wake | buffer: [{method, params} | wake.buffer]})
 
   defp owns?(_state, nil), do: true
   defp owns?(state, id), do: id == state.native or MapSet.member?(state.joined, id)
@@ -1886,8 +2131,10 @@ defmodule HalC2.Muse.ThreadRuntime do
       state |> end_subagents(status) |> close_open_items(status) |> cancel_requests()
 
     finish(state, status, failure)
+    left = left_joined(state)
+    over = [state.native | Enum.reject(state.joined, &(&1 in left))]
 
-    %{
+    state = %{
       state
       | turn: nil,
         last_ids: state.turn.ids,
@@ -1897,6 +2144,20 @@ defmodule HalC2.Muse.ThreadRuntime do
         joined: MapSet.new(),
         compact: false
     }
+
+    Enum.reduce(left, over(state, over), &wake(&2, &1, []))
+  end
+
+  # The joined turns Muse is still at as the run ends, which go on in runs of their own:
+  # none once the run was stopped, which stopped them too, or once the host is gone.
+  defp left_joined(%{interrupted: true}), do: []
+  defp left_joined(%{conn: nil}), do: []
+
+  defp left_joined(state) do
+    # The turn Muse compacts in says nothing but the compaction.
+    said = for {_id, item} <- state.muse, item["kind"] != "compaction", do: item["turnId"]
+
+    for id <- state.joined, id not in state.ended, not state.compact or id in said, do: id
   end
 
   defp steer_read(%{turn: %{unread_steers: [_ | _] = steers}} = state, id),
@@ -1935,5 +2196,5 @@ defmodule HalC2.Muse.ThreadRuntime do
   defp format(%{"ended" => true}), do: "Muse Code stopped"
   defp format(%{"message" => message}) when is_binary(message), do: message
   defp format(:closed), do: "Muse Code stopped"
-  defp format(reason), do: inspect(reason)
+  defp format(reason), do: ProviderEnding.words(reason)
 end

@@ -28,6 +28,15 @@ pub const ULTRATHINK_PREFIX: &str = "Ultrathink:\n";
 pub const MAX_CITATION_LENGTH: usize = 8000;
 pub const CITATION_CONTEXT_LENGTH: usize = 32;
 
+/// packages/contracts/src/composerContext.ts: the most a context record holds
+/// of a terminal's output, a note on a diff, the diff it is on, the language
+/// the diff is in, and a name.
+pub const MAX_TERMINAL_TEXT: usize = 64_000;
+pub const MAX_REVIEW_TEXT: usize = 16_000;
+pub const MAX_REVIEW_DIFF: usize = 32_000;
+pub const MAX_FENCE_LANGUAGE: usize = 64;
+pub const MAX_LABEL: usize = 200;
+
 /// A number from a payload, which QML may send as a double.
 pub fn number(value: &Json) -> f64 {
     match value {
@@ -47,6 +56,18 @@ pub fn left(text: &str, n: usize) -> &str {
 pub fn right(text: &str, n: usize) -> &str {
     let len = utf16_len(text);
     slice(text, len.saturating_sub(n), len)
+}
+
+/// What ends a text cut to fit its record (upstream's TRUNCATION_MARKER).
+const TRUNCATED: &str = "\n… truncated …";
+
+/// `text` cut to `max` units, the marker saying so among them, or None where it
+/// fits.
+pub fn truncated(text: &str, max: usize) -> Option<String> {
+    (utf16_len(text) > max).then(|| {
+        let start = left(text, max - utf16_len(TRUNCATED));
+        format!("{start}{TRUNCATED}")
+    })
 }
 
 /// `text` with each run of whitespace one space, trimmed (QString::simplified).
@@ -274,11 +295,11 @@ pub fn review_label(file_path: &str, first: i64, last: i64) -> String {
 }
 
 /// A context link's label: no brackets, backslashes or line breaks, one
-/// space between words, at most 200 units.
+/// space between words, at most MAX_LABEL units.
 fn link_label(label: &str) -> String {
     static UNSAFE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\[\]\\\r\n]").unwrap());
     let label = UNSAFE.replace_all(label, " ");
-    left(&simplified(&label), 200).to_owned()
+    left(&simplified(&label), MAX_LABEL).to_owned()
 }
 
 /// Each excerpt is an inline link in the message's text and a record in its
@@ -305,7 +326,7 @@ pub fn with_excerpts(message: &mut Obj, excerpts: &[Excerpt]) {
                 "kind": "thread",
                 "environmentId": text(&excerpt.thread, "environmentId"),
                 "threadId": text(&excerpt.thread, "threadId"),
-                "title": text(&excerpt.thread, "title"),
+                "title": left(text(&excerpt.thread, "title"), MAX_LABEL),
             }));
             continue;
         }
@@ -504,6 +525,45 @@ mod tests {
             "Full access still asks: your ask rule"
         );
         assert_eq!(full_access_why(""), "");
+    }
+
+    #[test]
+    fn a_text_is_cut_only_over_its_limit_and_says_so() {
+        for fits in [
+            String::new(),
+            "x".repeat(63_999),
+            "😀".repeat(MAX_TERMINAL_TEXT / 2),
+        ] {
+            assert_eq!(truncated(&fits, MAX_TERMINAL_TEXT), None);
+        }
+        assert_eq!(
+            truncated(&"x".repeat(64_001), MAX_TERMINAL_TEXT),
+            Some(format!("{}\n… truncated …", "x".repeat(63_986)))
+        );
+        // Never half an emoji: the one the cut falls in goes whole.
+        assert_eq!(
+            truncated(&format!("x{}", "😀".repeat(40_000)), MAX_TERMINAL_TEXT),
+            Some(format!("x{}\n… truncated …", "😀".repeat(31_992)))
+        );
+    }
+
+    #[test]
+    fn a_long_thread_title_is_cut_to_what_its_record_holds() {
+        let thread = obj(json!({
+            "environmentId": "env-1", "threadId": "t1", "title": "😀".repeat(101),
+        }));
+        let mut message = Obj::new();
+        with_excerpts(
+            &mut message,
+            &[Excerpt {
+                thread,
+                ..Excerpt::default()
+            }],
+        );
+        assert_eq!(
+            message["context"]["records"][0]["title"],
+            json!("😀".repeat(100))
+        );
     }
 
     #[test]

@@ -133,6 +133,12 @@ describe("mergeVcsStatus", () => {
   it("Given local and remote, then it combines both halves", () => {
     const merged = mergeVcsStatus(local, remote);
     expect(merged).toMatchObject({ hasWorkingTreeChanges: true, aheadCount: 3, behindCount: 1 });
+    expect(merged).not.toHaveProperty("upstreamRef");
+  });
+
+  it("Given a named upstream, then its name comes with the counts", () => {
+    const named = { ...(remote as object), upstreamRef: "main" } as never;
+    expect(mergeVcsStatus(local, named)).toMatchObject({ upstreamRef: "main", aheadCount: 3 });
   });
 });
 

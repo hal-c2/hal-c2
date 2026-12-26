@@ -183,6 +183,100 @@ defmodule HalC2.SubprocessDurableTest do
     assert {:ok, 3} = Subprocess.stop(sub)
   end
 
+  # Holds each launch between the program's start and the read of its start time until the
+  # program has ended, as a loaded machine does by chance.
+  defp end_before_read do
+    test = self()
+
+    HalC2.Test.Env.put_app(:durable_spawned_hook, fn pid ->
+      ended = await_gone(pid, 300)
+      send(test, {:spawned, pid, ended})
+    end)
+  end
+
+  test "a program that ended before its start time was read ends as any other does" do
+    end_before_read()
+
+    {:ok, sub} =
+      Subprocess.start(["sh", "-c", "echo bye; echo 'no config' >&2; exit 3"],
+        durable: "t1",
+        stderr_tail: true
+      )
+
+    assert_received {:spawned, _pid, true}
+    assert {["bye"], _} = lines(sub, 1)
+    assert_receive {:subprocess_eof, _}, 5_000
+    assert {:ok, 3} = Subprocess.exited(sub, 5_000)
+    assert Subprocess.stderr_tail(sub) =~ "no config"
+    assert {:ok, 3} = Subprocess.stop(sub)
+    refute File.exists?(sub.durable.dir)
+  end
+
+  # Its pid may be another process's by then, so nothing is left that could signal it.
+  test "a program that ended before its start time was read has no pid on record" do
+    end_before_read()
+    {:ok, sub} = Subprocess.start(["sh", "-c", "exit 3"], durable: "t1")
+    assert_received {:spawned, pid, true}
+
+    assert Subprocess.os_pid(sub) == nil
+    refute Durable.running?(sub.durable.dir)
+    assert Durable.programs() == []
+    refute File.read!(Path.join(sub.durable.dir, "meta")) =~ ~s("pid")
+    refute "#{pid}" in Durable.attach_args(sub.durable.dir, 0)
+    assert {:ok, 3} = Subprocess.stop(sub)
+  end
+
+  # The shim itself was killed, so nobody wrote how the program ended.
+  test "a program killed before its start time was read ends without a status" do
+    HalC2.Test.Env.put_app(:durable_spawned_hook, fn pid ->
+      {_, 0} = System.cmd("kill", ["-KILL", "--", "-#{pid}"])
+      true = await_gone(pid, 300)
+    end)
+
+    {:ok, sub} = Subprocess.start(["sh", "-c", "read l"], durable: "t1")
+    assert_receive {:subprocess_eof, _}, 5_000
+    assert :unknown = Subprocess.exited(sub, 5_000)
+    Subprocess.stop(sub)
+    refute File.exists?(sub.durable.dir)
+  end
+
+  # Reads of a process's start time answer nothing from here on: no boot to name it by.
+  defp unreadable_starts do
+    test = self()
+    key = {HalC2.Subprocess.Orphans, :boot_id}
+    boot = :persistent_term.get(key, nil)
+
+    restore = fn ->
+      if boot, do: HalC2.PersistentTerm.put(key, boot), else: :persistent_term.erase(key)
+    end
+
+    on_exit(restore)
+
+    HalC2.Test.Env.put_app(:durable_spawned_hook, fn pid ->
+      HalC2.PersistentTerm.put(key, "")
+      send(test, {:spawned, pid})
+    end)
+
+    restore
+  end
+
+  # Nothing can name it by its start time, so its watcher stops it, its dir gone: what it
+  # started that no polite signal ends goes too.
+  test "a running program whose start time cannot be read is refused and stopped", %{home: home} do
+    HalC2.Test.Env.put_app(:durable_look_seconds, 1)
+    restore = unreadable_starts()
+    left = Path.join(home, "left")
+    program = ["sh", "-c", ~S{sh -c 'trap "" TERM; echo $$ >"$1"; sleep 60' _ "$1" & read l}, "_"]
+
+    assert {:error, reason} = Subprocess.start(program ++ [left], durable: "t1")
+    assert_received {:spawned, pid}
+    assert inspect(reason) =~ "no_start_time"
+    restore.()
+    assert await_gone(pid, 300)
+    assert await_gone(left |> File.read!() |> String.trim() |> String.to_integer(), 300)
+    assert Path.wildcard(Path.join(Durable.root(), "*")) == []
+  end
+
   test "a program that closes its stdout and runs on ends its output, and keeps running" do
     program = ["sh", "-c", "echo bye; exec >&-; read l; exit 5"]
     {:ok, sub} = Subprocess.start(program, durable: "t1")
@@ -1016,6 +1110,20 @@ defmodule HalC2.SubprocessDurableTest do
 
     assert %{offset: 7, state: %{buffer: %{"a" => "Tw"}}} =
              :erlang.binary_to_term(File.read!(Path.join(dir, "snapshot")))
+  end
+
+  test "an adopted turn waiting on a provider's retry gets a deadline of this VM", %{home: home} do
+    dir = Path.join(home, "retrying")
+    File.mkdir_p!(dir)
+    snapshot = %{dir: dir, offset: 0, channel: %{}, runtime: __MODULE__, mcp: []}
+    window = %{native: "opencode/retry", token: make_ref(), timer: make_ref()}
+    state = %{thread_id: "t1", buffer: %{}, turn: %{retry_window: window, ids: %{run: "run:1"}}}
+
+    %{turn: turn} = Durable.restored(state, :conn, self(), snapshot)
+    assert %{native: "opencode/retry", token: token, timer: timer} = turn.retry_window
+    assert token != window.token
+    assert is_integer(Process.cancel_timer(timer))
+    assert turn.ids == %{run: "run:1"}
   end
 
   # Marks are read from `/proc`, as for a program a boot finds gone (`Orphans`).

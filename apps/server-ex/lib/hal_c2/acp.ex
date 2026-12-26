@@ -1053,10 +1053,10 @@ defmodule HalC2.Acp do
   defp publish_current(id, result, error, kept) do
     :persistent_term.erase({__MODULE__, id, :held})
 
+    keep_models(id, kept)
+
     for {key, value} <- Enum.reverse(Process.get(staged_key(id), [])),
         do: publish_staged(id, key, value)
-
-    keep_models(id, kept)
 
     case result do
       :ok ->
@@ -1098,6 +1098,9 @@ defmodule HalC2.Acp do
 
     HalC2.PersistentTerm.put({__MODULE__, id, :config}, config)
   end
+
+  # What to offer when no list was ever read; a failed read drops none it knew.
+  defp publish_staged(id, :models_if_none, models), do: keep_models(id, models)
 
   defp publish_staged(id, key, value),
     do: HalC2.PersistentTerm.put({__MODULE__, id, key}, value)
@@ -1192,11 +1195,7 @@ defmodule HalC2.Acp do
     end
   end
 
-  defp describe(%{"message" => message} = reason) when is_binary(message),
-    do: HalC2.Acp.Stderr.last_words(message, reason)
-
-  defp describe(reason) when is_binary(reason), do: reason
-  defp describe(reason), do: inspect(reason)
+  defp describe(reason), do: HalC2.ProviderEnding.words(reason)
 
   defp read_agent(id, dir) do
     {driver, entry} = instance(id)
@@ -1426,19 +1425,20 @@ defmodule HalC2.Acp do
               end
 
             stage(id, :config, session_config(session))
-            stage(id, :models, models(session))
+            # Whether Cursor's model list failed: its session then offers Auto alone.
+            catalog_error = driver == "cursor" && get_in(session, ["_meta", "catalogError"])
+            stage(id, if(catalog_error, do: :models_if_none, else: :models), models(session))
             # Antigravity skips `session/new`, so its success proves no sign-in;
             # its signed-out flag is owned by `HalC2.Acp.Antigravity` instead.
             if driver != "antigravity", do: stage(id, :unauthenticated, false)
 
-            # Cursor's agent says who its key belongs to, and whether the
-            # catalog itself failed, on the session it opened.
+            # Cursor's agent says who its key belongs to on the session it opened.
             if driver == "cursor" && is_map(get_in(session, ["_meta", "account"])),
               do: stage(id, :account, get_in(session, ["_meta", "account"]))
 
-            case {driver, get_in(session, ["_meta", "catalogError"])} do
-              {"cursor", "timeout"} -> {:error, :cursor_catalog_timeout}
-              {"cursor", "failed"} -> {:error, :cursor_catalog_failed}
+            case catalog_error do
+              "timeout" -> {:error, :cursor_catalog_timeout}
+              "failed" -> {:error, :cursor_catalog_failed}
               _ -> :ok
             end
 
@@ -1459,6 +1459,9 @@ defmodule HalC2.Acp do
     end
   end
 
+  @catalog_asks 3
+  @catalog_wait_ms 15_000
+
   # Grok may refresh an expired sign-in inside the probe that first reports it
   # signed out, so that answer is checked once more before it stands.
   defp new_probe_session(conn, id, dir, driver) do
@@ -1470,6 +1473,8 @@ defmodule HalC2.Acp do
         do: %{"cwd" => dir, "mcpServers" => [], "_meta" => %{"probe" => true}},
         else: %{"cwd" => dir, "mcpServers" => []}
 
+    asked = System.monotonic_time(:millisecond)
+
     case call_serving(conn, id, "session/new", params) do
       {:error, %{"code" => -32000}} = first when driver == "grok" ->
         case call_serving(conn, id, "session/new", params) do
@@ -1477,8 +1482,47 @@ defmodule HalC2.Acp do
           _ -> first
         end
 
+      result when driver == "opencode" ->
+        if HalC2.Acp.OpenCode.major(staged_value(id, :version)) == 2,
+          do: await_catalog(conn, id, params, result, asked + @catalog_wait_ms),
+          else: result
+
       result ->
         result
+    end
+  end
+
+  # OpenCode 2 opens a session before its plugins have brought their models: it answers
+  # with an empty model list, or since 2.4 with the error `CatalogNotReady`. It is asked
+  # up to `@catalog_asks` times more, none begun after `until`, as an ask may itself take
+  # ten seconds. A list still empty then is what OpenCode has, and no failure of its own.
+  # OpenCode 1 lists its models at once.
+  defp await_catalog(conn, id, params, result, until) do
+    pause = Application.get_env(:hal_c2, :opencode_catalog_pause_ms, 1_000)
+
+    1..@catalog_asks
+    |> Enum.reduce_while(result, fn _, result ->
+      if catalog_empty?(id, result) and System.monotonic_time(:millisecond) + pause < until do
+        Process.sleep(pause)
+        Process.delete({__MODULE__, :settled, id})
+        {:cont, call_serving(conn, id, "session/new", params)}
+      else
+        {:halt, result}
+      end
+    end)
+    |> case do
+      {:error, %{"data" => %{"errorName" => "CatalogNotReady"}}} -> {:ok, %{}}
+      result -> result
+    end
+  end
+
+  defp catalog_empty?(_id, {:error, error}),
+    do: match?(%{"data" => %{"errorName" => "CatalogNotReady"}}, error)
+
+  defp catalog_empty?(id, {:ok, session}) do
+    case Process.get({__MODULE__, :settled, id}) do
+      [_ | _] = settled -> models(%{"configOptions" => settled}) == []
+      _ -> models(session) == []
     end
   end
 
@@ -2463,15 +2507,23 @@ defmodule HalC2.Acp do
   user is shown; the caller traps exits meanwhile, as the connection then stops with
   that failure. `initialize_timeout:` bounds `initialize` (30 seconds by default),
   `launch:` takes the command and environment and answers those to start instead, and
-  `contain:` is the agent sandbox to start it in (`HalC2.AgentSandbox.for_turn/1`). An
-  agent that dies before it answers `initialize` gives way to another installed copy
-  (`failover/3`), but not in a sandbox.
+  `contain:` is the agent sandbox to start it in (`HalC2.AgentSandbox.outside_turn/3`).
+  `trusted: false` leaves the project's own configuration out where the agent can: Cursor,
+  Muse and OpenCode; the others have no switch for it. An agent that dies before it
+  answers `initialize` gives way to another installed copy (`failover/3`), but not in a
+  sandbox.
   """
   def with_agent(id, cwd, fun, runtime_mode \\ nil, opts \\ []) do
     last_words = Keyword.get(opts, :last_words, false)
 
-    with {:ok, command, env} <- command(id, runtime_mode) do
+    with {:ok, command, env} <- command(id, runtime_mode, trusted: opts[:trusted]) do
       started = if(opts[:contain] == nil, do: starting(id, command))
+
+      env =
+        if opts[:trusted] == false and driver(id) == "opencode",
+          do: HalC2.Acp.OpenCode.without_project_config(env),
+          else: env
+
       launch = Keyword.get(opts, :launch, &{&1, &2})
       {command, env} = launch.(command, env)
 
@@ -2577,23 +2629,46 @@ defmodule HalC2.Acp do
   amounts of money, are left as they are. The entry's workspace snapshot for
   `cwd` names the skills when one was read; only a send with no snapshot yet
   pays for a discovery scan.
+
+  Cursor keeps a skill only the user may invoke from its model, so the instructions of
+  each one the user's own words invoke follow the text (upstream #34999). `:said` is
+  those words when `text` holds more (a handoff, what a window showed); a `/name`
+  invokes a skill only where they start, since later on it may be a path, or a webhook's.
+  A project's skill needs a project that is `:trusted`. `:home` is where the user's
+  skills are, when not the instance's home.
   """
-  def cursor_skill_mentions(text, instance, cwd, home \\ nil) do
-    names =
+  def cursor_skill_mentions(text, instance, cwd, opts \\ []) do
+    skills =
       case Enum.find(HalC2.Acp.CursorSkills.workspaces(instance), &(&1["cwd"] == cwd)) do
         %{"skills" => skills} ->
-          MapSet.new(skills, & &1["name"])
+          skills
 
         _ ->
-          skills =
-            HalC2.Acp.CursorSkills.discover(cwd, home || HalC2.Acp.CursorSkills.home(instance))
-
-          MapSet.new(skills, & &1["name"])
+          home = opts[:home] || HalC2.Acp.CursorSkills.home(instance)
+          HalC2.Acp.CursorSkills.discover(cwd, home)
       end
 
+    skills = Map.new(skills, &{&1["name"], &1})
+    said = opts[:said] || text
+
+    mentioned =
+      for [_, _, name] <- Regex.scan(@skill_mention, said), do: name
+
+    commanded =
+      for [_, name] <- [Regex.run(~r/\A\s*\/([a-zA-Z0-9][a-zA-Z0-9:_-]*)(?=\s|\z)/, said)],
+          do: name
+
+    instructions =
+      for name <- Enum.uniq(commanded ++ mentioned),
+          %{"userInvocationOnly" => true} = skill <- [skills[name]],
+          skill["userInvocable"] != false,
+          skill["scope"] != "project" or opts[:trusted] == true,
+          body = HalC2.Acp.CursorSkills.instructions(skill),
+          do: ~s(\n\n<skill name="#{name}">\n#{body}\n</skill>)
+
     Regex.replace(@skill_mention, text, fn match, prefix, name ->
-      if MapSet.member?(names, name), do: prefix <> "/" <> name, else: match
-    end)
+      if is_map_key(skills, name), do: prefix <> "/" <> name, else: match
+    end) <> Enum.join(instructions)
   end
 
   @doc """
@@ -2665,14 +2740,14 @@ defmodule HalC2.Acp do
     end
   end
 
-  # The models a registry instance offered before a check: a check that fails
-  # leaves them offered, where one that completes replaces them.
+  # The models a registry or Cursor instance offered before a check: a check that
+  # fails leaves them offered, where one that completes replaces them.
   defp kept_models(id) do
-    if driver(id) == @registry, do: :persistent_term.get({__MODULE__, id, :models}, nil)
+    if driver(id) in [@registry, "cursor"],
+      do: :persistent_term.get({__MODULE__, id, :models}, nil)
   end
 
-  # Under the lock, once a current read is done: what it read stands, else the
-  # models kept from before it.
+  # Under the lock, for an instance with no models: those kept from before its read.
   defp keep_models(_id, nil), do: :ok
 
   defp keep_models(id, kept) do
@@ -3406,8 +3481,20 @@ defmodule HalC2.Acp do
         "capabilities" => parameter_capabilities(model["_meta"])
       }
       |> then(&if(sub, do: Map.put(&1, "subProvider", sub), else: &1))
+      |> then(
+        &case model_aliases(model) do
+          [] -> &1
+          aliases -> Map.put(&1, "aliases", aliases)
+        end
+      )
     end
   end
+
+  @doc "The other names an agent's catalog gives a model it offers (Cursor's `_meta.aliases`)."
+  def model_aliases(%{"_meta" => %{"aliases" => aliases}}) when is_list(aliases),
+    do: for(name <- aliases, name = text(name), do: name)
+
+  def model_aliases(_model), do: []
 
   # Older ACP agents, including Kimi, advertise models outside configOptions.
   defp model_option(models) do

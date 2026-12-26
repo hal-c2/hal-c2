@@ -36,6 +36,7 @@ export function mergeVcsStatus(
     aheadCount: remote?.aheadCount ?? 0,
     behindCount: remote?.behindCount ?? 0,
     pr: remote?.pr ?? null,
+    ...(remote?.upstreamRef !== undefined ? { upstreamRef: remote.upstreamRef } : {}),
     ...(remote?.aheadOfDefaultCount !== undefined
       ? { aheadOfDefaultCount: remote.aheadOfDefaultCount }
       : {}),

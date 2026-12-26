@@ -132,9 +132,11 @@ impl Example {
         // As the app's shell: the shell's `Window` gets a window of its own,
         // where its popups find their overlay.
         ljos_controls::WindowSystem::of(&engine).set_host(|| {});
-        engine.set_wall_clock_origin(Some(NOW_MS));
         // Before the shell starts, for its timers to start on the window's clock.
         let mut window = TestWindow::new(&engine, width, height);
+        // On the window's clock: pinned on the engine's own before it, the time
+        // the test began at would move with how long the window took to make.
+        engine.set_wall_clock_origin(Some(NOW_MS));
         let disconnected = Rc::new(Disconnected::default());
         let launch = Launch {
             config_dir: Some(config),
@@ -717,9 +719,16 @@ fn first_snapshot(engine: &Engine) {
     );
 }
 
-/// The window's connection live, as ConnectionHealthController publishes it.
+/// The window's connection live, over a thread list with nothing in it.
 fn connected(engine: &Engine) {
     first_snapshot(engine);
+    connection_live(engine);
+}
+
+/// The window's connection live, as ConnectionHealthController publishes it.
+/// For a test whose MC sent the threads: [`connected`]'s empty list would
+/// take the place of what the shell made of them.
+fn connection_live(engine: &Engine) {
     Bridge::of(engine).publish(
         engine,
         "connection",
@@ -1538,7 +1547,7 @@ fn the_thread_header_chip_leaves_the_header_its_controls() {
                     serde_json::json!({"t": "shell.mc", "mc": "a", "online": false}),
                 );
             }
-            connected(&engine);
+            connection_live(&engine);
             Bridge::of(&engine).publish(
                 &engine,
                 "threadComputer",
@@ -2170,6 +2179,110 @@ fn checkout(branch: &str, changed: bool, files: usize, ahead: i64, behind: i64) 
         "remote": {"hasUpstream": true, "aheadCount": ahead, "behindCount": behind}}})
 }
 
+/// A clean "feature" 2 ahead of and 4 behind the upstream the MC names.
+fn named(upstream: &str) -> Json {
+    let mut status = checkout("feature", false, 0, 2, 4);
+    status["event"]["remote"]["upstreamRef"] = upstream.into();
+    status
+}
+
+#[test]
+fn the_dashboard_names_the_upstream_beside_its_counts() {
+    use crate::workspace::{project, shell_frame, thread};
+
+    for width in [1400.0, 640.0] {
+        let mc = Rc::new(FakeMc::default());
+        let mut example = Example::install_on("dashboard", width, Some(mc.clone()));
+        let engine = example.engine.clone();
+        mc.frame(
+            &engine,
+            "shell",
+            "",
+            shell_frame(vec![
+                project(serde_json::json!({})),
+                thread("t1", "main", None),
+            ]),
+        );
+        Bridge::of(&engine).dispatch(
+            &engine,
+            "thread.open",
+            serde_json::json!({"key": "env-1:t1"}),
+        );
+        engine
+            .write_by_name(example.root, "drawerOpen", Value::Bool(true))
+            .unwrap();
+        let long = format!("origin/{}/tax", "rounding".repeat(12));
+        for (status, texts) in [
+            (checkout("feature", false, 0, 2, 4), vec!["↑2 ↓4"]),
+            (named("main"), vec!["↑2 ↓4", "main"]),
+            (named(&long), vec!["↑2 ↓4", &long]),
+        ] {
+            mc.frame(&engine, "vcs", "env-1", status);
+            for _ in 0..30 {
+                example.advance(16);
+            }
+            let chip = example.item("upstreamChip");
+            assert!(example.shown(chip), "at {width}");
+            // The chip's own `text` is an alias of the one it draws.
+            let drawn: Vec<String> = engine
+                .children(chip)
+                .into_iter()
+                .flat_map(|child| example.texts(child))
+                .collect();
+            assert_eq!(drawn, texts, "at {width}");
+            // The counts keep their width; a long name gives up its own.
+            let lead = find_under(&engine, chip, "chipLead").expect("the chip's counts");
+            if texts.len() == 2 {
+                assert_eq!(text(&engine, lead, "text"), "↑2 ↓4", "at {width}");
+                let (x, wide) = (example.at(lead).0, example.width(lead));
+                assert!(wide >= number(&engine, lead, "implicitWidth"), "at {width}");
+                assert!(
+                    x + wide <= example.at(chip).0 + example.width(chip),
+                    "at {width}"
+                );
+            }
+            let row = parent(&engine, chip).unwrap();
+            assert!(
+                example.at(chip).0 + example.width(chip)
+                    <= example.at(row).0 + example.width(row) + 0.5,
+                "at {width}"
+            );
+        }
+
+        let mut marked = named(MARKED);
+        marked["event"]["local"]["refName"] = MARKED.into();
+        mc.frame(&engine, "vcs", "env-1", marked);
+        for _ in 0..30 {
+            example.advance(16);
+        }
+        for chip in ["branchChip", "upstreamChip"] {
+            assert_drawn_as_it_is(&engine, example.item(chip));
+        }
+    }
+}
+
+/// A name git allows for a branch that reads as markup.
+const MARKED: &str = "<b>main</b>";
+
+/// The text under `root` that shows `MARKED` draws its every character, tags
+/// too: as markup it would be the four letters of "main".
+fn assert_drawn_as_it_is(engine: &Engine, root: ObjectId) {
+    // A chip's own `text` is an alias of the one it draws.
+    let drawn = find_where(engine, root, &|obj| {
+        text(engine, obj, "text") == MARKED
+            && engine.read_by_name(obj, "contentWidth") != Value::Undefined
+    })
+    .expect("the name is drawn");
+    let wide = |shown: &str| {
+        engine
+            .write_by_name(drawn, "text", Value::from(shown))
+            .unwrap();
+        number(engine, drawn, "implicitWidth")
+    };
+    let (marked, plain) = (wide(MARKED), wide("main"));
+    assert!(marked > 1.5 * plain, "{marked} wide, \"main\" is {plain}");
+}
+
 #[test]
 fn the_terminal_prompt_reads_its_project_branch_and_model_as_words() {
     use crate::workspace::{project, shell_frame, thread};
@@ -2245,6 +2358,32 @@ fn the_terminal_prompt_reads_its_project_branch_and_model_as_words() {
     assert_eq!(branch, ["Branch feature, 1 change"]);
     assert_eq!(marks, ["*1"]);
 
+    // The upstream they are counted against, once the MC names it: read with
+    // the counts, and cut in its middle rather than pushing them out.
+    let long = format!("origin/{}/tax", "rounding".repeat(12));
+    for name in ["main", &long] {
+        let (_, branch, marks) = prompt(&mut example, named(name));
+        assert_eq!(
+            branch,
+            [format!("Branch feature, 2 ahead, 4 behind, against {name}")]
+        );
+        assert_eq!(marks, ["↑2 ↓4"]);
+        let upstream = example.item("upstreamName");
+        assert!(example.shown(upstream), "{name} shows");
+        fits(&example, 1360.0);
+        assert_eq!(
+            example.engine.read_by_name(upstream, "truncated"),
+            Value::Bool(name == long),
+            "{name}"
+        );
+    }
+    // Level with it, there is nothing to name.
+    let mut level = checkout("feature", false, 0, 0, 0);
+    level["event"]["remote"]["upstreamRef"] = "main".into();
+    let (_, branch, _) = prompt(&mut example, level);
+    assert_eq!(branch, ["Branch feature"]);
+    assert!(!example.shown(example.item("upstreamName")));
+
     // None of the marks is read on its own.
     let (names, _, _) = prompt(&mut example, checkout("feature", true, 3, 2, 4));
     for mark in ["*3", "↑2 ↓4"] {
@@ -2252,6 +2391,20 @@ fn the_terminal_prompt_reads_its_project_branch_and_model_as_words() {
             !names.iter().any(|n| n == mark),
             "{mark:?} is not read out in {names:?}"
         );
+    }
+
+    // A name that reads as markup is shown, and read, as it is.
+    let mut marked = named(MARKED);
+    marked["event"]["local"]["refName"] = MARKED.into();
+    let (_, branch, _) = prompt(&mut example, marked);
+    assert_eq!(
+        branch,
+        [format!(
+            "Branch {MARKED}, 2 ahead, 4 behind, against {MARKED}"
+        )]
+    );
+    for name in ["branchName", "upstreamName"] {
+        assert_drawn_as_it_is(&example.engine, example.item(name));
     }
 }
 
@@ -3013,7 +3166,7 @@ fn busy(name: &str, size: (f64, f64), dark: bool) -> Example {
         "thread.open",
         serde_json::json!({"key": "env-1:t1"}),
     );
-    connected(&engine);
+    connection_live(&engine);
     for frame in conversation() {
         mc.frame(&engine, "stream", "env-1", frame);
     }

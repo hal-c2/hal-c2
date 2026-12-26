@@ -57,6 +57,23 @@ defmodule HalC2.BackgroundPolicyTest do
     )
   end
 
+  test "work for no one scope runs while any client is in front and nothing is constrained" do
+    refute BackgroundPolicy.run_work?()
+
+    report(self(), %{"visible" => false, "focused" => false})
+    refute BackgroundPolicy.run_work?()
+
+    report(self(), %{"scopes" => []})
+    assert BackgroundPolicy.run_work?()
+
+    power(%{"locked" => "true"})
+    refute BackgroundPolicy.run_work?()
+
+    # An MC without the policy (tools, tests) does its work.
+    :ok = stop_supervised(BackgroundPolicy)
+    assert BackgroundPolicy.run_work?()
+  end
+
   test "work for a scope runs only while a client in front shows it" do
     refute BackgroundPolicy.run_scope_work?(@scope)
 

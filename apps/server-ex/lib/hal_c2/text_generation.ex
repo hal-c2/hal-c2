@@ -17,6 +17,10 @@ defmodule HalC2.TextGeneration do
   prompt in an empty directory, with every tool and permission request refused
   (Antigravity fails outright on one); Pi answers one prompt in an ephemeral
   `pi --mode rpc --no-session` without extensions or tools.
+
+  A writer that runs in a project's folder runs in the project's agent sandbox, and
+  without the configuration of an untrusted project. One in an empty directory has no
+  project's files to load, and needs neither.
   """
 
   require Logger
@@ -597,25 +601,37 @@ defmodule HalC2.TextGeneration do
         instance
       )
 
-    in_dir(if(isolate, do: nil, else: cwd), fn dir ->
-      cli = [label: "Claude", unexpected: unexpected(opts), env: env]
+    root = if(isolate, do: nil, else: cwd)
 
-      case exec_cli(command, dir, prompt, cli) do
-        {:ok, out} ->
-          with {:ok, decoded} <- JSON.decode(out),
-               %{} = result <- structured(decoded) do
-            {:ok, result, claude_usage(final_result(decoded))}
-          else
-            _ -> {:error, claude_reported(out) || "Claude returned invalid structured output."}
-          end
+    with {:ok, contain} <- contain(instance, root) do
+      in_dir(root, fn dir ->
+        cli = [label: "Claude", unexpected: unexpected(opts), env: env, contain: contain]
 
-        {:failed, out, message} ->
-          {:error, claude_reported(out) || message}
+        case exec_cli(command, dir, prompt, cli) do
+          {:ok, out} ->
+            with {:ok, decoded} <- JSON.decode(out),
+                 %{} = result <- structured(decoded) do
+              {:ok, result, claude_usage(final_result(decoded))}
+            else
+              _ -> {:error, claude_reported(out) || "Claude returned invalid structured output."}
+            end
 
-        {:error, reason} ->
-          {:error, reason}
-      end
-    end)
+          {:failed, out, message} ->
+            {:error, claude_reported(out) || message}
+
+          {failed, reason} when failed in [:refused, :error] ->
+            {:error, reason}
+        end
+      end)
+    end
+  end
+
+  # The agent sandbox a writer in `cwd` runs in: that of the project it belongs to, and
+  # none (`{:ok, nil}`) in a scratch folder, which belongs to no project.
+  defp contain(instance, cwd) do
+    if HalC2.Projects.at(cwd),
+      do: HalC2.AgentSandbox.outside_turn(instance, cwd),
+      else: {:ok, nil}
   end
 
   # `--output-format json` is one result object, or a list of messages ending in one.
@@ -679,6 +695,11 @@ defmodule HalC2.TextGeneration do
   defp unexpected(opts), do: "Failed to generate #{opts[:operation] || "text"}"
 
   defp codex(cwd, prompt, schema, selection, opts) do
+    with {:ok, contain} <- contain(selection["instanceId"] || "codex", cwd),
+         do: codex(cwd, prompt, schema, selection, opts, contain)
+  end
+
+  defp codex(cwd, prompt, schema, selection, opts, contain) do
     images = opts[:images] || []
 
     {model, fallback?} =
@@ -700,6 +721,8 @@ defmodule HalC2.TextGeneration do
       )
 
     in_dir(nil, fn dir ->
+      # Its answer, and the home it may get, are in the run's own folder.
+      contain = contain && Map.update!(contain, :writable, &[dir | &1])
       schema_path = Path.join(dir, "schema.json")
       output_path = Path.join(dir, "output.json")
       File.write!(schema_path, JSON.encode!(schema))
@@ -712,17 +735,13 @@ defmodule HalC2.TextGeneration do
           {:error, _} -> []
         end
 
-      with {:ok, isolation, env} <- codex_isolation(selection["instanceId"], launch, cwd, dir) do
+      launch = launch ++ HalC2.Codex.Provider.untrusted_args(cwd)
+
+      with {:ok, isolation, env} <-
+             codex_isolation(selection["instanceId"], launch, cwd, dir, contain) do
         args =
           ["exec"] ++
             launch ++
-            if(HalC2.Projects.trusted?(HalC2.Projects.at(cwd)),
-              do: [],
-              else: [
-                "--config",
-                ~s(projects.#{JSON.encode!(cwd)}.trust_level="untrusted")
-              ]
-            ) ++
             isolation ++
             ~w(--ephemeral --skip-git-repo-check -s read-only) ++
             ["--model", model] ++
@@ -743,7 +762,8 @@ defmodule HalC2.TextGeneration do
              cli = [
                label: "Codex",
                unexpected: unexpected(opts),
-               env: run_env(home ++ HalC2.Codex.Home.instance_env(instance), env)
+               env: run_env(home ++ HalC2.Codex.Home.instance_env(instance), env),
+               contain: contain
              ],
              {:ok, _} <-
                run_cli([codex_command(selection["instanceId"]) | args], cwd, prompt, cli),
@@ -771,8 +791,8 @@ defmodule HalC2.TextGeneration do
   # `launch` holds no `mcp_servers` override (`without_mcp_overrides/1`).
   # Returns `{:ok, args, env}`; the scratch home is made inside `dir`, so it goes with the
   # run's folder, also when the caller is killed. `{:error, message}` when the account's
-  # login cannot reach that home.
-  defp codex_isolation(instance, launch, cwd, dir) do
+  # login cannot reach that home, or the sandbox refuses to start Codex.
+  defp codex_isolation(instance, launch, cwd, dir, contain) do
     # `codex mcp` refuses `--strict-config`.
     list =
       [codex_command(instance) | Enum.reject(launch, &(&1 == "--strict-config"))] ++
@@ -784,13 +804,18 @@ defmodule HalC2.TextGeneration do
          cli = [
            label: "Codex",
            timeout: 10_000,
-           env: run_env(home ++ HalC2.Codex.Home.instance_env(instance), [])
+           env: run_env(home ++ HalC2.Codex.Home.instance_env(instance), []),
+           contain: contain
          ],
-         {:ok, out} <- run_cli(list, cwd, "", cli),
+         {:ok, out} <- exec_cli(list, cwd, "", cli),
          {:ok, entries} when is_list(entries) <- JSON.decode(out) do
       servers = for %{"name" => name} when is_binary(name) <- entries, do: name
       {:ok, mcp_servers_off(servers) ++ ~w(--disable plugins --disable apps), []}
     else
+      # Nor would the run start.
+      {:refused, reason} ->
+        {:error, reason}
+
       _ ->
         with {:ok, home} <- bare_codex_home(instance, dir),
              do: {:ok, ~w(--disable plugins --disable apps), [{"CODEX_HOME", home}]}
@@ -1065,10 +1090,10 @@ defmodule HalC2.TextGeneration do
       {:ok, {:error, %{} = error}} ->
         if driver(id) == "opencode",
           do: {:error, opencode_failure(error)},
-          else: {:error, "#{label} request failed: #{inspect(error)}"}
+          else: {:error, "#{label} request failed: #{HalC2.ProviderEnding.words(error)}"}
 
       {:ok, {:error, reason}} ->
-        {:error, "#{label} request failed: #{inspect(reason)}"}
+        {:error, "#{label} request failed: #{HalC2.ProviderEnding.words(reason)}"}
 
       nil when antigravity ->
         {:error, "Antigravity text generation timed out."}
@@ -1174,7 +1199,11 @@ defmodule HalC2.TextGeneration do
   # session's. Antigravity refuses a model its account does not list.
   defp acp_model(conn, session_id, session, model, antigravity) do
     option = Enum.find(session["configOptions"] || [], &(&1["id"] == "model")) || %{}
-    offered = for %{"value" => value} <- option["options"] || [], do: value
+
+    offered =
+      for %{"value" => value} = choice <- option["options"] || [],
+          name <- [value | HalC2.Acp.model_aliases(choice)],
+          do: name
 
     cond do
       model in offered and model != option["currentValue"] ->
@@ -1381,7 +1410,8 @@ defmodule HalC2.TextGeneration do
         Process.flag(:trap_exit, true)
 
         try do
-          in_dir(cwd, fn dir -> pi_prompt(id, dir, selection["model"], prompt) end)
+          with {:ok, contain} <- contain(id, cwd),
+               do: in_dir(cwd, &pi_prompt(id, &1, selection["model"], prompt, contain))
         catch
           _kind, reason -> {:error, reason}
         end
@@ -1405,10 +1435,19 @@ defmodule HalC2.TextGeneration do
     end
   end
 
-  defp pi_prompt(id, dir, model, prompt) do
-    with {:ok, argv, env} <- HalC2.Pi.launch(id, bare: true, ephemeral: true),
+  defp pi_prompt(id, dir, model, prompt, contain) do
+    trusted = HalC2.Projects.trusted?(HalC2.Projects.at(dir))
+
+    with {:ok, argv, env} <- HalC2.Pi.launch(id, bare: true, ephemeral: true, trusted: trusted),
          {:ok, conn} <-
-           Connection.start_link(cmd: argv, handler: self(), cd: dir, env: env, dialect: :pi) do
+           Connection.start_link(
+             cmd: argv,
+             handler: self(),
+             cd: dir,
+             env: env,
+             contain: contain,
+             dialect: :pi
+           ) do
       try do
         with :ok <- pi_model(conn, model),
              {:ok, _} <- Connection.call(conn, "prompt", %{"message" => prompt}, :infinity),
@@ -1448,11 +1487,9 @@ defmodule HalC2.TextGeneration do
           # is passed through as it came.
           {:error, reason} when is_binary(reason) or is_map(reason) ->
             detail =
-              cond do
-                is_binary(reason) -> reason
-                is_binary(reason["message"]) -> reason["message"]
-                true -> inspect(reason)
-              end
+              if is_map(reason) and is_binary(reason["message"]),
+                do: reason["message"],
+                else: HalC2.ProviderEnding.words(reason)
 
             {:error,
              "Pi could not load the model '#{model}': #{detail}. " <>
@@ -1518,7 +1555,8 @@ defmodule HalC2.TextGeneration do
 
   @doc """
   Runs a provider CLI in `cwd` with `input` on stdin: `{:ok, stdout}` or `{:error,
-  message}`. Options: `:timeout` (default `timeout/0`), `:env`, `:label` (the CLI's
+  message}`. Options: `:timeout` (default `timeout/0`), `:env`, `:contain` (the agent
+  sandbox it runs in, `HalC2.AgentSandbox.outside_turn/3`), `:label` (the CLI's
   name in a failure: "Claude CLI command failed: …") and `:unexpected` (what a
   failure that is not the CLI's own output says, instead of its details). A CLI that
   cannot be started says so, also one behind `env` (`HalC2.Subprocess.Priority.checked/1`).
@@ -1526,33 +1564,36 @@ defmodule HalC2.TextGeneration do
   def run_cli(argv, cwd, input, opts \\ []) do
     case exec_cli(argv, cwd, input, opts) do
       {:failed, _out, message} -> {:error, message}
+      {:refused, reason} -> {:error, reason}
       other -> other
     end
   end
 
   # As `run_cli/4`, but a CLI that exited with a failure gives its stdout too:
-  # `{:failed, stdout, message}`.
-  defp exec_cli([command | args], cwd, input, opts) do
+  # `{:failed, stdout, message}`, and one its sandbox refuses to start is
+  # `{:refused, reason}`.
+  defp exec_cli([command | _] = argv, cwd, input, opts) do
     task =
       Task.async(fn ->
         try do
-          [command | args]
-          |> Priority.checked()
-          |> Exile.stream(
-            cd: cwd,
-            input: if(input == "", do: [], else: [input]),
-            stderr: :consume,
-            ignore_epipe: true,
-            env:
-              [command | args]
-              |> HalC2.ProviderCli.env(Enum.to_list(opts[:env] || []))
-              |> HalC2.Subprocess.Env.overlay()
-          )
-          |> Enum.reduce({[], [], nil}, fn
-            {:stdout, data}, {out, err, status} -> {[out, data], err, status}
-            {:stderr, data}, {out, err, status} -> {out, [err, data], status}
-            {:exit, status}, {out, err, _} -> {out, err, status}
-          end)
+          env = HalC2.ProviderCli.env(argv, Enum.to_list(opts[:env] || []))
+
+          with {:ok, argv, env} <- HalC2.AgentSandbox.launch(argv, env, opts[:contain]) do
+            argv
+            |> Priority.checked()
+            |> Exile.stream(
+              cd: cwd,
+              input: if(input == "", do: [], else: [input]),
+              stderr: :consume,
+              ignore_epipe: true,
+              env: HalC2.Subprocess.Env.overlay(env)
+            )
+            |> Enum.reduce({[], [], nil}, fn
+              {:stdout, data}, {out, err, status} -> {[out, data], err, status}
+              {:stderr, data}, {out, err, status} -> {out, [err, data], status}
+              {:exit, status}, {out, err, _} -> {out, err, status}
+            end)
+          end
         rescue
           error -> {:raised, error}
         end
@@ -1569,6 +1610,9 @@ defmodule HalC2.TextGeneration do
         if status == {:status, 125} and err =~ "[spawner] execvp(): failed",
           do: {:error, not_started_message(command, opts[:label])},
           else: {:failed, out, failure_message(command, opts[:label], failure(err), status)}
+
+      {:ok, {:error, reason}} ->
+        {:refused, reason}
 
       {:ok, {:raised, error}} ->
         # The user sees only the general failure; a bad binary path or a vanished

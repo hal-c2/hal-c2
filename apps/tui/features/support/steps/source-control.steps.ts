@@ -353,6 +353,21 @@ step("the branch has the {int} new commits", async (ctx: World) => {
   expect(screen).toContain("up to date with upstream");
 });
 
+step("the current branch tracks the local branch {string}", (ctx: World, upstream: string) => {
+  setCheckout(ctx, vcsStatus({ upstreamRef: upstream, aheadCount: 2, behindCount: 1 }));
+});
+
+step("the user checks sync status", (ctx: World) => focusPanel(ctx));
+
+step(
+  "the upstream is {string} with its ahead and behind counts",
+  async (ctx: World, upstream: string) => {
+    const screen = await settle(ctx);
+    expect(gitState(ctx).syncLine).toBe(`↑2 ↓1 ${upstream}`);
+    expect(screen).toContain(`↑2 ↓1 ${upstream}`);
+  },
+);
+
 step("the status line reads the failure starting {string}", async (ctx: World, prefix: string) => {
   const screen = await settle(ctx);
   const status = ctx.host!.state.get("status") as { text: string; kind: string };

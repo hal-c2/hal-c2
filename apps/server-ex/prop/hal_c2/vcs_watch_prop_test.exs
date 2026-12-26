@@ -12,6 +12,8 @@ defmodule HalC2.VcsWatchPropTest do
     shown (upstream #28575);
   - the branch its pull request was looked up for follows the checkout, so a pull
     request found for one branch is never held for another;
+  - nor are the upstream and counts read on one branch shown for another: a switched branch
+    shows none, from the moment it shows, until a read of it lands;
   - the threads in the checkout are told to follow its branch once when the watcher starts
     and once each time the branch it shows changes, never for a branch it already shows
     and never for one a slow read would have put back (upstream #31599);
@@ -132,7 +134,8 @@ defmodule HalC2.VcsWatchPropTest do
   # order reads by when they began (read i at 2i + 1, the watcher's own reads between, at
   # 2 * next): read_rank, the read whose local status is held; counts_rank, the read
   # whose counts are held (read i's are 1000 + i, the watcher's own below 1000), behind
-  # read_rank while a refresh's full read waits on a held fetch; rank, the read whose pull
+  # read_rank while a refresh's full read waits on a held fetch, and nil when that refresh
+  # showed another branch, whose counts nothing has read; rank, the read whose pull
   # request is held; pr, that read (nil for none: the checkout's remote is no host to find
   # one); pr_branch, the branch the watcher holds its pull request for: the one it last
   # read itself, or the newest published read's; fetching, whether a fetch is held.
@@ -298,12 +301,18 @@ defmodule HalC2.VcsWatchPropTest do
   # A refresh shows HEAD's branch, locked index or not. It keeps what is held while the
   # branch stays, and a switched branch holds nothing read before it; a turn's end on its
   # thread's own branch, not the default one ("main", the remote's), then looks it up
-  # afresh, newest of all. While a fetch is held the full read waits behind it, and the
-  # counts held stay.
+  # afresh, newest of all. While a fetch is held the full read waits behind it: the counts
+  # held stay with their branch, and another branch has none yet.
   def next_state(s, _res, {:call, _, read, args})
       when read in [:refresh, :turn_ended, :open_branch_list] do
-    s = %{s | shown: s.branch, read_rank: 2 * s.next}
-    s = if(s.fetching, do: s, else: %{s | counts_rank: 2 * s.next})
+    counts_rank =
+      cond do
+        not s.fetching -> 2 * s.next
+        s.branch == s.shown -> s.counts_rank
+        true -> nil
+      end
+
+    s = %{s | shown: s.branch, read_rank: 2 * s.next, counts_rank: counts_rank}
     s = if(s.fetching or s.locked, do: s, else: %{s | merge_shown: s.merging})
 
     s =
@@ -329,8 +338,14 @@ defmodule HalC2.VcsWatchPropTest do
   defp merge_held,
     do: Map.get(:sys.get_state(watcher()).local, "mergeInProgress", false)
 
-  defp holds?(s, {:call, _, :switched, [branch]} = call, {early, result}),
-    do: early == branch and holds?(%{s | branch: branch}, put_elem(call, 2, :refresh), result)
+  # As the switch returns, its full read may have landed or not: the counts shown are that
+  # read's, or those held on the same branch, or none on another.
+  defp holds?(s, {:call, _, :switched, [branch]} = call, {{early, counts}, result}) do
+    held = %{s | shown: branch, counts_rank: if(branch == s.shown, do: s.counts_rank)}
+
+    early == branch and (counts?(held, counts) or counts?(%{held | counts_rank: 0}, counts)) and
+      holds?(%{s | branch: branch}, put_elem(call, 2, :refresh), result)
+  end
 
   defp holds?(s, {:call, _, read, _} = call, {shown, pr_branch, pr, counts} = result)
        when read in [:refresh, :turn_ended, :open_branch_list, :fetch_end] do
@@ -379,11 +394,16 @@ defmodule HalC2.VcsWatchPropTest do
   defp number({number, _branch}), do: number
   defp number(nil), do: nil
 
-  # The counts held are the read's whose counts are held.
-  defp counts?(s, counts) when rem(s.counts_rank, 2) == 1,
-    do: counts == 1000 + div(s.counts_rank, 2)
+  # The counts held are the read's whose counts are held, with the upstream that read
+  # counted against: the watcher's own reads name the one the branch shown tracks.
+  defp counts?(%{counts_rank: nil}, counts), do: counts == {0, nil}
 
-  defp counts?(_s, counts), do: is_integer(counts) and counts < 1000
+  defp counts?(s, counts) when rem(s.counts_rank, 2) == 1 do
+    ahead = 1000 + div(s.counts_rank, 2)
+    counts == {ahead, "upstream-#{ahead}"}
+  end
+
+  defp counts?(s, {ahead, upstream}), do: ahead < 1000 and upstream == "origin/#{s.shown}"
 
   def checkout(branch), do: git(Process.get(:cwd), ["checkout", "-q", "-B", branch])
   def lock, do: File.write!(Path.join(Process.get(:cwd), ".git/index.lock"), "")
@@ -405,8 +425,8 @@ defmodule HalC2.VcsWatchPropTest do
   def switched(branch) do
     checkout(branch)
     :ok = HalC2.Vcs.Watch.switched(Process.get(:cwd))
-    early = :sys.get_state(watcher()).local["refName"]
-    {early, read(fn _cwd -> :ok end)}
+    early = :sys.get_state(watcher())
+    {{early.local["refName"], counts(early)}, read(fn _cwd -> :ok end)}
   end
 
   # The turn of a thread on `thread_branch` ends (nil: on no branch, or a newer turn of it
@@ -473,7 +493,8 @@ defmodule HalC2.VcsWatchPropTest do
   # Read `i` answers with counts 1000 + i and pull request `i`, headed by the branch it
   # was read on: as `vcs.refreshStatus` publishes what it read on the checkout's branch,
   # or as a turn's lookup finds for the branch it was begun for (its counts, 2000 + i, are
-  # never held); what the watcher shows after.
+  # never held); what the watcher shows after. Each names the upstream its counts are
+  # against after the count, so `counts?/2` sees one kept with another's.
   def answer(i, kind) do
     {read_at, pr_branch, local} = Process.get({:read, i})
     pid = watcher()
@@ -482,11 +503,11 @@ defmodule HalC2.VcsWatchPropTest do
 
     case kind do
       :publish ->
-        remote = Map.merge(remote, %{"aheadCount" => 1000 + i, "pr" => pr.(local["refName"])})
+        remote = Map.merge(counted(remote, 1000 + i), %{"pr" => pr.(local["refName"])})
         HalC2.Vcs.Watch.publish(Process.get(:cwd), local, remote, read_at)
 
       :found ->
-        remote = Map.merge(remote, %{"aheadCount" => 2000 + i, "pr" => pr.(pr_branch)})
+        remote = Map.merge(counted(remote, 2000 + i), %{"pr" => pr.(pr_branch)})
         GenServer.cast(pid, {:pr_found, pr_branch, remote, read_at})
     end
 
@@ -522,9 +543,13 @@ defmodule HalC2.VcsWatchPropTest do
     shown(:sys.get_state(pid))
   end
 
-  defp shown(state),
-    do:
-      {state.local["refName"], state.pr_branch, pr(state), get_in(state, [:remote, "aheadCount"])}
+  defp counted(remote, ahead),
+    do: Map.merge(remote, %{"aheadCount" => ahead, "upstreamRef" => "upstream-#{ahead}"})
+
+  defp shown(state), do: {state.local["refName"], state.pr_branch, pr(state), counts(state)}
+
+  # The commits ahead that are shown, and the upstream they are counted against.
+  defp counts(%{remote: remote}), do: {remote["aheadCount"], remote["upstreamRef"]}
 
   defp pr(state) do
     case get_in(state, [:remote, "pr"]) do

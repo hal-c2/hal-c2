@@ -249,7 +249,9 @@ defmodule HalC2.StorageCleanup do
     )
   end
 
-  defp run(state) do
+  defp run(state), do: HalC2.CommandTurns.background(fn -> sweep(state) end)
+
+  defp sweep(state) do
     settings = HalC2.Settings.settings()
     now = System.system_time(:millisecond)
 
@@ -903,12 +905,15 @@ defmodule HalC2.StorageCleanup do
   # staged files, untracked ones (whatever the repository's own status settings
   # hide) unless only tracked edits count, and, for "any-local-files", ignored
   # files besides installed dependencies, which can be secrets or local data. Nil
-  # when it has none. One that holds the MC's own files always does, and is asked no
-  # more: the reasons below name files.
+  # when it has none. One that holds an MC's own files always does, and is asked no
+  # more: the reasons below name files. A submodule with nothing but an MC's files counts
+  # as changed here, unlike in a status: they would go with the worktree.
   defp local_changes(path, keep_when) do
-    if HalC2.Workspace.git_scope(path).held == [],
-      do: other_changes(path, keep_when),
-      else: "Holds the MC's own files"
+    cond do
+      HalC2.Workspace.own_scope(path).held != [] -> "Holds the MC's own files"
+      HalC2.Workspace.other_homes(path) != [] -> "Holds another MC's files"
+      true -> other_changes(path, keep_when)
+    end
   end
 
   defp other_changes(path, keep_when) do

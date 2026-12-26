@@ -389,6 +389,10 @@ jobs:
           cargo test --locked --manifest-path ../../native/pid-kill/Cargo.toml
           cargo build --locked --release --manifest-path ../../native/pid-kill/Cargo.toml
 
+      # What a launch leaves behind. No guest boots, so it needs neither KVM nor the image.
+      - name: Test the agent microVM launcher
+        run: cargo test --locked --manifest-path ../../native/agent-microvm/Cargo.toml
+
       # HalC2.Mermaid draws with it; its tests skip without it.
       - name: Test the Mermaid helper
         run: |

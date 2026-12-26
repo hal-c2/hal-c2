@@ -200,6 +200,7 @@ source-control/push-pull-and-default-branch.feature:Create PR publishes to a sep
 source-control/push-pull-and-default-branch.feature:A tracked branch honours its configured push remote
 source-control/push-pull-and-default-branch.feature:Push and create PR checks the configured destination
 source-control/commit-and-generated-messages.feature:Commit finishes a merge resolved*
+source-control/status-and-changes.feature:Status counts divergence from a local upstream
 navigation/layout.feature:Opening the thread details puts the right panel*
 navigation/layout.feature:Opening the right panel puts the thread details away*
 navigation/layout.feature:Shrinking the window under 1400 pixels*

@@ -326,7 +326,8 @@ defmodule HalC2.Pi do
   @doc """
   Reads the commands and skills Pi offers in `cwd` (its `.pi/skills` and
   `.pi/prompts` with the user's own) from a throwaway session there, and keeps them
-  as that folder's workspace snapshot on instance `id`'s entry. A read that fails
+  as that folder's workspace snapshot on instance `id`'s entry. The session runs in the
+  project's agent sandbox. A read that fails
   keeps the snapshot the folder had: `{:error, detail}`.
   """
   def refresh_workspace(id, cwd) do
@@ -343,6 +344,9 @@ defmodule HalC2.Pi do
         HalC2.Settings.notify_providers()
         :ok
 
+      {:uncontained, reason} ->
+        {:error, reason}
+
       {:error, _reason} ->
         {:error, "Could not read Pi's commands and skills for this workspace."}
     end
@@ -355,13 +359,22 @@ defmodule HalC2.Pi do
   end
 
   defp workspace_commands(instance, cwd) do
-    with {:ok, argv, env} <-
+    with {:contain, {:ok, contain}} <-
+           {:contain, HalC2.AgentSandbox.outside_turn(instance, cwd)},
+         {:ok, argv, env} <-
            launch(instance,
              ephemeral: true,
              trusted: HalC2.Projects.trusted?(HalC2.Projects.at(cwd))
            ),
          {:ok, conn} <-
-           Connection.start_link(cmd: argv, handler: self(), cd: cwd, env: env, dialect: :pi) do
+           Connection.start_link(
+             cmd: argv,
+             handler: self(),
+             cd: cwd,
+             env: env,
+             contain: contain,
+             dialect: :pi
+           ) do
       try do
         wait = Application.get_env(:hal_c2, :pi_discover_ms, 30_000)
 
@@ -370,6 +383,9 @@ defmodule HalC2.Pi do
       after
         Connection.stop(conn)
       end
+    else
+      {:contain, {:error, reason}} -> {:uncontained, reason}
+      {:error, reason} -> {:error, reason}
     end
   catch
     :exit, reason -> {:error, reason}

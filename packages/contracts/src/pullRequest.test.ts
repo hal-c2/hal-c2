@@ -276,6 +276,26 @@ describe("naming the reader as the author to narrow by", () => {
   });
 });
 
+describe("naming the commit a tick was read at", () => {
+  const press = (seen: object) => ({
+    projectId: "p1",
+    repository: "group/project",
+    number: 7,
+    files: [{ path: "src/a.ts", viewed: true }],
+    ...seen,
+  });
+
+  it("carries the commit, and stands without one from a client that sends none", () => {
+    const head = "a".repeat(40);
+    expect(decodeSetFilesViewed(press({ expectedHeadSha: head })).expectedHeadSha).toBe(head);
+    expect(decodeSetFilesViewed(press({})).expectedHeadSha).toBeUndefined();
+  });
+
+  it("refuses a blank commit rather than reading it as none", () => {
+    expect(() => decodeSetFilesViewed(press({ expectedHeadSha: "  " }))).toThrow();
+  });
+});
+
 describe("naming the file a tick belongs to", () => {
   // A space on either end of a name is part of the name as far as git is concerned. The patch on
   // screen and the environment's record of what was cleared are both keyed by it, so a path

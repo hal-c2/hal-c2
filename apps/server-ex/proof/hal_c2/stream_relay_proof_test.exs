@@ -78,6 +78,8 @@ defmodule HalC2.StreamRelayProofTest do
       "HalC2.Streams.Server state :path" => "where the stream is stored; the model has its seq",
       "HalC2.Streams.Server state :snapshot_seq" =>
         "when the next snapshot is due; a snapshot changes no subscription",
+      "HalC2.Streams.Server state :searched" =>
+        "how far the search index was sent this log; sent to the store after the commit, it changes no event and tells no subscriber",
       "HalC2.Streams.Server state :shell_scheduled" => @shell,
       "HalC2.Streams.Server.start_link/1" => "starts the stream, which the model has running",
       "HalC2.Streams.Server.subscribe/3" => @plain,

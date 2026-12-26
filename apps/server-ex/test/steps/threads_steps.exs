@@ -2304,7 +2304,7 @@ defmodule HalC2.Steps.Threads do
     :ok =
       Exqlite.Sqlite3.execute(
         db,
-        "DELETE FROM messages; DELETE FROM meta WHERE key = 'messages_typed_2'"
+        "DELETE FROM messages; UPDATE streams SET searched = NULL"
       )
 
     :ok = Exqlite.Sqlite3.close(db)
@@ -2321,7 +2321,7 @@ defmodule HalC2.Steps.Threads do
   step "the old threads are indexed once and can be searched", context do
     context = search(context, "invoices table")
     assert [_] = matches(context, "Old work")
-    assert HalC2.Store.meta(HalC2.Store.path(), "messages_typed_2") == "1"
+    assert HalC2.Store.unread_threads(HalC2.Store.path()) == []
     context
   end
 
@@ -2736,8 +2736,8 @@ defmodule HalC2.Steps.Threads do
 
   # With every client gone, so the MC finds it on its own.
   step "the environment looks for pull requests", context do
-    for {_, client} <- context.clients, do: Mint.HTTP.close(client.conn)
-    discover(%{context | clients: %{}})
+    for {_, client} <- context[:clients] || %{}, do: Mint.HTTP.close(client.conn)
+    context |> Map.put(:clients, %{}) |> discover()
   end
 
   step "{string} is linked to that pull request", %{args: [thread]} = context do
@@ -2754,6 +2754,128 @@ defmodule HalC2.Steps.Threads do
              context.branch_pr
 
     context
+  end
+
+  # Discovery is up and has had its first look, so the next one is the minute's.
+  step "no client of the environment is in the foreground", context do
+    Mc.ensure(HalC2.BackgroundPolicy)
+    in_front(false)
+    Mc.ensure(HalC2.PullRequests.Branches)
+    Mc.ensure({HalC2.PullRequests.Discovery, interval: 60_000})
+    context |> looked() |> forget_answers()
+  end
+
+  step "the environment does not look for branch pull requests", context do
+    context = looked(context)
+    assert gh_calls(context) == context.gh_before
+    context
+  end
+
+  step "a turn that ends on {string} still looks for its pull request",
+       %{args: [thread]} = context do
+    turn_ends_with_pull_request(context, thread)
+  end
+
+  step "the every-minute look resumes once a client is in the foreground", context do
+    context = context |> looked() |> forget_answers()
+    in_front(true)
+    send(HalC2.PullRequests.Discovery, :tick)
+    context = looked(context)
+    assert length(gh_calls(context)) > length(context.gh_before)
+    context
+  end
+
+  step "{string} has three subagent threads, each on a branch of its own",
+       %{args: [thread]} = context do
+    parent = World.thread_id(context, thread)
+
+    lineage = %{
+      "parentThreadId" => parent,
+      "relationshipToParent" => "subagent",
+      "rootThreadId" => parent
+    }
+
+    # No pull request is open, and no branch had one.
+    none = [
+      %{"args" => ["pr list"], "stdout" => []},
+      %{"repository" => "acme/shop", "stdin" => ["PullRequestListOpen"], "pulls" => []}
+    ]
+
+    context = gh(context, none ++ context.gh)
+
+    for title <- ~w(tax shipping discounts), reduce: context do
+      context ->
+        context
+        |> World.create_thread(title, "shop", %{"branch" => "feature/#{title}"})
+        |> World.patch_thread(title, %{"lineage" => lineage})
+    end
+  end
+
+  step "the environment looks for branch pull requests at startup or each minute", context do
+    Mc.ensure(HalC2.PullRequests.Branches)
+    Mc.ensure({HalC2.PullRequests.Discovery, interval: 60_000})
+    context = context |> looked() |> forget_answers()
+    send(HalC2.PullRequests.Discovery, :tick)
+    looked(context)
+  end
+
+  # A branch with no open pull request is asked about on its own, by name.
+  step "it asks the host only about {string}", %{args: [thread]} = context do
+    asked = for %{"args" => ["pr", "list" | args]} <- gh_calls(context), do: List.last(args)
+    assert Enum.uniq(asked) == [World.thread(context, thread)["branch"]]
+    context
+  end
+
+  step "a subagent thread whose turn ends still looks for its own pull request", context do
+    turn_ends_with_pull_request(context, "tax")
+  end
+
+  # Nothing sweeps here: the turn's end is what asks.
+  defp turn_ends_with_pull_request(context, thread) do
+    assert World.thread(context, thread)["branchPullRequest"] == nil
+
+    context =
+      context
+      |> open_pull_request(World.thread(context, thread)["branch"], 7)
+      |> World.add_run(thread, "completed")
+
+    row = World.await_row(World.thread_id(context, thread), &(&1["branchPullRequest"] != nil))
+    assert %{"number" => 7, "repository" => "acme/shop"} = row["branchPullRequest"]
+    context
+  end
+
+  # Whether a client is in front, as `server.reportClientActivity` tells the MC.
+  defp in_front(front?) do
+    HalC2.BackgroundPolicy.report_client_activity("session", self(), %{
+      "clientId" => "client-1",
+      "clientKind" => "desktop",
+      "visible" => front?,
+      "focused" => front?,
+      "ttlMs" => 120_000,
+      "scopes" => []
+    })
+
+    # Leases are cast; a call behind it sees the lease in place.
+    assert HalC2.BackgroundPolicy.snapshot()["shouldRunOpportunisticWork"] == front?
+  end
+
+  # What discovery was sent so far is done.
+  defp looked(context) do
+    _ = :sys.get_state(HalC2.PullRequests.Discovery, :infinity)
+    context
+  end
+
+  # The answers held are forgotten, so the next look asks the host.
+  defp forget_answers(context) do
+    HalC2.PullRequests.Branches.forget()
+    Map.put(context, :gh_before, gh_calls(context))
+  end
+
+  defp gh_calls(context) do
+    case File.read(Path.join(context.mc.home, "gh.log")) do
+      {:ok, log} -> log |> String.split("\n", trim: true) |> Enum.map(&JSON.decode!/1)
+      {:error, :enoent} -> []
+    end
   end
 
   # `git switch -c <branch> --track <base>`: git records the upstream as remote "." and
@@ -2942,6 +3064,101 @@ defmodule HalC2.Steps.Threads do
 
     assert result["isError"] != true, inspect(result)
     Map.put(context, :agent_link, number)
+  end
+
+  # The fake Codex reports the command, finished, with what it printed. `number` is a pull
+  # request the agent just opened: 43, or 3 in GitLab.
+  step ~r/^the agent in "(?<thread>[^"]+)" runs "?(?<command>(?:gh pr|glab mr) (?:create|new))"? and it prints the new pull request's address(?: on its own line)?$/,
+       %{args: [thread, command]} = context do
+    agent_runs(context, thread, command, created_output(command))
+  end
+
+  step "{string} is linked to that pull request as one the thread created",
+       %{args: [thread]} = context do
+    linked_as_created(context, World.thread_id(context, thread))
+  end
+
+  step ~r/^the agent in "(?<thread>[^"]+)" runs gh pr list --json url$/,
+       %{args: [thread]} = context do
+    agent_runs(context, thread, "gh pr list --json url --jq '.[].url'", pr_url(120) <> "\n")
+  end
+
+  # The new pull request's own address went elsewhere, so 120's is the only one printed.
+  step ~r/^the agent in "(?<thread>[^"]+)" runs gh pr view 120 && gh pr create, printing the address of 120$/,
+       %{args: [thread]} = context do
+    command = "gh pr view 120 --json url --jq .url && gh pr create --fill > created.txt"
+    agent_runs(context, thread, command, pr_url(120) <> "\n")
+  end
+
+  step ~r/^the agent in "(?<thread>[^"]+)" runs echo "gh pr create" with a pull request address in its output$/,
+       %{args: [thread]} = context do
+    command = ~s(echo "gh pr create" && cat address.txt)
+    agent_runs(context, thread, command, "gh pr create\n#{pr_url(120)}\n")
+  end
+
+  # The command is there with its output, so it was read, and links are made as it ends.
+  step "no pull request is linked to {string}", %{args: [thread]} = context do
+    items = HalC2.StreamState.list(World.state(context, thread), "turn-item")
+    assert Enum.any?(items, &(&1["input"] == context.command and &1["output"] =~ pr_url(120)))
+    assert pull_request_numbers(World.thread(context, thread)) == []
+    context
+  end
+
+  step "{string} delegated a task to a subagent", %{args: [thread]} = context do
+    context = context |> settings() |> World.running_turn(thread)
+
+    {:ok, %{"childThreadId" => child}} =
+      World.mcp_tool(context, thread, "delegate_task", %{
+        "task" => "wait for it",
+        "mode" => "async"
+      })
+
+    context = put_in(context, [:threads, "the subagent"], child)
+    World.await_latest_run(context, "the subagent", "running")
+    context
+  end
+
+  step "the subagent runs gh pr create and it prints the new pull request's address", context do
+    output = created_output("gh pr create")
+    id = "cmd-#{System.unique_integer([:positive])}"
+    item = %{"type" => "commandExecution", "id" => id, "command" => "gh pr create --fill"}
+    World.codex_notify(context, "the subagent", "item/started", %{"item" => item})
+
+    World.codex_notify(context, "the subagent", "item/completed", %{
+      "item" =>
+        Map.merge(item, %{"status" => "completed", "exitCode" => 0, "aggregatedOutput" => output})
+    })
+
+    Map.put(context, :created_url, pr_url(43))
+  end
+
+  step "the subagent's thread is linked to that pull request", context do
+    context = linked_as_created(context, World.thread_id(context, "the subagent"))
+    assert pull_request_numbers(World.thread(context, "Cart totals")) == []
+    context
+  end
+
+  step "an agent runs {string} from the shell in a GitLab project",
+       %{args: [command]} = context do
+    Map.put(context, :gitlab_command, command)
+  end
+
+  step "the command succeeds and prints the new merge request URL", context do
+    command = context.gitlab_command
+    agent_runs(context, World.current(context), command, created_output(command))
+  end
+
+  step "HAL-C2 links the merge request to the thread just as it does for {string}",
+       %{args: [create]} = context do
+    link = created_link(context, World.thread_id(context, World.current(context)))
+    context = World.create_thread(context, "Ship checkout")
+    context = agent_runs(context, "Ship checkout", create, created_output(create))
+    same = ~w(host repository number url source)
+
+    assert Map.take(created_link(context, World.thread_id(context, "Ship checkout")), same) ==
+             Map.take(link, same)
+
+    context
   end
 
   step "{string} is settled and linked to pull request {int}",
@@ -3707,6 +3924,82 @@ defmodule HalC2.Steps.Threads do
     context
     |> put_in([:threads, "subagent"], child)
     |> Map.merge(%{limit_reset: reset, caller: caller, task_id: task})
+  end
+
+  # The app-server's answer to a rate-limits read; the turn that stops says nothing of it.
+  step "Codex gives the reset of a usage limit only when asked", context do
+    reset = div(System.system_time(:second), 60) * 60 + 7200
+    path = Path.join(context.mc.home, "limits.json")
+    primary = %{"usedPercent" => 100, "windowDurationMins" => 300, "resetsAt" => reset}
+    File.write!(path, JSON.encode!(%{"limitId" => "codex", "primary" => primary}))
+    World.put_env("FAKE_CODEX_LIMITS_FILE", path)
+    Map.put(context, :limit_reset, reset * 1000)
+  end
+
+  step "a delegated Codex task stops on that limit", context do
+    Mc.ensure(HalC2.Settings)
+    write_settings(context, %{"autoResumeLimitedThreads" => true})
+    caller = World.current(context)
+    {{:ok, _}, context} = World.send_message(context, caller, "hold the turn")
+    World.await_runs(context, caller, ["running"])
+
+    assert {:ok, %{"taskId" => task}} =
+             World.mcp_tool(
+               context,
+               caller,
+               "delegate_task",
+               %{
+                 "task" => "unreported limit",
+                 "mode" => "async",
+                 "target" => %{"providerInstanceId" => "codex"}
+               },
+               "claudeAgent"
+             )
+
+    state = World.await_state(context, caller, &HalC2.StreamState.get(&1, "subagent")[task])
+    child = HalC2.StreamState.get(state, "subagent")[task]["childThreadId"]
+    context = put_in(context, [:threads, "subagent"], child)
+    World.await_runs(context, "subagent", ["failed"])
+    World.open_gate(context, "turn-released")
+
+    World.await_thread(context, caller, fn state ->
+      Enum.any?(HalC2.StreamState.list(state, "run"), &(&1["status"] == "completed"))
+    end)
+
+    Map.merge(context, %{caller: caller, task_id: task})
+  end
+
+  # The caller is told as the child's run ends, so its stream is waited on until the task
+  # is either told or armed to resume.
+  step "the task waits for the reset and its caller is told nothing", context do
+    %{caller: caller, task_id: task_id, limit_reset: reset} = context
+
+    told = fn ->
+      for %{"delegatedCompletion" => %{}} = message <-
+            HalC2.StreamState.list(World.stream(context, caller), "message"),
+          do: message["text"]
+    end
+
+    World.await_thread(context, "subagent", fn state ->
+      told.() != [] or
+        Enum.any?(HalC2.StreamState.list(state, "thread"), &(&1["limitRecovery"] != nil))
+    end)
+
+    assert told.() == []
+
+    assert {:ok, %{"status" => "running", "workState" => "waiting_for_usage_limit"} = status} =
+             World.mcp_tool(context, caller, "task_status", %{"taskId" => task_id}, "claudeAgent")
+
+    assert JS.epoch_ms(status["resumesAt"]) == reset
+    assert length(HalC2.StreamState.list(World.stream(context, caller), "run")) == 1
+
+    # The sweep reads the child's sidebar row.
+    World.await_row(
+      World.thread_id(context, "subagent"),
+      &(&1["limitRecovery"]["autoResume"] == true)
+    )
+
+    context
   end
 
   step "it continues on its own at the reset and finishes", context do
@@ -6719,6 +7012,39 @@ defmodule HalC2.Steps.Threads do
   end
 
   defp pr_url(number), do: "https://github.com/acme/shop/pull/#{number}"
+
+  defp created_output("glab " <> _),
+    do: "!3 Add cart totals (feature/cart)\n #{created_url("glab")}\n"
+
+  defp created_output(command),
+    do:
+      "\nCreating pull request for feature/cart into main in acme/shop\n\n#{created_url(command)}\n"
+
+  defp created_url("glab" <> _), do: "https://gitlab.com/acme/shop/-/merge_requests/3"
+  defp created_url(_command), do: pr_url(43)
+
+  # A turn of the thread's agent in which it runs `command`, which prints `output`.
+  defp agent_runs(context, thread, command, output) do
+    run = JSON.encode!(%{"command" => command, "output" => output})
+
+    context
+    |> World.run_turn(thread, "run command #{run}")
+    |> Map.merge(%{command: command, created_url: created_url(command)})
+  end
+
+  # The thread's link to the pull request its agent created, once it is there.
+  defp created_link(context, thread_id) do
+    World.await_stream(thread_id, fn state ->
+      HalC2.StreamState.get(state, "thread")[thread_id]
+      |> HalC2.Projection.PullRequests.of()
+      |> Enum.find(&(&1["url"] == context.created_url))
+    end)
+  end
+
+  defp linked_as_created(context, thread_id) do
+    assert created_link(context, thread_id)["source"] == "created"
+    context
+  end
 
   defp manual_link(context, thread, number) do
     id = World.thread_id(context, thread)

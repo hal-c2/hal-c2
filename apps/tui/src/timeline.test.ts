@@ -9,7 +9,6 @@ import type {
 import {
   changedFilesByMessage,
   deriveTimelineEntries,
-  diffStat,
   formatDiffCount,
   formatDuration,
   formatWorkingTimer,
@@ -363,16 +362,6 @@ describe("changed files", () => {
     expect(formatDiffCount(999_499)).toBe("999k");
     expect(formatDiffCount(999_500)).toBe("1m");
     expect(formatDiffCount(999_950_000)).toBe("1b");
-  });
-
-  it("sums additions and deletions across files", () => {
-    const stat = diffStat(
-      checkpoint("m1", "t", [
-        { path: "a", additions: 3, deletions: 1 },
-        { path: "b", additions: 4, deletions: 2 },
-      ]).files,
-    );
-    expect(stat).toEqual({ additions: 7, deletions: 3 });
   });
 
   it("orders checkpoints newest-first for the revert picker", () => {

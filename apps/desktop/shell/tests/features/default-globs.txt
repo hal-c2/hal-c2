@@ -180,6 +180,7 @@ composer/context-references.feature:A quoted response is sent*
 composer/context-references.feature:A stashed quote*
 terminal/composer-context.feature:The user adds selected terminal output*
 terminal/composer-context.feature:A one-line selection*
+terminal/composer-context.feature:A very large terminal selection*
 terminal/composer-context.feature:Selecting only blank lines*
 terminal/composer-context.feature:The draft lists its terminal excerpts
 terminal/composer-context.feature:The user removes a terminal excerpt*

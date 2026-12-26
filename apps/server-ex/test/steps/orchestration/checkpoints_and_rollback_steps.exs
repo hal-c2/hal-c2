@@ -48,6 +48,86 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     World.create_thread(context, other, "demo", %{"worktreePath" => path})
   end
 
+  step ~r/^thread "(?<other>[^"]+)" is running a turn in a (?<where>folder inside|folder around|linked worktree inside) the worktree of "(?<thread>[^"]+)"$/,
+       %{args: [other, where, thread]} = context do
+    worktree = World.thread(context, thread)["worktreePath"]
+
+    path =
+      case where do
+        "folder inside" ->
+          tap(Path.join(worktree, "packages/app"), &File.mkdir_p!/1)
+
+        "folder around" ->
+          Path.dirname(worktree)
+
+        "linked worktree inside" ->
+          path = Path.join(worktree, ".worktrees/#{other}")
+          World.git!(worktree, ["worktree", "add", "-q", "-b", other, path])
+          File.write!(Path.join(path, "unsaved.txt"), "being written\n")
+          path
+      end
+
+    working(context, other, path, thread)
+  end
+
+  step "thread {string} is running a turn in the worktree of {string} through a symbolic link",
+       %{args: [other, thread]} = context do
+    link = Path.join(context.mc.home, "link-#{other}")
+    File.ln_s!(World.thread(context, thread)["worktreePath"], link)
+    working(context, other, link, thread)
+  end
+
+  # `other` at work in `path` while `thread` has a run to rewind.
+  defp working(context, other, path, thread) do
+    context = World.create_thread(context, other, "demo", %{"worktreePath" => path})
+    World.send_turn(context, other, "wait for me")
+    World.await_runs(context, other, ["running"])
+
+    context
+    |> complete_through(thread, 2)
+    |> Map.merge(%{busy: path, busy_before: folder_files(path)})
+  end
+
+  step "the command fails saying that {string} is running a turn in that folder",
+       %{args: [other]} = context do
+    assert {:error, message, _} = context.reply
+
+    assert message =~
+             ~s("#{other}" is running a turn in #{Checkpoint.Restores.real(context.busy)})
+
+    assert message =~ "without restoring files"
+    context
+  end
+
+  step "no file in the worktree of {string} is changed", %{args: [thread]} = context do
+    assert tree(cwd(context, thread)) == context.tree_before
+    assert File.exists?(Path.join(cwd(context, thread), "run-2.txt"))
+    context
+  end
+
+  step "the worktree of {string} holds its files as of run {int}",
+       %{args: [thread, n]} = context do
+    assert {:ok, _} = context.reply
+    cwd = cwd(context, thread)
+    assert File.exists?(Path.join(cwd, "run-#{n}.txt"))
+    refute File.exists?(Path.join(cwd, "run-#{n + 1}.txt"))
+    context
+  end
+
+  step "the files in the folder of {string} are as they were", context do
+    assert context.busy_before["unsaved.txt"] == "being written\n"
+    assert folder_files(context.busy) == context.busy_before
+    context
+  end
+
+  defp folder_files(path) do
+    for name <- File.ls!(path),
+        file = Path.join(path, name),
+        File.regular?(file),
+        into: %{},
+        do: {name, File.read!(file)}
+  end
+
   step "the user has staged {string} in the worktree", %{args: [file]} = context do
     cwd = cwd(context, "t1")
     File.write!(Path.join(cwd, file), "staged change\n", [:append])
@@ -2120,6 +2200,104 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
 
   # --- ignored workspace folders -----------------------------------------------------
 
+  # --- what checkpoints leave out ------------------------------------------------------
+
+  step "the worktree of {string} holds the build cache {string}, the untracked file {string} over 50 MB and the tracked file {string} over 50 MB",
+       %{args: [thread, cache, large, tracked]} = context do
+    cwd = cwd(context, thread)
+    over_bound(cwd, tracked)
+    World.git!(cwd, ["add", tracked])
+    World.git!(cwd, ~w(commit -q -m assets))
+    build_cache(cwd, cache, "built\n")
+    over_bound(cwd, large)
+    context
+  end
+
+  step "the checkpoint holds {string} and {string} and nothing of {string} or {string}",
+       %{args: [changed, tracked, cache, large]} = context do
+    checkpoint = last_checkpoint(context)
+    assert checkpoint["status"] == "ready"
+    cwd = cwd(context, context.run_title)
+    held = cwd |> git(["ls-tree", "-r", "--name-only", checkpoint["ref"]]) |> String.split("\n")
+    assert changed in held
+    assert tracked in held
+    refute large in held
+    refute Enum.any?(held, &String.starts_with?(&1, cache <> "/"))
+    assert Enum.map(checkpoint["files"], & &1["path"]) == [changed]
+    context
+  end
+
+  step "the checkpoint says it left out the build cache {string} and the large file {string}",
+       %{args: [cache, large]} = context do
+    checkpoint = last_checkpoint(context)
+
+    told = [
+      %{"path" => large, "reason" => "large"},
+      %{"path" => cache, "reason" => "cache"}
+    ]
+
+    assert %{"leftOut" => ^told, "leftOutTotal" => 2} = checkpoint
+
+    # The timeline's checkpoint item says it too.
+    assert [%{"leftOut" => ^told, "leftOutTotal" => 2}] =
+             for(
+               item <- StreamState.list(World.state(context, context.run_title), "turn-item"),
+               item["type"] == "checkpoint" and item["checkpointId"] == checkpoint["id"],
+               do: item
+             )
+
+    context
+  end
+
+  step "run {int} of {string} completed beside the build cache {string} and the untracked file {string} over 50 MB",
+       %{args: [n, thread, cache, large]} = context do
+    cwd = cwd(context, thread)
+    build_cache(cwd, cache, "built\n")
+    over_bound(cwd, large)
+    complete_through(context, thread, n)
+  end
+
+  step "run {int} of {string} created {string}, rebuilt {string} and left {string} over 50 MB and the build cache {string}",
+       %{args: [n, thread, file, cache, large, other]} = context do
+    context = complete_through(context, thread, n - 1)
+    cwd = cwd(context, thread)
+    # Written between the runs, so run `n`'s checkpoint is the first to see it.
+    build_cache(cwd, cache, "built again\n")
+    build_cache(cwd, other, "built\n")
+    over_bound(cwd, large)
+
+    context
+    |> complete(thread, "write #{file}")
+    |> Map.put(:beside_checkpoints, sizes_and_sums(cwd))
+  end
+
+  step "{string}, {string}, {string} and {string} are as they were before the rewind",
+       %{args: paths} = context do
+    assert {:ok, _} = context.reply
+    now = sizes_and_sums(cwd(context, context.run_title))
+
+    for path <- paths do
+      of = fn files -> Map.filter(files, fn {file, _} -> hd(Path.split(file)) == path end) end
+      before = of.(context.beside_checkpoints)
+      assert before != %{}
+      assert of.(now) == before
+    end
+
+    Map.put(context, :left_paths, paths)
+  end
+
+  step "the thread names them as not kept in the checkpoint", context do
+    items = StreamState.list(World.state(context, context.run_title), "turn-item")
+
+    assert [%{"message" => message} = notice] =
+             Enum.filter(items, &(&1["title"] == "Not kept in this checkpoint"))
+
+    assert notice["type"] == "system_notice"
+    refute notice["level"]
+    for path <- context.left_paths, do: assert(message =~ ~r/[ ]#{Regex.escape(path)}[ \/]/)
+    context
+  end
+
   step "thread {string} works in a subfolder that its repository ignores, with no tracked files",
        %{args: [thread]} = context do
     ignored_thread(context, thread, false)
@@ -2748,18 +2926,22 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
   # The other MCs are VMs of their own, each held in the `git add` of its capture.
   step "an MC was killed while it captured a checkpoint of the repository of {string}",
        %{args: [thread]} = context do
-    before = private_indexes(context, thread)
+    indexes = private_indexes(context, thread)
+    {folders, stored} = objects(context, thread)
     killed = OtherMc.capturing(cwd(context, thread), Mc.tmp_dir(context.mc, "killed-mc"))
     :ok = OtherMc.kill(killed)
-    assert [_left] = private_indexes(context, thread) -- before
-    context
+    assert [index] = private_indexes(context, thread) -- indexes
+    assert [folder] = elem(objects(context, thread), 0) -- folders
+    Map.merge(context, %{left_index: index, left_folder: folder, stored: stored})
   end
 
   step "another MC is capturing a checkpoint of the repository of {string}",
        %{args: [thread]} = context do
-    before = private_indexes(context, thread)
+    indexes = private_indexes(context, thread)
+    {folders, _} = objects(context, thread)
     OtherMc.capturing(cwd(context, thread), Mc.tmp_dir(context.mc, "other-mc"))
-    assert [live] = private_indexes(context, thread) -- before
+    assert [live] = private_indexes(context, thread) -- indexes
+    assert [live_folder] = elem(objects(context, thread), 0) -- folders
     test = self()
     handler = {__MODULE__, make_ref()}
 
@@ -2772,13 +2954,40 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
       )
 
     ExUnit.Callbacks.on_exit(fn -> :telemetry.detach(handler) end)
-    Map.merge(context, %{run_title: thread, live_index: live})
+    Map.merge(context, %{run_title: thread, live_index: live, live_folder: live_folder})
   end
 
   step "the repository's metadata folder holds only the running MC's temporary index", context do
-    assert_receive {:swept, %{removed: [_left]}}, 15_000
+    assert_receive {:swept, %{removed: removed}}, 15_000
+    assert context.left_index in Enum.map(removed, &Path.basename/1)
     assert private_indexes(context, context.run_title) == [context.live_index]
     context
+  end
+
+  step "the repository's object store holds only the running MC's temporary folder", context do
+    assert_receive {:swept, %{removed: removed}}, 15_000
+    assert context.left_folder in Enum.map(removed, &Path.basename/1)
+    assert {[folder], _} = objects(context, context.run_title)
+    assert folder == context.live_folder
+    context
+  end
+
+  step "the repository keeps its other objects", context do
+    assert context.stored != []
+    assert context.stored -- elem(objects(context, context.run_title), 1) == []
+    git(cwd(context, context.run_title), ~w(fsck --full --no-progress))
+    context
+  end
+
+  # The object folders of captures in a thread's repository, and the files of its own.
+  defp objects(context, thread) do
+    path = ~w(rev-parse --path-format=absolute --git-path objects)
+    dir = cwd(context, thread) |> git(path) |> String.trim()
+
+    {folders, own} =
+      dir |> File.ls!() |> Enum.split_with(&String.starts_with?(&1, "hal-c2-checkpoint-objects-"))
+
+    {folders, Enum.flat_map(own, &Path.wildcard(Path.join([dir, &1, "*"])))}
   end
 
   defp private_indexes(context, thread) do
@@ -3568,6 +3777,28 @@ defmodule HalC2.Steps.Orchestration.CheckpointsAndRollback do
     case File.read(Path.join(context.fake_git, "calls")) do
       {:ok, calls} -> String.split(calls, "\n", trim: true)
       _ -> []
+    end
+  end
+
+  # A folder as Cargo, pytest and others mark their caches (https://bford.info/cachedir/).
+  defp build_cache(cwd, folder, content) do
+    folder = Path.join(cwd, folder)
+    File.mkdir_p!(folder)
+    File.write!(Path.join(folder, "CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55")
+    File.write!(Path.join(folder, "app.o"), content)
+  end
+
+  # A sparse file, a byte over what a checkpoint takes in of an untracked one.
+  defp over_bound(cwd, file) do
+    {:ok, io} = :file.open(Path.join(cwd, file), [:write, :raw])
+    {:ok, _} = :file.position(io, Checkpoint.LeftOut.max_file_bytes() + 1)
+    :ok = :file.truncate(io)
+    :ok = :file.close(io)
+  end
+
+  defp sizes_and_sums(cwd) do
+    for {path, content} <- files(cwd), into: %{} do
+      {path, {byte_size(content), :erlang.md5(content)}}
     end
   end
 

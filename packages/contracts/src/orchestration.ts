@@ -176,6 +176,14 @@ export const OrchestrationCheckpointFile = Schema.Struct({
 });
 export type OrchestrationCheckpointFile = typeof OrchestrationCheckpointFile.Type;
 
+/** What all of a checkpoint's files come to, sent when `files` lists only the first of them. */
+export const OrchestrationCheckpointFilesTotal = Schema.Struct({
+  count: NonNegativeInt,
+  additions: NonNegativeInt,
+  deletions: NonNegativeInt,
+});
+export type OrchestrationCheckpointFilesTotal = typeof OrchestrationCheckpointFilesTotal.Type;
+
 export const OrchestrationCheckpointStatus = Schema.Literals(["ready", "missing", "error"]);
 export type OrchestrationCheckpointStatus = typeof OrchestrationCheckpointStatus.Type;
 
@@ -185,6 +193,7 @@ export const OrchestrationCheckpointSummary = Schema.Struct({
   checkpointRef: CheckpointRef,
   status: OrchestrationCheckpointStatus,
   files: Schema.Array(OrchestrationCheckpointFile),
+  filesTotal: Schema.optionalKey(OrchestrationCheckpointFilesTotal),
   assistantMessageId: Schema.NullOr(MessageId),
   completedAt: IsoDateTime,
 });

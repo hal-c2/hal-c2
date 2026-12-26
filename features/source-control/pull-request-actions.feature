@@ -82,6 +82,51 @@ Feature: Acting on a pull request
       | squash |
       | rebase |
 
+  # A merge names the commit the user was shown, so a push between the read and the press is not
+  # merged unread. GitHub and Forgejo compare it themselves; for Azure DevOps the MC does, just
+  # before it asks. GitLab has no merge here.
+  # Left for the desktop and the phone: they send no commit with these actions yet.
+  @mc @desktop @mobile @backlog-desktop @backlog-mobile
+  Scenario Outline: Merging a pull request that was pushed to since the user read it is refused
+    Given the user read an open pull request on <host>
+    And its author has pushed a commit since
+    When the user merges the pull request they read
+    Then no commit of it is merged
+    And the user is told there are new commits since they read it, so it was not merged
+    But merging it after reading it again merges it with the new commit
+
+    Examples:
+      | host         |
+      | GitHub       |
+      | Forgejo      |
+      | Azure DevOps |
+
+  @mc @desktop @mobile @backlog-desktop @backlog-mobile
+  Scenario Outline: Auto-merge is not turned on for a pull request that was pushed to since the user read it
+    Given the user read an open pull request on <host>
+    And its author has pushed a commit since
+    When the user enables auto-merge on the pull request they read
+    Then auto-merge is not enabled
+    And the user is told there are new commits since they read it, so auto-merge was not turned on
+    But enabling it after reading it again enables it for the new commit
+
+    Examples:
+      | host         |
+      | GitHub       |
+      | Azure DevOps |
+
+  @tui
+  Scenario Outline: The terminal merges only the commit it read
+    Given the author of pull request 42 pushes a commit after the terminal read it
+    When the user chooses "<choice>" by squash from the actions of pull request 42
+    Then the host is asked to <action> pull request 42 by squash at the commit the terminal read
+    And the user is told "<told>"
+
+    Examples:
+      | choice              | action            | told                                                                                                        |
+      | Merge…              | merge             | There are new commits since you read this, so it was not merged. Refresh it before trying again.            |
+      | Turn on auto-merge… | enable-auto-merge | There are new commits since you read this, so auto-merge was not turned on. Refresh it before trying again. |
+
   @mc
   Scenario: Marking a draft ready for review
     Given pull request 42 is a draft

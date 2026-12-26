@@ -725,8 +725,10 @@ impl Git {
                 .cloned()
                 .unwrap_or(Json::Null),
         );
-        if let Some(ahead) = remote.get("aheadOfDefaultCount") {
-            status.insert("aheadOfDefaultCount".into(), ahead.clone());
+        for key in ["aheadOfDefaultCount", "upstreamRef"] {
+            if let Some(value) = remote.get(key) {
+                status.insert(key.into(), value.clone());
+            }
         }
         Some(status)
     }
@@ -766,7 +768,19 @@ impl Git {
                 terms(s).singular
             ));
         }
-        if count(s, "behindCount") > 0 {
+        // What the counts are against and what they are, once the MC names it;
+        // one that does not leaves the hint.
+        let upstream = s
+            .get("upstreamRef")
+            .and_then(Json::as_str)
+            .map_or(Json::Null, |name| {
+                json!({
+                    "name": name,
+                    "aheadCount": count(s, "aheadCount"),
+                    "behindCount": count(s, "behindCount"),
+                })
+            });
+        if upstream.is_null() && count(s, "behindCount") > 0 {
             hints.push(format!(
                 "Behind upstream by {} \u{2014} pull or rebase before pushing.",
                 count(s, "behindCount")
@@ -835,6 +849,7 @@ impl Git {
                 "menu": menu_items(current.as_ref(), self.busy()),
                 "canPublish": current.is_some() && flag(s, "isRepo") && !flag(s, "hasPrimaryRemote"),
                 "hints": hints,
+                "upstream": upstream,
                 "branch": if current.is_some() && has_branch(s) { json!(text(&Json::Object(s.clone()), "refName")) } else { Json::Null },
                 "isDefaultRef": flag(s, "isDefaultRef"),
                 "files": files,

@@ -94,6 +94,16 @@ Feature: Threads stopped by a usage limit
     When it continues on its own at the reset and finishes
     Then the task's result is delivered to the thread that delegated it
 
+  # Upstream #27791: a Codex session's first request can stop on a limit whose reset Codex
+  # only gives when asked. The caller was told the task failed before Codex answered.
+  @mc
+  Scenario: A delegated Codex task waits for a reset Codex gives only when asked
+    Given Codex gives the reset of a usage limit only when asked
+    When a delegated Codex task stops on that limit
+    Then the task waits for the reset and its caller is told nothing
+    When it continues on its own at the reset and finishes
+    Then the task's result is delivered to the thread that delegated it
+
   # Upstream #30363: the recovery sweep still armed a subagent whose parent was archived or deleted,
   # spending the user's quota on a task nobody would read.
   # Upstream #27951: turning auto-resume on armed subagents of a settled caller too, and their

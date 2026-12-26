@@ -286,7 +286,7 @@ defmodule HalC2.Acp.Auth do
         end
 
       {:error, reason} ->
-        fail("Could not open the sign-in terminal: #{inspect(reason)}")
+        fail("Could not open the sign-in terminal: #{message(reason)}")
     end
   end
 
@@ -493,6 +493,5 @@ defmodule HalC2.Acp.Auth do
   defp redacted(reason), do: reason |> message() |> HalC2.Acp.Stderr.redact()
 
   defp message(%{"message" => message}) when is_binary(message), do: message
-  defp message(reason) when is_binary(reason), do: reason
-  defp message(reason), do: inspect(reason)
+  defp message(reason), do: HalC2.ProviderEnding.words(reason)
 end

@@ -128,7 +128,21 @@ fn the_pill_offers_what_the_checkout_needs_next() {
         json!(["Behind upstream by 2 \u{2014} pull or rebase before pushing."])
     );
 
+    assert_eq!(state["upstream"], Json::Null);
+
+    // An MC that names the upstream has it beside its counts, in the hint's place.
+    let mut named = remote(1, 2);
+    named["upstreamRef"] = json!("main");
+    status(&hub, local(false, false), named);
+    let state = pill(&hub);
+    assert_eq!(
+        state["upstream"],
+        json!({"name": "main", "aheadCount": 1, "behindCount": 2})
+    );
+    assert_eq!(state["hints"], json!([]));
+
     status(&hub, local(false, false), remote(1, 0));
+    assert_eq!(pill(&hub)["upstream"], Json::Null);
     assert_eq!(pill(&hub)["quickAction"]["label"], "Push & create PR");
 
     let mut gitlab = local(false, false);

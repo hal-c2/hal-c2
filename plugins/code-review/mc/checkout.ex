@@ -377,6 +377,7 @@ defmodule HalC2Plugins.CodeReview.Checkout do
           "-q",
           "--no-tags",
           "--no-write-fetch-head",
+          "--",
           url,
           "+#{head}:refs/head",
           "+refs/heads/#{base}:refs/base"
@@ -1366,7 +1367,7 @@ defmodule HalC2Plugins.CodeReview.Checkout do
   # The address git fetches `url` from, after the `insteadOf` rewrites in the config it
   # is given: the server a token's helper is for.
   defp fetched_url(clone, url) do
-    case git(clone, ["ls-remote", "--get-url", url]) do
+    case git(clone, ["ls-remote", "--get-url", "--", url]) do
       {:ok, fetched} when fetched != "" -> fetched
       _ -> url
     end
@@ -1389,14 +1390,15 @@ defmodule HalC2Plugins.CodeReview.Checkout do
         gh = String.replace(gh, "'", "'\\''")
         helper = "!'#{gh}' auth git-credential"
 
-        case origin(url) do
-          nil ->
-            {:ok, {["-c", "credential.helper=", "-c", "credential.helper=" <> helper], []}}
+        origin = origin(url)
+        server = origin && String.replace(origin, ~r{\Ahttps?://}, "")
+        scope = if origin, do: "credential.#{origin}.helper=", else: "credential.helper="
 
-          origin ->
-            {:ok,
-             {["-c", "credential.helper=", "-c", "credential.#{origin}.helper=" <> helper], []}}
-        end
+        # Git runs gh with this environment: a token in it for one server is not given to
+        # another, nor to whichever server an unscoped helper is asked about.
+        {:ok,
+         {["-c", "credential.helper=", "-c", scope <> helper],
+          HalC2.SourceControl.EnvTokens.env("gh", ~w(auth git-credential), host: server || :any)}}
     end
   end
 

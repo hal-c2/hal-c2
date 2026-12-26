@@ -3,9 +3,10 @@ defmodule HalC2.Acp.OpenCode do
   The HTTP API of the server OpenCode 1's `opencode acp --port` runs beside its ACP
   stdio, for what ACP has no call for (`OpenCodeAdapterV2`): forking a session at a user message, which
   is how a thread rewinds and how a forked thread starts, reading the session's
-  messages, whose ids name those cut points, and titling the session with the thread's
-  name. The server listens on loopback and takes
-  the `opencode` user with a password made for the process.
+  messages, whose ids name those cut points, titling the session with the thread's
+  name, and refusing what a subagent asks permission for (`HalC2.Acp.OpenCode.Asks`).
+  The server listens on loopback and takes the `opencode` user with a password made for
+  the process.
 
   OpenCode's fork keeps the messages before the one it is given (exclusive) and gives
   the copies new ids, in order.
@@ -59,8 +60,17 @@ defmodule HalC2.Acp.OpenCode do
     # The command as it was before it was given a server, should `command` have one.
     command = Process.delete(@asked) || command
 
+    case major(version) do
+      nil -> nil
+      major -> keep(command, major == 1)
+    end
+  end
+
+  @doc "The major of a release's `version`; nil for one that is no release's (see `learn/2`)."
+  @spec major(term) :: pos_integer | nil
+  def major(version) do
     case is_binary(version) && Regex.run(~r/^\s*v?([1-9]\d*)\./, version) do
-      [_, major] -> keep(command, major == "1")
+      [_, major] -> String.to_integer(major)
       _ -> nil
     end
   end
@@ -202,6 +212,105 @@ defmodule HalC2.Acp.OpenCode do
     end
   end
 
+  @doc "The folder `session` runs in, whichever one the agent was started or resumed in."
+  @spec folder(server, String.t()) :: {:ok, String.t()} | {:error, String.t()}
+  def folder(server, session) do
+    case request(server, :get, "/session/#{session}", nil) do
+      {:ok, 200, %{"directory" => folder}} when is_binary(folder) -> {:ok, folder}
+      other -> {:error, failure("read the session", other)}
+    end
+  end
+
+  @doc "The permission asks waiting for an answer in `folder`, whatever their session."
+  @spec asks(server, String.t()) :: {:ok, [map]} | {:error, String.t()}
+  def asks(server, folder) do
+    case request(server, :get, "/permission", nil, [within(folder)]) do
+      {:ok, 200, asks} when is_list(asks) -> {:ok, asks}
+      other -> {:error, failure("list the permission requests", other)}
+    end
+  end
+
+  @doc """
+  Refuses the ask `id` of a session in `folder`, telling its agent `message`. `:gone` for
+  an ask that no longer waits.
+  """
+  @spec refuse(server, String.t(), String.t(), String.t()) :: :ok | :gone | {:error, String.t()}
+  def refuse(server, folder, id, message) do
+    path = "/permission/#{encode(id)}/reply"
+    body = %{"reply" => "reject", "message" => message}
+
+    case request(server, :post, path, body, [within(folder)]) do
+      {:ok, 200, _} -> :ok
+      {:ok, 404, _} -> :gone
+      other -> {:error, failure("refuse the permission request", other)}
+    end
+  end
+
+  @typedoc "An open event stream: its connection, and whether it was answered yet."
+  @type stream :: {Mint.HTTP.t(), :asked | :open}
+
+  @doc """
+  Opens the stream of the server's events (server-sent) in `folder`. What the calling
+  process then receives of it is read with `heard/2`.
+  """
+  @spec listen(server, String.t()) :: {:ok, stream} | {:error, String.t()}
+  def listen(server, folder) do
+    uri = URI.parse(server.url)
+    headers = [{"accept", "text/event-stream"}, authorization(server), within(folder)]
+
+    with {:ok, conn} <-
+           Mint.HTTP.connect(:http, uri.host, uri.port,
+             protocols: [:http1],
+             transport_opts: [timeout: 5_000]
+           ),
+         {:ok, conn, _ref} <- Mint.HTTP.request(conn, "GET", "/event", headers, nil) do
+      {:ok, {conn, :asked}}
+    else
+      {:error, reason} -> {:error, unheard(reason)}
+      {:error, _conn, reason} -> {:error, unheard(reason)}
+    end
+  end
+
+  @doc """
+  What a socket's `message` carries of `stream`: its data, "" for a message of another
+  one, or `:ended` once an answered stream is over.
+  """
+  @spec heard(stream, term) :: {:ok, stream, binary} | :ended | {:error, String.t()}
+  def heard({conn, phase} = stream, message) do
+    case Mint.HTTP.stream(conn, message) do
+      :unknown ->
+        {:ok, stream, ""}
+
+      {:ok, conn, responses} ->
+        phase = if List.keymember?(responses, :status, 0), do: :open, else: phase
+
+        case List.keyfind(responses, :status, 0) do
+          {:status, _, status} when status != 200 ->
+            {:error, failure("follow its events", {:ok, status, nil})}
+
+          _ ->
+            if List.keymember?(responses, :done, 0),
+              do: :ended,
+              else: {:ok, {conn, phase}, for({:data, _, data} <- responses, into: "", do: data)}
+        end
+
+      {:error, _conn, _reason, _responses} when phase == :open ->
+        :ended
+
+      {:error, _conn, reason, _responses} ->
+        {:error, unheard(reason)}
+    end
+  end
+
+  @doc "Closes `stream`."
+  @spec hang_up(stream) :: :ok
+  def hang_up({conn, _phase}) do
+    Mint.HTTP.close(conn)
+    :ok
+  end
+
+  defp unheard(reason), do: failure("follow its events", {:error, reason})
+
   @doc """
   `env` with OpenCode's own switch that leaves out the project's configuration, for an
   untrusted checkout. It comes after the project's variables, so the checkout cannot turn
@@ -245,19 +354,28 @@ defmodule HalC2.Acp.OpenCode do
   end
 
   defp failure(action, {:error, reason}),
-    do: "OpenCode could not #{action}: #{inspect(reason)}"
+    do: "OpenCode could not #{action}: #{HalC2.ProviderEnding.words(reason)}"
 
-  defp request(server, method, path, body) do
-    auth =
-      {~c"authorization", ~c"Basic " ++ to_charlist(Base.encode64("opencode:#{server.password}"))}
+  # The folder a request is about, as OpenCode's own client names it.
+  defp within(folder), do: {"x-opencode-directory", encode(folder)}
+
+  defp encode(text), do: URI.encode(text, &URI.char_unreserved?/1)
+
+  defp authorization(server),
+    do: {"authorization", "Basic " <> Base.encode64("opencode:#{server.password}")}
+
+  defp request(server, method, path, body, headers \\ []) do
+    headers =
+      for {name, value} <- [authorization(server) | headers],
+          do: {to_charlist(name), to_charlist(value)}
 
     url = to_charlist(server.url <> path)
     timeout = Map.get(server, :timeout, @timeout)
 
     request =
       case method do
-        method when method in [:get, :delete] -> {url, [auth]}
-        _ -> {url, [auth], ~c"application/json", JSON.encode!(body || %{})}
+        method when method in [:get, :delete] -> {url, headers}
+        _ -> {url, headers, ~c"application/json", JSON.encode!(body || %{})}
       end
 
     case :httpc.request(method, request, [timeout: timeout, connect_timeout: min(timeout, 5_000)],

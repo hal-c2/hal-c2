@@ -859,7 +859,7 @@ defmodule HalC2.Space do
       messages =
         Streams.read(thread_id, fn state ->
           state
-          |> StreamState.all("message")
+          |> HalC2.Projection.Timeline.shown_messages()
           |> Enum.filter(&(&1["role"] in ["user", "assistant"] and &1["streaming"] != true))
         end)
 

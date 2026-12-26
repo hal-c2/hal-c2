@@ -231,6 +231,30 @@ Feature: Settings scopes and inheritance
       And settings.json still holds the user's text for them to fix
 
     @mc
+    Scenario: A member's change over a settings file that is not valid JSON waits until it is repaired
+      Given settings.json holds a hand edit that is not valid JSON
+      When another member shares a newer change to the default runtime mode
+      Then settings.json still holds the user's text for them to fix
+      And the MC keeps using the settings it had
+      When the user repairs settings.json
+      And the other member shares its settings again
+      Then settings.json holds both the user's repair and the member's change
+
+    @mc
+    Scenario: A hand edit the MC has not noticed yet is kept over a member's older change
+      Given the user edited settings.json by hand a moment ago
+      When another member shares older changes to the edited setting and another one before the MC has read the edit
+      Then settings.json holds the hand edit and the member's other change
+
+    @mc
+    Scenario: An editor moving settings.json aside while it saves resets nothing
+      Given the MC is running with its settings
+      When the user's editor moves settings.json aside and the MC looks before it writes the new one
+      Then the MC keeps using the settings it had
+      And connected clients are not sent broken settings
+      And the other members are not told of a change
+
+    @mc
     Scenario: A settings file that cannot be read at startup is kept for repair
       Given settings.json is not valid JSON
       When the MC starts

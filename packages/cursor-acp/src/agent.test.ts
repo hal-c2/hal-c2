@@ -10,6 +10,7 @@ import {
   type CursorSdk,
   type RunPage,
 } from "./agent.ts";
+import type { Host } from "./host.ts";
 
 const credentials: StoredSdkCredentials = {
   version: 1,
@@ -44,6 +45,7 @@ function fakeSdk(updates: ReadonlyArray<InteractionUpdate>) {
       }),
     createAgent: async () => agent,
     resumeAgent: async () => agent,
+    useHttp1: () => {},
     isAuthError: () => false,
   };
   let cancelled: (() => void) | undefined;
@@ -78,9 +80,10 @@ function client(
   sdk: CursorSdk,
   mode: "full-access" | "text-generation-unsandboxed" = "full-access",
   trusted = true,
+  host: Host = { env: { HOME: "/nonexistent" } },
 ) {
   const out: Array<Record<string, unknown>> = [];
-  const acp = makeCursorAcp({ sdk, mode, trusted, write: (m) => out.push(m as never) });
+  const acp = makeCursorAcp({ sdk, mode, trusted, host, write: (m) => out.push(m as never) });
   let id = 0;
   const call = async (method: string, params: object = {}) => {
     const mine = ++id;
@@ -375,6 +378,7 @@ describe("Cursor over ACP", () => {
     const hanging: CursorSdk = { ...sdk, listModels: () => new Promise(() => {}) };
     const out: Array<Record<string, unknown>> = [];
     const acp = makeCursorAcp({
+      host: { env: { HOME: "/nonexistent" } },
       sdk: hanging,
       mode: "full-access",
       catalogTimeoutMs: 20,
@@ -385,6 +389,48 @@ describe("Cursor over ACP", () => {
     finishLogin();
     await signingIn;
     expect(out.find((m) => m.id === 100)).toMatchObject({ result: {} });
+  });
+
+  it("asks for a model list that timed out once more, for a probe alone", async () => {
+    // What each read does, in turn: hang, fail or (when none is left) answer.
+    const open = async (reads: Array<"hang" | "fail">, params: object) => {
+      const { sdk } = fakeSdk([]);
+      await sdk.store.save(credentials);
+      let asked = 0;
+      const out: Array<Record<string, unknown>> = [];
+      const acp = makeCursorAcp({
+        host: { env: { HOME: "/nonexistent" } },
+        sdk: {
+          ...sdk,
+          listModels: (key) => {
+            const read = reads[asked++];
+            if (read === "hang") return new Promise(() => {});
+            if (read === "fail") return Promise.reject(new Error("socket hang up"));
+            return sdk.listModels(key);
+          },
+        },
+        mode: "full-access",
+        catalogTimeoutMs: 5,
+        write: (m) => out.push(m as never),
+      });
+      await acp.receive({ id: 1, method: "session/new", params: { cwd: "/work", ...params } });
+      const { result } = out.find((m) => m.id === 1) as { result?: any };
+      return {
+        asked,
+        error: result._meta.catalogError,
+        models: result.configOptions[0].options.map((option: { value: string }) => option.value),
+      };
+    };
+    const probe = { _meta: { probe: true } };
+
+    expect(await open(["hang"], probe)).toEqual({
+      asked: 2,
+      error: undefined,
+      models: ["default", "gpt-9"],
+    });
+    expect(await open(["hang", "hang"], probe)).toMatchObject({ asked: 2, error: "timeout" });
+    expect(await open(["fail"], probe)).toMatchObject({ asked: 1, error: "failed" });
+    expect(await open(["hang"], {})).toMatchObject({ asked: 1, error: "timeout" });
   });
 
   it("sends only a bounded tail of a running shell's output per delta", () => {
@@ -859,5 +905,168 @@ describe("a Cursor run's token usage", () => {
     await call("session/new", { cwd: "/work" });
     expect((await call("session/prompt", prompt)).result.usage.totalTokens).toBe(3_500);
     expect(out.some((m: any) => m.params?.update?.sessionUpdate === "usage_update")).toBe(false);
+  });
+});
+
+describe("a Cursor shell's exit", () => {
+  const shell = { type: "shell", args: { command: "npm test" } };
+  const exited = (exitCode: number) =>
+    [
+      { type: "tool-call-started", callId: "c1", toolCall: shell },
+      {
+        type: "tool-call-completed",
+        callId: "c1",
+        toolCall: {
+          ...shell,
+          result: { status: "success", value: { stdout: "out", stderr: "", exitCode } },
+        },
+      },
+    ] as unknown as ReadonlyArray<InteractionUpdate>;
+  const lastOf = (updates: ReadonlyArray<InteractionUpdate>, stopped: boolean) => {
+    const seen: object[] = [];
+    const translate = makeUpdateTranslator(
+      (update) => seen.push(update),
+      (_child, update) => seen.push(update),
+      { stopped: () => stopped },
+    );
+    for (const update of updates) translate(update);
+    return seen.at(-1);
+  };
+
+  it("is failed when it is not zero, and keeps the code and output", () => {
+    expect(lastOf(exited(0), false)).toMatchObject({ status: "completed" });
+    expect(lastOf(exited(2), false)).toMatchObject({
+      status: "failed",
+      rawOutput: { exitCode: 2 },
+      content: [{ content: { text: "out" } }],
+    });
+    expect(lastOf(exited(2), false)).not.toHaveProperty("_meta");
+  });
+
+  it("is interrupted, not failed, when the user stopped the run, a subagent's too", () => {
+    const interrupted = { status: "failed", _meta: { interrupted: true } };
+    expect(lastOf(exited(143), true)).toMatchObject(interrupted);
+    const inSubagent = exited(143).map((taskUpdate) => ({
+      type: "tool-call-delta",
+      callId: "task-1",
+      taskUpdate,
+    })) as unknown as ReadonlyArray<InteractionUpdate>;
+    expect(lastOf(inSubagent, true)).toMatchObject(interrupted);
+    // One that had already ended well stays completed.
+    expect(lastOf(exited(0), true)).toMatchObject({ status: "completed" });
+  });
+});
+
+describe("the model a Cursor run is sent", () => {
+  const variant = (effort: string, fast: string, more: object = {}) => ({
+    displayName: `${effort} ${fast}`,
+    params: [
+      { id: "effort", value: effort },
+      { id: "fast", value: fast },
+    ],
+    ...more,
+  });
+  const parameters = [
+    { id: "effort", values: [{ value: "low" }, { value: "high" }, { value: "max" }] },
+    { id: "fast", values: [{ value: "false" }, { value: "true" }] },
+  ];
+  const variants = [
+    variant("low", "false"),
+    variant("high", "false", { isDefault: true }),
+    variant("high", "true"),
+    variant("max", "true", { isMaxMode: true }),
+  ];
+  const selected = async (value: string, params?: ReadonlyArray<object>) => {
+    const { sdk, sent } = fakeSdk([]);
+    await sdk.store.save(credentials);
+    const { call } = client({
+      ...sdk,
+      listModels: async () => [
+        { id: "composer-3", displayName: "Composer 3", aliases: ["composer", "default"] },
+        { id: "gpt-9", displayName: "GPT 9", aliases: ["composer-3", "gpt"], parameters, variants },
+      ],
+    });
+    const { result } = await call("session/new", { cwd: "/work" });
+    await call("session/set_config_option", {
+      sessionId: "agent-1",
+      configId: "model",
+      value,
+      ...(params === undefined ? {} : { _meta: { params } }),
+    });
+    await call("session/prompt", {
+      sessionId: "agent-1",
+      prompt: [{ type: "text", text: "hi" }],
+    });
+    return { model: sent[0]?.options.model, options: result.configOptions[0].options };
+  };
+
+  it("has the catalog's default for each parameter the user left unset", async () => {
+    const defaults = [
+      { id: "effort", value: "high" },
+      { id: "fast", value: "false" },
+    ];
+    expect((await selected("gpt-9")).model).toEqual({ id: "gpt-9", params: defaults });
+    expect((await selected("gpt-9", [])).model).toEqual({ id: "gpt-9", params: defaults });
+  });
+
+  it("keeps every parameter the user picked", async () => {
+    expect((await selected("gpt-9", [{ id: "fast", value: "true" }])).model).toEqual({
+      id: "gpt-9",
+      params: [
+        { id: "fast", value: "true" },
+        { id: "effort", value: "high" },
+      ],
+    });
+    // No variant is both max and not fast, so the default is not forced beside the pick.
+    expect((await selected("gpt-9", [{ id: "effort", value: "max" }])).model).toEqual({
+      id: "gpt-9",
+      params: [{ id: "effort", value: "max" }],
+      maxMode: true,
+    });
+  });
+
+  it("is only its id when the catalog lists no parameters for it", async () => {
+    expect((await selected("composer-3")).model).toEqual({ id: "composer-3" });
+    expect((await selected("unlisted")).model).toEqual({ id: "unlisted" });
+  });
+
+  it("is the model an alias names, which the catalog reports", async () => {
+    const { model, options } = await selected("gpt");
+    expect(model).toMatchObject({ id: "gpt-9" });
+    expect(options[2]._meta.aliases).toEqual(["composer-3", "gpt"]);
+    // A model's own id, and Auto, are never another model's alias.
+    expect((await selected("composer-3")).model).toEqual({ id: "composer-3" });
+    expect((await selected("default")).model).toEqual({ id: "default" });
+  });
+
+  it("is the model the newest catalog gives an alias to", async () => {
+    const { sdk, sent } = fakeSdk([]);
+    await sdk.store.save(credentials);
+    const catalogs = [
+      [{ id: "gpt-9", displayName: "GPT 9", aliases: ["gpt"] }],
+      [
+        { id: "gpt-9", displayName: "GPT 9" },
+        { id: "gpt-10", displayName: "GPT 10", aliases: ["gpt"] },
+      ],
+    ];
+    const { call } = client({
+      ...sdk,
+      listModels: async () => {
+        const next = catalogs.shift();
+        if (next === undefined) throw new Error("no answer");
+        return next;
+      },
+    });
+    const run = async () => {
+      const { result } = await call("session/new", { cwd: "/work" });
+      const { sessionId } = result;
+      await call("session/set_config_option", { sessionId, configId: "model", value: "gpt" });
+      await call("session/prompt", { sessionId, prompt: [{ type: "text", text: "hi" }] });
+      return sent.at(-1)?.options.model;
+    };
+    expect(await run()).toEqual({ id: "gpt-9" });
+    expect(await run()).toEqual({ id: "gpt-10" });
+    // A list that could not be read leaves the last one standing.
+    expect(await run()).toEqual({ id: "gpt-10" });
   });
 });

@@ -195,20 +195,21 @@ defmodule HalC2.Projection.Shell do
 
   @doc """
   The run with the highest ordinal, passing over runs held for the user that never
-  started (`queueHeld`, still queued or cancelled while held): they wait behind the
-  run that stopped, so a usage limit's stop stays the thread's latest run until the
-  queue resumes. A run cancelled after it started counts: resuming clears the hold
-  before a run starts. Runs stored without an ordinal fall back to the order they
-  were made (the order of `runs`).
+  started (`queueHeld`, still queued or cancelled while held) and runs cancelled before
+  they started: a usage limit's stop stays the thread's latest run until the queue
+  resumes, and a thread ends as its last run that started did. A run cancelled after it
+  started counts: resuming clears the hold before a run starts. So does one cancelled
+  before it started when the thread has no other. Runs stored without an ordinal fall
+  back to the order they were made (the order of `runs`).
   """
   @spec latest_run([map]) :: map | nil
   def latest_run(runs) do
-    runs
-    |> Enum.reverse()
-    |> Enum.reject(&held_never_started?/1)
-    # The first of equals: of runs stored without an ordinal, the newest.
-    |> Enum.max_by(&(get(&1, "ordinal") || 0), fn -> nil end)
+    runs = runs |> Enum.reverse() |> Enum.reject(&held_never_started?/1)
+    newest(Enum.reject(runs, &cancelled_unstarted?/1)) || newest(runs)
   end
+
+  # The first of equals: of runs stored without an ordinal, the newest.
+  defp newest(runs), do: Enum.max_by(runs, &(get(&1, "ordinal") || 0), fn -> nil end)
 
   @doc """
   Held for the user and never started, as `latest_run/1` passes over: still
@@ -219,6 +220,11 @@ defmodule HalC2.Projection.Shell do
   @spec held_never_started?(map) :: boolean
   def held_never_started?(run),
     do: get(run, "status") in ["queued", "cancelled"] and get(run, "queueHeld") == true
+
+  @doc "Whether `run` was cancelled before it started: in the queue, or as its workspace was prepared."
+  @spec cancelled_unstarted?(map) :: boolean
+  def cancelled_unstarted?(run),
+    do: get(run, "status") == "cancelled" and get(run, "startedAt") == nil
 
   # The latest run answers a message the MC sent for the agent (a notification, a delegated
   # result), a wake rather than something the user wrote. Present only when true.

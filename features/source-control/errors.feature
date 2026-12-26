@@ -222,8 +222,6 @@ Feature: When source control goes wrong
       | glab missing                     | the user is told glab is not installed             |
       | another error on the notes alone | the rest of the activity shows, marked as partial  |
 
-    # GitLab's rate limit fails the read, but nothing waits out its backoff yet.
-    @backlog
     Examples: Waiting out GitLab's backoff
       | failure                          | outcome                                            |
       | a rate limit                     | GitLab is asked again only after its backoff       |

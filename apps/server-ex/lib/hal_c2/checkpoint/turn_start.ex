@@ -248,7 +248,7 @@ defmodule HalC2.Checkpoint.TurnStart do
     switched = switched |> Enum.chunk_every(2) |> Enum.map(&List.to_tuple/1)
     # Without the MC's own files: `previous` may be from before checkpoints left them out,
     # and a start that took them over would keep them.
-    paths = HalC2.Workspace.git_scope(cwd).all
+    paths = HalC2.Workspace.own_scope(cwd).all
     [dirty_before, dirty_now, changed | switched] = diffs!(cwd, pairs ++ switched, opts, paths)
 
     # Each of the turn's own files, with the first place in the turn it was changed.

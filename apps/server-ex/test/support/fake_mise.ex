@@ -1,9 +1,10 @@
 defmodule HalC2.Test.FakeMise do
   @moduledoc """
   A mise that knows `path:` tools. `mise which NAME` answers from the `mise.toml` of the
-  folder it runs in or the nearest above it, else from the user's own configuration. Run
-  by another name it is that tool's shim: it runs what `which` names, as long as it can
-  read the user's trust records.
+  folder it runs in or the nearest above it, else from the user's own configuration.
+  `mise bin-paths` lists the folders of all the tools there, installed or not, and
+  `mise config ls --json` names that configuration. Run by another name it is that tool's
+  shim: it runs what `which` names, as long as it can read the user's trust records.
   """
 
   @script ~S"""
@@ -13,8 +14,20 @@ defmodule HalC2.Test.FakeMise do
   while [ "$dir" != / ] && [ ! -f "$dir/mise.toml" ]; do dir=$(dirname "$dir"); done
   [ ! -f "$dir/mise.toml" ] || config=$dir/mise.toml
 
+  tools=$(sed -n 's/^[a-z]* = "path:\(.*\)"$/\1/p' "$config")
+
   name=${0##*/}
   if [ "$name" = mise ]; then
+    if [ "$1" = bin-paths ]; then
+      for tool in $tools; do
+        [ -d "$tool/bin" ] && echo "$tool/bin" || echo "$tool"
+      done
+      exit 0
+    fi
+    if [ "$1" = config ]; then
+      [ ! -f "$config" ] && echo "[]" || echo "[{\"path\": \"$config\"}]"
+      exit 0
+    fi
     [ "$1" = which ] || exit 1
     name=$2
   elif [ ! -d "${MISE_STATE_DIR:-$HOME/.local/state/mise}/trusted-configs" ]; then
@@ -24,7 +37,7 @@ defmodule HalC2.Test.FakeMise do
     shim=yes
   fi
 
-  for tool in $(sed -n 's/^[a-z]* = "path:\(.*\)"$/\1/p' "$config"); do
+  for tool in $tools; do
     for file in "$tool/$name" "$tool/bin/$name"; do
       [ -x "$file" ] || continue
       [ -z "$shim" ] || exec "$file" "$@"

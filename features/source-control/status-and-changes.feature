@@ -411,7 +411,7 @@ Feature: Repository status and working tree changes
 
   # Upstream #32162: after a restart the background pull request lookups took every git slot, so
   # status waited one to two minutes behind them.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Pull request lookups in the background after a restart do not hold up status
     Given the MC has just restarted and is looking up the pull requests of many threads' branches
     When status is read for "shop"
@@ -661,7 +661,7 @@ Feature: Repository status and working tree changes
       | the user creates the pull request     |
 
   # Legacy: apps/server/src/git/GitManager.ts (STATUS_RESULT_CACHE_TTL)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: Many clients asking for status in the same second cause one read
     Given five clients ask for the status of "shop" within one second
     Then git is asked once for the checkout's status
@@ -669,7 +669,7 @@ Feature: Repository status and working tree changes
 
   # Upstream #24478: overlapping VCS status refreshes share one follow-up refresh instead of running once per caller.
   # Upstream #27103: every refresh a subscriber asked for ran the checkout's git commands again.
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A burst of refreshes reads the checkout at most twice
     Given clients ask to refresh the status of "shop" five times while one read is running
     Then the checkout's status is read at most twice
@@ -691,7 +691,7 @@ Feature: Repository status and working tree changes
     And both clients receive the result
 
   # Legacy: apps/server/src/vcs/VcsStatusBroadcaster.ts (remoteRefreshFailureDelay)
-  @mc @backlog @priority-low
+  @mc @priority-low
   Scenario: A remote that fails to fetch is retried less and less often
     Given the automatic Git fetch interval is 30 seconds
     And the remote of "shop" cannot be reached
@@ -786,7 +786,7 @@ Feature: Repository status and working tree changes
     Then the next status for "notes" reports the repository
 
   # Legacy: apps/server/src/vcs/VcsProcess.ts (VCS_PROCESS_CONCURRENCY, GITHUB_PROCESS_CONCURRENCY)
-  @mc @backlog
+  @mc
   Scenario: Source control commands wait their turn instead of flooding the machine
     Given many threads ask for git work at the same moment
     Then no more than 8 version control commands run at once
@@ -873,7 +873,7 @@ Feature: Repository status and working tree changes
     And the other repository has no new commit
 
   # Upstream #35766: remote status keeps a local upstream named without a slash.
-  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+  @mc @shared
   Scenario: Status counts divergence from a local upstream
     Given the current branch tracks the local branch "main"
     When the user checks sync status

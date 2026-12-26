@@ -575,6 +575,172 @@ defmodule HalC2.WorkspaceTest do
     end
   end
 
+  describe "a save that fails" do
+    setup %{tmp_dir: dir} do
+      # What the MC keeps meanwhile goes in a home of its own.
+      home = Path.join(dir, "mc")
+      File.mkdir_p!(home)
+      put_app(:home, home)
+      put_app(:file_save_notes, true)
+      %{home: home}
+    end
+
+    defp save(root, path, contents),
+      do: Workspace.write_file(%{"cwd" => root, "relativePath" => path, "contents" => contents})
+
+    # Full when the text is written, not yet at the `.gitignore` it is hidden by.
+    defp full_disk do
+      put_app(:file_write, fn
+        file, "*\n" ->
+          :file.write(file, "*\n")
+
+        file, text ->
+          :ok = :file.write(file, binary_part(text, 0, div(byte_size(text), 2)))
+          {:error, :enospc}
+      end)
+    end
+
+    test "leaves the old text, says why, and shows nothing beside it", %{root: root} do
+      File.chmod!(Path.join(root, "src/app.ex"), 0o755)
+      old = File.read!(Path.join(root, "src/app.ex"))
+      full_disk()
+
+      assert {:error, %{"_tag" => "ProjectWriteFileError", "message" => message}} =
+               save(root, "src/app.ex", String.duplicate("new\n", 40))
+
+      assert message =~ "no space left on device"
+      assert File.read!(Path.join(root, "src/app.ex")) == old
+
+      assert {:error, _} = save(root, "src/made.ex", "new\n")
+      assert Enum.sort(File.ls!(Path.join(root, "src"))) == ["app.ex", "deep"]
+      {status, 0} = System.cmd("git", ~w(status --porcelain -uall), cd: root)
+      refute status =~ "made.ex" or status =~ ".hal-c2"
+    end
+
+    test "is not remembered in a list made meanwhile", %{root: root} do
+      list = fn ->
+        {:ok, %{"entries" => entries}} =
+          Workspace.list_entries(%{"cwd" => root, "directoryPath" => "src"})
+
+        Enum.map(entries, & &1["path"])
+      end
+
+      search = fn ->
+        {:ok, %{"entries" => entries}} =
+          Workspace.search_entries(%{"cwd" => root, "query" => "save", "limit" => 10})
+
+        Enum.map(entries, & &1["path"])
+      end
+
+      parent = self()
+
+      put_app(:file_write, fn file, text ->
+        Workspace.invalidate(root)
+        send(parent, {:meanwhile, search.()})
+        if text == "*\n", do: :file.write(file, text), else: {:error, :enospc}
+      end)
+
+      # What git passes over is in no list made meanwhile either.
+      for path <- ["src/app.ex", "src/made.ex"] do
+        assert {:error, _} = save(root, path, "new\n")
+        for _write <- 1..2, do: assert_received({:meanwhile, []})
+      end
+
+      # A new file on Windows waits where it is seen (`HalC2.FileSave`).
+      put_app(:os_type, {:win32, :nt})
+      assert {:error, _} = save(root, "src/made.ex", "new\n")
+      assert_received {:meanwhile, [_beside]}
+      assert search.() == []
+      assert Enum.sort(list.()) == ["src/app.ex", "src/deep"]
+    end
+
+    test "leaves no file where the size of one is limited", %{root: root, home: home} do
+      # The system itself cuts the write short: no file may pass 4 KiB.
+      script = """
+      Logger.configure(level: :error)
+      Application.put_env(:hal_c2, :home, #{inspect(home)})
+      {:ok, _} = Application.ensure_all_started(:exile)
+      {:ok, _} = HalC2.Workspace.start_link(nil)
+      input = %{"cwd" => #{inspect(root)}, "relativePath" => "README.md"}
+      {:error, error} =
+        HalC2.Workspace.write_file(Map.put(input, "contents", String.duplicate("n", 20_000)))
+      IO.puts(error["message"])
+      """
+
+      {said, 0} =
+        System.cmd(
+          "bash",
+          [
+            "-c",
+            "trap '' XFSZ; ulimit -f 4; exec " <>
+              "#{HalC2.Test.Shell.sh(System.find_executable("elixir"))} " <>
+              "-e #{HalC2.Test.Shell.sh(script)}"
+          ],
+          env: [{"ERL_LIBS", Path.join(Mix.Project.build_path(), "lib")}],
+          stderr_to_stdout: true
+        )
+
+      assert File.read!(Path.join(root, "README.md")) == "Hello World\nhello again\n"
+      assert said =~ "file too large"
+    end
+  end
+
+  test "a save keeps a file's link, other names and mode", %{root: root, tmp_dir: dir} do
+    File.ln_s!("src/app.ex", Path.join(root, "app"))
+    File.ln!(Path.join(root, "README.md"), Path.join(root, "README"))
+    File.chmod!(Path.join(root, "src/app.ex"), 0o755)
+
+    for {path, text} <- [{"app", "run\n"}, {"README.md", "read me\n"}] do
+      assert {:ok, %{"relativePath" => ^path}} =
+               Workspace.write_file(%{"cwd" => root, "relativePath" => path, "contents" => text})
+    end
+
+    assert File.read_link!(Path.join(root, "app")) == "src/app.ex"
+    assert File.read!(Path.join(root, "src/app.ex")) == "run\n"
+    assert Bitwise.band(File.stat!(Path.join(root, "src/app.ex")).mode, 0o777) == 0o755
+    assert File.read!(Path.join(root, "README")) == "read me\n"
+
+    # And one saved by its full path.
+    outside = Path.join(dir, "outside/secret.txt")
+    File.chmod!(outside, 0o600)
+
+    assert {:ok, _} =
+             Workspace.write_file(%{"cwd" => root, "relativePath" => outside, "contents" => "x"})
+
+    assert {File.read!(outside), Bitwise.band(File.stat!(outside).mode, 0o777)} == {"x", 0o600}
+    assert File.ls!(Path.dirname(outside)) == ["secret.txt"]
+  end
+
+  test "a start clears what a save cut off by a kill left", %{root: root, tmp_dir: dir} do
+    home = Path.join(dir, "mc")
+    File.mkdir_p!(home)
+    put_app(:home, home)
+    put_app(:file_save_notes, true)
+    parent = self()
+
+    put_app(:file_write, fn _file, _text ->
+      send(parent, :writing)
+      Process.sleep(60_000)
+    end)
+
+    input = %{"cwd" => root, "relativePath" => "src/app.ex", "contents" => "new\n"}
+    {pid, ref} = spawn_monitor(fn -> Workspace.write_file(input) end)
+    assert_receive :writing, 5_000
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, _, _, _}
+    assert length(File.ls!(Path.join(root, "src"))) == 3
+
+    stop_supervised!(Workspace)
+    start_supervised!(Workspace)
+
+    for task <- Task.Supervisor.children(:sys.get_state(Workspace).tasks) do
+      ref = Process.monitor(task)
+      assert_receive {:DOWN, ^ref, _, _, _}, 5_000
+    end
+
+    assert Enum.sort(File.ls!(Path.join(root, "src"))) == ["app.ex", "deep"]
+  end
+
   test "names with spaces around them, or of only spaces, are their own", %{root: root} do
     names = ["draft.txt", " draft.txt ", " ", "notes/a.txt", "notes /a.txt", "notes / a.txt"]
 

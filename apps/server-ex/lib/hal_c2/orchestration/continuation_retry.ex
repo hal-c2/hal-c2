@@ -6,8 +6,9 @@ defmodule HalC2.Orchestration.ContinuationRetry do
   The end of the failed run records the wait on the thread (`continuationRetry`, the MC's
   own: no client is sent it) in the same commit, so a restart loses no wait and a caller
   whose task the thread works on never sees it without one. The wait stands only while
-  that run is the thread's latest: the retry itself, or anything the user sends, ends it.
-  A stop takes it away (`withdrawn/2`).
+  that run is the thread's latest: the next run to start, the retry itself or any other,
+  takes it off the thread in the commit that starts it. A stop takes it away too
+  (`withdrawn/2`), and a fork or an archive of the thread has none.
 
   A prompt the provider may have taken is never sent again. Claude, the ACP agents, Pi and
   Muse record the provider turn before they send the prompt, so a run without one never

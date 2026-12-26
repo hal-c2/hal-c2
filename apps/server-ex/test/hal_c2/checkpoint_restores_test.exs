@@ -90,6 +90,86 @@ defmodule HalC2.Checkpoint.RestoresTest do
     assert_receive :awaited
   end
 
+  describe "claiming a checkout" do
+    setup do
+      start_supervised!(Restores)
+      :ok
+    end
+
+    # A rewind looked for running turns before it held the checkout, or not at all, so one
+    # let go in between was at work in files being replaced (#3168).
+    test "tells of the turns let go in it, around it or inside it", %{root: root} do
+      :ok = Restores.await(Path.join(root, "w"), {"around", "r1"})
+      :ok = Restores.await(Path.join(root, "wd2"), {"linked", "r2"})
+      :ok = Restores.await(Path.join(root, "w/other"), {"beside", "r3"})
+
+      assert Restores.claim(Path.join(root, "w/d"), & &1.turns) |> Enum.sort() == [
+               %{thread: "around", run: "r1", path: Path.join(root, "w")},
+               %{thread: "linked", run: "r2", path: Path.join(root, "w/d")}
+             ]
+    end
+
+    test "tells of the restores already in it", %{root: root} do
+      Restores.hold(Path.join(root, "w"), fn ->
+        assert %{holds: [held]} = Restores.claim(Path.join(root, "w/d"), & &1)
+        assert held == Path.join(root, "w")
+      end)
+
+      assert %{holds: []} = Restores.claim(Path.join(root, "w/d"), & &1)
+    end
+
+    test "keeps only a thread's latest turn", %{root: root} do
+      :ok = Restores.await(Path.join(root, "w"), {"t", "r1"})
+      :ok = Restores.await(Path.join(root, "w/d"), {"t", "r2"})
+      assert [%{run: "r2"}] = Restores.claim(Path.join(root, "w"), & &1.turns)
+    end
+
+    # The property found it: a turn stopped as it waited was written down when the restore
+    # ended, over the thread's next one, at work elsewhere, which no rewind then saw.
+    test "a stopped turn that waited is not taken for the thread's latest", %{root: root} do
+      test = self()
+      handler = {__MODULE__, make_ref()}
+
+      :ok =
+        :telemetry.attach(
+          handler,
+          [:hal_c2, :checkpoint, :restore_wait],
+          fn _event, _measurements, _meta, _ -> send(test, :waits) end,
+          nil
+        )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      Restores.hold(Path.join(root, "w/d"), fn ->
+        spawn(fn -> Restores.await(Path.join(root, "w/d"), {"t", "stopped"}) end)
+        assert_receive :waits
+        :ok = Restores.await(Path.join(root, "w/other"), {"t", "next"})
+      end)
+
+      assert [%{run: "next"}] = Restores.claim(Path.join(root, "w"), & &1.turns)
+    end
+  end
+
+  # An upgrade in place keeps the holds and the turns waiting on them. The turns under way
+  # are read at the next claim, by which their streams are no longer suspended.
+  test "the state of a version that wrote no turns down is carried over", %{root: root} do
+    ref = make_ref()
+    from = {self(), make_ref()}
+    old = %{holds: %{ref => root}, waiters: [{from, root}]}
+    new = %{holds: %{ref => root}, waiters: [{from, root, nil}], turns: %{}, unread: true}
+    assert Restores.code_change("1", old, []) == {:ok, new}
+    assert Restores.code_change("1", new, []) == {:ok, new}
+  end
+
+  test "the state of a version that did not tell unread turns is carried over", %{root: root} do
+    waiters = [{{self(), make_ref()}, root, {"t", "r2"}}]
+    old = %{holds: %{}, waiters: waiters, turns: %{"u" => {"r1", root}}}
+    assert Restores.code_change("2", old, []) == {:ok, Map.put(old, :unread, false)}
+
+    assert Restores.code_change("2", %{old | turns: nil}, []) ==
+             {:ok, %{holds: %{}, waiters: waiters, turns: %{}, unread: true}}
+  end
+
   # The registry going away between finding it and registering the hold crashed the
   # rollback. Running the restore unheld would change files under a turn that does not
   # wait, so the restore fails saying why.

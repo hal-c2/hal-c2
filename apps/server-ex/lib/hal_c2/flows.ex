@@ -1464,7 +1464,8 @@ defmodule HalC2.Flows do
       newest_run(
         Enum.reject(
           runs,
-          &(&1["status"] == "queued" or HalC2.Projection.Shell.held_never_started?(&1))
+          &(&1["status"] == "queued" or HalC2.Projection.Shell.held_never_started?(&1) or
+              HalC2.Projection.Shell.cancelled_unstarted?(&1))
         )
       ) ||
       HalC2.Projection.Shell.latest_run(runs) ||

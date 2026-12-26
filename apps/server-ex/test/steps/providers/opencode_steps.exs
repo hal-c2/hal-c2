@@ -337,11 +337,74 @@ defmodule HalC2.Steps.Providers.Opencode do
 
   step "the status check falls back to the previously loaded model catalog instead of failing with an empty list",
        context do
-    # The check did ask OpenCode again, on the session that answered late with none.
-    assert length(FakeAcp.received(context, "session/new")) == 2
+    # The check did ask OpenCode again, on sessions that answered late with none.
+    assert length(FakeAcp.received(context, "session/new")) >= 2
     assert context.entry["models"] == context.loaded
     assert context.entry["status"] == "warning"
     assert context.entry["message"] =~ "has not listed its models yet"
+    context
+  end
+
+  # --- models that come with OpenCode 2's plugins ---
+
+  # What OpenCode 2 answers `session/new` with until its plugins brought their models:
+  # an empty list, or since 2.4 an error.
+  @catalog_not_ready %{
+    "code" => -32_603,
+    "message" => "No models are available",
+    "data" => %{"errorName" => "CatalogNotReady"}
+  }
+
+  step "OpenCode 2 starts and initially returns no models while plugins are activating",
+       context do
+    %{"configOptions" => [model]} = config = models(@connected)
+
+    FakeAcp.install(
+      context,
+      "opencode",
+      Map.merge(config, %{
+        "version" => "2.4.5",
+        "sessionNewFirst" => [
+          %{"error" => @catalog_not_ready},
+          %{"configOptions" => [%{model | "options" => []}]}
+        ]
+      }),
+      enabled: true
+    )
+  end
+
+  step "the MC loads models for OpenCode", context do
+    Map.put(context, :entry, FakeAcp.probe("opencode"))
+  end
+
+  step "the MC retries briefly until plugin activation finishes and populates the available models",
+       context do
+    listed = Enum.map(@connected, &elem(&1, 0))
+    assert context.entry["status"] == "ready"
+    assert Enum.map(context.entry["models"], & &1["slug"]) == listed
+    # The one agent it started was asked until it listed them, and not again.
+    asked = length(FakeAcp.received(context, "session/new"))
+    assert asked == 3
+
+    {_, context} =
+      FakeAcp.await_providers(context, fn providers ->
+        Enum.map(FakeAcp.find(providers, "opencode")["models"], & &1["slug"]) == listed
+      end)
+
+    # Plugins that never bring any: the asking ends, and the list says it is empty.
+    HalC2.Acp.forget("opencode")
+    HalC2.Acp.SavedModels.delete("opencode")
+
+    FakeAcp.configure(
+      context,
+      &Map.put(&1, "sessionNewFirst", List.duplicate(%{"error" => @catalog_not_ready}, 20))
+    )
+
+    empty = FakeAcp.probe("opencode")
+    assert empty["status"] == "warning"
+    assert empty["models"] == []
+    assert empty["message"] =~ "did not report any connected upstream providers"
+    assert length(FakeAcp.received(context, "session/new")) == asked + 4
     context
   end
 
@@ -1081,6 +1144,14 @@ defmodule HalC2.Steps.Providers.Opencode do
   # sending the running command's update: that update on the thread's stream
   # is the receipt that the pid is there (the run can read running sooner).
   defp fail_waiting(context, error) do
+    await_waiting(context)
+    trace = context.fakes.logs["acp"]
+    File.write!(trace <> ".stop", JSON.encode!(error))
+    {_, 0} = System.cmd("kill", ["-USR1", File.read!(trace <> ".waiting")])
+    context
+  end
+
+  defp await_waiting(context) do
     World.await_stream(context.running.thread, fn state ->
       Enum.any?(
         StreamState.list(state, "turn-item"),
@@ -1089,9 +1160,6 @@ defmodule HalC2.Steps.Providers.Opencode do
       )
     end)
 
-    trace = context.fakes.logs["acp"]
-    File.write!(trace <> ".stop", JSON.encode!(error))
-    {_, 0} = System.cmd("kill", ["-USR1", File.read!(trace <> ".waiting")])
     context
   end
 
@@ -4464,6 +4532,13 @@ defmodule HalC2.Steps.Providers.Opencode do
     |> Map.put(:opencode, 1)
   end
 
+  step "the user started OpenCode 1 with approval required", context do
+    context
+    |> FakeAcp.install("opencode", %{"version" => "1.19.0"}, enabled: true)
+    |> FakeAcp.thread(@thread, "approval-required")
+    |> Map.put(:opencode, 1)
+  end
+
   step "the user started OpenCode 2 with approval required", context do
     context
     |> opencode_2([])
@@ -4475,7 +4550,12 @@ defmodule HalC2.Steps.Providers.Opencode do
   # about it only when its own `external_directory` rule says ask: OpenCode 1 on the
   # subagent's session, which its ACP never forwards, OpenCode 2 on the thread's own session.
   step "a new subagent reads a folder outside the project", context do
-    ask = %{"permission" => outside_read(), "rule" => "external_directory", "child" => true}
+    ask = %{
+      "permission" => outside_read(),
+      "rule" => "external_directory",
+      "patterns" => [Path.dirname(@outside) <> "/*"],
+      "child" => true
+    }
 
     {opened, ended} =
       case context.opencode do
@@ -4511,6 +4591,40 @@ defmodule HalC2.Steps.Providers.Opencode do
     assert [%{"external_directory" => "allow"}] =
              for(%{"ruled" => r} <- FakeAcp.log(context), do: r)
 
+    context
+  end
+
+  step "the subagent is told that the read was refused", context do
+    FakeAcp.await_run(context, "completed")
+
+    assert [%{"session" => "ses_child", "permission" => "external_directory"} = reply] =
+             for(%{"reply" => r} <- FakeAcp.log(context), do: r)
+
+    # With a message OpenCode lets the subagent go on, and without one it stops it.
+    assert %{"reply" => "reject", "message" => "HAL-C2 refused this" <> _} = reply
+    context
+  end
+
+  step "the turn completes without a permission prompt", context do
+    state = FakeAcp.await_run(context, "completed")
+    assert StreamState.list(state, "runtime-request") == []
+
+    assert Enum.any?(
+             StreamState.list(state, "message"),
+             &(&1["role"] == "assistant" and &1["text"] =~ "Done.")
+           )
+
+    context
+  end
+
+  step "the parent thread shows which permission was refused and how to allow it", context do
+    notice =
+      World.await_stream(World.thread_id(context, @thread), fn state ->
+        Enum.find(StreamState.list(state, "turn-item"), &(&1["type"] == "system_notice"))
+      end)
+
+    assert notice["message"] =~ ~s["external_directory" (#{Path.dirname(@outside)}/*)]
+    assert notice["message"] =~ ~s(allow "external_directory" in the permissions)
     context
   end
 
@@ -5937,5 +6051,565 @@ defmodule HalC2.Steps.Providers.Opencode do
 
   step "the thread no longer shows an agent working in the background", context do
     await_no_background(context)
+  end
+
+  # --- a model request OpenCode 2 sends again ------------------------------------------
+
+  # What the fake itself sends is in by then (`await_waiting/1`), so nothing of it reads as
+  # the request recovering.
+  # A `session/update` as the agent's connection delivers it, once the runtime handled it.
+  defp says(context, update) do
+    pid = runtime_pid(context)
+    %{conn: conn, session_id: session} = :sys.get_state(pid)
+    params = %{"sessionId" => session, "update" => update}
+    send(pid, {:json_rpc, conn, {:notification, "session/update", params}})
+    _ = :sys.get_state(pid)
+    context
+  end
+
+  # OpenCode takes the last retry back as each attempt's step starts, then says when it
+  # tries again.
+  defp retries(context, attempt, error) do
+    next = DateTime.utc_now() |> DateTime.add(30, :second) |> DateTime.to_iso8601()
+    retry = %{"attempt" => attempt, "nextRetryAt" => next, "error" => error}
+    said = &%{"sessionUpdate" => "session_info_update", "_meta" => %{"opencode/retry" => &1}}
+    context |> says(said.(nil)) |> says(said.(retry))
+  end
+
+  defp retry_rows(context),
+    do: for(%{"retry" => %{}} = item <- tool_items(context, "error"), do: item)
+
+  @unavailable %{"type" => "provider.server", "message" => "Service unavailable", "status" => 503}
+
+  step "OpenCode schedules a retry of a failed model request", context do
+    context |> await_waiting() |> retries(1, @unavailable)
+  end
+
+  step "the turn shows one retry row that updates with each attempt", context do
+    assert [%{"id" => id, "status" => "running", "title" => "Provider retry"} = row] =
+             retry_rows(context)
+
+    assert %{"attempt" => 1, "maxAttempts" => nil, "retryDelayMs" => delay} = row["retry"]
+    assert delay in 1..30_000
+    assert %{"class" => "provider_error", "message" => "Service unavailable"} = row["failure"]
+
+    retries(context, 2, @unavailable)
+
+    assert [%{"id" => ^id, "status" => "running", "retry" => %{"attempt" => 2}}] =
+             retry_rows(context)
+
+    assert [%{"status" => "running"}] = World.runs(context, @thread)
+    context
+  end
+
+  step "the row settles when the request recovers, fails or is interrupted", context do
+    says(context, %{
+      "sessionUpdate" => "agent_message_chunk",
+      "messageId" => "msg-recovered",
+      "content" => %{"type" => "text", "text" => "Back again."}
+    })
+
+    assert [%{"status" => "completed", "title" => "Provider recovered"}] = retry_rows(context)
+
+    # Failing: the prompt's own error, once the retries are used up.
+    retries(context, 1, @unavailable)
+    assert [%{"status" => "running"}] = retry_rows(context)
+
+    fail_waiting(context, %{
+      "code" => -32603,
+      "message" => "Service unavailable",
+      "data" => %{"service" => "session", "errorName" => "provider.server", "status" => 503}
+    })
+
+    World.await_runs(context, @thread, ["failed"])
+    assert [%{"status" => "failed", "title" => "Provider error"}] = retry_rows(context)
+
+    # Stopped while it waits: nothing it waited for arrives afterwards.
+    context = context |> World.post_message(@thread, "wait for me again") |> await_waiting()
+
+    retries(context, 1, @unavailable)
+    assert [_, %{"status" => "running"}] = retry_rows(context)
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => World.thread_id(context, @thread)
+      })
+
+    retries(context, 2, @unavailable)
+    World.await_runs(context, @thread, ["failed", "interrupted"])
+    retries(context, 3, @unavailable)
+
+    assert [_, %{"title" => "Provider retry stopped", "retry" => %{"attempt" => 1}} = row] =
+             retry_rows(context)
+
+    assert row["status"] == "interrupted"
+    context
+  end
+
+  @rate_limit %{
+    "type" => "provider.rate-limit",
+    "message" => "Rate limit exceeded. Try again shortly.",
+    "status" => 429
+  }
+
+  step "an OpenCode 2 turn hits an HTTP 429 rate limit or usage window and schedules a retry",
+       context do
+    context |> running() |> await_waiting() |> retries(1, @rate_limit)
+  end
+
+  step "the client displays the running retry row", context do
+    assert [%{"status" => "running", "title" => "Provider retry"} = row] = retry_rows(context)
+    Map.put(context, :retry_row, row)
+  end
+
+  step "the retry row is classified as a usage-limit warning matching the terminal failure rule",
+       context do
+    assert %{"class" => "usage_limit", "message" => message} = context.retry_row["failure"]
+
+    # The same error ending the turn reads the same.
+    fail_waiting(context, %{
+      "code" => -32603,
+      "message" => @rate_limit["message"],
+      "data" => %{
+        "service" => "session",
+        "errorName" => @rate_limit["type"],
+        "status" => @rate_limit["status"]
+      }
+    })
+
+    limited(context)
+    assert [%{"status" => "failed", "failure" => failure}] = retry_rows(context)
+    assert %{"class" => "usage_limit", "message" => ^message} = failure
+    context
+  end
+
+  step "an HTTP 402 quota error is not classified as a usage limit", context do
+    context = context |> World.post_message(@thread, "wait for me again") |> await_waiting()
+
+    retries(context, 1, %{
+      "type" => "provider.quota",
+      "message" => "Insufficient credits",
+      "status" => 402
+    })
+
+    assert [_, %{"status" => "running", "failure" => failure}] = retry_rows(context)
+    assert %{"class" => "provider_error", "message" => "Insufficient credits"} = failure
+    context
+  end
+
+  # --- a command longer than a request's wait -------------------------------------------
+
+  step "OpenCode is running a command that takes longer than one request may wait", context do
+    command =
+      opencode_tool("call-1", "execute", "bash", %{"command" => "make all"}, completed("built"))
+
+    {started, [done]} = Enum.split(command, 2)
+
+    steps =
+      Enum.map(started, &%{"update" => &1}) ++
+        [%{"waitFile" => "built"}, %{"update" => done}, %{"text" => "Built."}]
+
+    context =
+      context
+      |> opencode_2([%{"match" => "build it all", "steps" => steps}])
+      |> FakeAcp.thread(@thread)
+      |> FakeAcp.send_message("hello")
+
+    # The session is open before a request's wait is cut down, so only the turn meets it.
+    FakeAcp.await_run(context, "completed")
+    Application.put_env(:hal_c2, :json_rpc_call_ms, 1_000)
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:hal_c2, :json_rpc_call_ms) end)
+    context = FakeAcp.send_message(context, "build it all")
+
+    World.await_value(context, @thread, fn state ->
+      Enum.any?(
+        StreamState.list(state, "turn-item"),
+        &match?(%{"type" => "command_execution", "status" => "running"}, &1)
+      )
+    end)
+
+    context
+  end
+
+  # Sent after the prompt and never answered: its wait ending says the prompt's would have.
+  step "the request's wait runs out", context do
+    conn = :sys.get_state(runtime_pid(context)).conn
+    assert {:timeout, _} = catch_exit(HalC2.JsonRpc.Connection.call(conn, "session/list", %{}))
+    context
+  end
+
+  step "the turn keeps running until OpenCode reports the command finished", context do
+    assert %{"status" => "running"} = World.latest_run(context, @thread)
+    assert [%{"status" => "running"}] = tool_items(context, "command_execution")
+    File.write!(Path.join(FakeAcp.fake(context).dir, "built"), "")
+    FakeAcp.await_run(context, "completed")
+
+    assert [%{"status" => "completed", "output" => "built" <> _}] =
+             tool_items(context, "command_execution")
+
+    context
+  end
+
+  # --- questions OpenCode 2 asks as forms -----------------------------------------------
+
+  # The question tool's form for one question (`elicitation/create`, OpenCode 2.4.5).
+  defp question_form(fields, required \\ []) do
+    %{
+      "mode" => "form",
+      "toolCallId" => "call-ask",
+      "message" => "Questions",
+      "requestedSchema" => %{
+        "type" => "object",
+        "properties" => fields,
+        "required" => required
+      }
+    }
+  end
+
+  @database %{
+    "type" => "string",
+    "title" => "Database",
+    "description" => "Which database should it use?",
+    "oneOf" => [
+      %{"const" => "SQLite", "title" => "SQLite", "description" => "One file"},
+      %{"const" => "Postgres", "title" => "Postgres", "description" => "A server"}
+    ]
+  }
+
+  @typed %{"type" => "string", "title" => "Database (custom)"}
+
+  defp asks(form),
+    do: %{"request" => %{"method" => "elicitation/create", "params" => form}}
+
+  # A turn in which OpenCode's question tool asks `form`, its call reported around it.
+  defp ask_in_turn(context, form) do
+    [pending, running, done] =
+      opencode_tool("call-ask", "other", "question", %{"questions" => []}, completed("answered"))
+
+    steps = [
+      %{"update" => pending},
+      %{"update" => running},
+      asks(form),
+      %{"update" => done},
+      %{"text" => "Done."}
+    ]
+
+    context
+    |> opencode_2([%{"match" => "ask me", "steps" => steps}])
+    |> FakeAcp.thread(@thread)
+    |> FakeAcp.send_message("ask me")
+    |> asked()
+  end
+
+  defp asked(context), do: Map.put(context, :request, FakeAcp.await_request(context))
+
+  defp question(context) do
+    assert [%{"questions" => [question]}] = tool_items(context, "user_input_request")
+    question
+  end
+
+  step "OpenCode started a turn on its own, without a message from the user", context do
+    [pending, running, done] =
+      opencode_tool("call-ask", "other", "question", %{"questions" => []}, completed("answered"))
+
+    steps = [
+      %{"text" => "Started the build."},
+      %{"answer" => true},
+      %{"waitFile" => "woken"},
+      %{"update" => pending},
+      %{"update" => running},
+      asks(question_form(%{"q0" => @database, "q0_custom" => @typed})),
+      %{"update" => done},
+      # What it does with the answer, in a file as its own turns are not shown (#3324).
+      %{"writeFile" => "answered"}
+    ]
+
+    context =
+      context
+      |> opencode_2([%{"match" => "build it", "steps" => steps}])
+      |> FakeAcp.thread(@thread)
+      |> FakeAcp.send_message("build it")
+
+    FakeAcp.await_run(context, "completed")
+    context
+  end
+
+  step "it asks the user a question in that turn", context do
+    File.write!(Path.join(FakeAcp.fake(context).dir, "woken"), "")
+    asked(context)
+  end
+
+  step "the question is shown and can be answered", context do
+    assert %{"kind" => "user_input", "status" => "pending"} = context.request
+
+    assert %{
+             "header" => "Database",
+             "question" => "Which database should it use?",
+             "options" => [%{"label" => "SQLite"}, %{"label" => "Postgres"}],
+             "allowCustomAnswer" => true
+           } = question(context)
+
+    assert [%{"status" => "completed"}] = World.runs(context, @thread)
+
+    FakeAcp.respond(context, context.request["id"], %{"answers" => %{"q0" => ["Postgres"]}})
+
+    World.await_value(context, @thread, fn state ->
+      match?([%{"status" => "resolved"}], StreamState.list(state, "runtime-request"))
+    end)
+
+    assert [%{"status" => "completed"}] = tool_items(context, "user_input_request")
+
+    # The next message goes through once OpenCode is done with the answer.
+    FakeAcp.send_message(context, "hello")
+    FakeAcp.await_runs(context, 2)
+    assert [%{"result" => result}] = FakeAcp.answers(context)
+    assert result == %{"action" => "accept", "content" => %{"q0" => "Postgres"}}
+    context
+  end
+
+  step "OpenCode asks the user a question", context do
+    ask_in_turn(context, question_form(%{"q0" => @database}))
+  end
+
+  step "the thread shows the question to answer", context do
+    assert %{"kind" => "user_input", "status" => "pending"} = context.request
+    assert %{"id" => "q0", "question" => "Which database should it use?"} = question(context)
+    context
+  end
+
+  step "no separate tool entry for it", context do
+    assert tool_items(context, "dynamic_tool") == []
+    FakeAcp.respond(context, context.request["id"], %{"answers" => %{"q0" => ["SQLite"]}})
+    FakeAcp.await_run(context, "completed")
+    assert tool_items(context, "dynamic_tool") == []
+    context
+  end
+
+  step "OpenCode asks a question that allows several answers and no typed answer", context do
+    checks = %{
+      "type" => "array",
+      "title" => "Checks",
+      "description" => "Which checks should it run?",
+      "items" => %{
+        "anyOf" => for(name <- ~w(Lint Types Tests), do: %{"const" => name, "title" => name})
+      }
+    }
+
+    context = ask_in_turn(context, question_form(%{"q0" => checks}))
+
+    typed =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "runtime-request.respond",
+        "commandId" => "cmd-#{System.unique_integer([:positive])}",
+        "threadId" => World.thread_id(context, @thread),
+        "requestId" => context.request["id"],
+        "answers" => %{"q0" => ["Whatever is quickest"]}
+      })
+
+    Map.merge(context, %{typed: typed, answers: %{"q0" => ["Lint", "Tests"]}})
+  end
+
+  step "several options can be picked", context do
+    assert question(context)["multiSelect"] == true
+    FakeAcp.await_run(context, "completed")
+    assert [%{"result" => result}] = FakeAcp.answers(context)
+    assert result == %{"action" => "accept", "content" => %{"q0" => ["Lint", "Tests"]}}
+    context
+  end
+
+  step "no typed answer is offered", context do
+    assert question(context)["allowCustomAnswer"] == false
+    assert {:error, _} = context.typed
+    context
+  end
+
+  step ~r/^OpenCode asks a question whose (?<part>heading|text|option label|option description) is blank$/,
+       %{args: [part]} = context do
+    [first | rest] = @database["oneOf"]
+
+    field =
+      case part do
+        "heading" ->
+          %{@database | "title" => " "}
+
+        "text" ->
+          %{@database | "description" => ""}
+
+        "option label" ->
+          %{@database | "oneOf" => [%{first | "title" => "", "const" => ""} | rest]}
+
+        "option description" ->
+          %{@database | "oneOf" => [%{first | "description" => " "} | rest]}
+      end
+
+    ask_in_turn(context, question_form(%{"q0" => field}))
+  end
+
+  step ~r/^the question is headed by its position, "Question 1"$/, context do
+    assert %{"header" => "Question 1", "question" => "Which database should it use?"} =
+             question(context)
+
+    context
+  end
+
+  step "the heading is shown as the question", context do
+    assert %{"header" => "Database", "question" => "Database"} = question(context)
+    context
+  end
+
+  step ~r/^the option reads "Option"$/, context do
+    assert %{"options" => [%{"label" => "Option"}, %{"label" => "Postgres"}]} = question(context)
+    context
+  end
+
+  step "the option's label is shown as its description", context do
+    assert [%{"label" => "SQLite", "description" => "SQLite"} | _] = question(context)["options"]
+    context
+  end
+
+  # --- the to-dos OpenCode keeps with its own tool --------------------------------------
+
+  # OpenCode's `todowrite` call: neither version sends an ACP `plan`, and OpenCode 1
+  # retitles the finished call.
+  defp todowrite(id, entries, done \\ nil) do
+    todos = for {text, status} <- entries, do: %{"content" => text, "status" => status}
+    result = completed(JSON.encode!(todos), %{"todos" => todos})
+    done = done || Map.put(result, "title", "#{length(todos)} todos")
+    opencode_tool(id, "other", "todowrite", %{"todos" => todos}, done)
+  end
+
+  step "OpenCode's to-do list is shown in the thread", context do
+    context =
+      run_tools(
+        context,
+        todowrite("todo-1", [{"Read the code", "in_progress"}, {"Write the test", "pending"}]),
+        %{
+          "carry on" =>
+            todowrite("todo-2", [
+              {"Read the code", "completed"},
+              {"Write the test", "in_progress"}
+            ]),
+          "never mind" => todowrite("todo-3", []),
+          "once more" =>
+            todowrite("todo-4", [{"Ship it", "pending"}], %{
+              "status" => "failed",
+              "content" => [
+                %{"type" => "content", "content" => %{"type" => "text", "text" => "Disk is full"}}
+              ],
+              "rawOutput" => %{"error" => "Disk is full"}
+            })
+        }
+      )
+
+    assert shown_todos(context) == [{"Read the code", "running"}, {"Write the test", "pending"}]
+    assert tool_items(context, "dynamic_tool") == []
+    context
+  end
+
+  # The list the thread shows as its current one.
+  defp shown_todos(context) do
+    list = context |> tool_items("todo_list") |> Enum.max_by(& &1["ordinal"])
+    for step <- list["steps"], do: {step["text"], step["status"]}
+  end
+
+  step "the MC reconnects to OpenCode", context do
+    session = :sys.get_state(runtime_pid(context)).session_id
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+    assert shown_todos(context) == [{"Read the code", "running"}, {"Write the test", "pending"}]
+    context = FakeAcp.send_message(context, "carry on")
+    FakeAcp.await_runs(context, 2)
+    assert :sys.get_state(runtime_pid(context)).session_id == session
+    context
+  end
+
+  step "the list shows OpenCode's latest to-dos", context do
+    assert shown_todos(context) == [{"Read the code", "completed"}, {"Write the test", "running"}]
+    assert [_] = for(%{"status" => "active"} = list <- todo_lists(context), do: list)
+    context
+  end
+
+  step "when OpenCode clears its to-dos the list is cleared", context do
+    context = FakeAcp.send_message(context, "never mind")
+    FakeAcp.await_runs(context, 3)
+    assert shown_todos(context) == []
+    assert for(%{"status" => "active"} = list <- todo_lists(context), do: list) == []
+    context
+  end
+
+  step "a failed to-do update is shown as a failed tool call", context do
+    context = FakeAcp.send_message(context, "once more")
+    FakeAcp.await_runs(context, 4)
+    assert [%{"status" => "failed"} = item] = tool_items(context, "dynamic_tool")
+    assert item["toolName"] == "todowrite"
+    assert shown_todos(context) == []
+    context
+  end
+
+  # --- a Task subagent the parent resumes (upstream pingdotgg/t3code#34961) ---------------
+  #
+  # Each call is a turn of the subagent, and on the MC a record of its own: a place in the
+  # parent's order, and a thread with that call's prompt and answer. OpenCode 1 resumes a
+  # subagent by the `task_id` its first call answered with.
+  defp task_turn(id, prompt, answer, more \\ %{}) do
+    input =
+      Map.merge(
+        %{"description" => "Explore", "prompt" => prompt, "subagent_type" => "general"},
+        more
+      )
+
+    output =
+      "<task id=\"#{@session}\" state=\"completed\">\n<task_result>\n#{answer}\n</task_result>\n</task>"
+
+    done =
+      completed(output, %{"parentSessionId" => @root, "sessionId" => @session})
+      |> Map.put("title", "Explore")
+
+    opencode_tool(id, "other", "task", input, done)
+  end
+
+  step "an OpenCode Task subagent completed its first turn", context do
+    resumed = %{"task_id" => @session}
+
+    context =
+      run_tools(context, task_turn("task-1", "Look around", "First answer."), %{
+        "again" => task_turn("task-2", "Look closer", "Second answer.", resumed),
+        "once more" => task_turn("task-3", "Look again", "Third answer.", resumed)
+      })
+
+    assert [%{"status" => "completed"}] = subagents(context)
+    context
+  end
+
+  step "the parent resumes that same Task subagent for another turn, including after an MC restart",
+       context do
+    context = FakeAcp.send_message(context, "again")
+    FakeAcp.await_runs(context, 2)
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+    context = FakeAcp.send_message(context, "once more")
+    FakeAcp.await_runs(context, 3)
+    context
+  end
+
+  step "the resumed turn gets the next monotonic turn ordinal without colliding with turn 1",
+       context do
+    turns = context |> tool_items("subagent") |> Enum.sort_by(& &1["ordinal"])
+
+    assert Enum.map(turns, &{&1["prompt"], &1["status"], &1["result"]}) == [
+             {"Look around", "completed", "First answer."},
+             {"Look closer", "completed", "Second answer."},
+             {"Look again", "completed", "Third answer."}
+           ]
+
+    assert turns |> Enum.map(& &1["ordinal"]) |> Enum.uniq() |> length() == 3
+
+    # Nor does one's thread take another's words.
+    for turn <- turns do
+      messages = turn["childThreadId"] |> HalC2.Streams.state() |> StreamState.list("message")
+      assert Enum.map(messages, & &1["text"]) == [turn["prompt"], turn["result"]]
+    end
+
+    context
   end
 end

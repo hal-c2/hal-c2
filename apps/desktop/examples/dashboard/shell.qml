@@ -311,6 +311,8 @@ ShellWindow {
         id: chip
 
         property alias text: chipText.text
+        // What the text goes with, drawn before it and never cut.
+        property alias lead: chipLead.text
         property alias kind: chipGlyph.name
         property color tint: root.accentDeep
 
@@ -336,8 +338,25 @@ ShellWindow {
             }
 
             Text {
+                id: chipLead
+
+                objectName: "chipLead"
+                visible: text.length > 0
+                color: chip.tint
+                font.family: Theme.fontUi
+                font.pixelSize: 11
+                font.weight: Font.DemiBold
+                // Read with the text it leads.
+                Accessible.ignored: true
+            }
+
+            Text {
                 id: chipText
 
+                visible: text.length > 0
+                Accessible.name: chip.lead.length > 0 ? chip.lead + " " + text : text
+                // A branch's name can read as markup.
+                textFormat: Text.PlainText
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
                 elide: Text.ElideMiddle
@@ -1165,7 +1184,13 @@ ShellWindow {
 
                                                 Chip {
                                                     visible: root.git !== null && root.git.hasUpstream && (root.git.aheadCount > 0 || root.git.behindCount > 0)
-                                                    text: root.git ? "↑%1 ↓%2".arg(root.git.aheadCount).arg(root.git.behindCount) : ""
+                                                    objectName: "upstreamChip"
+
+                                                    readonly property string counts: root.git ? "↑%1 ↓%2".arg(root.git.aheadCount).arg(root.git.behindCount) : ""
+                                                    readonly property string upstream: root.git?.upstreamRef ?? ""
+
+                                                    lead: upstream.length > 0 ? counts : ""
+                                                    text: upstream.length > 0 ? upstream : counts
                                                     tint: root.sky
                                                 }
 

@@ -193,19 +193,19 @@ Feature: The desktop's thread list against its MC
       Given this device's "timestampFormat" is set to "24-hour"
       When the user opens the snooze menu for "env-a:t1" at 40, 120
       Then a menu opens at 40, 120 with:
-        | id                | label                      |
-        | snooze:hour       | In 1 hour (11:00)          |
-        | snooze:three-hours | In 3 hours (13:00)        |
-        | snooze:evening    | This evening (18:00)       |
-        | snooze:tomorrow   | Tomorrow (09:00)           |
-        | snooze:next-week  | Next week (Mon 09:00)      |
-        | snooze:custom     | Custom…                    |
+        | id                       | label                 |
+        | snooze:after:60          | In 1 hour (11:00)     |
+        | snooze:after:180         | In 3 hours (13:00)    |
+        | snooze:at:today:18:00    | This evening (18:00)  |
+        | snooze:at:tomorrow:09:00 | Tomorrow (09:00)      |
+        | snooze:at:monday:09:00   | Next week (Mon 09:00) |
+        | snooze:custom            | Custom…               |
 
     @desktop
     Scenario: Picking a preset snoozes the thread and offers Undo
       Given this device's "timestampFormat" is set to "24-hour"
       And the user opens the snooze menu for "env-a:t1" at 40, 120
-      When the user picks "snooze:hour"
+      When the user picks "snooze:after:60"
       Then the menu closes
       And the MC receives a "thread.snooze" command for "t1"
       And the command's "snoozedUntil" is "2026-09-23T11:00:00.000Z"
@@ -215,7 +215,7 @@ Feature: The desktop's thread list against its MC
     Scenario: Undo from the toast wakes the thread
       Given this device's "timestampFormat" is set to "24-hour"
       And the user opens the snooze menu for "env-a:t1" at 40, 120
-      And the user picks "snooze:hour"
+      And the user picks "snooze:after:60"
       And the MC receives a "thread.snooze" command for "t1"
       When the user chooses "Undo" on the toast "Snoozed until 11:00"
       Then the MC receives a "thread.unsnooze" command for "t1"
@@ -246,7 +246,7 @@ Feature: The desktop's thread list against its MC
     Scenario: Snoozing the open thread opens the next one
       Given the user is viewing "env-a:t1"
       And the user opens the snooze menu for "env-a:t1" at 0, 0
-      When the user picks "snooze:tomorrow"
+      When the user picks "snooze:at:tomorrow:09:00"
       Then the window shows the thread "env-a:t2"
 
   Rule: A woken thread's pill is dismissed by visiting up to the wake

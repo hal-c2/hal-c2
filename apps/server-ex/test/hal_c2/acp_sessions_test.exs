@@ -3,6 +3,7 @@ defmodule HalC2.Acp.SessionsTest do
 
   alias HalC2.Acp.Sessions
   alias HalC2.{Orchestration, StreamState}
+  alias HalC2.Test.FakeBwrap
 
   @moduletag :tmp_dir
   @fake_acp Path.expand("../support/fake_acp.py", __DIR__)
@@ -54,7 +55,7 @@ defmodule HalC2.Acp.SessionsTest do
 
     assert_receive {:hal_c2_shell,
                     {:rows, _, [{^thread_id, {"thread", %{"title" => "Earlier work"}}}]}},
-                   1_000
+                   HalC2.Test.Wait.ms()
 
     assert {:ok, %{"sessions" => [%{"importedThreadId" => ^thread_id}, _]}} = Sessions.list(input)
 
@@ -271,6 +272,118 @@ defmodule HalC2.Acp.SessionsTest do
     # The caller's own exits are its own again.
     refute Process.info(self(), :trap_exit) == {:trap_exit, true}
     refute_received {:EXIT, _, _}
+  end
+
+  # hal-c2#3993: these start an agent in the project's folder, whose configuration it reads.
+  describe "an agent started for a project's sessions and providers" do
+    setup %{tmp_dir: dir} do
+      log = Path.join(dir, "starts")
+      agent = FakeBwrap.logged(["python3", "-u", @fake_acp], log)
+      Application.put_env(:hal_c2, :acp_commands, %{"opencode" => agent})
+      {:ok, log: log, app: Path.join(dir, "app")}
+    end
+
+    @input %{"instanceId" => "opencode", "projectId" => "p1", "providerId" => "openai"}
+    @calls [
+      list: {&Sessions.list/1, @input, "session_import_failed"},
+      delete:
+        {&Sessions.delete/1, Map.put(@input, "sessionId", "old/2"), "session_delete_failed"},
+      providers: {&Sessions.providers/1, @input, "providers_list_failed"},
+      set_provider:
+        {&Sessions.set_provider/1,
+         Map.merge(@input, %{"apiType" => "openai", "baseUrl" => "https://x"}),
+         "provider_configuration_failed"},
+      disable_provider: {&Sessions.disable_provider/1, @input, "provider_configuration_failed"}
+    ]
+
+    for name <- Keyword.keys(@calls) do
+      @tag call: name
+      test "#{name} starts it in the project's sandbox", %{call: name, app: app} = ctx do
+        {call, input, _} = @calls[name]
+        FakeBwrap.sandbox(ctx.tmp_dir, "p1")
+
+        assert {:ok, _} = call.(input)
+        assert [%{contained: true}] = FakeBwrap.starts(ctx.log, app)
+      end
+
+      @tag call: name
+      test "#{name} starts nothing when the sandbox cannot be made", %{call: name} = ctx do
+        {call, input, failed} = @calls[name]
+        FakeBwrap.sandbox(ctx.tmp_dir, "p1")
+        reason = FakeBwrap.missing()
+
+        assert {:error, %{"reason" => ^failed, "message" => ^reason}} = call.(input)
+        assert FakeBwrap.starts(ctx.log, ctx.app) == []
+      end
+
+      @tag call: name
+      test "#{name} leaves an untrusted project's configuration out", %{call: name} = ctx do
+        {call, input, _} = @calls[name]
+
+        for trusted <- [true, false] do
+          trust(trusted)
+          assert {:ok, _} = call.(input)
+
+          assert %{project_config: ^trusted, contained: false} =
+                   List.last(FakeBwrap.starts(ctx.log, ctx.app))
+        end
+      end
+    end
+
+    test "Cursor is told that a project is untrusted", ctx do
+      agent = FakeBwrap.logged(["python3", "-u", @fake_acp], ctx.log)
+      Application.put_env(:hal_c2, :acp_commands, %{"cursor" => agent})
+
+      for trusted <- [true, false] do
+        trust(trusted)
+        assert {:ok, _} = Sessions.list(%{@input | "instanceId" => "cursor"})
+        %{command: command} = List.last(FakeBwrap.starts(ctx.log, ctx.app))
+        assert String.ends_with?(command, "--workspace-untrusted") == not trusted
+      end
+    end
+
+    # A project's folder may lie in the worktree of another project's thread.
+    test "it is started as the chosen project asks, not the one around it", ctx do
+      thread = "around"
+      at = HalC2.Orchestration.Entities.now()
+
+      row =
+        %{"threadId" => thread, "projectId" => "p2", "title" => "Around"}
+        |> Map.merge(%{"modelSelection" => %{"instanceId" => "codex", "model" => "m"}})
+        |> Map.merge(%{"runtimeMode" => "full-access", "interactionMode" => "default"})
+        |> HalC2.Orchestration.Entities.thread(at)
+        |> Map.put("worktreePath", ctx.tmp_dir)
+
+      patches = [{"thread", thread, HalC2.Patch.diff(nil, row)}]
+      :ok = HalC2.Streams.transact(thread, :thread, fn _state -> {patches, :ok} end)
+
+      assert_receive {:hal_c2_shell, {:rows, _, [{^thread, _}]}}, HalC2.Test.Wait.ms()
+      assert HalC2.Projects.at(ctx.app) == "p2"
+      trust(false)
+      FakeBwrap.sandbox(ctx.tmp_dir, "p1")
+
+      assert {:ok, _} = Sessions.list(@input)
+      assert [%{contained: true, project_config: false}] = FakeBwrap.starts(ctx.log, ctx.app)
+    end
+
+    # Signing out belongs to no project: it starts in a folder that holds none.
+    test "signing out needs no sandbox", ctx do
+      FakeBwrap.sandbox(ctx.tmp_dir, "p1")
+      FakeBwrap.missing()
+
+      assert {:ok, %{"loggedOut" => true}} = Sessions.logout(%{"instanceId" => "opencode"})
+      {:ok, scratch} = HalC2.Paths.real(System.tmp_dir!())
+      assert [%{contained: false}] = FakeBwrap.starts(ctx.log, scratch)
+    end
+  end
+
+  defp trust(trusted) do
+    {:ok, _} =
+      HalC2.Projects.mutate(%{
+        "type" => "project.update",
+        "projectId" => "p1",
+        "trusted" => trusted
+      })
   end
 
   test "an unknown project is refused" do

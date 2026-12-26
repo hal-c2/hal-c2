@@ -17,17 +17,18 @@ defmodule HalC2.PullRequests.Head do
   `cross?` says it is not the primary remote's repository, and `identity` (the remote's
   URL and the head) changes when the branch is pushed somewhere else. `:unpublished` when the branch tracks
   nothing and no remote holds a branch of its name, so it cannot have a pull request
-  yet. `:cut_from_default` when it tracks the default branch it was cut from and no
-  remote holds it under its own name, so the default branch's pull requests are not its.
+  yet. `:cut_from_base` when it tracks the branch it was cut from (the default branch, or
+  the base recorded for it, `HalC2.Git.base_branch/2`) and no remote holds it under its
+  own name, so that branch's pull requests are not its.
   """
   def context(cwd, branch) do
     case Git.upstream(cwd, branch) do
       %{remote: remote, ref: ref} when is_binary(remote) ->
         name = String.replace_prefix(ref, remote <> "/", "")
 
-        if name != branch and default?(cwd, name) do
+        if name != branch and (default?(cwd, name) or base?(cwd, branch, remote, name)) do
           case tracking_remote(cwd, branch, remote) do
-            nil -> :cut_from_default
+            nil -> :cut_from_base
             holder -> head(cwd, branch, holder)
           end
         else
@@ -90,7 +91,7 @@ defmodule HalC2.PullRequests.Head do
   end
 
   defp url(cwd, remote) do
-    case Git.ok(cwd, ["remote", "get-url", remote]) do
+    case Git.ok(cwd, ["remote", "get-url", "--", remote]) do
       {:ok, url} -> String.trim(url)
       _ -> nil
     end
@@ -116,6 +117,15 @@ defmodule HalC2.PullRequests.Head do
       end
 
     name == default or (default == nil and name in ["main", "master"])
+  end
+
+  # Whether `name` on the primary remote is the base recorded for `branch` when it was
+  # cut. The same name on a fork is a fork's pull request checked out: that one is its head.
+  defp base?(cwd, branch, remote, name) do
+    with ^remote <- Git.primary_remote(cwd),
+         {:ok, base} <- Git.ok(cwd, ["config", "--get", "branch.#{branch}.gh-merge-base"]),
+         do: String.trim(base) in [name, "#{remote}/#{name}"],
+         else: (_ -> false)
   end
 
   # The remote holding a branch named `branch`: `preferred`, then origin, then the first.

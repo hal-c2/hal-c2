@@ -7,6 +7,11 @@ defmodule HalC2.AgentSandbox do
 
   `for_turn/1` returns nil, `{:ok, spec}`, or `{:error, reason}` before a turn;
   a machine that cannot make the selected tier fails instead of running bare.
+  `outside_turn/3` answers the same for an agent the MC starts in a project's folder
+  without a turn: to list or move its sessions, read its skills, or write a commit
+  message. A health check, a sign-in or sign-out, an image and a title written in an
+  empty folder belong to no project: they start in a folder of the MC's own or the temp
+  folder, away from any project's configuration, and are not contained.
   `review_spec/1` builds a hardened containment spec for untrusted code reviews
   (`HalC2.ReviewSandbox`): no git forges on egress, no SSH agent, read-only shared
   bare clone, and stripped forge/SSH variables.
@@ -158,6 +163,23 @@ defmodule HalC2.AgentSandbox do
         extra_hosts: List.wrap(settings["agentSandboxAllowedHosts"])
       })
     end
+  end
+
+  @doc """
+  The sandbox for instance `instance`'s agent in `cwd` outside a turn, that of `project`
+  (its id): `{:ok, spec}`, `{:ok, nil}` when the project does not ask for one, or
+  `{:error, reason}`, and then nothing may start. Pass the project where it is known;
+  without it, it is the one the folder belongs to. Call it in a process that outlives
+  the agent: without a thread, the way out to the network closes with its caller.
+  """
+  @spec outside_turn(String.t(), String.t(), String.t() | nil) ::
+          {:ok, spec | nil} | {:error, String.t()}
+  def outside_turn(instance, cwd, project \\ nil) do
+    for_turn(%{
+      project_id: project || HalC2.Projects.at(cwd),
+      cwd: cwd,
+      ids: %{instance: instance, thread: nil}
+    }) || {:ok, nil}
   end
 
   @doc """
@@ -354,6 +376,22 @@ defmodule HalC2.AgentSandbox do
   def wrap(argv, env, spec) do
     env = env(env, spec)
     {spec.driver.wrap(argv, env, spec), env}
+  end
+
+  @doc """
+  `argv` and `env` as a program that `HalC2.Subprocess` does not start runs them: inside
+  `spec` (`outside_turn/3`), or as they are without one. `{:error, reason}` when the
+  sandbox cannot be prepared for it.
+  """
+  @spec launch([String.t()], [{String.t(), String.t()}], spec | nil) ::
+          {:ok, [String.t()], [{String.t(), String.t()}]} | {:error, String.t()}
+  def launch(argv, env, nil), do: {:ok, argv, env}
+
+  def launch(argv, env, spec) do
+    {argv, env} = wrap(argv, env, spec)
+    {:ok, argv, env}
+  rescue
+    error in ArgumentError -> {:error, Exception.message(error)}
   end
 
   @doc """

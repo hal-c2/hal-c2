@@ -2,8 +2,8 @@ defmodule HalC2.Orchestration.Wake do
   @moduledoc """
   Wakes a thread for work a provider finished in the background: a message from the
   agent, queued behind the thread's running turn, whose run tells the provider. The
-  Claude and Codex runtimes call `deliver/3` off their own process, since starting the
-  run calls back into them.
+  provider runtimes call `deliver/3` off their own process, since starting the run calls
+  back into them.
 
   A wake for a thread that was archived or deleted is dropped. One the engine does not
   take is tried again, 100 ms later at first and doubling to at most 5 s between tries
@@ -15,7 +15,7 @@ defmodule HalC2.Orchestration.Wake do
   require Logger
 
   alias HalC2.{Orchestration, StreamState}
-  alias HalC2.Orchestration.Entities
+  alias HalC2.Orchestration.{Delegation, Entities}
 
   @tries 10
 
@@ -31,6 +31,10 @@ defmodule HalC2.Orchestration.Wake do
   (`opts[:origin_run_id]` for one), the latest run when none. `opts[:on_dropped]`
   runs, in that task, when no wake will be sent: the thread was put away, or every
   try failed.
+
+  `opts[:follow_up]` is for a provider that does not say what it left running, so a
+  subagent's task may have ended before the wake: the wake's run is then a task of its
+  caller's too, which hears its result and can cancel it (`Delegation.follow_up/5`).
   """
   def deliver(thread_id, message, opts \\ []) do
     message_id = opts[:message_id] || Entities.new_id("message")
@@ -47,7 +51,7 @@ defmodule HalC2.Orchestration.Wake do
       on_dropped: Keyword.get(opts, :on_dropped, fn -> :ok end)
     }
 
-    start(fn -> send_wake(wake, 0) end)
+    start(fn -> if(opts[:follow_up], do: follow_up(wake), else: send_wake(wake, 0)) end)
   end
 
   @work_tags %{wake_work: true, DOWN: true}
@@ -143,15 +147,37 @@ defmodule HalC2.Orchestration.Wake do
     end
   end
 
+  defp follow_up(%{thread_id: id, message_id: message_id, message: message} = wake) do
+    if put_away?(HalC2.Streams.state(id), id),
+      do: drop(wake, "the thread was put away"),
+      else:
+        Delegation.follow_up(nil, id, message_id, message["text"], fn -> send_wake(wake, 0) end)
+  catch
+    # The wake matters more than its task, and a message that did go out is not sent twice.
+    kind, reason ->
+      Logger.warning("wake of #{wake.thread_id} is no task: #{inspect({kind, reason})}")
+      send_wake(wake, 0)
+  end
+
+  defp put_away?(stream, thread_id) do
+    thread = StreamState.get(stream, "thread")[thread_id] || %{}
+    thread["archivedAt"] != nil or thread["deletedAt"] != nil
+  end
+
+  defp drop(wake, why) do
+    wake.on_dropped.()
+    {:error, :dropped, why}
+  end
+
+  # Answers the engine's `{:ok, _}`, or `{:error, :dropped, why}` once it is given up.
   defp send_wake(
          %{thread_id: thread_id, message_id: message_id, instance: instance} = wake,
          attempt
        ) do
     stream = HalC2.Streams.state(thread_id)
-    thread = StreamState.get(stream, "thread")[thread_id] || %{}
 
-    if thread["archivedAt"] != nil or thread["deletedAt"] != nil do
-      wake.on_dropped.()
+    if put_away?(stream, thread_id) do
+      drop(wake, "the thread was put away")
     else
       runs = StreamState.list(stream, "run")
       own = Enum.filter(runs, &(get_in(&1, ["modelSelection", "instanceId"]) == instance))
@@ -185,7 +211,7 @@ defmodule HalC2.Orchestration.Wake do
         |> with_flow_origin(stream, origin_run_ids, thread_id)
 
       case dispatch(command) do
-        {:ok, _} -> :ok
+        {:ok, _} = sent -> sent
         {:error, reason} -> retry(unsteered(wake), attempt, reason)
       end
     end
@@ -236,7 +262,7 @@ defmodule HalC2.Orchestration.Wake do
       send_wake(wake, attempt + 1)
     else
       Logger.warning("wake of #{wake.thread_id} dropped: #{inspect(reason)}")
-      wake.on_dropped.()
+      drop(wake, inspect(reason))
     end
   end
 

@@ -547,6 +547,42 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     Map.put(context, :token_file, path)
   end
 
+  # As one an MC from before the marker left.
+  step "an MC whose home has no marker yet", context do
+    home = Mc.tmp_dir(context.mc, "marked-home")
+    HalC2.Paths.ensure!(Map.new([:config, :data, :state, :cache], &{&1, home}))
+    File.rm(Path.join(home, HalC2.HomeMarker.name()))
+    File.write!(Path.join(home, "access-token"), "an-old-token")
+    refute HalC2.HomeMarker.in?(home)
+    %{context | mc: %{context.mc | home: home}}
+  end
+
+  step "each of its directories has the marker that tells another MC whose it is", context do
+    dirs = HalC2.Paths.dirs()
+    kinds = Enum.uniq([dirs.config, dirs.data, dirs.state, dirs.cache])
+    assert context.mc.home in kinds
+    for dir <- kinds, do: assert(HalC2.HomeMarker.in?(dir), "#{dir} is not marked")
+    context
+  end
+
+  step "the marker holds nothing secret", context do
+    marker = File.read!(Path.join(context.mc.home, HalC2.HomeMarker.name()))
+    # The same words for every MC, so no part of it is this one's.
+    other = Mc.tmp_dir(context.mc, "other-home")
+    :ok = HalC2.HomeMarker.write(other)
+    assert marker == File.read!(Path.join(other, HalC2.HomeMarker.name()))
+    refute marker =~ "an-old-token"
+    context
+  end
+
+  step "the next start leaves the marker as it is", context do
+    marker = Path.join(context.mc.home, HalC2.HomeMarker.name())
+    File.touch!(marker, 1_000_000_000)
+    context = %{context | mc: Mc.restart(context.mc), clients: %{}}
+    assert File.stat!(marker, time: :posix).mtime == 1_000_000_000
+    context
+  end
+
   step "local tools connect with that token", context do
     token = File.read!(context.token_file)
     assert {:ok, client} = WsClient.connect(context.mc.port, "/ws?token=#{token}")
@@ -2199,6 +2235,8 @@ defmodule HalC2.Steps.Platform.NodeStartup do
   step "an MC already serves the selected home", context do
     home = Mc.tmp_dir(context.mc, "served-home")
     {lock, holder} = recorded_live_mc(context, {:mc, home})
+    # An MC that has recorded itself has made its store.
+    assert HalC2.Auth.pairing_links(Path.join(Path.dirname(lock), "hal-c2.sqlite")) == []
     Map.merge(context, %{served_home: home, lock: lock, holder: holder})
   end
 
@@ -2340,7 +2378,6 @@ defmodule HalC2.Steps.Platform.NodeStartup do
     Mc.stop(context.mc)
 
     lines = World.mix_output(Mix.Tasks.HalC2.Import, :run, [[context.ts_source]])
-    GenServer.stop(HalC2.Store)
 
     Map.merge(context, %{
       import_output: Enum.join(lines, "\n"),

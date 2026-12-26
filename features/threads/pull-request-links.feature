@@ -39,7 +39,7 @@ Feature: Linking pull requests to threads
     And no client needs to be open for this to happen
 
   # Upstream #23852: discovery kept spending the host's quota every minute with no one using a client.
-  @backlog @mc
+  @mc
   Scenario: Looking for branch pull requests every minute waits for a client in the foreground
     Given no client of the environment is in the foreground
     When a minute passes
@@ -48,7 +48,7 @@ Feature: Linking pull requests to threads
     And the every-minute look resumes once a client is in the foreground
   # Upstream #26983: the every-minute look asked the host about every hidden subagent thread,
   # which pinned a core on servers running many agents.
-  @backlog @mc
+  @mc
   Scenario: Looking for branch pull requests every minute skips subagent threads
     Given "Cart totals" has three subagent threads, each on a branch of its own
     When the environment looks for branch pull requests at startup or each minute
@@ -138,7 +138,7 @@ Feature: Linking pull requests to threads
 
   # Upstream #24813: agents missed linking what they opened, so a create command's printed
   # address links the pull request to the thread that ran it.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario Outline: A pull request the agent opens from the shell is linked on its own
     When the agent in "Cart totals" runs <command> and it prints the new pull request's address on its own line
     Then "Cart totals" is linked to that pull request as one the thread created
@@ -149,7 +149,7 @@ Feature: Linking pull requests to threads
       | glab mr create   |
 
   # Upstream #24813: addresses other commands print are not linked.
-  @backlog @mc
+  @mc
   Scenario Outline: Addresses other commands print are not linked
     When the agent in "Cart totals" runs <command>
     Then no pull request is linked to "Cart totals"
@@ -161,7 +161,7 @@ Feature: Linking pull requests to threads
       | echo "gh pr create" with a pull request address in its output  |
 
   # Upstream #24813: a pull request a delegated subagent opens is linked to the subagent's thread.
-  @backlog @mc
+  @mc
   Scenario: A pull request a delegated subagent opens is linked to the subagent's thread
     Given "Cart totals" delegated a task to a subagent
     When the subagent runs gh pr create and it prints the new pull request's address
@@ -363,7 +363,7 @@ Feature: Linking pull requests to threads
     When the user sends the thread's first message
     Then pull request 42 is linked to the new thread
   # Upstream #33474: "gh pr new", gh's other name for create, did not link the pull request.
-  @backlog @mc @plugin-github
+  @mc @plugin-github
   Scenario: A pull request opened with "gh pr new" is linked to the thread
     When the agent in "Cart totals" runs "gh pr new" and it prints the new pull request's address
     Then "Cart totals" is linked to that pull request as one the thread created
@@ -377,7 +377,7 @@ Feature: Linking pull requests to threads
 
   # Upstream #33475: the GitLab auto-link pattern matched only "glab mr create" and missed
   # GitLab CLI's documented "glab mr new" alias.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Running "glab mr new" in a turn links the created GitLab merge request to the thread
     Given an agent runs "glab mr new" from the shell in a GitLab project
     When the command succeeds and prints the new merge request URL

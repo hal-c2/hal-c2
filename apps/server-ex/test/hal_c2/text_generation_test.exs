@@ -3,7 +3,7 @@ defmodule HalC2.TextGenerationTest do
 
   alias HalC2.{Settings, TextGeneration}
   alias HalC2.Test.Env, as: TestEnv
-  alias HalC2.Test.Loaderless
+  alias HalC2.Test.{FakeBwrap, Loaderless}
   alias HalC2.TextGeneration.{Prompts, Style}
   import HalC2.Subprocess.Priority, only: [binary_hint: 1]
 
@@ -32,6 +32,8 @@ defmodule HalC2.TextGenerationTest do
     end)
 
     start_supervised!(Settings)
+    # What another file's check of its own Codex found is not about the ones here.
+    HalC2.Codex.Provider.record_check("codex", nil)
 
     repo = Path.join(dir, "repo")
     File.mkdir_p!(repo)
@@ -670,6 +672,52 @@ defmodule HalC2.TextGenerationTest do
       assert branch =~ ~r{^acp-branch-fake/two-in-hal-c2-text-\d+-\d+$}
     end
 
+    # Upstream #36752.
+    test "a Cursor model named by its alias is the one that writes", %{repo: repo, tmp_dir: dir} do
+      install([])
+      agent = Path.join(dir, "cursor-agent")
+
+      File.write!(agent, """
+      #!/usr/bin/env python3
+      import json, sys
+      def send(message):
+          print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+      model = "default"
+      for line in sys.stdin:
+          request = json.loads(line)
+          method, params = request.get("method"), request.get("params")
+          if method == "initialize":
+              result = {"protocolVersion": 1, "agentInfo": {"version": "1.0.0"}, "agentCapabilities": {}}
+          elif method == "session/new":
+              options = [{"value": "default"}, {"value": "composer", "_meta": {"aliases": ["composer-2"]}}]
+              result = {"sessionId": "s", "configOptions": [
+                  {"id": "model", "currentValue": "default", "options": options}]}
+          elif method == "session/set_config_option":
+              model, result = params["value"], {"configOptions": []}
+          elif method == "session/prompt":
+              text = {"type": "text", "text": json.dumps({"title": "by " + model})}
+              send({"method": "session/update", "params": {"sessionId": "s", "update": {
+                  "sessionUpdate": "agent_message_chunk", "content": text}}})
+              result = {"stopReason": "end_turn"}
+          else:
+              continue
+          send({"id": request["id"], "result": result})
+      """)
+
+      File.chmod!(agent, 0o755)
+      Application.put_env(:hal_c2, :acp_commands, %{"cursor" => [agent]})
+
+      for {name, writer} <- [{"composer-2", "composer-2"}, {"unknown", "default"}] do
+        settings!(%{
+          "providers" => %{"cursor" => %{"enabled" => true}},
+          "textGenerationModelSelection" => %{"instanceId" => "cursor", "model" => name}
+        })
+
+        assert {:ok, %{"title" => title}} = TextGeneration.thread_title(repo, "Fix it")
+        assert title == "by " <> writer
+      end
+    end
+
     test "an ACP run whose caller is killed leaves its folder behind no longer", %{
       repo: repo,
       log: log,
@@ -1272,5 +1320,101 @@ defmodule HalC2.TextGenerationTest do
 
     assert {:error, "OpenCode model 'gpt-5' must use the provider/model format."} =
              TextGeneration.thread_title(repo, "Fix the login redirect loop")
+  end
+
+  # hal-c2#3993: these write in the project's folder, whose configuration the agent reads.
+  describe "a writer in a project" do
+    @writers %{
+      "claudeAgent" => ["python3", @fake],
+      "codex" => ["python3", @fake],
+      "pi" => ["python3", "-u", Path.expand("../support/fake_pi_rpc.py", __DIR__)]
+    }
+
+    setup %{tmp_dir: dir, repo: repo} do
+      TestEnv.put_system("FAKE_DIR", dir)
+      turn = %{"match" => "", "steps" => [%{"text" => ~s({"subject":"pi subject","body":""})}]}
+      File.write!(Path.join(dir, "config.json"), JSON.encode!(%{"turns" => [turn]}))
+      start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
+      start_supervised!(HalC2.Streams)
+      start_supervised!(HalC2.Shell)
+      :ok = HalC2.Shell.subscribe(self())
+      project(%{"type" => "project.create", "workspaceRoot" => repo})
+      assert_receive {:hal_c2_shell, {:rows, _, [{"p1", _}]}}, HalC2.Test.Wait.ms()
+      {:ok, starts: Path.join(dir, "starts")}
+    end
+
+    for id <- Map.keys(@writers) do
+      @tag writer: id
+      test "#{id} runs in its sandbox", %{writer: id, repo: repo, starts: starts} = ctx do
+        writes_with(id, ctx)
+        FakeBwrap.sandbox(ctx.tmp_dir, "p1")
+
+        assert {:ok, %{"subject" => _}} = commit_message(repo)
+        assert [_ | _] = started = FakeBwrap.starts(starts, repo)
+        assert Enum.all?(started, & &1.contained)
+        # Codex is asked for its MCP servers first, in the same sandbox.
+        assert length(started) == if(id == "codex", do: 2, else: 1)
+      end
+
+      @tag writer: id
+      test "#{id} is not started when the sandbox cannot be made", %{writer: id} = ctx do
+        writes_with(id, ctx)
+        FakeBwrap.sandbox(ctx.tmp_dir, "p1")
+        reason = FakeBwrap.missing()
+
+        assert {:error, message} = commit_message(ctx.repo)
+        assert message =~ reason
+        assert FakeBwrap.starts(ctx.starts, ctx.repo) == []
+      end
+    end
+
+    # The sandbox is there, and cannot be prepared for Codex once it is started.
+    test "Codex says why its sandbox did not start it", ctx do
+      writes_with("codex", ctx)
+      FakeBwrap.microvm(ctx.tmp_dir, "p1")
+      machine = Application.get_env(:hal_c2, :agent_microvm)
+      no_folder = Path.join(machine[:kvm], "run")
+      TestEnv.put_app(:agent_microvm, Keyword.put(machine, :run_dir, no_folder))
+
+      assert {:error, message} = commit_message(ctx.repo)
+      assert message =~ no_folder
+      assert FakeBwrap.starts(ctx.starts, ctx.repo) == []
+    end
+
+    test "an untrusted project's configuration is left out of every start", ctx do
+      off = %{
+        "claudeAgent" => "--setting-sources user",
+        "codex" => ~s(--config projects={"#{ctx.repo}"={trust_level="untrusted"}}),
+        "pi" => "--no-approve"
+      }
+
+      for {id, off} <- off, trusted <- [true, false] do
+        File.rm(ctx.starts)
+        writes_with(id, ctx)
+        project(%{"type" => "project.update", "trusted" => trusted})
+
+        assert {:ok, _} = commit_message(ctx.repo)
+        assert [_ | _] = started = FakeBwrap.starts(ctx.starts, ctx.repo)
+
+        for %{command: command} <- started,
+            do: assert({id, String.contains?(command, off)} == {id, not trusted})
+      end
+    end
+  end
+
+  # A title is written outside the project's folder by all but Codex.
+  defp commit_message(repo), do: TextGeneration.commit_message(repo, "main", "a.txt", "+one")
+
+  defp project(command),
+    do: {:ok, _} = HalC2.Projects.mutate(Map.put(command, "projectId", "p1"))
+
+  # Has instance `id` write text, each of its starts noted in `starts`.
+  defp writes_with(id, %{tmp_dir: dir, starts: starts}) do
+    program = FakeBwrap.logged_program(Path.join(dir, "writer-#{id}"), @writers[id], starts)
+
+    settings!(%{
+      "providers" => %{id => %{"enabled" => true, "binaryPath" => program}},
+      "textGenerationModelSelection" => %{"instanceId" => id, "model" => "default"}
+    })
   end
 end

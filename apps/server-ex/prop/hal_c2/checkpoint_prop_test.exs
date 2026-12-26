@@ -5,8 +5,9 @@ defmodule HalC2.CheckpointPropTest do
   capturing or restoring, even one stopped part way, leaves the user's own staging
   area as it was and no private index behind; one an MC killed outright left is
   removed, and never one whose owner may live. And of a turn's diff: it holds the
-  agent's own changes, all of them, and not what git brought in. Each case runs in a
-  real git repository of its own, so the cases stay few.
+  agent's own changes, all of them, and not what git brought in. And of what a checkpoint
+  leaves out (build caches, very large untracked files): no restore changes it. Each case
+  runs in a real git repository of its own, so the cases stay few.
   """
 
   use ExUnit.Case, async: false
@@ -20,9 +21,32 @@ defmodule HalC2.CheckpointPropTest do
   @kept (@paths -- ["docs/e.md"]) ++ ["README.md"]
   @readme {"README.md", "readme\n"}
 
+  # A cache's tag, files in the cache and beside it, and one that can grow large.
+  @cache "out"
+  @tag_file "out/CACHEDIR.TAG"
+  @beside ["big.bin", "out/app.o", "out/deep/x.o", "notes.txt"]
+  @signature "Signature: 8a477f597d28d172789f06886806bc55\n"
+
   # Every case is a few git processes (a fraction of a second, more on a busy machine),
   # so 500 cases outlast ExUnit's minute: each property gets up to 2 s a case.
   @case_ms 2_000
+
+  # Each git run leaves a file in the MC's state directory. Unset, the home is the
+  # developer's own.
+  setup do
+    previous = Application.fetch_env(:hal_c2, :home)
+    home = scratch_dir()
+    Application.put_env(:hal_c2, :home, home)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, home} -> Application.put_env(:hal_c2, :home, home)
+        :error -> Application.delete_env(:hal_c2, :home)
+      end
+
+      File.rm_rf!(home)
+    end)
+  end
 
   # The two snapshots are drawn as a list: PropCheck prints a 2-tuple counterexample
   # as a parallel state machine's `{sequential, parallel}` commands, and crashes.
@@ -31,6 +55,16 @@ defmodule HalC2.CheckpointPropTest do
     numtests: HalC2.Prop.numtests(25) do
     forall [first, second] <- [snapshot(), snapshot()] do
       round_trip(first, second)
+    end
+  end
+
+  # hal-c2#623. Files grow large and shrink again, and a folder becomes a cache and stops
+  # being one, between the checkpoint and the restore; some of them are tracked.
+  @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms * 2)
+  property "a restore changes nothing its checkpoint left out or the next would, and can be undone",
+    numtests: HalC2.Prop.numtests(25) do
+    forall [tracked, first, now] <- [some_beside(), beside(), beside()] do
+      left_out_round_trip(tracked, first, now)
     end
   end
 
@@ -61,21 +95,26 @@ defmodule HalC2.CheckpointPropTest do
   # files share: no checkpoint takes in what they hold, and no restore touches it. In a
   # submodule (`vendor/lib`) or an untracked repository (`vendor/own`) of the workspace
   # they are the inner repository's to leave out, and must not stop the outer one's.
+  # Another MC's directory, which the marker in it tells, is left alone the same way,
+  # except where git tracks files of the folder, with the marker or with the marker put
+  # there since: anyone can put one in a project, so there it hides nothing, and a
+  # checkpoint takes in and puts back what the folder holds.
   @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
   property "restoring a checkpoint leaves the MC's own directories in the workspace alone",
     numtests: HalC2.Prop.numtests(25) do
-    forall [first, second, home, tracked, states] <-
+    forall [first, second, owner, home, tracked, states] <-
              [
                snapshot(),
                snapshot(),
+               oneof([:this_mc, :another_mc]),
                frequency([
                  {5, oneof(["mc", "src/mc", "docs/deep/mc", "docs/m [c]*", ".mc"])},
                  {3, oneof(["vendor/lib/mc", "vendor/lib/m [c]*", "vendor/own/src/mc"])}
                ]),
-               boolean(),
+               oneof([:nothing, :all, :all_but_marker]),
                vector(3, mc_state())
              ] do
-      mc_state_round_trip(first, second, home, tracked, states)
+      mc_state_round_trip(first, second, owner, home, tracked, states)
     end
   end
 
@@ -89,7 +128,7 @@ defmodule HalC2.CheckpointPropTest do
     end
   end
 
-  defp mc_state_round_trip(first, second, home, tracked, [one, two, three]) do
+  defp mc_state_round_trip(first, second, owner, home, tracked, [one, two, three]) do
     dir = scratch_dir()
     mc = Path.join(dir, home)
     # The repository the MC's directory is in, and where in it.
@@ -115,7 +154,16 @@ defmodule HalC2.CheckpointPropTest do
         File.mkdir_p!(Path.dirname(Path.join(mc, path)))
         File.write!(Path.join(mc, path), content)
       end
+
+      if owner == :another_mc, do: :ok = HalC2.HomeMarker.write(mc)
     end
+
+    # The untracked repository is never the checkpoint's, whosever directory it holds.
+    left_alone =
+      owner == :this_mc or tracked == :nothing or String.starts_with?(home, "vendor/own/")
+
+    # The marker is itself a file the last commit has not.
+    new_marker = owner == :another_mc and tracked == :all_but_marker
 
     users = fn ->
       dir
@@ -134,7 +182,7 @@ defmodule HalC2.CheckpointPropTest do
     commit = fn repo -> git!(repo, ~w(-c user.name=t -c user.email=t@t commit -q -m init)) end
 
     try do
-      Application.put_env(:hal_c2, :home, mc)
+      if owner == :this_mc, do: Application.put_env(:hal_c2, :home, mc)
       git!(dir, ~w(init -q -b main))
       write_snapshot(dir, %{"README.md" => "readme\n"})
       put.(one)
@@ -145,7 +193,12 @@ defmodule HalC2.CheckpointPropTest do
         git!(around, ~w(add lib.txt))
       end
 
-      if tracked, do: git!(around, ["--literal-pathspecs", "add", "--", inner])
+      if tracked != :nothing, do: git!(around, ["--literal-pathspecs", "add", "--", inner])
+
+      if new_marker do
+        marker = Path.join(inner, HalC2.HomeMarker.name())
+        git!(around, ["--literal-pathspecs", "rm", "-q", "--cached", "--", marker])
+      end
 
       if around != dir, do: commit.(around)
 
@@ -169,12 +222,14 @@ defmodule HalC2.CheckpointPropTest do
       :ok = Checkpoint.capture(dir, "refs/hal-c2/test/mc-second")
 
       :ok = Checkpoint.restore(dir, "refs/hal-c2/test/mc-first")
-      first_back = users.() == first and held.() == three
+      first_back = users.() == first and held.() == if(left_alone, do: three, else: two)
       :ok = Checkpoint.restore(dir, "refs/hal-c2/test/mc-second")
       second_back = users.() == second and held.() == three
 
-      first_back and second_back and not stored?.("refs/hal-c2/test/mc-first") and
-        not stored?.("refs/hal-c2/test/mc-second")
+      first_back and second_back and
+        stored?.("refs/hal-c2/test/mc-first") == (not left_alone and (new_marker or two != one)) and
+        stored?.("refs/hal-c2/test/mc-second") ==
+          (not left_alone and (new_marker or three != one))
     after
       if previous,
         do: Application.put_env(:hal_c2, :home, previous),
@@ -345,7 +400,7 @@ defmodule HalC2.CheckpointPropTest do
       leave_pack =
         if operation != :restore,
           do:
-            ~s[case " $* " in *" add "*|*" write-tree "*|*" commit-tree "*|*" mktree "*) ] <>
+            ~s[case " $* " in *" add "*|*" write-tree "*|*" commit-tree "*|*" mktree "*|*" update-index "*) ] <>
               ~s[p="$(#{real_git} rev-parse --path-format=absolute --git-path objects)/pack"; ] <>
               ~s[mkdir -p "$p"; : > "$p/tmp_pack_held";; esac],
           else: ":"
@@ -396,9 +451,11 @@ defmodule HalC2.CheckpointPropTest do
       completed =
         receive do
           {^port, {:data, _}} ->
-            in_use = Path.wildcard(Path.join(dir, ".git/#{prefix}*"))
+            in_use =
+              Enum.flat_map(~w(hal-c2-* objects/hal-c2-*), &Path.wildcard("#{dir}/.git/#{&1}"))
+
             HalC2.Prop.start_services([{IndexFiles, stale_s: 0}])
-            IndexFiles.sweep(Path.join(dir, ".git"))
+            IndexFiles.sweep(Path.join(dir, ".git"), Path.join(dir, ".git/objects"))
             spared = await_swept() == [] and Enum.all?(in_use, &File.exists?/1)
             Process.exit(worker, :kill)
 
@@ -463,7 +520,8 @@ defmodule HalC2.CheckpointPropTest do
     if turn["status"] == "ready" and "brought.txt" not in shown, do: :ok, else: turn
   end
 
-  # The model of a sweep (hal-c2#3119): whether a private index goes, by who left it.
+  # The model of a sweep (hal-c2#3119, hal-c2#3826): whether a private index or object
+  # folder goes, by who left it.
   # The killed owner and the live one are processes of this machine; `:stale` ones go
   # only when they are past the age a file with no owner to look up is kept for.
   @fates %{
@@ -478,28 +536,61 @@ defmodule HalC2.CheckpointPropTest do
   }
 
   # Whatever mix of owners left private indexes in a repository, in its own directory or
-  # a worktree's, the first capture or restore after the MC starts removes those that go
-  # and no other, and is not failed by it. Later ones remove nothing until it starts again.
+  # a worktree's, and object folders in its store, the first capture or restore after the
+  # MC starts removes those that go and no other, and is not failed by it. Later ones
+  # remove nothing until it starts again, except a folder that could not be read, or removed
+  # whole, at first.
+  @tag :capture_log
   @tag timeout: max(60_000, HalC2.Prop.numtests(25) * @case_ms)
-  property "the first capture or restore removes only the private indexes of gone owners",
+  property "the first capture or restore removes only the private files of gone owners",
     numtests: HalC2.Prop.numtests(25) do
-    forall [files, operation, at, stale] <-
-             [left_files(), oneof([:capture, :restore]), oneof([:main, :linked]), boolean()] do
-      swept_files(files, operation, at, stale)
+    forall [files, operation, at, stale, locked] <- [
+             left_files(),
+             oneof([:capture, :restore]),
+             oneof([:main, :linked]),
+             boolean(),
+             oneof([nil, :unreadable, :unremovable])
+           ] do
+      swept_files(files, operation, at, stale, locked)
     end
   end
 
-  # Always a killed owner and a live one, among up to 8 more files.
+  # Always a killed owner and a live one, among up to 8 more files and folders.
   defp left_files do
     let more <- resize(8, list(left_file(oneof(Map.keys(@fates))))) do
       let [killed <- left_file(:killed), live <- left_file(:live)], do: [killed, live | more]
     end
   end
 
-  defp left_file(owner),
-    do: {owner, oneof(~w(checkpoint restore)), oneof(["", ".lock"]), oneof([:main, :linked])}
+  defp left_file(owner) do
+    index = {oneof(~w(checkpoint restore)), oneof(["", ".lock"]), oneof([:main, :linked])}
+    # A folder a killed capture left holds what its git had written by then.
+    {owner, oneof([index, {:objects, list(oneof(~w(pack/tmp_pack_1 ab/cdef)))}])}
+  end
 
-  defp swept_files(files, operation, at, stale) do
+  # Leaves what `left_file/1` drew, with the id `id`: its path.
+  defp leave({:objects, holds}, id, git_dirs) do
+    path = Path.join([git_dirs.main, "objects", "hal-c2-checkpoint-objects-#{id}"])
+    File.mkdir_p!(path)
+
+    for file <- Enum.uniq(holds) do
+      File.mkdir_p!(Path.dirname(Path.join(path, file)))
+      File.write!(Path.join(path, file), "")
+    end
+
+    path
+  end
+
+  defp leave({kind, lock, where}, id, git_dirs) do
+    path = Path.join(git_dirs[where], "hal-c2-#{kind}-index-#{id}#{lock}")
+    File.write!(path, "")
+    path
+  end
+
+  # With `locked`, part of an old folder without an owner cannot be read, or not removed,
+  # until the first sweep is over: that one spares it, and the next capture has it looked at
+  # again. One whose removal was begun goes then however young that made it look.
+  defp swept_files(files, operation, at, stale, locked) do
     root = scratch_dir()
     dir = Path.join(root, "repo")
     linked = Path.join(root, "linked")
@@ -522,12 +613,17 @@ defmodule HalC2.CheckpointPropTest do
       :ok = kill_owner(killed)
 
       left =
-        for {{owner, kind, lock, where}, n} <- Enum.with_index(files) do
-          name = "hal-c2-#{kind}-index-#{left_id(owner, ids, n)}#{lock}"
-          path = Path.join(git_dirs[where], name)
-          File.write!(path, "")
+        for {{owner, what}, n} <- Enum.with_index(files) do
+          path = leave(what, left_id(owner, ids, n), git_dirs)
           {path, @fates[owner] == true or (@fates[owner] == :stale and stale)}
         end
+
+      # Its age is read from what is in it, which `locked` hides. A young one is not read.
+      old = leave({:objects, ["pack/tmp_pack_1"]}, left_id(:no_owner, ids, 98), git_dirs)
+      locked = if stale, do: locked
+      modes = %{unreadable: 0o000, unremovable: 0o500}
+      if locked, do: File.chmod!(Path.join(old, "pack"), modes[locked])
+      left = [{old, stale and locked == nil} | left]
 
       event = [:hal_c2, :checkpoint, :swept]
       :ok = :telemetry.attach(handler, event, &__MODULE__.relay_swept/4, self())
@@ -544,23 +640,46 @@ defmodule HalC2.CheckpointPropTest do
       first = result == :ok and Enum.all?(left, fn {path, goes} -> File.exists?(path) != goes end)
       told = Enum.sort(removed) == Enum.sort(for {path, true} <- left, do: path)
 
-      # One more the killed owner left, seen only by an MC that starts again.
-      late = Path.join(git, "hal-c2-checkpoint-index-#{left_id(:killed, ids, 99)}")
-      File.write!(late, "")
-      for git_dir <- Map.values(git_dirs), do: IndexFiles.sweep(git_dir)
-      _ = :sys.get_state(IndexFiles)
-      once = File.exists?(late)
-      :ok = HalC2.Prop.restart_service(IndexFiles)
-      IndexFiles.sweep(git)
+      if locked == :unremovable, do: :sys.replace_state(IndexFiles, &%{&1 | stale_s: 3600})
 
-      first and told and once and await_swept() == [late] and
-        Enum.all?(left, fn {path, goes} -> File.exists?(path) != goes end)
+      # A case that failed already waits for no more sweeps.
+      first and told and
+        later_sweeps(git_dirs, ids, [{old, stale} | tl(left)], locked && old)
     after
       HalC2.Prop.stop_services()
       :telemetry.detach(handler)
       kill_owner(live)
+      # A case that failed can leave its folder locked.
+      {_, 0} = System.cmd("chmod", ["-R", "u+rwx", root])
       File.rm_rf!(root)
     end
+  end
+
+  # The sweeps after the first: `locked` is the folder that one had to spare, if any.
+  defp later_sweeps(git_dirs, ids, left, locked) do
+    objects = Path.join(git_dirs.main, "objects")
+
+    # Until everything could be read the repository is not done with.
+    if locked do
+      File.chmod!(Path.join(locked, "pack"), 0o700)
+      IndexFiles.sweep(git_dirs.main, objects)
+    end
+
+    reread = !locked or await_swept() == [locked]
+
+    # More the killed owner left, seen only by an MC that starts again.
+    late =
+      for what <- [{:objects, []}, {"checkpoint", "", :main}],
+          do: leave(what, left_id(:killed, ids, 99), git_dirs)
+
+    for git_dir <- Map.values(git_dirs), do: IndexFiles.sweep(git_dir, objects)
+    _ = :sys.get_state(IndexFiles)
+    once = Enum.all?(late, &File.exists?/1)
+    :ok = HalC2.Prop.restart_service(IndexFiles)
+    IndexFiles.sweep(git_dirs.main, objects)
+
+    reread and once and Enum.sort(await_swept()) == Enum.sort(late) and
+      Enum.all?(left, fn {path, goes} -> File.exists?(path) != goes end)
   end
 
   @doc false
@@ -594,8 +713,17 @@ defmodule HalC2.CheckpointPropTest do
   end
 
   # A process that stands for another MC: it runs until `kill_owner/1`.
-  defp owner_process,
-    do: Port.open({:spawn_executable, System.find_executable("cat")}, [:binary, :exit_status])
+  # One killed while it still starts ends its port, and so the property, with `:epipe`.
+  defp owner_process do
+    port = Port.open({:spawn_executable, System.find_executable("cat")}, [:binary, :exit_status])
+    Port.command(port, "up\n")
+
+    receive do
+      {^port, {:data, "up\n"}} -> port
+    after
+      15_000 -> raise "the owner's process did not start"
+    end
+  end
 
   defp pid(port) do
     {:os_pid, pid} = Port.info(port, :os_pid)
@@ -1236,6 +1364,136 @@ defmodule HalC2.CheckpointPropTest do
   # Makes the worktree hold exactly `snapshot` (besides `.git` and the staged
   # file, which a restore also removes once it is not in a snapshot, so it is
   # only written before the captures, never expected back).
+  defp some_beside,
+    do: let(some <- resize(3, list(oneof([@tag_file | @beside]))), do: Enum.uniq(some))
+
+  # What is in the workspace at one moment: each path's content, `{:large, text}` for a
+  # file over the bound that starts with `text`.
+  defp beside do
+    let {tag, contents} <-
+          {frequency([{3, @signature}, {1, "no tag\n"}, {2, nil}]),
+           vector(
+             length(@beside),
+             frequency([{2, nil}, {4, content()}, {2, {:large, oneof(["one", "two"])}}])
+           )} do
+      [{@tag_file, tag} | Enum.zip(@beside, contents)]
+      |> Enum.reject(fn {_path, content} -> content == nil end)
+      |> Map.new()
+    end
+  end
+
+  defp left_out_round_trip(tracked, first, now) do
+    dir = scratch_dir()
+    ref = "refs/hal-c2/test/first"
+    undo = "refs/hal-c2/test/undo"
+
+    try do
+      git!(dir, ~w(init -q -b main))
+      identify(dir)
+      write_beside(dir, Map.new(["README.md" | tracked], &{&1, "committed\n"}))
+      commit_all(dir)
+
+      write_beside(dir, first)
+      :ok = Checkpoint.capture(dir, ref)
+      left_then = left_out(first, tracked)
+      # A tracked file is captured, inside a cache too.
+      captured =
+        Map.reject(first, fn {path, _} -> path not in tracked and left?(left_then, path) end)
+
+      recorded = Checkpoint.left_out(dir, ref) == Enum.sort_by(left_then, &elem(&1, 1))
+      listed = git!(dir, ~w(ls-tree -r --name-only #{ref})) |> String.split("\n", trim: true)
+      holds = Enum.sort(listed -- ["README.md"]) == Enum.sort(Map.keys(captured))
+
+      write_beside(dir, now)
+      :ok = Checkpoint.capture(dir, undo)
+      {:ok, told} = Checkpoint.restore_keeping(dir, ref)
+
+      # As they were: what a checkpoint would leave out now, and what the first left out
+      # and is still there. All else is as the checkpoint has it.
+      left_now = left_out(now, tracked)
+      unsure = unsure(first, left_then, tracked)
+
+      kept =
+        for path <- [@tag_file | @beside],
+            path in unsure or
+              (path not in tracked and
+                 (left?(left_now, path) or (left?(left_then, path) and Map.has_key?(now, path)))),
+            do: path
+
+      expected = Map.merge(Map.drop(captured, kept), Map.take(now, kept))
+      restored = read_beside(dir) == expected
+      named = for path <- kept, Map.has_key?(now, path), not left?(told, path), do: path
+
+      :ok = Checkpoint.restore(dir, undo)
+      unsure = unsure(now, left_now, tracked)
+      undone = Map.drop(read_beside(dir), unsure) == Map.drop(now, unsure)
+
+      recorded and holds and restored and named == [] and undone
+    after
+      File.rm_rf!(dir)
+    end
+  end
+
+  # Tracked files a checkpoint of `files` lacks inside a cache it left out: it cannot tell
+  # one deleted before it from one git did not track then, so a restore removes neither.
+  defp unsure(files, left, tracked),
+    do: for(path <- tracked, left?(left, path), not Map.has_key?(files, path), do: path)
+
+  # What a checkpoint of `files` leaves out, the `tracked` paths apart.
+  defp left_out(files, tracked) do
+    cache =
+      if files[@tag_file] == @signature and @tag_file not in tracked,
+        do: [{:cache, @cache}],
+        else: []
+
+    large =
+      for {path, {:large, _}} <- files, path not in tracked, not left?(cache, path) do
+        {:large, path}
+      end
+
+    # A cache with nothing but tracked files beside its tag is still one.
+    cache ++ large
+  end
+
+  defp left?(entries, path) do
+    Enum.any?(entries, fn {_, left} -> path == left or String.starts_with?(path, left <> "/") end)
+  end
+
+  defp write_beside(dir, files) do
+    for path <- [@tag_file | @beside], do: File.rm(Path.join(dir, path))
+
+    for {path, content} <- files do
+      full = Path.join(dir, path)
+      File.mkdir_p!(Path.dirname(full))
+
+      case content do
+        {:large, text} ->
+          File.write!(full, text)
+          {:ok, file} = :file.open(full, [:read, :write, :raw])
+          {:ok, _} = :file.position(file, Checkpoint.LeftOut.max_file_bytes() + 1)
+          # Sparse: it takes no room on the disk.
+          :ok = :file.truncate(file)
+          :ok = :file.close(file)
+
+        text ->
+          File.write!(full, text)
+      end
+    end
+  end
+
+  defp read_beside(dir) do
+    for path <- [@tag_file | @beside],
+        full = Path.join(dir, path),
+        File.regular?(full),
+        into: %{} do
+      content = File.read!(full)
+
+      if byte_size(content) > Checkpoint.LeftOut.max_file_bytes(),
+        do: {path, {:large, binary_part(content, 0, 3)}},
+        else: {path, content}
+    end
+  end
+
   defp write_snapshot(dir, snapshot) do
     for path <- @paths ++ ["README.md"], not Map.has_key?(snapshot, path) do
       File.rm(Path.join(dir, path))

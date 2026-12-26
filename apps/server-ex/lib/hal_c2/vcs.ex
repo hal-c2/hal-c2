@@ -10,7 +10,9 @@ defmodule HalC2.Vcs do
 
   alias HalC2.Git
   alias HalC2.Vcs.CheckoutLock
+  alias HalC2.Vcs.Submodules
   alias HalC2.Vcs.UntrackedFailures
+  alias HalC2.Workspace
 
   # A big repository's checkout or removal takes minutes.
   @worktree_timeout 300_000
@@ -49,6 +51,18 @@ defmodule HalC2.Vcs do
   """
   def read_status(cwd) do
     with {:ok, status, _out} <- read_local_status(cwd, true), do: {:ok, status}
+  end
+
+  @doc """
+  Both halves of the status from one `git status`: `{read, remote}`, as `read_status/1`
+  and `remote_status/2` (given `opts`) answer. `check_lock: false` reads a checkout whose
+  index another git holds, as `local_status/1` does.
+  """
+  def read_halves(cwd, opts \\ []) do
+    case read_local_status(cwd, Keyword.get(opts, :check_lock, true)) do
+      {:ok, local, status} -> {{:ok, local}, remote_status(cwd, [status: status] ++ opts)}
+      {:error, _reason} = error -> {error, remote_status(cwd, opts)}
+    end
   end
 
   @doc "The message for a checkout whose index another git holds, or nil."
@@ -103,8 +117,8 @@ defmodule HalC2.Vcs do
       {:ok, %{truncated: true}} ->
         {:error, "git status produced too much output (more than #{max} bytes)"}
 
-      {:ok, %{status: 0, out: status}} ->
-        {:ok, local_status(cwd, status), status}
+      {:ok, %{status: 0, out: status, unchanged: unchanged}} ->
+        {:ok, local_status(cwd, status, unchanged), status}
 
       {:error, reason} ->
         {:error, reason}
@@ -161,16 +175,46 @@ defmodule HalC2.Vcs do
     end
   end
 
-  defp status_with(cwd, untracked, opts),
-    do:
-      Git.run(
-        cwd,
-        ~w(status --porcelain=2 --branch -z --untracked-files=#{untracked} --) ++
-          HalC2.Workspace.git_scope(cwd).all,
-        opts
-      )
+  # `unchanged` are the submodules left out of `out`, for having no change but an MC's own
+  # files. A listing of every untracked file shows by itself whether another MC's
+  # directory is there, which is left out of it after; collapsed roots do not.
+  defp status_with(cwd, untracked, opts) do
+    all? = untracked == "all"
+    scope = if all?, do: Workspace.own_scope(cwd), else: Workspace.git_scope(cwd)
+    args = ~w(status --porcelain=2 --branch -z --untracked-files=#{untracked} --) ++ scope.all
 
-  defp now do
+    with {:ok, %{status: 0, truncated: false, out: out} = read} <- Git.run(cwd, args, opts) do
+      records = String.split(out, <<0>>, trim: true)
+      homes = if all?, do: Workspace.other_homes(cwd, untracked_paths(out)), else: []
+      unchanged = Submodules.unchanged(Workspace.repository_top(Workspace.real(cwd)), records)
+
+      out = if homes == [] and unchanged == [], do: out, else: without(records, homes, unchanged)
+      {:ok, Map.merge(read, %{out: out, unchanged: unchanged})}
+    end
+  end
+
+  # Status `records` without the untracked files in `homes` and the `unchanged` submodules.
+  defp without(records, homes, unchanged) do
+    records
+    |> Enum.chunk_while(
+      nil,
+      fn
+        "2 " <> _ = renamed, nil -> {:cont, renamed}
+        record, nil -> {:cont, [record], nil}
+        old, renamed -> {:cont, [renamed, old], nil}
+      end,
+      &{:cont, &1}
+    )
+    |> Enum.reject(fn
+      ["? " <> path] -> Enum.any?(homes, &Workspace.within?(&1, path))
+      ["1 " <> _ = record] -> unchanged != [] and hd(parse_changed([record], [])) in unchanged
+      _ -> false
+    end)
+    |> Enum.map_join(fn records -> Enum.map_join(records, &(&1 <> <<0>>)) end)
+  end
+
+  @doc "The time, in ms, that status's waits are counted in; `:vcs_clock` stands in for it."
+  def now do
     case Application.get_env(:hal_c2, :vcs_clock) do
       clock when is_function(clock, 0) -> clock.()
       _ -> System.monotonic_time(:millisecond)
@@ -190,12 +234,13 @@ defmodule HalC2.Vcs do
     end
   end
 
-  defp local_status(cwd, status) do
+  defp local_status(cwd, status, unchanged) do
     branch = parse_branch(status, cwd)
     changed = changed_paths(status)
-    # What the listing left out of `status` is left out of the counts too.
-    scope = HalC2.Workspace.git_scope(cwd).all
-    stats = numstat(cwd, scope)
+    # What the listing left out of `status` is left out of the counts too. Git has no file
+    # in another MC's directory to count.
+    scope = Workspace.own_scope(cwd).all
+    stats = cwd |> numstat(scope) |> Map.drop(unchanged)
     default = default_branch(cwd, @host_default_wait)
 
     # Status lists paths from the repository's top, which a project nested in its
@@ -236,7 +281,8 @@ defmodule HalC2.Vcs do
       "refName" => branch.head,
       "hasWorkingTreeChanges" => changed != [],
       "workingTree" => working_tree,
-      "branchChanges" => branch_changes(cwd, scope, branch.head, untracked, working_tree)
+      "branchChanges" =>
+        branch_changes(cwd, {scope, unchanged}, branch.head, untracked, working_tree)
     }
     |> then(&if(merging?, do: Map.put(&1, "mergeInProgress", true), else: &1))
     |> then(&if(host, do: Map.put(&1, "sourceControlProvider", host), else: &1))
@@ -264,14 +310,27 @@ defmodule HalC2.Vcs do
   # base. So are they when the branch is gone by the time its base is known: renamed
   # under the read (a new thread's temporary branch), its base would be a guess, the
   # remote's default branch (upstream #26125).
-  defp branch_changes(cwd, scope, head, untracked, working_tree) do
+  defp branch_changes(cwd, {scope, unchanged}, head, untracked, working_tree) do
     base = head && Git.base_branch(cwd, head)
 
     with base when is_binary(base) <- base,
          true <- branch?(cwd, head),
-         {:ok, merge_base} <- Git.ok(cwd, ["merge-base", base, "HEAD"]) do
-      tracked =
-        numstat_of(cwd, ["diff", String.trim(merge_base), "--numstat", "-z", "--" | scope])
+         {:ok, merge_base} <- Git.ok(cwd, ["merge-base", "--end-of-options", base, "HEAD"]) do
+      diff = ["diff", String.trim(merge_base), "--numstat", "-z"]
+      tracked = cwd |> numstat_of(diff ++ ["--" | scope]) |> Map.drop(unchanged)
+
+      # The branch may have moved an unchanged submodule to another commit.
+      moved =
+        if unchanged == [],
+          do: %{},
+          else:
+            numstat_of(
+              cwd,
+              diff ++
+                ["--ignore-submodules=dirty", "--" | Enum.map(unchanged, &":(top,literal)#{&1}")]
+            )
+
+      tracked = Map.merge(tracked, moved)
 
       new = Enum.filter(working_tree["files"], &MapSet.member?(untracked, &1["path"]))
 
@@ -378,8 +437,15 @@ defmodule HalC2.Vcs do
   branch's change request is looked up on its host (otherwise `pr` is nil), GitHub's
   answered from what the MC already holds of it (`HalC2.PullRequests.Branches`) unless
   `pr: :fresh`, which still waits out a failed read, or `pr: :hand`, for a refresh the
-  user asked for, which does not. `:status` is a `git status --porcelain=2 --branch -z` output already
-  read, so git status is not read again.
+  user asked for, which does not. `:status` is a `git status --porcelain=2 --branch -z`
+  output already read, so git status is not read again. Without `pr:`, `:held` is
+  `{branch, pr}`, the change request a caller has of a branch: it is answered as `pr`
+  while that branch is checked out, and the host is not asked. The commits of a branch
+  whose change request was merged as they stand are not ahead of its base, though a
+  squash or a rebase put others there (upstream #28494). `upstreamRef` names the upstream
+  the counts are against as git does ("main" for a local branch, "origin/main" for a
+  remote's); it is left out when the branch tracks nothing, or an upstream whose ref is
+  gone.
   """
   def remote_status(cwd, opts \\ []) do
     case bounded(fn -> read_remote(cwd, opts) end) do
@@ -397,11 +463,12 @@ defmodule HalC2.Vcs do
 
       branch =
         if opts[:fetch] && branch.upstream do
+          ref = upstream_ref(cwd, branch.head)
           fetch_upstream(cwd, branch.head, opts[:fetch_wait] || status_fetch_wait())
 
           # Only the counts can have moved: they are counted again, not the whole status
           # read again (upstream #29155).
-          ahead_behind(cwd, branch)
+          ahead_behind(cwd, branch, ref)
         else
           branch
         end
@@ -410,25 +477,55 @@ defmodule HalC2.Vcs do
       left = @status_budget - (System.monotonic_time(:millisecond) - started)
       default = default_branch(cwd, left |> min(@host_default_wait) |> max(0))
       base = branch.head && Git.base_branch(cwd, branch.head)
-      ahead_of_base = if base, do: count(cwd, "#{base}..HEAD"), else: 0
       default? = default_ref?(branch.head, default)
-      # As `HalC2.PullRequests.Branches` takes `fresh:`.
-      fresh = if opts[:pr] == :hand, do: :hand, else: opts[:pr] == :fresh
+      pr = status_pull_request(cwd, branch.head, default?, opts)
+
+      ahead_of_base =
+        if base && not merged_into?(pr, branch.oid, base),
+          do: count(cwd, "#{base}..HEAD"),
+          else: 0
 
       %{
         "hasUpstream" => branch.upstream != nil,
         "aheadCount" => if(branch.upstream, do: branch.ahead, else: ahead_of_base),
         "behindCount" => if(branch.upstream, do: branch.behind, else: 0),
         "aheadOfDefaultCount" => if(branch.head && not default?, do: ahead_of_base, else: 0),
-        "pr" =>
-          if(opts[:pr] && branch.head,
-            do: pull_request(cwd, branch.head, default?, fresh, true)
-          )
+        "pr" => pr
       }
+      |> then(&if(branch.counted?, do: Map.put(&1, "upstreamRef", branch.upstream), else: &1))
     else
       _ -> nil
     end
   end
+
+  defp status_pull_request(_cwd, nil, _default?, _opts), do: nil
+
+  defp status_pull_request(cwd, branch, default?, opts) do
+    case {opts[:pr] || false, opts[:held]} do
+      {false, {^branch, pr}} -> pr
+      {false, _} -> nil
+      # As `HalC2.PullRequests.Branches` takes `fresh:`.
+      {:hand, _} -> pull_request(cwd, branch, default?, :hand, true)
+      {pr, _} -> pull_request(cwd, branch, default?, pr == :fresh, true)
+    end
+  end
+
+  # Whether `pr` was merged into `base` (perhaps remote-qualified) with `oid` as its
+  # head. Bitbucket shortens the hash it gives.
+  defp merged_into?(
+         %{
+           "state" => "merged",
+           "baseRef" => into,
+           "headSha" => <<_::binary-size(12), _::binary>> = sha
+         },
+         oid,
+         base
+       )
+       when is_binary(into) and is_binary(oid),
+       do:
+         String.starts_with?(oid, sha) and (base == into or String.ends_with?(base, "/" <> into))
+
+  defp merged_into?(_pr, _oid, _base), do: false
 
   # The branch lines of `git status`: those of a status already read (`:status`), or a
   # read of its own that leaves untracked files out, as only the branch is wanted.
@@ -445,16 +542,16 @@ defmodule HalC2.Vcs do
   Fetches the upstream of `branch` in `cwd` (`HalC2.Vcs.Fetches`), waiting `wait` ms at
   most (a few seconds by default): a fetch still running past it goes on, and the refs
   are as fetched so far. A branch tracking nothing, or a local branch, has no remote to
-  fetch.
+  fetch. `opts` are `HalC2.Vcs.Fetches.fetch/4`'s.
   """
-  def fetch_upstream(cwd, branch, wait \\ status_fetch_wait()) do
+  def fetch_upstream(cwd, branch, wait \\ status_fetch_wait(), opts \\ []) do
     # Read within git status's time limit: a git that hangs is not fetched for, and is
     # left to the status read, which reports it.
     limit = [timeout: status_timeout()]
 
     with true <- is_binary(branch),
          %{remote: remote} when is_binary(remote) <- Git.upstream(cwd, branch, limit) do
-      HalC2.Vcs.Fetches.fetch(cwd, remote, wait, limit)
+      HalC2.Vcs.Fetches.fetch(cwd, remote, wait, limit ++ opts)
     end
 
     :ok
@@ -465,21 +562,49 @@ defmodule HalC2.Vcs do
   limit. Before a status read: the fetch can move the base the Changes totals are counted
   against while the ahead and behind counts stay (upstream #28600).
   """
-  def fetch_upstream(cwd) do
-    if File.dir?(cwd),
-      do: fetch_upstream(cwd, Git.current_branch(cwd, timeout: status_timeout())),
-      else: :ok
+  def fetch_upstream(cwd), do: fetch_checked_out(cwd, [])
+
+  @doc """
+  `fetch_upstream/1` on the timer, due at `at` (`now/0`) and each `interval` ms: a remote
+  that keeps failing is asked less and less often (`HalC2.Vcs.Fetches`).
+  """
+  def fetch_upstream_timed(cwd, at, interval),
+    do: fetch_checked_out(cwd, tick: {at, interval})
+
+  defp fetch_checked_out(cwd, opts) do
+    if File.dir?(cwd) do
+      branch = Git.current_branch(cwd, timeout: status_timeout())
+      fetch_upstream(cwd, branch, status_fetch_wait(), opts)
+    else
+      :ok
+    end
   end
 
-  # The branch's ahead and behind counts against its upstream as the refs stand now.
-  defp ahead_behind(cwd, branch) do
-    with {:ok, counts} <- Git.ok(cwd, ~w(rev-list --left-right --count HEAD...@{upstream})),
+  # The full name of the ref `branch` tracks, there or not. The short one git status shows
+  # is for reading: a branch called by 40 hex digits is a commit's id wherever git takes a
+  # revision. Empty when the branch tracks nothing.
+  defp upstream_ref(cwd, branch) do
+    case Git.ok(cwd, ["for-each-ref", "--format=%(upstream)", "refs/heads/#{branch}"]) do
+      {:ok, ref} -> String.trim(ref)
+      _ -> ""
+    end
+  end
+
+  # The branch's ahead and behind counts against `ref`, the upstream it was read with, as
+  # the refs stand now: by its name, so the counts are never another upstream's than the
+  # one named. The fetch can have pruned its ref, or made it.
+  defp ahead_behind(_cwd, branch, ""), do: %{branch | counted?: false}
+
+  defp ahead_behind(cwd, branch, ref) do
+    range = "HEAD...#{ref}"
+
+    with {:ok, counts} <- Git.ok(cwd, ["rev-list", "--left-right", "--count", range, "--"]),
          [ahead, behind] <- String.split(counts),
          {ahead, ""} <- Integer.parse(ahead),
          {behind, ""} <- Integer.parse(behind) do
-      %{branch | ahead: ahead, behind: behind}
+      %{branch | ahead: ahead, behind: behind, counted?: true}
     else
-      _ -> branch
+      _ -> %{branch | counted?: false}
     end
   end
 
@@ -487,13 +612,21 @@ defmodule HalC2.Vcs do
   `vcs.refreshStatus`: both halves, fetched fresh; watchers are told too. A status
   git could not give (it would not start, ran too long, printed too much) is an error,
   as is any git of either half that runs past git status's time limit, named in it.
+  The read begins after this is called, and is shared with whoever else asked by then.
   """
   def refresh_status(%{"cwd" => cwd}) do
-    case bounded(fn -> do_refresh_status(cwd) end) do
-      {:ok, refreshed} -> refreshed
-      {:error, reason} -> {:error, git_error(cwd, "vcs.refreshStatus", reason)}
+    case HalC2.Vcs.Refreshes.read(cwd) do
+      {:stopped, detail} -> {:error, git_error(cwd, "vcs.refreshStatus", detail)}
+      read -> read
     end
   end
+
+  @doc """
+  One read for `refresh_status/1`, in the process that calls it. Ask through that one:
+  it shares a checkout's reads among everyone asking (`HalC2.Vcs.Refreshes`).
+  """
+  def read_refreshed(cwd),
+    do: bounded(cwd, "vcs.refreshStatus", fn -> do_refresh_status(cwd) end)
 
   defp do_refresh_status(cwd) do
     # Fetched before anything is read; a git that hangs is reported by the status read.
@@ -525,7 +658,7 @@ defmodule HalC2.Vcs do
 
   defp pull_request(cwd, branch, default?, fresh, status?) do
     with remote when is_binary(remote) <- Git.primary_remote(cwd),
-         {:ok, url} <- Git.ok(cwd, ["remote", "get-url", remote]),
+         {:ok, url} <- Git.ok(cwd, ["remote", "get-url", "--", remote]),
          # A branch never pushed, or still on the default branch it was cut from, has
          # no pull request to ask the host for.
          %{} = head <- head_context(cwd, branch, status?),
@@ -620,11 +753,12 @@ defmodule HalC2.Vcs do
     |> HalC2.PullRequests.Sync.seen()
   end
 
-  # A host is waited on ten seconds. One that does not answer in them, or a Forgejo list
-  # that cannot say (`:unknown`: failed, held after a failure, or cut short), leaves the
-  # change request last found for this head standing, as an unreachable GitHub does; an
-  # answer replaces it. A Forgejo list read stops half a second short with what it has,
-  # so that answer is in before the wait ends.
+  # A host is waited on ten seconds. One that does not answer in them, or cannot say
+  # (`:unknown`: a Forgejo list that failed, is held after a failure or was cut short, or
+  # a GitLab host limiting requests), leaves the change request last found for this head
+  # standing, as an unreachable GitHub does; an answer replaces it. A Forgejo list read
+  # stops half a second short with what it has, so that answer is in before the wait
+  # ends. A hand refresh asks Forgejo past a failure's wait.
   defp other_host_change_request(cwd, url, branch, head, fresh) do
     with %{} = remote <- HalC2.PullRequests.parse_remote(url) do
       remote = Map.put(remote, :url, url)
@@ -648,8 +782,16 @@ defmodule HalC2.Vcs do
     end
   end
 
-  defp empty_remote,
-    do: %{"hasUpstream" => false, "aheadCount" => 0, "behindCount" => 0, "pr" => nil}
+  @doc "The `VcsStatusRemoteResult` of a branch nothing was read of: no upstream, no counts."
+  def empty_remote do
+    %{
+      "hasUpstream" => false,
+      "aheadCount" => 0,
+      "behindCount" => 0,
+      "aheadOfDefaultCount" => 0,
+      "pr" => nil
+    }
+  end
 
   # With a tag of the same name git prints the branch as "heads/<name>" here.
   defp parse_branch(status, cwd) do
@@ -659,10 +801,14 @@ defmodule HalC2.Vcs do
     end
   end
 
+  # Git counts against an upstream (`branch.ab`) only while its ref exists: `counted?`.
   defp parse_branch(status) do
     status
     |> String.split(<<0>>)
-    |> Enum.reduce(%{head: nil, upstream: nil, ahead: 0, behind: 0}, fn
+    |> Enum.reduce(%{head: nil, oid: nil, upstream: nil, ahead: 0, behind: 0, counted?: false}, fn
+      "# branch.oid " <> oid, acc ->
+        %{acc | oid: oid}
+
       # Git writes exactly "(detached)" for a detached HEAD; "(fix)login" is a branch.
       "# branch.head " <> head, acc ->
         %{acc | head: if(head == "(detached)", do: nil, else: head)}
@@ -673,7 +819,12 @@ defmodule HalC2.Vcs do
       "# branch.ab " <> ab, acc ->
         case Regex.run(~r/^\+(\d+) -(\d+)$/, ab) do
           [_, ahead, behind] ->
-            %{acc | ahead: String.to_integer(ahead), behind: String.to_integer(behind)}
+            %{
+              acc
+              | ahead: String.to_integer(ahead),
+                behind: String.to_integer(behind),
+                counted?: true
+            }
 
           _ ->
             acc
@@ -771,7 +922,7 @@ defmodule HalC2.Vcs do
   end
 
   defp count(cwd, range) do
-    case Git.ok(cwd, ["rev-list", "--count", range]) do
+    case Git.ok(cwd, ["rev-list", "--count", "--end-of-options", range]) do
       {:ok, n} -> String.to_integer(String.trim(n))
       _ -> 0
     end
@@ -1205,7 +1356,12 @@ defmodule HalC2.Vcs do
           throw(timed_out)
       end
 
-    if claim == :claimed, do: HalC2.Vcs.Fetches.release(cwd, remote, fetched?)
+    cond do
+      claim == :claimed -> HalC2.Vcs.Fetches.release(cwd, remote, fetched?)
+      remote && fetched? -> HalC2.Vcs.Fetches.fetched(cwd, remote)
+      true -> :ok
+    end
+
     result
   end
 
@@ -1461,7 +1617,8 @@ defmodule HalC2.Vcs do
   # a few times.
   @folder_max 40
   @config_tries 5
-  defp write_config(cwd, args) do
+  @doc "Runs `git config` with `args` (`[\"config\", key, value]`) to write, in this repository's turn."
+  def write_config(cwd, args) do
     in_turn(cwd, fn -> retry_locked(fn -> Git.ok(cwd, args, stop_children: cwd) end) end)
   end
 
@@ -1702,15 +1859,26 @@ defmodule HalC2.Vcs do
     path = Path.expand(path, cwd)
 
     cond do
-      File.exists?(Path.join(path, ".git")) and HalC2.Workspace.git_scope(path).held != [] ->
-        {:error,
-         git_error(cwd, "vcs.removeWorktree", "'#{path}' holds the MC's own files and is kept")}
+      kept = kept_for(path) ->
+        {:error, git_error(cwd, "vcs.removeWorktree", "'#{path}' holds #{kept}")}
 
       match?({:win32, _}, Application.get_env(:hal_c2, :os_type, :os.type())) ->
         remove_on_windows(cwd, path, input["force"] == true)
 
       true ->
         git_remove_worktree(cwd, path, input["force"] == true)
+    end
+  end
+
+  # Whose files keep the worktree at `path` from being removed, nil for nobody's.
+  defp kept_for(path) do
+    with true <- File.exists?(Path.join(path, ".git")),
+         [] <- Workspace.own_scope(path).held,
+         [home | _] <- Workspace.other_homes(path) do
+      "the files of another MC in '#{Workspace.OtherHomes.named(home)}' and is kept. Stop that MC and remove the folder first"
+    else
+      [_ | _] -> "the MC's own files and is kept"
+      _ -> nil
     end
   end
 

@@ -135,6 +135,10 @@ defmodule HalC2.StorageCleanupTest do
     start_supervised!({HalC2.Orchestration.Settlement, interval: nil})
     :ok = HalC2.Orchestration.Settlement.sweep()
     :ok = stop_supervised(HalC2.Orchestration.Settlement)
+
+    # A row still to be written would come between the clean-up's two looks, which then
+    # rightly holds back.
+    for {{_mc, id}, _row} <- HalC2.Shell.query(mc: :local, kind: "thread"), do: row(id)
   end
 
   # The thread's latest run stopped at `at` on a usage limit that resets at `reset`.
@@ -227,6 +231,21 @@ defmodule HalC2.StorageCleanupTest do
 
     assert kept(path) == "Holds the MC's own files"
     assert File.exists?(Path.join(path, "mc-config/settings.json"))
+  end
+
+  # hal-c2#3834: a scratch home another MC was started with there.
+  test "a worktree another MC has its home in stays, and the reason names no file", %{repo: repo} do
+    path = thread(repo, "th-other", @settled)
+    home = Path.join(path, "scratch")
+    File.mkdir_p!(home)
+    File.write!(Path.join(home, "access-token"), "secret\n")
+    :ok = HalC2.HomeMarker.write(home)
+
+    # Its files are untracked, which this rule alone would not keep.
+    settings(%{"worktreeUnchanged" => true, "worktreeKeepWhen" => "tracked-changes"})
+
+    assert kept(path) == "Holds another MC's files"
+    assert File.exists?(Path.join(home, "access-token"))
   end
 
   test "a worktree whose submodule the MC keeps its settings in stays", %{

@@ -291,16 +291,23 @@ defmodule HalC2.ThreadMove do
   end
 
   # A subagent whose task waits for its usage limit to reset (`LimitRecovery.will_resume?/1`)
-  # stays, as one still running does: its caller would hear of its end from nobody.
+  # or for its continuation to be tried again (`ContinuationRetry.waiting?/1`) stays, as one
+  # still running does: its caller would hear of its end from nobody.
   defp unawaited(state, thread, true) do
-    if Orchestration.LimitRecovery.will_resume?(state) do
-      error(
-        :thread_not_movable,
-        "#{thread["title"]} goes on with its task once its usage limit resets. Stop it before moving it."
-      )
-    else
-      :ok
-    end
+    goes_on =
+      cond do
+        Orchestration.LimitRecovery.will_resume?(state) -> "once its usage limit resets"
+        Orchestration.ContinuationRetry.waiting?(state) -> "when HAL-C2 continues it again"
+        true -> nil
+      end
+
+    if goes_on,
+      do:
+        error(
+          :thread_not_movable,
+          "#{thread["title"]} goes on with its task #{goes_on}. Stop it before moving it."
+        ),
+      else: :ok
   end
 
   defp unawaited(_state, _thread, false), do: :ok
@@ -374,14 +381,17 @@ defmodule HalC2.ThreadMove do
       with nil <- thread["worktreePath"],
            root when is_binary(root) <- archive["thread"]["projectRoot"],
            scope = HalC2.Workspace.git_scope(root).all,
-           {:ok, status} when status != "" <-
-             HalC2.Git.ok(root, ~w(status --porcelain --) ++ scope) do
+           {:ok, status} <- HalC2.Git.ok(root, ~w(status --porcelain -z --no-renames --) ++ scope),
+           [_ | _] <- HalC2.Vcs.Submodules.changes(root, status) do
         [
           "The uncommitted changes in #{archive["thread"]["projectTitle"] || "the project"} stay on #{ThreadArchive.label()}; the checkout on #{dest.label} is left as it was."
         ]
       else
         _ -> []
       end
+
+    # Why the agent's own session stays behind, then what the thread gets instead.
+    refused = List.wrap(archive["sessionNote"])
 
     handoff =
       if archive["session"] == nil and StreamState.list(state, "provider-thread") != [],
@@ -390,7 +400,7 @@ defmodule HalC2.ThreadMove do
         ],
         else: []
 
-    changes ++ terminals ++ handoff
+    changes ++ terminals ++ refused ++ handoff
   end
 
   defp confirmed([], _), do: :ok

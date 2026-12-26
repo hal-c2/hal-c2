@@ -178,6 +178,41 @@ defmodule HalC2.Steps.Orchestration.McpThreadTools do
     context
   end
 
+  step "{string} is rolled back to its first turn", %{args: [thread]} = context do
+    assert %{reply: {:ok, _}} = World.rollback(context, thread, 1, %{"restoreFiles" => false})
+    context
+  end
+
+  step "the agent of {string} reads all of {string}", %{args: [caller, thread]} = context do
+    result =
+      World.mcp_tool(context, caller, "hal_c2_thread_read", %{
+        "threadId" => World.thread_id(context, thread)
+      })
+
+    Map.put(context, :mcp_result, result)
+  end
+
+  step "the two messages of the second turn are marked as rolled back and the rest are not marked",
+       context do
+    assert {:ok, %{"items" => items}} = context.mcp_result
+
+    assert Enum.map(items, &{&1["text"], &1["hidden"]}) == [
+             {"say one | two", nil},
+             {"one", nil},
+             {"two", nil},
+             {"say three", "rolled_back"},
+             {"three", "rolled_back"}
+           ]
+
+    context
+  end
+
+  step "every message keeps its position", context do
+    assert {:ok, %{"items" => items, "thread" => %{"totalItems" => 5}}} = context.mcp_result
+    assert Enum.map(items, & &1["position"]) == [0, 1, 2, 3, 4]
+    context
+  end
+
   step "the agent of {string} reads {string} in the activity view",
        %{args: [caller, thread]} = context do
     assert %{"status" => "completed"} = World.finish_turn(context, thread, "edit notes.md")

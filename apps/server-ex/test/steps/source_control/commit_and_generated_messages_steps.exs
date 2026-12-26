@@ -1351,9 +1351,16 @@ defmodule HalC2.Steps.SourceControl.CommitAndGeneratedMessages do
   end
 
   step "nothing is pushed and no pull request is opened", context do
-    [head, _merge_head] = String.split(context.parents)
-    branch = World.git!(context.cwd, ~w(branch --show-current))
-    refute World.git!(context.bare, ["rev-parse", "refs/heads/" <> branch]) == head
+    # The remote's branches as a step noted them, else the merge's own branch.
+    if before = context[:remote_before] do
+      assert World.git!(context.bare, ["for-each-ref", "--format=%(refname) %(objectname)"]) ==
+               before
+    else
+      [head, _merge_head] = String.split(context.parents)
+      branch = World.git!(context.cwd, ~w(branch --show-current))
+      refute World.git!(context.bare, ["rev-parse", "refs/heads/" <> branch]) == head
+    end
+
     assert World.cli_calls(context, "pr create") == []
     context
   end

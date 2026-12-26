@@ -152,10 +152,10 @@ defmodule HalC2.SettingsTest do
     refute File.exists?(Path.join(dir, "actual.json"))
   end
 
-  # A member's records the MC cannot write (the rules file's temporary name is taken by
+  # A member's records the MC cannot write (the records file's temporary name is taken by
   # a folder) are not merged, and the failure removes only what it wrote: a `.tmp`
-  # beside the settings link's target is the user's own until the MC stages one there.
-  test "a merge that fails before staging settings leaves the user's file beside the target",
+  # beside the settings link's target is the user's own.
+  test "a merge that cannot be written leaves the user's file beside the target",
        %{tmp_dir: dir, path: path} do
     dotfiles = Path.join(dir, "dotfiles")
     File.mkdir_p!(dotfiles)
@@ -164,7 +164,7 @@ defmodule HalC2.SettingsTest do
     File.ln_s!(target, path)
     theirs = Path.join(dotfiles, "prefs.json.tmp")
     File.write!(theirs, "the user's")
-    File.mkdir_p!(HalC2.Keybindings.path() <> ".hal-c2.tmp")
+    File.mkdir_p!(Path.join(dir, "settings-shared.json.hal-c2.tmp"))
 
     at = System.os_time(:millisecond)
     rule = %{"key" => "mod+k", "command" => "commandPalette.toggle"}
@@ -179,8 +179,10 @@ defmodule HalC2.SettingsTest do
     end)
 
     assert File.read!(theirs) == "the user's"
+    assert Enum.sort(File.ls!(dotfiles)) == ["prefs.json", "prefs.json.tmp"]
     assert File.read!(target) == "{}"
     assert {%{}, 0} = Settings.get()
+    refute File.exists?(HalC2.Keybindings.path())
   end
 
   # Linux follows 40 links in one path and refuses the 41st (ELOOP); so does a save.
@@ -257,6 +259,31 @@ defmodule HalC2.SettingsTest do
     doc = %{"enableAssistantStreaming" => false}
     assert {:ok, 1} = Settings.put(doc, 0)
     assert_receive {:hal_c2_settings, _, ^doc}
+  end
+
+  test "watchers kept across a crash hear a rules file that cannot be used as no rules" do
+    rule = %{"key" => "mod+k", "command" => "commandPalette.toggle"}
+    {:ok, _} = HalC2.Keybindings.upsert(rule)
+    :ok = Settings.watch(self())
+    shared = Settings.shared_records()
+    :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, Settings)
+
+    # Down, it still answers with what it last took up.
+    assert HalC2.Keybindings.rules() == [rule]
+    File.write!(HalC2.Keybindings.path(), "[{")
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, Settings)
+      assert_receive {:hal_c2_keybindings, _, []}
+    end)
+
+    assert %{rules: [], issues: [_]} = HalC2.Keybindings.config()
+    assert Settings.shared_records() == shared
+
+    File.write!(HalC2.Keybindings.path(), JSON.encode!([rule]))
+    send(Settings, :check)
+    assert_receive {:hal_c2_keybindings, _, [^rule]}
+    assert Settings.shared_records() == shared
   end
 
   # Settings over its restart limit, or its heir exiting, restarts `HalC2.Settings.Supervisor`

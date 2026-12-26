@@ -43,11 +43,12 @@ defmodule HalC2.DelegationProofTest do
       "HalC2.Orchestration.Delegation.flush_pending/1" => ~w(tell boot-tell),
       # Whether the child's interrupt stops its own tasks too is a later cancel of theirs.
       "HalC2.Orchestration.Delegation.cancel/3" =>
-        ~w(cancel cancel-give-up cancel-end cancel-refused),
+        ~w(cancel cancel-give-up cancel-end cancel-interrupt cancel-refused),
       # Stop on the caller cancels each task it has not ended; Stop on a child that
       # never ran cancels its task. Both are cancel/3, whatever the child is doing.
       # It marks the task stopped first, which a boot after a crash finishes.
-      "HalC2.Orchestration.Delegation.stop_delegated/1" => ~w(stop-mark cancel cancel-refused),
+      # With run ids, a cancelled task's own runs', it stops only what those delegated.
+      "HalC2.Orchestration.Delegation.stop_delegated/2" => ~w(stop-mark cancel cancel-refused),
       # Stop on a child that never ran cancels its task; the user's Stop of a run of the
       # task, on a child with no run left working, ends it from its last run, though a
       # provider subagent still holds it (a background command still running does not).
@@ -70,7 +71,7 @@ defmodule HalC2.DelegationProofTest do
       "HalC2.Orchestration.Delegation hook(:settling)" => "report-fail",
       "HalC2.Orchestration.Delegation hook(:expiring)" => "time-out",
       "HalC2.Orchestration.Delegation hook(:expired)" => "time-out",
-      "HalC2.Orchestration.Delegation hook(:cancelling)" => "cancel-end",
+      "HalC2.Orchestration.Delegation hook(:cancelling)" => ~w(cancel-end cancel-interrupt),
       "HalC2.Orchestration.Delegation hook(:stopping)" => "stop-mark",
       "HalC2.Orchestration.Delegation hook(:starting)" => "record"
     },
@@ -100,7 +101,7 @@ defmodule HalC2.DelegationProofTest do
       "HalC2.Orchestration.Delegation.preamble/1" =>
         "the text the child's first message opens with; the model has the launch",
       "HalC2.Orchestration.Delegation.resolve_delivery/1" => @policy,
-      "HalC2.Orchestration.Delegation.acknowledge_child_read/3" =>
+      "HalC2.Orchestration.Delegation.acknowledge_child_read/4" =>
         "reading the child's answer in full resolves its delivery, as resolve_delivery/1 does; no part of how the task ends",
       "HalC2.Orchestration.Delegation.stop_tasks/1" =>
         "the disposal stop_wakes does, for every run of the thread; the model has the cancel of what it returns",
@@ -127,9 +128,9 @@ defmodule HalC2.DelegationProofTest do
       "HalC2.Orchestration.Delegation.unqueue_stopped/1" =>
         "cancels what the child had queued as its task was marked to stop, for a task something else ended first; the model's child has no queue, and the task has ended",
       "HalC2.Orchestration.Delegation.quiet?/1" =>
-        "reads whether the child has a run, owed work or a resume at a usage limit's reset; changes nothing",
+        "reads whether the child has a run, owed work, a resume at a usage limit's reset or a continuation to try again; changes nothing",
       "HalC2.Orchestration.Delegation.quiet?/2" =>
-        "reads whether the child has a run, owed work or a resume at a usage limit's reset, past a provider subagent for the user's Stop (stop-child's not commanding); changes nothing",
+        "reads whether the child has a run, owed work, a resume at a usage limit's reset or a continuation to try again, past a provider subagent for the user's Stop (stop-child's not commanding); changes nothing",
       "HalC2.Orchestration.Delegation.hand_over_pull_requests/2" =>
         "moves a quiet child's pull request links to its caller (quiet as the user's Stop has it, quiet?/2, for the settle stop-child makes); touches no task, run or delivery, so no part of how the task ends, and may be retried",
       "HalC2.Orchestration.Recovery.leaving/1" =>
@@ -175,6 +176,8 @@ defmodule HalC2.DelegationProofTest do
     environment: %{
       "child-end" => "a run of the child thread ends, and its report starts",
       "child-start" => "the user rolls back and asks again, so the child works again",
+      "later-run" =>
+        "the user, or a task a message to the child records, has it start a run once the task is over",
       "child-fail" =>
         "a turn of the child fails or is cut short with a notice's turn owed; the runtime ends the run and stops Claude",
       "child-limit" =>
@@ -279,6 +282,26 @@ defmodule HalC2.DelegationProofTest do
   # The cancel is under way while its task is still open, so a check may end the task.
   test "a settle that does not heed a cancel's mark undoes the cancel", %{proof: proof} do
     assert_reachable(proof, "unheeding-start(2, grok)", "cancel-undone")
+  end
+
+  # What a turn left running is cut short though that turn had ended (hal-c2#3909). That
+  # the caller is told of it is the LTL test below.
+  test "a boot that goes only by how the child's last run ended leaves its caller untold",
+       %{proof: proof} do
+    assert_reachable(proof, "by-run-start(2, grok)", "cut-untold")
+  end
+
+  # The task is over before its child is stopped, so the child may have another's run by then
+  # (hal-c2#4022).
+  test "a cancel whose interrupt names no run stops the run of someone else", %{proof: proof} do
+    assert_reachable(proof, "unpinned-start(2, grok)", "overreached")
+  end
+
+  for bad <- ~w(overreached settled-twice cancelled-woken cancel-undone) do
+    test "a cancel overtaken by someone else's run of the child is never #{bad}",
+         %{proof: proof} do
+      refute_reachable(proof, "overtaken-start(2, grok)", unquote(bad), [])
+    end
   end
 
   for init <- ["limited-start(2, grok)", "limited-stopped-start(2, grok)"] do

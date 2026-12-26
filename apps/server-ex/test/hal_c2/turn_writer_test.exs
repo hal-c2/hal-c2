@@ -515,6 +515,66 @@ defmodule HalC2.Orchestration.TurnWriterTest do
     end
   end
 
+  describe "a pull request a command opened" do
+    setup %{tmp_dir: dir} do
+      start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})
+      start_supervised!(HalC2.Streams)
+      start_supervised!(HalC2.Orchestration.CommandTail)
+
+      command = %{
+        "id" => "i1",
+        "type" => "command_execution",
+        "status" => "running",
+        "input" => "git push && gh pr create --fill",
+        "output" => ""
+      }
+
+      {:ok, _} =
+        HalC2.Streams.commit("t1", :thread, [
+          {"thread", "t1", %{"s" => %{"id" => "t1", "title" => "t1"}}},
+          {"turn-item", "i1", %{"s" => command}},
+          {"node", "n1", %{"s" => %{"id" => "n1"}}}
+        ])
+
+      :ok
+    end
+
+    @opened "https://github.com/acme/shop/pull/43"
+
+    defp opened_links do
+      stream = HalC2.Streams.Server.state(HalC2.Streams.ensure("t1"))
+
+      for link <- HalC2.Projection.PullRequests.of(StreamState.get(stream, "thread")["t1"]),
+          do: {link["number"], link["source"]}
+    end
+
+    test "is linked as the command ends in its turn" do
+      %{
+        thread_id: "t1",
+        items: %{"c" => %{id: "i1", node: "n1", message: nil, kind: :command}},
+        buffer: %{},
+        flush_timer: nil
+      }
+      |> TurnWriter.finish_item("c", "completed", &Map.put(&1, "output", @opened <> "\n"))
+
+      assert opened_links() == [{43, "created"}]
+    end
+
+    test "is linked as a command left running ends after its turn" do
+      state = %{thread_id: "t1"}
+      TurnWriter.end_item(state, "i1", "n1", "completed", &Map.put(&1, "output", @opened <> "\n"))
+      assert opened_links() == [{43, "created"}]
+    end
+
+    test "is not linked from the output of a command that only reads" do
+      TurnWriter.end_item(%{thread_id: "t1"}, "i1", "n1", "completed", fn item ->
+        Map.merge(item, %{"input" => "gh pr view 43 --json url", "output" => @opened <> "\n"})
+      end)
+
+      assert opened_links() == []
+    end
+  end
+
   describe "a run nothing drives" do
     setup %{tmp_dir: dir} do
       start_supervised!({HalC2.Store, path: Path.join(dir, "hal-c2.sqlite")})

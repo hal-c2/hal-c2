@@ -9,7 +9,8 @@ defmodule HalC2.HandoffTranscriptPropTest do
   `legacy_summary/1` too); a record its payload cannot read is unavailable, not a crash;
   a quote's words, a link among them, are left as they are; and the PR writer's
   transcript (`captured: false`) has the markers without what they captured; the history
-  starts after the latest native `/clear`, unless the reader asks to reach past it. How a history too long for its budget gives way is
+  starts after the latest native `/clear`, unless the reader asks to reach past it; and a
+  run's files are its checkpoint's, then each one only its agent named, once. How a history too long for its budget gives way is
   `HalC2.HandoffHistoryPropTest`'s. A plain `forall`: the transcript is pure over the
   thread's state.
   """
@@ -105,15 +106,16 @@ defmodule HalC2.HandoffTranscriptPropTest do
       cut = Handoff.transcript(state, 2, 0, max_chars)
       bare = Handoff.transcript(state, 2, 0, 60_000, captured: false)
       legacy = Handoff.legacy_summary([Map.put(message, "type", "user_message")])
-      # Outside a quote's own words.
+      # Outside a quote's own words. A budget may cut those in the middle, so in `cut` a
+      # reference is told by its label, which ends in a number.
       unquoted = &String.replace(&1, @quoted, "")
 
       checks = [
         no_links:
           Enum.all?(
-            [whole, cut || "", bare, legacy],
+            [whole, bare, legacy],
             &(not String.contains?(unquoted.(&1), "hal-c2-context:"))
-          ),
+          ) and not ((cut || "") =~ ~r/\d\]\(hal-c2-context:/),
         quote_verbatim:
           not quoted? or Enum.all?([whole, bare, legacy], &String.contains?(&1, @quoted)),
         quote_not_bound:
@@ -171,6 +173,73 @@ defmodule HalC2.HandoffTranscriptPropTest do
         |> when_fail(IO.puts("failed #{inspect(failed)} since #{since}:\n#{transcript}"))
         |> aggregate(cleared: since > 0)
       end
+    end
+  end
+
+  # Changes an agent reported, by a path of the repository in one of its spellings or by
+  # the same path of another folder, with or without a list of what changed, next to what
+  # the checkpoint found. A pool of few paths has them meet; the line names at most ten
+  # files.
+  property "a run's files are its checkpoint's, then those only its agent named",
+    numtests: HalC2.Prop.numtests(300) do
+    path = oneof(~w(a.md lib/a.md b.md))
+
+    change =
+      {path, oneof(["", "./", "/w/", "/x/"]), oneof([nil, [], [%{"path" => "x"}]]),
+       frequency([{4, "completed"}, {1, "failed"}])}
+
+    forall [found, reported] <- [list(path), list(change)] do
+      found = Enum.uniq(found)
+
+      changes =
+        for {{path, folder, changes, status}, i} <- Enum.with_index(reported) do
+          {"turn-item",
+           %{
+             "id" => "change-#{i}",
+             "runId" => "run-1",
+             "type" => "file_change",
+             "status" => status,
+             "fileName" => folder <> path,
+             "changes" => changes,
+             "startedAt" => at(i)
+           }}
+        end
+
+      checkpoint =
+        {"turn-item",
+         %{
+           "id" => "cp",
+           "runId" => "run-1",
+           "type" => "checkpoint",
+           "files" => for(path <- found, do: %{"path" => path, "additions" => 1}),
+           "completedAt" => at(59)
+         }}
+
+      # The thread worked in /w: a name in /x is another file, whatever it ends in.
+      only_named =
+        for(
+          {path, folder, none, "completed"} when none in [nil, []] <- reported,
+          folder == "/x/" or path not in found,
+          do: {{path, folder == "/x/"}, folder <> path}
+        )
+        |> Enum.uniq_by(&elem(&1, 0))
+        |> Enum.map(&elem(&1, 1))
+
+      expected = Enum.map(found, &(&1 <> " +1 -0")) ++ only_named
+
+      run = {"run", %{"id" => "run-1", "ordinal" => 1, "status" => "completed"}}
+      scope = {"checkpoint-scope", %{"id" => "scope", "cwd" => "/w"}}
+      transcript = Handoff.transcript(state([scope, run, checkpoint], changes), 2)
+
+      files =
+        case String.split(transcript || "", "Files changed: ") do
+          [_, files] -> String.split(files, ", ")
+          _ -> []
+        end
+
+      (files == expected)
+      |> when_fail(IO.puts("expected #{inspect(expected)}, got #{inspect(transcript)}"))
+      |> aggregate(only_named: only_named != [])
     end
   end
 

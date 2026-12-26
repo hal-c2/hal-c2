@@ -17,8 +17,10 @@
 #   apps/server-ex/lib/hal_c2/agent_sandbox/paths.ex (readable_for_review/0, system_for_review/0:
 #     what a review sees of the machine)
 #   apps/server-ex/lib/hal_c2/acp/thread_runtime.ex (the ACP file requests a sandboxed agent is refused)
+#   hal-c2/hal-c2#3779 (the tools behind mise's shims, in a review)
 #   apps/server-ex/lib/hal_c2/agent_sandbox/refusals.ex, packages/contracts/src/orchestrationV2.ts
 #     (system_notice sandboxHost/allowed and allowHost, sandbox-host.allow)
+#   hal-c2/hal-c2#3993 (agents started outside a turn), apps/server-ex/lib/hal_c2/acp/sessions.ex
 #   Decisions:
 #   - Off by default, per project. It applies from the provider session that starts next: turning
 #     it on or off restarts the thread's idle session before its next turn.
@@ -114,6 +116,18 @@ Feature: Running agents in a sandbox
     When the review's agent starts
     Then it answers from a systemd scope of its own
     And it is the Claude the user's mise runs, not the one of the code under review
+    And it cannot reach the user's mise configuration, trust records or variables
+
+  # The other tools behind mise's shims are asked for the same way (hal-c2/hal-c2#3779).
+  @mc
+  Scenario: A review's agent runs the tools the user's mise installs
+    Given the MC runs on Linux under a systemd user manager
+    And Claude, run through a shim of the user's mise, reviews "shop" in the built-in sandbox
+    And the user's mise has a "node" whose shim is on the PATH
+    And the code under review has a mise configuration with a "node" of its own
+    When the review's agent starts
+    Then it answers from a systemd scope of its own
+    And the "node" it runs is the one of the user's mise
     And it cannot reach the user's mise configuration, trust records or variables
 
   @mc
@@ -257,6 +271,39 @@ Feature: Running agents in a sandbox
       | has no socat                           | needs socat                        |
       | blocks unprivileged user namespaces    | needs unprivileged user namespaces |
       | runs Windows                           | is not supported on Windows        |
+
+  # The MC also starts agents in a project's folder without a turn: to list, delete or move its
+  # sessions, to read its skills and to write a title or a commit message (hal-c2/hal-c2#3993).
+  @mc
+  Scenario: Listing an agent's sessions in a sandboxed project starts it in the sandbox
+    Given "shop" runs its agents in a sandbox
+    When the user lists an ACP agent's sessions in "shop"
+    Then the agent's sessions are listed
+    And the ACP agent ran in the sandbox
+
+  @mc
+  Scenario: An agent's sessions are not listed when the machine cannot sandbox it
+    Given "shop" runs its agents in a sandbox
+    And this machine has no bubblewrap
+    When the user lists an ACP agent's sessions in "shop"
+    Then the list fails saying the sandbox needs bubblewrap
+    And the ACP agent did not start in "shop"
+
+  # The session is placed before the thread is recorded, so the project is not read off the
+  # worktree (hal-c2/hal-c2#4061).
+  @mc
+  Scenario: A thread that arrives in a new worktree brings its OpenCode session in the sandbox
+    Given "shop" runs its agents in a sandbox
+    When a thread with an OpenCode session arrives from another machine in a new worktree of "shop"
+    Then the thread has its OpenCode session in the new worktree
+    And every OpenCode started for it ran in the sandbox
+
+  @mc
+  Scenario: A thread that arrives in a new worktree of an untrusted project leaves its configuration unread
+    Given "shop" is marked untrusted
+    When a thread with an OpenCode session arrives from another machine in a new worktree of "shop"
+    Then the thread has its OpenCode session in the new worktree
+    And no OpenCode started for it read the configuration in the worktree
 
   # The profile is generated and unit-tested (test/hal_c2/agent_sandbox_test.exs), but no Mac has
   # run an agent under it yet.

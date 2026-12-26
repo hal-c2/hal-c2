@@ -711,6 +711,30 @@ fn a_reply_lists_the_files_its_turn_changed() {
             {"path": "src/tax.ts", "additions": 20, "deletions": 2},
         ])
     );
+    assert_eq!(
+        w.role(w.row(&reply), Role::FilesTotal),
+        json!({"count": 2, "additions": 30, "deletions": 3})
+    );
+}
+
+// tool-calls.feature: "A turn that changed thousands of files sends clients at
+// most 200 of them". The heading counts the files the MC left out too.
+#[test]
+fn a_reply_counts_the_files_its_turn_did_not_send() {
+    let mut w = World::new();
+    w.open();
+    w.start_run(Some(60), "running");
+    let reply = w.add_item("assistant_message", json!({"text": "Vendored."}));
+    let total = json!({"count": 15000, "additions": 14999, "deletions": 1});
+    w.add_item(
+        "checkpoint",
+        json!({
+            "files": [{"path": "a.txt", "kind": "added", "additions": 1, "deletions": 0}],
+            "filesTotal": total,
+        }),
+    );
+    w.settle("completed", 60);
+    assert_eq!(w.role(w.row(&reply), Role::FilesTotal), total);
 }
 
 // runs-and-queue.feature: "A message says how it reached the agent".

@@ -46,7 +46,7 @@ defmodule HalC2.PortableSessionsPropTest do
         }
 
         {%{"carriedSession" => %{"path" => path}}, []} =
-          PortableSessions.place(session, to.spelled, %{})
+          PortableSessions.place(session, to.spelled, %{}, "shop")
 
         dest = if driver == "codex", do: to.spelled, else: to.real
         expected = for record <- records, do: expected(record, from, dest)

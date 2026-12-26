@@ -197,16 +197,34 @@ defmodule HalC2.Test.Features do
   # microVM (`HalC2.AgentSandbox.MicroVM`), a plugin's pure code in
   # `HalC2.Plugins.Sandbox`. A machine that cannot make one skips them, saying why
   # (no KVM; or Ubuntu 24.04's AppArmor refusing user namespaces, hal-c2/hal-c2#1909).
+  # These scenarios in such files stand in for the sandbox, and run on every machine.
+  @no_sandbox [
+    "A force-stopped microVM agent leaves no run folder behind",
+    "The MC's start removes a killed launch's run folder and spares a running one"
+  ]
+
   defp skip_without_sandbox(feature) do
     case sandbox_check(feature.file) do
       {:error, reason} ->
         IO.puts(:stderr, "skipping #{feature.file}: #{reason}")
-        %{feature | tags: ["skip" | feature.tags]}
+        skip_all_but(feature, @no_sandbox)
 
       _ ->
         feature
     end
   end
+
+  defp skip_all_but(feature, names) do
+    if Enum.any?(feature.scenarios, &(&1.name in names)) do
+      update_in(feature.scenarios, fn scenarios ->
+        Enum.map(scenarios, &if(&1.name in names, do: &1, else: skip(&1)))
+      end)
+    else
+      skip(feature)
+    end
+  end
+
+  defp skip(tagged), do: %{tagged | tags: ["skip" | tagged.tags]}
 
   defp sandbox_check("features/settings/agent-sandbox.feature"),
     do: HalC2.AgentSandbox.Bubblewrap.check()

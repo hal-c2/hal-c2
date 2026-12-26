@@ -39,13 +39,14 @@ defmodule HalC2.SourceControl.ToolOutputTest do
 
     # Every turn at the gate is taken by a request that never ends, so the check waits
     # its turn past the probe's own timeout.
-    HalC2.Test.Mc.ensure(HalC2.SourceControl.BitbucketGate)
+    HalC2.Test.Mc.ensure(HalC2.SourceControl.HostGate)
     test = self()
 
     holders =
       for _ <- 1..4 do
         spawn(fn ->
-          HalC2.SourceControl.BitbucketGate.run(
+          HalC2.SourceControl.HostGate.run(
+            "bitbucket.org",
             :user,
             fn ->
               send(test, :holding)

@@ -285,6 +285,18 @@ defmodule HalC2.Flows.GitHubPollTest do
     assert_receive {:DOWN, ^ref, :process, _, _}
   end
 
+  # `kill_live/1` while the registry has yet to hear of it: it still names the dead
+  # Live, as it does for a moment after any crash, until `:sys.resume/1` on what this
+  # answers.
+  defp kill_live_still_named(flow_id) do
+    [{_, names, _, _}] = Supervisor.which_children(HalC2.Flows.Registry)
+    :ok = :sys.suspend(names)
+    kill_live(flow_id)
+    assert [{dead, _}] = Registry.lookup(HalC2.Flows.Registry, flow_id)
+    refute Process.alive?(dead)
+    names
+  end
+
   defp at(seconds), do: DateTime.from_unix!(@joined + seconds) |> DateTime.to_iso8601()
 
   # An item opened `created` seconds after @joined, last changed at `updated`
@@ -876,6 +888,33 @@ defmodule HalC2.Flows.GitHubPollTest do
     github(github, %{issues: [item(1, [], 60)]})
     :ok = GitHubPoll.poll_now()
 
+    assert heard(flow_id) == [key(1, "opened")]
+  end
+
+  # Regression: a Live that had just died still counted as running while the registry
+  # held its name, so a look did not start the flow again, and an edit armed nothing.
+  test "a flow whose Live died a moment ago is started by a look", %{github: github} do
+    flow_id = flow(%{})
+    :ok = GitHubPoll.poll_now()
+    names = kill_live_still_named(flow_id)
+
+    github(github, %{issues: [item(1, [], 60)]})
+    :ok = GitHubPoll.poll_now()
+    :ok = :sys.resume(names)
+
+    assert heard(flow_id) == [key(1, "opened")]
+  end
+
+  test "an edit to a flow whose Live died a moment ago is armed", %{github: github} do
+    flow_id = flow(%{"repository" => "acme/other"})
+    names = kill_live_still_named(flow_id)
+
+    point(flow_id, trigger_of(flow_id), @repo)
+    :ok = :sys.resume(names)
+
+    assert Map.keys(GitHubPoll.armed_watch_info()) == [@watch]
+    github(github, %{issues: [item(1, [], 60)]})
+    :ok = GitHubPoll.poll_now()
     assert heard(flow_id) == [key(1, "opened")]
   end
 
@@ -2400,14 +2439,39 @@ defmodule HalC2.Flows.GitHubPollTest do
   end
 
   test "deliver_peer_events/2 returns an error instead of :ok when wake/0 fails for a flow watching the repo" do
-    repo_key = "github.com/#{@repo}"
     healthy = flow(%{})
     failing = flow(%{})
     :ok = GitHubPoll.poll_now()
     kill_live(failing)
     Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :fail, [Flows.stream_id(failing)]})
 
-    repo = %{"key" => repo_key, "host" => "github.com", "owner" => "acme", "name" => "widgets"}
+    {repo, event} = peer_event()
+    assert {:error, message} = GitHubPoll.deliver_peer_events(repo, [event])
+    assert message =~ "could not start"
+    assert heard(healthy) == [key(42, "opened")]
+    assert heard(failing) == []
+  end
+
+  # Regression: it answered `:rearmed`, as the flow still counted as running.
+  test "deliver_peer_events/2 returns the error of a flow whose Live died a moment ago" do
+    healthy = flow(%{})
+    failing = flow(%{})
+    :ok = GitHubPoll.poll_now()
+    names = kill_live_still_named(failing)
+    Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :fail, [Flows.stream_id(failing)]})
+
+    {repo, event} = peer_event()
+    assert {:error, message} = GitHubPoll.deliver_peer_events(repo, [event])
+    :ok = :sys.resume(names)
+
+    assert message =~ "could not start"
+    assert heard(healthy) == [key(42, "opened")]
+    assert heard(failing) == []
+  end
+
+  # A repository and an item opened in it, as its leader sends them to a peer.
+  defp peer_event do
+    repo = %{"key" => @watch, "host" => "github.com", "owner" => "acme", "name" => "widgets"}
 
     event = %{
       "type" => "github.opened",
@@ -2417,13 +2481,10 @@ defmodule HalC2.Flows.GitHubPollTest do
       "item" => HalC2.Flows.GitHubEvents.item(item(42, [], 60), @repo),
       "label" => nil,
       "comment" => nil,
-      "at" => DateTime.from_unix!(@joined + 60) |> DateTime.to_iso8601()
+      "at" => at(60)
     }
 
-    assert {:error, message} = GitHubPoll.deliver_peer_events(repo, [event])
-    assert message =~ "could not start"
-    assert heard(healthy) == [key(42, "opened")]
-    assert heard(failing) == []
+    {repo, event}
   end
 
   test "reduce_fan_out_results/3 distinguishes unreachable/incompatible peers from reachable failures" do

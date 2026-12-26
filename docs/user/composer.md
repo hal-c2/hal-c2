@@ -119,9 +119,14 @@ On desktop, choose **Edit from here** beneath a sent message to rewind
 the conversation to before that message. Choose **Revert and keep changes** to
 leave workspace files as they are, or **Revert files too** to restore them as well.
 File restore is only offered for threads running in a worktree, and it is
-refused when another thread or agent session also uses that directory, since
-restoring would erase their changes. It is also refused when HAL-C2 cannot save
-your current files first, since the restore could not be undone. A thread that
+refused when another thread or agent session also uses that directory, or one inside
+or around it in the same checkout, since restoring would erase their changes. A git
+worktree inside another one is separate. While another thread's turn runs in a folder
+that holds the worktree, wait for the turn to end or stop it, or keep the files as they
+are. File restore is also refused when HAL-C2 cannot save
+your current files first, since the restore could not be undone. Build caches (folders with a
+`CACHEDIR.TAG`) and files over 50 MB that git does not track are not part of a checkpoint: a restore
+leaves them as they are, and the thread names them. A thread that
 works in the project directory rewinds the conversation only. The selected prompt and its attachments return to the composer for editing and
 resending. Any unsent draft stays above the restored prompt.
 

@@ -349,20 +349,37 @@ defmodule HalC2.AgentSandbox.Paths do
 
   @doc "`path` with every symlink along it followed, as `realpath` would give it."
   @spec real(String.t()) :: String.t()
-  def real(path), do: path |> real(40) |> elem(0)
+  def real(path), do: path |> follow() |> elem(0)
 
-  # At most `hops` links in all, as many as Linux follows: a link's target leads through more.
-  defp real(path, hops) do
+  @doc """
+  Where `path` leads (`real/1`), and every symlink on the way there, each at its real
+  place: whoever can write one of those chooses where `path` leads.
+  """
+  @spec follow(String.t()) :: {String.t(), [String.t()]}
+  def follow(path) do
     [root | parts] = path |> Path.expand() |> Path.split()
+    follow(parts, root, 40, [])
+  end
 
-    Enum.reduce(parts, {root, hops}, fn part, {dir, hops} ->
-      path = Path.join(dir, part)
+  # `at` is without symlinks, so `..` is the folder above it. At most `hops` links in all,
+  # as many as Linux follows: a link's target leads through more.
+  defp follow([], at, _hops, links), do: {at, links}
+  defp follow([".." | parts], at, hops, links), do: follow(parts, Path.dirname(at), hops, links)
+  defp follow(["." | parts], at, hops, links), do: follow(parts, at, hops, links)
 
-      case hops > 0 and :file.read_link_all(String.to_charlist(path)) do
-        {:ok, target} -> real(Path.expand(to_string(target), dir), hops - 1)
-        _ -> {path, hops}
-      end
-    end)
+  defp follow([part | parts], at, hops, links) do
+    path = Path.join(at, part)
+
+    case hops > 0 and :file.read_link_all(String.to_charlist(path)) do
+      {:ok, target} ->
+        case target |> to_string() |> Path.split() do
+          ["/" | target] -> follow(target ++ parts, "/", hops - 1, [path | links])
+          target -> follow(target ++ parts, at, hops - 1, [path | links])
+        end
+
+      _ ->
+        follow(parts, path, hops, links)
+    end
   end
 
   @doc """

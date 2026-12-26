@@ -9,7 +9,7 @@ import "js/changedFilesTree.js" as ChangedFilesTree
 // model with its roles (rowId, kind, author, text, streaming, title, status,
 // statusLabel, marker, entries, hiddenCount, expanded, files, time, icon,
 // intent, attribution, meta, attachments, and optionally summary, summaryFailed,
-// sentFiles and stopRun).
+// sentFiles, stopRun and filesTotal).
 //
 //   Timeline { anchors.fill: parent; model: Threads.timeline }
 //
@@ -895,7 +895,7 @@ Item {
             required property var intent
             required property var attribution
             required property var meta
-            // Roles a model may leave out (summary, summaryFailed, stopRun).
+            // Roles a model may leave out (summary, summaryFailed, stopRun, filesTotal).
             required property var model
             required property var messageId
             required property var attachments
@@ -1371,6 +1371,16 @@ Item {
                     Item {
                         id: changedFiles
                         readonly property var changed: root.list(row.files)
+                        // How many files and lines, the ones not listed included.
+                        readonly property var totals: row.model.filesTotal ?? changed.reduce((sum, file) => ({
+                                    count: sum.count + 1,
+                                    additions: sum.additions + (file.additions ?? 0),
+                                    deletions: sum.deletions + (file.deletions ?? 0)
+                                }), {
+                            count: 0,
+                            additions: 0,
+                            deletions: 0
+                        })
                         readonly property var open: root.foldersOf(row.rowId)
                         readonly property bool nested: ChangedFilesTree.hasFolders(changed)
                         visible: changed.length > 0
@@ -1398,17 +1408,16 @@ Item {
                                         anchors.verticalCenter: parent.verticalCenter
                                         spacing: Theme.space.md
                                         RowText {
-                                            text: changedFiles.changed.length === 1 ? qsTr("1 changed file") : qsTr("%1 changed files").arg(changedFiles.changed.length)
+                                            text: changedFiles.totals.count === 1 ? qsTr("1 changed file") : qsTr("%1 changed files").arg(changedFiles.totals.count)
                                             font.pixelSize: Theme.type.meta.size
                                             font.weight: Font.Medium
                                             wrapMode: Text.NoWrap
                                         }
                                         Row {
-                                            readonly property var totals: changedFiles.changed.reduce((sum, file) => [sum[0] + (file.additions ?? 0), sum[1] + (file.deletions ?? 0)], [0, 0])
                                             spacing: Theme.space.xs
                                             RowText {
-                                                visible: parent.totals[0] > 0
-                                                text: "+" + parent.totals[0]
+                                                visible: changedFiles.totals.additions > 0
+                                                text: "+" + changedFiles.totals.additions
                                                 color: root.successColor
                                                 font.family: root.monoFamily
                                                 font.pixelSize: Theme.type.meta.size
@@ -1417,8 +1426,8 @@ Item {
                                                 }
                                             }
                                             RowText {
-                                                visible: parent.totals[1] > 0
-                                                text: "-" + parent.totals[1]
+                                                visible: changedFiles.totals.deletions > 0
+                                                text: "-" + changedFiles.totals.deletions
                                                 color: root.errorColor
                                                 font.family: root.monoFamily
                                                 font.pixelSize: Theme.type.meta.size

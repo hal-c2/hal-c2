@@ -16,6 +16,9 @@ they come back as they were.
   `CURSOR_API_KEY`.
 - A model accepted by the Cursor SDK. `auto` is sent to the SDK as its `default` model selection.
 
+On a network that blocks HTTP/2, set `network.useHttp1ForAgent` to `true` in Cursor's own
+`cli-config.json` (in `~/.cursor` by default). HAL-C2 reads it when it starts a Cursor agent.
+
 The adapter currently uses the SDK's local-agent runtime so runs operate in the selected HAL-C2
 workspace. Cursor cloud agents need repository and cloud-environment configuration that HAL-C2 does
 not expose yet.

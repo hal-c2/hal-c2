@@ -563,7 +563,8 @@ defmodule HalC2.Steps.Timeline.PlansAndSubagents do
   end
 
   # An approval is accepted; a question asked without waiting (Codex's async questions,
-  # `context.request`) gets its answer, which goes back as a message.
+  # `context.request`) gets its answer, which goes back as a message; one the agent waits
+  # on gets `context.answers`.
   step "the user answers it", context do
     answer =
       case context[:request] do
@@ -572,6 +573,13 @@ defmodule HalC2.Steps.Timeline.PlansAndSubagents do
             "requestId" => id,
             "commandId" => "cmd-answer-#{System.unique_integer([:positive])}",
             "answers" => %{"0" => "Red"}
+          }
+
+        %{"id" => id} when is_map_key(context, :answers) ->
+          %{
+            "requestId" => id,
+            "commandId" => "cmd-answer-#{System.unique_integer([:positive])}",
+            "answers" => context.answers
           }
 
         _ ->

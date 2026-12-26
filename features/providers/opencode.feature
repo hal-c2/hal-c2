@@ -628,7 +628,6 @@ Feature: OpenCode
     And the command list is asked for again
 
   # Upstream #15672: OpenCode 2 waiting to retry a failed model request looked silently busy.
-  @backlog
   Scenario: An OpenCode turn waiting to retry its model request says so
     Given an OpenCode turn is running
     When OpenCode schedules a retry of a failed model request
@@ -851,14 +850,13 @@ Feature: OpenCode
     When OpenCode names the subagent's parent shortly after
     Then the approval reaches the thread that started the subagent
 
-  @backlog
   Scenario: The question OpenCode asks is not also shown as a tool call
     When OpenCode asks the user a question
     Then the thread shows the question to answer
     And no separate tool entry for it
 
   # Upstream #20882: OpenCode's multi-select and custom-answer flags are kept
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: An OpenCode question keeps how it may be answered
     Given OpenCode asks a question that allows several answers and no typed answer
     When the user answers it
@@ -1223,7 +1221,6 @@ Feature: OpenCode
     When OpenCode asks for the "bash" permission without saying what for
     Then the approval's text is "bash"
 
-  @backlog
   Scenario Outline: An OpenCode question with blanks is still readable
     When OpenCode asks a question whose <part> is blank
     Then <shown>
@@ -1477,14 +1474,13 @@ Feature: OpenCode
     And an OpenCode already seen as 2 is not checked again
 
   # Upstream #27677: an OpenCode command running longer than the request timeout failed the turn.
-  @backlog
   Scenario: A long OpenCode command does not fail its turn
     Given OpenCode is running a command that takes longer than one request may wait
     When the request's wait runs out
     Then the turn keeps running until OpenCode reports the command finished
 
   # Upstream #32434: a question OpenCode asked during a turn it started itself was never shown.
-  @backlog
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A question OpenCode asks while it woke itself is shown
     Given OpenCode started a turn on its own, without a message from the user
     When it asks the user a question in that turn
@@ -1499,7 +1495,7 @@ Feature: OpenCode
 
   # Upstream 71a1c49b75a209284ea24617e6a4b0cc339390e7: OpenCode's native todowrite results became
   # checklists, through reconnects and clears, leaving failed results as tool calls.
-  @backlog
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: OpenCode's to-do list survives a reconnect and can be cleared
     Given OpenCode's to-do list is shown in the thread
     When the MC reconnects to OpenCode
@@ -1698,6 +1694,16 @@ Feature: OpenCode
     When a new subagent reads a folder outside the project
     Then the user is asked to approve the subagent's read in the parent thread
 
+  # OpenCode 1 waits forever on a subagent's ask that its ACP never forwards, so the MC
+  # refuses it over OpenCode's own server, and the subagent goes on without (hal-c2#3139).
+  @priority-high
+  Scenario: An OpenCode 1 child that asks for permission is refused and the turn goes on
+    Given the user started OpenCode 1 with approval required
+    When a new subagent reads a folder outside the project
+    Then the subagent is told that the read was refused
+    And the turn completes without a permission prompt
+    And the parent thread shows which permission was refused and how to allow it
+
   # Upstream #33640: OpenCode keeps its cached models when a cold probe lists none.
   @shared @priority-high
   Scenario: OpenCode keeps cached models through an empty startup probe
@@ -1725,7 +1731,7 @@ Feature: OpenCode
 
   # Upstream #34961: resuming an OpenCode Task subagent reused turn ordinal 1 and collided with
   # the subagent's first turn.
-  @backlog @mc
+  @mc
   Scenario: Resuming an OpenCode Task subagent keeps monotonic turn ordinals
     Given an OpenCode Task subagent completed its first turn
     When the parent resumes that same Task subagent for another turn, including after an MC restart
@@ -1733,7 +1739,7 @@ Feature: OpenCode
 
   # Upstream #30263: OpenCode 2 reported an empty model list while plugins were still activating,
   # leaving the model picker empty until a manual refresh.
-  @backlog @mc
+  @mc
   Scenario: OpenCode 2 model discovery waits for plugin activation before settling
     Given OpenCode 2 starts and initially returns no models while plugins are activating
     When the MC loads models for OpenCode
@@ -1798,7 +1804,7 @@ Feature: OpenCode
 
   # Upstream #28375: while OpenCode 2 retried an HTTP 429 rate or usage limit, the running retry
   # row was classified as a generic provider error instead of a usage-limit warning.
-  @backlog @mc @shared @plugin-opencode @priority-low
+  @mc @shared @plugin-opencode @priority-low @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: OpenCode 2 retry rows for HTTP 429 limits show as usage-limit warnings while retrying
     Given an OpenCode 2 turn hits an HTTP 429 rate limit or usage window and schedules a retry
     When the client displays the running retry row

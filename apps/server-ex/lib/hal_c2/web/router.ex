@@ -612,7 +612,11 @@ defmodule HalC2.Web.Router do
           client: HalC2.Auth.client_report(conn.query_params),
           trace: socket_trace(conn)
         },
-        timeout: 60_000
+        timeout: 60_000,
+        # A frame over this closes the socket with nothing said, so it is above the largest
+        # a message may be (`HalC2.ComposerContext.check/1`: 16,000,000 characters of
+        # context, at most three bytes each), and one over that is refused in words.
+        max_frame_size: 64_000_000
       )
       |> halt()
     else

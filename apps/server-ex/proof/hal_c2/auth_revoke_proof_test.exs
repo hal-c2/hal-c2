@@ -99,6 +99,7 @@ defmodule HalC2.AuthRevokeProofTest do
       "HalC2.Auth.subscribe/2" => @outside,
       "HalC2.Auth.unsubscribe/2" => @outside,
       "HalC2.Auth.start_link/1" => @outside,
+      "HalC2.Auth.ensure_schema/1" => @outside,
       "HalC2.Auth.now/0" => @outside,
       "HalC2.Auth.session_method/1" => @outside,
       "HalC2.Auth handle_call {:exchange, _, _}" => @outside,
@@ -116,6 +117,8 @@ defmodule HalC2.AuthRevokeProofTest do
       "HalC2.Auth handle_call {:subscribe, _, _}" => @outside,
       "HalC2.Auth handle_cast {:unsubscribe, _, _}" => @outside,
       "HalC2.Auth handle_info :prune" => @outside,
+      "HalC2.Auth handle_info :save_connections" =>
+        "notes when a session connected on its row if that still exists; the socket was registered, or closed, when it connected",
       "HalC2.Auth handle_info {:DOWN, _, :process, _, _}" => @outside,
       "HalC2.Auth handle_info {:\"ETS-TRANSFER\", _, _, _}" => @outside
     },

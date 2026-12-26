@@ -3,6 +3,7 @@ defmodule HalC2.OrchestrationTest do
 
   alias HalC2.{Orchestration, StreamState}
   alias HalC2.Orchestration.TurnWatch
+  alias HalC2.Test.Wait
 
   @moduletag :tmp_dir
   @fake_codex Path.expand("../support/fake_codex.py", __DIR__)
@@ -1638,30 +1639,48 @@ defmodule HalC2.OrchestrationTest do
                HalC2.Projection.JS.iso(HalC2.Projection.JS.epoch_ms(finished["completedAt"]) - 1)
     end
 
-    # A run held and cancelled before it started has a `completedAt` no client shows.
-    test "marking a thread unread passes over a run cancelled before it started" do
-      thread_id = launch("list the files")
-      state = await_run(thread_id, "completed")
-      [finished] = StreamState.list(state, "run")
-      later = HalC2.Projection.JS.epoch_ms(finished["completedAt"]) + 60_000
+    # A run cancelled before it started, held or not, has a `completedAt` no client shows,
+    # nor while a newer turn runs.
+    for held? <- [true, false], newer? <- [true, false] do
+      test "marking a thread unread passes over a run cancelled before it started, " <>
+             "held: #{held?}, a newer turn running: #{newer?}" do
+        thread_id = launch("list the files")
+        state = await_run(thread_id, "completed")
+        [finished] = StreamState.list(state, "run")
+        later = HalC2.Projection.JS.epoch_ms(finished["completedAt"]) + 60_000
 
-      held =
-        Map.merge(finished, %{
-          "id" => "run-held-#{System.unique_integer([:positive])}",
-          "ordinal" => finished["ordinal"] + 1,
-          "status" => "cancelled",
-          "queueHeld" => true,
-          "startedAt" => nil,
-          "completedAt" => HalC2.Projection.JS.iso(later)
-        })
+        after_it = fn id, ordinal, fields ->
+          id = "#{id}-#{System.unique_integer([:positive])}"
+          own = %{"id" => id, "ordinal" => finished["ordinal"] + ordinal}
+          {"run", id, %{"s" => finished |> Map.merge(own) |> Map.merge(fields)}}
+        end
 
-      {:ok, _} = HalC2.Streams.commit(thread_id, :thread, [{"run", held["id"], %{"s" => held}}])
+        cancelled =
+          after_it.("run-cancelled", 1, %{
+            "status" => "cancelled",
+            "queueHeld" => unquote(held?),
+            "startedAt" => nil,
+            "completedAt" => HalC2.Projection.JS.iso(later)
+          })
 
-      assert {:ok, _} =
-               Orchestration.dispatch(%{"type" => "thread.mark-unread", "threadId" => thread_id})
+        running = after_it.("run-newer", 2, %{"status" => "running", "completedAt" => nil})
 
-      assert thread(thread_id)["lastVisitedAt"] ==
-               HalC2.Projection.JS.iso(HalC2.Projection.JS.epoch_ms(finished["completedAt"]) - 1)
+        {:ok, _} =
+          HalC2.Streams.commit(thread_id, :thread, [
+            cancelled | if(unquote(newer?), do: [running], else: [])
+          ])
+
+        assert {:ok, _} =
+                 Orchestration.dispatch(%{
+                   "type" => "thread.mark-unread",
+                   "threadId" => thread_id
+                 })
+
+        assert thread(thread_id)["lastVisitedAt"] ==
+                 HalC2.Projection.JS.iso(
+                   HalC2.Projection.JS.epoch_ms(finished["completedAt"]) - 1
+                 )
+      end
     end
 
     test "an access change names the version of the rows that holds it" do
@@ -2063,6 +2082,20 @@ defmodule HalC2.OrchestrationTest do
     task
   end
 
+  # The one run in flight outlives its hour now. A short limit instead would race with
+  # the run: on a busy machine it can pass before the run has got as far as the test needs.
+  defp time_out_run do
+    assert %{runs: runs} = :sys.get_state(HalC2.ScheduledTasks)
+    assert [run_pid] = Map.keys(runs)
+    send(HalC2.ScheduledTasks, {:run_timeout, run_pid})
+  end
+
+  # The run's prompt has reached the thread's stream, suspended and traced, and waits there.
+  defp await_held_prompt(server) do
+    assert_receive {:trace, ^server, :receive, {:"$gen_call", _, {:transact, _, _, _}}}, Wait.ms()
+    :erlang.trace(server, false, [:receive])
+  end
+
   # A timed-out run must clean up only its own prompt. The stream is held
   # while a user turn runs, so the run times out before its dispatch commits;
   # when the stream opens, the late dispatch queues the prompt behind that
@@ -2071,8 +2104,6 @@ defmodule HalC2.OrchestrationTest do
     start_supervised!(HalC2.ScheduledTasks)
     start_supervised!(HalC2.Flows.Supervisor)
     start_supervised!(HalC2.Orchestration.TurnWatch)
-    Application.put_env(:hal_c2, :scheduled_tasks_run_timeout_ms, 1_000)
-    on_exit(fn -> Application.delete_env(:hal_c2, :scheduled_tasks_run_timeout_ms) end)
 
     thread_id = launch("wait for me")
     _ = await_run(thread_id, "running")
@@ -2080,7 +2111,10 @@ defmodule HalC2.OrchestrationTest do
 
     server = HalC2.Streams.ensure(thread_id)
     :ok = :sys.suspend(server)
+    :erlang.trace(server, true, [:receive])
     caller = Task.async(fn -> HalC2.ScheduledTasks.run_now(%{"id" => task["id"]}) end)
+    await_held_prompt(server)
+    time_out_run()
 
     assert {:ok,
             %{
@@ -2088,7 +2122,7 @@ defmodule HalC2.OrchestrationTest do
                 "lastRunStatus" => "failed",
                 "lastRunError" => "The run timed out."
               }
-            }} = Task.await(caller, 10_000)
+            }} = Task.await(caller, Wait.ms())
 
     :ok = :sys.resume(server)
     state = await_statuses(thread_id, ["running", "cancelled"])
@@ -2109,8 +2143,6 @@ defmodule HalC2.OrchestrationTest do
     start_supervised!(HalC2.ScheduledTasks)
     start_supervised!(HalC2.Flows.Supervisor)
     start_supervised!(HalC2.Orchestration.TurnWatch)
-    Application.put_env(:hal_c2, :scheduled_tasks_run_timeout_ms, 1_000)
-    on_exit(fn -> Application.delete_env(:hal_c2, :scheduled_tasks_run_timeout_ms) end)
 
     thread_id = launch("hello")
     await_statuses(thread_id, ["completed"])
@@ -2118,7 +2150,10 @@ defmodule HalC2.OrchestrationTest do
 
     server = HalC2.Streams.ensure(thread_id)
     :ok = :sys.suspend(server)
+    :erlang.trace(server, true, [:receive])
     caller = Task.async(fn -> HalC2.ScheduledTasks.run_now(%{"id" => task["id"]}) end)
+    await_held_prompt(server)
+    time_out_run()
 
     assert {:ok,
             %{
@@ -2126,7 +2161,7 @@ defmodule HalC2.OrchestrationTest do
                 "lastRunStatus" => "failed",
                 "lastRunError" => "The run timed out."
               }
-            }} = Task.await(caller, 10_000)
+            }} = Task.await(caller, Wait.ms())
 
     :ok = :sys.resume(server)
     state = await_statuses(thread_id, ["completed", "interrupted"])
@@ -2144,10 +2179,8 @@ defmodule HalC2.OrchestrationTest do
     start_supervised!(HalC2.ScheduledTasks)
     start_supervised!(HalC2.Flows.Supervisor)
     start_supervised!(HalC2.Orchestration.TurnWatch)
-    Application.put_env(:hal_c2, :scheduled_tasks_run_timeout_ms, 5_000)
 
     on_exit(fn ->
-      Application.delete_env(:hal_c2, :scheduled_tasks_run_timeout_ms)
       Application.delete_env(:hal_c2, :scheduled_tasks_fire)
     end)
 
@@ -2182,7 +2215,7 @@ defmodule HalC2.OrchestrationTest do
     end)
 
     caller = Task.async(fn -> HalC2.ScheduledTasks.run_now(%{"id" => task["id"]}) end)
-    assert_receive {:dispatched, _run_pid}, 5_000
+    assert_receive {:dispatched, _run_pid}, Wait.ms()
 
     state = await_statuses(thread_id, ["completed", "running"])
 
@@ -2192,6 +2225,7 @@ defmodule HalC2.OrchestrationTest do
     assert HalC2.Orchestration.TurnWatch.driven?(scheduled_run)
 
     assert {:ok, _} = send_message(thread_id, "msg-user-2", "hello again")
+    time_out_run()
 
     assert {:ok,
             %{
@@ -2199,7 +2233,7 @@ defmodule HalC2.OrchestrationTest do
                 "lastRunStatus" => "failed",
                 "lastRunError" => "The run timed out."
               }
-            }} = Task.await(caller, 15_000)
+            }} = Task.await(caller, Wait.ms())
 
     state = await_statuses(thread_id, ["completed", "interrupted", "completed"])
 
@@ -2257,7 +2291,7 @@ defmodule HalC2.OrchestrationTest do
         receive do
           :cleanup_go -> :ok
         after
-          10_000 -> :ok
+          Wait.ms() -> :ok
         end
       end
     end
@@ -2276,10 +2310,8 @@ defmodule HalC2.OrchestrationTest do
     start_supervised!(HalC2.ScheduledTasks)
     start_supervised!(HalC2.Flows.Supervisor)
     start_supervised!(HalC2.Orchestration.TurnWatch)
-    Application.put_env(:hal_c2, :scheduled_tasks_run_timeout_ms, 5_000)
 
     on_exit(fn ->
-      Application.delete_env(:hal_c2, :scheduled_tasks_run_timeout_ms)
       Application.delete_env(:hal_c2, :scheduled_tasks_fire)
       Application.delete_env(:hal_c2, :streams_hook)
     end)
@@ -2293,11 +2325,12 @@ defmodule HalC2.OrchestrationTest do
     Application.put_env(:hal_c2, :scheduled_tasks_fire, dispatching_fire(self()))
 
     caller = Task.async(fn -> HalC2.ScheduledTasks.run_now(%{"id" => task["id"]}) end)
-    assert_receive {:dispatched, _run_pid}, 5_000
+    assert_receive {:dispatched, _run_pid}, Wait.ms()
     await_statuses(thread_id, ["completed", "running", "queued"])
 
     Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :hold_cleanup, [self()]})
-    assert_receive {:cleanup_held, cleanup}, 15_000
+    time_out_run()
+    assert_receive {:cleanup_held, cleanup}, Wait.ms()
 
     # The active turn ends while the cleanup is held, promoting the
     # timed-out run's prompt into a running turn of its own.
@@ -2317,7 +2350,7 @@ defmodule HalC2.OrchestrationTest do
                 "lastRunStatus" => "failed",
                 "lastRunError" => "The run timed out."
               }
-            }} = Task.await(caller, 15_000)
+            }} = Task.await(caller, Wait.ms())
 
     state = await_statuses(thread_id, ["completed", "interrupted", "interrupted"])
 
@@ -2341,7 +2374,7 @@ defmodule HalC2.OrchestrationTest do
     Application.put_env(:hal_c2, :scheduled_tasks_fire, dispatching_fire(self()))
 
     caller = Task.async(fn -> HalC2.ScheduledTasks.run_now(%{"id" => task["id"]}) end)
-    assert_receive {:dispatched, _run_pid}, 5_000
+    assert_receive {:dispatched, _run_pid}, Wait.ms()
 
     state = await_statuses(thread_id, ["completed", "running"])
 
@@ -2351,7 +2384,7 @@ defmodule HalC2.OrchestrationTest do
     assert HalC2.Orchestration.TurnWatch.driven?(scheduled_run)
 
     assert {:ok, %{"id" => _}} = HalC2.ScheduledTasks.delete(%{"id" => task["id"]})
-    assert {:error, %{"message" => "Schedule task not found."}} = Task.await(caller, 10_000)
+    assert {:error, %{"message" => "Schedule task not found."}} = Task.await(caller, Wait.ms())
 
     state = await_statuses(thread_id, ["completed", "interrupted"])
 
@@ -2374,6 +2407,7 @@ defmodule HalC2.OrchestrationTest do
     if count == 2 do
       server = HalC2.Streams.ensure(id)
       :ok = :sys.suspend(server)
+      :erlang.trace(server, true, [:receive, {:tracer, test}])
       send(test, {:launch_held, id, server})
     end
 
@@ -2391,10 +2425,8 @@ defmodule HalC2.OrchestrationTest do
     start_supervised!(HalC2.ScheduledTasks)
     start_supervised!(HalC2.Flows.Supervisor)
     start_supervised!(HalC2.Orchestration.TurnWatch)
-    Application.put_env(:hal_c2, :scheduled_tasks_run_timeout_ms, 2_000)
 
     on_exit(fn ->
-      Application.delete_env(:hal_c2, :scheduled_tasks_run_timeout_ms)
       Application.delete_env(:hal_c2, :streams_hook)
     end)
 
@@ -2415,8 +2447,10 @@ defmodule HalC2.OrchestrationTest do
     # for the launch's.
     Application.put_env(:hal_c2, :streams_hook, {__MODULE__, :hold_launch, [self()]})
     caller = Task.async(fn -> HalC2.ScheduledTasks.run_now(%{"id" => task["id"]}) end)
-    assert_receive {:launch_held, thread_id, server}, 5_000
+    assert_receive {:launch_held, thread_id, server}, Wait.ms()
     Application.delete_env(:hal_c2, :streams_hook)
+    await_held_prompt(server)
+    time_out_run()
 
     assert {:ok,
             %{
@@ -2424,7 +2458,7 @@ defmodule HalC2.OrchestrationTest do
                 "lastRunStatus" => "failed",
                 "lastRunError" => "The run timed out."
               }
-            }} = Task.await(caller, 15_000)
+            }} = Task.await(caller, Wait.ms())
 
     :ok = :sys.resume(server)
     :ok = HalC2.Streams.subscribe(thread_id, self(), nil)
@@ -6366,6 +6400,43 @@ defmodule HalC2.OrchestrationTest do
                StreamState.list(state, "context-transfer")
     end
 
+    # #3812
+    test "a native fork records what its source's conversation never got" do
+      source_id = launch("hello")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      assert [%{"sourcePoint" => _} = transfer] = transfers(fork(source_id, run["id"]))
+      refute Map.has_key?(transfer, "sourceHeld")
+
+      # As when a command opened the conversation, and another provider had run before it.
+      asked = %{
+        "id" => "asked",
+        "role" => "user",
+        "runId" => "run-asked",
+        "text" => "Fix the cart",
+        "createdAt" => run["requestedAt"]
+      }
+
+      other = %{
+        "id" => "run-asked",
+        "ordinal" => 0.5,
+        "status" => "completed",
+        "startedAt" => run["startedAt"],
+        "providerThreadId" => "another"
+      }
+
+      HalC2.Streams.transact(source_id, :thread, fn state ->
+        {[
+           Orchestration.upsert(state, "run", run["id"], &Map.put(&1, "sentTokens", 0)),
+           Orchestration.create("run", other["id"], other),
+           Orchestration.create("message", asked["id"], asked)
+         ], :ok}
+      end)
+
+      assert [%{"sourceHeld" => %{"through" => 0}}] = transfers(fork(source_id, run["id"]))
+    end
+
+    defp transfers(id), do: StreamState.list(current(id), "context-transfer")
+
     # A note that may not have arrived is no reason to hand over again what the source's
     # conversation held.
     test "a note that goes with a native fork leaves the fork its source's messages" do
@@ -6393,6 +6464,32 @@ defmodule HalC2.OrchestrationTest do
       assert %{thread: _, turn: _} = plan.fork
       assert plan.context =~ "The server stopped."
       assert plan.unconfirmed_since == 1
+    end
+
+    # #3812: a run that never started leaves only this to tell a fork's conversation from
+    # one the command opened.
+    test "a command sent alone keeps that a fork opened the conversation it runs in" do
+      source_id = launch("hello", "claudeAgent")
+      [run] = runs(await_statuses(source_id, ["completed"]))
+      fork_id = fork(source_id, run["id"])
+      {:ok, _} = send_message(fork_id, "msg-fork-1", "hello")
+      [_, first] = runs(await_statuses(fork_id, ["completed", "completed"]))
+
+      HalC2.Streams.transact(fork_id, :thread, fn state ->
+        unsent = &Map.merge(&1, %{"startedAt" => nil, "status" => "failed"})
+        place = &Map.put(&1, "lastRunOrdinal", nil)
+
+        {[
+           Orchestration.upsert(state, "run", first["id"], unsent),
+           Orchestration.upsert(state, "provider-thread", first["providerThreadId"], place)
+         ], :ok}
+      end)
+
+      {:ok, _} = send_message(fork_id, "msg-fork-2", "/compact")
+      state = await_statuses(fork_id, ["completed", "failed", "completed"])
+
+      assert StreamState.get(state, "provider-thread")[first["providerThreadId"]]["forkedRunId"] ==
+               first["id"]
     end
 
     # hal-c2#2581: the fork muted each stored link, and a link that is not an object
@@ -7555,7 +7652,8 @@ defmodule HalC2.OrchestrationTest do
     #!/usr/bin/env python3
     import json, sys
     args = sys.argv[1:]
-    if args[:2] == ["mcp", "list"]:
+    # Config overrides may come first, as an untrusted project's do.
+    if args[-3:] == ["mcp", "list", "--json"]:
         print("[]")
         sys.exit(0)
     sys.stdin.read()
@@ -7982,6 +8080,59 @@ defmodule HalC2.OrchestrationTest do
       _ = await_statuses(thread_id, ~w(interrupted completed))
       resent = StreamState.get(current(thread_id), "message")["m-resume"]
       assert resent["context"] == annotated(@over_limit)
+    end
+
+    # Every other kind's limits hold on each way in as the comment's does (#3785).
+    test "and any other context over its limit is refused on each way in" do
+      excerpt = &%{"contextId" => "a1", "kind" => "terminal", "text" => String.duplicate("a", &1)}
+      with_excerpt = &%{"version" => 1, "records" => [excerpt.(&1)]}
+      refused = {:error, "A terminal excerpt's text can be at most 64,000 characters."}
+      {thread_id, run_id} = recorded_run("queued")
+      before = current(thread_id)
+
+      for mode <- ~w(start_immediately queue_after_active steer_active restart_active) do
+        assert rpc("message.dispatch", thread_id, %{
+                 "messageId" => "m-over",
+                 "text" => @link,
+                 "attachments" => [],
+                 "context" => with_excerpt.(64_001),
+                 # A client cannot say its context was checked.
+                 "contextChecked" => true,
+                 "dispatchMode" => %{"type" => mode, "targetRunId" => run_id}
+               }) == refused
+      end
+
+      edit = &%{"runId" => run_id, "text" => @link, "context" => with_excerpt.(&1)}
+      assert rpc("queued-run.edit", thread_id, edit.(64_001)) == refused
+      assert StreamState.get(current(thread_id), "message") == StreamState.get(before, "message")
+      assert runs(current(thread_id)) == runs(before)
+
+      assert {:ok, _} = rpc("queued-run.edit", thread_id, edit.(64_000))
+
+      assert StreamState.get(current(thread_id), "message")["m1"]["context"] ==
+               with_excerpt.(64_000)
+
+      launched = "thread-#{System.unique_integer([:positive])}"
+      :ok = HalC2.Streams.subscribe(launched, self(), nil)
+
+      assert Orchestration.handle("orchestration.launchThread", %{
+               "commandId" => "cmd-#{System.unique_integer([:positive])}",
+               "threadId" => launched,
+               "projectId" => "project-1",
+               "title" => "Excerpt",
+               "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+               "workspaceStrategy" => %{"type" => "root"},
+               "contextChecked" => true,
+               "initialMessage" => %{
+                 "messageId" => "m-launch",
+                 "text" => @link,
+                 "attachments" => [],
+                 "contextChecked" => true,
+                 "context" => with_excerpt.(64_001)
+               }
+             }) == refused
+
+      assert StreamState.get(current(launched), "thread") == %{}
     end
 
     # The request is sent again as stored, so what comes with the resume is no part of it.
