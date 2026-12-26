@@ -10,6 +10,9 @@ defmodule HalC2.LaunchPropTest do
   new, and every other one reports it resumed; and the thread has one user message
   and one run, which waits for its worktree (it has the workspace-preparation item),
   whichever launch got there first.
+
+  The server that prepares the worktrees can crash, and launches land while it is down or
+  coming back. Nothing it held is left waiting: once it has gone, no run is preparing.
   """
 
   use ExUnit.Case, async: false
@@ -19,6 +22,7 @@ defmodule HalC2.LaunchPropTest do
   alias HalC2.StreamState
 
   @moduletag timeout: :infinity
+  @moduletag :capture_log
 
   @threads ~w(l1 l2)
   @fake_codex Path.expand("../../test/support/fake_codex.py", __DIR__)
@@ -50,7 +54,7 @@ defmodule HalC2.LaunchPropTest do
               HalC2.Orchestration.TurnWatch,
               {Registry, keys: :unique, name: HalC2.Codex.Registry},
               {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one},
-              HalC2.WorktreeSetup
+              setup_server()
             ])
 
             {:ok, _} =
@@ -87,6 +91,9 @@ defmodule HalC2.LaunchPropTest do
   def command(_state) do
     frequency([
       {6, {:call, __MODULE__, :launch, [oneof(@threads), oneof([nil | Enum.to_list(1..6)])]}},
+      {2,
+       {:call, __MODULE__, :launch_down, [oneof(@threads), oneof([nil | Enum.to_list(1..6)])]}},
+      {2, {:call, __MODULE__, :crash_setup, []}},
       {1, {:call, __MODULE__, :reuse_without_id, [oneof([:absent, nil, ""])]}}
     ])
   end
@@ -96,7 +103,19 @@ defmodule HalC2.LaunchPropTest do
   def next_state(state, _result, {:call, _, :launch, [tid, _]}),
     do: %{state | launched: MapSet.put(state.launched, tid)}
 
+  def next_state(state, _result, {:call, _, :launch_down, [tid, _]}),
+    do: %{state | launched: MapSet.put(state.launched, tid)}
+
+  def next_state(state, _result, {:call, _, :crash_setup, _}), do: state
   def next_state(state, _result, {:call, _, :reuse_without_id, _}), do: state
+
+  def postcondition(_state, {:call, _, :crash_setup, _}, preparing), do: none_waits?(preparing)
+
+  # Answered as any launch, and its run does not wait for a setup nobody started.
+  def postcondition(state, {:call, _, :launch_down, args}, {launched, preparing}),
+    do:
+      postcondition(state, {:call, __MODULE__, :launch, args}, launched) and
+        none_waits?(preparing)
 
   # A reuse launch that names no thread is refused and changes nothing.
   def postcondition(_state, {:call, _, :reuse_without_id, _}, {reply, before, now}) do
@@ -136,7 +155,48 @@ defmodule HalC2.LaunchPropTest do
     failed == []
   end
 
+  defp none_waits?(preparing) do
+    unless preparing == [], do: IO.puts("left preparing: #{inspect(preparing)}")
+    preparing == []
+  end
+
   # --- the real thing -------------------------------------------------------------
+
+  # Under a supervisor of its own, which starts it again after a crash as the MC's does.
+  defp setup_server do
+    %{
+      id: HalC2.WorktreeSetup,
+      type: :supervisor,
+      start:
+        {Supervisor, :start_link,
+         [[HalC2.WorktreeSetup], [strategy: :one_for_one, max_restarts: 1_000]]}
+    }
+  end
+
+  # Crashes the server, whatever it is preparing, and answers the threads left with a
+  # preparing run once it has gone. One still coming back from the last crash holds none.
+  def crash_setup do
+    if pid = Process.whereis(HalC2.WorktreeSetup), do: GenServer.stop(pid, :crash)
+    preparing()
+  catch
+    :exit, _ -> preparing()
+  end
+
+  def launch_down(tid, retry_at) do
+    crash_setup()
+    HalC2.Prop.stop_service(HalC2.WorktreeSetup)
+    launched = launch(tid, retry_at)
+    preparing = preparing()
+    HalC2.Prop.start_service(HalC2.WorktreeSetup)
+    {launched, preparing}
+  end
+
+  defp preparing do
+    for tid <- @threads,
+        run <- StreamState.list(HalC2.Streams.state(tid), "run"),
+        run["status"] == "preparing",
+        do: tid
+  end
 
   def reuse_without_id(id) do
     input = %{
