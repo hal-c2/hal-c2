@@ -69,7 +69,7 @@ ShellWindow {
 
     readonly property string routeKind: route !== null ? route.kind : "home"
     // The phone layout's screen for the route.
-    readonly property string screen: routeKind === "thread" || routeKind === "draft" ? "thread" : routeKind === "settings" ? "settings" : routeKind === "space" ? "space" : routeKind === "flows" ? "flows" : "home"
+    readonly property string screen: routeKind === "thread" || routeKind === "draft" ? "thread" : routeKind === "settings" ? "settings" : routeKind === "space" ? "space" : routeKind === "flows" ? "flows" : routeKind === "usage" ? "usage" : "home"
     // The settings section the route names; none on the bare settings route,
     // which is the list of them in the phone layout.
     readonly property string openSection: screen === "settings" && route.section && route.section !== "/settings" ? route.section : ""
@@ -160,6 +160,7 @@ ShellWindow {
     // wizard) is its drag handle or carries its buttons.
     framesWindow: false
     contextMenus: layout === "desktop"
+    touch: true
     onLayoutChanged: {
         Shell.dispatch("layout.desktop", { shown: layout === "desktop" });
         if (layout !== "phone")
@@ -210,7 +211,9 @@ ShellWindow {
     // the system takes it and leaves the app.
     Shortcut {
         sequences: ["Back"]
-        enabled: root.canStepBack
+        // Ljós leaves this one its keys while a popup of a window built on
+        // ShellWindow is open, so it yields to a question's own back.
+        enabled: root.canStepBack && !root.asking
         onActivated: root.stepBack()
     }
 
@@ -328,6 +331,14 @@ ShellWindow {
                                 active: root.screen === "settings"
                                 sourceComponent: SettingsScreen {
                                     section: root.openSection
+                                    onBackRequested: root.stepBack()
+                                }
+                            }
+
+                            Loader {
+                                anchors.fill: parent
+                                active: root.screen === "usage"
+                                sourceComponent: UsageScreen {
                                     onBackRequested: root.stepBack()
                                 }
                             }

@@ -468,6 +468,7 @@ mobile/pairing-and-environments.feature: An environment kept beside itself is ke
 mobile/pairing-and-environments.feature: An environment running an incompatible version is explained
 mobile/pairing-and-environments.feature: An environment the phone cannot connect to can still be removed
 mobile/pairing-and-environments.feature: An unreachable address reports that the environment cannot be reached
+mobile/pairing-and-environments.feature: Back answers the question to forget an environment with no
 mobile/pairing-and-environments.feature: Backing out of pairing with another environment keeps the current one
 mobile/pairing-and-environments.feature: Cancelling removal keeps the environment
 mobile/pairing-and-environments.feature: Denied camera access explains how to recover
@@ -783,8 +784,25 @@ providers/codex.feature: A plan Codex marked finished can still be implemented
 providers/opencode.feature: A resumed OpenCode call gets its own completion report
 providers/opencode.feature: OpenCode keeps cached models through an empty startup probe
 providers/pi.feature: A Pi extension notification shows as a notice in the thread
+settings/agent-sandbox.feature: A host the sandbox refused offers to allow it from the thread
+settings/agent-sandbox.feature: A project on another MC shows that MC's sandbox
+settings/agent-sandbox.feature: The composer says when the project's agents run in the sandbox
+settings/agent-sandbox.feature: The composer says why the project's MC cannot sandbox its agents
+settings/agent-sandbox.feature: The user chooses the microVM tier and the composer names it
+settings/agent-sandbox.feature: The user lets a sandboxed project's agents reach more hosts
+settings/agent-sandbox.feature: The user turns a project's agent sandbox on and back off
 settings/licenses.feature: Each notice names its version, license and where it is used
 settings/licenses.feature: Opening an entry shows its full notice text
+settings/projects.feature: A project name cannot be empty
+settings/projects.feature: A rename that fails on one environment names that environment
+settings/projects.feature: Back closes the removal question and stays on the panel
+settings/projects.feature: Removing a project everywhere removes every checkout
+settings/projects.feature: Removing one checkout keeps the others
+settings/projects.feature: Renaming a project renames every checkout
+settings/projects.feature: Renaming with a disconnected checkout asks the user to reconnect
+settings/projects.feature: The icon of a project is chosen and reset from the panel
+settings/projects.feature: The panel lists every checkout with where it lives
+settings/projects.feature: The removal confirmation names what will be cleared
 settings/scheduled-tasks.feature: A link to a task that is gone says so
 settings/scheduled-tasks.feature: A slow save does not close a task opened after it
 settings/scheduled-tasks.feature: A task resumed whose flow cannot start says why until it starts
@@ -810,6 +828,29 @@ settings/scheduled-tasks.feature: The task editor lists the task's recent runs a
 settings/scheduled-tasks.feature: The user creates a task with the defaults
 settings/scheduled-tasks.feature: The user deletes a task
 settings/scheduled-tasks.feature: The user rotates a webhook task's URL after a confirmation
+settings/source-control-writing.feature: A writer model that cannot be used is explained
+settings/source-control-writing.feature: A writer model that could not be saved
+settings/source-control-writing.feature: Choosing a separate writer model
+settings/source-control-writing.feature: Choosing a writing style [Conventional Commits, Use Conventional Commit prefixes and keep change request text concise.]
+settings/source-control-writing.feature: Choosing a writing style [Custom instructions, Use your instructions for change descriptions and change requests in every project.]
+settings/source-control-writing.feature: Choosing a writing style [Repository conventions, In each project, matches recent change descriptions and change request titles.]
+settings/source-control-writing.feature: Custom instructions for several environments at once
+settings/source-control-writing.feature: Going back to the text generation model
+settings/source-control-writing.feature: Ignoring the repository's pull request template
+settings/source-control-writing.feature: Pull request templates are followed until turned off
+settings/source-control-writing.feature: Writing custom instructions
+settings/source-control.feature: A fetch interval of zero turns background fetching off
+settings/source-control.feature: A host that is not supported yet is marked coming soon
+settings/source-control.feature: A missing tool shows how to install it
+settings/source-control.feature: A tool that is not signed in says so
+settings/source-control.feature: Changing the automatic fetch interval
+settings/source-control.feature: Hiding a revealed account again
+settings/source-control.feature: Nothing detected yet
+settings/source-control.feature: Rescanning after installing a tool
+settings/source-control.feature: Resetting the fetch interval to the background profile
+settings/source-control.feature: Revealing a signed-in account
+settings/source-control.feature: The environment could not be scanned
+settings/source-control.feature: The panel lists each tool with its state
 settings/storage.feature: A machine too old for storage cleanup asks to be updated
 settings/storage.feature: Blanking the temporary files folder goes back to the default
 settings/storage.feature: Delete now runs the cleanup rules at once and says what happened
@@ -846,8 +887,30 @@ settings/updates.feature: The phone lists only the enabled providers of an envir
 settings/updates.feature: The phone shows a provider update until it ends
 settings/updates.feature: The user copies the update command instead
 settings/updates.feature: Updating every machine confirms desktop hosts first
+settings/usage.feature: A banked reset credit is spent once the user confirms
+settings/usage.feature: A provider whose limits could not be read is named
+settings/usage.feature: A reset credit that cannot be used says why [no rate-limit window is in use, Nothing to reset right now.]
+settings/usage.feature: A reset credit that cannot be used says why [the account has no credit left, No reset credit left.]
+settings/usage.feature: A reset credit that cannot be used says why [the credit was redeemed on another device, That credit was already redeemed.]
 settings/usage.feature: An environment on a newer usage format is left out and the app is named as behind
+settings/usage.feature: An environment on an older server is left out of the totals
+settings/usage.feature: An environment that cannot report usage is named
+settings/usage.feature: Back closes the reset question on a tablet
+settings/usage.feature: Leaving usage stops following limits
+settings/usage.feature: Limits are pooled per provider with one share per account
+settings/usage.feature: Opening limits checks them at most every five minutes
+settings/usage.feature: Refreshing limits checks them even within five minutes
+settings/usage.feature: Refreshing usage fetches prices and reads it again
 settings/usage.feature: Skipped session records are reported once, with the total
+settings/usage.feature: The user backs out of spending a reset credit
+settings/usage.feature: The user reads usage over a window [cost, 24 hours]
+settings/usage.feature: The user reads usage over a window [cost, 90 days]
+settings/usage.feature: The user reads usage over a window [tokens, 7 days]
+settings/usage.feature: Usage from several environments arrives as each finishes scanning
+settings/usage.feature: Usage of one environment leaves the others out
+settings/usage.feature: Usage remembers the view the user last chose
+settings/usage.feature: Usage that could not be read can be read again
+settings/usage.feature: Without limits to show the page says so
 source-control/agent-code-review.feature: A push while the reviews page is open is shown before it can be approved
 source-control/agent-code-review.feature: A review thread is marked as a review in the thread list
 source-control/agent-code-review.feature: A review thread shows the pull request and the verdict above the conversation

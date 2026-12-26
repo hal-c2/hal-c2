@@ -147,6 +147,8 @@ SettingsPage {
 
                 ColumnLayout {
                     Layout.fillWidth: true
+                    // Narrow, the summary wraps instead of pushing the switch off.
+                    Layout.minimumWidth: 0
                     Layout.alignment: Qt.AlignTop
                     spacing: Theme.space.sm
 
@@ -184,6 +186,7 @@ SettingsPage {
                         Label {
                             objectName: "badge"
                             visible: tool.modelData.comingSoon || tool.modelData.authWarning
+                                     || (tool.modelData.available && tool.modelData.authLabel === "Status unknown")
                             text: tool.modelData.comingSoon ? qsTr("Coming Soon") : tool.modelData.authLabel
                             color: tool.sourceControl.warning
                             font.pixelSize: Theme.type.caption.size
@@ -197,6 +200,7 @@ SettingsPage {
                         id: summaryLine
 
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         spacing: Theme.space.xs
 
                         // Alone it takes the row and wraps; with an account it is one
@@ -312,7 +316,10 @@ SettingsPage {
             enabled: page.editable
             checked: !(page.settings?.autoPull?.mixed ?? false) && page.settings?.autoPull?.value === true
             Accessible.name: qsTr("Default automatic pull")
-            onToggled: page.send("autoPull", { enabled: checked })
+            onToggled: {
+                page.send("autoPull", { enabled: checked })
+                checked = Qt.binding(() => !(page.settings?.autoPull?.mixed ?? false) && page.settings?.autoPull?.value === true)
+            }
         }
     }
 
@@ -337,7 +344,12 @@ SettingsPage {
             currentIndex: page.settings?.mergeMethod?.mixed ? -1 : page.mergeMethods.indexOf(page.settings?.mergeMethod?.value ?? "last")
             displayText: page.settings?.mergeMethod?.mixed ? qsTr("Mixed") : currentText
             Accessible.name: qsTr("Default pull request merge method")
-            onActivated: index => page.send("mergeMethod", { method: page.mergeMethods[index] })
+            // A control shows what was tapped only until here: it follows the saved
+            // value again, so a refused save shows what holds.
+            onActivated: index => {
+                page.send("mergeMethod", { method: page.mergeMethods[index] })
+                currentIndex = Qt.binding(() => page.settings?.mergeMethod?.mixed ? -1 : page.mergeMethods.indexOf(page.settings?.mergeMethod?.value ?? "last"))
+            }
         }
     }
 
@@ -465,7 +477,10 @@ SettingsPage {
             currentIndex: page.writingModes.indexOf(page.settings?.writingStyle?.mode ?? "")
             displayText: currentIndex < 0 ? qsTr("Mixed") : currentText
             Accessible.name: qsTr("Source control writing style")
-            onActivated: index => page.send("writingMode", { mode: page.writingModes[index] })
+            onActivated: index => {
+                page.send("writingMode", { mode: page.writingModes[index] })
+                currentIndex = Qt.binding(() => page.writingModes.indexOf(page.settings?.writingStyle?.mode ?? ""))
+            }
         }
     }
 
@@ -490,10 +505,21 @@ SettingsPage {
         placeholderText: forAll ? qsTr("Write the instructions each selected environment should use.")
                                 : qsTr("Keep titles concise. Use short bullet points in descriptions.")
         Accessible.name: qsTr("Custom source control writing instructions")
-        // Instructions save when the field is left.
-        onActiveFocusChanged: {
-            if (activeFocus || forAll) return;
+        // Instructions save when the field is left. A touch screen has no click
+        // elsewhere to leave it by, so the keyboard going down and the page
+        // closing count as leaving.
+        function save() {
+            if (forAll || !visible) return;
             if (text.trim() !== (page.settings?.writingStyle?.instructions ?? "")) page.send("instructions", { text: text });
+        }
+        onActiveFocusChanged: if (!activeFocus) save()
+        Component.onDestruction: if (activeFocus) save()
+
+        Connections {
+            target: Qt.inputMethod
+            function onVisibleChanged() {
+                if (!Qt.inputMethod.visible && instructions.activeFocus) instructions.save();
+            }
         }
     }
 
@@ -523,7 +549,10 @@ SettingsPage {
             enabled: page.editable
             checked: !(page.settings?.templates?.mixed ?? false) && (page.settings?.templates?.value ?? true)
             Accessible.name: qsTr("Follow change request templates")
-            onToggled: page.send("templates", { enabled: checked })
+            onToggled: {
+                page.send("templates", { enabled: checked })
+                checked = Qt.binding(() => !(page.settings?.templates?.mixed ?? false) && (page.settings?.templates?.value ?? true))
+            }
         }
     }
 
@@ -564,7 +593,10 @@ SettingsPage {
                        : currentIndex >= 0 ? writer.model.models[currentIndex].label : ""
             Accessible.name: qsTr("Source control writer model")
             // A model that cannot be used is shown with why; picking it says so.
-            onActivated: index => page.send("pickWriterModel", { key: writer.model.models[index].key })
+            onActivated: index => {
+                page.send("pickWriterModel", { key: writer.model.models[index].key })
+                currentIndex = Qt.binding(() => (writer.model?.models ?? []).findIndex(entry => entry.key === writer.model.key))
+            }
         }
 
         ShellSwitch {
@@ -573,7 +605,10 @@ SettingsPage {
             enabled: page.editable && ((writer.model?.on ?? false) || (writer.model?.canEnable ?? false))
             checked: writer.model?.on ?? false
             Accessible.name: qsTr("Use a separate source control writer model")
-            onToggled: page.send("writerModel", { enabled: checked })
+            onToggled: {
+                page.send("writerModel", { enabled: checked })
+                checked = Qt.binding(() => writer.model?.on ?? false)
+            }
         }
     }
 }

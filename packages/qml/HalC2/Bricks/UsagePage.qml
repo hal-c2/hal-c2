@@ -12,6 +12,11 @@ import "js/providerIcons.js" as ProviderIcons
 Rectangle {
     id: page
 
+    // A screen that has a bar of its own and is worked by hand (Mobile's
+    // UsageScreen): no title or connection notice here, controls a finger
+    // high, one column, and no model prices, whose table needs a wide window.
+    property bool touch: false
+    readonly property real controlHeight: touch ? 44 : Theme.control.md
     readonly property var model: Shell.state.usage ?? null
     readonly property string metric: model ? model.metric : "limits"
     readonly property bool limitsShown: metric === "limits"
@@ -118,6 +123,7 @@ Rectangle {
 
         subtle: true
         checked: selected
+        implicitHeight: page.controlHeight
         hoverFill: selected ? Theme.palette.color("surfaceRaised", "#1f1f24") : accentSurface
         tint: selected ? Theme.palette.color("accentText", "#60a5fa") : Theme.palette.color("text", "#e4e4e7")
     }
@@ -156,6 +162,7 @@ Rectangle {
             Label {
                 id: pageTitle
 
+                visible: !page.touch
                 Layout.fillWidth: true
                 Layout.maximumWidth: Math.ceil(implicitWidth)
                 text: qsTr("Usage")
@@ -170,7 +177,7 @@ Rectangle {
 
                 rank: 2
                 compact: true
-                maximumWidth: pageChip.besideTitle(pageHeader, pageTitle, pageContent.width)
+                maximumWidth: page.touch ? 0 : pageChip.besideTitle(pageHeader, pageTitle, pageContent.width)
                 Layout.alignment: Qt.AlignVCenter
             }
 
@@ -203,6 +210,8 @@ Rectangle {
                 })))
 
                 objectName: "usageEnvironment"
+                implicitHeight: page.controlHeight
+                Layout.minimumWidth: 0
                 Accessible.name: qsTr("Environment")
                 visible: page.model !== null && page.model.environments.length > 1
                 outline: true
@@ -215,12 +224,15 @@ Rectangle {
 
             ShellButton {
                 objectName: "usagePrices"
+                visible: !page.touch
                 text: qsTr("Model prices")
                 onClicked: Shell.dispatch("usagePrices.open")
             }
 
             ShellButton {
                 objectName: "usageRefresh"
+                implicitHeight: page.controlHeight
+                Layout.preferredWidth: page.touch ? page.controlHeight : -1
                 iconName: "refresh-cw"
                 enabled: page.model !== null && !page.model.refreshing
                 Accessible.name: page.limitsShown ? qsTr("Refresh limits") : qsTr("Refresh usage")
@@ -444,16 +456,20 @@ Rectangle {
                         Repeater {
                             model: pool.modelData.credits ?? []
 
-                            delegate: RowLayout {
+                            delegate: GridLayout {
                                 id: credit
 
                                 required property var modelData
 
                                 objectName: "usageCredits_" + credit.modelData.key
                                 width: parent.width
-                                spacing: 8
+                                columns: page.touch ? 1 : 3
+                                columnSpacing: 8
+                                rowSpacing: 4
 
                                 Label {
+                                    Layout.fillWidth: page.touch
+                                    wrapMode: page.touch ? Text.Wrap : Text.NoWrap
                                     text: pool.modelData.credits.some(other => other.account !== credit.modelData.account) ? qsTr("%1: %2").arg(credit.modelData.name).arg(page.credits(credit.modelData)) : page.credits(credit.modelData)
                                     color: page.muted
                                     font.pixelSize: Theme.type.meta.size
@@ -461,6 +477,7 @@ Rectangle {
 
                                 ShellButton {
                                     objectName: "useReset"
+                                    implicitHeight: page.controlHeight
                                     visible: credit.modelData.available > 0 || (credit.modelData.busy && !!credit.modelData.label)
                                     enabled: !credit.modelData.busy && !credit.modelData.waiting
                                     subtle: true
@@ -474,6 +491,7 @@ Rectangle {
                                 Label {
                                     objectName: "resetStatus"
                                     Layout.fillWidth: true
+                                    visible: !page.touch || text.length > 0
                                     text: credit.modelData.status
                                     color: page.foreground
                                     font.pixelSize: Theme.type.meta.size
@@ -866,7 +884,16 @@ Rectangle {
         title: credit.label ? qsTr("Use %1?").arg(credit.label) : qsTr("Use a reset credit?")
         onAccepted: Shell.dispatch("usage.resetCredit", credit.label ? { key: credit.key, creditId: credit.creditId } : { key: credit.key })
 
-        Overlay.modal: ShellScrim {}
+        // A popup closes itself on Escape only; a phone's Back closes this one.
+        Shortcut {
+            sequences: ["Back"]
+            enabled: resetDialog.opened
+            onActivated: resetDialog.reject()
+        }
+
+        Overlay.modal: ShellScrim {
+            answersBack: true
+        }
         background: ShellPopoverSurface {}
         header: Label {
             text: resetDialog.title
@@ -898,6 +925,7 @@ Rectangle {
 
                 ShellButton {
                     objectName: "cancel"
+                    implicitHeight: page.controlHeight
                     subtle: true
                     text: qsTr("Cancel")
                     onClicked: resetDialog.reject()
@@ -905,6 +933,7 @@ Rectangle {
 
                 ShellButton {
                     objectName: "confirm"
+                    implicitHeight: page.controlHeight
                     primary: true
                     text: resetDialog.credit.label ? qsTr("Use reset") : qsTr("Use credit")
                     onClicked: resetDialog.accept()

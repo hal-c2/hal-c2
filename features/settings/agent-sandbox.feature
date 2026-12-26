@@ -319,7 +319,7 @@ Feature: Running agents in a sandbox
   # Desktop: apps/desktop/shell/tests/features (steps/project_settings.rs). The phone shows
   # the same ProjectSettings brick from the desktop shell's controller (apps/desktop/shell/src/controllers/project_settings.rs),
   # which no test drives yet. The TUI's rows: apps/tui/src/host/sections/projects.test.ts.
-  @desktop @mobile @tui @backlog-mobile
+  @desktop @mobile @tui
   Scenario: The user turns a project's agent sandbox on and back off
     When the user turns on the agent sandbox in the project settings of "shop"
     Then the project settings of "shop" show the agent sandbox on
@@ -328,7 +328,7 @@ Feature: Running agents in a sandbox
     Then the project settings of "shop" show the agent sandbox off
     And the allowed hosts of "shop" are not offered
 
-  @desktop @mobile @tui @backlog-mobile
+  @desktop @mobile @tui
   Scenario: The user lets a sandboxed project's agents reach more hosts
     Given "shop" runs its agents in a sandbox
     When the user allows "example.com, *.example.org host:8443" in the project settings of "shop"
@@ -337,7 +337,7 @@ Feature: Running agents in a sandbox
   # A refused host's notice (HalC2.AgentSandbox.Refusals) in the turn: packages/qml Timeline.qml's
   # Allow, desktop steps/sandbox_refusal.rs. The TUI's notice names ^X w, which sends the same
   # sandbox-host.allow (steps/settings-sandbox-refusal.steps.ts).
-  @desktop @mobile @tui @backlog-mobile
+  @desktop @mobile @tui
   Scenario: A host the sandbox refused offers to allow it from the thread
     Given the sandbox refused the agent "example.com" in a turn that is working
     Then the turn shows that the sandbox refused "example.com", offering to allow it
@@ -349,7 +349,7 @@ Feature: Running agents in a sandbox
   # The composer shows "OS sandbox" or "MicroVM", or "Can't sandbox" with the reason,
   # from the owning MC's project row (packages/qml Composer.qml and the TUI footer).
   # steps/project_settings.rs. TUI: apps/tui/src/host/host.test.ts.
-  @desktop @mobile @tui @backlog-mobile
+  @desktop @mobile @tui
   Scenario: The composer says when the project's agents run in the sandbox
     Given "shop" runs its agents in a sandbox
     When the user starts a new thread in "shop"
@@ -358,19 +358,19 @@ Feature: Running agents in a sandbox
     Then the composer no longer says the thread is sandboxed
 
   # The other MC's row says it sandboxes "farm"; this MC's own settings leave the sandbox off.
-  @desktop @mobile @tui @backlog-mobile
+  @desktop @mobile @tui
   Scenario: A project on another MC shows that MC's sandbox
     Given the project "farm" lives on "attic", another MC of the cluster, which runs its agents in a sandbox
     When the user starts a new thread in "farm"
     Then the composer says the thread is sandboxed
 
-  @desktop @mobile @tui @backlog-mobile
+  @desktop @mobile @tui
   Scenario: The composer says why the project's MC cannot sandbox its agents
     Given the project "farm" lives on "attic", another MC of the cluster, which runs its agents in a sandbox but needs socat
     When the user starts a new thread in "farm"
     Then the composer says the thread cannot be sandboxed because it needs socat
 
-  @desktop @mobile @tui @backlog-mobile
+  @desktop @mobile @tui
   Scenario: The user chooses the microVM tier and the composer names it
     When the user picks the "microvm" agent sandbox tier in the project settings of "shop"
     Then the project settings of "shop" show the "microvm" agent sandbox tier

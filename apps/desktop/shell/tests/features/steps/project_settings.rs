@@ -236,7 +236,7 @@ fn mutations(world: &mut World) -> Vec<Value> {
 }
 
 /// This MC's saved override of `key` for `project`.
-fn override_of(world: &World, project: &str, key: &str) -> Value {
+pub(crate) fn override_of(world: &World, project: &str, key: &str) -> Value {
     saved_on(world, &world.mc.environment_id, "projectSettingsOverrides")[project][key].clone()
 }
 
@@ -254,7 +254,7 @@ fn override_elsewhere(world: &mut World, project: &str, key: &str, value: Value)
 
 /// The sandbox state this scenario's MC names on `project`'s row
 /// (`agentSandbox`), as the MC does once its settings say so.
-fn sandbox_on_row(world: &mut World, project: &str, state: Value) -> Outcome {
+pub(crate) fn sandbox_on_row(world: &mut World, project: &str, state: Value) -> Outcome {
     let Some(row) = world.mc.projects.get_mut(project) else {
         return Ok(());
     };
@@ -416,6 +416,7 @@ pub fn register(steps: &mut Steps) {
                     checkout(w, "shop", &first)["title"] == name.as_str()
                         && checkout(w, "shop", &second)["title"] == name.as_str()
                         && listed_on(w, &name).len() == 2
+                        && panel(w)["name"] == name.as_str()
                 },
                 |w| {
                     format!(

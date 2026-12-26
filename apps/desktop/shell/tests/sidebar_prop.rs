@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use hal_c2_shell::bridge::Bridge;
 use hal_c2_shell::controller;
-use hal_c2_shell::controllers::sidebar::Sidebar;
+use hal_c2_shell::controllers::sidebar::{Sidebar, on_grouped};
 use hal_c2_shell::json::Json;
 use hal_c2_shell::mc::McError;
 use hal_c2_shell::{Launch, start};
@@ -26,6 +26,7 @@ use serde_json::json;
 
 const AT: &str = "2026-09-23T09:00:00Z";
 const THREADS: usize = 4;
+const NAMES: [&str; 3] = ["Ljos", "Light", "Sky"];
 
 #[derive(Clone, Debug)]
 enum Op {
@@ -34,6 +35,8 @@ enum Op {
     Clear,
     Open(usize),
     Settle(usize),
+    /// The MC's project row takes this name.
+    Rename(usize),
     /// The MC answers every command out, or refuses them all.
     Answer(bool),
 }
@@ -46,6 +49,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => (0..THREADS).prop_map(Op::Open),
         2 => (0..THREADS).prop_map(Op::Settle),
         2 => any::<bool>().prop_map(Op::Answer),
+        2 => (0..NAMES.len()).prop_map(Op::Rename),
     ]
 }
 
@@ -55,6 +59,9 @@ struct Model {
     anchor: Option<usize>,
     pending: BTreeSet<usize>,
     settles: usize,
+    /// The project's name (an index of `NAMES`), and how often it changed.
+    name: usize,
+    renames: usize,
 }
 
 struct Rig {
@@ -63,6 +70,9 @@ struct Rig {
     accept: Rc<Cell<bool>>,
     /// The thread keys in the order the sidebar renders them.
     order: Vec<String>,
+    /// How often the logical projects' listeners were told.
+    grouped: Rc<Cell<usize>>,
+    rev: Cell<u64>,
     _dir: tempfile::TempDir,
 }
 
@@ -120,7 +130,12 @@ impl Rig {
             .map(|r| r["key"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>();
         assert_eq!(order.len(), THREADS);
+        let grouped = Rc::new(Cell::new(0));
+        let told = grouped.clone();
+        on_grouped(&engine, move |_| told.set(told.get() + 1));
         Rig {
+            grouped,
+            rev: Cell::new(1),
             engine,
             mc,
             accept,
@@ -141,6 +156,22 @@ impl Rig {
                 .clone(),
         )
         .unwrap()
+    }
+
+    fn rename(&self, name: &str) {
+        self.rev.set(self.rev.get() + 1);
+        let shape = self
+            .mc
+            .subscribed()
+            .into_iter()
+            .find(|s| s["type"] == "shell")
+            .expect("the shell shape");
+        self.mc.send(
+            &self.engine,
+            &shape,
+            json!({"t": "shell.rows", "mc": "mc-a", "epoch": "e1", "rev": self.rev.get(), "rows": [["p1", "project",
+                {"id": "p1", "title": name, "workspaceRoot": "/w/ljos", "createdAt": AT, "updatedAt": AT}]]}),
+        );
     }
 
     fn parking(&self, key: &str) -> bool {
@@ -185,6 +216,13 @@ fn run(ops: &[Op]) {
                     model.settles += 1;
                 }
             }
+            Op::Rename(name) => {
+                rig.rename(NAMES[name]);
+                if model.name != name {
+                    model.name = name;
+                    model.renames += 1;
+                }
+            }
             Op::Answer(ok) => {
                 rig.accept.set(ok);
                 rig.mc.deliver(&rig.engine);
@@ -206,6 +244,7 @@ fn run(ops: &[Op]) {
             model.settles,
             "after {op:?}"
         );
+        assert_eq!(rig.grouped.get(), model.renames, "after {op:?}");
         for (i, key) in rig.order.iter().enumerate() {
             assert_eq!(
                 rig.parking(key),

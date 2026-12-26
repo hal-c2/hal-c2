@@ -86,14 +86,14 @@ fn fake(world: &mut World) -> &mut FakeUsage {
 }
 
 /// What the scenario has recorded so far, for a wait that only reads.
-fn recorded(world: &World) -> FakeUsageRead<'_> {
+pub(crate) fn recorded(world: &World) -> FakeUsageRead<'_> {
     FakeUsageRead(world.mc.peek::<FakeUsage>())
 }
 
-struct FakeUsageRead<'a>(Option<&'a FakeUsage>);
+pub(crate) struct FakeUsageRead<'a>(Option<&'a FakeUsage>);
 
 impl FakeUsageRead<'_> {
-    fn limit_checks(&self) -> i64 {
+    pub(crate) fn limit_checks(&self) -> i64 {
         self.0.map_or(0, |f| f.limit_checks)
     }
 
@@ -101,7 +101,7 @@ impl FakeUsageRead<'_> {
         self.0.map_or(0, |f| f.rates)
     }
 
-    fn redeemed(&self) -> Vec<Value> {
+    pub(crate) fn redeemed(&self) -> Vec<Value> {
         self.0.map(|f| f.redeemed.clone()).unwrap_or_default()
     }
 
@@ -118,7 +118,7 @@ fn environment_of(mc: &FakeMc, rpc: &Rpc) -> String {
     }
 }
 
-fn provider_of(mc: &FakeMc, environment: &str) -> String {
+pub(crate) fn provider_of(mc: &FakeMc, environment: &str) -> String {
     mc.peek::<FakeUsage>()
         .and_then(|f| f.providers.get(environment).cloned())
         .unwrap_or_else(|| "codex".into())
@@ -294,11 +294,11 @@ fn extend(mc: &mut FakeMc) {
     });
 }
 
-fn usage(world: &World) -> Value {
+pub(crate) fn usage(world: &World) -> Value {
     world.state("usage")
 }
 
-fn ensure_connected(world: &mut World) -> Outcome {
+pub(crate) fn ensure_connected(world: &mut World) -> Outcome {
     if world.shell_subscriptions() > 0 {
         return Ok(());
     }
@@ -324,7 +324,7 @@ fn show_usage(world: &mut World, metric: &str, days: i64) -> Outcome {
     )
 }
 
-fn environment_row(world: &World, id: &str) -> Value {
+pub(crate) fn environment_row(world: &World, id: &str) -> Value {
     usage(world)["environments"]
         .as_array()
         .into_iter()
@@ -342,7 +342,7 @@ fn counted(world: &World, provider: &str) -> bool {
         .any(|row| row["id"] == json!(provider))
 }
 
-fn expect_shown(world: &mut World, environment: &str) -> Outcome {
+pub(crate) fn expect_shown(world: &mut World, environment: &str) -> Outcome {
     let provider = provider_of(&world.mc, environment);
     world.wait_for_with(
         |w| environment_row(w, environment)["status"] == json!("ready") && counted(w, &provider),
@@ -712,6 +712,94 @@ fn new_york(at: DateTime<Utc>) -> FixedOffset {
     let (start, end) = (start + Duration::hours(7), end + Duration::hours(6));
     let hours = if start <= at && at < end { 4 } else { 5 };
     FixedOffset::west_opt(hours * 3600).unwrap_or(FixedOffset::east_opt(0).unwrap())
+}
+
+/// The MC was last asked for the page's window, and the chart spans it.
+pub(crate) fn covers_window(world: &mut World) -> Outcome {
+    let days = usage(world)["windowDays"].as_i64().unwrap_or(0);
+    let now = world.now();
+    let expected = if days == 1 {
+        let until = minute_floor(now);
+        json!({
+            "resolution": "hour",
+            "sinceTime": iso_ms(until - Duration::hours(24)),
+            "untilTime": iso_ms(until),
+        })
+    } else {
+        let today = local_today(world);
+        json!({
+            "resolution": "day",
+            "sinceDay": day_text(today - Duration::days(days - 1)),
+            "untilDay": day_text(today),
+        })
+    };
+    let own = world.mc.environment_id.clone();
+    world.wait_for_with(
+        |w| {
+            let calls = summaries_for(w, &own);
+            let Some(last) = calls.last() else {
+                return false;
+            };
+            let asked = expected.as_object().into_iter().flatten();
+            if asked
+                .into_iter()
+                .any(|(key, value)| &last.payload[key] != value)
+            {
+                return false;
+            }
+            let page = usage(w);
+            if at(&page, "summary.periods")
+                .as_array()
+                .is_none_or(|periods| periods.is_empty())
+            {
+                return false;
+            }
+            // The chart has every period of the window, and what was spent falls inside it.
+            let chart = at(&page, "summary.chart")
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let charted: f64 = chart
+                .iter()
+                .flat_map(|period| period["costUsd"].as_array().cloned().unwrap_or_default())
+                .map(|cost| cost.as_f64().unwrap_or(0.0))
+                .sum();
+            chart.len() as i64 == if days == 1 { 24 } else { days }
+                && fuzzy(
+                    charted,
+                    at(&page, "summary.costUsd").as_f64().unwrap_or(0.0),
+                )
+        },
+        |w| {
+            let calls = summaries_for(w, &own);
+            format!(
+                "usage to be read over {}; it was asked for {} and shows {}",
+                show(&expected),
+                calls
+                    .last()
+                    .map_or("nothing".to_owned(), |last| show(&last.payload)),
+                show(&usage(w))
+            )
+        },
+    )
+}
+
+/// Before the user refreshes: no refresh is running, and the reads so far
+/// are counted.
+pub(crate) fn before_refresh(world: &mut World) -> Outcome {
+    world.wait_for("no refresh to be running", |w| {
+        usage(w)["refreshing"] != json!(true)
+    })?;
+    let own = world.mc.environment_id.clone();
+    fake(world).reads_at_refresh = summaries_for(world, &own).len();
+    Ok(())
+}
+
+/// Before the user turns to limits: how many follow the config so far.
+pub(crate) fn before_limits(world: &mut World) -> usize {
+    let followed = world.mc.subscribers("config").len();
+    fake(world).followed_before = followed;
+    followed
 }
 
 pub fn register(steps: &mut Steps) {
@@ -1143,72 +1231,7 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step("the numbers cover that window", |world, _, _| {
-        let days = usage(world)["windowDays"].as_i64().unwrap_or(0);
-        let now = world.now();
-        let expected = if days == 1 {
-            let until = minute_floor(now);
-            json!({
-                "resolution": "hour",
-                "sinceTime": iso_ms(until - Duration::hours(24)),
-                "untilTime": iso_ms(until),
-            })
-        } else {
-            let today = local_today(world);
-            json!({
-                "resolution": "day",
-                "sinceDay": day_text(today - Duration::days(days - 1)),
-                "untilDay": day_text(today),
-            })
-        };
-        let own = world.mc.environment_id.clone();
-        world.wait_for_with(
-            |w| {
-                let calls = summaries_for(w, &own);
-                let Some(last) = calls.last() else {
-                    return false;
-                };
-                let asked = expected.as_object().into_iter().flatten();
-                if asked
-                    .into_iter()
-                    .any(|(key, value)| &last.payload[key] != value)
-                {
-                    return false;
-                }
-                let page = usage(w);
-                if at(&page, "summary.periods")
-                    .as_array()
-                    .is_none_or(|periods| periods.is_empty())
-                {
-                    return false;
-                }
-                // The chart has every period of the window, and what was spent falls inside it.
-                let chart = at(&page, "summary.chart")
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
-                let charted: f64 = chart
-                    .iter()
-                    .flat_map(|period| period["costUsd"].as_array().cloned().unwrap_or_default())
-                    .map(|cost| cost.as_f64().unwrap_or(0.0))
-                    .sum();
-                chart.len() as i64 == if days == 1 { 24 } else { days }
-                    && fuzzy(
-                        charted,
-                        at(&page, "summary.costUsd").as_f64().unwrap_or(0.0),
-                    )
-            },
-            |w| {
-                let calls = summaries_for(w, &own);
-                format!(
-                    "usage to be read over {}; it was asked for {} and shows {}",
-                    show(&expected),
-                    calls
-                        .last()
-                        .map_or("nothing".to_owned(), |last| show(&last.payload)),
-                    show(&usage(w))
-                )
-            },
-        )
+        covers_window(world)
     });
     // The chart. Drawing it and following the pointer are UsageChart.qml's;
     // these read what the page is given to draw.
@@ -1672,11 +1695,7 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
     steps.step("the user refreshes usage", |world, _, _| {
-        world.wait_for("no refresh to be running", |w| {
-            usage(w)["refreshing"] != json!(true)
-        })?;
-        let own = world.mc.environment_id.clone();
-        fake(world).reads_at_refresh = summaries_for(world, &own).len();
+        before_refresh(world)?;
         world.dispatch("usage.refresh", Value::Null)
     });
     steps.step(
@@ -1758,8 +1777,7 @@ pub fn register(steps: &mut Steps) {
     });
     steps.step("the user views limits", |world, _, _| {
         ensure_connected(world)?;
-        let followed = world.mc.subscribers("config").len();
-        fake(world).followed_before = followed;
+        let followed = before_limits(world);
         show_usage(world, "limits", 0)?;
         world.wait_for("limits to be followed", |w| {
             w.mc.subscribers("config").len() > followed

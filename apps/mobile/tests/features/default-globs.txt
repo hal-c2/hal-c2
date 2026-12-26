@@ -198,6 +198,10 @@ settings/updates.feature
 settings/scheduled-tasks.feature
 settings/storage.feature
 settings/usage.feature
+settings/agent-sandbox.feature
+settings/projects.feature
+settings/source-control.feature
+settings/source-control-writing.feature
 source-control/worktrees-and-setup-scripts.feature
 source-control/review-diffs.feature
 source-control/pull-request-threads.feature

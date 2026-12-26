@@ -18,6 +18,9 @@ Window {
     // sets no machine up (the phone, which shows its pairing screen before
     // there is an MC to wait for) turns it off.
     property bool firstRunGate: true
+    // A finger answers the window's questions, so their controls are a finger
+    // high. The phone turns it on.
+    property bool touch: false
     // Whether the app frames the window: a frameless window's drag handle and
     // buttons are then its own to draw (the layout, and the wizard over it). A
     // root whose system frames the window (Android) turns it off.
@@ -40,6 +43,10 @@ Window {
     // The shell's menus (`menu`) as a popup where they were asked for. A
     // layout that draws them itself (the phone's sheet) turns it off.
     property bool contextMenus: true
+    // Whether a question is up that answers the system's back itself, whichever
+    // page asked it (ShellScrim.answersBack): a window that takes back too
+    // steps aside.
+    readonly property bool asking: body.overlay?.children.some(child => child.visible && child.answersBack === true) ?? false
     // The side panel's tab bodies, shared by the panel (RightPanel) and the
     // stage (CentreHost, ThreadArea) so a tab moving between them keeps its
     // page, stream and scroll.
@@ -175,11 +182,17 @@ Window {
         surfaceId: root.contextMenus ? "shell" : ""
     }
 
-    ProjectRemovalDialog {}
+    ProjectRemovalDialog {
+        id: removalDialog
+        touch: root.touch
+    }
 
     ProjectRenameDialog {}
 
-    ConfirmDialog {}
+    ConfirmDialog {
+        id: confirmDialog
+        touch: root.touch
+    }
 
     CustomSnoozeDialog {}
 

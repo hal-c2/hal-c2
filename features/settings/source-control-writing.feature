@@ -17,7 +17,7 @@ Feature: Source control writing settings
   Background:
     Given the user is connected to an environment and opens Settings, Source Control
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario Outline: Choosing a writing style
     When the user picks the writing style "<style>"
     Then the panel explains "<explanation>"
@@ -29,30 +29,30 @@ Feature: Source control writing settings
       | Conventional Commits   | Use Conventional Commit prefixes and keep change request text concise.             |
       | Custom instructions    | Use your instructions for change descriptions and change requests in every project. |
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Writing custom instructions
     Given the writing style is Custom instructions
     When the user writes "Keep titles under 50 characters." as the instructions
     Then generated commits and pull requests follow those instructions
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Custom instructions for several environments at once
     Given the settings scope covers two environments
     When the user writes custom instructions
     Then both environments use those instructions
 
   # Writing to the template is the MC's (mc/orchestration/text-generation.feature).
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Pull request templates are followed until turned off
     Then following change request templates is shown on
     And the environment's settings leave templates followed
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Ignoring the repository's pull request template
     When the user turns off following change request templates
     Then pull request descriptions are written without the repository's template
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Choosing a separate writer model
     When the user turns on a separate source control writer model and picks one
     Then commits, pull requests and branch names are written by that model
@@ -66,19 +66,19 @@ Feature: Source control writing settings
     Then the change is saved
     And the writing style is still Conventional Commits
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: Going back to the text generation model
     Given a separate source control writer model is on
     When the user turns it off
     Then the environment's text generation model writes source control text again
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: A writer model that cannot be used is explained
     Given the provider of a model is turned off
     When the user looks at the writer model choices
     Then that model cannot be picked and the reason is shown
 
-  @desktop @mobile @backlog-mobile
+  @desktop @mobile
   Scenario: A writer model that could not be saved
     Given saving settings fails
     When the user picks a writer model
