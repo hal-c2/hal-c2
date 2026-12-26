@@ -304,7 +304,7 @@ defmodule HalC2.Orchestration.DelegationTest do
     end
 
     test "is not gone on with once the user stopped the thread" do
-      Delegation.stop_wakes("p", nil, stop: true)
+      Delegation.stop_wakes("p")
       no_result()
       refute Delegation.goal_waits?(state("p"))
       Delegation.flush_pending("p")
