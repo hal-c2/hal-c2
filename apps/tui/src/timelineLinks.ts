@@ -7,7 +7,7 @@ const TIMELINE_LINK_SCAN_MAX_CHARS = 256 * 1024;
  * The line that opens or closes a code block. Backticks later in the line make it inline
  * code instead: "```npm ci``` installs it."
  */
-export const FENCE_PATTERN = /^[ \t]{0,3}(`{3,}(?!.*`)|~{3,})/;
+export const FENCE_PATTERN = /^[ \t]{0,3}(`{3,}(?!`)(?!.*`)|~{3,})/;
 const INDENTED_CODE_PATTERN = /^(?: {4}|\t)/;
 const REFERENCE_DEFINITION_PATTERN = /^[ \t]{0,3}\[[^\]]+\]:/;
 
@@ -63,13 +63,30 @@ function protectedInlineRanges(line: string): ReadonlyArray<Range> {
   return ranges;
 }
 
+/** How many of the stars before `end` still wait for the ones that close their bold or italics. */
+function openStars(line: string, end: number, protectedRanges: ReadonlyArray<Range>): number {
+  let open = 0;
+  for (const { 0: stars, index } of line.slice(0, end).matchAll(/\*+/g)) {
+    const run = { start: index, end: index + stars.length };
+    if (protectedRanges.some((range) => overlaps(run, range))) continue;
+    const closed = /\S/.test(line[run.start - 1] ?? "") ? Math.min(open, stars.length) : 0;
+    open -= closed;
+    if (/\S/.test(line[run.end] ?? "")) open += stars.length - closed;
+  }
+  return open;
+}
+
 function linkifyLine(line: string): string {
   if (REFERENCE_DEFINITION_PATTERN.test(line)) return line;
   const protectedRanges = protectedInlineRanges(line);
   const matches = extractTerminalLinks(line)
     .map((match) => {
-      // Stars that end an address close the bold or italics around it: `**https://x.dev**`.
-      const text = match.text.replace(/\*+$/, "");
+      // Stars that end an address close the bold or italics around it, `**https://x.dev**`,
+      // or are part of it when none is open: `https://x.dev/*`.
+      const stars = match.text.length - match.text.replace(/\*+$/, "").length;
+      const closing =
+        stars === 0 ? 0 : Math.min(stars, openStars(line, match.start, protectedRanges));
+      const text = match.text.slice(0, match.text.length - closing);
       return { ...match, text, end: match.start + text.length };
     })
     .filter(

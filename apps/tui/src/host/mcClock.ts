@@ -6,7 +6,7 @@ import type { ServerConfig } from "@hal-c2/contracts";
 import type { TuiClient } from "../connection.ts";
 import type { StoreState } from "../store.ts";
 
-/** The MC the client is connected to; other machines go by their label. */
+/** The MC the client is connected to; other machines go by their id. */
 const HOME = "";
 
 export interface McClock {
@@ -47,16 +47,15 @@ export function createMcClock(options: {
     home: (config, askedAt) => read(HOME, config, askedAt),
     follow: ({ detail, shell }) => {
       const row = detail ? shell?.threads.find((thread) => thread.id === detail.id) : undefined;
-      const label = row?.machine;
-      const key = `${row?.id}\0${label}`;
+      const project = shell?.projects.find(({ id }) => id === row?.projectId);
+      const id = project?.machineId;
+      const key = `${row?.id}\0${id}`;
       if (!row || key === shown) return;
       shown = key;
-      machine = label === undefined || label === shell?.machines?.[0]?.label ? HOME : label;
+      machine = id === undefined || id === shell?.machines?.[0]?.id ? HOME : id;
       if (machine === HOME || ahead.has(machine) || asking.has(machine)) return;
       const of = machine;
-      const cwd =
-        row.worktreePath ??
-        shell?.projects.find((project) => project.id === row.projectId)?.workspaceRoot;
+      const cwd = row.worktreePath ?? project?.workspaceRoot;
       const askedAt = options.nowMs();
       asking.add(of);
       void options.client

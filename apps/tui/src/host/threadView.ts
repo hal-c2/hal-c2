@@ -1139,7 +1139,8 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
     if (threadId === undefined || waiting.length === 0) return null;
     for (const { requestId } of waiting) answeringApprovals.set(requestId, threadId);
     publishTimeline();
-    return Promise.all(
+    // Every answer is awaited, also after one failed: a retry leaves out the ones on their way.
+    return Promise.allSettled(
       waiting.map(({ requestId }) =>
         client.approve(threadId as never, requestId as never, "decline").catch((error: unknown) => {
           answeringApprovals.delete(requestId);
@@ -1147,7 +1148,10 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
           throw new Error(`The approval could not be declined: ${errorText(error)}`);
         }),
       ),
-    ).then(() => undefined);
+    ).then((answers) => {
+      const refused = answers.find((answer) => answer.status === "rejected");
+      if (refused) throw refused.reason;
+    });
   };
 
   /** A button on an approval's row answers that request, whichever is selected. */

@@ -387,8 +387,20 @@ export function makeClusterClient(
     },
     browseFilesystem: (partialPath, cwd) => clientForPath(cwd).browseFilesystem(partialPath, cwd),
     subscribeVcsStatus: (cwd, onStatus) => clientForPath(cwd).subscribeVcsStatus(cwd, onStatus),
-    subscribeProjectClones: (cwd, onClones) =>
-      clientForPath(cwd).subscribeProjectClones(cwd, onClones),
+    subscribeProjectClones: (cwd, onClones) => {
+      const client = clientForPath(cwd);
+      return client.subscribeProjectClones(cwd, (clones) =>
+        onClones(clones.map((clone) => keyed(client, clone))),
+      );
+    },
+    refreshVcsStatus: (cwd) => clientForPath(cwd).refreshVcsStatus(cwd),
+    initRepository: (cwd) => clientForPath(cwd).initRepository(cwd),
+    createRef: (cwd, refName) => clientForPath(cwd).createRef(cwd, refName),
+    createWorktree: (cwd, ...rest) => clientForPath(cwd).createWorktree(cwd, ...rest),
+    removeWorktree: (cwd, path) => clientForPath(cwd).removeWorktree(cwd, path),
+    resolvePullRequest: (cwd, reference) => clientForPath(cwd).resolvePullRequest(cwd, reference),
+    preparePullRequest: (input) => clientForPath(input.cwd).preparePullRequest(input),
+    reviewDiff: (cwd, ...rest) => clientForPath(cwd).reviewDiff(cwd, ...rest),
     runGitStackedAction: (input) => clientForPath(input.cwd).runGitStackedAction(input),
     runGitPull: (cwd) => clientForPath(cwd).runGitPull(cwd),
     listRefs: (cwd) => clientForPath(cwd).listRefs(cwd),

@@ -11,29 +11,41 @@ const ENTER =
 /** How many folders a citation is looked for in, so one click is a handful of reads at most. */
 const MOST = 5;
 
+/** The folders one command changed into, in order: each `cd` starts where the last one ended. */
+function foldersEntered(command: string, cwd: string): string[] {
+  const folders: string[] = [];
+  let from: string | null = cwd;
+  for (const match of command.matchAll(ENTER)) {
+    const target = (match[1] ?? match[2] ?? match[3])!;
+    // Only the agent's shell can name `~`, `$DIR` and `-`, or a relative folder after one.
+    const unknown: boolean =
+      /^[~-]|[$`]/.test(target) || (from === null && !NodePath.posix.isAbsolute(target));
+    from = unknown ? null : NodePath.posix.resolve(from ?? "/", target);
+    if (from !== null) folders.push(from);
+  }
+  return folders;
+}
+
 /**
- * The folders the agent changed into by the time it wrote something (`until`, an ISO time),
- * the last one first: where to look for a relative file the thread's own workspace (`cwd`)
- * does not have. Folders only the agent's shell can name (`~`, `$DIR`, `-`) are left out.
+ * Reads the agent's commands once, and answers for a time it wrote something at (ISO) which
+ * folders it had changed into by then, the last one first: where to look for a relative file
+ * the thread's own workspace (`cwd`) does not have.
  */
 export function enteredCheckouts(
   activities: ReadonlyArray<Pick<OrchestrationThreadActivity, "payload" | "createdAt">>,
   cwd: string,
-  until: string,
-): string[] {
-  const folders: string[] = [];
-  const written = Date.parse(until);
-  for (const activity of activities.toReversed()) {
-    if (Date.parse(activity.createdAt) > written) continue;
+): (until: string) => string[] {
+  const entered = activities.flatMap((activity) => {
     const command = toolCommand(activity.payload);
-    if (command === null) continue;
-    for (const match of [...command.matchAll(ENTER)].toReversed()) {
-      const target = (match[1] ?? match[2] ?? match[3])!;
-      if (/^[~-]|[$`]/.test(target)) continue;
-      const folder = NodePath.posix.resolve(cwd, target);
-      if (folder !== cwd && !folders.includes(folder)) folders.push(folder);
-      if (folders.length === MOST) return folders;
-    }
-  }
-  return folders;
+    if (command === null) return [];
+    const at = Date.parse(activity.createdAt);
+    return foldersEntered(command, cwd).map((folder) => ({ at, folder }));
+  });
+  return (until) => {
+    const written = Date.parse(until);
+    const folders = entered.flatMap(({ at, folder }) =>
+      at > written || folder === cwd ? [] : [folder],
+    );
+    return [...new Set(folders.toReversed())].slice(0, MOST);
+  };
 }

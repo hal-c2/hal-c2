@@ -66,6 +66,14 @@ function machine(name: string, status?: () => ClusterStatus) {
       calls.push(`listRefs ${cwd}`);
       return Promise.resolve([]);
     },
+    subscribeProjectClones: (_cwd: string, onClones: (clones: ReadonlyArray<unknown>) => void) => {
+      onClones([{ projectId: "p1", phase: "running" }]);
+      return () => {};
+    },
+    preparePullRequest: (input: { readonly cwd: string; readonly reference: string }) => {
+      calls.push(`preparePullRequest ${input.cwd} ${input.reference}`);
+      return Promise.resolve({});
+    },
     writeFile: (cwd: string, relativePath: string) => {
       calls.push(`writeFile ${cwd} ${relativePath}`);
       return Promise.resolve();
@@ -336,6 +344,31 @@ describe("makeClusterClient", () => {
       "writeFile /src/shop /tmp/report/menu.csv",
     ]);
     expect(laptop.calls).toEqual([]);
+  });
+
+  it("Given a project on another machine, when a pull request is checked out for it, then that machine does it", async () => {
+    const { laptop, desktop, client } = await clustered();
+    laptop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/site" }], []));
+    desktop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], []));
+
+    await client.preparePullRequest({ cwd: "/src/shop", reference: "#42", mode: "worktree" });
+
+    expect(desktop.calls).toEqual(["preparePullRequest /src/shop #42"]);
+    expect(laptop.calls).toEqual([]);
+  });
+
+  it("Given projects still being cloned, when their machines tell how far they are, then each is named as in the list", async () => {
+    const { laptop, desktop, client } = await clustered();
+    laptop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/site" }], []));
+    desktop.pushShell(shell([{ id: "p1", workspaceRoot: "/src/shop" }], []));
+
+    const told: string[] = [];
+    for (const cwd of ["/src/site", "/src/shop"])
+      client.subscribeProjectClones(cwd, (clones) =>
+        told.push(...clones.map((clone) => clone.projectId)),
+      );
+
+    expect(told).toEqual(["p1", "env-desktop:p1"]);
   });
 
   it("Given an open thread, when it moves to another machine, then it is followed there", async () => {

@@ -286,15 +286,24 @@ export function createConversationFeature(kit: FeatureKit): Feature {
   const openReference = () => {
     const activities = kit.store.getState().detail?.activities ?? [];
     const cwd = kit.workspace()?.cwd;
+    const entered = cwd ? enteredCheckouts(activities, cwd) : () => [];
     const references = messages()
       .toReversed()
       .flatMap((message) =>
-        fileReferences(message.text).map((reference) => ({ ...reference, message })),
+        fileReferences(message.text).map((reference) => ({
+          ...reference,
+          // The agent names files as seen from the checkout it entered.
+          checkouts: entered(message.createdAt),
+        })),
       );
+    type Reference = (typeof references)[number];
+    const named = (one: Reference, other: Reference) =>
+      one.path === other.path && one.line === other.line;
+    // The same name cited from two checkouts can be two files.
     const unique = references.filter(
       (reference, index) =>
         references.findIndex(
-          (other) => other.path === reference.path && other.line === reference.line,
+          (other) => named(other, reference) && other.checkouts[0] === reference.checkouts[0],
         ) === index,
     );
     if (unique.length === 0) {
@@ -304,16 +313,17 @@ export function createConversationFeature(kit: FeatureKit): Feature {
     kit.menu({
       title: "open in editor",
       searchable: true,
-      options: unique.map(({ path, line }, at) => ({
-        label: line === null ? path : `${path}:${line}`,
+      options: unique.map((reference, at) => ({
+        label: reference.line === null ? reference.path : `${reference.path}:${reference.line}`,
         value: String(at),
+        ...(unique.some((other) => other !== reference && named(other, reference))
+          ? { description: `Cited from ${reference.checkouts[0] ?? cwd}` }
+          : {}),
       })),
       onChoose: (at) => {
         const chosen = unique[Number(at)];
         if (!chosen) return;
-        const { path, line, message } = chosen;
-        // The agent names files as seen from the checkout it entered.
-        const checkouts = cwd ? enteredCheckouts(activities, cwd, message.createdAt) : [];
+        const { path, line, checkouts } = chosen;
         kit.dispatch("file.edit", { path, line, checkouts });
       },
     });

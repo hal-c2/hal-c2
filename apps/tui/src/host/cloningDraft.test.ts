@@ -67,6 +67,37 @@ describe("a draft in a project that is still being cloned", () => {
     expect(clone.watchers.size).toBe(0);
   });
 
+  it("keeps the workspace asked for when the clone ended before the draft heard of it", async () => {
+    const { ctx, clone, draft } = await draftWhileCloning();
+    clone.end("failed", null);
+    await settle(ctx);
+    expect(draft()).toMatchObject({ plainFolder: true, workspaceMode: "current" });
+    clone.end("done", [ref("staging", { current: true })]);
+    await settle(ctx);
+    expect(draft()).toMatchObject({
+      plainFolder: false,
+      workspaceMode: "new-worktree",
+      branch: "staging",
+    });
+  });
+
+  it("can be sent when its branches could not be read after the clone", async () => {
+    const { ctx, clone, draft } = await draftWhileCloning();
+    ctx.fake!.override("listRefs", async () => {
+      throw new Error("git is busy");
+    });
+    clone.end("done", [ref("staging", { current: true })]);
+    await settle(ctx);
+    expect(draft()).toMatchObject({ refsStatus: "error" });
+    ctx.host!.dispatch("workspace.cycle");
+    await typeIntoPrompt(ctx, "Build it");
+    await pressKey(ctx, "Enter");
+    await settle(ctx);
+    expect(ctx.host!.state.get("status")).not.toMatchObject({
+      text: "Not sent: Project one is still being cloned.",
+    });
+  });
+
   it("is a plain folder's once the clone failed", async () => {
     const { ctx, clone, draft } = await draftWhileCloning();
     clone.end("failed", null);

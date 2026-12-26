@@ -6,14 +6,17 @@ const HOUR = 3_600_000;
 const NOW = Date.UTC(2026, 8, 23, 10);
 const config = (ms: number) => ({ serverTime: new Date(ms).toISOString() }) as never;
 
-/** Threads "here" on the client's own MC and "there" on another machine of its cluster. */
+/** Threads "here" on the client's own MC and "there" on another machine, which share a label. */
 const shell = {
-  machines: [{ label: "Laptop" }, { label: "Studio" }],
-  projects: [{ id: "p", workspaceRoot: "/work" }],
+  machines: [{ id: "m1" }, { id: "m2" }],
+  projects: [
+    { id: "p", machineId: "m1", workspaceRoot: "/work" },
+    { id: "m2:p", machineId: "m2", workspaceRoot: "/work" },
+  ],
   threads: [
-    { id: "here", projectId: "p", machine: "Laptop" },
-    { id: "there", projectId: "p", machine: "Studio" },
-    { id: "there-too", projectId: "p", machine: "Studio", worktreePath: "/tree" },
+    { id: "here", projectId: "p", machine: "box" },
+    { id: "there", projectId: "m2:p", machine: "box" },
+    { id: "there-too", projectId: "m2:p", machine: "box", worktreePath: "/tree" },
   ],
 };
 const open = (id: string) => ({ detail: { id }, shell }) as never;

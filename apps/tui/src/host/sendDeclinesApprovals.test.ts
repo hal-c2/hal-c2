@@ -80,6 +80,31 @@ describe("a message sent while approvals wait", () => {
     expect(deliveries(ctx)).toEqual([["say hi instead", "steer"]]);
   });
 
+  it("can be sent again only once every decline is answered", async () => {
+    const ctx = await waiting("r1", "r2");
+    const second = deferred();
+    ctx.respond!.approve = async (_thread, requestId) => {
+      if (requestId === "r1") throw new Error("provider is restarting");
+      await second.promise;
+      throw new Error("provider is gone");
+    };
+    await send(ctx, "say hi instead");
+    ctx.respond!.approve = async () => {};
+    await pressKey(ctx, "Enter");
+    for (let turn = 0; turn < 5; turn += 1) await settle();
+    expect(recorded(ctx, "approve")).toHaveLength(2);
+    expect(deliveries(ctx)).toEqual([]);
+    second.resolve();
+    for (let turn = 0; turn < 5; turn += 1) await settle();
+    await pressKey(ctx, "Enter");
+    for (let turn = 0; turn < 5; turn += 1) await settle();
+    expect(recorded(ctx, "approve").slice(2)).toEqual([
+      ["t1", "r1", "decline"],
+      ["t1", "r2", "decline"],
+    ]);
+    expect(deliveries(ctx)).toEqual([["say hi instead", "steer"]]);
+  });
+
   it("leaves the MC to choose when nothing waits", async () => {
     const ctx = await waiting();
     await send(ctx, "carry on");

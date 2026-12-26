@@ -2007,11 +2007,15 @@ function errorDetailRows(entry: WorkLogEntry, ctx: RowContext): string[] | null 
 
 /** The last lines of an output, a long one over several rows: what an opened command shows. */
 const COMMAND_OUTPUT_LINES = 200;
-function tailLines(output: string, width: number): string[] {
+export function tailLines(output: string, width: number): string[] {
   const lines = output.replace(/\n$/, "").split("\n");
   const shown: string[][] = [];
   for (let rows = 0; rows < COMMAND_OUTPUT_LINES && shown.length < lines.length;) {
-    const line = breakCells(lines[lines.length - 1 - shown.length]!, width, COMMAND_OUTPUT_LINES);
+    const line = breakCells(
+      lines[lines.length - 1 - shown.length]!,
+      width,
+      COMMAND_OUTPUT_LINES - rows,
+    );
     shown.push(line);
     rows += line.length;
   }

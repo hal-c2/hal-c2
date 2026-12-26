@@ -2833,6 +2833,13 @@ export function createComposer(options: ComposerOptions): Composer {
 
   // ── New-thread drafts ────────────────────────────────────────────────────
 
+  /** A draft taken for a plain folder's, back in the workspace it asked for. */
+  const asRepository = (draft: NewDraft) => ({
+    plainFolder: false,
+    workspaceMode: draft.modeBeforePlain ?? draft.workspaceMode,
+    modeBeforePlain: undefined,
+  });
+
   let stopClone: (() => void) | null = null;
   const stopFollowingClone = () => {
     stopClone?.();
@@ -2854,10 +2861,8 @@ export function createComposer(options: ComposerOptions): Composer {
       if (next === "running") {
         newDraft = {
           ...newDraft,
+          ...asRepository(newDraft),
           cloning: true,
-          plainFolder: false,
-          workspaceMode: newDraft.modeBeforePlain ?? newDraft.workspaceMode,
-          modeBeforePlain: undefined,
           refsStatus: "loading",
         };
         publish();
@@ -2896,6 +2901,7 @@ export function createComposer(options: ComposerOptions): Composer {
             publish();
             return;
           }
+          newDraft = { ...newDraft, ...asRepository(newDraft) };
           newDraft = {
             ...newDraft,
             refs: result.refs,
@@ -2914,7 +2920,7 @@ export function createComposer(options: ComposerOptions): Composer {
         },
         () => {
           if (newDraft?.draftId !== draftId || newDraft.projectId !== projectId) return;
-          newDraft = { ...newDraft, refsStatus: "error" };
+          newDraft = { ...newDraft, cloning: false, refsStatus: "error" };
           publish();
         },
       ),

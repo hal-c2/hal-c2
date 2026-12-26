@@ -78,6 +78,54 @@ describe("editing a file the conversation names as a page", () => {
   });
 });
 
+describe("opening a file the conversation names", () => {
+  const at = (minute: number) => `2026-09-23T10:0${minute}:00.000Z`;
+  const entered = (minute: number, command: string) => ({
+    createdAt: at(minute),
+    payload: { itemType: "command_execution", data: { item: { command } } },
+  });
+  const cited = (minute: number, path: string) => ({
+    createdAt: at(minute),
+    text: `See [it](${path}).`,
+  });
+
+  /** The menu's rows, and what choosing each opens. */
+  const menu = (detail: unknown) => {
+    const rows: unknown[] = [];
+    const kit = {
+      store: { getState: () => ({ detail }) },
+      workspace: () => ({ cwd: "/w" }),
+      citations: () => [],
+      dispatch: (_action: string, payload: unknown) => rows.push(payload) > 0,
+      menu: (spec: {
+        options: ReadonlyArray<{ value: string; label: string; description?: string }>;
+        onChoose: (value: string) => void;
+      }) => {
+        for (const { value, label, description } of spec.options) {
+          rows.push(description ? `${label} (${description})` : label);
+          spec.onChoose(value);
+        }
+      },
+    } as unknown as FeatureKit;
+    createConversationFeature(kit).dispatch("reference.open", undefined);
+    return rows;
+  };
+
+  it("tells the same name in two checkouts apart", () => {
+    expect(
+      menu({
+        activities: [entered(1, "cd /srv/a && ls"), entered(3, "cd /srv/b && ls")],
+        messages: [cited(2, "notes/plan.md"), cited(4, "notes/plan.md"), cited(5, "notes/plan.md")],
+      }),
+    ).toEqual([
+      "notes/plan.md (Cited from /srv/b)",
+      { path: "notes/plan.md", line: null, checkouts: ["/srv/b", "/srv/a"] },
+      "notes/plan.md (Cited from /srv/a)",
+      { path: "notes/plan.md", line: null, checkouts: ["/srv/a"] },
+    ]);
+  });
+});
+
 describe("quoting a reply", () => {
   /** A kit whose open thread can change while the server config is still being asked for. */
   const quoting = () => {
