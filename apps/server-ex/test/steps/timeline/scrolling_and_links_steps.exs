@@ -183,8 +183,11 @@ defmodule HalC2.Steps.Timeline.ScrollingAndLinks do
   step "the agent changed into another checkout and cited a relative file found only there",
        context do
     title = "Citing thread"
-    checkout = World.git_repo(context, "elsewhere")
+    # Outside the scenario's home: the MC keeps clients out of its own folders.
+    checkout = Path.join(System.tmp_dir!(), "elsewhere-#{System.unique_integer([:positive])}")
+    ExUnit.Callbacks.on_exit(fn -> File.rm_rf!(checkout) end)
     File.mkdir_p!(Path.join(checkout, "notes"))
+    World.git!(checkout, ~w(init -q -b main))
     File.write!(Path.join(checkout, "notes/plan.md"), "# The plan\n")
     context = context |> World.working_thread(title) |> Map.put(:current, title)
     refute checkout in HalC2.Projects.roots()
