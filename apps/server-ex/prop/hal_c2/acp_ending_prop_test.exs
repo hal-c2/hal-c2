@@ -1,8 +1,9 @@
 defmodule HalC2.AcpEndingPropTest do
   @moduledoc """
   An ACP agent that ends by itself, idle or in a turn, among turns it answers and
-  crashes of the thread's runtime, for a registry agent and a built-in one. Whatever
-  the order, and whatever it wrote to its error output first:
+  crashes of the thread's runtime, for a registry agent and a built-in one, while the MC
+  starts the agent now and then to read its models. Whatever the order, and whatever it
+  wrote to its error output first:
 
   - a turn it ends in fails, naming its exit code, and no other turn does;
   - the next turn starts the agent afresh and is answered, on one prompt, whether the
@@ -63,7 +64,8 @@ defmodule HalC2.AcpEndingPropTest do
       {4, {:call, __MODULE__, :end_in_turn, [state.turns, said()]}},
       {2, {:call, __MODULE__, :end_idle, [said()]}},
       {3, {:call, __MODULE__, :end_at_send, [state.turns, oneof([:taking, :writing])]}},
-      {1, {:call, __MODULE__, :crash_runtime, []}}
+      {1, {:call, __MODULE__, :crash_runtime, []}},
+      {2, {:call, __MODULE__, :read_models, []}}
     ])
   end
 
@@ -91,6 +93,7 @@ defmodule HalC2.AcpEndingPropTest do
   def next_state(state, _result, {:call, _, :end_in_turn, _}),
     do: %{state | turns: state.turns + 1, running: false}
 
+  def next_state(state, _result, {:call, _, :read_models, _}), do: state
   def next_state(state, _result, _call), do: %{state | running: false}
 
   def postcondition(_state, {:call, _, command, _}, result)
@@ -132,9 +135,8 @@ defmodule HalC2.AcpEndingPropTest do
   # The idle agent ends as the runtime takes up the turn, or as the turn's prompt is
   # written to it.
   def end_at_send(n, at) do
-    [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, @tid)
-    %{conn: conn} = :sys.get_state(runtime)
-    finish = GoneAtSend.finish(agent_pid())
+    {runtime, conn} = agent()
+    finish = GoneAtSend.finish(os_pid(conn))
 
     case at do
       :taking -> GoneAtSend.before_call(runtime, conn, finish)
@@ -164,8 +166,7 @@ defmodule HalC2.AcpEndingPropTest do
   end
 
   def end_idle(said) do
-    [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, @tid)
-    %{conn: conn} = :sys.get_state(runtime)
+    {runtime, conn} = agent()
     ref = Process.monitor(conn)
     end_agent(said)
 
@@ -195,15 +196,28 @@ defmodule HalC2.AcpEndingPropTest do
     :ok
   end
 
+  # The MC starts the agent once more, apart from the thread, to read its models, as it
+  # does by itself when it lists an agent whose models it does not know
+  # (`HalC2.Acp.entry/1`). The built-in agent is off here, so it is not started.
+  def read_models, do: HalC2.Acp.reload(Process.get(:instance))
+
   defp end_agent(said) do
     home = Process.get(:fake_dir)
     File.write!(Path.join(home, "acme.stderr"), text(said))
 
-    {_, 0} = System.cmd("kill", ["-USR1", "#{agent_pid()}"])
+    {_runtime, conn} = agent()
+    {_, 0} = System.cmd("kill", ["-USR1", "#{os_pid(conn)}"])
   end
 
-  defp agent_pid,
-    do: agent_log() |> Enum.filter(&(&1["event"] == "launch")) |> List.last() |> Map.fetch!("pid")
+  # The thread's runtime and its connection to the agent it runs. The agent's log names
+  # every process of it, also those the MC started only to read its models.
+  defp agent do
+    [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, @tid)
+    %{conn: conn} = :sys.get_state(runtime)
+    {runtime, conn}
+  end
+
+  defp os_pid(conn), do: HalC2.Subprocess.os_pid(:sys.get_state(conn).sub)
 
   # How many prompts the agent has been sent, by all its processes.
   defp prompts, do: Enum.count(agent_log(), &(&1["method"] == "session/prompt"))
