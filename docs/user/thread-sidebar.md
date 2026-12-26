@@ -168,6 +168,12 @@ On desktop, open the command palette with `Cmd/Ctrl+K` or **Search** in
 the sidebar to search threads across connected environments by title, project,
 branch or linked pull request.
 
+To find text in the open thread on desktop, press `Cmd/Ctrl+F` or choose **Find in thread**
+in the command palette. `Return` goes to the next match and `Shift+Return` to the previous
+one, starting from what you are reading; matches in earlier messages that are not loaded yet
+count too. `Escape` closes the bar and leaves you where you are. The environment that owns
+the thread does the search, so an older one must be updated first.
+
 Use **Settings › Keybindings** to find or customize shortcuts for searching files
 and copying a thread reference. A copied reference uses the thread's pull request
 link when available, otherwise its thread ID. See [keybindings](./keybindings.md)

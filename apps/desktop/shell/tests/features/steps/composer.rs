@@ -176,6 +176,15 @@ fn stored_names(world: &mut World) -> Vec<String> {
         .collect()
 }
 
+/// The composer sends `words`, as its Enter does.
+pub fn submit_composed(world: &mut World, words: &str) -> Outcome {
+    let edit = edit(world);
+    world.dispatch(
+        "composer.submit",
+        json!({"edit": edit, "text": words, "intent": "foreground"}),
+    )
+}
+
 pub fn register(steps: &mut Steps) {
     steps.extension(extension);
 
@@ -195,11 +204,7 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
     steps.step(&format!("the user sends {Q}"), |world, c, _| {
-        let edit = edit(world);
-        world.dispatch(
-            "composer.submit",
-            json!({"edit": edit, "text": c[0], "intent": "foreground"}),
-        )
+        submit_composed(world, &c[0])
     });
     steps.step(
         &format!("the user sends the opposite way {Q}"),

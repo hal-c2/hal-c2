@@ -79,9 +79,10 @@ pub const FILES: &str = "filePicker.toggle";
 pub const CONTENT: &str = "projectSearch.toggle";
 
 /// The root list with no query, in order.
-pub const ROOT_COMMANDS: [&str; 17] = [
+pub const ROOT_COMMANDS: [&str; 18] = [
     "chat.new",
     "thread.newIn",
+    "thread.find",
     "thread.copyReference",
     "thread.linkPullRequest",
     "thread.showPullRequests",

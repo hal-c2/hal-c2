@@ -492,6 +492,9 @@ Item {
     component RichText: TextEdit {
         id: richText
 
+        // Its body, as js/markdown.js writes it.
+        property string html: ""
+
         function follow(eventPoint, external) {
             const link = linkAt(eventPoint.position.x, eventPoint.position.y);
             if (link.length > 0 && !link.startsWith("task:"))
@@ -512,6 +515,7 @@ Item {
         Accessible.role: Accessible.StaticText
         Accessible.name: text.length > 0 ? Md.plain(getText(0, length)) : ""
         textFormat: TextEdit.RichText
+        text: root.rich(html)
         wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
         readOnly: true
         selectByMouse: true
@@ -805,7 +809,7 @@ Item {
                     id: prose
                     RichText {
                         objectName: "markdownProse"
-                        text: root.rich(seg.html)
+                        html: seg.html
                     }
                 }
 
@@ -1158,7 +1162,7 @@ Item {
                                                         wrapMode: grid.expanded && !line.head ? TextEdit.WrapAtWordBoundaryOrAnywhere : TextEdit.NoWrap
                                                         font.pixelSize: Theme.type.meta.size
                                                         font.weight: line.head ? Font.DemiBold : Font.Normal
-                                                        text: root.rich("<p align=\"" + (grid.spec.align[cellBox.index] ?? "left") + "\" style=\"margin:0;line-height:19.5px;-qt-line-height-type:minimum\">" + cellBox.html + "</p>")
+                                                        html: "<p align=\"" + (grid.spec.align[cellBox.index] ?? "left") + "\" style=\"margin:0;line-height:19.5px;-qt-line-height-type:minimum\">" + cellBox.html + "</p>"
                                                         onImplicitWidthChanged: measureCells.restart()
                                                     }
                                                 }

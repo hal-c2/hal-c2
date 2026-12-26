@@ -51,8 +51,23 @@ fn peer_key() -> String {
     format!("{PEER_ENVIRONMENT}:{PEER_THREAD}")
 }
 
-/// The catalogue of the Background: Codex's models, and Claude's.
-fn instance_for(model: &str) -> &'static str {
+/// The composer keeps `model` on the turned-off `account` and asks for a pick.
+pub fn shows_off_account(world: &mut World, model: &str, account: &str) -> Outcome {
+    expect_on(world, &account_id(account), model)?;
+    world.wait_for_with(
+        |w| composer(w)["sendDisabledReason"] == json!("Choose a model to send"),
+        |w| {
+            format!(
+                "the composer to ask for a pick; it shows {}",
+                show(&composer(w))
+            )
+        },
+    )
+}
+
+/// The instance that offers `model` in the Background's catalogue: Codex's
+/// models, and Claude's.
+pub fn instance_for(model: &str) -> &'static str {
     if model.starts_with("claude") {
         "claudeAgent"
     } else {
@@ -101,7 +116,7 @@ fn change(world: &mut World, fields: Value, heard: bool) -> Outcome {
     world.sync()
 }
 
-fn expect_on(world: &mut World, instance_id: &str, model: &str) -> Outcome {
+pub fn expect_on(world: &mut World, instance_id: &str, model: &str) -> Outcome {
     world.wait_for_with(
         |w| {
             let shown = composer(w);
@@ -581,18 +596,7 @@ pub fn register(steps: &mut Steps) {
     );
     steps.step(
         &format!("the composer shows {Q} on {Q}, which cannot run a turn now"),
-        |world, c, _| {
-            expect_on(world, &account_id(&c[1]), &c[0])?;
-            world.wait_for_with(
-                |w| composer(w)["sendDisabledReason"] == json!("Choose a model to send"),
-                |w| {
-                    format!(
-                        "the composer to ask for a pick; it shows {}",
-                        show(&composer(w))
-                    )
-                },
-            )
-        },
+        |world, c, _| shows_off_account(world, &c[0], &c[1]),
     );
     steps.step(
         "a message is not sent until the user picks a model",

@@ -73,7 +73,9 @@ defmodule HalC2Plugins.CodeReview do
   @trusted_associations ~w(OWNER MEMBER COLLABORATOR)
   # The hosts whose pull requests can be reviewed.
   @hosts ~w(github forgejo)
-  @trusted_roles ~w(admin maintain write triage)
+  # The roles that can push to the repository, and those that make someone trusted.
+  @write_roles ~w(admin maintain write)
+  @trusted_roles @write_roles ++ ~w(triage)
   # What a report may hold. A posted review's body has to stay under GitHub's 65,536
   # characters, with room for the headline, the index and the marker; the rest keeps a
   # report something a person reads through before it is published.
@@ -2832,17 +2834,17 @@ defmodule HalC2Plugins.CodeReview do
   # What a review keeps of who stands behind its pull request, without the comments, and
   # the label whose adder `labeled` names. `host` is the server it was read from, whose
   # accounts its ids are. `v` is the shape of these facts: 2 added the server, who
-  # supplied the head, the base as read and every account's immutable id, and 3 the
-  # head they were read at, and 4 whether a fork's owner was named for commits no
-  # signature vouches for, which facts kept before do not have, so they are read
-  # again (`read_for?/2`).
+  # supplied the head, the base as read and every account's immutable id, 3 the
+  # head they were read at, 4 whether a fork's owner was named for commits no
+  # signature vouches for, and 5 the author's role, which facts kept before do not
+  # have, so they are read again (`read_for?/2`).
   defp facts(trust, label) do
     trust
     |> Map.take(~w(host viewer viewerId author isCrossRepository headOwner headOwnerId
          headOwnerType headSha baseRef mergeBase committers committersComplete
          committersInferred pusher labeled requested))
     |> Map.put("label", label)
-    |> Map.put("v", 4)
+    |> Map.put("v", 5)
   end
 
   # Whether what `known` keeps of who stands behind its pull request still holds for
@@ -2861,7 +2863,7 @@ defmodule HalC2Plugins.CodeReview do
   # without who supplied the head say nothing of that either.
   defp read_for?(trust, label),
     do:
-      is_map(trust) and trust["v"] == 4 and
+      is_map(trust) and trust["v"] == 5 and
         String.downcase(trust["label"] || "") == String.downcase(label)
 
   # The comments starting with the review command `command`, who wrote each and when,
@@ -4204,8 +4206,9 @@ defmodule HalC2Plugins.CodeReview do
   @doc """
   Whether the review of pull request `review` runs in a sandbox: always, unless the
   user chose to review trusted pull requests on this machine, the watch trusts this
-  one and its commits are vouched for (`vouched?/2`). A sandbox that cannot open fails the review;
-  it never runs here instead.
+  one, its commits are vouched for (`vouched?/2`) and everyone behind them can write to
+  the repository (`written?/2`). A sandbox that cannot open fails the review; it never
+  runs here instead.
 
   The opt-out is a key of its own so that no stored value of the old
   `sandboxEveryReview`, which a saved settings form wrote as `false` while that was
@@ -4214,7 +4217,7 @@ defmodule HalC2Plugins.CodeReview do
   def sandboxed?(settings, review),
     do:
       review["sandbox"] == true or settings["reviewTrustedOnThisMachine"] != true or
-        not vouched?(settings, review)
+        not (vouched?(settings, review) and written?(settings, review))
 
   defp sandbox_tier(settings), do: settings["sandbox"] || "os"
 
@@ -6134,6 +6137,15 @@ defmodule HalC2Plugins.CodeReview do
       actor["association"] in @trusted_associations or actor["role"] in @trusted_roles
   end
 
+  # Whether `actor` can write to the repository, as far as the host says: the user, an
+  # account the settings trust, the repository's owner or a role that can push. Being a
+  # member or collaborator (`trusted?/3`) does not say so: either may only read. A role
+  # the host would not give is not one that writes.
+  defp writer?(settings, actor, viewer) do
+    (is_map(actor) and trusted?(settings, Map.drop(actor, ~w(association role)), viewer)) or
+      actor["association"] == "OWNER" or actor["role"] in @write_roles
+  end
+
   # The account this machine posts as on a pull request's server, as `facts` (its
   # trust) or what a look kept of its review commands give it.
   defp viewer(facts), do: %{"login" => facts["viewer"], "id" => facts["viewerId"]}
@@ -6513,21 +6525,7 @@ defmodule HalC2Plugins.CodeReview do
     host = trust["host"]
     owner = trust["headOwner"]
     viewer = viewer(trust)
-
-    # The fork's owner, with the standing the host read where it supplied commits
-    # (unsigned ones on its fork are its own).
-    head_owner =
-      Enum.find(
-        trust["committers"] || [],
-        &(is_binary(&1["id"]) and &1["id"] == trust["headOwnerId"])
-      ) ||
-        %{
-          "login" => owner,
-          "id" => trust["headOwnerId"],
-          "type" => trust["headOwnerType"],
-          "isUser" => true
-        }
-
+    head_owner = other_head_owner(trust)
     committer = Enum.find(trust["committers"] || [], &(not trusted?(settings, &1, viewer)))
     pusher = trust["pusher"]
     pusher = if pusher && not trusted_event?(settings, pusher, viewer), do: pusher
@@ -6541,8 +6539,7 @@ defmodule HalC2Plugins.CodeReview do
           author
         )
 
-      trust["isCrossRepository"] == true and not same?(owner, author["login"]) and
-          not trusted?(settings, head_owner, viewer) ->
+      head_owner != nil and not trusted?(settings, head_owner, viewer) ->
         with_reason(
           "Its commits come from #{owner || "a fork"}, not from its author.",
           raw_settings,
@@ -6580,6 +6577,39 @@ defmodule HalC2Plugins.CodeReview do
   end
 
   defp untrusted(_settings, _review), do: "Who opened it has not been read yet."
+
+  # The owner of the fork the commits come from, when it is not the author's: with the
+  # standing the host read where it supplied commits (unsigned ones on its fork are its
+  # own). Nil for the author's own fork or a branch of the repository itself.
+  defp other_head_owner(%{"author" => author} = trust) do
+    if trust["isCrossRepository"] == true and not same?(trust["headOwner"], author["login"]) do
+      Enum.find(
+        trust["committers"] || [],
+        &(is_binary(&1["id"]) and &1["id"] == trust["headOwnerId"])
+      ) ||
+        %{
+          "login" => trust["headOwner"],
+          "id" => trust["headOwnerId"],
+          "type" => trust["headOwnerType"],
+          "isUser" => true
+        }
+    end
+  end
+
+  # Whether everyone who stands behind the head of `review`'s pull request can write to
+  # the repository (`writer?/3`): who opened it, whose fork it comes from, who supplied
+  # its commits, and who last force-pushed it with anyone who may have instead.
+  defp written?(raw_settings, %{"trust" => %{"author" => %{} = author} = trust}) do
+    settings = on_host(raw_settings, trust["host"])
+    pushers = List.wrap(trust["pusher"]) |> Enum.flat_map(&[&1 | List.wrap(&1["tied"])])
+
+    [author | List.wrap(other_head_owner(trust))]
+    |> Enum.concat(trust["committers"] || [])
+    |> Enum.concat(pushers)
+    |> Enum.all?(&writer?(settings, &1, viewer(trust)))
+  end
+
+  defp written?(_settings, _review), do: false
 
   # Whether the watch trusts `review`'s pull request and knows who supplied its head.
   # An unsigned commit on a trusted person's fork is put down to that person, which is

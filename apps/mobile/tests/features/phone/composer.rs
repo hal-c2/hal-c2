@@ -349,6 +349,11 @@ fn pick_model(world: &mut World, name: &str) -> Outcome {
         world.state("composer")["selectedModel"] != json!(slug),
         "the thread already runs on {name}"
     );
+    pick_in_sheet(world, &instance, &slug)
+}
+
+/// The user touches the model button and `slug`'s row on `instance`'s rail.
+pub(crate) fn pick_in_sheet(world: &mut World, instance: &str, slug: &str) -> Outcome {
     world.touch("modelPicker")?;
     let row = format!("modelPickerRow:{instance}:{slug}");
     let rail = format!("modelPickerProvider:{instance}");
@@ -361,14 +366,14 @@ fn pick_model(world: &mut World, name: &str) -> Outcome {
     }
     world.wait_until(
         |w| w.find(&row).is_some(),
-        |w| format!("{name} in the picker; the screen says: {}", screen_texts(w)),
+        |w| format!("{slug} in the picker; the screen says: {}", screen_texts(w)),
     )?;
     world.touch(&row)?;
     world.wait_until(
         |w| w.state("composer")["selectedModel"] == json!(slug),
         |w| {
             format!(
-                "the composer to choose {name}; it is {}",
+                "the composer to choose {slug}; it is {}",
                 show(&w.state("composer"))
             )
         },
@@ -396,7 +401,7 @@ fn shown(world: &World, name: &str) -> bool {
 }
 
 /// A row of an open list or menu reading `label`.
-fn menu_row(world: &World, label: &str) -> Option<ljos::prelude::ObjectId> {
+pub(crate) fn menu_row(world: &World, label: &str) -> Option<ljos::prelude::ObjectId> {
     world.find_where(|engine, item| {
         engine
             .to_js_string(&engine.read_by_name(item, "text"))
@@ -485,7 +490,7 @@ fn choose(world: &mut World, label: Option<&str>) -> Outcome {
 /// The user sets the option `id` to `value` from its toolbar chip `chip`,
 /// or from the overflow chip's menu where the phone folded it: a picker's
 /// choice by its `label`, a toggle by a touch.
-fn set_option(
+pub(crate) fn set_option(
     world: &mut World,
     chip: &str,
     label: Option<&str>,
