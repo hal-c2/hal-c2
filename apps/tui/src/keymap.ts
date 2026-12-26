@@ -38,7 +38,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       {
         keys: "^X …",
         description:
-          "Leader: n new · k commands · f filter · l panel · a agents · e terminal · s settings · b files · p Spaces · o flows · q resume queue · g send now · m edit · d remove queued · w allow host",
+          "Leader: n new · k commands · f filter · l panel · a agents · e terminal · s settings · b files · p Spaces · o flows · q resume queue · g send now · m edit · d remove queued · i stop the turn · x force stop · r resume · w allow host",
         chords: [
           "ctrl+x",
           "n",
@@ -55,6 +55,9 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
           "g",
           "m",
           "d",
+          "i",
+          "x",
+          "r",
           "w",
         ],
       },
