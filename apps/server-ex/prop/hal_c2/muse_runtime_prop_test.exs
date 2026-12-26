@@ -389,7 +389,10 @@ defmodule HalC2.MuseRuntimePropTest do
     child = oneof(state.known)
 
     events =
-      oneof([:progress, :queued, :renamed, :answer, :fail, :repeat])
+      frequency([
+        {3, :repeat},
+        {2, :progress} | for(event <- ~w(queued renamed answer fail)a, do: {1, event})
+      ])
 
     [
       {5, {:call, __MODULE__, :child, [child, events]}},
@@ -741,7 +744,8 @@ defmodule HalC2.MuseRuntimePropTest do
   defp learn_child(msg) do
     [{runtime, _}] = Registry.lookup(HalC2.Muse.Registry, @tid)
     %{native: turn, children: children} = :sys.get_state(runtime)
-    ids = for(%{turn: ^turn, names: names} <- Map.values(children.live), do: names)
+    live = for(%{turn: ^turn} = child <- Map.values(children.live), do: child)
+    ids = for(%{names: names} <- live, do: names)
     ended = for(%{turn: ^turn, ids: ids} <- children.ended, do: ids)
     names = List.flatten(ids ++ ended)
 
@@ -749,8 +753,8 @@ defmodule HalC2.MuseRuntimePropTest do
       turn: turn,
       agent: Enum.find(names, &String.starts_with?(&1, "sub-")),
       session: Enum.find(names, &String.starts_with?(&1, "child-")),
-      # The item Muse last said of it: the one its turn started it with.
-      last: {"item-look", 1},
+      # The item Muse last said of it: the last its turn did, as the runtime has it.
+      last: {"item-look", for(%{items: %{"item-look" => at}} <- live, do: at) |> List.first(1)},
       revision: 10
     })
   end
