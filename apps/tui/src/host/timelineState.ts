@@ -2142,10 +2142,29 @@ function changedFilesLines(
       ),
     );
   }
-  // The rows past the cap, and the files the MC did not send.
-  const more = Math.max(0, rows.length - CHANGED_FILES_ROW_CAP) + count - checkpoint.files.length;
+  // The files the cap leaves off the list, those of a closed folder there included.
+  const more = rows.slice(CHANGED_FILES_ROW_CAP).reduce((sum, row) => {
+    if (row.kind === "file") return sum + 1;
+    if (!row.collapsed) return sum;
+    return sum + checkpoint.files.filter((file) => file.path.startsWith(`${row.path}/`)).length;
+  }, 0);
   if (more > 0) {
     lines.push(line(styled(chunk(`  +${more} more`, { fg: palette.dim }))));
+  }
+  // The files the MC did not send: only the turn's diff has them.
+  const missing = count - checkpoint.files.length;
+  if (missing > 0) {
+    lines.push(
+      line(
+        styled(
+          chunk(`  ${missing} more ${missing === 1 ? "file" : "files"} in the full diff`, {
+            fg: palette.dim,
+          }),
+        ),
+        "diff.open",
+        { turnCount },
+      ),
+    );
   }
   return lines;
 }
