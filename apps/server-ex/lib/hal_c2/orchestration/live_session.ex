@@ -7,6 +7,11 @@ defmodule HalC2.Orchestration.LiveSession do
   model selection. A later change is compared with that, not with the thread's
   settings, which may have moved on during the turn. A change must not end a Claude
   process that still runs background work: `HalC2.Orchestration.Handoff` refuses it.
+
+  The project's trust is not the run's to say: the process reads it as it starts, and
+  the MC may not be able to then. A Claude turn records what its process started under
+  beside this, as `"launchedTrusted"` (`HalC2.Orchestration.TurnWriter`). Once the
+  project's trust is another, the process is replaced whatever it runs.
   """
 
   alias HalC2.Claude
