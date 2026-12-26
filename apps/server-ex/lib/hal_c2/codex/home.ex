@@ -106,6 +106,18 @@ defmodule HalC2.Codex.Home do
 
   defp managed?(instance), do: HalC2.Codex.ChatGpt.managed?(instance)
 
+  @doc """
+  The home a Codex started in the folder `cwd` with the variables `env` runs in. As Codex
+  has it: a relative `CODEX_HOME` is that folder's, and `~` is a name like any other.
+  """
+  @spec started_home([{String.t(), String.t() | false}], String.t()) :: String.t()
+  def started_home(env, cwd) do
+    case Map.get_lazy(Map.new(env), "CODEX_HOME", fn -> System.get_env("CODEX_HOME") end) do
+      home when is_binary(home) and home != "" -> Path.expand(Path.absname(home, cwd))
+      _ -> Path.join(HalC2.Paths.user_home(), ".codex")
+    end
+  end
+
   @doc "The home `instance`'s Codex runs in, where it keeps its login; see `env/1`."
   @spec login_home(String.t()) :: {:ok, String.t()} | {:error, String.t()}
   def login_home(instance) do

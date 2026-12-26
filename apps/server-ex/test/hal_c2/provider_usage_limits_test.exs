@@ -743,6 +743,20 @@ defmodule HalC2.ProviderUsageLimitsTest do
     assert %{"unavailable" => %{"reason" => "unsupported"}} = Codex.probe(now, "codex-work")
     refute asked?.()
 
+    # So can its launch arguments, a profile they name included.
+    home = Path.join(dir, "work-home")
+    File.mkdir_p!(home)
+    File.write!(Path.join(home, "work.config.toml"), ~s(openai_base_url = "https://proxy.test"))
+
+    for args <- ["--profile work", ~s(-c 'chatgpt_base_url="https://proxy.test"')] do
+      put_codex_work(%{"config" => %{"homePath" => home, "launchArgs" => args}})
+
+      assert %{"unavailable" => %{"reason" => "unsupported"}} = Codex.probe(now, "codex-work"),
+             args
+
+      refute asked?.()
+    end
+
     # Not knowing the endpoint is a failed check, and still not a reason to ask.
     World.put_env("FAKE_CODEX_CONFIG", "error")
     assert %{"unavailable" => %{"reason" => "probeFailed"}} = Codex.probe(now)

@@ -342,3 +342,57 @@ step("the MC loads the thread once", (ctx: HealthWorld) => {
   expect(mc.sockets()).toBe(1);
   realDeadlinesOutlastTheMc();
 });
+
+// --- A slow save (mc/platform/event-store.feature) -------------------------------
+//
+// The MC's database write takes longer than 15 seconds and it goes on answering pings
+// (event_store_steps.exs). The terminal's part: it keeps checking the connection with
+// pings, waits for the write and neither reconnects nor sends it again.
+
+interface SavingWorld extends HealthWorld {
+  saving?: { done: boolean; readonly result: Promise<void>; pings: number };
+}
+
+// The feature's Background: one MC, its project and one thread, listed by the client.
+step("a running MC with a project and a thread", async (ctx: SavingWorld) => {
+  const state = follow(ctx, SLOW);
+  await state.until(() => listed(state, "thread-slow"), "the thread list");
+});
+
+step("a database write takes longer than 15 seconds", async (ctx: SavingWorld) => {
+  const state = ctx.following!;
+  state.mc.holdWrites();
+  const saving = {
+    done: false,
+    pings: 0,
+    result: state.client.renameThread("thread-slow" as never, "Renamed").then(() => {
+      saving.done = true;
+      state.wake();
+    }),
+  };
+  ctx.saving = saving;
+  await state.until(() => state.mc.writes.length > 0, "the write to reach the MC");
+});
+
+step("a connected client checks the connection during the write", async (ctx: SavingWorld) => {
+  const state = ctx.following!;
+  ctx.saving!.pings = state.mc.pings();
+  await state.until(
+    () => state.mc.pings() >= ctx.saving!.pings + HELD_PINGS,
+    "the client to check the connection",
+  );
+});
+
+step("the MC answers in time to keep the client connected", async (ctx: SavingWorld) => {
+  const state = ctx.following!;
+  // The pongs came back with the write still held, on the one connection there has been.
+  expect(ctx.saving!.done).toBe(false);
+  expect(state.mc.sockets()).toBe(1);
+  expect(state.mc.open()).toBe(1);
+  expect(state.mc.writes).toHaveLength(1);
+  state.mc.release();
+  await state.until(() => ctx.saving!.done, "the write to finish");
+  await ctx.saving!.result;
+  expect(state.mc.sockets()).toBe(1);
+  expect(state.mc.writes).toHaveLength(1);
+});

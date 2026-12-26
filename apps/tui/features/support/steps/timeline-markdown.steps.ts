@@ -33,8 +33,9 @@ import {
 interface MarkdownWorld extends TurnWorld, MermaidWorld {
   /** The text of the reply being written. */
   written?: string;
-  /** The drawn row of the first paragraph, before the reply grew. */
-  firstParagraph?: unknown;
+  /** The reply's entry and its first paragraphs' rows, before it grew. */
+  shownEntry?: ReturnType<typeof findObject>;
+  shownRows?: Array<[unknown, unknown]>;
   /** The code block's lines before it was closed. */
   codeBefore?: string[];
   /** The code the agent has written so far, in the block it is still writing. */
@@ -527,33 +528,45 @@ step("the link's text is shown and nothing can be opened", async (ctx: MarkdownW
 
 // --- a reply being written -------------------------------------------------------------
 
-/** The drawn row (the QML object) of the reply's first line. */
-function firstRow(ctx: MarkdownWorld): unknown {
-  const column = findObject(ctx, "timelineItem-reply").children.find(
-    (child) => child.get("visible") === true,
-  );
-  // The column's children are its Repeater, then one row per line.
-  return column?.children[1];
+/** Every drawn row of the reply's lines, each with the line it was drawn from. */
+function drawnRows(ctx: MarkdownWorld) {
+  const rows = (object: ReturnType<typeof findObject>): Array<[unknown, unknown]> =>
+    object.children.flatMap((child) => {
+      // A row has a `line`; the column and its repeater hold rows.
+      const line = child.get("line");
+      return line ? [[child, line] as [unknown, unknown]] : rows(child as typeof object);
+    });
+  return rows(findObject(ctx, "timelineItem-reply"));
 }
 
 step("the agent is writing a reply of several paragraphs", async (ctx: MarkdownWorld) => {
-  await startWriting(ctx, "Discounts apply first.\n\nTax rounds to the cent.");
+  await startWriting(ctx, "Discounts apply first.\n\nTax rounds to the cent.\n\nTotals");
   await snapshot(ctx);
-  ctx.firstParagraph = firstRow(ctx);
-  expect(ctx.firstParagraph).toBeDefined();
+  // The first two paragraphs and the blank lines after them; the third is still being written.
+  ctx.shownRows = drawnRows(ctx).slice(0, 4);
+  expect(ctx.shownRows).toHaveLength(4);
+  ctx.shownEntry = findObject(ctx, "timelineItem-reply");
 });
 
 step("the reply grows by another paragraph", async (ctx: MarkdownWorld) => {
-  await write(ctx, " Per line for VAT.");
-  await write(ctx, "\n\nTotals are cached");
+  await write(ctx, " are cached");
   await write(ctx, " until the cart changes.");
+  await write(ctx, "\n\nVAT is rounded per line.");
 });
 
 step("the paragraphs already shown are not drawn again", async (ctx: MarkdownWorld) => {
-  expect(await snapshot(ctx)).toContain("Totals are cached until the cart changes.");
-  expect(linesOf(reply(ctx))[0]).toBe("Discounts apply first.");
-  // The first paragraph is still the row that was drawn before the reply grew.
-  expect(firstRow(ctx)).toBe(ctx.firstParagraph);
+  const screen = await snapshot(ctx);
+  expect(screen).toContain("Discounts apply first.");
+  expect(screen).toContain("Totals are cached until the cart changes.");
+  expect(screen).toContain("VAT is rounded per line.");
+  // The same message, the same rows in it, and nothing new given to any of them to draw.
+  expect(findObject(ctx, "timelineItem-reply")).toBe(ctx.shownEntry!);
+  const now = drawnRows(ctx);
+  expect(now.length).toBeGreaterThan(ctx.shownRows!.length);
+  ctx.shownRows!.forEach(([row, line], index) => {
+    expect(now[index]![0]).toBe(row);
+    expect(now[index]![1]).toBe(line);
+  });
 });
 
 step("the agent is writing a code block", async (ctx: MarkdownWorld) => {

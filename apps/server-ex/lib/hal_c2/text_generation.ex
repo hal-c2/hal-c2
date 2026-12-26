@@ -6,11 +6,15 @@ defmodule HalC2.TextGeneration do
   prompts live in `HalC2.TextGeneration.Prompts`.
 
   Commits, pull requests, and branch names are written by the project's source
-  control writer model when its provider is usable, otherwise by its text
-  generation model, which also writes titles (`model_selection/2`). A selection
-  whose provider is disabled, not installed, signed out, failed its last check,
-  or has no runner here falls back to the first usable provider, with that
-  provider's default model; a provider still being checked keeps its selection.
+  control writer model when its provider may write, otherwise by its text
+  generation model, which also writes titles (`model_selection/2`). A provider may
+  write when it is on, installed, signed in, passed its last check, has a runner
+  here, and has usage left for the model; one still being checked keeps its
+  selection. A selection that may not write falls back to the first instance that
+  may: the built-in providers, then the added instances, each with the thread
+  default's model when that is a custom model of the instance, else the driver's
+  default. The saved setting is not changed. With no other writer, a selection
+  that is only out of usage is kept, so its provider reports the limit.
 
   Claude runs `claude -p` with a JSON schema and no tools; Codex runs `codex exec`
   in a read-only sandbox; Grok, OpenCode, Cursor, and Antigravity answer one ACP
@@ -154,14 +158,18 @@ defmodule HalC2.TextGeneration do
   A thread title: `%{"title", "needsRefinement"}`. From the first message, or,
   with `:previous_title`, from the thread's contents (`Prompts.thread_context/1`).
   Options: `:previous_title`, `:attachments`, `:pull_requests` (the thread's pull
-  request links), `:fork_source` (a fork's source, `Prompts.thread_title/6`). The thread's GitHub pull requests, then the GitHub pull requests
-  and issues linked in the message, are looked up for the model.
+  request links), `:fork_source` (a fork's source, `Prompts.thread_title/6`),
+  `:project_root` (whose settings apply when `cwd` is not in the project). The
+  thread's GitHub pull requests, then the GitHub pull requests and issues linked in
+  the message, are looked up for the model. An answer that is only the word "title"
+  is an error: the writer echoed the schema's key.
   """
   def thread_title(cwd, message, opts \\ []) do
     attachments = opts[:attachments] || []
     schema = %{"title" => :string, "needsRefinement" => :boolean}
+    project = opts[:project_root] || cwd
 
-    with {:ok, selection} <- usable_selection(cwd, :text),
+    with {:ok, selection} <- usable_selection(project, :text),
          linked = linked_context(cwd, message, opts[:pull_requests] || []),
          prompt =
            Prompts.thread_title(
@@ -169,7 +177,7 @@ defmodule HalC2.TextGeneration do
              opts[:previous_title],
              linked,
              attachments,
-             settings(cwd)["threadTitleInstructions"],
+             settings(project)["threadTitleInstructions"],
              opts[:fork_source]
            ),
          # Titles need only the prompt, not the checkout's configuration.
@@ -179,9 +187,9 @@ defmodule HalC2.TextGeneration do
              images: images(attachments),
              attachments: attachments,
              operation: "a thread title"
-           ) do
-      {:ok,
-       %{"title" => title(out["title"]), "needsRefinement" => out["needsRefinement"] == true}}
+           ),
+         {:ok, title} <- written_title(out["title"]) do
+      {:ok, %{"title" => title, "needsRefinement" => out["needsRefinement"] == true}}
     end
   end
 
@@ -294,7 +302,7 @@ defmodule HalC2.TextGeneration do
 
   @doc """
   The model that writes for `cwd`: `:writer` for commits, pull requests, and
-  branch names (the source control writer when its provider is usable), `:text`
+  branch names (the source control writer when it may write), `:text`
   for titles. Falls back as the moduledoc says.
   """
   def model_selection(cwd, kind) do
@@ -303,33 +311,136 @@ defmodule HalC2.TextGeneration do
     writer = settings["sourceControlWriterModelSelection"]
 
     cond do
-      kind == :writer and is_map(writer) and usable?(settings, writer) -> writer
-      usable?(settings, text) -> text
-      # Never written by another provider in its place; `usable_selection/2` says why.
-      registry?(text) -> text
-      true -> fallback(settings) || text
+      kind == :writer and is_map(writer) and may_write?(settings, writer) ->
+        writer
+
+      may_write?(settings, text) ->
+        text
+
+      # A registry instance's selection is never written by another provider in its
+      # place (`usable_selection/2` says why). With no other writer, the user's own
+      # that is only out of usage is kept.
+      other = not registry?(text) && fallback(settings) ->
+        other
+
+      kind == :writer and is_map(writer) and usable?(settings, writer) ->
+        writer
+
+      true ->
+        text
     end
   end
 
-  defp fallback(settings) do
-    Enum.find_value(@fallback_order, fn driver ->
-      selection =
-        custom_default(settings, driver) ||
-          %{"instanceId" => driver, "model" => @default_models[driver]}
+  defp may_write?(settings, selection),
+    do: usable?(settings, selection) and not spent?(selection)
 
-      if usable?(settings, selection), do: selection
+  # Whether a usage window that covers the selection's model is used up. Windows that
+  # cannot be read say nothing.
+  defp spent?(%{"instanceId" => id} = selection) do
+    windows = (HalC2.ProviderUsageLimits.get(id) || %{})["windows"] || []
+    now = DateTime.utc_now()
+
+    windows
+    |> Enum.filter(&exhausted?(&1, now))
+    |> blocks?(windows, driver(id), selection["model"] || "")
+  end
+
+  defp exhausted?(window, now) do
+    (window["usedPercent"] || 0) >= 100 and
+      case DateTime.from_iso8601(window["resetsAt"] || "") do
+        {:ok, resets_at, _} -> DateTime.after?(resets_at, now)
+        _ -> true
+      end
+  end
+
+  # Which used-up windows stop `model`, as `exhaustedUsageWindow` upstream does.
+  # The total decides only for a plan that does not report both of its pools.
+  defp blocks?(exhausted, windows, "cursor", model) do
+    ids = MapSet.new(exhausted, & &1["id"])
+    reported = MapSet.new(windows, & &1["id"])
+    pooled? = "apiPercentUsed" in reported and "autoPercentUsed" in reported
+    api? = "apiPercentUsed" in ids
+
+    (not pooled? and "totalPercentUsed" in ids) or
+      if model =~ ~r/^(auto|default|grok|composer)/,
+        do: api? and "autoPercentUsed" in ids,
+        else: api?
+  end
+
+  defp blocks?(exhausted, _windows, "antigravity", model) do
+    family = pool(model)
+
+    Enum.any?(exhausted, fn window ->
+      pool = pool(window["id"])
+
+      pool == nil or family == nil or pool == family or
+        (pool == "3p" and family in ["claude", "gpt"])
     end)
   end
 
-  # A Claude or Codex instance whose default thread model is one the user added
-  # (`customModels`) is written with that model and its options: the built-in default may
-  # be refused where only the custom one is allowed. A built-in default model is not used.
-  defp custom_default(settings, driver) when driver in ["claudeAgent", "codex"] do
-    with %{"instanceId" => ^driver, "model" => model} = default when is_binary(model) <-
+  # A plan spends credits (Codex) or extra usage (Claude) only past its plan windows,
+  # so that cap stops only an account without them. A window scoped to one Claude
+  # model stops only that model.
+  defp blocks?(exhausted, windows, "codex", _model),
+    do: blocks_past_plan?(exhausted, windows, "individual", ["primary", "secondary"])
+
+  defp blocks?(exhausted, windows, "claudeAgent", model) do
+    name = String.replace(model, ~r/[^a-z0-9]+/i, "_")
+
+    exhausted
+    |> Enum.reject(fn
+      %{"id" => "seven_day_" <> scope} -> not String.contains?(name, scope)
+      _ -> false
+    end)
+    |> blocks_past_plan?(windows, "monthly_spending", ["five_hour", "seven_day"])
+  end
+
+  defp blocks?(exhausted, _windows, "opencode", model) do
+    go? = String.starts_with?(model, "opencode-go/")
+    Enum.any?(exhausted, &(go? or not String.starts_with?(&1["id"], "go_")))
+  end
+
+  defp blocks?(exhausted, _windows, _driver, _model), do: exhausted != []
+
+  defp blocks_past_plan?(exhausted, windows, cap, plan) do
+    planned? = Enum.any?(windows, &(&1["id"] in plan))
+    Enum.any?(exhausted, &(&1["id"] != cap or not planned?))
+  end
+
+  defp pool(name) do
+    case Regex.run(~r/^(gemini|claude|gpt|3p)-/, name) do
+      [_, pool] -> pool
+      nil -> nil
+    end
+  end
+
+  # The built-in instances in `@fallback_order`, then the added ones of those drivers.
+  defp fallback(settings) do
+    added =
+      for {id, _} <- settings["providerInstances"] || %{},
+          id not in @fallback_order,
+          driver(id) in @fallback_order,
+          do: id
+
+    order = fn id -> {Enum.find_index(@fallback_order, &(&1 == driver(id))), id} end
+
+    (@fallback_order ++ Enum.sort_by(added, order))
+    |> Enum.flat_map(fn id ->
+      default = %{"instanceId" => id, "model" => @default_models[driver(id)]}
+      Enum.reject([custom_default(settings, id), default], &is_nil/1)
+    end)
+    |> Enum.find(&may_write?(settings, &1))
+  end
+
+  # The default thread model, when it is on this instance and is one the user added
+  # (`customModels`), with its options: the built-in default may be refused where only
+  # the custom one is allowed.
+  defp custom_default(settings, id) do
+    with %{"instanceId" => ^id, "model" => model} = default when is_binary(model) <-
            settings["defaultModelSelection"],
          custom =
-           get_in(settings, ["providerInstances", driver, "config", "customModels"]) ||
-             get_in(settings, ["providers", driver, "customModels"]),
+           get_in(settings, ["providerInstances", id, "config", "customModels"]) ||
+             get_in(settings, ["providers", id, "customModels"]),
          true <-
            Enum.any?(List.wrap(custom), &(&1 == model or (is_map(&1) and &1["slug"] == model))) do
       Map.take(default, ["instanceId", "model", "options"])
@@ -337,8 +448,6 @@ defmodule HalC2.TextGeneration do
       _ -> nil
     end
   end
-
-  defp custom_default(_settings, _driver), do: nil
 
   @doc "The provider driver of a model selection or an instance id."
   def driver(%{"instanceId" => id}), do: driver(id)
@@ -729,15 +838,9 @@ defmodule HalC2.TextGeneration do
 
       # The instance's config overrides, provider and profile apply to the Codex that
       # writes text too, but for the MCP servers they define: it runs with none.
-      launch =
-        case HalC2.Codex.Provider.launch_args(selection["instanceId"]) do
-          {:ok, args} -> args |> HalC2.Codex.Provider.exec_args() |> without_mcp_overrides()
-          {:error, _} -> []
-        end
-
-      launch = launch ++ HalC2.Codex.Provider.untrusted_args(cwd)
-
-      with {:ok, isolation, env} <-
+      with {:ok, launch} <- codex_exec_args(selection["instanceId"]),
+           launch = without_mcp_overrides(launch) ++ HalC2.Codex.Provider.untrusted_args(cwd),
+           {:ok, isolation, env} <-
              codex_isolation(selection["instanceId"], launch, cwd, dir, contain) do
         args =
           ["exec"] ++
@@ -776,6 +879,18 @@ defmodule HalC2.TextGeneration do
         end
       end
     end)
+  end
+
+  @doc """
+  The launch arguments of a Codex instance that `codex exec` takes. Ones that cannot be
+  read are an error: without them the run could go to another provider than theirs.
+  """
+  @spec codex_exec_args(String.t() | nil) :: {:ok, [String.t()]} | {:error, String.t()}
+  def codex_exec_args(instance) do
+    case HalC2.Codex.Provider.launch_args(instance) do
+      {:ok, args} -> {:ok, HalC2.Codex.Provider.exec_args(args)}
+      {:error, why} -> {:error, "Codex could not start: #{why}."}
+    end
   end
 
   # The instance's variables, minus its `CODEX_HOME` when the run has a scratch home of its own.
@@ -1898,6 +2013,16 @@ defmodule HalC2.TextGeneration do
       end
 
     namespace <> "/" <> (rest |> String.replace("/", "-") |> String.replace(~r/-+/, "-"))
+  end
+
+  # A writer that echoes the schema's key answers {"title":"title"} (upstream #25743),
+  # which is no title.
+  defp written_title(raw) do
+    title = title(raw)
+
+    if title =~ ~r/^[\s"'`.]*title[\s"'`.]*$/iu,
+      do: {:error, "The writer answered only the word \"title\"."},
+      else: {:ok, title}
   end
 
   # Prompts ask for under 40 characters; 120 only stops a runaway model.

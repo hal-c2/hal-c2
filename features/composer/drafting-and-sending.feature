@@ -126,7 +126,7 @@ Feature: Drafting and sending a message
 
   # Upstream #27522: a new thread asked for itself before it existed, was taken for deleted and
   # never showed its first run until the app reloaded.
-  @backlog @desktop @mobile @tui @priority-high
+  @backlog-desktop @backlog-mobile @desktop @mobile @tui @priority-high
   Scenario: A new thread's first reply shows without reloading
     Given the user starts a new thread in the project
     When the user sends "Reply with one word" and the agent replies

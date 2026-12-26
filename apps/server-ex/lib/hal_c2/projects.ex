@@ -861,23 +861,9 @@ defmodule HalC2.Projects do
 
   defp relative?(path), do: path != "" and Path.type(path) != :absolute
 
-  # `File.mkdir_p!/1` for only the folders that are missing: it makes every parent and
-  # takes "already exists" for success, but a Windows drive root or share refuses to be
-  # made with "access denied" (upstream #18265). `dir` is a workspace root that passed
-  # `mutate`'s checks, as `File.mkdir_p!/1` was given before.
-  # sobelow_skip ["Traversal.FileModule"]
   defp make_missing_dirs!(dir) do
-    parent = Path.dirname(dir)
-
-    if not File.dir?(dir) and parent != dir do
-      make_missing_dirs!(parent)
-
-      with {:error, reason} <- File.mkdir(dir),
-           false <- File.dir?(dir),
-           do: raise(File.Error, reason: reason, action: "make directory (with -p)", path: dir)
-    end
-
-    :ok
+    with {:error, reason} <- HalC2.Paths.mkdir_missing(dir),
+         do: raise(File.Error, reason: reason, action: "make directory (with -p)", path: dir)
   end
 
   defp relative_error(path),

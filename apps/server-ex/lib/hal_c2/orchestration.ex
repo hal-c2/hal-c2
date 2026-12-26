@@ -3708,28 +3708,31 @@ defmodule HalC2.Orchestration do
   defp title_effect(%{"threadId" => thread_id, "args" => args}, will_retry) do
     previous = args["previous"]
 
-    {root, pull_requests} =
+    {root, project_root, pull_requests} =
       case HalC2.Shell.row(node(), thread_id) do
         {"thread", row} ->
           # The worktree may have been cleaned up since: the title writer is
           # started in a folder that is still there, or the system's temp one.
+          project_root = project_root(row["projectId"])
+
           root =
             Enum.find(
-              [row["worktreePath"], project_root(row["projectId"])],
+              [row["worktreePath"], project_root],
               &(is_binary(&1) and File.dir?(&1))
             )
 
-          {root, PullRequests.visible(row["pullRequests"] || [])}
+          {root, project_root, PullRequests.visible(row["pullRequests"] || [])}
 
         _ ->
-          {nil, []}
+          {nil, nil, []}
       end
 
     opts = [
       attachments: args["attachments"] || [],
       previous_title: previous,
       pull_requests: pull_requests,
-      fork_source: args["forkSource"]
+      fork_source: args["forkSource"],
+      project_root: project_root
     ]
 
     case HalC2.TextGeneration.thread_title(root || System.tmp_dir!(), args["text"] || "", opts) do
