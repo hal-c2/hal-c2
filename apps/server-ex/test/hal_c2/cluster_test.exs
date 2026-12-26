@@ -412,10 +412,10 @@ defmodule HalC2.ClusterTest do
 
   # A member this test can still reach while the two MCs are apart: its control
   # connection is its standard io, not the cluster's.
-  defp member(dir) do
+  defp member(dir, name \\ :"hal_c2_peer#{System.unique_integer([:positive])}") do
     {:ok, peer, c} =
       :peer.start_link(%{
-        name: :"hal_c2_peer#{System.unique_integer([:positive])}",
+        name: name,
         host: ~c"127.0.0.1",
         longnames: true,
         connection: :standard_io,
@@ -689,6 +689,135 @@ defmodule HalC2.ClusterTest do
     assert now["value"] == "now"
   end
 
+  test "a desktop's browser offered to a member is used again once the MCs meet again",
+       %{tmp_dir: dir, port: port, peer: second} do
+    {peer, c} = pair(second, dir)
+    true = Node.connect(c)
+    {client, connection} = port |> hello() |> offer_browser(c)
+
+    part_let_go(peer, c, :from_browser_hosts, [])
+    assert browser_hosts(peer) == []
+    true = Node.connect(c)
+
+    # Told once, and what it offers again is the only registration.
+    {resync, _, client} = WsClient.recv_until(client, &(&1["id"] == 1), 30_000)
+    assert resync == %{"t" => "resync", "id" => 1}
+    {client, again} = offer_browser(client, c)
+    assert again != connection
+    client = agent_uses_browser(peer, client, again)
+    assert [%{connection_id: ^again}] = browser_hosts(peer)
+
+    # Parting a second time is no different.
+    part_let_go(peer, c, :from_browser_hosts, [])
+    true = Node.connect(c)
+    {resync, _, client} = WsClient.recv_until(client, &(&1["id"] == 1), 30_000)
+    assert resync == %{"t" => "resync", "id" => 1}
+    {client, third} = offer_browser(client, c)
+    client = agent_uses_browser(peer, client, third)
+    assert {[], _client} = settled(client)
+  end
+
+  test "a desktop's browser is used again once a member's preview service has restarted",
+       %{tmp_dir: dir, port: port, peer: second} do
+    {peer, c} = pair(second, dir)
+    true = Node.connect(c)
+    {client, connection} = port |> hello() |> offer_browser(c)
+
+    broker = :peer.call(peer, Process, :whereis, [HalC2.PreviewAutomation])
+    true = :peer.call(peer, Process, :exit, [broker, :kill])
+
+    # Offered again by the MC the desktop is connected to: the desktop does nothing.
+    {again, _, client} = WsClient.recv_until(client, &(&1["id"] == 1), 30_000)
+    assert %{"t" => "previewAutomation", "event" => %{"type" => "connected"} = event} = again
+    assert event["connectionId"] != connection
+    client = agent_uses_browser(peer, client, event["connectionId"])
+    assert {[], _client} = settled(client)
+  end
+
+  test "a desktop's browser is used again once a member has restarted",
+       %{tmp_dir: dir, port: port, peer: second} do
+    {peer, c} = pair(second, dir)
+    true = Node.connect(c)
+    {client, _connection} = port |> hello() |> offer_browser(c)
+
+    :ok = :peer.stop(peer)
+    [name, _host] = c |> Atom.to_string() |> String.split("@")
+    {peer, ^c} = member(dir, String.to_atom(name))
+    true = Node.connect(c)
+
+    {resync, _, client} = WsClient.recv_until(client, &(&1["id"] == 1), 30_000)
+    assert resync == %{"t" => "resync", "id" => 1}
+    {client, again} = offer_browser(client, c)
+    client = agent_uses_browser(peer, client, again)
+    assert {[], _client} = settled(client)
+  end
+
+  test "a browser no longer offered as the MCs part is not offered again as they meet",
+       %{tmp_dir: dir, port: port, peer: second} do
+    {peer, c} = pair(second, dir)
+    true = Node.connect(c)
+    {client, _connection} = port |> hello() |> offer_browser(c)
+    {other, _connection} = port |> hello() |> offer_browser(c, "desk-2")
+
+    part_let_go(peer, c, :from_browser_hosts, [])
+    client = WsClient.send_json(client, %{"t" => "unsub", "id" => 1})
+    # Answered once the unsubscribe before it has been taken.
+    {[], client} = settled(client)
+    true = Node.connect(c)
+
+    # The other desktop's socket has heard the MC come back; this one asks for nothing.
+    {%{"t" => "resync"}, _, _other} = WsClient.recv_until(other, &(&1["id"] == 1), 30_000)
+    assert {[], _client} = settled(client)
+    assert browser_hosts(peer) == []
+  end
+
+  defp hello(port) do
+    {:ok, client} = WsClient.connect(port, "/ws?token=#{HalC2.Web.token()}")
+    {%{"t" => "hello"}, client} = WsClient.recv(client, 1_000)
+    client
+  end
+
+  # Offers the client's browser to `mc` as subscription 1, once it is registered there.
+  defp offer_browser(client, mc, client_id \\ "desk-1") do
+    host = %{"clientId" => client_id, "environmentId" => "env-desktop"}
+    shape = %{"type" => "previewAutomation", "mc" => Atom.to_string(mc), "host" => host}
+    client = WsClient.send_json(client, %{"t" => "sub", "id" => 1, "shape" => shape})
+    {first, _, client} = WsClient.recv_until(client, &(&1["id"] == 1), 30_000)
+    assert %{"t" => "previewAutomation", "event" => %{"type" => "connected"} = event} = first
+    {client, event["connectionId"]}
+  end
+
+  # An agent on the member asks the client's browser for its status and is answered.
+  defp agent_uses_browser(peer, client, connection) do
+    ask = [%{thread_id: "th-agent", instance: "codex"}, "status", %{}]
+    asked = Task.async(fn -> :peer.call(peer, HalC2.PreviewAutomation, :invoke, ask, 60_000) end)
+    request? = &(&1["event"]["type"] == "request")
+    {%{"event" => event}, _, client} = WsClient.recv_until(client, request?, 30_000)
+    assert event["connectionId"] == connection
+
+    answer = %{
+      "clientId" => "desk-1",
+      "connectionId" => connection,
+      "requestId" => event["request"]["requestId"],
+      "ok" => true,
+      "result" => %{"tabId" => "tab-1"}
+    }
+
+    :ok = :peer.call(peer, HalC2.PreviewAutomation, :respond, [answer])
+    assert {:ok, %{"tabId" => "tab-1"}} = Task.await(asked, 60_000)
+    client
+  end
+
+  defp browser_hosts(peer),
+    do: Map.values(:peer.call(peer, :sys, :get_state, [HalC2.PreviewAutomation]).clients)
+
+  # The frames for subscription 1 that reach the client before its ping is answered.
+  defp settled(client) do
+    client = WsClient.send_json(client, %{"t" => "ping"})
+    {_pong, before, client} = WsClient.recv_until(client, &(&1["t"] == "pong"), 30_000)
+    {Enum.filter(before, &(&1["id"] == 1)), client}
+  end
+
   # A plugin of the member's that may publish, as a running one does.
   defp topic_plugin(peer) do
     # It may still be starting its plugins.
@@ -722,7 +851,7 @@ defmodule HalC2.ClusterTest do
 
   # The test's one socket as older code leaves it: deaf to MCs, its state kept.
   defp deafen(web) do
-    {:ok, [socket]} = ThousandIsland.connection_pids(web)
+    socket = WsClient.server_socket(web)
 
     :sys.replace_state(socket, fn state ->
       :ok = :net_kernel.monitor_nodes(false, node_type: :all)
@@ -732,7 +861,7 @@ defmodule HalC2.ClusterTest do
 
   # The test's one socket as version 12 kept it: deaf to MCs coming back.
   defp as_v12(web) do
-    {:ok, [socket]} = ThousandIsland.connection_pids(web)
+    socket = WsClient.server_socket(web)
 
     :sys.replace_state(socket, fn {io, %{connection: connection} = handler} ->
       :ok = :net_kernel.monitor_nodes(false, node_type: :all)

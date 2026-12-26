@@ -25,8 +25,10 @@ defmodule HalC2.Steps.Preview.Remote do
     cluster(context)
   end
 
+  # The second MC outlives the two parting: it is held over stdio.
   step "the desktop is connected to one MC of a cluster", context do
-    cluster(context)
+    {controller, peer} = start_peer(context, %{connection: :standard_io})
+    context |> joined(peer) |> Map.put(:peer_controller, controller)
   end
 
   step "a thread on a second MC has browser tabs", context do
@@ -191,7 +193,7 @@ defmodule HalC2.Steps.Preview.Remote do
   end
 
   step "an MC of the cluster has stopped answering", context do
-    peer = start_peer(context)
+    {_controller, peer} = start_peer(context)
     environment(peer)
     true = :erlang.monitor_node(peer, true)
     :ok = :erpc.call(peer, :init, :stop, [])
@@ -221,6 +223,20 @@ defmodule HalC2.Steps.Preview.Remote do
 
   step "the desktop offers its browser to the second MC", context do
     offer(context, context.peer)
+  end
+
+  # The desktop offers its browser again when told to, as it follows anything else again.
+  step "the MCs lose touch and find each other again", context do
+    %{peer: peer, peer_controller: controller} = context
+    true = Node.monitor(peer, true)
+    parted = [node()]
+    :ok = :peer.call(controller, HalC2.Test.Parting, :from_browser_hosts, parted, 60_000)
+    assert_receive {:nodedown, ^peer}, 30_000
+    true = Node.connect(peer)
+
+    resync? = &(&1 == %{"t" => "resync", "id" => @sub})
+    {_, client} = Mc.await(World.client(context), resync?, 30_000)
+    context |> World.put_client("default", client) |> offer(peer)
   end
 
   step "the agent's browser actions reach the desktop", context do
@@ -319,8 +335,9 @@ defmodule HalC2.Steps.Preview.Remote do
 
   # --- helpers -------------------------------------------------------------------------------
 
-  defp cluster(context) do
-    peer = Mc.start_peer(context.mc)
+  defp cluster(context), do: joined(context, Mc.start_peer(context.mc))
+
+  defp joined(context, peer) do
     %{"environmentId" => environment} = environment(peer)
     Map.merge(context, %{peer: peer, peer_environment: environment})
   end
@@ -340,8 +357,9 @@ defmodule HalC2.Steps.Preview.Remote do
   end
 
   # Like `Mc.start_peer/1`, but its controller outlives the MC (`peer_down:
-  # :continue`), so the scenario can stop the MC and still clean up after it.
-  defp start_peer(context) do
+  # :continue`), so the scenario can stop the MC and still clean up after it:
+  # `{controller, mc}`. `options` are more of `:peer.start/1`'s.
+  defp start_peer(context, options \\ %{}) do
     unless :erlang.is_alive() do
       {_, 0} = System.cmd("epmd", ["-daemon"])
       name = :"hal_c2_features#{System.unique_integer([:positive])}@127.0.0.1"
@@ -349,13 +367,17 @@ defmodule HalC2.Steps.Preview.Remote do
     end
 
     {:ok, peer, name} =
-      :peer.start(%{
+      %{
         name: :"hal_c2_peer#{System.unique_integer([:positive])}",
         host: ~c"127.0.0.1",
         longnames: true,
         peer_down: :continue,
-        args: Enum.flat_map(:code.get_path(), &[~c"-pa", &1])
-      })
+        args:
+          Enum.flat_map(:code.get_path(), &[~c"-pa", &1]) ++
+            [~c"-setcookie", ~c"#{Node.get_cookie()}"]
+      }
+      |> Map.merge(options)
+      |> :peer.start()
 
     ExUnit.Callbacks.on_exit(fn -> :peer.stop(peer) end)
     home = Path.join(context.mc.home, "peer-gone")
@@ -366,7 +388,7 @@ defmodule HalC2.Steps.Preview.Remote do
       port: 0
     )
 
-    name
+    {peer, name}
   end
 
   defp watch(client, shape, mc),

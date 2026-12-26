@@ -56,8 +56,10 @@ defmodule HalC2.Web.Socket do
   # the state: `unreached` and `services` are such keys, and their absence is what is
   # migrated. Version 14 is not such a key: its `scopes` may be an exact grant, which the
   # version before would read as whole legacy parents, so going back closes the socket
-  # (`from_newer/1`) and the client reconnects with the grant the store keeps.
-  @state_version 14
+  # (`from_newer/1`) and the client reconnects with the grant the store keeps. Nor is
+  # version 15: its browser hosts are watched under refs, which the version before would
+  # neither find nor let go of.
+  @state_version 15
   defguardp outdated(state)
             when not is_map_key(state, :v) or :erlang.map_get(:v, state) != @state_version or
                    not is_map_key(state, :unreached) or not is_map_key(state, :services) or
@@ -94,7 +96,8 @@ defmodule HalC2.Web.Socket do
               hal_c2_scheduled_tasks
               hal_c2_background_policy hal_c2_store_space hal_c2_pull_request_refreshes hal_c2_plugins
               hal_c2_plugin_topic hal_c2_worktree_setup hal_c2_provider_install
-              hal_c2_provider_auth hal_c2_vcs hal_c2_terminals hal_c2_space_presence)a
+              hal_c2_provider_auth hal_c2_vcs hal_c2_terminals hal_c2_space_presence
+              hal_c2_preview_automation)a
 
   @doc "How long a client RPC may run before it fails as timed out (`:rpc_timeout`)."
   def rpc_timeout, do: Application.get_env(:hal_c2, :rpc_timeout, :timer.minutes(10))
@@ -248,8 +251,10 @@ defmodule HalC2.Web.Socket do
 
   @impl true
   def handle_info(_message, state) when newer(state), do: from_newer(state)
-  # Migrating already follows again what a parting ended.
-  def handle_info(:hal_c2_code_installed, state) when outdated(state), do: {:ok, migrate(state)}
+  # Migrating a state from before `unreached` already hears MCs again.
+  def handle_info(:hal_c2_code_installed, state) when not is_map_key(state, :unreached),
+    do: {:ok, migrate(state)}
+
   def handle_info(message, state) when outdated(state), do: handle_info(message, migrate(state))
 
   # One for a subscription followed before this one, still on its way, is not this
@@ -397,21 +402,6 @@ defmodule HalC2.Web.Socket do
   def handle_info(message, state)
       when is_tuple(message) and tuple_size(message) > 1 and elem(message, 0) in @watched,
       do: watched(state, message, [nil])
-
-  def handle_info({:hal_c2_preview_automation, mc, client_id, event}, state) do
-    case state.by_terminal do
-      %{{:preview_automation, ^mc, ^client_id} => id} when event == :end ->
-        HalC2.Metrics.subscription_ended(id, "success")
-        {:push, Protocol.encode(%{"t" => "end", "id" => id}), unsubscribe(state, id)}
-
-      %{{:preview_automation, ^mc, ^client_id} => id} ->
-        {:push, Protocol.encode(%{"t" => "previewAutomation", "id" => id, "event" => event}),
-         state}
-
-      _ ->
-        {:ok, state}
-    end
-  end
 
   # An administrator revoked this socket's session: it may not stay connected.
   def handle_info({:hal_c2_session_revoked, session}, %{session: session} = state),
@@ -1072,23 +1062,6 @@ defmodule HalC2.Web.Socket do
     end
   end
 
-  defp subscribe(state, id, {:preview_automation, mc, host}, _offset) do
-    key = {:preview_automation, mc, host["clientId"]}
-
-    case remote(mc, HalC2.PreviewAutomation, :connect, [host, self()]) do
-      {:ok, {:ok, _connection_id}} ->
-        {:ok,
-         %{
-           state
-           | subs: Map.put(state.subs, id, key),
-             by_terminal: Map.put(state.by_terminal, key, id)
-         }}
-
-      {:error, reason} ->
-        {:push, Protocol.encode(error_frame(id, reason)), state}
-    end
-  end
-
   # Only the desktop app that started this MC, on its bootstrap session.
   defp subscribe(state, id, {:desktop_update_control, mc} = shape, _) do
     if mc == node() and desktop_host?(state) do
@@ -1152,6 +1125,11 @@ defmodule HalC2.Web.Socket do
         other
     end
   end
+
+  # A client's browser, for agents on `mc`. Waited on until it is answered: an MC from
+  # before refs sends its `connected` bare, which could not be held for a watch on its way.
+  defp subscribe(state, id, {:preview_automation, _mc, _host} = shape, _offset),
+    do: watched_sub(state, id, shape, watch(state, shape))
 
   # A shape watching a service (`watch_spec/1`): what the service answered, then its
   # changes. The subscription's own ref keeps an unsubscribe cast landing after a later
@@ -1591,8 +1569,9 @@ defmodule HalC2.Web.Socket do
   defp service?(shape), do: service_name(shape) != nil
 
   # The server one of `@services` is registered as, for its shape: `{kind, mc}`, or
-  # `localServers`' `{:local_servers, mc, urls}`.
+  # `localServers`' `{:local_servers, mc, urls}`; and the broker a browser is offered to.
   defp service_name({:local_servers, _mc, _urls}), do: Map.fetch!(@services, :local_servers)
+  defp service_name({:preview_automation, _mc, _host}), do: HalC2.PreviewAutomation
   defp service_name({kind, _mc}) when is_map_key(@services, kind), do: Map.fetch!(@services, kind)
   defp service_name(_shape), do: nil
 
@@ -1600,20 +1579,28 @@ defmodule HalC2.Web.Socket do
   # subscriptions to it (`%{id => ref}`). Without a ref (an MC from before refs, or a
   # subscription an upgrade carried over), the watch is the socket's and goes with the
   # last subscription holding none, by the arity without one, which every MC has.
-  defp let_go(shape, ref, others) do
+  #
+  # An MC from before refs takes a browser's `disconnect/2` for the socket's latest
+  # registration, so a cast landing after the next `connect/2` would drop that one:
+  # it is waited on, unless nothing can follow it (not `ordered?`: the socket closes).
+  # An MC with refs is sent `disconnect/2` only for a registration made without one, and
+  # never drops one made since for it.
+  defp let_go(shape, ref, others, ordered? \\ true) do
     {_key, mc, module, _sub, unsub, args} = watch_spec(shape)
     args = unsub_args(shape, args)
 
     cond do
       ref != nil -> :erpc.cast(mc, module, unsub, args ++ [ref])
       nil in Map.values(others) -> :ok
+      ordered? and module == HalC2.PreviewAutomation -> remote(mc, module, unsub, args)
       true -> :erpc.cast(mc, module, unsub, args)
     end
   end
 
   # Letting go takes no more than the watcher; the local servers' addresses are only
-  # for subscribing.
+  # for subscribing. A browser host goes by its client.
   defp unsub_args({:local_servers, _mc, _urls}, [pid | _]), do: [pid]
+  defp unsub_args({:preview_automation, _mc, _host}, [host, pid]), do: [host["clientId"], pid]
   defp unsub_args(_shape, args), do: args
 
   # An MC without `subscribe_urls` is watched by `subscribe`, which never probes the
@@ -1936,6 +1923,29 @@ defmodule HalC2.Web.Socket do
   # Version 14: `scopes` may be an exact grant (`HalC2.Auth.Scopes`); a legacy one is
   # read as such, so nothing changes.
   defp migrate(%{v: 13} = state), do: state |> Map.put(:v, 14) |> migrate()
+
+  # Version 15: a browser host is watched as any service, its shape kept whole to offer
+  # it again. Those offered before hold no ref and their broker is not monitored, so a
+  # restart of it alone goes unheard, as it did; a parting is heard from here on. Their
+  # hosts are known by client only, which the client's next subscribe makes good.
+  defp migrate(%{v: 14} = state) do
+    subs =
+      Map.new(state.subs, fn
+        {id, {:preview_automation, mc, client_id}} ->
+          {id, {:preview_automation, mc, %{"clientId" => client_id}}}
+
+        sub ->
+          sub
+      end)
+
+    by_terminal =
+      Map.new(state.by_terminal, fn
+        {{:preview_automation, _mc, _client_id} = key, id} -> {key, %{id => nil}}
+        entry -> entry
+      end)
+
+    migrate(%{state | subs: subs, by_terminal: by_terminal, v: 15})
+  end
 
   defp migrate(state), do: state
 
@@ -2378,8 +2388,8 @@ defmodule HalC2.Web.Socket do
     end
   end
 
-  # `ordered?` is the terminal detach's: only an unsubscribe a later attach on
-  # this socket could follow pays for the ordered call.
+  # `ordered?` is the terminal detach's and `let_go/4`'s: only an unsubscribe a later
+  # subscribe on this socket could follow pays for the ordered call.
   # A subscription the MC lets go of without an end or error frame (a resync) is not
   # counted (`HalC2.Metrics`).
   defp unsubscribe(state, id, ordered? \\ true) do
@@ -2451,10 +2461,6 @@ defmodule HalC2.Web.Socket do
           do: state,
           else: %{state | by_terminal: Map.delete(state.by_terminal, {:usage_limit_sources, mc})}
 
-      {{:preview_automation, mc, client_id} = key, subs} ->
-        :erpc.cast(mc, HalC2.PreviewAutomation, :disconnect, [client_id, self()])
-        %{state | subs: subs, by_terminal: Map.delete(state.by_terminal, key)}
-
       {{:space_presence, _mc, _space, _page, _device} = shape, subs} ->
         state = unwatch(%{state | subs: subs}, id, shape)
 
@@ -2504,7 +2510,7 @@ defmodule HalC2.Web.Socket do
         end
 
       {shape, subs} ->
-        state = unwatch(%{state | subs: subs}, id, shape)
+        state = unwatch(%{state | subs: subs}, id, shape, ordered?)
 
         {gone, services} =
           Map.split_with(state.services, fn {_, {sub, _, _, _}} -> sub == id end)
@@ -2517,10 +2523,10 @@ defmodule HalC2.Web.Socket do
   # Lets go of subscription `id`'s ref on the service it watches; the service keeps
   # this socket's others. Those without a ref (an upgrade carried them over, version 7,
   # or the MC is from before refs) share one watch, let go of with the last of them.
-  defp unwatch(state, id, shape) do
+  defp unwatch(state, id, shape, ordered? \\ true) do
     key = elem(watch_spec(shape), 0)
     {ref, ids} = Map.pop(Map.get(state.by_terminal, key, %{}), id)
-    let_go(shape, ref, ids)
+    let_go(shape, ref, ids, ordered?)
 
     by_terminal =
       if ids == %{},
@@ -2582,6 +2588,12 @@ defmodule HalC2.Web.Socket do
       {{:local_servers, mc}, mc, HalC2.LocalServers, :subscribe_urls, :unsubscribe,
        [self(), urls]}
 
+  # Not one from before version 15, which holds its client's id instead (`migrate/1`).
+  defp watch_spec({:preview_automation, mc, %{"clientId" => client_id} = host}),
+    do:
+      {{:preview_automation, mc, client_id}, mc, HalC2.PreviewAutomation, :connect, :disconnect,
+       [host, self()]}
+
   defp watch_spec({kind, mc} = shape) when is_map_key(@services, kind),
     do: {shape, mc, Map.fetch!(@services, kind), :subscribe, :unsubscribe, [self()]}
 
@@ -2600,6 +2612,8 @@ defmodule HalC2.Web.Socket do
   end
 
   defp snapshot({:preview, _mc}, :ok), do: nil
+  # `connected` comes as an event.
+  defp snapshot({:preview_automation, _mc, _host}, {:ok, _connection_id}), do: nil
   defp snapshot({:plugins, mc}, plugins), do: {:hal_c2_plugins, mc, plugins}
 
   defp snapshot({:plugin_topic, mc, plugin, topic}, {:ok, value}),
@@ -2710,6 +2724,18 @@ defmodule HalC2.Web.Socket do
     end
   end
 
+  # The MC dropped the browser as gone quiet: its client offers it again if it is not.
+  defp watched(state, {:hal_c2_preview_automation, mc, client_id, :end}, refs) do
+    ended = Map.get(state.by_terminal, {:preview_automation, mc, client_id}, %{})
+
+    Enum.reduce(for({id, ref} <- ended, ref in refs, do: id), {:ok, state}, fn id, reply ->
+      {frames, state} = pushed(reply)
+      HalC2.Metrics.subscription_ended(id, "success")
+      frame = Protocol.encode(%{"t" => "end", "id" => id})
+      {:push, frames ++ [frame], unsubscribe(state, id)}
+    end)
+  end
+
   defp watched(state, message, refs) do
     {key, type, fields} = watched_frame(message, state)
 
@@ -2744,6 +2770,9 @@ defmodule HalC2.Web.Socket do
 
   defp watched_frame({:hal_c2_preview, mc, event}, _state),
     do: {{:preview, mc}, "preview", %{"event" => event}}
+
+  defp watched_frame({:hal_c2_preview_automation, mc, client_id, event}, _state),
+    do: {{:preview_automation, mc, client_id}, "previewAutomation", %{"event" => event}}
 
   defp watched_frame({:hal_c2_local_servers, mc, list}, _state),
     do: {{:local_servers, mc}, "localServers", %{"list" => list}}
