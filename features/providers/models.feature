@@ -297,7 +297,6 @@ Feature: Models
     When the user copies the options of a built-in Claude model into "my-model"
     Then "my-model" offers the same options
 
-  @backlog
   Scenario: Removing a custom model also removes it from favourites
     Given "my-model" is a favourite
     When the user removes the custom model "my-model"

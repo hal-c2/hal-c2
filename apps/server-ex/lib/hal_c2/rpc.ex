@@ -51,6 +51,7 @@ defmodule HalC2.Rpc do
       settings
       |> HalC2.Settings.KnownKeys.written(stored)
       |> HalC2.Claude.IdleCompaction.written(stored)
+      |> HalC2.Settings.ModelPreferences.forget_removed(stored)
 
     with :ok <- HalC2.Settings.validate(settings),
          {:ok, version} <- HalC2.Settings.put(settings, version) do

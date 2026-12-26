@@ -160,6 +160,22 @@ defmodule HalC2.SettingsPropTest do
     end
   end
 
+  property "a write forgets the favourites of exactly the custom models it removes",
+    numtests: HalC2.Prop.numtests(300) do
+    slugs = list(oneof(["a", "b", "c"]))
+
+    forall {had, has, favorites} <- {slugs, slugs, slugs} do
+      settings = &%{"providers" => %{"codex" => %{"customModels" => &1}}}
+      written = Map.put(settings.(has), "favorites", for(m <- favorites, do: fav(m)))
+      kept = HalC2.Settings.ModelPreferences.forget_removed(written, settings.(had))
+
+      kept ==
+        Map.put(written, "favorites", for(m <- favorites, m not in had or m in has, do: fav(m)))
+    end
+  end
+
+  defp fav(model), do: %{"provider" => "codex", "model" => model}
+
   property "a member's rules placed in the user's file lose nothing else the user wrote",
     numtests: HalC2.Prop.numtests(300) do
     forall {entries, keys} <- {rule_entries(), list(rule_key())} do
