@@ -341,4 +341,40 @@ defmodule HalC2.PortableSessionsTest do
     assert File.ls!(folder) == ["s1.jsonl"]
     assert File.read!(Path.join(folder, "s1.jsonl")) == "mine\n"
   end
+
+  # The names the session a Codex thread runs on is carried by.
+  defp carried_names(cwd) do
+    native = %{
+      "id" => "native",
+      "driver" => "codex",
+      "appThreadId" => "t1",
+      "nativeThreadRef" => %{"nativeId" => "abc"}
+    }
+
+    state =
+      HalC2.StreamState.with_changes(HalC2.StreamState.new(), [
+        {"provider-thread", "native", %{"s" => native}}
+      ])
+
+    session = PortableSessions.export(state, %{"activeProviderThreadId" => "native"}, cwd)
+    for {name, _path} <- session["files"], do: name
+  end
+
+  # Codex keeps the sessions it archived in one folder, and resumes none from there.
+  test "a rollout Codex archived is carried as one in use", %{tmp_dir: dir, from: from} do
+    name = "rollout-2026-09-26T10-00-00-abc.jsonl"
+    archived = Path.join([dir, "codex/archived_sessions", name])
+    File.mkdir_p!(Path.dirname(archived))
+    line = %{"type" => "session_meta", "payload" => %{"id" => "abc", "cwd" => from}}
+    File.write!(archived, jsonl([line]))
+
+    assert carried_names(from) == ["sessions/2026/09/26/" <> name]
+    assert read(archived) == [line]
+
+    # The one in use, where there are both.
+    used = Path.join([dir, "codex/sessions/2026/09/27", name])
+    File.mkdir_p!(Path.dirname(used))
+    File.write!(used, jsonl([line]))
+    assert carried_names(from) == ["sessions/2026/09/27/" <> name]
+  end
 end

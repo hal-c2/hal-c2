@@ -2,10 +2,10 @@ defmodule HalC2.CodexTurnEndPropTest do
   @moduledoc """
   A state machine over one Codex turn (`HalC2.Codex.ThreadRuntime`) that spawns
   subagents of its own: Codex starts subagents and reports where each stands,
-  then the turn ends one of six ways — Codex reports it completed, failed or
+  then the turn ends one of seven ways — Codex reports it completed, failed or
   interrupted, its app-server (and with it the event stream) dies without
-  reporting anything, it closes its output and runs on, or it stops taking input
-  so the MC's next write to it fails — and a subagent's own report may still
+  reporting anything, it closes its output and runs on, it stops taking input
+  so the MC's next write to it fails, or it sends a message too large to read — and a subagent's own report may still
   arrive after a reported end, as Codex's report of its state or as its own thread
   ending its turn, which ends it as that turn ended (hal-c2#2988).
 
@@ -54,6 +54,15 @@ defmodule HalC2.CodexTurnEndPropTest do
   and a failed or interrupted turn (a dead stream fails it) ends it as it ended; a
   finished one stays as Codex reported it (upstream #32177). Searches are not followed
   past a store refusing the thread's writes or a run ended outside the runtime.
+
+  Codex may also write the turn a plan and send it anew as it goes, but no last update as
+  the turn ends. A completed turn completes the plan and the step it was on; any other
+  end leaves the plan open and that step not done, once the store takes that end. Steps
+  never started stay pending, and the plans of earlier turns stay as they ended (upstream
+  #22617). Plans are not followed past a run ended outside the runtime.
+
+  Its app-server may send a message past the longest the MC takes, which ends it as its
+  death does (upstream #19733).
 
   Codex's hooks report their runs, under event names old and new, and some of them stop
   the turn. A turn Codex then reports interrupted reads as stopped by the last hook that
@@ -130,8 +139,9 @@ defmodule HalC2.CodexTurnEndPropTest do
     end
   end
 
-  # The same model, playing only web searches across turns and the ways a turn ends.
-  property "a search the turn ends without its outcome settles as the turn ended",
+  # The same model, playing only web searches and plans across turns and the ways a turn
+  # ends.
+  property "a search or plan the turn ends without its outcome settles as the turn ended",
     numtests: HalC2.Prop.numtests(25),
     max_size: 10 do
     forall cmds <- commands(__MODULE__, Map.put(initial_state(), :focus, :search)) do
@@ -240,6 +250,8 @@ defmodule HalC2.CodexTurnEndPropTest do
 
     HalC2.Prop.put_env(:unrecorded_retry_ms, 20)
     HalC2.Prop.put_env(:codex_interrupt_deadline_ms, 100)
+    # Past every answer of the fake's, for `end_turn(:large)`.
+    HalC2.Prop.put_env(:codex_max_message_bytes, 200_000)
 
     HalC2.Prop.start_services([
       {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
@@ -287,21 +299,22 @@ defmodule HalC2.CodexTurnEndPropTest do
         "dispatchMode" => %{"type" => "start_immediately"}
       })
 
-    await_turn(nil)
+    await_turn("m1")
   end
 
-  # Waits for the thread's next Codex turn after run `previous`, and takes it as the
-  # turn the commands play.
-  defp await_turn(previous) do
+  # Waits for the Codex turn of message `message`, and takes it as the turn the commands
+  # play. A subagent that finished between turns may have woken the thread first: the
+  # wake's turn is not the one.
+  defp await_turn(message) do
     await_until(
       fn ->
         case runtime() do
           {_,
            %{
-             turn: %{native_turn_id: turn, ids: %{run: run} = ids},
+             turn: %{native_turn_id: turn, ids: %{run: run, message: ^message} = ids},
              native_thread_id: thread
            }}
-          when is_binary(turn) and is_binary(thread) and run != previous ->
+          when is_binary(turn) and is_binary(thread) ->
             Process.put(:native_thread, thread)
             Process.put(:native_turn, turn)
             Process.put(:run, run)
@@ -330,7 +343,9 @@ defmodule HalC2.CodexTurnEndPropTest do
   # in order; subs holds their subagents too. apps: whether each MCP app tool item,
   # in completion order, shows its app. upgraded: the codex command was replaced since
   # the app-server started. searches: each web search's shown status, in start order
-  # (nil: no longer compared, after a refused write or an abandoned run). hook: what
+  # (nil: no longer compared, after a refused write or an abandoned run). plans: each
+  # turn's plan that has one, as its status and its steps' (nil: as searches, after an
+  # abandoned run); planned: whether the running turn has one. hook: what
   # the last hook that stopped the running turn said stopped it, nil for none.
   # compactions: each compaction's shown status, in order; compacted: Codex compacted
   # inside the running turn; injects: how often the context went back to Codex. log:
@@ -353,6 +368,8 @@ defmodule HalC2.CodexTurnEndPropTest do
       sub_turns: [],
       calls: [],
       searches: [],
+      plans: [],
+      planned: false,
       hook: nil,
       compactions: [],
       compacted: false,
@@ -399,8 +416,9 @@ defmodule HalC2.CodexTurnEndPropTest do
       :running ->
         frequency([
           {3, hd(searches(state)) |> elem(1)},
+          {3, hd(plans(state)) |> elem(1)},
           {2, {:call, __MODULE__, :end_turn, [:completed]}},
-          {1, {:call, __MODULE__, :end_turn, [oneof([:failed, :interrupted, :stream])]}}
+          {1, {:call, __MODULE__, :end_turn, [oneof([:failed, :interrupted, :stream, :large])]}}
         ])
 
       :reported ->
@@ -506,9 +524,12 @@ defmodule HalC2.CodexTurnEndPropTest do
              {:call, __MODULE__, :fail_end, [oneof([:completed, :failed, :interrupted]), scope()]}},
             {2, {:call, __MODULE__, :end_turn, [:deaf]}},
             {2, {:call, __MODULE__, :end_turn, [:mute]}},
+            {2, {:call, __MODULE__, :end_turn, [:large]}},
             {2,
              {:call, __MODULE__, :hook, [oneof(~w(preCompact futureCompactionGate)), boolean()]}}
-          ] ++ reports ++ abandons(state) ++ mcp_commands(state, 2) ++ searches(state)
+          ] ++
+            reports ++
+            abandons(state) ++ mcp_commands(state, 2) ++ searches(state) ++ plans(state)
         )
 
       :abandoned ->
@@ -531,7 +552,7 @@ defmodule HalC2.CodexTurnEndPropTest do
           {:call, __MODULE__, :follow_up, [oneof([:honoured, :ignored])]},
           {:call, __MODULE__, :crash_leftover, [oneof([nil, "completed", "interrupted"])]},
           {:call, __MODULE__, :end_turn,
-           [oneof([:completed, :failed, :interrupted, :stream, :deaf, :mute])]}
+           [oneof([:completed, :failed, :interrupted, :stream, :deaf, :mute, :large])]}
         ])
 
       :reported ->
@@ -586,6 +607,12 @@ defmodule HalC2.CodexTurnEndPropTest do
         [length(state.searches) + 1, frequency([{3, false}, {1, true}])]}}
     ]
 
+  # Codex sends the turn's plan, whole each time.
+  defp plans(state) do
+    steps = vector(3, oneof(~w(pending inProgress completed)))
+    if state.plans, do: [{2, {:call, __MODULE__, :plan, [steps]}}], else: []
+  end
+
   # A run that ends outside the runtime, before any subagent started (whose ends a
   # cancelled run leaves to its own threads).
   defp abandons(%{subs: []}),
@@ -611,6 +638,9 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   def precondition(state, {:call, _, :search, [n, _finished]}),
     do: state.phase == :running and state.searches != nil and n == length(state.searches) + 1
+
+  def precondition(state, {:call, _, :plan, [_steps]}),
+    do: state.phase == :running and state.plans != nil
 
   def precondition(state, {:call, _, :end_turn, [_kind]}),
     do: state.phase in [:running, :leftover]
@@ -695,6 +725,12 @@ defmodule HalC2.CodexTurnEndPropTest do
   def next_state(state, _result, {:call, _, :search, [_n, finished]}),
     do: %{state | searches: state.searches ++ [if(finished, do: "completed", else: "running")]}
 
+  def next_state(state, _result, {:call, _, :plan, [steps]}) do
+    plan = {"active", Enum.map(steps, &if(&1 == "inProgress", do: "running", else: &1))}
+    earlier = if state.planned, do: Enum.drop(state.plans, -1), else: state.plans
+    %{state | plans: earlier ++ [plan], planned: true}
+  end
+
   def next_state(state, _result, {:call, _, :report, [n, reported]}) do
     subs =
       List.update_at(state.subs, n - 1, fn
@@ -719,7 +755,7 @@ defmodule HalC2.CodexTurnEndPropTest do
   # app-server, however that dies. The run stays as it was recorded; what a compaction
   # in the turn dropped goes back when Codex reports that end.
   def next_state(%{phase: :leftover} = state, _result, {:call, _, :end_turn, [kind]}) do
-    dead? = kind in [:stream, :deaf, :mute]
+    dead? = kind in [:stream, :deaf, :mute, :large]
     # One already recorded as stopped (`stop_ignored/0`) stays so.
     pt =
       cond do
@@ -760,7 +796,13 @@ defmodule HalC2.CodexTurnEndPropTest do
   # Codex acknowledges the stop and goes on past its deadline: the run and its provider
   # turn read stopped, the turn left over.
   def next_state(state, _result, {:call, _, :stop_ignored, []}),
-    do: %{state | phase: :leftover, run: "interrupted", pt: "interrupted"}
+    do: %{
+      state
+      | phase: :leftover,
+        run: "interrupted",
+        pt: "interrupted",
+        plans: planned(state, "interrupted")
+    }
 
   # What a compaction inside the turn dropped goes back once Codex reports the turn's
   # end; an app-server gone took it along.
@@ -818,7 +860,7 @@ defmodule HalC2.CodexTurnEndPropTest do
   # its turn: the provider turn still reads running, and the next message stops it
   # first, as a left-over one (#34639).
   def next_state(state, _result, {:call, _, :abandon, [status]}),
-    do: %{state | phase: :abandoned, run: status, pt: "running", searches: nil}
+    do: %{state | phase: :abandoned, run: status, pt: "running", searches: nil, plans: nil}
 
   def next_state(state, _result, {:call, _, :end_held_stream, []}), do: %{state | lost: true}
 
@@ -851,6 +893,7 @@ defmodule HalC2.CodexTurnEndPropTest do
         earlier: state.earlier ++ [state.run],
         subs: if(state.upgraded, do: settle(state, "interrupted"), else: state.subs),
         upgraded: false,
+        planned: false,
         hook: nil,
         log: logged(state, :start)
     }
@@ -861,6 +904,7 @@ defmodule HalC2.CodexTurnEndPropTest do
   # The run fails. A turn Codex reported completed or failed leaves its subagents
   # carrying on, reports of them still to come; an app-server gone took them with it.
   def next_state(state, _result, {:call, _, :recover, []}) do
+    state = %{state | plans: planned(state, "failed")}
     failed = %{state | run: "failed", subs: settle(state, "failed"), pt: state.held}
 
     cond do
@@ -886,6 +930,8 @@ defmodule HalC2.CodexTurnEndPropTest do
 
   # The rest of the model's state as the running turn ends `kind` way.
   defp turn_ended(state, kind) do
+    state = %{state | plans: planned(state, if(kind == :completed, do: "completed"))}
+
     case kind do
       :completed ->
         %{state | phase: :reported, run: "completed", searches: searched(state, "cancelled")}
@@ -904,7 +950,7 @@ defmodule HalC2.CodexTurnEndPropTest do
 
       # A write the app-server no longer takes, or output it closed while it runs
       # on, retires it, as its death does.
-      dead when dead in [:stream, :deaf, :mute] ->
+      dead when dead in [:stream, :deaf, :mute, :large] ->
         %{
           state
           | phase: :ended,
@@ -945,6 +991,16 @@ defmodule HalC2.CodexTurnEndPropTest do
   defp searched(state, status),
     do: Enum.map(state.searches, &if(&1 == "running", do: status, else: &1))
 
+  # The running turn's plan as its run ends `status`; earlier turns' already ended.
+  defp planned(%{planned: true, plans: [_ | _] = plans}, status) do
+    List.update_at(plans, -1, fn {_, steps} ->
+      {done, now} = if status == "completed", do: {status, status}, else: {"active", "pending"}
+      {done, Enum.map(steps, &if(&1 == "running", do: now, else: &1))}
+    end)
+  end
+
+  defp planned(%{plans: plans}, _status), do: plans
+
   defp settle(state, status),
     do:
       Enum.map(state.subs, fn
@@ -980,6 +1036,7 @@ defmodule HalC2.CodexTurnEndPropTest do
       seen.follows == expected.follows and seen.strays == 0 and
       seen.open_children == 0 and
       (expected.searches == nil or seen.searches == expected.searches) and
+      (expected.plans == nil or seen.plans == expected.plans) and
       seen.compactions == expected.compactions and seen.injects == expected.injects and
       (expected.log == nil or seen.log == expected.log) and
       (expected.pt == nil or seen.pt == expected.pt) and
@@ -991,6 +1048,9 @@ defmodule HalC2.CodexTurnEndPropTest do
   # A run whose app-server died says how it ended.
   defp died?(%{phase: :running}, {:call, _, :end_turn, [:stream]}, seen),
     do: String.starts_with?(seen.failure || "", "Codex was terminated by SIGKILL. ")
+
+  defp died?(%{phase: :running}, {:call, _, :end_turn, [:large]}, seen),
+    do: seen.failure == "Codex sent a message too large to read."
 
   defp died?(_state, _call, _seen), do: true
 
@@ -1101,6 +1161,19 @@ defmodule HalC2.CodexTurnEndPropTest do
     params = %{"threadId" => Process.get(:native_thread), "turnId" => Process.get(:native_turn)}
     notify("item/started", Map.put(params, "item", item))
     if finished, do: notify("item/completed", Map.put(params, "item", item))
+    settle_runtime()
+    observed()
+  end
+
+  # Codex sends the turn's plan, `steps` its steps' statuses.
+  def plan(steps) do
+    notify("turn/plan/updated", %{
+      "threadId" => Process.get(:native_thread),
+      "turnId" => Process.get(:native_turn),
+      "plan" =>
+        for({status, n} <- Enum.with_index(steps, 1), do: %{"step" => "#{n}", "status" => status})
+    })
+
     settle_runtime()
     observed()
   end
@@ -1259,6 +1332,20 @@ defmodule HalC2.CodexTurnEndPropTest do
   def end_turn(:mute) do
     {_, runtime} = runtime()
     HalC2.JsonRpc.Connection.notify(runtime.conn, "test/mute", nil)
+
+    await_until(
+      fn -> observed().run != "running" and observed().pt != "running" end,
+      "the run never ended"
+    )
+
+    settle_runtime()
+    observed()
+  end
+
+  # The app-server sends a message past the longest the MC takes, and runs on.
+  def end_turn(:large) do
+    {_, runtime} = runtime()
+    HalC2.JsonRpc.Connection.notify(runtime.conn, "test/large", %{"bytes" => 200_001})
 
     await_until(
       fn -> observed().run != "running" and observed().pt != "running" end,
@@ -1434,8 +1521,7 @@ defmodule HalC2.CodexTurnEndPropTest do
   # own on the same app-server, left open. Its message is not a follow-up (`m<n>`).
   def next_turn(n) do
     {_, %{conn: conn}} = runtime()
-    previous = Process.get(:run)
-    Process.put(:earlier, Process.get(:earlier) ++ [previous])
+    Process.put(:earlier, Process.get(:earlier) ++ [Process.get(:run)])
     selection = %{"instanceId" => "codex", "model" => "gpt-5.4"}
 
     {:ok, _} =
@@ -1449,7 +1535,7 @@ defmodule HalC2.CodexTurnEndPropTest do
         "dispatchMode" => %{"type" => "start_immediately"}
       })
 
-    await_turn(previous)
+    await_turn("next-#{n}")
     settle_runtime()
     {_, runtime} = runtime()
     Map.put(observed(), :restarted, runtime.conn != conn)
@@ -1641,6 +1727,11 @@ defmodule HalC2.CodexTurnEndPropTest do
           method in ~w(turn/start thread/inject_items),
           do: if(method == "turn/start", do: :start, else: :inject)
         ),
+      plans:
+        state
+        |> StreamState.list("plan")
+        |> Enum.sort_by(&runs[&1["runId"]]["ordinal"])
+        |> Enum.map(&{&1["status"], Enum.map(&1["steps"], fn step -> step["status"] end)}),
       searches:
         state
         |> StreamState.list("turn-item")

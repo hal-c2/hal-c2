@@ -130,6 +130,26 @@ defmodule HalC2.UsageTest do
     end
   end
 
+  # The rollout of a conversation Codex archived, by the user or for HAL-C2, moves to another
+  # folder of the same home.
+  test "a Codex session counts once, also after Codex archived it", ctx do
+    rollout = Path.join(ctx.codex, "rollout-a.jsonl")
+    File.write!(rollout, codex_lines("codex-1", [11, 12]))
+    start(ctx.home, ctx.settings)
+    assert output_tokens(summary()) == 23
+
+    archived =
+      Path.join([ctx.codex |> Path.split() |> Enum.drop(-4) |> Path.join(), "archived_sessions"])
+
+    File.mkdir_p!(archived)
+    File.rename!(rollout, Path.join(archived, "rollout-a.jsonl"))
+    assert output_tokens(summary()) == 23
+
+    # One archived before HAL-C2 first counted it does too.
+    File.write!(Path.join(archived, "rollout-b.jsonl"), codex_lines("codex-2", [13]))
+    assert output_tokens(summary()) == 36
+  end
+
   test "a history folder that is gone when listed counts as empty", ctx do
     # A link whose target does not exist resolves no further, so the scan lists the link
     # itself and gets :enoent, as it would for a folder removed after it was resolved.

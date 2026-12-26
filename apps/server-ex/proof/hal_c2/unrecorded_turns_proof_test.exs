@@ -171,6 +171,8 @@ defmodule HalC2.UnrecordedTurnsProofTest do
         "reads the run id that issued an MCP tool call for flow attribution; changes no run",
       "HalC2.Codex.ThreadRuntime handle_call :mcp_resume" =>
         "opens an unloaded native thread again for an MCP app's request; records nothing",
+      "HalC2.Codex.ThreadRuntime handle_call :archive" =>
+        "has Codex archive a finished child's conversation just before its idle session is unloaded, and only between turns; no run changes",
       "HalC2.Codex.ThreadRuntime handle_call :release" =>
         "stops an idle session; turns.maude holds it, and a dry runtime is never idle",
       "HalC2.Codex.ThreadRuntime handle_info {:command_stop, _, _}" =>

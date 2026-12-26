@@ -5,7 +5,8 @@
 # FAKE_CODEX_SERVICE_TIER is the `service_tier` config/read answers with.
 # FAKE_CODEX_CONFIG is the whole config (JSON) it answers with instead; "error" fails it.
 # config/read also has the `model_reasoning_summary` and `mcp_optional_startup_grace_ms` of
-# the `.codex/config.toml` in the directory it asks about, and fails when either has no value.
+# the `.codex/config.toml` in the directory it asks about, and fails when either has no value,
+# and the `features` of $CODEX_HOME/config.toml and the launch arguments.
 # `includeLayers` also answers the launch arguments as a layer of their own.
 # FAKE_CODEX_CATALOG plays Codex's shared model catalog (pingdotgg/t3code#18200):
 # initialize reports CODEX_HOME as `codexHome`, model/list answers from
@@ -14,6 +15,7 @@
 # to it (FAKE_ULTRAFAST_ENTITLED=1) on an app's originator, never the plain CLI's.
 import json, os, re, time
 import fake_codex_launch
+import fake_codex_tools
 from datetime import datetime, timezone
 
 refreshed = False
@@ -73,6 +75,9 @@ def handle(method, mid, params, send):
                     send({"id": mid, "error": {"code": -32603, "message": "error loading config: missing value"}})
                     return True
                 config[key] = json.loads(found[1]) if found else None
+        features = fake_codex_tools.config(None).get("features")
+        if features:
+            config["features"] = features
         send({"id": mid, "result": {"config": config, **layers}})
         return True
     return False

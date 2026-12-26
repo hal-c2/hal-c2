@@ -220,6 +220,7 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWriter.end_item/5" => @items,
       "HalC2.Orchestration.TurnWriter.observe_item/3" => @observe,
       "HalC2.Orchestration.TurnWriter.finish_plan/3" => @items,
+      "HalC2.Orchestration.TurnWriter.plans_ended/4" => @changes,
       "HalC2.Orchestration.TurnWriter.write_todo/4" => @items,
       "HalC2.Orchestration.TurnWriter.open_request/6" => @items,
       "HalC2.Orchestration.TurnWriter.open_question/3" => @items,
@@ -271,6 +272,8 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Codex.ThreadRuntime handle_call {:upload_feedback, _}" =>
         "sends feedback; no run changes",
       "HalC2.Codex.ThreadRuntime handle_call :settle" => "a barrier for tests; changes nothing",
+      "HalC2.Codex.ThreadRuntime handle_call :archive" =>
+        "between turns, just before IdleSessions' release, has Codex put the conversation away; changes no run, and a turn that comes between the two opens it again as it starts; prop/hal_c2/codex_archived_child_prop_test.exs runs it",
       "HalC2.Codex.ThreadRuntime handle_call :mcp_session" =>
         "reads the connection an MCP app's requests use; changes nothing",
       "HalC2.Codex.ThreadRuntime handle_call {:mcp_origin_run_id, _, _}" =>

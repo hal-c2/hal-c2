@@ -70,8 +70,14 @@ defmodule HalC2.Codex.Goals do
     end
   end
 
-  @doc "What a goal's first turn asks of Codex."
-  def first_prompt(objective), do: "Start working toward this goal: #{objective}"
+  @doc """
+  What a goal's first turn asks of Codex: it has the goal already, so it must not set
+  one again with its own tool (upstream #33260).
+  """
+  def first_prompt(objective) do
+    "This thread's goal is already set, so do not create it again. " <>
+      "Start working toward this goal: #{objective}"
+  end
 
   @doc """
   The turn that opens a goal: its text is the goal's first prompt in place of the

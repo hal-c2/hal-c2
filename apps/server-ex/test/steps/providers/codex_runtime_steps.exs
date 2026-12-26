@@ -95,6 +95,188 @@ defmodule HalC2.Steps.Providers.CodexRuntime do
     context
   end
 
+  # --- a message too large to read --------------------------------------------------------
+
+  # Real bytes, so the limit is the one the MC ships with. One of just that size is read
+  # first: the call after it is answered.
+  step "Codex sends a message larger than 128 MiB", context do
+    {_, runtime} = World.codex_runtime(context, @thread)
+    conn = runtime.conn
+    mib = 1024 * 1024
+    :ok = Connection.notify(conn, "test/large", %{"bytes" => 128 * mib})
+    assert {:ok, _} = Connection.call(conn, "account/read", %{}, 60_000)
+
+    open =
+      for n <- 1..2 do
+        asked = %{"method" => "test/hang", "params" => %{"n" => n}}
+        call = Task.async(fn -> Connection.call(conn, "test/hang", %{"n" => n}, 60_000) end)
+
+        World.await_provider_log(
+          context,
+          "codex",
+          &(Map.take(&1["in"] || %{}, Map.keys(asked)) == asked)
+        )
+
+        call
+      end
+
+    :ok = Connection.notify(conn, "test/large", %{"bytes" => 128 * mib + 1})
+    Map.merge(context, %{open_calls: open, killed_conn: conn})
+  end
+
+  step "the turn fails saying Codex sent a message too large to read", context do
+    state = World.await_runs(context, @thread, ["failed"], 60_000)
+    said = "Codex sent a message too large to read."
+    assert [%{"lastError" => ^said}] = StreamState.list(state, "provider-session")
+    context
+  end
+
+  step "requests waiting on Codex fail too", context do
+    for call <- context.open_calls do
+      assert {:error, %{"message" => "Codex App Server sent a message too large to read"}} =
+               Task.await(call, 5_000)
+    end
+
+    refute Process.alive?(context.killed_conn)
+
+    # Only the session ended: the thread's next message has an app-server of its own.
+    context = World.post_message(context, @thread, "hello")
+    World.await_runs(context, @thread, ["failed", "completed"])
+    context
+  end
+
+  # --- a turn's plan once it ends ---------------------------------------------------------
+
+  step "a Codex turn emits a plan update", context do
+    context =
+      context |> World.fake_providers() |> World.launch_on(@thread, "codex", "wait for me")
+
+    World.await_running(context, @thread)
+    plan_update(context)
+  end
+
+  step "the plan update is recorded and the turn finishes", context do
+    assert {"active", ["completed", "running", "pending"]} = plan_of(context)
+    context = World.complete_codex_turn(context, @thread)
+    World.await_runs(context, @thread, ["completed"])
+    context
+  end
+
+  step "the plan item is marked completed rather than remaining stuck in running state",
+       context do
+    # What Codex never started is not claimed as done.
+    assert {"completed", ["completed", "completed", "pending"]} = plan_of(context)
+
+    # Nor is anything of a turn that did not complete.
+    for {how, runs} <- [
+          {"interrupted", ~w(completed interrupted)},
+          {"failed", ~w(completed interrupted failed)}
+        ] do
+      World.post_message(context, @thread, "wait for me")
+      World.await_running(context, @thread)
+      plan_update(context)
+      {_, runtime} = World.codex_runtime(context, @thread)
+      turn = %{"id" => runtime.turn.native_turn_id, "status" => how}
+      World.codex_notify(context, @thread, "turn/completed", %{"turn" => turn})
+      World.await_runs(context, @thread, runs)
+      assert {"active", ["completed", "pending", "pending"]} = plan_of(context)
+    end
+
+    context
+  end
+
+  defp plan_update(context) do
+    {pid, runtime} = World.codex_runtime(context, @thread)
+
+    steps =
+      for {step, status} <- [{"Read", "completed"}, {"Fix", "inProgress"}, {"Test", "pending"}],
+          do: %{"step" => step, "status" => status}
+
+    World.codex_notify(context, @thread, "turn/plan/updated", %{
+      "threadId" => runtime.native_thread_id,
+      "turnId" => runtime.turn.native_turn_id,
+      "plan" => steps
+    })
+
+    :ok = GenServer.call(pid, :settle)
+    context
+  end
+
+  # The last run's plan and its steps' statuses, which the thread's own item agrees with.
+  defp plan_of(context) do
+    state = World.state(context, @thread)
+    run = state |> StreamState.list("run") |> Enum.max_by(& &1["ordinal"])
+    [plan] = state |> StreamState.list("plan") |> Enum.filter(&(&1["runId"] == run["id"]))
+    [item] = Enum.filter(StreamState.list(state, "turn-item"), &(&1["planId"] == plan["id"]))
+    assert item["type"] == "todo_list" and item["steps"] == plan["steps"]
+    {plan["status"], Enum.map(plan["steps"], & &1["status"])}
+  end
+
+  # --- a connection Codex could not make or keep ------------------------------------------
+
+  @connection_errors [
+    %{"httpConnectionFailed" => %{"httpStatusCode" => nil}},
+    %{"responseStreamConnectionFailed" => %{}},
+    "responseStreamDisconnected"
+  ]
+
+  step "a Codex turn fails with a structured connection error carrying no HTTP status",
+       context do
+    context |> World.fake_providers() |> Map.put(:connection_errors, @connection_errors)
+  end
+
+  step "the turn ends with that error", context do
+    Enum.reduce(context.connection_errors, context, fn info, context ->
+      error = %{"message" => "error sending request", "codexErrorInfo" => info}
+      # Codex may report it on its own before the turn's end, or only with it.
+      Enum.reduce([true, false], context, &end_with(&2, "#{inspect(info)} #{&1}", error, &1))
+    end)
+  end
+
+  step "the MC classifies the terminal failure as a transport error while preserving usage-limit precedence for 429 errors",
+       context do
+    for info <- context.connection_errors, reported <- [true, false] do
+      assert %{"class" => "transport_error", "message" => "error sending request"} =
+               failure_in(context, "#{inspect(info)} #{reported}")
+    end
+
+    for reported <- [true, false] do
+      error = %{
+        "message" => "exceeded retry limit, last status: 429 Too Many Requests",
+        "codexErrorInfo" => %{"httpConnectionFailed" => %{"httpStatusCode" => 429}}
+      }
+
+      title = "limited #{reported}"
+      context = end_with(context, title, error, reported)
+      assert %{"class" => "usage_limit"} = failure_in(context, title)
+    end
+
+    context
+  end
+
+  defp end_with(context, title, error, reported) do
+    context = World.launch_on(context, title, "codex", "wait for me")
+    World.await_running(context, title)
+    {_, runtime} = World.codex_runtime(context, title)
+    ids = %{"threadId" => runtime.native_thread_id, "turnId" => runtime.turn.native_turn_id}
+    given_up = Map.merge(ids, %{"willRetry" => false, "error" => error})
+    if reported, do: World.codex_notify(context, title, "error", given_up)
+
+    World.codex_notify(context, title, "turn/completed", %{
+      "turn" => %{"id" => ids["turnId"], "status" => "failed", "error" => error}
+    })
+
+    World.await_runs(context, title, ["failed"])
+    context
+  end
+
+  defp failure_in(context, title) do
+    context
+    |> World.state(title)
+    |> StreamState.list("turn-item")
+    |> Enum.find_value(&(&1["type"] == "error" and &1["failure"]))
+  end
+
   # --- an app-server that stops taking input ---------------------------------------------
 
   step "the Codex app-server stops accepting input but keeps its output open", context do
