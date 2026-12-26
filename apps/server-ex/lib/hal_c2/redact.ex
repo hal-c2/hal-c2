@@ -69,13 +69,15 @@ defmodule HalC2.Redact do
   end
 
   @doc "`text/1` of `text` with each of the secret `values` it holds replaced too."
-  def values(text, values) when is_binary(text) do
+  def values(text, values) when is_binary(text), do: text |> replace(values) |> text()
+
+  @doc "`text` with each of the secret `values` it holds replaced, and nothing else."
+  def replace(text, values) when is_binary(text) do
     # The longest first: one can hold another.
     values
     |> Enum.reject(&(String.trim(&1) == ""))
     |> Enum.sort_by(&(-byte_size(&1)))
     |> Enum.reduce(text, &String.replace(&2, &1, @marker))
-    |> text()
   end
 
   @doc "Every string in `term` (maps, lists, tuples and structs, at any depth) through `text/1`."

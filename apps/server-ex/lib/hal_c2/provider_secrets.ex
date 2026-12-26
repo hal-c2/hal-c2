@@ -336,6 +336,37 @@ defmodule HalC2.ProviderSecrets do
   end
 
   @doc """
+  `text` with every secret value set on the instance `id` replaced: its sensitive
+  variables, those a secret provider holds, and its sealed settings, its driver's
+  included. For what its agent said, before a client or the MC's log is given it.
+  """
+  def hide(text, id, settings \\ HalC2.Settings.settings()) when is_binary(text),
+    do: HalC2.Redact.replace(text, instance_values(id, settings))
+
+  defp instance_values(id, settings) do
+    instance = map(map(settings["providerInstances"])[id])
+    driver = instance["driver"] || id
+
+    secret =
+      for %{"name" => name} = variable <- List.wrap(instance["environment"]),
+          variable["sensitive"] == true or variable["secret"] != nil,
+          do: name
+
+    variables = for {name, value} <- environment(id, instance), name in secret, do: value
+
+    held =
+      for {scope, config} <- [
+            {{:instance, id}, instance["config"]},
+            {{:provider, driver}, map(settings["providers"])[driver]}
+          ],
+          {key, held} when held == @marker or is_map(held) <- map(config),
+          value = setting(scope, key, held),
+          do: value
+
+    variables ++ held
+  end
+
+  @doc """
   Moves the provider settings in `next` that hold a secret in plain text into the secret
   store. Returns the settings to store, the `{scope, key}` of each setting that is not what
   `next` or `current` has, and the secrets to write, as `seal/2` does. A marker over a value `current`

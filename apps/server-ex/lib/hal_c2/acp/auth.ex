@@ -61,8 +61,12 @@ defmodule HalC2.Acp.Auth do
         {:ok, methods}
 
       {:error, reason} ->
-        Logger.warning("#{instance} sign-in methods: #{redacted(reason)}")
-        {:error, last_words("Could not discover this agent's sign-in methods.", reason)}
+        Logger.warning("#{instance} sign-in methods: #{redacted(instance, reason)}")
+
+        {:error,
+         "Could not discover this agent's sign-in methods."
+         |> last_words(reason)
+         |> HalC2.ProviderSecrets.hide(instance)}
     end
   end
 
@@ -109,7 +113,8 @@ defmodule HalC2.Acp.Auth do
                {:ok, _} <- call(conn, "initialize", HalC2.Acp.initialize_params()) do
             verify(conn, cwd, server, flow_id, instance)
           else
-            {:error, reason} -> fail("Could not initialize the selected ACP agent.", reason)
+            {:error, reason} ->
+              fail(instance, "Could not initialize the selected ACP agent.", reason)
           end
 
         %{"type" => "env_var"} ->
@@ -121,10 +126,10 @@ defmodule HalC2.Acp.Auth do
       end
     else
       {:command, {:error, reason}} ->
-        fail("Could not prepare the selected ACP agent.", reason)
+        fail(instance, "Could not prepare the selected ACP agent.", reason)
 
       {:error, reason} ->
-        fail("Could not initialize the selected ACP agent.", reason)
+        fail(instance, "Could not initialize the selected ACP agent.", reason)
     end
   end
 
@@ -149,7 +154,7 @@ defmodule HalC2.Acp.Auth do
         :ok
 
       {:error, reason} ->
-        Logger.warning("#{instance} sign-out failed: #{message(reason)}")
+        Logger.warning("#{instance} sign-out failed: #{redacted(instance, reason)}")
         {:error, "Could not sign out. Try again."}
     end
   end
@@ -405,9 +410,9 @@ defmodule HalC2.Acp.Auth do
 
   defp fail(message), do: exit({:shutdown, {:failed, message}})
 
-  defp fail(message, reason) do
-    Logger.warning("ACP sign-in failed: #{message} #{redacted(reason)}")
-    fail(last_words(message, reason))
+  defp fail(instance, message, reason) do
+    Logger.warning("ACP sign-in failed: #{message} #{redacted(instance, reason)}")
+    message |> last_words(reason) |> HalC2.ProviderSecrets.hide(instance) |> fail()
   end
 
   @reason_chars 500
@@ -444,31 +449,32 @@ defmodule HalC2.Acp.Auth do
   # The user's words for a failed sign-in: the agent's reason after the fixed message, except
   # from our own Cursor sidecar, whose error is written for the user (see moduledoc). An
   # agent that died says how instead (`last_words/2`).
-  defp refused(_instance, fixed, %{"ended" => true} = reason), do: fail(fixed, reason)
+  defp refused(instance, fixed, %{"ended" => true} = reason),
+    do: fail(instance, fixed, reason)
 
   defp refused(instance, fixed, reason) do
     with "cursor" <- HalC2.Acp.driver(instance),
          %{"message" => text} when is_binary(text) and text != "" <- reason,
-         {:ok, said} <- user_words(text) do
+         {:ok, said} <- user_words(instance, text) do
       Logger.warning("ACP sign-in failed: #{said}")
       fail(said)
     else
-      _ -> refused(fixed, reason)
+      _ -> reasoned(instance, fixed, reason)
     end
   end
 
   # Cursor's own wording goes through the same redaction, sign-in-secret suppression and
   # length limit as any agent's reason; only the fixed message in front of it is dropped.
-  defp user_words(text) do
-    said = text |> HalC2.Acp.Stderr.redact() |> String.trim()
+  defp user_words(instance, text) do
+    said = instance |> redacted(text) |> String.trim()
 
     if said == "" or sign_in_secret?(said),
       do: :error,
       else: {:ok, String.slice(said, 0, @reason_chars)}
   end
 
-  defp refused(message, reason) do
-    said = redacted(reason)
+  defp reasoned(instance, message, reason) do
+    said = redacted(instance, reason)
     Logger.warning("ACP sign-in failed: #{message} #{said}")
 
     # Redacted whole, then its start kept: the start of an error page says what it is.
@@ -489,8 +495,11 @@ defmodule HalC2.Acp.Auth do
     end
   end
 
-  # An agent's reason as the MC's log keeps it: the log is no place for its secrets.
-  defp redacted(reason), do: reason |> message() |> HalC2.Acp.Stderr.redact()
+  # An agent's reason as the MC's log keeps it: the log is no place for its secrets, nor
+  # for those set on its instance. The instance's own go first, whole, as a pattern can
+  # stop inside one.
+  defp redacted(instance, reason),
+    do: reason |> message() |> HalC2.ProviderSecrets.hide(instance) |> HalC2.Acp.Stderr.redact()
 
   defp message(%{"message" => message}) when is_binary(message), do: message
   defp message(reason), do: HalC2.ProviderEnding.words(reason)

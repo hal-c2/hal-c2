@@ -1061,7 +1061,7 @@ defmodule HalC2.Acp do
       result = read_agent(id, dir)
       # Worked out before the lock, which only `:persistent_term` work may run under.
       error = error_message(id, result)
-      if error, do: Logger.warning("reading #{label(id)} (#{id}) failed: #{error}")
+      if error, do: log_read_failure(id, error)
       locked(id, fn -> publish(id, generation, result, error, kept) end)
     catch
       # The agent never answered at all: say so, instead of leaving the
@@ -1076,7 +1076,7 @@ defmodule HalC2.Acp do
           end
 
         error = error_message(id, {:error, reason})
-        Logger.warning("reading #{label(id)} (#{id}) failed: #{error}")
+        log_read_failure(id, error)
         locked(id, fn -> publish(id, generation, {:error, reason}, error, kept) end)
 
       _, _ ->
@@ -1101,6 +1101,12 @@ defmodule HalC2.Acp do
       File.rm_rf(dir)
       HalC2.Settings.notify_providers()
     end
+  end
+
+  # The words can be the agent's own, which can hold a key the instance gave it.
+  defp log_read_failure(id, error) do
+    said = HalC2.ProviderSecrets.hide(error, id)
+    Logger.warning("reading #{label(id)} (#{id}) failed: #{said}")
   end
 
   defp error_message(_id, {:error, :antigravity_health_timeout}),

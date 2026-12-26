@@ -510,7 +510,7 @@ defmodule HalC2.ProviderAuth do
 
   def handle_info({:EXIT, worker, reason}, %{stopping: %{worker: worker, hold: true}} = state)
       when reason != :normal do
-    Logger.warning("#{state.instance} held change failed: #{inspect(reason)}")
+    Logger.warning("#{state.instance} held change failed: #{hidden(state, reason)}")
     released(state, {:error, :failed})
   end
 
@@ -519,7 +519,7 @@ defmodule HalC2.ProviderAuth do
 
   def handle_info({:EXIT, worker, reason}, %{stopping: %{worker: worker}} = state)
       when reason != :normal do
-    Logger.warning("#{state.instance} sign-out failed: #{inspect(reason)}")
+    Logger.warning("#{state.instance} sign-out failed: #{hidden(state, reason)}")
     logged_out(state, {:error, text(state, :logout_failed)})
   end
 
@@ -602,7 +602,7 @@ defmodule HalC2.ProviderAuth do
           unkept(state, "failed", message)
 
         other ->
-          Logger.warning("#{state.instance} sign-in failed: #{inspect(other)}")
+          Logger.warning("#{state.instance} sign-in failed: #{hidden(state, other)}")
           unkept(state, "failed", "Sign-in failed. Start again.")
       end
 
@@ -997,6 +997,10 @@ defmodule HalC2.ProviderAuth do
       :logout_failed -> "Antigravity sign-out failed. Try again."
     end
   end
+
+  # Why something of the instance's crashed, for the MC's log: it can quote the agent.
+  defp hidden(state, reason),
+    do: reason |> inspect() |> HalC2.ProviderSecrets.hide(state.instance)
 
   defp iso(ms), do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
 
