@@ -101,6 +101,21 @@ defmodule HalC2.Scratch do
   def thread_dir(thread_id), do: Path.join([root(), "t", key(thread_id)])
 
   @doc """
+  Removes `thread_id`'s folder, and the one at `granted` when that is this thread's folder
+  in a place used before the user chose another (nil for none).
+  """
+  def remove_thread_dir(thread_id, granted \\ nil) do
+    key = key(thread_id)
+    granted = is_binary(granted) && Path.expand(granted)
+    mine? = granted && match?([^key, "t" | _], granted |> Path.split() |> Enum.reverse())
+
+    [thread_dir(thread_id) | if(mine?, do: [granted], else: [])]
+    |> Enum.uniq()
+    |> Enum.map(&Paths.remove_tree/1)
+    |> Enum.find(:ok, &(&1 != :ok))
+  end
+
+  @doc """
   The variables that send an agent session's temporary files to its thread's folder,
   created here. Claude Code ignores `TMPDIR` and reads only its own variable. Empty when
   the folder cannot be made, which must not stop a session from starting.

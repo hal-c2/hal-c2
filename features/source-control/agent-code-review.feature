@@ -1421,6 +1421,7 @@ Feature: Agent code review
       Given pull requests are not trusted and the plugin's sandbox backend is the built-in sandbox
       And #12 is being reviewed
       When its agent <fills>
+      And what it has written is next measured, at most a minute later
       Then the review of #12 is failed saying <reason>
       And its agent's programs are stopped
       And its checkout and all else it wrote are removed
@@ -1431,7 +1432,7 @@ Feature: Agent code review
         | prints more than 5 GiB                      | it filled the storage its sandbox has   |
         | makes more than 500,000 files               | it filled the storage its sandbox has   |
         | leaves this machine's disk under 2 GiB free | this machine's disk is almost full      |
-        | writes what takes over 2 minutes to measure | it could not be measured in time        |
+        | writes what takes over 2 minutes to measure | this machine could not measure it       |
 
     # test/hal_c2/code_review_test.exs
     @mc @backlog-mc
@@ -1837,6 +1838,18 @@ Feature: Agent code review
       When #12, whose unsigned commits on the fork of "custodian" carry its author's email, is opened on "acme/api"
       Then a review of #12 starts
       When the agent of #12 reports two comments
+      Then the review waits for the user to publish it
+
+    @mc
+    Scenario: A review is not posted on its own on the word of a push it did not review
+      Given the publishing mode for "acme/api" is "automatic"
+      And review sandboxes can run on this MC
+      And "code-review" watches "acme/api" automatically and trusts "custodian"
+      And "code-review" does not review new pushes
+      When #12, whose unsigned commits on the fork of "custodian" carry its author's email, is opened on "acme/api"
+      Then a review of #12 starts
+      When a commit signed by "custodian" is pushed to #12 while its review runs
+      And the agent of #12 reports two comments
       Then the review waits for the user to publish it
 
     @mc

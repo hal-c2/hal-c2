@@ -246,8 +246,8 @@ allowed. macOS has a sandbox profile that has not been tested yet, so
 
 The microVM tier currently needs x86_64 Linux, `/dev/kvm`, and HAL-C2's pinned VMM and guest image in
 the MC's cache. The image builder is in the MC's `priv/agent-microvm` directory; a maintainer must
-build it before this tier is available, and again after an update that changes the guest: an image
-built for another version is refused. The guest has no network device. Its control channel, stdio,
+build it before this tier is available, and again after each update of HAL-C2, which may change what
+the guest needs. The guest has no network device. Its control channel, stdio,
 and allowlisted egress cross vsock, and its workspace and provider files use host-checked virtio-fs
 mounts. Mount paths are checked after resolving symlinks; a workspace path that resolves outside the
 workspace is refused.

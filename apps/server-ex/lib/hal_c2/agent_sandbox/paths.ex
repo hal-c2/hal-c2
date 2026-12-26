@@ -260,7 +260,8 @@ defmodule HalC2.AgentSandbox.Paths do
   def for_launch([], _lookup, false), do: []
 
   # The program of `argv` and its arguments, past an `env` that only changes variables.
-  defp command(["env" | rest]), do: command_in_env(rest)
+  # A microVM's launch names the guest's own `env` by its path.
+  defp command([env | rest]) when env in ["env", "/usr/bin/env"], do: command_in_env(rest)
   defp command([program | args]), do: {program, args}
   defp command([]), do: {nil, []}
 

@@ -3,7 +3,7 @@ defmodule HalC2.ReviewSandboxPropTest do
   `HalC2.ReviewSandbox` as a state machine: review sandboxes are opened for threads by
   owning plugins (across built-in and `acpRegistry` drivers), queried by turns
   (`for_turn/1`) and by the CLIProxyAPI reverse proxy (`lookup_gateway/1`), spend tokens
-  across main and subagent keys (`spent/3`) and model calls (`charged/2`), and are closed
+  across main and subagent keys (`spent/3`) and model calls (`charged/3`), and are closed
   explicitly or before opening.
 
   After every step:
@@ -24,12 +24,12 @@ defmodule HalC2.ReviewSandboxPropTest do
     review is open, and only the one it was opened with;
   - closing a thread before it is opened latches it closed so a later `open/1` fails;
   - `spent/3` replaces each key's count, zero included (a late subagent count lowers a
-    result's remainder), `charged/2` adds up the gateway's calls, and the sandbox closes
+    result's remainder), `charged/3` adds up the gateway's calls, and the sandbox closes
     with reason `"tokens"` as soon as the keys' sum, or the calls' when more, exceeds the
     thread's token budget;
   - what a review adds to its home and scratch folder since it opened closes it with
     `"storage"` once past the limit, and a measurement of a lease since replaced or
-    closed changes nothing.
+    closed changes nothing, nor does a charge for one of its model calls.
   """
   use ExUnit.Case, async: false
   use PropCheck
@@ -114,6 +114,7 @@ defmodule HalC2.ReviewSandboxPropTest do
       {:call, __MODULE__, :do_fill,
        [oneof(@threads), oneof([:home, :scratch]), oneof([100, 200])]},
       {:call, __MODULE__, :do_late_measurement, [oneof(@threads)]},
+      {:call, __MODULE__, :do_late_charge, [oneof(@threads)]},
       {:call, __MODULE__, :do_model_calls, [oneof(@threads), oneof([1, 12, 20])]},
       {:call, __MODULE__, :do_end_model_call, [oneof(@threads), oneof([:end, :kill])]},
       {:call, __MODULE__, :do_report_tool, [oneof(@threads), oneof(@owners)]},
@@ -332,7 +333,8 @@ defmodule HalC2.ReviewSandboxPropTest do
     end
   end
 
-  def postcondition(state, {:call, _, :do_late_measurement, [thread]}, ended_after) do
+  def postcondition(state, {:call, _, late, [thread]}, ended_after)
+      when late in [:do_late_measurement, :do_late_charge] do
     t = thread_state(state, thread)
 
     ended_after == t.ended and
@@ -429,7 +431,7 @@ defmodule HalC2.ReviewSandboxPropTest do
 
   def do_charged(thread, tokens) do
     thread_id = tid(thread)
-    :ok = ReviewSandbox.charged(thread_id, tokens)
+    :ok = ReviewSandbox.charged(thread_id, get_token(thread) || "never-opened", tokens)
     ReviewSandbox.ended_settled(thread_id)
   end
 
@@ -452,13 +454,24 @@ defmodule HalC2.ReviewSandboxPropTest do
   # Measurements of the thread's leases before its open one, arriving after all.
   def do_late_measurement(thread) do
     thread_id = tid(thread)
-    current = ReviewSandbox.binding(thread_id)
 
-    for token <- Map.get(ctx(:minted), thread, []),
-        token != (current && current.gateway_token),
+    for token <- replaced(thread),
         do: send(ReviewSandbox, {:measured, thread_id, token, "storage", 0})
 
     ReviewSandbox.ended_settled(thread_id)
+  end
+
+  # The same of their model calls, each past any budget here.
+  def do_late_charge(thread) do
+    thread_id = tid(thread)
+    for token <- replaced(thread), do: :ok = ReviewSandbox.charged(thread_id, token, 1_001)
+    ReviewSandbox.ended_settled(thread_id)
+  end
+
+  # The gateway tokens of the thread's leases before its open one.
+  defp replaced(thread) do
+    current = ReviewSandbox.binding(tid(thread))
+    List.delete(Map.get(ctx(:minted), thread, []), current && current.gateway_token)
   end
 
   # `n` gateway requests, one after the other; each that is let in stays open in a process

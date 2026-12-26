@@ -133,7 +133,7 @@ defmodule HalC2Plugins.CodeReview do
   @unoffered ~w(status held replaced trigger pushed carried following previous queuedAt
                 askedAt startedAt finishedAt threadId verdict report summary comments general
                 validation error stopped publishError changed elsewhere limited checkout
-                sandboxed unboxed selection root mergeBase reviewedSha turnRetries)
+                sandboxed unboxed selection root mergeBase reviewedSha reviewedTrust turnRetries)
   @choices %{
     "activation" => ~w(automatic selective),
     "display" => ~w(page threads both),
@@ -1777,7 +1777,7 @@ defmodule HalC2Plugins.CodeReview do
   # An automatic post is answered once it is over, so the agent hears how it went. A
   # run reports once: its first report is final, so what the user publishes is what
   # the agent reported, and a later report cannot change it under them. A pull request
-  # the watch does not trust, or whose supplier no signature vouches for (`vouched?/2`),
+  # the watch does not trust, or whose supplier no signature vouches for (`postable?/2`),
   # is never posted on its own: its review waits for the user.
   def handle_call({:report, thread_id, findings}, from, state) do
     case by_thread(state, thread_id) do
@@ -1797,7 +1797,9 @@ defmodule HalC2Plugins.CodeReview do
         mode = publishing(state.settings, review["repository"])
 
         mode =
-          if mode == "automatic" and not vouched?(state.settings, review), do: "draft", else: mode
+          if mode == "automatic" and not postable?(state.settings, review),
+            do: "draft",
+            else: mode
 
         status =
           case mode do
@@ -1948,11 +1950,11 @@ defmodule HalC2Plugins.CodeReview do
         # A look while the checkout was fetched saw a newer head than the run began with.
         review =
           review
-          |> Map.merge(checkout, fn
+          |> Map.merge(Map.delete(checkout, "trust"), fn
             "headSha", seen, fetched -> seen || fetched
             _, _, value -> value
           end)
-          |> Map.put("claimed", true)
+          |> Map.merge(%{"claimed" => true, "reviewedTrust" => read_at(review, checkout)})
 
         state = %{state | claimed_at: Map.put(state.claimed_at, key, System.monotonic_time())}
         state = if checkout["sandboxed"] == true, do: state, else: begin(state, pid)
@@ -3953,7 +3955,8 @@ defmodule HalC2Plugins.CodeReview do
                "mergeBase" => checkout["mergeBase"] || checkout["baseSha"],
                "reviewedSha" => checkout["headSha"],
                "headSha" => checkout["headSha"],
-               "sandboxed" => sandboxed
+               "sandboxed" => sandboxed,
+               "trust" => review["trust"]
              }),
            :ok <- if(carried, do: {:carried, clone, checkout}, else: :ok),
            :ok <-
@@ -5242,7 +5245,7 @@ defmodule HalC2Plugins.CodeReview do
           review["autoPost"] != false,
           republishable?(state, review, error),
           publishing(settings, review["repository"]) == "automatic",
-          vouched?(settings, review),
+          postable?(settings, review),
           reduce: state do
         state ->
           retried =
@@ -5930,7 +5933,7 @@ defmodule HalC2Plugins.CodeReview do
   # machine is in reach, its headline and the version a publish is checked against.
   defp shown(review, state) do
     review =
-      review |> safe() |> Map.drop(["root", "replaced", "previous", "reoffer", "untakes"])
+      review |> safe() |> Map.drop(~w(root replaced previous reoffer untakes reviewedTrust))
 
     review =
       if review["elsewhere"],
@@ -6587,6 +6590,21 @@ defmodule HalC2Plugins.CodeReview do
     do:
       untrusted(settings, review) == nil and
         get_in(review, ["trust", "committersInferred"]) == false
+
+  # Whether `review`'s findings may be posted without asking the user: both the pull
+  # request as last read and the commit the agent reviewed are vouched for. A push read
+  # while the agent works replaces the facts, and says nothing of who supplied the
+  # commit it was given.
+  defp postable?(settings, review),
+    do:
+      vouched?(settings, review) and
+        vouched?(settings, Map.put(review, "trust", review["reviewedTrust"]))
+
+  # The facts of who stands behind the commit a run checked out, as the run began with
+  # them (`checkout`) or as a look read them while it fetched; nil when neither is of
+  # that commit.
+  defp read_at(review, %{"reviewedSha" => sha} = checkout),
+    do: Enum.find([review["trust"], checkout["trust"]], &(is_map(&1) and &1["headSha"] == sha))
 
   defp with_reason(base, settings, host, actor) do
     case trusted_login_reason(settings, host, actor) do

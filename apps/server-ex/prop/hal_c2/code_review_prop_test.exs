@@ -83,7 +83,8 @@ defmodule HalC2.CodeReviewPropTest do
     began with says nothing of another trigger label saved meanwhile;
   - an automatic review of a pull request nobody trusted waits for the user, as a draft
     does, and so does one whose author is trusted but whose commits a stranger
-    supplied (`supply/1`); a trusted one is checked out only at a head whose suppliers
+    supplied (`supply/1`), and one whose reviewed commit was either, whatever was read
+    of a push since (`vouched?/2`); a trusted one is checked out only at a head whose suppliers
     a look read, so a push no look read since it started fails its run; one with
     unsigned commits on its author's own fork (`guessed?/1`), where others may push, is
     reviewed without asking, but in a sandbox whatever the settings, and waits for the
@@ -726,6 +727,20 @@ defmodule HalC2.CodeReviewPropTest do
       [{:hold, [true]}, {:start, ["acme/api#1"]}, {:push, ["acme/api#1"]}] ++
         edits ++ [{:refresh, []}, {:hold, [false]}]
     )
+
+    # Read as unsigned while its run fetched it, and as signed again only at the head
+    # after it: the review is still of the unsigned one.
+    replay(
+      [
+        {:save, [{"publishing", "automatic"}]},
+        {:hold, [true]},
+        {:start, ["acme/api#1"]}
+      ] ++
+        edits ++
+        [{:refresh, []}, {:hold, [false]}, {:push, ["acme/api#1"]}] ++
+        Enum.take(edits, 2) ++
+        [{:refresh, []}, {:report, [{"acme/api#1", 1}, :findings]}, {:refresh, []}]
+    )
   end
 
   # #2732: one repository reviews every new pull request under a selective default,
@@ -1172,7 +1187,7 @@ defmodule HalC2.CodeReviewPropTest do
       fetched(after_start, key) == m.prs[key].head and
       Enum.all?(after_start.reviews, fn {other, r} ->
         other == key or r.run == get_in(m.reviews, [other, :run]) or
-          match?({false, nil, _, _, _, _}, r.launched)
+          match?({false, nil, _, _, _, _, _}, r.launched)
       end) and
       Enum.at(after_start.runs[key], after_start.reviews[key].run - 1) == true
   end
@@ -1185,7 +1200,7 @@ defmodule HalC2.CodeReviewPropTest do
   # launch, and asks the server, which is suspended, of no other head than it began at.
   defp allowed?(m, {:call, _, :end_start, [key, how]}) when how in [:claim, :stall] do
     with true <- m.enabled and held_start?(m, key),
-         %{run: k, launched: {trusted, _, _, _, read, _}} <- m.reviews[key],
+         %{run: k, launched: {trusted, _, _, _, read, _, _}} <- m.reviews[key],
          true <- not trusted or fetched(m, key) == read,
          [{^key, ^k}] <- m.held_runs,
          %{status: :running, run: ^k} <- resolve(m, key, k, true).reviews[key] do
@@ -1475,11 +1490,13 @@ defmodule HalC2.CodeReviewPropTest do
 
           # A pull request nobody trusted, or whose commits are its author's by guess,
           # is never posted on its own: an automatic review of one waits for the user,
-          # as a draft does.
+          # as a draft does. Nor is one whose reviewed commit was read so, whatever a
+          # look read of a newer one since.
           mode =
-            if m.settings.publishing == "automatic" and (not r.trusted or r.guessed),
-              do: "draft",
-              else: m.settings.publishing
+            if m.settings.publishing == "automatic" and
+                 (not r.trusted or r.guessed or not r.vouched),
+               do: "draft",
+               else: m.settings.publishing
 
           status = %{"local" => :kept, "draft" => :waiting, "automatic" => :publishing}[mode]
 
@@ -1823,6 +1840,9 @@ defmodule HalC2.CodeReviewPropTest do
       read: m.prs[key].head,
       approved: nil,
       launched: nil,
+      # Whether who supplied the commit its run was given was known and trusted, as read
+      # by the time it was checked out.
+      vouched: false,
       # The pull request's `edits` and the trigger label the plugin last read who stands
       # behind it at; asking for a review reads the label, not when it changed. And
       # when its run started, as `tick` counted: comments after it ask again.
@@ -2136,7 +2156,7 @@ defmodule HalC2.CodeReviewPropTest do
                run: length(runs),
                launched:
                  {r.trusted, r.approved, here?(m, r),
-                  m.settings.new_pushes and not m.settings.rebases, r.read, r.seen},
+                  m.settings.new_pushes and not m.settings.rebases, r.read, r.seen, r.guessed},
                started: m.tick,
                stopped: false,
                carried: false,
@@ -2231,7 +2251,7 @@ defmodule HalC2.CodeReviewPropTest do
   # and, for a run on this machine, still one to review here.
   defp checked_out(m, key) do
     r = m.reviews[key]
-    {trusted, approved, here, _, read, _} = r.launched
+    {trusted, approved, here, _, read, _, _} = r.launched
 
     Enum.find([fetched(m, key), m.prs[key].head], fn head ->
       if trusted,
@@ -2240,12 +2260,21 @@ defmodule HalC2.CodeReviewPropTest do
     end)
   end
 
+  # Whether who supplied `head`, which the run of `r` is checked out at, is trusted and
+  # not a guess: as last read, or else as the run started with it.
+  defp vouched?(%{read: head} = r, head), do: r.trusted and not r.guessed
+
+  defp vouched?(%{launched: {trusted, _, _, _, head, _, guessed}}, head),
+    do: trusted and not guessed
+
+  defp vouched?(_r, _head), do: false
+
   # Run `k` of `key` gets past the fetch: it is checked out (`checked_out/2`) and gets
   # its thread. `seen`: whether a snapshot showed the run, held at its fetch.
   defp resolve(m, key, k, seen) do
     case m.reviews[key] do
       %{status: :running, run: ^k} = r ->
-        {trusted, _, here, carry, _, _} = r.launched
+        {trusted, _, here, carry, _, _, _} = r.launched
         head = checked_out(m, key)
 
         cond do
@@ -2262,7 +2291,13 @@ defmodule HalC2.CodeReviewPropTest do
 
             r =
               Map.merge(r, r.prev)
-              |> Map.merge(%{reviewed: head, carried: true, pushed: false, changed: false})
+              |> Map.merge(%{
+                reviewed: head,
+                vouched: vouched?(r, head),
+                carried: true,
+                pushed: false,
+                changed: false
+              })
 
             r = %{r | past: List.delete(r.past, r.run)}
 
@@ -2280,11 +2315,11 @@ defmodule HalC2.CodeReviewPropTest do
           # cannot open: checked out, it fails before its thread starts, and never runs
           # here instead. Codex turned off refuses its thread the same way, checked out.
           not (trusted and here) or not m.codex ->
-            r = %{r | status: :failed, reviewed: head}
+            r = %{r | status: :failed, reviewed: head, vouched: vouched?(r, head)}
             m |> put_review(key, r) |> fail() |> pump()
 
           true ->
-            m = put_review(m, key, %{r | reviewed: head})
+            m = put_review(m, key, %{r | reviewed: head, vouched: vouched?(r, head)})
             %{m | runs: Map.update!(m.runs, key, &List.replace_at(&1, k - 1, true))}
         end
 

@@ -531,6 +531,20 @@ defmodule HalC2.Steps.SourceControl.AgentCodeReview do
     |> refresh()
   end
 
+  step "a commit signed by {string} is pushed to \#{int} while its review runs",
+       %{args: [signer, number]} = context do
+    files = %{"src/limits.ts" => @limits <> "export const later = 1;\n"}
+
+    context
+    |> put_in([:heads, number], push_head(context, number, files))
+    |> open(number, %{
+      "unsignedCommits" => false,
+      "committers" => [signer],
+      "updatedAt" => "2026-09-05T00:00:00Z"
+    })
+    |> refresh()
+  end
+
   step "\#{int}, whose commits on a branch of {string} were signed by {string}, is opened on {string}",
        %{args: [number, _head, signer, _repo]} = context do
     context

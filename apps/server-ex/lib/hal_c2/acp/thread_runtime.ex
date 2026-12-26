@@ -2030,6 +2030,9 @@ defmodule HalC2.Acp.ThreadRuntime do
               "protocolVersion" => 1,
               "clientCapabilities" =>
                 %{
+                  # A sign-in page the agent asks for shows on the provider
+                  # (`HalC2.Acp.UrlAuth`).
+                  "elicitation" => %{"url" => %{}},
                   # Antigravity edits workspace files through HAL-C2 in chat
                   # sessions, an agent in a sandbox does so itself, and no agent
                   # gets a terminal.
@@ -2040,10 +2043,9 @@ defmodule HalC2.Acp.ThreadRuntime do
                   },
                   "terminal" => false
                 }
-                # A sign-in page the agent asks for shows on the provider
-                # (`HalC2.Acp.UrlAuth`), except a sandboxed review's.
-                |> Map.merge(if(review?, do: %{}, else: %{"elicitation" => %{"url" => %{}}}))
-                |> Map.merge(own_capabilities(instance)),
+                |> Map.merge(own_capabilities(instance))
+                # A sandboxed review's agent asks the user for nothing.
+                |> Map.drop(if(review?, do: ["elicitation"], else: [])),
               "clientInfo" => %{"name" => "hal-c2", "version" => "0.1.0"}
             }), cli},
          :ok = HalC2.ProviderCli.worked(cli),

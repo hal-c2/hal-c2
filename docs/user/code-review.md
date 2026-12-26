@@ -205,9 +205,11 @@ those requests on their way out and is never in the sandbox. The first report it
 is deleted then, so its thread takes no more messages: run the review again instead. The Reviews page, the review's thread and its row in the thread
 list say a review runs in a sandbox.
 
-The sandbox brings its own copy of the agent, so the agent doesn't have to be
-installed or signed in on the MC, and the MC's version of it doesn't matter. None
-of the MC's agent settings, skills or task lists reach the sandbox, and what the
+The OS sandbox and the microVM run the agent installed on the MC, or the program its
+settings name, and it doesn't have to be signed in. OpenShell brings its own copy of the
+agent, so there it doesn't have to be installed either, and the MC's version of it
+doesn't matter. None of the MC's other
+agent settings, skills or task lists reach a sandbox, and what the
 review uses counts against its API key, or the accounts signed in to CLIProxyAPI,
 not the MC's own sign-in. The
 settings list an agent's models only when it is installed on the MC, so install
@@ -220,9 +222,11 @@ budget counts what the agent reports, so a spending limit on the API key is the 
 cap; the built-in sandbox counts what each model call says it used. **Stop** on the Reviews page or in the
 review's thread stops a running review.
 
-A review in the built-in sandbox is also stopped when it adds more than 5 GiB or
-500,000 files to this machine's disk, leaves the disk with less than 2 GiB free, or
-writes so much that measuring it takes over two minutes. What it wrote is removed.
+HAL-C2 also measures what a review in the OS sandbox or the microVM has written, every
+few seconds to a minute. It stops one that has added more than 5 GiB or 500,000 files to
+this machine's disk, has left the disk with less than 2 GiB free, or cannot be measured
+within two minutes, and removes what it wrote. This is no disk quota: a review can write
+past these limits before the next measurement finds it.
 
 ## The agent and its prompt
 

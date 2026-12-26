@@ -314,15 +314,29 @@ defmodule HalC2.ReviewSandbox.Gateway do
     )
   end
 
+  # The review may have closed while its body was read. One that closes after this check
+  # ends the request in `loop_response/5`.
   defp stream_request(conn, {token, thread_id}, mint, target, headers, body) do
-    case Mint.HTTP.request(mint, conn.method, target.path_and_query, headers, body) do
-      {:ok, mint, ref} ->
-        # `gone`: the agent hung up, so the rest is only metered.
-        acc = %{status: nil, started: false, gone: false, thread_id: thread_id, meter: nil}
-        loop_response(conn, token, mint, ref, acc)
+    if HalC2.ReviewSandbox.gateway_active?(token) do
+      case Mint.HTTP.request(mint, conn.method, target.path_and_query, headers, body) do
+        {:ok, mint, ref} ->
+          # `gone`: the agent hung up, so the rest is only metered.
+          acc = %{
+            status: nil,
+            started: false,
+            gone: false,
+            thread_id: thread_id,
+            token: token,
+            meter: nil
+          }
 
-      {:error, _mint, reason} ->
-        json_error(conn, 502, "Upstream request failed: #{format_error(reason)}")
+          loop_response(conn, token, mint, ref, acc)
+
+        {:error, _mint, reason} ->
+          json_error(conn, 502, "Upstream request failed: #{format_error(reason)}")
+      end
+    else
+      json_error(conn, 403, "The review's sandbox closed.")
     end
   end
 
@@ -363,7 +377,10 @@ defmodule HalC2.ReviewSandbox.Gateway do
   end
 
   defp settle(%{meter: nil}), do: :ok
-  defp settle(acc), do: HalC2.ReviewSandbox.charged(acc.thread_id, Meter.finish(acc.meter))
+  defp settle(acc), do: charge(acc, Meter.finish(acc.meter))
+
+  defp charge(acc, tokens),
+    do: HalC2.ReviewSandbox.charged(acc.thread_id, acc.token, tokens)
 
   defp handle_responses(conn, token, mint, ref, acc, []) do
     loop_response(conn, token, mint, ref, acc)
@@ -433,7 +450,7 @@ defmodule HalC2.ReviewSandbox.Gateway do
 
   defp metered(acc, data) do
     {meter, tokens} = Meter.feed(acc.meter, data)
-    HalC2.ReviewSandbox.charged(acc.thread_id, tokens)
+    charge(acc, tokens)
     %{acc | meter: meter}
   end
 

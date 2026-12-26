@@ -3240,6 +3240,39 @@ defmodule HalC2.CodeReviewTest do
     assert posts(context) == []
   end
 
+  # From the review of hal-c2/hal-c2#4116: a look while the agent works replaces the
+  # facts of who stands behind the pull request with a newer push's, which say nothing
+  # of who supplied the commit the agent was given.
+  test "a review is not posted on its own on the word of a push it did not review", context do
+    custodian = %{"__typename" => "User", "login" => "custodian", "id" => "id-custodian"}
+    rules!(context, head: 1, committers: [custodian])
+    save_settings(%{"publishing" => "automatic", "trustedLogins" => ["custodian"]})
+    # A look binds the trusted login to its account.
+    refresh()
+    review = start_review()
+
+    # Whoever supplied commit 1 is not trusted any more; commit 2 is the member's own.
+    save_settings(%{"publishing" => "automatic", "trustedLogins" => []})
+    push!(context, 2)
+    rules!(context, head: 2, updated: "2026-09-02T00:00:00Z")
+    refresh()
+    assert %{"status" => "running", "untrusted" => nil} = review()
+    assert review()["trust"]["headSha"] == context.shas[2]
+
+    {:ok, _} =
+      HalC2.Plugins.call_tool(
+        "code_review_report",
+        %{"verdict" => "approve", "summary" => "Looks right.", "comments" => []},
+        review["threadId"]
+      )
+
+    settle()
+    assert %{"status" => "waiting", "verdict" => "approve", "publishError" => nil} = review()
+    refresh()
+    assert %{"status" => "waiting"} = review()
+    assert posts(context) == []
+  end
+
   # The run chose its lane from the commits read when it began. A push read while it
   # fetched must not reach that lane if it would not have been given it.
   test "a run on this machine does not take up an unsigned push to a fork", context do

@@ -49,6 +49,13 @@ defmodule HalC2.AcpContainedFilesPropTest do
   end
 
   defp run(asks) do
+    answers(asks)
+  after
+    # The scratch home is the whole VM's until this puts the last one back.
+    HalC2.Prop.stop_services()
+  end
+
+  defp answers(asks) do
     dir = HalC2.Prop.scratch_home("acp-contained")
     ws = Path.join(dir, "ws")
     File.mkdir_p!(ws)
@@ -58,9 +65,9 @@ defmodule HalC2.AcpContainedFilesPropTest do
 
     results =
       for {sandbox, agent, method, path} <- asks do
-        before = tree(dir)
+        {outside, inside} = {files(dir), files(ws)}
         reply = ask(agent, Map.put(sandbox, :cwd, ws), method, params(path, ws, dir))
-        {sandbox, method, reply, before == tree(dir)}
+        {sandbox, method, reply, {outside == files(dir), inside == files(ws)}}
       end
 
     Enum.all?(results, &kept?/1)
@@ -68,12 +75,12 @@ defmodule HalC2.AcpContainedFilesPropTest do
     |> aggregate(for {sandbox, _, _, _} <- results, do: contained?(sandbox))
   end
 
-  defp kept?({sandbox, method, reply, unchanged}) do
+  defp kept?({sandbox, method, reply, {outside_kept?, inside_kept?}}) do
     if contained?(sandbox),
       do:
-        unchanged and
+        outside_kept? and inside_kept? and
           reply == {:error, %{"code" => -32601, "message" => "#{method} is not supported"}},
-      else: not match?({:ok, %{"content" => "secret"}}, reply)
+      else: outside_kept? and not match?({:ok, %{"content" => "secret"}}, reply)
   end
 
   defp contained?(sandbox),
@@ -89,13 +96,11 @@ defmodule HalC2.AcpContainedFilesPropTest do
     end
   end
 
-  # What is outside the checkout, and inside it.
-  defp tree(dir) do
-    for folder <- [dir, Path.join(dir, "ws")],
-        path <- Path.wildcard(Path.join(folder, "*")),
-        File.regular?(path) do
-      {path, File.read!(path)}
-    end
+  # The files of `folder` and what they hold.
+  defp files(folder) do
+    for path <- Path.wildcard(Path.join(folder, "*")),
+        File.regular?(path),
+        do: {path, File.read!(path)}
   end
 
   defp params(:none, _ws, _dir), do: %{}

@@ -33,6 +33,19 @@ defmodule HalC2.ReviewSandbox.GatewayTest do
     end
   end
 
+  # The test's connection, whose review closes while the gateway reads its body.
+  defmodule ClosingWhileRead do
+    defdelegate send_resp(payload, status, headers, body), to: Plug.Adapters.Test.Conn
+    defdelegate send_chunked(payload, status, headers), to: Plug.Adapters.Test.Conn
+    defdelegate chunk(payload, body), to: Plug.Adapters.Test.Conn
+    defdelegate get_http_protocol(payload), to: Plug.Adapters.Test.Conn
+
+    def read_req_body(%{closes: token} = payload, opts) do
+      :ets.delete(HalC2.ReviewSandbox, {:gateway, token})
+      Plug.Adapters.Test.Conn.read_req_body(payload, opts)
+    end
+  end
+
   @key "real-cliproxyapi-key"
 
   setup do
@@ -101,6 +114,16 @@ defmodule HalC2.ReviewSandbox.GatewayTest do
     conn =
       conn(:post, "/review-proxy/#{token}/v1/messages", "{}")
       |> Gateway.call(token, ["v1", "messages"])
+
+    assert conn.status == 403
+    refute_received {:upstream, _, _, _, _, _}
+  end
+
+  test "sends nothing on for a review that closed while the body was read", %{token: token} do
+    conn = conn(:post, "/review-proxy/#{token}/v1/messages", "{}")
+    {_, payload} = conn.adapter
+    conn = %{conn | adapter: {ClosingWhileRead, Map.put(payload, :closes, token)}}
+    conn = Gateway.call(conn, token, ["v1", "messages"])
 
     assert conn.status == 403
     refute_received {:upstream, _, _, _, _, _}

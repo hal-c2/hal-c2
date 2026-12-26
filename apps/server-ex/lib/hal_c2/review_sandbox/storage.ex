@@ -5,9 +5,12 @@ defmodule HalC2.ReviewSandbox.Storage do
   a file (`HalC2.Subprocess.Durable`).
 
   `HalC2.ReviewSandbox` measures a review as it opens (`measure/1`) and now and then after
-  (`exceeded/2`), and closes one past what `limits/0` lets it add, or one it cannot measure
-  in the time they give. `du` misses what the agent hides from it, such as a file it
-  deleted and still writes, so a disk about to be full ends a review as well.
+  (`exceeded/2`), and closes one past what `limits/0` lets it add, or one it cannot
+  measure. `du` misses what the agent hides from it, such as a file it deleted and still
+  writes, so a disk about to be full ends a review as well.
+
+  This finds a review that has filled too much; it does not keep one from doing so. What
+  is written between two measurements, up to a minute apart, is only seen by the next.
   """
 
   @gib 1024 * 1024 * 1024
@@ -24,7 +27,10 @@ defmodule HalC2.ReviewSandbox.Storage do
   """
   def limits, do: Map.merge(@limits, Application.get_env(:hal_c2, :review_sandbox_storage, %{}))
 
-  @doc "What the review in `spec` (an `HalC2.AgentSandbox` spec) fills now."
+  @doc """
+  What the review in `spec` (an `HalC2.AgentSandbox` spec) fills now. Raises, as
+  `exceeded/2` does, when this machine cannot tell: no measurement is not an empty disk.
+  """
   @spec measure(map) :: used
   def measure(spec) do
     folders = folders(spec)
@@ -69,21 +75,22 @@ defmodule HalC2.ReviewSandbox.Storage do
          {total, _} <- Integer.parse(line) do
       total
     else
-      _ -> 0
+      _ -> raise "du gave no total for a review's folders"
     end
   end
 
-  # The least free of the folders' disks. `:infinity`, which no limit is over, when `df`
-  # cannot tell.
+  # The least free of the folders' disks.
   defp free(folders) do
     {out, _status} = quietly(["df", "-Pk" | folders])
 
-    for line <- out |> String.split("\n", trim: true) |> Enum.drop(1),
-        [_, _, _, available | _] <- [String.split(line)],
-        {kib, ""} <- [Integer.parse(available)],
-        reduce: :infinity do
-      least -> min(least, kib * 1024)
-    end
+    available =
+      for line <- out |> String.split("\n", trim: true) |> Enum.drop(1),
+          [_, _, _, available | _] <- [String.split(line)],
+          {kib, ""} <- [Integer.parse(available)],
+          do: kib * 1024
+
+    if available == [], do: raise("df told no free space for a review's folders")
+    Enum.min(available)
   end
 
   defp quietly(argv),

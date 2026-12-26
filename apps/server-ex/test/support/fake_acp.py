@@ -373,7 +373,7 @@ for line in sys.stdin:
     if method == "initialize":
         if os.environ.get("FAKE_ACP_LOG"):
             with open(os.environ["FAKE_ACP_LOG"], "a") as f:
-                f.write(json.dumps({"method": "env", "params": {k: v for k, v in os.environ.items() if k.startswith("HAL_C2_ACP_MCP_")}}) + "\n")
+                f.write(json.dumps({"method": "env", "params": {k: v for k, v in os.environ.items() if k.startswith("HAL_C2_ACP_MCP_")}, "capabilities": params.get("clientCapabilities")}) + "\n")
         send({"id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "Fake", "version": VERSION},
               "authMethods": [{"id": "browser", "name": "Browser login"},
                               {"id": "cli", "name": "CLI login", "type": "terminal", "args": ["login"]}],

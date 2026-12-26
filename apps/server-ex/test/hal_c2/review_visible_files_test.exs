@@ -130,7 +130,12 @@ defmodule HalC2.ReviewVisibleFilesTest do
     test "finds the program behind an env that changes variables", %{home: home} do
       agent = script(Path.join(home, "tools/agent/agent"))
 
-      for env <- [["env", "-u", "A", "-u", "B"], ["env", "A=1", "B=/x"], ["env"]],
+      for env <- [
+            ["env", "-u", "A", "-u", "B"],
+            ["env", "A=1", "B=/x"],
+            ["env"],
+            ["/usr/bin/env", "-u", "A", "B=/x"]
+          ],
           do: assert(launch(env ++ [agent], "") == [Path.dirname(agent)])
 
       assert launch(["env"], "") == []

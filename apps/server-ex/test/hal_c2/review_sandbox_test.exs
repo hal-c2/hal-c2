@@ -933,11 +933,12 @@ defmodule HalC2.ReviewSandboxTest do
       thread_id = "review-both-#{System.unique_integer([:positive])}"
       assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
 
-      assert :ok = ReviewSandbox.charged(thread_id, 600)
+      %{gateway_token: token} = ReviewSandbox.binding(thread_id)
+      assert :ok = ReviewSandbox.charged(thread_id, token, 600)
       assert :ok = ReviewSandbox.spent(thread_id, "main", 600)
       assert ReviewSandbox.ended_settled(thread_id) == nil
 
-      assert :ok = ReviewSandbox.charged(thread_id, 401)
+      assert :ok = ReviewSandbox.charged(thread_id, token, 401)
       assert ReviewSandbox.ended_settled(thread_id) == "tokens"
     end
 
@@ -1057,13 +1058,64 @@ defmodule HalC2.ReviewSandboxTest do
       assert File.exists?(lease_file(thread_id))
     end
 
+    for {how, scratch_stays?} <- [{"goes with its review", false}, {"keeps the lease", true}] do
+      test "a scratch folder the user has since moved away from #{how}", %{
+        checkout: checkout,
+        clone: clone,
+        tmp: tmp
+      } do
+        HalC2.Test.Env.put_app(:home, Path.join(tmp, "mc"))
+        start_supervised!(HalC2.Settings)
+        thread_id = "review-scratch-#{System.unique_integer([:positive])}"
+        assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
+        scratch = HalC2.Scratch.thread_dir(thread_id)
+        fill(scratch, 10)
+
+        chosen = Path.join(HalC2.Paths.cache_dir(), "chosen-#{thread_id}")
+        choose = &Map.put(&1, "storageCleanup", %{"temporaryFilesFolder" => chosen})
+        {:ok, _} = HalC2.Settings.update(choose)
+        refute HalC2.Scratch.thread_dir(thread_id) == scratch
+
+        # Nothing goes from a folder closed to writing.
+        if unquote(scratch_stays?), do: File.chmod!(Path.dirname(scratch), 0o500)
+
+        on_exit(fn ->
+          File.chmod(Path.dirname(scratch), 0o700)
+          File.rm_rf(scratch)
+          File.rm_rf(chosen)
+          File.rm(lease_file(thread_id))
+        end)
+
+        stopped_receipts(thread_id)
+        assert :ok = ReviewSandbox.close(thread_id, "tokens", "code-review")
+        cleared = not unquote(scratch_stays?)
+        assert_receive {:review_stopped, ^thread_id, %{cleared: ^cleared}}, 5_000
+        assert File.exists?(scratch) == unquote(scratch_stays?)
+        assert File.exists?(lease_file(thread_id)) == unquote(scratch_stays?)
+
+        if unquote(scratch_stays?) do
+          # The next boot knows the folder from the lease, and tries again.
+          File.chmod!(Path.dirname(scratch), 0o700)
+          stop_supervised!(ReviewSandbox)
+          start_supervised!(ReviewSandbox)
+          assert_receive {:review_stopped, ^thread_id, %{cleared: true}}, 5_000
+          refute File.exists?(scratch)
+          refute File.exists?(lease_file(thread_id))
+        end
+      end
+    end
+
     test "a reopened review has a budget of its own", %{checkout: checkout, clone: clone} do
       thread_id = "review-reopen-#{System.unique_integer([:positive])}"
       assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
       old_token = ReviewSandbox.binding(thread_id).gateway_token
       assert :ok = ReviewSandbox.spent(thread_id, "main", 600)
+      assert :ok = ReviewSandbox.watch_gateway(old_token, thread_id)
 
       assert {:ok, _} = open_review(thread_id, checkout, clone, 1_000)
+      # A model call the old sandbox left open ends, and is not charged to the new one.
+      assert_received {:review_sandbox_closed, ^thread_id}
+      assert :ok = ReviewSandbox.charged(thread_id, old_token, 5_000)
       assert :ok = ReviewSandbox.spent(thread_id, "sub-1", 600)
       assert ReviewSandbox.ended_settled(thread_id) == nil
       assert %{gateway_token: token} = ReviewSandbox.binding(thread_id)
@@ -1156,16 +1208,54 @@ defmodule HalC2.ReviewSandboxTest do
       checkout: checkout,
       clone: clone
     } do
-      HalC2.Test.Env.put_app(:review_sandbox_storage, %{free: 0, measure_ms: 0})
       thread_id = "review-unmeasured-#{System.unique_integer([:positive])}"
       assert {:ok, _} = open_review(thread_id, checkout, clone, 0)
       stopped_receipts(thread_id)
       token = ReviewSandbox.binding(thread_id).gateway_token
+      HalC2.Test.Env.put_app(:review_sandbox_storage, %{free: 0, measure_ms: 0})
 
       send(ReviewSandbox, {:measure, thread_id, token})
       assert_receive {:review_stopped, ^thread_id, _}, 5_000
       assert ReviewSandbox.ended(thread_id) == "storage"
-      assert ReviewSandbox.ended_text("storage") =~ "could measure in time"
+      assert ReviewSandbox.ended_text("storage") =~ "could not measure"
+    end
+
+    @tag capture_log: true
+    test "a review whose measurements keep failing is stopped", %{
+      checkout: checkout,
+      clone: clone,
+      tmp: tmp
+    } do
+      thread_id = "review-blind-#{System.unique_integer([:positive])}"
+      assert {:ok, _} = open_review(thread_id, checkout, clone, 0)
+      stopped_receipts(thread_id)
+      token = ReviewSandbox.binding(thread_id).gateway_token
+
+      # A `du` that tells nothing is not an empty disk.
+      bin = Path.join(tmp, "blind")
+      File.mkdir_p!(bin)
+      File.write!(Path.join(bin, "du"), "#!/bin/sh\nexit 1\n")
+      File.chmod!(Path.join(bin, "du"), 0o755)
+      HalC2.Test.Env.put_system("PATH", bin <> ":" <> System.get_env("PATH"))
+
+      send(ReviewSandbox, {:measure, thread_id, token})
+      assert_receive {:review_stopped, ^thread_id, _}, 15_000
+      assert ReviewSandbox.ended(thread_id) == "storage"
+    end
+
+    test "a review whose folders cannot be measured does not open", %{
+      checkout: checkout,
+      clone: clone
+    } do
+      HalC2.Test.Env.put_app(:review_sandbox_storage, %{measure_ms: 0})
+      thread_id = "review-unmeasurable-#{System.unique_integer([:positive])}"
+      homes = Path.join(HalC2.Paths.cache_dir(), "review-sandboxes")
+      before = Path.wildcard(Path.join(homes, "*"))
+
+      assert {:error, message} = open_review(thread_id, checkout, clone, 0)
+      assert message =~ "could not measure the review's storage"
+      assert ReviewSandbox.binding(thread_id) == nil
+      assert Path.wildcard(Path.join(homes, "*")) == before
     end
 
     test "a program whose review closes while it starts is ended", %{
