@@ -1,0 +1,194 @@
+{
+  "same": [
+    {
+      "why": "a user, port, query, fragment and one .git are not part of the name",
+      "key": "github.com/acme/shop",
+      "addresses": [
+        "https://github.com/Acme/Shop",
+        "https://github.com/acme/shop.git?ref=main",
+        "https://github.com/acme/shop.git#readme",
+        "https://user:to@ken@GitHub.com:443/acme/shop.git/",
+        "ssh://git@github.com:22/acme/shop.git",
+        "git://github.com/acme/shop",
+        "git@github.com:acme/shop.git",
+        "github.com:/acme/shop",
+        "[git@github.com:22]:acme/shop.git",
+        " git@github.com:acme/shop\n"
+      ]
+    },
+    {
+      "why": "only one .git goes",
+      "key": "github.com/acme/my.git",
+      "addresses": ["https://github.com/acme/my.git.git", "git@github.com:acme/my.git.git"]
+    },
+    {
+      "why": "a name can end in anything an escape stands for, a line break too",
+      "key": "github.com/acme/a%0a",
+      "addresses": ["https://github.com/acme/a%0a.git"]
+    },
+    {
+      "why": "an IPv6 host is the same in every form and spelling",
+      "key": "2001:db8::1/acme/shop",
+      "addresses": [
+        "git@[2001:db8::1]:acme/shop.git",
+        "[2001:DB8:0:0::1]:acme/shop",
+        "ssh://git@[2001:db8::1]:2222/acme/shop.git",
+        "https://[2001:db8::1]/acme/shop"
+      ]
+    },
+    {
+      "why": "a path is compared by what its escapes stand for",
+      "key": "example.com/acme/my%20shop",
+      "addresses": [
+        "https://example.com/acme/my%20shop",
+        "https://example.com/Acme/My%20Shop.git",
+        "https://example.com/%61cme/m%79%20shop",
+        "https://example.com/acme/my shop",
+        "git@example.com:acme/my shop",
+        "ssh://git@example.com/acme/my%20shop"
+      ]
+    },
+    {
+      "why": "a letter outside ASCII has one case and one escape",
+      "key": "example.com/acme/caf%c3%a9",
+      "addresses": [
+        "https://example.com/acme/caf%C3%A9",
+        "https://example.com/acme/CAFÉ",
+        "git@example.com:acme/café.git"
+      ]
+    },
+    {
+      "why": "an escaped slash separates nothing",
+      "key": "example.com/a/b%2fc",
+      "addresses": ["https://example.com/a/b%2Fc"]
+    },
+    {
+      "why": "a # that is escaped starts no fragment",
+      "key": "example.com/a/c%23",
+      "addresses": ["https://example.com/a/c%23", "git@example.com:a/C#"]
+    },
+    {
+      "why": "a dot segment never becomes one that means something",
+      "key": "example.com/a/%2e%2e",
+      "addresses": ["https://example.com/a/...git", "https://example.com/a/%2E%2e"]
+    },
+    {
+      "why": "a malformed escape stands for itself",
+      "key": "example.com/a/100%25",
+      "addresses": ["https://example.com/a/100%", "https://example.com/a/100%25.git"]
+    },
+    {
+      "why": "bytes that are no text stay escaped",
+      "key": "example.com/a/%00%ff",
+      "addresses": ["https://example.com/a/%00%FF"]
+    },
+    {
+      "why": "a percent in ssh's own form is a character of the name",
+      "key": "example.com/o/a%2562",
+      "addresses": [
+        "git@example.com:o/a%62",
+        "example.com:/o/a%62.git",
+        "[example.com:22]:O/A%62",
+        "ssh://git@example.com/o/a%2562"
+      ]
+    },
+    {
+      "why": "a percent in a URL starts an escape",
+      "key": "example.com/o/ab",
+      "addresses": ["git@example.com:o/ab", "ssh://git@example.com/o/a%62"]
+    },
+    {
+      "why": "Azure DevOps has one name over ssh and https",
+      "key": "dev.azure.com/org/my%20proj/_git/repo",
+      "addresses": [
+        "git@ssh.dev.azure.com:v3/Org/My%20Proj/repo",
+        "https://org@dev.azure.com/org/my%20proj/_git/Repo"
+      ]
+    },
+    {
+      "why": "Azure DevOps' server decodes ssh's own form",
+      "key": "dev.azure.com/org/proj/_git/caf%c3%a9",
+      "addresses": [
+        "git@ssh.dev.azure.com:v3/org/%70roj/caf%C3%A9",
+        "https://dev.azure.com/org/proj/_git/café"
+      ]
+    },
+    {
+      "why": "Azure DevOps' older address",
+      "key": "org.visualstudio.com/proj/_git/repo",
+      "addresses": [
+        "org@vs-ssh.visualstudio.com:v3/Org/proj/repo",
+        "https://org.visualstudio.com/proj/_git/repo"
+      ]
+    },
+    {
+      "why": "Azure DevOps keeps its .git",
+      "key": "dev.azure.com/org/proj/_git/repo.git",
+      "addresses": [
+        "https://dev.azure.com/org/proj/_git/repo.git",
+        "git@ssh.dev.azure.com:v3/org/proj/repo.git"
+      ]
+    },
+    {
+      "why": "a repository right under _git keeps its .git on any host",
+      "key": "tfs.example.com/tfs/collection/proj/_git/repo.git",
+      "addresses": ["https://tfs.example.com/tfs/Collection/proj/_git/repo.git"]
+    },
+    {
+      "why": "_git elsewhere in the path keeps nothing",
+      "key": "example.com/_git/tools/shop",
+      "addresses": [
+        "https://example.com/_git/tools/shop.git",
+        "git@example.com:_git/tools/shop.git"
+      ]
+    },
+    {
+      "why": "a repository named _git loses its .git",
+      "key": "example.com/acme/_git",
+      "addresses": ["https://example.com/acme/_git.git", "git@example.com:acme/_git.git"]
+    },
+    {
+      "why": "a Windows path names no host",
+      "key": "c:\\code\\shop",
+      "addresses": ["c:\\code\\shop.git", "C:\\code\\shop"]
+    },
+    {
+      "why": "a drive letter is no host",
+      "key": "c:/code/shop",
+      "addresses": ["c:/code/shop.git"]
+    },
+    {
+      "why": "a remote helper is no host",
+      "key": "ext::sh -c x/y",
+      "addresses": ["ext::sh -c x/y.git"]
+    },
+    {
+      "why": "one path segment names no repository",
+      "key": "https://example.com/a",
+      "addresses": ["https://example.com/a.git", "https://example.com/a/"]
+    }
+  ],
+  "paths": [
+    { "path": "Acme/My shop", "key": "acme/my%20shop" },
+    { "path": "acme/caf%C3%89", "key": "acme/caf%c3%a9" },
+    { "path": "acme/café", "key": "acme/caf%c3%a9" },
+    { "path": "a/b%2Fc", "key": "a/b%2fc" },
+    { "path": "a/%2e%2E/c", "key": "a/%2e%2e/c" },
+    { "path": "a/b%2541", "key": "a/b%2541" },
+    { "path": "a/100%", "key": "a/100%25" },
+    { "path": "a/%00%ff", "key": "a/%00%ff" },
+    { "path": "a/b[c]|d", "key": "a/b%5bc%5d%7cd" },
+    { "path": "a/b!$&'()*+,;=:@~d", "key": "a/b!$&'()*+,;=:@~d" },
+    { "path": "a/ΑΣ", "key": "a/%ce%b1%cf%83" }
+  ],
+  "parts": [
+    {
+      "address": "https://GitHub.com/Acme/Caf%C3%A9.git?x=1",
+      "host": "github.com",
+      "path": "Acme/Caf%C3%A9"
+    },
+    { "address": "git@example.com:Acme/a%62.git", "host": "example.com", "path": "Acme/a%62" },
+    { "address": "git@[2001:DB8::1]:Acme/Shop.git", "host": "2001:db8::1", "path": "Acme/Shop" },
+    { "address": "/srv/git/shop", "host": null, "path": null }
+  ]
+}

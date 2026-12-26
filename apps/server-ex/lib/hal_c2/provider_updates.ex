@@ -11,8 +11,8 @@ defmodule HalC2.ProviderUpdates do
   background at most hourly unless the user turned off
   `enableProviderUpdateChecks`; providers are re-announced when it arrives.
   The update runs whatever installed
-  the CLI, told apart by where its executable really lives: Homebrew, a global npm
-  prefix, or Claude Code's own `claude update` and OpenCode's own `opencode upgrade`. Anything else is reported without
+  the CLI, told apart by where its executable really lives: mise (only for a tool mise
+  holds at `latest`), Homebrew, a global npm prefix, or Claude Code's own `claude update` and OpenCode's own `opencode upgrade`. Anything else is reported without
   an update command.
 
   Updates through one installer run one at a time; a provider waiting its turn,
@@ -51,18 +51,12 @@ defmodule HalC2.ProviderUpdates do
   @update_minutes 30
   @cut_off "Update stopped before it finished."
   # What the user is shown is what `run/3` runs: a mise upgrade under the name mise
-  # configures the tool by once a version check has read it (`mise_tool/3`), else under
-  # the provider's short name (always as `mise`). Listing providers never waits on mise.
-  defp shown_command(driver, path, instance, ["mise", "upgrade", short] = command, checks?) do
-    name =
-      if checks?,
-        do: mise_tool(path, command, update_env(driver, instance, command)),
-        else: known_mise_tool(path)
+  # configures the tool by once it has been asked, else under the provider's short name
+  # (always as `mise`). Listing providers never waits on mise.
+  defp shown_command(path, ["mise", "upgrade", short]),
+    do: ["mise", "upgrade", known_mise(path)[:name] || short]
 
-    ["mise", "upgrade", name || short]
-  end
-
-  defp shown_command(_driver, _path, _instance, command, _checks?), do: command
+  defp shown_command(_path, command), do: command
 
   # What mise calls each provider's tool when it is not configured by a backend name.
   @mise_tools %{
@@ -83,13 +77,14 @@ defmodule HalC2.ProviderUpdates do
   def advisory(driver, path, current, instance \\ nil) do
     instance = instance || driver
 
-    update = update_command(driver, path)
     checks? = HalC2.Settings.settings()["enableProviderUpdateChecks"] != false
+    if checks?, do: ask_mise(driver, path, instance)
+    update = update_command(driver, path)
     latest = if checks?, do: latest_for(driver, path, update, instance)
 
     # A command the user runs by hand (WinGet) is shown, but never run for them.
     shown =
-      (update && shown_command(driver, path, instance, update, checks?)) ||
+      (update && shown_command(path, update)) ||
         manual_command(driver, path) || macports_command(path)
 
     # What the user was shown; an update checks the installation still matches it.
@@ -128,6 +123,9 @@ defmodule HalC2.ProviderUpdates do
   # follows, not with npm. A Homebrew-cask Grok is compared with the version
   # that cask would install, read from its own brew. Everything else follows
   # the npm registry (for Grok, `@xai-official/grok`, what `grok update` installs).
+  defp latest_for(driver, path, ["mise", "upgrade", _] = update, _instance),
+    do: mise_latest(driver, path, update)
+
   defp latest_for("claudeAgent", _path, [_executable, "update"], instance),
     do: channel_latest({:claude_channel, claude_channel(instance)})
 
@@ -152,6 +150,9 @@ defmodule HalC2.ProviderUpdates do
 
   # The release `latest_for/4` names, read now rather than from the hour's cache; nil
   # when its source does not answer.
+  defp reread_latest(driver, path, ["mise", "upgrade", _] = update, _instance),
+    do: mise_latest(driver, path, update)
+
   defp reread_latest("claudeAgent", _path, [_executable, "update"], instance),
     do: read_channel({:claude_channel, claude_channel(instance)})
 
@@ -688,6 +689,11 @@ defmodule HalC2.ProviderUpdates do
     put_state(instance, "running", started, "Updating provider.")
     offered = :persistent_term.get({__MODULE__, instance, :offered}, nil)
     path = executable(driver, instance)
+
+    if HalC2.Settings.settings()["enableProviderUpdateChecks"] != false and
+         Application.get_env(:hal_c2, :provider_update_checks, true),
+       do: read_mise(driver, path, instance)
+
     command = path && update_command(driver, path)
     # Read once: the release checked below is the one the installer would fetch.
     latest = command && target == nil && fresh_latest(driver, path, command, instance)
@@ -708,7 +714,7 @@ defmodule HalC2.ProviderUpdates do
         argv = if target, do: targeted(command, target), else: command
         env = update_env(driver, instance, command)
 
-        case command(mise_named(argv, path, env), env) do
+        case command(shown_command(path, argv), env) do
           {0, output, _line} ->
             verify(driver, instance, started, output, target)
 
@@ -827,42 +833,37 @@ defmodule HalC2.ProviderUpdates do
     end
   end
 
-  # `mise upgrade <short name>` misses a tool configured by its backend name (such as
-  # `npm:@openai/codex`), so an update runs under the name `run/3` was shown: read afresh
-  # while version checks are on, as the latest release is, else the one last read, else
-  # the short name.
-  defp mise_named(["mise", "upgrade", short] = argv, path, env) do
-    if HalC2.Settings.settings()["enableProviderUpdateChecks"] != false and
-         Application.get_env(:hal_c2, :provider_update_checks, true),
-       do: read_mise_tool(path, argv, env)
+  # Asks mise about the executable in the background, when mise owns it and what it
+  # said is missing or stale.
+  defp ask_mise(driver, path, instance) do
+    if mise_owned?(driver, path) do
+      case :persistent_term.get({__MODULE__, :mise_tool, path}, nil) do
+        {_, read_at} ->
+          if System.monotonic_time(:millisecond) - read_at > @ttl,
+            do: refresh_mise(driver, path, instance)
 
-    ["mise", "upgrade", known_mise_tool(path) || short]
-  end
-
-  defp mise_named(argv, _path, _env), do: argv
-
-  # The name mise upgrades `path`'s tool by, as last read, starting a read in the
-  # background when it is missing or stale; nil until a read has answered.
-  defp mise_tool(path, argv, env) do
-    case :persistent_term.get({__MODULE__, :mise_tool, path}, nil) do
-      {name, read_at} ->
-        if System.monotonic_time(:millisecond) - read_at > @ttl,
-          do: refresh_mise_tool(path, argv, env)
-
-        name
-
-      nil ->
-        refresh_mise_tool(path, argv, env)
-        nil
+        nil ->
+          refresh_mise(driver, path, instance)
+      end
     end
   end
 
-  defp known_mise_tool(path) do
-    with {name, _read_at} <- :persistent_term.get({__MODULE__, :mise_tool, path}, nil),
-         do: name
+  defp known_mise(path) do
+    case :persistent_term.get({__MODULE__, :mise_tool, path}, nil) do
+      {tool, _read_at} when is_map(tool) -> tool
+      _ -> %{}
+    end
   end
 
-  defp refresh_mise_tool(path, argv, env) do
+  # What mise offers, once it has been asked; until then what `driver`'s registry does.
+  defp mise_latest(driver, path, update) do
+    case known_mise(path) do
+      %{latest: latest} -> latest
+      _ -> latest(driver, update)
+    end
+  end
+
+  defp refresh_mise(driver, path, instance) do
     key = {__MODULE__, :mise_tool, path, :reading}
 
     if Application.get_env(:hal_c2, :provider_update_checks, true) &&
@@ -871,7 +872,7 @@ defmodule HalC2.ProviderUpdates do
 
       Task.start(fn ->
         try do
-          read_mise_tool(path, argv, env)
+          read_mise(driver, path, instance)
         after
           HalC2.PersistentTerm.put(key, false)
           # Found or not, the read ended, and open clients hear so.
@@ -883,25 +884,29 @@ defmodule HalC2.ProviderUpdates do
 
   # Asks mise now and keeps what it said; a mise that does not answer keeps what an
   # earlier read found.
-  defp read_mise_tool(path, ["mise", "upgrade", short] = argv, env) do
-    now = System.monotonic_time(:millisecond)
-    {last, _} = :persistent_term.get({__MODULE__, :mise_tool, path}, {nil, now})
+  defp read_mise(driver, path, instance) do
+    if mise_owned?(driver, path) do
+      short = @mise_tools[driver]
+      env = update_env(driver, instance, ["mise", "upgrade", short])
+      mise = hd(resolve(["mise"], env))
 
-    name =
-      case mise_lookup(hd(resolve(argv, env)), path, short, env) do
-        {:ok, name} -> name
-        :error -> last
-      end
+      tool =
+        case mise_lookup(mise, path, short, env) do
+          {:ok, tool} -> tool
+          :error -> known_mise(path)
+        end
 
-    HalC2.PersistentTerm.put({__MODULE__, :mise_tool, path}, {name, now})
-    name
+      now = System.monotonic_time(:millisecond)
+      HalC2.PersistentTerm.put({__MODULE__, :mise_tool, path}, {tool, now})
+    end
   end
 
-  # The tool whose installs hold the executable, by the name mise lists it under; `short`
-  # when mise lists no such tool, `:error` when mise does not answer.
+  # The tool whose installs hold the executable: the `:name` mise lists it under, whether
+  # it `:tracks` mise's latest version (only then does `mise upgrade` move it), and that
+  # `:latest` version. `:error` when mise does not answer.
   defp mise_lookup(mise, path, short, env) do
     owner =
-      if String.contains?(path, "/mise/shims/") do
+      if mise_shim?(path) do
         with {:ok, text} <- mise_out(mise, ["which", Path.basename(path)], env),
              do: {:ok, String.trim(text)}
       else
@@ -911,17 +916,42 @@ defmodule HalC2.ProviderUpdates do
     with {:ok, owner} when owner != "" <- owner,
          {:ok, text} <- mise_out(mise, ["ls", "--json", "--installed"], env),
          {:ok, %{} = tools} <- JSON.decode(String.trim(text)) do
-      {:ok,
-       Enum.find_value(tools, short, fn {name, installs} -> holds?(installs, owner) && name end)}
+      # Node's installs also hold what npm put in them, which is npm's.
+      found =
+        Enum.find_value(tools, fn {name, installs} ->
+          install = name != "node" && holding(installs, owner)
+          install && {name, install}
+        end)
+
+      case found do
+        {name, %{"active" => true, "requested_version" => "latest"}} ->
+          {:ok, %{name: name, tracks: true, latest: mise_release(mise, name, env)}}
+
+        {name, _pinned} ->
+          {:ok, %{name: name, tracks: false}}
+
+        nil ->
+          {:ok, %{name: short, tracks: false}}
+      end
     else
       :error -> :error
-      _ -> {:ok, short}
+      _ -> {:ok, %{name: short, tracks: false}}
     end
   end
 
-  defp holds?(installs, owner) do
-    is_list(installs) and
-      Enum.any?(installs, fn
+  defp mise_release(mise, name, env) do
+    with {:ok, text} <- mise_out(mise, ["latest", name], env),
+         version = String.trim(text),
+         true <- Regex.match?(~r/\A\d+(\.\d+)*(-[0-9A-Za-z.-]+)?\z/, version) do
+      version
+    else
+      _ -> nil
+    end
+  end
+
+  defp holding(installs, owner) do
+    is_list(installs) &&
+      Enum.find(installs, fn
         %{"install_path" => root} when is_binary(root) and root != "" ->
           String.starts_with?(owner, String.trim_trailing(root, "/") <> "/")
 
@@ -1048,6 +1078,17 @@ defmodule HalC2.ProviderUpdates do
   # Every other updater runs with the variables the instance's settings give its
   # provider, its PATH included: a Node only that environment puts on the PATH is
   # the one whose npm updates the install.
+  # A standalone Codex's updater finds its install through `CODEX_HOME`, so it runs
+  # against the home the install is in: accounts with homes of their own may share one.
+  defp update_env("codex", instance, [program, "update"]) do
+    env = HalC2.Codex.Home.instance_env(instance)
+
+    case String.split(real_path(program), "/packages/standalone/", parts: 2) do
+      [home, _] -> List.keystore(env, "CODEX_HOME", 0, {"CODEX_HOME", home})
+      [_] -> env
+    end
+  end
+
   defp update_env("codex", instance, _command), do: HalC2.Codex.Home.instance_env(instance)
 
   defp update_env(_driver, instance, _command),
@@ -1056,13 +1097,58 @@ defmodule HalC2.ProviderUpdates do
   # The updater for an executable, as argv, or nil.
   defp update_command(_driver, nil), do: nil
 
+  # mise is asked about first: its launcher can sit where a native installer puts one.
+  # A tool mise holds at a chosen version is the user's to move, and so is a script that
+  # runs one through `mise x`. A shim or command wrapper is mise itself, so what it runs
+  # is only known once mise has said; an install path mise owns says so by itself.
+  defp update_command(driver, path) do
+    short = @mise_tools[driver]
+    known = known_mise(path)
+
+    cond do
+      short == nil -> installer_command(driver, path)
+      mise_script?(path) -> nil
+      mise_shim?(path) -> if known[:tracks], do: ["mise", "upgrade", short]
+      mise_install?(path) -> if known[:tracks] != false, do: ["mise", "upgrade", short]
+      true -> installer_command(driver, path)
+    end
+  end
+
+  defp mise_owned?(driver, path),
+    do: path != nil and @mise_tools[driver] != nil and (mise_shim?(path) or mise_install?(path))
+
+  # A shim or a command wrapper is a link to `mise` itself, wherever it keeps them.
+  defp mise_shim?(path) do
+    String.contains?(path, "/mise/shims/") or
+      String.contains?(path, "/mise/command-wrappers/") or
+      Path.basename(real_path(path), ".exe") == "mise"
+  end
+
+  defp mise_install?(path) do
+    real = real_path(path)
+
+    String.contains?(real, "/mise/installs/") and
+      not String.contains?(real, "/mise/installs/node/")
+  end
+
+  # The path is the provider's own executable, which the MC already runs.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp mise_script?(path) do
+    with {:ok, %File.Stat{type: :regular, size: size}} when size <= 16_384 <- File.stat(path),
+         {:ok, "#!" <> script} <- File.read(path) do
+      Regex.match?(~r/\bmise\s+(x|exec)\b/, script)
+    else
+      _ -> false
+    end
+  end
+
   # Grok updates through `grok update`, which finds the installer that owns
   # the binary — except a Homebrew cask, which brew upgrades so no second
   # install appears beside it. A cask counts as brew's only under the prefix
   # whose own `bin/brew` sits beside its Caskroom; any other cask path is
   # left to the user. A binary that cannot be resolved is never handed to
   # an updater.
-  defp update_command("grok", path) do
+  defp installer_command("grok", path) do
     real = real_path(path)
 
     cond do
@@ -1083,7 +1169,7 @@ defmodule HalC2.ProviderUpdates do
     end
   end
 
-  defp update_command(driver, path) do
+  defp installer_command(driver, path) do
     real = real_path(path)
     package = @packages[driver]
     keg = keg(real)
@@ -1097,11 +1183,6 @@ defmodule HalC2.ProviderUpdates do
       # mise): upgrading that keg would update the manager, not the provider.
       keg in @version_managers ->
         nil
-
-      # mise's own installs, or its shim: mise upgrades the tool, by the name it is
-      # configured under (`mise_named/3` finds it).
-      @mise_tools[driver] != nil and mise?(path, real) ->
-        ["mise", "upgrade", @mise_tools[driver]]
 
       # After mise and Volta, whose own program may live there while what it installs does not.
       by_hand?(path) ->
@@ -1149,6 +1230,9 @@ defmodule HalC2.ProviderUpdates do
              String.ends_with?(path, "/.local/bin/claude")) ->
         [path, "update"]
 
+      driver == "codex" and standalone_codex?(path) ->
+        [path, "update"]
+
       # OpenCode's own installer keeps it in the user's `.opencode/bin`; it upgrades itself,
       # and refuses when it cannot tell for itself that its curl installer put it there.
       # That installer leaves a program: it would write over a script of the user's, which
@@ -1193,9 +1277,6 @@ defmodule HalC2.ProviderUpdates do
       _ -> false
     end
   end
-
-  defp mise?(path, real),
-    do: String.contains?(real, "/mise/installs/") or String.contains?(path, "/mise/shims/")
 
   defp npm_install(real, package) do
     prefix = real |> String.split("/lib/node_modules/") |> hd()
