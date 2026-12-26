@@ -292,6 +292,23 @@ fn an_unreachable_address_says_so() {
     }
 }
 
+// The machine answers HTTPS, with a certificate the phone does not trust.
+#[test]
+fn an_untrusted_certificate_says_so() {
+    let home = Home::new();
+    let mut phone = Phone::start("untrusted", &home, answering(Outcome::Untrusted, json!({})));
+    let link = "router.lan:80/?token=abc";
+    phone.say("pairing.pair", "link", link);
+    assert!(phone.until(|p| p.phase() != "pairing"));
+    assert_eq!(
+        phone.text("error"),
+        "The certificate at router.lan:80 is not trusted on this device, so pairing stopped. To pair without encryption, write the address out as http://router.lan:80."
+    );
+    assert_eq!(phone.phase(), "unpaired");
+    assert_eq!(phone.text("link"), link);
+    assert!(!home.pairing().exists());
+}
+
 // Something answers at the address, and it is not an MC.
 #[test]
 fn an_address_that_is_not_an_mc_says_so() {
