@@ -6420,6 +6420,209 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     context |> acme() |> run_on_acme(ask)
   end
 
+  @databases [
+    %{"const" => "pg", "title" => "PostgreSQL", "description" => "A server"},
+    %{"const" => "sq", "title" => "SQLite", "description" => "One file"}
+  ]
+  @database_options [
+    %{"label" => "PostgreSQL", "description" => "A server"},
+    %{"label" => "SQLite", "description" => "One file"}
+  ]
+
+  defp database(fields \\ %{}) do
+    Map.merge(
+      %{
+        "type" => "string",
+        "title" => "Database",
+        "description" => "Which database should it use?",
+        "oneOf" => @databases
+      },
+      fields
+    )
+  end
+
+  # The content "acme" got for `answers` to the form it asked last, or asks anew.
+  defp form_content(ctx, answers, fields \\ %{}) do
+    ctx = if ctx[:answers], do: ask_form(ctx, ctx.asked), else: ctx
+
+    ctx =
+      respond_form(
+        ctx,
+        Map.merge(%{"type" => "runtime-request.respond", "answers" => answers}, fields)
+      )
+
+    assert %{"action" => "accept", "content" => content} = List.last(ctx.answers)
+    {content, ctx}
+  end
+
+  # As droid 0.90 asks (upstream #20417): the choice is required, and its last option
+  # stands for the text beside it.
+  step "Factory Droid asks the user a question with options and a field for another answer",
+       context do
+    other = %{"const" => "other", "title" => "Other"}
+
+    params =
+      form(%{
+        "question_1" => database(%{"oneOf" => @databases ++ [other]}),
+        "question_1_other" => %{"type" => "string", "title" => "Your own answer"}
+      })
+
+    params = put_in(params["requestedSchema"]["required"], ["question_1"])
+    context |> ask_form(params) |> Map.put(:asked, params)
+  end
+
+  step "the user is asked one question with those options and a free answer", context do
+    assert [
+             %{
+               "id" => "question_1",
+               "header" => "Database",
+               "question" => "Which database should it use?",
+               "options" => @database_options,
+               "multiSelect" => false,
+               "allowCustomAnswer" => true
+             }
+           ] = context.questions
+
+    context
+  end
+
+  step "Droid receives the chosen option, or the user's own words as another answer", context do
+    {content, ctx} = form_content(context, %{"question_1" => "SQLite"})
+    assert content == %{"question_1" => "sq"}
+    {content, ctx} = form_content(ctx, %{"question_1" => "Oracle, on the old host"})
+
+    assert content == %{
+             "question_1" => "other",
+             "question_1_other" => "Oracle, on the old host"
+           }
+
+    ctx
+  end
+
+  step "an OpenCode ACP agent sends an elicitation form with a {string} {string} choice property and a matching {string} free-form property",
+       %{args: [choice, "oneOf", own]} = context do
+    Map.put(
+      context,
+      :asked,
+      form(%{choice => database(), own => %{"type" => "string", "title" => "Or your own"}})
+    )
+  end
+
+  # Its question is in the title and the heading in the description (upstream #24012).
+  step "an OMP ACP agent sends a single-choice elicitation form pairing {string} with {string}",
+       %{args: [choice, own]} = context do
+    question =
+      database(%{"title" => "Which database should it use?", "description" => "Database"})
+
+    typed = %{"type" => "string", "title" => "Other (type your own)"}
+    Map.put(context, :asked, form(%{choice => question, own => typed}))
+  end
+
+  step "the MC converts the elicitation form into a pending user-input request", context do
+    ctx = ask_form(context, context.asked)
+    assert %{"kind" => "user_input", "status" => "pending"} = ctx.request
+    ctx
+  end
+
+  step "the request contains a single question with the advertised choices and a custom-answer option",
+       context do
+    assert [%{"id" => "q0", "options" => @database_options, "allowCustomAnswer" => true}] =
+             context.questions
+
+    context
+  end
+
+  step "the request presents one question keeping the original header, question text and choice labels and descriptions",
+       context do
+    assert [
+             %{
+               "id" => "q0",
+               "header" => "Database",
+               "question" => "Which database should it use?",
+               "options" => @database_options,
+               "allowCustomAnswer" => true
+             }
+           ] = context.questions
+
+    context
+  end
+
+  step "a custom answer routes back through {string} while preserving cancellation and attachment references",
+       %{args: [own]} = context do
+    {content, ctx} = form_content(context, %{"q0" => "Oracle"})
+    assert content == %{own => "Oracle"}
+
+    {:ok, %{"attachmentId" => id, "relativeUrl" => "/api/attachments/upload/" <> token}} =
+      HalC2.Attachments.create_upload_url(%{
+        "type" => "file",
+        "name" => "schema.sql",
+        "mimeType" => "text/plain",
+        "sizeBytes" => 6
+      })
+
+    :ok = HalC2.Attachments.store(token, "tables")
+    file = %{"type" => "file", "id" => id, "name" => "schema.sql", "sizeBytes" => 6}
+    attached = %{"attachmentsByQuestionId" => %{"q0" => [file]}}
+    {content, ctx} = form_content(ctx, %{"q0" => "Oracle"}, attached)
+    assert [^own] = Map.keys(content)
+
+    assert [_, path] =
+             Regex.run(~r/\AOracle\n\nAttached file "schema.sql": (".+")\z/, content[own])
+
+    assert File.read!(JSON.decode!(path)) == "tables"
+
+    ctx =
+      ctx |> ask_form(ctx.asked) |> respond_form(%{"type" => "thread.user-input.dismiss"})
+
+    assert List.last(ctx.answers) == %{"action" => "cancel"}
+    ctx
+  end
+
+  step "an ACP agent asks a form containing a single-choice field and its free-text {string} companion",
+       %{args: [suffix]} = context do
+    typed = %{"type" => "string", "title" => "Another"}
+    Map.put(context, :asked, form(%{"base" => database(), ("base" <> suffix) => typed}))
+  end
+
+  step "the form is presented to the user", context do
+    ask_form(context, context.asked)
+  end
+
+  step "the pair is folded into one question step with a custom text choice", context do
+    assert [%{"id" => "base", "options" => @database_options, "allowCustomAnswer" => true}] =
+             context.questions
+
+    {content, ctx} = form_content(context, %{"base" => "Oracle"})
+    assert content == %{"base__other" => "Oracle"}
+    ctx
+  end
+
+  step "a multi-select field with a {string} companion still keeps both fields so options and custom text are both returned",
+       %{args: [suffix]} = context do
+    own = "bases" <> suffix
+
+    params =
+      form(%{
+        "bases" => %{
+          "type" => "array",
+          "title" => "Databases",
+          "items" => %{"anyOf" => @databases}
+        },
+        own => %{"type" => "string", "title" => "Another"}
+      })
+
+    ctx = context |> ask_form(params) |> Map.drop([:answers])
+
+    assert [
+             %{"id" => "bases", "multiSelect" => true, "allowCustomAnswer" => false},
+             %{"id" => ^own, "options" => [], "allowCustomAnswer" => true}
+           ] = ctx.questions
+
+    {content, ctx} = form_content(ctx, %{"bases" => ["PostgreSQL", "SQLite"], own => "Oracle"})
+    assert content == %{"bases" => ["pg", "sq"], own => "Oracle"}
+    ctx
+  end
+
   step "the MC advertised only URL requests to an ACP agent", context do
     acme(context)
   end

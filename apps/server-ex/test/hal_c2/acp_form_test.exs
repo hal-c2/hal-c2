@@ -275,4 +275,94 @@ defmodule HalC2.Acp.FormTest do
     assert Form.content(params, %{"q0" => ["Oracle"]}) == :no_option
     assert Form.content(params, %{"q1" => ["Linux", "BSD"]}) == :no_option
   end
+
+  # Factory Droid's question: `other` is one of the choices, and its words are beside it.
+  test "a choice of another answer takes its words in one question" do
+    question =
+      choice("Database", [{"option_1", "Postgres"}, {"option_2", "SQLite"}, {"other", "Other"}])
+
+    params = form(%{"q_1" => question, "q_1_other" => typed()}, ["q_1"])
+
+    assert [
+             %{
+               "id" => "q_1",
+               "header" => "Database",
+               "question" => "Which database?",
+               "options" => [%{"label" => "Postgres"}, %{"label" => "SQLite"}],
+               "allowCustomAnswer" => true,
+               "required" => true
+             }
+           ] = Form.questions(params)
+
+    for {answer, content} <- [
+          {"SQLite", %{"q_1" => "option_2"}},
+          {"Oracle", %{"q_1" => "other", "q_1_other" => "Oracle"}},
+          {"other", %{"q_1" => "other", "q_1_other" => "other"}},
+          {["SQLite", "on disk"], %{"q_1" => "other", "q_1_other" => "SQLite\non disk"}}
+        ],
+        do: assert(Form.content(params, %{"q_1" => answer}) == {:ok, content})
+
+    assert Form.content(params, %{}) == :unfit
+  end
+
+  # Oh My Pi's question, which has its heading in the description.
+  test "a choice with an __other field is one question under its own heading" do
+    question = Map.merge(choice(), %{"title" => "Which database?", "description" => "Database"})
+    params = form(%{"q0" => question, "q0__other" => typed()})
+
+    assert [
+             %{
+               "id" => "q0",
+               "header" => "Database",
+               "question" => "Which database?",
+               "options" => [_, _],
+               "allowCustomAnswer" => true
+             }
+           ] = Form.questions(params)
+
+    assert Form.content(params, %{"q0" => "SQLite"}) == {:ok, %{"q0" => "sq"}}
+    assert Form.content(params, %{"q0" => "Oracle"}) == {:ok, %{"q0__other" => "Oracle"}}
+
+    assert [%{"header" => "Question 1", "question" => "Which database?"}] =
+             Form.questions(
+               form(%{"q0" => Map.delete(question, "description"), "q0__other" => typed()})
+             )
+  end
+
+  test "fields that only look like a pair stay two questions" do
+    other = choice("Size", [{"s", "Small"}, {"other", "Other"}])
+
+    for {fields, required} <- [
+          # No choice says that the answer is another one.
+          {%{"q0" => choice(), "q0_other" => typed()}, []},
+          # Several choices and words are both answers.
+          {%{"q0" => several(), "q0__other" => typed()}, []},
+          # The words are asked for, whatever is chosen.
+          {%{"q0" => other, "q0_other" => typed()}, ["q0_other"]},
+          {%{"q0" => choice(), "q0__other" => typed()}, ["q0__other"]},
+          {%{"q0" => choice(), "q0_custom" => typed()}, ["q0_custom"]},
+          # A choice the form requires is not answered by the other field.
+          {%{"q0" => choice(), "q0__other" => typed()}, ["q0"]},
+          # Not words.
+          {%{"q0" => choice(), "q0__other" => %{"type" => "integer"}}, []},
+          {%{"q0" => other, "q0_other" => choice()}, []},
+          {%{"q0" => %{"type" => "boolean"}, "q0_custom" => typed()}, []},
+          {%{"q0" => typed(), "q0_custom" => typed()}, []},
+          # Another field's name.
+          {%{"q0" => choice(), "q1_custom" => typed()}, []}
+        ] do
+      params = form(fields, required)
+      ids = Enum.map(Form.questions(params), & &1["id"])
+      assert Enum.sort(ids) == Enum.sort(Map.keys(fields)), inspect(fields)
+    end
+
+    # A field two choices could name belongs to one of them.
+    params = form(%{"a" => choice(), "a_" => other, "a__other" => typed()})
+
+    assert [
+             %{"id" => "a", "allowCustomAnswer" => true},
+             %{"id" => "a_", "allowCustomAnswer" => false}
+           ] =
+             Form.questions(params)
+  end
 end

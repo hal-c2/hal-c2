@@ -7,8 +7,8 @@ defmodule HalC2.Acp.Form do
   The clients show a question as options, several options or free text, pick options by
   their label, and send text for the rest; the form gets its own values and types back.
 
-  A choice may come with a field for the answer the user types instead (`q0_custom` beside
-  `q0`, as OpenCode 2 asks). The two are one question.
+  A choice may come with a field for the answer the user types instead. The two are one
+  question, known by their shape and not by the agent that asks: see `companion?/3`.
   """
 
   # An agent's form is bounded before it enters the event log: a larger one is not shown,
@@ -20,7 +20,8 @@ defmodule HalC2.Acp.Form do
   @description 500
   @text 2_000
 
-  @companions ~w(_custom)
+  # How the field for the user's own answer is named after its choice.
+  @companions ~w(_custom __other _other)
 
   @doc """
   The questions of a form, in the order its fields are numbered; `nil` for one the clients
@@ -33,12 +34,13 @@ defmodule HalC2.Acp.Form do
 
     if fields != [] do
       for {field, index} <- Enum.with_index(fields, 1) do
-        header = text(field.spec["title"], "Question #{index}", @label)
+        {title, description} = headed(field)
+        header = text(title, "Question #{index}", @label)
 
         %{
           "id" => field.key,
           "header" => header,
-          "question" => wording(field.spec["description"], params["message"], header),
+          "question" => wording(description, params["message"], header),
           "options" =>
             for({_, label, description} <- field.options, do: option(label, description)),
           "multiSelect" => field.spec["type"] == "array",
@@ -48,6 +50,13 @@ defmodule HalC2.Acp.Form do
       end
     end
   end
+
+  # The forms with a `__other` field put the question in the title and its heading in the
+  # description.
+  defp headed(%{pair: "__other", spec: %{"title" => <<_, _::binary>> = question} = spec}),
+    do: {spec["description"], question}
+
+  defp headed(%{spec: spec}), do: {spec["title"], spec["description"]}
 
   # A field that describes nothing is asked in the words of the whole form.
   defp wording(nil, message, header), do: text(message, header, @text)
@@ -88,10 +97,19 @@ defmodule HalC2.Acp.Form do
 
     typed = for {:typed, text} <- typed, do: text
 
-    with true <- (typed == [] or field.custom != nil) || :no_option,
-         {:ok, chosen} <- chosen(field, for({_, value} <- picked, uniq: true, do: value)),
-         {:ok, own} <- typed(field.custom, field.companion, typed) do
-      {:ok, Map.merge(chosen, own)}
+    cond do
+      typed != [] and field.custom == nil ->
+        :no_option
+
+      # The choice says that the answer is another one, so what was picked joins the text.
+      typed != [] and field.pair == "_other" ->
+        with {:ok, own} <- typed(field.custom, field.companion, given),
+             do: {:ok, Map.put(own, field.key, "other")}
+
+      true ->
+        with {:ok, chosen} <- chosen(field, for({_, value} <- picked, uniq: true, do: value)),
+             {:ok, own} <- typed(field.custom, field.companion, typed),
+             do: {:ok, Map.merge(chosen, own)}
     end
   end
 
@@ -172,10 +190,10 @@ defmodule HalC2.Acp.Form do
       not (is_number(spec[high]) and size > spec[high])
   end
 
-  # The form's questions as `%{key:, spec:, options:, required:, custom:, companion:}`:
-  # `custom` is the key its typed answer goes to and `companion` that field. `[]` for a form
-  # that is not shown. JSON objects lose their order here, so `q10` is put after `q9` by its
-  # length.
+  # The form's questions as `%{key:, spec:, options:, required:, pair:, custom:, companion:}`:
+  # `custom` is the key its typed answer goes to, `companion` that field and `pair` how it is
+  # named, all `nil` without one. `[]` for a form that is not shown. JSON objects lose their
+  # order here, so `q10` is put after `q9` by its length.
   defp fields(%{"requestedSchema" => %{"properties" => %{} = properties} = schema})
        when map_size(properties) <= @max_fields do
     required = List.wrap(schema["required"])
@@ -201,32 +219,53 @@ defmodule HalC2.Acp.Form do
          (within?(1, spec, nil, "maxItems") and within?(length(options), spec, "minItems", nil)))
   end
 
-  # A choice and the text field for the user's own answer to it, as one question. The
-  # typed answer stands for the choice, so neither field may be one the form requires.
+  # Each choice takes the field for the user's own answer to it, which is then no question
+  # of its own; a field is taken once.
   defp fold(fields) do
     by_key = Map.new(fields, &{&1.key, &1})
 
-    pairs =
-      for %{options: [_ | _], required: false} = field <- fields,
-          field.spec["type"] in ~w(string array),
-          suffix <- @companions,
-          companion = by_key[field.key <> suffix],
-          companion.options == [] and companion.spec["type"] == "string",
-          not companion.required,
-          into: %{},
-          do: {field.key, companion}
+    {folded, taken} =
+      Enum.map_reduce(fields, [], fn field, taken ->
+        pair = Enum.find(@companions, &companion?(&1, field, Map.drop(by_key, taken)))
+        companion = pair && by_key[field.key <> pair]
 
-    folded = for {_key, companion} <- pairs, do: companion.key
+        options =
+          if pair == "_other", do: List.keydelete(field.options, "other", 0), else: field.options
 
-    for field <- fields, field.key not in folded do
-      companion = pairs[field.key]
+        {Map.merge(field, %{
+           options: options,
+           pair: pair,
+           custom: companion && companion.key,
+           companion: companion && companion.spec
+         }), if(companion, do: [companion.key | taken], else: taken)}
+      end)
 
-      Map.merge(field, %{
-        custom: companion && companion.key,
-        companion: companion && companion.spec
-      })
-    end
+    Enum.reject(folded, &(&1.key in taken))
   end
+
+  # Whether `field` is a choice whose own answer goes to the text field named after it. Two
+  # fields that are only named alike stay two questions.
+  #
+  # - `q0_custom` beside a choice or several: what is typed stands for the choice, or joins it.
+  # - `q0__other` beside a choice: the same, and beside several choices a question of its own.
+  # - `q0_other` beside a choice of which one is `other`, which is then not shown: what is
+  #   typed goes back with it, so the choice itself may be required.
+  defp companion?(pair, %{options: [_ | _] = options, spec: %{"type" => type}} = field, by_key)
+       when type in ~w(string array) do
+    match?(
+      %{options: [], required: false, spec: %{"type" => "string"}},
+      by_key[field.key <> pair]
+    ) and
+      case pair do
+        "_custom" -> not field.required
+        "__other" -> type == "string" and not field.required
+        "_other" -> type == "string" and match?([_, _ | _], options) and other?(options)
+      end
+  end
+
+  defp companion?(_pair, _field, _by_key), do: false
+
+  defp other?(options), do: List.keymember?(options, "other", 0)
 
   # `{value, label, description}` of each choice, none for a field the user types in; `nil`
   # for a field no question can show.

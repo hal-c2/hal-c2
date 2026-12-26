@@ -8,7 +8,8 @@ defmodule HalC2.AcpFormPropTest do
   - what goes back fits the form's own schema, checked here apart from the module, or
     nothing does;
   - an option the user picks goes back as that option's value, however alike they read;
-  - every field is a question under its own name, or the free answer of one;
+  - every field is a question under its own name, or the free answer of one, and then what
+    the user types goes back in it;
   - every text the clients need is there, and options can be told apart.
   """
 
@@ -58,6 +59,7 @@ defmodule HalC2.AcpFormPropTest do
                       readable: readable?(questions),
                       kept: kept?(params, questions),
                       answered: answered?(params, questions, answers, result),
+                      typed: Enum.all?(questions, &typed?(params, &1)),
                       picks: Enum.all?(questions, &picks?(params, &1))
                     ],
                     do: promise
@@ -232,6 +234,18 @@ defmodule HalC2.AcpFormPropTest do
       Form.content(alone, %{id => label}) == {:ok, %{id => sent}}
     end)
   end
+
+  # The user's own words beside a choice go back whole, in the field that has no question.
+  defp typed?(params, %{"id" => id, "options" => [_ | _], "allowCustomAnswer" => true}) do
+    ids = Enum.map(Form.questions(params), & &1["id"])
+
+    case Form.content(params, %{id => "a@b"}) do
+      {:ok, content} -> Enum.any?(content, fn {key, text} -> key not in ids and text == "a@b" end)
+      refused -> refused == :unfit
+    end
+  end
+
+  defp typed?(_params, _question), do: true
 
   defp values(%{"type" => "array", "items" => items}), do: values(items)
   defp values(%{"enum" => values}), do: values
