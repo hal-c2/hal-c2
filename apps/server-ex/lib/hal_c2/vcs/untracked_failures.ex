@@ -9,8 +9,9 @@ defmodule HalC2.Vcs.UntrackedFailures do
   directories found then (`HalC2.Workspace.other_markers/2`), which only another walk of
   the tree would find again. Until the retry time it reads
   status collapsed; other roots list again at once, and a listing that works forgets the
-  failure. The retry waits a minute, doubling up to 30 minutes. At most `@max_entries`
-  checkouts are remembered, the soonest to retry dropped first.
+  failure. The markers are for the retry too (`markers/1`), which finds none itself when it
+  runs past its time. The retry waits a minute, doubling up to 30 minutes. At most
+  `@max_entries` checkouts are remembered, the soonest to retry dropped first.
 
   Status reads are a hot path, so reading the memory sends no message: `held/2` and the
   check in `listed/1` read this server's protected ETS table directly. Only changes go
@@ -38,6 +39,14 @@ defmodule HalC2.Vcs.UntrackedFailures do
     end
   end
 
+  @doc "The markers remembered with `cwd`'s last failure, its retry time come or not."
+  def markers(cwd) do
+    case lookup(cwd) do
+      {:ok, {{_roots, markers}, _retry_at, _delay}} -> markers
+      :none -> []
+    end
+  end
+
   @doc """
   Listing `cwd`'s untracked files failed at `now`; git showed these collapsed `roots`, with
   what is in the other MCs' directories that have `markers` left out.
@@ -52,11 +61,15 @@ defmodule HalC2.Vcs.UntrackedFailures do
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
-  # The table is gone while the server is down or restarting: nothing is remembered.
+  # The table is gone while the server is down or restarting: nothing is remembered. Nor is
+  # it by a row from before the markers were, `{cwd, roots, retry_at, delay}`, as an upgrade
+  # in place keeps the table. Forgetting those in `code_change/3` would leave some: status
+  # reads the table while the server is suspended for the upgrade, and a failure the old code
+  # sent it then is remembered after.
   defp lookup(cwd) do
     case :ets.lookup(__MODULE__, cwd) do
-      [{^cwd, found, retry_at, delay}] -> {:ok, {found, retry_at, delay}}
-      [] -> :none
+      [{^cwd, {_roots, _markers} = found, retry_at, delay}] -> {:ok, {found, retry_at, delay}}
+      _ -> :none
     end
   rescue
     ArgumentError -> :none

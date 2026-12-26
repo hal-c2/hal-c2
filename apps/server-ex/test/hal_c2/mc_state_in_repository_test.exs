@@ -662,6 +662,25 @@ defmodule HalC2.McStateInRepositoryTest do
       assert status_paths(repo) == ["docs/"]
     end
 
+    # The time-out finds no markers, and the folder around the home shows without them.
+    @tag timeout: 60_000
+    test "found with one failed listing is left out after the retry takes too long", %{
+      repo: repo,
+      tmp_dir: dir
+    } do
+      start_supervised!(HalC2.Vcs.UntrackedFailures)
+      for n <- 1..30, do: write!(repo, "many/#{String.duplicate("n", 200)}#{n}", "n\n")
+      put_env(:vcs_clock, fn -> 0 end)
+      limit!(5_000)
+      assert status_paths(repo) == ["docs/", "many/"]
+
+      put_env(:vcs_clock, fn -> 60_000 end)
+      put_env(:vcs_status_limits, max_bytes: 5_000, timeout: 3_000)
+      log = git_log!(dir, "exec sleep 120")
+      assert status_paths(repo) == ["docs/", "many/"]
+      assert [_status] = listings(log)
+    end
+
     # Git tracks nothing in it, whatever became of the files beside it.
     test "is in no diff of the tracked files, which lists no untracked ones", %{
       repo: repo,
@@ -1126,6 +1145,35 @@ defmodule HalC2.McStateInRepositoryTest do
       assert status_paths(outer) == []
       write!(outer, "mid/src/sub/lib.txt", "changed\n")
       assert status_paths(outer) == ["mid"]
+    end
+
+    # Its untracked files can take as long to list as the repository's around it.
+    test "is left out of a diff of the tracked files, which lists none of its untracked ones", %{
+      repo: repo,
+      sub: sub,
+      tmp_dir: dir
+    } do
+      project!(repo)
+      git!(sub, ~w(add -f mc-home/settings.json))
+      git!(sub, ~w(commit -q -m settings))
+      git!(repo, ~w(add src/sub))
+      git!(repo, ~w(commit -q -m settings))
+      write!(sub, "mc-home/settings.json", "changed\n")
+      log = git_log!(dir)
+      input = %{"cwd" => repo, "trackedOnly" => true}
+      paths = fn sources -> Enum.map(hd(sources)["files"], & &1["path"]) end
+
+      assert {:ok, %{"sources" => sources}} = Review.diff_preview(input)
+      assert paths.(sources) == []
+      write!(sub, "lib.txt", "changed\n")
+      assert {:ok, %{"sources" => sources}} = Review.diff_preview(input)
+      assert paths.(sources) == ["src/sub"]
+
+      # With this MC's directory elsewhere there is nothing of it to tell apart.
+      put_env(:home, Path.join(dir, "own"))
+      assert {:ok, %{"sources" => sources}} = Review.diff_preview(input)
+      assert paths.(sources) == ["src/sub"]
+      assert listings(log) == []
     end
 
     test "shows with the user's own changes, or another commit", %{repo: repo, sub: sub} do

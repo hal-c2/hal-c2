@@ -4,16 +4,16 @@ defmodule HalC2.Review do
   against HEAD, untracked files included, and the branch against its base branch;
   plus whole-file contents for expanding a diff (`review.getDiffFileContents`).
 
-  Untracked files are shown by adding them intent-to-add to a copy of the index, so
-  the user's own index is never touched. Listing them can be slow in a large checkout,
-  so a client may first ask with `trackedOnly` for the tracked changes alone, then
-  again for all of them: that first read never lists them, nor looks among them for
-  another MC's directory. A listing that fails or passes its cap leaves them out, and
-  files that come to too much to read are left out one by one, the largest first; either
-  marks the working tree incomplete, without file statistics, as those would not
-  cover every change. Only directories inside this MC's
-  projects may be reviewed, links resolved. A folder under no version control has
-  nothing to review; one under Jujutsu without Git is refused, as it cannot be read.
+  Untracked files are shown by adding them intent-to-add to a copy of the index, so the
+  user's own index is never touched. Listing them can be slow in a large checkout, so a
+  client may first ask with `trackedOnly` for the tracked changes alone, then again for
+  all of them: that first read never lists them, in a submodule either, nor looks among
+  them for another MC's directory. A listing that fails or passes its cap leaves them
+  out, and files that come to too much to read are left out one by one, the largest
+  first; either marks the working tree incomplete, without file statistics, as those
+  would not cover every change. Only directories inside this MC's projects may be
+  reviewed, links resolved. A folder under no version control has nothing to review; one
+  under Jujutsu without Git is refused, as it cannot be read.
   """
 
   alias HalC2.{Git, HomeMarker, Workspace}
@@ -106,8 +106,10 @@ defmodule HalC2.Review do
     # one: `untracked/3` leaves those out of what it lists.
     scope = Workspace.own_scope(input["cwd"])
 
+    counts = if input["trackedOnly"] == true, do: :tracked, else: :all
+
     working_tree = fn paths ->
-      if input["trackedOnly"] == true,
+      if counts == :tracked,
         do: diff.("HEAD", paths, []),
         else: dirty_diff(root, paths, input, &diff.(&1, paths, &2))
     end
@@ -115,7 +117,7 @@ defmodule HalC2.Review do
     dirty =
       if file && file["sourceKind"] == "branch-range",
         do: empty_diff(),
-        else: without_mc_submodules(root, paths.(scope), working_tree)
+        else: without_mc_submodules(root, paths.(scope), counts, working_tree)
 
     against_base =
       if base && branch && (file == nil or file["sourceKind"] != "working-tree"),
@@ -140,11 +142,12 @@ defmodule HalC2.Review do
 
   # The `diff` of `paths` without the submodules that are changed for an MC's own files
   # alone, taken again only when it has one. A diff too large for its files to be listed
-  # keeps them.
-  defp without_mc_submodules(root, paths, diff) do
+  # keeps them. `counts` as `HalC2.Vcs.Submodules.among/4` takes it.
+  defp without_mc_submodules(root, paths, counts, diff) do
     shown = diff.(paths)
+    changed = for %{"path" => path} <- shown.files || [], do: path
 
-    case HalC2.Vcs.Submodules.among(root, for(%{"path" => p} <- shown.files || [], do: p)) do
+    case HalC2.Vcs.Submodules.among(root, changed, counts) do
       [] -> shown
       subs -> diff.(with([] <- paths, do: [":(top)"]) ++ Workspace.excluding(subs))
     end

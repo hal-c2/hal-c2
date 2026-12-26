@@ -135,13 +135,14 @@ defmodule HalC2.Vcs do
   # (`normal`), and is not tried again until `HalC2.Vcs.UntrackedFailures` says so or
   # the roots change (upstream #34460). Collapsed roots do not show another MC's directory
   # inside them, so its marker is looked for once with the failure: after a listing that
-  # ran past its time that would too, and only a root that is such a directory is known.
+  # ran past its time that would too, and only a root that is such a directory is known, or
+  # one the failure before found.
   defp git_status(cwd, opts) do
     now = now()
 
     case UntrackedFailures.held(cwd, now) do
       nil ->
-        list_untracked(cwd, opts, now, {nil, []})
+        list_untracked(cwd, opts, now, {nil, UntrackedFailures.markers(cwd)})
 
       {roots, markers} ->
         collapsed = status_with(cwd, "normal", opts, markers)
@@ -162,7 +163,8 @@ defmodule HalC2.Vcs do
   defp list_untracked(cwd, opts, now, {_collapsed, markers} = known) do
     case status_with(cwd, "all", opts, []) do
       {:ok, %{truncated: true}} ->
-        found = Workspace.other_markers(cwd, timeout: opts[:timeout])
+        # None may be a look that failed; a marker that is gone leaves nothing out.
+        found = with [] <- Workspace.other_markers(cwd, timeout: opts[:timeout]), do: markers
         collapse(cwd, opts, now, found, known)
 
       {:error, "git status timed out" <> _} ->
