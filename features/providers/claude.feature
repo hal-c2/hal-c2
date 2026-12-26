@@ -3050,7 +3050,6 @@ Feature: Claude
 
   # Upstream #14170: a Claude behind a plain launcher script offered claude update, which could
   # report success without updating the install that owns it.
-  @backlog
   Scenario: Claude behind a launcher the MC cannot trace can only be updated by hand
     Given Claude is run through a launcher script that is not Claude's native install
     When the user opens the update details for Claude
@@ -3500,7 +3499,7 @@ Feature: Claude
 
   # Upstream #36805: Claude Fable 5.2 requires Claude Code 2.1.321 or newer for its 1M context
   # window and must be gated behind an update notice on older Claude Code binaries.
-  @backlog @mc @plugin-claude
+  @mc @plugin-claude
   Scenario: Claude Fable 5.2 is offered only from Claude Code 2.1.321 onward
     Given the installed Claude Code CLI is version 2.1.318
     When the user opens the model picker for a Claude thread

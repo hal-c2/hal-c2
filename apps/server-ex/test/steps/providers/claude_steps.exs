@@ -103,6 +103,37 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # The launcher sits where Claude's own installer puts its link, and logs what it is asked.
+  step "Claude is run through a launcher script that is not Claude's native install",
+       context do
+    context = World.fake_providers(context)
+    launcher = Path.join(Mc.tmp_dir(context.mc, "claude-launcher"), ".local/bin/claude")
+    log = launcher <> ".log"
+    File.mkdir_p!(Path.dirname(launcher))
+
+    File.write!(launcher, """
+    #!/bin/sh
+    echo "$1" >> #{sh(log)}
+    exec #{sh(context.fakes.claude)} "$@"
+    """)
+
+    File.chmod!(launcher, 0o755)
+    World.put_app_env(:claude_command, [launcher])
+    World.reset_provider_caches()
+    context |> latest("claudeAgent", "9.9.9") |> Map.put(:launcher_log, log)
+  end
+
+  step "Claude's own updater is not offered", context do
+    assert %{"canUpdate" => false, "updateCommand" => nil, "canInstallVersion" => false} =
+             claude(context.providers)["versionAdvisory"]
+
+    # Asked to update all the same, the MC ran nothing.
+    asked = context.launcher_log |> File.read!() |> String.split()
+    assert "--version" in asked
+    refute "update" in asked
+    context
+  end
+
   # --- WinGet, release channels, and who really installed it --------------------------
 
   step "Claude was installed with WinGet", context do
@@ -288,6 +319,28 @@ defmodule HalC2.Steps.Providers.Claude do
     Map.merge(context, %{gated_min: min, gated_from: nil})
   end
 
+  step ~r/^the installed Claude Code CLI is version (?<version>[\d.]+)$/,
+       %{args: [version]} = context do
+    World.fake_providers(context, claude_version: version)
+  end
+
+  # The provider's own notice: clients show it above the models they offer.
+  step ~r/^"(?<name>[^"]+)" is listed under the notice to update Claude Code to v(?<min>[\d.]+) or newer rather than as a selectable model$/,
+       %{args: [name, min]} = context do
+    assert claude(context.providers)["message"] =~
+             "is too old for #{name}. Upgrade to v#{min} or newer to access it."
+
+    refute Enum.any?(context.models, &(&1["name"] == name))
+
+    # From that version on it is an ordinary model, and the notice no longer names it.
+    File.write!(Path.join(context.fakes.dir, "claude.version"), min)
+    World.reset_provider_caches()
+    {providers, context} = World.provider_list(context)
+    assert Enum.any?(claude(providers)["models"], &(&1["name"] == name))
+    refute to_string(claude(providers)["message"]) =~ name
+    context
+  end
+
   step "Claude shows {string} that model", %{args: [prefix]} = context do
     {_min, model} = lowest_gated(context.gated_from)
 
@@ -401,9 +454,9 @@ defmodule HalC2.Steps.Providers.Claude do
 
   # --- models and account ------------------------------------------------------------
 
-  step "the user opens the model picker for Claude", context do
+  step ~r/^the user opens the model picker for (?:Claude|a Claude thread)$/, context do
     {providers, context} = World.provider_list(context)
-    Map.put(context, :models, claude(providers)["models"])
+    Map.merge(context, %{providers: providers, models: claude(providers)["models"]})
   end
 
   step "the manifest's Claude models are offered in its order", context do

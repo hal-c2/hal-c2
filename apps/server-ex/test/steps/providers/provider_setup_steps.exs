@@ -2610,7 +2610,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     log = in_home.("updater.log")
     fake_npm(in_home.("#{prefix}/bin/npm"), log, in_home.(package))
 
-    claude = in_home.("#{prefix}/share/claude/claude")
+    claude = in_home.("#{prefix}/share/claude/versions/claude")
     File.mkdir_p!(Path.dirname(claude))
 
     File.write!(claude, """
