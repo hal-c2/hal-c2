@@ -224,7 +224,9 @@ A contained agent:
 
 - writes only to the thread's checkout (its worktree, for a worktree thread, and the repository's
   git folder), its provider's own folders and a temporary folder. Your home folder is hidden apart
-  from the tools on your `PATH`.
+  from the tools on your `PATH`, your git settings and mise's settings in `~/.config/mise`. The agent
+  can read a token written under `[env]` there, so keep tokens somewhere else. A
+  [code review's sandbox](code-review.md#reviews-in-a-sandbox) shows neither of those settings.
 - reaches only its provider's own hosts, GitHub, GitLab, Bitbucket and Codeberg over HTTPS and SSH,
   and the hosts you add under **Allowed hosts**. Name a host as `example.com`, its subdomains as
   `*.example.com` (which does not include `example.com` itself), or a port other than HTTPS as
