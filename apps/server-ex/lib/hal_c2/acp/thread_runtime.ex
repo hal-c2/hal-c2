@@ -41,7 +41,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
   alias HalC2.Acp.{ClientAccess, ClientDisplay, ClientPolicy}
   alias HalC2.Acp.Form
-  alias HalC2.Acp.GrokWork
+  alias HalC2.Acp.{GrokSkills, GrokWork}
   alias HalC2.Acp.Kimi
   alias HalC2.Acp.OpenCode
   alias HalC2.Acp.SessionSignIn
@@ -6799,6 +6799,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # connection's mailbox before this returns, and a steer or a cancel this process sends
   # the same connection later lands behind it, so the agent reads the prompt first.
   defp prompt(state, turn) do
+    turn = if grok?(state), do: grok_skill(turn), else: turn
     state = %{titled(state) | leaf: leaf(state)} |> watch_wire()
     current = instruction_state(state, turn)
     slash? = String.starts_with?(String.trim_leading(turn.text || ""), "/")
@@ -6851,6 +6852,14 @@ defmodule HalC2.Acp.ThreadRuntime do
         end_turn(never_got(state), "failed", message)
     end
   end
+
+  # A Grok message that starts by naming a skill, as Grok's own command for it.
+  defp grok_skill(%{text: text} = turn) when is_binary(text) do
+    instance = HalC2.Orchestration.Entities.instance(turn.ids)
+    %{turn | text: GrokSkills.command(text, instance, turn.cwd, turn[:project_id])}
+  end
+
+  defp grok_skill(turn), do: turn
 
   # Where Antigravity's record of the session stands before the prompt (`TurnRecord`).
   defp recorded_from(state) do

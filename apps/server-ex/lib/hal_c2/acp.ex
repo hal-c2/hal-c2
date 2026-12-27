@@ -2133,17 +2133,10 @@ defmodule HalC2.Acp do
   # seconds: a healthy CLI behind a shim or a virus scan can take eight.
   defp check_version(id, "grok", entry) do
     timeout = Application.get_env(:hal_c2, :grok_version_timeout_ms, 10_000)
-
-    env =
-      instance_env(id)
-      |> put_env("GROK_OAUTH2_REFERRER", "hal-c2")
-      |> put_env("GROK_DISABLE_AUTOUPDATER", "1")
+    {program, env} = grok_program(id, entry)
 
     result =
-      with path when is_binary(path) <-
-             System.find_executable(
-               HalC2.ProviderCli.target(id, binary(id, "grok", entry, "grok"))
-             ) do
+      with path when is_binary(path) <- System.find_executable(program) do
         grok_version(path, env, timeout)
       else
         _ -> :failed
@@ -2206,6 +2199,28 @@ defmodule HalC2.Acp do
         {:error,
          "HAL-C2 could not determine the Pi version. Pi #{@pi_minimum} or newer is required."}
     end
+  end
+
+  @doc """
+  The `grok` program of instance `id` and the variables it is asked things with, its own
+  updater off, or nil when a test's `:acp_commands` stands in for the agent.
+  """
+  @spec grok_program(String.t()) :: {String.t(), [{String.t(), String.t()}]} | nil
+  def grok_program(id) do
+    with false <- overridden?(id), {"grok", entry} <- instance(id) do
+      grok_program(id, entry)
+    else
+      _ -> nil
+    end
+  end
+
+  defp grok_program(id, entry) do
+    env =
+      instance_env(id)
+      |> put_env("GROK_OAUTH2_REFERRER", "hal-c2")
+      |> put_env("GROK_DISABLE_AUTOUPDATER", "1")
+
+    {HalC2.ProviderCli.target(id, binary(id, "grok", entry, "grok")), env}
   end
 
   # Runs `grok --version` under erlexec so a hang past the timeout kills the
@@ -2272,6 +2287,7 @@ defmodule HalC2.Acp do
       # Grok cannot rewind its own conversation.
       "supportsConversationRollback" => false,
       "slashCommands" => grok_commands(meta["availableCommands"]),
+      "workspaceSnapshots" => workspaces(id),
       "versionAdvisory" => HalC2.ProviderUpdates.advisory("grok", path, entry["version"], id)
     })
     |> Map.update!("models", &grok_reasoning(&1, get_in(meta, ["modelState", "availableModels"])))
@@ -2330,7 +2346,7 @@ defmodule HalC2.Acp do
       })
 
     entry =
-      case HalC2.Pi.workspaces(id) do
+      case workspaces(id) do
         [] -> entry
         snapshots -> Map.put(entry, "workspaceSnapshots", snapshots)
       end
@@ -2404,7 +2420,7 @@ defmodule HalC2.Acp do
     entry =
       entry
       |> Map.put("showInteractionModeToggle", true)
-      |> Map.put("workspaceSnapshots", HalC2.Acp.CursorSkills.workspaces(id))
+      |> Map.put("workspaceSnapshots", workspaces(id))
 
     account = :persistent_term.get({__MODULE__, id, :account}, nil)
 
@@ -2915,7 +2931,7 @@ defmodule HalC2.Acp do
   """
   def cursor_skill_mentions(text, instance, cwd, opts \\ []) do
     skills =
-      case Enum.find(HalC2.Acp.CursorSkills.workspaces(instance), &(&1["cwd"] == cwd)) do
+      case Enum.find(workspaces(instance), &(&1["cwd"] == cwd)) do
         %{"skills" => skills} ->
           skills
 
@@ -3035,7 +3051,7 @@ defmodule HalC2.Acp do
 
   @doc """
   Forgets what was read from an instance's agent, so it is probed again. Workspace
-  snapshots (`:workspaces`, kept by Pi, Cursor and OpenCode per folder) stay: they are what
+  snapshots (`:workspaces`, kept by Pi, Cursor, Grok and OpenCode per folder) stay: they are what
   the user already saw for a folder, and only the next workspace refresh replaces
   them. So do the values a running session set on its options (`put_option/4`): the
   next probe's options keep those they still offer. `drop/1` is for an instance that
@@ -3062,6 +3078,13 @@ defmodule HalC2.Acp do
     HalC2.Acp.SavedModels.delete(id)
     HalC2.Acp.SignIn.forget(id)
     HalC2.Acp.SignIn.forget_methods(id)
+  end
+
+  @doc "The instance's workspace snapshots read so far, each with its `cwd`."
+  @spec workspaces(String.t()) :: [map]
+  def workspaces(id) do
+    for {cwd, snapshot} <- :persistent_term.get({__MODULE__, id, :workspaces}, %{}),
+        do: Map.put(snapshot, "cwd", cwd)
   end
 
   @typedoc "A refresh of a workspace snapshot, as `workspace_read/1` started it."

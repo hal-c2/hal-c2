@@ -70,10 +70,7 @@ defmodule HalC2.Acp.CursorSkills do
   end
 
   @doc "The entry's workspace snapshots of Cursor skills read so far."
-  def workspaces(id) do
-    for {cwd, snapshot} <- :persistent_term.get({HalC2.Acp, id, :workspaces}, %{}),
-        do: Map.put(snapshot, "cwd", cwd)
-  end
+  defdelegate workspaces(id), to: HalC2.Acp
 
   @doc """
   Reads the skills Cursor offers in `cwd` and keeps them on the entry:
