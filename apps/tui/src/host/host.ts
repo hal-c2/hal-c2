@@ -10,7 +10,7 @@ import { projectScriptRuntimeEnv } from "@hal-c2/shared/projectScripts";
 import { createComputed, createPropertyMap, createRoot, type PropertyMap } from "opentui-qml";
 
 import type { TuiClient, TuiConnectionPhase } from "../connection.ts";
-import type { TuiThreadExtras } from "../orchestrationV2Adapter.ts";
+import type { TuiProjectShell, TuiThreadExtras } from "../orchestrationV2Adapter.ts";
 import type { ImageDecoder } from "../composerAttachments.ts";
 import type { Environments } from "../environments.ts";
 import { resolveSidebarListViewport } from "../layout.ts";
@@ -93,6 +93,7 @@ import {
 import { createLoadBalancingController } from "./loadBalancingState.ts";
 import { createStatusLog } from "./statusLog.ts";
 import { createMoveController } from "./moveState.ts";
+import { organizeProjects } from "./projectCheckouts.ts";
 import { createThreadActions } from "./threadActions.ts";
 import { createTuiTheme, tuiThemeState, type TuiTheme } from "./theme.ts";
 import type { TuiGitState } from "./gitState.ts";
@@ -376,6 +377,7 @@ export function createHost(options: HostOptions): Host {
   let popoverRows = 0;
   let settlementSupported = false;
   let autoSettleOptOutSupported = false;
+  let projectOrganizationSupported = false;
   let environmentId: string | null = null;
   let scrollTop = 0;
   // PgUp / PgDn on a pane that scrolls itself (settings, the diff): the brick
@@ -970,6 +972,13 @@ export function createHost(options: HostOptions): Host {
     copyToClipboard: options.copyToClipboard ?? (() => false),
     publish: (next) => state.set("terminal", next),
   });
+  /** The MC that has `project` keeps its pin and archive: without that, neither is offered. */
+  const keepsOrganization = (project: TuiProjectShell) => {
+    const [home, ...others] = store.getState().shell?.machines ?? [];
+    return project.machineId === undefined || project.machineId === home?.id
+      ? projectOrganizationSupported
+      : others.find(({ id }) => id === project.machineId)?.projectOrganization === true;
+  };
   /** This MC's own projects: the Spaces here open only their files. */
   const homeProjects = () => {
     const shell = store.getState().shell;
@@ -1074,7 +1083,16 @@ export function createHost(options: HostOptions): Host {
       space.close();
       dispatch("thread.open", { key: threadKey(threadId) });
     },
-    projects: () => homeProjects().map((project) => ({ id: project.id, title: project.title })),
+    projects: () => {
+      const home = new Set(homeProjects());
+      const { pickable, archived } = organizeProjects(store.getState().shell?.projects ?? []);
+      return [
+        ...pickable.map((project) => ({ project, archived: false })),
+        ...archived.map((project) => ({ project, archived: true })),
+      ].flatMap(({ project, archived }) =>
+        home.has(project) ? [{ id: project.id, title: project.title, archived }] : [],
+      );
+    },
     ...(options.projectSections ? { projectSections: options.projectSections } : {}),
     showFile: (projectId, path) => {
       const project = homeProjects().find((entry) => entry.id === projectId);
@@ -1193,6 +1211,7 @@ export function createHost(options: HostOptions): Host {
     removeProject: (projectId) => {
       dispatch("project.remove", { projectId });
     },
+    keepsOrganization,
     plugins: {
       view: () => ({
         ...(state.get("plugins") as TuiPluginsState),
@@ -1977,6 +1996,7 @@ export function createHost(options: HostOptions): Host {
       client,
       store,
       machines,
+      keepsOrganization,
       state,
       mode: () => mode,
       setMode: (next) => setMode(next),
@@ -2029,6 +2049,7 @@ export function createHost(options: HostOptions): Host {
       environmentId = config.environment?.environmentId ?? null;
       settlementSupported = config.environment?.capabilities?.threadSettlement === true;
       autoSettleOptOutSupported = config.environment?.capabilities?.threadAutoSettleOptOut === true;
+      projectOrganizationSupported = config.environment?.capabilities?.projectOrganization === true;
       publishSidebar();
       // Thread links name an environment: which one is ours changes how they read.
       threadView.sync(store.getState(), store.getState());

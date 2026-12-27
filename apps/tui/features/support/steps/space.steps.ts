@@ -45,6 +45,7 @@ import {
 } from "../fakeMermaid.ts";
 import { fakeSpaceMc, FakeSpaceRefusal, type FakeSpaceMc } from "../fakeSpaceMc.ts";
 import { presenceOverSession, type PresenceOverSession } from "../presenceOverSession.ts";
+import { mark } from "../projectsWorld.ts";
 import { chooseCommand, palette, selectThread } from "../threadUi.ts";
 import { message } from "../threadWorld.ts";
 import { findObject, pressKey, settle, typeText, type World } from "../world.ts";
@@ -1941,11 +1942,15 @@ const CHOICES: Record<string, (ctx: SpaceWorld) => Promise<void>> = {
     await chooseInPicker(ctx, "Supervised");
   },
   'the project "docs"': async (ctx) => {
-    change(ctx, () => addProject(ctx, "docs"));
+    change(ctx, () => {
+      addProject(ctx, "docs");
+      mark(addProject(ctx, "retired"), "archivedAt", true);
+    });
     await settle(ctx);
     // The keyboard's way to the "ask runs in" chip.
     await runPaletteCommand(ctx, "Change where an ask runs");
     expect(select(ctx).title).toBe("ask runs in");
+    expect(select(ctx).options.map((option) => option.label)).not.toContain("retired");
     await chooseInPicker(ctx, "docs");
     expect(prompt(ctx).context?.workspace).toBe("ask runs in docs ▾");
   },

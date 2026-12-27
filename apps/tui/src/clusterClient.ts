@@ -17,6 +17,9 @@ interface Machine {
   readonly client: TuiClient;
   shell: Shell | null;
   stop: () => void;
+  connected: boolean;
+  /** Its MC keeps project pins and archives (`capabilities.projectOrganization`). */
+  projectOrganization: boolean;
 }
 
 /**
@@ -225,7 +228,12 @@ export function makeClusterClient(
       movedAway: movedAway(new Map(parts.map(({ id, shell }) => [id, shell]))),
       machines: [
         { id: status.id, label: status.label, online: true },
-        ...status.members.map(({ id, label, connected }) => ({ id, label, online: connected })),
+        ...status.members.map(({ id, label, connected }) => ({
+          id,
+          label,
+          online: connected,
+          ...(members.get(id)?.projectOrganization ? { projectOrganization: true } : {}),
+        })),
       ],
     };
   };
@@ -257,6 +265,19 @@ export function makeClusterClient(
     if (snapshot) for (const listener of shellListeners) listener(snapshot);
   };
 
+  const askWhatItKeeps = (machine: Machine) =>
+    void machine.client.getServerConfig().then(
+      ({ environment }) => {
+        const keeps = environment?.capabilities?.projectOrganization === true;
+        if (keeps === machine.projectOrganization) return;
+        machine.projectOrganization = keeps;
+        changed();
+      },
+      () => {
+        // It is asked again when it is back.
+      },
+    );
+
   /** Follow the cluster as the MC reports it: a client per connected member, none for one that left. */
   const apply = (next: ClusterStatus): ClusterStatus => {
     status = next.clustered ? next : null;
@@ -269,11 +290,25 @@ export function makeClusterClient(
       members.delete(id);
     }
     for (const member of listed.values()) {
+      const known = members.get(member.id);
+      if (known) {
+        // Back again, maybe updated meanwhile.
+        if (member.connected && !known.connected) askWhatItKeeps(known);
+        known.connected = member.connected;
+      }
       // A member that was never reachable gets its client once it is: its rows are unknown until then.
-      if (members.has(member.id) || !member.connected) continue;
+      if (known || !member.connected) continue;
       const client = connect(member.id);
-      const machine: Machine = { id: member.id, client, shell: null, stop: () => {} };
+      const machine: Machine = {
+        id: member.id,
+        client,
+        shell: null,
+        stop: () => {},
+        connected: true,
+        projectOrganization: false,
+      };
       members.set(member.id, machine);
+      askWhatItKeeps(machine);
       // A client that already has its shell says so while it is being subscribed to.
       machine.stop = client.subscribeShell((snapshot) => {
         machine.shell = snapshot;
