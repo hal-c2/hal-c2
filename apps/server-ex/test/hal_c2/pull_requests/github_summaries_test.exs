@@ -159,7 +159,8 @@ defmodule HalC2.PullRequests.GitHubSummariesTest do
 
   # What a summary says of its checks when the head's rollup is `state` over `runs`, each
   # `{status, conclusion}`.
-  # `suites` are its commit's check suites, each `{app, status, conclusion}`, or `:unread`.
+  # `suites` are its commit's check suites, each `{app, status, conclusion}` or `:refused`,
+  # or `:unread`.
   defp checks_summary(dir, state, runs, suites \\ []) do
     host = "ghes-running-#{System.unique_integer([:positive])}.test"
 
@@ -193,11 +194,23 @@ defmodule HalC2.PullRequests.GitHubSummariesTest do
         else:
           {%{
              "nodes" =>
-               for(
-                 {app, status, conclusion} <- suites,
-                 do: %{"app" => %{"slug" => app}, "status" => status, "conclusion" => conclusion}
-               )
-           }, []}
+               Enum.map(suites, fn
+                 :refused ->
+                   nil
+
+                 {app, status, conclusion} ->
+                   %{"app" => %{"slug" => app}, "status" => status, "conclusion" => conclusion}
+               end)
+           },
+           for {:refused, index} <- Enum.with_index(suites) do
+             %{
+               "type" => "FORBIDDEN",
+               "message" => "Resource not accessible by personal access token",
+               "path" =>
+                 ["s0", "pullRequest", "commits", "nodes", 0, "commit", "checkSuites"] ++
+                   ["nodes", index]
+             }
+           end}
 
     commit = %{
       "statusCheckRollup" => if(state, do: rollup),
@@ -294,6 +307,20 @@ defmodule HalC2.PullRequests.GitHubSummariesTest do
 
     assert %{"checksState" => "failing"} =
              checks_summary(dir, "FAILURE", [{"COMPLETED", "FAILURE"}], :unread)
+  end
+
+  test "workflow runs GitHub refuses one by one are not known to have ended", %{dir: dir} do
+    ok = [{"COMPLETED", "SUCCESS"}]
+    ended = {"github-actions", "COMPLETED", "SUCCESS"}
+
+    assert %{"checksState" => nil, "checksSeenHead" => "abc123"} =
+             checks_summary(dir, "SUCCESS", ok, [ended, :refused])
+
+    # One it does show still counts.
+    held = {"github-actions", "COMPLETED", "ACTION_REQUIRED"}
+
+    assert %{"checksState" => "pending", "checksAwaitingApproval" => "abc123"} =
+             checks_summary(dir, "SUCCESS", ok, [:refused, held])
   end
 
   test "a host with no merge queue in its schema is read again without the queue fields",

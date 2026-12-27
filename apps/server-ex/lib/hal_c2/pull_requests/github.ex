@@ -1311,20 +1311,21 @@ defmodule HalC2.PullRequests.GitHub do
   # check suites: the rollup lists a run's jobs, so it says nothing of one still queued
   # with none (upstream #34624) or held until a maintainer approves it (upstream #24599).
   # Other apps are left out: GitHub makes each a suite that stays queued when the app has
-  # nothing to say. `:unread` when GitHub answered no suites, `[]` when they were not
-  # asked for.
+  # nothing to say. `:unread` when GitHub did not answer the suites, or left some out and
+  # showed none unfinished; `[]` when they were not asked for.
   defp unlisted_runs(pr) do
     commits =
       for %{"commit" => %{"checkSuites" => s}} <- get_in(pr, ["commits", "nodes"]) || [], do: s
 
-    if Enum.all?(commits, &is_list(&1["nodes"])) do
-      for %{"nodes" => suites} <- commits,
-          %{"app" => %{"slug" => "github-actions"}} = suite <- suites,
+    # A suite GitHub refuses this account is null among the others.
+    suites = Enum.flat_map(commits, &((&1 || %{})["nodes"] || [nil]))
+
+    runs =
+      for %{"app" => %{"slug" => "github-actions"}} = suite <- suites,
           status = unfinished(up(suite["status"]), up(suite["conclusion"])),
           do: status
-    else
-      :unread
-    end
+
+    if runs == [] and nil in suites, do: :unread, else: runs
   end
 
   defp unfinished("COMPLETED", "ACTION_REQUIRED"), do: "action-required"
