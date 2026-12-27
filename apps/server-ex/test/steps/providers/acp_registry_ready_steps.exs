@@ -349,7 +349,7 @@ defmodule HalC2.Steps.Providers.AcpRegistryReady do
              entry = Acp.provider("acme")
 
     refute entry["availability"] == "unavailable"
-    refute entry["auth"]["status"] == "authenticated"
+    refute entry["auth"]["canLogout"] == true
     assert offered(entry) == [] and entry["slashCommands"] in [nil, []]
     Map.put(ctx, :session_hold, hold)
   end
@@ -360,7 +360,9 @@ defmodule HalC2.Steps.Providers.AcpRegistryReady do
     # The check before this one found models and no commands, and a frame of it may come late.
     answered? = &(offered(&1) != [] and &1["slashCommands"] not in [nil, []])
     {entry, ctx} = await_acme(context, answered?)
-    assert %{"status" => "ready", "auth" => %{"status" => "authenticated"}} = entry
+    # That it answers does not say the user signed in, only that signing out is offered.
+    assert %{"status" => "ready", "auth" => %{"status" => "unknown", "canLogout" => true}} = entry
+    assert entry["setup"]["canAuthenticate"] == true
     assert offered(entry) == ["acme/fast", "acme/smart"]
     assert [%{"name" => "plan"}] = entry["slashCommands"]
     refute entry["message"]

@@ -39,6 +39,9 @@ defmodule HalC2.ProviderAuth do
   so that nothing starts meanwhile. So does anything that must not race a flow's
   new login (`hold/2`), such as a ChatGPT account's move: it commits only while no
   flow runs, and none starts until it is done.
+
+  Instances that share one saved login (`login_key/1`) take turns: while one signs in or
+  out, starting either on another is refused.
   """
 
   use GenServer, restart: :temporary
@@ -53,6 +56,7 @@ defmodule HalC2.ProviderAuth do
   @stop_ms 10_000
   @in_progress "Provider setup is already in progress."
   @not_active "This sign-in is no longer active in this client."
+  @shared "Another provider instance is changing this shared sign-in. Finish or cancel it first."
 
   # --- RPCs ------------------------------------------------------------------------
 
@@ -136,9 +140,12 @@ defmodule HalC2.ProviderAuth do
       do: auth_module(kind(instance)).login_key(instance)
   end
 
-  # The instances with a sign-in process, and their processes.
+  # The instances with a sign-in process, and their processes: the registry's other keys
+  # are the logins those are changing (`claim/1`) and `HalC2.Acp.Discovery`'s.
   defp running do
-    Registry.select(@registry, [{{:"$1", :"$2", :_}, [], [{{:"$1", :"$2"}}]}])
+    Registry.select(@registry, [
+      {{:"$1", :"$2", :_}, [{:is_binary, :"$1"}], [{{:"$1", :"$2"}}]}
+    ])
   rescue
     ArgumentError -> []
   end
@@ -277,6 +284,8 @@ defmodule HalC2.ProviderAuth do
        stopping: nil,
        # The ended flows whose programs have not stopped yet, by the monitor of each.
        leaving: %{},
+       # The saved login being changed (`claim/1`), while a flow or a sign-out runs.
+       claim: nil,
        kind: kind(instance)
      })}
   end
@@ -297,6 +306,7 @@ defmodule HalC2.ProviderAuth do
        %{} = flow -> Map.merge(%{kind: kind, in_place?: true}, Map.delete(flow, :before))
        nil -> nil
      end)
+     |> Map.put_new(:claim, nil)
      |> Map.put_new(:leaving, %{})}
   end
 
@@ -377,6 +387,10 @@ defmodule HalC2.ProviderAuth do
     interaction = state.auth["interaction"]
 
     cond do
+      terminal_closed?(state, flow_id, response, owner) ->
+        detail = "The provider sign-in terminal is no longer available."
+        {:reply, error(state.instance, "respond", detail), state}
+
       not active?(state, flow_id, owner) ->
         {:reply, error(state.instance, "respond", @not_active), state}
 
@@ -394,7 +408,7 @@ defmodule HalC2.ProviderAuth do
 
   def handle_call({:cancel, flow_id, owner}, _from, state) do
     if active?(state, flow_id, owner) do
-      state = end_flow(state, "cancelled", text(state, :cancelled))
+      state = release(end_flow(state, "cancelled", text(state, :cancelled)))
       {:reply, {:ok, view(state.auth, owner)}, state}
     else
       {:reply, error(state.instance, "cancel", @not_active), state}
@@ -463,8 +477,16 @@ defmodule HalC2.ProviderAuth do
     do: {:reply, error(state.instance, "logout", "Provider setup is already stopping."), state}
 
   # The agent signs out off this process, which meanwhile refuses to start a sign-in;
-  # the caller is answered once it is done.
+  # the caller is answered once it is done. Signing out of a login another instance is
+  # changing is refused, with this instance's own flow left alone.
   def handle_call({:logout, session, owner}, from, state) do
+    case claim(state) do
+      {:ok, state} -> sign_out(session, owner, from, state)
+      :taken -> {:reply, error(state.instance, "logout", @shared), state}
+    end
+  end
+
+  defp sign_out(session, owner, from, state) do
     state =
       if state.flow, do: end_flow(state, "idle", text(state, :logout_ends)), else: state
 
@@ -510,7 +532,7 @@ defmodule HalC2.ProviderAuth do
 
   def handle_info({:EXIT, worker, reason}, %{stopping: %{worker: worker, hold: true}} = state)
       when reason != :normal do
-    Logger.warning("#{state.instance} held change failed: #{inspect(reason)}")
+    Logger.warning("#{state.instance} held change failed: #{hidden(state, reason)}")
     released(state, {:error, :failed})
   end
 
@@ -519,7 +541,7 @@ defmodule HalC2.ProviderAuth do
 
   def handle_info({:EXIT, worker, reason}, %{stopping: %{worker: worker}} = state)
       when reason != :normal do
-    Logger.warning("#{state.instance} sign-out failed: #{inspect(reason)}")
+    Logger.warning("#{state.instance} sign-out failed: #{hidden(state, reason)}")
     logged_out(state, {:error, text(state, :logout_failed)})
   end
 
@@ -553,7 +575,7 @@ defmodule HalC2.ProviderAuth do
   end
 
   def handle_info({:expire, flow_id}, %{flow: %{id: flow_id}} = state),
-    do: {:noreply, end_flow(state, "failed", text(state, :expired))}
+    do: {:noreply, release(end_flow(state, "failed", text(state, :expired)))}
 
   # The instance signs in another way now: its flow is over, and its idle state
   # names the new way.
@@ -602,7 +624,7 @@ defmodule HalC2.ProviderAuth do
           unkept(state, "failed", message)
 
         other ->
-          Logger.warning("#{state.instance} sign-in failed: #{inspect(other)}")
+          Logger.warning("#{state.instance} sign-in failed: #{hidden(state, other)}")
           unkept(state, "failed", "Sign-in failed. Start again.")
       end
 
@@ -684,6 +706,8 @@ defmodule HalC2.ProviderAuth do
     {phase, message} =
       case result do
         :ok -> {"idle", text(state, :signed_out)}
+        # The agent's own words for it, as the caller gets them.
+        {:error, detail} when state.kind == :acp -> {"failed", detail}
         {:error, _} -> {"failed", text(state, :logout_failed)}
       end
 
@@ -709,17 +733,61 @@ defmodule HalC2.ProviderAuth do
 
   defp owns?(flow, owner), do: owner == nil or flow.owner == owner
 
+  # Whether `response` is typed at the terminal of `owner`'s own sign-in after it closed:
+  # its login is being checked, or the sign-in is over.
+  defp terminal_closed?(%{flow: nil} = state, flow_id, %{"type" => "terminal"}, owner),
+    do:
+      flow_id != nil and state.auth["flowId"] == flow_id and owner in [nil, state.auth["_owner"]]
+
+  defp terminal_closed?(state, flow_id, %{"type" => "terminal"}, owner),
+    do: state.auth["phase"] == "verifying" and active?(state, flow_id, owner)
+
+  defp terminal_closed?(_state, _flow_id, _response, _owner), do: false
+
   defp start_flow(method_id, methods, owner, state) do
     instance = state.instance
     kind = kind(instance)
+    # Without a list there is nothing to check it against: the flow asks the agent itself,
+    # and says what went wrong, or picks the agent's first method when none was named.
     advertised? = methods == [] or Enum.any?(methods, &(&1["id"] == method_id))
 
-    if method_id != nil and advertised? do
-      run_flow(method_id, owner, kind, state)
+    if advertised? and (method_id != nil or kind == :acp) do
+      case claim(state) do
+        {:ok, state} -> run_flow(method_id, owner, kind, state)
+        :taken -> {:reply, error(instance, "start", @shared), state}
+      end
     else
       detail = "The provider did not advertise this sign-in method."
       {:reply, error(instance, "start", detail), state}
     end
+  end
+
+  # Takes the saved login the instance signs in with, so no other instance that shares it
+  # (`login_key/1`) changes it meanwhile. ACP does not say where an agent keeps its login,
+  # so instances of one agent are taken to share it. The registry lets go of what a process
+  # that died had taken.
+  defp claim(state) do
+    case login_key(state.instance) do
+      key when key in [nil, state.claim] ->
+        {:ok, state}
+
+      key ->
+        case Registry.register(@registry, {:login, key}, nil) do
+          {:ok, _} -> {:ok, %{let_go(state) | claim: key}}
+          {:error, {:already_registered, _}} -> :taken
+        end
+    end
+  end
+
+  # Lets go of the login once neither a flow nor a sign-out runs.
+  defp release(%{flow: nil, stopping: nil} = state), do: let_go(state)
+  defp release(state), do: state
+
+  defp let_go(%{claim: nil} = state), do: state
+
+  defp let_go(state) do
+    Registry.unregister(@registry, {:login, state.claim})
+    %{state | claim: nil}
   end
 
   defp run_flow(method_id, owner, kind, state) do
@@ -740,7 +808,8 @@ defmodule HalC2.ProviderAuth do
       owner: owner,
       expires: expires,
       kind: kind,
-      in_place?: false
+      in_place?: false,
+      made_with: if(kind == :acp, do: HalC2.Acp.SignIn.made_with(instance))
     }
 
     state =
@@ -759,6 +828,10 @@ defmodule HalC2.ProviderAuth do
 
   # Called with the flow that succeeded still in `state`.
   defp succeeded(state, message) do
+    # Remembered first, so whoever reads the agent anew finds it signed in. A flow from
+    # before a release upgrade did not note what it was made with.
+    HalC2.Acp.SignIn.confirm(state.instance, state.flow[:made_with])
+
     # The agent reads its new credentials when it is next started; a Codex
     # instance's sessions start Codex in its home each time.
     if state.flow.kind != :codex, do: HalC2.Acp.forget(state.instance)
@@ -858,16 +931,11 @@ defmodule HalC2.ProviderAuth do
        when map_size(watchers) == 0 and map_size(leaving) == 0,
        do: {:stop, :normal, state}
 
-  defp maybe_stop(state), do: {:noreply, state}
+  defp maybe_stop(state), do: {:noreply, release(state)}
 
   # The instance's configured method, else the first one the agent listed.
-  defp default_method(instance, methods) do
-    configured =
-      get_in(HalC2.Settings.settings(), ["providerInstances", instance, "config", "authMethodId"])
-
-    if(is_binary(configured) and configured != "", do: configured) ||
-      (List.first(methods) || %{})["id"]
-  end
+  defp default_method(instance, methods),
+    do: HalC2.Acp.SessionSignIn.configured(instance) || (List.first(methods) || %{})["id"]
 
   defp antigravity?(instance), do: HalC2.Acp.driver(instance) == "antigravity"
 
@@ -997,6 +1065,10 @@ defmodule HalC2.ProviderAuth do
       :logout_failed -> "Antigravity sign-out failed. Try again."
     end
   end
+
+  # Why something of the instance's crashed, for the MC's log: it can quote the agent.
+  defp hidden(state, reason),
+    do: reason |> inspect() |> HalC2.ProviderSecrets.hide(state.instance)
 
   defp iso(ms), do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
 

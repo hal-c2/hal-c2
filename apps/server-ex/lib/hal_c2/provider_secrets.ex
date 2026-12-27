@@ -336,6 +336,42 @@ defmodule HalC2.ProviderSecrets do
   end
 
   @doc """
+  `said`, a text or an error (`HalC2.Redact.replace/2`), with every secret value set on
+  the instance `id` replaced: its sensitive variables, those a secret provider holds, and
+  its secret settings, its driver's included, sealed or still in the document as text. For
+  what its agent said, before a client or the MC's log is given it; an error goes through
+  this before `inspect/1`, which writes a quote in a value another way.
+  """
+  def hide(said, id, settings \\ HalC2.Settings.settings()),
+    do: HalC2.Redact.replace(said, instance_values(id, settings))
+
+  defp instance_values(id, settings) do
+    instance = map(map(settings["providerInstances"])[id])
+    driver = instance["driver"] || id
+
+    secret =
+      for %{"name" => name} = variable <- List.wrap(instance["environment"]),
+          variable["sensitive"] == true or variable["secret"] != nil,
+          do: name
+
+    variables = for {name, value} <- environment(id, instance), name in secret, do: value
+
+    described = HalC2.Plugins.instance_settings(driver)
+
+    held =
+      for {scope, config} <- [
+            {{:instance, id}, instance["config"]},
+            {{:provider, driver}, map(settings["providers"])[driver]}
+          ],
+          {key, held} <- map(config),
+          held == @marker or is_map(held) or ProviderSettings.secret?(described, key),
+          value = setting(scope, key, held),
+          do: value
+
+    variables ++ held
+  end
+
+  @doc """
   Moves the provider settings in `next` that hold a secret in plain text into the secret
   store. Returns the settings to store, the `{scope, key}` of each setting that is not what
   `next` or `current` has, and the secrets to write, as `seal/2` does. A marker over a value `current`

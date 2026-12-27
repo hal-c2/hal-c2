@@ -919,19 +919,16 @@ Feature: ACP registry agents
       | a method that reads the variable ACME_API_KEY       | Set ACME_API_KEY under this instance's environment variables in provider settings. HAL-C2 will detect it on the next provider refresh.           |
       | the agent-run method "Browser"                      | Sign in in provider settings using "Browser".                                                                                                    |
 
-  @backlog
   Scenario: An agent that answers before sign-in is not called signed in
     Given "acme" lists its models without asking for sign-in
     When the MC checks the instance
     Then the sign-in state of "acme" is shown as unknown
 
-  @backlog
   Scenario: A confirmed sign-in is remembered across a restart
     Given the user signed in to "acme" from HAL-C2
     When the MC restarts
     Then "acme" is shown as signed in before the agent is started again
 
-  @backlog
   Scenario Outline: A remembered sign-in is forgotten when what it was made with changes
     Given the user signed in to "acme" from HAL-C2
     When <change>
@@ -946,20 +943,17 @@ Feature: ACP registry agents
       | the instance's home or profile folder changes                 |
       | a later check finds the agent signed out                      |
 
-  @backlog
   Scenario: Renaming an instance keeps its remembered sign-in
     Given the user signed in to "acme" from HAL-C2
     When the user renames the instance
     Then "acme" is still shown as signed in
 
   # ACP does not say where an agent keeps its login, so the MC assumes the widest scope.
-  @backlog
   Scenario: Instances of the same agent on an MC are treated as sharing one login
     Given two instances of "acme"
     When a sign-in for one of them is running
     Then no second sign-in is started for the other
 
-  @backlog
   Scenario Outline: Sign-in that cannot start says why
     Given <situation>
     When the user starts signing in to "acme"
@@ -1036,14 +1030,12 @@ Feature: ACP registry agents
     When the user signs in to "acme"
     Then the reason shown after the generic message is cut to 500 characters
 
-  @backlog
   Scenario: Terminal sign-in methods are not offered where the MC cannot open a terminal
     Given the MC cannot open terminals
     And "acme" offers a browser method and a terminal method
     When the user opens sign-in for "acme"
     Then only the browser method is offered
 
-  @backlog
   Scenario Outline: A terminal sign-in that did not work is reported
     Given a terminal sign-in for "acme" is running
     When <outcome>
@@ -1055,7 +1047,6 @@ Feature: ACP registry agents
       | the login command succeeds but a new session is refused  | The provider could not create a session after terminal sign-in.  |
       | the user types after the terminal has closed             | The provider sign-in terminal is no longer available.            |
 
-  @backlog
   Scenario: A client joining a terminal sign-in sees its recent output
     Given a terminal sign-in for "acme" has printed more than 16,384 characters
     When another client opens the sign-in
@@ -1071,7 +1062,6 @@ Feature: ACP registry agents
     Then the request is declined and cleared on every client
     And accepting it afterwards is refused
 
-  @backlog
   Scenario Outline: A sign-out that does not work is reported
     When the user signs out of "acme" and <problem>
     Then the user is told "<message>"
@@ -1218,7 +1208,6 @@ Feature: ACP registry agents
     When the user opens the provider list
     Then no update is offered for "acme"
 
-  @backlog
   Scenario Outline: The sign-in method an instance is set to use must be one the agent can run unattended
     Given the instance of "acme" is set to the sign-in method "<method>"
     When a thread starts a session on it
@@ -1229,7 +1218,6 @@ Feature: ACP registry agents
       | gone     | ACP agent did not advertise configured authentication method "gone"                                                        |
       | terminal | ACP authentication method "terminal" requires terminal authentication, which cannot run inside a headless provider session |
 
-  @backlog
   Scenario: A session refused for sign-in is retried once after the agent signs in by itself
     Given "acme" can sign in by itself without the user
     When "acme" refuses a new session saying sign-in is required
@@ -2185,14 +2173,12 @@ Feature: ACP registry agents
     Then commands announced within half a second of the test session starting are listed
     And the check does not wait longer than that for an agent that announces none
 
-  @backlog
   Scenario: A terminal sign-in method comes with the command that would run it
     Given "acme" offers a terminal sign-in that adds the argument "login" and sets the variable "ACME_MODE" to "team plan"
     When the MC checks the instance
     Then the method carries the command line "ACME_MODE='team plan'" followed by the agent's command and "login"
     And a command line longer than 2,048 characters is left out
 
-  @backlog
   Scenario: A sign-in method that reads variables names at most 16 of them and links only to web addresses
     Given "acme" offers a sign-in method that reads more than 16 variables and links to an address that is not http or https
     When the MC checks the instance
@@ -2254,7 +2240,6 @@ Feature: ACP registry agents
     Then that model provider is listed without a current setting
 
   # AcpRegistryAuth.ts: the steps of a sign-in that can fail before the agent is asked.
-  @backlog
   Scenario Outline: A sign-in whose agent cannot be reached says which step failed
     Given <problem>
     When the user <step> "acme"
@@ -2270,7 +2255,6 @@ Feature: ACP registry agents
       | the login terminal cannot be opened                     | starts a terminal sign-in for | Could not open the provider sign-in terminal.          |
       | "acme" refuses a session after a sign-in that succeeded | finishes signing in to        | The provider could not create a session after sign-in. |
 
-  @backlog
   Scenario: Sign-in methods are read once for each version of an agent
     Given the MC read the sign-in methods of version "1.2.0" of "acme"
     When the user opens sign-in for "acme" again
@@ -2723,7 +2707,6 @@ Feature: ACP registry agents
       | and answering it fails inside HAL-C2 | -32603 "ACP extension request handler failed for method 'x/thing'" |
 
   # AcpRegistryAuthenticationState.ts: the corners of a remembered sign-in.
-  @backlog
   Scenario: A damaged record of a confirmed sign-in is treated as not signed in
     Given the user signed in to "acme" from HAL-C2
     And the record of that sign-in on disk can no longer be read
