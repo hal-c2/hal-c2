@@ -3968,8 +3968,8 @@ defmodule HalC2.Acp.ThreadRuntime do
       options = HalC2.Acp.moved_options(state.agent, before, from, model)
 
       config =
-        Map.new(options, fn %{"id" => id} = option ->
-          {id, unless(ModelOptions.own?(option), do: state.config[id])}
+        Map.new(options, fn option ->
+          {option["id"], unless(ModelOptions.own?(option), do: state.config[option["id"]])}
         end)
 
       state

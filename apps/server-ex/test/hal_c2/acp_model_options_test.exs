@@ -164,6 +164,8 @@ defmodule HalC2.Acp.ModelOptionsTest do
     test "that does not say what it offers on the new model is told every pick", %{ctx: ctx} do
       meta = %{"opus" => %{"reasoningEfforts" => [%{"value" => "high"}, %{"value" => "max"}]}}
       control = Map.merge(by_model(), %{"legacyModels" => true, "modelMeta" => meta})
+      # An option without an id is none anyone can set.
+      control = Map.put(control, "sessionOptions", [%{"name" => "No id"}])
       ctx = acme(ctx, control)
       Acp.check("acme")
       ctx = launch(ctx, "One", "gpt", %{"effort" => "low"})
