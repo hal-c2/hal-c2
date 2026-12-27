@@ -219,7 +219,7 @@ defmodule HalC2.Acp.Auth do
           failed = "The provider could not create a session after terminal sign-in."
 
           with {:ok, conn} <- start(instance, command, env, cwd),
-               {:ok, _} <- call(conn, "initialize", HalC2.Acp.initialize_params()) do
+               {:ok, _} <- call(conn, "initialize", HalC2.Acp.initialize_params(instance)) do
             verify(conn, cwd, instance, failed)
           else
             {:error, reason} -> refused(instance, failed, reason)
@@ -257,7 +257,7 @@ defmodule HalC2.Acp.Auth do
   # The agent's first answer, which names the methods it offers now. How an agent that died
   # ended is in this process's mailbox, as it started the connection.
   defp discover(instance, conn) do
-    params = HalC2.Acp.initialize_params()
+    params = HalC2.Acp.initialize_params(instance)
 
     asked =
       HalC2.Acp.Discovery.run(instance, fn ->

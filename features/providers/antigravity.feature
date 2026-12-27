@@ -135,7 +135,6 @@ Feature: Antigravity
 
   # Upstream #31158: Antigravity offered its other models only to clients it knew, so the
   # session named itself Zed; from agy acp 1.5.1 every client gets them.
-  @backlog
   Scenario Outline: Antigravity is told who is asking by its runtime's version
     Given the Antigravity runtime is version <version>
     When an Antigravity session starts
@@ -236,7 +235,6 @@ Feature: Antigravity
       | the runtime is installed and the sign-in has not been checked  | Antigravity is installed. Google account access is not checked yet.      |
 
   # Upstream #25435: with the Antigravity app or CLI installed but no ACP runtime, the status said "Antigravity is not installed".
-  @backlog
   Scenario: A missing runtime is named as the ACP runtime, not the Antigravity app
     Given the Antigravity app and its "agy" CLI are installed on the host
     And this environment has no Antigravity ACP runtime
@@ -274,7 +272,6 @@ Feature: Antigravity
 
   # Upstream #24652: with no route to Google, sign-in sat on "Starting sign-in…" for five
   # minutes and then said it had expired.
-  @backlog
   Scenario: A sign-in that has not reached Google says so after 30 seconds
     Given the user started Google sign-in
     When 30 seconds pass without Antigravity offering a Google link
@@ -283,7 +280,6 @@ Feature: Antigravity
 
   # Upstream #30079: on Windows the runtime takes about a minute to start, so the 30-second hint
   # always blamed the network before Google was even asked.
-  @backlog
   Scenario: The hint that Google was not reached counts from when the runtime has started
     Given Antigravity takes 60 seconds to start on the MC's machine
     When the user starts Google sign-in
@@ -291,7 +287,6 @@ Feature: Antigravity
     And it says so only once 30 seconds pass after the start without a Google link
 
   # Upstream #24652: sign-in that never reached Google says so instead of reporting an expiry.
-  @backlog
   Scenario: A sign-in that never reached Google says so when it gives up
     Given the user started Google sign-in
     When five minutes pass without Antigravity offering a Google link
@@ -315,7 +310,6 @@ Feature: Antigravity
 
   # Upstream #29823: Antigravity text generation failed with only "Antigravity text generation
   # failed.", hiding a sign-in in progress, incomplete settings and a signed-out agent.
-  @backlog
   Scenario Outline: Antigravity text generation that cannot run says why
     Given Antigravity is picked for text generation
     And <situation>
@@ -594,7 +588,6 @@ Feature: Antigravity
 
   # Upstream #27651: deleting the last session's extracted runtimes held up the server's startup
   # by seconds, most on Windows; they are moved aside and deleted in the background.
-  @backlog
   Scenario: Removing leftover Antigravity runtimes does not hold up the MC's startup
     Given a killed MC left large extracted Antigravity runtimes behind
     When the MC starts
@@ -989,7 +982,6 @@ Feature: Antigravity
       | win32-arm64  |
 
   # Upstream #20980: the version learned at the ACP handshake survives a probe that cannot read it.
-  @backlog
   Scenario: Antigravity keeps the version it reported when it started
     Given Antigravity runs from a custom executable
     And it reported version "1.4.0" when its session started
@@ -1004,7 +996,6 @@ Feature: Antigravity
     Then Antigravity reaches Google and answers
 
   # Upstream #15629: an abort before ACP start without IPv6 loopback read as a generic failure.
-  @backlog
   Scenario: Antigravity that cannot start without IPv6 loopback says so
     Given the MC's machine has no IPv6 loopback
     When the user installs the Antigravity runtime or starts a session
@@ -1165,7 +1156,6 @@ Feature: Antigravity
     And the thread details name the thinking level as its effort
 
   # Upstream #32446: installing Antigravity left Google account access unchecked until a refresh.
-  @backlog
   Scenario: Antigravity checks account access once after it is installed
     Given the user installs Antigravity from provider settings
     When the installation finishes
@@ -1174,7 +1164,6 @@ Feature: Antigravity
     And a failed or cancelled installation, or a disabled instance, is not checked
 
   # Upstream #19660: a missing SOCKS dependency in Antigravity's runtime showed a generic refresh failure.
-  @backlog
   Scenario: A refresh that fails for a missing SOCKS dependency says so
     Given Antigravity's runtime cannot reach its models without a SOCKS proxy dependency
     When the user refreshes Antigravity's models
@@ -1182,7 +1171,6 @@ Feature: Antigravity
     And the models listed before the refresh are kept
 
   # Upstream #32503: the binary path accepts the agy CLI, which serves ACP itself and needs no helper.
-  @backlog
   Scenario Outline: The Antigravity CLI works as the binary path
     Given the user sets Antigravity's binary path to <path>
     When the user starts an Antigravity thread
@@ -1195,14 +1183,12 @@ Feature: Antigravity
       | a version manager's "agy" shim, such as mise's   |
 
   # Upstream #25211: a browser-suppression check slower than five seconds failed the session.
-  @backlog
   Scenario: A slow start of Antigravity's browser check does not fail the thread
     Given the machine is busy and Antigravity's browser check takes ten seconds to start
     When the user starts an Antigravity thread
     Then the thread opens
 
   # Upstream #33143: the agy CLI rejected the managed runtime's Full access and Auto-accept edits modes.
-  @backlog
   Scenario Outline: An Antigravity CLI thread opens in every permission mode
     Given Antigravity's binary path is the "agy" CLI
     When the user starts an Antigravity thread in <mode>
@@ -1238,14 +1224,14 @@ Feature: Antigravity
     Then Antigravity offers Gemini 4 Carbon, marked as new
     And its weekly quota is labelled "Gemini 4 Carbon", apart from the default Gemini quota
   # Upstream #29057: when the Antigravity runtime hung at startup, sign-in blamed the network.
-  @backlog @mc @plugin-antigravity
+  @mc @plugin-antigravity
   Scenario: Antigravity sign-in reports a hung runtime instead of blaming the network
     Given the Antigravity runtime hangs during startup
     When the user starts Antigravity sign-in
     Then the failure reports that the Antigravity runtime did not respond rather than a network error
 
   # Upstream #34486: Antigravity install failures hid network errors and unsupported 16 KiB-page Linux kernels.
-  @backlog @mc @plugin-antigravity
+  @mc @plugin-antigravity
   Scenario Outline: Antigravity installation names why it could not install
     Given installing Antigravity encounters <cause>
     When the user installs Antigravity
@@ -1257,7 +1243,6 @@ Feature: Antigravity
       | a Linux kernel using 16 KiB pages     | that 16 KiB-page Linux kernels are not supported |
   # Upstream #35171: Antigravity's binary path override did not expand a leading "~/" to the
   # user's home directory (Kiro and fx are not shipped as built-in providers in HAL-C2).
-  @backlog
   Scenario: Antigravity expands a leading tilde in its custom binary path
     Given Antigravity's binary path is set to "~/.local/bin/agy"
     And an executable Antigravity runtime sits at that path in the user's home directory
@@ -1277,7 +1262,6 @@ Feature: Antigravity
     And clicking Reinstall after updating re-checks the active version instead of downgrading to the pin
 
   # Upstream #32182: large skill bodies leave Antigravity's discovery budget intact.
-  @backlog
   Scenario: Large skill bodies leave Antigravity's discovery budget intact
     Given the skill descriptions fit the scan budget but their bodies exceed it
     When Antigravity discovers skills

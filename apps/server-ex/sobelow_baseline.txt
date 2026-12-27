@@ -283,8 +283,6 @@ Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/acp/antig
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/acp/antigravity/installation.ex | staging
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/acp/antigravity/installation.ex | staging
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/acp/antigravity/session_files.ex | Elixir.Path
-Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/acp/antigravity/session_files.ex | dir
-Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/acp/antigravity/session_files.ex | path
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/acp/catalog.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/acp/catalog.ex | tmp
 Traversal.FileModule: Directory Traversal in `File.rm_rf` | lib/hal_c2/application.ex | Elixir.Path

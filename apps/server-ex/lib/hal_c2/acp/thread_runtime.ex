@@ -2423,9 +2423,10 @@ defmodule HalC2.Acp.ThreadRuntime do
                 |> Map.merge(own_capabilities(instance))
                 # A sandboxed review's agent asks the user for nothing.
                 |> Map.drop(if(review?, do: ["elicitation"], else: [])),
-              "clientInfo" => %{"name" => "hal-c2", "version" => "0.1.0"}
+              "clientInfo" => HalC2.Acp.client_info(instance)
             }), cli},
          :ok = HalC2.ProviderCli.worked(cli),
+         _ = Antigravity.started(instance, init),
          {:ok, server} <- served(instance, agent, server, init, conn, context) do
       # The thread now runs on the instance's sign-in, which a sign-out closes
       # (`HalC2.Acp.Antigravity.stop_sessions/2`).
@@ -6295,7 +6296,8 @@ defmodule HalC2.Acp.ThreadRuntime do
   # files and anything outside the project), edits go ahead in auto-accept-edits, and what the user allowed for the
   # session goes ahead again. Pi has no auto; its old auto threads ask as approval
   # required does. Antigravity runs full access as its own mode (`yolo`), so what it
-  # still asks about there is its own question for the user.
+  # still asks about there is its own question for the user; its `agy` CLI has no such
+  # mode, so HAL-C2 applies full access and auto-accept-edits for it.
   defp allowed?(state, kind, call, prompt) do
     driver = HalC2.Acp.driver(state.agent)
     mode = state.turn.runtime_mode
@@ -6303,6 +6305,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     cond do
       mode == "full-access" and driver != "antigravity" -> true
       MapSet.member?(state.allowed, {kind, prompt}) -> true
+      driver == "antigravity" -> cli_allowed?(state, mode, kind, call)
       driver not in @gated -> false
       driver == "opencode" and outside?(state.turn.cwd, call) -> false
       driver == "opencode" and env_file?(call) -> false
@@ -6311,6 +6314,12 @@ defmodule HalC2.Acp.ThreadRuntime do
       kind == "file-change" -> mode == "auto-accept-edits"
       true -> false
     end
+  end
+
+  defp cli_allowed?(state, mode, kind, call) do
+    (mode == "full-access" or
+       (mode == "auto-accept-edits" and kind == "file-change" and
+          not outside?(state.turn.cwd, call))) and Antigravity.gated?(state.agent)
   end
 
   # OpenCode 2 asks about work outside the project as the tool doing it (a read, an

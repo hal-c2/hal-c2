@@ -6,7 +6,8 @@ defmodule HalC2.Acp.Antigravity.SessionFiles do
 
   Each process unpacks into its own `run-` directory under the profile's
   temp folder, removed when the process ends; directories left by an MC
-  that was killed are swept the next time a process starts. A disposable
+  that was killed are swept in the background when the MC starts, and again
+  the next time a process starts, which waits for them to go. A disposable
   session's conversation files are removed with it, but only when the
   conversation stored under its id was recorded for that session's own
   folder: a conversation HAL-C2 did not create is left alone. Removal is
@@ -67,7 +68,8 @@ defmodule HalC2.Acp.Antigravity.SessionFiles do
   def runtime_dir(profile) do
     tmp = runtime_root(profile)
     sweep(tmp)
-    dir = Path.join(tmp, "run-#{System.unique_integer([:positive])}")
+    # No name of a killed MC's directory, which a sweep still under way would remove.
+    dir = Path.join(tmp, "run-" <> Base.encode16(:crypto.strong_rand_bytes(8), case: :lower))
     # Held before it exists, so another launch's sweep cannot take it in between.
     live_add(dir)
 
@@ -87,7 +89,7 @@ defmodule HalC2.Acp.Antigravity.SessionFiles do
   def release(dir) when is_binary(dir) do
     live_remove(dir)
 
-    case File.rm_rf(dir) do
+    case remove(dir) do
       {:ok, _} -> :ok
       _ -> Logger.warning("Could not remove an Antigravity runtime temp directory.")
     end
@@ -97,15 +99,33 @@ defmodule HalC2.Acp.Antigravity.SessionFiles do
 
   def release(_dir), do: :ok
 
+  @doc """
+  Removes what a killed MC's runtimes left in every profile, gigabytes in many files, off
+  the MC's start (`HalC2.Application`). It runs once the runtimes that MC left running are
+  taken over, whose directories are held (`keep/1`).
+  """
+  def sweep_leftovers do
+    for profile <- Path.wildcard(Path.join([HalC2.Paths.data_dir(), "providers/antigravity/*"])),
+        do: sweep(runtime_root(profile))
+
+    :ok
+  end
+
+  # Every folder given is a `run-` one of a profile's temp folder, made or listed here. A
+  # test sets its own removal, to hold it or see it.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp remove(dir), do: Application.get_env(:hal_c2, :antigravity_remove, &File.rm_rf/1).(dir)
+
   # Runtime directories no live process of this MC holds: a killed MC's live
-  # set died with it, so everything it left is swept here.
+  # set died with it, so everything it left is swept here. The directories are listed
+  # before the live ones are read: each is held before it exists, so one made meanwhile
+  # is either not listed or known to be live.
   defp sweep(tmp) do
+    found = Path.wildcard(Path.join(tmp, "run-*"))
     live = live()
 
-    for path <- Path.wildcard(Path.join(tmp, "run-*")),
-        path not in live,
-        File.dir?(path) do
-      case File.rm_rf(path) do
+    for path <- found, path not in live, File.dir?(path) do
+      case remove(path) do
         {:ok, _} -> :ok
         _ -> Logger.warning("Could not remove leftover Antigravity runtime temp files.")
       end
