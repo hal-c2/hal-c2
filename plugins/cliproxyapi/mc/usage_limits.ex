@@ -471,7 +471,12 @@ defmodule HalC2Plugins.CliProxyApi.UsageLimits do
           )
 
         _ ->
-          %{"Authorization" => "Bearer $TOKEN$", "anthropic-beta" => "oauth-2025-04-20"}
+          # Anthropic answers this request with 429 when no Claude Code asks (upstream #12069).
+          %{
+            "Authorization" => "Bearer $TOKEN$",
+            "anthropic-beta" => "oauth-2025-04-20",
+            "User-Agent" => "claude-code/2.1.273"
+          }
       end
 
     request =

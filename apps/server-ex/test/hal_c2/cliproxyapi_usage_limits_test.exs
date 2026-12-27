@@ -203,6 +203,13 @@ defmodule HalC2.CliProxyApiUsageLimitsTest do
     assert_received {:hub, "/v0/management/api-call",
                      %{"auth_index" => "0", "header" => %{"Chatgpt-Account-Id" => "acct-1"}}}
 
+    # Anthropic answers it only when Claude Code asks (upstream #12069).
+    assert_received {:hub, "/v0/management/api-call",
+                     %{
+                       "url" => "https://api.anthropic.com/" <> _,
+                       "header" => %{"User-Agent" => "claude-code/" <> _}
+                     }}
+
     # Adding the same hub again relabels it and switches it on.
     Hubs.set_enabled(dir, hub["id"], false)
     assert {:ok, _} = Hubs.add(dir, %{"url" => url, "key" => @key, "label" => "Team hub"})

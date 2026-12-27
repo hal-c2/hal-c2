@@ -12,7 +12,11 @@
 # With $FAKE_TEXT_ANSWERS set, a title comes from that file instead, one line per
 # call, used up in order: "fail" fails the call, and an empty or missing file titles
 # the thread with the first words of the message its prompt carries.
-import errno, hashlib, json, os, re, sys, time
+#
+# $FAKE_TEXT_MUST_SAVE is a Claude (2.0.60 to 2.0.62) that does not know
+# --no-session-persistence. With $FAKE_TEXT_SESSIONS a Claude call without that flag leaves
+# its session in $CLAUDE_CONFIG_DIR/projects, as Claude Code does.
+import errno, hashlib, json, os, re, sys, time, uuid
 
 args = sys.argv[1:]
 
@@ -59,9 +63,26 @@ if args[-3:] == ["mcp", "list", "--json"]:
     print(json.dumps(listed + [{"name": name, "enabled": True} for name in launch_mcp_servers()]))
     sys.exit(0)
 
+unsaved = "--no-session-persistence"
+if os.environ.get("FAKE_TEXT_MUST_SAVE") and unsaved in args:
+    sys.stderr.write("error: unknown option '%s'\n" % unsaved)
+    sys.exit(1)
+
 # A commit subject or a patch may hold bytes that are not UTF-8.
 prompt = sys.stdin.buffer.read().decode("utf-8", "replace")
 codex = args[:1] == ["exec"]
+
+if not codex and os.environ.get("FAKE_CLAUDE_MANAGED_MCP"):
+    sys.dont_write_bytecode = True  # its own module leaves no __pycache__ in the tree
+    import fake_managed_mcp
+
+    fake_managed_mcp.start(os.environ["FAKE_CLAUDE_MANAGED_MCP"])
+
+if not codex and os.environ.get("FAKE_TEXT_SESSIONS") and unsaved not in args:
+    project = os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "projects", re.sub(r"[^A-Za-z0-9]", "-", os.getcwd()))
+    os.makedirs(project, exist_ok=True)
+    with open(os.path.join(project, "%s.jsonl" % uuid.uuid4()), "w") as f:
+        f.write(json.dumps({"type": "user", "cwd": os.getcwd(), "message": {"role": "user", "content": prompt}}) + "\n")
 
 
 

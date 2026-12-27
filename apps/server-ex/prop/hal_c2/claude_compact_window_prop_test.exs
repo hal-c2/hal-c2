@@ -2,15 +2,18 @@ defmodule HalC2.ClaudeCompactWindowPropTest do
   @moduledoc """
   The window after which Claude compacts the conversation by itself, as a launch
   carries it (`HalC2.Claude.Provider.auto_compact/3`) and the context meter reads it
-  (`HalC2.Claude.Provider.compacts_at/2`), for any Auto-compact after setting and any
-  `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in Claude's environment, valid or not.
+  (`HalC2.Claude.Provider.compacts_at/3`), for any Auto-compact after setting, any
+  `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in Claude's environment, valid or not, and whatever
+  Claude's own settings files say (`HalC2.Claude.Provider.own_compaction/3`).
 
   Claude ranks the variable in its settings' `env` above the one in its environment,
   and that above its `autoCompactWindow` setting; a window outside 100,000 to
   1,000,000 tokens is none. The promise: the meter marks 33,000 tokens before the
   window Claude uses, when that is smaller than the model's; a valid setting is the
   window Claude uses whatever its environment says (Upstream #35737), and without one
-  the environment's is (Upstream #33806); the rest of the launch's settings stay.
+  the environment's is (Upstream #33806), and then the settings files' (Upstream
+  #29220); with compaction turned off there the meter marks nothing (Upstream #36417);
+  the rest of the launch's settings stay.
   """
 
   use ExUnit.Case, async: true
@@ -22,12 +25,16 @@ defmodule HalC2.ClaudeCompactWindowPropTest do
 
   property "the meter marks where Claude compacts, the setting over the environment",
     numtests: HalC2.Prop.numtests(300) do
-    forall {setting, env, base, max} <- {window(), window(), base(), max()} do
+    forall {setting, env, base, max, own} <- {window(), window(), base(), max(), own()} do
       launch = Provider.auto_compact(base, setting, env)
       used = claude_window(launch, env)
-      marked = if is_integer(used) and is_integer(max) and used < max, do: used - 33_000
+      window = used || own
 
-      Provider.compacts_at(launch, max) == marked and
+      marked =
+        if own != :off and is_integer(window) and is_integer(max) and window < max,
+          do: window - 33_000
+
+      Provider.compacts_at(launch, max, own) == marked and
         used == (valid(setting) || valid(env)) and
         Map.drop(launch.settings, ["autoCompactWindow", "env"]) ==
           Map.drop(base.settings, ["autoCompactWindow", "env"]) and
@@ -74,4 +81,7 @@ defmodule HalC2.ClaudeCompactWindowPropTest do
   end
 
   defp max, do: oneof([nil, 200_000, 1_000_000])
+
+  # What Claude's settings files say: nothing, a window, or never to compact.
+  defp own, do: oneof([nil, :off, integer(100_000, 1_000_000)])
 end

@@ -4,6 +4,7 @@ defmodule HalC2.ClaudeProviderTest do
   use ExUnit.Case, async: false
 
   alias HalC2.Claude.Provider
+  import HalC2.Test.Shell, only: [sh: 1]
 
   @moduletag :tmp_dir
   @fake_claude Path.expand("../support/fake_claude.py", __DIR__)
@@ -428,6 +429,58 @@ defmodule HalC2.ClaudeProviderTest do
     # The conversations' own lifetime then holds for a child too.
     with_env("CLAUDE_CODE_PROMPT_CACHE_TTL", "5m")
     assert ttl.(cwd) == nil
+  end
+
+  # Upstream #29220, #36417.
+  test "the meter's compaction point follows Claude's own settings, highest first", %{
+    tmp_dir: dir
+  } do
+    home = Path.join(dir, "claude-config")
+    cwd = Path.join(dir, "shop")
+    for path <- [home, Path.join(cwd, ".claude")], do: File.mkdir_p!(path)
+    with_env("CLAUDE_CONFIG_DIR", home)
+    for name <- ["DISABLE_COMPACT", "DISABLE_AUTO_COMPACT"], do: with_env(name, nil)
+
+    user = &File.write!(Path.join(home, "settings.json"), JSON.encode!(&1))
+    project = &File.write!(Path.join(cwd, ".claude/settings.json"), JSON.encode!(&1))
+    launch = &%{model: "claude-opus-5-5", effort: nil, settings: &1}
+    own = &Provider.own_compaction(launch.(&2), "claudeAgent", &1)
+
+    at = fn settings ->
+      Provider.compacts_at(launch.(settings), 1_000_000, own.(cwd, settings))
+    end
+
+    assert own.(cwd, %{}) == nil
+    assert at.(%{}) == nil
+
+    user.(%{"autoCompactWindow" => 400_000})
+    assert at.(%{}) == 367_000
+    project.(%{"autoCompactWindow" => 500_000})
+    assert at.(%{}) == 467_000
+    # A project whose settings Claude does not read.
+    assert own.(nil, %{}) == 400_000
+    # One Claude does not take leaves the next.
+    project.(%{"autoCompactWindow" => 50_000})
+    assert at.(%{}) == 367_000
+    # What it is launched with counts above the files, and a variable above every setting.
+    assert at.(%{"autoCompactWindow" => 600_000}) == 567_000
+    variable = %{"env" => %{"CLAUDE_CODE_AUTO_COMPACT_WINDOW" => "700000"}}
+    assert at.(Map.put(variable, "autoCompactWindow", 600_000)) == 667_000
+
+    # Turned off, there is no point to mark, whatever the window.
+    user.(%{"autoCompactEnabled" => false, "autoCompactWindow" => 400_000})
+    assert own.(cwd, %{}) == :off
+    assert at.(variable) == nil
+    project.(%{"autoCompactEnabled" => true})
+    assert at.(%{}) == 367_000
+
+    user.(%{"env" => %{"DISABLE_AUTO_COMPACT" => "1"}, "autoCompactWindow" => 400_000})
+    assert own.(cwd, %{}) == :off
+    project.(%{"env" => %{"DISABLE_AUTO_COMPACT" => "0"}})
+    assert at.(%{}) == 367_000
+
+    with_env("DISABLE_COMPACT", "true")
+    assert own.(cwd, %{}) == :off
   end
 
   # A checkout's links could otherwise have the MC read any file of the user's.
@@ -1096,6 +1149,83 @@ defmodule HalC2.ClaudeProviderTest do
              Enum.filter(models, &(&1["slug"] == "opus"))
 
     refute Map.has_key?(row, "resolvedModel")
+  end
+
+  # Upstream #19320: the MC may have started in the home folder, where some wrappers refuse.
+  test "Claude is checked in the MC's state folder, once there is one", %{tmp_dir: dir} do
+    state = HalC2.Paths.state_dir()
+    File.rm_rf!(state)
+    assert Provider.check_dir() == []
+    File.mkdir_p!(state)
+    assert Provider.check_dir() == [cd: state]
+
+    runs = Path.join(dir, "runs")
+    claude = Path.join(dir, "wrapper")
+    script(claude, "ls -di . >> #{sh(runs)}\nexec python3 -u #{sh(@fake_claude)} \"$@\"\n")
+    Application.put_env(:hal_c2, :claude_command, [claude])
+    :ok = Provider.load()
+    %File.Stat{inode: inode} = File.stat!(state)
+    folders = runs |> File.read!() |> String.split("\n", trim: true) |> Enum.uniq()
+    assert folders == ["#{inode} ."]
+  end
+
+  # PR #4250 review: a relative one was looked for in the state folder.
+  test "a check in the state folder finds the config directory the MC reads", %{tmp_dir: dir} do
+    File.mkdir_p!(HalC2.Paths.state_dir())
+    [inherited, own, home] = for name <- ~w(inherited own home), do: Path.join(dir, name)
+    relative = &Path.relative_to(&1, File.cwd!())
+    log = Path.join(dir, "runs")
+    claude = Path.join(dir, "wrapper")
+
+    script(claude, """
+    printf '%s %s\\n' "$CLAUDE_CONFIG_DIR" "$*" >> #{sh(log)}
+    exec python3 -u #{sh(@fake_claude)} "$@"
+    """)
+
+    HalC2.Test.Env.put_app(:claude_command, [claude])
+    with_env("CLAUDE_CONFIG_DIR", relative.(inherited))
+    variable = %{"environment" => [%{"name" => "CLAUDE_CONFIG_DIR", "value" => relative.(own)}]}
+    setting = Map.put(variable, "config", %{"homePath" => home})
+
+    for {entry, folder} <- [{%{}, inherited}, {variable, own}, {setting, home}] do
+      {:ok, _} =
+        HalC2.Settings.update(
+          &Map.put(&1, "providerInstances", %{
+            "claudeAgent" => Map.put(entry, "driver", "claudeAgent")
+          })
+        )
+
+      File.rm(log)
+      Provider.forget_auth(["claudeAgent"])
+      :ok = Provider.load()
+      HalC2.Environment.providers()
+      HalC2.ProviderUsageLimits.Claude.probe("now", "claudeAgent")
+
+      # What the version check answers depends on no config directory.
+      runs =
+        for run <- log |> File.read!() |> String.split("\n", trim: true),
+            [ran_with, args] = String.split(run, " ", parts: 2),
+            args != "--version",
+            do: {ran_with, args |> String.split() |> hd()}
+
+      assert runs |> Enum.map(&elem(&1, 0)) |> Enum.uniq() == [folder]
+      # The sign-in, the capabilities and the limits.
+      assert Enum.frequencies_by(runs, &elem(&1, 1)) == %{"auth" => 1, "--settings" => 2}
+    end
+  end
+
+  # Upstream #18706.
+  test "only an administrator's MCP servers on this machine leave the strict flag out",
+       %{tmp_dir: dir} do
+    HalC2.Test.Env.put_app(:claude_managed_settings_path, Path.join(dir, "managed-settings.json"))
+    strict = ["--strict-mcp-config"]
+    assert Provider.strict_mcp() == strict
+
+    File.write!(Path.join(dir, "managed-mcp.json"), ~s({"mcpServers":{}}))
+    assert Provider.strict_mcp() == []
+    assert Provider.strict_mcp(%{tier: "os"}) == []
+    # A microVM has none of this machine's files.
+    assert Provider.strict_mcp(%{tier: "microvm"}) == strict
   end
 
   defp script(path, body) do
