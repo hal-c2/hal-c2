@@ -1122,6 +1122,13 @@ defmodule HalC2.Orchestration do
         HalC2.Streams.Tasks.start(fn ->
           HalC2.Orchestration.Delegation.child_gone(thread_id)
         end)
+
+        # Nor would the plugin that started the thread: the delete ended the run, so its
+        # turn does not (`TurnWriter`).
+        runs = StreamState.get(HalC2.Streams.state(thread_id), "run")
+
+        for run_id <- cancelled_runs,
+            do: tell_plugin(thread_id, "cancelled", started: runs[run_id]["startedAt"] != nil)
       end
 
       # Archiving is a terminal detach: the thread's agent loses its tools at
@@ -4249,6 +4256,7 @@ defmodule HalC2.Orchestration do
 
         HalC2.Streams.Tasks.start(fn -> HalC2.ScheduledTasks.run_ended(thread_id, run_id) end)
         HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
+        tell_plugin(thread_id, status, failure: failure, started: false)
         :ok
 
       error ->
@@ -4409,8 +4417,14 @@ defmodule HalC2.Orchestration do
 
     HalC2.Streams.Tasks.start(fn -> HalC2.ScheduledTasks.run_ended(thread_id, run_id) end)
     HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
+    tell_plugin(thread_id, "interrupted", started: false)
     :ok
   end
+
+  # The plugin that started the thread hears a run end that no turn told it of, off this
+  # process: it keeps the run's place until it does.
+  defp tell_plugin(thread_id, status, opts),
+    do: HalC2.Streams.Tasks.start(fn -> HalC2.Plugins.tell_owner(thread_id, status, opts) end)
 
   # A run an archive cancelled while its workspace was prepared: its setup stops as a
   # cancel stops it, and a task or page waiting on the run hears it ended. The queue
@@ -4423,6 +4437,7 @@ defmodule HalC2.Orchestration do
     end)
 
     HalC2.Streams.Tasks.start(fn -> HalC2.Space.PageAgent.report(thread_id) end)
+    tell_plugin(thread_id, "cancelled", started: false)
     :ok
   end
 
