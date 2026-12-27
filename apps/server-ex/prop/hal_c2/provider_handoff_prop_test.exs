@@ -72,14 +72,19 @@ defmodule HalC2.ProviderHandoffPropTest do
 
   property "the room never takes a conversation to be emptier than it is",
     numtests: HalC2.Prop.numtests(300) do
-    forall {window, windows, old, current, since_set?, message} <-
+    forall {window, windows, old, current, since_set?, message, silent?} <-
              {integer(8_000, 300_000), windows(), list(old_run()), list(current_run()), boolean(),
-              message()} do
+              message(), boolean()} do
       unreported_window = windows["picked"] || 128_000
 
-      # A run's answers stay within the smallest reserve the room can use for it: the
-      # reported window's, or its model's when no report names one.
-      answer_cap = &reserve(min(window, windows[&1] || 128_000))
+      # A run's answers stay within the smallest reserve the room can use for it: its
+      # model's while no report names a window, and the reported one's once one may.
+      answer_cap = fn model ->
+        own = windows[model] || 128_000
+        reserve(if silent?, do: own, else: min(window, own))
+      end
+
+      window = if not silent?, do: window
 
       {state, provider_thread, occupancy, newest, named?} =
         thread(window, old, current, since_set?, answer_cap)
@@ -561,7 +566,7 @@ defmodule HalC2.ProviderHandoffPropTest do
   defp current_run do
     oneof([
       {:own, integer(0, 40_000), oneof(["picked", "other"]),
-       non_empty(list({integer(0, 100), boolean(), boolean()})), boolean()},
+       non_empty(list({oneof([100, integer(0, 100)]), boolean(), boolean()})), boolean()},
       {:unsent, integer(0, 40_000), oneof(["failed", "interrupted"])},
       {:never_started, integer(0, 40_000)},
       {:other, integer(0, 40_000)}
@@ -587,7 +592,8 @@ defmodule HalC2.ProviderHandoffPropTest do
   defp reserve(window), do: max(div(window, 4), min(16_000, div(window, 2)))
 
   # The thread's stream, its provider thread, how full the new conversation truly is,
-  # whether the newest of its runs reported, and whether any report named the window.
+  # whether the newest of its runs reported, and whether any report named the window
+  # (none does when it is nil).
   defp thread(window, old, current, since_set?, answer_cap) do
     max_tokens = fn names? -> if names?, do: window end
     old_count = length(old)
@@ -601,7 +607,8 @@ defmodule HalC2.ProviderHandoffPropTest do
           if(used, do: [turn(ordinal, @own, used, max_tokens.(names?))], else: [])
       end)
 
-    old_named? = Enum.any?(old, fn {_sent, used, names?} -> used != nil and names? end)
+    old_named? =
+      Enum.any?(old, fn {_sent, used, names?} -> used != nil and max_tokens.(names?) != nil end)
 
     {current_entities, occupancy, newest, _ordinal, named?} =
       Enum.reduce(current, {[], 0, :unreported, since, old_named?}, fn
@@ -633,7 +640,7 @@ defmodule HalC2.ProviderHandoffPropTest do
                 newest = if reported?, do: {:reported, occupancy}, else: :unreported
 
                 {turn(ordinal, @own, used, max_tokens.(names?), step, id),
-                 {occupancy, newest, named? or (reported? and names?)}}
+                 {occupancy, newest, named? or (reported? and max_tokens.(names?) != nil)}}
             end)
 
           {"run", run} = run(ordinal, @own, sent)
