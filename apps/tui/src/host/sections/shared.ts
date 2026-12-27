@@ -16,6 +16,9 @@ export function optionValue<T>(option: unknown): T | null {
 export const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+/** An address the user may be sent to: HTTP or HTTPS, never a script or an app's own scheme. */
+export const isWebLink = (url: string): boolean => /^https?:\/\//i.test(url.trim());
+
 export function formatBytes(bytes: number): string {
   if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
   if (bytes >= 1024 ** 2) return `${Math.round(bytes / 1024 ** 2)} MB`;

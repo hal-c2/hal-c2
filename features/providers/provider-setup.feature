@@ -748,7 +748,7 @@ Feature: Provider setup, updates and sign-in
     And updates target the installation the shim actually runs
 
   # Upstream #36392: provider sign-in opens only HTTP and HTTPS addresses.
-  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-high
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Provider sign-in opens only HTTP and HTTPS addresses
     Given an environment supplies a sign-in address with a script scheme
     When the user tries to open it
