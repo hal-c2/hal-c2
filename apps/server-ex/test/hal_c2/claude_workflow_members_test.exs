@@ -15,6 +15,7 @@ defmodule HalC2.ClaudeWorkflowMembersTest do
 
   setup %{tmp_dir: dir} = tags do
     World.put_os_env("CLAUDE_CONFIG_DIR", dir)
+    World.put_env("FAKE_CLAUDE_STOP_TASKS", Path.join(dir, "stops"))
     World.put_app_env(:claude_members_poll_ms, 3_600_000)
     World.put_app_env(:claude_transcript_flush_ms, 3_600_000)
 
@@ -200,7 +201,8 @@ defmodule HalC2.ClaudeWorkflowMembersTest do
       [
         %{"type" => "workflow_phase", "index" => 1, "title" => "Write"},
         %{"type" => "workflow_phase", "index" => 0, "title" => "Read"},
-        agent(1, "writer", %{"state" => "queued", "phaseIndex" => 1, "queuedAt" => 1_000}),
+        # Scheduled, it has a start only once it names the time.
+        agent(1, "writer", %{"state" => "start", "phaseIndex" => 1, "queuedAt" => 1_000}),
         agent(0, "researcher", %{
           "model" => "claude-haiku-4-5",
           "phaseIndex" => 0,
@@ -316,10 +318,36 @@ defmodule HalC2.ClaudeWorkflowMembersTest do
     launch(context, folder)
     progress(context, [agent(0, "researcher"), agent(1, "writer", %{"state" => "queued"})])
     id = World.thread_id(context, @thread)
+
+    # Killed, the runtime ends nothing itself.
+    pid = runtime(context)
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, _, _}, HalC2.Test.Wait.ms()
     HalC2.Orchestration.dispatch(%{"type" => "thread.delete", "threadId" => id})
 
     states = for index <- [0, 1], do: recorded(context, index)["state"]
     assert Enum.all?(states, &(&1 in ~w(cancelled interrupted)))
+  end
+
+  # Claude has no word for an agent the user's stop cut short but failed.
+  test "an agent Claude calls failed as the user stops its workflow was cancelled",
+       %{context: context, folder: folder, tmp_dir: dir} do
+    launch(context, folder)
+    progress(context, [agent(0, "researcher"), agent(1, "writer", %{"state" => "error"})])
+    failed = [agent(0, "researcher", %{"state" => "error"})]
+
+    said = [
+      %{"subtype" => "task_progress", "workflow_progress" => failed},
+      %{"status" => "stopped"}
+    ]
+
+    File.write!(Path.join(dir, "stops.ends"), JSON.encode!(%{"task-#{@flow}" => said}))
+    %{"id" => id, "threadId" => thread, "runId" => run} = workflow(context)
+    stop = %{"type" => "subagent.stop", "threadId" => thread, "runId" => run, "subagentId" => id}
+
+    assert {:ok, _} = HalC2.Orchestration.dispatch(stop)
+    assert for(index <- [0, 1], do: recorded(context, index)["state"]) == ~w(cancelled failed)
   end
 
   # --- Claude's messages --------------------------------------------------------------------

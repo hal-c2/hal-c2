@@ -115,7 +115,7 @@ defmodule HalC2.Claude.FileTail do
     end
   end
 
-  # Only the regular file `read/1` just found, up to `@most` bytes.
+  # Up to `count` bytes at `from`, of a regular file its caller just found.
   defp bytes(path, from, count) do
     with {:ok, file} <- :file.open(path, [:read, :raw, :binary]) do
       read = :file.pread(file, from, count)

@@ -354,6 +354,9 @@ defmodule HalC2.ClaudeSubagentTest do
     stop_ends(dir, %{"task-agent-1" => ends})
     survey(context)
     claude_says(context, %{"type" => "result", "subtype" => "success"})
+    # A Claude that says when it is idle has its notices held for the turn answering them.
+    idle = %{"type" => "system", "subtype" => "session_state_changed", "state" => "idle"}
+    claude_says(context, idle)
     World.await_runs(context, @thread, ["completed"])
 
     assert {:ok, _} = stop_subagent(context)
