@@ -2258,13 +2258,18 @@ defmodule HalC2.Steps.Providers.Usage do
   end
 
   # Returns once the request just asked has reached the scanning process, so it is
-  # waiting behind the scan the test holds.
+  # waiting behind the scan the test holds. One that came before the trace did is in the
+  # mailbox, since the held scan reads none.
   defp queued(context) do
     usage = context.held_scan
     :erlang.trace(usage, true, [:receive, {:tracer, self()}])
 
     try do
-      assert_receive {:trace, ^usage, :receive, {:"$gen_call", _, {:summary, _, _}}}, 30_000
+      {:messages, waiting} = Process.info(usage, :messages)
+
+      if not Enum.any?(waiting, &match?({:"$gen_call", _, {:summary, _, _}}, &1)),
+        do:
+          assert_receive({:trace, ^usage, :receive, {:"$gen_call", _, {:summary, _, _}}}, 30_000)
     after
       :erlang.trace(usage, false, [:receive])
     end
