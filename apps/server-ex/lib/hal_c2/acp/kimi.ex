@@ -314,6 +314,8 @@ defmodule HalC2.Acp.Kimi do
 
   defp images(_content, _blobs), do: []
 
+  # The file is one of the agent's own: its name is matched as 64 hex digits.
+  # sobelow_skip ["Traversal.FileModule"]
   defp data_url("blobref:" <> ref, blobs) do
     with [_, mime, hash] <- Regex.run(~r/\A([a-z0-9.+\/-]+);([0-9a-f]{64})\z/i, ref),
          path = Path.join(blobs, hash),
