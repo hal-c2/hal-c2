@@ -9,11 +9,15 @@ import {
   chooseRow,
   documentOf,
   fillField,
+  openSection,
   pageText,
+  paneWords,
   sectionState,
   type SettingsWorld,
 } from "../settingsWorld.ts";
+import { pressKey, settle } from "../world.ts";
 
+const DAYS = "Days of inactivity before auto-settle";
 const words = (text: string) => text.replace(/\s+/g, " ");
 
 // The Background connected the client (settings-general-background.steps.ts); the page
@@ -66,4 +70,28 @@ step("the user can change the number of days", async (ctx: SettingsWorld) => {
   await chooseRow(ctx, "Days of inactivity before auto-settle");
   await fillField(ctx, "91");
   expect(documentOf(ctx).settings.sidebarAutoSettleAfterDays).toBe(10);
+});
+
+/** The page's one-line field as drawn: its label and what is typed in it. */
+const fieldText = async (ctx: SettingsWorld) =>
+  /Days of inactivity, 1 to 90 ▸ (\d*)/.exec(await paneWords(ctx))?.[1];
+
+step("the user has partly edited a delay of 14 days", async (ctx: SettingsWorld) => {
+  documentOf(ctx).settings = { sidebarAutoSettleAfterDays: 14 };
+  await openSection(ctx, "autoSettle");
+  await chooseRow(ctx, DAYS);
+  // "14" with its last digit gone and another typed: a delay the MC would take.
+  await pressKey(ctx, "Backspace");
+  await ctx.app!.typeText("0");
+  expect(await fieldText(ctx)).toBe("10");
+});
+
+step("Settings stays open with the delay restored to 14 days", async (ctx: SettingsWorld) => {
+  await settle(ctx);
+  expect(sectionState(ctx)).toMatchObject({ open: true, id: "autoSettle", input: null });
+  expect(await paneWords(ctx)).toContain(`${DAYS} 14 days`);
+  expect(documentOf(ctx).settings.sidebarAutoSettleAfterDays).toBe(14);
+  // The edit is gone from the field too, not kept for the next time it opens.
+  await chooseRow(ctx, DAYS);
+  expect(await fieldText(ctx)).toBe("14");
 });

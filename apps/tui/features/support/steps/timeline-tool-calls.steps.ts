@@ -379,6 +379,10 @@ step(
   },
 );
 
+step("the agent's reasoning says {string}", (ctx: TurnWorld, text: string) =>
+  finishTurn(ctx, [["reasoning", { text }], command(1), command(2)]),
+);
+
 async function openFold(ctx: TurnWorld) {
   const fold = linesOf(lastOf(ctx, "fold"))[0]!;
   if (fold.startsWith("▸ ")) await clickText(ctx, fold.slice(2));
@@ -441,6 +445,21 @@ step("the group is marked as having a failure", async (ctx: TurnWorld) => {
   const head = lastOf(ctx, "work").lines[0]!.text.chunks;
   expect(head.at(-1)!.text).toBe(" ✗");
   expect(await snapshot(ctx)).toContain(`${summary(ctx)} ✗`);
+});
+
+step("the reasoning is not marked as failed", async (ctx: TurnWorld) => {
+  await toggleGroup(ctx);
+  const text = "the last command exited with exit code 1";
+  const drawn = (await snapshot(ctx)).split("\n").filter((line) => line.includes(text));
+  expect(drawn).toHaveLength(1);
+  expect(callRow(ctx, text)).not.toMatch(/✗|Failed/);
+  expect(drawn[0]).not.toMatch(/✗|Failed/);
+  await toggleGroup(ctx);
+});
+
+step("the group is not marked as having a failure", async (ctx: TurnWorld) => {
+  expect(group(ctx)).toEqual(["▸ Ran 2 commands"]);
+  expect(await snapshot(ctx)).not.toMatch(/✗|Failed/);
 });
 
 /** The opened group's row for the call labelled `label`. */

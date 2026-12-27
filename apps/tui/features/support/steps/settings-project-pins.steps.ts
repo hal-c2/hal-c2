@@ -52,6 +52,10 @@ const controls = (ctx: World) =>
 /** The project a picker's row names, whichever machine it adds. */
 const titleOf = (label: string) => label.split(" · ")[0]!;
 
+/** Without the line the filter and palette put above a project's machines, for all of them. */
+const perMachine = (labels: string[]) =>
+  labels.filter((label, index) => !labels[index + 1]?.startsWith(`${label} · `));
+
 /** The projects each picker offers, top to bottom, opened and left as a user does. */
 async function pickers(ctx: World): Promise<Record<string, string[]>> {
   await start(ctx);
@@ -62,7 +66,7 @@ async function pickers(ctx: World): Promise<Record<string, string[]>> {
   await settle(ctx);
   const [all, ...scopes] = select(ctx).options.map((option) => option.label);
   expect(all).toBe("All projects");
-  offered.filter = scopes.map(titleOf);
+  offered.filter = perMachine(scopes).map(titleOf);
   await pressKey(ctx, "Esc");
 
   await chooseCommand(ctx, "New thread");
@@ -77,9 +81,9 @@ async function pickers(ctx: World): Promise<Record<string, string[]>> {
   ctx.host!.dispatch("newThread.cancel");
 
   await pressKey(ctx, "Ctrl+K");
-  offered.palette = palette(ctx).commands.flatMap(
-    ({ title }) => /^Show project (.+)$/.exec(title)?.slice(1).map(titleOf) ?? [],
-  );
+  offered.palette = perMachine(
+    palette(ctx).commands.flatMap(({ title }) => /^Show project (.+)$/.exec(title)?.slice(1) ?? []),
+  ).map(titleOf);
   await pressKey(ctx, "Esc");
 
   await chooseCommand(ctx, "Scheduled Tasks");
@@ -229,6 +233,7 @@ step("{string} is listed, pinned", async (ctx: World, title: string) => {
       .options.slice(1)
       .map((option) => option.description),
   ).toEqual([
+    "Pinned · On laptop, server",
     `Pinned · /work/laptop/${title}`,
     `Pinned · /work/server/${title}`,
     "/work/laptop/api",

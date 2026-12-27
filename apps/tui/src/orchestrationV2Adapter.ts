@@ -48,6 +48,8 @@ export interface TuiMachine {
   readonly id: string;
   readonly label: string;
   readonly online: boolean;
+  /** The user switched it off for the cluster; absent while it is on. */
+  readonly off?: boolean;
   /** Its MC keeps project pins and archives; absent for this machine, and until it has said. */
   readonly projectOrganization?: boolean;
 }
@@ -93,8 +95,10 @@ export type TuiProjectShell = OrchestrationShellSnapshot["projects"][number] & {
   readonly machineId?: string;
 };
 /** A project as lists name it: with its machine when the shell spans several. */
-export const projectLabel = (project: Pick<TuiProjectShell, "title" | "machine">): string =>
-  project.machine ? `${project.title} · ${project.machine}` : project.title;
+export const projectLabel = (project: {
+  readonly title: string;
+  readonly machine?: string | undefined;
+}): string => (project.machine ? `${project.title} · ${project.machine}` : project.title);
 
 export type TuiShellSnapshot = Omit<OrchestrationShellSnapshot, "threads" | "projects"> & {
   readonly projects: ReadonlyArray<TuiProjectShell>;

@@ -313,6 +313,12 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
         chords: ["e"],
       },
       {
+        keys: "b",
+        description: "Settings: load balancing",
+        chords: ["b"],
+        mode: "settings",
+      },
+      {
         keys: "c",
         description: "Diff: note a line for the prompt · File: copy its text · Spaces: comment",
         chords: ["c"],
@@ -571,6 +577,7 @@ export const KEYMAP_LAYERS = {
     r: "keymap.rebind.open",
     i: "settings.importSessions",
     e: "settings.environments",
+    b: "settings.loadBalancing",
   },
   /** A settings page: its rows, then its one-line field and its yes / no question. */
   section: {
@@ -767,7 +774,11 @@ export function describeChord(chords: string, action: string, mode: string): str
     .find((candidate) => candidate.actions?.includes(action));
   if (named) return named.description;
   for (const group of ordered) {
-    const binding = group.bindings.find((candidate) => candidate.chords?.includes(first));
+    const binding = group.bindings.find(
+      (candidate) =>
+        candidate.chords?.includes(first) &&
+        (candidate.mode === undefined || candidate.mode === mode),
+    );
     if (binding) return binding.description;
   }
   return action;

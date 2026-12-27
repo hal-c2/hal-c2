@@ -6,6 +6,7 @@ import type { VcsStatusStreamEvent } from "@hal-c2/contracts";
 
 import { vcsStatusFold } from "../../../src/gitActions.logic.ts";
 import { step } from "../../steps.ts";
+import { sectionState } from "../settingsWorld.ts";
 import {
   focusPanel,
   gitState,
@@ -67,9 +68,11 @@ step("the user opens the branch list again", (ctx: World) => command(ctx, SWITCH
 
 // `"round-1" is listed` is threads.steps.ts: it reads the open picker when there is one.
 
-step("{string} is not", async (ctx: World, branch: string) => {
-  expect(select(ctx).options.length).toBeGreaterThan(1);
-  expect(await settle(ctx)).not.toContain(branch);
+// Of the list in view: the open picker's, or a settings page's.
+step("{string} is not", async (ctx: World, name: string) => {
+  const page = sectionState(ctx);
+  expect((page.open ? page.rows : select(ctx).options).length).toBeGreaterThan(1);
+  expect(await settle(ctx)).not.toContain(name);
 });
 
 step("the thread last showed main but the shell switched to topic", async (ctx: World) => {

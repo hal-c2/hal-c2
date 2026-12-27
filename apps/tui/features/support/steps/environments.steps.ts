@@ -9,6 +9,7 @@ import * as NodePath from "node:path";
 
 import { createEnvironments } from "../../../src/environments.ts";
 import { findLocalMc, type McTarget, pairWithEnvironment } from "../../../src/mcDiscovery.ts";
+import { THEME } from "../../../src/theme.ts";
 import { step } from "../../steps.ts";
 import { type FakeMc, type FakeMcOptions, startFakeMc } from "../fakeMc.ts";
 import {
@@ -28,7 +29,8 @@ import {
   sectionState,
   type SettingsWorld,
 } from "../settingsWorld.ts";
-import { settle } from "../world.ts";
+import { cellAt, expectColour, textAt } from "../design.ts";
+import { settle, snapshot } from "../world.ts";
 import { runPaletteCommand } from "./controls.steps.ts";
 
 interface EnvironmentsWorld extends LaunchWorld, SettingsWorld {
@@ -204,6 +206,30 @@ step("stays on the current environment", async (ctx: EnvironmentsWorld) => {
   await settle(ctx);
   expect(await paneWords(ctx)).toContain("desk reconnecting · This machine");
   expect(Object.keys(savedSessions(ctx))).toEqual(["http://attic:3780"]);
+});
+
+step("the client was connected to the environment", async (ctx: EnvironmentsWorld) => {
+  await openList(ctx);
+  expect(await paneWords(ctx)).toContain("desk connected · This machine");
+});
+
+step("the connection drops", async (ctx: EnvironmentsWorld) => {
+  ctx.fake!.emitConnection("reconnecting");
+  await settle(ctx);
+});
+
+step("the environment's status says {string}", async (ctx: EnvironmentsWorld, says: string) => {
+  // The page writes every status in lower case.
+  expect(await paneWords(ctx)).toContain(`desk ${says.toLowerCase()} · This machine`);
+  // Not in the colour of a working connection.
+  const { x, y } = await textAt(ctx, `${says.toLowerCase()} · This machine`);
+  expectColour((await cellAt(ctx, x, y)).span.fg, THEME.warning);
+});
+
+step("it does not say the connection failed", async (ctx: EnvironmentsWorld) => {
+  const screen = await snapshot(ctx);
+  expect(screen).not.toMatch(/cannot connect|could not connect|offline|failed/i);
+  expect(status(ctx)).not.toMatch(/could not|failed/i);
 });
 
 step(

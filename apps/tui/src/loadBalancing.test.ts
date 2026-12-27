@@ -3,6 +3,7 @@ import { describe, expect, it } from "bun:test";
 import { ProjectId, type ThreadPlacement, type ThreadPlacementInput } from "@hal-c2/contracts";
 
 import {
+  loadBalancingSummary,
   loadPreferenceForWeight,
   placeNewThread,
   readLoadBalancing,
@@ -28,6 +29,25 @@ describe("loadPreferenceForWeight", () => {
     [80, "Prefer"],
   ] as const)("snaps an older build's %p to %s", (weight, label) => {
     expect(loadPreferenceForWeight(weight).label).toBe(label);
+  });
+});
+
+describe("loadBalancingSummary", () => {
+  const machines = [
+    { id: "a", label: "studio" },
+    { id: "b", label: "laptop" },
+  ];
+
+  it("names the machines that are not at Normal, in the cluster's order", () => {
+    const weights = { b: 0, a: 80, gone: 25 };
+    expect(loadBalancingSummary({ enabled: true, weights }, machines)).toBe(
+      "studio prefer · laptop manual only",
+    );
+  });
+
+  it("is empty with every machine at Normal, and Off whatever is saved", () => {
+    expect(loadBalancingSummary({ enabled: true, weights: { a: 50 } }, machines)).toBe("");
+    expect(loadBalancingSummary({ enabled: false, weights: { a: 100 } }, machines)).toBe("Off");
   });
 });
 

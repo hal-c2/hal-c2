@@ -7,6 +7,7 @@ import type { TuiNewThreadState, TuiSelectState } from "../../../src/host/compos
 import type { TuiOverlayState } from "../../../src/host/threadActions.ts";
 import { ansi, THEME } from "../../../src/theme.ts";
 import { step } from "../../steps.ts";
+import { sectionState } from "../settingsWorld.ts";
 import {
   block,
   cellAt,
@@ -545,7 +546,17 @@ step("{string} is listed", async (ctx: World, name: string) => {
   expect(await snapshot(ctx)).toContain(name);
 });
 
+/** Threads in the sidebar, or rows of the open settings page. */
 step("{string} and {string} are listed", async (ctx: World, a: string, b: string) => {
+  const page = sectionState(ctx);
+  if (page.open) {
+    const screen = await settle(ctx);
+    for (const name of [a, b]) {
+      expect(page.rows.some((row) => row.selectable && row.text.includes(name))).toBe(true);
+      expect(screen).toContain(name);
+    }
+    return;
+  }
   await expectListed(ctx, a);
   await expectListed(ctx, b);
 });
