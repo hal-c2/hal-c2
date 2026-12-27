@@ -754,6 +754,12 @@ for line in sys.stdin:
         if text.startswith("print output "):
             print_output(ctx, turn_id, int(text.split()[2]))
             continue
+        # "say the sign-in after gate NAME" waits for the gate file NAME, then says the
+        # ChatGPT account and access token this app-server runs on (fake_codex_chatgpt.held).
+        signin = re.match(r"say the sign-in after gate (\S+)$", text)
+        if signin:
+            threading.Thread(target=lambda ctx=ctx, name=signin.group(1): (gate(name), say(ctx, "say signed in as " + fake_codex_chatgpt.held())), daemon=True).start()
+            continue
         if "answer from gate" in text:
             named = re.search(r"answer from gate file (\S+)", text)
             threading.Thread(target=answer_from_gate, args=(ctx, turn_id, named.group(1) if named else "answer"), daemon=True).start()

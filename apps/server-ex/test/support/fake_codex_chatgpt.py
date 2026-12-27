@@ -9,6 +9,11 @@
 # ends the sign-in with account/login/completed; one with an error fails it. While
 # FAKE_CODEX_ACCOUNT_READ_HANG is set account/read never answers, so a sign-in stays
 # verifying with its login written. Nothing here reaches OpenAI.
+#
+# As Codex does, the app-server holds the login it started with and renews its token itself
+# (`held`): the file "token-expired" in FAKE_CODEX_GATE has the token it holds expire once,
+# and its next use renews it and writes the login back to auth.json. A login of another
+# account there meanwhile is never taken in: Codex renews nothing over it.
 import http.server, json, os, threading, urllib.parse, uuid
 
 ON = bool(os.environ.get("FAKE_CODEX_CHATGPT"))
@@ -20,14 +25,39 @@ def auth_path():
     return os.path.join(home, "auth.json")
 
 
-def account():
+def read_login():
     try:
         with open(auth_path()) as f:
-            login = json.load(f)
+            return json.load(f)
     except (OSError, ValueError):
+        return None
+
+
+def account():
+    login = read_login()
+    if login is None:
         return None
     fake = login.get("fake_account") or {}
     return {"type": "chatgpt", "email": fake.get("email"), "planType": fake.get("planType")}
+
+
+HELD = read_login() if ON else None
+
+
+def held():
+    """Who the app-server is signed in as and the access token it uses, a renewed one once it expired."""
+    if HELD is None:
+        return "nobody"
+    email, tokens = HELD["fake_account"]["email"], HELD.get("tokens") or {}
+    expired = os.path.join(os.environ["FAKE_CODEX_GATE"], "token-expired")
+    on_disk = read_login() or {}
+    if os.path.exists(expired) and (on_disk.get("fake_account") or {}).get("email") == email:
+        os.remove(expired)
+        number = int(tokens["access_token"].rsplit("-", 1)[1]) + 1
+        tokens["access_token"] = f"fake-access-{number}"
+        with open(auth_path(), "w") as f:
+            json.dump(HELD, f)
+    return f"{email} with {tokens.get('access_token')}"
 
 
 def login_server(send, login_id, state):
@@ -49,7 +79,7 @@ def login_server(send, login_id, state):
                 path = auth_path()
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(path, "w") as f:
-                    json.dump({"auth_mode": "chatgpt", "tokens": {"refresh_token": "fake-" + query["code"][0]},
+                    json.dump({"auth_mode": "chatgpt", "tokens": {"refresh_token": "fake-" + query["code"][0], "access_token": "fake-access-1"},
                                "fake_account": {"email": os.environ.get("FAKE_CODEX_EMAIL", "me@example.com"),
                                                 "planType": os.environ.get("FAKE_CODEX_PLAN", "pro")}}, f)
                 self.send_response(200)

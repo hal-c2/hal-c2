@@ -43,6 +43,28 @@ defmodule HalC2.CodexAppServerGoneTest do
     assert [_, _] = World.codex_requests(context, "turn/start")
   end
 
+  # The app-server holds the login it started with, so it went on with the account HAL-C2
+  # connected although the user had chosen the Codex CLI's.
+  test "a turn after the instance changed whose login it uses runs on a new app-server", %{
+    context: context
+  } do
+    sign_in = &World.put_settings(&1, %{"providers" => %{"codex" => %{"setupMode" => &2}}})
+    context = context |> sign_in.("managed") |> World.launch_on(@thread, "codex", "hello")
+    World.await_runs(context, @thread, ["completed"])
+    {runtime, %{conn: conn}} = World.codex_runtime(context, @thread)
+
+    context = sign_in.(context, "existing")
+    World.post_message(context, @thread, "hello again")
+    World.await_runs(context, @thread, ["completed", "completed"])
+    assert {^runtime, %{conn: new}} = World.codex_runtime(context, @thread)
+    assert new != conn
+
+    # Nothing changed since: the next turn keeps it.
+    World.post_message(context, @thread, "and again")
+    World.await_runs(context, @thread, ["completed", "completed", "completed"])
+    assert {^runtime, %{conn: ^new}} = World.codex_runtime(context, @thread)
+  end
+
   test "a left-over turn whose app-server exited does not hold up the next", %{context: context} do
     World.put_app_env(:codex_interrupt_deadline_ms, 100)
     # Codex acknowledges the stop, one no user waits on, and goes on with the turn.

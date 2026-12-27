@@ -1615,8 +1615,9 @@ Feature: Codex
       | is itself a Codex subagent   |
 
   # Upstream #21787: a running Codex kept its launch-time sign-in and failed with expired tokens
-  # once the saved sign-in was renewed.
-  @backlog @priority-low
+  # once the saved sign-in was renewed. Codex renews its own login here. A sign-in to another
+  # account stops the instance's idle Codexes at once, and a busy one as its turn ends.
+  @priority-low
   Scenario: A Codex turn keeps working after its ChatGPT sign-in is renewed
     Given a Codex turn is running on a ChatGPT sign-in
     When the sign-in's token expires and is renewed

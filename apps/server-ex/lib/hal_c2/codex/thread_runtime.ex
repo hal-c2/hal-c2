@@ -348,6 +348,8 @@ defmodule HalC2.Codex.ThreadRuntime do
        conn_instance: nil,
        # Which Codex the app-server was started from (`HalC2.Codex.Installation.fingerprint/2`).
        conn_binary: nil,
+       # Whether HAL-C2 signed that instance in (`HalC2.Codex.ChatGpt.managed?/1`) then.
+       conn_managed: nil,
        # Which tables of `@launch_tables` the app-server's launch arguments set. Their names
        # alone: the values can hold the user's secrets, and this state is saved for the
        # next MC.
@@ -2249,6 +2251,7 @@ defmodule HalC2.Codex.ThreadRuntime do
          conn: conn,
          conn_instance: instance,
          conn_binary: binary,
+         conn_managed: HalC2.Codex.ChatGpt.managed?(instance),
          launch_tables: launch_tables(args)
        })}
     else
@@ -2270,7 +2273,8 @@ defmodule HalC2.Codex.ThreadRuntime do
   # replaced too. So is one started from a Codex that is no longer the one the
   # instance runs (upgraded, or another earlier on the PATH): Codex's backend serves
   # each client version its own models, so an old app-server refuses models the
-  # picker, read from the new Codex, offers.
+  # picker, read from the new Codex, offers. And so is one whose instance changed since
+  # between the Codex CLI's login and the account HAL-C2 connects: it holds the other.
   #
   # One that has exited may not have been heard of here yet: its connection still winds
   # down, or its end of output is on the way. So the open one is asked what the turn
@@ -2333,7 +2337,9 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   # Whether `turn` runs on the open app-server (`connect/2`).
   defp keeps_conn?(%{conn: conn} = state, %{ids: ids}) when conn != nil,
-    do: state.conn_instance == Entities.instance(ids) and current_binary?(state)
+    do:
+      state.conn_instance == Entities.instance(ids) and current_binary?(state) and
+        current_login?(state)
 
   defp keeps_conn?(_state, _turn), do: false
 
@@ -2344,6 +2350,15 @@ defmodule HalC2.Codex.ThreadRuntime do
   defp current_binary?(state),
     do: installed(state) in [nil, Map.get(state, :conn_binary, :unknown)]
 
+  # One started before the field was, or by a review's sandbox, says nothing.
+  defp current_login?(%{sandboxed: true}), do: true
+
+  defp current_login?(%{conn_managed: managed?, conn_instance: instance})
+       when is_boolean(managed?),
+       do: managed? == HalC2.Codex.ChatGpt.managed?(instance)
+
+  defp current_login?(_state), do: true
+
   defp installed(%{conn_instance: instance}),
     do:
       HalC2.Codex.Installation.fingerprint(
@@ -2353,8 +2368,13 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp log_replaced(state) do
     started = inspect(Map.get(state, :conn_binary, :unknown))
-    now = inspect(installed(state))
-    Logger.info("codex app-server restarts: started from #{started}, now #{now}")
+
+    why =
+      if current_login?(state),
+        do: "started from #{started}, now #{inspect(installed(state))}",
+        else: "its instance signs in another way now"
+
+    Logger.info("codex app-server restarts: " <> why)
   end
 
   defp duration(ms) when ms < 1000, do: "#{ms} ms"
