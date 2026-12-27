@@ -3770,7 +3770,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp updated(update, state) do
     {state, update} = ClientDisplay.read(state, update)
     update = own_tool(state, update)
-    update |> update(state) |> retitled(update) |> ClientDisplay.linked(update)
+    # The title first: a plugin that hears of the tool's end hears the name the thread keeps.
+    state = retitled(state, update)
+    update |> update(state) |> ClientDisplay.linked(update)
   end
 
   # A registry agent's call of one of HAL-C2's own tools, under the name every provider's
@@ -3803,7 +3805,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # A registry agent may give a tool its title, or a better one, once it runs. A command
   # and a file change are known by what they run and change, so a title only takes the
   # place of the plain one they had without either.
-  defp retitled(state, %{"toolCallId" => id, "title" => title} = call) do
+  defp retitled(state, %{"toolCallId" => id, "title" => title}) do
     with true <- registry?(state) and non_empty(title, nil) != nil,
          %{kind: kind, id: item_id} = item when kind in [:tool, :command, :file] <-
            state.items[id],
@@ -3819,8 +3821,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         ]
       end)
 
-      item = Map.merge(item, %{title: title, own: call[:own] == true})
-      %{state | items: Map.put(state.items, id, item)}
+      %{state | items: Map.put(state.items, id, Map.put(item, :title, title))}
     else
       _ -> state
     end
@@ -4083,15 +4084,13 @@ defmodule HalC2.Acp.ThreadRuntime do
           Map.get(item, :bytes, "")
       end
 
-    bytes =
-      binary_part(
-        bytes,
-        max(byte_size(bytes) - @max_terminal_bytes, 0),
-        min(byte_size(bytes), @max_terminal_bytes)
-      )
+    over = max(byte_size(bytes) - @max_terminal_bytes, 0)
+    bytes = binary_part(bytes, over, byte_size(bytes) - over)
 
+    # What chunks pushed out of a full buffer still counts as output told.
+    cut = if s == "terminal_output_chunk", do: Map.get(item, :cut, 0) + over, else: over
     command = if is_binary(u["command"]), do: u["command"], else: item[:command]
-    item = Map.merge(item, %{bytes: bytes, command: command})
+    item = Map.merge(item, %{bytes: bytes, cut: cut, command: command})
     state = %{state | items: Map.put(state.items, native, item)}
 
     shown =
@@ -4112,7 +4111,8 @@ defmodule HalC2.Acp.ThreadRuntime do
         %{state | items: Map.put(state.items, native, item)}
 
       true ->
-        report(state, native, %{title: command}, shown["output"], Map.delete(shown, "output"))
+        {output, fields} = Map.pop(shown, "output")
+        report(state, native, %{title: command}, output, fields, cut)
     end
   end
 
@@ -4169,6 +4169,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       |> next_segment(id)
       |> flush()
       |> ensure_item(id, kind, fields)
+      |> owned(id, call)
       |> place_edit(call)
       |> note_asks(id, call)
       |> note_read(id, call)
@@ -4191,6 +4192,10 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
+  # Known before anything of the call is kept: how much of its result is depends on it.
+  defp owned(state, id, %{own: true}), do: put_in(state.items[id][:own], true)
+  defp owned(state, _id, _call), do: state
+
   # What a registry agent's running tool printed so far (`HalC2.Acp.Progress`).
   defp progress(state, id, call) do
     if registry?(state) do
@@ -4207,9 +4212,12 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   # Shows `output` of a running tool when it is due, with `fields` whenever they change.
-  defp report(state, id, about, output, fields) do
+  # `cut` is how many bytes were already dropped from its front.
+  defp report(state, id, about, output, fields, cut \\ 0) do
     with %{kind: kind, id: item_id} = item when kind in [:command, :tool] <- state.items[id] do
-      {show?, progress} = Progress.report(item[:progress], kind, about, output)
+      {show?, progress} =
+        Progress.report(item[:progress], kept_as(item), about, output, cut)
+
       fields = if show?, do: Map.put(fields, "output", progress.output), else: fields
 
       if fields != %{} do
@@ -6266,20 +6274,23 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   # What a registry agent's tool ends with: the output the end reports, else the last it
-  # reported before. The result of one of HAL-C2's own tools is data that clients read, so
-  # it is cut only as a command's output is.
+  # reported before.
   defp last_output(state, id, output) do
     item = state.items[id]
 
     if registry?(state) and item.kind in [:command, :tool] do
-      kind = if item[:own], do: :command, else: item.kind
-      output = if is_binary(output), do: Progress.tail(kind, output), else: output
+      output = if is_binary(output), do: Progress.tail(kept_as(item), output), else: output
       state = put_in(state.items[id], Map.delete(item, :progress))
       {output || Progress.held(item[:progress]), state}
     else
       {output, state}
     end
   end
+
+  # The result of one of HAL-C2's own tools is data that clients read, so it is cut only
+  # as a command's output is.
+  defp kept_as(%{own: true}), do: :command
+  defp kept_as(%{kind: kind}), do: kind
 
   defp stopped?(state, call), do: state.interrupted and call["status"] == "failed"
 

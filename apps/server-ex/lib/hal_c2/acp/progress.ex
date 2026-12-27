@@ -30,26 +30,30 @@ defmodule HalC2.Acp.Progress do
 
   @doc """
   Takes in one report of a tool of the kind `kind`: its `about`, with only what the report
-  names, and its output so far, nil when the report has none. Says whether to show the
+  names, and its output so far, nil when the report has none. `cut` is how many bytes the
+  output had before those, for one that comes without its start. Says whether to show the
   output, which is then the progress's `output`.
   """
-  @spec report(t | nil, :command | :tool, map, String.t() | nil) :: {boolean, t}
-  def report(nil, kind, about, output) do
+  @spec report(t | nil, :command | :tool, map, String.t() | nil, non_neg_integer) :: {boolean, t}
+  def report(progress, kind, about, output, cut \\ 0)
+
+  def report(nil, kind, about, output, cut) do
     progress = %{about: about, output: nil, size: 0, shown: 0, skipped: 0, held: false}
-    report(progress, kind, about, output)
+    report(progress, kind, about, output, cut)
   end
 
   # A terminal opens with nothing in it, which is not its first output.
-  def report(%{output: nil} = progress, kind, about, ""), do: report(progress, kind, about, nil)
+  def report(%{output: nil} = progress, kind, about, "", cut),
+    do: report(progress, kind, about, nil, cut)
 
-  def report(progress, kind, about, output) do
+  def report(progress, kind, about, output, cut) do
     about = Map.merge(progress.about, about)
     retold? = about != progress.about
-    next = taken(%{progress | about: about}, kind, output)
+    next = taken(%{progress | about: about}, kind, output, cut)
     changed? = {next.size, next.output} != {progress.size, progress.output}
 
     cond do
-      changed? and (retold? or progress.output == nil or due?(progress, output)) -> show(next)
+      changed? and (retold? or progress.output == nil or due?(next, output)) -> show(next)
       changed? -> {false, %{next | held: true, skipped: progress.skipped + 1}}
       retold? and progress.held -> show(next)
       true -> {false, next}
@@ -73,18 +77,19 @@ defmodule HalC2.Acp.Progress do
   defp show(progress),
     do: {true, %{progress | held: false, skipped: 0, shown: progress.size}}
 
-  defp taken(progress, _kind, nil), do: progress
+  defp taken(progress, _kind, nil, _cut), do: progress
 
-  defp taken(progress, kind, output),
-    do: %{progress | output: tail(kind, output), size: byte_size(output)}
+  defp taken(progress, kind, output, cut),
+    do: %{progress | output: tail(kind, output), size: cut + byte_size(output)}
 
   defp due?(%{skipped: skipped}, _output) when skipped + 1 >= @skipped, do: true
 
   # Characters are at least a byte each, so most reports are never counted.
-  defp due?(%{shown: shown}, output) do
-    case byte_size(output) - shown do
+  defp due?(%{shown: shown, size: size}, output) do
+    case size - shown do
       grown when grown >= @new_characters ->
-        String.length(binary_part(output, shown, grown)) >= @new_characters
+        new = min(grown, byte_size(output))
+        String.length(binary_part(output, byte_size(output), -new)) >= @new_characters
 
       grown ->
         -grown >= @new_characters

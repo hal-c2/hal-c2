@@ -65,6 +65,18 @@ defmodule HalC2.Acp.ProgressTest do
     assert progress.output == "[Earlier output truncated]\n\n" <> x(8_000)
   end
 
+  # What a full buffer keeps does not grow, however much more is printed.
+  test "output that lost its start before it was reported is counted with what it lost" do
+    printed = String.duplicate("0123456789", 200)
+
+    {shown, _} =
+      Enum.map_reduce([0, 100, 256, 300, 600], nil, fn cut, progress ->
+        Progress.report(progress, :command, %{}, binary_part(printed, cut, 1_000), cut)
+      end)
+
+    assert shown == [true, false, true, false, true]
+  end
+
   test "a command keeps what every provider's command does" do
     long = x(CommandTail.kept()) <> "end"
     assert Progress.tail(:command, "short") == "short"

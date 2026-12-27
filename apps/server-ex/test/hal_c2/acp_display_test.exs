@@ -105,6 +105,58 @@ defmodule HalC2.Acp.DisplayTest do
     assert %{"status" => "completed", "output" => "123"} = command(ctx, "make")
   end
 
+  # Clients read the result of HAL-C2's own tools as data, which half of it is not.
+  test "a long result of a HAL-C2 tool is kept whole, however it comes", %{ctx: ctx} do
+    Mc.ensure(HalC2.Mcp)
+    ctx = Acp.control(ctx, "acme", %{"mcpOverAcp" => true})
+    result = JSON.encode!(%{"text" => String.duplicate("x", 9_000)})
+    own = %{title: "mcp__hal-c2__preview_open", kind: "other", output: result}
+    opened = fn id, status -> tool(Map.merge(own, %{toolCallId: id, status: status})) end
+
+    ctx =
+      run(ctx, [
+        opened.("at once", "completed"),
+        opened.("told early", "in_progress"),
+        change(toolCallId: "told early", status: "completed"),
+        opened.("never ended", "in_progress"),
+        tool(toolCallId: "other", title: "Other", status: "completed", output: result)
+      ])
+
+    tools = for %{"type" => "dynamic_tool"} = i <- items(ctx), do: {i["toolName"], i["output"]}
+    assert [own, own, own, {"Other", cut}] = tools
+    assert own == {"hal-c2.preview_open", result}
+    assert String.length(cut) < 9_000
+  end
+
+  test "a full terminal still shows what it prints", %{ctx: ctx} do
+    printed = fn data ->
+      data = Base.encode64(data)
+      update(%{"sessionUpdate" => "terminal_output_chunk", "terminalId" => "t", "data" => data})
+    end
+
+    ctx = hold(ctx, [])
+    hear(ctx, printed.(String.duplicate(".", 1024 * 1024)))
+
+    for n <- 1..3 do
+      line = "line #{n}" <> String.duplicate("-", 300)
+      hear(ctx, printed.(line))
+      assert command(ctx, "Terminal")["output"] |> String.ends_with?(line)
+    end
+
+    interrupt(ctx)
+  end
+
+  test "a plugin hears a tool end under the name the thread keeps", %{ctx: ctx} do
+    ctx = hold(ctx, [index()])
+    hooks = HalC2.Plugins.Hooks
+    start_supervised!({Registry, keys: :unique, name: hooks})
+    {:ok, _} = Registry.register(hooks, {:observe, "test"}, %{dropped: :counters.new(1, [])})
+    hear(ctx, change(status: "completed", title: "Index lib"))
+    assert_received {:observe, %{"type" => "turn.item", "tool" => heard}}
+    assert {heard, shown(ctx)["toolName"]} == {"Index lib", "Index lib"}
+    interrupt(ctx)
+  end
+
   # With its provider plugin running, an instance's turns carry the plugin's driver.
   test "output is held back whichever way the turn names its driver", %{ctx: ctx} do
     ctx = hold(ctx, [index()])

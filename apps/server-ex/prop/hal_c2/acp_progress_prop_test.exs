@@ -1,15 +1,17 @@
 defmodule HalC2.AcpProgressPropTest do
   @moduledoc """
   The output of a registry agent's running tools (`HalC2.Acp.Progress` in
-  `HalC2.Acp.ThreadRuntime`): tools, commands and the agent's own terminals that report
-  their output so far, a new title or a new status, in any order and as often as the agent
-  likes, and end with an output of their own, without one, or not at all before the turn
-  completes, is stopped by the user or fails with its agent.
+  `HalC2.Acp.ThreadRuntime`): tools, HAL-C2's own tools, commands and the agent's own
+  terminals that report their output so far, a new title or a new status, in any order and
+  as often as the agent likes, and end with an output of their own, without one, or not at
+  all before the turn completes, is stopped by the user or fails with its agent; and calls
+  first heard of as they end.
 
   The model has every report, as if none was held back. Whatever the order:
 
   - a tool that ended, and every tool of a turn that is over, has the last output, title
     and status it reported, so the thread ends as it would have with every report shown;
+    one of HAL-C2's own keeps its name and has its result whole;
   - while it runs, the thread shows the last output reported, or nothing changed at all
     and it is less than 256 characters and ten reports behind.
 
@@ -80,6 +82,7 @@ defmodule HalC2.AcpProgressPropTest do
     frequency(
       [
         {if(running == [], do: 20, else: 3), {:call, __MODULE__, :start, [state.next, kind()]}},
+        {1, {:call, __MODULE__, :ended, [state.next, call_kind(), finished(), size(0)]}},
         {4, {:call, __MODULE__, :end_turn, [state.turns, state.ends]}}
       ] ++
         for(
@@ -93,7 +96,8 @@ defmodule HalC2.AcpProgressPropTest do
     )
   end
 
-  defp kind, do: oneof([:tool, :command, :terminal])
+  defp kind, do: oneof([:tool, :own, :command, :terminal])
+  defp call_kind, do: oneof([:tool, :own, :command])
   defp finished, do: oneof(["completed", "failed"])
 
   # What a report says besides its output: mostly nothing.
@@ -123,7 +127,7 @@ defmodule HalC2.AcpProgressPropTest do
   def precondition(state, {:call, _, :turn, [n, _]}),
     do: state.ends == nil and n == state.turns + 1
 
-  def precondition(state, {:call, _, :start, [n, _]}),
+  def precondition(state, {:call, _, command, [n | _]}) when command in [:start, :ended],
     do: state.ends != nil and n == state.next
 
   def precondition(state, {:call, _, :end_turn, [n, how]}),
@@ -135,9 +139,11 @@ defmodule HalC2.AcpProgressPropTest do
   def next_state(state, _result, {:call, _, :turn, [n, how]}),
     do: %{state | turns: n, ends: how, tools: %{}}
 
-  def next_state(state, _result, {:call, _, :start, [n, kind]}) do
-    about = %{title: "Tool #{n}", status: "in_progress"}
-    tool = %{kind: kind, about: about, status: "running", size: 0, shown: 0, behind: 0}
+  def next_state(state, _result, {:call, _, :start, [n, kind]}),
+    do: %{state | next: n + 1, tools: Map.put(state.tools, n, new(n, kind))}
+
+  def next_state(state, _result, {:call, _, :ended, [n, kind, status, size]}) do
+    tool = %{new(n, kind) | status: status, size: size || 0}
     %{state | next: n + 1, tools: Map.put(state.tools, n, tool)}
   end
 
@@ -154,10 +160,21 @@ defmodule HalC2.AcpProgressPropTest do
   def next_state(state, _result, {:call, _, :end_turn, _}),
     do: %{state | ends: nil, tools: %{}}
 
+  defp new(n, kind) do
+    about = %{title: "Tool #{n}", status: "in_progress"}
+    %{kind: kind, about: about, status: "running", size: 0, shown: 0, behind: 0}
+  end
+
   # A tool after a report, and whether the thread shows its output now.
   defp reported(tool, about, size) do
-    # A terminal has neither.
-    about = if tool.kind == :terminal, do: %{}, else: about
+    # A terminal has neither, and HAL-C2's own tools keep their name.
+    about =
+      case tool.kind do
+        :terminal -> %{}
+        :own -> Map.delete(about, :title)
+        _ -> about
+      end
+
     size = size || tool.size
     retold? = Map.merge(tool.about, about) != tool.about
     changed? = size != tool.size
@@ -179,6 +196,9 @@ defmodule HalC2.AcpProgressPropTest do
 
   def postcondition(_state, {:call, _, :start, [n, kind]}, item),
     do: item["status"] == "running" and output(item) == "" and titled?(item, kind, "Tool #{n}")
+
+  def postcondition(_state, {:call, _, :ended, [n, kind, status, size]}, item),
+    do: as_reported?(item, %{new(n, kind) | status: status, size: size || 0})
 
   def postcondition(state, {:call, _, :report, [n, about, size]}, {before, item}) do
     {due?, tool} = reported(state.tools[n], about, size)
@@ -212,6 +232,7 @@ defmodule HalC2.AcpProgressPropTest do
   end
 
   defp titled?(item, :tool, title), do: item["toolName"] == title
+  defp titled?(item, :own, _title), do: item["toolName"] == "hal-c2.preview_open"
   defp titled?(item, kind, _title), do: String.starts_with?(item["input"], "#{kind} ")
 
   defp output(item), do: item["output"] || ""
@@ -269,15 +290,13 @@ defmodule HalC2.AcpProgressPropTest do
   end
 
   def start(n, kind) do
-    update(%{
-      "sessionUpdate" => "tool_call",
-      "toolCallId" => "tool-#{n}",
-      "title" => "Tool #{n}",
-      "status" => "in_progress",
-      "kind" => if(kind == :command, do: "execute", else: "other"),
-      "rawInput" => %{"command" => "command #{n}"}
-    })
+    call(n, kind, %{"status" => "in_progress"})
+    item(n)
+  end
 
+  def ended(n, kind, status, size) do
+    output = if size, do: %{"content" => content(size)}, else: %{}
+    call(n, kind, Map.put(output, "status", status))
     item(n)
   end
 
@@ -329,15 +348,26 @@ defmodule HalC2.AcpProgressPropTest do
   end
 
   defp change(n, _item, fields, size) do
-    content = [
-      %{"type" => "content", "content" => %{"type" => "text", "text" => text(size || 0)}}
-    ]
-
     %{"sessionUpdate" => "tool_call_update", "toolCallId" => "tool-#{n}"}
     |> Map.merge(fields)
-    |> then(&if(size, do: Map.put(&1, "content", content), else: &1))
+    |> then(&if(size, do: Map.put(&1, "content", content(size)), else: &1))
     |> update()
   end
+
+  defp call(n, kind, fields) do
+    update(
+      Map.merge(fields, %{
+        "sessionUpdate" => "tool_call",
+        "toolCallId" => "tool-#{n}",
+        "title" => if(kind == :own, do: "mcp__hal-c2__preview_open", else: "Tool #{n}"),
+        "kind" => if(kind == :command, do: "execute", else: "other"),
+        "rawInput" => %{"command" => "command #{n}"}
+      })
+    )
+  end
+
+  defp content(size),
+    do: [%{"type" => "content", "content" => %{"type" => "text", "text" => text(size)}}]
 
   defp terminal(n, fields) do
     update(
@@ -399,7 +429,9 @@ defmodule HalC2.AcpProgressPropTest do
     {_, 0} =
       System.cmd("git", ~w(init -q -b main), cd: work, env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}])
 
-    File.write!(Path.join(home, "control.json"), JSON.encode!(%{"acme" => %{}}))
+    # An agent has HAL-C2's tools once it says how it reaches them.
+    control = %{"acme" => %{"mcpOverAcp" => true}}
+    File.write!(Path.join(home, "control.json"), JSON.encode!(control))
     {_, 0} = System.cmd("mkfifo", [pipe()])
 
     HalC2.Prop.put_env(:acp_commands, %{
@@ -411,6 +443,7 @@ defmodule HalC2.AcpProgressPropTest do
       {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
       HalC2.Streams,
       HalC2.Shell,
+      HalC2.Mcp,
       HalC2.Orchestration.TurnWatch,
       {Registry, keys: :unique, name: HalC2.Acp.Registry},
       {DynamicSupervisor, name: HalC2.Codex.Supervisor, strategy: :one_for_one}
