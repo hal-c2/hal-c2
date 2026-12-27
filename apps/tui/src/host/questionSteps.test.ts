@@ -504,6 +504,20 @@ describe("a question closed without an answer", () => {
     expect(get("composer").text).toBe("");
   });
 
+  it("never puts a secret in the draft, and sends it exactly as typed", async () => {
+    const secret: Asked = [{ id: "secret", question: "The token", options: [], secret: true }];
+    const closed = ask(secret);
+    closed.type("sesame");
+    closed.fake.emitThread(closed.ended("cancelled"));
+    expect(closed.get("composer").text).toBe("");
+
+    const answered = ask(secret);
+    answered.type(" sesame ");
+    answered.submit();
+    await settleSends();
+    expect(answered.sent()[0]!.args[2]).toEqual({ secret: " sesame " });
+  });
+
   it("gives nothing back once it was answered elsewhere", () => {
     const { fake, get, type, ended } = ask();
     type("MySQL");

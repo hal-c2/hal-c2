@@ -1236,6 +1236,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const giveBack = (threadId: string, { asked, typed, comments }: HeldAnswer) => {
     const text = asked
       .flatMap((entry) => {
+        if (entry.secret) return [];
         const written = typed[entry.id]?.trim();
         return written && written !== entry.initialAnswer?.trim() ? [written] : [];
       })
@@ -1282,7 +1283,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       return reached ? (typed ?? entry.initialAnswer) : null;
     }
     const custom = typed?.trim();
-    if (custom) return custom;
+    if (custom) return entry.secret ? typed! : custom;
     if (entry.multiSelect) return picked.length > 0 ? [...picked] : null;
     return (open ? entry.options[highlight()]?.label : picked[0]) ?? null;
   };
