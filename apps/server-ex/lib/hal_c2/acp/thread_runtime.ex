@@ -29,6 +29,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   require Logger
 
+  import HalC2.Acp.ClientPolicy, only: [contained?: 1]
   import HalC2.Orchestration.TurnWriter
 
   alias HalC2.JsonRpc.Connection
@@ -38,6 +39,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, NativeSubagent}
   alias HalC2.Acp.Antigravity.{ClientFiles, Reads, Silence, TurnRecord}
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
+  alias HalC2.Acp.{ClientAccess, ClientDisplay, ClientPolicy}
   alias HalC2.Acp.Form
   alias HalC2.Acp.GrokWork
   alias HalC2.Acp.Kimi
@@ -119,6 +121,9 @@ defmodule HalC2.Acp.ThreadRuntime do
     "session/request_permission",
     "elicitation/create"
   ]
+
+  # The ones a registry agent is offered (`HalC2.Acp.ClientAccess`).
+  @client_access ClientAccess.methods()
 
   @terminal_requests [
     "terminal/output",
@@ -399,7 +404,9 @@ defmodule HalC2.Acp.ThreadRuntime do
         )
 
       answer_cut_off(state.conn, snapshot.channel)
-      {:reply, :ok, state |> Silence.watch() |> answer_children() |> resend_stop()}
+
+      {:reply, :ok,
+       state |> Silence.watch() |> ClientAccess.gone() |> answer_children() |> resend_stop()}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
@@ -508,7 +515,9 @@ defmodule HalC2.Acp.ThreadRuntime do
         else: %{"sessionId" => state.session_id}
 
     Connection.notify(state.conn, "session/cancel", params)
-    state = record_early(%{cancel_requests(state) | interrupted: true})
+
+    state =
+      ClientAccess.end_commands(record_early(%{cancel_requests(state) | interrupted: true}))
 
     # Every agent gets a bounded wait to answer its prompt after the cancel;
     # one that never answers must not hold the thread until its process exits
@@ -710,7 +719,12 @@ defmodule HalC2.Acp.ThreadRuntime do
         decision = response["decision"] || "decline"
 
         Connection.respond(state.conn, rpc_id, {:ok, decided(state, options, decision)})
-        state = %{state | requests: requests} |> remember_allowed(tool, decision)
+
+        state =
+          %{state | requests: requests}
+          |> remember_allowed(tool, decision)
+          |> ClientAccess.answered(request_id, decision)
+
         {:reply, :ok, resolve_request(state, request_id, decision)}
 
       {{rpc_id, options}, requests} ->
@@ -797,10 +811,10 @@ defmodule HalC2.Acp.ThreadRuntime do
         {:noreply, update(Kimi.update(update), state)}
 
       update["sessionUpdate"] in @output ->
-        {:noreply, update(update, state |> heard(update) |> record_early())}
+        {:noreply, updated(update, state |> heard(update) |> record_early())}
 
       true ->
-        {:noreply, update(update, heard(state, update))}
+        {:noreply, updated(update, heard(state, update))}
     end
   end
 
@@ -1052,6 +1066,19 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   def handle_info(
+        {:json_rpc, conn, {:request, id, method, params}},
+        %{client: %{}} = state
+      )
+      when method in @client_access,
+      do: {:noreply, ClientAccess.request(state, conn, id, method, params || %{})}
+
+  def handle_info({:client_terminals, pid, event}, %{client: %{}} = state),
+    do: {:noreply, ClientAccess.event(state, pid, event)}
+
+  def handle_info({:EXIT, pid, _reason}, %{client: %{terminals: pid}} = state),
+    do: {:noreply, ClientAccess.gone(state)}
+
+  def handle_info(
         {:json_rpc, conn, {:request, id, "fs/write_text_file", params}},
         %{turn: turn} = state
       )
@@ -1065,7 +1092,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     {:noreply, state}
   end
 
-  # No client terminal is ever created, so every terminal an agent names is unknown.
+  # An agent offered no terminals has none, so every terminal it names is unknown.
   def handle_info(
         {:json_rpc, conn, {:request, id, method, %{"terminalId" => terminal}}},
         state
@@ -1084,8 +1111,8 @@ defmodule HalC2.Acp.ThreadRuntime do
     {:noreply, state}
   end
 
-  # This client writes no files and runs no terminal; say so rather than hang. A
-  # request outside ACP's client methods is answered as JSON-RPC's unknown method.
+  # A client method this agent is not offered; say so rather than hang. A request
+  # outside ACP's client methods is answered as JSON-RPC's unknown method.
   def handle_info({:json_rpc, conn, {:request, id, method, _params}}, state) do
     message =
       if method in @client_methods,
@@ -1939,6 +1966,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   @impl true
   def terminate(reason, %{turn: turn} = state) when turn != nil do
     Registry.unregister(@registry, state.thread_id)
+    state = ClientAccess.stop(state)
     Durable.leaving(state, &flush(&1, :timer))
     # The agent of an MC that stops keeps its connections for the next one; the bridge
     # goes with this process.
@@ -1958,6 +1986,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   def terminate(_reason, state) do
     Registry.unregister(@registry, state.thread_id)
+    state = ClientAccess.stop(state)
     Durable.leaving(state, &flush(&1, :timer))
     # The agent of an MC that stops keeps its connections for the next one; the bridge
     # goes with this process.
@@ -2321,12 +2350,14 @@ defmodule HalC2.Acp.ThreadRuntime do
 
     # The old session's MCP-over-ACP connections end with it; the next one
     # starts a fresh bridge with the credential this launch prepares.
-    state = close_mcp_bridge(state)
+    state = state |> ClientAccess.stop() |> close_mcp_bridge()
     release_temp(state)
     state = %{state | conn: nil, session_id: nil, server: nil, temp_dir: nil}
     trusted = turn_trusted(context, false)
 
     review? = Map.get(context, :review_sandbox) == true
+    kept = if state.agent == instance, do: state[:client]
+    client = ClientAccess.new(instance, context, state.thread_id, kept)
     HalC2.Acp.Discovery.interrupt(instance)
 
     with {:ok, command, env} <-
@@ -2379,14 +2410,15 @@ defmodule HalC2.Acp.ThreadRuntime do
                   # (`HalC2.Acp.Form`).
                   "elicitation" => %{"url" => %{}, "form" => %{}},
                   # Antigravity edits workspace files through HAL-C2 in chat
-                  # sessions, an agent in a sandbox does so itself, and no agent
-                  # gets a terminal.
+                  # sessions, a registry agent also runs commands through it, and an
+                  # agent in a sandbox does both itself.
                   "fs" => %{
                     "readTextFile" => not contained?(context),
                     "writeTextFile" =>
-                      Antigravity.antigravity?(instance) and not contained?(context)
+                      client != nil or
+                        (Antigravity.antigravity?(instance) and not contained?(context))
                   },
-                  "terminal" => false
+                  "terminal" => client != nil
                 }
                 |> Map.merge(own_capabilities(instance))
                 # A sandboxed review's agent asks the user for nothing.
@@ -2418,6 +2450,7 @@ defmodule HalC2.Acp.ThreadRuntime do
        }
        |> Map.put(:plan_prefixes, HalC2.Acp.GrokPlan.prefixes(env))
        |> Map.put(:review, review?)
+       |> Map.put(:client, client)
        |> Map.put(:auth_methods, init["authMethods"])
        # OpenCode's major version, nil until known (a runtime an upgrade carried has none).
        |> Map.put(:opencode, OpenCode.major(get_in(init, ["agentInfo", "version"])))}
@@ -3729,6 +3762,12 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # --- updates -------------------------------------------------------------------
 
+  # An update as `update/2` reads it, what the terminals it shows printed in their place.
+  defp updated(update, state) do
+    {state, update} = ClientDisplay.read(state, update)
+    update |> update(state) |> ClientDisplay.linked(update)
+  end
+
   defp update(%{"sessionUpdate" => "agent_message_chunk"} = u, state),
     do: chunk(state, u, :assistant)
 
@@ -4159,7 +4198,7 @@ defmodule HalC2.Acp.ThreadRuntime do
          fields =
            %{
              "input" => command_text(call["rawInput"] || %{}, nil),
-             "output" => bounded_output(content_text(call["content"]))
+             "output" => bounded_output(ClientDisplay.text(call["content"]))
            }
            |> Map.reject(fn {key, value} -> value in [nil, ""] or item[key] == value end),
          true <- fields != %{} do
@@ -4426,7 +4465,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         if is_integer(output[key]), do: output[key]
       end)
 
-    text = String.trim(content_text(call["content"]) || raw_output(output) || "")
+    text = String.trim(ClientDisplay.text(call["content"]) || raw_output(output) || "")
 
     cond do
       code == nil ->
@@ -4444,7 +4483,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   defp grok_status(%{"status" => "completed", "kind" => "execute"} = call) do
-    text = content_text(call["content"]) || ""
+    text = ClientDisplay.text(call["content"]) || ""
 
     if text =~ ~r/Exit Code:\s*-?(?!0\b)\d+/i,
       do: Map.put(call, "status", "failed"),
@@ -4659,7 +4698,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       end
 
     # The child thread keeps the last `CommandTail.kept/0` bytes, as the parent's does.
-    output = bounded_output(content_text(call["content"]) || raw_output(call["rawOutput"]))
+    output = bounded_output(ClientDisplay.text(call["content"]) || raw_output(call["rawOutput"]))
 
     fields =
       fields
@@ -4754,7 +4793,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     # A background subagent outlives its call, and ends with its record's end.
     if call["status"] in ["completed", "failed"] and not entry.done and
          not (background?(entry) and call["status"] == "completed") do
-      output = content_text(call["content"]) || raw_output(call["rawOutput"])
+      output = ClientDisplay.text(call["content"]) || raw_output(call["rawOutput"])
       status = if call["status"] == "failed", do: "failed", else: "completed"
       sub = NativeSubagent.finish(entry.sub, status, output)
       %{state | subagents: Map.put(state.subagents, id, %{entry | sub: sub, done: true})}
@@ -4765,7 +4804,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp subagent_call(state, id, call) do
     state = flush(state)
-    output = content_text(call["content"]) || raw_output(call["rawOutput"])
+    output = ClientDisplay.text(call["content"]) || raw_output(call["rawOutput"])
     input = call["rawInput"] || %{}
 
     prompt = if is_binary(input["prompt"]), do: input["prompt"]
@@ -5136,7 +5175,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         else: state
 
     state = %{state | tasks: Map.put(state.tasks, task, id)}
-    output = bounded_output(content_text(call["content"]))
+    output = bounded_output(ClientDisplay.text(call["content"]))
 
     commit(state, fn stream ->
       [
@@ -5397,7 +5436,10 @@ defmodule HalC2.Acp.ThreadRuntime do
   # over what the command showed; an end with neither keeps what it showed.
   defp ended_command(call) do
     native = HalC2.Acp.Antigravity.Protocol.native_fields(call)
-    output = native[:output] || content_text(call["content"]) || raw_output(call["rawOutput"])
+
+    output =
+      native[:output] || ClientDisplay.text(call["content"]) || raw_output(call["rawOutput"])
+
     exit_code = native[:exit_code] || reported_exit(call["rawOutput"])
 
     fn entity ->
@@ -5656,7 +5698,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # batch shows its own output, or else its detail, or else its title.
   defp subagent_shape(call) do
     prompt =
-      subagent_output(call) || content_text(call["content"]) || call["title"] ||
+      subagent_output(call) || ClientDisplay.text(call["content"]) || call["title"] ||
         "Antigravity subagent batch"
 
     {:subagent,
@@ -5692,7 +5734,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # only its failure ends it sooner, with its output as its result.
   defp batch_update(state, id, call) do
     if call["status"] == "failed" do
-      output = subagent_output(call) || content_text(call["content"])
+      output = subagent_output(call) || ClientDisplay.text(call["content"])
 
       state =
         finish_item(state, id, "failed", fn entity ->
@@ -5703,7 +5745,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       %{state | items: Map.update!(state.items, id, &Map.put(&1, :batch_done, true))}
     else
-      case subagent_output(call) || content_text(call["content"]) do
+      case subagent_output(call) || ClientDisplay.text(call["content"]) do
         nil ->
           state
 
@@ -5854,7 +5896,7 @@ defmodule HalC2.Acp.ThreadRuntime do
     output =
       unless stopped?(state, call),
         do:
-          (grok?(state) && GrokWork.output(call)) || content_text(call["content"]) ||
+          (grok?(state) && GrokWork.output(call)) || ClientDisplay.text(call["content"]) ||
             raw_output(call["rawOutput"])
 
     # Antigravity's native command fields and local image previews, under
@@ -5952,28 +5994,6 @@ defmodule HalC2.Acp.ThreadRuntime do
     end)
   end
 
-  # Tool content: text blocks, and diffs as a small before/after.
-  defp content_text([_ | _] = content) do
-    content
-    |> Enum.map(fn
-      %{"type" => "content", "content" => %{"type" => "text", "text" => text}} ->
-        text
-
-      %{"type" => "diff", "path" => path, "newText" => new} = diff ->
-        "#{path}\n--- before\n#{diff["oldText"] || ""}\n+++ after\n#{new}"
-
-      _ ->
-        nil
-    end)
-    |> Enum.reject(&is_nil/1)
-    |> case do
-      [] -> nil
-      parts -> Enum.join(parts, "\n")
-    end
-  end
-
-  defp content_text(_), do: nil
-
   defp stopped?(state, call), do: state.interrupted and call["status"] == "failed"
 
   defp reported_exit(%{"metadata" => %{"exit" => code}}) when is_integer(code), do: code
@@ -6018,14 +6038,6 @@ defmodule HalC2.Acp.ThreadRuntime do
   # Larger files are not text an agent should take whole.
   @max_read_bytes 10 * 1024 * 1024
 
-  # Whether the turn's agent runs in a sandbox. HAL-C2 is outside it and reads as the
-  # user: a path checked here can be swapped for a link before it is opened, and would
-  # then lead anywhere the user can read. The sandbox shows the agent its own files.
-  defp contained?(turn) do
-    Map.get(turn, :contain) != nil or Map.get(turn, :sandbox, false) or
-      Map.get(turn, :review_sandbox, false)
-  end
-
   defp unsupported(method),
     do: {:error, %{"code" => -32601, "message" => "#{method} is not supported"}}
 
@@ -6054,16 +6066,20 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp read_absolute(cwd, path, params) do
     roots = [cwd, HalC2.Attachments.dir()]
 
-    with {:ok, real} <- HalC2.Paths.real(path),
-         true <- Enum.any?(roots, &inside?(real, &1)),
+    with {:ok, real} <- ClientPolicy.resolve(path, cwd),
+         {:inside, true} <- {:inside, Enum.any?(roots, &inside?(real, &1))},
          {:ok, %File.Stat{type: :regular, size: size}} when size <= @max_read_bytes <-
            File.stat(real),
          {:ok, text} <- File.read(real),
          true <- String.valid?(text) do
       {:ok, %{"content" => lines(text, params["line"], params["limit"])}}
     else
+      {:inside, false} ->
+        refusal = ClientPolicy.refusal(:deny, "fs/read_text_file", path)
+        {:error, %{refusal | "code" => -32002}}
+
       _ ->
-        {:error, %{"code" => -32002, "message" => "#{path} cannot be read from this workspace"}}
+        {:error, %{"code" => -32002, "message" => "Could not read text file '#{path}'."}}
     end
   end
 
@@ -6143,9 +6159,12 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   defp permission_ask(conn, id, params, state, options, call) do
+    announced = announced_ask(state, call)
+
     {kind, prompt} =
-      announced_ask(state, call) ||
-        {request_kind(HalC2.Acp.driver(state.agent), call), permission_prompt(call)}
+      announced || {request_kind(HalC2.Acp.driver(state.agent), call), permission_prompt(call)}
+
+    prompt = if prompt in [nil, ""], do: "Session #{params["sessionId"]}", else: prompt
 
     # An Antigravity approval offers only the choices Antigravity gives.
     choices =
@@ -6157,20 +6176,31 @@ defmodule HalC2.Acp.ThreadRuntime do
       {conn, id, options},
       call,
       {kind, prompt},
-      &open_request(&1, "#{id}", kind, prompt, choices)
+      &open_request(&1, "#{id}", kind, prompt, choices),
+      ClientPolicy.covers(announced || call)
     )
   end
 
   # Goes ahead with a tool the thread's mode or the user's earlier answer allows, and asks
-  # about any other with `open`.
-  defp approval(state, {conn, id, options}, call, {kind, prompt} = tool, open) do
-    if allowed?(state, kind, call, prompt) do
+  # about any other with `open`. `covers` is what approving it lets the agent do through the
+  # client (`HalC2.Acp.ClientAccess`).
+  defp approval(state, {conn, id, options}, call, tool, open, covers \\ nil) do
+    if goes_ahead?(state, call, tool, covers) do
       Connection.respond(conn, id, {:ok, decided(state, options, "accept")})
       state
     else
       {state, request_id} = state |> flush() |> open.()
       request = {:permission, id, options, tool}
-      %{state | requests: Map.put(state.requests, request_id, request)}
+      state = %{state | requests: Map.put(state.requests, request_id, request)}
+      ClientAccess.asked(state, request_id, covers)
+    end
+  end
+
+  defp goes_ahead?(state, call, {kind, prompt}, covers) do
+    case ClientAccess.approved(state, covers) do
+      :yes -> true
+      :no -> state.turn.runtime_mode == "full-access"
+      :unknown -> allowed?(state, kind, call, prompt)
     end
   end
 
@@ -6214,13 +6244,16 @@ defmodule HalC2.Acp.ThreadRuntime do
   # The approval an ACP permission asks for. OpenCode 1 names its permission in the
   # title, OpenCode 2 in `name`: work outside the project (`external_directory`) is a
   # read, and the rest it files under no ACP kind (web fetches, subagents, skills) is
-  # approved as a command, as T3 Code's OpenCode adapter did.
+  # approved as a command, as T3 Code's OpenCode adapter did. So is what a registry agent
+  # does not name, and its web fetches are reads.
   defp request_kind(driver, call) do
     case {call["kind"], driver} do
       {"execute", _} -> "command"
       {k, _} when k in ["edit", "delete", "move"] -> "file-change"
       {k, _} when k in ["read", "search"] -> "file-read"
       {_, "opencode"} -> if external?(call), do: "file-read", else: "command"
+      {"fetch", "acpRegistry"} -> "file-read"
+      {_, "acpRegistry"} -> "command"
       _ -> "permission"
     end
   end
@@ -6558,6 +6591,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp end_turn(state, status, failure) do
     state =
       state
+      |> ClientAccess.end_turn()
       |> flush()
       |> close_batches(status)
       |> close_open_items(status)
@@ -6768,8 +6802,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp released(state) do
     Registry.update_value(@registry, state.thread_id, fn _ -> nil end)
     release_temp(state)
-    # The session's MCP-over-ACP connections end with it, not at the next launch.
-    state = close_mcp_bridge(state)
+    # The session's MCP-over-ACP connections and terminals end with it, not at the next
+    # launch.
+    state = state |> ClientAccess.stop() |> close_mcp_bridge()
     %{state | temp_dir: nil}
   end
 

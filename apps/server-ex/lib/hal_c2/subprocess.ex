@@ -173,10 +173,22 @@ defmodule HalC2.Subprocess do
 
   # The owner (this process) lists the program under its thread until it goes; a
   # provider plugin's runtime (`programs_under/1`) lists one that names none as `:program`.
-  defp owned_by(thread_id, sub) do
-    Registry.register(@threads, thread_id, %{pid: os_pid(sub), scope: sub.scope})
+  defp owned_by(thread_id, sub), do: list(thread_id, os_pid(sub), sub.scope)
+
+  @doc false
+  # The calling process lists a program it runs for a thread (`programs/1`) until it
+  # takes it off (`unlist/2`) or ends.
+  def list(thread_id, os_pid, scope \\ nil) do
+    Registry.register(@threads, thread_id, %{pid: os_pid, scope: scope})
   rescue
     # An MC upgraded in place, where the registry has not started yet.
+    ArgumentError -> :ok
+  end
+
+  @doc false
+  def unlist(thread_id, os_pid) do
+    Registry.unregister_match(@threads, thread_id, %{pid: os_pid})
+  rescue
     ArgumentError -> :ok
   end
 
@@ -373,8 +385,12 @@ defmodule HalC2.Subprocess do
   # its say.
   @scrubbed_env_prefixes ~w(HAL_C2_ RELEASE_)
 
-  defp with_scrubbed_env(opts) do
-    caller = Enum.to_list(opts[:env] || [])
+  defp with_scrubbed_env(opts), do: Keyword.put(opts, :env, scrubbed_env(opts[:env] || []))
+
+  @doc false
+  # The changes on top of the MC's own environment for a program given `caller`.
+  def scrubbed_env(caller) do
+    caller = Enum.to_list(caller)
     given = MapSet.new(Enum.map(caller, fn {name, _value} -> to_string(name) end))
 
     blanked =
@@ -383,7 +399,7 @@ defmodule HalC2.Subprocess do
           not MapSet.member?(given, name),
           do: {name, ""}
 
-    Keyword.put(opts, :env, HalC2.Subprocess.Env.overlay(caller ++ blanked))
+    HalC2.Subprocess.Env.overlay(caller ++ blanked)
   end
 
   defp start_owned(cmd, opts) do

@@ -311,6 +311,21 @@ defmodule HalC2.Mcp do
   """
   def kept_to(thread_id), do: plugin_kept(thread(thread_id))
 
+  @doc """
+  Whether the agent of `thread_id` may have the MC run commands and write files for it
+  (`HalC2.Acp.ClientAccess`): not one kept to a plugin's tools (`kept_to/1`), not a side
+  chat's, and not while the thread cannot be read to tell.
+  """
+  def client_access?(thread_id) do
+    case read_thread(thread_id) do
+      %{} = thread ->
+        plugin_kept(thread) == nil and get_in(thread, ["lineage", "sideChat"]) != true
+
+      _ ->
+        false
+    end
+  end
+
   defp plugin_kept(thread) do
     case thread["plugin"] do
       %{"id" => id, "tools" => "plugin"} when is_binary(id) -> id

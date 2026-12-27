@@ -779,6 +779,11 @@ defmodule HalC2.Steps.Providers.PermissionModes do
       Map.has_key?(context, :claude_starts) ->
         HalC2.Steps.Timeline.ApprovalsAndQuestions.asked_again_by_new_claude_session(context)
 
+      # An ACP agent's edit through the client (`acp_client_policy_steps.exs`).
+      check = context[:asked_again] ->
+        check.()
+        context
+
       context[:provider] == "pi" ->
         request = HalC2.Test.FakeAcp.await_request(context)
         assert request["status"] == "pending"
