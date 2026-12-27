@@ -345,6 +345,24 @@ defmodule HalC2.Projection.BackgroundWorkTest do
              ]) == []
     end
 
+    test "HAL-C2's tool waits on a thread by whichever name, another's of that name never" do
+      running = run("run-1", 1, "running")
+      waits = &BackgroundWork.thread_waits(running, [wait_call("w", &1, "running", &2)])
+
+      for name <- [
+            "mcp__hal-c2__delegate_task",
+            "mcp__hal_c2__delegate_task",
+            "hal-c2.delegate_task",
+            "hal-c2_delegate_task"
+          ],
+          do: assert({name, [%{"awaited" => true}]} = {name, waits.(name, @delegate_wait)})
+
+      assert [_] = waits.("hal_c2_thread_wait", %{})
+
+      for name <- ["delegate_task", "mcp__linear__delegate_task", "my_hal_c2_thread_wait", nil],
+          do: assert({name, []} == {name, waits.(name, @delegate_wait)})
+    end
+
     test "nothing holds once the wait ends, before the turn runs, or for another run" do
       wait = wait_call("wait", "mcp__hal-c2__hal_c2_thread_wait")
 
