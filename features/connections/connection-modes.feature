@@ -152,7 +152,9 @@ Feature: How clients reach an environment
     Then the client says to start Tailscale to set up HTTPS through MagicDNS
 
   # Replaces the hosted HAL-C2 Connect relay: the rendezvous is a member the user runs.
-  @backlog @mc
+  # Waits for a cluster protocol change: members connect to each other directly, and none
+  # forwards for another.
+  @backlog @blocked @mc
   Scenario: A machine behind NAT is reached through the user's MC with a public address
     Given the user runs an MC on a machine with a public address
     And another of the user's MCs is behind NAT with no address the user's devices can reach
@@ -529,7 +531,9 @@ Feature: How clients reach an environment
     And the server on the host is not stopped
 
   # Upstream #18832: an SSH tunnel keeps working while ssh keeps printing diagnostics.
-  @backlog @mc @priority-low
+  # Waits for an SSH client: nothing in HAL-C2 connects over SSH yet, only the host's pairing
+  # half exists. "The first SSH launch installs the server on the host" has to land first.
+  @backlog @blocked @mc @priority-low
   Scenario: A talkative SSH connection keeps forwarding
     Given the user's SSH configuration makes ssh print verbose diagnostics
     When an SSH environment's tunnel is ready and ssh keeps printing
@@ -944,7 +948,9 @@ Feature: How clients reach an environment
     Then it joins the updated MC without claiming its home for a second server
 
   # Upstream #35775: timed-out SSH commands no longer leave a proxy helper running.
-  @backlog @mc @desktop @priority-low
+  # Waits for an SSH client: nothing in HAL-C2 connects over SSH yet, only the host's pairing
+  # half exists. "The first SSH launch installs the server on the host" has to land first.
+  @backlog @blocked @mc @desktop @priority-low
   Scenario: A timed-out SSH command leaves no proxy running
     Given a proxy helper ignores the request to terminate
     When the SSH command times out
