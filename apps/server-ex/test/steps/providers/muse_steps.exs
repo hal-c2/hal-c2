@@ -501,7 +501,7 @@ defmodule HalC2.Steps.Providers.Muse do
   step "Muse Code offers the model {string}", %{args: [id]} = context do
     # Muse labels it with its id.
     model = %{"modelId" => id, "providerId" => "meta", "displayLabel" => id, "isDefault" => true}
-    context |> install(%{"models" => [model]}) |> Map.merge(%{picker: "muse", model: id})
+    context |> install(%{"models" => [model]}) |> Map.merge(%{picker_instance: "muse", model: id})
   end
 
   step "the model is listed as {string}", %{args: [name]} = context do

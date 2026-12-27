@@ -2976,9 +2976,9 @@ defmodule HalC2.Steps.Providers.Opencode do
     external_with(context, [entry])
   end
 
-  # For the models of OpenCode, or of the provider a scenario names in `:picker`.
+  # Another provider's Given names its instance in `context.picker_instance`.
   step "the user opens the model picker", context do
-    instance = context[:picker] || "opencode"
+    instance = context[:picker_instance] || "opencode"
 
     {providers, context} =
       FakeAcp.await_providers(context, fn providers ->
