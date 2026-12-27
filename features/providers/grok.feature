@@ -338,7 +338,6 @@ Feature: Grok
     Then "Work" runs a turn telling Grok its background work finished
 
   # Upstream #24605: picking a skill writes "$name", but Grok only expands a leading "/name".
-  @backlog
   Scenario Outline: A picked Grok skill at the start of a message runs as Grok's own command
     Given the grok command reports the skill "deploy" for the project
     When the user sends "<message>" to Grok
@@ -350,14 +349,12 @@ Feature: Grok
       | please run $deploy  | please run $deploy  |
       | $unknown to staging | $unknown to staging |
 
-  @backlog
   Scenario: Grok skills are the ones the grok command reports
     Given the grok command reports the skill "deploy" for the project
     When the user opens the skill list in a Grok thread
     Then "deploy" is offered
     And a skill Grok says the user cannot start is listed as unavailable
 
-  @backlog
   Scenario: Grok skills that cannot be read are reported, not shown as none
     Given the grok command fails or does not answer in four seconds when asked for its skills
     When the MC reads the Grok skills
