@@ -540,12 +540,28 @@ defmodule HalC2.Streams.Server do
 
     case appended do
       {:ok, last} ->
-        if stream_kind == :thread, do: HalC2.ProviderLog.made(state.id, changes)
+        if stream_kind == :thread, do: log_made(state, changes)
         {:reply, {:ok, last}, state, timeout} = commit_events(state, changes, at, last)
         {:reply, {:ok, last, receipt != nil}, state, timeout}
 
       {:error, error} ->
         {:reply, {:error, error}, state, timeout(state)}
+    end
+  end
+
+  # The log of the provider the thread runs on once `changes` are in: what it may keep of
+  # them is the provider's to say (`HalC2.ProviderLog.for_agent/2`).
+  defp log_made(state, changes) do
+    if HalC2.ProviderLog.enabled?() do
+      thread = StreamState.get(state.stream, "thread")[state.id] || %{}
+
+      agent =
+        Enum.find_value(changes, get_in(thread, ["modelSelection", "instanceId"]), fn change ->
+          if elem(change, 0) == "thread" and elem(change, 1) == state.id,
+            do: get_in(elem(change, 2), ["s", "modelSelection", "instanceId"])
+        end)
+
+      HalC2.ProviderLog.made(HalC2.ProviderLog.for_agent(state.id, agent), changes)
     end
   end
 

@@ -8,8 +8,9 @@ defmodule HalC2.ProviderUsageLimits.Acp do
     * Cursor: the month's plan use (total, Auto, API), from the instance's Cursor
       sign-in or `CURSOR_API_KEY` (traded for a token, as the Cursor SDK does), a
       file-based Cursor CLI login, or `CURSOR_AUTH_TOKEN`;
-    * OpenCode: the OpenCode Go session, weekly and monthly windows, from
-      OpenCode's stored `opencode-go` key or `OPENCODE_API_KEY`.
+    * OpenCode: the OpenCode Go session, weekly and monthly windows, from the keys
+      OpenCode stored (OpenCode 2 in its database, OpenCode 1 in `auth.json`) or
+      `OPENCODE_API_KEY`.
 
   An account that cannot be read this way (a Grok API key, a custom deployment, an
   external OpenCode server) is `unsupported`; a failed read is `probeFailed`.
@@ -17,6 +18,8 @@ defmodule HalC2.ProviderUsageLimits.Acp do
   """
 
   import HalC2.ProviderUsageLimits, only: [limits: 2, unavailable: 2, unavailable: 3, clamp: 1]
+
+  alias Exqlite.Sqlite3
 
   @drivers ~w(grok cursor opencode)
 
@@ -361,18 +364,20 @@ defmodule HalC2.ProviderUsageLimits.Acp do
           _ -> %{}
         end
 
-      # The Go key first; a Console API key connected in OpenCode reads Go
-      # usage too, so an expired Go key does not lose the windows while the
-      # account runs through the Console key. A key the endpoint refuses
+      # What OpenCode 2 stored first: it imports `auth.json` once, so a key replaced
+      # since is only in its database. Then the Go key; a Console API key connected in
+      # OpenCode reads Go usage too, so an expired Go key does not lose the windows
+      # while the account runs through the Console key. A key the endpoint refuses
       # outright (401/403) gives way to the next.
       keys =
         Enum.uniq(
           Enum.filter(
-            [
-              api_key(stored["opencode-go"]),
-              api_key(stored["opencode"]),
-              present(env["OPENCODE_API_KEY"])
-            ],
+            database_keys(env, data) ++
+              [
+                api_key(stored["opencode-go"]),
+                api_key(stored["opencode"]),
+                present(env["OPENCODE_API_KEY"])
+              ],
             &is_binary/1
           )
         )
@@ -401,6 +406,52 @@ defmodule HalC2.ProviderUsageLimits.Acp do
 
   defp api_key(%{"type" => "api", "key" => key}) when is_binary(key), do: present(key)
   defp api_key(_), do: nil
+
+  # The Console key and the Go key OpenCode 2 runs on, from its own database. The
+  # connection in use is chosen before it is read, so one that is no key (an OAuth
+  # sign-in) does not fall through to another account's. A row from before OpenCode kept
+  # which is in use has no `active`.
+  @opencode_credential """
+  SELECT value FROM credential WHERE integration_id = ? AND active IS NOT 0
+  ORDER BY active DESC, time_created DESC, id DESC LIMIT 1
+  """
+
+  defp database_keys(env, data) do
+    file = present(env["OPENCODE_DB"]) || "opencode.db"
+
+    # Credentials given inline stand in for the stored ones.
+    if present(env["OPENCODE_AUTH_CONTENT"]) || file == ":memory:",
+      do: [],
+      else: database_keys(Path.expand(file, Path.join(data, "opencode")))
+  end
+
+  # The database of the OpenCode this instance runs, only ever read; none, a locked one, or
+  # one of an OpenCode that keeps no credentials there has no keys.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp database_keys(path) do
+    with true <- File.regular?(path),
+         {:ok, db} <- Sqlite3.open(path, mode: :readonly) do
+      try do
+        Sqlite3.execute(db, "PRAGMA busy_timeout = 1000")
+        for id <- ["opencode", "opencode-go"], do: database_key(db, id)
+      after
+        Sqlite3.close(db)
+      end
+    else
+      _ -> []
+    end
+  end
+
+  defp database_key(db, integration) do
+    with {:ok, stmt} <- Sqlite3.prepare(db, @opencode_credential),
+         :ok <- Sqlite3.bind(stmt, [integration]),
+         {:ok, [[value]]} when is_binary(value) <- Sqlite3.fetch_all(db, stmt),
+         {:ok, %{"type" => "key", "key" => key}} <- JSON.decode(value) do
+      present(key)
+    else
+      _ -> nil
+    end
+  end
 
   defp read_go([]), do: :none
 
