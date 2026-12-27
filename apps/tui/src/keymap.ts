@@ -297,7 +297,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       {
         keys: "e",
         description:
-          "Files: edit in $EDITOR · Spaces: rename a Space, page or deck, edit a block or slide",
+          "Settings: environments · Files: edit in $EDITOR · Spaces: rename a Space, page or deck, edit a block or slide",
         chords: ["e"],
       },
       {
@@ -551,6 +551,7 @@ export const KEYMAP_LAYERS = {
     "escape, ctrl+p": "settings.close",
     r: "keymap.rebind.open",
     i: "settings.importSessions",
+    e: "settings.environments",
   },
   /** A settings page: its rows, then its one-line field and its yes / no question. */
   section: {

@@ -1654,6 +1654,10 @@ defmodule HalC2.Plugins.Host do
     end)
   end
 
+  @ended ~w(completed interrupted failed cancelled)
+  # What a plugin reads of an item in a turn a rewind dropped: which call it was.
+  @named ~w(itemId itemType tool status ordinal)
+
   @doc """
   The turns `thread_id` ran, oldest first, the newest `limit` (50 when left out) of
   those that ended: `%{"runId", "ordinal", "status", "provider", "instanceId", "model",
@@ -1686,9 +1690,22 @@ defmodule HalC2.Plugins.Host do
   all: a plugin reads a thread's whole history forwards a page at a time, each page
   after the last turn of the one before. A run the thread does not have cuts nothing
   off.
+
+  `dropped: true` reads, instead of those turns, the ones a rewind dropped from this
+  thread's conversation (`"status"` `"rolled_back"`), which the MC keeps: what they
+  brought in may have reached another thread before, by a fork merged back or by
+  delegating. Their items say which calls they were (`"itemId"`, `"itemType"`, `"tool"`,
+  `"status"`, `"ordinal"`) and nothing of what those were asked or answered, which the
+  user took out of the conversation. A fork has its source's dropped turns too, but
+  leaves out those dropped before it was taken, which its own conversation never had.
   """
   def history(id, thread_id, opts \\ []) do
     limit = Keyword.get(opts, :limit, 50)
+
+    {ran?, heard} =
+      if opts[:dropped],
+        do: {&dropped?/1, &Map.take(&1, @named)},
+        else: {&(&1["status"] in @ended), & &1}
 
     cut =
       if Keyword.has_key?(opts, :after),
@@ -1701,7 +1718,7 @@ defmodule HalC2.Plugins.Host do
           nil -> {:error, {:gone, "There is no thread #{thread_id}."}}
           %{"deletedAt" => at} when at != nil -> {:error, {:gone, "#{thread_id} was deleted."}}
           %{"movedTo" => %{}} -> {:error, {:away, "#{thread_id} is on another machine."}}
-          _thread -> {:ok, turns(stream, limit, cut)}
+          _thread -> {:ok, turns(stream, limit, cut, ran?, heard)}
         end
       end)
     end
@@ -1713,7 +1730,8 @@ defmodule HalC2.Plugins.Host do
   that reads the turn itself rather than have the run keep its text among the
   outputs (`trigger.turn`'s `includeText`). Needs `turns:observe`. Like `history/3`,
   `{:error, {:gone, message}}` when there is no such thread or it was deleted, and
-  `{:error, {:away, message}}` while it is on another MC.
+  `{:error, {:away, message}}` while it is on another MC. A run a rewind dropped is gone
+  too: the user took what it answered out of the conversation.
   """
   def turn_answer(id, thread_id, run_id) do
     with :ok <- permit(id, "turns:observe") do
@@ -1722,9 +1740,16 @@ defmodule HalC2.Plugins.Host do
           nil -> {:error, {:gone, "There is no thread #{thread_id}."}}
           %{"deletedAt" => at} when at != nil -> {:error, {:gone, "#{thread_id} was deleted."}}
           %{"movedTo" => %{}} -> {:error, {:away, "#{thread_id} is on another machine."}}
-          _thread -> {:ok, HalC2.Flows.turn_answer(stream, run_id)}
+          _thread -> kept_answer(stream, run_id)
         end
       end)
+    end
+  end
+
+  defp kept_answer(stream, run_id) do
+    case HalC2.StreamState.get(stream, "run")[run_id] do
+      %{"status" => "rolled_back"} -> {:error, {:gone, "The turn was rewound."}}
+      _run -> {:ok, HalC2.Flows.turn_answer(stream, run_id)}
     end
   end
 
@@ -1766,18 +1791,70 @@ defmodule HalC2.Plugins.Host do
   The thread that delegated `thread_id` (`delegate_task`, or a provider's own subagent),
   from its stream: `{:ok, parent id}`, or `{:ok, nil}` for a thread no thread delegated
   or one this MC does not have. Needs `turns:observe`.
+
+  `lineage/2` says this and more. This one stays for the memory plugin's versions up to
+  the one that reads `lineage/2`: an upgrade of the MC in place loads this module while
+  that version still runs, and a copy in the plugins folder may be such a version.
   """
   def delegated_by(id, thread_id) do
+    with {:ok, lineage} <- lineage(id, thread_id),
+         do: {:ok, if(lineage["relationship"] == "subagent", do: lineage["parent"])}
+  end
+
+  @doc """
+  Where `thread_id`'s conversation came from, from its stream: `{:ok, %{"parent",
+  "relationship", "at", "merged", "imported", "here", "running"}}`.
+
+  `"relationship"` is `"subagent"` for a thread `"parent"` delegated and `"fork"` for one
+  forked from it, `"at"` the ordinal of the run it was forked at; they are nil for any
+  other. `"merged"` lists the forks merged back into it that its runs took, `%{"thread",
+  "runId", "ordinal", "dropped"}`: the fork, the run that was handed its work, and
+  whether a rewind dropped that run since, and the work with it. `"imported"` says
+  whether it goes on from a history no run of it has, which `history/3` leaves out. All
+  are kept once the thread is deleted or moved away; `"here"` is false then, and for a
+  thread this MC never had. `"running"` says whether a run of it is under way, which
+  `history/3` leaves out too. Needs `turns:observe`.
+  """
+  def lineage(id, thread_id) do
     with :ok <- permit(id, "turns:observe") do
       HalC2.Streams.read(thread_id, fn stream ->
-        case HalC2.StreamState.get(stream, "thread")[thread_id] do
-          %{"lineage" => %{"relationshipToParent" => "subagent", "parentThreadId" => parent}}
-          when is_binary(parent) ->
-            {:ok, parent}
+        thread = HalC2.StreamState.get(stream, "thread")[thread_id]
+        runs = HalC2.StreamState.get(stream, "run")
 
-          _thread ->
-            {:ok, nil}
-        end
+        {parent, relationship} =
+          case thread do
+            %{"lineage" => %{"relationshipToParent" => relationship, "parentThreadId" => parent}}
+            when relationship in ["subagent", "fork"] and is_binary(parent) ->
+              {parent, relationship}
+
+            _thread ->
+              {nil, nil}
+          end
+
+        merged =
+          for %{"type" => "merge_back", "status" => "consumed"} = transfer <-
+                HalC2.StreamState.list(stream, "context-transfer") do
+            run_id = transfer["targetRunId"]
+
+            %{
+              "thread" => transfer["sourceThreadId"],
+              "runId" => run_id,
+              "ordinal" => runs[run_id]["ordinal"],
+              "dropped" => runs[run_id]["status"] == "rolled_back"
+            }
+          end
+
+        {:ok,
+         %{
+           "parent" => parent,
+           "relationship" => relationship,
+           "at" => if(relationship == "fork", do: runs[thread["forkedFrom"]["runId"]]["ordinal"]),
+           "merged" => merged,
+           "imported" => thread["historyOrigin"] == "v1_import",
+           "here" =>
+             thread != nil and thread["deletedAt"] == nil and not is_map(thread["movedTo"]),
+           "running" => runs |> Map.values() |> Enum.any?(&HalC2.Orchestration.run_under_way?/1)
+         }}
       end)
     end
   end
@@ -1840,9 +1917,10 @@ defmodule HalC2.Plugins.Host do
     :exit, _ -> false
   end
 
-  @ended ~w(completed interrupted failed cancelled)
+  # `HalC2.Orchestration.Fork` marks the copied run of a turn its source had dropped.
+  defp dropped?(run), do: run["status"] == "rolled_back" and run["droppedBeforeFork"] != true
 
-  defp turns(stream, limit, cut) do
+  defp turns(stream, limit, cut, ran?, heard) do
     alias HalC2.StreamState
 
     attempts = StreamState.get(stream, "run-attempt")
@@ -1864,7 +1942,7 @@ defmodule HalC2.Plugins.Host do
     selected =
       runs
       |> Map.values()
-      |> Enum.filter(&(&1["status"] in @ended and cutoff.(&1)))
+      |> Enum.filter(&(ran?.(&1) and cutoff.(&1)))
       |> Enum.sort_by(& &1["ordinal"])
       |> Enum.take(if(elem(cut, 0) == :after, do: limit, else: -limit))
 
@@ -1892,7 +1970,7 @@ defmodule HalC2.Plugins.Host do
         "items" =>
           (items[run["id"]] || [])
           |> Enum.sort_by(& &1["ordinal"])
-          |> Enum.map(&HalC2.Orchestration.TurnWriter.observed_item/1),
+          |> Enum.map(&heard.(HalC2.Orchestration.TurnWriter.observed_item(&1))),
         # A thread it delegated to (`"app_owned"`) makes its calls in turns of its own.
         "subagents" =>
           Enum.any?(

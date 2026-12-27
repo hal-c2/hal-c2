@@ -43,6 +43,10 @@ Window {
     // The shell's menus (`menu`) as a popup where they were asked for. A
     // layout that draws them itself (the phone's sheet) turns it off.
     property bool contextMenus: true
+    // Whether a question is up that answers the system's back itself, whichever
+    // page asked it (ShellScrim.answersBack): a window that takes back too
+    // steps aside.
+    readonly property bool asking: body.overlay?.children.some(child => child.visible && child.answersBack === true) ?? false
     // The side panel's tab bodies, shared by the panel (RightPanel) and the
     // stage (CentreHost, ThreadArea) so a tab moving between them keeps its
     // page, stream and scroll.
@@ -178,7 +182,9 @@ Window {
         surfaceId: root.contextMenus ? "shell" : ""
     }
 
-    ProjectRemovalDialog {}
+    ProjectRemovalDialog {
+        touch: root.touch
+    }
 
     ProjectRenameDialog {}
 

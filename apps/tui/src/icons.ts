@@ -9,6 +9,8 @@
 // documented and checkable, and so a future single-width emoji can drop in behind
 // the same guard.
 
+import type { EnvironmentMachineKind } from "@hal-c2/contracts";
+
 export interface IconGlyph {
   /** What the TUI renders — guaranteed one display column. */
   readonly glyph: string;
@@ -40,6 +42,21 @@ export const STATUS_ICONS = {
   progress: { glyph: "⟳", webIcon: "loader" },
   neutral: { glyph: "−", webIcon: "minus" },
 } as const satisfies Record<string, IconGlyph>;
+
+/** The hardware an environment runs on (the desktop's machine icons). */
+export const MACHINE_ICONS = {
+  server: { glyph: "▤", webIcon: "server" },
+  cloud: { glyph: "☁", webIcon: "cloud" },
+  linux: { glyph: "λ", webIcon: "terminal" },
+  desktop: { glyph: "▣", webIcon: "monitor" },
+  laptop: { glyph: "▱", webIcon: "laptop" },
+  "mac-mini": { glyph: "▭", webIcon: "cpu" },
+  "mac-studio": { glyph: "◫", webIcon: "cpu" },
+} as const satisfies Record<EnvironmentMachineKind, IconGlyph>;
+
+/** The glyph in front of an environment's name; one that does not say what it runs on is a server. */
+export const machineGlyph = (machine: EnvironmentMachineKind | undefined): string =>
+  MACHINE_ICONS[machine ?? "server"].glyph;
 
 // Nerd Fonts glyphs (private-use code points, one column each) for a terminal
 // whose font has them. Opt-in: without the font they draw as empty boxes.
@@ -118,7 +135,7 @@ if (nerdFontRequested(process.env)) setNerdFont(true);
 
 /** Every glyph the registry ships, for the single-column width guard in tests. */
 export function allIconGlyphs(): ReadonlyArray<IconGlyph> {
-  return [...Object.values(TOOL_ICONS), ...Object.values(STATUS_ICONS)];
+  return [TOOL_ICONS, STATUS_ICONS, MACHINE_ICONS].flatMap((icons) => Object.values(icons));
 }
 
 // File-type → named ANSI colour for the changed-files tree's file glyph, echoing
