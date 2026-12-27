@@ -46,6 +46,10 @@ config :hal_c2, provider_cli_mise: false
 # local repository.
 config :hal_c2, triage_source_url: "hal-c2-test-no-triage-source"
 
+# No Expo credential of this machine's is ever sent to Expo; tests that sign in point this
+# at a fake.
+config :hal_c2, expo_graphql_url: "http://127.0.0.1:9/graphql"
+
 # Provider update checks never reach the npm registry.
 config :hal_c2, provider_update_checks: false
 

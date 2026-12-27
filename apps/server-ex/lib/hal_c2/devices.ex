@@ -13,6 +13,9 @@ defmodule HalC2.Devices do
   agent tools agree. Watchers get `{:hal_c2_devices, mc, DeviceServiceState}` on every
   change. Every machine is its own host: SSH device hosts in settings
   are reported unavailable, since in a cluster a remote machine runs its own MC.
+  The devices of the user's Simlock pools are `HalC2.Devices.Simlock`'s, which hands this
+  server what to list; everything here about a device is about one of this machine unless
+  its host is a pool.
   Long work (installs, boots, hub requests) runs in the caller; the server only
   keeps the state and starts the helper processes.
 
@@ -29,6 +32,7 @@ defmodule HalC2.Devices do
 
   alias HalC2.Devices.Actions
   alias HalC2.Devices.HubRestarts
+  alias HalC2.Devices.Simlock
   alias HalC2.Devices.ToolVersions
 
   @local "local"
@@ -45,6 +49,15 @@ defmodule HalC2.Devices do
   @boot_output 2_000
   @screenshot_timeout 20_000
   @install_timeout 600_000
+  @no_pools %{
+    "supports" => false,
+    "hosts" => [],
+    "statuses" => %{},
+    "devices" => [],
+    "sessions" => [],
+    "booting" => []
+  }
+  @pool_unseen "HAL-C2 cannot show or control a Simlock pool's device yet. The agent of the thread it is open in can drive it."
   @agent_unavailable "Agent device access requires enabled device support, agent access, and an available simulator platform on this host."
 
   def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
@@ -79,6 +92,17 @@ defmodule HalC2.Devices do
 
   # An SSH host stays unavailable however often it is retried.
   def list(%{"retryHostId" => host}) when is_binary(host) do
+    if Simlock.pool?(host) do
+      Simlock.refresh(host, :fresh)
+      {:ok, state()}
+    else
+      retry(host)
+    end
+  end
+
+  def list(_input), do: refresh_all()
+
+  defp retry(host) do
     case local_host(host) do
       :ok ->
         agent_if_supported()
@@ -91,8 +115,6 @@ defmodule HalC2.Devices do
         {:ok, state()}
     end
   end
-
-  def list(_input), do: refresh_all()
 
   @doc """
   `device.configure`: stores the device settings in the Devices plugin's
@@ -123,6 +145,10 @@ defmodule HalC2.Devices do
     do: host_unavailable(id, ssh_reason(config))
 
   @doc "`device.open`: boots the device if asked and records it as open in the thread."
+  def open(%{"hostId" => host} = input) when host not in [nil, @local] do
+    if Simlock.pool?(host), do: Simlock.open(input), else: local_host(host)
+  end
+
   def open(%{"threadId" => thread, "deviceId" => id, "platform" => platform} = input) do
     with :ok <- local_host(input["hostId"]),
          :ok <- platform_available(platform),
@@ -173,7 +199,7 @@ defmodule HalC2.Devices do
       if input["shutdown"] == true,
         do:
           for(
-            {session, :ok} <- results,
+            {%{"hostId" => @local} = session, :ok} <- results,
             do: shutdown_device(session["deviceId"], session["platform"])
           ),
         else: []
@@ -217,6 +243,9 @@ defmodule HalC2.Devices do
 
   # Opening the device again waits for this, so an old close never ends the session of a
   # device its thread has opened since.
+  defp release(%{"hostId" => host} = session, _released) when host != @local,
+    do: Simlock.close(session)
+
   defp release(session, released) do
     HalC2.WorkspaceLease.with_lease(session_lease(session), fn ->
       case GenServer.call(__MODULE__, {:holder, session}) do
@@ -346,6 +375,18 @@ defmodule HalC2.Devices do
   `command` is the launcher that runs the pinned CLI and `target_args` pin every
   command to the thread's daemon session.
   """
+  def agent_target(_thread, host, device_id) when host not in [nil, @local] do
+    with {:pool, true} <- {:pool, Simlock.pool?(host)},
+         {:ok, args} <- Simlock.agent_args(host, device_id),
+         {:ok, cli} <- agent_cli(),
+         {:ok, command} <- write_shim(cli) do
+      {:ok, args, command}
+    else
+      {:pool, false} -> local_host(host)
+      error -> error
+    end
+  end
+
   def agent_target(thread, host, device_id) do
     with :ok <- local_host(host),
          {:ok, agent} <- agent_if_supported(),
@@ -361,7 +402,15 @@ defmodule HalC2.Devices do
 
   # --- discovery and lifecycle ---------------------------------------------------------
 
+  # A gateway that does not answer keeps no local device waiting to be listed.
   defp refresh_all do
+    pools = Task.async(&Simlock.refresh/0)
+    refresh_local()
+    Task.await(pools, :infinity)
+    {:ok, state()}
+  end
+
+  defp refresh_local do
     if settings().enabled and supported?() do
       with {:ok, hub} <- ready(), {:ok, _} <- refresh(hub) do
         :ok
@@ -369,8 +418,6 @@ defmodule HalC2.Devices do
         {:error, error} -> GenServer.cast(__MODULE__, {:status, "failed", reason(error)})
       end
     end
-
-    {:ok, state()}
   end
 
   defp inspect_hosts, do: {:ok, GenServer.call(__MODULE__, :refresh_hosts)}
@@ -492,7 +539,8 @@ defmodule HalC2.Devices do
   # Every thread's agent lets go of the device while it still runs: nothing could release
   # it once it is off and its sessions are gone.
   defp shutdown_device(id, platform) do
-    sessions = Enum.filter(state()["sessions"], &(&1["deviceId"] == id))
+    sessions =
+      Enum.filter(state()["sessions"], &(&1["hostId"] == @local and &1["deviceId"] == id))
 
     with {:ok, hub} <- ready(),
          {:ok, nil} <-
@@ -585,8 +633,11 @@ defmodule HalC2.Devices do
 
   defp local_host(host) do
     case Enum.find(settings().ssh, &(&1["id"] == host)) do
-      nil -> host_unavailable(host, "Unknown host.")
-      config -> host_unavailable(host, ssh_reason(config))
+      nil ->
+        host_unavailable(host, if(Simlock.pool?(host), do: @pool_unseen, else: "Unknown host."))
+
+      config ->
+        host_unavailable(host, ssh_reason(config))
     end
   end
 
@@ -1090,6 +1141,13 @@ defmodule HalC2.Devices do
     end
   end
 
+  @doc "The pinned agent-device CLI, installed if need be: `{:ok, %{\"node\", \"entry\"}}`."
+  def agent_cli do
+    with {:ok, node} <- node_executable(),
+         {:ok, %{entry: entry}} <- tool_result(ensure_tool("agent", fn _, _ -> :ok end)),
+         do: {:ok, %{"node" => node, "entry" => entry}}
+  end
+
   defp tool_result({:ok, tool}), do: {:ok, tool}
 
   defp tool_result({:error, %{detail: detail}}) do
@@ -1266,6 +1324,9 @@ defmodule HalC2.Devices do
     }
   end
 
+  @doc "Whether device support is on in `settings`."
+  def enabled?(settings), do: read_settings(settings).enabled
+
   @doc false
   # Whether agents may drive devices in `settings` (a document
   # `HalC2.Settings.for_project/1` resolved, so a project's
@@ -1417,7 +1478,8 @@ defmodule HalC2.Devices do
   defp reason(%{"reason" => reason, "_tag" => "DeviceHostUnavailableError"}), do: reason
   defp reason(%{"message" => message}), do: message
 
-  defp now, do: DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
+  @doc "The time a session opened now has."
+  def now, do: DateTime.utc_now() |> DateTime.truncate(:millisecond) |> DateTime.to_iso8601()
 
   # --- server ------------------------------------------------------------------------------
 
@@ -1433,6 +1495,8 @@ defmodule HalC2.Devices do
         "supportsHostRetry" => true,
         "supportsToolUpdate" => true,
         "supportsToolInspection" => true,
+        "supportsSimlockHosts" => false,
+        "simlockHosts" => [],
         "hosts" => [],
         "hostStatus" => if(settings.enabled, do: "idle", else: "disabled"),
         "hostStatuses" => %{},
@@ -1448,6 +1512,7 @@ defmodule HalC2.Devices do
     state = %{
       view: view,
       settings: settings,
+      pools: @no_pools,
       watchers: %{},
       hub: nil,
       hub_process: nil,
@@ -1457,6 +1522,8 @@ defmodule HalC2.Devices do
       jobs: %{}
     }
 
+    # A server that starts again has its pools' devices listed again.
+    GenServer.cast(Simlock, :publish)
     {:ok, %{state | view: with_hosts(view, state)}}
   end
 
@@ -1475,6 +1542,9 @@ defmodule HalC2.Devices do
     state = publish(state, &with_hosts(&1, state))
     {:reply, state.view, state}
   end
+
+  def handle_call({:pools, pools}, _from, state),
+    do: {:reply, :ok, publish(%{state | pools: pools}, & &1)}
 
   def handle_call({:settings, settings}, _from, state) do
     state = apply_settings(state, read_settings(settings))
@@ -1548,7 +1618,7 @@ defmodule HalC2.Devices do
           |> with_hosts(state)
           |> Map.put(
             "devices",
-            Enum.reject(view["devices"], &(&1["hostId"] == @local)) ++ devices
+            devices
           )
           |> put_status("ready", detail)
         end)
@@ -1602,9 +1672,13 @@ defmodule HalC2.Devices do
           | "devices" =>
               Enum.map(
                 view["devices"],
-                &if(&1["id"] == id, do: %{&1 | "booted" => false}, else: &1)
+                &if(&1["hostId"] == @local and &1["id"] == id,
+                  do: %{&1 | "booted" => false},
+                  else: &1
+                )
               ),
-            "sessions" => Enum.reject(view["sessions"], &(&1["deviceId"] == id))
+            "sessions" =>
+              Enum.reject(view["sessions"], &(&1["hostId"] == @local and &1["deviceId"] == id))
         }
       end)
 
@@ -1948,9 +2022,32 @@ defmodule HalC2.Devices do
   defp without(devices, device), do: Enum.reject(devices, &(&1["id"] == device["id"]))
 
   defp publish(state, fun) do
-    view = state.view |> fun.() |> Map.put("revision", state.view["revision"] + 1)
+    view =
+      state.view
+      |> fun.()
+      |> with_pools(state)
+      |> Map.put("revision", state.view["revision"] + 1)
+
     HalC2.Watchers.notify(state.watchers, {:hal_c2_devices, node(), view})
     %{state | view: view}
+  end
+
+  # This machine's devices, then the pools' as they were last handed over.
+  defp with_pools(view, %{pools: pools, settings: settings}) do
+    pools = if settings.enabled, do: pools, else: %{@no_pools | "supports" => pools["supports"]}
+    local = fn key -> Enum.filter(view[key], &(&1["hostId"] == @local)) end
+    before = Enum.map(view["simlockHosts"], & &1["id"])
+
+    %{
+      view
+      | "supportsSimlockHosts" => pools["supports"],
+        "simlockHosts" => pools["hosts"],
+        "hostStatuses" =>
+          view["hostStatuses"] |> Map.drop(before) |> Map.merge(pools["statuses"]),
+        "devices" => local.("devices") ++ pools["devices"],
+        "sessions" => Enum.sort_by(local.("sessions") ++ pools["sessions"], & &1["openedAt"]),
+        "bootingDevices" => local.("bootingDevices") ++ pools["booting"]
+    }
   end
 
   defp free_port do
