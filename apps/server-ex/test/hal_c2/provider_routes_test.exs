@@ -540,6 +540,18 @@ defmodule HalC2.ProviderRoutesTest do
       assert Map.new(Acp.instance_env("opencode-work"))["OPENAI_API_KEY"] == "sk-open-orig"
     end
 
+    test "a route's GROK_HOME in the user's home reaches Grok as a folder" do
+      assert :ok = ProviderRoutes.mark_active("cliproxyapi")
+      route = %{"env" => %{"GROK_HOME" => "~/.grok-work"}}
+
+      assert {:ok, _, _} =
+               ProviderRoutes.put("cliproxyapi", %{"grok" => route, "opencode" => route})
+
+      home = Path.join(HalC2.Paths.user_home(), ".grok-work")
+      assert Map.new(Acp.instance_env("grok"))["GROK_HOME"] == home
+      assert Map.new(Acp.instance_env("opencode"))["GROK_HOME"] == "~/.grok-work"
+    end
+
     test "Environment.providers/0 exposes non-sensitive routedBy metadata and Claude custom model capabilities",
          %{tmp: tmp} do
       fake_claude = Path.join(tmp, "fake-claude")

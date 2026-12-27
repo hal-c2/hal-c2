@@ -270,20 +270,25 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
   end
 
   step "{int} seconds pass", %{args: [seconds]} = context do
-    if read = context[:skills_read_on] do
-      # A folder's skills read (providers/codex.feature, providers/opencode.feature) is
-      # bounded at 20 seconds of its own; asking for the skills is what waits it out.
-      {instance, root} = read
-      reply = HalC2.Environment.refresh_providers(%{"cwd" => root, "instanceId" => instance})
+    cond do
+      read = context[:skills_read_on] ->
+        # A folder's skills read (providers/codex.feature, providers/opencode.feature) is
+        # bounded at 20 seconds of its own; asking for the skills is what waits it out.
+        {instance, root} = read
+        reply = HalC2.Environment.refresh_providers(%{"cwd" => root, "instanceId" => instance})
 
-      context
-      |> Map.merge(%{reply: reply, skills_cwd: root})
-      |> Map.delete(:skills_read_on)
-    else
-      {message, remaining} = elapse(context)
-      assert message == :fetch
-      assert remaining <= seconds * 1_000
-      context
+        context
+        |> Map.merge(%{reply: reply, skills_cwd: root})
+        |> Map.delete(:skills_read_on)
+
+      context[:grok_open] ->
+        HalC2.Steps.Providers.GrokWork.waited(context, seconds)
+
+      true ->
+        {message, remaining} = elapse(context)
+        assert message == :fetch
+        assert remaining <= seconds * 1_000
+        context
     end
   end
 
@@ -2510,7 +2515,10 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
   end
 
   step "the turn ends", context do
-    World.run_turn(context, context.thread_title, "write notes.md")
+    # A Grok turn its scenario holds open ends with its answer.
+    if context[:grok_open],
+      do: HalC2.Steps.Providers.GrokWork.answered(context),
+      else: World.run_turn(context, context.thread_title, "write notes.md")
   end
 
   step "the latest local ahead and behind counts appear immediately", context do

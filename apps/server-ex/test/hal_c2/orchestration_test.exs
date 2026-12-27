@@ -4001,10 +4001,9 @@ defmodule HalC2.OrchestrationTest do
   end
 
   # What a session with no runtime left (one killed without its terminate/2) leaves
-  # running ends as it is released (hal-c2#3504), less the work that is not its to end:
-  # a monitor that runs for the life of a session, and a task the thread delegated,
-  # which runs on in its own thread.
-  test "releasing a dead session ends its tools, not its persistent monitors or delegated tasks" do
+  # running ends as it is released (hal-c2#3504), a monitor for the life of the session
+  # with it, less a task the thread delegated, which runs on in its own thread.
+  test "releasing a dead session ends its tools and monitors, not its delegated tasks" do
     {thread_id, run_id} = recorded_run("completed")
     :ok = HalC2.Shell.subscribe(self())
     running = &Map.merge(%{"id" => &1, "runId" => run_id, "status" => "running"}, &2)
@@ -4031,7 +4030,7 @@ defmodule HalC2.OrchestrationTest do
           for(item <- items, do: {"turn-item", item["id"], %{"s" => item}})
       )
 
-    await_shell_row(thread_id, &(length(&1["runningBackgroundTasks"] || []) == 3))
+    await_shell_row(thread_id, &(length(&1["runningBackgroundTasks"] || []) == 4))
     assert :ok = Orchestration.release_session(thread_id)
     await_shell_row(thread_id, &(length(&1["runningBackgroundTasks"]) == 1))
 
@@ -4043,7 +4042,7 @@ defmodule HalC2.OrchestrationTest do
     assert statuses == %{
              "bg-command" => "interrupted",
              "bg-tool" => "interrupted",
-             "bg-monitor" => "running",
+             "bg-monitor" => "interrupted",
              "bg-delegated" => "running"
            }
   end
@@ -4415,6 +4414,10 @@ defmodule HalC2.OrchestrationTest do
 
       await_shell_row(thread_id, &(&1["runningBackgroundTasks"] == []))
       assert ["completed", "completed"] = Enum.map(background_items(thread_id), & &1["status"])
+
+      # The end of the work wakes the thread with a turn telling Grok; the session idles after it.
+      _ = await_statuses(thread_id, ["completed", "completed"])
+      await_shell_row(thread_id, &(&1["activeRunId"] == nil))
       assert HalC2.Orchestration.IdleSessions.check() == [thread_id]
     end
 
