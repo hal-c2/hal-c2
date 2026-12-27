@@ -57,6 +57,9 @@
 #                    saying "after the stop" is answered only once the aborted run
 #                    settled, when Pi is idle, so Pi runs it as a prompt of its own
 #                    (logged as `accepted` with `idle`)
+#   shutdownWork     Pi's extensions work for this many seconds once Pi is asked to stop
+#                    (SIGTERM): logged as `shutdown` "asked" (with whether its input was
+#                    still open), then "done"; closed input ends Pi at once, as it does Pi
 #   stuck            Pi reads commands but answers none until an abort reaches it,
 #                    then answers them in order (each held one logged as `stuck`); once
 #                    per value it is set to
@@ -64,8 +67,10 @@
 # Turn steps: {"compactFor": n} (a compaction of n seconds, taking aborts and rejecting
 # every prompt as Pi 1.4 does),
 # {"text": s[, "usage": {...}]}, {"thinking": s}, {"tool": name, "args": {},
-# "output": s} (HAL-C2's extension gate first: see `allowed`), {"select": {"title",
+# "output": s} (HAL-C2's extension gate first: see `allowed`; "asks" is what the real one
+# said of the call instead, a confirm's {"title", "message"} or null), {"select": {"title",
 # "options"}} (waits for the answer, then says it), {"event": {...}} (sent as is),
+# {"shell": command} (runs it, as Pi's bash tool does, and says what it printed),
 # {"mcp": {"name", "arguments"}} (a HAL-C2 MCP tool call), {"queuedSteers": n} (until n
 # steers wait in Pi's own queue, `queueSteers`, or an abort), {"waitAbort": true} (until an
 # abort, or a steer prompt, which it answers), {"settleOnSteer": true | n} (until an abort,
@@ -80,7 +85,7 @@
 # but not answered while the turn waits (its next model call never comes); one saying "decline" is rejected,
 # and one saying "ignore" never answered, only once it reaches Pi after the run settled.
 # Without a match the reply names the conversation so far.
-import json, os, select, sys, threading, time, urllib.request, uuid
+import json, os, select, signal, subprocess, sys, threading, time, urllib.request, uuid
 
 import fake_death  # dies mid-turn when a step asks it to
 import fake_hal_c2_call  # calls a HAL-C2 tool when the prompt asks for it
@@ -594,14 +599,23 @@ def dialog(method, fields):
     request = dict(fields, type="extension_ui_request", id=ui_id, method=method)
     log({"ui": request})
     send(request)
-    if ui_id not in ui_answers:
+    if "timeout" in fields:
+        # As Pi, goes on by itself once the time is up, and tells the client nothing.
+        until = time.monotonic() + fields["timeout"] / 1000
+        while ui_id not in ui_answers and not aborted[0] and time.monotonic() < until:
+            if backlog or select.select([sys.stdin], [], [], 0.05)[0]:
+                wait_for(lambda m: True)
+    elif ui_id not in ui_answers:
         wait_for(lambda m: m.get("type") == "extension_ui_response" and m.get("id") == ui_id
                  or aborted[0])
     return ui_answers.get(ui_id, {"cancelled": True})
 
 
 # HAL-C2's extension (`priv/pi/hal-c2-mcp-extension.ts`) asks before tools the mode does not allow.
-def allowed(tool, args):
+def allowed(step, tool, args):
+    if "asks" in step:
+        asks = step["asks"]
+        return asks is None or dialog("confirm", asks).get("confirmed") is True
     mode = os.environ.get("HAL_C2_PI_RUNTIME_MODE", "full-access")
     if mode == "full-access" or tool in READ_ONLY:
         return True
@@ -688,7 +702,7 @@ def run_turn(text, wake=None):
         elif "tool" in step:
             tool, args = step["tool"], step.get("args") or {}
             call_id = "call-%s" % uuid.uuid4().hex[:6]
-            if allowed(tool, args):
+            if allowed(step, tool, args):
                 log({"tool": {"name": tool, "args": args}})
                 result, error = step.get("output", "ok"), False
             else:
@@ -731,6 +745,12 @@ def run_turn(text, wake=None):
             # Output that is not part of Pi's protocol, on the protocol channel.
             sys.stdout.write(step["raw"] + "\n")
             sys.stdout.flush()
+        elif "shell" in step:
+            ran = subprocess.run(["/bin/sh", "-c", step["shell"]], stdin=subprocess.DEVNULL,
+                                 capture_output=True, text=True)
+            said.append(ran.stdout)
+            send({"type": "message_update", "message": assistant("".join(said)),
+                  "assistantMessageEvent": {"type": "text_delta", "delta": said[-1]}})
         elif "stderr" in step:
             sys.stderr.write(step["stderr"] + "\n")
             sys.stderr.flush()
@@ -1053,6 +1073,11 @@ def command(msg):
         respond(msg, error=cfg["promptError"])
     elif kind == "prompt":
         log({"accepted": msg.get("message")})
+        # Pi expands a prompt template only when its command is what the message starts with.
+        for template in cfg.get("commands") or []:
+            if template.get("source") == "prompt" and (
+                    msg.get("message", "").split(" ")[0] == "/" + template["name"]):
+                log({"expanded": template["name"]})
         respond(msg)
         run_turn(msg.get("message", ""))
     elif kind in ("abort", "extension_ui_response"):
@@ -1060,6 +1085,18 @@ def command(msg):
     elif msg.get("id") is not None:
         respond(msg, error="Unknown command: %s" % kind)
 
+
+def shut_down(*_):
+    """Pi asked to stop: its extensions finish their work, and then it exits."""
+    # Input that reads as ready here holds no command, so it has ended.
+    log({"shutdown": "asked", "input_open": not select.select([0], [], [], 0)[0]})
+    time.sleep(float(config()["shutdownWork"]))
+    log({"shutdown": "done"})
+    os._exit(0)
+
+
+if "shutdownWork" in config():
+    signal.signal(signal.SIGTERM, shut_down)
 
 while True:
     command(read())
