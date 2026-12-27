@@ -63,20 +63,6 @@ defmodule HalC2.Steps.Providers.PiRest do
     end
   end
 
-  # Waits until a process named by its pid is gone: its end reaches nobody here.
-  defp gone(pid, tries \\ 200) do
-    case System.cmd("kill", ["-0", "#{pid}"], stderr_to_stdout: true) do
-      {_, 0} when tries > 0 ->
-        receive(do: (:never -> :ok), after: (50 -> gone(pid, tries - 1)))
-
-      {_, 0} ->
-        flunk("process #{pid} is still running")
-
-      _ ->
-        :ok
-    end
-  end
-
   defp release(context) do
     [{runtime, _}] =
       Registry.lookup(HalC2.Pi.Registry, World.thread_id(context, context.thread))
@@ -107,7 +93,7 @@ defmodule HalC2.Steps.Providers.PiRest do
 
     [%{"pid" => pid}] = served(context)
     assert :ok = release(context)
-    gone(pid)
+    Mc.Terminal.await_exit(pid)
 
     context = turn(context, "die of it", "failed")
     FakeAcp.configure(context, &Map.put(&1, "startStderr", @said))
@@ -162,8 +148,8 @@ defmodule HalC2.Steps.Providers.PiRest do
 
   step "Pi and the helper process are both gone", context do
     [%{"pid" => pid}] = served(context)
-    gone(pid)
-    gone(context.helper)
+    Mc.Terminal.await_exit(pid)
+    Mc.Terminal.await_exit(context.helper)
     context
   end
 
@@ -196,7 +182,7 @@ defmodule HalC2.Steps.Providers.PiRest do
   defp restart(context) do
     pids = for %{"pid" => pid} <- served(context), do: pid
     context = %{context | mc: Mc.restart(context.mc), clients: %{}}
-    Enum.each(pids, &gone/1)
+    Enum.each(pids, &Mc.Terminal.await_exit/1)
     context
   end
 
@@ -224,7 +210,7 @@ defmodule HalC2.Steps.Providers.PiRest do
     assert attached(fresh) == nil
     assert [%{"sessionPath" => ^file}] = FakeAcp.received_type(context, "switch_session")
     assert List.last(replies(context)) == "Reply to third after [first | second]"
-    gone(died["pid"])
+    Mc.Terminal.await_exit(died["pid"])
     context
   end
 

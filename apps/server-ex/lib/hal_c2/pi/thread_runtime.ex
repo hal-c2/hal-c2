@@ -1213,6 +1213,8 @@ defmodule HalC2.Pi.ThreadRuntime do
       else: {:ok, turn}
   end
 
+  # Reads only the first line of the session file this thread's own record names.
+  # sobelow_skip ["Traversal.FileModule"]
   defp moved?(%{native_thread_id: file, cwd: cwd}) when is_binary(file) and is_binary(cwd) do
     with {:ok, header} <- File.open(file, [:read], &IO.binread(&1, :line)),
          true <- is_binary(header),
