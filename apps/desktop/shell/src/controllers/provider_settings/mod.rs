@@ -525,6 +525,15 @@ fn signs_in(provider: &Json) -> bool {
         || (str_at(provider, "driver") == REGISTRY && bool_at(provider, "installed"))
 }
 
+/// Where a listed model stands: a favourite, any other, or a hidden one.
+fn model_group(model: &Json) -> u8 {
+    match (bool_at(model, "hidden"), bool_at(model, "favorite")) {
+        (true, _) => 2,
+        (false, true) => 0,
+        (false, false) => 1,
+    }
+}
+
 /// The labels of what a model can do, from its option descriptors.
 fn model_labels(model: &Json) -> Vec<&'static str> {
     let (mut fast, mut thinking, mut reasoning) = (false, false, false);
@@ -697,6 +706,10 @@ pub struct ProviderSettings {
     model_error: HashMap<String, String>,
     /// What the user typed over each instance's models list.
     model_filter: HashMap<String, String>,
+    /// The id typed for a new custom model, kept until it is saved.
+    model_slug: HashMap<String, String>,
+    /// The custom model added last, which the page brings into view.
+    model_added: HashMap<String, String>,
     refreshing: i32,
 }
 
@@ -754,6 +767,8 @@ impl Controller for ProviderSettings {
             model_draft: HashMap::new(),
             model_error: HashMap::new(),
             model_filter: HashMap::new(),
+            model_slug: HashMap::new(),
+            model_added: HashMap::new(),
             refreshing: 0,
         }
     }
@@ -822,7 +837,9 @@ impl Controller for ProviderSettings {
             // Which models this device's picker offers, and in what order: its
             // own preference (providerModelPreferences), whoever may change the
             // environment.
-            "providerSettings.modelHidden" | "providerSettings.modelMove" => {
+            "providerSettings.modelHidden"
+            | "providerSettings.modelsHidden"
+            | "providerSettings.modelMove" => {
                 self.model_preference(engine, action, &instance_id, &entry, payload);
                 return true;
             }
@@ -1166,6 +1183,8 @@ impl ProviderSettings {
         self.wizard = None;
         self.variables.clear();
         self.model_draft.clear();
+        self.model_slug.clear();
+        self.model_added.clear();
         self.model_error.clear();
         self.acp.clear();
     }
@@ -1319,7 +1338,8 @@ impl ProviderSettings {
         payload: &Json,
     ) {
         let slug = input_string(payload, "slug");
-        if instance_id.is_empty() || slug.is_empty() {
+        let every = action == "providerSettings.modelsHidden";
+        if instance_id.is_empty() || (slug.is_empty() && !every) {
             return;
         }
         let settings = Settings::of(engine);
@@ -1332,34 +1352,54 @@ impl ProviderSettings {
             .and_then(Json::as_object)
             .cloned()
             .unwrap_or_default();
-        if action == "providerSettings.modelHidden" {
+        if action != "providerSettings.modelMove" {
+            // One model, or every one the provider brings. A custom model is
+            // always offered, and an entry for a model that is gone stays.
+            let named: Vec<&str> = array_at(entry, "models")
+                .iter()
+                .filter(|m| !bool_at(m, "isCustom"))
+                .map(|m| str_at(m, "slug"))
+                .filter(|s| every || *s == slug)
+                .collect();
             let mut hidden: Vec<Json> = preference
                 .get("hiddenModels")
                 .and_then(Json::as_array)
                 .cloned()
                 .unwrap_or_default();
-            hidden.retain(|h| h.as_str() != Some(slug.as_str()));
+            hidden.retain(|h| !h.as_str().is_some_and(|h| named.contains(&h)));
             if input_bool(payload, "hidden") {
-                hidden.push(Json::String(slug));
+                hidden.extend(named.iter().map(|s| json!(s)));
             }
             preference.insert("hiddenModels".into(), Json::Array(hidden));
         } else {
-            // The whole order as the page shows it, with this model moved `by` places.
-            let (models, _, _) = self.models(engine, entry);
-            let mut order: Vec<String> = models
-                .iter()
-                .map(|m| str_at(m, "slug").to_owned())
-                .collect();
-            let Some(from) = order.iter().position(|s| *s == slug) else {
+            // Moved `by` places among the models listed beside it, then put
+            // there in the whole order, which a filter lists only part of.
+            let slugs = |models: &[Json]| -> Vec<String> {
+                models
+                    .iter()
+                    .map(|m| str_at(m, "slug").to_owned())
+                    .collect()
+            };
+            let (listed, _, _) = self.models(engine, entry, true);
+            let Some(row) = listed.iter().find(|m| str_at(m, "slug") == slug) else {
                 return;
             };
-            let last = order.len() as i64 - 1;
+            let group: Vec<Json> = listed
+                .iter()
+                .filter(|m| model_group(m) == model_group(row))
+                .cloned()
+                .collect();
+            let group = slugs(&group);
+            let from = group.iter().position(|s| *s == slug).unwrap_or(0);
+            let last = group.len() as i64 - 1;
             let to = (from as i64 + input_int(payload, "by")).clamp(0, last) as usize;
             if to == from {
                 return;
             }
-            let moved = order.remove(from);
-            order.insert(to, moved);
+            let mut order = slugs(&self.models(engine, entry, false).0);
+            order.retain(|s| *s != slug);
+            let place = order.iter().position(|s| *s == group[to]).unwrap_or(0);
+            order.insert(place + usize::from(to > from), slug);
             preference.insert("modelOrder".into(), json!(order));
         }
         preferences.insert(instance_id.to_owned(), Json::Object(preference));
@@ -1745,9 +1785,14 @@ impl ProviderSettings {
     }
 
     /// The models list: what each can do, this device's favourites and
-    /// hidden ones, and the filter typed over it; with how many are
-    /// favourites and hidden.
-    fn models(&self, engine: &Engine, provider: &Json) -> (Vec<Json>, usize, usize) {
+    /// hidden ones, and the filter typed over it when `filtered`; with how
+    /// many are favourites and hidden.
+    fn models(
+        &self,
+        engine: &Engine,
+        provider: &Json,
+        filtered: bool,
+    ) -> (Vec<Json>, usize, usize) {
         let instance_id = str_at(provider, "instanceId");
         let device = Json::Object(Settings::of(engine).device());
         let preference = at(at(&device, "providerModelPreferences"), instance_id);
@@ -1764,6 +1809,7 @@ impl ProviderSettings {
         let filter = self
             .model_filter
             .get(instance_id)
+            .filter(|_| filtered)
             .map(|f| f.trim().to_lowercase())
             .unwrap_or_default();
         let (mut favorite_count, mut hidden_count) = (0, 0);
@@ -1772,7 +1818,9 @@ impl ProviderSettings {
             let slug = str_at(model, "slug");
             let name = str_at(model, "name");
             let is_favorite = favorites.contains(slug);
-            let is_hidden = hidden.contains(slug);
+            // The picker offers a custom model whatever this device hid.
+            let is_custom = bool_at(model, "isCustom");
+            let is_hidden = !is_custom && hidden.contains(slug);
             favorite_count += usize::from(is_favorite);
             hidden_count += usize::from(is_hidden);
             if !filter.is_empty()
@@ -1787,16 +1835,23 @@ impl ProviderSettings {
                 "labels": model_labels(model),
                 "favorite": is_favorite,
                 "hidden": is_hidden,
+                "custom": is_custom,
             }));
         }
-        // In this device's order (providerModelPreferences.modelOrder).
+        // Favourites, then the rest, then the hidden ones, each in this
+        // device's order (providerModelPreferences.modelOrder).
         let rank = |model: &Json| {
             order
                 .iter()
                 .position(|o| o.as_str() == Some(str_at(model, "slug")))
                 .unwrap_or(usize::MAX)
         };
-        models.sort_by_key(rank);
+        models.sort_by_key(|model| (model_group(model), rank(model)));
+        let groups: Vec<u8> = models.iter().map(model_group).collect();
+        for (index, model) in models.iter_mut().enumerate() {
+            model["first"] = json!(index == 0 || groups[index - 1] != groups[index]);
+            model["last"] = json!(groups.get(index + 1) != Some(&groups[index]));
+        }
         (models, favorite_count, hidden_count)
     }
 
@@ -1805,8 +1860,12 @@ impl ProviderSettings {
         let driver = str_at(provider, "driver");
         let auth = at(provider, "auth");
         let (headline, detail) = summary(provider);
-        let (models, favorite_count, hidden_count) = self.models(engine, provider);
+        let (models, favorite_count, hidden_count) = self.models(engine, provider, true);
         let reported = array_at(provider, "models").len();
+        let built_in = array_at(provider, "models")
+            .iter()
+            .filter(|m| !bool_at(m, "isCustom"))
+            .count();
         let mut model_summary = if reported == 1 {
             "1 model".to_owned()
         } else {
@@ -1847,6 +1906,15 @@ impl ProviderSettings {
             "models": models,
             "modelCount": reported,
             "modelSummary": model_summary,
+            "modelsEmpty": if reported == 0 {
+                "No models reported for this provider yet."
+            } else {
+                "No models match."
+            },
+            "canHideModels": hidden_count < built_in,
+            "canShowModels": hidden_count > 0,
+            "newModel": self.model_slug.get(instance_id).cloned().unwrap_or_default(),
+            "addedModel": self.model_added.get(instance_id).cloned().unwrap_or_default(),
             "modelFilter": self.model_filter.get(instance_id).cloned().unwrap_or_default(),
             "advisory": advisory(provider),
             "canUpdate": updatable(provider),

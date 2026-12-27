@@ -99,6 +99,7 @@ pub mod project;
 pub mod project_settings;
 pub mod prompt_links;
 pub mod provider_list;
+pub mod provider_models;
 pub mod provider_settings;
 pub mod pull_request;
 pub mod pull_request_list;
@@ -301,6 +302,7 @@ pub fn register(steps: &mut Steps) {
     prompt_links::register(steps);
     project_settings::register(steps);
     provider_list::register(steps);
+    provider_models::register(steps);
     provider_settings::register(steps);
     pull_request::register(steps);
     pull_request_list::register(steps);

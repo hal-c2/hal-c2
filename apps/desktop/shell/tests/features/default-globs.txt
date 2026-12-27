@@ -568,6 +568,29 @@ settings/providers-panel.feature:A custom model id is checked*
 settings/providers-panel.feature:A model lists what it can do
 settings/providers-panel.feature:A long models list*
 settings/providers-panel.feature:A custom model without options uses the provider's defaults
+settings/providers-panel.feature:* an instance asks before its saved settings go*
+settings/providers-panel.feature:A cancelled save cannot dismiss a replacement model draft
+settings/providers-panel.feature:A custom choice without a label is shown by its value
+settings/providers-panel.feature:A custom model added while filtering is shown at once
+settings/providers-panel.feature:A custom model cannot be hidden from the picker
+settings/providers-panel.feature:A custom model draft survives a failed save
+settings/providers-panel.feature:A custom model id longer than 256 characters is refused
+settings/providers-panel.feature:A custom model's name falls back to its id
+settings/providers-panel.feature:A custom option can be a switch
+settings/providers-panel.feature:A custom option offers the options the provider actually reads
+settings/providers-panel.feature:A custom option that repeats an id is named in the message*
+settings/providers-panel.feature:A short models list has no filter
+settings/providers-panel.feature:An empty models list says why*
+settings/providers-panel.feature:Antigravity's models cannot be extended with custom ones
+settings/providers-panel.feature:Changing one instance leaves the others as another client saved them
+settings/providers-panel.feature:Copying options from Claude leaves out what a custom model cannot carry
+settings/providers-panel.feature:Emptying a setting field removes it so the default applies
+settings/providers-panel.feature:Every built-in model can be disabled or enabled at once
+settings/providers-panel.feature:Favourites come first and hidden models sink to the end
+settings/providers-panel.feature:Moving a model only moves it within its group
+settings/providers-panel.feature:Resetting a provider that is off by default says it will turn off
+settings/providers-panel.feature:Resetting or deleting an instance keeps the user's model preferences
+settings/providers-panel.feature:Successive custom model saves retain earlier edits
 providers/provider-setup.feature:Signing out asks*
 threads/menu-actions.feature
 threads/moving-between-machines.feature
@@ -916,6 +939,7 @@ navigation/layout.feature:A click beside the right panel's sheet closes it
 navigation/layout.feature:A docked right panel leaves the thread its room
 navigation/layout.feature:A middle click closes a right panel tab
 navigation/layout.feature:A narrow window shows the right panel over the thread
+navigation/layout.feature:A right panel that would leave the thread under 480 pixels opens over it
 navigation/layout.feature:A saved right panel whose tab kinds no longer exist opens without them
 navigation/layout.feature:A shell layout change applies without restarting
 navigation/layout.feature:A tab opened in the centre is still there when the user comes back to the thread

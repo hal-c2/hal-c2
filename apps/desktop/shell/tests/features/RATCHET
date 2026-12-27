@@ -2498,15 +2498,29 @@ settings/projects.feature: The panel keeps following the project when grouping c
 settings/projects.feature: The panel lists every checkout with where it lives
 settings/projects.feature: The panel points to other project settings
 settings/projects.feature: The removal confirmation names what will be cleared
+settings/providers-panel.feature: <Action> an instance asks before its saved settings go [Deleting, delete, the custom "Codex Work"]
+settings/providers-panel.feature: <Action> an instance asks before its saved settings go [Resetting, reset, the built-in "codex"]
+settings/providers-panel.feature: A cancelled save cannot dismiss a replacement model draft
 settings/providers-panel.feature: A change that cannot be saved is reported
+settings/providers-panel.feature: A custom choice without a label is shown by its value
+settings/providers-panel.feature: A custom model added while filtering is shown at once
+settings/providers-panel.feature: A custom model cannot be hidden from the picker
+settings/providers-panel.feature: A custom model draft survives a failed save
 settings/providers-panel.feature: A custom model id is checked before it is saved [, Enter a model slug.]
 settings/providers-panel.feature: A custom model id is checked before it is saved [claude-fable-5-1, That model is already built in.]
 settings/providers-panel.feature: A custom model id is checked before it is saved [my-model, That custom model is already saved.]
+settings/providers-panel.feature: A custom model id longer than 256 characters is refused
 settings/providers-panel.feature: A custom model without options uses the provider's defaults
+settings/providers-panel.feature: A custom model's name falls back to its id
+settings/providers-panel.feature: A custom option can be a switch
 settings/providers-panel.feature: A custom option must be complete before saving [a choice list with no choices, needs at least one choice]
 settings/providers-panel.feature: A custom option must be complete before saving [no id, needs an id]
 settings/providers-panel.feature: A custom option must be complete before saving [no label, needs a label]
 settings/providers-panel.feature: A custom option must be complete before saving [the same choice twice, uses a choice twice]
+settings/providers-panel.feature: A custom option offers the options the provider actually reads
+settings/providers-panel.feature: A custom option that repeats an id is named in the message ["effort" and "effort", Option 2: id "effort" is used twice.]
+settings/providers-panel.feature: A custom option that repeats an id is named in the message ["effort" with a choice that has no value, Option 1 has a choice without a value.]
+settings/providers-panel.feature: A custom option that repeats an id is named in the message ["effort" with the choices "low" and "low", Option 1: choice "low" is used twice.]
 settings/providers-panel.feature: A disconnected environment cannot be configured
 settings/providers-panel.feature: A downloaded runtime is removed after asking
 settings/providers-panel.feature: A login terminal that has gone says so
@@ -2522,6 +2536,7 @@ settings/providers-panel.feature: A recommended version is installed instead of 
 settings/providers-panel.feature: A registry agent in the results shows its details
 settings/providers-panel.feature: A runtime download can be cancelled from the card
 settings/providers-panel.feature: A search with no compatible agent suggests a broader search
+settings/providers-panel.feature: A short models list has no filter
 settings/providers-panel.feature: A sign-in answered after switching environments and back does not free a newer one
 settings/providers-panel.feature: A sign-in in progress can be cancelled and tried again
 settings/providers-panel.feature: A sign-in page an agent waits on is continued from the panel
@@ -2531,19 +2546,27 @@ settings/providers-panel.feature: Adding a custom model with its own options
 settings/providers-panel.feature: Adding a second instance of a provider
 settings/providers-panel.feature: An agent already added is marked instead of offered again
 settings/providers-panel.feature: An agent prepared after its wizard was closed does not fill a new one
+settings/providers-panel.feature: An empty models list says why [the provider has not reported any models, No models reported for this provider yet.]
+settings/providers-panel.feature: An empty models list says why [the user filtered the models by "zzz", No models match.]
 settings/providers-panel.feature: An environment that reconnects can be configured again
 settings/providers-panel.feature: An imported session cannot be deleted before its thread
 settings/providers-panel.feature: An instance that cannot be saved is reported
 settings/providers-panel.feature: An update that cannot run offers the command to copy
 settings/providers-panel.feature: An update that fails is reported
+settings/providers-panel.feature: Antigravity's models cannot be extended with custom ones
+settings/providers-panel.feature: Changing one instance leaves the others as another client saved them
 settings/providers-panel.feature: Choosing a registry agent names the new instance after it
 settings/providers-panel.feature: Choosing how to sign in
 settings/providers-panel.feature: Continuing a sign-in page the agent stopped waiting on says so
+settings/providers-panel.feature: Copying options from Claude leaves out what a custom model cannot carry
 settings/providers-panel.feature: Copying options from a built-in model
 settings/providers-panel.feature: Declining to sign out keeps the account signed in
 settings/providers-panel.feature: Deleting a native session that was not imported
 settings/providers-panel.feature: Deleting an instance
 settings/providers-panel.feature: Deleting an instance whose managed files remain is reported
+settings/providers-panel.feature: Emptying a setting field removes it so the default applies
+settings/providers-panel.feature: Every built-in model can be disabled or enabled at once
+settings/providers-panel.feature: Favourites come first and hidden models sink to the end
 settings/providers-panel.feature: Going back in the wizard is always allowed
 settings/providers-panel.feature: Importing a native session continues it as a thread
 settings/providers-panel.feature: Installing the managed runtime shows its download
@@ -2552,15 +2575,19 @@ settings/providers-panel.feature: Leaving the Providers settings stops following
 settings/providers-panel.feature: Logging out of an ACP agent
 settings/providers-panel.feature: Model provider headers must be a JSON object of strings [{"Authorization": 1}, Headers must be a JSON object with string values.]
 settings/providers-panel.feature: Model provider headers must be a JSON object of strings [{not json, Headers must be valid JSON.]
+settings/providers-panel.feature: Moving a model only moves it within its group
 settings/providers-panel.feature: Pasting the final sign-in address when its page does not load
 settings/providers-panel.feature: Pointing an agent's model provider at an API and disabling it
 settings/providers-panel.feature: Removing an environment variable
 settings/providers-panel.feature: Renaming a stored secret asks for its value again
 settings/providers-panel.feature: Renaming an instance changes how it is shown
+settings/providers-panel.feature: Resetting a provider that is off by default says it will turn off
+settings/providers-panel.feature: Resetting or deleting an instance keeps the user's model preferences
 settings/providers-panel.feature: Sensitive environment variables are stored separately
 settings/providers-panel.feature: Signing in finishes in the browser
 settings/providers-panel.feature: Signing in through the agent's login terminal
 settings/providers-panel.feature: Signing in with credentials
+settings/providers-panel.feature: Successive custom model saves retain earlier edits
 settings/providers-panel.feature: The health check interval controls background refreshes [0, never]
 settings/providers-panel.feature: The health check interval controls background refreshes [300, every five minutes]
 settings/providers-panel.feature: The instance id must be valid before the user moves on [, Instance ID is required.]

@@ -24,7 +24,7 @@ use crate::{expect, fail};
 
 /// The MC's side of sign-in (HalC2.ProviderAuth) and updates.
 #[derive(Default)]
-struct FakeProviders {
+pub(super) struct FakeProviders {
     /// Each instance's ProviderAuthState.
     auth: HashMap<String, Value>,
     starts: Vec<String>,
@@ -52,7 +52,7 @@ struct FakeProviders {
     uninstalls: Vec<String>,
     uninstall_refusal: String,
     /// The settings writes made before a custom model's save.
-    writes_before: usize,
+    pub(super) writes_before: usize,
     /// ACP Registry queries and agents prepared.
     searches: Vec<String>,
     prepares: Vec<String>,
@@ -103,7 +103,7 @@ fn registry_agents() -> Vec<Value> {
     vec![cli, lite, agent("goose", "Goose", "An open agent")]
 }
 
-fn fake(world: &mut World) -> &mut FakeProviders {
+pub(super) fn fake(world: &mut World) -> &mut FakeProviders {
     world.mc.part::<FakeProviders>()
 }
 
@@ -513,7 +513,7 @@ pub(super) fn open_panel(world: &mut World) -> Outcome {
     )
 }
 
-fn answer(world: &mut World, accepted: bool) -> Outcome {
+pub(super) fn answer(world: &mut World, accepted: bool) -> Outcome {
     world.wait_for("the user to be asked", |w| {
         w.state("confirmation").is_object()
     })?;
@@ -589,7 +589,7 @@ pub(super) fn config_providers(world: &mut World) -> Vec<Value> {
 }
 
 /// This machine's providers, replacing the one with the same instance id.
-fn offer(world: &mut World, entry: Value) {
+pub(super) fn offer(world: &mut World, entry: Value) {
     let mut providers = config_providers(world);
     if let Some(index) = providers
         .iter()
@@ -716,7 +716,7 @@ pub(super) fn seed_instance(
 }
 
 /// "Claude Work", an added Claude instance.
-fn seed_work(world: &mut World, name: &str, environment: Value) -> Outcome {
+pub(super) fn seed_work(world: &mut World, name: &str, environment: Value) -> Outcome {
     let mut instance = json!({"driver": "claudeAgent", "displayName": name, "enabled": true});
     if environment.as_array().is_some_and(|rows| !rows.is_empty()) {
         instance["environment"] = environment;
@@ -736,7 +736,7 @@ pub(super) fn saved_instance(world: &mut World, instance_id: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-fn picker_instance(world: &World, instance_id: &str) -> Value {
+pub(super) fn picker_instance(world: &World, instance_id: &str) -> Value {
     world.state("modelPicker")["instances"]
         .as_array()
         .into_iter()
@@ -1923,7 +1923,8 @@ pub fn register(steps: &mut Steps) {
         |world, c, _| {
             seed_work(world, &c[0], Value::Null)?;
             let id = fake(world).instance_id.clone();
-            act(world, "delete", json!({"instanceId": id}))
+            act(world, "delete", json!({"instanceId": id}))?;
+            answer(world, true)
         },
     );
     steps.step("it is no longer listed", |world, _, _| {
@@ -1960,7 +1961,8 @@ pub fn register(steps: &mut Steps) {
             provider("acpRegistry_gemini", "acpRegistry", "Gemini", Value::Null),
         )?;
         let id = fake(world).instance_id.clone();
-        act(world, "delete", json!({"instanceId": id}))
+        act(world, "delete", json!({"instanceId": id}))?;
+        answer(world, true)
     });
     steps.step(
         "the user is told the provider was deleted but managed files remain",
@@ -3399,12 +3401,18 @@ pub fn register(steps: &mut Steps) {
     );
     steps.step("nothing is saved", |world, _, _| {
         world.sync()?;
-        let saved = saved_instance(world, "claudeAgent")["config"]["customModels"].clone();
+        // The custom model there was, on whichever of them the scenario edits.
+        let saved: Vec<Value> = ["claudeAgent", "codex"]
+            .iter()
+            .map(|id| saved_instance(world, id)["config"]["customModels"].clone())
+            .filter(|models| !models.is_null())
+            .collect();
+        let saved = Value::Array(saved);
         let writes = fake_config(&mut world.mc).writes.len();
         let before = fake(world).writes_before;
         expect!(
-            writes == before && saved == json!(["my-model"]),
-            "Claude holds {} after {} writes",
+            writes == before && saved == json!([["my-model"]]),
+            "the instances hold {} after {} writes",
             show(&saved),
             writes - before.min(writes)
         );
@@ -3826,6 +3834,9 @@ pub fn register(steps: &mut Steps) {
             expect!(read == c[0], "the list says \"{read}\"");
             return Ok(());
         }
+        if super::provider_models::empty_list_says(world, &c[0])? {
+            return Ok(());
+        }
         let found = entry(world, "Codex");
         let count = found["models"].as_array().map_or(0, Vec::len);
         expect!(
@@ -3873,9 +3884,9 @@ pub fn register(steps: &mut Steps) {
     register_notice(steps);
 }
 
-const CUSTOM_MODEL: &str = "my-model";
+pub(super) const CUSTOM_MODEL: &str = "my-model";
 
-fn saved_instance_peek(world: &World, instance_id: &str) -> Option<Value> {
+pub(super) fn saved_instance_peek(world: &World, instance_id: &str) -> Option<Value> {
     let config = world.mc.peek::<super::settings::FakeConfig>()?;
     config
         .settings
@@ -3911,7 +3922,7 @@ fn saved_models(world: &World) -> Vec<Value> {
 }
 
 /// Codex, whose built-in model offers reasoning.
-fn reasoning() -> Value {
+pub(super) fn reasoning() -> Value {
     let choices: Vec<Value> = ["low", "medium", "high"]
         .iter()
         .map(|level| json!({"id": level, "label": level, "isDefault": *level == "medium"}))
@@ -3919,11 +3930,11 @@ fn reasoning() -> Value {
     json!({"id": "reasoningEffort", "label": "Reasoning", "type": "select", "options": choices})
 }
 
-fn boolean_option(id: &str, label: &str) -> Value {
+pub(super) fn boolean_option(id: &str, label: &str) -> Value {
     json!({"id": id, "label": label, "type": "boolean"})
 }
 
-fn codex_listing() -> Value {
+pub(super) fn codex_listing() -> Value {
     provider(
         "codex",
         "codex",
@@ -3963,7 +3974,7 @@ fn list_custom_models(world: &mut World) {
 }
 
 /// Adds `my-model` to Codex and opens it to edit its options.
-fn add_custom_model(world: &mut World) -> Outcome {
+pub(super) fn add_custom_model(world: &mut World) -> Outcome {
     seed_instance(
         world,
         "codex",
@@ -3999,15 +4010,15 @@ fn add_custom_model(world: &mut World) -> Outcome {
     Ok(())
 }
 
-fn editor_choice(id: &str) -> Value {
+pub(super) fn editor_choice(id: &str) -> Value {
     json!({"id": id, "label": id, "isDefault": false})
 }
 
-fn editor_option(id: &str, label: &str, choices: Vec<Value>) -> Value {
+pub(super) fn editor_option(id: &str, label: &str, choices: Vec<Value>) -> Value {
     json!({"id": id, "label": label, "type": "select", "choices": choices})
 }
 
-fn draft_options(world: &mut World, options: Value) -> Outcome {
+pub(super) fn draft_options(world: &mut World, options: Value) -> Outcome {
     act(
         world,
         "modelDraft",
@@ -4015,7 +4026,7 @@ fn draft_options(world: &mut World, options: Value) -> Outcome {
     )
 }
 
-fn save_custom_model(world: &mut World) -> Outcome {
+pub(super) fn save_custom_model(world: &mut World) -> Outcome {
     act(
         world,
         "saveModel",
@@ -4024,7 +4035,7 @@ fn save_custom_model(world: &mut World) -> Outcome {
 }
 
 /// A thread on Codex with `my-model` chosen, once the MC lists it.
-fn choose_custom_model(world: &mut World) -> Outcome {
+pub(super) fn choose_custom_model(world: &mut World) -> Outcome {
     list_custom_models(world);
     let project = json!({
         "id": PROJECT, "title": PROJECT,

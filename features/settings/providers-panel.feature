@@ -794,7 +794,7 @@ Feature: Providers settings panel
       Then it is no longer listed
 
     # Upstream #29480: the reset and delete buttons removed the instance's saved settings at once.
-    @backlog @shared
+    @shared @backlog-mobile @backlog-tui
     Scenario Outline: <Action> an instance asks before its saved settings go
       Given <instance> has the binary path "/opt/custom/bin/codex"
       When the user chooses to <action> it
@@ -809,7 +809,7 @@ Feature: Providers settings panel
 
     # Upstream #29480: when resetting a provider that is off by default would turn it off, the
     # confirmation says so.
-    @backlog @shared @priority-low
+    @shared @backlog-mobile @backlog-tui @priority-low
     Scenario: Resetting a provider that is off by default says it will turn off
       Given Antigravity, which is off by default, is turned on and edited
       When the user chooses to reset it
@@ -821,7 +821,7 @@ Feature: Providers settings panel
       When the user deletes the instance
       Then the user is told the provider was deleted but managed files remain
 
-    @backlog @desktop
+    @desktop
     Scenario: Emptying a setting field removes it so the default applies
       Given an OpenCode instance has the server URL "http://127.0.0.1:4096"
       When the user empties the server URL
@@ -878,14 +878,14 @@ Feature: Providers settings panel
       When the user opens the Providers settings
       Then the user is told no providers are configured
 
-    @backlog @desktop
+    @desktop
     Scenario: Changing one instance leaves the others as another client saved them
       Given another client changed the display name of "claudeAgent_work" after this panel loaded
       When the user turns "codex" off in this panel
       Then only "codex" changes
       And "claudeAgent_work" keeps the name the other client saved
 
-    @backlog @desktop
+    @desktop
     Scenario: Resetting or deleting an instance keeps the user's model preferences
       Given the user favourited and hid models of "codex" on this device
       When the user resets "codex" to its defaults
@@ -1415,7 +1415,7 @@ Feature: Providers settings panel
       When the user filters the models by "mini"
       Then only models whose name or id has "mini" are listed
 
-    @backlog @desktop
+    @desktop
     Scenario Outline: An empty models list says why
       Given <state>
       When the user opens the provider's models
@@ -1426,20 +1426,20 @@ Feature: Providers settings panel
         | the provider has not reported any models  | No models reported for this provider yet. |
         | the user filtered the models by "zzz"     | No models match.                         |
 
-    @backlog @desktop
+    @desktop
     Scenario: Favourites come first and hidden models sink to the end
       Given Codex has the models "a", "b" and "c", "c" is a favourite and "a" is hidden
       When the user opens Codex's models
       Then the list shows "c", then "b", then "a"
 
-    @backlog @desktop
+    @desktop
     Scenario: Moving a model only moves it within its group
       Given "b" is the last visible model and "a" is hidden below it
       When the user moves "b" down
       Then "b" stays above "a"
       And the order is kept on this device
 
-    @backlog @desktop
+    @desktop
     Scenario: Every built-in model can be disabled or enabled at once
       Given Codex has built-in models "a" and "b", a custom model "mine" and a hidden entry for a model that is gone
       When the user disables all models
@@ -1449,7 +1449,7 @@ Feature: Providers settings panel
       Then "a" and "b" are offered again
       And the hidden entry for the model that is gone is kept
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A custom model cannot be hidden from the picker
       When the user looks at the picker switch of a custom model
       Then the switch is on and cannot be turned off
@@ -1458,21 +1458,21 @@ Feature: Providers settings panel
   Rule: Custom models
 
     # Upstream #36906: successive custom model saves keep earlier edits.
-    @backlog @shared @priority-high
+    @shared @backlog-mobile @backlog-tui @priority-high
     Scenario: Successive custom model saves retain earlier edits
       Given the user renamed a custom model and the settings update has not arrived yet
       When the user saves another custom model on the same provider
       Then both the new name and the added model are saved
 
     # Upstream #35176: retain custom model drafts until saved.
-    @backlog @shared
+    @shared @backlog-mobile @backlog-tui
     Scenario: A cancelled save cannot dismiss a replacement model draft
       Given the user cancelled a pending addition and began entering another model
       When the earlier save finishes
       Then the new draft remains open and unchanged
 
     # Upstream #35176: retain custom model drafts until saved.
-    @backlog @shared
+    @shared @backlog-mobile @backlog-tui
     Scenario: A custom model draft survives a failed save
       When the user adds "my-model" and saving fails
       Then the draft still contains "my-model" ready to retry
@@ -1514,14 +1514,14 @@ Feature: Providers settings panel
         | my-model         | That custom model is already saved. |
 
     # Legacy: apps/web/src/components/settings/ProviderModelsSection.tsx (handleAdd, MAX_CUSTOM_MODEL_LENGTH)
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A custom model id longer than 256 characters is refused
       When the user adds a custom model to Claude whose id has 257 characters
       Then the user is told "Model slugs must be 256 characters or less."
       And nothing is saved
 
     # Legacy: apps/web/src/components/settings/ProviderModelsSection.tsx (FILTER_THRESHOLD, handleAdd)
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A short models list has no filter
       Given Codex reports eight models
       When the user opens Codex's models
@@ -1530,7 +1530,7 @@ Feature: Providers settings panel
       Then the models can be filtered
 
     # Legacy: apps/web/src/components/settings/ProviderModelsSection.tsx (handleAdd clears the filter)
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A custom model added while filtering is shown at once
       Given Codex reports twelve models and the user filtered them by "mini"
       When the user adds the custom model "my-model" to Codex
@@ -1538,7 +1538,7 @@ Feature: Providers settings panel
       And "my-model" is listed and brought into view
 
     # Legacy: apps/web/src/components/settings/ProviderModelsSection.tsx (driverKind antigravity)
-    @backlog @desktop @plugin-antigravity @priority-low
+    @desktop @plugin-antigravity @priority-low
     Scenario: Antigravity's models cannot be extended with custom ones
       When the user opens Antigravity's models
       Then no custom model can be added
@@ -1548,7 +1548,7 @@ Feature: Providers settings panel
       When the user adds a custom model with no options
       Then the composer uses the provider's default options for it
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario Outline: A custom option that repeats an id is named in the message
       Given the custom model "my-model" has the options <options>
       When the user saves the custom model
@@ -1561,30 +1561,30 @@ Feature: Providers settings panel
         | "effort" with the choices "low" and "low"          | Option 1: choice "low" is used twice.  |
         | "effort" with a choice that has no value           | Option 1 has a choice without a value. |
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A custom model's name falls back to its id
       When the user adds the custom model "my-model" and leaves its name empty
       Then the model is listed as "my-model"
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A custom choice without a label is shown by its value
       When the user adds a choice with the value "high" and no label to a custom option
       Then the composer lists that choice as "high"
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A custom option offers the options the provider actually reads
       When the user adds an option to a custom Claude model
       Then the suggested options are reasoning, fast mode and thinking
       And an option with any other id is saved as typed
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: Copying options from Claude leaves out what a custom model cannot carry
       Given a built-in Claude model offers an "ultrathink" reasoning choice and a context window
       When the user copies the options of that model into a custom model
       Then the copy offers the reasoning choices except "ultrathink"
       And the copy does not offer the context window
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A custom option can be a switch
       When the user adds a custom option that is on or off
       Then the composer offers it as a switch

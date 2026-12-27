@@ -19,12 +19,32 @@ Rectangle {
     readonly property var model: Shell.state.providerSettings ?? null
     readonly property var environments: model ? model.environments : []
     readonly property var providers: model ? model.providers : []
-    // The provider whose advisory popover is open, kept on the page: a
-    // republish recreates every card delegate, so the open state cannot live
-    // in the delegate or the popover would vanish on Update itself.
+    // The cards, by instance: a list that changes only when one comes, goes or
+    // moves, so a republish updates a card in place and what the user has open,
+    // focused or half typed on it stays.
+    readonly property string cardKey: providers.map(provider => provider.instanceId).join("\n")
+    readonly property var cards: cardKey.length > 0 ? cardKey.split("\n") : []
+    // The instances whose settings are open, kept on the page for when the
+    // cards are made again.
+    property var configuring: ({})
+
+    function setConfiguring(id, open) {
+        configuring = Object.assign({}, configuring, { [id]: open });
+    }
+
+    // Scrolls just far enough to show `item` whole.
+    function bringIntoView(item) {
+        const top = item.mapToItem(pageScroll.contentItem, 0, 0).y - Theme.space.md;
+        const bottom = top + item.height + 2 * Theme.space.md;
+        const y = top < pageScroll.contentY ? top : Math.max(pageScroll.contentY, bottom - pageScroll.height);
+        pageScroll.contentY = Math.max(0, Math.min(y, pageScroll.contentHeight - pageScroll.height));
+    }
+
+    // The provider whose advisory popover is open, kept on the page: a card
+    // made again (its provider gone from a list and back) must not lose it.
     property string openAdvisory: ""
-    // A close is forgotten only once the event loop turns: a republish closes
-    // the old delegate's popover before destroying it, and the replacement
+    // A close is forgotten only once the event loop turns: a card
+    // destroyed by a republish closes its popover first, and its replacement
     // reopening (a new generation) cancels the forget.
     property int advisoryGeneration: 0
     property string pendingForget: ""
@@ -648,11 +668,17 @@ Rectangle {
     component ProviderCard: Item {
         id: card
 
-        required property var modelData
-        readonly property var provider: modelData
+        required property string modelData
+        // The card outlives its instance by a moment when that is deleted.
+        property var last: null
+        readonly property var found: page.providers.find(provider => provider.instanceId === modelData) ?? null
+        readonly property var provider: found ?? last
         readonly property var account: provider.account
         readonly property var advisory: provider.advisory
-        property bool configuring: false
+        readonly property bool configuring: page.configuring[modelData] === true
+
+        onFoundChanged: if (found !== null) last = found
+        Component.onCompleted: last = found
 
         objectName: "provider_" + provider.instanceId
         Layout.fillWidth: true
@@ -925,7 +951,7 @@ Rectangle {
                     subtle: true
                     iconName: "settings"
                     Accessible.name: qsTr("Configure %1").arg(card.provider.name)
-                    onClicked: card.configuring = !card.configuring
+                    onClicked: page.setConfiguring(card.modelData, !card.configuring)
                 }
 
                 ShellSwitch {
@@ -1368,6 +1394,7 @@ Rectangle {
                 ProviderModelList {
                     Layout.fillWidth: true
                     provider: card.provider
+                    onAdded: row => Qt.callLater(page.bringIntoView, row)
                 }
 
                 ProviderCustomModels {
@@ -1583,7 +1610,7 @@ Rectangle {
             // Every provider on one list, each on its own hairline. Straight in the
             // page's column, so a card that grows lays the page out in one pass.
             Repeater {
-                model: page.providers
+                model: page.cards
 
                 delegate: ProviderCard {}
             }
