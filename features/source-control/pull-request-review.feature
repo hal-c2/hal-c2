@@ -1621,7 +1621,7 @@ Feature: Reviewing a pull request
       | each comment's time                    | that comment on the merge request's own page  |
 
   # Upstream #30383: GitLab's bot accounts were never hidden by the filter.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Comments by GitLab bot accounts are hidden with the bot comments
     Given a GitLab merge request has comments by a person and by a project access token bot
     And bot comments are hidden
@@ -3401,7 +3401,7 @@ Feature: Reviewing a pull request
 
   # Upstream #30397: a thread started on the GitLab merge request itself, not on a line, came through
   # as a plain comment that "Fix findings" left out.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An unresolved GitLab overview thread is a finding
     Given a GitLab merge request has an unresolved thread started on the merge request itself
     When the user chooses to fix the findings of its review
