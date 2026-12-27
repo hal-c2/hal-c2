@@ -173,13 +173,13 @@ Feature: Models
 
   # Refresh rules of apps/server/src/provider/ModelManifest.ts (TTL one hour, retry five
   # minutes, ten second download limit).
-  @backlog @priority-low
+  @priority-low
   Scenario: The manifest is downloaded at most once an hour
     Given the MC fetched the model manifest less than an hour ago
     When the MC would refresh the manifest
     Then no download is made
 
-  @backlog @priority-low
+  @priority-low
   Scenario: A failed manifest download is retried after five minutes
     Given the MC's last manifest download failed two minutes ago
     When the MC would refresh the manifest
@@ -187,20 +187,20 @@ Feature: Models
     When five minutes have passed since the failed download
     Then the manifest is downloaded again
 
-  @backlog @priority-low
+  @priority-low
   Scenario: A manifest download that takes too long is abandoned
     Given the manifest server does not answer within ten seconds
     When the MC refreshes the manifest
     Then the last usable manifest is kept
     And no error is shown to the user
 
-  @backlog @priority-low
+  @priority-low
   Scenario: Refreshing the manifest by hand ignores the schedule
     Given the MC fetched the model manifest a minute ago
     When the user refreshes the models
     Then the manifest is downloaded again
 
-  @backlog @priority-low
+  @priority-low
   Scenario: The manifest is not downloaded when provider update checks are off
     Given the user turned off provider update checks
     When the MC would refresh the manifest
@@ -208,7 +208,7 @@ Feature: Models
     And the bundled or last cached manifest is used
 
   # Upstream #19581: with update checks off, a Homebrew install still asked Homebrew's registry.
-  @backlog @priority-low
+  @priority-low
   Scenario: A Homebrew-installed provider is not looked up with provider update checks off
     Given the user turned off provider update checks
     And a provider is installed through Homebrew
@@ -228,7 +228,7 @@ Feature: Models
     When the MC has read the provider's model list
     Then "model-a" stays the default
 
-  @backlog @priority-low
+  @priority-low
   Scenario: Custom models are never marked legacy by the manifest
     Given the user added a custom model that the manifest does not list
     When the MC has read the provider's model list
@@ -278,7 +278,7 @@ Feature: Models
       | the custom model "my-model" twice         | "my-model" once                         |
 
   # Every provider that takes custom models; Antigravity has none.
-  @backlog @priority-low
+  @priority-low
   Scenario: A named custom model with a built-in's id renames the built-in
     When the settings for Codex are saved with the custom model "gpt-5.5" named "Team GPT"
     Then Codex's models list "gpt-5.5" once, still built in, named "Team GPT"

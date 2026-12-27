@@ -33,6 +33,7 @@ defmodule HalC2.Steps.Providers.ModelsManifest do
   alias HalC2.Test.Mc.World
 
   @nova "claude-nova-9"
+  @fetched_at 1_800_000_000_000
 
   # --- publishing a manifest -----------------------------------------------------------
 
@@ -234,9 +235,120 @@ defmodule HalC2.Steps.Providers.ModelsManifest do
     context
   end
 
-  # --- opening the model picker ----------------------------------------------------------
+  # --- the manifest's schedule ------------------------------------------------------------
 
-  @fetched_at 1_800_000_000_000
+  step "the MC fetched the model manifest less than an hour ago", context do
+    context |> fetched(:timer.hours(1) - 1) |> publish(JSON.encode!(newer()))
+  end
+
+  step "the MC fetched the model manifest a minute ago", context do
+    context |> fetched(:timer.minutes(1)) |> publish(JSON.encode!(newer()))
+  end
+
+  # The server had none then, and has one since.
+  step "the MC's last manifest download failed two minutes ago", context do
+    World.put_app_env(:model_manifest_now_ms, @fetched_at)
+    context = context |> World.fake_providers() |> serve() |> refresh()
+    assert fetches(context) == 1
+    World.put_app_env(:model_manifest_now_ms, @fetched_at + :timer.minutes(2))
+    publish(context, JSON.encode!(newer()))
+  end
+
+  step "five minutes have passed since the failed download", context do
+    World.put_app_env(:model_manifest_now_ms, @fetched_at + :timer.minutes(5))
+    scheduled(context)
+  end
+
+  step "the MC would refresh the manifest", context do
+    context =
+      if context[:manifest_file],
+        do: context,
+        else: context |> World.fake_providers() |> publish(JSON.encode!(newer()))
+
+    scheduled(context)
+  end
+
+  step "the user refreshes the models", context do
+    context |> Map.put(:fetched_before, fetches(context)) |> refresh()
+  end
+
+  step "no download is made", context do
+    assert fetches(context) == context.fetched_before
+    assert ModelManifest.current() == ModelManifest.bundled()
+    context
+  end
+
+  step "the manifest is downloaded again", context do
+    assert fetches(context) == context.fetched_before + 1
+    assert ModelManifest.current() == newer()
+    {models, context} = claude_models(context)
+    assert Enum.any?(models, &(&1["slug"] == @nova))
+    context
+  end
+
+  # An MC with no copy of its own, then one that downloaded a newer one earlier.
+  step "the bundled or last cached manifest is used", context do
+    {models, context} = claude_models(context)
+    assert [_ | _] = models
+    refute Enum.any?(models, &(&1["slug"] == @nova))
+
+    File.mkdir_p!(Path.dirname(ModelManifest.cache_path()))
+    cache = %{"fetchedAtMs" => 0, "manifest" => newer()}
+    File.write!(ModelManifest.cache_path(), JSON.encode!(cache))
+    ModelManifest.forget()
+    context = scheduled(context)
+    assert fetches(context) == context.fetched_before
+    {models, context} = claude_models(context)
+    assert Enum.any?(models, &(&1["slug"] == @nova))
+    context
+  end
+
+  # Connections to it are taken and never answered.
+  step "the manifest server does not answer within ten seconds", context do
+    context = context |> World.fake_providers() |> publish(JSON.encode!(newer())) |> refresh()
+    assert ModelManifest.current() == newer()
+    {providers, context} = World.provider_list(context)
+    {:ok, silent} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(silent)
+    World.put_app_env(:model_manifest_url, "http://127.0.0.1:#{port}/model-manifest.json")
+    World.put_app_env(:model_manifest_timeout, 200)
+    Map.merge(context, %{silent: silent, shown_before: said(providers)})
+  end
+
+  @doc "A manifest server that does not answer was asked, and the user is told nothing of it."
+  def no_error(context) do
+    {:ok, asked} = :gen_tcp.accept(context.silent, 0)
+    assert {:ok, "GET /model-manifest.json" <> _} = :gen_tcp.recv(asked, 0, 0)
+    {providers, context} = World.provider_list(context)
+    assert said(providers) == context.shown_before
+    context
+  end
+
+  defp said(providers),
+    do: Map.new(providers, &{&1["instanceId"], Map.take(&1, ~w(status message models))})
+
+  # The MC's own refresh comes round once, and is over when this returns.
+  defp scheduled(context) do
+    World.put_app_env(:model_refresh_ms, 900_000)
+    World.put_app_env(:model_refresh_retry_ms, 900_000)
+
+    pid =
+      Process.whereis(HalC2.ModelRefresh) ||
+        ExUnit.Callbacks.start_supervised!(HalC2.ModelRefresh)
+
+    context = Map.put(context, :fetched_before, fetches(context))
+    send(pid, :manifest)
+    %{tasks: tasks} = :sys.get_state(pid)
+
+    for task <- Task.Supervisor.children(tasks) do
+      ref = Process.monitor(task)
+      assert_receive {:DOWN, ^ref, :process, _, _}, 15_000
+    end
+
+    context
+  end
+
+  # --- opening the model picker ----------------------------------------------------------
 
   # The MC fetched the manifest at `@fetched_at` and `ago` passed since, in which
   # another one was published. Clients show what the MC pushed to them.
@@ -783,6 +895,59 @@ defmodule HalC2.Steps.Providers.ModelsManifest do
     assert by_slug(context, @dated)["isLegacy"] == false
     # The manifest says nothing of this one, so Codex's offer stands.
     assert by_slug(context, @model_a)["isLegacy"] == true
+    context
+  end
+
+  # Beside a model of Codex's own that an upgrade is offered from, so is legacy.
+  step "the user added a custom model that the manifest does not list", context do
+    context = codex_lists(context, [{@model_b, %{}}, {@model_a, %{"upgrade" => "gpt-9"}}])
+    refute "my-model" in ModelManifest.current()["currentModels"]["codex"]
+    refute "my-model" in ModelManifest.current()["currentModels"]["claudeAgent"]
+    custom = %{"customModels" => ["my-model"]}
+
+    World.update_settings(context, %{"providers" => %{"codex" => custom, "claudeAgent" => custom}})
+  end
+
+  step "the custom model is not labelled legacy", context do
+    {claude, context} = claude_models(context)
+
+    for models <- [context.models, claude] do
+      assert Enum.any?(models, & &1["isLegacy"])
+      assert %{"isCustom" => true} = custom = Enum.find(models, &(&1["slug"] == "my-model"))
+      refute custom["isLegacy"]
+    end
+
+    context
+  end
+
+  step "the settings for Codex are saved with the custom model {string} named {string}",
+       %{args: [slug, name]} = context do
+    context = codex_lists(context, [{slug, %{"displayName" => "GPT-5.5"}}, {@model_b, %{}}])
+    context = read_codex(context)
+    assert by_slug(context, slug)["name"] == "GPT-5.5"
+    custom = [%{"slug" => slug, "name" => name}]
+
+    context
+    |> Map.put(:own, by_slug(context, slug))
+    |> World.update_settings(%{"providers" => %{"codex" => %{"customModels" => custom}}})
+  end
+
+  step "Codex's models list {string} once, still built in, named {string}",
+       %{args: [slug, name]} = context do
+    {providers, context} = World.provider_list(context)
+    models = FakeAcp.find(providers, "codex")["models"]
+
+    assert [%{"name" => ^name, "isCustom" => false} = model] =
+             Enum.filter(models, &(&1["slug"] == slug))
+
+    # Everything else about it is still Codex's own.
+    assert Map.drop(model, ["name", "shortName"]) == Map.drop(context.own, ["name", "shortName"])
+    Map.put(context, :renamed, model)
+  end
+
+  # Clients show the short name the MC sends, else the model's name.
+  step "no client shows its old short name", context do
+    refute Map.has_key?(context.renamed, "shortName")
     context
   end
 
