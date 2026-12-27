@@ -121,6 +121,11 @@ defmodule HalC2.Steps.Settings.Updates do
     context
   end
 
+  defp sockets do
+    {:ok, pids} = ThousandIsland.connection_pids(HalC2.Web.Listener)
+    pids
+  end
+
   defp bundle_name, do: Source.file_name("1.4.0", HalC2.Upgrade.platform())
 
   step "the release host returns a transient gateway timeout once while fetching checksums or the runtime archive",
@@ -165,13 +170,18 @@ defmodule HalC2.Steps.Settings.Updates do
 
     # Another client hears of the update's end once the first is gone.
     context = World.put_client(context, Mc.config(World.client(context)))
+    others = sockets()
     {client, _id} = start_update(Mc.connect(context.mc), "1.4.0")
-    World.put_client(context, "remote", client)
+    [socket] = sockets() -- others
+    context |> World.put_client("remote", client) |> Map.put(:remote_socket, socket)
   end
 
   step "the client disconnects while the update downloads", context do
     assert_receive {:download_held, download}, HalC2.Test.Wait.ms()
+    ref = Process.monitor(context.remote_socket)
     context = World.disconnect(context, "remote")
+    # The MC knows the client is gone before the download goes on.
+    assert_receive {:DOWN, ^ref, _, _, _}, HalC2.Test.Wait.ms()
     assert HalC2.Upgrade.version() == "1.3.0"
     send(download, :send_the_bundle)
     context
