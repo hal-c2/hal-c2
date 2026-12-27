@@ -111,3 +111,8 @@ config :hal_c2, opencode_catalog_pause_ms: 10
 # A check of a registry agent does not wait for commands its fake announces late; a test
 # of that wait sets its own.
 config :hal_c2, acp_check_limits: %{commands_ms: 0}
+
+# The machine's own managed policy is never read, and this build alone lets the app
+# environment say where one is, who must own it and what is deployed natively
+# (`HalC2.ManagedPolicy`).
+config :hal_c2, managed_policy_seam: true

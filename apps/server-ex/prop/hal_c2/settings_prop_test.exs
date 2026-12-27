@@ -67,6 +67,11 @@ defmodule HalC2.SettingsPropTest do
   well or badly, read from a secret provider, or its file made unreadable, for the driver
   and for its instances: the stored text is what is judged, not what stands for it in the
   document, and one that cannot be read is not called wrong.
+  The machine is put under an organization's policy (`HalC2.ManagedPolicy`), another one or
+  none, each time with a restart. Whoever reads the settings or is told of them then has the
+  locked values, and the defaults where the user has not chosen; a save that changes a
+  locked setting, for a project too, is refused whole; and settings.json holds what the user
+  chose and nothing else, which is all there is again once the policy is gone.
   """
 
   defmodule Sealer do
@@ -110,7 +115,7 @@ defmodule HalC2.SettingsPropTest do
   import HalC2.Prop.Generators
 
   alias HalC2.Settings
-  alias HalC2.Test.AfterRead
+  alias HalC2.Test.{AfterRead, Policy}
 
   @moduletag timeout: :infinity
 
@@ -148,6 +153,24 @@ defmodule HalC2.SettingsPropTest do
   # Overrides of two projects: every client knows the first, and each client some more.
   @first_override "newWorktreesStartFromOrigin"
   @overrides ~w(defaultAutoPull threadTitleInstructions providerInstances)
+  # What a policy sets, of the settings documents, members and overrides carry here.
+  @managed for {key, values} <- %{
+                 "defaultRuntimeMode" => ["approval-required", "full-access"],
+                 "responseStreamingMode" => ["turn", "paragraph"],
+                 "nativeSubagents" => ["provider", "hal-c2"],
+                 "defaultAutoPull" => [true, false],
+                 "threadTitleInstructions" => ["x"]
+               },
+               value <- values,
+               locked <- [true, false],
+               do: {key, {value, locked}}
+  # The commands whose outcome a policy has a part in, and those that restart the MC, edit
+  # its file or look at it. The others promise the same without one.
+  @under_policy ~w(put_retry put_queued_before_upgrade put_on_read put_by_client put_stale
+                   put_as_read read_to_write merge drop update_raises read saved look settle
+                   edit_settings gossip records watch unwatch drain restart crash
+                   restart_supervisor restart_under restart_unreadable_then_removed
+                   thread_ran carry_over link_settings link_intact)a
   @folded %{"projectSettingsFolded" => false}
   @hosts ~w(github.com git.example.com)
   @host_token "ghp_"
@@ -167,6 +190,8 @@ defmodule HalC2.SettingsPropTest do
     )
 
     on_exit(fn ->
+      under(nil)
+
       case bundled do
         {:ok, modules} -> Application.put_env(:hal_c2, :bundled_plugins, modules)
         :error -> Application.delete_env(:hal_c2, :bundled_plugins)
@@ -195,6 +220,30 @@ defmodule HalC2.SettingsPropTest do
           end,
           fn -> %{cmds: cmds} end
         )
+      end
+    end
+  end
+
+  # The model above with a policy there from the start, so its cases are not few.
+  property "a policy's values are what everyone reads, and the user's own are kept",
+    numtests: HalC2.Prop.numtests(100),
+    max_size: 40 do
+    forall policy <- policy() do
+      forall cmds <- commands(__MODULE__, %{initial_state() | policy: policy}) do
+        trap_exit do
+          HalC2.Prop.explain(
+            fn ->
+              setup_under(policy)
+              {history, state, result} = run_commands(__MODULE__, cmds)
+              HalC2.Prop.stop_services()
+
+              (result == :ok)
+              |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+              |> aggregate(command_names(cmds))
+            end,
+            fn -> %{policy: policy, cmds: cmds} end
+          )
+        end
       end
     end
   end
@@ -362,10 +411,13 @@ defmodule HalC2.SettingsPropTest do
   end
 
   # The file check is driven by hand (`check/0`), never by a timer.
-  defp setup do
+  defp setup, do: setup_under(nil)
+
+  defp setup_under(policy) do
     disconnect_all()
     Application.put_env(:hal_c2, :settings_check_ms, nil)
     home = HalC2.Prop.scratch_home("settings")
+    under(policy)
 
     HalC2.Prop.start_services([
       {HalC2.Store, path: Path.join(home, "hal-c2.sqlite")},
@@ -396,7 +448,8 @@ defmodule HalC2.SettingsPropTest do
   # pass phrase stored for each of `@phrases` the document has sealed, `:unreadable` once
   # its file is. version: how many changes this run has taken up, which `counted/1` makes of
   # the MC's own. read: the version a client read and has not written on yet, `:earlier_run`
-  # once the server was started again since.
+  # once the server was started again since. policy: what the machine's policy sets, each
+  # `{value, locked?}`, or nil for no policy; `doc` and `file` are the user's own all along.
   def initial_state,
     do: %{
       doc: %{},
@@ -422,8 +475,41 @@ defmodule HalC2.SettingsPropTest do
       kept: false,
       tokens: %{},
       strays: false,
-      phrases: %{}
+      phrases: %{},
+      policy: nil
     }
+
+  def command(%{policy: %{}} = state) do
+    frequency(
+      [
+        {6, {:call, __MODULE__, :put_retry, [doc()]}},
+        {1, {:call, __MODULE__, :put_queued_before_upgrade, [doc()]}},
+        {6, {:call, __MODULE__, :put_on_read, [doc()]}},
+        {4, {:call, __MODULE__, :put_on_read, [%{}]}},
+        {8, {:call, __MODULE__, :put_by_client, [knows(), override_edits()]}},
+        {2, {:call, __MODULE__, :put_stale, [stale_version(state), doc()]}},
+        {3, {:call, __MODULE__, :merge, [doc()]}},
+        {8, {:call, __MODULE__, :merge, [overridden()]}},
+        {2, {:call, __MODULE__, :merge, [left_by_older()]}},
+        {2, {:call, __MODULE__, :drop, [resize(3, list(field()))]}},
+        {8, {:call, __MODULE__, :read, []}},
+        {8, {:call, __MODULE__, :saved, []}},
+        {if(state.watching, do: 1, else: 12), {:call, __MODULE__, :watch, []}},
+        {1, {:call, __MODULE__, :unwatch, []}},
+        {if(state.pending == [], do: 1, else: 12), {:call, __MODULE__, :drain, []}},
+        {4, {:call, __MODULE__, :gossip, [incoming_settings()]}},
+        {3, {:call, __MODULE__, :edit_settings, [settings_file(), boolean()]}},
+        {2, {:call, __MODULE__, :look, []}},
+        {2, {:call, __MODULE__, :read_to_write, []}},
+        {2, {:call, __MODULE__, :carry_over, [oneof([:done, :unwritable])]}},
+        {2, {:call, __MODULE__, :restart, []}},
+        {2, {:call, __MODULE__, :crash, [gap()]}},
+        {2, {:call, __MODULE__, :restart_supervisor, [gap()]}},
+        {2, {:call, __MODULE__, :restart_under, [policy()]}},
+        {2, {:call, __MODULE__, :restart_under, [nil]}}
+      ] ++ after_client_read(state) ++ after_settings_edit(state)
+    )
+  end
 
   def command(state) do
     frequency(
@@ -492,6 +578,7 @@ defmodule HalC2.SettingsPropTest do
             {2, {:call, __MODULE__, :crash, [gap()]}},
             {2, {:call, __MODULE__, :restart_supervisor, [gap()]}},
             {1, {:call, __MODULE__, :restart_unreadable_then_removed, []}},
+            {5, {:call, __MODULE__, :restart_under, [policy()]}},
             {4, {:call, __MODULE__, :gossip, [incoming()]}},
             {2, {:call, __MODULE__, :gossip_unwritable, [unwritable(), incoming()]}},
             {4, {:call, __MODULE__, :gossip, [changed_by_member(state)]}},
@@ -635,6 +722,9 @@ defmodule HalC2.SettingsPropTest do
       {2, oneof(["not-settings", ["not-settings"]])}
     ])
   end
+
+  defp policy,
+    do: let(set <- resize(4, non_empty(list(oneof(@managed)))), do: Map.new(set))
 
   # What happens while the server is down.
   defp gap, do: oneof([:keep, :watch, :unwatch, :connect])
@@ -975,6 +1065,9 @@ defmodule HalC2.SettingsPropTest do
     Enum.map(stay, &elem(&1, 0)) ++ moved
   end
 
+  def precondition(%{policy: %{}} = state, {:call, _, op, _} = call),
+    do: op in @under_policy and precondition(%{state | policy: nil}, call)
+
   def precondition(state, {:call, _, :link_settings, _}),
     do: is_map(state.file) and not state.link and not state.held
 
@@ -1069,6 +1162,16 @@ defmodule HalC2.SettingsPropTest do
        do: %{state | link: false}
 
   defp link_after(state, _call), do: state
+
+  # A save under a policy: refused whole, or the user's own part of it.
+  defp advance(%{policy: %{}} = state, _result, {:call, _, op, _} = call)
+       when op in [:put_retry, :put_queued_before_upgrade, :put_on_read, :put_by_client] do
+    doc = advance(%{state | policy: nil, doc: laid(state)}, nil, call).doc
+
+    if state.file == :garbage or locked_changed(state, call) != [],
+      do: state,
+      else: accepted(state, own(state, doc))
+  end
 
   # A file the user left unreadable is not written over: every save is refused until
   # they repair it.
@@ -1310,6 +1413,12 @@ defmodule HalC2.SettingsPropTest do
     accepted(state, saved)
   end
 
+  # The administrator's change comes with the next start; the watcher's mail is read first.
+  defp advance(state, result, {:call, _, :restart_under, [policy]}) do
+    restarted = advance(state, result, {:call, __MODULE__, :restart, []})
+    %{restarted | policy: policy, pending: []}
+  end
+
   defp advance(state, _result, {:call, _, :watch, []}), do: %{state | watching: true}
   defp advance(state, _result, {:call, _, :unwatch, []}), do: %{state | watching: false}
   defp advance(state, _result, {:call, _, :drain, []}), do: %{state | pending: []}
@@ -1405,6 +1514,66 @@ defmodule HalC2.SettingsPropTest do
   end
 
   defp advance(state, _result, _call), do: state
+
+  # `doc`, the user's, as anyone who reads it under the machine's policy has it.
+  defp laid(state, doc \\ nil)
+  defp laid(state, nil), do: laid(state, state.doc)
+
+  defp laid(state, doc) do
+    for {key, {value, locked?}} <- state.policy || %{}, reduce: doc do
+      doc when locked? -> doc |> Map.put(key, value) |> each_entry(&Map.delete(&1, key))
+      doc -> Map.put_new(doc, key, value)
+    end
+  end
+
+  defp each_entry(%{"projectSettingsOverrides" => %{}} = doc, fun) do
+    entries = Map.new(overrides(doc), fn {project, entry} -> {project, fun.(entry)} end)
+    Map.put(doc, "projectSettingsOverrides", entries)
+  end
+
+  defp each_entry(doc, _fun), do: doc
+
+  # The locked settings a save gives another value, or a project a value of its own.
+  defp locked_changed(state, call) do
+    locked = for {key, {value, true}} <- state.policy || %{}, do: {key, value}
+
+    case call do
+      {:call, _, :put_by_client, [knows, edits]} ->
+        # The last edit of each is what the client saves.
+        for {{_project, key}, value} <- Map.new(edits, fn {p, key, v} -> {{p, key}, v} end),
+            value != :reset and knows?(knows, key) and List.keymember?(locked, key, 0),
+            do: key
+
+      {:call, _, _put, [doc]} ->
+        for {key, value} <- locked, Map.get(doc, key, value) != value, do: key
+    end
+  end
+
+  # What the user has once `doc`, made from what the policy showed, is saved: whatever was
+  # locked is as they had it, and a default they left alone is still not their choice.
+  defp own(state, doc) do
+    for {key, {value, locked?}} <- state.policy, reduce: doc do
+      doc when locked? ->
+        entries =
+          for {project, %{^key => kept}} <- overrides(state.doc), reduce: overrides(doc) do
+            entries -> Map.update(entries, project, %{key => kept}, &Map.put(&1, key, kept))
+          end
+
+        doc = restore(doc, state.doc, key)
+        if entries == %{}, do: doc, else: Map.put(doc, "projectSettingsOverrides", entries)
+
+      doc ->
+        chosen? = doc[key] != value or Map.has_key?(state.doc, key)
+        if chosen?, do: doc, else: Map.delete(doc, key)
+    end
+  end
+
+  defp restore(doc, from, key) do
+    case from do
+      %{^key => value} -> Map.put(doc, key, value)
+      _ -> Map.delete(doc, key)
+    end
+  end
 
   defp on_disk({:garbage, _text}), do: :garbage
   defp on_disk(file), do: file
@@ -1849,6 +2018,22 @@ defmodule HalC2.SettingsPropTest do
       when op in [:put_retry, :put_queued_before_upgrade, :merge, :drop, :model_change],
       do: match?({:error, _}, result)
 
+  # The refusal names a setting that was changed, and who locked it.
+  def postcondition(%{policy: %{}} = state, {:call, _, op, _} = call, result)
+      when op in [:put_retry, :put_queued_before_upgrade, :put_on_read, :put_by_client] do
+    case {locked_changed(state, call), result} do
+      {[], result} ->
+        result == {:ok, state.version + 1}
+
+      {changed, {:error, %{"_tag" => "ServerSettingsError"} = refusal}} ->
+        refusal["operation"] == "write-managed-setting" and refusal["managedBy"] == "Acme" and
+          refusal["managedSetting"] in changed
+
+      _ ->
+        false
+    end
+  end
+
   def postcondition(state, {:call, _, op, _}, result)
       when op in [:put_retry, :put_queued_before_upgrade],
       do: result == {:ok, state.version + 1}
@@ -2022,10 +2207,12 @@ defmodule HalC2.SettingsPropTest do
         {:call, _, :read, _},
         {{doc, version}, via_settings, alive?, hal_c2_subagents?, unreadable?}
       ) do
-    alive? and doc == state.doc and version == state.version and
+    laid = laid(state)
+
+    alive? and doc == laid and version == state.version and
       (state.parallel or
-         (via_settings == state.doc and
-            hal_c2_subagents? == (state.doc["nativeSubagents"] == "hal-c2") and
+         (via_settings == laid and
+            hal_c2_subagents? == (laid["nativeSubagents"] == "hal-c2") and
             unreadable? == state.held))
   end
 
@@ -2054,7 +2241,7 @@ defmodule HalC2.SettingsPropTest do
     do: result == Enum.reverse(state.rules_pending)
 
   def postcondition(state, {:call, _, :drain, _}, result),
-    do: result == Enum.reverse(state.pending)
+    do: result == state.pending |> Enum.reverse() |> Enum.map(&laid(state, &1))
 
   def postcondition(state, {:call, _, :records, _}, result), do: recorded?(result, state)
 
@@ -2064,7 +2251,7 @@ defmodule HalC2.SettingsPropTest do
     state = checked(state)
 
     told == Enum.reverse(state.rules_pending) and recorded?(records, state) and
-      document == {state.doc, state.version} and file == state.file
+      document == {laid(state), state.version} and file == state.file
   end
 
   # What a member's records leave in the files.
@@ -2089,7 +2276,7 @@ defmodule HalC2.SettingsPropTest do
       when restart in [:crash, :restart_supervisor] do
     {settings, config} = gap
 
-    settings == {:ok, {state.doc, state.version}} and given?(state, config) and
+    settings == {:ok, {laid(state), state.version}} and given?(state, config) and
       rules ==
         if(watching_after_crash(state.watching, mode),
           do: [rules_of(state.rules_file)],
@@ -2729,7 +2916,8 @@ defmodule HalC2.SettingsPropTest do
   defp text({:list, entries}), do: JSON.encode!(entries)
   defp text({:garbage, text}), do: text
   defp text(:blank), do: ""
-  defp text(:held), do: JSON.encode!(Settings.settings())
+  # The user's own, which is what the policy leaves in the file.
+  defp text(:held), do: JSON.encode!(:sys.get_state(Settings).settings)
   defp text(%{} = doc), do: JSON.encode!(doc)
 
   # A client joins, and answers with the config it was given.
@@ -2838,6 +3026,22 @@ defmodule HalC2.SettingsPropTest do
     disconnect_all()
     HalC2.Prop.restart_service(Settings, &restart_root_heir/0)
     started()
+  end
+
+  # The administrator puts the machine under `policy`, or takes it off the machine, and the
+  # MC starts again.
+  def restart_under(policy) do
+    drain()
+    under(policy)
+    restart()
+  end
+
+  defp under(policy) do
+    if policy,
+      do: Policy.write(HalC2.Paths.config_dir(), Policy.document(policy)),
+      else: Policy.remove()
+
+    :ok = HalC2.ManagedPolicy.load()
   end
 
   defp restart_root_heir, do: HalC2.Prop.restart_service(HalC2.Heir)
