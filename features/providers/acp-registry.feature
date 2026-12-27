@@ -1557,7 +1557,6 @@ Feature: ACP registry agents
     When Devin calls a tool it titles only "Tool"
     Then the thread shows the tool under the name Devin gave it internally
 
-  @backlog
   Scenario: Devin's terminal commands run through a shell
     Given the thread lets Devin run commands
     When Devin asks the client to run "npm test && npm run lint" as one command line

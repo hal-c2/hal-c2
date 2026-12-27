@@ -388,6 +388,54 @@ defmodule HalC2.Steps.Providers.AcpClientTerminals do
     made(context, for(n <- 1..16, do: "t#{n}"))
   end
 
+  # --- Devin ---------------------------------------------------------------------------
+
+  step "the thread lets Devin run commands", context do
+    ctx = acme(context)
+    Acp.add_registry_instance("acme", "devin")
+    ctx
+  end
+
+  step "Devin asks the client to run {string} as one command line",
+       %{args: [line]} = context do
+    npm = Path.join([Acp.dir(context), "npm-bin", "npm"])
+    File.mkdir_p!(Path.dirname(npm))
+    File.write!(npm, "#!/bin/sh\necho \"npm got $*\"\n")
+    File.chmod!(npm, 0o755)
+    path = "#{Path.dirname(npm)}:#{System.get_env("PATH")}"
+
+    ctx = Map.merge(context, %{line: line, npm_env: [%{"name" => "PATH", "value" => path}]})
+    run(ctx, npm(ctx, %{"command" => line}))
+  end
+
+  step "the command line runs in a shell", context do
+    assert result(context, "exit")["exitCode"] == 0
+    assert result(context, "out")["output"] == "npm got test\nnpm got run lint\n"
+    context
+  end
+
+  step "another registry agent's command runs as a program with its arguments", context do
+    [program | args] = String.split(context.line)
+    Acp.add_registry_instance("acme", "acme")
+    # A thread of its own, started on the other agent.
+    ctx = Map.merge(context, %{threads: Map.delete(context.threads, "Acme"), turns: 0})
+
+    ctx = run(ctx, npm(ctx, %{"command" => program, "args" => args}))
+    assert result(ctx, "out")["output"] == "npm got test && npm run lint\n"
+
+    ctx = run(ctx, [ask("line", "terminal/create", %{"command" => ctx.line})])
+    assert error(ctx, "line")["message"] =~ ctx.line
+    ctx
+  end
+
+  defp npm(ctx, fields) do
+    [
+      ask("t", "terminal/create", Map.put(fields, "env", ctx.npm_env)),
+      on("exit", "wait_for_exit", "t"),
+      on("out", "output", "t")
+    ]
+  end
+
   # --- terminals in tool calls -------------------------------------------------------
 
   step "{string} shows the terminal {string} in a tool call and the client has no such terminal",
