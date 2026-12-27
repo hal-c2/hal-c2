@@ -119,11 +119,15 @@ defmodule HalC2.Acp.DisplayTest do
         opened.("told early", "in_progress"),
         change(toolCallId: "told early", status: "completed"),
         opened.("never ended", "in_progress"),
+        tool(toolCallId: "named late", kind: "other", status: "in_progress"),
+        change(Map.merge(own, %{toolCallId: "named late", status: "completed"})),
+        change(toolCallId: "first an update", title: own.title, kind: "other"),
+        change(toolCallId: "first an update", title: "Open", status: "completed", output: result),
         tool(toolCallId: "other", title: "Other", status: "completed", output: result)
       ])
 
     tools = for %{"type" => "dynamic_tool"} = i <- items(ctx), do: {i["toolName"], i["output"]}
-    assert [own, own, own, {"Other", cut}] = tools
+    assert [own, own, own, own, own, {"Other", cut}] = tools
     assert own == {"hal-c2.preview_open", result}
     assert String.length(cut) < 9_000
   end

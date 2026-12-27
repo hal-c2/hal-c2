@@ -4193,6 +4193,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   # Known before anything of the call is kept: how much of its result is depends on it.
+  # An agent may name the tool only in an update.
   defp owned(state, id, %{own: true}), do: put_in(state.items[id][:own], true)
   defp owned(state, _id, _call), do: state
 
@@ -4422,7 +4423,12 @@ defmodule HalC2.Acp.ThreadRuntime do
             tool_shape(call, state)
           )
 
-    state = state |> place_edit(call) |> note_asks(id, call) |> note_read(id, call)
+    state =
+      state
+      |> owned(id, call)
+      |> place_edit(call)
+      |> note_asks(id, call)
+      |> note_read(id, call)
 
     cond do
       Reads.served?(state, id) ->

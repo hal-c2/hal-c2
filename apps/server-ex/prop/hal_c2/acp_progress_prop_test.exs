@@ -40,6 +40,7 @@ defmodule HalC2.AcpProgressPropTest do
   @stream Enum.map_join(1..2_000, "", &"#{&1}é€")
   @most 9_500
   @kept 8_000
+  @own "mcp__hal-c2__preview_open"
 
   property "a tool ends with the last it reported, and shows it in few steps until then",
     numtests: HalC2.Prop.numtests(25),
@@ -96,7 +97,8 @@ defmodule HalC2.AcpProgressPropTest do
     )
   end
 
-  defp kind, do: oneof([:tool, :own, :command, :terminal])
+  # `:late` is one of HAL-C2's own that the agent names only in an update.
+  defp kind, do: oneof([:tool, :own, :late, :command, :terminal])
   defp call_kind, do: oneof([:tool, :own, :command])
   defp finished, do: oneof(["completed", "failed"])
 
@@ -171,7 +173,7 @@ defmodule HalC2.AcpProgressPropTest do
     about =
       case tool.kind do
         :terminal -> %{}
-        :own -> Map.delete(about, :title)
+        kind when kind in [:own, :late] -> Map.delete(about, :title)
         _ -> about
       end
 
@@ -232,7 +234,10 @@ defmodule HalC2.AcpProgressPropTest do
   end
 
   defp titled?(item, :tool, title), do: item["toolName"] == title
-  defp titled?(item, :own, _title), do: item["toolName"] == "hal-c2.preview_open"
+
+  defp titled?(item, kind, _title) when kind in [:own, :late],
+    do: item["toolName"] == "hal-c2.preview_open"
+
   defp titled?(item, kind, _title), do: String.starts_with?(item["input"], "#{kind} ")
 
   defp output(item), do: item["output"] || ""
@@ -286,6 +291,12 @@ defmodule HalC2.AcpProgressPropTest do
 
   def start(n, :terminal) do
     terminal(n, %{})
+    item(n)
+  end
+
+  def start(n, :late) do
+    call(n, :late, %{"status" => "in_progress", "title" => ""})
+    change(n, item(n), %{"title" => @own}, nil)
     item(n)
   end
 
@@ -355,15 +366,15 @@ defmodule HalC2.AcpProgressPropTest do
   end
 
   defp call(n, kind, fields) do
-    update(
-      Map.merge(fields, %{
-        "sessionUpdate" => "tool_call",
-        "toolCallId" => "tool-#{n}",
-        "title" => if(kind == :own, do: "mcp__hal-c2__preview_open", else: "Tool #{n}"),
-        "kind" => if(kind == :command, do: "execute", else: "other"),
-        "rawInput" => %{"command" => "command #{n}"}
-      })
-    )
+    %{
+      "sessionUpdate" => "tool_call",
+      "toolCallId" => "tool-#{n}",
+      "title" => if(kind == :own, do: @own, else: "Tool #{n}"),
+      "kind" => if(kind == :command, do: "execute", else: "other"),
+      "rawInput" => %{"command" => "command #{n}"}
+    }
+    |> Map.merge(fields)
+    |> update()
   end
 
   defp content(size),
