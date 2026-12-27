@@ -459,7 +459,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
 
   step "the registry cannot be reached", context do
     # A closed loopback port: nothing answers there.
-    Application.put_env(:hal_c2, :acp_registry_url, "http://127.0.0.1:1/registry.json")
+    World.put_app_env(:acp_registry_url, "http://127.0.0.1:1/registry.json")
     context
   end
 
@@ -2802,7 +2802,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
 
   step "the MC could not reach the registry a minute ago and used its cached copy", context do
     ctx = seed_fetch(context, 0)
-    Application.put_env(:hal_c2, :acp_registry_url, "http://127.0.0.1:1/registry.json")
+    World.put_app_env(:acp_registry_url, "http://127.0.0.1:1/registry.json")
     # The forced fetch fails and the cached copy serves; that is on record now.
     {:ok, [_]} = HalC2.Acp.Catalog.index(true)
     {_, agents, fresh} = :persistent_term.get({HalC2.Acp.Catalog, :index})
@@ -2811,7 +2811,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     HalC2.PersistentTerm.put({HalC2.Acp.Catalog, :index}, {at, agents, false})
     # The failure itself is a minute old too, past the backoff a search honours.
     HalC2.PersistentTerm.put({HalC2.Acp.Catalog, :fetch_failed_at}, at)
-    Application.put_env(:hal_c2, :acp_registry_url, "#{ctx.acp.base}/registry.json")
+    World.put_app_env(:acp_registry_url, "#{ctx.acp.base}/registry.json")
     Map.put(ctx, :fetches_before, fetches(ctx))
   end
 
@@ -3095,7 +3095,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
       :gen_tcp.listen(0, [:binary, packet: :raw, active: false, ip: {127, 0, 0, 1}])
 
     {:ok, port} = :inet.port(listen)
-    Application.put_env(:hal_c2, :acp_registry_url, "http://127.0.0.1:#{port}/registry.json")
+    World.put_app_env(:acp_registry_url, "http://127.0.0.1:#{port}/registry.json")
 
     server =
       Task.async(fn ->
@@ -3175,7 +3175,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
       agent(ctx, "acme-uvx", "Acme Uvx", %{"uvx" => %{"package" => "acme==1.0.0"}})
     ])
 
-    Application.put_env(:hal_c2, :acp_platform, nil)
+    World.put_app_env(:acp_platform, nil)
     ctx
   end
 
@@ -3594,7 +3594,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
 
   step "the MC runs on Windows on ARM", context do
     ctx = Acp.ready(context)
-    Application.put_env(:hal_c2, :acp_platform, "windows-aarch64")
+    World.put_app_env(:acp_platform, "windows-aarch64")
     ctx
   end
 
@@ -5027,7 +5027,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     control =
       if how =~ "answers", do: %{"fail" => [method]}, else: %{"silent" => [method]}
 
-    Application.put_env(:hal_c2, :acp_session_timeout_ms, 300)
+    World.put_app_env(:acp_session_timeout_ms, 300)
     ctx = context |> acme(control) |> session_settings(action)
     # The agent was asked, and gave up on.
     assert [_] = Acp.requests(ctx, "acme", method)
