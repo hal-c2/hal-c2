@@ -1503,6 +1503,75 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
     context
   end
 
+  # --- the effects worker crashing as it starts a turn -------------------------------------
+
+  step "a provider is working on a turn of {string}", %{args: [thread]} = context do
+    context = World.running_turn(context, thread)
+    Map.put(context, :kept_running, context.running)
+  end
+
+  step "a turn of {string} is starting, with a queued message {string}",
+       %{args: [thread, text]} = context do
+    id = World.thread_id(context, thread)
+    World.put_app_env(:effects_hook, {__MODULE__, :hold_start, [self(), id]})
+
+    # Each by a process of its own: the first waits for the start.
+    for text <- ["Hello", text] do
+      spawn(fn ->
+        HalC2.Orchestration.dispatch(%{
+          "type" => "message.dispatch",
+          "commandId" => "command:#{text}",
+          "threadId" => id,
+          "messageId" => "message:#{text}",
+          "text" => text,
+          "attachments" => [],
+          "dispatchMode" => %{"type" => "queue_after_active"}
+        })
+      end)
+
+      World.await_state(context, thread, fn state ->
+        state
+        |> HalC2.StreamState.list("run")
+        |> Enum.any?(&(&1["userMessageId"] == "message:#{text}"))
+      end)
+    end
+
+    assert_receive {:start_held, ^id, run}, 5_000
+    assert [%{"id" => ^run, "status" => "starting"}, _] = World.runs(context, thread)
+    Map.merge(context, %{thread: thread, running: run})
+  end
+
+  step "the part of the MC that starts turns crashes and is started again", context do
+    Application.delete_env(:hal_c2, :effects_hook)
+    worker = Process.whereis(HalC2.Orchestration.Effects)
+    ref = Process.monitor(worker)
+    Process.exit(worker, :kill)
+    assert_receive {:DOWN, ^ref, :process, _, :killed}
+    context
+  end
+
+  step "the turn of {string} fails, saying to send the message again",
+       %{args: [thread]} = context do
+    run =
+      World.await_run(
+        context,
+        thread,
+        &(&1["id"] == context.running and &1["status"] == "failed")
+      )
+
+    assert run["failure"] =~
+             "its start was lost before the provider got it. Send the message again."
+
+    context
+  end
+
+  step "the provider is still working on the turn of {string}", %{args: [thread]} = context do
+    assert [%{"id" => run, "status" => "running"}] = World.runs(context, thread)
+    assert run == context.kept_running
+    assert HalC2.Orchestration.TurnWatch.driven?(run)
+    context
+  end
+
   # As a thread's deletion stops it, but with its turn still running.
   step "the runtime running the turn of {string} stops without ending it",
        %{args: [thread]} = context do
@@ -4080,6 +4149,21 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
   end
 
   def hold_continuation(_test, _thread_id, _stage, _record), do: :ok
+
+  def hold_start(
+        test,
+        thread_id,
+        :execute,
+        %{"type" => "provider-turn.start", "threadId" => thread_id} = record
+      ) do
+    send(test, {:start_held, thread_id, record["args"]["runId"]})
+
+    receive do
+      :start -> :ok
+    end
+  end
+
+  def hold_start(_test, _thread_id, _stage, _record), do: :ok
 
   defp continue_setting(context, project, on?) do
     id = World.project(context, project).id
