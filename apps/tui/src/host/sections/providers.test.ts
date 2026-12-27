@@ -288,7 +288,14 @@ describe("providers settings", () => {
     );
     expect(page).not.toContain("OpenAI");
     // An address that is not the web's is refused, and nothing on the page offers it.
-    for (const authorizationUrl of ["javascript:alert(1)", " file:///etc/passwd", "vscode://x"]) {
+    for (const authorizationUrl of [
+      "javascript:alert(1)",
+      " file:///etc/passwd",
+      "vscode://x",
+      "https://cursor.example/login\nOpen_https://evil.example",
+      "https://cursor.example/\u202egnol",
+      "https://cursor.example/\u001b]8;;x",
+    ]) {
       push({ instanceId: "cursor", phase: "waiting", flowId: "flow-1", authorizationUrl });
       await host.settled();
       const refused = (host.state.get("settingsSection") as TuiSettingsSectionState).lines.join(
