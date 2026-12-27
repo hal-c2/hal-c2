@@ -1103,6 +1103,18 @@ defmodule HalC2.ClaudeProviderTest do
     )
   end
 
+  # Upstream #28024.
+  test "a model nobody lists gets the thinking the user chose, and none unless they did" do
+    custom_models(["my-model"])
+
+    for on? <- [true, false] do
+      launch = Provider.launch("my-model", %{"thinking" => on?})
+      assert launch.settings == %{"alwaysThinkingEnabled" => on?}
+    end
+
+    assert Provider.launch("my-model", %{"thinking" => "yes"}).settings == %{}
+  end
+
   test "a custom model named like an alias of Claude Code's is sent as it is" do
     for {name, variable} <- [
           {"opus", "ANTHROPIC_DEFAULT_OPUS_MODEL"},

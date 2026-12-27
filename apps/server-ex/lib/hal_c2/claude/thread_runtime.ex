@@ -2065,7 +2065,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         _ -> :error
       end
     else
-      with path when is_binary(path) <- cwd && Path.absname(value, cwd),
+      with path when is_binary(path) <- cwd && launch_path(value, cwd),
            {:ok, text} <- File.read(path),
            {:ok, %{} = settings} <- HalC2.Claude.Skills.decode_lenient(text) do
         {:ok, settings}
@@ -2074,6 +2074,12 @@ defmodule HalC2.Claude.ThreadRuntime do
       end
     end
   end
+
+  # A file named in the launch arguments: `~` is the user's home, as a shell would have
+  # it, and a relative path is the thread's folder's. `~name` stays a file's own name.
+  defp launch_path("~", _cwd), do: Provider.expand_home("~")
+  defp launch_path("~/" <> _ = path, _cwd), do: Provider.expand_home(path)
+  defp launch_path(path, cwd), do: Path.absname(path, cwd)
 
   # Every `--append-system-prompt[-file]` value in `args`, in order; a file is
   # read from the thread's folder, and one that cannot be read stops the turn
@@ -2112,7 +2118,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   # sobelow_skip ["Traversal.FileModule"]
   defp read_appended_file(path, rest, cwd, appended, kept) do
     with true <- is_binary(cwd),
-         {:ok, text} <- File.read(Path.absname(path, cwd)) do
+         {:ok, text} <- File.read(launch_path(path, cwd)) do
       take_appended(rest, cwd, [text | appended], kept)
     else
       _ -> {:error, ~s(Claude could not start: "#{path}" could not be read.)}

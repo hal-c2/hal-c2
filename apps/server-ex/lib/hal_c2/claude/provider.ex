@@ -11,7 +11,7 @@ defmodule HalC2.Claude.Provider do
   nothing: the list read before stands, or the manifest when there was none.
   """
 
-  alias HalC2.Claude.Session
+  alias HalC2.Claude.{EffortCaps, Session}
 
   @models {__MODULE__, :models}
   @capabilities {__MODULE__, :capabilities}
@@ -1339,9 +1339,9 @@ defmodule HalC2.Claude.Provider do
   @doc false
   # Capabilities for a Claude custom model slug: manifest capabilities by exact
   # or longest slug/alias prefix (dropping `contextWindow` when the slug already
-  # carries a `[...]` suffix), otherwise only the CLI effort levels that
-  # `launch/3`'s unknown-model branch actually honors, which are also those of one named
-  # like an alias of Claude Code's (`custom_alias?/2`).
+  # carries a `[...]` suffix), otherwise only the CLI effort levels and the thinking
+  # switch that `launch/3`'s unknown-model branch actually honors, which are also those
+  # of one named like an alias of Claude Code's (`custom_alias?/2`).
   def custom_model_capabilities(slug) when is_binary(slug) do
     trimmed = String.trim(slug)
 
@@ -1366,10 +1366,18 @@ defmodule HalC2.Claude.Provider do
           "type" => "select",
           "options" =>
             Enum.map(@effort_order, &%{"id" => &1, "label" => Map.fetch!(@effort_labels, &1)})
-        }
+        },
+        # No `currentValue`: until the user chooses, Claude's own default holds.
+        %{"id" => "thinking", "label" => "Thinking", "type" => "boolean"}
       ]
     }
   end
+
+  # Thinking switched on or off for a model neither Claude Code nor the manifest knows.
+  defp chosen_thinking(%{"thinking" => on?}) when is_boolean(on?),
+    do: %{"alwaysThinkingEnabled" => on?}
+
+  defp chosen_thinking(_options), do: %{}
 
   defp drop_context_window(%{"optionDescriptors" => descriptors} = caps)
        when is_list(descriptors) do
@@ -1416,6 +1424,12 @@ defmodule HalC2.Claude.Provider do
   # An instance behind a plugin's proxy lists what the proxy serves beside what the CLI
   # reports; behind another endpoint nobody can say, so the manifest fills in.
   defp models(id, path) do
+    # A project's settings are not read here: the entry is every project's.
+    layers = HalC2.Claude.Skills.layers(config_dir(id), nil)
+    for model <- EffortCaps.mark(all_models(id, path), layers), do: Map.delete(model, "adapter")
+  end
+
+  defp all_models(id, path) do
     served = served_models(id)
 
     case reported(id) do
@@ -1427,7 +1441,7 @@ defmodule HalC2.Claude.Provider do
 
       reported ->
         endpoint = endpoint(id)
-        from_cli = for model <- cli_models(reported, endpoint), do: Map.delete(model, "adapter")
+        from_cli = cli_models(reported, endpoint)
 
         others =
           cond do
@@ -1742,7 +1756,8 @@ defmodule HalC2.Claude.Provider do
         "isCustom" => false,
         "isDefault" => model["slug"] == get_in(catalog, ["defaults", "chat"]),
         "isLegacy" => model["status"] == "legacy",
-        "capabilities" => manifest_profile(model)["capabilities"]
+        "capabilities" => manifest_profile(model)["capabilities"],
+        "adapter" => get_in(manifest_profile(model), ["adapter", "claudeCode"])
       }
       |> then(&if model["badge"], do: Map.put(&1, "badge", model["badge"]), else: &1)
     end
@@ -1756,7 +1771,7 @@ defmodule HalC2.Claude.Provider do
   model the CLI listed runs under the name it was picked by, with the options its
   entry offers; another the manifest knows runs under its manifest id. A model
   neither knows runs as named, with only an effort the CLI has a level for
-  (Upstream #20849).
+  (Upstream #20849) and thinking when the user chose it (Upstream #28024).
   """
   @spec launch(String.t() | nil, map, String.t()) :: %{
           model: String.t() | nil,
@@ -1771,7 +1786,7 @@ defmodule HalC2.Claude.Provider do
         %{
           model: model,
           effort: if(Map.has_key?(@effort_labels, options["effort"]), do: options["effort"]),
-          settings: alias_settings(model, instance),
+          settings: Map.merge(alias_settings(model, instance), chosen_thinking(options)),
           prompt_effort: nil,
           context_window: 200_000
         }

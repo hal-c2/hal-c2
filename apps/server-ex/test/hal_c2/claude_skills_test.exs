@@ -169,6 +169,20 @@ defmodule HalC2.ClaudeSkillsTest do
       assert [%{"enabled" => true}] = Skills.discover("claudeAgent", project, config)
     end
 
+    # Upstream #26732.
+    test "a managed skill wins over the user's and the project's", %{root: root} do
+      config = Path.join(root, "config")
+      project = Path.join(root, "shop")
+      managed = Path.join(root, "policy")
+      HalC2.Test.Env.put_app(:claude_managed_settings_path, Path.join(managed, "settings.json"))
+      skill(config, "skills/review/SKILL.md", "---\ndescription: User's\n---\n")
+      skill(project, ".claude/skills/review/SKILL.md", "---\ndescription: Project's\n---\n")
+      assert [%{"description" => "User's"}] = Skills.discover("claudeAgent", project, config)
+
+      skill(managed, ".claude/skills/review/SKILL.md", "---\ndescription: Ours\n---\n")
+      assert [%{"description" => "Ours"}] = Skills.discover("claudeAgent", project, config)
+    end
+
     test "a settings file with an unreadable value drops all its overrides", %{root: root} do
       config = Path.join(root, "config")
       settings(config, "settings.json", %{"review" => "off", "other" => "maybe"})

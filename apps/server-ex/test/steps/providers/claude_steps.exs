@@ -8788,6 +8788,7 @@ defmodule HalC2.Steps.Providers.Claude do
         path = Path.join(World.project(context).root, file)
         File.mkdir_p!(Path.dirname(path))
         File.write!(path, ~s({"includeCoAuthoredBy": false, "showThinkingSummaries": false}))
+        home_settings(context, file)
 
       _ ->
         :ok
@@ -8797,6 +8798,15 @@ defmodule HalC2.Steps.Providers.Claude do
     World.reset_provider_caches()
     context
   end
+
+  # One named by "~" is the user's, in the scenario's own home folder.
+  defp home_settings(context, "~/" <> file) do
+    path = Path.join(Mc.Host.home(context), file)
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, ~s({"cleanupPeriodDays": 41}))
+  end
+
+  defp home_settings(_context, _file), do: :ok
 
   step ~r/^a Claude turn runs on (?<model>(?!it |that custom model$).+)$/,
        %{args: [model]} = context do
