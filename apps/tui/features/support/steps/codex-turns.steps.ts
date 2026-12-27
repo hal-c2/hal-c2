@@ -230,8 +230,8 @@ step("a turn stopped at a ChatGPT Business workspace limit", async (ctx: CodexTu
   await stopAtLimit(ctx);
 });
 
-step("the user chooses {string}", async (ctx: CodexTurnWorld, action: string) => {
-  await clickText(ctx, action);
+step('the user chooses "Copy request for admin"', async (ctx: CodexTurnWorld) => {
+  await clickText(ctx, "Copy request for admin");
 });
 
 step("the request for the admin is copied", (ctx: CodexTurnWorld) => {

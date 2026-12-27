@@ -299,14 +299,93 @@ describe("how another machine's server updates", () => {
     );
   });
 
-  it("names the version it was updated to while the cluster still tells the one before", async () => {
-    const { fake, host } = boot();
+  const words = (host: ReturnType<typeof createHost>) =>
+    pageWords(host.state.get("settingsSection") as TuiSettingsSectionState);
+  const status = (host: ReturnType<typeof createHost>) =>
+    (host.state.get("status") as { text: string }).text;
+  type Laptop = { version?: string; connected?: boolean };
+  /** The MC tells this about the laptop from now on, and says its cluster changed. */
+  const told = async ({ fake, host }: ReturnType<typeof boot>, laptop: Laptop) => {
+    fake.cluster.members = [{ ...fake.cluster.members[0]!, ...laptop }];
+    fake.emitCluster();
+    await host.settled();
+  };
+  const updated = async () => {
+    const booted = boot();
+    booted.fake.settings.capabilitiesOf = () => ({ serverSelfUpdate: "boot-service" });
+    await openUpdates(booted.host);
+    booted.host.dispatch("section.activate", { id: "server-env-laptop" });
+    await booted.host.settled();
+    return booted;
+  };
+
+  it("asks again how a machine updates after it changed, and waits for the answer", async () => {
+    const booted = boot();
+    const { fake, host } = booted;
     fake.settings.capabilitiesOf = () => ({ serverSelfUpdate: "boot-service" });
-    await openUpdates(host);
+    expect(pageWords(await openUpdates(host))).toContain("laptop 1.3.0 → 1.4.0 · Update server");
+
+    // It came back as a server started by hand, which cannot update itself.
+    const asked = Promise.withResolvers<Record<string, never>>();
+    fake.settings.capabilitiesOf = () => asked.promise;
+    fake.cluster.members = [{ ...fake.cluster.members[0]!, version: "1.3.1" }];
+    fake.emitCluster();
+    while (!words(host).includes("laptop 1.3.1")) await Promise.resolve();
+    expect(words(host)).toContain("laptop 1.3.1 → 1.4.0 · Checking how it updates…");
+    host.dispatch("section.activate", { id: "server-env-laptop" });
+    expect(fake.settings.callsTo("server.updateServer")).toEqual([]);
+
+    asked.resolve({});
+    await host.settled();
+    expect(words(host)).toContain("laptop 1.3.1 → 1.4.0 · Copy update command");
+  });
+
+  it("does not say a machine is back before it tells its new version", async () => {
+    const booted = await updated();
+    const { fake, host } = booted;
+    expect(words(host)).toContain("laptop 1.3.0 → 1.4.0 · Restarting…");
+    expect(words(host)).not.toContain("reconnected on");
+    expect(status(host)).toBe("laptop took the update and is restarting on 1.4.0.");
+    // Neither its row nor "Update all machines" asks it again.
+    expect(words(host)).not.toContain("Update all machines");
     host.dispatch("section.activate", { id: "server-env-laptop" });
     await host.settled();
-    const page = host.state.get("settingsSection") as TuiSettingsSectionState;
-    expect(pageWords(page)).toContain("laptop was updated and reconnected on 1.4.0.");
-    expect(pageWords(page)).toContain("laptop 1.4.0 · up to date");
+    expect(fake.settings.callsTo("server.updateServer").length).toBe(1);
+
+    await told(booted, { connected: false });
+    expect(words(host)).not.toContain("reconnected on");
+    await told(booted, { connected: true, version: "1.4.0" });
+    expect(words(host)).toContain("laptop was updated and reconnected on 1.4.0.");
+    expect(words(host)).toContain("laptop 1.4.0 · up to date");
+    expect(status(host)).toBe("laptop was updated and reconnected on 1.4.0.");
+  });
+
+  it("offers the update again to a machine that came back on the version it left", async () => {
+    const booted = await updated();
+    await told(booted, { connected: false });
+    await told(booted, { connected: true });
+    expect(words(booted.host)).toContain("laptop 1.3.0 → 1.4.0 · Update server");
+    expect(words(booted.host)).not.toContain("reconnected on");
+
+    // The version it runs was only told late: the update is over after all.
+    await told(booted, { version: "1.4.0" });
+    expect(words(booted.host)).toContain("laptop was updated and reconnected on 1.4.0.");
+  });
+
+  it("does not take this machine's version from before its restart for the new one", async () => {
+    const { fake, host } = bootUpdates({ sessionScopes: null });
+    await openUpdates(host);
+    host.dispatch("section.activate", { id: "server-local" });
+    await host.settled();
+    expect(words(host)).toContain("server 1.3.0 → 1.4.0 · Restarting…");
+    expect(words(host)).not.toContain("reconnected on");
+
+    // It came back on the version it left: nothing changed in the list, and the update is
+    // offered again.
+    fake.emitConnection("reconnecting");
+    fake.emitConnection("connected");
+    await host.settled();
+    expect(words(host)).toContain("server 1.3.0 → 1.4.0 · Update server");
+    expect(words(host)).not.toContain("reconnected on");
   });
 });
