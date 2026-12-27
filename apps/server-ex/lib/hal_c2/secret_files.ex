@@ -7,8 +7,8 @@ defmodule HalC2.SecretFiles do
   A file's name starts with the time it was made (`<unix ms>-<random>`), and that name is
   the only record there is. So a file whose MC stopped before anything else knew of it
   still goes on time, and a restart, a clock change or a missed timer cannot lose one: a
-  sweep when the MC starts, and every few minutes while there are files, decides from the
-  names. A name that says no usable time is removed at once.
+  sweep when the MC starts, and every few minutes after, decides from the names. A name
+  that says no usable time is removed at once.
 
   The value never passes through this process, whose crash would log it: callers write
   their own file (`save/1`).
@@ -24,7 +24,8 @@ defmodule HalC2.SecretFiles do
   @skew_ms :timer.minutes(5)
   @every_ms :timer.minutes(5)
 
-  def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
+  @doc "Starts the sweeps, `every:` so many milliseconds (five minutes)."
+  def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
   @doc """
   Saves `value` exactly as it is to a new file only the user's account can read. `now` is
@@ -37,8 +38,6 @@ defmodule HalC2.SecretFiles do
   def save(value, now \\ System.os_time(:millisecond)) when is_binary(value) do
     random = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
     path = Path.join(root(), "#{now}-#{random}")
-    # Before the file is there, so no caller can die between the two.
-    GenServer.cast(__MODULE__, :made)
 
     with :ok <- private_root(),
          {:ok, file} <- File.open(path, [:write, :exclusive, :binary, :raw]) do
@@ -126,24 +125,23 @@ defmodule HalC2.SecretFiles do
 
   defp iso(ms), do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
 
-  # The state is the next sweep's timer, nil while there is no file.
+  # Whatever a sweep finds, or cannot read, the next one comes: a file saved meanwhile, or
+  # by a caller that stopped at once, needs nobody to tell of it.
   @impl true
-  def init(nil), do: {:ok, nil, {:continue, :sweep}}
-
-  @impl true
-  def handle_continue(:sweep, timer), do: {:noreply, swept(timer)}
-
-  @impl true
-  def handle_info(:sweep, _timer), do: {:noreply, swept(nil)}
-
-  @impl true
-  def handle_cast(:made, nil), do: {:noreply, wait()}
-  def handle_cast(:made, timer), do: {:noreply, timer}
-
-  defp swept(timer) do
-    if timer, do: Process.cancel_timer(timer)
-    if sweep() > 0, do: wait()
+  def init(opts) do
+    :timer.send_interval(opts[:every] || @every_ms, :sweep)
+    {:ok, nil, {:continue, :sweep}}
   end
 
-  defp wait, do: Process.send_after(self(), :sweep, @every_ms)
+  @impl true
+  def handle_continue(:sweep, state) do
+    sweep()
+    {:noreply, state}
+  end
+
+  @impl true
+  def handle_info(:sweep, state) do
+    sweep()
+    {:noreply, state}
+  end
 end

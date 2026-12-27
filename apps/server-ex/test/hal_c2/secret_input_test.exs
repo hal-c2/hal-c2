@@ -11,6 +11,8 @@ defmodule HalC2.SecretInputTest do
 
   defp item(fields), do: Map.merge(%{"id" => "i", "type" => "dynamic_tool"}, fields)
 
+  defp escaped(json), do: String.replace(json, "pastedSecret", "\\u0070asted\\u0053ecret")
+
   defp clean?(item) do
     text = inspect(item, printable_limit: :infinity, limit: :infinity)
     not (text =~ "pair-7421" or text =~ "second line")
@@ -26,6 +28,12 @@ defmodule HalC2.SecretInputTest do
          quote(do: %{"input" => String.slice(JSON.encode!(@args), 0..-4//1)})},
         {"JSON inside JSON",
          quote(do: %{"input" => JSON.encode!(%{"args" => JSON.encode!(@args)})})},
+        {"JSON text that escapes the argument's name",
+         quote(do: %{"input" => escaped(JSON.encode!(@args))})},
+        {"an escaped name in JSON inside JSON",
+         quote(do: %{"input" => JSON.encode!(%{"args" => escaped(JSON.encode!(@args))})})},
+        {"an escaped name still streaming in",
+         quote(do: %{"input" => @args |> JSON.encode!() |> escaped() |> String.slice(0..-4//1)})},
         {"a script that calls the tool",
          quote(
            do: %{
@@ -58,6 +66,7 @@ defmodule HalC2.SecretInputTest do
     for fields <- [
           %{"input" => %{"command" => "rg pastedSecret lib"}},
           %{"input" => "rg pastedSecret lib", "title" => nil},
+          %{"input" => ~S({"text": "\u0041 b\u00e9"})},
           %{"input" => %{"label" => "x", "pastedSecret" => nil}},
           %{"prompt" => ["a", 1, nil]},
           %{}

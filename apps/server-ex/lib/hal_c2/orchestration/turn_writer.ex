@@ -17,6 +17,7 @@ defmodule HalC2.Orchestration.TurnWriter do
     ContinuationRetry,
     Entities,
     NativeSubagent,
+    SecretRequests,
     TurnWatch,
     Unrecorded,
     UserFacingErrors
@@ -1254,7 +1255,7 @@ defmodule HalC2.Orchestration.TurnWriter do
               ended(stream, state.turn.ids, status, failure, checkpoint, at,
                 stop_reason: Map.get(state.turn, :stop_reason),
                 unsent: Map.get(state.turn, :unsent)
-              )
+              ) ++ SecretRequests.ended(stream, state.turn.ids.run)
 
           {Enum.filter(changes, &is_tuple/1), {:ended, queue_starts?(stream, state.thread_id)}}
         else

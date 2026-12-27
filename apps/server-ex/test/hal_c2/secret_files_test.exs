@@ -60,14 +60,32 @@ defmodule HalC2.SecretFilesTest do
     refute File.exists?(ahead)
   end
 
-  test "it looks again only while there are files" do
-    pid = start_supervised!(SecretFiles)
-    assert :sys.get_state(pid) == nil
-    {:ok, %{path: path}} = SecretFiles.save("x")
-    assert is_reference(:sys.get_state(pid))
-    SecretFiles.delete(path)
-    send(pid, :sweep)
-    assert :sys.get_state(pid) == nil
+  test "it goes on looking after finding nothing, and after a folder it cannot read" do
+    pid = start_supervised!({SecretFiles, every: 5})
+    now = System.os_time(:millisecond)
+    # A file nobody told it of.
+    {:ok, %{path: due}} = SecretFiles.save("due", now - 25 * @hour)
+    looked_again(pid)
+    refute File.exists?(due)
+
+    root = SecretFiles.root()
+    File.chmod!(root, 0o300)
+    on_exit(fn -> File.chmod(root, 0o700) end)
+    File.write!(Path.join(root, Path.basename(due)), "due")
+    looked_again(pid)
+    assert File.exists?(due)
+
+    File.chmod!(root, 0o700)
+    looked_again(pid)
+    refute File.exists?(due)
+  end
+
+  # Two of its own timer's sweeps came, so one ran whole since this was called.
+  defp looked_again(pid) do
+    :erlang.trace(pid, true, [:receive])
+    for _ <- 1..2, do: assert_receive({:trace, ^pid, :receive, :sweep}, HalC2.Test.Wait.ms())
+    :erlang.trace(pid, false, [:receive])
+    :sys.get_state(pid)
   end
 
   test "a link in the folder's place is refused, and what it leads to is left alone",

@@ -45,7 +45,8 @@ defmodule HalC2.SecretInput do
   defp hidden(list) when is_list(list), do: Enum.map(list, &hidden/1)
 
   defp hidden(text) when is_binary(text) do
-    if String.contains?(text, @argument), do: hidden_text(text), else: text
+    plain = unescaped(text)
+    if String.contains?(plain, @argument), do: hidden_text(text, plain), else: text
   end
 
   defp hidden(value), do: value
@@ -53,7 +54,7 @@ defmodule HalC2.SecretInput do
   # Arguments as JSON text; a script that calls the tool (Codex's code mode), of which any
   # part may hold the value, so none of it is kept; or arguments cut short or still
   # streaming in, kept up to the secret. Text that only names the argument is no call.
-  defp hidden_text(text) do
+  defp hidden_text(text, plain) do
     case JSON.decode(text) do
       {:ok, decoded} when is_map(decoded) or is_list(decoded) ->
         case hidden(decoded) do
@@ -62,9 +63,27 @@ defmodule HalC2.SecretInput do
         end
 
       _ ->
-        if String.contains?(text, @tool),
+        if String.contains?(plain, @tool),
           do: "#{@tool} #{@hidden}",
-          else: Regex.replace(~r/(#{@argument}[\\"'`]*\s*[:=]).*/s, text, "\\1 #{@hidden}")
+          else: cut_short(text, plain)
     end
+  end
+
+  defp cut_short(text, plain) do
+    case Regex.replace(~r/(#{@argument}[\\"'`]*\s*[:=]).*/s, plain, "\\1 #{@hidden}") do
+      ^plain -> text
+      hidden -> hidden
+    end
+  end
+
+  # JSON may write any letter of a name as an escape (`pasted\u0053ecret`), with more
+  # backslashes the deeper the text is quoted.
+  defp unescaped(text) do
+    if String.contains?(text, "\\u00"),
+      do:
+        Regex.replace(~r/\\+u00([2-7][0-9a-f])/i, text, fn _, hex ->
+          <<String.to_integer(hex, 16)>>
+        end),
+      else: text
   end
 end

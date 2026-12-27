@@ -128,6 +128,7 @@ defmodule HalC2.SecretRequestsPropTest do
         if(state.turn,
           do: [
             {2, {:call, __MODULE__, :end_turn, [state.turn]}},
+            {2, {:call, __MODULE__, :finish_turn, [state.turn]}},
             {1, {:call, __MODULE__, :cut_off, [state.turn]}}
           ],
           else: [{8, {:call, __MODULE__, :new_turn, [state.turns + 1]}}]
@@ -148,8 +149,9 @@ defmodule HalC2.SecretRequestsPropTest do
   defp unusable, do: oneof([:blank, :long, :two, :file])
 
   # Shrinking may drop the turn a command was made in.
-  def precondition(state, {:call, _, fun, [turn]}) when fun in [:end_turn, :cut_off],
-    do: state.turn == turn
+  def precondition(state, {:call, _, fun, [turn]})
+      when fun in [:end_turn, :finish_turn, :cut_off],
+      do: state.turn == turn
 
   def precondition(state, {:call, _, :new_turn, [turn]}),
     do: state.turn == nil and turn == state.turns + 1
@@ -182,7 +184,9 @@ defmodule HalC2.SecretRequestsPropTest do
   def next_state(state, _result, {:call, _, fun, []}) when fun in [:sweep, :restart],
     do: swept(state)
 
-  def next_state(state, _result, {:call, _, :end_turn, [_]}), do: ended(state)
+  def next_state(state, _result, {:call, _, fun, [_]}) when fun in [:end_turn, :finish_turn],
+    do: ended(state)
+
   def next_state(state, _result, {:call, _, :cut_off, [_]}), do: state |> ended() |> swept()
 
   def next_state(state, _result, {:call, _, :new_turn, [turn]}),
@@ -289,7 +293,7 @@ defmodule HalC2.SecretRequestsPropTest do
     do: holds?(path, value) and on_disk?(file(state, value))
 
   def postcondition(state, {:call, _, fun, _} = call, result)
-      when fun in [:pass, :sweep, :restart, :end_turn, :cut_off, :new_turn],
+      when fun in [:pass, :sweep, :restart, :end_turn, :finish_turn, :cut_off, :new_turn],
       do: result == :ok and on_disk?(next_state(state, result, call))
 
   def postcondition(_state, _call, _result), do: false
@@ -409,11 +413,16 @@ defmodule HalC2.SecretRequestsPropTest do
     :ok
   end
 
-  def new_turn(turn) do
-    run = "run-#{turn}"
-    at = Entities.now()
+  # As its provider reports the end.
+  def finish_turn(turn) do
+    state = %{thread_id: @thread, turn: %{ids: ids(turn), cwd: nil, run_ordinal: turn}}
+    TurnWriter.finish(state, "completed", nil)
+  end
 
-    ids = %{
+  defp ids(turn) do
+    run = "run-#{turn}"
+
+    %{
       thread: @thread,
       run: run,
       root_node: "node:" <> run,
@@ -421,7 +430,11 @@ defmodule HalC2.SecretRequestsPropTest do
       attempt: "attempt:" <> run,
       message: "message:" <> run
     }
+  end
 
+  def new_turn(turn) do
+    ids = %{run: run} = ids(turn)
+    at = Entities.now()
     running = %{"status" => "running", "startedAt" => at}
 
     {:ok, _} =

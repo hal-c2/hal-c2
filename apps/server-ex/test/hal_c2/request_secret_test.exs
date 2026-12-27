@@ -288,17 +288,52 @@ defmodule HalC2.RequestSecretTest do
     assert kept(dir, "race-") == []
   end
 
-  test "a card closes with its turn, and an answer after that is not kept", %{dir: dir} do
+  for {how, status} <- [finish: "completed", finish: "interrupted", abandon: "interrupted"] do
+    test "a card closes with its turn (#{how}, #{status}), and an answer after that is not kept",
+         %{dir: dir} do
+      call = asking()
+      request = card()
+      end_turn(unquote(how), unquote(status))
+
+      assert {:ok, %{"status" => "declined"}} = Task.await(call, Wait.ms())
+      assert {:error, _} = respond(request, %{"secret" => "after-the-turn"})
+      assert files() == []
+      assert kept(dir, "after-the-turn") == []
+      state = Streams.state(@thread)
+      assert [%{"status" => "cancelled"}] = requests()
+      assert StreamState.get(state, "node")[request["nodeId"]]["status"] != "waiting"
+      refute Enum.any?(StreamState.list(state, "turn-item"), &(&1["status"] == "waiting"))
+      assert {:error, message} = call(@wanted)
+      assert message =~ "running turn"
+
+      # The next turn's agent asks on a card of its own.
+      {:ok, _} = Streams.commit(@thread, :thread, turn(ids("run-2"), 2, Entities.now()))
+      call = asking()
+      assert %{"id" => id} = next = card()
+      assert id != request["id"]
+      dismiss(next)
+      Task.await(call, Wait.ms())
+    end
+  end
+
+  # As its provider reports it, and as the MC does when nothing drives the run.
+  defp end_turn(:finish, status) do
+    state = %{thread_id: @thread, turn: %{ids: ids("run-1"), cwd: nil, run_ordinal: 1}}
+    TurnWriter.finish(state, status, nil)
+  end
+
+  defp end_turn(:abandon, status), do: TurnWriter.abandon(@thread, "run-1", status, nil)
+
+  test "an answer with a review comment added to it is refused, and the card stays" do
     call = asking()
     request = card()
-    TurnWriter.abandon(@thread, "run-1", "interrupted", nil)
-
-    assert {:ok, %{"status" => "declined"}} = Task.await(call, Wait.ms())
-    assert {:error, _} = respond(request, %{"secret" => "after-the-turn"})
+    context = %{"context" => %{"version" => 1, "records" => []}}
+    assert {:error, message} = respond(request, %{"secret" => "typed [link](x)"}, context)
+    assert inspect(message) =~ "without files or comments"
     assert files() == []
-    assert kept(dir, "after-the-turn") == []
-    assert {:error, message} = call(@wanted)
-    assert message =~ "running turn"
+    assert card()["id"] == request["id"]
+    dismiss(request)
+    Task.await(call, Wait.ms())
   end
 
   test "a call that waited as long as it may finds its card open, and the next joins it" do
@@ -422,6 +457,39 @@ defmodule HalC2.RequestSecretTest do
     {:ok, _} =
       HalC2.Settings.put(Map.put(settings, "projectSettingsOverrides", sandboxed), version)
 
+    assert {:error, message} = call(@wanted)
+    assert message =~ "sandbox"
+    assert requests() == []
+  end
+
+  test "the sandbox its session started in counts, not what the project's setting says since",
+       %{dir: dir} do
+    alias HalC2.AgentSandbox.Proxy
+    HalC2.Test.Env.put_app(:agent_sandbox_socket_dir, Path.join(dir, "sockets"))
+    start_supervised!(Proxy)
+
+    Proxy.put_session(@thread, "a-sandbox")
+    assert {:error, message} = call(@wanted)
+    assert message =~ "sandbox"
+
+    Proxy.put_session(@thread, :off)
+    {settings, version} = HalC2.Settings.get()
+    sandboxed = %{@project => %{"agentSandbox" => "os"}}
+
+    {:ok, _} =
+      HalC2.Settings.put(Map.put(settings, "projectSettingsOverrides", sandboxed), version)
+
+    assert {:ok, %{"status" => "saved"}} = call(Map.put(@wanted, "pastedSecret", "x"))
+  end
+
+  test "a plugin's sandboxed agent is told the same" do
+    {:ok, _} =
+      Streams.transact(@thread, :thread, fn state ->
+        mark = %{"id" => "code-review", "sandboxed" => true}
+        {[Orchestration.upsert(state, "thread", @thread, &Map.put(&1, "plugin", mark))], {:ok, 1}}
+      end)
+
+    Streams.flush_shell(@thread)
     assert {:error, message} = call(@wanted)
     assert message =~ "sandbox"
     assert requests() == []

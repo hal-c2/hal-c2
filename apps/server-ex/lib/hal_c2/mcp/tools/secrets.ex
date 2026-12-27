@@ -50,14 +50,30 @@ defmodule HalC2.Mcp.Tools.Secrets do
   # A sandboxed agent's commands see none of the MC's own folders, and opening this one to
   # them would show each the files of every thread.
   defp readable(me) do
-    settings = HalC2.Settings.for_project(me["projectId"])
-
-    if HalC2.AgentSandbox.tier(settings["agentSandbox"]) == "off",
-      do: :ok,
-      else:
+    if contained?(me),
+      do:
         {:error,
-         "This project's agents run in a sandbox, whose commands cannot read a private file. " <>
-           "Tell the user to run the step that needs the secret in a terminal."}
+         "This agent runs in a sandbox, whose commands cannot read a private file. " <>
+           "Tell the user to run the step that needs the secret in a terminal."},
+      else: :ok
+  end
+
+  # A session stays in the sandbox it started in, whatever the project's setting says
+  # since; the setting speaks for one that started before the MC did.
+  defp contained?(%{"plugin" => %{"sandboxed" => true}}), do: true
+
+  defp contained?(me) do
+    case HalC2.AgentSandbox.Proxy.session(me["id"]) do
+      :off ->
+        false
+
+      nil ->
+        settings = HalC2.Settings.for_project(me["projectId"])
+        HalC2.AgentSandbox.tier(settings["agentSandbox"]) != "off"
+
+      _key ->
+        true
+    end
   end
 
   # The schema bounds these too, but does not check their types.

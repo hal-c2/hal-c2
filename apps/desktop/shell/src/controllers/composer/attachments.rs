@@ -781,12 +781,13 @@ impl Composer {
 }
 
 /// The question of a waiting `request` that takes a typed answer:
-/// `question_id`, else the first that does; none for fixed choices.
+/// `question_id`, else the first that does; none for fixed choices, nor for a
+/// secret, which goes exactly as typed.
 fn typed_question(request: &Json, question_id: &str) -> Option<String> {
     request["questions"]
         .as_array()?
         .iter()
-        .filter(|q| q["allowCustomAnswer"].as_bool().unwrap_or(false))
+        .filter(|q| q["allowCustomAnswer"].as_bool().unwrap_or(false) && q["secret"] != true)
         .map(|q| q["id"].as_str().unwrap_or_default())
         .find(|id| question_id.is_empty() || question_id == *id)
         .map(str::to_owned)
@@ -852,6 +853,16 @@ mod tests {
             "x".repeat(64)
         );
         assert_eq!(fence_language(&format!("a.{}", "x".repeat(65))), "text");
+    }
+
+    #[test]
+    fn a_secret_takes_no_files_or_comments() {
+        let request = json!({"questions": [
+            {"id": "secret", "allowCustomAnswer": true, "secret": true},
+            {"id": "why", "allowCustomAnswer": true},
+        ]});
+        assert_eq!(typed_question(&request, "secret"), None);
+        assert_eq!(typed_question(&request, "").as_deref(), Some("why"));
     }
 
     #[test]

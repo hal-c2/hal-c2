@@ -94,6 +94,19 @@ defmodule HalC2.Orchestration.SecretRequests do
     end)
   end
 
+  @doc """
+  The changes that close the cards run `run_id` left open, for the transaction that ends
+  it: nothing waits for their answers any more.
+  """
+  @spec ended(StreamState.t(), String.t()) :: [tuple]
+  def ended(state, run_id) do
+    for request <- StreamState.list(state, "runtime-request"),
+        secret?(request) and request["status"] == "pending" and
+          request["secret"]["runId"] == run_id,
+        change <- closed(state, request, "cancelled", request["secret"]),
+        do: change
+  end
+
   @doc "Saves `value`, which the user already gave the agent, without asking."
   @spec save(binary) :: {:ok, map} | {:error, String.t()}
   def save(value) do
@@ -117,7 +130,7 @@ defmodule HalC2.Orchestration.SecretRequests do
       saved = Enum.find(same, &SecretFiles.live?(&1["secret"]["path"])) ->
         {[], {:saved, saved["secret"]}}
 
-      asked = Enum.find(same, &(&1["status"] == "pending")) ->
+      asked = Enum.find(same, &open(state, &1["id"])) ->
         {[], {:waiting, asked["id"]}}
 
       run == nil ->
@@ -237,12 +250,16 @@ defmodule HalC2.Orchestration.SecretRequests do
   defp pending(_request),
     do: {:error, "This card is closed, so what you entered was not kept."}
 
+  # A client adds the links of files and review comments to what was typed, and the value
+  # must stay as it was typed.
   defp value(command) do
-    attached = Enum.any?(command["attachmentsByQuestionId"] || %{}, &(elem(&1, 1) != []))
+    attached =
+      Enum.any?(command["attachmentsByQuestionId"] || %{}, &(elem(&1, 1) != [])) or
+        command["context"] != nil
 
     case command["answers"] do
       _ when attached ->
-        {:error, "A secret card takes text only, not files."}
+        {:error, "A secret card takes only the value, without files or comments."}
 
       %{@question => typed} when is_binary(typed) ->
         sized(typed)
@@ -283,9 +300,15 @@ defmodule HalC2.Orchestration.SecretRequests do
       {:error, "The secret could not be saved. Try again."}
   end
 
+  # A card is open while the turn that asked runs.
   defp open(state, request_id) do
-    request = StreamState.fetch(state, "runtime-request", request_id)
-    if request["status"] == "pending", do: request
+    with %{"status" => "pending", "secret" => %{"runId" => run_id}} = request <-
+           StreamState.fetch(state, "runtime-request", request_id),
+         %{"status" => status} when status in @active <- StreamState.get(state, "run")[run_id] do
+      request
+    else
+      _ -> nil
+    end
   end
 
   defp closed(state, request, status, secret) do

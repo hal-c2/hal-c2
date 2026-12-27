@@ -1295,8 +1295,9 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
   const addAnswerContext = (record: KnownComposerContextRecord): boolean => {
     const current = commentedQuestion();
     if (!current || record.kind !== "review-comment") return false;
-    // Its options are all it takes: the comment goes to the thread's own draft.
-    if (current.allowCustomAnswer === false) return false;
+    // Its options, or a secret exactly as typed, are all it takes: the comment goes to
+    // the thread's own draft.
+    if (current.allowCustomAnswer === false || current.secret) return false;
     const held = question.comments[current.id] ?? [];
     setQuestion({ comments: { ...question.comments, [current.id]: [...held, record] } });
     return true;

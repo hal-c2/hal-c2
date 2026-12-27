@@ -34,8 +34,9 @@ refresh providers in Settings: only instances whose values changed restart.
 An agent that needs a token, password or sign-in code can ask for it on a card in the
 thread. Enter the value there rather than in a message: it stays out of the chat, and
 the agent gets only the path of a private file its commands can read. The file is
-removed after 24 hours. Close the card to go on without it. A card also closes when
-its turn ends, and an answer sent after that is not kept.
+removed after 24 hours, or when HAL-C2 next starts if it was not running then. Close
+the card to go on without it. A card also closes when its turn ends, and an answer sent
+after that is not kept.
 
 A value you paste into a message stays in the thread's history, even when the agent
 then moves it to a private file. In the terminal client the value is visible while
