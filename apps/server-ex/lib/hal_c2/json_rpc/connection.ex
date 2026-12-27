@@ -152,15 +152,9 @@ defmodule HalC2.JsonRpc.Connection do
     after
       Process.flag(:trap_exit, trap)
 
-      # A linked process that failed meanwhile left a message; a caller that did not
-      # trap exits stops on it as it would have.
-      unless trap do
-        receive do
-          {:EXIT, _from, reason} when reason != :normal -> exit(reason)
-        after
-          0 -> :ok
-        end
-      end
+      # A caller that did not trap exits stops on a linked process's failure, as it
+      # would have.
+      with false <- trap, {:failed, reason} <- HalC2.Exits.untrapped(), do: exit(reason)
     end
   end
 

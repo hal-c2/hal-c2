@@ -645,6 +645,16 @@ defmodule HalC2.GitTest do
     assert_receive {:DOWN, ^ref, :process, ^caller, :normal}
   end
 
+  test "within/2 leaves no exit of a process that ended well meanwhile" do
+    caller = self()
+    ended = spawn(fn -> :ok end)
+
+    assert {:ok, _} =
+             HalC2.Git.within(:infinity, fn -> send(caller, {:EXIT, ended, :normal}) end)
+
+    refute_received {:EXIT, _, _}
+  end
+
   defp await_message(pid, match) do
     {:messages, messages} = Process.info(pid, :messages)
 
