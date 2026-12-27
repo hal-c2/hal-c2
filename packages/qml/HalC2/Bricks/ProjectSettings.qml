@@ -188,7 +188,8 @@ SettingsPage {
                 Accessible.name: qsTr("Project name")
                 onEditingFinished: {
                     if (text.trim() !== (page.settings?.name ?? "")) page.send("rename", { title: text });
-                    else text = Qt.binding(() => page.settings?.name ?? "");
+                    // The name that holds: a refused rename changes nothing to follow.
+                    text = Qt.binding(() => page.settings?.name ?? "");
                 }
             }
         }
