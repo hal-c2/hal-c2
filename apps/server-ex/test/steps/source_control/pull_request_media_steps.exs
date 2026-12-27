@@ -26,10 +26,18 @@ defmodule HalC2.Steps.SourceControl.PullRequestMedia do
     def call(conn, %{test: test, token: token, bytes: bytes}) do
       auth = get_req_header(conn, "authorization")
       send(test, {:github_request, conn.request_path, auth})
-      type = if conn.request_path =~ "video", do: "video/mp4", else: "image/png"
+
+      {type, body} =
+        case conn.request_path do
+          "/acme/shop/main/" <> _ ->
+            {"text/plain", "version https://git-lfs.github.com/spec/v1\nsize 1024\n"}
+
+          path ->
+            {if(path =~ "video", do: "video/mp4", else: "image/png"), bytes}
+        end
 
       if auth == ["Bearer " <> token],
-        do: conn |> put_resp_content_type(type, nil) |> send_resp(200, bytes),
+        do: conn |> put_resp_content_type(type, nil) |> send_resp(200, body),
         else: send_resp(conn, 404, "Not Found")
     end
   end
@@ -37,6 +45,27 @@ defmodule HalC2.Steps.SourceControl.PullRequestMedia do
   step "the description of pull request {int} holds an image uploaded to GitHub",
        %{args: [number]} = context do
     assert number == context.pr_number
+    image_in_description(context, @image)
+  end
+
+  # GitHub answers the file's own address with the LFS pointer (`PrivateGitHub`).
+  step "a description links to an image tracked by Git LFS on GitHub", context do
+    image_in_description(context, "https://github.com/acme/shop/blob/main/docs/table.png")
+  end
+
+  step "the user reads the pull request", context do
+    read_description(context)
+  end
+
+  step "the preview shows the image stored in LFS", context do
+    bytes = context.github.bytes
+    assert {200, headers, ^bytes} = context.response
+    assert {"content-type", "image/png"} in headers
+    assert_received {:github_request, "/media/acme/shop/main/docs/table.png", _auth}
+    context
+  end
+
+  defp image_in_description(context, image) do
     token = "gho_private#{System.unique_integer([:positive])}"
     bytes = <<137, 80, 78, 71, 13, 10, 26, 10>> <> :crypto.strong_rand_bytes(1_016)
 
@@ -57,7 +86,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestMedia do
     end)
 
     context
-    |> Shared.reshape_pr(%{"body" => "Adds the tax table.\n\n![The table](#{@image})"})
+    |> Shared.reshape_pr(%{"body" => "Adds the tax table.\n\n![The table](#{image})"})
     |> World.cli_rules([%{"args" => ["auth token"], "stdout" => token <> "\n"}])
     |> Map.put(:github, %{token: token, bytes: bytes})
   end
@@ -101,8 +130,12 @@ defmodule HalC2.Steps.SourceControl.PullRequestMedia do
     |> Map.put(:github, %{token: token, bytes: bytes})
   end
 
-  # Reading it is the description, then each image through a URL the MC signs.
   step "the user reads the description", context do
+    read_description(context)
+  end
+
+  # Reading it is the description, then each image through a URL the MC signs.
+  defp read_description(context) do
     detail = Shared.pr_detail!(context)
     cwd = World.project(context, context.pr_repository).root
 

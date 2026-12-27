@@ -886,6 +886,34 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     context
   end
 
+  # The last ten comments are read, so nine hidden ones leave room for the new one.
+  step "a new comment after the hidden ones in a long thread still wakes the thread watching it",
+       context do
+    context = watching(context, "t1", "acme/shop#42")
+
+    context =
+      Enum.reduce(1..9, context, fn _, context ->
+        {context, at} = tick(context)
+
+        update_in(context, [:prs, "acme/shop#42"], fn pr ->
+          pr
+          |> comment(at, "hubot", "User", "MEMBER")
+          |> update_in(
+            ["comments", "nodes", Access.at(-1)],
+            &Map.put(&1, "isMinimized", true)
+          )
+        end)
+      end)
+
+    context = context |> serve() |> read()
+    assert wakes(context, "t1") == []
+
+    context
+    |> change("acme/shop#42", "the owner comments")
+    |> read()
+    |> woken_once("t1", "acme/shop#42")
+  end
+
   # Every link watches checks unless subscribed otherwise.
   step "the agent watches a pull request for check changes", context do
     assert [link] = links(context, "t1")
