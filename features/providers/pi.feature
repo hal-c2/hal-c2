@@ -340,7 +340,6 @@ Feature: Pi
     And the turn does not fail with "Agent is already processing"
 
   # Upstream #18643: HAL-C2 tool schemas load for models behind completions gateways
-  @backlog
   Scenario: HAL-C2 tools are usable by a Pi model behind an OpenAI-compatible completions gateway
     Given Pi runs a model through an "openai-completions" gateway
     When the Pi model calls "hal_c2_thread_read"
@@ -348,7 +347,7 @@ Feature: Pi
     And tools the user excluded with "--exclude-tools" are still left out
 
   # Upstream #21822: a tool schema with no properties at all was refused by some models.
-  @backlog @priority-low
+  @priority-low
   Scenario: A HAL-C2 tool that takes no arguments is usable by a Pi model
     Given Pi runs a model that refuses tool schemas without a properties list
     When the Pi model calls a HAL-C2 tool that takes no arguments
@@ -513,7 +512,6 @@ Feature: Pi
 
   # Upstream #30025: Pi's input was closed before it was asked to stop, so Pi quit mid-shutdown and
   # an extension's shutdown work never finished.
-  @backlog
   Scenario: Stopping Pi lets its extensions finish their shutdown work
     Given a Pi extension does work of its own when its session shuts down
     When the Pi session is stopped
@@ -549,14 +547,12 @@ Feature: Pi
       | bash  | a command     |
       | other | a command     |
 
-  @backlog
   Scenario: Pi still asks for approval when the HAL-C2 tools cannot be offered
     Given the thread runs Pi in approval required
     And the thread has no HAL-C2 tools credential
     When Pi wants to run a command
     Then the user is asked for approval
 
-  @backlog
   Scenario Outline: Pi is told when the HAL-C2 tools are unavailable
     Given <situation>
     When a Pi thread starts
@@ -569,26 +565,22 @@ Feature: Pi
       | the HAL-C2 tools refuse the connection               | hal-c2 MCP unavailable: followed by the reason                                      |
       | the HAL-C2 tools do not answer within 10 seconds     | hal-c2 MCP unavailable: followed by the reason                                      |
 
-  @backlog
   Scenario: Pi tries the HAL-C2 tools again when its session starts
     Given the HAL-C2 tools could not be reached when Pi loaded
     When the Pi session starts
     Then Pi connects to the HAL-C2 tools again before warning that they are unavailable
 
-  @backlog
   Scenario: The HAL-C2 tools appear in Pi under the hal-c2 name
     When a Pi thread starts with the HAL-C2 tools
     Then Pi lists each of them as "mcp__hal-c2__" followed by the tool's name
 
   # Upstream #32231: the file that gives Pi the HAL-C2 tools was truncated and rewritten in place,
   # so a Pi session starting during the write loaded an empty or partial extension.
-  @backlog
   Scenario: A Pi session that starts while another writes the HAL-C2 tools still gets them
     Given one Pi thread is writing out the HAL-C2 tools for Pi
     When another Pi session starts at that moment
     Then it loads the HAL-C2 tools whole, as they were before the write or after it
 
-  @backlog
   Scenario: HAL-C2's instructions do not stop a Pi slash command from expanding
     Given Pi has the prompt command "/review"
     When the user sends "/review the last change" to a Pi thread
@@ -596,7 +588,6 @@ Feature: Pi
     And HAL-C2's own instructions reach Pi as part of its system prompt
 
   # Upstream #18933: HAL-C2's guidance no longer overrides other Pi extensions' prompt changes
-  @backlog
   Scenario: HAL-C2's instructions leave other Pi extensions' prompt changes in place
     Given a Pi extension adds its own context files and skills to the system prompt
     When a Pi thread starts a turn
@@ -1106,7 +1097,6 @@ Feature: Pi
     When the user forks the Pi thread
     Then the copy of Pi's conversation is made with extensions and tools turned off
 
-  @backlog
   Scenario: A restarted Pi thread shows only the conversation Pi still has
     Given a Pi thread that was reverted to its first turn
     When the MC restarts and the thread is read back from Pi's session file
@@ -1186,7 +1176,6 @@ Feature: Pi
     Then the turn is not reported as failed
     And a compaction that will not try again leaves an earlier failure in place
 
-  @backlog
   Scenario: A HAL-C2 tool that fails is reported to Pi as a failure
     When a HAL-C2 tool Pi called answers with an error
     Then Pi receives the tool's text marked as an error
@@ -1320,7 +1309,7 @@ Feature: Pi
       | a PowerShell command | in its structured result         |
 
   # Upstream #17840: extension approvals expire and cancel
-  @backlog @mc @plugin-pi
+  @mc @plugin-pi
   Scenario: A Pi extension's approval goes away when Pi stops waiting for it
     Given a Pi extension asked the user to approve with a time limit
     When the time limit passes, or the Pi process dies, before the user answers
@@ -1328,7 +1317,7 @@ Feature: Pi
     And an answer the user sends afterwards is refused and not remembered
 
   # Upstream #17852: known read-only tools skip approval
-  @backlog @mc @plugin-pi
+  @mc @plugin-pi
   Scenario Outline: Pi asks before HAL-C2's tools only when they change something
     Given the thread runs Pi in approval required
     When Pi calls <tool>
@@ -1394,14 +1383,13 @@ Feature: Pi
     And it shows as steered once Pi reads it
   # Upstream #26322: reverting failed once Pi's session had been released by a restart, an idle
   # release or a crash.
-  @backlog
   Scenario: Reverting a Pi turn works after Pi's session was released
     Given a Pi thread with three turns whose Pi session was released
     When the user reverts to the end of the first turn
     Then Pi continues from the first turn
   # Upstream #34528: Pi tool-call approval keys truncated inputs at 4,000 characters without hashing
   # the full input, so two long commands sharing a 4,000-character prefix shared a session grant.
-  @backlog @priority-high
+  @priority-high
   Scenario: Long Pi tool calls that differ only after 4,000 characters do not share an approval grant
     Given the user approved a Pi tool call longer than 4,000 characters with "Always allow this session"
     When Pi requests another tool call with the same first 4,000 characters and a different ending
@@ -1416,7 +1404,6 @@ Feature: Pi
     Then it resolves "~" paths against the instance's configured HOME rather than the MC's own HOME
   # Upstream f03db4fbef59c42113e37c32897bf4d25d31cb2b: a Pi extension input dialog with a blank
   # or whitespace-only title emitted an invalid empty question header/text and failed the turn.
-  @backlog
   Scenario: A Pi extension dialog with a blank title falls back to a default heading
     Given a Pi extension sends an input dialog whose title is blank or whitespace
     When the MC turns that dialog into a user input request
@@ -1457,7 +1444,6 @@ Feature: Pi
     Then the command history contains just the start and completion with the final output
 
   # Upstream #31870: Pi agents get T3CODE_THREAD_ID like Claude, Codex and ACP sessions.
-  @backlog
   Scenario: Commands started by Pi know their thread
     Given two Pi threads work in the same folder
     When each launches a command
@@ -1478,7 +1464,7 @@ Feature: Pi
     Then all available models appear without requiring project approval
 
   # Upstream #28798: when a Pi input handler consumed a regular prompt with disposition "handled" without starting a run, the run stayed Running forever.
-  @backlog @mc
+  @mc
   Scenario: A Pi prompt consumed by an input handler settles cleanly
     Given a Pi extension registers an input handler that consumes a prompt without starting an agent turn
     When the user sends a prompt that the handler consumes

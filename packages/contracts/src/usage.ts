@@ -115,6 +115,11 @@ export const UsageBucket = Schema.Struct({
   /** Distinct assistant responses, after de-duplication. */
   records: NonNegativeInt,
   unpricedRecords: NonNegativeInt,
+  /**
+   * Tokens of the unpriced records. Absent from older servers, where a client can
+   * only estimate it from the share of records that are unpriced.
+   */
+  unpricedTokens: Schema.optional(NonNegativeInt),
   /** Distinct transcript sessions that contributed to this cell. */
   sessions: NonNegativeInt,
 });

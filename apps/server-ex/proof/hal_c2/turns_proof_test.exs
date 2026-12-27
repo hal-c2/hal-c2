@@ -2,7 +2,8 @@ defmodule HalC2.TurnsProofTest do
   # One thread's turns: a run starting, a message queued behind it and one more on the
   # way, a Codex runtime that drives them, TurnWatch, the idle session check, an
   # interrupt and a delete, through every interleaving of their processes, with a
-  # runtime that crashes, a start that raises or times out, and the MC restarting.
+  # runtime that crashes, a start that raises, times out or is lost with the effects
+  # worker, and the MC restarting.
   # A turn may leave work running past its end, which an interrupt between turns
   # pinned to a run that started before the latest turn's leaves. The interrupt is
   # pinned to r1, the first run to start, so "another run" is always a later one;
@@ -73,7 +74,7 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWriter.started/1" => "started",
       "HalC2.Orchestration.TurnWriter.commit_active/3" => "started",
       "HalC2.Orchestration.TurnWriter.finish/3" => "finish",
-      "HalC2.Orchestration.TurnWriter.abandon/5" => "abandon",
+      "HalC2.Orchestration.TurnWriter.abandon/5" => ~w(abandon start-lost),
       # {:start_turn, _} goes on as {:take_turn, _}, or sends the turn back while an update
       # replaces Codex: nothing changed, and its start comes again after the update.
       "HalC2.Codex.ThreadRuntime handle_call {:start_turn, _}" => ~w(take started refused),
@@ -119,7 +120,15 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWatch handle_call {:claim, _, _, _}" => "started",
       "HalC2.Orchestration.TurnWatch handle_cast {:release, _}" => "release",
       "HalC2.Orchestration.TurnWatch handle_call {:driven?, _}" => "claimed?",
-      "HalC2.Orchestration.TurnWatch handle_info {:DOWN, _, :process, _, _}" => ~w(gone abandon),
+      "HalC2.Orchestration.TurnWatch handle_info {:DOWN, _, :process, _, _}" =>
+        ~w(gone abandon start-lost),
+      # A start handed to the effects worker, which a crash of the worker loses, and one
+      # the worker is done with: the model's disp, which is there or not.
+      "HalC2.Orchestration.TurnWatch.starting/2" => ~w(begin-turn start-lost),
+      "HalC2.Orchestration.TurnWatch handle_call {:starting, _, _, _}" =>
+        ~w(begin-turn start-lost),
+      "HalC2.Orchestration.TurnWatch.start_answered/1" => "answered",
+      "HalC2.Orchestration.TurnWatch handle_cast {:start_answered, _}" => "answered",
       # A runtime stopped with its plugin while the MC runs (HalC2.Plugins' stop/2) is
       # marked first, and TurnWatch ends its turn as at [crash]: its :shutdown counts
       # as a crash.
@@ -338,6 +347,8 @@ defmodule HalC2.TurnsProofTest do
         "sends a continuation its agent never took again, as a message dispatch/1 starts; proof/models/delegation.maude has the wait and the retry",
       "HalC2.Orchestration.Recovery.goes_on?/3" =>
         "reads whether a thread still wants its continuation; changes nothing",
+      "HalC2.Orchestration.Recovery.unstarted?/2" =>
+        "reads whether a run is still to start, as settle and start-lost ask; changes nothing",
       "HalC2.Orchestration.Recovery.never_began?/1" =>
         "reads whether a run ended before its agent took the prompt; changes nothing"
     },
@@ -345,6 +356,7 @@ defmodule HalC2.TurnsProofTest do
       "crash" => "the runtime's process crashes",
       "raise" => "begin_turn/2 raises before it calls the runtime",
       "time-out" => "start_turn/2's call to the runtime times out",
+      "lose-start" => "the effects worker crashes with a turn's start",
       "refused" => "the provider refuses to start the turn",
       "exit" => "the app-server exits under a turn",
       "background" => "the provider completes a turn leaving a command running",
@@ -377,10 +389,10 @@ defmodule HalC2.TurnsProofTest do
     }
 
   # Rules the environment may or may not take; the code's own may not stop.
-  @faults ~w(crash raise time-out refused exit restart)
+  @faults ~w(crash raise time-out lose-start refused exit restart)
   @fair ~w(dispatch begin-turn start-failed start-next take started finish interrupted
            stale-pin no-turn stop-work interrupt-any interrupt-unknown interrupt-undriven delete
-           stop-runtimes abandon
+           stop-runtimes abandon start-lost
            end-abandoned release-session release-idle keep-turn retry archive-release
            archive-idle archive-keep)
 

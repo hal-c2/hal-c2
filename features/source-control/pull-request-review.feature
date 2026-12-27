@@ -241,7 +241,7 @@ Feature: Reviewing a pull request
     Then pull request 42 has the new title
 
   # Upstream #30704: task lists in a description were read only, even to someone who may edit it.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Ticking a task in a pull request description saves it
     Given the description of pull request 42 has the unchecked task "update the docs"
     And the user may edit pull request 42
@@ -1975,7 +1975,7 @@ Feature: Reviewing a pull request
       | a GitLab | merge request 123 "Tax rounding"       | see !12     | see !123 |
 
   # Upstream #30857: an exact number comes first, then numbers that start with it, then titles.
-  @backlog @mc
+  @mc
   Scenario: Reference suggestions put the exact number first
     Given "acme/shop" has issue 12, pull request 120 and issue 5 titled "Fix 12 regressions"
     When the user types "#12" in a comment on pull request 42
@@ -3375,7 +3375,7 @@ Feature: Reviewing a pull request
     Then it is "changes requested"
 
   # Upstream #33134: comments and reviews a maintainer hid on GitHub still showed, and hidden reviews set the review state.
-  @backlog @mc
+  @mc
   Scenario: Comments and reviews hidden on GitHub are left out
     Given a GitHub pull request where a maintainer hid a review requesting changes by "spammer" and one of its comments
     When the user reads the pull request's reviews and comments
@@ -4071,7 +4071,7 @@ Feature: Reviewing a pull request
     Then the guide is generated for the repository at the resolved web address
 
   # Upstream #35466: Git LFS images in pull request descriptions load the object, not its pointer.
-  @backlog @mc @desktop @mobile
+  @mc @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: GitHub pull request descriptions display Git LFS images
     Given a description links to an image tracked by Git LFS on GitHub
     When the user reads the pull request
@@ -4230,7 +4230,7 @@ Feature: Reviewing a pull request
       When the user points at the added and removed lines of pull request 42
       Then they are split into Code, Tests, Mocks and Generated, adding up to the total
 
-    @backlog @mc
+    @mc
     Scenario Outline: Changed files are sorted by kind from their paths
       Given pull request 42 changes "<path>"
       When the MC splits pull request 42's lines by kind
@@ -4258,13 +4258,13 @@ Feature: Reviewing a pull request
         | src/cart.eval.ts                | Tests     |
         | evals/checkout.ts               | Tests     |
 
-    @backlog @mc
+    @mc
     Scenario: A split that would not add up to the total is not offered
       Given the host lists only some of the files pull request 42 changes
       When a client asks how pull request 42's lines split by kind
       Then no split is given and the plain total stands
 
-    @backlog @mc @priority-low
+    @mc @priority-low
     Scenario: Only the totals per kind cross the wire
       Given pull request 42 changes 300 files
       When a client asks how pull request 42's lines split by kind

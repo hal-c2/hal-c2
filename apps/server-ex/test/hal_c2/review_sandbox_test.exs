@@ -1464,7 +1464,7 @@ defmodule HalC2.ReviewSandboxTest do
               }
             }
           },
-          0
+          elem(HalC2.Settings.get(), 1)
         )
 
       assert {:ok, %{base: "http://127.0.0.1:8317", key: "cpa-key"}} =
@@ -1489,7 +1489,7 @@ defmodule HalC2.ReviewSandboxTest do
               }
             }
           },
-          0
+          elem(HalC2.Settings.get(), 1)
         )
 
       assert {:ok, %{base: "http://127.0.0.1:8317", key: "cpa-key"}} =

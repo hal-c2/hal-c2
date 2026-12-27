@@ -13,18 +13,18 @@ defmodule HalC2.SettingsUpdateTest do
 
   test "an update function that raises is refused and the settings server lives on" do
     server = Process.whereis(HalC2.Settings)
-    {:ok, 1} = HalC2.Settings.update(&Map.put(&1, "a", 1))
+    {:ok, version} = HalC2.Settings.update(&Map.put(&1, "a", 1))
 
     assert {:error, "boom"} = HalC2.Settings.update(fn _ -> raise "boom" end)
     assert {:error, "** (throw) :boom"} = HalC2.Settings.update(fn _ -> throw(:boom) end)
     assert {:error, "** (exit) :boom"} = HalC2.Settings.update(fn _ -> exit(:boom) end)
 
     assert Process.whereis(HalC2.Settings) == server
-    assert HalC2.Settings.get() == {%{"a" => 1}, 1}
+    assert HalC2.Settings.get() == {%{"a" => 1}, version}
   end
 
   test "a file rewritten in place to the same size at once is still read" do
-    {:ok, 1} = HalC2.Settings.update(&Map.put(&1, "a", 1))
+    {:ok, version} = HalC2.Settings.update(&Map.put(&1, "a", 1))
     path = Path.join(HalC2.Paths.config_dir(), "settings.json")
     text = File.read!(path)
 
@@ -34,7 +34,7 @@ defmodule HalC2.SettingsUpdateTest do
     # Returns once the check before it has run.
     :sys.get_state(HalC2.Settings)
 
-    assert {%{"a" => 2}, 2} = HalC2.Settings.get()
+    assert HalC2.Settings.get() == {%{"a" => 2}, version + 1}
   end
 
   test "an added instance that changes driver forgets what the old driver read" do
@@ -49,12 +49,12 @@ defmodule HalC2.SettingsUpdateTest do
   end
 
   test "a save keeps a hand edit the check has not read yet, unless it changes that very setting" do
-    {:ok, 1} = HalC2.Settings.update(&Map.merge(&1, %{"a" => 1, "b" => 1}))
-    {read, 1} = HalC2.Settings.get()
+    {:ok, _} = HalC2.Settings.update(&Map.merge(&1, %{"a" => 1, "b" => 1}))
+    {read, version} = HalC2.Settings.get()
     path = Path.join(HalC2.Paths.config_dir(), "settings.json")
     File.write!(path, JSON.encode!(%{"a" => 1, "b" => 2, "hand" => true}))
 
-    assert {:ok, 2} = HalC2.Settings.put(Map.merge(read, %{"a" => 9, "b" => 1}), 1)
+    assert {:ok, _} = HalC2.Settings.put(Map.merge(read, %{"a" => 9, "b" => 1}), version)
     assert HalC2.Settings.settings() == %{"a" => 9, "b" => 2, "hand" => true}
     assert JSON.decode!(File.read!(path)) == HalC2.Settings.settings()
   end
@@ -62,7 +62,7 @@ defmodule HalC2.SettingsUpdateTest do
   test "a hand edit that deletes a plugin's instance ends its hold on the id, on disk too" do
     id = "plugin_probe_work"
 
-    {:ok, 1} =
+    {:ok, _} =
       HalC2.Settings.update(fn _ ->
         %{
           "providerInstances" => %{id => %{"driver" => "codex"}},
@@ -153,13 +153,13 @@ defmodule HalC2.SettingsUpdateTest do
   end
 
   test "a save over a file that is not valid JSON is refused and leaves the text" do
-    {:ok, 1} = HalC2.Settings.update(&Map.put(&1, "a", 1))
+    {:ok, version} = HalC2.Settings.update(&Map.put(&1, "a", 1))
     path = Path.join(HalC2.Paths.config_dir(), "settings.json")
     File.write!(path, "{oops")
 
     assert {:error, message} = HalC2.Settings.update(&Map.put(&1, "a", 2))
     assert message =~ "Fix or remove it"
     assert File.read!(path) == "{oops"
-    assert {%{"a" => 1}, 1} = HalC2.Settings.get()
+    assert HalC2.Settings.get() == {%{"a" => 1}, version}
   end
 end

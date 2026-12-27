@@ -1,0 +1,35 @@
+defmodule HalC2.Acp.UpdateShapeTest do
+  use ExUnit.Case, async: true
+
+  alias HalC2.Acp.UpdateShape
+
+  defp flaw(update), do: UpdateShape.flaw(%{"sessionId" => "s", "update" => update})
+
+  test "an update with what it is about is let through, and so is a kind not known here" do
+    for update <- [
+          %{"sessionUpdate" => "usage_update", "used" => 5},
+          %{"sessionUpdate" => "agent_message_chunk", "content" => %{"type" => "text"}},
+          %{"sessionUpdate" => "tool_call", "toolCallId" => 7},
+          %{"sessionUpdate" => "tool_call_update", "toolCallId" => "t1"},
+          %{"sessionUpdate" => "plan", "entries" => []},
+          %{"sessionUpdate" => "hologram"}
+        ],
+        do: assert(flaw(update) == nil)
+  end
+
+  test "a field that is missing is told from one of the wrong kind, by its name alone" do
+    assert flaw(%{"sessionUpdate" => "usage_update", "cost" => "secret"}) ==
+             ~s("update.used" is missing)
+
+    assert flaw(%{"sessionUpdate" => "usage_update", "used" => "secret"}) ==
+             ~s("update.used" is not valid)
+
+    assert flaw(%{"sessionUpdate" => "plan", "entries" => ["secret"]}) ==
+             ~s("update.entries" is not valid)
+
+    assert flaw(%{"kind" => "secret"}) == ~s("update.sessionUpdate" is missing)
+    assert flaw(["secret"]) == ~s("update" is not valid)
+    assert UpdateShape.flaw(%{"sessionId" => "secret"}) == ~s("update" is missing)
+    assert UpdateShape.flaw(nil) == ~s("params" is not valid)
+  end
+end

@@ -2544,15 +2544,13 @@ defmodule HalC2.Orchestration do
   # A start whose every try failed before it reached `begin_turn_now/2` (its read of
   # the thread's state, as a locked or unreadable store fails it) fails its run
   # rather than leave it "starting" (upstream #35013); one already ended is left be.
+  # A worker that crashes with the start has the turn watch fail the run
+  # (`TurnWatch.starting/2`), whether or not this process is still here to hear it: the
+  # message was accepted, and its run says what became of it.
   defp begin_turn(thread_id, turn) do
     HalC2.WorktreeSetup.superseded(thread_id)
 
-    case HalC2.Orchestration.Effects.run_now(
-           thread_id,
-           "provider-turn.start",
-           %{"runId" => turn.ids.run},
-           turn
-         ) do
+    case watched_start(thread_id, turn) do
       # A store that refuses this end too already has it waiting in the turn watch
       # (`start_or_hand_over/3`), which records it once the store takes it.
       {:error, why} when why != "cancelled" ->
@@ -2570,6 +2568,19 @@ defmodule HalC2.Orchestration do
       _ ->
         :ok
     end
+  end
+
+  # A start that was cancelled stays watched: a stop cancels it before it has ended the
+  # run (`interrupt_any/2`), and the worker can go in between. The run's end drops it.
+  defp watched_start(thread_id, %{ids: %{run: run_id}} = turn) do
+    alias HalC2.Orchestration.{Effects, TurnWatch}
+    TurnWatch.starting(thread_id, run_id)
+
+    result = Effects.run_now(thread_id, "provider-turn.start", %{"runId" => run_id}, turn)
+    if result != {:error, "cancelled"}, do: TurnWatch.start_answered(run_id)
+    result
+  catch
+    :exit, {_reason, {GenServer, :call, [HalC2.Orchestration.Effects | _]}} -> :lost
   end
 
   # Every turn starts here, whatever set it going (a message, the queue, a prepared
@@ -3741,7 +3752,7 @@ defmodule HalC2.Orchestration do
 
           # The turn's start is a recorded effect that runs whoever waits on it.
           if opts[:start] == :background do
-            {:ok, _} = Task.start(fn -> start_in_background(thread_id, decided, send_first) end)
+            {:ok, _} = Task.start(send_first)
             {:ok, %{"sequence" => sequence(thread_id)}}
           else
             send_first.()
@@ -3759,28 +3770,6 @@ defmodule HalC2.Orchestration do
       end
 
     with {:ok, _} <- launched, do: {:ok, result}
-  end
-
-  # A first message started after its launch answered has no caller to exit to: a
-  # handoff that exits instead (the effects worker stopping before it answered the
-  # turn's start) fails a run its provider never got, so a delegated task ends failed
-  # and wakes its parent rather than read "starting" with nothing left to start it.
-  defp start_in_background(thread_id, decided, send_first) do
-    send_first.()
-  catch
-    kind, reason ->
-      with {:ok, %{ids: %{run: run_id}}} <- decided,
-           %{"status" => "starting"} <-
-             StreamState.get(HalC2.Streams.state(thread_id), "run")[run_id] do
-        HalC2.Orchestration.TurnWriter.abandon(thread_id, run_id, "failed", %{
-          "class" => "unknown",
-          "code" => "turn_start_lost",
-          "message" =>
-            "The turn could not start: its start was lost before the provider got it " <>
-              "(#{kind |> Exception.format_banner(reason) |> String.slice(0, 500)}).",
-          "retryable" => true
-        })
-      end
   end
 
   defp workspace_fields(%{"type" => "existing_worktree"} = strategy),

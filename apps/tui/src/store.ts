@@ -10,6 +10,7 @@ import {
 
 import type { OrchestrationShellSnapshot, TuiClient, TuiThreadPage } from "./connection.ts";
 import { plainLines } from "./format.ts";
+import { organizeProjects } from "./host/projectCheckouts.ts";
 import { GitActionFailure, gitActionNeedsCommitMessage } from "./gitActions.logic.ts";
 import {
   buildRows,
@@ -306,7 +307,7 @@ export function createStore(client: TuiClient, options: StoreOptions = {}): Stor
       const fallbackProject =
         state.filter.length === 0 && !hasThreadInScope
           ? (state.shell?.projects.find((project) => project.id === state.projectScopeId) ??
-            state.shell?.projects[0])
+            organizeProjects(state.shell?.projects ?? []).pickable[0])
           : null;
       applySelection(
         fallbackProject ? { kind: "project", id: fallbackProject.id as string } : null,

@@ -1951,7 +1951,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   # HAL-C2's settings (HAL-C2's value wins where both set a key), and
   # `--append-system-prompt[-file]` follows HAL-C2's own instructions in the
   # one flag the CLI reads. A settings or instructions value that cannot be
-  # read fails the turn before Claude starts, naming no value from it. Claude
+  # read fails the turn before Claude starts, naming no value from it. The words
+  # after a lone `--` are none of these: they are passed on as they are. Claude
   # is asked for summaries of its thinking unless thinking is off or the
   # launch arguments already say how thinking is shown.
   #
@@ -1970,6 +1971,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp apply_launch_args(launch, args, cwd) do
     case args do
       {:ok, args} ->
+        {args, words} = Provider.split_words(args)
         {override, rest} = take_permission_flag(args)
 
         with {:ok, user_settings, rest} <- take_settings(rest, cwd),
@@ -1985,7 +1987,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
           launch
           |> Map.put(:settings, deep_merge(user_settings, own))
-          |> Map.put(:extra_args, rest)
+          |> Map.put(:extra_args, rest ++ words)
           |> Map.put(:appended, appended)
           |> Map.put(:permission_override, override)
           |> Map.put(:thinking_summaries, summaries?)

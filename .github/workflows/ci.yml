@@ -351,6 +351,12 @@ jobs:
       - name: Setup the MC
         uses: ./.github/actions/setup-mc
 
+      # HAL-C2's Pi extension runs under it (HalC2.Test.PiExtension). Keep in step with mise.toml.
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.2"
+
       # The tests that mount another machine's folder skip without it (HalC2.MachineFiles).
       - name: Install fuse3
         timeout-minutes: 10
@@ -500,6 +506,12 @@ jobs:
 
       - name: Setup the MC
         uses: ./.github/actions/setup-mc
+
+      # HAL-C2's Pi extension runs under it (HalC2.Test.PiExtension). Keep in step with mise.toml.
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.4.2"
 
       - name: Install fuse3
         timeout-minutes: 10

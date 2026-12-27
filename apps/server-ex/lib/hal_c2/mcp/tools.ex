@@ -1590,7 +1590,11 @@ defmodule HalC2.Mcp.Tools do
   defp put_folds(read, _message, _text), do: read
 
   defp project(row),
-    do: Map.take(row, ~w(id title workspaceRoot defaultModelSelection createdAt updatedAt))
+    do:
+      Map.take(
+        row,
+        ~w(id title workspaceRoot defaultModelSelection pinnedAt archivedAt createdAt updatedAt)
+      )
 
   @doc "A thread's stream state."
   def stream(thread_id), do: HalC2.Streams.state(thread_id)

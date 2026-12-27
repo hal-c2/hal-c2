@@ -636,6 +636,9 @@ defmodule HalC2.Git do
     try do
       await(task, ms, trap)
     after
+      # The task may still be ending: unlinked, its exit is here by now or never comes.
+      Process.unlink(task.pid)
+
       receive do
         {:EXIT, pid, _reason} when pid == task.pid -> :ok
       after
@@ -644,15 +647,9 @@ defmodule HalC2.Git do
 
       Process.flag(:trap_exit, trap)
 
-      # An exit signal that came after the task's result is a message now; a caller
-      # that did not trap exits stops on it as it would have.
-      unless trap do
-        receive do
-          {:EXIT, from, reason} when from != task.pid and reason != :normal -> stopped(reason)
-        after
-          0 -> :ok
-        end
-      end
+      # A caller that did not trap exits stops on a linked process's failure, as it
+      # would have.
+      with false <- trap, {:failed, reason} <- HalC2.Exits.untrapped(), do: stopped(reason)
     end
   end
 

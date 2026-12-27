@@ -1284,6 +1284,24 @@ describe("projects in the Space's pages", () => {
     expect(t.texts("file")).toEqual([]);
   });
 
+  test("an archived project is not offered to scan or to edit a file of", async () => {
+    const shop = { id: "p1", title: "shop" };
+    const docs = { id: "p2", title: "docs" };
+    const old = { id: "p3", title: "old", archived: true };
+    let projects = [shop, docs, old];
+    const t = setup(undefined, { projects: () => projects });
+    for (const action of ["space.scanFiles", "space.openProjectFile"]) {
+      t.controller.dispatch(action, {});
+      expect(t.menus.at(-1)!.options.map((option) => option.label)).toEqual(["shop", "docs"]);
+    }
+    expect(t.menus).toHaveLength(2);
+    // One left is taken without asking.
+    projects = [shop, old];
+    t.controller.dispatch("space.scanFiles", {});
+    expect(t.menus).toHaveLength(2);
+    expect(t.calls.at(-1)).toEqual({ method: "space.files.scan", payload: { projectId: "p1" } });
+  });
+
   test("a project with no Space files has no section", async () => {
     const t = await withShop([]);
     expect(t.texts("project")).toEqual([]);

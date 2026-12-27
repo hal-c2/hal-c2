@@ -1,3 +1,4 @@
+import type { TuiProjectShell } from "../../orchestrationV2Adapter.ts";
 import type { SettingsSections } from "../settingsSections.ts";
 import { autoSettleSection } from "./autoSettle.ts";
 import { agentImportSection } from "./agentImport.ts";
@@ -48,6 +49,8 @@ export function registerSettingsSections(
     /** Run a project action in the open thread's terminal; false when it cannot. */
     readonly runProjectAction: (projectId: string, script: ProjectScript) => boolean;
     readonly removeProject: (projectId: string) => void;
+    /** The MC that has the project keeps its pin and archive. */
+    readonly keepsOrganization: (project: TuiProjectShell) => boolean;
     readonly plugins: PluginsPageHost;
     /** The workspace a content search covers, and opening one of its files at a line. */
     readonly searchWorkspace: () => SearchWorkspace | null;
@@ -62,6 +65,7 @@ export function registerSettingsSections(
     projectsSection(host, {
       runAction: options.runProjectAction,
       removeProject: options.removeProject,
+      keepsOrganization: options.keepsOrganization,
     }),
   );
   sections.register("projectSearch", (host) =>

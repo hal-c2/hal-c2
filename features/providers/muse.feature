@@ -70,7 +70,6 @@ Feature: Muse Code
     Then Muse Code is listed with the models from Muse's catalog
 
   # Upstream #19100: Muse model ids show as readable names
-  @backlog
   Scenario: Muse Code models are listed by readable names
     Given Muse Code offers the model "muse-wonder-full-1.0"
     When the user opens the model picker
@@ -82,7 +81,6 @@ Feature: Muse Code
     Then the turn runs on the user's own Muse Code installation
 
   # Upstream #22346: on a case-insensitive disk, a project path in another case failed every turn.
-  @backlog
   Scenario: A Muse Code turn runs when the project path's case differs from the disk
     Given the MC runs on macOS
     And the project was added as "~/code/EEVEE" while the folder on disk is "~/code/eevee"
@@ -284,12 +282,10 @@ Feature: Muse Code
     Then the subagent and its thread are still titled "Review cart"
 
   # Upstream #18409 (Muse Code 1.4.6).
-  @backlog
   Scenario: A Muse Code web search shows each hit as a link
     When Muse Code searches the web and finds three pages
     Then the search shows three results, each with its title, link and snippet
 
-  @backlog
   Scenario: A Muse Code page fetch links the page it fetched
     When Muse Code fetches "https://example.com/docs"
     Then the fetch shows one result linking "https://example.com/docs"
@@ -490,13 +486,11 @@ Feature: Muse Code
     And it accepts the project folder and runs the turn
 
   # Upstream #17082 ran Muse against live sessions; these are what the recordings found.
-  @backlog
   Scenario: A Muse Code turn runs in a project reached through a symbolic link
     Given the project "shop" is opened through a symbolic link to its folder
     When the user sends a message to Muse Code
     Then Muse Code runs the turn in the folder the link points to
 
-  @backlog
   Scenario: Muse Code's internal reminders are not shown as steps
     When Muse Code runs a turn that reminds itself of its skills
     Then the timeline shows no row for that reminder
@@ -564,7 +558,6 @@ Feature: Muse Code
       | the user stops the turn          | Provider retry stopped      |
   # Upstream #34927: when Muse's launcher exits nonzero with "installed binary is missing", the
   # generic failure message gave no next step.
-  @backlog @mc @plugin-muse @priority-low
   Scenario: An unfinished Muse install tells the user how to finish setup
     Given the Muse launcher exits nonzero reporting that its installed binary is missing
     When the MC checks Muse's status

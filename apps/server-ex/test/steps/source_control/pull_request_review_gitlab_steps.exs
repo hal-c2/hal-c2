@@ -286,15 +286,15 @@ defmodule HalC2.Steps.SourceControl.PullRequestReviewGitLab do
     context
     |> merge_request(%{"iid" => number, "changes_count" => "3"})
     |> World.cli_rules([
-      graphql("diffStatsSummary", %{
-        "diffStatsSummary" => %{"additions" => added, "deletions" => removed}
-      }),
       graphql("diffStats { path", %{
         "diffStats" =>
           for(
             {path, plus, minus} <- counts,
             do: %{"path" => path, "additions" => plus, "deletions" => minus}
           )
+      }),
+      graphql("diffStatsSummary", %{
+        "diffStatsSummary" => %{"additions" => added, "deletions" => removed}
       }),
       %{
         "cmd" => "glab",

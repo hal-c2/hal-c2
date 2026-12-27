@@ -382,7 +382,7 @@ defmodule HalC2.PiSteerPropTest do
             {:ok, _} =
               HalC2.Settings.put(
                 %{"providers" => %{"pi" => %{"enabled" => true, "binaryPath" => bin}}},
-                0
+                elem(HalC2.Settings.get(), 1)
               )
 
             create(work)

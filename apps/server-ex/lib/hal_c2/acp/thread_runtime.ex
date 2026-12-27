@@ -30,6 +30,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   require Logger
 
   import HalC2.Acp.ClientPolicy, only: [contained?: 1]
+  import HalC2.Acp.Elicitation, only: [is_request: 1, is_end: 1]
   import HalC2.Orchestration.TurnWriter
 
   alias HalC2.JsonRpc.Connection
@@ -39,15 +40,15 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, NativeSubagent}
   alias HalC2.Acp.Antigravity.{ClientFiles, EditDiff, Reads, Silence, TurnRecord}
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
-  alias HalC2.Acp.{ClientAccess, ClientDisplay, ClientPolicy}
+  alias HalC2.Acp.{ClientAccess, ClientDisplay, ClientPolicy, Elicitation, UpdateShape, UrlAuth}
   alias HalC2.Acp.Form
   alias HalC2.Acp.{GrokSkills, GrokWork}
   alias HalC2.Acp.Kimi
   alias HalC2.Acp.OpenCode
-  alias HalC2.Acp.SessionSignIn
+  alias HalC2.Acp.{SessionOpening, SessionSignIn}
   alias HalC2.Projection.BackgroundWork
 
-  @state_version 27
+  @state_version 28
 
   # How many ended tasks of Grok's keep their turn item for a late result.
   @ended_tasks 128
@@ -66,6 +67,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   # sends meanwhile are the session's state now.
   @replayed ~w(user_message_chunk agent_message_chunk agent_thought_chunk tool_call tool_call_update
                 plan turn_completed)
+
+  # The updates that say how a session stands, applied to it as it opens (`reported_early/3`).
+  @reported ~w(current_mode_update config_option_update)
 
   # The updates that show the agent works on the prompt.
   @output ~w(agent_message_chunk agent_thought_chunk tool_call)
@@ -333,6 +337,8 @@ defmodule HalC2.Acp.ThreadRuntime do
        # them; and what ended since the turn, `{description, status}`, still to be told.
        grok_work: GrokWork.new(),
        finished: [],
+       # What was wrong with the updates this agent process had dropped: each is logged once.
+       warned: [],
        # The turn items of the last of them that ended, `{task, item id}`, newest first:
        # Grok may send a task's result after its end.
        ended_tasks: [],
@@ -764,7 +770,8 @@ defmodule HalC2.Acp.ThreadRuntime do
   def handle_info(
         {:json_rpc, _conn, {:notification, "session/update", %{"update" => update} = params}},
         state
-      ) do
+      )
+      when is_map(update) do
     # Antigravity's tool data is bounded before anything of it is stored.
     {update, state} =
       if Antigravity.antigravity?(state.agent),
@@ -772,8 +779,14 @@ defmodule HalC2.Acp.ThreadRuntime do
           {HalC2.Acp.Antigravity.Protocol.normalize_update(update), Silence.heard(state, update)},
         else: {update, state}
 
+    flaw = UpdateShape.flaw(%{"update" => update})
+
     cond do
-      state.replaying and update["sessionUpdate"] in @replayed ->
+      flaw != nil ->
+        {:noreply, dropped_update(state, flaw)}
+
+      SessionOpening.replay?(params) or
+          (state.replaying and update["sessionUpdate"] in @replayed) ->
         {:noreply, state}
 
       OpenCode.hidden?(update) and HalC2.Acp.driver(state.agent) == "opencode" ->
@@ -825,6 +838,9 @@ defmodule HalC2.Acp.ThreadRuntime do
         {:noreply, updated(update, heard(state, update))}
     end
   end
+
+  def handle_info({:json_rpc, _conn, {:notification, "session/update", params}}, state),
+    do: {:noreply, dropped_update(state, UpdateShape.flaw(params))}
 
   # Grok's background tasks: one it moved to the background, one that ended.
   def handle_info({:json_rpc, _conn, {:notification, method, params}}, state)
@@ -893,41 +909,43 @@ defmodule HalC2.Acp.ThreadRuntime do
     {:noreply, permission(conn, id, params, state)}
   end
 
-  # The code under review could have its agent ask for a sign-in page, which would show
-  # on every client as the provider's own: a sandboxed review is advertised none
-  # (`launch/4`) and refused all.
-  def handle_info(
-        {:json_rpc, conn, {:request, id, "elicitation/create", params}},
-        %{review: true} = state
-      ) do
-    Connection.respond(conn, id, HalC2.Acp.UrlAuth.unadvertised(params))
-    {:noreply, state}
+  def handle_info({:json_rpc, conn, {:request, id, method, params}}, state)
+      when is_request(method) do
+    cond do
+      # The code under review could have its agent ask for a sign-in page, which would show
+      # on every client as the provider's own: a sandboxed review is advertised none
+      # (`launch/4`) and refused all.
+      state[:review] == true ->
+        Connection.respond(conn, id, Elicitation.unserved(method))
+        {:noreply, state}
+
+      not Elicitation.valid?(params) ->
+        Connection.respond(conn, id, Elicitation.invalid(method))
+        {:noreply, state}
+
+      # Answered off this process: the user may take minutes to open the page.
+      params["mode"] == "url" ->
+        instance = state.agent
+
+        Task.start(fn ->
+          Connection.respond(conn, id, {:ok, UrlAuth.request(instance, params)})
+        end)
+
+        {:noreply, state}
+
+      params["mode"] == "form" ->
+        {:noreply, ask_form(conn, id, params, state)}
+
+      # A mode `launch/4` did not advertise is invalid params.
+      true ->
+        Connection.respond(conn, id, UrlAuth.unadvertised(params))
+        {:noreply, state}
+    end
   end
 
-  # Answered off this process: the user may take minutes to open the page.
-  def handle_info(
-        {:json_rpc, conn, {:request, id, "elicitation/create", %{"mode" => "url"} = params}},
-        state
-      ) do
-    instance = state.agent
-
-    Task.start(fn ->
-      Connection.respond(conn, id, {:ok, HalC2.Acp.UrlAuth.request(instance, params)})
-    end)
-
-    {:noreply, state}
-  end
-
-  def handle_info(
-        {:json_rpc, conn, {:request, id, "elicitation/create", %{"mode" => "form"} = params}},
-        state
-      ) do
-    {:noreply, ask_form(conn, id, params, state)}
-  end
-
-  # A mode `launch/4` did not advertise is invalid params.
-  def handle_info({:json_rpc, conn, {:request, id, "elicitation/create", params}}, state) do
-    Connection.respond(conn, id, HalC2.Acp.UrlAuth.unadvertised(params))
+  def handle_info({:json_rpc, _conn, {:notification, method, params}}, state)
+      when is_end(method) do
+    if state[:review] != true, do: UrlAuth.complete(state.agent, params)
     {:noreply, state}
   end
 
@@ -1195,7 +1213,12 @@ defmodule HalC2.Acp.ThreadRuntime do
     if String.starts_with?(line, HalC2.Acp.Antigravity.auth_prefix()) do
       {:noreply, state}
     else
-      failure = "#{HalC2.Acp.label(state.agent)} sent output that is not a protocol message"
+      # A registry agent's calls fail so too (`exits/1`).
+      failure =
+        if HalC2.Acp.driver(state.agent) == "acpRegistry",
+          do: Connection.undecoded(HalC2.Acp.program(state.agent)),
+          else: "#{HalC2.Acp.label(state.agent)} sent output that is not a protocol message"
+
       Process.unlink(conn)
       Connection.stop(conn)
       state = let_go(state)
@@ -1424,7 +1447,8 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp cancel_timed_out(state, run) do
     if state.turn && state.turn.ids.run == run && state.interrupted && state.conn do
       Connection.stop(state.conn)
-      state = end_turn(%{state | prompt: nil}, "interrupted", nil)
+      turn = Map.put(state.turn, :stop_reason, :unacknowledged)
+      state = end_turn(%{state | prompt: nil, turn: turn}, "interrupted", nil)
 
       {:noreply,
        released(%{stop_work(state, "interrupted") | conn: nil, session_id: nil, prompt: nil})}
@@ -2152,6 +2176,10 @@ defmodule HalC2.Acp.ThreadRuntime do
     |> migrate()
   end
 
+  # A runtime from before has logged no dropped update.
+  defp migrate(%{v: 27} = state),
+    do: state |> Map.put_new(:warned, []) |> Map.put(:v, 28) |> migrate()
+
   defp agent_id(nil), do: nil
   defp agent_id(instance), do: HalC2.Acp.agent_id(instance)
 
@@ -2227,9 +2255,11 @@ defmodule HalC2.Acp.ThreadRuntime do
     Logger.warning("#{driver} turn failed to start: #{redacted(instance, reason)}")
     label = HalC2.Acp.label(driver)
 
+    opening = ProviderEnding.opening(label, reason)
+
     failure =
       cond do
-        reason == :closed ->
+        opening || reason == :closed ->
           reason
 
         HalC2.Subprocess.Priority.not_started?(reason) ->
@@ -2240,7 +2270,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       end
 
     # An agent that died starting adds what it last printed.
-    failure = HalC2.Acp.Stderr.last_words(start_failure(label, failure), reason)
+    failure = HalC2.Acp.Stderr.last_words(opening || start_failure(label, failure), reason)
     finish(state, "failed", failure)
     %{state | turn: nil}
   end
@@ -2347,10 +2377,11 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # A registry agent's connection fails its calls with how the agent ended, in the ACP
   # client's words ("ACP process exited with code 1", "ACP input stream ended."), and
-  # keeps its error output for the failure. Built-in agents keep their own wording.
+  # keeps its error output for the failure. A line of it that is not JSON ends it too.
+  # Built-in agents keep their own wording.
   defp exits(instance) do
     if HalC2.Acp.driver(instance) == "acpRegistry",
-      do: [program: "ACP", stderr_tail: :whole, eof_grace: 100],
+      do: [program: "ACP", stderr_tail: :whole, eof_grace: 100, strict: true],
       else: []
   end
 
@@ -2435,6 +2466,8 @@ defmodule HalC2.Acp.ThreadRuntime do
                   # (`HalC2.Acp.UrlAuth`), a form as questions in the thread
                   # (`HalC2.Acp.Form`).
                   "elicitation" => %{"url" => %{}, "form" => %{}},
+                  # An agent sends its notices only to a client that takes them.
+                  "session" => %{"notices" => %{}},
                   # An agent in a sandbox reads files itself. A registry agent writes
                   # files and runs commands through HAL-C2; every other does both itself.
                   "fs" => %{
@@ -2459,6 +2492,7 @@ defmodule HalC2.Acp.ThreadRuntime do
        %{
          state
          | conn: conn,
+           warned: [],
            agent: instance,
            agent_id: agent_id(instance),
            kimi: Kimi.agent?(instance),
@@ -2699,10 +2733,16 @@ defmodule HalC2.Acp.ThreadRuntime do
   # by itself: a second refusal is the turn's failure.
   defp open_signed_in(state, turn) do
     with {:error, %{"code" => -32000} = refusal, state} <-
-           open_session(state, turn),
+           state |> open_session(turn) |> ended_opening(),
          {:ok, state} <- sign_in(state, refusal),
-         do: open_session(state, turn)
+         do: state |> open_session(turn) |> ended_opening()
   end
+
+  # Marked for `ProviderEnding.opening/2`: the agent ended before its session was open.
+  defp ended_opening({:error, %{"ended" => true} = ended, state}),
+    do: {:error, Map.put(ended, "opening", true), state}
+
+  defp ended_opening(result), do: result
 
   # An agent that could not sign in may still be waiting on it, so it is stopped.
   defp sign_in(state, refusal) do
@@ -2741,15 +2781,19 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       is_map(get_in(caps, ["sessionCapabilities", "resume"])) ->
         case native_call(state.conn, "session/resume", params, 60_000) do
-          {:ok, result} -> {:ok, native, opened(state, result, turn, false, servers)}
-          {:error, reason} -> not_reopened(state, turn, reason)
+          {:ok, result} ->
+            result = reported_early(state.conn, native, result || %{})
+            {:ok, native, opened(state, result, turn, false, servers)}
+
+          {:error, reason} ->
+            not_reopened(state, turn, reason)
         end
 
       caps["loadSession"] == true ->
         {result, state} = load_session(state, params)
 
         case result do
-          {:ok, result} -> {:ok, native, opened(state, result || %{}, turn, false, servers)}
+          {:ok, result} -> {:ok, native, opened(state, result, turn, false, servers)}
           {:error, reason} -> not_reopened(state, turn, reason)
         end
 
@@ -2779,21 +2823,43 @@ defmodule HalC2.Acp.ThreadRuntime do
   # What the agent replays of the session while it loads is history, not this turn. It
   # all comes ahead of the load's reply, so the agent's messages are handled as they come
   # until then, as replayed (`replaying`); the runtime's other messages wait their turn.
-  defp load_session(state, params) do
+  # An agent may replay the session and never answer: once it has, and has gone quiet, the
+  # session is loaded (upstream's AcpSessionRuntime). An answer that comes later is ignored.
+  defp load_session(state, %{"sessionId" => session} = params) do
     tag = make_ref()
     Connection.ask(state.conn, "session/load", params, tag)
-    deadline = System.monotonic_time(:millisecond) + 120_000
-    await_load(%{state | replaying: true}, tag, deadline)
+    deadline = System.monotonic_time(:millisecond) + SessionOpening.load_timeout_ms()
+    # `:infinity`, as any atom, sorts after every number.
+    load = %{session: session, tag: tag, deadline: deadline, quiet: :infinity, seen: []}
+    {result, state, load} = await_load(%{state | replaying: true}, load)
+    state = %{state | replaying: false}
+
+    case result do
+      {:ok, result} ->
+        result =
+          Enum.reduce(
+            Enum.reverse(load.seen),
+            result || %{},
+            &SessionOpening.reported(&2, &1, session)
+          )
+
+        {{:ok, reported_early(state.conn, session, result)}, state}
+
+      error ->
+        {error, state}
+    end
   end
 
-  defp await_load(%{conn: conn} = state, tag, deadline) do
+  defp await_load(%{conn: conn} = state, %{tag: tag} = load) do
+    late? = System.monotonic_time(:millisecond) >= load.deadline
+
     receive do
       {:json_rpc, ^conn, {:reply, ^tag, reply}} ->
-        {reply, %{state | replaying: false}}
+        {reply, state, load}
 
-      {:json_rpc, ^conn, _} = message ->
+      {:json_rpc, ^conn, content} = message when not late? ->
         {:noreply, state} = handle_info(message, state)
-        await_load(state, tag, deadline)
+        await_load(state, heard_loading(load, content))
 
       # A connection killed without a goodbye ends the wait at once; the exit goes back
       # to the mailbox so `handle_info({:EXIT, ...})` still ends the turn and the work.
@@ -2806,10 +2872,42 @@ defmodule HalC2.Acp.ThreadRuntime do
             _ -> :closed
           end
 
-        {{:error, error}, %{state | replaying: false}}
+        {{:error, error}, state, load}
     after
-      max(deadline - System.monotonic_time(:millisecond), 0) ->
-        {{:error, :timeout}, %{state | replaying: false}}
+      max(min(load.quiet, load.deadline) - System.monotonic_time(:millisecond), 0) ->
+        if load.quiet < load.deadline do
+          Logger.info("#{state.agent} replayed a session without answering session/load")
+          {{:ok, %{}}, state, load}
+        else
+          {{:error, :timeout}, state, load}
+        end
+    end
+  end
+
+  defp heard_loading(load, {:notification, "session/update", %{"update" => update} = params}) do
+    load =
+      if SessionOpening.replays?(params, load.session),
+        do: %{load | quiet: System.monotonic_time(:millisecond) + SessionOpening.quiet_ms()},
+        else: load
+
+    if update["sessionUpdate"] in @reported,
+      do: %{load | seen: [params | load.seen]},
+      else: load
+  end
+
+  defp heard_loading(load, _content), do: load
+
+  # The mode and options the agent reported of the session ahead of its answer, which wait
+  # behind it: handled after the turn's own were set, they would undo those.
+  defp reported_early(conn, session, result) do
+    receive do
+      {:json_rpc, ^conn,
+       {:notification, "session/update",
+        %{"sessionId" => ^session, "update" => %{"sessionUpdate" => kind}} = params}}
+      when kind in @reported ->
+        reported_early(conn, session, SessionOpening.reported(result, params, session))
+    after
+      0 -> result
     end
   end
 
@@ -2843,6 +2941,7 @@ defmodule HalC2.Acp.ThreadRuntime do
            60_000
          ) do
       {:ok, %{"sessionId" => id} = result} ->
+        result = reported_early(state.conn, id, result)
         {:ok, id, opened(state, result, turn, true, servers)}
 
       {:ok, other} ->
@@ -3858,6 +3957,27 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       true ->
         state
+    end
+  end
+
+  # A session notice. It has no id, so each is an item of its own, and the message the
+  # agent is writing goes on past it.
+  defp update(%{"sessionUpdate" => "notice", "title" => title} = notice, state)
+       when is_binary(title) do
+    title = title |> String.trim() |> String.slice(0, 1_024)
+    description = if is_binary(notice["description"]), do: notice["description"], else: ""
+    description = description |> String.trim() |> String.slice(0, 4_096)
+
+    if title == "" do
+      state
+    else
+      message = if description == "", do: title, else: "#{title}\n\n#{description}"
+      native = "session-notice:#{state.turn.ids.run}:#{map_size(state.items)}"
+
+      state
+      |> flush()
+      |> ensure_item(native, :notice, %{"title" => title, "message" => message})
+      |> finish_item(native, "completed", & &1)
     end
   end
 
@@ -6124,6 +6244,21 @@ defmodule HalC2.Acp.ThreadRuntime do
        do: commands
 
   defp available_commands(_update), do: nil
+
+  # An update HAL-C2 cannot use is left out of the turn, which goes on. The log says what
+  # was wrong with it, once for each agent process, and never what the agent sent.
+  defp dropped_update(state, flaw) do
+    if flaw in state.warned do
+      state
+    else
+      Logger.warning(
+        ~s(#{state.agent} sent an update that was dropped: #{flaw} for ) <>
+          ~s(method "session/update")
+      )
+
+      %{state | warned: [flaw | state.warned]}
+    end
+  end
 
   defp offer(state, commands) do
     HalC2.Acp.put_commands(state.agent, commands)

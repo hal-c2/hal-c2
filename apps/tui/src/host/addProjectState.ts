@@ -484,7 +484,8 @@ export function createAddProjectController(options: AddProjectControllerOptions)
       return opened;
     };
     const existing = findProjectByPath(projects(), resolution.path);
-    if (existing && openExisting(existing.id)) return;
+    // Adding an archived project's folder again unarchives it, which its MC does.
+    if (existing && !existing.archivedAt && openExisting(existing.id)) return;
     store.setStatus("Adding project…", "busy");
     busy(
       client.createProject(resolution.path).then(

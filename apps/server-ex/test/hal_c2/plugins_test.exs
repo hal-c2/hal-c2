@@ -115,6 +115,9 @@ defmodule HalC2.PluginsTest do
 
     start_supervised!(HalC2.Usage)
     empty = Path.join(dir, "no-transcripts")
+    # Each provider's default home counts too, and must not be this machine's.
+    for name <- ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME"],
+        do: HalC2.Test.Env.put_system(name, Path.join(empty, "default"))
 
     {:ok, usage} =
       HalC2.Usage.summary(

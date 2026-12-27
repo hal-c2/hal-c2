@@ -170,7 +170,13 @@ defmodule HalC2.ProviderAuthHintPropTest do
     ])
 
     entry = %{"driver" => "antigravity", "enabled" => true}
-    {:ok, _} = HalC2.Settings.put(%{"providerInstances" => %{@instance => entry}}, 0)
+
+    {:ok, _} =
+      HalC2.Settings.put(
+        %{"providerInstances" => %{@instance => entry}},
+        elem(HalC2.Settings.get(), 1)
+      )
+
     {:ok, _} = ProviderAuth.subscribe(@instance, self())
     Process.delete(:earlier)
   end

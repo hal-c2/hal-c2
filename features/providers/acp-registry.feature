@@ -1198,7 +1198,6 @@ Feature: ACP registry agents
     When another client connects
     Then that client is given the same commands and options without waiting for the agent to report again
 
-  @backlog
   Scenario: Commands and modes an agent reports while it is starting are not lost
     When "acme" reports its commands and modes before its session has finished starting
     Then they are applied once the session has started
@@ -1230,13 +1229,11 @@ Feature: ACP registry agents
     Then the earlier session is loaded if "acme" can load sessions, and resumed otherwise
     And an agent that can do neither fails the turn with "ACP agent does not advertise session/load or session/resume support"
 
-  @backlog
   Scenario: Loading a session does not repeat its history in the thread
     Given an "acme" thread whose agent process has stopped
     When the session is loaded and "acme" replays the earlier conversation
     Then the thread's timeline gains nothing from the replay
 
-  @backlog
   Scenario: A session load the agent never confirms still completes once the replay goes quiet
     Given "acme" replays a session's history but never answers the load request
     When two seconds pass without another replayed update
@@ -1249,7 +1246,6 @@ Feature: ACP registry agents
     When 90 seconds pass
     Then the turn fails with "session/load timed out waiting for RPC response or replay idle gap"
 
-  @backlog
   Scenario Outline: Ending an agent session stops every process the agent started
     Given "acme" started helper processes that detached from it on <platform>
     When the session ends
@@ -1258,8 +1254,13 @@ Feature: ACP registry agents
     Examples:
       | platform                                                   | outcome                                                                                  |
       | Linux where the MC may create process groups in its cgroup | every process in the session's own cgroup is asked to stop, then killed after one second |
-      | Linux or macOS without that                                | every process the MC saw the agent start is asked to stop, then killed after one second  |
-      | Windows                                                    | the agent's whole process tree is force-stopped                                          |
+      | Linux without that                                         | every process the MC saw the agent start is asked to stop, then killed after one second  |
+
+    @backlog
+    Examples: Not yet
+      | platform           | outcome                                                                                 |
+      | macOS without that | every process the MC saw the agent start is asked to stop, then killed after one second |
+      | Windows            | the agent's whole process tree is force-stopped                                         |
 
   @priority-high
   Scenario: Stopping an agent never signals a process the agent did not start
@@ -1268,13 +1269,11 @@ Feature: ACP registry agents
     Then the unrelated program is not signalled
     And neither the MC's own processes nor the system's first process are ever signalled
 
-  @backlog
   Scenario: Agent processes that survive a stop are named in the MC's log
     Given a helper of "acme" survives being killed
     When the session ends
     Then the MC logs which processes of the agent are still running
 
-  @backlog
   Scenario: Process groups left by a stopped MC are removed when the next agent starts
     Given an MC that was killed left empty process groups of its agents behind
     When the MC next starts an agent session
@@ -1282,7 +1281,7 @@ Feature: ACP registry agents
 
   # Upstream #28419: a crash while the session opened showed a generic error and an internal
   # session id, even when the MC knew the signal that ended the agent.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario Outline: An agent that crashes while its session opens says how it ended
     When "acme" is <ended> while the MC opens its session
     Then the thread says the agent ended while opening its session, <how>
@@ -1627,7 +1626,6 @@ Feature: ACP registry agents
     Then the request is declined without being shown to the user
 
   # Upstream #15374: ACP request ids stay inside the signed 32-bit range.
-  @backlog
   Scenario: An agent that only reads 32-bit request ids still answers
     Given a registry agent built on the Kotlin ACP SDK, such as Junie
     When the agent has been asked more requests than a 32-bit id can count
@@ -1750,20 +1748,18 @@ Feature: ACP registry agents
 
   # Upstream #25704: HAL-C2 tells agents it takes session notices, so a skipped skill or an
   # unavailable MCP server arrives as a notice, not as reply text ahead of the answer.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A notice from the agent shows as a notice, not as part of the reply
     When "acme" sends the notice "skill discovery warning: candidate was skipped" between two parts of its reply
     Then the thread shows "skill discovery warning: candidate was skipped" as a notice
     And the reply reads as one message without it
 
   # Upstream #25704: the initialization advertises session notices.
-  @backlog
   Scenario: The MC tells the agent it takes session notices
     When the MC starts "acme"
     Then the initialization says the client takes session notices
 
   # Upstream #25704: a notice with no title is not a notice.
-  @backlog @priority-low
   Scenario: A notice without a title is shown as an update HAL-C2 does not know
     When "acme" sends a notice without a title
     Then the work log shows it as an unsupported ACP update
@@ -1864,14 +1860,12 @@ Feature: ACP registry agents
     Then the agent starts on a new session
     And the failure to load is reported when the thread next uses the earlier session
 
-  @backlog
   Scenario: An agent that does not confirm a stop within 10 seconds is released
     Given a turn is running on "acme"
     When the user stops the turn and "acme" does not confirm the cancellation within 10 seconds
     Then the turn is shown as interrupted
     And the stop reports that the agent did not acknowledge cancellation before the interrupt timeout
 
-  @backlog
   Scenario: A turn the user stops closes the tools it left open as interrupted
     Given "acme" is running a tool
     When the user stops the turn
@@ -1891,20 +1885,17 @@ Feature: ACP registry agents
       | ending a leftover agent process group fails        | ACP orphan runtime process-group teardown failed; the session is poisoned                |
       | the stop breaks off part way for another reason    | ACP hard teardown failed unexpectedly; the session is poisoned                           |
 
-  @backlog
   Scenario: An agent killed to stop a turn is started again for the next message
     Given the user stopped a turn on an agent that must be killed to stop
     When the user sends the next message
     Then a new agent process is started and the same session is loaded into it
     And the conversation continues
 
-  @backlog
   Scenario: Stopping twice while the agent is being killed waits for the first stop
     Given the agent is being killed to stop a turn
     When the user stops the turn again
     Then the second stop waits for the first and succeeds with it
 
-  @backlog
   Scenario: Late output of a stopped turn is not shown
     Given the user stopped a turn on "acme"
     When "acme" still sends updates for that turn afterwards
@@ -2591,14 +2582,12 @@ Feature: ACP registry agents
     When another prompt is sent to "s1"
     Then it fails with "ACP session 's1' already has an active prompt."
 
-  @backlog
   Scenario: Stopping a turn reaches the agent as a notification that carries no id
     Given a turn is running on "acme"
     When the user stops the turn
     Then "acme" receives "session/cancel" without an id
     And a prompt sent right after the stop reaches "acme" after it, not before
 
-  @backlog
   Scenario: A request HAL-C2 gave up waiting for is not followed by a message the agent cannot read
     Given the MC is waiting for "acme" to answer a request
     When the MC stops waiting for it
@@ -2610,18 +2599,15 @@ Feature: ACP registry agents
     When "acme" sends an answer with the id "1" as text
     Then the request is still waiting
 
-  @backlog
   Scenario: A message from an agent that arrives in pieces is read whole
     When one message from "acme" arrives split across several reads, one split inside a character
     Then the MC reads it as one message with the character intact
 
-  @backlog
   Scenario: A line from an agent that is not a protocol message ends the connection
     When "acme" writes a line to its output that is not valid JSON
     Then requests waiting on "acme" fail with "ACP protocol operation 'decode-wire-message' failed."
     And the agent's exit afterwards is not reported as a second failure
 
-  @backlog
   Scenario: A request to an agent that has already exited says how it exited
     Given "acme" exited with code 7 between turns
     When the MC sends "acme" a request
@@ -2630,7 +2616,6 @@ Feature: ACP registry agents
 
   # Upstream made this a dropped notification instead of a failed turn
   # (pingdotgg/t3code#20015): a notification has no reply to fail.
-  @backlog
   Scenario: A session update that does not have the protocol's shape is dropped and the turn goes on
     Given a turn is running on "acme"
     When "acme" sends a usage update without its "used" and "size" fields
@@ -2639,7 +2624,6 @@ Feature: ACP registry agents
     And the MC's log warns that "update.used" is missing for method "session/update"
     And the warning does not repeat the values the agent sent
 
-  @backlog
   Scenario: A malformed session update the agent repeats is warned about once per connection
     Given a turn is running on "acme"
     When "acme" sends the same malformed usage update ten times
@@ -2651,7 +2635,6 @@ Feature: ACP registry agents
     Then that method is not offered
     And it is not offered as the agent's own sign-in either
 
-  @backlog
   Scenario Outline: An agent's request for input is understood under every name the protocol has used
     When "acme" sends "<method>"
     Then it is handled as <what>
@@ -2664,7 +2647,6 @@ Feature: ACP registry agents
       | elicitation/complete         | the end of a request for input |
       | session/elicitation/complete | the end of a request for input |
 
-  @backlog
   Scenario Outline: A request for input that cannot be served is refused with a protocol error
     When "acme" sends a request for input <case>
     Then "acme" is answered with the error <error>

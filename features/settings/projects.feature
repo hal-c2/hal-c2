@@ -218,7 +218,7 @@ Feature: Projects settings panel
     Then the user is directed to Connections
 
   # Upstream #14527: start a new project from just a name
-  @backlog @shared @mc
+  @shared @mc @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A new project is started from just a name
     Given a connected environment
     When the user chooses New project and types "Pinball Stats"
@@ -288,7 +288,7 @@ Feature: Projects settings panel
       | Azure DevOps | with an account                         | not offered |
 
   # Upstream #14635: cloned projects show their favicon instead of a monogram
-  @backlog @mc @priority-low
+  @mc
   Scenario: A cloned project shows its favicon at once
     Given a repository with a favicon is being cloned as a project
     When the clone finishes
@@ -304,21 +304,24 @@ Feature: Projects settings panel
     Then the picker, the preview and the icon choice all show its custom icon
 
   # Upstream #26154: projects piled up with no way to keep favourites first or hide finished ones.
-  @backlog @mc @shared @priority-high
+  @mc @shared @priority-high
   Rule: Pinned projects come first and archived projects leave the pickers
 
+    @backlog-mc @backlog-desktop @backlog-mobile
     Scenario: A pinned project comes first in every project picker
       Given the projects "api", "shop" and "web"
       When the user pins "web"
       Then "web" is listed first in the sidebar's project filter, the new thread's project choice, the command palette and scheduled tasks
       And the other projects keep the user's project order
 
+    @backlog
     Scenario: A pinned project keeps its folder in the sidebar without active threads
       Given "web" is pinned and has no active threads
       When the user looks at the sidebar
       Then "web" has a folder above the other projects, with its new-thread button
       And the user can pin or unpin a folder from its menu
 
+    @backlog
     Scenario Outline: A project is pinned and unpinned from where it is chosen
       When the user pins "web" from <where>
       Then "web" is pinned
@@ -332,37 +335,43 @@ Feature: Projects settings panel
         | the sidebar's project filter                                         |
         | Settings > Projects                                                  |
 
+    @backlog-desktop @backlog-mobile
     Scenario: An archived project leaves the pickers and keeps its threads
       When the user archives "api" in Settings > Projects
       Then "api" is no longer offered in the project pickers
       And its threads, settings and files are kept
       And Settings lists "api" marked "Archived", with "Unarchive" on its page
 
+    @backlog
     Scenario: An archived project with active threads keeps a folder below the open projects
       Given "api" is archived and has an active thread
       When the user looks at the sidebar
       Then "api" has a folder below the open projects
 
+    @backlog-desktop @backlog-mobile
     Scenario: Adding an archived project's folder again unarchives it
       Given "api" is archived
       When the user adds the folder of "api" as a project from the command palette, the phone or the desktop
       Then "api" is no longer archived
 
-    @mobile
+    @backlog @mobile
     Scenario: The phone pins and archives from Organize
       When the user opens Settings > Projects > Organize
       Then each project can be pinned and archived there
 
+    @backlog-mc @backlog-desktop @backlog-mobile
     Scenario: A project on several machines is pinned if any machine says so and archived only if every one does
       Given "shop" has checkouts on "laptop" and "server"
       And "laptop" has "shop" pinned and archived but "server" has neither
       When the user looks at the project pickers
       Then "shop" is listed, pinned
 
+    @backlog-desktop @backlog-mobile
     Scenario: An agent pins and archives a project with its project tool
       When an agent updates "api" through the HAL-C2 project tool with pinned and archived set
       Then "api" is pinned and archived
 
+    @backlog-mc @backlog-desktop @backlog-mobile
     Scenario: An MC that cannot keep pins and archives offers neither
       Given an environment whose MC does not keep project pins and archives
       When the user looks at its projects

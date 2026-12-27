@@ -3,6 +3,9 @@ import { expect, test } from "bun:test";
 import type { TuiClient } from "../connection.ts";
 import {
   checkoutsOf,
+  organizeActions,
+  organizeCheckouts,
+  organizeProjects,
   removeCheckouts,
   renameCheckouts,
   type CheckoutRow,
@@ -47,16 +50,19 @@ test("subfolders of one repository group as one project, as the desktop's defaul
 const say = (refusing: string) => {
   const asked: string[] = [];
   const said: Array<[string, string | undefined]> = [];
-  const answer = (id: string) => {
+  const changes: unknown[] = [];
+  const answer = (id: string, change?: unknown) => {
     asked.push(id);
+    changes.push(change);
     return id === refusing ? Promise.reject(new Error("no")) : Promise.resolve();
   };
   const client = {
-    updateProject: (id: string) => answer(id),
+    updateProject: (id: string, change: unknown) => answer(id, change),
     deleteProject: (id: string) => answer(id),
   } as unknown as TuiClient;
   return {
     asked,
+    changes,
     said,
     say: { client, status: (text: string, kind?: string) => said.push([text, kind]) },
   };
@@ -85,4 +91,79 @@ test("a lone checkout's failure names no machine", async () => {
   const { said, say: s } = say("a");
   await renameCheckouts(s, [shop[0]!], "Shop web", () => "refused");
   expect(said).toEqual([["Rename failed: refused", "error"]]);
+});
+
+const AT = "2026-07-15T12:00:00.000Z";
+const pinned = (of: CheckoutRow): CheckoutRow => ({ ...of, pinnedAt: AT });
+const archived = (of: CheckoutRow): CheckoutRow => ({ ...of, archivedAt: AT });
+
+test("pinned projects come first and archived ones are left out, each in the user's order", () => {
+  const {
+    pickable,
+    pinned: marked,
+    archived: left,
+  } = organizeProjects([
+    row("d"),
+    pinned(row("c")),
+    archived(row("e")),
+    row("a"),
+    pinned(row("b")),
+    pinned(archived(row("f"))),
+  ]);
+  expect(ids(pickable)).toEqual(["c", "b", "d", "a"]);
+  expect(ids(left)).toEqual(["e", "f"]);
+  expect([...marked].sort()).toEqual(["b", "c", "f"]);
+});
+
+test("one machine's pin pins the project on every machine; its archive alone hides nothing", () => {
+  const [laptop, server] = shop as [CheckoutRow, CheckoutRow];
+  const other = row("c", "github.com/acme/other");
+  const rows = [other, pinned(archived(laptop)), server];
+  expect(ids(organizeProjects(rows).pickable)).toEqual(["a", "b", "c"]);
+  expect(organizeProjects(rows).archived).toEqual([]);
+
+  const both = organizeProjects([other, archived(laptop), archived(server)]);
+  expect(ids(both.pickable)).toEqual(["c"]);
+  expect(ids(both.archived)).toEqual(["a", "b"]);
+});
+
+test("rows with no repository identity are organized one by one", () => {
+  const { pickable } = organizeProjects([row("a"), row("b", ""), pinned(row("c", ""))]);
+  expect(ids(pickable)).toEqual(["c", "a", "b"]);
+  expect(ids(organizeProjects([archived(row("a")), row("b")]).pickable)).toEqual(["b"]);
+});
+
+const offers = (rows: CheckoutRow[], keeps: (row: CheckoutRow) => boolean = () => true) =>
+  organizeActions(rows, keeps).map(
+    ({ label, checkouts }) => `${label} ${ids([...checkouts]).join()}`,
+  );
+
+test("an action changes only the checkouts that are not there yet, and has its way back", () => {
+  const [a, b] = shop as [CheckoutRow, CheckoutRow];
+  expect(offers([a, b])).toEqual(["Pin a,b", "Archive a,b"]);
+  expect(offers([pinned(a), archived(b)])).toEqual(["Unpin a", "Archive a"]);
+  expect(offers([archived(a), archived(b)])).toEqual(["Pin a,b", "Unarchive a,b"]);
+});
+
+test("a machine that cannot keep them offers no pin of its own and no archive of the project", () => {
+  const [a, b] = shop as [CheckoutRow, CheckoutRow];
+  expect(offers([a, b], (row) => row.id === "a")).toEqual(["Pin a"]);
+  expect(offers([a, b], () => false)).toEqual([]);
+});
+
+test("an archive the second machine refuses names it and claims no success", async () => {
+  const { asked, changes, said, say: s } = say("b");
+  const [, archive] = organizeActions(shop, () => true);
+  await organizeCheckouts(s, archive!, "shop", () => "refused");
+  expect(asked).toEqual(["a", "b"]);
+  expect(changes).toEqual([{ archived: true }, { archived: true }]);
+  expect(said).toEqual([["Archive failed on server: refused", "error"]]);
+});
+
+test("a pin every machine takes says so", async () => {
+  const { changes, said, say: s } = say("none");
+  const [pin] = organizeActions(shop, () => true);
+  await organizeCheckouts(s, pin!, "shop", () => "refused");
+  expect(changes).toEqual([{ pinned: true }, { pinned: true }]);
+  expect(said).toEqual([["Project shop pinned.", "success"]]);
 });

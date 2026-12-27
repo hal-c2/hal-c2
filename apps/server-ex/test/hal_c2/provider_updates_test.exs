@@ -233,7 +233,9 @@ defmodule HalC2.ProviderUpdatesTest do
   test "with version checks off, listing providers runs no mise and shows the short name",
        %{tmp_dir: dir} do
     path = mise_install(dir, @mise_lists)
-    {:ok, _} = HalC2.Settings.put(%{"enableProviderUpdateChecks" => false}, 0)
+
+    {:ok, _} =
+      HalC2.Settings.put(%{"enableProviderUpdateChecks" => false}, elem(HalC2.Settings.get(), 1))
 
     assert HalC2.ProviderUpdates.advisory("codex", path, "0.1.0")["updateCommand"] ==
              "mise upgrade codex"

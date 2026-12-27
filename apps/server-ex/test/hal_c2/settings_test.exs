@@ -11,24 +11,76 @@ defmodule HalC2.SettingsTest do
     %{path: Path.join(dir, "settings.json")}
   end
 
+  # A write by whoever has just read the settings.
+  defp put(settings), do: Settings.put(settings, version())
+  defp version, do: elem(Settings.get(), 1)
+
   test "writes need the version they read; the document survives a restart", %{path: path} do
-    assert {%{}, 0} = Settings.get()
+    assert {%{}, read} = Settings.get()
     :ok = Settings.watch(self())
 
     doc = %{"enableAssistantStreaming" => false}
-    assert {:ok, 1} = Settings.put(doc, 0)
+    assert {:ok, version} = Settings.put(doc, read)
+    assert version == read + 1
     assert_receive {:hal_c2_settings, _, ^doc}
 
     # Another client's write from the same starting point is refused.
-    assert {:error, :stale} = Settings.put(%{"other" => true}, 0)
-    assert {^doc, 1} = Settings.get()
+    assert {:error, :stale} = Settings.put(%{"other" => true}, read)
+    assert {^doc, ^version} = Settings.get()
 
     assert %{mode: mode} = File.stat!(path)
     assert Bitwise.band(mode, 0o777) == 0o600
 
     :ok = stop_supervised(Settings)
     start_supervised!(Settings)
-    assert {^doc, 0} = Settings.get()
+    assert {^doc, _} = Settings.get()
+  end
+
+  # A run that counts as far as the last one did must not take a write made on what that
+  # one held: the server crashing alone (its heir keeps the table), and the MC restarting.
+  for how <- [:crash, :restart] do
+    test "a write that read the settings before a #{how} is refused" do
+      {_, version} = Settings.get()
+      {:ok, read} = Settings.put(%{"enableAssistantStreaming" => false}, version)
+
+      case unquote(how) do
+        :crash ->
+          :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, Settings)
+          {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, Settings)
+
+        :restart ->
+          :ok = stop_supervised(Settings)
+          start_supervised!(Settings)
+      end
+
+      {:ok, _} = Settings.update(&Map.put(&1, "environmentIcon", "moon"))
+      held = Settings.settings()
+
+      assert {:error, %{"_tag" => "StaleSettings"}} =
+               HalC2.Rpc.handle("hal-c2.writeSettings", %{
+                 "settings" => %{"enableAssistantStreaming" => true},
+                 "version" => read
+               })
+
+      assert Settings.settings() == held
+    end
+  end
+
+  # With no settings server a read answers the defaults, which say nothing of the document
+  # the next server starts with.
+  test "a write that read the settings before the server started is refused", %{path: path} do
+    :ok = stop_supervised(Settings)
+    File.write!(path, ~s({"enableAssistantStreaming": false}))
+    assert {%{}, 0 = read} = Settings.get()
+    start_supervised!(Settings)
+
+    assert {:error, %{"_tag" => "StaleSettings"}} =
+             HalC2.Rpc.handle("hal-c2.writeSettings", %{
+               "settings" => %{"environmentIcon" => "moon"},
+               "version" => read
+             })
+
+    assert Settings.settings() == %{"enableAssistantStreaming" => false}
   end
 
   test "a settings.json saved with a byte-order mark is read, not set aside", %{path: path} do
@@ -36,7 +88,7 @@ defmodule HalC2.SettingsTest do
     File.write!(path, "\uFEFF" <> ~s({"enableAssistantStreaming": false}))
     start_supervised!(Settings)
 
-    assert {%{"enableAssistantStreaming" => false}, 0} = Settings.get()
+    assert Settings.settings() == %{"enableAssistantStreaming" => false}
   end
 
   # A project's new model over a hand edit the MC has not noticed: the model it replaces
@@ -44,25 +96,25 @@ defmodule HalC2.SettingsTest do
   test "a changed model selection takes no option from the file's", %{path: path} do
     old = %{"instanceId" => "codex", "model" => "a", "options" => [%{"id" => "effort"}]}
     document = &%{"projectSettingsOverrides" => %{"p" => %{"defaultModelSelection" => &1}}}
-    {:ok, 1} = Settings.put(document.(old), 0)
+    {:ok, _} = put(document.(old))
     File.write!(path, JSON.encode!(Map.put(document.(old), "hand", true)))
 
     new = %{"instanceId" => "codex", "model" => "b"}
-    assert {:ok, 2} = Settings.put(document.(new), 1)
+    assert {:ok, _} = put(document.(new))
     assert JSON.decode!(File.read!(path)) == Map.put(document.(new), "hand", true)
 
     # The file's own model changed too: the client's choice is taken whole.
     File.write!(path, JSON.encode!(document.(Map.put(old, "model", "c"))))
     newer = %{"instanceId" => "codex", "model" => "d", "options" => []}
-    assert {:ok, 3} = Settings.put(document.(newer), 2)
+    assert {:ok, _} = put(document.(newer))
     assert JSON.decode!(File.read!(path)) == document.(newer)
 
     # The file gained options the client never saw: they were for the file's model.
     plain = %{"instanceId" => "codex", "model" => "e"}
-    assert {:ok, 4} = Settings.put(document.(plain), 3)
+    assert {:ok, _} = put(document.(plain))
     File.write!(path, JSON.encode!(document.(Map.put(old, "model", "f"))))
     last = %{"instanceId" => "codex", "model" => "g"}
-    assert {:ok, 5} = Settings.put(document.(last), 4)
+    assert {:ok, _} = put(document.(last))
     assert JSON.decode!(File.read!(path)) == document.(last)
   end
 
@@ -81,35 +133,32 @@ defmodule HalC2.SettingsTest do
     File.write!(path, text)
     start_supervised!(Settings)
     current = document.("paragraph")
-    assert {^current, 0} = Settings.get()
+    assert {^current, version} = Settings.get()
     assert File.read!(path) == text
 
     # A hand edit back to it changes nothing; the next save writes what is read.
     File.write!(path, text <> "\n")
     send(Settings, :check)
     :sys.get_state(Settings)
-    assert {^current, 0} = Settings.get()
+    assert {^current, ^version} = Settings.get()
 
-    assert {:ok, 1} = Settings.put(Map.put(document.("token"), "other", true), 0)
+    assert {:ok, _} = put(Map.put(document.("token"), "other", true))
     assert JSON.decode!(File.read!(path)) == Map.put(current, "other", true)
   end
 
   # The secret goes from the store; the file the user edited or removed stays theirs.
   describe "secrets taken out by hand are forgotten, not written about," do
     setup %{tmp_dir: dir} do
-      {:ok, 1} =
-        Settings.put(
-          %{
-            "providers" => %{"opencode" => %{"serverPassword" => "pw-1"}},
-            "providerInstances" => %{
-              "work" => %{
-                "driver" => "claudeAgent",
-                "environment" => [%{"name" => "TOKEN", "value" => "sk-1", "sensitive" => true}]
-              }
+      {:ok, _} =
+        put(%{
+          "providers" => %{"opencode" => %{"serverPassword" => "pw-1"}},
+          "providerInstances" => %{
+            "work" => %{
+              "driver" => "claudeAgent",
+              "environment" => [%{"name" => "TOKEN", "value" => "sk-1", "sensitive" => true}]
             }
-          },
-          0
-        )
+          }
+        })
 
       secrets = fn -> Path.wildcard(Path.join(dir, "**/secrets/*.bin")) end
       assert [_, _] = secrets.()
@@ -165,7 +214,7 @@ defmodule HalC2.SettingsTest do
     File.write!(target, "{}")
     File.ln_s!(target, path)
 
-    assert {:ok, 1} = Settings.put(%{"enableAssistantStreaming" => false}, 0)
+    assert {:ok, _} = put(%{"enableAssistantStreaming" => false})
 
     assert {:ok, %{type: :symlink}} = File.lstat(path)
     assert %{"enableAssistantStreaming" => false} = JSON.decode!(File.read!(target))
@@ -186,7 +235,7 @@ defmodule HalC2.SettingsTest do
     theirs = Path.join(dotfiles, "settings.json.tmp")
     File.write!(theirs, "the user's")
 
-    assert {:ok, 1} = Settings.put(%{"enableAssistantStreaming" => false}, 0)
+    assert {:ok, _} = put(%{"enableAssistantStreaming" => false})
 
     assert File.read!(theirs) == "the user's"
     assert %{"enableAssistantStreaming" => false} = JSON.decode!(File.read!(target))
@@ -203,7 +252,7 @@ defmodule HalC2.SettingsTest do
     File.ln_s!("dotfiles/subdir", Path.join(dir, "hop"))
     File.ln_s!("hop/../actual.json", path)
 
-    assert {:ok, 1} = Settings.put(%{"a" => 1}, 0)
+    assert {:ok, _} = put(%{"a" => 1})
 
     assert {:ok, %{type: :symlink}} = File.lstat(path)
     assert %{"a" => 1} = JSON.decode!(File.read!(path))
@@ -240,7 +289,7 @@ defmodule HalC2.SettingsTest do
     assert File.read!(theirs) == "the user's"
     assert Enum.sort(File.ls!(dotfiles)) == ["prefs.json", "prefs.json.tmp"]
     assert File.read!(target) == "{}"
-    assert {%{}, 0} = Settings.get()
+    assert Settings.settings() == %{}
     refute File.exists?(HalC2.Keybindings.path())
   end
 
@@ -264,7 +313,7 @@ defmodule HalC2.SettingsTest do
       end)
 
     File.ln_s!(last, path)
-    assert {:ok, 1} = Settings.put(%{"a" => 1}, 0)
+    assert {:ok, _} = put(%{"a" => 1})
     assert %{"a" => 1} = JSON.decode!(File.read!(target))
 
     File.rm!(path)
@@ -273,7 +322,10 @@ defmodule HalC2.SettingsTest do
     assert {:error, :eloop} = File.read(path)
 
     assert {:error, %{"_tag" => "ServerSettingsError"}} =
-             HalC2.Rpc.handle("hal-c2.writeSettings", %{"settings" => %{"a" => 2}, "version" => 1})
+             HalC2.Rpc.handle("hal-c2.writeSettings", %{
+               "settings" => %{"a" => 2},
+               "version" => version()
+             })
 
     assert %{"a" => 1} = JSON.decode!(File.read!(target))
   end
@@ -316,7 +368,7 @@ defmodule HalC2.SettingsTest do
     assert_receive {:hal_c2_keybindings, _, [%{"key" => "mod+k"}]}
 
     doc = %{"enableAssistantStreaming" => false}
-    assert {:ok, 1} = Settings.put(doc, 0)
+    assert {:ok, _} = put(doc)
     assert_receive {:hal_c2_settings, _, ^doc}
   end
 
@@ -358,23 +410,23 @@ defmodule HalC2.SettingsTest do
     start_supervised!(Settings)
     assert_receive {:hal_c2_settings, _, %{}}
 
-    for version <- 1..2 do
-      doc = %{"enableAssistantStreaming" => version == 1}
-      assert {:ok, ^version} = Settings.put(doc, version - 1)
+    for streaming <- [true, false] do
+      doc = %{"enableAssistantStreaming" => streaming}
+      assert {:ok, _} = put(doc)
       assert_receive {:hal_c2_settings, _, ^doc}
     end
   end
 
   test "the settings last published stay readable while Settings is down" do
     doc = %{"enableAssistantStreaming" => false}
-    assert {:ok, 1} = Settings.put(doc, 0)
+    assert {:ok, version} = put(doc)
     :ok = Supervisor.terminate_child(HalC2.Settings.Supervisor, Settings)
 
-    assert Settings.try_get() == {:ok, {doc, 1}}
+    assert Settings.try_get() == {:ok, {doc, version}}
     assert Settings.settings() == doc
 
     {:ok, _} = Supervisor.restart_child(HalC2.Settings.Supervisor, Settings)
-    assert Settings.get() == {doc, 0}
+    assert Settings.settings() == doc
   end
 
   test "watching and unwatching while Settings is down takes effect when it is back" do
@@ -396,7 +448,7 @@ defmodule HalC2.SettingsTest do
     assert Enum.sort(kb_refs) == Enum.sort([kept, added])
 
     doc = %{"enableAssistantStreaming" => false}
-    assert {:ok, 1} = Settings.put(doc, 0)
+    assert {:ok, _} = put(doc)
     assert_receive {:hal_c2_watched, next_refs, {:hal_c2_settings, _, ^doc}}
     assert Enum.sort(next_refs) == Enum.sort([kept, added])
   end
@@ -448,8 +500,8 @@ defmodule HalC2.SettingsTest do
     }
 
     # The save path.
-    assert {:ok, 1} = Settings.put(legacy, 0)
-    {settings, 1} = Settings.get()
+    assert {:ok, _} = put(legacy)
+    settings = Settings.settings()
     assert settings["usageLimitSources"]["hub-old"]["managementKey"] == "••••••"
     refute File.read!(path) =~ plain
     assert File.read!(sealed_path) == plain
@@ -503,7 +555,7 @@ defmodule HalC2.SettingsTest do
     File.write!(path, JSON.encode!(legacy))
     File.rm!(sealed_path)
     start_supervised!(Settings)
-    {settings, 0} = Settings.get()
+    settings = Settings.settings()
     assert settings["usageLimitSources"]["hub-old"]["managementKey"] == "••••••"
     refute File.read!(path) =~ plain
     assert File.read!(sealed_path) == plain
@@ -511,15 +563,16 @@ defmodule HalC2.SettingsTest do
 
   test "a write queued by the release before writers were named is the plugin host's from its process, else a client's" do
     doc = %{"enableAssistantStreaming" => false}
-    assert {:ok, 1} = GenServer.call(Settings, {:put, doc, 0})
-    assert {:error, :stale} = GenServer.call(Settings, {:put, %{"other" => true}, 0})
+    read = version()
+    assert {:ok, version} = GenServer.call(Settings, {:put, doc, read})
+    assert {:error, :stale} = GenServer.call(Settings, {:put, %{"other" => true}, read})
 
     off = Map.put(doc, "plugins", %{"jira-tools" => %{"enabled" => false}})
 
     assert {:error, %{"_tag" => "ServerSettingsError"}} =
-             GenServer.call(Settings, {:put, off, 1})
+             GenServer.call(Settings, {:put, off, version})
 
-    assert {^doc, 1} = Settings.get()
+    assert {^doc, ^version} = Settings.get()
 
     test = self()
 
@@ -527,13 +580,13 @@ defmodule HalC2.SettingsTest do
       spawn_link(fn ->
         Process.register(self(), HalC2.Plugins)
         send(test, :registered)
-        receive do: (:write -> send(test, GenServer.call(Settings, {:put, off, 1})))
+        receive do: (:write -> send(test, GenServer.call(Settings, {:put, off, version})))
       end)
 
     assert_receive :registered
     send(host, :write)
-    assert_receive {:ok, 2}
-    assert {^off, 2} = Settings.get()
+    assert_receive {:ok, version}
+    assert {^off, ^version} = Settings.get()
   end
 
   test "an agent sandbox host that names no host is refused when written, not once held" do
@@ -549,16 +602,16 @@ defmodule HalC2.SettingsTest do
     assert message =~ ~s("not a host" is not a host)
 
     # One already in settings.json is the user's to fix; it holds no other change back.
-    {:ok, 1} = Settings.put(project.(["not a host"]), 0)
+    {:ok, _} = put(project.(["not a host"]))
     assert Settings.validate(Map.put(project.(["not a host"]), "other", true)) == :ok
   end
 
   test "snooze options are kept to one to eight a client can read; a reset drops them" do
-    write = &HalC2.Rpc.handle("hal-c2.writeSettings", %{"settings" => &1, "version" => &2})
+    write = &HalC2.Rpc.handle("hal-c2.writeSettings", %{"settings" => &1, "version" => version()})
     option = &%{"kind" => "after", "minutes" => &1}
     eight = Enum.map(1..8, option)
 
-    assert {:ok, %{"version" => 1}} = write.(%{"snoozeOptions" => eight}, 0)
+    assert {:ok, _} = write.(%{"snoozeOptions" => eight})
     assert Settings.settings()["snoozeOptions"] == eight
 
     for refused <- [
@@ -572,43 +625,43 @@ defmodule HalC2.SettingsTest do
           "In 1 hour"
         ] do
       assert {:error, %{"_tag" => "ServerSettingsError", "message" => _}} =
-               write.(%{"snoozeOptions" => refused}, 1)
+               write.(%{"snoozeOptions" => refused})
     end
 
     assert Settings.settings()["snoozeOptions"] == eight
 
     at = %{"kind" => "at", "day" => "monday", "time" => "18:00", "id" => "kept"}
-    assert {:ok, %{"version" => 2}} = write.(%{"snoozeOptions" => [at]}, 1)
-    assert {:ok, %{"version" => 3}} = write.(%{}, 2)
+    assert {:ok, _} = write.(%{"snoozeOptions" => [at]})
+    assert {:ok, _} = write.(%{})
     refute Map.has_key?(Settings.settings(), "snoozeOptions")
   end
 
   test "agents use the provider's own subagents until the setting says HAL-C2 workers" do
     refute Settings.hal_c2_subagents?()
 
-    {:ok, 1} = Settings.put(%{"nativeSubagents" => "hal-c2"}, 0)
+    {:ok, _} = put(%{"nativeSubagents" => "hal-c2"})
     assert Settings.hal_c2_subagents?()
 
-    {:ok, 2} = Settings.put(%{"nativeSubagents" => "provider"}, 1)
+    {:ok, _} = put(%{"nativeSubagents" => "provider"})
     refute Settings.hal_c2_subagents?()
   end
 
   test "pull request wakes are on until the setting turns them off" do
     assert Settings.pull_request_wakes?()
 
-    {:ok, 1} = Settings.put(%{"pullRequestWakesEnabled" => false}, 0)
+    {:ok, _} = put(%{"pullRequestWakesEnabled" => false})
     refute Settings.pull_request_wakes?()
 
-    {:ok, 2} = Settings.put(%{"pullRequestWakesEnabled" => true}, 1)
+    {:ok, _} = put(%{"pullRequestWakesEnabled" => true})
     assert Settings.pull_request_wakes?()
   end
 
   test "settings stay readable while the settings server cannot answer" do
     doc = %{"enableAssistantStreaming" => false}
-    assert {:ok, 1} = Settings.put(doc, 0)
+    assert {:ok, version} = put(doc)
 
     :ok = :sys.suspend(Settings)
-    assert {^doc, 1} = Settings.get()
+    assert {^doc, ^version} = Settings.get()
     :ok = :sys.resume(Settings)
   end
 
@@ -668,15 +721,12 @@ defmodule HalC2.SettingsTest do
   end
 
   test "a provider the project turned off keeps the project's reason; one off on the MC says only that" do
-    assert {:ok, 1} =
-             Settings.put(
-               %{
-                 "projectSettingsOverrides" => %{
-                   "off" => %{"providerInstances" => %{"codex-work" => %{"enabled" => false}}}
-                 }
-               },
-               0
-             )
+    assert {:ok, _} =
+             put(%{
+               "projectSettingsOverrides" => %{
+                 "off" => %{"providerInstances" => %{"codex-work" => %{"enabled" => false}}}
+               }
+             })
 
     entry = %{"instanceId" => "codex-work", "enabled" => true, "status" => "ready"}
     [off] = Settings.providers_for("off", [entry])
@@ -696,17 +746,14 @@ defmodule HalC2.SettingsTest do
   end
 
   test "an instance's driver setting is its own, else its driver's, and blank is unset" do
-    assert {:ok, 1} =
-             Settings.put(
-               %{
-                 "providers" => %{"codex" => %{"launchArgs" => "--strict-config"}},
-                 "providerInstances" => %{
-                   "codex_work" => %{"driver" => "codex", "config" => %{"launchArgs" => "-c a=1"}},
-                   "codex_home" => %{"driver" => "codex", "config" => %{"launchArgs" => "  "}}
-                 }
-               },
-               0
-             )
+    assert {:ok, _} =
+             put(%{
+               "providers" => %{"codex" => %{"launchArgs" => "--strict-config"}},
+               "providerInstances" => %{
+                 "codex_work" => %{"driver" => "codex", "config" => %{"launchArgs" => "-c a=1"}},
+                 "codex_home" => %{"driver" => "codex", "config" => %{"launchArgs" => "  "}}
+               }
+             })
 
     assert Settings.instance_setting("codex_work", "launchArgs") == "-c a=1"
     assert Settings.instance_setting("codex_home", "launchArgs") == "--strict-config"
@@ -716,19 +763,16 @@ defmodule HalC2.SettingsTest do
   end
 
   test "an instance's binary path replaces the executable of its command" do
-    assert {:ok, 1} =
-             Settings.put(
-               %{
-                 "providers" => %{"codex" => %{"binaryPath" => " /opt/codex/bin/codex "}},
-                 "providerInstances" => %{
-                   "codex_work" => %{
-                     "driver" => "codex",
-                     "config" => %{"binaryPath" => "~/bin/codex"}
-                   }
+    assert {:ok, _} =
+             put(%{
+               "providers" => %{"codex" => %{"binaryPath" => " /opt/codex/bin/codex "}},
+               "providerInstances" => %{
+                 "codex_work" => %{
+                   "driver" => "codex",
+                   "config" => %{"binaryPath" => "~/bin/codex"}
                  }
-               },
-               0
-             )
+               }
+             })
 
     assert Settings.instance_command("codex", ["codex", "app-server"]) ==
              ["/opt/codex/bin/codex", "app-server"]
@@ -755,7 +799,7 @@ defmodule HalC2.SettingsTest do
     } do
       token = %{"name" => "ANTHROPIC_AUTH_TOKEN", "value" => "sk-1", "sensitive" => true}
       plain = %{"name" => "BASE", "value" => "https://x", "sensitive" => false}
-      assert {:ok, 1} = Settings.put(instance([token, plain]), 0)
+      assert {:ok, _} = put(instance([token, plain]))
 
       assert [%{"name" => "ANTHROPIC_AUTH_TOKEN", "value" => "", "valueRedacted" => true}, ^plain] =
                variables()
@@ -768,11 +812,11 @@ defmodule HalC2.SettingsTest do
              }
 
       # A client sends back what it read: the stored value stays.
-      assert {:ok, 2} = Settings.put(Settings.settings(), 1)
+      assert {:ok, _} = put(Settings.settings())
       assert Settings.instance_env("claudeAgent_work")["ANTHROPIC_AUTH_TOKEN"] == "sk-1"
 
       # A new value replaces it.
-      assert {:ok, 3} = Settings.put(instance([%{token | "value" => "sk-2"}]), 2)
+      assert {:ok, _} = put(instance([%{token | "value" => "sk-2"}]))
       assert Settings.instance_env("claudeAgent_work") == %{"ANTHROPIC_AUTH_TOKEN" => "sk-2"}
     end
 
@@ -783,10 +827,10 @@ defmodule HalC2.SettingsTest do
 
     test "a removed or plain variable forgets its secret", %{tmp_dir: dir} do
       token = %{"name" => "TOKEN", "value" => "sk-1", "sensitive" => true}
-      assert {:ok, 1} = Settings.put(instance([token]), 0)
+      assert {:ok, _} = put(instance([token]))
       assert [_] = Path.wildcard(Path.join(dir, "**/secrets/provider-env-*.bin"))
 
-      assert {:ok, 2} = Settings.put(instance([]), 1)
+      assert {:ok, _} = put(instance([]))
       assert [] = Path.wildcard(Path.join(dir, "**/secrets/provider-env-*.bin"))
       assert Settings.instance_env("claudeAgent_work") == %{}
     end
@@ -795,7 +839,7 @@ defmodule HalC2.SettingsTest do
       tmp_dir: dir
     } do
       token = %{"name" => "API_KEY", "value" => "sk-1", "sensitive" => true}
-      assert {:ok, 1} = Settings.put(instance([token]), 0)
+      assert {:ok, _} = put(instance([token]))
 
       # A client renamed the stored row without a new value.
       renamed = %{
@@ -805,7 +849,7 @@ defmodule HalC2.SettingsTest do
         "valueRedacted" => true
       }
 
-      assert {:ok, 2} = Settings.put(instance([renamed]), 1)
+      assert {:ok, _} = put(instance([renamed]))
 
       assert [%{"name" => "OPENAI_KEY", "value" => "", "sensitive" => true} = variable] =
                variables()
@@ -823,7 +867,7 @@ defmodule HalC2.SettingsTest do
         |> Map.put("providers", %{"opencode" => %{"serverPassword" => "pw-1"}})
         |> Map.put("usageLimitSources", %{"hub" => %{"managementKey" => "key-1"}})
 
-      assert {:ok, 1} = Settings.put(doc, 0)
+      assert {:ok, version} = put(doc)
       password = fn -> Settings.settings()["providers"]["opencode"]["serverPassword"] end
 
       config = HalC2.Paths.config_dir()
@@ -835,8 +879,8 @@ defmodule HalC2.SettingsTest do
         |> Map.put("providers", %{"opencode" => %{"serverPassword" => "pw-2"}})
         |> Map.put("usageLimitSources", %{"hub" => %{"managementKey" => "key-2"}})
 
-      assert {:error, _} = Settings.put(replaced, 1)
-      assert {:error, _} = Settings.put(%{}, 1)
+      assert {:error, _} = put(replaced)
+      assert {:error, _} = put(%{})
       File.chmod!(config, 0o700)
 
       assert Settings.instance_env("claudeAgent_work") == %{"TOKEN" => "sk-1"}
@@ -852,7 +896,7 @@ defmodule HalC2.SettingsTest do
         ])
 
       assert File.read!(sealed_key) == "key-1"
-      assert {_, 1} = Settings.get()
+      assert version() == version
     end
 
     # Every kind of secret a save stores, and each store that can fail: the ones that
@@ -880,7 +924,7 @@ defmodule HalC2.SettingsTest do
         })
       end
 
-      assert {:ok, 1} = Settings.update(fn _ -> doc.("earlier") end)
+      assert {:ok, _} = Settings.update(fn _ -> doc.("earlier") end)
       secrets = Path.join(HalC2.Paths.data_dir(), "secrets")
       stored = fn -> Map.new(File.ls!(secrets), &{&1, File.read(Path.join(secrets, &1))}) end
       held = Map.filter(stored.(), fn {_file, value} -> value == {:ok, "earlier"} end)
@@ -910,7 +954,7 @@ defmodule HalC2.SettingsTest do
       assert stored.() == before
       File.rmdir!(tmp)
 
-      assert {:ok, 2} = Settings.update(fn _ -> doc.("refused") end)
+      assert {:ok, _} = Settings.update(fn _ -> doc.("refused") end)
       assert Enum.all?(Map.keys(held), &(stored.()[&1] == {:ok, "refused"}))
     end
 
@@ -921,7 +965,7 @@ defmodule HalC2.SettingsTest do
       files = fn -> path |> Path.dirname() |> Path.join("**/secrets/provider-setting-*") end
 
       config = %{"authMethod" => "gemini-api-key", "apiKey" => "key-1"}
-      assert {:ok, 1} = Settings.put(%{"providerInstances" => gemini.(config)}, 0)
+      assert {:ok, _} = put(%{"providerInstances" => gemini.(config)})
       assert shown.() == %{config | "apiKey" => "••••••"}
       refute File.read!(path) =~ "key-1"
       assert key.() == "key-1"
@@ -929,33 +973,33 @@ defmodule HalC2.SettingsTest do
       assert HalC2.Acp.Antigravity.config("g")["apiKey"] == "key-1"
 
       # Sent back as it was read it stays; a new one replaces it; an empty one forgets it.
-      assert {:ok, 2} = Settings.put(Settings.settings(), 1)
+      assert {:ok, _} = put(Settings.settings())
       assert key.() == "key-1"
       replaced = %{config | "apiKey" => "key-2"}
-      assert {:ok, 3} = Settings.put(%{"providerInstances" => gemini.(replaced)}, 2)
+      assert {:ok, _} = put(%{"providerInstances" => gemini.(replaced)})
       assert key.() == "key-2"
       cleared = %{config | "apiKey" => ""}
-      assert {:ok, 4} = Settings.put(%{"providerInstances" => gemini.(cleared)}, 3)
+      assert {:ok, _} = put(%{"providerInstances" => gemini.(cleared)})
       assert shown.() == cleared
       assert key.() == nil
       assert [] = Path.wildcard(files.())
 
       # A mark with nothing stored behind it is no secret.
       marked = %{config | "apiKey" => "••••••"}
-      assert {:ok, 5} = Settings.put(%{"providerInstances" => gemini.(marked)}, 4)
+      assert {:ok, _} = put(%{"providerInstances" => gemini.(marked)})
       assert shown.() == Map.delete(config, "apiKey")
 
       # An instance that goes takes its secret with it.
-      assert {:ok, 6} = Settings.put(%{"providerInstances" => gemini.(config)}, 5)
+      assert {:ok, _} = put(%{"providerInstances" => gemini.(config)})
       assert [_] = Path.wildcard(files.())
-      assert {:ok, 7} = Settings.put(%{}, 6)
+      assert {:ok, _} = put(%{})
       assert [] = Path.wildcard(files.())
     end
 
     test "a setting nobody describes is a secret by its name", %{path: path} do
       config = %{"accessToken" => "tok-1", "endpoint" => "https://x", "tokens" => [1, true]}
       gone = %{"driver" => "gone", "config" => config}
-      assert {:ok, 1} = Settings.put(%{"providerInstances" => %{"g" => gone}}, 0)
+      assert {:ok, _} = put(%{"providerInstances" => %{"g" => gone}})
 
       assert Settings.settings()["providerInstances"]["g"]["config"] ==
                %{config | "accessToken" => "••••••"}
@@ -968,7 +1012,7 @@ defmodule HalC2.SettingsTest do
       model = %{"slug" => "local-one", "name" => "Local one"}
       instance = %{"driver" => "grok", "config" => %{"customModels" => model}}
 
-      assert {:ok, 1} = Settings.put(%{"providerInstances" => %{"g" => instance}}, 0)
+      assert {:ok, _} = put(%{"providerInstances" => %{"g" => instance}})
       assert HalC2.Acp.setting("g", "customModels") == model
     end
 
@@ -1078,25 +1122,25 @@ defmodule HalC2.SettingsTest do
 
     test "stays one when it is replaced while its provider is gone", %{path: path} do
       provider(Acme)
-      assert {:ok, 1} = save(phrase("one"))
+      assert {:ok, _} = save(phrase("one"))
       provider(nil)
 
-      assert {:ok, 2} = save(phrase("two"))
+      assert {:ok, _} = save(phrase("two"))
       assert saved() == phrase(@marker)
       refute File.read!(path) =~ "two"
       assert phrase() == "two"
       assert [_] = secret_files()
 
       # Clearing it, or dropping it, still forgets it.
-      assert {:ok, 3} = save(phrase(""))
+      assert {:ok, _} = save(phrase(""))
       assert saved() == phrase("")
       assert [] = secret_files()
       assert phrase() == nil
 
       provider(Acme)
-      assert {:ok, 4} = save(phrase("three"))
+      assert {:ok, _} = save(phrase("three"))
       provider(nil)
-      assert {:ok, 5} = save(%{"region" => "eu"})
+      assert {:ok, _} = save(%{"region" => "eu"})
       assert [] = secret_files()
       assert saved() == %{"region" => "eu"}
     end
@@ -1130,7 +1174,7 @@ defmodule HalC2.SettingsTest do
 
     test "typed in the file while its provider is gone is taken up as one", %{path: path} do
       provider(Acme)
-      assert {:ok, 1} = save(phrase("one"))
+      assert {:ok, _} = save(phrase("one"))
       provider(nil)
       :ok = stop_supervised(Settings)
       File.write!(path, path |> File.read!() |> String.replace(@marker, "two"))
@@ -1143,23 +1187,23 @@ defmodule HalC2.SettingsTest do
 
     test "is plain text once its provider says so" do
       provider(Acme)
-      assert {:ok, 1} = save(phrase("one"))
+      assert {:ok, _} = save(phrase("one"))
       provider(PlainAcme)
-      assert {:ok, 2} = save(phrase("two"))
+      assert {:ok, _} = save(phrase("two"))
       assert saved() == phrase("two")
       assert [] = secret_files()
     end
 
     test "that cannot be deleted does not fail the save that clears it", %{path: path} do
       provider(Acme)
-      assert {:ok, 1} = save(phrase("one"))
+      assert {:ok, _} = save(phrase("one"))
       File.chmod!(secrets(), 0o500)
       on_exit(fn -> File.chmod(secrets(), 0o700) end)
 
       log =
         ExUnit.CaptureLog.capture_log(fn ->
-          for {config, version} <- [{phrase(""), 2}, {%{"region" => "eu"}, 3}] do
-            assert {:ok, ^version} = save(config)
+          for config <- [phrase(""), %{"region" => "eu"}] do
+            assert {:ok, _} = save(config)
             assert JSON.decode!(File.read!(path))["providerInstances"]["work"]["config"] == config
             assert phrase() == nil
           end
@@ -1171,30 +1215,30 @@ defmodule HalC2.SettingsTest do
       refute log =~ "one"
 
       File.chmod!(secrets(), 0o700)
-      assert {:ok, 4} = save(phrase(""))
+      assert {:ok, _} = save(phrase(""))
       assert [] = secret_files()
     end
 
     # The store is all or nothing, so it must know what it would put back.
     test "that cannot be read fails the save that replaces it" do
       provider(Acme)
-      assert {:ok, 1} = save(phrase("one"))
+      assert {:ok, version} = save(phrase("one"))
       [file] = secret_files()
       File.rm!(file)
       File.mkdir!(file)
 
       assert {:error, %{"message" => message}} = save(phrase("two"))
       refute message =~ "two"
-      assert {_, 1} = Settings.get()
+      assert version() == version
 
       # Clearing it needs nothing back.
-      assert {:ok, 2} = save(phrase(""))
+      assert {:ok, _} = save(phrase(""))
       assert phrase() == nil
     end
 
     test "left behind by a cleared field is no change to save again", %{path: path} do
       provider(Acme)
-      assert {:ok, 1} = save(phrase("one"))
+      assert {:ok, _} = save(phrase("one"))
       :ok = stop_supervised(Settings)
       File.write!(path, path |> File.read!() |> String.replace(@marker, ""))
       File.chmod!(secrets(), 0o500)
@@ -1202,11 +1246,12 @@ defmodule HalC2.SettingsTest do
 
       # The MC starts although it cannot delete it.
       start_supervised!(Settings)
+      version = version()
       :ok = Settings.watch(self())
       assert phrase() == nil
       for _ <- 1..3, do: Settings.seal_provider_settings()
       state = :sys.get_state(Settings)
-      assert {_, 0} = Settings.get()
+      assert version() == version
       refute_received {:hal_c2_settings, _, _}
 
       # It goes once it can.
@@ -1419,7 +1464,7 @@ defmodule HalC2.SettingsTest do
     # replaced cannot be put back either.
     for by <- [:retry, :restart] do
       test "comes back by a #{by} when a refused save could not put it back", %{path: path} do
-        assert {:ok, 1} = keep("one", "first")
+        assert {:ok, version} = keep("one", "first")
         document = File.read!(path)
 
         before_document(fn ->
@@ -1434,7 +1479,7 @@ defmodule HalC2.SettingsTest do
 
         refute log =~ ~r/one|two|first|second/
         Application.delete_env(:hal_c2, :host_tokens_hook)
-        assert {_, 1} = Settings.get()
+        assert version() == version
         assert File.read!(path) == document
         open()
 
@@ -1448,10 +1493,10 @@ defmodule HalC2.SettingsTest do
     end
 
     test "is not put back over the one a finished save stored", %{path: path} do
-      assert {:ok, 1} = keep("one", "first")
+      assert {:ok, _} = keep("one", "first")
       document = File.read!(path)
       # The mark is the same, so nothing in the document's text tells the two saves apart.
-      assert {:ok, 2} = keep("two", "second")
+      assert {:ok, _} = keep("two", "second")
       assert File.read!(path) == document
       restart()
       assert kept() == {"two", "second"}
@@ -1460,16 +1505,16 @@ defmodule HalC2.SettingsTest do
 
     for by <- [:setting, :variable] do
       test "that cannot be deleted (#{by}) keeps no save from going through", %{path: path} do
-        assert {:ok, 1} = keep("one", "first")
+        assert {:ok, _} = keep("one", "first")
         shut()
         {phrase, token} = if unquote(by) == :setting, do: {"", @marker}, else: {@marker, nil}
-        assert {:ok, 2} = keep(phrase, token)
+        assert {:ok, _} = keep(phrase, token)
 
         left = if unquote(by) == :setting, do: {nil, "first"}, else: {"one", nil}
         assert kept() == left
 
         # Nor does one of other settings, or a start.
-        assert {:ok, 3} = keep(phrase, token, %{"enableAssistantStreaming" => false})
+        assert {:ok, _} = keep(phrase, token, %{"enableAssistantStreaming" => false})
         restart()
         assert Settings.settings()["enableAssistantStreaming"] == false
         assert kept() == left
@@ -1493,7 +1538,7 @@ defmodule HalC2.SettingsTest do
     end
 
     test "that a start could not delete goes once it can, a variable's too", %{path: path} do
-      assert {:ok, 1} = keep("one", "first")
+      assert {:ok, _} = keep("one", "first")
       :ok = stop_supervised(Settings)
       File.write!(path, JSON.encode!(instances("", nil)))
       shut()
@@ -1507,7 +1552,7 @@ defmodule HalC2.SettingsTest do
     end
 
     test "is left alone while settings.json cannot be read, and read again after", %{path: path} do
-      assert {:ok, 1} = keep("one", "first")
+      assert {:ok, _} = keep("one", "first")
       document = File.read!(path)
       :ok = stop_supervised(Settings)
       File.write!(path, "{" <> document)
@@ -1524,7 +1569,7 @@ defmodule HalC2.SettingsTest do
 
     # An editor's save can be half done, so what a missing document named is not known.
     test "is left alone while there is no settings.json at a start", %{path: path} do
-      assert {:ok, 1} = keep("one", "first")
+      assert {:ok, _} = keep("one", "first")
       document = File.read!(path)
       :ok = stop_supervised(Settings)
       File.rm!(path)
@@ -1542,10 +1587,10 @@ defmodule HalC2.SettingsTest do
     # A release upgrade puts new code under the state an earlier release made.
     test "is kept and swept by a process from before there were asides" do
       :sys.replace_state(Settings, &Map.drop(&1, [:missing, :seal_retry]))
-      assert {:ok, 1} = keep("one", "first")
+      assert {:ok, _} = keep("one", "first")
       :sys.replace_state(Settings, &Map.drop(&1, [:missing, :seal_retry]))
       shut()
-      assert {:ok, 2} = keep("", nil)
+      assert {:ok, _} = keep("", nil)
       :sys.replace_state(Settings, &Map.delete(&1, :missing))
       open()
       send(Settings, :seal_provider_settings)
@@ -1580,15 +1625,15 @@ defmodule HalC2.SettingsTest do
            mcp-connector-a.bin my-provider-env-a.bin note.txt)
 
       others = for name <- names, do: Path.join(secrets(), name)
-      assert {:ok, 1} = keep("one", "first")
+      assert {:ok, _} = keep("one", "first")
       for file <- others, do: File.write!(file, "theirs")
-      assert {:ok, 2} = keep("", nil)
+      assert {:ok, _} = keep("", nil)
       assert [] = provider_files()
       for file <- others, do: assert(File.read!(file) == "theirs")
 
       # A start's too. There a host token no settings name goes by `HostTokens.sweep/1`.
       others = Enum.reject(others, &(&1 =~ "host-token"))
-      assert {:ok, 3} = keep("one", "first")
+      assert {:ok, _} = keep("one", "first")
       :ok = stop_supervised(Settings)
       File.write!(path, JSON.encode!(instances("", nil)))
       start_supervised!(Settings)

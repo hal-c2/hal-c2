@@ -14,6 +14,7 @@
 #   https://github.com/pingdotgg/t3code/pull/2829
 #   https://github.com/hal-c2/hal-c2/issues/3305
 #   https://github.com/hal-c2/hal-c2/issues/3888
+#   https://github.com/hal-c2/hal-c2/issues/4225 (a turn left starting as its start was lost)
 #   packages/contracts/src/orchestrationV2.ts (run.updated, run-attempt.updated, provider-turn.updated,
 #     node.updated, turn-item.updated, message.updated, runtime-request.updated,
 #     provider-thread.updated, provider-session.updated, queue.resume)
@@ -441,6 +442,17 @@ Feature: Recovering from restarts and releasing idle sessions
       | codex       |
       | claudeAgent |
       | opencode    |
+
+  # That part is the effects worker. The providers and their turns run apart from it.
+  @mc
+  Scenario: A turn fails when the part of the MC that was starting it crashes
+    Given a provider is working on a turn of "t2"
+    And thread "t1" exists in "demo"
+    And a turn of "t1" is starting, with a queued message "Next"
+    When the part of the MC that starts turns crashes and is started again
+    Then the turn of "t1" fails, saying to send the message again
+    And a run for "Next" starts
+    And the provider is still working on the turn of "t2"
 
   # Nothing is left to interrupt, so the stop ends the run itself. The stop holds the
   # queue behind it, as any Stop does (queue-and-steering.feature).
