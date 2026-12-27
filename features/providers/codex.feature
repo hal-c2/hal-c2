@@ -2307,7 +2307,7 @@ Feature: Codex
     Then text generation completes without failing on the MCP server launch arguments
 
   # Upstream #27928: Codex turns omitted cyberAccessProgram so users could not keep ordinary chats on Standard or choose an advertised Daybreak program.
-  @backlog @mc @desktop @plugin-codex
+  @mc @desktop @plugin-codex @backlog-desktop
   Scenario: Daybreak-eligible Codex models expose a Cyber Access choice and send it on every turn
     Given a catalog Codex model advertises Daybreak cyber access programs
     When the user selects that model for a thread

@@ -354,6 +354,162 @@ defmodule HalC2.Steps.Providers.CodexSession do
     context
   end
 
+  # --- Cyber Access ------------------------------------------------------------------
+
+  @daybreak_only "gpt-6-luna-daybreak"
+
+  # GPT-6 Luna offers Standard and both Daybreak programs, and its sibling runs only under
+  # Daybreak. GPT-5.5 has no programs.
+  step "a catalog Codex model advertises Daybreak cyber access programs", context do
+    context = World.fake_providers(context)
+
+    models =
+      for {slug, programs} <- [
+            {"gpt-6-luna", ~w(standard daybreakBlue daybreakRed)},
+            {@daybreak_only, ~w(daybreakBlue daybreakRed)},
+            {"gpt-5.5", nil}
+          ] do
+        %{
+          "id" => slug,
+          "model" => slug,
+          "displayName" => slug,
+          "isDefault" => slug == "gpt-6-luna",
+          "supportedReasoningEfforts" => [%{"reasoningEffort" => "high"}],
+          "availableAccessPrograms" => programs && %{"cyber" => programs}
+        }
+      end
+
+    World.put_os_env("FAKE_CODEX_MODELS", JSON.encode!(models))
+    context
+  end
+
+  step "the user selects that model for a thread", context do
+    {models, context} = codex_models(context)
+
+    context =
+      World.launch_on(context, @thread, "codex", "hello", %{
+        "modelSelection" => cyber_selection("gpt-6-luna", "daybreakRed")
+      })
+
+    World.await_runs(context, @thread, ["completed"])
+    Map.put(context, :codex_models, models)
+  end
+
+  step "the model controls offer a Cyber Access choice that defaults to Standard unless Daybreak is configured or required",
+       context do
+    choice = cyber(context.codex_models, "gpt-6-luna")
+    assert choice["label"] == "Cyber Access"
+
+    assert for(o <- choice["options"], do: {o["id"], o["label"]}) == [
+             {"standard", "Standard"},
+             {"daybreakBlue", "Daybreak Blue"},
+             {"daybreakRed", "Daybreak Red"}
+           ]
+
+    assert cyber_default(context.codex_models, "gpt-6-luna") == "standard"
+    # Required: this one runs only under Daybreak.
+    assert cyber_default(context.codex_models, @daybreak_only) == "daybreakBlue"
+    assert cyber(context.codex_models, "gpt-5.5") == nil
+
+    # Configured: Codex's own `daybreak = true`.
+    World.put_os_env("FAKE_CODEX_CONFIG", JSON.encode!(%{"daybreak" => true}))
+    {models, context} = codex_models(context)
+    assert cyber_default(models, "gpt-6-luna") == "daybreakBlue"
+
+    World.put_os_env("FAKE_CODEX_CONFIG", nil)
+    {models, context} = codex_models(context)
+    assert cyber_default(models, "gpt-6-luna") == "standard"
+    context
+  end
+
+  step "each started turn sends the selected cyber access program to Codex", context do
+    context = World.post_message(context, @thread, "again")
+    World.await_runs(context, @thread, ["completed", "completed"])
+
+    # A thread that picks none sends its model's default, and one whose model has no
+    # programs sends none, not even what was picked for another model.
+    context =
+      for {title, model, picked} <- [
+            {"Unpicked", "gpt-6-luna", nil},
+            {"Daybreak only", @daybreak_only, nil},
+            {"No programs", "gpt-5.5", "daybreakRed"}
+          ],
+          reduce: context do
+        context ->
+          context =
+            World.launch_on(context, title, "codex", "hello", %{
+              "modelSelection" => cyber_selection(model, picked)
+            })
+
+          World.await_runs(context, title, ["completed"])
+          context
+      end
+
+    assert for(turn <- turn_starts(context), do: Map.fetch(turn, "cyberAccessProgram")) == [
+             {:ok, "daybreakRed"},
+             {:ok, "daybreakRed"},
+             {:ok, "standard"},
+             {:ok, "daybreakBlue"},
+             :error
+           ]
+
+    context
+  end
+
+  step "custom models or API-key logins with cyber access disabled do not show the selector",
+       context do
+    World.merge_settings(%{"providers" => %{"codex" => %{"customModels" => ["my-codex"]}}})
+    {models, context} = codex_models(context)
+    assert cyber(models, "gpt-6-luna")
+    # The custom model still borrows the catalog model's other options.
+    assert ["reasoningEffort"] = for(d <- descriptors(models, "my-codex"), do: d["id"])
+
+    # An API key keeps the choice until Codex's config turns the programs off.
+    World.put_os_env("FAKE_CODEX_ACCOUNT", "apiKey")
+    {models, context} = codex_models(context)
+    assert cyber(models, "gpt-6-luna")
+
+    off = JSON.encode!(%{"features" => %{"api_key_cyber_access_programs" => false}})
+    World.put_os_env("FAKE_CODEX_CONFIG", off)
+    {models, context} = codex_models(context)
+    assert cyber(models, "gpt-6-luna") == nil
+    assert cyber(models, @daybreak_only) == nil
+
+    # The same setting says nothing of a ChatGPT sign-in.
+    World.put_os_env("FAKE_CODEX_ACCOUNT", "chatgpt")
+    {models, context} = codex_models(context)
+    assert cyber(models, "gpt-6-luna")
+    context
+  end
+
+  # The models clients get for Codex once the MC has checked it again.
+  defp codex_models(context) do
+    HalC2.Codex.Provider.load()
+    {providers, context} = World.provider_list(context)
+    {Enum.find(providers, &(&1["instanceId"] == "codex"))["models"], context}
+  end
+
+  defp descriptors(models, slug) do
+    model = Enum.find(models, &(&1["slug"] == slug))
+    assert model, "no model #{slug}"
+    model["capabilities"]["optionDescriptors"]
+  end
+
+  defp cyber(models, slug),
+    do: Enum.find(descriptors(models, slug), &(&1["id"] == "cyberAccessProgram"))
+
+  defp cyber_default(models, slug) do
+    choice = cyber(models, slug)
+    assert [%{"id" => id}] = Enum.filter(choice["options"], & &1["isDefault"])
+    assert choice["currentValue"] == id
+    id
+  end
+
+  defp cyber_selection(model, picked) do
+    options = if picked, do: [%{"id" => "cyberAccessProgram", "value" => picked}], else: []
+    %{"instanceId" => "codex", "model" => model, "options" => options}
+  end
+
   # A Codex thread whose first turn is over, with the process that ran it.
   defp open_session(context, opts \\ []) do
     context =

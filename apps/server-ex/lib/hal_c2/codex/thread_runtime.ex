@@ -5657,7 +5657,18 @@ defmodule HalC2.Codex.ThreadRuntime do
       end)
 
     options = Map.merge(reset, picked)
-    {options, Map.put(state, :sent_options, Map.merge(sent, options))}
+    state = Map.put(state, :sent_options, Map.merge(sent, options))
+
+    # Every turn on a model with a Cyber Access choice names its program: Codex does not
+    # take leaving it out as Standard.
+    program =
+      HalC2.Codex.Provider.cyber_access_program(
+        Entities.instance(turn.ids),
+        turn.model,
+        Map.get(turn, :options, %{})["cyberAccessProgram"]
+      )
+
+    {if(program, do: Map.put(options, "cyberAccessProgram", program), else: options), state}
   end
 
   # The service tier the user picked for `turn`, if any.
