@@ -90,10 +90,12 @@ defmodule HalC2.PiApprovalsPropTest do
 
     HalC2.Acp.forget("pi")
 
+    {_, version} = HalC2.Settings.get()
+
     {:ok, _} =
       HalC2.Settings.put(
         %{"providers" => %{"pi" => %{"enabled" => true, "binaryPath" => pi}}},
-        0
+        version
       )
 
     :ok = HalC2.Streams.subscribe(@tid, self(), nil)
