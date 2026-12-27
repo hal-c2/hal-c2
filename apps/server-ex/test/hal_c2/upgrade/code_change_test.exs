@@ -48,7 +48,10 @@ defmodule HalC2.Upgrade.CodeChangeTest do
       # The index's stream is up, as it is on an MC with flows.
       _ = HalC2.Streams.state(HalC2.Flows.index())
       [{index, _}] = Registry.lookup(HalC2.Streams.Registry, HalC2.Flows.index())
-      plugins = for {_, %{sup: sup}} <- :sys.get_state(Plugins).plugins, sup != nil, do: sup
+
+      plugins =
+        for {_, %{sup: sup}} <- :sys.get_state(Plugins, 60_000).plugins, sup != nil, do: sup
+
       assert plugins != []
 
       # An older version's provider rows, which the new code writes again.
@@ -59,11 +62,11 @@ defmodule HalC2.Upgrade.CodeChangeTest do
 
       held = [index | plugins]
       Enum.each(held, &:sys.suspend/1)
-      :ok = :sys.suspend(Plugins)
+      :ok = :sys.suspend(Plugins, 60_000)
 
       changed =
         try do
-          :sys.change_code(Plugins, Plugins, nil, [], 2_000)
+          :sys.change_code(Plugins, Plugins, nil, [], 4_000)
         catch
           :exit, {reason, _} -> reason
         after

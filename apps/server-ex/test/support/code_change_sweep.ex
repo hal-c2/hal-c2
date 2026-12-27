@@ -12,7 +12,11 @@ defmodule HalC2.Test.CodeChangeSweep do
   # sasl's, which only a release runs.
   @compile {:no_warn_undefined, :release_handler_1}
 
-  @timeout 2_000
+  # Under the 5 seconds a `GenServer.call` waits: one to a suspended server fails here
+  # before it can give up and be caught.
+  @timeout 4_000
+  # A server may still be at work it booted with.
+  @ready 60_000
 
   @doc "Returns `%{failed: [{module, reason}], unreached: [module], swept: [module]}`."
   def run do
@@ -30,8 +34,10 @@ defmodule HalC2.Test.CodeChangeSweep do
           changes_code?(module),
           do: {pid, module}
 
-    servers = Enum.uniq_by(linked ++ supervised, &elem(&1, 0))
-    for {pid, _} <- servers, do: :ok = :sys.suspend(pid)
+    servers =
+      for {pid, _} = server <- Enum.uniq_by(linked ++ supervised, &elem(&1, 0)),
+          suspend(pid),
+          do: server
 
     failed =
       for {pid, module} <- servers, reason = change_code(pid, module), do: {module, reason}
@@ -44,6 +50,14 @@ defmodule HalC2.Test.CodeChangeSweep do
     %{failed: failed, unreached: Enum.sort(unreached), swept: Enum.sort(swept)}
   end
 
+  # False for one that ended since it was listed, which has no code to take. If nothing
+  # else ran its module's `code_change/3`, `unreached` names it.
+  defp suspend(pid) do
+    :sys.suspend(pid, @ready) == :ok
+  catch
+    :exit, {reason, _call} when reason in [:noproc, :normal, :shutdown] -> false
+  end
+
   defp change_code(pid, module) do
     case :sys.change_code(pid, module, nil, [], @timeout) do
       :ok -> nil
@@ -54,7 +68,8 @@ defmodule HalC2.Test.CodeChangeSweep do
   end
 
   # The servers an MC only starts for a thread, a terminal, a folder or a sign-in. An
-  # agent's own supervisor is its plugin's; any will do to run its thread's server.
+  # agent's own supervisor is its plugin's; any will do to run its thread's server. Each
+  # is suspended as it starts: some stop on the next message that finds them idle.
   defp start_on_demand do
     for {supervisor, child} <- [
           {HalC2.Codex.Supervisor, {HalC2.Codex.ThreadRuntime, "sweep-codex"}},
@@ -66,8 +81,10 @@ defmodule HalC2.Test.CodeChangeSweep do
           {HalC2.Vcs.Supervisor, {HalC2.Vcs.Watch, HalC2.Paths.data_dir()}},
           {HalC2.ProviderAuth.Supervisor, {HalC2.ProviderAuth, "codex"}},
           {HalC2.Flows.Lives, {HalC2.Flows.Live, "sweep"}}
-        ],
-        do: {:ok, _} = DynamicSupervisor.start_child(supervisor, child)
+        ] do
+      {:ok, pid} = DynamicSupervisor.start_child(supervisor, child)
+      true = suspend(pid)
+    end
 
     # Linked to the thread's server that opened them rather than supervised.
     {:ok, connection} = HalC2.JsonRpc.Connection.start_link(cmd: ["cat"], handler: self())

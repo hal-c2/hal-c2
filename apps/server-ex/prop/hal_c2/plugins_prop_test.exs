@@ -1945,7 +1945,7 @@ defmodule HalC2.PluginsPropTest do
     held = for {_, %{sup: sup}} <- :sys.get_state(Plugins).plugins, sup != nil, do: sup
     Enum.each(held, &:sys.suspend/1)
     :ok = :sys.suspend(Plugins)
-    :ok = :sys.change_code(Plugins, Plugins, "before", [], 2_000)
+    :ok = :sys.change_code(Plugins, Plugins, "before", [], 4_000)
     Enum.each(held, &:sys.resume/1)
     :ok = :sys.resume(Plugins)
     reply = if :ets.whereis(HalC2.Plugins.Stays) == :undefined, do: :no_table, else: :ok
