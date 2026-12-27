@@ -752,12 +752,17 @@ defmodule HalC2.Steps.Providers.Claude do
 
   # The picker leaves the model out; a thread already on it (or a default naming it)
   # still picks it.
+  # Pi's feature has a step of the same words, for the model its fake offers.
   step "the user picks that model", context do
-    context =
-      World.launch_on(context, @thread, "claudeAgent", "hello", %{"model" => context.gated})
+    if Path.basename(context[:feature_file] || "") == "pi.feature" do
+      HalC2.Steps.Providers.PiRest.pick_model(context)
+    else
+      context =
+        World.launch_on(context, @thread, "claudeAgent", "hello", %{"model" => context.gated})
 
-    World.await_runs(context, @thread, ["failed"])
-    context
+      World.await_runs(context, @thread, ["failed"])
+      context
+    end
   end
 
   step "the user is told which Claude version the model needs", context do

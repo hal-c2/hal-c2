@@ -38,8 +38,9 @@ defmodule HalC2.Steps.Composer.QueueAndSteer do
   end
 
   # The Background's thread runs on Codex; another provider gets its own working thread.
-  # A quoted name is a model (`HalC2.Steps.Composer.ModelAndMode`).
-  step ~r/^the thread runs on (?<provider>[^"\s]+)$/, %{args: [provider]} = context do
+  # A quoted name is a model (`HalC2.Steps.Composer.ModelAndMode`), and "it" one the user
+  # picked (`HalC2.Steps.Providers.PiRest`).
+  step ~r/^the thread runs on (?!it$)(?<provider>[^"\s]+)$/, %{args: [provider]} = context do
     if World.instance(provider) == "codex" do
       context
     else

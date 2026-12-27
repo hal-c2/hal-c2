@@ -1500,7 +1500,7 @@ defmodule HalC2.TextGeneration do
 
         try do
           with {:ok, contain} <- contain(id, cwd),
-               do: in_dir(cwd, &pi_prompt(id, &1, selection["model"], prompt, contain))
+               do: in_dir(cwd, &pi_prompt(id, &1, selection, prompt, contain))
         catch
           _kind, reason -> {:error, reason}
         end
@@ -1524,10 +1524,12 @@ defmodule HalC2.TextGeneration do
     end
   end
 
-  defp pi_prompt(id, dir, model, prompt, contain) do
+  defp pi_prompt(id, dir, selection, prompt, contain) do
     trusted = HalC2.Projects.trusted?(HalC2.Projects.at(dir))
+    level = option(selection, "thinking")
 
-    with {:ok, argv, env} <- HalC2.Pi.launch(id, bare: true, ephemeral: true, trusted: trusted),
+    with :ok <- if(level, do: HalC2.Acp.pi_thinking_floor(id), else: :ok),
+         {:ok, argv, env} <- HalC2.Pi.launch(id, bare: true, ephemeral: true, trusted: trusted),
          {:ok, conn} <-
            Connection.start_link(
              cmd: argv,
@@ -1538,7 +1540,8 @@ defmodule HalC2.TextGeneration do
              dialect: :pi
            ) do
       try do
-        with :ok <- pi_model(conn, model),
+        with :ok <- pi_model(conn, selection["model"]),
+             :ok <- pi_thinking(conn, level),
              {:ok, _} <- Connection.call(conn, "prompt", %{"message" => prompt}, :infinity),
              {:ok, failure} <- pi_settled(conn),
              {:ok, data} <- Connection.call(conn, "get_last_assistant_text", %{}, 60_000) do
@@ -1564,8 +1567,10 @@ defmodule HalC2.TextGeneration do
   defp pi_model(_conn, model) when model in [nil, "", "default"], do: :ok
 
   defp pi_model(conn, model) do
-    case String.split(model, "/", parts: 2) do
-      [provider, model_id] when provider != "" and model_id != "" ->
+    case HalC2.Pi.model_ref(model, fn ->
+           Connection.call(conn, "get_available_models", %{})
+         end) do
+      {provider, model_id} ->
         case Connection.call(conn, "set_model", %{"provider" => provider, "modelId" => model_id}) do
           {:ok, _} ->
             :ok
@@ -1589,9 +1594,16 @@ defmodule HalC2.TextGeneration do
             error
         end
 
-      _ ->
+      nil ->
         {:error, "Pi model '#{model}' must use provider/model format."}
     end
+  end
+
+  # After the model, whose own level Pi applies as it changes.
+  defp pi_thinking(_conn, nil), do: :ok
+
+  defp pi_thinking(conn, level) do
+    with {:ok, _} <- Connection.call(conn, "set_thinking_level", %{"level" => level}), do: :ok
   end
 
   # Waits for the prompt's turn to settle, remembering a model error it ended

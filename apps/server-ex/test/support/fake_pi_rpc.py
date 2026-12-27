@@ -36,6 +36,10 @@
 #   rejectWhileCompacting  as Pi 1.4: every prompt, steers included, sent while Pi
 #                    compacts is rejected (logged as `rejected`); a prompt Pi takes up
 #                    is logged as `accepted`, and compaction events as `compaction`
+#   asksForProjectMcp a Pi reading models stops at a prompt where the folder has MCP servers
+#   startStderr      Pi says this on its error output as it starts, and exits
+#   attachExit       a Pi started with `--session` exits before it answers
+#   reuseSession     a new session is the one kept in this file
 #   queueSteers      as Pi 0.84.4: a steer sent while a turn waits (or, without it, one
 #                    saying "queue it") is answered and kept in
 #                    Pi's own queue (logged as `queued`); `clear_queue` hands the queue back
@@ -283,6 +287,10 @@ if "--version" in sys.argv:
     print(cfg.get("version", "0.80.5"))
     sys.exit(int(cfg.get("versionExit", 0)))
 
+if "startStderr" in cfg:
+    sys.stderr.write(cfg["startStderr"] + "\n")
+    sys.exit(1)
+
 # Pi's own terminal app continuing a session file.
 if "-p" in sys.argv:
     path = arg("--session")
@@ -295,12 +303,28 @@ if "-p" in sys.argv:
     sys.exit(0)
 
 if "--no-session" in sys.argv:
+    if cfg.get("asksForProjectMcp") and os.path.exists(".mcp.json"):
+        # Pi asks whether to trust the folder's MCP servers, and nobody answers.
+        sys.exit(1)
     if cfg.get("discoveryError"):
         sys.exit(1)
     session = Session(None, [])
 elif arg("--fork"):
     session = Session(new_path(), list(load(arg("--fork"))), leaf=load_leaf(arg("--fork")))
     session.save()
+elif arg("--session"):
+    # Pi opens the session as it starts, and works in the folder the session names.
+    path = arg("--session")
+    if cfg.get("attachExit"):
+        sys.stderr.write("cannot open the session\n")
+        sys.exit(1)
+    session = Session(path, load(path), name=load_name(path), leaf=load_leaf(path))
+    if path.endswith(".jsonl"):
+        with open(path) as f:
+            os.chdir(json.loads(f.readline())["cwd"])
+elif cfg.get("reuseSession"):
+    path = cfg["reuseSession"]
+    session = Session(path, load(path), leaf=load_leaf(path))
 else:
     session = Session(new_path(), [])
 
@@ -836,6 +860,17 @@ def run_turn(text, wake=None):
         elif "queuedSteers" in step:
             while len(steer_queue) < int(step["queuedSteers"]) and not aborted[0]:
                 wait_for(lambda m: m.get("type") in ("abort", "queued"))
+        elif "deliverSteers" in step:
+            # Once the file FAKE_DIR/<name> exists, Pi reads the steers it queued.
+            path = os.path.join(DIR, step["deliverSteers"])
+            serve_while(lambda: not os.path.exists(path))
+            while steer_queue and not aborted[0]:
+                text = steer_queue.pop(0)
+                log({"delivered": text, "steer": True})
+                session.append("user", text)
+                user = {"role": "user", "content": [{"type": "text", "text": text}]}
+                send({"type": "message_start", "message": user})
+                send({"type": "message_end", "message": user})
         elif "waitFollowUp" in step:
             if not follow_ups and not unanswered and not aborted[0]:
                 wait_for(lambda m: follow_ups or unanswered or aborted[0])

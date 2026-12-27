@@ -994,8 +994,8 @@ defmodule HalC2.PortableSessions do
   @doc "The folder a Pi instance keeps its sessions in."
   def pi_sessions(instance) do
     case setting(instance, "PI_CODING_AGENT_SESSION_DIR") do
-      nil -> Path.join(home(instance, "PI_CODING_AGENT_DIR", ".pi/agent"), "sessions")
-      dir -> Path.expand(dir)
+      nil -> Path.join(pi_agent(instance), "sessions")
+      dir -> expand(instance, dir)
     end
   end
 
@@ -1023,6 +1023,20 @@ defmodule HalC2.PortableSessions do
   @doc "Pi's folder for sessions run in `cwd`."
   def pi_folder(cwd),
     do: "--" <> (cwd |> String.trim_leading("/") |> String.replace("/", "-")) <> "--"
+
+  defp pi_agent(instance),
+    do: expand(instance, setting(instance, "PI_CODING_AGENT_DIR") || "~/.pi/agent")
+
+  # `~` as the instance's own Pi reads it: under the HOME its settings give it, before
+  # the MC's (upstream #34726).
+  defp expand(instance, "~" <> rest) when rest == "" or binary_part(rest, 0, 1) == "/" do
+    env = HalC2.Settings.instance_env(instance)
+
+    own = Enum.find([env["HOME"], env["USERPROFILE"]], &(is_binary(&1) and String.trim(&1) != ""))
+    Path.join(if(own, do: Path.expand(own), else: user_home()), rest)
+  end
+
+  defp expand(_instance, dir), do: Path.expand(dir)
 
   defp home(instance, variable, default) do
     case setting(instance, variable) do

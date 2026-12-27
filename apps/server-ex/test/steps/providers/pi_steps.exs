@@ -333,8 +333,10 @@ defmodule HalC2.Steps.Providers.Pi do
     assert [first, second] = thread_starts(context)
     assert first["env"]["HAL_C2_PI_RUNTIME_MODE"] == "approval-required"
     assert second["env"]["HAL_C2_PI_RUNTIME_MODE"] == "full-access"
-    assert [%{"sessionPath" => session}] = FakeAcp.received_type(context, "switch_session")
-    assert session == context.pi_session
+    # A Pi replacing one that ran switches; one started for a session it kept opens it.
+    switched = for m <- FakeAcp.received_type(context, "switch_session"), do: m["sessionPath"]
+    opened = for ["--session", path] <- Enum.chunk_every(second["argv"], 2, 1), do: path
+    assert switched ++ opened == [context.pi_session]
     assert List.last(replies(context)) == "Reply to hello again after [hello Pi]"
     context
   end

@@ -490,13 +490,11 @@ Feature: Pi
     When the Pi process exits
     Then every waiting request fails immediately instead of waiting out its deadline
 
-  @backlog
   Scenario: What Pi writes to its error output is never logged
     When Pi writes text to its error output
     Then the logs record only how much was written
     And never the text, which may hold credentials or prompt text
 
-  @backlog
   Scenario Outline: Stopping Pi also stops what its extensions started
     Given the MC runs on <platform>
     And a Pi extension started a helper process
@@ -507,6 +505,10 @@ Feature: Pi
     Examples:
       | platform | manner                                                          |
       | Linux    | Pi is asked to stop and is killed if still alive a second later |
+
+    @backlog
+    Examples: Not yet
+      | platform | manner                                                          |
       | macOS    | Pi is asked to stop and is killed if still alive a second later |
       | Windows  | the whole process tree is ended at once                         |
 
@@ -1184,7 +1186,6 @@ Feature: Pi
     When Pi reports no file for the session
     Then the thread fails to start with "get_state returned no persisted sessionFile"
 
-  @backlog
   Scenario: A Pi session that reuses another thread's file is refused
     When Pi reuses the previous thread's file for a new thread
     Then the thread fails to start with "Pi did not create a distinct session file"
@@ -1352,7 +1353,7 @@ Feature: Pi
     And the user's next Pi turn still signs in
 
   # Upstream #27397: the thinking picker was blank for a Pi model with levels but no default level.
-  @backlog @shared @mobile
+  @backlog-desktop @backlog-mobile @backlog-tui @shared @mobile
   Scenario: Pi's thinking control is named before a level is chosen
     Given a Pi model offers low, high and max thinking without a default level
     When the user picks that model
@@ -1368,14 +1369,12 @@ Feature: Pi
     And "Standard" asks for no tier
     And switching to a model without that tier stops asking for it
   # Upstream #32585: Pi models whose provider id has a slash could not be picked.
-  @backlog
   Scenario: A Pi model whose provider id has a slash can be picked
     Given Pi offers a model from the provider "openrouter/anthropic"
     When the user picks it
     Then the thread runs on it
 
   # Upstream #33982: a steer Pi had queued but not read yet showed as steered.
-  @backlog
   Scenario: A steer Pi has not read yet shows as waiting
     Given Pi is running a long command
     When the user steers it
@@ -1397,7 +1396,6 @@ Feature: Pi
 
   # Upstream #34726: Pi usage and session import expanded "~" against the host process HOME instead
   # of the Pi instance's configured HOME or USERPROFILE.
-  @backlog
   Scenario: Pi usage and session import read the instance's configured home directory
     Given a Pi instance has a custom HOME directory in its environment settings
     When the MC reads Pi's usage limits or imports Pi sessions for that instance
@@ -1423,21 +1421,21 @@ Feature: Pi
     Then the thread shows each member as a subagent
 
   # Upstream #26069: text generation uses the thinking level picked in Settings.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @shared
   Scenario: Pi honours the thinking level for background generation
     Given the project's Pi is at least 0.84.3 and the user saved a thinking level for text generation
     When the MC generates text with Pi
     Then Pi uses the chosen thinking level
 
   # Upstream #26069: text generation uses the thinking level picked in Settings.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @shared
   Scenario: An older Pi cannot change global thinking settings during generation
     Given the configured Pi in the project is older than 0.84.3
     When the user requests text generation with a saved thinking level
     Then generation is refused with a request to update Pi
 
   # Upstream #36429: a Pi shell command records only its start and final output.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @shared
   Scenario: A Pi shell command records only its start and final output
     Given a running Pi command produces many partial updates
     When the command finishes
@@ -1457,7 +1455,7 @@ Feature: Pi
     Then the available preview tools appear in the results
 
   # Upstream #28557: model list loads when the server's folder has a project MCP config.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @shared
   Scenario: Pi model discovery ignores project MCP prompts
     Given the MC started in a folder with an unapproved project MCP configuration
     When the user lists Pi models
@@ -1488,7 +1486,6 @@ Feature: Pi
 
   # Upstream #21512: cold-resuming a Pi session spawned a default session and then called
   # switch_session, unnecessarily reloading extensions even when the target session could be attached directly.
-  @backlog
   Scenario: Pi cold-resumes a persisted session directly without reloading extensions
     Given a Pi thread has a persisted session file and needs a cold resume after restart
     When the Pi adapter spawns the session process

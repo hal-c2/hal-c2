@@ -1006,8 +1006,9 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   context: Schema.optional(OrchestrationMessageContext),
   attachments: Schema.Array(ChatAttachment),
   streaming: Schema.Boolean,
-  // In the running turn, and the provider can still refuse it.
-  steer: Schema.optional(Schema.Literal("pending")),
+  // In the running turn: "pending" while the provider can still refuse it, "waiting"
+  // once the provider holds it queued and the turn has yet to read it.
+  steer: Schema.optional(Schema.Literals(["pending", "waiting"])),
   /** Sent as a fresh session: the run it starts opens a new provider conversation. */
   freshSession: Schema.optional(Schema.Boolean),
   // A Resume: the stopped run whose unsent request this message sends again, or, with

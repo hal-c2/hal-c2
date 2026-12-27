@@ -278,7 +278,8 @@ defmodule HalC2.Pi do
              cli: started,
              dialect: :pi,
              program: "pi",
-             stderr_tail: true
+             stderr_tail: true,
+             stderr_label: "pi model discovery"
            ) do
       try do
         # Discovery waits up to 30 seconds per read: Pi's extensions can load
@@ -414,6 +415,44 @@ defmodule HalC2.Pi do
       }
     end
   end
+
+  @doc """
+  How long Pi has to stop when asked, before it is killed with what its extensions
+  started, in milliseconds.
+  """
+  def stop_ms, do: 1_000
+
+  @doc """
+  The `{provider, id}` Pi knows the model `slug` by, or nil when it names none. A
+  provider's id can hold a slash as well as a model's ("openrouter/anthropic"), so where
+  the slug can be split in more than one place, `available` (Pi's answer to
+  `get_available_models`) says which model it is.
+  """
+  @spec model_ref(String.t(), (-> {:ok, term} | {:error, term})) ::
+          {String.t(), String.t()} | nil
+  def model_ref(slug, available) do
+    case String.split(slug, "/", parts: 2) do
+      [provider, id] when provider != "" and id != "" ->
+        if String.contains?(id, "/"),
+          do: offered(slug, available.()) || {provider, id},
+          else: {provider, id}
+
+      _ ->
+        nil
+    end
+  end
+
+  defp offered(slug, {:ok, %{"models" => models}}) when is_list(models) do
+    Enum.find_value(models, fn
+      %{"provider" => provider, "id" => id} when is_binary(provider) and is_binary(id) ->
+        if "#{provider}/#{id}" == slug, do: {provider, id}
+
+      _ ->
+        nil
+    end)
+  end
+
+  defp offered(_slug, _answer), do: nil
 
   @doc """
   The thinking levels a Pi model offers, as a "thinking" select descriptor: reasoning models get off through high unless their
