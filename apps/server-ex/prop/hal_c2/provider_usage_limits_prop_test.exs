@@ -197,21 +197,34 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
   property "each instance keeps its own windows across updates, probes and upgrades",
     numtests: HalC2.Prop.numtests(50),
     max_size: 30 do
-    forall cmds <- commands(__MODULE__) do
-      trap_exit do
-        HalC2.Prop.explain(
-          fn ->
-            setup()
-            {history, state, result} = run_commands(__MODULE__, cmds)
-            teardown()
+    forall(cmds <- commands(__MODULE__), do: holds?(cmds))
+  end
 
-            (result == :ok)
-            |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
-            |> aggregate(command_names(cmds))
-          end,
-          fn -> %{cmds: cmds} end
-        )
-      end
+  # The same model over the few commands that make, end and outlive a stop or a Muse
+  # report: among all of them, one seldom meets the settings change that forgets it.
+  property "a stop and a told limit last until what ends them",
+    numtests: HalC2.Prop.numtests(25),
+    max_size: 40 do
+    forall(
+      cmds <- commands(__MODULE__, Map.put(initial_state(), :only, :told)),
+      do: holds?(cmds)
+    )
+  end
+
+  defp holds?(cmds) do
+    trap_exit do
+      HalC2.Prop.explain(
+        fn ->
+          setup()
+          {history, state, result} = run_commands(__MODULE__, cmds)
+          teardown()
+
+          (result == :ok)
+          |> when_fail(IO.puts(HalC2.Prop.report(cmds, history, state, result)))
+          |> aggregate(command_names(cmds))
+        end,
+        fn -> %{cmds: cmds} end
+      )
     end
   end
 
@@ -322,6 +335,24 @@ defmodule HalC2.ProviderUsageLimitsPropTest do
       # compare the next one with (`HalC2.Plugins.provider_account/1`).
       signed_in: nil
     }
+  end
+
+  def command(%{only: :told}) do
+    frequency([
+      {4,
+       {:call, __MODULE__, :limit_reached,
+        [oneof(["codex-work", "claude-work"]), oneof(@models), true, 1]}},
+      {1,
+       {:call, __MODULE__, :turn_completed,
+        [oneof(["codex-work", "claude-work"]), oneof(@models)]}},
+      {4,
+       {:call, __MODULE__, :muse_event,
+        [integer(1, 6), oneof([nil, integer(0, 100)]), integer(0, 100)]}},
+      {3, {:call, __MODULE__, :change_settings, [oneof(["codex-work", "claude-work", @muse])]}},
+      {1, {:call, __MODULE__, :restart, []}},
+      {4, {:call, __MODULE__, :stops, []}},
+      {4, {:call, __MODULE__, :read, []}}
+    ])
   end
 
   def command(_state) do
