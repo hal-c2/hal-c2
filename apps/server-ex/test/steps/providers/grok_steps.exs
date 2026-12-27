@@ -2202,7 +2202,16 @@ defmodule HalC2.Steps.Providers.Grok do
 
   step "the MC can release Grok's session of {string}", %{args: [thread]} = context do
     id = World.thread_id(context, thread)
-    World.await_row(id, &(&1["runningBackgroundTasks"] == []))
+    # What ended wakes the thread for a turn, which keeps the session too. The row can
+    # still be the one from before that turn, so it has to name the turn as ended.
+    runs = context |> FakeAcp.await_runs(2) |> HalC2.StreamState.list("run")
+    woken = Enum.max_by(runs, & &1["ordinal"])["id"]
+
+    World.await_row(id, fn row ->
+      row["latestRunId"] == woken and row["activeRunId"] == nil and
+        row["runningBackgroundTasks"] == []
+    end)
+
     idle_now()
     assert id in HalC2.Orchestration.IdleSessions.check()
     context
