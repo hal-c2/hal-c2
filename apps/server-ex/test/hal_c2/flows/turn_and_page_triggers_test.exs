@@ -5547,7 +5547,7 @@ defmodule HalC2.Flows.TurnAndPageTriggersTest do
               "pi-work" => %{"driver" => "pi"}
             }
           },
-          0
+          elem(HalC2.Settings.get(), 1)
         )
 
       {:ok, space} = Space.create("Custom Provider Instance Space")

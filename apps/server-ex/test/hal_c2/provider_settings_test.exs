@@ -65,13 +65,13 @@ defmodule HalC2.ProviderSettingsTest do
 
     good = %{"providers" => %{"claudeAgent" => %{"autoCompactWindow" => "300000"}}}
     assert :ok = Settings.validate(good)
-    assert {:ok, 1} = Settings.put(good, 0)
+    assert {:ok, _} = Settings.put(good, elem(Settings.get(), 1))
   end
 
   test "a held value its pattern refuses holds no other change back, a new one is refused" do
     # Saved before the manifest declared its pattern; the runtime reads it as 300000.
     held = %{"providers" => %{"claudeAgent" => %{"autoCompactWindow" => "0300000"}}}
-    assert {:ok, 1} = Settings.put(held, 0)
+    assert {:ok, _} = Settings.put(held, elem(Settings.get(), 1))
 
     assert :ok = Settings.validate(Map.put(held, "enableAssistantStreaming", false))
 
@@ -181,8 +181,8 @@ defmodule HalC2.ProviderSettingsTest do
     }
 
     assert :ok = Settings.validate(doc)
-    assert {:ok, 1} = Settings.put(doc, 0)
-    assert {^doc, 1} = Settings.get()
+    assert {:ok, _} = Settings.put(doc, elem(Settings.get(), 1))
+    assert Settings.settings() == doc
   end
 
   test "a pattern that is not a string makes the field invalid, without raising" do

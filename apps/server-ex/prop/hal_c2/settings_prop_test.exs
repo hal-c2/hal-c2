@@ -7,8 +7,10 @@ defmodule HalC2.SettingsPropTest do
   saves the document it read (the save keeps every setting the client left alone, nested
   ones too), save over a provider value its manifest now refuses (held values are kept, a
   changed one is refused), save snooze options (none, more than eight, or ones no client
-  reads, are refused), and restart the MC, which must keep the document but starts
-  counting versions again. A crash of the server alone leaves its
+  reads, are refused), and restart the MC, which must keep the document. A client keeps
+  the version it read while the server is restarted, one of these ways or another, while
+  the file is edited by hand and while others save: its write then is refused as stale
+  once either has happened since, and accepted if not (#4196). A crash of the server alone leaves its
   heir holding the watchers and the settings last published, and so does a restart of
   its supervisor (the root heir holds them then): readers in the gap read what was
   published, and a watcher stays one, is sent the document and the keybinding rules
@@ -370,6 +372,8 @@ defmodule HalC2.SettingsPropTest do
       HalC2.Heir,
       Settings
     ])
+
+    started()
   end
 
   # --- model ------------------------------------------------------------------
@@ -390,11 +394,14 @@ defmodule HalC2.SettingsPropTest do
   # `:lost` once a document without it was taken up. strays: the MC started on no document
   # it could read, so token files nothing names stay until it starts on one. phrases: the
   # pass phrase stored for each of `@phrases` the document has sealed, `:unreadable` once
-  # its file is.
+  # its file is. version: how many changes this run has taken up, which `counted/1` makes of
+  # the MC's own. read: the version a client read and has not written on yet, `:earlier_run`
+  # once the server was started again since.
   def initial_state,
     do: %{
       doc: %{},
       version: 0,
+      read: nil,
       file: :missing,
       seen: :missing,
       gone: false,
@@ -502,17 +509,35 @@ defmodule HalC2.SettingsPropTest do
             {2, {:call, __MODULE__, :unbind, [rule_key()]}},
             {10, {:call, __MODULE__, :edit_rules, [rules_file(), boolean()]}},
             {4, {:call, __MODULE__, :look, []}},
+            {4, {:call, __MODULE__, :read_to_write, []}},
             {3, {:call, __MODULE__, :drain_rules, []}},
             {3, {:call, __MODULE__, :rules, []}},
             {3, {:call, __MODULE__, :connect, []}},
             {3, {:call, __MODULE__, :settle, []}}
           ] ++
+            after_client_read(state) ++
             after_hand_edit(state) ++
             after_settings_edit(state) ++
             after_host_save(state) ++ after_break(state) ++ after_phrase(state)
         end
     )
   end
+
+  # Between a client's read and its write the server is often started again, the file edited
+  # by hand, or neither.
+  defp after_client_read(%{read: nil}), do: []
+
+  defp after_client_read(%{read: read, version: read}) do
+    [
+      {10, {:call, __MODULE__, :put_as_read, [doc()]}},
+      {8, {:call, __MODULE__, :edit_settings, [settings_file(), boolean()]}},
+      {8, {:call, __MODULE__, :restart, []}},
+      {8, {:call, __MODULE__, :crash, [gap()]}},
+      {8, {:call, __MODULE__, :restart_supervisor, [gap()]}}
+    ]
+  end
+
+  defp after_client_read(_state), do: [{30, {:call, __MODULE__, :put_as_read, [doc()]}}]
 
   # A hand edit is mostly found by a check or a member's rules before the next one is made
   # over it, or what either makes of it would hardly ever be seen. An editor that emptied
@@ -1006,6 +1031,13 @@ defmodule HalC2.SettingsPropTest do
            ],
       do: state.file in [state.seen, :missing] and not state.held
 
+  # A stale one is refused whatever the file holds.
+  def precondition(state, {:call, _, :put_as_read, [doc]}) do
+    state.read != nil and
+      (state.read != state.version or
+         precondition(state, {:call, __MODULE__, :put_retry, [doc]}))
+  end
+
   def precondition(state, {:call, _, :lose_phrase, [scope]}),
     do: scope in sealed_phrases(state.doc)
 
@@ -1051,6 +1083,18 @@ defmodule HalC2.SettingsPropTest do
   # A client that leaves the source control hosts out leaves them as they are.
   defp advance(state, _result, {:call, _, :put_retry, [doc]}),
     do: accepted(state, Map.merge(Map.take(state.doc, ["sourceControlHosts"]), doc))
+
+  defp advance(state, _result, {:call, _, :read_to_write, []}),
+    do: %{state | read: state.version}
+
+  defp advance(state, result, {:call, _, :put_as_read, [doc]}) do
+    state =
+      if state.read == state.version,
+        do: advance(state, result, {:call, __MODULE__, :put_retry, [doc]}),
+        else: state
+
+    %{state | read: nil}
+  end
 
   defp advance(state, _result, {:call, _, :put_queued_before_upgrade, [doc]}),
     do: accepted(state, doc)
@@ -1295,6 +1339,7 @@ defmodule HalC2.SettingsPropTest do
       state
       | doc: doc,
         version: 0,
+        read: if(state.read != nil, do: :earlier_run),
         watching: false,
         clients: 0,
         held: state.file == :garbage,
@@ -1808,6 +1853,13 @@ defmodule HalC2.SettingsPropTest do
       when op in [:put_retry, :put_queued_before_upgrade],
       do: result == {:ok, state.version + 1}
 
+  # Accepted only while the server that was read still runs and has changed nothing since.
+  def postcondition(state, {:call, _, :put_as_read, [doc]}, result) do
+    if state.read == state.version,
+      do: postcondition(state, {:call, __MODULE__, :put_retry, [doc]}, result),
+      else: result == {:error, :stale}
+  end
+
   # Added only while the id was free; told it is taken otherwise.
   def postcondition(state, {:call, _, :add_instance, [id, _]}, result),
     do:
@@ -2111,6 +2163,16 @@ defmodule HalC2.SettingsPropTest do
 
   # --- system under test --------------------------------------------------------
 
+  # Where a run's versions start is the MC's own affair: the model counts from there.
+  defp started, do: Application.put_env(:hal_c2, :settings_prop_first, elem(Settings.get(), 1))
+  defp first, do: Application.fetch_env!(:hal_c2, :settings_prop_first)
+
+  defp counted({:ok, version}), do: {:ok, version - first()}
+  defp counted(refused), do: refused
+
+  # A version read with its document, as the model has it.
+  defp counted(doc, version), do: {no_ids(doc), version - first()}
+
   # What a client does: validate, then put with the version it read.
   defp write(doc, version),
     do: HalC2.Rpc.handle("hal-c2.writeSettings", %{"settings" => doc, "version" => version})
@@ -2120,7 +2182,7 @@ defmodule HalC2.SettingsPropTest do
     {_, version} = Settings.get()
 
     case write(doc, version) do
-      {:ok, %{"version" => version}} -> {:ok, version}
+      {:ok, %{"version" => version}} -> counted({:ok, version})
       {:error, %{"_tag" => "StaleSettings"}} -> put_retry(doc)
       {:error, %{"_tag" => "ServerSettingsError"}} = refused -> refused
     end
@@ -2139,7 +2201,7 @@ defmodule HalC2.SettingsPropTest do
   end
 
   # The same past the checks, as a document written by hand or another version gets in.
-  def break_instance(id, config), do: Settings.update(&with_instance(&1, id, config))
+  def break_instance(id, config), do: counted(Settings.update(&with_instance(&1, id, config)))
 
   def remove_instance(id) do
     {doc, _version} = Settings.get()
@@ -2154,7 +2216,7 @@ defmodule HalC2.SettingsPropTest do
     put_on_read(with_phrase(doc, scope, phrase))
   end
 
-  def break_phrase(scope, phrase), do: Settings.update(&with_phrase(&1, scope, phrase))
+  def break_phrase(scope, phrase), do: counted(Settings.update(&with_phrase(&1, scope, phrase)))
 
   # The file of a stored pass phrase can no longer be read.
   def lose_phrase({kind, id}) do
@@ -2170,7 +2232,7 @@ defmodule HalC2.SettingsPropTest do
            %{"driver" => "codex", "instanceId" => id, "label" => name},
            fn -> [] end
          ) do
-      {:ok, %{"instanceId" => ^id, "version" => version}} -> {:ok, version}
+      {:ok, %{"instanceId" => ^id, "version" => version}} -> counted({:ok, version})
       {:error, %{"message" => "An instance named '" <> _}} -> :taken
       {:error, _} = refused -> refused
     end
@@ -2179,7 +2241,7 @@ defmodule HalC2.SettingsPropTest do
   # An add by label alone: the MC derives the id.
   def add_labelled(label) do
     case HalC2.ProviderInstanceIds.add(%{"driver" => "codex", "label" => label}, fn -> [] end) do
-      {:ok, %{"instanceId" => id, "version" => version}} -> {:ok, id, version}
+      {:ok, %{"instanceId" => id, "version" => version}} -> {:ok, id, version - first()}
       {:error, _} = refused -> refused
     end
   end
@@ -2206,16 +2268,28 @@ defmodule HalC2.SettingsPropTest do
     {_, version} = Settings.get()
 
     case GenServer.call(Settings, {:put, doc, version}) do
-      {:ok, version} -> {:ok, version}
+      {:ok, _version} = saved -> counted(saved)
       {:error, :stale} -> put_queued_before_upgrade(doc)
       {:error, %{"_tag" => "ServerSettingsError"}} = refused -> refused
     end
   end
 
-  def put_stale(version, doc) do
+  def put_stale(version, doc), do: put_at(first() + version, doc)
+
+  # A client reads the settings, and writes on what it read later.
+  def read_to_write do
+    {_, version} = Settings.get()
+    Process.put(:read, version)
+    :ok
+  end
+
+  def put_as_read(doc), do: put_at(Process.get(:read), doc)
+
+  defp put_at(version, doc) do
     case write(doc, version) do
+      {:ok, %{"version" => version}} -> counted({:ok, version})
       {:error, %{"_tag" => "StaleSettings"}} -> {:error, :stale}
-      other -> other
+      {:error, _} = refused -> refused
     end
   end
 
@@ -2237,7 +2311,7 @@ defmodule HalC2.SettingsPropTest do
     end
   end
 
-  def merge(patch), do: Settings.update(&Map.merge(&1, patch))
+  def merge(patch), do: counted(Settings.update(&Map.merge(&1, patch)))
 
   # A client's model picker: one change, applied by the MC on the document it holds.
   # What it changed is lists in the document after it (racing changes only heal them).
@@ -2245,7 +2319,7 @@ defmodule HalC2.SettingsPropTest do
     case HalC2.Rpc.handle("hal-c2.updateModelPreferences", %{"changes" => [change]}) do
       {:ok, %{"version" => version}} ->
         {doc, _version} = Settings.get()
-        if lists?(doc, change), do: {:ok, version}, else: {:not_lists, doc}
+        if lists?(doc, change), do: counted({:ok, version}), else: {:not_lists, doc}
 
       other ->
         other
@@ -2268,7 +2342,7 @@ defmodule HalC2.SettingsPropTest do
     {base, version} = Settings.get()
 
     case write(Map.merge(base, patch), version) do
-      {:ok, %{"version" => version}} -> {:ok, version}
+      {:ok, %{"version" => version}} -> counted({:ok, version})
       other -> other
     end
   end
@@ -2298,7 +2372,7 @@ defmodule HalC2.SettingsPropTest do
     entries = Map.reject(entries, fn {_project, entry} -> entry == %{} end)
 
     case write(Map.put(read, "projectSettingsOverrides", entries), version) do
-      {:ok, %{"version" => version}} -> {:ok, version}
+      {:ok, %{"version" => version}} -> counted({:ok, version})
       other -> other
     end
   end
@@ -2345,7 +2419,7 @@ defmodule HalC2.SettingsPropTest do
     settings = base |> Map.merge(others) |> Map.put("sourceControlHosts", %{host => entry})
 
     case write(settings, version) do
-      {:ok, %{"version" => version}} -> {:ok, version}
+      {:ok, %{"version" => version}} -> counted({:ok, version})
       {:error, %{"_tag" => "StaleSettings"}} -> write_host(host, entry, others)
       {:error, %{"_tag" => "ServerSettingsError"}} = refused -> refused
     end
@@ -2530,7 +2604,7 @@ defmodule HalC2.SettingsPropTest do
     write(put_in(base, [Access.key("providers", %{}), "claudeAgent"], @changed_provider), version)
   end
 
-  def drop(keys), do: Settings.update(&Map.drop(&1, keys))
+  def drop(keys), do: counted(Settings.update(&Map.drop(&1, keys)))
 
   def update_raises do
     Settings.update(fn _ -> raise "boom" end)
@@ -2543,7 +2617,7 @@ defmodule HalC2.SettingsPropTest do
 
     {doc, version} = Settings.get()
 
-    {{no_ids(doc), version}, no_ids(Settings.settings()),
+    {counted(doc, version), no_ids(Settings.settings()),
      is_pid(server) and Process.alive?(server), Settings.hal_c2_subagents?(),
      Settings.unreadable?()}
   end
@@ -2680,7 +2754,7 @@ defmodule HalC2.SettingsPropTest do
   def look do
     :ok = check()
     {doc, version} = Settings.get()
-    {rules_sent(), Settings.shared_records(), {no_ids(doc), version}, settings_on_disk()}
+    {rules_sent(), Settings.shared_records(), counted(doc, version), settings_on_disk()}
   end
 
   def drain_rules, do: rules_sent()
@@ -2693,7 +2767,7 @@ defmodule HalC2.SettingsPropTest do
     write_file(JSON.encode!(change(base, hand)), false, "settings.json")
 
     case write(change(base, client), version) do
-      {:ok, %{"version" => version}} -> {:ok, version}
+      {:ok, %{"version" => version}} -> counted({:ok, version})
       other -> other
     end
   end
@@ -2763,6 +2837,7 @@ defmodule HalC2.SettingsPropTest do
   def restart do
     disconnect_all()
     HalC2.Prop.restart_service(Settings, &restart_root_heir/0)
+    started()
   end
 
   defp restart_root_heir, do: HalC2.Prop.restart_service(HalC2.Heir)
@@ -2792,7 +2867,7 @@ defmodule HalC2.SettingsPropTest do
     rules_sent()
     stop.()
     {:ok, {doc, version}} = Settings.try_get()
-    gap = {{:ok, {no_ids(doc), version}}, HalC2.Keybindings.config()}
+    gap = {{:ok, counted(doc, version)}, HalC2.Keybindings.config()}
 
     case mode do
       :keep -> :ok
@@ -2802,6 +2877,7 @@ defmodule HalC2.SettingsPropTest do
     end
 
     start.()
+    started()
     :sys.get_state(Settings)
     {gap, rules_sent()}
   end

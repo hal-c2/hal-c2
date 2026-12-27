@@ -136,7 +136,7 @@ defmodule HalC2.LimitedThreadsResumePropTest do
             "claude-caller" => %{"driver" => "claudeAgent", "enabled" => true}
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     # The caller has an agent of its own, which `refused/1` leaves on.

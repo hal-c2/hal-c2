@@ -7,6 +7,9 @@ defmodule HalC2.SettingsSharedTest do
 
   @moduletag :tmp_dir
 
+  # A write by whoever has just read the settings.
+  defp put(settings), do: Settings.put(settings, elem(Settings.get(), 1))
+
   defp record(at, by, value), do: %{"at" => at, "by" => by, "value" => value}
 
   describe "merge" do
@@ -141,7 +144,7 @@ defmodule HalC2.SettingsSharedTest do
         "providers" => %{"codex" => %{"binaryPath" => "/x"}}
       }
 
-      {:ok, 1} = Settings.put(doc, 0)
+      {:ok, _} = put(doc)
 
       assert %{"defaultRuntimeMode" => %{"by" => ^id, "value" => "full-access"}} =
                shared = Settings.shared_records()
@@ -154,8 +157,8 @@ defmodule HalC2.SettingsSharedTest do
     test "a member's newer change is saved like a put; an older one changes nothing", %{
       path: path
     } do
-      {:ok, 1} =
-        Settings.put(%{"defaultRuntimeMode" => "full-access", "environmentIcon" => "laptop"}, 0)
+      {:ok, read} =
+        put(%{"defaultRuntimeMode" => "full-access", "environmentIcon" => "laptop"})
 
       :ok = Settings.watch(self())
       %{"defaultRuntimeMode" => %{"at" => at}} = Settings.shared_records()
@@ -167,13 +170,14 @@ defmodule HalC2.SettingsSharedTest do
 
       expected = %{"defaultRuntimeMode" => "approval-required", "environmentIcon" => "laptop"}
       assert_receive {:hal_c2_settings, _, ^expected}
-      assert {^expected, 2} = Settings.get()
+      assert {^expected, version} = Settings.get()
+      assert version == read + 1
       assert JSON.decode!(File.read!(path)) == expected
-      # A client that read version 1 has to read again.
-      assert {:error, :stale} = Settings.put(%{}, 1)
+      # A client that read them before has to read again.
+      assert {:error, :stale} = Settings.put(%{}, read)
 
       Settings.merge_shared(%{"defaultRuntimeMode" => record(at, "zz", "full-access")})
-      assert {^expected, 2} = Settings.get()
+      assert {^expected, ^version} = Settings.get()
       refute_received {:hal_c2_settings, _, _}
     end
 
@@ -181,7 +185,7 @@ defmodule HalC2.SettingsSharedTest do
       path: path
     } do
       known = %{"kind" => "after", "minutes" => 120}
-      {:ok, 1} = Settings.put(%{"defaultRuntimeMode" => "full-access"}, 0)
+      {:ok, _} = put(%{"defaultRuntimeMode" => "full-access"})
       :ok = Settings.watch(self())
 
       Settings.merge_shared(%{
@@ -246,7 +250,7 @@ defmodule HalC2.SettingsSharedTest do
 
     test "a member's value in place stays the member's when its records do not follow",
          %{path: path, records: records} do
-      {:ok, 1} = Settings.put(%{"defaultRuntimeMode" => "full-access"}, 0)
+      {:ok, _} = put(%{"defaultRuntimeMode" => "full-access"})
       %{"defaultRuntimeMode" => %{"at" => at}} = Settings.shared_records()
       incoming = %{"defaultRuntimeMode" => record(at + 1, "zz", "approval-required")}
       # The records are written beside their file, and then cannot take its place.
@@ -261,7 +265,7 @@ defmodule HalC2.SettingsSharedTest do
 
       assert log =~ "shared settings not saved"
       assert JSON.decode!(File.read!(path)) == %{"defaultRuntimeMode" => "approval-required"}
-      assert {%{"defaultRuntimeMode" => "approval-required"}, 2} = Settings.get()
+      assert Settings.settings() == %{"defaultRuntimeMode" => "approval-required"}
       assert Settings.shared_records() == incoming
       refute File.exists?(records <> ".hal-c2.tmp")
 
@@ -272,11 +276,8 @@ defmodule HalC2.SettingsSharedTest do
       assert Settings.shared_records() == incoming
 
       # And the next save of the records writes them.
-      {:ok, 3} =
-        Settings.put(
-          %{"defaultRuntimeMode" => "approval-required", "worktreeSubmodules" => "none"},
-          2
-        )
+      {:ok, _} =
+        put(%{"defaultRuntimeMode" => "approval-required", "worktreeSubmodules" => "none"})
 
       assert %{"defaultRuntimeMode" => saved} = JSON.decode!(File.read!(records))
       assert saved == incoming["defaultRuntimeMode"]
@@ -284,7 +285,7 @@ defmodule HalC2.SettingsSharedTest do
 
     test "a member's merge whose records cannot be written changes nothing, not even later",
          %{path: path, records: records} do
-      {:ok, 1} = Settings.put(%{"defaultRuntimeMode" => "full-access"}, 0)
+      {:ok, version} = put(%{"defaultRuntimeMode" => "full-access"})
       ours = Settings.shared_records()
       %{"defaultRuntimeMode" => %{"at" => at}} = ours
       incoming = %{"defaultRuntimeMode" => record(at + 1, "zz", "approval-required")}
@@ -297,7 +298,7 @@ defmodule HalC2.SettingsSharedTest do
         _ = :sys.get_state(Settings)
       end)
 
-      assert {%{"defaultRuntimeMode" => "full-access"}, 1} = Settings.get()
+      assert {%{"defaultRuntimeMode" => "full-access"}, ^version} = Settings.get()
       assert JSON.decode!(File.read!(path)) == %{"defaultRuntimeMode" => "full-access"}
       assert Settings.shared_records() == ours
       # The document written beside it before the records failed is not left there.
@@ -306,8 +307,8 @@ defmodule HalC2.SettingsSharedTest do
       # A later save does not stamp the member's value as this MC's edit, made now.
       File.rmdir!(tmp)
 
-      {:ok, 2} =
-        Settings.put(%{"defaultRuntimeMode" => "full-access", "environmentIcon" => "x"}, 1)
+      {:ok, _} =
+        put(%{"defaultRuntimeMode" => "full-access", "environmentIcon" => "x"})
 
       assert Settings.shared_records() == ours
       assert JSON.decode!(File.read!(records)) == ours
@@ -315,7 +316,7 @@ defmodule HalC2.SettingsSharedTest do
       Settings.merge_shared(incoming)
       _ = :sys.get_state(Settings)
 
-      assert {%{"defaultRuntimeMode" => "approval-required"}, 3} = Settings.get()
+      assert Settings.settings()["defaultRuntimeMode"] == "approval-required"
       assert Settings.shared_records() == incoming
     end
 
@@ -326,10 +327,10 @@ defmodule HalC2.SettingsSharedTest do
       File.mkdir_p!(tmp)
 
       ExUnit.CaptureLog.capture_log(fn ->
-        assert {:ok, 1} = Settings.put(%{"defaultRuntimeMode" => "full-access"}, 0)
+        assert {:ok, _} = put(%{"defaultRuntimeMode" => "full-access"})
       end)
 
-      assert {%{"defaultRuntimeMode" => "full-access"}, 1} = Settings.get()
+      assert Settings.settings() == %{"defaultRuntimeMode" => "full-access"}
       assert JSON.decode!(File.read!(path)) == %{"defaultRuntimeMode" => "full-access"}
 
       assert %{"defaultRuntimeMode" => %{"by" => ^id, "value" => "full-access"}} =
@@ -340,27 +341,27 @@ defmodule HalC2.SettingsSharedTest do
       # The next records written bring the file up, with the stamp as it was made.
       File.rmdir!(tmp)
 
-      {:ok, 2} =
-        Settings.put(%{"defaultRuntimeMode" => "full-access", "worktreeSubmodules" => true}, 1)
+      {:ok, _} =
+        put(%{"defaultRuntimeMode" => "full-access", "worktreeSubmodules" => true})
 
       assert JSON.decode!(File.read!(records))["defaultRuntimeMode"] == made["defaultRuntimeMode"]
     end
 
     test "a reset from a member removes the key, and nothing older brings it back" do
-      {:ok, 1} = Settings.put(%{"responseStreamingMode" => "paragraph"}, 0)
+      {:ok, version} = put(%{"responseStreamingMode" => "paragraph"})
       %{"responseStreamingMode" => %{"at" => at}} = Settings.shared_records()
 
       Settings.merge_shared(%{"responseStreamingMode" => %{"at" => at + 10, "by" => "zz"}})
       Settings.merge_shared(%{"responseStreamingMode" => record(at + 5, "zz", "turn")})
       _ = :sys.get_state(Settings)
 
-      assert {%{}, 2} = Settings.get()
+      assert Settings.get() == {%{}, version + 1}
     end
 
     # The value stands for the retired one, with the stamp the choice was made at.
     test "a retired value is read as its nearest, here and from a member, and not restamped",
          %{path: path, records: records} do
-      {:ok, 1} = Settings.put(%{"responseStreamingMode" => "turn"}, 0)
+      {:ok, _} = put(%{"responseStreamingMode" => "turn"})
       %{"responseStreamingMode" => made} = Settings.shared_records()
       :ok = stop_supervised(Settings)
       retired = %{made | "value" => "token"}
@@ -403,7 +404,7 @@ defmodule HalC2.SettingsSharedTest do
     end
 
     test "an edit made while the MC was down is stamped at the file's time", %{path: path, id: id} do
-      {:ok, 1} = Settings.put(%{"defaultRuntimeMode" => "full-access"}, 0)
+      {:ok, _} = put(%{"defaultRuntimeMode" => "full-access"})
       %{"defaultRuntimeMode" => %{"at" => at}} = Settings.shared_records()
       :ok = stop_supervised(Settings)
 
@@ -431,7 +432,7 @@ defmodule HalC2.SettingsSharedTest do
       path: path,
       id: id
     } do
-      {:ok, 1} = Settings.put(%{"defaultRuntimeMode" => "full-access"}, 0)
+      {:ok, _} = put(%{"defaultRuntimeMode" => "full-access"})
       %{"defaultRuntimeMode" => %{"at" => at}} = Settings.shared_records()
       :ok = stop_supervised(Settings)
 
@@ -473,7 +474,7 @@ defmodule HalC2.SettingsSharedTest do
       File.rm(records)
       start_supervised!(Settings)
 
-      assert {^doc, 0} = Settings.get()
+      assert Settings.settings() == doc
       shared = Settings.shared_records()
       assert Map.keys(shared) == ["defaultRuntimeMode"]
 
@@ -486,12 +487,14 @@ defmodule HalC2.SettingsSharedTest do
       :ok = stop_supervised(Settings)
       File.write!(path, "{not json")
       start_supervised!(Settings)
+      held = Settings.get()
 
       Settings.merge_shared(%{"defaultRuntimeMode" => record(1, "zz", "full-access")})
       _ = :sys.get_state(Settings)
 
       assert File.read!(path) == "{not json"
-      assert {%{}, 0} = Settings.get()
+      assert {%{}, _} = held
+      assert Settings.get() == held
     end
 
     test "a write while the document cannot be read is refused and leaves the file and records",
@@ -503,11 +506,11 @@ defmodule HalC2.SettingsSharedTest do
       start_supervised!(Settings)
 
       # The shared settings stand in for the document a client reads and writes back.
-      assert {%{"defaultRuntimeMode" => "full-access"} = doc, 0} = Settings.get()
+      assert {%{"defaultRuntimeMode" => "full-access"} = doc, version} = Settings.get()
       assert {:error, _} = Settings.update(&Map.put(&1, "defaultTheme", "x"))
 
       assert {:error, %{"_tag" => "ServerSettingsError"}} =
-               HalC2.Rpc.handle("hal-c2.writeSettings", %{"settings" => doc, "version" => 0})
+               HalC2.Rpc.handle("hal-c2.writeSettings", %{"settings" => doc, "version" => version})
 
       assert File.read!(path) == "{not json"
       assert Settings.shared_records() == seeded
@@ -520,7 +523,7 @@ defmodule HalC2.SettingsSharedTest do
       assert {%{"defaultTheme" => "y"} = doc, _} = Settings.get()
 
       assert {:ok, _} =
-               Settings.put(Map.put(doc, "environmentIcon", "laptop"), elem(Settings.get(), 1))
+               put(Map.put(doc, "environmentIcon", "laptop"))
 
       assert JSON.decode!(File.read!(path))["defaultTheme"] == "y"
     end
@@ -529,7 +532,7 @@ defmodule HalC2.SettingsSharedTest do
       path: path
     } do
       ours = %{"defaultRuntimeMode" => "approval-required", "environmentIcon" => "laptop"}
-      {:ok, 1} = Settings.put(ours, 0)
+      {:ok, version} = put(ours)
       held = Settings.shared_records()
       :ok = Settings.watch(self())
       rules = [%{"key" => "mod+j", "command" => "terminal.toggle"}]
@@ -549,7 +552,7 @@ defmodule HalC2.SettingsSharedTest do
 
         assert File.read!(path) == broken
         # The MC runs on, no looser than before, and tells the members what it told them.
-        assert {^ours, 1} = Settings.get()
+        assert {^ours, ^version} = Settings.get()
         refute Settings.unreadable?()
         assert Map.delete(Settings.shared_records(), "keybindings") == held
       end
@@ -564,7 +567,7 @@ defmodule HalC2.SettingsSharedTest do
       Settings.merge_shared(incoming)
       _ = :sys.get_state(Settings)
       expected = %{ours | "defaultRuntimeMode" => "full-access"}
-      assert {^expected, 2} = Settings.get()
+      assert Settings.get() == {expected, version + 1}
       assert JSON.decode!(File.read!(path)) == expected
       assert Settings.shared_records() == incoming
     end
@@ -591,7 +594,7 @@ defmodule HalC2.SettingsSharedTest do
       assert HalC2.Keybindings.rules() == rules
       assert File.read!(path) == "{not json"
       assert Settings.unreadable?()
-      assert {%{"defaultRuntimeMode" => "approval-required"}, 0} = Settings.get()
+      assert Settings.settings() == %{"defaultRuntimeMode" => "approval-required"}
       expected = Map.put(seeded, "keybindings", record(6, "zz", rules))
       assert Settings.shared_records() == expected
       assert JSON.decode!(File.read!(records)) == expected
@@ -599,7 +602,7 @@ defmodule HalC2.SettingsSharedTest do
 
     test "a hand edit to the document is weighed against a member's older setting, not written over",
          %{path: path, id: id} do
-      {:ok, 1} = Settings.put(%{"worktreeSubmodules" => true}, 0)
+      {:ok, _} = put(%{"worktreeSubmodules" => true})
       hand = %{"defaultRuntimeMode" => "approval-required", "environmentIcon" => "laptop"}
       File.write!(path, JSON.encode!(hand))
 
@@ -631,7 +634,7 @@ defmodule HalC2.SettingsSharedTest do
       id: id
     } do
       ours = %{"defaultRuntimeMode" => "approval-required"}
-      {:ok, 1} = Settings.put(ours, 0)
+      {:ok, version} = put(ours)
       held = Settings.shared_records()
       :ok = Settings.watch(self())
       ahead = System.os_time(:millisecond) + 3_600_000
@@ -648,7 +651,7 @@ defmodule HalC2.SettingsSharedTest do
 
       assert AfterRead.made?(edit)
       assert File.read!(path) == edited
-      assert {^ours, 1} = Settings.get()
+      assert {^ours, ^version} = Settings.get()
       assert Settings.shared_records() == held
       assert JSON.decode!(File.read!(records)) == held
       assert Path.wildcard(Path.join(Path.dirname(path), "*.tmp"), match_dot: true) == []
@@ -699,7 +702,7 @@ defmodule HalC2.SettingsSharedTest do
       assert AfterRead.made?(edit)
       assert File.read!(path) == with_key.("desktop")
       assert Process.whereis(Settings) == server
-      assert {%{}, 0} = Settings.get()
+      assert Settings.settings() == %{}
 
       # The next check takes the later one up, its secret sealed out of the file.
       send(Settings, :check)
@@ -748,7 +751,7 @@ defmodule HalC2.SettingsSharedTest do
         }
       end
 
-      {:ok, 1} = Settings.put(doc.(plain.("kept"), "kept"), 0)
+      {:ok, _} = put(doc.(plain.("kept"), "kept"))
       :ok = stop_supervised(Settings)
       redacted = File.read!(path)
       refute redacted =~ "kept"
@@ -795,7 +798,7 @@ defmodule HalC2.SettingsSharedTest do
 
     test "a document an editor moved aside for a moment resets nothing", %{path: path} do
       ours = %{"defaultRuntimeMode" => "approval-required", "environmentIcon" => "laptop"}
-      {:ok, 1} = Settings.put(ours, 0)
+      {:ok, version} = put(ours)
       held = Settings.shared_records()
       :ok = Settings.watch(self())
       ahead = System.os_time(:millisecond) + 3_600_000
@@ -810,20 +813,20 @@ defmodule HalC2.SettingsSharedTest do
         _ = :sys.get_state(Settings)
 
         assert File.read(path) == if(moment == :gone, do: {:error, :enoent}, else: {:ok, moment})
-        assert {^ours, 1} = Settings.get()
+        assert {^ours, ^version} = Settings.get()
         assert Settings.shared_records() == held
       end
 
       File.write!(path, text)
       send(Settings, :check)
       _ = :sys.get_state(Settings)
-      assert {^ours, 1} = Settings.get()
+      assert {^ours, ^version} = Settings.get()
       assert Settings.shared_records() == held
       refute_received {:hal_c2_settings, _, _}
     end
 
     test "a member's change leaves a hand-typed value no member could take up", %{path: path} do
-      {:ok, 1} = Settings.put(%{"snoozeOptions" => [%{"kind" => "after", "minutes" => 60}]}, 0)
+      {:ok, _} = put(%{"snoozeOptions" => [%{"kind" => "after", "minutes" => 60}]})
       held = Settings.shared_records()["snoozeOptions"]
       File.write!(path, JSON.encode!(%{"snoozeOptions" => "an hour"}))
       send(Settings, :check)
@@ -841,7 +844,7 @@ defmodule HalC2.SettingsSharedTest do
     test "a server from before the merge read the document takes up what changed by hand", %{
       path: path
     } do
-      {:ok, 1} = Settings.put(%{"defaultRuntimeMode" => "approval-required"}, 0)
+      {:ok, _} = put(%{"defaultRuntimeMode" => "approval-required"})
       held = Settings.shared_records()
       ahead = System.os_time(:millisecond) + 3_600_000
       incoming = %{"defaultRuntimeMode" => record(ahead, "zz", "full-access")}
@@ -983,7 +986,7 @@ defmodule HalC2.SettingsSharedTest do
       left = Map.put(held, "defaultRuntimeMode", incoming["defaultRuntimeMode"])
       assert Settings.shared_records() == left
       assert JSON.decode!(File.read!(records)) == left
-      assert {%{"defaultRuntimeMode" => "full-access"}, 1} = Settings.get()
+      assert Settings.settings() == %{"defaultRuntimeMode" => "full-access"}
       assert Path.wildcard(Path.join(Path.dirname(file), "*.tmp"), match_dot: true) == []
       refute_received {:hal_c2_keybindings, _, _}
 
@@ -1114,7 +1117,7 @@ defmodule HalC2.SettingsSharedTest do
     test "a deleted document is learned again from the members, not shared as a reset", %{
       path: path
     } do
-      {:ok, 1} = Settings.put(%{"defaultRuntimeMode" => "full-access"}, 0)
+      {:ok, _} = put(%{"defaultRuntimeMode" => "full-access"})
       %{"defaultRuntimeMode" => %{"at" => at}} = Settings.shared_records()
       held = Settings.shared_records()
       File.rm!(path)
@@ -1145,13 +1148,13 @@ defmodule HalC2.SettingsSharedTest do
         }
       }
 
-      {:ok, 1} = Settings.put(doc, 0)
+      {:ok, _} = put(doc)
       refute inspect(Settings.shared_records()) =~ "sk-secret"
       assert Map.keys(Settings.shared_records()) == ["defaultRuntimeMode"]
     end
 
     test "a settings server updated in place from before takes up the records", %{id: id} do
-      {:ok, 1} = Settings.put(%{"worktreeSubmodules" => true}, 0)
+      {:ok, _} = put(%{"worktreeSubmodules" => true})
       :sys.replace_state(Settings, &Map.drop(&1, [:id, :shared, :held]))
 
       :ok = :sys.suspend(Settings)
@@ -1163,7 +1166,7 @@ defmodule HalC2.SettingsSharedTest do
     end
 
     test "a settings server updated in place reads the values this version retired" do
-      {:ok, 1} = Settings.put(%{"responseStreamingMode" => "final"}, 0)
+      {:ok, _} = put(%{"responseStreamingMode" => "final"})
       %{"responseStreamingMode" => %{"at" => at}} = Settings.shared_records()
 
       # The release before kept "token" as it was, in the file and in its state.

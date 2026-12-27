@@ -3474,7 +3474,9 @@ defmodule HalC2.Orchestration.HandoffTest do
 
       added = %{"cursor_work" => "cursor", "acpRegistry_mine" => "acpRegistry", "pi_work" => "pi"}
       instances = Map.new(added, fn {id, driver} -> {id, %{"driver" => driver}} end)
-      {:ok, 1} = HalC2.Settings.put(%{"providerInstances" => instances}, 0)
+
+      {:ok, _} =
+        HalC2.Settings.put(%{"providerInstances" => instances}, elem(HalC2.Settings.get(), 1))
 
       refused? = fn left, taken ->
         ids = %{
