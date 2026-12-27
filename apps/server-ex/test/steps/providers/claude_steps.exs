@@ -2859,7 +2859,7 @@ defmodule HalC2.Steps.Providers.Claude do
   end
 
   step "the user sends the next message", context do
-    title = if context[:provider] == "pi", do: context.thread, else: @thread
+    title = if context[:provider] in ["pi", "muse"], do: context.thread, else: @thread
     context = World.post_message(context, title, "hello")
 
     World.await_value(context, title, fn state ->
@@ -5233,9 +5233,11 @@ defmodule HalC2.Steps.Providers.Claude do
 
   # Shared with migration.feature, whose thread was migrated (`context.migrated`).
   step "the user sends another message", context do
-    if context[:migrated],
-      do: HalC2.Steps.Orchestration.Migration.send_another(context),
-      else: send_another(context)
+    cond do
+      context[:migrated] -> HalC2.Steps.Orchestration.Migration.send_another(context)
+      context[:provider] == "muse" -> HalC2.Test.FakeAcp.send_message(context, "hello again")
+      true -> send_another(context)
+    end
   end
 
   defp send_another(context) do

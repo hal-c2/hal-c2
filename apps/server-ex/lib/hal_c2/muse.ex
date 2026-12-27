@@ -192,6 +192,13 @@ defmodule HalC2.Muse do
   def approval_mode("full-access"), do: "allowAll"
   def approval_mode(_mode), do: "promptUnmatched"
 
+  @doc """
+  Who a session asks in a thread's access mode, Muse's permission profile for it. A
+  signed-in Muse that is told none has its own reviewer decide supervised approvals.
+  """
+  def permission_profile("full-access"), do: ":unrestricted"
+  def permission_profile(_mode), do: ":ask-me"
+
   @doc "A command id: a UUIDv7, which Muse requires and uses to deduplicate retries."
   def command_id do
     ms = System.system_time(:millisecond)

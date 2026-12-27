@@ -3,7 +3,7 @@
 # `config.json` (read on every command, so a step can change it between turns) and
 # gets `log.jsonl`: one `start` line (argv, cwd, pid, selected environment), then
 # every message received (`recv`). Sessions are JSON files under FAKE_DIR/sessions:
-# `{"history": [user texts], "approvalMode", "modelId"}`.
+# `{"history": [user texts], "approvalMode", "modelId", "permissionProfile"}`.
 #
 # config.json:
 #   version   `muse --version` (default "1.4.7")
@@ -15,10 +15,17 @@
 #   refuseModels  model ids Muse will not run: session/start opens on fake/one instead,
 #             and session/setModel refuses them
 #   overloaded  {method: n}: the first n calls of method are refused as overloaded (-32001)
-#   turns     [{"match": substring, "steps": [...]}], first match wins
+#   turns     [{"match": substring, "steps": [...]}], first match wins (a conversation
+#             handed over with the message is not looked at)
 #   context   {"usedTokens", "windowTokens"}: every turn says so as it starts (session/contextUsage).
 #             Without it the MC keeps room for an answer it knows nothing of per turn, and
 #             leaves the session for a new one after a few
+#   refuseDecide  n: the first n answers to a child's request (`childAsk`) are refused
+#   refuseCompact  message: session/compact is refused with it
+#   noView    "session/start" or "session/resume": says the session's history is unavailable,
+#             and nothing is told of a turn in that session
+#   signedIn  Muse's own reviewer approves what the session would ask, unless its
+#             permissionProfile (session/start, session/resume) is ":ask-me"
 #   mismatch  "session/start", "session/resume" or "turn/start": answered under another id
 #
 # Turn steps: {"text": s}, {"shell": command} and {"edit": path} (asked first unless
@@ -37,13 +44,23 @@
 # turn/steer, which it takes in as a userMessage item echoing the steer's commandId and
 # answers with "steered: <text>"; with "queueSteers" a steer stays queued, never taken in,
 # and the wait goes on; SIGUSR1 ends the turn failed, "Something went wrong."), {"fail": error} (the turn ends
-# failed with that `error`, e.g. a quota refusal: {"message", "quota": {"limitKind", "resetsAtMs"}}). With "interruptFails" turn/interrupt
+# failed with that `error`, e.g. a quota refusal: {"message", "quota": {"limitKind", "resetsAtMs"}}),
+# {"retry": {"attempt", "maxAttempts", ...}} (turn/modelRetryScheduled). With "interruptFails" turn/interrupt
 # answers an error, with "interruptHangs" it is never answered, and with "interruptIgnored" it is
 # answered and the turn goes on. {"ownTurn": {"id", "steps": [...], "held"}} (a turn Muse starts
 # by itself once this one has completed, with no user text in the history, under an id of its own
 # without "id"; "held" keeps it until SIGCONT, which starts the oldest one held, or else ends the
 # wait of the running turn, which goes on). Without a match the reply names the conversation so
 # far.
+#
+# Subagents and workflows that go on after their turn are scripted item by item:
+#   {"item": {"as": name, "kind", ...}}  the next revision of the item called `name`: the
+#             fields given over those it had (null drops one), under the turn it began in.
+#             Its first is item/started, one whose status is not inProgress item/completed
+#   {"childAsk": {"as": name, "command", "then": [steps]}}  that item's agent asks to run
+#             a command, and `then` follows once Muse has taken an answer
+#   {"after": [[steps], ...]}  what comes once the turn is over: each SIGCONT plays the next
+#             of these, of the two steps above and "ownTurn"
 #
 # Turns run one after another: a turn/start that comes while one runs is queued behind it, and
 # interrupted there it ends without having started.
@@ -82,6 +99,8 @@ def send(msg):
 
 
 def notify(method, params):
+    if state["unseen"] and state["unseen"] == params.get("sessionId"):
+        return
     send({"method": method, "params": params})
 
 
@@ -117,7 +136,8 @@ log({"start": {
     "env": {k: v for k, v in os.environ.items() if k.startswith(ENV_PREFIXES)},
 }})
 
-state = {"session": None, "turn": None, "late": [], "overloaded": {}, "waiting": [], "held": []}
+state = {"session": None, "turn": None, "late": [], "overloaded": {}, "waiting": [], "held": [],
+         "items": {}, "asks": {}, "after": [], "refused": 0, "unseen": None}
 # Held while a turn starts or ends, so its turn/completed is out before the next one starts.
 TURNS = threading.Lock()
 # What the running turn waits on, by its id: decisions, answers, interrupts and steers.
@@ -211,10 +231,61 @@ def start_own(sid, own):
 
 
 def release():
-    if state["held"]:
+    if state["after"]:
+        play(*state["after"].pop(0))
+    elif state["held"]:
         start_own(*state["held"].pop(0))
     else:
         put(("go",))
+
+
+def play(sid, turn, steps):
+    for step in steps:
+        if "ownTurn" in step:
+            start_own(sid, step["ownTurn"])
+        elif "item" in step:
+            revise(sid, turn, dict(step["item"]))
+        else:
+            child_ask(sid, dict(step["childAsk"]))
+
+
+def revise(sid, turn, fields):
+    name = fields.pop("as")
+    was = state["items"].get(name) or {
+        "itemId": "item-" + name, "turnId": turn, "status": "inProgress", "revision": 0}
+    it = {k: v for k, v in dict(was, **fields).items() if v is not None}
+    it["revision"] = was["revision"] + 1
+    state["items"][name] = it
+    ended = it["status"] != "inProgress"
+    emit_item(sid, "item/completed" if ended else "item/updated" if was["revision"] else "item/started", it)
+
+
+def child_ask(sid, asked):
+    it = state["items"][asked["as"]]
+    request = {
+        "sessionId": sid, "turnId": it["turnId"], "approvalId": "approval-" + uuid.uuid4().hex[:8],
+        "currentRequirementId": "req-1", "subject": {"kind": "shell", "command": asked["command"]},
+        "availableChoices": [{"choiceId": "once", "decision": "approved", "scope": "once"},
+                             {"choiceId": "reject", "decision": "abort", "scope": "once"}],
+        "subagentOrigin": {"agentId": asked.get("agentId") or it.get("subagentId") or it["itemId"]},
+    }
+    state["asks"][request["approvalId"]] = (it["turnId"], request, asked)
+    notify("approval/requested", request)
+
+
+# The answer to a child's request, which needs no turn to run. Its error, if Muse refuses it.
+def child_answer(sid, params, reply):
+    turn, request, asked = state["asks"][params["approvalId"]]
+    if state["refused"] < config().get("refuseDecide", 0):
+        state["refused"] += 1
+        return "the agent does not take this answer"
+    del state["asks"][params["approvalId"]]
+    choice = next(c for c in request["availableChoices"] if c["choiceId"] == params["choiceId"])
+    reply({})
+    notify("approval/resolved", {"sessionId": sid, "approvalId": params["approvalId"],
+                                 "decision": choice["decision"]})
+    log({"tool": {"name": "shell", "approved": choice["decision"] == "approved", "asked": True}})
+    play(sid, turn, asked.get("then", []))
 
 
 def interrupt(sid, turn):
@@ -225,6 +296,20 @@ def interrupt(sid, turn):
             notify("turn/completed", {"sessionId": sid, "turnId": turn, "terminal": "cancelled"})
         elif turn in inbox:
             inbox[turn].put(("interrupt",))
+
+
+# Muse's own reviewer decides, not the user.
+def unviewed(method):
+    # What the reply to `method` says of a history it cannot show (`noView`, of every session
+    # or in the session's own file).
+    if config().get("noView") != method and not load_session(state["session"]).get("noView"):
+        return {}
+    state["unseen"] = state["session"]
+    return {"history": {"items": None, "noneReason": "projectionUnavailable"}}
+
+
+def reviewed(sid):
+    return bool(config().get("signedIn")) and load_session(sid).get("permissionProfile") != ":ask-me"
 
 
 def run_turn(sid, turn, text, steps):
@@ -238,7 +323,8 @@ def run_turn(sid, turn, text, steps):
     if config().get("context"):
         notify("session/contextUsage", dict(config()["context"], sessionId=sid))
     if steps is None:
-        steps = next((t["steps"] for t in config().get("turns", []) if t["match"] in text), None)
+        asked = text.split("</conversation_history>")[-1]
+        steps = next((t["steps"] for t in config().get("turns", []) if t["match"] in asked), None)
     if steps is None:
         steps = [{"text": "Reply to %s after [%s]" % (text, " | ".join(history))}]
     terminal = "completed"
@@ -253,7 +339,7 @@ def run_turn(sid, turn, text, steps):
         if "text" in step:
             say(sid, turn, step["text"])
         elif "shell" in step:
-            allow = allows()
+            allow = allows() or reviewed(sid)
             approved = allow or ask(sid, turn, {"kind": "shell", "command": step["shell"]}, [
                 {"choiceId": "once", "decision": "approved", "scope": "once"},
                 {"choiceId": "session", "decision": "approvedForSession", "scope": "session"},
@@ -336,6 +422,10 @@ def run_turn(sid, turn, text, steps):
                         controlStatus="resultReady", failureReason=sub.get("failure"),
                         result={"summary": sub.get("summary", ""), "text": sub["answer"],
                                 "artifactRefs": [], "evidenceRefs": []}))
+        elif "item" in step or "childAsk" in step:
+            play(sid, turn, [step])
+        elif "after" in step:
+            state["after"] += [(sid, turn, steps) for steps in step["after"]]
         elif "todos" in step:
             notify("session/todoListChanged", {"sessionId": sid, "items": step["todos"]})
         elif "contextAfter" in step and step.get("late"):
@@ -346,6 +436,10 @@ def run_turn(sid, turn, text, steps):
             notify("session/tokenUsage", {"sessionId": sid, "turnId": turn, "usage": step["usage"]})
         elif "ownTurn" in step:
             own.append(step["ownTurn"])
+        elif "retry" in step:
+            notify("turn/modelRetryScheduled", dict(
+                {"sessionId": sid, "turnId": turn, "nextAttempt": step["retry"]["attempt"] + 1,
+                 "retryDelayMs": 2000, "sourceRange": {"first": {"id": "event-1"}}}, **step["retry"]))
         elif "waitInterrupt" in step:
             event = wait(("interrupt", "steer", "fail", "go"))
             while event[0] == "steer" and event[3]:
@@ -426,14 +520,18 @@ def handle(msg):
         state["servers"] = (params.get("config") or {}).get("mcpServers") or {}
         model = params.get("modelId")
         model = "fake/one" if not model or model in config().get("refuseModels", []) else model
-        save_session(sid, {"history": [], "approvalMode": params.get("approvalMode"), "modelId": model})
-        reply({"session": {"sessionId": answered(sid), "modelId": model}})
+        save_session(sid, {"history": [], "approvalMode": params.get("approvalMode"), "modelId": model,
+                           "permissionProfile": params.get("permissionProfile")})
+        reply(dict(unviewed(method), session={"sessionId": answered(sid), "modelId": model}))
     elif method == "session/resume":
         session = load_session(params["sessionId"])
         if session is None:
             return error(-32004, "session not found", {"kind": "sessionNotFound"})
         state["session"] = params["sessionId"]
-        reply({"session": {"sessionId": answered(params["sessionId"]), "modelId": session.get("modelId")}})
+        if params.get("permissionProfile"):
+            save_session(state["session"], dict(session, permissionProfile=params["permissionProfile"]))
+        reply(dict(unviewed(method), session={"sessionId": answered(params["sessionId"]),
+                                              "modelId": session.get("modelId")}))
     elif method == "session/setApprovalMode":
         session = load_session(sid)
         session["approvalMode"] = params["mode"]
@@ -460,8 +558,9 @@ def handle(msg):
         if state["turn"] != params.get("expectedTurnId"):
             return error(-32010, "no such turn")
         text = "".join(p.get("text", "") for p in params["input"] if p["type"] == "text")
+        queued = bool(config().get("queueSteers"))  # before a test that waits for the reply clears it
         reply({"turnId": state["turn"]})
-        put(("steer", text, params.get("commandId"), bool(config().get("queueSteers"))))
+        put(("steer", text, params.get("commandId"), queued))
     elif method == "turn/interrupt" and config().get("interruptFails"):
         error(-32603, "internal error")
     elif method == "turn/interrupt" and config().get("interruptHangs"):
@@ -471,6 +570,10 @@ def handle(msg):
     elif method == "turn/interrupt":
         reply({})
         interrupt(sid, params.get("turnId"))
+    elif method == "approval/decide" and params.get("approvalId") in state["asks"]:
+        refusal = child_answer(sid, params, reply)
+        if refusal:
+            error(-32012, refusal)
     elif method == "approval/decide":
         request, count = requirements.get(params.get("approvalId"), (None, 1))
         if request and params.get("requirementId") != request["currentRequirementId"]:
@@ -485,10 +588,13 @@ def handle(msg):
             return reply({})
         requirements.pop(params.get("approvalId"), None)
         reply({})
-        put(("decide", params))
+        if request:  # not one of the fake's own: no turn waits on it
+            put(("decide", params))
     elif method == "userInput/answer":
         reply({})
         put(("answer", params))
+    elif method == "session/compact" and config().get("refuseCompact"):
+        error(-32013, config()["refuseCompact"], {"kind": "sessionBusy"})
     elif method == "session/compact":
         reply({"status": "accepted"})
         compact(sid, params["commandId"])

@@ -4,6 +4,7 @@ defmodule HalC2.MuseTest do
 
   alias HalC2.Muse
   alias HalC2.Muse.ThreadRuntime
+  alias HalC2.Orchestration.{NativeSubagent, TurnWriter}
   alias HalC2.StreamState
 
   test "command ids are UUIDv7s that sort by time" do
@@ -81,6 +82,11 @@ defmodule HalC2.MuseTest do
   test "full access allows all; everything else prompts" do
     assert Muse.approval_mode("full-access") == "allowAll"
     assert Muse.approval_mode("approval-required") == "promptUnmatched"
+    assert Muse.permission_profile("full-access") == ":unrestricted"
+
+    # Never Muse's own reviewer.
+    for mode <- ~w(approval-required auto-accept-edits),
+        do: assert(Muse.permission_profile(mode) == ":ask-me")
   end
 
   test "the host never inherits META_API_KEY and never updates itself" do
@@ -153,7 +159,7 @@ defmodule HalC2.MuseTest do
   # A host a v4 runtime started was started trusted, so it serves on until the
   # project's trust says otherwise.
   test "a v4 runtime's host keeps serving a trusted project after a hot update" do
-    assert {:ok, %{v: 6, host: {"muse", "full-access", "/w", true}}} =
+    assert {:ok, %{v: 7, host: {"muse", "full-access", "/w", true}}} =
              ThreadRuntime.code_change(
                4,
                %{v: 4, host: {"muse", "full-access", "/w"}, turn: nil},
@@ -162,22 +168,10 @@ defmodule HalC2.MuseTest do
   end
 
   test "a v1 runtime state keeps working after a hot update" do
-    assert {:ok, %{v: 6, last_ids: nil, started: true, subs: %{}} = state} =
+    assert {:ok, %{v: 7, last_ids: nil, started: true, subs: %{}} = state} =
              ThreadRuntime.code_change(1, %{v: 1, last_turn: "provider-turn:x", turn: nil}, nil)
 
     refute Map.has_key?(state, :last_turn)
-  end
-
-  test "a subagent that a v3 runtime showed as a tool call stays one after a hot update" do
-    muse = %{
-      "sa" => %{"itemId" => "sa", "kind" => "subagent"},
-      "t" => %{"itemId" => "t", "kind" => "toolCall"}
-    }
-
-    assert {:ok, %{v: 6, subs: %{"sa" => :tool} = subs}} =
-             ThreadRuntime.code_change(3, %{v: 3, muse: muse, turn: nil}, nil)
-
-    assert map_size(subs) == 1
   end
 
   # The migrated `:tool` routing itself: a later revision of that subagent is shown
@@ -189,7 +183,7 @@ defmodule HalC2.MuseTest do
     started = subagent_item(%{"status" => "inProgress", "revision" => 1})
 
     {:ok, state} =
-      ThreadRuntime.code_change(3, runtime_state(%{v: 3, muse: %{"sa" => started}}), nil)
+      ThreadRuntime.code_change(3, shown_as_tool(%{v: 3, muse: %{"sa" => started}}), nil)
 
     {:noreply, _state} = item_completed(state, %{"revision" => 2})
     stream = HalC2.Streams.Server.state(HalC2.Streams.ensure("thread-1"))
@@ -197,6 +191,55 @@ defmodule HalC2.MuseTest do
 
     assert [%{"type" => "dynamic_tool", "status" => "completed"}] =
              StreamState.list(stream, "turn-item")
+  end
+
+  # v7 keeps a subagent past its turn: one a v6 runtime had running goes on as the same.
+  @tag :tmp_dir
+  test "a subagent a v6 runtime had running answers after its turn", %{tmp_dir: dir} do
+    start_streams(dir)
+    started = subagent_item(%{"status" => "inProgress", "revision" => 1})
+    request = {:approval, %{"approvalId" => "a1"}}
+
+    {:ok, state} =
+      ThreadRuntime.code_change(6, Map.put(v6(started), :requests, %{"r1" => request}), nil)
+
+    assert %{v: 7, answered: [], requests: %{"r1" => {:approval, %{ids: %{run: "run-1"}}}}} =
+             state
+
+    {:noreply, state} = ended(%{state | requests: %{}}, "turn-1")
+    {:noreply, _state} = item_completed(state, %{"revision" => 2})
+
+    stream = HalC2.Streams.Server.state(HalC2.Streams.ensure("thread-1"))
+
+    assert [%{"status" => "completed", "result" => "Done."}] =
+             StreamState.list(stream, "subagent")
+  end
+
+  @tag :tmp_dir
+  test "a subagent a v6 runtime had seen end stays ended", %{tmp_dir: dir} do
+    start_streams(dir)
+    old = v6(subagent_item(%{"revision" => 2}))
+    NativeSubagent.finish(old.subs["sa"].sub, "completed", "Done.")
+    {:ok, state} = ThreadRuntime.code_change(6, old, nil)
+    assert state.subs == %{}
+
+    late = %{"revision" => 3, "status" => "inProgress", "result" => nil}
+    {:noreply, _state} = item_event(state, "item/updated", late)
+    stream = HalC2.Streams.Server.state(HalC2.Streams.ensure("thread-1"))
+
+    assert [%{"status" => "completed", "result" => "Done."}] =
+             StreamState.list(stream, "subagent")
+  end
+
+  @tag :tmp_dir
+  test "a subagent a v6 runtime had running keeps the task it was given", %{tmp_dir: dir} do
+    start_streams(dir)
+    unnamed = %{"status" => "inProgress", "objective" => nil}
+    {:ok, state} = ThreadRuntime.code_change(6, v6(subagent_item(unnamed)), nil)
+    said = Map.merge(unnamed, %{"revision" => 2, "fallbackText" => "Reading"})
+    {:noreply, _state} = item_event(state, "item/updated", said)
+    stream = HalC2.Streams.state("thread-1")
+    assert [%{"prompt" => "Review the diff"}] = StreamState.list(stream, "subagent")
   end
 
   # The two together: a subagent migrated to `:tool` by the hot update, whose
@@ -209,7 +252,7 @@ defmodule HalC2.MuseTest do
     started = subagent_item(%{"status" => "inProgress", "revision" => 1})
 
     {:ok, state} =
-      ThreadRuntime.code_change(3, runtime_state(%{v: 3, muse: %{"sa" => started}}), nil)
+      ThreadRuntime.code_change(3, shown_as_tool(%{v: 3, muse: %{"sa" => started}}), nil)
 
     {:noreply, _state} =
       item_completed(state, %{
@@ -370,6 +413,85 @@ defmodule HalC2.MuseTest do
     refute message =~ "read this one"
   end
 
+  describe "a retry" do
+    @describetag :tmp_dir
+
+    setup %{tmp_dir: dir}, do: start_streams(dir) && :ok
+
+    # Muse counts the first request as an attempt too.
+    test "of a request to the model counts the retries, and says what failed" do
+      failed = %{"attempt" => 2, "maxAttempts" => 10, "retryDelayMs" => 1500.4}
+      by_status = Map.merge(failed, %{"httpStatus" => 529, "errorKind" => "overloaded"})
+      state = retried(runtime_state(), "turn/modelRetryScheduled", by_status)
+
+      assert {%{"attempt" => 2, "maxAttempts" => 9, "retryDelayMs" => 1500},
+              %{"message" => "Model request failed (HTTP 529).", "code" => "overloaded"}} =
+               shown_retry()
+
+      by_kind = Map.merge(failed, %{"attempt" => 3, "errorKind" => "network"})
+      state = retried(state, "turn/modelRetryScheduled", by_kind)
+
+      assert {%{"attempt" => 3}, %{"message" => "Model request failed (network)."}} =
+               shown_retry()
+
+      retried(state, "turn/modelRetryScheduled", %{"attempt" => 4})
+
+      assert {%{"attempt" => 4, "maxAttempts" => 4}, %{"message" => "Model request failed."}} =
+               shown_retry()
+    end
+
+    test "of the turn says why" do
+      params = %{"attempt" => 1, "maxAttempts" => 3, "reason" => "The stream broke off."}
+      retried(runtime_state(), "turn/retryScheduled", params)
+
+      assert {%{"attempt" => 1, "maxAttempts" => 2}, %{"message" => "The stream broke off."}} =
+               shown_retry()
+    end
+
+    test "an older Muse names the attempt to come of" do
+      retried(runtime_state(), "turn/retryScheduled", %{"nextAttempt" => 3, "maxAttempts" => 4})
+      assert {%{"attempt" => 2, "maxAttempts" => 3}, _} = shown_retry()
+    end
+
+    # Its window would otherwise stop the healthy turn when it closes.
+    test "is over once Muse starts a subagent or a workflow" do
+      for {kind, id} <- [{"subagent", "sa"}, {"workflow", "wf"}], reduce: runtime_state() do
+        state ->
+          state = retried(state, "turn/modelRetryScheduled", %{"attempt" => 1})
+          assert %{turn: %{retry_window: %{}}} = state
+          item = %{"itemId" => id, "kind" => kind, "status" => "inProgress"}
+          {:noreply, state} = item_event(state, "item/started", item)
+          refute Map.has_key?(state.turn, :retry_window)
+          assert %{"title" => "Provider recovered", "status" => "completed"} = List.last(errors())
+          state
+      end
+    end
+
+    test "of a turn that is not the run's is not the run's" do
+      params = %{"turnId" => "turn-0", "attempt" => 1, "maxAttempts" => 3}
+      {:noreply, _} = notify(runtime_state(), "turn/modelRetryScheduled", params)
+      assert errors() == []
+    end
+
+    defp retried(state, method, params) do
+      {:noreply, state} = notify(state, method, Map.put(params, "turnId", "turn-1"))
+      state
+    end
+
+    defp shown_retry do
+      assert [%{"title" => "Provider retry", "status" => "running"} = item] = errors()
+      {item["retry"], item["failure"]}
+    end
+
+    defp errors do
+      "thread-1"
+      |> HalC2.Streams.ensure()
+      |> HalC2.Streams.Server.state()
+      |> StreamState.list("turn-item")
+      |> Enum.filter(&(&1["type"] == "error"))
+    end
+  end
+
   # hal-c2#1684: a turn Muse starts by itself becomes a run of its own only when no run
   # shows it (`muse_own_turns_test.exs` drives the whole of it).
   describe "a turn Muse starts by itself" do
@@ -430,7 +552,7 @@ defmodule HalC2.MuseTest do
         runtime_state(%{v: 5, turn: nil, joined: MapSet.new(["joined"])})
         |> Map.drop([:wakes, :ended])
 
-      assert {:ok, %{v: 6} = state} = ThreadRuntime.code_change(5, v5, nil)
+      assert {:ok, %{v: 7} = state} = ThreadRuntime.code_change(5, v5, nil)
 
       state =
         for id <- ["turn-1", "joined"], reduce: state do
@@ -516,6 +638,22 @@ defmodule HalC2.MuseTest do
       },
       fields
     )
+  end
+
+  # A runtime that shows the subagent "sa" as a tool call, as one before v4 did.
+  defp shown_as_tool(fields),
+    do: fields |> runtime_state() |> TurnWriter.ensure_item("run-1:sa", :tool, %{"title" => "sa"})
+
+  # A v6 runtime at a turn with the subagent "sa" running.
+  defp v6(item) do
+    state = runtime_state()
+    task = %{"title" => "Review the diff", "prompt" => "Review the diff"}
+    sub = NativeSubagent.start(state.turn.ids, "run-1:sa", task)
+    entry = %{sub: sub, progress: nil, prompt: "Review the diff", done: false}
+
+    state
+    |> Map.drop([:children, :answered])
+    |> Map.merge(%{v: 6, muse: %{"sa" => item}, subs: %{"sa" => entry}})
   end
 
   defp item_completed(state, fields), do: item_event(state, "item/completed", fields)
