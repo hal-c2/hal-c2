@@ -1323,8 +1323,8 @@ defmodule HalC2.OrchestrationPropTest do
   defp step(state, result, {:call, module, :end_stream_leaving, [_tid]}),
     do: step(state, result, {:call, module, :restart, []})
 
-  # The user's Stop settles a run nothing drives as it settles any run, and so does the
-  # runtime's deadline for one Codex took and never ended (#30695). It holds the whole
+  # The user's Stop settles a run nothing drives as it settles any run, and so does their
+  # Force stop of one Codex took the stop of and never ended. It holds the whole
   # queue: nothing starts until they resume it or send.
   defp step(state, _result, {:call, _, fun, [tid]}) when fun in [:stop_undriven, :stop_stalled],
     do: update(state, tid, &(&1 |> hold_queue() |> end_running(:interrupted) |> start_next()))
@@ -4154,19 +4154,22 @@ defmodule HalC2.OrchestrationPropTest do
     do: %{"type" => "run.interrupt", "threadId" => tid, "stopDelegated" => true}
 
   # The user stops the running turn and Codex takes the stop but never ends the turn
-  # (the fake ends none while `ignore-interrupt` exists): the runtime settles it as
-  # interrupted at its deadline. Each question the turn waited on closes with it, its
-  # card too, so no client offers an answer to it (upstream #30695).
+  # (the fake ends none while `ignore-interrupt` exists): it goes on until the user's
+  # Force stop (upstream #36331). Each question it waited on closes at the Stop, its card
+  # too, so no client offers an answer to it (upstream #30695).
   def stop_stalled(tid) do
     ending = active_runs(tid)
     File.touch!(Process.get(:ignore_interrupt))
-    Application.put_env(:hal_c2, :codex_interrupt_deadline_ms, 50)
+    [run] = ending
+    {:ok, _} = Orchestration.dispatch(user_stop(tid))
+    state = current(tid)
 
-    {outcome, projection} = reply(Orchestration.dispatch(user_stop(tid)), ending)
+    {outcome, projection} =
+      %{"type" => "run.force-stop", "threadId" => tid, "runId" => run}
+      |> Orchestration.dispatch()
+      |> reply(ending)
 
     File.rm!(Process.get(:ignore_interrupt))
-    Application.delete_env(:hal_c2, :codex_interrupt_deadline_ms)
-    state = current(tid)
 
     cancelled =
       for r <- StreamState.list(state, "runtime-request"), r["status"] == "cancelled", do: r["id"]

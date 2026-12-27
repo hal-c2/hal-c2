@@ -1512,7 +1512,9 @@ Feature: Codex
     When the user stops the turn and 10 seconds pass
     Then the stop fails with "Codex did not start the queued turn within 10 seconds; Stop could not be delivered."
 
-  @mc
+  # Dropped with upstream #36331: Codex may still be running the turn, so it goes on until
+  # Codex or a Force stop ends it ("An acknowledged Codex Stop still needs a turn completion").
+  @dropped @mc
   Scenario: A Codex turn that does not stop within 10 seconds is settled as interrupted
     Given the user stopped a running Codex turn
     When Codex has not ended the turn after 10 seconds
@@ -2205,9 +2207,8 @@ Feature: Codex
     Then the session and usage for that turn come from the configured CODEX_HOME
 
   # Upstream #36526: resume stopped provider threads natively. Codex runs a turn with no
-  # input on the thread as it stands since 0.133; before, it ended one at once, so the MC
-  # refuses the resume there and asks for a message (hal-c2/hal-c2#2717). Desktop and mobile
-  # offer Resume; neither has run this scenario yet.
+  # input on the thread as it stands since 0.133, older than any the MC runs a turn on
+  # (hal-c2/hal-c2#2717). Desktop and mobile offer Resume; neither has run this scenario yet.
   @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: Codex resumes a stopped thread without a new user message
     When the user resumes a stopped Codex turn whose input was accepted
@@ -2220,11 +2221,9 @@ Feature: Codex
     Then the waiting run fails
     And the next run starts a fresh app-server with the current settings
 
-  # Upstream #36331: an acknowledged Codex Stop still needs a turn completion.
-  # The MC still settles such a turn as interrupted after 10 seconds ("A Codex turn that does
-  # not stop within 10 seconds is settled as interrupted"), and its left-over turn handling in
-  # mc/orchestration/runs.feature builds on that; this replaces both.
-  @backlog @shared @priority-high
+  # Upstream #36331: an acknowledged Codex Stop still needs a turn completion. Desktop and
+  # mobile offer Force stop as for any agent; neither has run this scenario yet.
+  @shared @backlog-desktop @backlog-mobile @priority-high
   Scenario: An acknowledged Codex Stop still needs a turn completion
     Given Codex acknowledges Stop but never reports that the turn ended
     When the stop deadline expires

@@ -5241,7 +5241,7 @@ defmodule HalC2.Orchestration do
 
   # A restart's message starts when the run it interrupted ends (`start_next/1`). A
   # provider that never ends that run fails the restart instead, so no second turn runs
-  # alongside the first. Bundled runtimes settle a turn that ignores its stop within
+  # alongside the first. Bundled runtimes settle a turn that ignores a restart's stop within
   # their own deadline (Codex's `:codex_interrupt_deadline_ms`), well inside this one.
   defp await_restart(thread_id, interrupted, run_id) do
     deadline =

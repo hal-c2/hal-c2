@@ -410,8 +410,8 @@ defmodule HalC2.Codex.ThreadRuntime do
        # last turn (a subagent starting under it is interrupted at once).
        interrupting: nil,
        stopped: false,
-       # A turn Codex did not end when asked to stop (`{:interrupt_deadline, _}`), so may
-       # still be running: `%{turn:, thread:, provider_turn:}`, and `hold:` while the next
+       # A turn whose run ended without Codex ending it (`leave_over/2`), so may still be
+       # running: `%{turn:, thread:, provider_turn:}`, and `hold:` while the next
        # turn waits for it to end (`stop_leftover/1`). The next turn stops it first. One
        # Codex started for a goal no run waits on (`stop_goal_turn/2`) has no provider turn.
        leftover: nil,
@@ -678,7 +678,9 @@ defmodule HalC2.Codex.ThreadRuntime do
       )
     end
 
-    {:reply, :ok, %{state | interrupting: turn_id, stopped: true}}
+    # Codex may never end the turn, and a stopped one's questions are not the user's to
+    # answer (upstream #30695).
+    {:reply, :ok, cancel_requests(%{state | interrupting: turn_id, stopped: true})}
   end
 
   # Between turns, stopping the thread stops the commands it left running.
@@ -944,13 +946,18 @@ defmodule HalC2.Codex.ThreadRuntime do
   # A turn held for a left-over one (`stop_leftover/1`) has not started: what Codex asks
   # meanwhile is the left-over turn's, and is answered as between turns.
   def handle_info(
-        {:json_rpc, conn, {:request, id, method, params}},
-        %{turn: %{} = turn, leftover: %{hold: _}} = state
-      ) do
-    message = {:json_rpc, conn, {:request, id, method, params}}
-    {:noreply, state} = handle_info(message, %{state | turn: nil})
-    {:noreply, %{state | turn: turn}}
-  end
+        {:json_rpc, _conn, {:request, _id, _method, _params}} = message,
+        %{turn: %{}, leftover: %{hold: _}} = state
+      ),
+      do: {:noreply, asked_between_turns(message, state)}
+
+  # So is what a stopped turn still asks.
+  def handle_info(
+        {:json_rpc, _conn, {:request, _id, _method, _params}} = message,
+        %{turn: %{native_turn_id: turn_id}, interrupting: turn_id} = state
+      )
+      when is_binary(turn_id),
+      do: {:noreply, asked_between_turns(message, state)}
 
   # Codex may not pile up requests on the user: with 32 already waiting, another
   # is refused at once and the waiting ones are unaffected.
@@ -1134,37 +1141,19 @@ defmodule HalC2.Codex.ThreadRuntime do
      %{GeneratedImages.forget(state) | conn: nil, native_thread_id: nil, compacted: false}}
   end
 
-  # Codex may go on running the turn: the next one stops it first (`stop_leftover/1`),
-  # and a turn the store failed leaves its provider turn reading as running until then.
-  # TurnWatch watches it until its end records, so a crash here still ends it.
+  # Codex answered a stop and has not ended the turn. A user's Stop goes on waiting for
+  # that end, marked unanswered, with Force stop offered (`HalC2.Orchestration.stop_unanswered/2`):
+  # Codex may still be running it. Nobody is shown the stop of a turn the store failed, of a
+  # restart or of a retry past its window, so that turn ends here.
   def handle_info({:interrupt_deadline, turn_id}, %{turn: %{native_turn_id: turn_id}} = state) do
-    leftover = %{
-      turn: turn_id,
-      thread: state.native_thread_id,
-      provider_turn: state.turn.ids[:provider_turn]
-    }
-
-    if is_binary(leftover.provider_turn),
-      do: TurnWatch.watch_leftover(state.thread_id, leftover.provider_turn)
-
-    state =
-      case Map.put(state, :leftover, leftover) do
-        %{unrecorded: %{} = unrecorded} = state ->
-          %{state | unrecorded: %{unrecorded | provider_turn: "running"}}
-
-        state ->
-          state
-      end
-
-    {:noreply, end_turn(state, "interrupted", nil)}
+    if is_map_key(state, :unrecorded) or not stop_requested?(state),
+      do: {:noreply, leave_over(state, turn_id)},
+      else: {:noreply, state}
   end
 
   def handle_info({:interrupt_deadline, _turn_id}, state), do: {:noreply, state}
 
-  # Codex answered the stop of `turn_id`: a turn it does not end within the deadline
-  # is settled as interrupted here; what it sends for the turn afterwards is not the
-  # thread's. Only an answered stop gets the deadline, so a turn the agent may still be
-  # running is not marked stopped.
+  # Codex answered the stop of `turn_id`, which it ends with a `turn/completed` of its own.
   def handle_info(
         {:json_rpc, _conn, {:reply, {:interrupt_answered, turn_id}, _reply}},
         %{interrupting: turn_id, turn: %{native_turn_id: turn_id}} = state
@@ -2273,13 +2262,11 @@ defmodule HalC2.Codex.ThreadRuntime do
       # turn and `end_turn/3` cancels and clears them, so none is live here.
       # Settle any that somehow remain anyway — their rpc ids belong to the
       # app-server being stopped, never to the new instance's.
-      state =
-        Enum.reduce(Map.keys(state.requests), state, &resolve_request(&2, &1, nil, "cancelled"))
-
       # Subagents an earlier turn left running end with the app-server that held
       # their threads: nothing will report them again.
       state =
-        %{state | requests: %{}}
+        state
+        |> cancel_requests()
         |> end_background("interrupted")
         |> finish_subagents("interrupted")
 
@@ -4489,6 +4476,46 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp stop_leftover(state), do: %{state | leftover: nil}
 
+  defp asked_between_turns(message, %{turn: turn} = state) do
+    {:noreply, state} = handle_info(message, %{state | turn: nil})
+    %{state | turn: turn}
+  end
+
+  # Closes what the turn asked the user, unanswered.
+  defp cancel_requests(state) do
+    Enum.reduce(
+      Map.keys(state.requests),
+      %{state | requests: %{}},
+      &resolve_request(&2, &1, nil, "cancelled")
+    )
+  end
+
+  # Ends the run of a turn Codex may go on running: the next one stops it first
+  # (`stop_leftover/1`), what it sends for the turn afterwards is not the thread's, and a
+  # turn the store failed leaves its provider turn reading as running until then.
+  # TurnWatch watches it until its end records, so a crash here still ends it.
+  defp leave_over(state, turn_id) do
+    leftover = %{
+      turn: turn_id,
+      thread: state.native_thread_id,
+      provider_turn: state.turn.ids[:provider_turn]
+    }
+
+    if is_binary(leftover.provider_turn),
+      do: TurnWatch.watch_leftover(state.thread_id, leftover.provider_turn)
+
+    state =
+      case Map.put(state, :leftover, leftover) do
+        %{unrecorded: %{} = unrecorded} = state ->
+          %{state | unrecorded: %{unrecorded | provider_turn: "running"}}
+
+        state ->
+          state
+      end
+
+    end_turn(state, "interrupted", nil)
+  end
+
   # A turn still running here when the next starts lost its run without this runtime
   # ending it (cancelled, rolled back): Codex may go on with it, so it is left over and
   # stopped first, as a stop that missed its deadline leaves one (upstream #34639).
@@ -4581,8 +4608,7 @@ defmodule HalC2.Codex.ThreadRuntime do
     state =
       if status in ["interrupted", "failed"], do: announce_unread(state, status), else: state
 
-    state =
-      Enum.reduce(Map.keys(state.requests), state, &resolve_request(&2, &1, nil, "cancelled"))
+    state = cancel_requests(state)
 
     # A completed turn's commands still running go on in the background; an
     # interrupted or failed turn stops them, and an interrupt everything else too.
@@ -5143,10 +5169,7 @@ defmodule HalC2.Codex.ThreadRuntime do
   # Settles the turn as `end_turn/3` would a completed one, but leaves its run
   # running for the next (`adopt_goal_turn/2`).
   defp hold_for_goal(state) do
-    state = flush(state)
-
-    state =
-      Enum.reduce(Map.keys(state.requests), state, &resolve_request(&2, &1, nil, "cancelled"))
+    state = state |> flush() |> cancel_requests()
 
     state = state |> to_background() |> to_persistent() |> end_images("completed", :open)
     state = state |> close_open_items("completed") |> usage_ended("completed")
@@ -5169,7 +5192,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     state =
       unrecorded_provider_turn(
-        Map.merge(state, %{turn: turn, items: %{}, mcp_calls: %{}, requests: %{}}),
+        Map.merge(state, %{turn: turn, items: %{}, mcp_calls: %{}}),
         ids.run,
         "completed"
       )
@@ -5352,10 +5375,7 @@ defmodule HalC2.Codex.ThreadRuntime do
           {1, "terminal-failure:#{ids.provider_turn}"}
       end
 
-    state = flush(state)
-
-    state =
-      Enum.reduce(Map.keys(state.requests), state, &resolve_request(&2, &1, nil, "cancelled"))
+    state = state |> flush() |> cancel_requests()
 
     for {_native, process} <- state.running, do: terminate_terminal(state, process)
 

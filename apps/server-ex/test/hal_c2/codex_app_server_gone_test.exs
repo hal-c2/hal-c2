@@ -45,16 +45,11 @@ defmodule HalC2.CodexAppServerGoneTest do
 
   test "a left-over turn whose app-server exited does not hold up the next", %{context: context} do
     World.put_app_env(:codex_interrupt_deadline_ms, 100)
-    # Codex acknowledges the stop and goes on with the turn.
+    # Codex acknowledges the stop, one no user waits on, and goes on with the turn.
     World.put_env("FAKE_CODEX_IGNORE_INTERRUPT", "1")
     context = World.launch_on(context, @thread, "codex", "wait for it")
-    World.await_latest_run(context, @thread, "running")
-
-    assert {:ok, _} =
-             HalC2.Orchestration.dispatch(%{
-               "type" => "run.interrupt",
-               "threadId" => World.thread_id(context, @thread)
-             })
+    run = World.await_latest_run(context, @thread, "running")["id"]
+    :ok = HalC2.Codex.ThreadRuntime.interrupt(World.thread_id(context, @thread), run)
 
     World.await_runs(context, @thread, ["interrupted"])
     assert {_, %{conn: conn, leftover: %{}}} = World.codex_runtime(context, @thread)
