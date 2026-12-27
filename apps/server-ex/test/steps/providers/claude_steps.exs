@@ -8483,7 +8483,17 @@ defmodule HalC2.Steps.Providers.Claude do
        context do
     replies = World.replies(context, @thread)
     # The next turn ran on the process started at the revert; a new one resumes it all.
-    assert List.last(replies) == "resumed at None fork False history False", inspect(replies)
+    assert List.last(replies) == "resumed at None fork False history True", inspect(replies)
+
+    # All it is handed is the message of the turn that ended before Claude got it. The
+    # next turn was handed that too: a repeat costs less than a message Claude never sees.
+    prompt = last_prompt(context)
+    assert String.ends_with?(prompt, "</conversation_history>\n\nwhere are we"), prompt
+
+    assert ["User: try again"] =
+             Regex.scan(~r/^(?:User|Assistant): .*/m, prompt) |> List.flatten()
+
+    assert [_] = Regex.scan(~r/^## Run /m, prompt)
     context
   end
 

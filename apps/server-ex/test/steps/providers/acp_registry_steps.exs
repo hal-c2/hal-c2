@@ -1148,7 +1148,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
         args: ["-c", "exec 3>#{sh(hold)}; echo holding; read line; echo go >&3"]
       ])
 
-    sending = Task.async(fn -> Acp.follow_up(ctx, ctx.thread, "wait") end)
+    sending = Task.async(fn -> Acp.follow_up(ctx, ctx.thread, "stop this") end)
     assert_receive {^port, {:data, "holding\n"}}, 30_000
     assert [_] = Acp.requests(ctx, "acme", "session/prompt")
 
@@ -1182,7 +1182,8 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     # The stop was recorded before the prompt was queued, so the runtime kept the
     # prompt back once the session opened (`TurnWriter.started/1`, #1737): the agent
     # never hears the stopped turn, so no cancel can overtake it, and the next prompt
-    # is the only one after the first turn's.
+    # is the only one after the first turn's. It brings the stopped message along, as one
+    # the agent never got.
     order =
       for %{"event" => "request", "method" => method} = entry <- Acp.log(context, "acme"),
           method in ["session/prompt", "session/cancel"],
@@ -1190,7 +1191,9 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
 
     assert [{"session/prompt", first}, {"session/prompt", next_text}] = order
     assert first =~ "hello"
-    assert next_text =~ "next"
+    assert String.ends_with?(next_text, "\n\nnext")
+    assert next_text =~ "its agent never got this message"
+    assert next_text =~ "User: stop this"
     assert [%{"text" => "Hello from acme"} | _] = Enum.reverse(assistant_items(context))
     context
   end
@@ -5332,7 +5335,9 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
           do: {run, text}
 
     assert said[first] == "model: #{model}"
-    assert said[last] == "model: #{model}"
+    # The message of the refused turn never reached the agent, so it goes along with this
+    # one: one earlier turn, not the thread's two.
+    assert said[last] == "model: #{model} with 1 earlier turns"
     context
   end
 
