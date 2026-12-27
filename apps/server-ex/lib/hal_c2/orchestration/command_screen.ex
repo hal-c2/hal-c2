@@ -21,6 +21,8 @@ defmodule HalC2.Orchestration.CommandScreen do
   # One escape sequence. A string (a title, a link) ends at BEL or ST, or before the next
   # escape or line when it was left open, so that it hides no more than itself.
   @sequence ~r/\A\e(?:\[([0-?]*+)([ -\/][ -?]*+)?([@-~]?)|[\]PX^_][^\a\e\n]*+(?:\a|\e\\)?|([ -\/]*+[0-~]?))/
+  # One the output ends before the end of.
+  @unfinished ~r/\e(?:\[[0-?]*+(?:[ -\/][ -?]*+)?|[\]PX^_][^\a\e\n]*+\e?|[ -\/]*+)\z/
   @control ~r/[\x00-\x08\x0B-\x1F\x7F]|\xC2[\x80-\x9F]/
 
   @styles [:bold, :dim, :italic, :underline, :inverse, :strike, :fg, :bg]
@@ -55,6 +57,25 @@ defmodule HalC2.Orchestration.CommandScreen do
     if Regex.match?(@control, output),
       do: %__MODULE__{} |> feed(output) |> text(),
       else: output
+  end
+
+  @doc "How many bytes the escape sequence that `output` starts with takes."
+  @spec sequence_size(binary) :: pos_integer
+  def sequence_size("\e" <> _ = output) do
+    [{0, size} | _] = Regex.run(@sequence, output, return: :index)
+    size
+  end
+
+  @doc """
+  How many bytes at the end of `output` start an escape sequence that is not all there: a
+  command prints in pieces, and a piece can end anywhere.
+  """
+  @spec unfinished(binary) :: non_neg_integer
+  def unfinished(output) do
+    case Regex.run(@unfinished, output, return: :index) do
+      [{_at, size}] -> size
+      nil -> 0
+    end
   end
 
   # --- reading ----------------------------------------------------------------------

@@ -5069,6 +5069,8 @@ defmodule HalC2.Acp.ThreadRuntime do
     changed = call |> Enum.reject(fn {_key, value} -> is_nil(value) end) |> Map.new()
     call = Map.merge(Map.get(calls, call_id, %{}), changed)
     {type, status, fields} = child_item(call, state)
+    {call, images} = child_images(call, type, changed["content"], sub.child)
+    fields = Map.merge(fields, images)
 
     sub
     |> Map.merge(%{
@@ -5077,6 +5079,20 @@ defmodule HalC2.Acp.ThreadRuntime do
     })
     |> NativeSubagent.item("cursor-task-tool:#{call_id}", type, status, fields)
   end
+
+  # The images of an update of a subagent's call, saved with its child thread as they
+  # arrive: the update that ends the call need not carry them again. One that repeats
+  # those the call already has saves nothing, which the call keeps their hash to know.
+  defp child_images(call, "dynamic_tool", content, child) do
+    images = ClientDisplay.images(content)
+    seen = :erlang.phash2(images, 4_294_967_296)
+
+    if images == [] or call["imagesSeen"] == seen,
+      do: {call, %{}},
+      else: {Map.put(call, "imagesSeen", seen), ToolImages.store(%{}, images, child)}
+  end
+
+  defp child_images(call, _type, _content, _child), do: {call, %{}}
 
   # What the next sparse update needs of a call, and no more: the output is kept as the
   # bounded text the item shows (the cache lives in memory and in the durable checkpoint),
@@ -5435,7 +5451,8 @@ defmodule HalC2.Acp.ThreadRuntime do
           {messages, offset} =
             Kimi.read(Kimi.wire(dir, agent), offsets[agent] || 0, "context.append_message")
 
-          sub = Enum.reduce(messages, entry.sub, &Kimi.work(&2, &1))
+          blobs = Kimi.blobs(dir, agent)
+          sub = Enum.reduce(messages, entry.sub, &Kimi.work(&2, &1, blobs))
           {Map.put(subagents, id, %{entry | sub: sub}), Map.put(offsets, agent, offset)}
 
         _, acc ->

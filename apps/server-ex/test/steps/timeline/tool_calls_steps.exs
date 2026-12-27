@@ -845,6 +845,85 @@ defmodule HalC2.Steps.Timeline.ToolCalls do
     end
   end
 
+  # The subagent's thread is named here as the ones a user made are, so that the steps
+  # that follow read its call as they do a thread's own.
+  step ~r/^a subagent of (?<agent>Codex|Claude) called a tool that returned text and an image$/,
+       %{args: [agent]} = context do
+    {instance, prompt} =
+      case agent do
+        "Codex" -> {"codex", "spawn a subagent that captures a page"}
+        "Claude" -> {"claudeAgent", "have a subagent capture a page"}
+      end
+
+    context =
+      context |> World.fake_providers() |> World.launch_on("Survey", instance, prompt)
+
+    World.await_runs(context, "Survey", ["completed"])
+
+    assert [%{"childThreadId" => child}] =
+             StreamState.list(World.state(context, "Survey"), "subagent")
+
+    context
+    |> Map.update!(:threads, &Map.put(&1, "Subagent", child))
+    |> Map.put(:tool_threads, ["Subagent"])
+  end
+
+  # As the MC wrote a Codex call before calls had `attachments`: the saved image takes the
+  # place of its block in the output.
+  step "a thread whose Codex tool call kept its image in its output", context do
+    context = context |> World.fake_providers() |> World.create_thread("Old tool")
+    thread = World.thread_id(context, "Old tool")
+
+    pasted = %{
+      "dataUrl" => "data:image/png;base64," <> @pixel,
+      "mimeType" => "image/png",
+      "name" => "tool-image-1"
+    }
+
+    {:ok, %{"attachments" => [saved]}} =
+      HalC2.Attachments.persist(%{"threadId" => thread, "attachments" => [pasted]})
+
+    call = %{
+      "id" => "old-call",
+      "type" => "dynamic_tool",
+      "toolName" => "browser.capture",
+      "status" => "completed",
+      "output" => [%{"type" => "text", "text" => @page}, saved]
+    }
+
+    context
+    |> World.put_entity("Old tool", "turn-item", "old-call", %{"s" => call})
+    |> Map.put(:tool_threads, ["Old tool"])
+  end
+
+  step "a tool call that returned a structured result of more than 256 KiB", context do
+    context = context |> World.fake_providers() |> World.create_thread("Large result")
+    rows = for n <- 1..20_000, do: %{"n" => n, "name" => "row #{n}"}
+
+    call = %{
+      "id" => "large-call",
+      "type" => "dynamic_tool",
+      "toolName" => "browser.capture",
+      "status" => "completed",
+      "output" => %{"rows" => rows}
+    }
+
+    context
+    |> World.put_entity("Large result", "turn-item", "large-call", %{"s" => call})
+    |> Map.merge(%{tool_threads: ["Large result"], rows: rows})
+  end
+
+  step "the start of the result is shown as JSON, saying how much was left out", context do
+    assert [{_thread, _call, text}] = context.calls
+    assert byte_size(text) <= 256 * 1024
+    assert %{"rows" => shown} = JSON.decode!(text)
+    assert {[_ | _] = kept, [note]} = Enum.split(shown, -1)
+    # The last row there was any room for may itself be cut.
+    assert Enum.drop(kept, -1) == Enum.take(context.rows, length(kept) - 1)
+    assert note == "… (#{20_000 - length(kept)} more)"
+    context
+  end
+
   # As OpenCode sends it (`acp/tool.ts`): image blocks after the text, and the file again
   # in `rawOutput`.
   step "OpenCode called a tool that returned text and an image", context do
@@ -1088,6 +1167,42 @@ defmodule HalC2.Steps.Timeline.ToolCalls do
 
   @layers ["\e[33mlayer a: 10%\e[0m\nlayer b: 10%\n[=>  ] 1/3", "\r[==> ] 2/3"] ++
             ["\e[?25l\r\e[K\e[32m[===>] 3/3\e[0m\e]0;done\a\e[?25h\n"]
+
+  # The last 64K bytes start two bytes into each.
+  step ~r/^the 64K bytes kept of a running command's output start inside (?<part>.*)$/,
+       %{args: [part]} = context do
+    split =
+      case part do
+        "a colour code" -> "\e[38;5;196m"
+        "a multi-byte character" -> "日"
+      end
+
+    rest = String.duplicate("x", 65_536 - (byte_size(split) - 2))
+    context |> print_writes(["before" <> split <> rest]) |> Map.put(:after_cut, rest)
+  end
+
+  step "the output shown starts after it", context do
+    assert %{"running" => true, "output" => output} = context.shown
+    assert output == context.after_cut
+    context
+  end
+
+  @halves ["red: \e[3", "1mhot\e[0m\n"]
+
+  step "a running command has printed the first half of a colour code", context do
+    print_writes(context, @halves)
+  end
+
+  step "no part of the colour code is shown", context do
+    assert %{"running" => true, "output" => "red: "} = context.shown
+    context
+  end
+
+  step "once the rest is printed the output has the colour", context do
+    context = next_write(context, @halves, 1)
+    assert command_output(context)["output"] =~ ~r/^red: \e\[[\d;]*31mhot\e\[0m\n$/
+    context
+  end
 
   step "the agent's command draws a progress bar that redraws its line", context do
     print_writes(context, @layers)

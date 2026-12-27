@@ -5729,6 +5729,11 @@ defmodule HalC2.Claude.ThreadRuntime do
         field = result_field(kind)
         fields = if field, do: %{field => result_text(result["content"])}, else: %{}
 
+        fields =
+          if kind == :tool,
+            do: ToolImages.store(fields, result["content"], sub.child),
+            else: fields
+
         sub
         |> NativeSubagent.item(tool_id, @item_types[kind], status, fields)
         |> Map.put(:tools, tools)

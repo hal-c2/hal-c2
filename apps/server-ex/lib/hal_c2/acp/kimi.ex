@@ -20,7 +20,7 @@ defmodule HalC2.Acp.Kimi do
   `packages/agent-core-v2/docs/wire-manifest.d.ts`.
   """
 
-  alias HalC2.Orchestration.NativeSubagent
+  alias HalC2.Orchestration.{NativeSubagent, ToolImages}
 
   @kimi_cli "https://github.com/MoonshotAI/kimi-cli"
   @version "2.3.1"
@@ -158,6 +158,9 @@ defmodule HalC2.Acp.Kimi do
   @doc "The record of the agent `agent` (\"main\", or a subagent's id) in `dir`."
   def wire(dir, agent), do: Path.join([dir, "agents", agent, "wire.jsonl"])
 
+  @doc "Where the agent `agent` in `dir` keeps the larger images its record only names."
+  def blobs(dir, agent), do: Path.join([dir, "agents", agent, "blobs"])
+
   @doc "How far the record at `path` reaches now: where `read/3` starts from."
   def size(path) do
     case File.stat(path) do
@@ -212,9 +215,12 @@ defmodule HalC2.Acp.Kimi do
   @doc """
   Writes one message of a subagent's record (`context.append_message`) into its
   child thread (`sub`, a `NativeSubagent` handle): what it said and thought, its tool
-  calls, and their results. Its task, the first user message, is the thread's already.
+  calls, and their results, images included: those the record names are read from
+  `blobs` (`blobs/2`). Its task, the first user message, is the thread's already.
   """
-  def work(sub, %{"message" => %{"role" => "assistant"} = message}) do
+  def work(sub, record, blobs)
+
+  def work(sub, %{"message" => %{"role" => "assistant"} = message}, _blobs) do
     work = kimi(sub)
 
     parts =
@@ -253,7 +259,7 @@ defmodule HalC2.Acp.Kimi do
     end)
   end
 
-  def work(sub, %{"message" => %{"role" => "tool", "toolCallId" => id} = message}) do
+  def work(sub, %{"message" => %{"role" => "tool", "toolCallId" => id} = message}, blobs) do
     work = kimi(sub)
 
     case Map.pop(work.calls, id) do
@@ -269,13 +275,18 @@ defmodule HalC2.Acp.Kimi do
             do: Map.put(fields, "output", text(message["content"])),
             else: fields
 
+        fields =
+          if kind == :tool,
+            do: ToolImages.store(fields, images(message["content"], blobs), sub.child),
+            else: fields
+
         sub
         |> put_kimi(%{work | calls: calls})
         |> NativeSubagent.item(tool_key(sub, id), @item_types[kind], status, fields)
     end
   end
 
-  def work(sub, _record), do: sub
+  def work(sub, _record, _blobs), do: sub
 
   defp input(args) when is_binary(args) do
     case JSON.decode(args) do
@@ -291,6 +302,31 @@ defmodule HalC2.Acp.Kimi do
 
   defp text(content) when is_binary(content), do: content
   defp text(_content), do: ""
+
+  # The image parts of a tool's result as `ToolImages` reads them. Kimi keeps a small
+  # image in the record as a `data:` URL, and a larger one in a file named by its hash.
+  defp images(content, blobs) when is_list(content) do
+    for %{"type" => "image_url", "imageUrl" => %{"url" => url}} <- content,
+        is_binary(url),
+        url = data_url(url, blobs),
+        do: %{"type" => "inputImage", "imageUrl" => url}
+  end
+
+  defp images(_content, _blobs), do: []
+
+  defp data_url("blobref:" <> ref, blobs) do
+    with [_, mime, hash] <- Regex.run(~r/\A([a-z0-9.+\/-]+);([0-9a-f]{64})\z/i, ref),
+         path = Path.join(blobs, hash),
+         {:ok, %{type: :regular, size: size}} <- File.lstat(path),
+         true <- size <= HalC2.Attachments.max_image_bytes(),
+         {:ok, bytes} <- File.read(path) do
+      "data:#{mime};base64,#{Base.encode64(bytes)}"
+    else
+      _ -> nil
+    end
+  end
+
+  defp data_url(url, _blobs), do: url
 
   defp shape(name, input) do
     path = input["path"]

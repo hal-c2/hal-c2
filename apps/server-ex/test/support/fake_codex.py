@@ -931,6 +931,13 @@ for line in sys.stdin:
             # "... that draws": Codex makes the subagent an image.
             if "that draws" in text:
                 fake_codex_images.drawn(send, child, "child-drawing")
+            # "... that captures a page": an MCP tool returns the subagent text and an image.
+            if "that captures a page" in text:
+                capture = {"type": "mcpToolCall", "id": "child-capture", "server": "browser", "tool": "capture", "arguments": {}}
+                send({"method": "item/started", "params": {**child, "item": {**capture, "status": "inProgress"}}})
+                send({"method": "item/completed", "params": {**child, "item": {**capture, "status": "completed", "result": {"content": [
+                    {"type": "text", "text": "The page."},
+                    {"type": "image", "data": fake_codex_images.PNG_DATA, "mimeType": "image/png"}]}}}})
             # "... that sets a goal": once the gate file "goal" exists, the subagent sets its goal.
             if "that sets a goal" in text:
                 gate("goal")

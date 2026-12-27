@@ -162,9 +162,7 @@ defmodule HalC2.Orchestration do
   # A command's output, which the thread's clients do not hold: what it has printed so
   # far while it runs, what the thread kept once it ended (`CommandTail`), as a terminal
   # shows it (`CommandScreen`).
-  # The bytes of a tool call's text a client is sent when it asks for it.
-  @tool_text 256 * 1024
-
+  # A tool call answers the same way, with what it returned as text (`ToolResult`).
   def handle("orchestration.getCommandOutput", %{"threadId" => thread_id, "itemId" => item_id}) do
     # Fetched, not read from memory: the command may belong to a run gone cold.
     case StreamState.fetch(HalC2.Streams.state(thread_id), "turn-item", item_id) do
@@ -183,7 +181,7 @@ defmodule HalC2.Orchestration do
          }}
 
       %{"type" => "dynamic_tool"} = item ->
-        text = HalC2.Orchestration.CommandTail.cut(tool_text(item["output"]), @tool_text)
+        text = HalC2.Orchestration.ToolResult.text(item["output"])
         {:ok, %{"output" => text, "running" => item["status"] == "running"}}
 
       _ ->
@@ -196,16 +194,6 @@ defmodule HalC2.Orchestration do
   end
 
   def handle(method, _payload), do: {:error, "#{method} is not served by this MC yet"}
-
-  # What a tool call returned as text: its text blocks, or a structured result as JSON.
-  # Images are the item's attachments.
-  defp tool_text(nil), do: ""
-  defp tool_text(text) when is_binary(text), do: text
-
-  defp tool_text([%{"type" => _} | _] = blocks),
-    do: for(%{"text" => text} when is_binary(text) <- blocks, do: text) |> Enum.join("\n")
-
-  defp tool_text(result), do: JSON.encode!(result)
 
   # An install HAL-C2 imports from kept Claude's whole Bash result as the output for a few
   # days before this. Later, output that looks like one is what the command printed.
