@@ -3818,6 +3818,14 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step(&format!("the list says {Q}"), |world, c, _| {
+        // The thread list, when that is what is shown (threads/sidebar-list.feature).
+        if let Some(brick) = world.part::<Shown>().0
+            && let Some(empty) = brick.find_visible(world, "emptyText")?
+        {
+            let read = brick.text_of(world, empty, "text");
+            expect!(read == c[0], "the list says \"{read}\"");
+            return Ok(());
+        }
         let found = entry(world, "Codex");
         let count = found["models"].as_array().map_or(0, Vec::len);
         expect!(

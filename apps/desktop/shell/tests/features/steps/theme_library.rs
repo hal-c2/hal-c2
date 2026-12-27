@@ -23,34 +23,34 @@ use crate::world::World;
 use crate::{expect, fail};
 
 #[derive(Default)]
-struct Library {
+pub(super) struct Library {
     canvas: String,
-    accent: String,
+    pub(super) accent: String,
     unsaved: Map<String, Value>,
     exported: String,
     route_before: String,
     /// This device's themes before an import.
-    before: Vec<Value>,
+    pub(super) before: Vec<Value>,
     /// How solid toasts were before the glass opacity changed.
     overlay: f64,
 }
 
-const NORD_CANVAS: &str = "#2e3440";
+pub(super) const NORD_CANVAS: &str = "#2e3440";
 const IMPORTED_CANVAS: &str = "#102030";
 
 fn library(world: &mut World) -> &mut Library {
     world.part::<Library>()
 }
 
-fn themes<R>(world: &World, f: impl FnOnce(&mut Themes, &Engine) -> R) -> Outcome<R> {
+pub(super) fn themes<R>(world: &World, f: impl FnOnce(&mut Themes, &Engine) -> R) -> Outcome<R> {
     world.with::<Themes, R>(f)
 }
 
-fn settings(world: &World) -> Settings {
+pub(super) fn settings(world: &World) -> Settings {
     Settings::of(world.engine())
 }
 
-fn saved(world: &World) -> Vec<Value> {
+pub(super) fn saved(world: &World) -> Vec<Value> {
     settings(world)
         .device()
         .get("customThemes")
@@ -59,21 +59,21 @@ fn saved(world: &World) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-fn saved_named(world: &World, label: &str) -> Option<Value> {
+pub(super) fn saved_named(world: &World, label: &str) -> Option<Value> {
     saved(world)
         .into_iter()
         .find(|theme| text(&theme["label"]) == label)
 }
 
-fn import_error(world: &World) -> String {
+pub(super) fn import_error(world: &World) -> String {
     themes(world, |t, _| t.import_error()).unwrap_or_default()
 }
 
-fn import_conflicts(world: &World) -> Vec<String> {
+pub(super) fn import_conflicts(world: &World) -> Vec<String> {
     themes(world, |t, _| t.import_conflicts()).unwrap_or_default()
 }
 
-fn describe(world: &World) -> String {
+pub(super) fn describe(world: &World) -> String {
     format!(
         "this device has {}; the import says \"{}\", waiting on {}",
         show(&Value::Array(saved(world))),
@@ -83,7 +83,7 @@ fn describe(world: &World) -> String {
 }
 
 /// A saved theme of this device by that name, made up when there is none.
-fn ensure_theme(world: &mut World, name: &str, canvas: &str) -> Outcome<String> {
+pub(super) fn ensure_theme(world: &mut World, name: &str, canvas: &str) -> Outcome<String> {
     if let Some(theme) = saved_named(world, name) {
         return Ok(text(&theme["id"]));
     }
@@ -99,7 +99,7 @@ fn ensure_theme(world: &mut World, name: &str, canvas: &str) -> Outcome<String> 
 }
 
 /// A theme file as the Theme Editor exports it.
-fn theme_file(name: &str, canvas: &str, id: &str) -> Value {
+pub(super) fn theme_file(name: &str, canvas: &str, id: &str) -> Value {
     let mut file = json!({"version": 1, "name": name, "appearance": "dark",
         "colors": {"canvas": canvas, "accent": "#ff8800"}});
     if !id.is_empty() {
@@ -108,11 +108,11 @@ fn theme_file(name: &str, canvas: &str, id: &str) -> Value {
     file
 }
 
-fn pretty(value: &Value) -> Vec<u8> {
+pub(super) fn pretty(value: &Value) -> Vec<u8> {
     serde_json::to_vec_pretty(value).unwrap_or_default()
 }
 
-fn write_file(world: &World, name: &str, content: &[u8]) -> Outcome<String> {
+pub(super) fn write_file(world: &World, name: &str, content: &[u8]) -> Outcome<String> {
     let dir = world.home_dir().join("downloads");
     if std::fs::create_dir_all(&dir).is_err() {
         fail!("cannot make {}", dir.display());
@@ -124,7 +124,7 @@ fn write_file(world: &World, name: &str, content: &[u8]) -> Outcome<String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
-fn color(value: &Value) -> Option<Color> {
+pub(super) fn color(value: &Value) -> Option<Color> {
     theme::parse_css_color(&text(value))
 }
 
@@ -164,11 +164,11 @@ fn read(world: &World, item: ObjectId, name: &str) -> Qml {
     world.engine().read_by_name(item, name)
 }
 
-fn is_true(world: &World, item: ObjectId, name: &str) -> bool {
+pub(super) fn is_true(world: &World, item: ObjectId, name: &str) -> bool {
     read(world, item, name) == Qml::Bool(true)
 }
 
-fn text_of(world: &World, item: ObjectId, name: &str) -> String {
+pub(super) fn text_of(world: &World, item: ObjectId, name: &str) -> String {
     let engine = world.engine();
     engine
         .to_js_string(&engine.read_by_name(item, name))
@@ -176,7 +176,7 @@ fn text_of(world: &World, item: ObjectId, name: &str) -> String {
 }
 
 /// The object a brick's root names by `alias`.
-fn alias(world: &World, brick: &Brick, name: &str) -> Outcome<ObjectId> {
+pub(super) fn alias(world: &World, brick: &Brick, name: &str) -> Outcome<ObjectId> {
     let Some(root) = brick.root(world) else {
         fail!("the brick has no root");
     };
@@ -186,14 +186,14 @@ fn alias(world: &World, brick: &Brick, name: &str) -> Outcome<ObjectId> {
     }
 }
 
-fn opened(world: &World, brick: &Brick, dialog: &str) -> bool {
+pub(super) fn opened(world: &World, brick: &Brick, dialog: &str) -> bool {
     alias(world, brick, dialog)
         .map(|object| is_true(world, object, "opened"))
         .unwrap_or(false)
 }
 
 /// The brick the scenario shows, made with `qml` when none is yet.
-fn shown_or(world: &mut World, qml: &str, width: f64, height: f64) -> Outcome<Brick> {
+pub(super) fn shown_or(world: &mut World, qml: &str, width: f64, height: f64) -> Outcome<Brick> {
     if world
         .peek_part::<Shown>()
         .and_then(|shown| shown.0)
@@ -205,13 +205,13 @@ fn shown_or(world: &mut World, qml: &str, width: f64, height: f64) -> Outcome<Br
 }
 
 /// The brick keeps the keys the scenario presses.
-fn takes_keys(world: &mut World, mut brick: Brick) -> Brick {
+pub(super) fn takes_keys(world: &mut World, mut brick: Brick) -> Brick {
     brick.takes_keys = true;
     world.part::<Shown>().0 = Some(brick);
     brick
 }
 
-fn click_key(world: &mut World, spelt: &str) -> Outcome<bool> {
+pub(super) fn click_key(world: &mut World, spelt: &str) -> Outcome<bool> {
     let event = key_event(spelt)?;
     let release = KeyEvent::release(event.key).with_modifiers(event.modifiers);
     let taken = world.key(&event)?;
@@ -219,7 +219,7 @@ fn click_key(world: &mut World, spelt: &str) -> Outcome<bool> {
     Ok(taken)
 }
 
-fn type_char(world: &mut World, ch: char) -> Outcome {
+pub(super) fn type_char(world: &mut World, ch: char) -> Outcome {
     let upper = ch.to_ascii_uppercase();
     let mut event = KeyEvent::press(upper as i32).with_text(ch.to_string());
     if ch.is_ascii_uppercase() {
@@ -231,7 +231,7 @@ fn type_char(world: &mut World, ch: char) -> Outcome {
     Ok(())
 }
 
-fn focus(world: &mut World, item: ObjectId) -> Outcome {
+pub(super) fn focus(world: &mut World, item: ObjectId) -> Outcome {
     let _ = world.engine().invoke_by_name(item, "forceActiveFocus", &[]);
     world.pump()
 }
@@ -254,7 +254,7 @@ fn type_into(world: &mut World, brick: &Brick, object_name: &str, typed: &str) -
 
 /// The Theme editor plugin's real overlay part, loaded from its package and
 /// filling its host (the picking steps draw it through the real slot).
-fn part_qml() -> String {
+pub(super) fn part_qml() -> String {
     format!(
         "Loader {{ id: part; anchors.fill: parent; source: \"file://{}/ui/ThemeEditorOverlay.qml\" }}\n",
         super::mc_plugin::package("theme-editor")
@@ -263,7 +263,7 @@ fn part_qml() -> String {
 
 /// `part_qml` with the editor (and the importer, when asked) named on the
 /// root, as the steps read them.
-fn part_aliases(importer: bool) -> String {
+pub(super) fn part_aliases(importer: bool) -> String {
     let mut aliases = "property var editor: part.item ? part.item.editorPopup : null\n".to_owned();
     if importer {
         aliases += "property var importer: part.item ? part.item.importDialog : null\n";
@@ -281,7 +281,7 @@ fn editor_qml() -> String {
 }
 
 /// The editor over a bare window, as ShellWindow holds it.
-fn editor(world: &mut World) -> Outcome<Brick> {
+pub(super) fn editor(world: &mut World) -> Outcome<Brick> {
     let fresh = world
         .peek_part::<Shown>()
         .and_then(|shown| shown.0)
@@ -302,7 +302,7 @@ fn popup(world: &mut World) -> Outcome<ObjectId> {
     alias(world, &brick, "editor")
 }
 
-fn editing(world: &World) -> Map<String, Value> {
+pub(super) fn editing(world: &World) -> Map<String, Value> {
     themes(world, |t, _| t.editing()).unwrap_or_default()
 }
 
@@ -324,7 +324,7 @@ fn headings(world: &mut World) -> Outcome<Vec<String>> {
         .collect())
 }
 
-fn roles(world: &World) -> Vec<String> {
+pub(super) fn roles(world: &World) -> Vec<String> {
     themes(world, |t, _| t.roles()).unwrap_or_default()
 }
 
@@ -334,7 +334,7 @@ fn run_command(world: &mut World, command: &str) -> Outcome<bool> {
     Ok(ran)
 }
 
-fn editor_open(world: &World) -> bool {
+pub(super) fn editor_open(world: &World) -> bool {
     themes(world, |t, _| t.editor_open()).unwrap_or(false)
 }
 
@@ -369,7 +369,7 @@ fn marked(world: &World, list: Brick) -> Outcome<Vec<String>> {
     Ok(ids)
 }
 
-fn appearance_list(world: &mut World) -> Outcome<Brick> {
+pub(super) fn appearance_list(world: &mut World) -> Outcome<Brick> {
     shown_or(
         world,
         "import QtQuick\nimport HalC2.Bricks\nAppearanceSettings { width: 720; height: 900 }\n",
@@ -458,7 +458,7 @@ fn keyboard_qml() -> String {
     )
 }
 
-fn keyboard(world: &mut World) -> Outcome<Brick> {
+pub(super) fn keyboard(world: &mut World) -> Outcome<Brick> {
     let qml = keyboard_qml();
     shown_or(world, &qml, 720.0, 760.0)
 }
@@ -483,7 +483,7 @@ fn inspected(world: &mut World) -> Outcome<Brick> {
     })
 }
 
-fn canvas_of(theme: &Value) -> Option<Color> {
+pub(super) fn canvas_of(theme: &Value) -> Option<Color> {
     color(&theme["colors"]["canvas"])
 }
 

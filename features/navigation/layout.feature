@@ -201,14 +201,14 @@ Feature: Layout: sidebar, header, right panel and drawer
       When the user resets the sidebar width
       Then the sidebar returns to its default width
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: Clicking the sidebar's edge without dragging leaves it as it is
       Given the sidebar is open at a width the user chose
       When the user clicks the sidebar's edge without moving
       Then the sidebar keeps its width
       And the sidebar stays open
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: Releasing a drag on the sidebar's edge is not also a click
       When the user drags the sidebar's edge and lets go
       Then the sidebar has the width where it was released
@@ -451,12 +451,12 @@ Feature: Layout: sidebar, header, right panel and drawer
       When the user presses that key
       Then no terminal tab opens
 
-    @desktop @backlog-desktop @priority-low
+    @desktop @priority-low
     Scenario: The right panel is set apart from the thread by a border
       Given the right panel is open
       Then a 1 px border in the theme's border colour marks its leading edge
 
-    @desktop @backlog-desktop @priority-low
+    @desktop @priority-low
     Scenario: Tabs that do not fit scroll and keep the active one in view
       Given the right panel has more tabs than fit
       When the user adds a Device tab
@@ -511,8 +511,8 @@ Feature: Layout: sidebar, header, right panel and drawer
       And the right panel on "Add tests" keeps its own width
 
     # The web's inline floor (apps/web/src/hooks/usePreviewPanelInlineSize.ts).
-    # Proved by tst_ShellExamples.cpp (defaultShellGivesWayToTheThread), not yet by a step (hal-c2/hal-c2#213).
-    @desktop @backlog-desktop
+    # Proved by tst_ShellExamples.cpp (defaultShellGivesWayToTheThread).
+    @desktop
     Scenario: A docked right panel leaves the thread its room
       Given the window is 1400 pixels wide
       And the right panel and the thread details are open
@@ -521,9 +521,9 @@ Feature: Layout: sidebar, header, right panel and drawer
 
     # The web's sheet (apps/web/src/rightPanelLayout.ts): at 980 pixels and
     # under, or wherever the panel's minimum does not fit beside the thread.
-    # Proved by tst_ShellExamples.cpp (defaultShellGivesWayToTheThread), not yet by a step (hal-c2/hal-c2#213).
+    # Proved by tst_ShellExamples.cpp (defaultShellGivesWayToTheThread).
     # Its tab can still open in the thread's centre (desktop/stage.feature).
-    @desktop @backlog-desktop
+    @desktop
     Scenario: In a narrow window the right panel opens over the thread
       Given the window is 960 pixels wide
       When the user opens the right panel
@@ -556,16 +556,16 @@ Feature: Layout: sidebar, header, right panel and drawer
       When the user clicks the thread beside the right panel
       Then the right panel is closed
 
-    # Proved by tst_ShellExamples.cpp (defaultShellGivesWayToTheThread), not yet by a step (hal-c2/hal-c2#213).
-    @desktop @backlog-desktop
+    # Proved by tst_ShellExamples.cpp (defaultShellGivesWayToTheThread).
+    @desktop
     Scenario: A click beside the right panel's sheet closes it
       Given the window is 960 pixels wide
       And the right panel is open
       When the user clicks the thread beside the right panel
       Then the right panel is closed
 
-    # Proved by tst_ShellExamples.cpp (defaultShellGivesWayToTheThread), not yet by a step (hal-c2/hal-c2#213).
-    @desktop @backlog-desktop
+    # Proved by tst_ShellExamples.cpp (defaultShellGivesWayToTheThread).
+    @desktop
     Scenario: In a narrow window the thread details open over the thread
       Given the thread would be under 480 pixels wide beside the thread details
       When the user opens the thread details
@@ -584,7 +584,7 @@ Feature: Layout: sidebar, header, right panel and drawer
 
     # Upstream #17327: a maximized right panel came back beside the chat after the user
     # visited Settings or another thread.
-    @backlog @desktop
+    @desktop
     Scenario: A tab opened in the centre is still there when the user comes back to the thread
       Given the right panel's tab of "t1" is open in the thread's centre
       When the user visits Settings or another thread and returns to "t1"
@@ -812,14 +812,14 @@ Feature: Layout: sidebar, header, right panel and drawer
       When the agent opens a browser tab
       Then the tabs read "Terminal", "Diff", "Files" and the browser tab
 
-    @backlog @desktop
+    @desktop
     Scenario: Closing the active tab moves to the tab beside it
       Given the right panel has "Diff", "Files" and "Terminal" tabs and "Files" is active
       When the user closes the "Files" tab
       Then a neighbouring tab is active
       And the right panel stays open
 
-    @backlog @desktop
+    @desktop
     Scenario: Closing the last tab closes the right panel
       Given the right panel has only a "Diff" tab
       When the user closes the "Diff" tab
@@ -838,7 +838,7 @@ Feature: Layout: sidebar, header, right panel and drawer
         | the agent                  |
         | the user on another client |
 
-    @backlog @desktop
+    @desktop
     Scenario: A middle click closes a right panel tab
       Given the right panel has "Diff" and "Files" tabs
       When the user middle-clicks the "Diff" tab
@@ -858,43 +858,47 @@ Feature: Layout: sidebar, header, right panel and drawer
       When the user chooses "Copy path" from that tab's menu
       Then the file's path is on the clipboard
 
-    @backlog @desktop
+    @desktop
     Scenario Outline: Each right panel tab is named after what it shows
       Given the right panel has a tab showing <content>
       Then the tab is named "<name>"
 
       Examples:
         | content                                        | name           |
+        | the thread's linked pull requests              | Pull requests  |
+
+      @backlog
+      Examples:
+        | content                                        | name           |
         | the file "src/checkout/cart.ts"                | cart.ts        |
         | pull request 42                                | #42            |
-        | the thread's linked pull requests              | Pull requests  |
         | a page titled "Shop – Cart"                    | Shop – Cart    |
         | a page without a title at "localhost:5173"     | localhost:5173 |
         | a browser tab that has not loaded a page       | Browser        |
         | the simulator "iPhone 17" that was not renamed | iPhone 17      |
 
     # Upstream #35255: Trackpad scrolling continues between right panel tabs.
-    @backlog @desktop
+    @desktop
     Scenario: More tabs than fit can be scrolled through
       Given the right panel has more tabs than fit across it
       When the user scrolls the tabs sideways
       Then the tabs that were out of view come into view
       And scrolling further is not offered at either end
 
-    @backlog @desktop
+    @desktop
     Scenario: The active tab is brought into view
       Given the right panel has more tabs than fit across it
       When a tab that is out of view becomes active
       Then that tab is scrolled into view
 
-    @backlog @desktop
+    @desktop
     Scenario: A narrow window shows the right panel over the thread
       Given the window is too narrow to show the thread and the right panel side by side
       When the user opens the right panel
       Then the right panel slides over the thread
       And dismissing it shows the thread again
 
-    @backlog @desktop
+    @desktop
     Scenario: Thread details float when there is no room beside the conversation
       Given the conversation would be too narrow with the thread details beside it
       When the user toggles the thread details panel
@@ -913,13 +917,13 @@ Feature: Layout: sidebar, header, right panel and drawer
       Then the thread details are not open
       And the user's choice to keep them beside the conversation is remembered
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: Opening the right panel closes floating thread details
       Given the thread details are open over the conversation
       When the user opens the right panel
       Then the floating thread details close
 
-    @backlog @desktop
+    @desktop
     Scenario: A saved right panel whose tab kinds no longer exist opens without them
       Given the right panel was saved by an older version with a tab kind that no longer exists
       When the user opens that thread
@@ -934,7 +938,7 @@ Feature: Layout: sidebar, header, right panel and drawer
       And a tab showing an attachment of the conversation is kept
 
     # Legacy: apps/web/src/rightPanelStore.ts (openPullRequest, pullRequestSurfaceId)
-    @backlog @desktop
+    @desktop
     Scenario: Opening a pull request that already has a tab goes to that tab
       Given the right panel has tabs for pull requests 42 and 43 of "acme/shop"
       When the user opens pull request 42 again
@@ -964,7 +968,7 @@ Feature: Layout: sidebar, header, right panel and drawer
 
     # Upstream #36085: the narrow-window right panel sheet dialog had no accessible name for
     # screen readers.
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: The narrow-window right panel dialog exposes the accessible name Workspace panel
       Given the desktop window is narrow so the right panel opens as a sheet dialog
       When the user opens the right panel
@@ -987,7 +991,7 @@ Feature: Layout: sidebar, header, right panel and drawer
 
   Rule: Rearranging the shell
 
-    @desktop @backlog-desktop
+    @desktop
     Scenario: A user's own shell layout replaces the default
       Given the user wrote their own shell layout in the HAL-C2 home
       When the app starts
@@ -1000,14 +1004,14 @@ Feature: Layout: sidebar, header, right panel and drawer
       When the agent asks the user a question
       Then the question and its options show on the composer
 
-    @desktop @backlog-desktop
+    @desktop
     Scenario: A broken shell layout falls back to the default
       Given the user's own shell layout has an error
       When the app starts
       Then the default layout is used
       And the error is shown to the user
 
-    @desktop @backlog-desktop
+    @desktop
     Scenario: A shell layout change applies without restarting
       Given the app is using the user's own shell layout
       When the user saves a change to it
