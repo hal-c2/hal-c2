@@ -382,7 +382,9 @@ Feature: Updating the server, the desktop app and providers
 
     # A server another client serves is called over its own link, so that
     # link's session decides whether it can be updated, not only this one's.
-    @shared @backlog-tui
+    # Not the TUI: it reaches every machine over its one MC connection, so it never holds
+    # a second link, and its own session's missing scopes are the scenario above.
+    @desktop @mobile
     Scenario Outline: A server reached over a link missing <scope> says why it cannot update
       Given "server" is behind the app
       And another machine "workstation" is behind the app and its link's session is missing <scope>
