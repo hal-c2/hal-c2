@@ -633,6 +633,18 @@ defmodule HalC2.Acp.Antigravity do
 
   # --- the provider entry ---------------------------------------------------------
 
+  # The runtime can list two models under one name (upstream #26928): each later one reads
+  # with its id, so a picker tells them apart. The saved account keeps the names as reported.
+  defp told_apart(models) do
+    {models, _names} =
+      Enum.map_reduce(models, MapSet.new(), fn %{"name" => name} = model, names ->
+        shown = if name in names, do: "#{name} (#{model["slug"]})", else: name
+        {%{model | "name" => shown}, MapSet.put(names, name)}
+      end)
+
+    models
+  end
+
   @doc "The Antigravity parts of an instance's provider entry (`HalC2.Acp.entry/1`)."
   def entry_fields(entry, id) do
     config = config(id)
@@ -658,7 +670,7 @@ defmodule HalC2.Acp.Antigravity do
           # Disabled is not checked, but the runtime is either on this machine or it is not.
           "installed" => match?({:ok, _}, runtime),
           "status" => "disabled",
-          "models" => (account || %{})["models"] || [],
+          "models" => told_apart((account || %{})["models"] || []),
           "message" => "Antigravity is disabled in HAL-C2 settings."
         })
 
@@ -678,7 +690,7 @@ defmodule HalC2.Acp.Antigravity do
 
       account && not :persistent_term.get({HalC2.Acp, id, :unauthenticated}, false) ->
         entry
-        |> Map.merge(%{"status" => "ready", "models" => account["models"] || []})
+        |> Map.merge(%{"status" => "ready", "models" => told_apart(account["models"] || [])})
         |> Map.delete("message")
         |> Map.update!(
           "auth",
@@ -1161,29 +1173,34 @@ defmodule HalC2.Acp.Antigravity do
   end
 
   defp yaml_fields(yaml) do
-    lines =
-      yaml
-      |> String.split("\n")
-      |> Enum.map(&String.trim/1)
-      |> Enum.reject(&(&1 == ""))
-
-    Enum.reduce_while(lines, {:ok, %{}}, fn line, {:ok, fields} ->
-      case String.split(line, ":", parts: 2) do
-        [key, value] ->
-          key = String.trim(key)
-
-          case yaml_value(String.trim(value)) do
-            {:ok, parsed} ->
-              {:cont, {:ok, Map.put(fields, key, parsed)}}
-
-            :error ->
-              if key in ["name", "description"], do: {:halt, :error}, else: {:cont, {:ok, fields}}
-          end
-
-        _ ->
-          {:halt, :error}
-      end
+    yaml
+    |> String.split("\n")
+    |> HalC2.YamlBlocks.collect()
+    |> Enum.reduce_while({:ok, %{}}, fn
+      {0, key, text}, {:ok, fields} -> {:cont, {:ok, Map.put(fields, key, text)}}
+      {_nested, _key, _text}, read -> {:cont, read}
+      line, {:ok, fields} -> yaml_field(String.trim(line), fields)
     end)
+  end
+
+  defp yaml_field("", fields), do: {:cont, {:ok, fields}}
+
+  defp yaml_field(line, fields) do
+    case String.split(line, ":", parts: 2) do
+      [key, value] ->
+        key = String.trim(key)
+
+        case yaml_value(String.trim(value)) do
+          {:ok, parsed} ->
+            {:cont, {:ok, Map.put(fields, key, parsed)}}
+
+          :error ->
+            if key in ["name", "description"], do: {:halt, :error}, else: {:cont, {:ok, fields}}
+        end
+
+      _ ->
+        {:halt, :error}
+    end
   end
 
   # A quoted scalar keeps its inner spaces; a plain one that YAML would read
@@ -1236,16 +1253,31 @@ defmodule HalC2.Acp.Antigravity do
   @doc """
   The prompt blocks carrying a turn's attachments, in a form Antigravity
   takes: an image or audio clip itself, a PDF as a link without its bytes,
-  a text file's text, and a long pasted text kept apart (the message names
-  where it is saved, and the agent reads it there). Text files up to 1 MiB,
-  images up to 10 MiB, audio up to 20 MiB, and 50 MiB in all. Ported from
-  upstream's `buildAntigravityPrompt`.
+  a text file's text, and an MP4 as a link where `video?` says the session
+  takes one (`takes_video?/3`). Text files up to 1 MiB, images up to 10 MiB,
+  audio and video up to 20 MiB, and 50 MiB in all. A long pasted text, a file
+  past those limits and one of another kind have no block: the message names
+  where each is saved, and the agent reads it there. Only an image past them is
+  refused. Ported from upstream's `buildAntigravityPrompt`.
   """
-  def attachment_blocks(attachments), do: blocks(attachments, false)
+  def attachment_blocks(attachments, video? \\ false),
+    do: blocks(attachments, false, video?)
 
-  defp blocks(attachments, record?) do
+  @doc """
+  Whether a session takes a linked video: its release is one that reads the link (1.4.5
+  on) and its `model` a Gemini one, by its id or by its name among `models`.
+  """
+  @spec takes_video?(String.t() | nil, String.t() | nil, [map] | nil) :: boolean
+  def takes_video?(version, model, models) do
+    named = Enum.find_value(models || [], &(&1["slug"] == model && &1["name"]))
+
+    ReleaseInfo.at_least?(version, [1, 4, 5]) and
+      (String.match?(model || "", ~r/\Agemini-/i) or String.match?(named || "", ~r/\Agemini\b/i))
+  end
+
+  defp blocks(attachments, record?, video? \\ false) do
     Enum.reduce_while(attachments, {:ok, [], 0}, fn attachment, {:ok, blocks, total} ->
-      case attachment_block(attachment, total, record?) do
+      case attachment_block(attachment, total, record?, video?) do
         {:ok, nil, total} -> {:cont, {:ok, blocks, total}}
         {:ok, block, total} -> {:cont, {:ok, blocks ++ [block], total}}
         {:error, _} = error -> {:halt, error}
@@ -1257,11 +1289,11 @@ defmodule HalC2.Acp.Antigravity do
     end
   end
 
-  defp attachment_block(attachment, total, record?) do
+  defp attachment_block(attachment, total, record?, video?) do
     name = attachment.name
+    kind = kind(attachment)
 
-    with {:kind, kind} when not is_nil(kind) <- {:kind, kind(attachment)},
-         {:path, path} when is_binary(path) <- {:path, attachment_path(attachment)},
+    with {:path, path} when is_binary(path) <- {:path, attachment_path(attachment)},
          {:ok, %File.Stat{type: type, size: size}} <- stat(path, name) do
       if record?,
         do:
@@ -1273,34 +1305,32 @@ defmodule HalC2.Acp.Antigravity do
       known = Process.get(:antigravity_attachment_sizes, %{})[path]
 
       cond do
-        pasted_text?(attachment) ->
-          if type == :regular,
-            do: {:ok, nil, total},
-            else: {:error, "Could not read attachment '#{name}'."}
+        type != :regular ->
+          {:error, "Could not read attachment '#{name}'."}
+
+        pasted_text?(attachment) or kind == nil or (kind == :video and not video?) ->
+          {:ok, nil, total}
 
         size > limit(kind) and is_integer(known) and known <= limit(kind) and not record? ->
           {:error, "Attachment '#{name}' changed while being read and is too large."}
 
-        type != :regular or size > limit(kind) or total + size > 50 * @mib ->
-          {:error, too_large(name)}
+        size > limit(kind) or total + size > 50 * @mib ->
+          if kind == :image, do: {:error, too_large(name)}, else: {:ok, nil, total}
 
-        kind == :pdf ->
+        kind in [:pdf, :video] ->
           {:ok,
            %{
              "type" => "resource_link",
-             "uri" => "file://" <> path,
+             "uri" => file_uri(path),
              "name" => name,
-             "mimeType" => "application/pdf"
+             "mimeType" => mime(attachment),
+             "size" => size
            }, total + size}
 
         true ->
-          read_block(attachment, kind, path, size, total)
+          read_block(attachment, kind, path, total)
       end
     else
-      {:kind, nil} ->
-        {:error,
-         "Antigravity does not support '#{name}' (#{attachment.mime_type}). Attach a BMP, JPEG, PNG, WebP, PDF, audio, or text file."}
-
       {:path, nil} ->
         {:error, invalid_or_missing(attachment)}
 
@@ -1309,7 +1339,11 @@ defmodule HalC2.Acp.Antigravity do
     end
   end
 
-  defp read_block(attachment, kind, path, size, total) do
+  # Antigravity takes the path out of the link as a URL's.
+  defp file_uri(path),
+    do: "file://" <> URI.encode(path, &(URI.char_unescaped?(&1) and &1 not in ~c"?#"))
+
+  defp read_block(attachment, kind, path, total) do
     name = attachment.name
     limit = limit(kind)
 
@@ -1319,9 +1353,7 @@ defmodule HalC2.Acp.Antigravity do
 
         cond do
           byte_size(bytes) > limit or total > 50 * @mib ->
-            if size <= limit and total - byte_size(bytes) + size <= 50 * @mib,
-              do: {:error, "Attachment '#{name}' changed while being read and is too large."},
-              else: {:error, too_large(name)}
+            {:error, "Attachment '#{name}' changed while being read and is too large."}
 
           kind == :image ->
             {:ok,
@@ -1344,7 +1376,7 @@ defmodule HalC2.Acp.Antigravity do
              %{
                "type" => "resource",
                "resource" => %{
-                 "uri" => "file://" <> path,
+                 "uri" => file_uri(path),
                  "mimeType" => mime(attachment),
                  "text" => bytes
                }
@@ -1415,10 +1447,12 @@ defmodule HalC2.Acp.Antigravity do
 
   defp too_large(name),
     do:
-      "Attachment '#{name}' is too large. Antigravity accepts text files up to 1 MiB, images up to 10 MiB, audio up to 20 MiB, and 50 MiB total attachments."
+      "Image '#{name}' is too large. Antigravity accepts images up to 10 MiB and 50 MiB of native attachments per message."
 
   defp limit(:image), do: 10 * @mib
   defp limit(:audio), do: 20 * @mib
+  # Antigravity puts a linked video's bytes into one request to the model.
+  defp limit(:video), do: 20 * @mib
   defp limit(:pdf), do: 50 * @mib
   defp limit(:text), do: @mib
 
@@ -1429,6 +1463,7 @@ defmodule HalC2.Acp.Antigravity do
       type == "image" and mime in @images -> :image
       type == "file" and mime in @audio -> :audio
       type == "file" and mime == "application/pdf" -> :pdf
+      type == "file" and mime == "video/mp4" -> :video
       type == "file" and (String.starts_with?(mime, "text/") or mime in @text_mimes) -> :text
       type == "file" and String.downcase(Path.extname(name || "")) in @text_exts -> :text
       # Attachments built before they carried a type are still classified.
@@ -1440,9 +1475,13 @@ defmodule HalC2.Acp.Antigravity do
 
   # --- tools ----------------------------------------------------------------------
 
+  # The second pair is the tool's name from 1.4.5 on.
+  @subagent_titles ["Running start_subagent", "Run start_subagent?"] ++
+                     ["Running invoke_subagent", "Run invoke_subagent?"]
+
   @doc "Whether a tool call starts Antigravity subagents (not an MCP tool of that name)."
   def subagent?(call) do
-    call["title"] in ["Running start_subagent", "Run start_subagent?"] and
+    call["title"] in @subagent_titles and
       call["kind"] in [nil, "other"] and
       get_in(call, ["_meta", "is_mcp_tool_call"]) != true
   end
