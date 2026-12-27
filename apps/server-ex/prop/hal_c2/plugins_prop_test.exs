@@ -1768,22 +1768,26 @@ defmodule HalC2.PluginsPropTest do
         )
       end)
 
-    receive do
-      {:trace, ^host, :receive, {:"$gen_call", {^caller, _}, {:context, ^id, "swap", false}}} ->
-        :ok
+    try do
+      receive do
+        {:trace, ^host, :receive, {:"$gen_call", {^caller, _}, {:context, ^id, "swap", false}}} ->
+          :ok
+      after
+        10_000 -> exit(:call_never_reached_host)
+      end
+
+      true = :erlang.suspend_process(caller)
     after
-      10_000 -> exit(:call_never_reached_host)
+      :erlang.trace(host, false, [:receive])
+      ref = :erlang.trace_delivered(host)
+
+      receive do
+        {:trace_delivered, ^host, ^ref} -> flush_traces(host)
+      end
+
+      :sys.resume(host, 60_000)
     end
 
-    :erlang.trace(host, false, [:receive])
-    ref = :erlang.trace_delivered(host)
-
-    receive do
-      {:trace_delivered, ^host, ^ref} -> flush_traces(host)
-    end
-
-    true = :erlang.suspend_process(caller)
-    :ok = :sys.resume(host)
     put_package(id, desc)
     Plugins.handle("rescan", %{})
     true = :erlang.resume_process(caller)
@@ -1934,16 +1938,28 @@ defmodule HalC2.PluginsPropTest do
   # The host updated in place by a release upgrade from a version without the table of
   # `threadsStay` declarations: `init/1` does not run again, so the table is not there
   # until `code_change/3` makes it. Every later step then needs the host to have kept
-  # working; the reply says whether the table is there.
+  # working; the reply says whether the table is there. The plugins' own supervisors are
+  # suspended meanwhile, as an upgrade that changes them holds them. The host asks only
+  # a provider's supervisor and this model has no providers, so a host that waits on one
+  # is caught by `HalC2.Upgrade.CodeChangeTest`, not here.
   def update_in_place do
     :sys.replace_state(Plugins, fn state ->
       :ets.delete(HalC2.Plugins.Stays)
       state
     end)
 
-    :ok = :sys.suspend(Plugins)
-    :ok = :sys.change_code(Plugins, Plugins, "before", [])
-    :ok = :sys.resume(Plugins)
+    held = for {_, %{sup: sup}} <- :sys.get_state(Plugins).plugins, sup != nil, do: sup
+
+    # Resumed whatever happens, so a step that fails here is the one reported.
+    try do
+      Enum.each(held, &:sys.suspend/1)
+      :ok = :sys.suspend(Plugins)
+      :ok = :sys.change_code(Plugins, Plugins, "before", [], 4_000)
+    after
+      Enum.each(held, &:sys.resume(&1, 60_000))
+      :sys.resume(Plugins, 60_000)
+    end
+
     reply = if :ets.whereis(HalC2.Plugins.Stays) == :undefined, do: :no_table, else: :ok
     {reply, observe()}
   end
