@@ -7056,8 +7056,10 @@ defmodule HalC2.Acp.ThreadRuntime do
   # client (`HalC2.Acp.ClientAccess`).
   defp approval(state, {conn, id, options}, call, tool, open, covers \\ nil) do
     if goes_ahead?(state, call, tool, covers) do
-      # The mode's answer is a lasting one, so that a registry agent need not ask again.
-      lasting? = state.turn.runtime_mode == "full-access" and registry?(state)
+      # The mode's answer is a lasting one, so that a registry agent need not ask again. A
+      # form is answered once, since the user did not ask for it to be remembered.
+      full? = state.turn.runtime_mode == "full-access"
+      lasting? = full? and is_list(options) and registry?(state)
       decision = if lasting?, do: "acceptForSession", else: "accept"
       answer = decided(state, options, decision)
       Connection.respond(conn, id, {:ok, answer})

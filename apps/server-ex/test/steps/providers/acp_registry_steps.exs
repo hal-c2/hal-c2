@@ -4584,7 +4584,8 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
   end
 
   step "the second is not shown as signed in", context do
-    assert Acp.provider("acme-two")["auth"]["status"] == "unauthenticated"
+    # Its state may be read again just now, when nothing is known of its sign-in.
+    assert Acp.provider("acme-two")["auth"]["status"] in ["unauthenticated", "unknown"]
     # Nor once it is checked: its own agent is still signed out.
     assert Acp.check("acme-two")["auth"]["status"] == "unauthenticated"
     context

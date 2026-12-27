@@ -325,10 +325,13 @@ defmodule HalC2.Steps.Providers.AcpRegistryGenerations do
 
     # A thread shows only Cursor's usage, so it is read as the prompt's own answer.
     usage = %{"inputTokens" => 7, "outputTokens" => 2}
-    Acp.control(context, "acme", %{"promptUsage" => usage})
+    # The pipe stays the thread's agent's alone: a second reader would take its cues.
+    Acp.control(context, "acme", %{"promptUsage" => usage, "cues" => nil})
+    ctx = wire(context)
+    Acp.control(context, "acme", %{"cues" => context.cues})
 
     assert {:ok, %{"stopReason" => "refusal", "usage" => ^usage}} =
-             prompt(wire(context), "stop because refusal")
+             prompt(ctx, "stop because refusal")
 
     context
   end

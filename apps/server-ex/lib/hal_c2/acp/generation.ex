@@ -255,7 +255,8 @@ defmodule HalC2.Acp.Generation do
   defp more(nil, text), do: more({0, 0}, text)
   defp more({size, sum}, text), do: {size + byte_size(text), :erlang.crc32(sum, text)}
 
-  # The end of the session's prompt. One not acknowledged yet is answered once it is.
+  # The end of the session's prompt. One not acknowledged yet is answered once it is,
+  # with the first end it was given.
   defp idle(gen, session, %{"sessionUpdate" => "state_update", "state" => "idle"} = update) do
     ended =
       case PromptErrors.idle(update) do
@@ -269,8 +270,8 @@ defmodule HalC2.Acp.Generation do
 
     case gen.prompts[session] do
       {id, true, _} -> {{id, ended}, forget(gen, session)}
-      {id, false, _} -> {nil, put_in(gen.prompts[session], {id, false, ended})}
-      nil -> {nil, gen}
+      {id, false, nil} -> {nil, put_in(gen.prompts[session], {id, false, ended})}
+      _none_or_ended -> {nil, gen}
     end
   end
 

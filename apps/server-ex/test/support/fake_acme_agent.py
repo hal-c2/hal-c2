@@ -686,6 +686,9 @@ def take_cues():
     while True:
         with open(CONTROL["cues"]) as pipe:
             for cue in map(json.loads, pipe):
+                # Directed as soon as the prompt was logged, which is before it is held.
+                while held is None:
+                    time.sleep(0.01)
                 pid, sid = held
                 if cue == "end":
                     held = None
@@ -694,7 +697,7 @@ def take_cues():
                     for u in cue:
                         update(sid, u)
 
-if "cues" in CONTROL:
+if CONTROL.get("cues"):
     threading.Thread(target=take_cues, daemon=True).start()
 
 formed = {}

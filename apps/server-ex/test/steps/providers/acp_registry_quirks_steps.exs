@@ -430,7 +430,7 @@ defmodule HalC2.Steps.Providers.AcpRegistryQuirks do
     ctx = run(context, [step])
     File.chmod!(path, 0o600)
     assert File.read!(path) == "kept\n"
-    ctx
+    Map.put(ctx, :at, root(context))
   end
 
   # "is answered" is a step of `acp_client_terminals_steps.exs`.

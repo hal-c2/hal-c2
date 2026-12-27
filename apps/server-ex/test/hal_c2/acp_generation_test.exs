@@ -160,6 +160,14 @@ defmodule HalC2.Acp.GenerationTest do
     assert open == %{}
   end
 
+  test "of two idle reports before the acknowledgement, the first ends the prompt" do
+    {_, nil, gen} = Generation.heard(prompting(), idle(%{"stopReason" => "cancelled"}))
+    {_, nil, gen} = Generation.heard(gen, idle(%{"stopReason" => "max_tokens"}))
+
+    assert {:ok, {:ok, %{"stopReason" => "cancelled"}}, _} =
+             Generation.reply(gen, 7, "session/prompt", {:ok, %{}})
+  end
+
   test "an idle report without a stop reason ends the turn, and one of another session does not" do
     {:hold, gen} = Generation.reply(prompting(), 7, "session/prompt", {:ok, %{}})
     other = update(%{"sessionUpdate" => "state_update", "state" => "idle"}, "elsewhere")

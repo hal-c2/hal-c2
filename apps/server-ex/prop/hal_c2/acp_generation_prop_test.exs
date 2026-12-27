@@ -143,7 +143,10 @@ defmodule HalC2.AcpGenerationPropTest do
     heard()
   end
 
-  def acknowledge(session), do: say(%{"id" => id(session), "result" => %{}}) && heard()
+  def acknowledge(session) do
+    say(%{"id" => id(session), "result" => %{}})
+    heard()
+  end
 
   def refuse(session) do
     say(%{"id" => id(session), "error" => %{"code" => 1, "message" => "refused"}})
