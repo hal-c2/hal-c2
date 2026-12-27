@@ -260,6 +260,115 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
     assert {:ok, _} = Checkout.resolve(%{"cwd" => work, "reference" => "#{@web}/pullrequest/42"})
   end
 
+  # --- a fork's branch name --------------------------------------------------------------
+
+  # Upstream #35768: a worktree could not be made while a local branch had the prefix's name.
+  test "a fork's branch gets a name no branch here is in the way of, the same one again",
+       %{dir: dir, origin: origin, seed: seed, work: work, head: head} do
+    git!(seed, ["push", "-q", origin, "feature:refs/pull/5/head"])
+
+    fork =
+      Map.merge(gh_pr(head), %{"headRefName" => "fix/feature", "isCrossRepository" => true})
+
+    rules!(dir, [%{"args" => ["pr view 5"], "stdout" => fork}])
+
+    for {taken, name} <- [
+          {"hal-c2/pr-5", "hal-c2-pr-5/fix/feature"},
+          {"hal-c2-pr-5", "hal-c2-pr-5-fix-feature"},
+          {"hal-c2-pr-5-fix-feature/mine", "hal-c2-pr-5-fix-feature-2"}
+        ] do
+      git!(work, ["branch", "-q", taken, "origin/main"])
+
+      assert {:ok, %{"branch" => ^name, "worktreePath" => path, "isOnPullRequestHead" => true}} =
+               prepare(work, "5", "worktree")
+
+      assert {:ok, %{"branch" => ^name, "worktreePath" => ^path}} = prepare(work, "5", "worktree")
+      assert rev!(path, "HEAD") == head
+      assert rev!(work, "refs/heads/#{taken}") == rev!(work, "origin/main")
+      git!(work, ["worktree", "remove", "--force", path])
+      git!(work, ["branch", "-q", "-D", name])
+    end
+  end
+
+  # --- a remote's fetch rules -------------------------------------------------------------
+
+  # Upstream #27853: git sets no upstream that the remote's fetch rules leave out.
+  test "a branch the remote's fetch rules leave out is followed, and is the one rule added",
+       %{dir: dir, work: work, head: head} do
+    rules!(dir, [%{"args" => ["pr view 5"], "stdout" => gh_pr(head)}])
+    main = "+refs/heads/main:refs/remotes/origin/main"
+    release = "+refs/heads/release/*:refs/remotes/origin/release/*"
+    git!(work, ["config", "remote.origin.fetch", main])
+    git!(work, ["config", "--add", "remote.origin.fetch", release])
+
+    assert {:ok, %{"branch" => "feature", "worktreePath" => path}} =
+             prepare(work, "5", "worktree")
+
+    assert git!(path, ~w(rev-parse --abbrev-ref @{upstream})) == "origin/feature\n"
+    followed = "#{main}\n#{release}\n+refs/heads/feature:refs/remotes/origin/feature\n"
+    assert git!(work, ~w(config --get-all remote.origin.fetch)) == followed
+
+    assert {:ok, %{"worktreePath" => ^path}} = prepare(work, "5", "worktree")
+    assert git!(work, ~w(config --get-all remote.origin.fetch)) == followed
+  end
+
+  test "a branch the remote's fetch rules keep out is checked out without a rule for it",
+       %{dir: dir, origin: origin, seed: seed, work: work, head: head} do
+    git!(seed, ["push", "-q", origin, "feature:refs/pull/5/head"])
+    rules!(dir, [%{"args" => ["pr view 5"], "stdout" => gh_pr(head)}])
+    git!(work, ["config", "--add", "remote.origin.fetch", "^refs/heads/feat*"])
+    rules = git!(work, ~w(config --get-all remote.origin.fetch))
+
+    assert {:ok, %{"worktreePath" => path}} = prepare(work, "5", "worktree")
+    assert rev!(path, "HEAD") == head
+    assert git!(work, ~w(config --get-all remote.origin.fetch)) == rules
+  end
+
+  # --- another repository on the checkout's host ----------------------------------------------
+
+  # Upstream #25052: a link was looked up by its number in the checkout's repository.
+  for mode <- ["local", "worktree"] do
+    test "a link to another repository is opened from there (#{mode}), apart from a branch here of its name",
+         %{dir: dir, work: work, head: head} do
+      theirs = other!(dir, work)
+      git!(work, ~w(branch -q --no-track feature origin/feature))
+      if unquote(mode) == "local", do: git!(work, ~w(branch -q -D feature))
+      link = "https://github.com/acme/other/pull/5"
+      pr = %{gh_pr(theirs) | "url" => link}
+      shop = gh_repo("acme/shop")
+
+      rules!(dir, [
+        %{"args" => ["pr view #{link}"], "stdout" => pr},
+        %{"args" => ["repo view", "acme/shop"], "stdout" => shop}
+      ])
+
+      name = if unquote(mode) == "local", do: "feature", else: "hal-c2/pr-5/feature"
+      assert {:ok, %{"branch" => ^name} = prepared} = prepare(work, link, unquote(mode))
+      path = prepared["worktreePath"] || work
+      assert rev!(path, "HEAD") == theirs
+      assert git!(path, ~w(rev-parse --abbrev-ref @{upstream})) == "acme/feature\n"
+      assert git!(work, ~w(config remote.acme.url)) == "https://sam@github.com/acme/other.git\n"
+      if unquote(mode) == "worktree", do: assert(rev!(work, "refs/heads/feature") == head)
+    end
+  end
+
+  test "a link naming the checkout's repository by its new name is the checkout's",
+       %{dir: dir, work: work, head: head} do
+    other!(dir, work)
+    link = "https://github.com/acme/renamed/pull/5"
+
+    rules!(dir, [
+      %{"args" => ["pr view #{link}"], "stdout" => %{gh_pr(head) | "url" => link}},
+      %{"args" => ["repo view", "acme/shop"], "stdout" => gh_repo("Acme/Renamed")}
+    ])
+
+    assert {:ok, %{"branch" => "feature", "worktreePath" => path}} =
+             prepare(work, link, "worktree")
+
+    assert git!(path, ~w(rev-parse --abbrev-ref @{upstream})) == "origin/feature\n"
+    assert git!(work, ~w(remote)) == "origin\n"
+  end
+
   # --- a reused worktree -----------------------------------------------------------------
 
   test "a worktree already on an Azure DevOps branch is not reused once the pull request closed",
@@ -409,6 +518,35 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
     git!(work, ["config", "url.#{origin}.insteadOf", remote])
     rules!(dir, [%{"cmd" => "az", "args" => ["repos pr show"], "stdout" => pr}])
   end
+
+  # The checkout is acme/shop on GitHub, over HTTPS with a password in the remote, and
+  # acme/other is there beside it with a `feature` of its own, whose commit is answered.
+  defp other!(dir, work) do
+    origin = Path.join(dir, "origin.git")
+    shop = "https://sam:not-a-secret@github.com/acme/shop.git"
+    git!(work, ["remote", "set-url", "origin", shop])
+    git!(work, ["config", "url.#{origin}.insteadOf", shop])
+
+    bare = Path.join(dir, "other.git")
+    seed = Path.join(dir, "other")
+    git!(dir, ["init", "-q", "--bare", bare])
+    git!(dir, ["init", "-q", "-b", "feature", seed])
+    head = commit!(seed, "other.txt", "o\n")
+    git!(seed, ["push", "-q", bare, "feature", "feature:refs/pull/5/head"])
+    git!(work, ["config", "url.#{bare}.insteadOf", "https://sam@github.com/acme/other.git"])
+    # Any other address is nowhere, never the real host.
+    for prefix <- ["https://", "git@"],
+        do: git!(work, ["config", "--add", "url.#{dir}/nowhere/.insteadOf", prefix])
+
+    head
+  end
+
+  defp gh_repo(name),
+    do: %{
+      "nameWithOwner" => name,
+      "url" => "https://github.com/#{name}",
+      "sshUrl" => "git@github.com:#{name}.git"
+    }
 
   defp rules!(dir, rules) do
     path = Path.join(dir, "rules.json")

@@ -34,10 +34,13 @@ defmodule HalC2.SourceControl.ChangeRequests do
 
   def for_branch(cwd, %{kind: "gitlab"} = remote, branch, _opts) do
     # `:fullpath` is glab's: the project it picks for the checkout, a fork's parent say.
+    # Other forks' branches of the same name are listed too, newest first, so a full page
+    # is read and the branch's own picked from it (upstream #29791).
     path =
-      "projects/:fullpath/merge_requests?source_branch=#{encode(branch)}&state=all&per_page=1"
+      "projects/:fullpath/merge_requests?source_branch=#{encode(branch)}&state=all&per_page=100"
 
-    with {:ok, [%{"iid" => number} = mr | _]} <- glab_json(cwd, remote[:host], path) do
+    with {:ok, [_ | _] = mrs} <- glab_json(cwd, remote[:host], path),
+         {:ok, %{"iid" => number} = mr} <- gitlab_own(cwd, remote, mrs) do
       change_request(number, mr["title"], mr["web_url"], mr["target_branch"], mr["source_branch"],
         state: gitlab_state(mr["state"]),
         draft: mr["draft"] == true or mr["work_in_progress"] == true,
@@ -94,7 +97,12 @@ defmodule HalC2.SourceControl.ChangeRequests do
 
   def for_branch(_cwd, %{kind: "bitbucket", repository: repository} = remote, branch, _opts) do
     states = Enum.map_join(@bitbucket_states, " OR ", &~s(state = "#{&1}"))
-    source = ~s(source.branch.name = "#{String.replace(branch, "\"", "\\\"")}")
+    # A fork's branch of the same name is listed too; the branch's own is in this repository.
+    own = repository |> String.downcase() |> String.split("/") |> Enum.take(-2) |> Enum.join("/")
+
+    source =
+      ~s(source.branch.name = "#{String.replace(branch, "\"", "\\\"")}" AND ) <>
+        ~s(source.repository.full_name = "#{own}")
 
     query =
       URI.encode_query(
@@ -352,6 +360,23 @@ defmodule HalC2.SourceControl.ChangeRequests do
   end
 
   defp change_request(_number, _title, _url, _base, _head, _opts), do: nil
+
+  # The first of `mrs`, all of one project, whose branch is in the remote's own repository.
+  # A merge request names the project its branch is in by id only: the remote's is the
+  # listed project itself, else (the checkout is of a fork) it is asked for.
+  defp gitlab_own(cwd, remote, [%{"target_project_id" => target} = mr | _] = mrs) do
+    listed = HalC2.Projection.PullRequests.parse_change_request_url(mr["web_url"])
+
+    own =
+      if listed && listed.repository == HalC2.RepositoryKey.path(remote.repository),
+        do: {:ok, %{"id" => target}},
+        else: glab_json(cwd, remote[:host], "projects/#{encode(remote.repository)}")
+
+    with {:ok, %{"id" => id}} <- own,
+         do: {:ok, Enum.find(mrs, &(&1["source_project_id"] == id))}
+  end
+
+  defp gitlab_own(_cwd, _remote, [mr | _]), do: {:ok, mr}
 
   defp glab_json(cwd, host, path) do
     with {:ok, out, _} <-

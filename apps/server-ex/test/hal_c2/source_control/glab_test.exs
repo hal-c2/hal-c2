@@ -161,12 +161,45 @@ defmodule HalC2.SourceControl.GlabTest do
     assert ChangeRequests.for_branch(dir, remote, "feat/a&b") == nil
 
     assert asked(dir) == [
-             "api projects/:fullpath/merge_requests?source_branch=feat%2Fa%26b&state=all&per_page=1 --include"
+             "api projects/:fullpath/merge_requests?source_branch=feat%2Fa%26b&state=all&per_page=100 --include"
            ]
 
     limit(dir, %{"Retry-After" => "120"})
     assert ChangeRequests.for_branch(dir, remote, "feat/a&b") == :unknown
     assert ChangeRequests.for_branch(dir, remote, "feat/a&b") == :unknown
     assert length(asked(dir)) == 1
+  end
+
+  # Upstream #29791: a fork's newer merge request from a branch of the same name hid it.
+  test "a branch's merge request is the one from the remote's own project", %{tmp_dir: dir} do
+    mr = fn number, source ->
+      %{
+        "iid" => number,
+        "title" => "Tax",
+        "web_url" => "https://gitlab.com/acme/shop/-/merge_requests/#{number}",
+        "source_branch" => "tax",
+        "target_branch" => "main",
+        "source_project_id" => source,
+        "target_project_id" => 1,
+        "state" => "opened"
+      }
+    end
+
+    remote = %{kind: "gitlab", host: "gitlab.com", repository: "Acme/Shop"}
+    answer(dir, [mr.(9, 2), mr.(8, 3), mr.(5, 1), mr.(4, 1)])
+    assert %{"number" => 5} = ChangeRequests.for_branch(dir, remote, "tax")
+    assert length(asked(dir)) == 1
+
+    answer(dir, [mr.(9, 2)])
+    assert ChangeRequests.for_branch(dir, remote, "tax") == nil
+
+    # glab lists the parent's for a checkout of a fork.
+    glab(dir, [
+      %{"args" => ["api projects/kim%2Fshop --include"], "stdout" => %{"id" => 3}},
+      %{"args" => ["merge_requests?"], "stdout" => [mr.(9, 2), mr.(8, 3), mr.(5, 1)]}
+    ])
+
+    fork = %{remote | repository: "kim/shop"}
+    assert %{"number" => 8} = ChangeRequests.for_branch(dir, fork, "tax")
   end
 end
