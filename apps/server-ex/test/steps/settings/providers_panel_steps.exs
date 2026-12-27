@@ -67,12 +67,23 @@ defmodule HalC2.Steps.Settings.ProvidersPanel do
   step "the MC reads each provider's installation, sign-in and models again", context do
     assert {:ok, %{"providers" => providers}} = context.reply
     assert %{"version" => "1.18.0", "models" => [_ | _]} = gemini(providers)
-    assert %{"auth" => %{"status" => "authenticated"}} = gemini(providers)
+    # An agent that answers may still be signed out, so its sign-in is unknown until the
+    # user signs in from here.
+    assert %{"auth" => %{"status" => "unknown"}} = gemini(providers)
 
     # The agent was started again, initialized (installation and version) and
     # asked for a session (sign-in and models).
     assert ["initialize", "session/new" | _] =
              Enum.drop(calls(context.acp_state), context.acp_calls)
+
+    # Its sign-in is read each time: signed out meanwhile, a refresh finds it so.
+    File.rm!(context.acp_auth)
+
+    {reply, context} =
+      World.call_keeping(context, "server.refreshProviders", %{}, "default", 60_000)
+
+    assert {:ok, %{"providers" => providers}} = reply
+    assert %{"auth" => %{"status" => "unauthenticated"}} = gemini(providers)
 
     context
   end
@@ -507,7 +518,8 @@ defmodule HalC2.Steps.Settings.ProvidersPanel do
             %{"_tag" => "AcpRegistryOperationError", "reason" => "session_delete_failed"}} =
              context.reply
 
-    refute "session/delete" in calls(context.acp_state)
+    # A check of the agent deletes the session it opened itself, but never this one.
+    refute context.acp_session["sessionId"] in state(context.acp_state)["deleted"]
     context
   end
 

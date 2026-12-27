@@ -70,7 +70,6 @@ jobs:
       props: ${{ steps.changes.outputs.props }}
       tui: ${{ steps.changes.outputs.tui }}
       scenarios: ${{ steps.changes.outputs.scenarios }}
-      named: ${{ steps.changes.outputs.named }}
       proofs: ${{ steps.changes.outputs.proofs }}
       desktop: ${{ steps.changes.outputs.desktop }}
       phone: ${{ steps.changes.outputs.phone }}
@@ -167,6 +166,9 @@ jobs:
 
       - name: A stalled hub test run is ended and named
         run: python3 .github/scripts/stall-watch.test.py
+
+      - name: Every feature file runs in exactly one MC scenarios job
+        run: python3 .github/scripts/ci-changes.test.py
 
       # Fail fast (the header): on a pull request the run's other jobs stop and their
       # runners go back to the queue. From the workspace, so it runs when checkout failed.
@@ -654,8 +656,8 @@ jobs:
     # The sum of the steps' own limits, as the MC tests job's is, so the Scenarios step's
     # limit always fires first and keeps its log: Scenarios' 37, the heaviest shard's
     # installs (fuse3, bubblewrap and ripgrep 10 each, the microVM image 15), and 5 for
-    # checkout, setup and the helper builds. The mc/orchestration shard runs about 1,650
-    # scenarios in about 23 minutes; split it in .github/scripts/ci-changes.sh before the
+    # checkout, setup and the helper builds. The mc/orchestration shard ran 2,652 scenarios
+    # in 25 minutes on 2026-12-27; split it in .github/scripts/ci-changes.sh before the
     # Scenarios step's limit is reached.
     timeout-minutes: 87
     strategy:
@@ -665,7 +667,6 @@ jobs:
     env:
       MIX_ENV: test
       MIX_OS_CONCURRENCY_LOCK: "0" # the header
-      NAMED: ${{ needs.changes.outputs.named }}
     defaults:
       run:
         working-directory: apps/server-ex
@@ -773,10 +774,11 @@ jobs:
         run: |
           cargo build --locked --release --manifest-path ../../native/machine-files/Cargo.toml
 
-      # flows/sandbox.feature runs a plugin's pure code under bubblewrap, in user namespaces
-      # that Ubuntu's AppArmor refuses by default; it skips without them.
+      # flows/sandbox.feature and plugins/plugin-sandbox.feature run a plugin's pure code
+      # under bubblewrap, in user namespaces that Ubuntu's AppArmor refuses by default; they
+      # skip without them.
       - name: Install bubblewrap
-        if: matrix.dirs == 'rest'
+        if: matrix.dirs == 'rest' || matrix.dirs == 'plugins'
         timeout-minutes: 10
         run: |
           "$GITHUB_WORKSPACE"/.github/scripts/apt-install.sh bubblewrap
@@ -799,8 +801,8 @@ jobs:
       # notes how far the run got, which tests failed and which are running. A lost runner
       # takes the log, the summary and every annotation with it, so the notes and the
       # report also go to a check run, "Scenarios notes (<dirs>)", outside pull requests.
-      # A shard that ends prints its slowest tests. Healthy shards have taken
-      # up to 34 minutes here, so the deadline sits as late as it can, but for mc/platform's:
+      # A shard that ends prints its slowest tests. The deadline sits as late
+      # as it can, over the 25 minutes of the longest shard measured, but for mc/platform's:
       # it takes about 17 minutes when healthy, and is stopped at 25 so that its report goes
       # out while the runner still can.
       - name: Scenarios
@@ -814,16 +816,11 @@ jobs:
           MC_REPORT_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}
           MC_REPORT_NAME: Scenarios notes (${{ matrix.dirs }})
         run: |
-          if [ "$DIRS" = rest ]; then
-            globs=$(cd ../../features && find . -name '*.feature' -printf '%h\n' | sed 's|^\./||' | sort -u \
-              | grep -vE "^($NAMED)(/|$)" | sed 's|$|/*.feature|' | paste -sd,)
-          else
-            globs=$(printf '%s/**/*.feature\n' $DIRS | paste -sd,)
-          fi
-          echo "$globs"
+          files=$("$GITHUB_WORKSPACE"/.github/scripts/ci-changes.sh files "$DIRS")
+          echo "$files"
           # scenario_home_test.exs runs here as well: this is the job whose `node` is
           # vite-plus's shim, which a scenario's $HOME must not cut off from its home (#1944).
-          HAL_C2_FEATURES="$globs" "$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh \
+          HAL_C2_FEATURES=$(paste -sd, <<<"$files") "$GITHUB_WORKSPACE"/.github/scripts/mc-capped.sh \
             mix test test/hal_c2/scenarios_test.exs test/hal_c2/scenario_home_test.exs
 
       # Fail fast (the header): on a pull request the run's other jobs stop and their
