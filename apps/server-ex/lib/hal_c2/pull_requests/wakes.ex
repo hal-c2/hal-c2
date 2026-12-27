@@ -84,6 +84,8 @@ defmodule HalC2.PullRequests.Wakes do
   @longest_timer 30 * 24 * 60 * 60_000
   # The wakes in a row with nothing but comments that end a watch.
   @comment_wakes 10
+  # What a link keeps of its subscription.
+  @subscription ~w(notify notifyPassing)
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -512,8 +514,10 @@ defmodule HalC2.PullRequests.Wakes do
 
   # `heard` subscribed to what `link` was: no watch ends without telling the thread.
   defp still_subscribed(link, heard) do
-    keys = ~w(notify notifyPassing)
-    heard |> Map.drop(keys) |> Map.merge(Map.take(link, keys))
+    heard
+    |> forget_comments()
+    |> Map.drop(@subscription)
+    |> Map.merge(Map.take(link, @subscription))
   end
 
   defp delegated?(thread),
@@ -566,7 +570,7 @@ defmodule HalC2.PullRequests.Wakes do
       not is_map_key(heard || %{}, "state") ->
         {Map.put(link, "heard", advance(baseline_from(heard), snapshot, [])), []}
 
-      away? or not host_on?(gates, link) ->
+      away? or only_comments?(link) or not host_on?(gates, link) ->
         {link, []}
 
       true ->
@@ -594,15 +598,16 @@ defmodule HalC2.PullRequests.Wakes do
   end
 
   # A watch the host refused until it ended (`refused?/1`) is told after the rest of
-  # its news, once, to a thread subscribed to anything of it; one subscribed to nothing
-  # hears it without telling. Busy, it waits as subscribed news does.
+  # its news, once, to a thread subscribed to anything of it; one subscribed to nothing,
+  # or whose watch is over (`over?/1`), hears it without telling. Busy, it waits as
+  # subscribed news does.
   defp hear_refusal({link, told}, away?, idle?, gates) do
     cond do
       not refused?(link) or link["source"] == "stack-dismissed" or away? or
-          not host_on?(gates, link) ->
+        only_comments?(link) or not host_on?(gates, link) ->
         {link, told}
 
-      subscribed(link) == [] ->
+      subscribed(link) == [] or over?(link) ->
         {heard_refusal(link), told}
 
       idle? ->
@@ -618,8 +623,12 @@ defmodule HalC2.PullRequests.Wakes do
   defp over?(%{"heard" => %{"state" => state}, "snapshot" => %{"state" => now}} = link),
     do: state in ~w(merged closed) and now == state and state in subscribed(link)
 
+  defp over?(_link), do: false
+
   # `commentWakes` counts the wakes in a row that told nothing of the pull request but
-  # comments; the one that reaches `@comment_wakes` ends the watch.
+  # comments; the one that reaches `@comment_wakes` ends the watch. `onlyComments` then
+  # keeps what the link was subscribed to, for `handed_over/1`; until it is subscribed
+  # again the link hears nothing more.
   defp hear_comments({link, []}), do: {link, []}
 
   defp hear_comments({%{"heard" => heard} = link, told}) do
@@ -633,15 +642,38 @@ defmodule HalC2.PullRequests.Wakes do
         {put_in(link, ["heard", "commentWakes"], count), told}
 
       true ->
-        {link |> forget_comments() |> Map.delete("notifyPassing") |> Map.put("notify", []),
-         told ++ [:only_comments]}
+        {link
+         |> forget_comments()
+         |> put_in(["heard", "onlyComments"], Map.take(link, @subscription))
+         |> Map.delete("notifyPassing")
+         |> Map.put("notify", []), told ++ [:only_comments]}
     end
   end
 
   defp forget_comments(%{"heard" => heard} = link) when is_map(heard),
-    do: %{link | "heard" => Map.delete(heard, "commentWakes")}
+    do: %{link | "heard" => Map.drop(heard, ~w(commentWakes onlyComments))}
 
   defp forget_comments(link), do: link
+
+  defp only_comments?(link), do: is_map((link["heard"] || %{})["onlyComments"])
+
+  @doc """
+  `link` as a finished task's child hands it to its caller: a watch that ended by itself,
+  for bringing only comments, is the caller's to have again, with what came since
+  untold. One the child's agent ended stays ended.
+  """
+  def handed_over(link) do
+    case link["heard"] do
+      %{"onlyComments" => subscription} when is_map(subscription) ->
+        link
+        |> forget_comments()
+        |> Map.drop(@subscription)
+        |> Map.merge(Map.take(subscription, @subscription))
+
+      _ ->
+        link
+    end
+  end
 
   defp heard_refusal(link),
     do:

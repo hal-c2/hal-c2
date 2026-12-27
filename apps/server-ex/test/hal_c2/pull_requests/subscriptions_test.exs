@@ -376,6 +376,24 @@ defmodule HalC2.PullRequests.SubscriptionsTest do
       assert wake["notification"]["outcome"] == "updated"
     end
 
+    test "that ended by itself is the caller's again when handed over, with its news untold" do
+      {link, [_, :only_comments]} = hearing(commented(9), comment(30))
+      {link, []} = hearing(link, %{"checksState" => "failing"})
+
+      given = Wakes.handed_over(link)
+      assert Wakes.subscribed(given) == Wakes.events()
+      assert Wakes.passing?(given)
+      assert {given, [:checks_failing]} = hearing(given, %{})
+      assert {_, [{:activity, _}]} = hearing(given, comment(31))
+
+      # The agent's own word is kept, before the end or after it.
+      for link <- [link, commented(9)], notify <- [[], ["merged"]] do
+        said = Wakes.resubscribe(link, notify)
+        assert Wakes.handed_over(said) == said
+        assert Wakes.subscribed(said) == notify
+      end
+    end
+
     test "goes on when a wake in between told anything else" do
       {link, [_, _]} = hearing(commented(9), Map.put(comment(30), "checksState", "failing"))
 
@@ -416,6 +434,26 @@ defmodule HalC2.PullRequests.SubscriptionsTest do
       # Open again, it is watched again, and what was said meanwhile stays heard.
       assert {again, []} = hearing(over, %{"state" => "open"})
       assert {_, [{:activity, _}]} = hearing(again, comment(12))
+    end
+  end
+
+  test "a refusal after the merge or close was told is heard without telling" do
+    for {state, news} <- [{"merged", :merged}, {"closed", :closed}] do
+      open = link(:all, %{"checksState" => "passing"})
+      {over, [^news]} = hearing(open, %{"state" => state})
+      assert {[quiet], _, []} = Wakes.hear([Map.merge(over, @refused)], false, true)
+      assert quiet["heard"]["accessRefused"] == @refused["accessRefused"]
+
+      # Both at once: the end is the news.
+      ended = open |> put_in(["snapshot", "state"], state) |> Map.merge(@refused)
+      assert {_, [told], [{_, [^news]}]} = Wakes.hear([ended], false, true)
+      assert {_, _, []} = Wakes.hear([told], false, true)
+
+      # One that does not hear of the end is still watching.
+      reviews = Wakes.resubscribe(over, ["reviews"])
+
+      assert {_, _, [{_, [:refused]}]} =
+               Wakes.hear([Map.merge(reviews, @refused)], false, true)
     end
   end
 

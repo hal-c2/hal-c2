@@ -226,6 +226,24 @@ defmodule HalC2.PullRequests.ForgejoSyncTest do
     end
   end
 
+  # codeberg.org is read with no checkout there; a server on another port of that name is
+  # not it.
+  test "a pull request on another port of codeberg.org is not read from codeberg.org",
+       %{tmp_dir: dir} do
+    File.write!(
+      Path.join(dir, "keys.json"),
+      JSON.encode!(%{
+        "hosts" => %{"codeberg.org" => %{"type" => "Application", "token" => "t"}}
+      })
+    )
+
+    ref = fn host -> %{"host" => host, "repository" => "acme/shop", "number" => 7} end
+    {public, other} = {ref.("codeberg.org"), ref.("codeberg.org:8443")}
+
+    assert %{^public => %{"state" => "open"}, ^other => {:error, :no_checkout}} =
+             HalC2.PullRequests.summaries([public, other])
+  end
+
   # Forgejo has no native stacks, GitHub does: one this MC cannot read stays as it was,
   # never recorded as none.
   test "a GitHub pull request a Forgejo project's thread links is not taken for Forgejo's",
@@ -412,6 +430,11 @@ defmodule HalC2.PullRequests.ForgejoSyncTest do
   defp put_app_env(key, value) do
     previous = Application.get_env(:hal_c2, key)
     Application.put_env(:hal_c2, key, value)
-    on_exit(fn -> Application.put_env(:hal_c2, key, previous) end)
+
+    on_exit(fn ->
+      if previous == nil,
+        do: Application.delete_env(:hal_c2, key),
+        else: Application.put_env(:hal_c2, key, previous)
+    end)
   end
 end

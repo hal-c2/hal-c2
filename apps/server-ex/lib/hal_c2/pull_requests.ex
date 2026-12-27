@@ -396,6 +396,7 @@ defmodule HalC2.PullRequests do
       {driven, others} = Enum.split_with(others, &Hosts.kind?(&1.kind))
       {hosted, others} = Enum.split_with(others, &HalC2.Plugins.git_host(&1.host))
       others = others ++ off
+      github = Enum.map(github, &asked_as/1)
       plugged = if cursors, do: plugin_listing([]), else: plugin_listing(hosted)
 
       identities =
@@ -683,6 +684,8 @@ defmodule HalC2.PullRequests do
   end
 
   defp read_repository(project, viewer, input, cursor) do
+    project = asked_as(project)
+
     opts = %{
       state: input["state"] || "open",
       involvement: input["involvement"] || "all",
@@ -712,15 +715,26 @@ defmodule HalC2.PullRequests do
         read =
           for item <- items,
               GitHub.row_match?(item, input["filters"], viewer, false),
-              do: entry(project, item, viewer, at)
+              do: {item, at}
+
+        # The page is `limit` rows with the ones the search missed among them; the rows
+        # past it, of either kind, are the next page's.
+        {rows, left} =
+          (read ++ missed_by_search(project, opts, page))
+          |> Enum.sort_by(fn {item, _} -> instant_key(item["updatedAt"]) end, :desc)
+          |> Enum.split(opts.limit)
 
         %{
           key: key(project),
-          entries: read ++ missed_by_search(project, opts, page),
+          entries: for({item, at} <- rows, do: entry(project, item, viewer, at)),
           errors: [],
-          truncated: page.truncated,
+          truncated: page.truncated or left != [],
           next:
-            if(page.sorted and page.truncated, do: next_cursor(cursor, page.items, length(items)))
+            cond do
+              left != [] -> next_cursor(cursor, Enum.map(rows, &elem(&1, 0)), length(rows))
+              page.sorted and page.truncated -> next_cursor(cursor, page.items, length(items))
+              true -> nil
+            end
         }
 
       {:error, {:held, until, detail}} ->
@@ -733,8 +747,9 @@ defmodule HalC2.PullRequests do
 
   # GitHub's search matches whole words only. The rows of the listing without the words,
   # as last read, that hold them as typed and that `page` does not: those that belong on
-  # this page by their update time, so a continuation repeats none. A row cannot be judged
-  # by its checks, so a search narrowed by them is left as GitHub answered it.
+  # this page by their update time, so a continuation repeats none, each with when it was
+  # read. A row cannot be judged by its checks, so a search narrowed by them is left as
+  # GitHub answered it.
   defp missed_by_search(project, opts, page) do
     words = String.downcase(String.trim(opts.query || ""))
     key = reads_key(project, nil, {:list, %{opts | query: nil, cursor: nil}})
@@ -749,7 +764,7 @@ defmodule HalC2.PullRequests do
           GitHub.row_match?(item, opts.filters, opts.viewer, false),
           holds?(item, words),
           on_page?(item, opts.cursor, last),
-          do: entry(project, item, opts.viewer, at)
+          do: {item, at}
     else
       _ -> []
     end
@@ -851,6 +866,11 @@ defmodule HalC2.PullRequests do
     error(project, phrase(detail, project), detail)
   end
 
+  # `project` with the credential its read starts with, so a failure names that one
+  # (`phrase/2`), not one changed while the host was answering.
+  defp asked_as(project),
+    do: Map.put(project, :credential, HalC2.GitHub.credential(project.host))
+
   defp error(project, reason, detail) do
     %{
       "projectId" => project.id,
@@ -898,7 +918,7 @@ defmodule HalC2.PullRequests do
         "#{host} did not accept the sign-in. Sign in again and retry."
 
       project.kind == "github" and unseen?(detail) ->
-        "#{host} refused #{project.repository}: #{unseen_by(HalC2.GitHub.credential(host))}"
+        "#{host} refused #{project.repository}: #{unseen_by(project.credential)}"
 
       detail =~ ~r/HTTP 403/ ->
         "#{host} refused access to #{project.repository}. Check that this account may read it."
@@ -1808,10 +1828,17 @@ defmodule HalC2.PullRequests do
 
   # The Forgejo checkout a ref is read through: its own project when that is on the
   # ref's server, else one of the same repository there, else any there. A link's host
-  # keeps the server's port; a project's does not.
+  # keeps the server's port; a project's does not. A public host's stand-in is that one
+  # server, not another on a port of the same name.
   defp forgejo_route(ref, projects) do
     host = bare_host(ref)
-    on_host = Enum.filter(projects, &(&1.host == host))
+
+    on_host =
+      Enum.filter(
+        projects,
+        &(&1.host == host and (&1.id != :public or on_host?(&1, ref["host"])))
+      )
+
     repository = ref["repository"] || ""
 
     Enum.find(on_host, &(&1.id == ref["projectId"])) ||

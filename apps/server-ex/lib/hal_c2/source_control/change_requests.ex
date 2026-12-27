@@ -25,14 +25,16 @@ defmodule HalC2.SourceControl.ChangeRequests do
   after a failure, or was cut short and does not name the branch. On GitLab, `:unknown`
   while the host limits requests.
 
-  Forgejo options: `fresh: true` asks past the list held for the repository, and
+  `head:` is the branch's head (`HalC2.PullRequests.Head.context/2`): one of another
+  repository than the remote's, a fork's the branch was pushed to, has the GitLab or
+  Bitbucket change request that comes from there. Forgejo options: `fresh: true` asks past the list held for the repository, and
   `fresh: :hand` past a failure's wait too (a hand refresh) unless the server said to
   slow down; `deadline:`, a
   `System.monotonic_time(:millisecond)`, stops its list read with what it has.
   """
   def for_branch(cwd, remote, branch, opts \\ [])
 
-  def for_branch(cwd, %{kind: "gitlab"} = remote, branch, _opts) do
+  def for_branch(cwd, %{kind: "gitlab"} = remote, branch, opts) do
     # `:fullpath` is glab's: the project it picks for the checkout, a fork's parent say.
     # Other forks' branches of the same name are listed too, newest first, so a full page
     # is read and the branch's own picked from it (upstream #29791).
@@ -40,7 +42,8 @@ defmodule HalC2.SourceControl.ChangeRequests do
       "projects/:fullpath/merge_requests?source_branch=#{encode(branch)}&state=all&per_page=100"
 
     with {:ok, [_ | _] = mrs} <- glab_json(cwd, remote[:host], path),
-         {:ok, %{"iid" => number} = mr} <- gitlab_own(cwd, remote, mrs) do
+         {:ok, %{"iid" => number} = mr} <-
+           gitlab_own(cwd, remote, source_repository(remote, opts), mrs) do
       change_request(number, mr["title"], mr["web_url"], mr["target_branch"], mr["source_branch"],
         state: gitlab_state(mr["state"]),
         draft: mr["draft"] == true or mr["work_in_progress"] == true,
@@ -95,10 +98,16 @@ defmodule HalC2.SourceControl.ChangeRequests do
     end
   end
 
-  def for_branch(_cwd, %{kind: "bitbucket", repository: repository} = remote, branch, _opts) do
+  def for_branch(_cwd, %{kind: "bitbucket", repository: repository} = remote, branch, opts) do
     states = Enum.map_join(@bitbucket_states, " OR ", &~s(state = "#{&1}"))
-    # A fork's branch of the same name is listed too; the branch's own is in this repository.
-    own = repository |> String.downcase() |> String.split("/") |> Enum.take(-2) |> Enum.join("/")
+    # Every fork's branch of the same name is listed too.
+    own =
+      remote
+      |> source_repository(opts)
+      |> String.downcase()
+      |> String.split("/")
+      |> Enum.take(-2)
+      |> Enum.join("/")
 
     source =
       ~s(source.branch.name = "#{String.replace(branch, "\"", "\\\"")}" AND ) <>
@@ -361,22 +370,30 @@ defmodule HalC2.SourceControl.ChangeRequests do
 
   defp change_request(_number, _title, _url, _base, _head, _opts), do: nil
 
-  # The first of `mrs`, all of one project, whose branch is in the remote's own repository.
-  # A merge request names the project its branch is in by id only: the remote's is the
-  # listed project itself, else (the checkout is of a fork) it is asked for.
-  defp gitlab_own(cwd, remote, [%{"target_project_id" => target} = mr | _] = mrs) do
+  # The repository the branch is in.
+  defp source_repository(remote, opts) do
+    case opts[:head] do
+      %{cross?: true, repository: repository} when is_binary(repository) -> repository
+      _ -> remote.repository
+    end
+  end
+
+  # The first of `mrs`, all of one project, whose branch is in `repository`. A merge request
+  # names the project its branch is in by id only: it is the listed project itself, else (a
+  # fork) it is asked for.
+  defp gitlab_own(cwd, remote, repository, [%{"target_project_id" => target} = mr | _] = mrs) do
     listed = HalC2.Projection.PullRequests.parse_change_request_url(mr["web_url"])
 
     own =
-      if listed && listed.repository == HalC2.RepositoryKey.path(remote.repository),
+      if listed && listed.repository == HalC2.RepositoryKey.path(repository),
         do: {:ok, %{"id" => target}},
-        else: glab_json(cwd, remote[:host], "projects/#{encode(remote.repository)}")
+        else: glab_json(cwd, remote[:host], "projects/#{encode(repository)}")
 
     with {:ok, %{"id" => id}} <- own,
          do: {:ok, Enum.find(mrs, &(&1["source_project_id"] == id))}
   end
 
-  defp gitlab_own(_cwd, _remote, [mr | _]), do: {:ok, mr}
+  defp gitlab_own(_cwd, _remote, _repository, [mr | _]), do: {:ok, mr}
 
   defp glab_json(cwd, host, path) do
     with {:ok, out, _} <-

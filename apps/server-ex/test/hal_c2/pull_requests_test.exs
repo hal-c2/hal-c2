@@ -404,6 +404,30 @@ defmodule HalC2.PullRequestsTest do
     # gh takes GH_TOKEN first.
     System.put_env("GH_TOKEN", "s3cret-other")
     assert reason.(hidden) =~ "(GH_TOKEN) cannot see it."
+    System.delete_env("GH_TOKEN")
+
+    # The one the command started with, whatever is set by the time it answers.
+    [asked, answer] = fifos = Enum.map(~w(asked answer), &Path.join(dir, &1))
+    {_, 0} = System.cmd("mkfifo", fifos)
+
+    rules!(dir, [
+      viewer_rule(),
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["PullRequestList"],
+        "run" => "echo > '#{asked}'; cat '#{answer}'",
+        "exit" => 1,
+        "stderr" => hidden
+      }
+    ])
+
+    {:ok, nil} = PullRequests.invalidate(%{})
+    listing = Task.async(fn -> PullRequests.list(%{"state" => "open"}) end)
+    {_, 0} = System.cmd("cat", [asked])
+    System.put_env("GH_TOKEN", "s3cret-other")
+    {_, 0} = System.cmd("sh", ["-c", "echo > '#{answer}'"])
+    assert {:ok, %{"errors" => [error]}} = Task.await(listing, :infinity)
+    assert error["reason"] =~ "(GITHUB_TOKEN) cannot see it."
   end
 
   test "a hiccup is worth trying again, a refusal is not, whatever names it quotes" do
@@ -584,9 +608,30 @@ defmodule HalC2.PullRequestsTest do
         end)
         |> Enum.take(6)
 
-      assert length(pages) > 1
+      # Each page holds as many as were asked for, the rows the search missed among them.
+      assert Enum.map(pages, &length/1) == [10, 10, 10]
       assert 101 in hd(pages) and 102 in List.last(pages)
-      assert pages |> List.flatten() |> Enum.sort() == Enum.sort([101, 102 | Enum.to_list(1..28)])
+      assert List.flatten(pages) == [28, 101] ++ Enum.to_list(27..2//-1) ++ [102, 1]
+    end
+
+    test "carries what a full page left out on to the next, though GitHub has no more",
+         %{dir: dir} do
+      # All of one instant but the last: a boundary the pages share.
+      missed = for n <- 11..13, do: pr(n, @toast, %{"title" => "Completed toast"})
+      found = for n <- 1..2, do: pr(n, @toast, %{"title" => "toa #{n}"})
+      last = pr(9, "2026-03-01T00:00:00Z", %{"title" => "Another toast"})
+      partial_rules!(dir, missed ++ [last], found)
+      assert {[_, _, _, 9], _} = numbers(%{"limit" => 4})
+
+      search = %{"query" => "toa", "limit" => 4}
+      assert {first, %{"truncated" => true, "nextCursors" => next}} = numbers(search)
+      assert length(first) == 4
+
+      assert {rest, %{"truncated" => false, "nextCursors" => none}} =
+               numbers(Map.put(search, "cursors", next))
+
+      assert none == %{} and List.last(rest) == 9
+      assert Enum.sort(first ++ rest) == [1, 2, 9, 11, 12, 13]
     end
   end
 

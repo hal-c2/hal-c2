@@ -11,6 +11,7 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
 
   alias HalC2.PullRequests.Checkout
   alias HalC2.SourceControl.AzureDefaultBranch
+  alias HalC2.Test.FakeHttp
 
   @moduletag :tmp_dir
   @fake Path.expand("../../support/fake_gh.py", __DIR__)
@@ -294,7 +295,7 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
 
   # Upstream #27853: git sets no upstream that the remote's fetch rules leave out.
   test "a branch the remote's fetch rules leave out is followed, and is the one rule added",
-       %{dir: dir, work: work, head: head} do
+       %{dir: dir, origin: origin, work: work, head: head} do
     rules!(dir, [%{"args" => ["pr view 5"], "stdout" => gh_pr(head)}])
     main = "+refs/heads/main:refs/remotes/origin/main"
     release = "+refs/heads/release/*:refs/remotes/origin/release/*"
@@ -305,11 +306,18 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
              prepare(work, "5", "worktree")
 
     assert git!(path, ~w(rev-parse --abbrev-ref @{upstream})) == "origin/feature\n"
-    followed = "#{main}\n#{release}\n+refs/heads/feature:refs/remotes/origin/feature\n"
+    followed = "#{main}\n#{release}\n+refs/heads/feat*ure:refs/remotes/origin/feat*ure\n"
     assert git!(work, ~w(config --get-all remote.origin.fetch)) == followed
 
     assert {:ok, %{"worktreePath" => ^path}} = prepare(work, "5", "worktree")
     assert git!(work, ~w(config --get-all remote.origin.fetch)) == followed
+
+    # Other branches stay out, and the remote is still fetched once the branch is gone from it.
+    git!(origin, ~w(branch feature-2 feature))
+    git!(origin, ~w(branch -D feature))
+    git!(work, ~w(fetch --prune origin))
+    remote = git!(work, ["for-each-ref", "--format=%(refname)", "refs/remotes/origin"])
+    assert remote == "refs/remotes/origin/HEAD\nrefs/remotes/origin/main\n"
   end
 
   test "a branch the remote's fetch rules keep out is checked out without a rule for it",
@@ -367,6 +375,278 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
 
     assert git!(path, ~w(rev-parse --abbrev-ref @{upstream})) == "origin/feature\n"
     assert git!(work, ~w(remote)) == "origin\n"
+  end
+
+  # The branch here of the head's name is checked out in a worktree of its own.
+  test "a link to another repository is not opened in the worktree of a branch here of its name",
+       %{dir: dir, work: work, head: head} do
+    theirs = other!(dir, work)
+    mine = Path.join(dir, "mine")
+    git!(work, ["worktree", "add", "-q", "--no-track", "-b", "feature", mine, "origin/feature"])
+    link = other_pr!(dir, theirs)
+
+    assert {:ok, %{"branch" => "hal-c2/pr-5/feature", "worktreePath" => path} = prepared} =
+             prepare(work, link, "worktree")
+
+    assert prepared["isOnPullRequestHead"]
+    assert path != mine
+    assert git!(path, ~w(branch --show-current)) == "hal-c2/pr-5/feature\n"
+    assert rev!(path, "HEAD") == theirs
+    assert rev!(mine, "HEAD") == head
+    assert Checkout.checked_out?(work, "hal-c2/pr-5/feature", link)
+  end
+
+  test "a link to another repository leaves a branch here of its name to this one, in place",
+       %{dir: dir, work: work, head: head} do
+    other!(dir, work)
+    git!(work, ~w(branch -q --track feature origin/feature))
+    # Its head descends from the branch here: nothing in the history tells them apart.
+    git!(work, ~w(checkout -q --detach feature))
+    theirs = commit!(work, "theirs.txt", "t\n")
+    bare = Path.join(dir, "other.git")
+    git!(work, ["push", "-q", "-f", bare, "HEAD:refs/heads/feature", "HEAD:refs/pull/5/head"])
+    git!(work, ~w(checkout -q main))
+    link = other_pr!(dir, theirs)
+
+    for _again <- 1..2 do
+      assert {:ok, %{"branch" => "hal-c2/pr-5/feature", "isOnPullRequestHead" => true}} =
+               prepare(work, link, "local")
+
+      assert git!(work, ~w(branch --show-current)) == "hal-c2/pr-5/feature\n"
+      assert rev!(work, "HEAD") == theirs
+      assert git!(work, ~w(rev-parse --abbrev-ref @{upstream})) == "acme/feature\n"
+    end
+
+    assert rev!(work, "refs/heads/feature") == head
+    assert git!(work, ~w(rev-parse --abbrev-ref feature@{upstream})) == "origin/feature\n"
+    refute Checkout.checked_out?(work, "feature", link)
+  end
+
+  test "a Forgejo link to another repository leaves a branch here named after its number alone",
+       %{dir: dir, work: work} do
+    theirs = other!(dir, work)
+    origin = Path.join(dir, "origin.git")
+    # Real addresses, which git is sent elsewhere for (`other!/2`).
+    git!(work, ~w(remote set-url origin https://codeberg.org/acme/shop.git))
+
+    git!(work, [
+      "config",
+      "--add",
+      "url.#{origin}.insteadOf",
+      "https://codeberg.org/acme/shop.git"
+    ])
+
+    git!(work, [
+      "config",
+      "--add",
+      "url.#{Path.join(dir, "other.git")}.insteadOf",
+      "https://codeberg.org/acme/other.git"
+    ])
+
+    git!(work, ~w(checkout -q -b pulls/5))
+    mine = commit!(work, "mine.txt", "unpushed\n")
+    git!(work, ~w(checkout -q main))
+    link = "https://codeberg.org/acme/other/pulls/5"
+    repo = %{"full_name" => "acme/other", "owner" => %{"login" => "acme"}}
+
+    {base, _} =
+      FakeHttp.start(%{
+        "/api/v1/user" => {200, %{"login" => "octo"}},
+        "/api/v1/repos/acme/shop" => {200, %{"full_name" => "acme/shop"}},
+        "/api/v1/repos/acme/other/pulls/5" =>
+          {200,
+           %{
+             "number" => 5,
+             "title" => "Tax",
+             "url" => link,
+             "html_url" => link,
+             "state" => "open",
+             "merged" => false,
+             "head" => %{"ref" => "feature", "sha" => theirs, "repo" => repo},
+             "base" => %{"ref" => "main", "repo" => repo},
+             "user" => %{"login" => "acme"}
+           }}
+      })
+
+    keys = Path.join(dir, "keys.json")
+    login = %{"type" => "Application", "token" => "not-a-secret"}
+    File.write!(keys, JSON.encode!(%{"hosts" => %{"codeberg.org" => login}, "aliases" => %{}}))
+    fj = Path.join([dir, "bin", "fj"])
+    File.ln_s!(@fake, fj)
+    put_app(:fj_command, fj)
+    put_app(:fj_keys_paths, [keys])
+    put_env("HAL_C2_FORGEJO_API_BASE_URL", base)
+
+    rules!(dir, [
+      %{"cmd" => "fj", "args" => ["version"], "stdout" => "fj v0.6.0"},
+      %{"cmd" => "fj", "args" => ["whoami"], "stdout" => "octo"}
+    ])
+
+    for _again <- 1..2 do
+      assert {:ok, %{"branch" => "hal-c2/pr-5/feature"}} = prepare(work, link, "local")
+      assert git!(work, ~w(branch --show-current)) == "hal-c2/pr-5/feature\n"
+      assert rev!(work, "HEAD") == theirs
+      assert rev!(work, "refs/heads/pulls/5") == mine
+    end
+  end
+
+  test "a Bitbucket link to another repository leaves a branch here of its name to this one",
+       %{dir: dir, work: work} do
+    theirs = other!(dir, work)
+    git!(work, ~w(remote set-url origin git@bitbucket.org:acme/shop.git))
+
+    for {name, url} <- [{"origin", "acme/shop"}, {"other", "acme/other"}] do
+      at = "url.#{Path.join(dir, name <> ".git")}.insteadOf"
+      git!(work, ["config", "--add", at, "git@bitbucket.org:#{url}.git"])
+    end
+
+    git!(work, ~w(checkout -q -b feature origin/feature))
+    mine = commit!(work, "mine.txt", "unpushed\n")
+    git!(work, ~w(checkout -q main))
+    link = "https://bitbucket.org/acme/other/pull-requests/5"
+
+    repo = fn name ->
+      %{
+        "full_name" => name,
+        "links" => %{
+          "html" => %{"href" => "https://bitbucket.org/#{name}"},
+          "clone" => [
+            %{"name" => "https", "href" => "https://bitbucket.org/#{name}.git"},
+            %{"name" => "ssh", "href" => "git@bitbucket.org:#{name}.git"}
+          ]
+        }
+      }
+    end
+
+    side = &%{"branch" => %{"name" => &1}, "repository" => %{"full_name" => "acme/other"}}
+
+    {base, _} =
+      FakeHttp.start(%{
+        "/2.0/repositories/acme/shop" => {200, repo.("acme/shop")},
+        "/2.0/repositories/acme/other" => {200, repo.("acme/other")},
+        "/2.0/repositories/acme/other/pullrequests/5" =>
+          {200,
+           %{
+             "id" => 5,
+             "title" => "Tax",
+             "state" => "OPEN",
+             "links" => %{"html" => %{"href" => link}},
+             "source" => Map.put(side.("feature"), "commit", %{"hash" => theirs}),
+             "destination" => side.("main")
+           }}
+      })
+
+    put_env("HAL_C2_BITBUCKET_API_BASE_URL", base <> "/2.0")
+    put_env("HAL_C2_BITBUCKET_ACCESS_TOKEN", "not-a-secret")
+
+    assert {:ok, %{"branch" => "hal-c2/pr-5/feature"}} = prepare(work, link, "local")
+    assert rev!(work, "HEAD") == theirs
+    assert rev!(work, "refs/heads/feature") == mine
+    assert git!(work, ~w(rev-parse --abbrev-ref feature@{upstream})) == "origin/feature\n"
+  end
+
+  for {mode, unset} <- [{"worktree", []}, {"local", []}, {"worktree", ["--unset"]}] do
+    test "a link to another repository does not take a pull request branch of this one (#{mode}#{unset})",
+         %{dir: dir, origin: origin, seed: seed, work: work, head: head} do
+      theirs = other!(dir, work)
+      git!(seed, ["push", "-q", origin, "feature:refs/pull/5/head"])
+      git!(work, ~w(branch -q --no-track feature origin/feature))
+      fork = Map.put(gh_pr(head), "isCrossRepository", true)
+      rules!(dir, [%{"args" => ["pr view 5"], "stdout" => fork}])
+
+      assert {:ok, %{"branch" => "hal-c2/pr-5/feature", "worktreePath" => mine}} =
+               prepare(work, "5", "worktree")
+
+      # One made before pull requests were recorded.
+      for flag <- unquote(unset),
+          do: git!(work, ["config", flag, "branch.hal-c2/pr-5/feature.hal-c2-pull-request"])
+
+      link = other_pr!(dir, theirs)
+
+      assert {:ok, %{"branch" => "hal-c2-pr-5/feature"} = prepared} =
+               prepare(work, link, unquote(mode))
+
+      path = prepared["worktreePath"] || work
+      assert path != mine
+      assert rev!(path, "HEAD") == theirs
+      assert rev!(mine, "HEAD") == head
+
+      # Each is found again by its own pull request.
+      assert {:ok, %{"branch" => "hal-c2/pr-5/feature", "worktreePath" => ^mine}} =
+               prepare(work, "5", "worktree")
+    end
+  end
+
+  for mode <- ["local", "worktree"] do
+    test "a pull request of this repository does not take a branch another's is on (#{mode})",
+         %{dir: dir, origin: origin, seed: seed, work: work, head: head} do
+      theirs = other!(dir, work)
+      git!(seed, ["push", "-q", origin, "feature:refs/pull/5/head"])
+      link = other_pr!(dir, theirs)
+
+      assert {:ok, %{"branch" => "feature", "worktreePath" => path}} =
+               prepare(work, link, "worktree")
+
+      url = "https://github.com/acme/shop/pull/5"
+      rules!(dir, [%{"args" => ["pr view 5"], "stdout" => %{gh_pr(head) | "url" => url}}])
+
+      assert {:ok, %{"branch" => "hal-c2/pr-5/feature"} = prepared} =
+               prepare(work, "5", unquote(mode))
+
+      assert rev!(prepared["worktreePath"] || work, "HEAD") == head
+      assert rev!(path, "HEAD") == theirs
+      assert git!(path, ~w(rev-parse --abbrev-ref @{upstream})) == "acme/feature\n"
+      assert Checkout.checked_out?(work, "feature", link)
+    end
+  end
+
+  test "a branch of this repository stays its own under the repository's new name",
+       %{dir: dir, work: work, head: head} do
+    old = "https://github.com/acme/shop/pull/5"
+    rules!(dir, [%{"args" => ["pr view 5"], "stdout" => %{gh_pr(head) | "url" => old}}])
+
+    assert {:ok, %{"branch" => "feature", "worktreePath" => path}} =
+             prepare(work, "5", "worktree")
+
+    new = "https://github.com/acme/renamed/pull/5"
+    rules!(dir, [%{"args" => ["pr view 5"], "stdout" => %{gh_pr(head) | "url" => new}}])
+
+    assert {:ok, %{"branch" => "feature", "worktreePath" => ^path}} =
+             prepare(work, "5", "worktree")
+  end
+
+  test "the checkout's repository is looked up on its own GitHub server",
+       %{dir: dir, work: work, head: head} do
+    other!(dir, work)
+    origin = Path.join(dir, "origin.git")
+    # `github-work` is a `Host` alias of ssh_config, which `ssh -G` resolves.
+    bin = Path.join(dir, "bin")
+    ssh = Path.join(bin, "ssh")
+    File.write!(ssh, "#!/bin/sh\necho hostname github.acme.test\n")
+    File.chmod!(ssh, 0o755)
+    # gh is signed in there.
+    File.write!(Path.join(bin, "hosts.yml"), "github.acme.test:\n    user: octo\n")
+    put_env("GH_CONFIG_DIR", bin)
+    put_env("PATH", bin <> ":" <> System.get_env("PATH"))
+
+    for remote <- ["https://github.acme.test/acme/shop.git", "git@github-work:acme/shop.git"] do
+      git!(work, ["remote", "set-url", "origin", remote])
+      git!(work, ["config", "--add", "url.#{origin}.insteadOf", remote])
+      link = "https://github.acme.test/acme/renamed/pull/5"
+
+      rules!(dir, [
+        %{"args" => ["pr view #{link}"], "stdout" => %{gh_pr(head) | "url" => link}},
+        %{
+          "args" => ["repo view github.acme.test/acme/shop"],
+          "stdout" => gh_repo("acme/renamed")
+        },
+        # What gh answers of the name alone, from the host it goes to by default.
+        %{"args" => ["repo view acme/shop"], "stderr" => "not found", "exit" => 1}
+      ])
+
+      assert {:ok, %{"branch" => "feature"}} = prepare(work, link, "worktree")
+      assert git!(work, ~w(remote)) == "origin\n"
+    end
   end
 
   # --- a reused worktree -----------------------------------------------------------------
@@ -539,6 +819,36 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
         do: git!(work, ["config", "--add", "url.#{dir}/nowhere/.insteadOf", prefix])
 
     head
+  end
+
+  defp put_env(name, value) do
+    was = System.get_env(name)
+    on_exit(fn -> if was, do: System.put_env(name, was), else: System.delete_env(name) end)
+    System.put_env(name, value)
+  end
+
+  defp put_app(key, value) do
+    was = Application.get_env(:hal_c2, key)
+
+    on_exit(fn ->
+      if was,
+        do: Application.put_env(:hal_c2, key, was),
+        else: Application.delete_env(:hal_c2, key)
+    end)
+
+    Application.put_env(:hal_c2, key, value)
+  end
+
+  # Pull request 5 of acme/other, whose head is `head`, as gh answers it; its link.
+  defp other_pr!(dir, head) do
+    link = "https://github.com/acme/other/pull/5"
+
+    rules!(dir, [
+      %{"args" => ["pr view #{link}"], "stdout" => %{gh_pr(head) | "url" => link}},
+      %{"args" => ["repo view", "acme/shop"], "stdout" => gh_repo("acme/shop")}
+    ])
+
+    link
   end
 
   defp gh_repo(name),

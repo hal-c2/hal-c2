@@ -797,7 +797,7 @@ defmodule HalC2.Vcs do
   # ends. A hand refresh asks Forgejo past a failure's wait.
   defp other_host_change_request(cwd, remote, branch, head, fresh) do
     deadline = System.monotonic_time(:millisecond) + @host_wait - 500
-    opts = [fresh: fresh, deadline: deadline]
+    opts = [fresh: fresh, deadline: deadline, head: head]
 
     task =
       Task.async(fn ->

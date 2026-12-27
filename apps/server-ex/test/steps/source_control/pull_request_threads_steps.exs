@@ -281,10 +281,14 @@ defmodule HalC2.Steps.SourceControl.PullRequestThreads do
   end
 
   step "only that branch is added to the existing fetch mappings", context do
-    assert context.cwd
-           |> World.git!(~w(config --get-all remote.origin.fetch))
-           |> String.split("\n", trim: true) ==
-             context.fetch_rules ++ ["+refs/heads/feature/tax:refs/remotes/origin/feature/tax"]
+    rules =
+      context.cwd
+      |> World.git!(~w(config --get-all remote.origin.fetch))
+      |> String.split("\n", trim: true)
+
+    assert rules ==
+             context.fetch_rules ++
+               ["+refs/heads/featur*e/tax:refs/remotes/origin/featur*e/tax"]
 
     context
   end

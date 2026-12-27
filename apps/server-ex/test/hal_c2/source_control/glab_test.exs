@@ -202,4 +202,47 @@ defmodule HalC2.SourceControl.GlabTest do
     fork = %{remote | repository: "kim/shop"}
     assert %{"number" => 8} = ChangeRequests.for_branch(dir, fork, "tax")
   end
+
+  test "a branch pushed to a fork's remote has the merge request that comes from the fork",
+       %{tmp_dir: dir} do
+    work = Path.join(dir, "work")
+    git!(dir, ["init", "-q", "-b", "main", work])
+    git!(work, ~w(-c user.name=t -c user.email=t@t commit -q --allow-empty -m a))
+    git!(work, ~w(remote add origin git@gitlab.com:acme/shop.git))
+    git!(work, ~w(remote add me git@gitlab.com:kim/shop.git))
+    git!(work, ~w(update-ref refs/remotes/origin/main HEAD))
+    git!(work, ~w(update-ref refs/remotes/me/tax HEAD))
+    git!(work, ~w(branch -q --track tax me/tax))
+
+    mr = fn number, source ->
+      %{
+        "iid" => number,
+        "title" => "Tax",
+        "web_url" => "https://gitlab.com/acme/shop/-/merge_requests/#{number}",
+        "source_branch" => "tax",
+        "target_branch" => "main",
+        "source_project_id" => source,
+        "target_project_id" => 1,
+        "state" => "opened"
+      }
+    end
+
+    glab(dir, [
+      %{"args" => ["api projects/kim%2Fshop --include"], "stdout" => %{"id" => 2}},
+      %{"args" => ["merge_requests?"], "stdout" => [mr.(10, 3), mr.(9, 2), mr.(5, 1)]}
+    ])
+
+    assert %{"number" => 9} = HalC2.Vcs.branch_pull_request(work, "tax")
+  end
+
+  defp git!(dir, args) do
+    {out, 0} =
+      System.cmd("git", args,
+        cd: dir,
+        env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}],
+        stderr_to_stdout: true
+      )
+
+    out
+  end
 end
