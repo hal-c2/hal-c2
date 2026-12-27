@@ -104,7 +104,8 @@
 # {"reply": {session, permission, reply, message}}. It serves what `event` steps tell of the
 # sessions too. `asksFail` ({endpoint: status, or a list
 # with one status a request, from the start of the program and again of each turn}) fails
-# requests to it.
+# requests to it, and "hold" for a status leaves one unanswered until the file "answers" is
+# there. Each is logged as {"unserved": endpoint, "status": status, "at": time}.
 import json, os, queue, sqlite3, subprocess, sys, threading, time
 
 sys.dont_write_bytecode = True  # its own modules leave no __pycache__ in the tree
@@ -220,10 +221,14 @@ def read():
 def serve_asks(port):
     def fails(endpoint):
         status = (config().get("asksFail") or {}).get(endpoint)
-        if not isinstance(status, list):
-            return status
-        failed[endpoint] = failed.get(endpoint, 0) + 1
-        return status[failed[endpoint] - 1] if failed[endpoint] <= len(status) else None
+        if isinstance(status, list):
+            failed[endpoint] = nth = failed.get(endpoint, 0) + 1
+            status = status[nth - 1] if nth <= len(status) else None
+        if status:
+            log({"unserved": endpoint, "status": status, "at": time.time()})
+        if status == "hold":
+            return wait_file("answers")
+        return status
 
     def replied(ask, reply, message):
         log({"reply": {"session": ask["sessionID"], "permission": ask["permission"],

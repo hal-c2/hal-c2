@@ -23,6 +23,10 @@ defmodule HalC2.ProviderLog do
   thread's stream (`made/2`), its own events made of the provider's: one record per change,
   `{"kind", "entity", "patch"}`, streamed text and running output sizes left out.
 
+  A log named `{:shape, thread_id}` (an OpenCode thread's, `for_agent/2`) keeps the shape of
+  what passed and none of its content: a line's direction, kind, method and kind of update
+  with the size of what it carried, and a change's entity and fields without their values.
+
   When the folder cannot be created as the MC starts (`prepare/0`), the MC runs without
   provider event logging and warns why. A write that fails while it runs warns once per
   streak of failures: the writes after it are dropped quietly until one succeeds, and the
@@ -35,6 +39,9 @@ defmodule HalC2.ProviderLog do
   """
 
   require Logger
+
+  @typedoc "Whose log: a thread's, one that only keeps the shape of what passed, or no thread's."
+  @type log :: String.t() | {:shape, String.t()} | nil
 
   @max_chars 64 * 1024
   @max_fields 1_024
@@ -119,9 +126,17 @@ defmodule HalC2.ProviderLog do
     end
   end
 
-  @doc "Logs one raw line a provider sent for `thread_id` (nil: no thread), when logging is on."
-  def native(thread_id, line) do
-    _ = native(thread_id, line, %{})
+  @doc "The log of `thread_id` on provider instance `agent`: shapes only for OpenCode."
+  @spec for_agent(String.t() | nil, String.t() | nil) :: log
+  def for_agent(thread_id, agent) do
+    if thread_id != nil and agent != nil and HalC2.Acp.driver(agent) == "opencode",
+      do: {:shape, thread_id},
+      else: thread_id
+  end
+
+  @doc "Logs one raw line a provider sent to `log` (nil: no thread), when logging is on."
+  def native(log, line) do
+    _ = native(log, line, %{})
     :ok
   end
 
@@ -129,16 +144,16 @@ defmodule HalC2.ProviderLog do
   `native/2` for a connection that keeps `tools`, the running tools `settle/2` has seen, and
   gets them back for its next line.
   """
-  def native(thread_id, line, tools) do
+  def native(log, line, tools) do
     if enabled?() do
       case JSON.decode(line) do
         {:ok, event} ->
           {log?, tools} = settle(tools, event)
-          if log? and persist?(event), do: write(thread_id, event)
+          if log? and persist?(event), do: write(log, shaped(log, event))
           tools
 
         {:error, reason} ->
-          if String.trim(line) != "", do: write(thread_id, undecoded(line, reason))
+          if String.trim(line) != "", do: write(log, undecoded(log, line, reason))
           tools
       end
     else
@@ -146,7 +161,7 @@ defmodule HalC2.ProviderLog do
     end
   rescue
     error ->
-      warn_once("Failed to log a provider event", error)
+      warn_once(log, "Failed to log a provider event", error)
       tools
   end
 
@@ -155,7 +170,10 @@ defmodule HalC2.ProviderLog do
 
   # A line that is not JSON: how it failed and how it starts, a credential field in it
   # blanked as in a decoded one.
-  defp undecoded(line, reason) do
+  defp undecoded({:shape, _thread_id}, line, _reason),
+    do: %{"direction" => "incoming", "stage" => "decode_failed", "byteLength" => byte_size(line)}
+
+  defp undecoded(_log, line, reason) do
     frame =
       line
       |> String.replace_invalid()
@@ -169,6 +187,64 @@ defmodule HalC2.ProviderLog do
       "frame" => frame
     }
   end
+
+  defp shaped({:shape, _thread_id}, event), do: shape(event)
+  defp shaped(_log, event), do: event
+
+  @doc """
+  A JSON-RPC message a provider sent, without a value of its content: an agent's text, and
+  a tool's input and output, may hold secrets.
+  """
+  def shape(event) when is_map(event) do
+    {kind, payload} =
+      case event do
+        %{"method" => _, "id" => _} -> {"request", event["params"]}
+        %{"method" => _} -> {"notification", event["params"]}
+        %{"error" => error} -> {"error", error}
+        _ -> {"response", event["result"]}
+      end
+
+    update = with %{"update" => %{} = update} <- payload, do: update, else: (_ -> %{})
+
+    names =
+      for {key, value} <- [
+            {"method", event["method"]},
+            {"update", update["sessionUpdate"]},
+            {"status", update["status"]}
+          ],
+          is_binary(value),
+          into: %{},
+          do: {key, name(value)}
+
+    Map.merge(names, %{
+      "direction" => "incoming",
+      "messageKind" => kind,
+      "payload" => if(update == %{}, do: size(payload), else: size(update))
+    })
+  end
+
+  def shape(event), do: %{"direction" => "incoming", "payload" => size(event)}
+
+  # A name of the protocol's own, never text that arrived where one belongs.
+  defp name(value),
+    do:
+      if(byte_size(value) <= 128 and value =~ ~r/\A[A-Za-z][A-Za-z0-9._:\/-]*\z/,
+        do: value,
+        else: "unknown"
+      )
+
+  defp size(value) when is_map(value),
+    do: %{"valueType" => "object", "fieldCount" => map_size(value)}
+
+  defp size(value) when is_list(value),
+    do: %{"valueType" => "array", "itemCount" => length(value)}
+
+  defp size(value) when is_binary(value),
+    do: %{"valueType" => "string", "byteLength" => byte_size(value)}
+
+  defp size(value) when is_boolean(value), do: %{"valueType" => "boolean"}
+  defp size(nil), do: %{"valueType" => "null"}
+  defp size(_number), do: %{"valueType" => "number"}
 
   @max_tools 256
   @settled ~w(completed failed)
@@ -204,18 +280,21 @@ defmodule HalC2.ProviderLog do
   defp tool(_event), do: nil
 
   @doc """
-  Logs the changes HAL-C2 committed to thread `thread_id`'s stream as its `CANON` records,
+  Logs the changes HAL-C2 committed to a thread's stream to `log` as its `CANON` records,
   when logging is on. Streamed text (a patch that only appends) and a running command's
   output size are left out, as the provider's deltas are.
   """
-  def made(thread_id, changes) do
+  @spec made(log, [tuple]) :: :ok
+  def made(log, changes) do
     if enabled?() do
-      for change <- changes, record = made_record(change), do: write(thread_id, record, "CANON")
+      for change <- changes,
+          record = made_record(change),
+          do: write(log, made_shape(log, record), "CANON")
     end
 
     :ok
   rescue
-    error -> warn_once("Failed to log a thread's change", error)
+    error -> warn_once(log, "Failed to log a thread's change", error)
   end
 
   defp made_record({kind, entity, patch, _at}), do: made_record({kind, entity, patch})
@@ -228,7 +307,29 @@ defmodule HalC2.ProviderLog do
   defp made_record({kind, entity, patch}),
     do: %{"kind" => kind, "entity" => entity, "patch" => patch}
 
-  defp write(thread_id, event, stream \\ "NTIVE") do
+  # Which fields changed and to what sort of value. A record's `type` and `status` are
+  # HAL-C2's own words, and stay.
+  defp made_shape({:shape, _thread_id}, %{"patch" => patch} = record) do
+    fields = fn
+      {field, value} when field in ["type", "status"] and is_binary(value) -> {field, name(value)}
+      {field, value} -> {field, size(value)}
+    end
+
+    patch =
+      Map.new(patch, fn
+        {op, %{} = changed} -> {op, Map.new(changed, fields)}
+        {op, unset_or_flag} -> {op, unset_or_flag}
+      end)
+
+    %{record | "patch" => patch}
+  end
+
+  defp made_shape(_log, record), do: record
+
+  defp write(log, event, stream \\ "NTIVE")
+  defp write({:shape, thread_id}, event, stream), do: write(thread_id, event, stream)
+
+  defp write(thread_id, event, stream) do
     event = redact(event)
     payload = JSON.encode!(bound(event))
 
@@ -263,7 +364,7 @@ defmodule HalC2.ProviderLog do
   MCP servers attached. Nothing else of its options is kept, so an environment or a server's
   credentials cannot reach the log.
   """
-  def options(thread_id, opts) do
+  def options(log, opts) do
     # The names of the MCP servers attached, when the caller named them; a
     # Claude session names HAL-C2's own server and the user's connectors
     # (`HalC2.Claude.Session`) — names only, never their env or headers.
@@ -291,20 +392,25 @@ defmodule HalC2.ProviderLog do
         "mcpServers" => servers
       }
 
-    if enabled?() and thread_id, do: write(thread_id, event)
+    if enabled?() and log, do: write(log, event)
     :ok
   rescue
-    error -> warn_once("Failed to log a provider event", error)
+    error -> warn_once(log, "Failed to log a provider event", error)
   end
 
   # One warning per streak of failed writes, whichever log they were for: a full disk fails
   # every event. A write that succeeds ends the streak. Reads one flag per write.
-  defp warn_once(what, error) do
+  defp warn_once(log, what, error) do
+    what =
+      if match?({:shape, _}, log),
+        do: "Failed to write native OpenCode event log.",
+        else: what <> ":"
+
     unless Application.get_env(:hal_c2, :provider_log_failing, false) do
       Application.put_env(:hal_c2, :provider_log_failing, true)
 
       Logger.warning(
-        "#{what}: #{Exception.message(error)} (later failures are not logged until a write succeeds)"
+        "#{what} #{Exception.message(error)} (later failures are not logged until a write succeeds)"
       )
     end
 

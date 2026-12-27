@@ -53,6 +53,7 @@ defmodule HalC2.Acp do
   # Instances of this driver run an agent from the ACP Registry (`HalC2.Acp.Catalog`).
   @registry "acpRegistry"
   @server ~w(serverUrl serverPassword)
+  @cli_version ~r/\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?/
 
   @doc "Instance ids of the ACP agents: the built-in agents and configured instances."
   def instances do
@@ -115,6 +116,16 @@ defmodule HalC2.Acp do
 
   @doc "The version instance `id` last reported; nil until it has."
   def version(id), do: :persistent_term.get({__MODULE__, id, :version}, nil)
+
+  @doc """
+  Whether the OpenCode server on this machine that instance `id` names was found running
+  another version than the CLI installed here, as it does from an update until it restarts.
+  """
+  @spec server_behind?(String.t()) :: boolean
+  def server_behind?(id) do
+    running = :persistent_term.get({__MODULE__, id, :server_version}, nil)
+    running != nil and running != version(id)
+  end
 
   @doc """
   Whether `instance` runs GitHub Copilot CLI from the registry. Cancelling its prompt
@@ -1396,8 +1407,27 @@ defmodule HalC2.Acp do
         do: read_server(id, server, password),
         else: read_agent(id, dir, driver, entry)
 
+    if is_binary(server) and HalC2.Acp.OpenCode.Server.local?(server),
+      do: local_versions(id, entry, server, password, result)
+
     if driver == "opencode" and result == :ok, do: saved_models(id, server)
     result
+  end
+
+  # A server on this machine keeps the version it was started with: the instance's is the
+  # installed CLI's, which its threads run on and an update moves, and the server's is kept
+  # beside it (`server_behind?/1`).
+  defp local_versions(id, entry, server, password, result) do
+    program = HalC2.ProviderCli.target(id, binary(id, "opencode", entry, "opencode"))
+
+    with path when is_binary(path) <- System.find_executable(program),
+         {:ok, out} <- ask_version(path, instance_env(id), 10_000),
+         [version] <- Regex.run(@cli_version, out) do
+      stage(id, :version, version)
+
+      running = if result == :ok, do: HalC2.Acp.OpenCode.Server.version(server, password)
+      stage(id, :server_version, running)
+    end
   end
 
   # The address of an OpenCode instance's server and the password to send it, of one read of
@@ -2133,7 +2163,7 @@ defmodule HalC2.Acp do
     case result do
       {:ok, out} when is_binary(out) ->
         version =
-          case Regex.run(~r/\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?/, out) do
+          case Regex.run(@cli_version, out) do
             [version] -> version
             nil -> "unknown"
           end
@@ -2164,7 +2194,7 @@ defmodule HalC2.Acp do
 
     result =
       with path when is_binary(path) <- System.find_executable(program) do
-        grok_version(path, env, timeout)
+        ask_version(path, env, timeout)
       else
         _ -> :failed
       end
@@ -2172,7 +2202,7 @@ defmodule HalC2.Acp do
     case result do
       {:ok, out} ->
         version =
-          case Regex.run(~r/\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?/, out) do
+          case Regex.run(@cli_version, out) do
             [version] -> version
             nil -> "unknown"
           end
@@ -2250,10 +2280,10 @@ defmodule HalC2.Acp do
     {HalC2.ProviderCli.target(id, binary(id, "grok", entry, "grok")), env}
   end
 
-  # Runs `grok --version` under erlexec so a hang past the timeout kills the
+  # Runs `<path> --version` under erlexec so a hang past the timeout kills the
   # OS process too, not only the Elixir task waiting on it. erlexec sets a blank
   # variable instead of unsetting it, so the program gets a whole environment.
-  defp grok_version(path, env, timeout) do
+  defp ask_version(path, env, timeout) do
     env = Map.new(Enum.to_list(env) ++ HalC2.Subprocess.Env.probe_vars())
     env = [:clear | Map.to_list(Map.merge(HalC2.Subprocess.Env.clean(), env))]
     options = [:stdout, {:stderr, :stdout}, :monitor, {:env, env}, {:kill_timeout, 1}]
@@ -2261,14 +2291,14 @@ defmodule HalC2.Acp do
     case :exec.run([path, "--version"], options) do
       {:ok, _pid, os_pid} ->
         deadline = System.monotonic_time(:millisecond) + timeout
-        grok_version_output(os_pid, deadline, "")
+        ask_version_output(os_pid, deadline, "")
 
       _ ->
         :failed
     end
   end
 
-  defp grok_version_output(os_pid, deadline, out) do
+  defp ask_version_output(os_pid, deadline, out) do
     left = deadline - System.monotonic_time(:millisecond)
 
     if left <= 0 do
@@ -2276,7 +2306,7 @@ defmodule HalC2.Acp do
     else
       receive do
         {:stdout, ^os_pid, data} ->
-          grok_version_output(os_pid, deadline, out <> IO.iodata_to_binary(data))
+          ask_version_output(os_pid, deadline, out <> IO.iodata_to_binary(data))
 
         {:DOWN, ^os_pid, :process, _pid, :normal} ->
           {:ok, out}
@@ -3171,6 +3201,7 @@ defmodule HalC2.Acp do
     for key <- [
           :models,
           :version,
+          :server_version,
           :capabilities,
           :auth_methods,
           :unauthenticated,

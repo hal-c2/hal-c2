@@ -884,7 +884,7 @@ defmodule HalC2.ProviderUpdates do
 
       # Upstream #24763: a provider a fresh probe finds current needs no installer.
       target == nil and current?(driver, instance, path, latest) ->
-        put_state(instance, "succeeded", started, "Already up to date.")
+        put_state(instance, "succeeded", started, done(instance, "Already up to date."))
         {:ok, %{"providers" => HalC2.Environment.providers()}}
 
       true ->
@@ -1203,11 +1203,20 @@ defmodule HalC2.ProviderUpdates do
            "Update command completed, but HAL-C2 could not verify the new version: it did not list its models."}
 
         true ->
-          {"succeeded", "Provider updated."}
+          {"succeeded", done(instance, "Provider updated.")}
       end
 
     put_state(instance, status, started, message, output)
     {:ok, %{"providers" => HalC2.Environment.providers()}}
+  end
+
+  # The user's own OpenCode server on this machine keeps the version it was started with,
+  # and is theirs to restart.
+  defp done(instance, message) do
+    if HalC2.Acp.server_behind?(instance),
+      do:
+        "OpenCode CLI updated. Restart the configured local OpenCode server to use the new version.",
+      else: message
   end
 
   # Every account on the updated CLI reads its models from the new one (upstream #14319);
