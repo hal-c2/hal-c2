@@ -4,6 +4,7 @@ import {
   formatChatTimestampTooltip,
   formatDayAwareTimestamp,
   formatShortTimestamp,
+  formatUpcomingTimestamp,
 } from "./timestampFormat.ts";
 
 const at = (year: number, month: number, day: number, hour = 9, minute = 5) =>
@@ -41,5 +42,13 @@ describe("formatChatTimestampTooltip", () => {
     expect(formatChatTimestampTooltip(at(2026, 9, 1), "12-hour")).toBe(
       "9:05 AM, 1st September 2026",
     );
+  });
+});
+
+describe("formatUpcomingTimestamp", () => {
+  it("adds the date once it is not today, and the year once it differs", () => {
+    expect(formatUpcomingTimestamp(at(2026, 9, 23, 21), "12-hour", NOW)).toBe("9:05 PM");
+    expect(formatUpcomingTimestamp(at(2026, 9, 24), "24-hour", NOW)).toBe("9/24 09:05");
+    expect(formatUpcomingTimestamp(at(2027, 1, 2), "12-hour", NOW)).toBe("1/2/2027 9:05 AM");
   });
 });
