@@ -838,4 +838,90 @@ defmodule HalC2.Steps.Providers.PiRest do
       }
     }
   end
+
+  # --- models only an extension provides, and text ---
+
+  step "Pi has a model registered only by an extension or provider package", context do
+    title = %{"match" => "User message:", "steps" => [%{"text" => ~s({"title":"Pi title"})}]}
+
+    context
+    |> World.text_writers([:codex], %{"title" => "Codex title", "needsRefinement" => false})
+    |> with_turns([title], %{
+      "models" => [model("fake", "one")],
+      "extensionModels" => [model("ext", "only-model")]
+    })
+  end
+
+  step "the user opens a text-generation model picker", context do
+    {models, context} = offered(context)
+    Map.put(context, :models, models)
+  end
+
+  # A picker for text leaves out what is marked false; the one for new threads does not.
+  step "that extension-only Pi model is omitted while remaining available in the new-thread model picker",
+       context do
+    assert %{"supportsTextGeneration" => true} = FakeAcp.find(context.providers, "pi")
+
+    assert for(m <- context.models, do: {m["slug"], m["supportsTextGeneration"] != false}) ==
+             [{"default", true}, {"fake/one", true}, {"ext/only-model", false}]
+
+    assert writer(context, "fake/one") == "pi"
+    assert writer(context, "ext/only-model") == "codex"
+
+    context
+    |> FakeAcp.thread()
+    |> turn("hello Pi", "completed", pick("ext/only-model"))
+  end
+
+  step "if a saved text-generation selection points to a Pi provider that cannot run without extensions, the MC falls back to a ready provider",
+       context do
+    assert writer(context, "default") == "pi"
+    FakeAcp.configure(context, &Map.put(&1, "needsExtensions", true))
+    assert %{"status" => "ready", "supportsTextGeneration" => false} = FakeAcp.probe("pi")
+    assert writer(context, "default") == "codex"
+    assert {:ok, %{"title" => "Codex title"}} = ask_title(context).title_result
+    context
+  end
+
+  # The provider that writes text while the saved selection is Pi's `model`.
+  defp writer(context, model) do
+    World.update_settings(context, %{
+      "textGenerationModelSelection" => %{"instanceId" => "pi", "model" => model}
+    })
+
+    HalC2.TextGeneration.model_selection(World.project(context).root, :text)["instanceId"]
+  end
+
+  # --- how serious a notice is ---
+
+  step "a Pi extension emits a system notification with level {string}",
+       %{args: [level]} = context do
+    notices =
+      for type <- [level, "warning", "error", nil] do
+        notice = %{"method" => "notify", "message" => "#{type || "plain"} notice"}
+        %{"uiEmit" => if(type, do: Map.put(notice, "notifyType", type), else: notice)}
+      end
+
+    context
+    |> with_turns([%{"match" => "notify me", "steps" => notices ++ [%{"text" => "Done."}]}])
+    |> FakeAcp.thread()
+  end
+
+  step("the notification appears in the thread timeline", context, do: turn(context, "notify me"))
+
+  step "it is styled as an informational notice rather than an orange warning alert", context do
+    levels =
+      for %{"type" => "system_notice"} = item <- StreamState.list(stream(context), "turn-item"),
+          into: %{},
+          do: {item["message"], item["level"]}
+
+    assert levels == %{
+             "info notice" => "info",
+             "warning notice" => "warning",
+             "error notice" => "error",
+             "plain notice" => "info"
+           }
+
+    context
+  end
 end

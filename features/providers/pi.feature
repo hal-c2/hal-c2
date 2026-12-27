@@ -475,11 +475,14 @@ Feature: Pi
       | problem                                          | message                                                  |
       | Pi exits with code 2 before answering            | Pi RPC get_state failed: pi process exited with code 2.  |
 
+    Examples: closed output
+      | problem                                          | message                                                  |
+      | Pi closes its output before answering            | Pi RPC get_state failed: pi process closed stdout.       |
+
     @backlog
-    Examples: deadlines and closed output
+    Examples: deadlines
       | problem                                          | message                                                  |
       | Pi does not answer a request within its deadline | Pi RPC get_state failed: timed out after 15000ms.        |
-      | Pi closes its output before answering            | Pi RPC get_state failed: pi process closed stdout.       |
 
   Scenario: A long Pi failure detail is cut to 200 characters
     When Pi refuses a request with an explanation of 5,000 characters
@@ -1472,7 +1475,7 @@ Feature: Pi
     Then the run settles cleanly instead of remaining in the Running state
 
   # Upstream #24110: Pi text generation runs with --no-extensions --no-tools, so models registered only by Pi extensions failed with Model not found when chosen for text generation.
-  @backlog @mc @desktop
+  @mc @desktop @backlog-desktop
   Scenario: Extension-only Pi models are excluded from text-generation pickers and dispatch
     Given Pi has a model registered only by an extension or provider package
     When the user opens a text-generation model picker
@@ -1481,7 +1484,7 @@ Feature: Pi
 
   # Upstream #23506: Pi extension info notifications were rendered in the timeline with the
   # orange warning alert style instead of an informational style.
-  @backlog @mc @desktop @mobile
+  @mc @desktop @mobile @backlog-desktop @backlog-mobile
   Scenario: Pi info notifications render with an informational style rather than as warnings
     Given a Pi extension emits a system notification with level "info"
     When the notification appears in the thread timeline

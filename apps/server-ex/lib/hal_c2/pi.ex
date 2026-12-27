@@ -244,19 +244,22 @@ defmodule HalC2.Pi do
 
   @doc """
   Reads Pi's models, commands and skills from a throwaway session in `cwd`:
-  `{:ok, %{models, commands, skills}}`, where `models` are Pi's own (without
+  `{:ok, %{models, commands, skills, writes_text}}`, where `models` are Pi's own (without
   "Pi default"), or `{:error, reason}`. A Pi that dies as it starts gives way to another
   installed one (`HalC2.ProviderCli`).
+
+  Text is written by a Pi without extensions, so a model only an extension provides has
+  `"supportsTextGeneration" => false`, and `writes_text` is false when that Pi has none.
   """
   def discover(instance, cwd) do
-    with {:ok, argv, env} <-
-           launch(instance,
-             ephemeral: true,
-             trusted: HalC2.Projects.trusted?(HalC2.Projects.at(cwd))
-           ) do
-      started = HalC2.ProviderCli.starting(instance, argv)
+    trusted = HalC2.Projects.trusted?(HalC2.Projects.at(cwd))
 
-      case Connection.trapping(fn -> discover({argv, started}, env, cwd) end) do
+    with {:ok, argv, env} <- launch(instance, ephemeral: true, trusted: trusted) do
+      writers = Task.async(fn -> text_models(instance, cwd, trusted) end)
+      started = HalC2.ProviderCli.starting(instance, argv)
+      found = Connection.trapping(fn -> discover({argv, started}, env, cwd) end)
+
+      case with_text_models(found, writers) do
         {:not_started, reason} ->
           if HalC2.ProviderCli.failover(started, reason) == :next,
             do: discover(instance, cwd),
@@ -266,6 +269,69 @@ defmodule HalC2.Pi do
           result
       end
     end
+  end
+
+  # The slugs of the models the Pi that writes text has (`HalC2.TextGeneration`), none when
+  # it exits without an answer, as one does whose launch arguments name an extension's
+  # provider. `:unknown` when it fails some other way or takes too long: a check that only
+  # narrows the pickers holds up no discovery.
+  defp text_models(instance, cwd, trusted) do
+    with {:ok, argv, env} <- launch(instance, bare: true, ephemeral: true, trusted: trusted) do
+      Connection.trapping(fn ->
+        with {:ok, conn} <-
+               Connection.start_link(
+                 cmd: argv,
+                 handler: self(),
+                 cd: cwd,
+                 env: env,
+                 dialect: :pi,
+                 program: "pi"
+               ) do
+          try do
+            listed(conn)
+          after
+            Connection.close(conn)
+          end
+        end
+      end)
+    end
+    |> case do
+      {:ok, data} -> MapSet.new(models(data, nil, nil), & &1["slug"])
+      {:error, :closed} -> MapSet.new()
+      {:error, %{"ended" => true}} -> MapSet.new()
+      _ -> :unknown
+    end
+  catch
+    :exit, _ -> :unknown
+  end
+
+  defp listed(conn) do
+    wait = Application.get_env(:hal_c2, :pi_text_models_ms, 5_000)
+    Connection.call(conn, "get_available_models", %{}, wait)
+  catch
+    :exit, exit -> Connection.gone(conn, exit)
+  end
+
+  defp with_text_models({:ok, found}, writers) do
+    case Task.await(writers, :infinity) do
+      :unknown ->
+        {:ok, Map.put(found, :writes_text, true)}
+
+      slugs ->
+        models =
+          Enum.map(found.models, fn model ->
+            if model["slug"] in slugs,
+              do: model,
+              else: Map.put(model, "supportsTextGeneration", false)
+          end)
+
+        {:ok, Map.merge(found, %{models: models, writes_text: MapSet.size(slugs) > 0})}
+    end
+  end
+
+  defp with_text_models(failed, writers) do
+    Task.shutdown(writers, :brutal_kill)
+    failed
   end
 
   defp discover({argv, started}, env, cwd) do

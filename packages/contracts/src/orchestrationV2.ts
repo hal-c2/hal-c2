@@ -1443,8 +1443,11 @@ export const OrchestrationV2TurnItem = Schema.Union([
     sandboxHost: Schema.optional(Schema.String),
     /** The user allowed `sandboxHost`: it applies from the thread's next turn. */
     allowed: Schema.optional(Schema.Boolean),
-    /** An `error` notice reads as an error and stays in view when its turn folds; absent is an ordinary notice. */
-    level: Schema.optional(Schema.Literals(["error"])),
+    /**
+     * An `error` notice reads as an error and stays in view when its turn folds; an agent
+     * extension's notice says its own level; absent is an ordinary notice.
+     */
+    level: Schema.optional(Schema.Literals(["info", "warning", "error"])),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -2255,8 +2258,11 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     sandboxHost: Schema.optional(Schema.String),
     /** The user allowed `sandboxHost`: it applies from the thread's next turn. */
     allowed: Schema.optional(Schema.Boolean),
-    /** An `error` notice reads as an error and stays in view when its turn folds; absent is an ordinary notice. */
-    level: Schema.optional(Schema.Literals(["error"])),
+    /**
+     * An `error` notice reads as an error and stays in view when its turn folds; an agent
+     * extension's notice says its own level; absent is an ordinary notice.
+     */
+    level: Schema.optional(Schema.Literals(["info", "warning", "error"])),
   }),
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,

@@ -303,6 +303,9 @@ if "-p" in sys.argv:
     sys.exit(0)
 
 if "--no-session" in sys.argv:
+    if cfg.get("needsExtensions") and "--no-extensions" in sys.argv:
+        # Its launch arguments name a provider only an extension registers.
+        sys.exit(1)
     if cfg.get("asksForProjectMcp") and os.path.exists(".mcp.json"):
         # Pi asks whether to trust the folder's MCP servers, and nobody answers.
         sys.exit(1)
@@ -366,8 +369,11 @@ for notice in [] if "--no-session" in sys.argv else cfg.get("startupUi") or []:
 
 
 def models():
-    return config().get("models", [{"provider": "fake", "id": "one", "name": "Fake One",
-                                    "reasoning": False, "contextWindow": 200000}])
+    listed = config().get("models", [{"provider": "fake", "id": "one", "name": "Fake One",
+                                      "reasoning": False, "contextWindow": 200000}])
+    # Those an extension registers, which a Pi without extensions does not know.
+    extra = [] if "--no-extensions" in sys.argv else config().get("extensionModels", [])
+    return listed + extra
 
 
 def current_model():
@@ -967,6 +973,11 @@ def command(msg):
     if kind in (cfg.get("exitCommands") or {}):
         sys.stdout.flush()
         os._exit(int(cfg["exitCommands"][kind]))
+    if kind in (cfg.get("closeOutputOn") or []):
+        # Its output ends and it runs on.
+        sys.stdout.flush()
+        os.close(1)
+        time.sleep(600)
     if kind in (cfg.get("failCommands") or []):
         respond(msg, error=cfg.get("failMessage", "fake cannot %s" % kind))
         return

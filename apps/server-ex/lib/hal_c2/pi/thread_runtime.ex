@@ -1548,7 +1548,9 @@ defmodule HalC2.Pi.ThreadRuntime do
            program: "pi",
            stderr_tail: true,
            stderr_label: "pi #{state.thread_id}",
-           stop_ms: HalC2.Pi.stop_ms()
+           stop_ms: HalC2.Pi.stop_ms(),
+           # A Pi that closed its output and runs on has not exited, and is not said to.
+           eof_grace: 1_000
          ) do
       {:ok, conn} -> {:ok, conn}
       {:error, reason} -> {:error, reason, state}
@@ -1642,7 +1644,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp open_call(state, type, params) do
     case Connection.call(state.conn, type, params, open_ms()) do
       {:error, reason} ->
-        {:error, "Pi RPC #{type} failed: #{reason |> format() |> String.trim_trailing(".")}."}
+        {:error, "Pi RPC #{type} failed: #{reason |> opening() |> String.trim_trailing(".")}."}
 
       reply ->
         reply
@@ -1660,6 +1662,9 @@ defmodule HalC2.Pi.ThreadRuntime do
         :exit, _ -> {:error, "Pi session could not be opened"}
       end
   end
+
+  defp opening(%{"message" => "pi input stream ended."}), do: "pi process closed stdout"
+  defp opening(reason), do: format(reason)
 
   defp open_ms, do: Application.get_env(:hal_c2, :pi_open_ms, @call_ms)
 
@@ -3260,7 +3265,15 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp dialog("notify", ui_id, request, state) do
     native = "#{state.turn.ids.run}:ui:#{ui_id}"
     message = request["message"] || request["title"] || ""
-    fields = %{"title" => message, "message" => message, "origin" => "extension"}
+    # Pi's own default is a notification that only informs.
+    level = if request["notifyType"] in ~w(warning error), do: request["notifyType"], else: "info"
+
+    fields = %{
+      "title" => message,
+      "message" => message,
+      "origin" => "extension",
+      "level" => level
+    }
 
     state
     |> flush()

@@ -5,7 +5,7 @@ defmodule HalC2.PiSessionTest do
   use ExUnit.Case, async: false
   import HalC2.Test.Shell, only: [sh: 1]
 
-  alias HalC2.{Orchestration, StreamState}
+  alias HalC2.{Orchestration, Pi, StreamState}
   alias HalC2.Orchestration.Recovery
   alias HalC2.Pi.{AsyncSubagents, ExtensionStatus}
 
@@ -241,6 +241,69 @@ defmodule HalC2.PiSessionTest do
       assert [%{"status" => "completed"}] = runs(state)
     end
   end
+
+  describe "the models Pi writes text with" do
+    setup :thread_setup
+
+    @one %{"provider" => "fake", "id" => "one", "name" => "One"}
+    @ext %{"provider" => "ext", "id" => "only", "name" => "Only"}
+
+    test "leave out those only an extension provides", %{work: work, tmp_dir: dir} do
+      configure(dir, %{"models" => [@one], "extensionModels" => [@ext]})
+      assert {:ok, %{writes_text: true, models: [one, ext]}} = Pi.discover("pi", work)
+      refute Map.has_key?(one, "supportsTextGeneration")
+      assert %{"slug" => "ext/only", "supportsTextGeneration" => false} = ext
+    end
+
+    test "are none for a Pi that has or runs with none of its own", %{work: work, tmp_dir: dir} do
+      for config <- [%{"models" => []}, %{"models" => [@one], "needsExtensions" => true}] do
+        configure(dir, Map.put(config, "extensionModels", [@ext]))
+        assert {:ok, %{writes_text: false, models: [_ | _] = models}} = Pi.discover("pi", work)
+        assert Enum.all?(models, &(&1["supportsTextGeneration"] == false))
+      end
+    end
+
+    test "are not known of a Pi that is slow to say, which holds up nothing", %{
+      work: work,
+      tmp_dir: dir
+    } do
+      Application.put_env(:hal_c2, :pi_text_models_ms, 0)
+      on_exit(fn -> Application.delete_env(:hal_c2, :pi_text_models_ms) end)
+      configure(dir, %{"models" => [@one], "extensionModels" => [@ext]})
+      assert {:ok, %{writes_text: true, models: [_, _] = models}} = Pi.discover("pi", work)
+      refute Enum.any?(models, &Map.has_key?(&1, "supportsTextGeneration"))
+    end
+
+    test "give way to Pi's own, and to the reason once it has none", %{work: work, tmp_dir: dir} do
+      for command <- [:text_claude_command, :text_codex_command] do
+        previous = Application.get_env(:hal_c2, command)
+        Application.put_env(:hal_c2, command, "hal-c2-test-no-cli")
+        on_exit(fn -> Application.put_env(:hal_c2, command, previous) end)
+      end
+
+      {:ok, _} =
+        HalC2.Settings.update(
+          &Map.put(&1, "textGenerationModelSelection", %{
+            "instanceId" => "pi",
+            "model" => "ext/only"
+          })
+        )
+
+      configure(dir, %{"models" => [@one], "extensionModels" => [@ext]})
+      HalC2.Acp.reload("pi")
+
+      assert %{"instanceId" => "pi", "model" => "default"} =
+               HalC2.TextGeneration.model_selection(work, :text)
+
+      configure(dir, %{"needsExtensions" => true})
+      HalC2.Acp.reload("pi")
+      assert {:error, message} = HalC2.TextGeneration.thread_title(work, "Fix the login form")
+      assert message =~ "Pi has no model it can use without its extensions"
+    end
+  end
+
+  defp configure(dir, config),
+    do: File.write!(Path.join(dir, "config.json"), JSON.encode!(config))
 
   defp thread_setup(%{tmp_dir: dir}) do
     work = Path.join(dir, "work")

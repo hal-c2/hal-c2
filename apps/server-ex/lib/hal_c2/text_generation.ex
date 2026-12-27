@@ -9,7 +9,8 @@ defmodule HalC2.TextGeneration do
   control writer model when its provider may write, otherwise by its text
   generation model, which also writes titles (`model_selection/2`). A provider may
   write when it is on, installed, signed in, passed its last check, has a runner
-  here, and has usage left for the model; one still being checked keeps its
+  here, and has usage left for the model; Pi also needs the model to be one it has
+  without its extensions. One still being checked keeps its
   selection. A selection that may not write falls back to the first instance that
   may: the built-in providers, then the added instances, each with the thread
   default's model when that is a custom model of the instance, else the driver's
@@ -382,7 +383,7 @@ defmodule HalC2.TextGeneration do
   def default_model(driver), do: @default_models[driver]
 
   @doc "Whether a selection's provider is enabled and installed under `settings`."
-  def usable?(settings, %{"instanceId" => id}) when is_binary(id) do
+  def usable?(settings, %{"instanceId" => id} = selection) when is_binary(id) do
     case driver(id) do
       "codex" ->
         enabled?(settings, id) and executable?(codex_command(id)) and healthy?(id, "codex")
@@ -392,7 +393,7 @@ defmodule HalC2.TextGeneration do
           healthy?(id, "claudeAgent")
 
       "pi" ->
-        acp_on?(settings, id) and executable?(HalC2.Acp.binary_path(id) || "pi")
+        pi_installed?(settings, id) and HalC2.Acp.pi_writes?(id, selection["model"])
 
       driver when driver in @acp_drivers ->
         acp_on?(settings, id) and acp_installed?(id) and healthy?(id, driver)
@@ -437,6 +438,9 @@ defmodule HalC2.TextGeneration do
       else: HalC2.Acp.enabled?(id)
   end
 
+  defp pi_installed?(settings, id),
+    do: acp_on?(settings, id) and executable?(HalC2.Acp.binary_path(id) || "pi")
+
   defp acp_installed?(id) do
     case HalC2.Acp.command(id) do
       {:ok, [executable | _], _env} -> executable?(executable)
@@ -467,7 +471,7 @@ defmodule HalC2.TextGeneration do
   end
 
   # Why the provider the user chose for text cannot write, when nothing else can:
-  # its CLI is not on PATH, or Cursor is signed out.
+  # its CLI is not on PATH, Cursor is signed out, or Pi has only what its extensions bring.
   defp missing_cli(settings, %{"instanceId" => id}) do
     chosen = settings["textGenerationModelSelection"]
 
@@ -482,6 +486,9 @@ defmodule HalC2.TextGeneration do
         "cursor" ->
           acp_on?(settings, id) && acp_installed?(id) && signed_out_cursor(id)
 
+        "pi" ->
+          pi_installed?(settings, id) && extension_only(id)
+
         _ ->
           nil
       end
@@ -495,6 +502,13 @@ defmodule HalC2.TextGeneration do
     if HalC2.Acp.unauthenticated?(id),
       do:
         "Cursor is not signed in. Sign in with Cursor or add CURSOR_API_KEY in provider settings."
+  end
+
+  defp extension_only(id) do
+    unless HalC2.Acp.pi_writes?(id, nil),
+      do:
+        "Pi has no model it can use without its extensions. " <>
+          "Extensions are not loaded when Pi writes titles and commit messages."
   end
 
   defp missing_cli_message(label, command) do

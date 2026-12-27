@@ -3243,6 +3243,14 @@ defmodule HalC2.Steps.Providers.Pi do
     |> tell()
   end
 
+  step "Pi closes its output before answering", context do
+    context
+    |> install(%{"closeOutputOn" => ["get_state"]})
+    |> FakeAcp.thread()
+    |> turn("hello Pi", "failed")
+    |> tell()
+  end
+
   step "Pi refuses a request with an explanation of 5,000 characters", context do
     explanation = String.duplicate("é", 4_999) <> "!"
 
@@ -3746,7 +3754,7 @@ defmodule HalC2.Steps.Providers.Pi do
   end
 
   step "the work log shows {string} as a warning", %{args: [warning]} = context do
-    assert [%{"message" => ^warning}] = items(context, "system_notice")
+    assert [%{"message" => ^warning, "level" => "warning"}] = items(context, "system_notice")
     context
   end
 

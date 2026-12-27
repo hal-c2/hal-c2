@@ -515,8 +515,9 @@ defmodule HalC2.Acp do
               true -> "ready"
             end,
           "availability" => "available",
-          # `HalC2.TextGeneration` runs these; registry agents and Pi write no commits or titles.
-          "supportsTextGeneration" => driver in ~w(grok opencode cursor),
+          # `HalC2.TextGeneration` runs these; registry agents write no commits or titles.
+          "supportsTextGeneration" =>
+            driver in ~w(grok opencode cursor) or (driver == "pi" and pi_writes?(id, nil)),
           # ACP agents run without HAL-C2's plan mode.
           "showInteractionModeToggle" => false,
           "auth" => %{"status" => "authenticated"},
@@ -1525,8 +1526,9 @@ defmodule HalC2.Acp do
       stage(id, :capabilities, %{})
 
       case HalC2.Pi.discover(id, dir) do
-        {:ok, %{models: models, commands: commands, skills: skills}} ->
+        {:ok, %{models: models, commands: commands, skills: skills, writes_text: writes?}} ->
           stage(id, :models, [@pi_default | models])
+          stage(id, :pi_writes, writes?)
           stage(id, :pi_last_models, {binary_path(id), [@pi_default | models]})
           stage(id, :commands, commands)
           stage(id, :skills, skills)
@@ -1806,6 +1808,18 @@ defmodule HalC2.Acp do
         stage(id, :notice, @grok_probe_warning)
         :ok
     end
+  end
+
+  @doc """
+  Whether Pi instance `id` can write text with `model`, or with any when it is nil: false
+  once its discovery found that only its extensions, which such a Pi runs without, bring
+  the model (`HalC2.Pi.discover/2`). Starts no discovery.
+  """
+  def pi_writes?(id, model) do
+    models = :persistent_term.get({__MODULE__, id, :models}, nil) || []
+
+    :persistent_term.get({__MODULE__, id, :pi_writes}, true) and
+      not Enum.any?(models, &(&1["slug"] == model and &1["supportsTextGeneration"] == false))
   end
 
   defp pi_last_models(id) do
@@ -3222,6 +3236,7 @@ defmodule HalC2.Acp do
           :skills,
           :pi_checked,
           :pi_signed_out,
+          :pi_writes,
           :muse_signed_out,
           :models_saved,
           :read
