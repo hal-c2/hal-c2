@@ -521,6 +521,33 @@ defmodule HalC2.Steps.Providers.GrokWork do
     |> Map.put(:ended, ["mon-1"])
   end
 
+  step "Grok started a monitor in the same turn", context do
+    Map.put(context, :before_end, monitor("mon-1", @watch))
+  end
+
+  step "Grok started a monitor in an earlier turn", context do
+    context |> grok(monitor("mon-1", @watch)) |> listed_monitor()
+  end
+
+  step "Grok says the monitor ended and then fetches what it printed", context do
+    ended = %{
+      "sessionUpdate" => "user_message_chunk",
+      "content" => %{"type" => "text", "text" => ~s(Monitor "#{@watch}" ended cleanly.)}
+    }
+
+    result = %{"task_id" => @watch, "command" => "[monitor] tail -f", "status" => "completed"}
+    fetched = check("check-1", [@watch], [Map.put(result, "output", "line 1\nline 2\n")])
+
+    if before = context[:before_end],
+      do: grok(context, before ++ [ended | fetched]),
+      else: again(context, [ended | fetched])
+  end
+
+  step "the monitor shows all it printed", context do
+    assert %{"status" => "completed", "output" => "line 1\nline 2\n"} = item(context, "mon-1")
+    context
+  end
+
   step "Grok says the monitor ended and gives no summary", context do
     reminds(context, ~s(Monitor "#{@watch}" ended))
   end
@@ -528,6 +555,11 @@ defmodule HalC2.Steps.Providers.GrokWork do
   step "the monitor's output ends with {string}", %{args: [text]} = context do
     await_item(context, "mon-1", "completed")
     assert String.ends_with?(item(context, "mon-1")["output"], "\n" <> text)
+    context
+  end
+
+  defp listed_monitor(context) do
+    listed(context, ["monitor"])
     context
   end
 
@@ -672,7 +704,7 @@ defmodule HalC2.Steps.Providers.GrokWork do
 
   @doc "The end of the wait for a finished task's result, `seconds` after Grok named it."
   def waited(context, seconds),
-    do: passes(context, :result, seconds * 1_000, {:waited, @watch})
+    do: passes(context, :result, seconds * 1_000, {:waited, @watch, :result})
 
   step "the task is shown as finished", context do
     await_item(context, "mon-1", "completed")
@@ -736,7 +768,7 @@ defmodule HalC2.Steps.Providers.GrokWork do
   end
 
   step "25 seconds pass without that report", context do
-    passes(context, :report, 25_000, {:waited, @other_watch})
+    passes(context, :report, 25_000, {:waited, @other_watch, :report})
   end
 
   # --- a Stop --------------------------------------------------------------------------

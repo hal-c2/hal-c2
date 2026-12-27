@@ -1835,10 +1835,9 @@ defmodule HalC2.Steps.Providers.Grok do
   step "the command is still listed as background work", context do
     assert %{"sh-1" => "running"} = background_items(World.state(context, context.thread))
 
-    assert Enum.any?(
-             World.row(context, context.thread)["runningBackgroundTasks"] || [],
-             &(&1["taskType"] == "command_execution")
-           )
+    World.await_row(World.thread_id(context, context.thread), fn row ->
+      Enum.any?(row["runningBackgroundTasks"] || [], &(&1["taskType"] == "command_execution"))
+    end)
 
     context
   end
@@ -2152,10 +2151,10 @@ defmodule HalC2.Steps.Providers.Grok do
 
   step "{string} lists the command and the subagent as background work",
        %{args: [thread]} = context do
-    assert ["command_execution", "subagent"] =
-             World.row(context, thread)["runningBackgroundTasks"]
-             |> Enum.map(& &1["taskType"])
-             |> Enum.sort()
+    World.await_row(World.thread_id(context, thread), fn row ->
+      types = Enum.map(row["runningBackgroundTasks"] || [], & &1["taskType"])
+      Enum.sort(types) == ["command_execution", "subagent"]
+    end)
 
     context
   end

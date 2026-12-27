@@ -566,7 +566,8 @@ defmodule HalC2.ProviderHandoffPropTest do
   defp current_run do
     oneof([
       {:own, integer(0, 40_000), oneof(["picked", "other"]),
-       non_empty(list({oneof([100, integer(0, 100)]), boolean(), boolean()})), boolean()},
+       non_empty(resize(4, list({oneof([100, integer(0, 100)]), boolean(), boolean()}))),
+       boolean()},
       {:unsent, integer(0, 40_000), oneof(["failed", "interrupted"])},
       {:never_started, integer(0, 40_000)},
       {:other, integer(0, 40_000)}

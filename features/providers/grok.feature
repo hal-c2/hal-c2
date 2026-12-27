@@ -674,6 +674,16 @@ Feature: Grok
     Then both updates are added to the monitor's output
     And the monitor ends
 
+  Scenario Outline: A Grok monitor shows all it printed once Grok fetches that
+    Given Grok started a monitor in <turn>
+    When Grok says the monitor ended and then fetches what it printed
+    Then the monitor shows all it printed
+
+    Examples:
+      | turn            |
+      | the same turn   |
+      | an earlier turn |
+
   Scenario: A Grok monitor whose output mentions an error still ends as completed
     Given a Grok monitor whose last lines of output mention an error
     When Grok says the monitor ended cleanly
