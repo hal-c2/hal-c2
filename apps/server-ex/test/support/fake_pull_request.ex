@@ -8,8 +8,8 @@ defmodule HalC2.Test.FakePullRequest do
   (`push_before/2`).
 
   The hosts answer as they do for real: `gh` says nothing is wrong when the pull request is
-  merged already, `az` merges whatever the head is, and Forgejo answers 409 to a commit that
-  is not the head and an error to a merge whose branch it cannot delete.
+  merged already, `az` merges whatever the head is, and GitLab and Forgejo answer 409 to a
+  commit that is not the head, and Forgejo an error to a merge whose branch it cannot delete.
   """
   use GenServer
 
@@ -356,9 +356,37 @@ defmodule HalC2.Test.FakePullRequest do
   defp answer("glab", _args, "api user" <> _, _body, state),
     do: {{0, %{"id" => 7, "username" => "octo"}}, state}
 
+  defp answer(
+         "glab",
+         _args,
+         "api projects/acme%2Fshop/merge_requests/5/merge --method PUT " <> _,
+         body,
+         state
+       ) do
+    cond do
+      state.merged != nil ->
+        {{1, "glab: 405 Method Not Allowed (HTTP 405)"}, state}
+
+      body["sha"] not in [nil, commit(state.head)] ->
+        {{1, "glab: SHA does not match HEAD of source branch: #{commit(state.head)} (HTTP 409)"},
+         state}
+
+      true ->
+        merge(state, {0, %{"state" => "merged"}}, {1, "glab: Branch cannot be merged (HTTP 422)"})
+    end
+  end
+
   defp answer("glab", _args, "api projects/acme%2Fshop/merge_requests/5" <> _, _body, state) do
     refs = %{"base_sha" => commit(0), "start_sha" => commit(0), "head_sha" => commit(state.head)}
-    {{0, %{"iid" => 5, "sha" => commit(state.head), "diff_refs" => refs}}, state}
+
+    mr = %{
+      "iid" => 5,
+      "state" => if(state.merged, do: "merged", else: "opened"),
+      "sha" => commit(state.head),
+      "diff_refs" => refs
+    }
+
+    {{0, mr}, state}
   end
 
   defp answer("glab", _args, "api graphql " <> _, _body, %{fault: :unanswered} = state),

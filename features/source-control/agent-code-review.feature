@@ -303,7 +303,7 @@ Feature: Agent code review
       And "code-review" runs at most 4 reviews at once
       Then all four reviews run
 
-    @backlog @mc
+    @mc
     Scenario: Pull request watching reads every reply in a review thread
       Given an inline review thread has more than ten replies
       When the watch looks for new remarks

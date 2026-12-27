@@ -648,6 +648,77 @@ defmodule HalC2.PullRequestSyncTest do
     assert [_] = graphql_calls(dir, "PullRequestSummaries")
   end
 
+  # Upstream #17729: another environment's word has this one look, and changes nothing.
+  test "a state told of a pull request is checked once in five minutes and never written",
+       %{dir: dir} do
+    rules!(dir, [stack_rule(404)])
+    id = thread!("t-told")
+    {:ok, _} = link(id, 5, "manual")
+    {:ok, _} = sync_link(id, 5, %{"state" => "open", "title" => "PR"}, nil)
+    await_row(id, &match?([%{"snapshot" => %{"state" => "open"}}], &1["pullRequests"]))
+    reader!(fn _ref -> late_answer({:ok, "open"}) end)
+    sync = start_supervised!({Sync, interval: nil})
+    tell = &asked(fn -> told!(sync, :told, Map.put(ref(5), "state", &1)) end)
+
+    ago = fn ms ->
+      :sys.replace_state(sync, fn state ->
+        %{state | told: Map.new(state.told, fn {said, at} -> {said, at - ms} end)}
+      end)
+    end
+
+    assert tell.("open") == []
+    assert tell.("merged") == ["p1"]
+    assert %{"state" => "open"} = numbered(id, 5)["snapshot"]
+    # The same said again waits, however its repository is written; news does not.
+    assert tell.("merged") == []
+
+    assert asked(fn ->
+             told!(
+               sync,
+               :told,
+               Map.merge(ref(5), %{"repository" => "Acme/Widgets", "state" => "merged"})
+             )
+           end) == []
+
+    assert tell.("closed") == ["p1"]
+    ago.(5 * 60_000 - 5_000)
+    assert tell.("merged") == []
+    ago.(5_000)
+    assert tell.("merged") == ["p1"]
+
+    # Nothing is kept of what no thread here links.
+    assert asked(fn -> told!(sync, :told, Map.put(ref(6), "state", "merged")) end) == []
+    assert map_size(:sys.get_state(sync).told) == 1
+
+    # A release upgrade of a Sync from before it was told anything.
+    :ok = :sys.suspend(sync)
+    :sys.replace_state(sync, &Map.delete(&1, :told))
+    :ok = :sys.change_code(sync, Sync, nil, nil)
+    :ok = :sys.resume(sync)
+    assert tell.("merged") == ["p1"]
+  end
+
+  test "only a whole report of a state is taken" do
+    start_supervised!({Sync, interval: nil})
+    said = Map.put(ref(5), "state", "closed")
+    assert {:ok, nil} = HalC2.PullRequests.handle("reportState", said)
+
+    for wrong <- [
+          %{"state" => "draft"},
+          %{"state" => nil},
+          %{"host" => nil},
+          %{"repository" => 5},
+          %{"repository" => ""},
+          %{"number" => "5"},
+          %{"number" => 0}
+        ] do
+      assert {^wrong, {:error, message}} =
+               {wrong, HalC2.PullRequests.handle("reportState", Map.merge(said, wrong))}
+
+      assert message =~ "are needed"
+    end
+  end
+
   # Azure DevOps names may hold characters an address escapes, and a checkout's remote
   # writes them its own way; a link keeps one spelling (`HalC2.RepositoryKey.path/1`).
   test "a read or a refresh of a repository finds its links however its name is escaped" do
@@ -2250,7 +2321,12 @@ defmodule HalC2.PullRequestSyncTest do
 
   # Tells Sync of `pull` as a refresh or a read elsewhere does, and waits for its read.
   defp told!(sync, what, pull) do
-    if what == :seen, do: Sync.seen([pull]), else: Sync.request(pull)
+    case what do
+      :seen -> Sync.seen([pull])
+      :told -> Sync.told(pull)
+      :request -> Sync.request(pull)
+    end
+
     handled!(sync)
     handled!(sync)
   end

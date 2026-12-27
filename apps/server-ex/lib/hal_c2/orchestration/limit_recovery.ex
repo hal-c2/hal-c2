@@ -154,6 +154,23 @@ defmodule HalC2.Orchestration.LimitRecovery do
   end
 
   @doc """
+  Whether a turn the thread whose stream is `state` started at `now_ms` would only end on
+  the usage limit its latest run ended on: it is still on that run's provider, and the reset
+  is ahead, was never said, or has a resume of its own to come first. A thread whose
+  provider named no reset stays spent until its next run.
+  """
+  def spent?(state, now_ms) do
+    thread = HalC2.Projection.Shell.thread_shell(state)
+    run = state |> HalC2.StreamState.list("run") |> HalC2.Projection.Shell.latest_run()
+    reset = epoch_ms(thread["usageLimitResetAt"])
+    instance = get_in(thread, ["modelSelection", "instanceId"]) || thread["providerInstanceId"]
+
+    thread["status"] == "failed" and thread["lastErrorClass"] == "usage_limit" and
+      instance == run["providerInstanceId"] and
+      (reset == nil or reset > now_ms or resumes_at(state) != nil)
+  end
+
+  @doc """
   Arms the thread whose stream is `state` now if the settings have a sweep arm it. Whoever
   asks `resumes_at/1` right after a run ended calls this first: until the next sweep a
   limited thread that will resume looks like one that will not.

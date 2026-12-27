@@ -78,6 +78,47 @@ defmodule HalC2.PullRequests.GitLabSummaryTest do
            } = GitLab.summary(project, 12)
   end
 
+  # Upstream #30312: only `detailed_merge_status` says so; the head and its checks stay.
+  test "a merge request GitLab wants rebased names the head that needs it",
+       %{tmp_dir: dir, project: project} do
+    mr = %{
+      "iid" => 12,
+      "title" => "Ship it",
+      "web_url" => "https://gitlab.com/acme/app/-/merge_requests/12",
+      "state" => "opened",
+      "source_branch" => "feature/12",
+      "target_branch" => "main",
+      "sha" => "abc123",
+      "head_pipeline" => nil
+    }
+
+    glab(dir, %{"stdout" => Map.put(mr, "detailed_merge_status", "need_rebase")})
+    assert %{"needsRebase" => "abc123"} = GitLab.summary(project, 12)
+
+    glab(dir, %{"stdout" => Map.put(mr, "detailed_merge_status", "mergeable")})
+    refute Map.has_key?(GitLab.summary(project, 12), "needsRebase")
+  end
+
+  # Upstream #34638.
+  test "a fingerprint is what one query says, or nothing when it is not whole",
+       %{tmp_dir: dir, project: project} do
+    answer = fn mr, more ->
+      said = Map.merge(%{"data" => %{"project" => %{"mergeRequest" => mr}}}, more)
+      rule = %{"cmd" => "glab", "args" => ["api graphql", "diffHeadSha"], "stdout" => said}
+      glab(dir, %{}, [rule])
+      GitLab.fingerprint(project, 12)
+    end
+
+    jobs = &%{"nodes" => [], "pageInfo" => %{"hasNextPage" => &1}}
+    mr = %{"diffHeadSha" => "abc123", "headPipeline" => %{"jobs" => jobs.(false)}}
+
+    assert answer.(mr, %{}) == mr
+    assert answer.(%{mr | "headPipeline" => nil}, %{}) == %{mr | "headPipeline" => nil}
+    assert answer.(%{mr | "headPipeline" => %{"jobs" => jobs.(true)}}, %{}) == nil
+    assert answer.(mr, %{"errors" => [%{"message" => "no such field"}]}) == nil
+    assert answer.(nil, %{}) == nil
+  end
+
   # Merge request 12 at head "abc123" with a head pipeline whose jobs GitLab's GraphQL
   # answers with these statuses, each job named by its number.
   defp pipeline(dir, statuses) do

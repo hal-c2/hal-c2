@@ -423,6 +423,9 @@ defmodule HalC2.Steps.Parity.Fixtures do
       "pullRequests.invalidate" ->
         {pr, context}
 
+      "pullRequests.reportState" ->
+        {Map.merge(pr, %{"host" => "github.com", "state" => "closed"}), context}
+
       "pullRequests." <> _ ->
         {pr, context}
 
