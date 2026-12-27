@@ -50,7 +50,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   alias HalC2.ProviderEnding
   alias HalC2.StreamState
 
-  @state_version 15
+  @state_version 16
 
   # Claude 5's task tools (`task_tools/2`).
   @task_tools ["TaskCreate", "TaskUpdate", "TaskList"]
@@ -416,7 +416,7 @@ defmodule HalC2.Claude.ThreadRuntime do
        launch: nil,
        # A steer ends the turn's current part with an "aborted" result; that one
        # result is not the end of the turn.
-       steered: false,
+       steered: 0,
        # Subagents and background commands still running, by tool use id:
        # `%{sub: NativeSubagent handle | nil, item: command item | nil, background: bool}`.
        work: %{},
@@ -751,11 +751,11 @@ defmodule HalC2.Claude.ThreadRuntime do
   def handle_call(:interrupt, _from, state), do: {:reply, {:error, "no running turn"}, state}
 
   # The message reads like the turn's own: its effort prefix, files and images. The
-  # user's steer goes in at once (`now`), cutting short the part it lands in, which
-  # `steered` then swallows. Another agent's or the MC's waits for the next tool
-  # boundary (`next`) and cuts nothing: the tools Claude has pending keep running
-  # (Upstream #15892). One the turn ends before reaching runs as Claude's own turn
-  # after it, which the thread takes as a wake.
+  # user's steer goes in at once (`now`), cutting short the part it lands in: `steered`
+  # counts the parts still to be cut, whose results it swallows. Another agent's or the
+  # MC's waits for the next tool boundary (`next`) and cuts nothing: the tools Claude has
+  # pending keep running (Upstream #15892). One the turn ends before reaching runs as
+  # Claude's own turn after it, which the thread takes as a wake.
   def handle_call({:steer, run_id, message}, _from, %{turn: %{ids: %{run: run_id}}} = state)
       when state.session != nil do
     # A steer sent on another model or effort is answered with it (Upstream #34564).
@@ -791,7 +791,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         do: put_in(state.turn[:compaction_cut], true),
         else: state
 
-    {:reply, :ok, %{state | steered: state.steered or urgent}}
+    {:reply, :ok, if(urgent, do: Map.update!(state, :steered, &(&1 + 1)), else: state)}
   end
 
   def handle_call(:rollback, _from, %{turn: nil} = state) do
@@ -1606,7 +1606,8 @@ defmodule HalC2.Claude.ThreadRuntime do
        |> Map.put_new(:permission_mode, nil)
        |> Map.put_new(:mode_asks, MapSet.new())
        |> Map.put_new(:switching, nil)
-       |> Map.put_new(:steered, false)
+       # Before v16 it only said whether one was to come.
+       |> Map.update(:steered, 0, &if(is_boolean(&1), do: if(&1, do: 1, else: 0), else: &1))
        |> Map.put_new(:launch, nil)
        |> Map.put_new(:placed, nil)
        |> Map.put_new(:bypass_notice, nil)
@@ -3811,13 +3812,15 @@ defmodule HalC2.Claude.ThreadRuntime do
     end_compaction(put_in(state.turn[:compacted], true))
   end
 
-  # The part of a steered turn that the new message cut short; the turn goes on.
+  # The part of a steered turn that the new message cut short; the turn goes on. Each of
+  # several quick steers can cut one.
   defp claude_message(
          %{"type" => "result", "terminal_reason" => reason} = result,
-         %{steered: true} = state
+         %{steered: cuts} = state
        )
-       when reason in ["aborted_streaming", "aborted_tools"] and not state.interrupted,
-       do: %{spent_part(state, result) | steered: false}
+       when reason in ["aborted_streaming", "aborted_tools"] and cuts > 0 and
+              not state.interrupted,
+       do: %{spent_part(state, result) | steered: cuts - 1}
 
   # Claude changed model rather than answer on the refused one: its own notice is
   # shown and the turn carries on.
@@ -3873,7 +3876,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   # A notice's turn follows (`owing/2`): the run stays open for it, and ends with that
   # turn's result or when Claude is idle.
   defp claude_message(%{"turnOwed" => true} = result, %{interrupted: false} = state) do
-    state = %{state | steered: false}
+    state = %{state | steered: 0}
 
     if empty_turn?(result) do
       update_in(state.turn, &Map.put_new(&1, :held, result))
@@ -3894,7 +3897,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   defp claude_message(%{"type" => "result"} = result, state) do
-    state = %{state | steered: false}
+    state = %{state | steered: 0}
     reason = result["terminal_reason"]
     failed? = failed_result?(result)
     limit = if failed?, do: failure(result, state.turn, state[:claude_code_version])
@@ -4498,18 +4501,11 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # The turn's own usage so far; the context's is `write_usage/3`'s.
   defp measured(state, stream, status) do
-    run = state.turn.ids.run
-
-    subagents =
-      stream
-      |> StreamState.list("subagent")
-      |> Enum.any?(&(&1["origin"] == "provider_native" and NativeSubagent.run(&1) == run))
-
     usage =
       TurnUsage.report(
         state.turn[:spent] || TurnUsage.new(false),
         status == "completed",
-        subagents
+        NativeSubagent.ran?(stream, state.turn.ids.run)
       )
 
     Orchestration.upsert(
