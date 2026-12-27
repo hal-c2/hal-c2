@@ -407,11 +407,19 @@ defmodule HalC2.Steps.Providers.Claude do
     Map.put(context, :claude_home, home)
   end
 
+  # As Claude's own installer leaves it: a link there to the version under
+  # `.local/share/claude`. A script of its own there is a launcher, updated by hand
+  # ("Claude behind a launcher the MC cannot trace can only be updated by hand").
   step "the claude command lives in {string} of the user's home",
        %{args: [folder]} = context do
     context = World.fake_providers(context)
     home = Mc.tmp_dir(context.mc, "claude-home")
-    claude_at(context, home, Path.join(folder, "claude"))
+    context = claude_at(context, home, ".local/share/claude/versions/2.1.0")
+    link = Path.join([home, folder, "claude"])
+    File.mkdir_p!(Path.dirname(link))
+    File.ln_s!(Path.join(home, ".local/share/claude/versions/2.1.0"), link)
+    World.put_app_env(:claude_command, [link])
+    context
   end
 
   step "the claude command lives under {string} of the user's home",
