@@ -21,7 +21,7 @@ defmodule HalC2.Space.PageAgent do
   require Logger
 
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{Delegation, Entities, TurnWatch, TurnWriter}
+  alias HalC2.Orchestration.{Delegation, Entities, NewThread, TurnWatch, TurnWriter}
   alias HalC2.{Patch, StreamState, Streams}
   alias HalC2.Space
   alias HalC2.Space.{History, Pages}
@@ -636,15 +636,23 @@ defmodule HalC2.Space.PageAgent do
   end
 
   # The clients' order for a new thread, then the model last used, then the first
-  # provider that can run at all. A model on a provider that can't run gives way.
+  # provider that can run at all. A model on a provider that can't run gives way, and
+  # a default, which nobody chose, to the fallback while it is out of usage.
   defp model(_none, settings, project, last) do
     providers = HalC2.Settings.providers_for(project["id"])
 
-    candidates = project_models(settings, project) ++ [last && last["modelSelection"]]
+    default = Enum.find(project_models(settings, project), &runs?(&1, providers))
+    used = last && last["modelSelection"]
 
-    case Enum.find(candidates, &runs?(&1, providers)) || first_model(providers) do
-      nil -> {:error, :invalid, "No provider can start an agent right now."}
-      model -> {:ok, model}
+    if default == nil and runs?(used, providers) do
+      {:ok, used}
+    else
+      (default || first_model(providers))
+      |> NewThread.with_fallback(project["id"], providers)
+      |> case do
+        {nil, _} -> {:error, :invalid, "No provider can start an agent right now."}
+        {model, _} -> {:ok, model}
+      end
     end
   end
 

@@ -230,6 +230,7 @@ defmodule HalC2.TurnsProofTest do
       "HalC2.Orchestration.TurnWriter.observe_item/3" => @observe,
       "HalC2.Orchestration.TurnWriter.finish_plan/3" => @items,
       "HalC2.Orchestration.TurnWriter.plans_ended/4" => @changes,
+      "HalC2.Orchestration.TurnWriter.woken_by_request/3" => @changes,
       "HalC2.Orchestration.TurnWriter.write_todo/4" => @items,
       "HalC2.Orchestration.TurnWriter.open_request/6" => @items,
       "HalC2.Orchestration.TurnWriter.open_question/3" => @items,

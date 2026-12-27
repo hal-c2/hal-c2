@@ -37,7 +37,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.ProviderEnding
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, NativeSubagent}
+  alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, Handoff, NativeSubagent}
   alias HalC2.Acp.Antigravity.{ClientFiles, EditDiff, Reads, Silence, TurnRecord}
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
   alias HalC2.Acp.{ClientAccess, ClientDisplay, ClientPolicy, Elicitation, UpdateShape, UrlAuth}
@@ -45,7 +45,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Acp.{GrokSkills, GrokWork}
   alias HalC2.Acp.Kimi
   alias HalC2.Acp.OpenCode
-  alias HalC2.Acp.{SessionOpening, SessionSignIn}
+  alias HalC2.Acp.{OwnTools, Progress, SessionOpening, SessionSignIn}
   alias HalC2.Projection.BackgroundWork
 
   @state_version 28
@@ -99,6 +99,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # The session update kinds of the ACP schema, and the ones HAL-C2's agents add.
   @session_updates [
     "user_message_chunk",
+    "user_message",
     "agent_message_chunk",
     "agent_thought_chunk",
     "tool_call",
@@ -826,7 +827,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         {:noreply, end_task(state, update["toolCallId"], update["status"], ended_command(update))}
 
       state.turn == nil ->
-        {:noreply, state}
+        {:noreply, if(compacted?(update), do: forgotten(state), else: state)}
 
       state.kimi ->
         {:noreply, update(Kimi.update(update), state)}
@@ -2194,6 +2195,7 @@ defmodule HalC2.Acp.ThreadRuntime do
          :ok <- OpenCode.check_turn(turn),
          :ok <- check_signed_in(state, driver),
          {:ok, state} <- ensure_session(state, turn),
+         :ok <- goes_on(state, turn),
          {state, turn} = settle_carried(state, turn),
          state = %{state | turn: turn},
          {:ok, state} <- check_model(state, driver, turn.model),
@@ -2203,6 +2205,18 @@ defmodule HalC2.Acp.ThreadRuntime do
          state = set_parameters(state, turn),
          :ok <- applied(state),
          do: {:ok, state, turn}
+  end
+
+  # A resume (`Handoff.bare_resume?/1`) is a prompt with nothing in it, which OpenCode 1
+  # runs its session on for. Nothing shows another version, or agent, takes one. A session
+  # opened in place of a lost one is handed the thread instead (`handed/2`).
+  defp goes_on(state, turn) do
+    if (opencode?(state) and state[:opencode] == 1) or Map.get(state, :fresh_start, false) or
+         not Handoff.bare_resume?(turn),
+       do: :ok,
+       else:
+         {:refused,
+          "This provider cannot resume without a new message. Send a message to continue.", state}
   end
 
   # The agent the turn was to go on with can turn out to have ended at any call that leads
@@ -3890,8 +3904,65 @@ defmodule HalC2.Acp.ThreadRuntime do
   # An update as `update/2` reads it, what the terminals it shows printed in their place.
   defp updated(update, state) do
     {state, update} = ClientDisplay.read(state, update)
+    update = own_tool(state, update)
+    # The title first: a plugin that hears of the tool's end hears the name the thread keeps.
+    state = retitled(state, update)
     update |> update(state) |> ClientDisplay.linked(update)
   end
+
+  # A registry agent's call of one of HAL-C2's own tools, under the name every provider's
+  # is shown with. Only an agent that was given the tools can call them. `:own` is an atom,
+  # which nothing an agent sends can be.
+  defp own_tool(state, %{"sessionUpdate" => s, "toolCallId" => id} = call)
+       when s in ["tool_call", "tool_call_update"] do
+    with true <- registry?(state),
+         {name, input} <- OwnTools.named(call),
+         true <- HalC2.Mcp.current(state.thread_id, Entities.instance(state.turn.ids)) != nil do
+      call = Map.merge(call, %{:own => true, "title" => name, "kind" => "other"})
+      if input, do: Map.put(call, "rawInput", input), else: call
+    else
+      _ ->
+        case state.items[id] do
+          # A later update need not name the tool again, and may title it otherwise.
+          %{own: true} ->
+            input = OwnTools.input(call["rawInput"])
+            call = Map.delete(call, "title")
+            if input, do: Map.put(call, "rawInput", input), else: call
+
+          _ ->
+            call
+        end
+    end
+  end
+
+  defp own_tool(_state, update), do: update
+
+  # A registry agent may give a tool its title, or a better one, once it runs. A command
+  # and a file change are known by what they run and change, so a title only takes the
+  # place of the plain one they had without either.
+  defp retitled(state, %{"toolCallId" => id, "title" => title}) do
+    with true <- registry?(state) and non_empty(title, nil) != nil,
+         %{kind: kind, id: item_id} = item when kind in [:tool, :command, :file] <-
+           state.items[id],
+         true <- item[:title] != title do
+      commit(state, fn stream ->
+        [
+          Orchestration.upsert(stream, "turn-item", item_id, fn
+            %{"toolName" => _} = entity -> Map.put(entity, "toolName", title)
+            %{"input" => "Command"} = entity -> Map.put(entity, "input", title)
+            %{"fileName" => "File change"} = entity -> Map.put(entity, "fileName", title)
+            entity -> entity
+          end)
+        ]
+      end)
+
+      %{state | items: Map.put(state.items, id, Map.put(item, :title, title))}
+    else
+      _ -> state
+    end
+  end
+
+  defp retitled(state, _update), do: state
 
   defp update(%{"sessionUpdate" => "agent_message_chunk"} = u, state),
     do: chunk(state, u, :assistant)
@@ -3934,10 +4005,80 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
-  # The agent's task list for the turn (ACP `plan`), replaced whole on each update.
+  # The agent's task list for the turn (ACP `plan`), replaced whole on each update. An
+  # empty one clears it.
+  defp update(%{"sessionUpdate" => "plan", "entries" => []}, state),
+    do: clear_plan(state, plan_key(state, nil))
+
   defp update(%{"sessionUpdate" => "plan", "entries" => entries}, state)
-       when is_list(entries) and entries != [],
+       when is_list(entries),
        do: checklist(state, entries)
+
+  # A plan with an id of its own, in one of the forms ACP has for it.
+  defp update(%{"sessionUpdate" => "plan_update", "plan" => %{"planId" => id} = plan}, state)
+       when is_binary(id) do
+    key = plan_key(state, id)
+
+    case plan do
+      %{"type" => "items", "entries" => entries} when is_list(entries) ->
+        case Enum.filter(entries, &match?(%{"content" => text} when is_binary(text), &1)) do
+          [] -> clear_plan(state, key)
+          entries -> checklist(state, entries, key)
+        end
+
+      %{"type" => "markdown", "content" => text} when is_binary(text) ->
+        checklist(state, [%{"content" => text}], key)
+
+      %{"type" => "file", "uri" => uri} when is_binary(uri) ->
+        checklist(state, [%{"content" => "Plan file: #{uri}"}], key)
+
+      _ ->
+        text = "[Unsupported ACP plan content: #{meta(plan["type"], "unknown")}]"
+        checklist(state, [%{"content" => text}], key)
+    end
+  end
+
+  defp update(%{"sessionUpdate" => "plan_removed", "planId" => id}, state) when is_binary(id),
+    do: clear_plan(state, plan_key(state, id))
+
+  # The agent says it compacts the conversation, and how that went.
+  defp update(%{"sessionUpdate" => s, "compactionId" => id} = u, state)
+       when s in ["compaction_update", "compaction_summary_chunk"] and is_binary(id) do
+    native = "acp-compaction:#{id}"
+    fields = %{"driver" => Entities.driver(state.turn.ids), "title" => "Compact context"}
+    state = state |> flush() |> ensure_item(native, :compaction, fields)
+    item = state.items[native]
+
+    summary =
+      case u do
+        %{"content" => content} -> (item[:summary] || "") <> block_text([content])
+        %{"error" => error} when is_binary(error) -> error
+        %{"summary" => [_ | _] = blocks} -> block_text(blocks)
+        _ -> item[:summary] || ""
+      end
+      |> HalC2.Acp.Antigravity.Protocol.bound()
+
+    state = %{state | items: Map.put(state.items, native, Map.put(item, :summary, summary))}
+
+    status =
+      case u["status"] do
+        "completed" -> "completed"
+        failed when failed in ["failed", "cancelled"] -> "failed"
+        _ -> nil
+      end
+
+    state = if compacted?(u), do: forgotten(state), else: state
+
+    if status,
+      do:
+        finish_item(
+          state,
+          native,
+          status,
+          &if(summary == "", do: &1, else: Map.put(&1, "summary", summary))
+        ),
+      else: state
+  end
 
   # A plan the agent proposes (HAL-C2's own update, which the Cursor agent sends for
   # Cursor's plan tool): a proposed plan the user can implement once it is whole.
@@ -4099,15 +4240,13 @@ defmodule HalC2.Acp.ThreadRuntime do
           Map.get(item, :bytes, "")
       end
 
-    bytes =
-      binary_part(
-        bytes,
-        max(byte_size(bytes) - @max_terminal_bytes, 0),
-        min(byte_size(bytes), @max_terminal_bytes)
-      )
+    over = max(byte_size(bytes) - @max_terminal_bytes, 0)
+    bytes = binary_part(bytes, over, byte_size(bytes) - over)
 
+    # What chunks pushed out of a full buffer still counts as output told.
+    cut = if s == "terminal_output_chunk", do: Map.get(item, :cut, 0) + over, else: over
     command = if is_binary(u["command"]), do: u["command"], else: item[:command]
-    item = Map.merge(item, %{bytes: bytes, command: command})
+    item = Map.merge(item, %{bytes: bytes, cut: cut, command: command})
     state = %{state | items: Map.put(state.items, native, item)}
 
     shown =
@@ -4123,14 +4262,13 @@ defmodule HalC2.Acp.ThreadRuntime do
         status = if code == 0, do: "completed", else: "failed"
         shown = if is_integer(code), do: Map.put(shown, "exitCode", code), else: shown
         state = finish_item(state, native, status, &Map.merge(&1, shown))
-        %{state | items: Map.put(state.items, native, Map.put(item, :exited, true))}
+        # What it exits with is its last output, so none is held back any more.
+        item = item |> Map.delete(:progress) |> Map.put(:exited, true)
+        %{state | items: Map.put(state.items, native, item)}
 
       true ->
-        commit(state, fn stream ->
-          [Orchestration.upsert(stream, "turn-item", item.id, &Map.merge(&1, shown))]
-        end)
-
-        state
+        {output, fields} = Map.pop(shown, "output")
+        report(state, native, %{title: command}, output, fields, cut)
     end
   end
 
@@ -4173,6 +4311,12 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   defp terminal_bytes(_data), do: ""
 
+  # The text of ACP content blocks.
+  defp block_text(blocks) do
+    for(%{"type" => "text", "text" => text} when is_binary(text) <- blocks, do: text)
+    |> Enum.join("\n")
+  end
+
   defp tool(state, id, call) do
     {kind, fields} = tool_shape(call, state)
 
@@ -4181,6 +4325,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       |> next_segment(id)
       |> flush()
       |> ensure_item(id, kind, fields)
+      |> owned(id, call)
       |> place_edit(call)
       |> note_asks(id, call)
       |> note_read(id, call)
@@ -4199,8 +4344,75 @@ defmodule HalC2.Acp.ThreadRuntime do
         state |> asked_of(id, call) |> finish_tool(id, call)
 
       true ->
-        state
+        progress(state, id, call)
     end
+  end
+
+  # Known before anything of the call is kept: how much of its result is depends on it.
+  # An agent may name the tool only in an update.
+  defp owned(state, id, %{own: true}), do: put_in(state.items[id][:own], true)
+  defp owned(state, _id, _call), do: state
+
+  # What a registry agent's running tool printed so far (`HalC2.Acp.Progress`).
+  defp progress(state, id, call) do
+    if registry?(state) do
+      about =
+        for {k, v} when v != nil <- [title: call["title"], status: call["status"]],
+            into: %{},
+            do: {k, v}
+
+      output = ClientDisplay.text(call["content"]) || raw_output(call["rawOutput"])
+      report(state, id, about, output, %{})
+    else
+      state
+    end
+  end
+
+  # Shows `output` of a running tool when it is due, with `fields` whenever they change.
+  # `cut` is how many bytes were already dropped from its front.
+  defp report(state, id, about, output, fields, cut \\ 0) do
+    with %{kind: kind, id: item_id} = item when kind in [:command, :tool] <- state.items[id] do
+      {show?, progress} =
+        Progress.report(item[:progress], kept_as(item), about, output, cut)
+
+      fields = if show?, do: Map.put(fields, "output", progress.output), else: fields
+
+      if fields != %{} do
+        commit(state, fn stream ->
+          [Orchestration.upsert(stream, "turn-item", item_id, &Map.merge(&1, fields))]
+        end)
+      end
+
+      %{state | items: Map.put(state.items, id, Map.put(item, :progress, progress))}
+    else
+      _ -> state
+    end
+  end
+
+  # The output held back from the thread (`HalC2.Acp.Progress`), written as its turn ends.
+  defp show_held(state) do
+    held =
+      for {_id, %{id: item_id, progress: progress}} <- state.items,
+          output = Progress.held(progress),
+          do: {item_id, output}
+
+    if held != [] do
+      commit(state, fn stream ->
+        for {item_id, output} <- held,
+            do: Orchestration.upsert(stream, "turn-item", item_id, &Map.put(&1, "output", output))
+      end)
+    end
+
+    items =
+      Map.new(state.items, fn
+        {id, %{progress: %{} = progress} = item} ->
+          {id, %{item | progress: %{progress | held: false}}}
+
+        entry ->
+          entry
+      end)
+
+    %{state | items: items}
   end
 
   # An edit Antigravity asks about before it announces it shows from the asking on, under
@@ -4266,7 +4478,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # A cancelled item is left out rather than left pending, so the list can finish;
   # an item with no text is numbered, as OpenCode numbers its to-dos. An empty list
   # clears the one before it.
-  defp checklist(state, entries) do
+  defp checklist(state, entries, key \\ nil) do
     fallback = if opencode?(state), do: &"Todo #{&1}", else: &"Step #{&1}"
 
     steps =
@@ -4286,7 +4498,19 @@ defmodule HalC2.Acp.ThreadRuntime do
         }
       end)
 
-    state |> flush() |> write_todo("acp-plan:#{state.turn.ids.run}", steps)
+    state |> flush() |> write_todo(key || plan_key(state, nil), steps)
+  end
+
+  defp plan_key(state, nil), do: "acp-plan:#{state.turn.ids.run}"
+  defp plan_key(state, id), do: "acp-plan:#{state.turn.ids.run}:#{id}"
+
+  # Empties a list the turn showed; one it did not show stays unshown.
+  defp clear_plan(state, key) do
+    plan = "plan:#{Entities.driver(state.turn.ids)}:#{key}"
+
+    if HalC2.StreamState.fetch(HalC2.Streams.state(state.thread_id), "plan", plan),
+      do: state |> flush() |> write_todo(key, []),
+      else: state
   end
 
   # OpenCode's `todowrite` and `question` calls are shown as the checklist and the
@@ -4355,7 +4579,12 @@ defmodule HalC2.Acp.ThreadRuntime do
             tool_shape(call, state)
           )
 
-    state = state |> place_edit(call) |> note_asks(id, call) |> note_read(id, call)
+    state =
+      state
+      |> owned(id, call)
+      |> place_edit(call)
+      |> note_asks(id, call)
+      |> note_read(id, call)
 
     cond do
       Reads.served?(state, id) ->
@@ -4385,6 +4614,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         |> running_file(id, call)
         |> running_tool(id, call)
         |> running_web(id, call)
+        |> progress(id, call)
     end
   end
 
@@ -4402,7 +4632,9 @@ defmodule HalC2.Acp.ThreadRuntime do
          fields =
            %{
              "input" => command_text(call["rawInput"] || %{}, nil),
-             "output" => bounded_output(ClientDisplay.text(call["content"]))
+             # `progress/3` shows a registry agent's.
+             "output" =>
+               unless(registry?(state), do: bounded_output(ClientDisplay.text(call["content"])))
            }
            |> Map.reject(fn {key, value} -> value in [nil, ""] or item[key] == value end),
          true <- fields != %{} do
@@ -6009,10 +6241,11 @@ defmodule HalC2.Acp.ThreadRuntime do
 
     case call["kind"] do
       "execute" ->
-        {:command, %{"input" => command_text(input, call["title"]), "output" => ""}}
+        {:command,
+         %{"input" => non_empty(command_text(input, call["title"]), "Command"), "output" => ""}}
 
       kind when kind in ["edit", "delete", "move"] ->
-        {:file, %{"fileName" => path || call["title"] || "file"}}
+        {:file, %{"fileName" => path || non_empty(call["title"], "File change")}}
 
       # A read names its file; a search names what it looked for. Their output stays
       # out of the timeline: a file's whole text is too much to send to every client.
@@ -6033,8 +6266,9 @@ defmodule HalC2.Acp.ThreadRuntime do
       _ when name == "lsp" ->
         {:search, file_search(input["query"] || input["operation"] || path, path)}
 
-      _ ->
-        {:tool, %{"toolName" => call["title"] || call["kind"] || "tool", "input" => input}}
+      kind ->
+        plain = if GrokWork.monitor?(call), do: "Monitor", else: kind || "tool"
+        {:tool, %{"toolName" => non_empty(call["title"], plain), "input" => input}}
     end
   end
 
@@ -6116,6 +6350,8 @@ defmodule HalC2.Acp.ThreadRuntime do
           (grok?(state) && GrokWork.output(call)) || ClientDisplay.text(call["content"]) ||
             raw_output(call["rawOutput"])
 
+    {output, state} = last_output(state, id, output)
+
     # Antigravity's native command fields and local image previews, under
     # whichever names the call used.
     native =
@@ -6142,7 +6378,8 @@ defmodule HalC2.Acp.ThreadRuntime do
           end)
           |> then(&if(native[:cwd], do: Map.put(&1, "cwd", native.cwd), else: &1))
           |> then(fn entity ->
-            case native[:exit_code] || exit_code do
+            # A command that was cut off did not end by itself: its code says nothing.
+            case status != "interrupted" && (native[:exit_code] || exit_code) do
               code when is_integer(code) -> Map.put(entity, "exitCode", code)
               _ -> entity
             end
@@ -6210,6 +6447,25 @@ defmodule HalC2.Acp.ThreadRuntime do
       end
     end)
   end
+
+  # What a registry agent's tool ends with: the output the end reports, else the last it
+  # reported before.
+  defp last_output(state, id, output) do
+    item = state.items[id]
+
+    if registry?(state) and item.kind in [:command, :tool] do
+      output = if is_binary(output), do: Progress.tail(kept_as(item), output), else: output
+      state = put_in(state.items[id], Map.delete(item, :progress))
+      {output || Progress.held(item[:progress]), state}
+    else
+      {output, state}
+    end
+  end
+
+  # The result of one of HAL-C2's own tools is data that clients read, so it is cut only
+  # as a command's output is.
+  defp kept_as(%{own: true}), do: :command
+  defp kept_as(%{kind: kind}), do: kind
 
   defp stopped?(state, call), do: state.interrupted and call["status"] == "failed"
 
@@ -6785,14 +7041,27 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp compacted(state, "completed") do
     turn = state.turn
 
-    if turn && Entities.driver(turn.ids) in ["opencode", "cursor", "grok"] &&
-         String.trim(turn.text || "") == "/compact" &&
-         Map.get(turn, :attachments, []) == [],
-       do: compaction(state),
-       else: state
+    cond do
+      turn == nil or String.trim(turn.text || "") != "/compact" or
+          Map.get(turn, :attachments, []) != [] ->
+        state
+
+      Entities.driver(turn.ids) in ["opencode", "cursor", "grok"] ->
+        compaction(state)
+
+      true ->
+        forgotten(state)
+    end
   end
 
   defp compacted(state, _status), do: state
+
+  defp compacted?(update),
+    do: update["sessionUpdate"] == "compaction_update" and update["status"] == "completed"
+
+  # A compacted conversation no longer holds HAL-C2's instructions, so the next prompt
+  # carries them again (`prompt/2`; upstream #21053).
+  defp forgotten(state), do: %{state | announced: nil}
 
   # "Context compacted" in the work log, once a turn however often it happens.
   defp compaction(state) do
@@ -6808,12 +7077,13 @@ defmodule HalC2.Acp.ThreadRuntime do
         "title" => "Context compacted"
       })
       |> finish_item(native, "completed", & &1)
+      |> forgotten()
     end
   end
 
   # The turn's background tasks go on without it.
   defp keep_work(state) do
-    state = state |> flush() |> antigravity_open_commands()
+    state = state |> flush() |> show_held() |> antigravity_open_commands()
 
     {tasks, items} =
       Enum.reduce(state.tasks, {state.tasks, state.items}, fn
@@ -6835,6 +7105,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       state
       |> ClientAccess.end_turn()
       |> flush()
+      |> show_held()
       |> close_batches(status)
       |> close_open_items(status)
       |> end_turn_subagents(status)
@@ -6940,6 +7211,15 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
+  # Asked of every tool update, so the settings are read only for a driver that is neither:
+  # an MC without its provider plugins names an instance as its own driver.
+  defp registry?(%{turn: %{ids: %{driver: driver}}} = state) do
+    driver == "acpRegistry" or
+      (not HalC2.Acp.built_in?(driver) and HalC2.Acp.driver(state.agent) == "acpRegistry")
+  end
+
+  defp registry?(_state), do: false
+
   defp grok?(state), do: HalC2.Acp.driver(state.agent) == "grok"
 
   # An OpenCode instance of any id: its driver, never the id, says it is OpenCode.
@@ -6979,7 +7259,9 @@ defmodule HalC2.Acp.ThreadRuntime do
     # ACP prompts carry HAL-C2's instructions only when they change: first
     # with the tools, then again when the mode or the tools do — and never
     # in front of a slash command, which stays at the start.
-    announce? = current.has_mcp and current != state.announced and not slash?
+    # A resume says nothing (`goes_on/2`), so they wait for the next message.
+    resume? = Handoff.bare_resume?(turn)
+    announce? = current.has_mcp and current != state.announced and not slash? and not resume?
     text = if announce?, do: HalC2.Mcp.Instructions.acp_instructions(current)
 
     text =
@@ -6987,7 +7269,12 @@ defmodule HalC2.Acp.ThreadRuntime do
         do: text <> HalC2.Mcp.workers_only_note(),
         else: text
 
-    case acp_prompt(turn, prompt_capabilities(state), text, state.trusted) do
+    prompt =
+      if resume?,
+        do: {:ok, []},
+        else: acp_prompt(turn, prompt_capabilities(state), text, state.trusted)
+
+    case prompt do
       {:ok, prompt} ->
         # Grok's prompt carries an id of its own, which its completion notice
         # names when the prompt request itself is never answered. The

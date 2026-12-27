@@ -3038,10 +3038,18 @@ defmodule HalC2.Steps.Orchestration.Runs do
     run = World.entities(context, "Muse", "run") |> Enum.max_by(& &1["ordinal"])
     assert run["failure"] == nil
 
-    assert Enum.any?(
-             World.entities(context, "Muse", "message"),
-             &(&1["runId"] == run["id"] and &1["text"] =~ "Reply to Next")
-           )
+    # Muse never got "out of step", so that message goes along with this one, and the fake
+    # repeats all it was sent.
+    assert [%{"text" => "Reply to " <> sent}] =
+             for(
+               %{"role" => "assistant"} = message <- World.entities(context, "Muse", "message"),
+               message["runId"] == run["id"],
+               do: message
+             )
+
+    assert [handed, "Next after " <> _] = String.split(sent, "</conversation_history>\n\n")
+    assert handed =~ "its agent never got this message"
+    assert ["User: out of step"] = Regex.scan(~r/^User: .*/m, handed) |> List.flatten()
 
     context
   end

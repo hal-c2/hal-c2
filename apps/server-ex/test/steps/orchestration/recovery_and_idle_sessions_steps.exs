@@ -347,22 +347,28 @@ defmodule HalC2.Steps.Orchestration.RecoveryAndIdleSessions do
 
   # A request of the cut-off run that the restart then closes: the provider that asked
   # is gone.
-  step ~r/^the restart closed (?:an approval "(?<a>[^"]+)" was waiting on|a question "(?<q>[^"]+)" was asking the user)$/,
+  step ~r/^the restart closed (?:an approval "(?<a>[^"]+)" was waiting on|a question "(?<q>[^"]+)" was asking the user|a request for a secret from "(?<s>[^"]+)")$/,
        %{args: args} = context do
     [thread] = Enum.reject(args, &(&1 in [nil, ""]))
     kind = if Enum.at(args, 0) in [nil, ""], do: "user_input", else: "command_execution"
     run = World.state(context, thread).entities["run"][context.cut_off]
 
+    secret =
+      if Enum.at(args, 2) in [nil, ""],
+        do: %{},
+        else: %{"secret" => %{"delivery" => "file", "label" => "Token", "reason" => "push"}}
+
     World.put_entity(context, thread, "runtime-request", "runtime-request:restart-closed", %{
-      "s" => %{
-        "id" => "runtime-request:restart-closed",
-        "nodeId" => run["rootNodeId"],
-        "kind" => kind,
-        "status" => "pending",
-        "responseCapability" => %{"type" => "live"},
-        "createdAt" => World.iso_from_now(0),
-        "resolvedAt" => nil
-      }
+      "s" =>
+        Map.merge(secret, %{
+          "id" => "runtime-request:restart-closed",
+          "nodeId" => run["rootNodeId"],
+          "kind" => kind,
+          "status" => "pending",
+          "responseCapability" => %{"type" => "live"},
+          "createdAt" => World.iso_from_now(0),
+          "resolvedAt" => nil
+        })
     })
   end
 

@@ -253,7 +253,7 @@ Feature: A thread hears when a pull request it owns needs attention
     And "t1" stays on Claude
 
   # Upstream #21314: a queued wake was spent on a provider still at its usage limit.
-  @backlog @mc
+  @mc
   Scenario: A queued wake waits while the thread's provider is at its usage limit
     Given "t1" is on Codex and Codex has reached its usage limit
     And a wake about "acme/app#12" is queued for "t1"
@@ -577,7 +577,7 @@ Feature: A thread hears when a pull request it owns needs attention
 
   # Upstream #23904: the watch said the required checks passed while other jobs still ran, and
   # never woke the thread when they finished.
-  @backlog @mc
+  @mc
   Scenario: A watch that reported required checks early wakes once more when the rest finish
     Given a thread watches the checks of a pull request whose branch requires "ci/test"
     And the thread heard that "ci/test" passed while "ci/e2e" was still running
@@ -622,7 +622,7 @@ Feature: A thread hears when a pull request it owns needs attention
 
   # Upstream #24599: a watched pull request whose workflows wait for a maintainer's approval
   # told the agent nothing, or read as green when the runs could not be read.
-  @backlog @mc
+  @mc
   Scenario: A watched pull request whose checks await approval tells the agent once
     Given the agent watches pull request 42
     And the workflows of its head commit are waiting for a maintainer to approve them
@@ -656,7 +656,7 @@ Feature: A thread hears when a pull request it owns needs attention
     Then the watch ends as closed
     And a watch that gives up tells the agent to watch again only a pull request that is still open
   # Upstream #34624: GitHub's statusCheckRollup omitted queued workflow runs that had not yet spawned jobs, waking PR watch too early.
-  @backlog @mc
+  @mc
   Scenario: Pull request watch waits for queued GitHub workflow runs
     Given a pull request watch is waiting for checks to finish on a GitHub pull request
     And a GitHub Actions workflow run for the pull request head is queued with no check runs created yet
@@ -719,7 +719,7 @@ Feature: A thread hears when a pull request it owns needs attention
 
   # Upstream #34638: GitLab merge request watches lacked a cheap watch fingerprint and performed
   # full multi-request reads on every poll while a pipeline ran.
-  @backlog @mc
+  @mc
   Scenario: GitLab merge request watches check a single-query fingerprint before performing full reads
     Given a thread is watching an open GitLab merge request whose state and checks have not changed
     When the watcher polls the merge request
@@ -727,7 +727,7 @@ Feature: A thread hears when a pull request it owns needs attention
 
   # Upstream #30312: GitLab merge request watches discarded detailed_merge_status "need_rebase" and
   # never woke the watching thread when a rebase became required.
-  @backlog @mc
+  @mc
   Scenario: GitLab merge request watches wake the thread when a rebase becomes required
     Given a thread is watching an open GitLab merge request whose head SHA and CI checks stay unchanged
     When GitLab begins reporting that the merge request requires a rebase

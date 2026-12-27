@@ -380,6 +380,19 @@ describe("whether a question has an answer", () => {
     expect(sent().map((call) => call.args[2])).toEqual([{ q1: ["Lint"] }]);
   });
 
+  it("is a secret exactly as typed, and a comment goes to the prompt", async () => {
+    const { get, sent, type, submit, comment } = ask([
+      { id: "secret", question: "GitHub token", options: [], secret: true },
+    ]);
+    type(" to ken ");
+    await comment("Check the token");
+    expect(get("userInput").comments).toEqual([]);
+    expect(get("composer").contexts.map((entry: any) => entry.label)).toEqual(["src/auth.ts L10"]);
+    submit();
+    await settleSends();
+    expect(sent().map((call) => call.args.slice(2))).toEqual([[{ secret: " to ken " }]]);
+  });
+
   it("is typed into the field of a question that allows several, spaces and all", async () => {
     const cleanups: Array<() => unknown> = [];
     const ctx = { tags: [], cleanups } as unknown as ThreadWorld;
@@ -502,6 +515,20 @@ describe("a question closed without an answer", () => {
     ]);
     fake.emitThread(ended("expired"));
     expect(get("composer").text).toBe("");
+  });
+
+  it("never puts a secret in the draft, and sends it exactly as typed", async () => {
+    const secret: Asked = [{ id: "secret", question: "The token", options: [], secret: true }];
+    const closed = ask(secret);
+    closed.type("sesame");
+    closed.fake.emitThread(closed.ended("cancelled"));
+    expect(closed.get("composer").text).toBe("");
+
+    const answered = ask(secret);
+    answered.type(" sesame ");
+    answered.submit();
+    await settleSends();
+    expect(answered.sent()[0]!.args[2]).toEqual({ secret: " sesame " });
   });
 
   it("gives nothing back once it was answered elsewhere", () => {

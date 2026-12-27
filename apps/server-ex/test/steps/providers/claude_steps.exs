@@ -407,11 +407,19 @@ defmodule HalC2.Steps.Providers.Claude do
     Map.put(context, :claude_home, home)
   end
 
+  # As Claude's own installer leaves it: a link there to the version under
+  # `.local/share/claude`. A script of its own there is a launcher, updated by hand
+  # ("Claude behind a launcher the MC cannot trace can only be updated by hand").
   step "the claude command lives in {string} of the user's home",
        %{args: [folder]} = context do
     context = World.fake_providers(context)
     home = Mc.tmp_dir(context.mc, "claude-home")
-    claude_at(context, home, Path.join(folder, "claude"))
+    context = claude_at(context, home, ".local/share/claude/versions/2.1.0")
+    link = Path.join([home, folder, "claude"])
+    File.mkdir_p!(Path.dirname(link))
+    File.ln_s!(Path.join(home, ".local/share/claude/versions/2.1.0"), link)
+    World.put_app_env(:claude_command, [link])
+    context
   end
 
   step "the claude command lives under {string} of the user's home",
@@ -1831,13 +1839,7 @@ defmodule HalC2.Steps.Providers.Claude do
           do: run["id"]
 
     if active == [] do
-      World.await_row(
-        id,
-        &match?(
-          [%{"taskId" => "mon-1", "taskType" => "dynamic_tool", "description" => "Monitor"}],
-          &1["runningBackgroundTasks"]
-        )
-      )
+      await_monitor(id)
     else
       assert [monitor] =
                for(
@@ -1855,19 +1857,24 @@ defmodule HalC2.Steps.Providers.Claude do
 
   step "the user sends another message and its turn is running", context do
     # The monitor is background work before the next message lands.
-    World.await_row(
-      World.thread_id(context, @thread),
-      &match?(
-        [%{"taskId" => "mon-1", "taskType" => "dynamic_tool", "description" => "Monitor"}],
-        &1["runningBackgroundTasks"]
-      )
-    )
+    await_monitor(World.thread_id(context, @thread))
 
     # On the fakes the first turn started (`send_turn/3` would start the MC's MCP server
     # too, a new launch that ends the monitor with the CLI that runs it).
     context = World.post_message(context, @thread, "wait for me")
     World.await_running(context, @thread)
     context
+  end
+
+  # The row lists it as a monitor, named by what Claude says it watches.
+  defp await_monitor(thread_id) do
+    World.await_row(
+      thread_id,
+      &match?(
+        [%{"taskId" => "mon-1", "taskType" => "monitor", "description" => "Watch the dev log"}],
+        &1["runningBackgroundTasks"]
+      )
+    )
   end
 
   step "the monitor is not shown as a command", context do
@@ -8491,7 +8498,17 @@ defmodule HalC2.Steps.Providers.Claude do
        context do
     replies = World.replies(context, @thread)
     # The next turn ran on the process started at the revert; a new one resumes it all.
-    assert List.last(replies) == "resumed at None fork False history False", inspect(replies)
+    assert List.last(replies) == "resumed at None fork False history True", inspect(replies)
+
+    # All it is handed is the message of the turn that ended before Claude got it. The
+    # next turn was handed that too: a repeat costs less than a message Claude never sees.
+    prompt = last_prompt(context)
+    assert String.ends_with?(prompt, "</conversation_history>\n\nwhere are we"), prompt
+
+    assert ["User: try again"] =
+             Regex.scan(~r/^(?:User|Assistant): .*/m, prompt) |> List.flatten()
+
+    assert [_] = Regex.scan(~r/^## Run /m, prompt)
     context
   end
 
@@ -12325,6 +12342,218 @@ defmodule HalC2.Steps.Providers.Claude do
       Enum.filter(World.runs(context, @thread), &(&1["status"] == "failed"))
 
     failure
+  end
+
+  # --- resuming a stopped turn ----------------------------------------------------
+
+  # The user stops a turn Claude had taken up, then resumes the thread with nothing new
+  # to say. Claude keeps its transcript (FAKE_SESSIONS) and traces what it reads.
+  step "the user resumes an interrupted Claude turn whose input was accepted", context do
+    World.put_os_env("FAKE_SESSIONS", "1")
+    World.put_os_env("CLAUDE_CONFIG_DIR", Mc.tmp_dir(context.mc, "claude-resume"))
+    trace = Path.join(context.mc.home, "claude-resume-trace.jsonl")
+    World.put_os_env("FAKE_CLAUDE_TRACE", trace)
+
+    context =
+      context
+      |> World.agents()
+      |> World.launch_on("Resumed", "claudeAgent", "start and wait for it")
+
+    World.await_thread(context, "Resumed", fn state ->
+      Enum.any?(StreamState.list(state, "run"), &(&1["startedAt"] != nil))
+    end)
+
+    [running] = World.runs(context, "Resumed")
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, "Resumed"),
+        "runId" => running["id"]
+      })
+
+    World.await_runs(context, "Resumed", ["interrupted"])
+
+    context =
+      World.dispatch_message(context, "Resumed", "", %{
+        "manualContinuationOfRunId" => running["id"]
+      })
+
+    assert {:ok, _} = context.reply
+    Map.merge(context, %{stopped_run: running["id"], claude_trace: trace})
+  end
+
+  # A fresh process resumes the session at the stopped prompt, behind the interruption
+  # marker the stop left, and is sent an empty message that tells it to go on.
+  step "Claude continues from the last valid history entry without interruption markers or another user message",
+       context do
+    World.await_runs(context, "Resumed", ["interrupted", "completed"])
+    [_, resumed] = World.runs(context, "Resumed")
+    assert resumed["id"] != context.stopped_run
+
+    trace =
+      context.claude_trace
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&JSON.decode!/1)
+
+    [again] = for %{"argv" => argv} = start <- trace, "--resume" in argv, do: start
+    sent = for %{"in" => %{"type" => "user"} = message} <- trace, do: message
+
+    {before, [%{"message" => %{"content" => []}}]} =
+      Enum.split_while(sent, &(&1["message"]["content"] != []))
+
+    %{"uuid" => prompt} = List.last(before)
+    assert "--resume-session-at=#{prompt}" in again["argv"]
+    assert again["env"]["CLAUDE_CODE_RESUME_INTERRUPTED_TURN"] == "1"
+    assert again["env"]["CLAUDE_CODE_RESUME_REASON"] == "user_resume"
+
+    messages = context |> World.stream("Resumed") |> StreamState.list("message")
+    shown = for m <- messages, m["role"] == "user", m["text"] != "", do: m["text"]
+    assert shown == ["start and wait for it"]
+    # Claude went on from the prompt with no interruption marker left in its history.
+    assert Enum.any?(
+             messages,
+             &(&1["role"] == "assistant" and &1["text"] =~ "markers 0 resume 1")
+           )
+
+    assert Enum.any?(
+             context |> World.stream("Resumed") |> StreamState.list("turn-item"),
+             &(&1["type"] == "notification" and &1["summary"] == "Resumed thread")
+           )
+
+    context
+  end
+
+  # A turn sent after the one that left background work running (`left_running/1`),
+  # on the same selection, taken up and then stopped.
+  step "the user stops the Claude turn that came after it", context do
+    stop_waiting_turn(context, %{
+      "modelSelection" => %{
+        "instanceId" => "claudeAgent",
+        "model" => "claude-opus-4-6",
+        "options" => []
+      }
+    })
+  end
+
+  # A subagent Claude still runs after the stop launches a command in the background
+  # (`sidechain/3`): this thread's Claude process runs it, between the MC's turns.
+  step "a background subagent then starts a command of its own", context do
+    claude_says(context, %{
+      "type" => "assistant",
+      "parent_tool_use_id" => "agent-1",
+      "message" => %{
+        "id" => "m-sub-late",
+        "role" => "assistant",
+        "content" => [
+          %{
+            "type" => "tool_use",
+            "id" => "bash-late",
+            "name" => "Bash",
+            "input" => %{"command" => "npm run watch", "run_in_background" => true}
+          }
+        ]
+      }
+    })
+
+    World.await_thread(context, @thread, fn _state -> late_command_running?(context) end)
+    context
+  end
+
+  step "the subagent's command and the Claude process running it are untouched", context do
+    assert late_command_running?(context)
+    assert :sys.get_state(context.runtime).session == context.first_session
+    assert Process.alive?(context.first_session)
+    context
+  end
+
+  defp late_command_running?(context),
+    do:
+      Enum.any?(
+        command_items(context),
+        &(&1["nativeItemRef"]["nativeId"] == "bash-late" and &1["status"] == "running")
+      )
+
+  # Claude stopped before the MC kept its session: the provider thread names none.
+  step "a stopped Claude thread whose Claude session was never saved", context do
+    context = context |> World.fake_providers() |> World.launch_on(@thread, "claudeAgent", "hi")
+    World.await_runs(context, @thread, ["completed"])
+    context = stop_waiting_turn(context, %{})
+
+    for %{"id" => id} <- StreamState.list(World.stream(context, @thread), "provider-thread") do
+      World.put_entity(context, @thread, "provider-thread", id, %{
+        "s" => %{"nativeThreadRef" => nil, "nativeConversationHeadRef" => nil}
+      })
+    end
+
+    context
+  end
+
+  step "the user resumes the stopped Claude thread", context do
+    runs = World.runs(context, @thread)
+    stopped = last_run(World.stream(context, @thread))
+
+    context
+    |> Map.put(:runs_before_resume, runs)
+    |> World.dispatch_message(@thread, "", %{"manualContinuationOfRunId" => stopped["id"]})
+  end
+
+  # Only the runtime knows Claude's background work, so the resume's run starts and fails.
+  step "the resume fails, saying resuming would end the background work", context do
+    assert {:ok, _} = context.reply
+    World.await_runs(context, @thread, ["completed", "interrupted", "failed"])
+    assert_nothing_resumed(context)
+    [session] = StreamState.list(World.stream(context, @thread), "provider-session")
+
+    assert session["lastError"] ==
+             "Claude is still running background work, which resuming would end. Send a message to continue."
+
+    context
+  end
+
+  # The thread itself names no saved session, so the resume is refused with nothing added.
+  step "the resume fails, asking for a message to continue", context do
+    assert {:error, "Claude has no saved session to resume. Send a message to continue.", _} =
+             context.reply
+
+    assert World.runs(context, @thread) == context.runs_before_resume
+    assert_nothing_resumed(context)
+    context
+  end
+
+  defp stop_waiting_turn(context, extra) do
+    statuses = Enum.map(World.runs(context, @thread), & &1["status"])
+    context = World.post_message(context, @thread, "start and wait for it", extra)
+
+    World.await_thread(context, @thread, fn state ->
+      match?(%{"status" => "running", "startedAt" => s} when s != nil, last_run(state))
+    end)
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, @thread),
+        "runId" => last_run(World.stream(context, @thread))["id"]
+      })
+
+    World.await_runs(context, @thread, statuses ++ ["interrupted"])
+    context
+  end
+
+  defp last_run(state),
+    do: state |> StreamState.list("run") |> Enum.max_by(& &1["ordinal"], fn -> nil end)
+
+  # Nothing reached Claude: no empty message, as a resume sends, and no new process
+  # resuming the session.
+  defp assert_nothing_resumed(context) do
+    log = World.provider_log(context, "claude")
+    refute Enum.any?(log, &(get_in(&1, ["in", "message", "content"]) == []))
+
+    refute Enum.any?(
+             log,
+             &Enum.any?(&1["argv"] || [], fn arg -> arg =~ "--resume-session-at" end)
+           )
   end
 
   defp prompt_uuid(context) do

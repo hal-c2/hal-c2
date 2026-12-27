@@ -42,6 +42,7 @@ defmodule HalC2.Claude.ThreadRuntime do
     AppliedModel,
     ContinuationRetry,
     Entities,
+    Handoff,
     NativeSubagent,
     UnreadSteers,
     UserFacingErrors
@@ -612,6 +613,13 @@ defmodule HalC2.Claude.ThreadRuntime do
         message = background_change(state, turn) ->
           {:error, {:refused, message}}
 
+        message = resume_refusal(state, turn) ->
+          {:error, {:refused, message}}
+
+        # Claude takes up a stopped turn only as its process starts (`session_env/1`).
+        state.session != nil and Handoff.bare_resume?(turn) ->
+          state |> end_session() |> open_session(turn)
+
         true ->
           open_session(state, turn)
       end
@@ -656,7 +664,9 @@ defmodule HalC2.Claude.ThreadRuntime do
             state = announce_bypass(state, turn)
             state = put_in(state.turn[:prompt], %{uuid: uuid, started: false})
             state = Map.put(state, :wake_origins, [])
-            Session.send_message(state.session, claude_content(turn), [uuid: uuid] ++ opts)
+            # A resume says nothing new: Claude goes on with the stopped turn.
+            content = if Handoff.bare_resume?(turn), do: [], else: claude_content(turn)
+            Session.send_message(state.session, content, [uuid: uuid] ++ opts)
             {:reply, :ok, state}
 
           :ended ->
@@ -2386,6 +2396,119 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp background_change(_state, _turn), do: nil
 
+  # A resume (`Handoff.bare_resume?/1`) continues Claude's saved session, in a new process,
+  # which would end the background work Claude runs. A review's sandbox keeps the session
+  # out of reach, and one carried from another machine has yet to be opened here.
+  defp resume_refusal(state, turn) do
+    cond do
+      not Handoff.bare_resume?(turn) ->
+        nil
+
+      Map.get(turn, :native_thread_id) == nil or Map.get(turn, :fork) != nil or
+        Map.get(turn, :sandbox) == true or Map.get(turn, :review_sandbox) == true ->
+        "Claude has no saved session to resume. Send a message to continue."
+
+      state.session != nil and background?(state) ->
+        "Claude is still running background work, which resuming would end. Send a message to continue."
+
+      true ->
+        nil
+    end
+  end
+
+  # Where a session takes the conversation up. A resumed turn goes on from the last entry
+  # before the markers Claude left when the user stopped it (`resume_entry/2`): resumed
+  # past them, Claude finds a turn the user ended and runs nothing (Claude Code 2.1.241).
+  defp resume_at(turn) do
+    head = Map.get(turn, :head)
+
+    with true <- resumes_saved?(turn),
+         path when is_binary(path) <-
+           HalC2.PortableSessions.claude_transcript(
+             Entities.instance(turn.ids),
+             turn.native_thread_id,
+             turn.cwd
+           ),
+         uuid when is_binary(uuid) <- path |> transcript_entries() |> resume_entry(head) do
+      uuid
+    else
+      _ -> head
+    end
+  end
+
+  defp resumes_saved?(turn),
+    do: Handoff.bare_resume?(turn) and is_binary(Map.get(turn, :native_thread_id))
+
+  defp transcript_entries(path) do
+    path
+    |> File.stream!()
+    |> Enum.flat_map(fn line ->
+      case JSON.decode(line) do
+        {:ok, %{} = entry} -> [entry]
+        _ -> []
+      end
+    end)
+  rescue
+    File.Error -> []
+  end
+
+  @interrupted ["[Request interrupted by user]", "[Request interrupted by user for tool use]"]
+  @refused_tool "The user doesn't want to proceed with this tool use."
+
+  @doc """
+  The uuid a stopped turn resumes at, given a Claude transcript's entries in order: the
+  last message of the conversation, or `head` where a rollback cut it, read back along
+  each entry's `parentUuid` before the interruption markers that end it, and before the
+  refused tool results a stop during a tool call leaves. Nil when no marker ends it. As
+  Upstream's `claudeResumeSessionAt`.
+  """
+  @spec resume_entry([map], String.t() | nil) :: String.t() | nil
+  def resume_entry(entries, head \\ nil) do
+    messages =
+      Enum.filter(
+        entries,
+        &(&1["type"] in ["user", "assistant"] and &1["isSidechain"] != true and
+            is_binary(&1["uuid"]))
+      )
+
+    by_uuid = Map.new(messages, &{&1["uuid"], &1})
+    leaf = if head, do: by_uuid[head], else: List.last(messages)
+    chain = Stream.unfold(leaf, &(&1 && {&1, by_uuid[&1["parentUuid"]]}))
+
+    {markers, rest} = Enum.split_while(chain, &marker?/1)
+    for_tool? = Enum.any?(markers, &marker?(&1, ["[Request interrupted by user for tool use]"]))
+    {refused, rest} = if for_tool?, do: Enum.split_while(rest, &refused_tool?/1), else: {[], rest}
+
+    case {markers ++ refused, Enum.take(rest, 1)} do
+      {[_ | _], [%{"uuid" => uuid}]} -> uuid
+      _ -> nil
+    end
+  end
+
+  defp marker?(entry, texts \\ @interrupted),
+    do: user_blocks?(entry, &(&1["type"] == "text" and &1["text"] in texts))
+
+  defp refused_tool?(entry),
+    do:
+      user_blocks?(
+        entry,
+        &(&1["type"] == "tool_result" and &1["is_error"] == true and
+            refusal_text?(&1["content"]))
+      )
+
+  # A user entry whose content is blocks, each one `block?`.
+  defp user_blocks?(%{"type" => "user", "message" => %{"content" => [_ | _] = blocks}}, block?),
+    do: Enum.all?(blocks, &(is_map(&1) and block?.(&1)))
+
+  defp user_blocks?(_entry, _block?), do: false
+
+  defp refusal_text?(text) when is_binary(text), do: String.starts_with?(text, @refused_tool)
+
+  defp refusal_text?([%{"text" => text} | _]) when is_binary(text),
+    do: String.starts_with?(text, @refused_tool)
+
+  defp refusal_text?(_content), do: false
+
   defp background?(state), do: Enum.any?(state.work, fn {_, work} -> work.background end)
 
   # Whether the turn runs in another folder than the process, which stays in the one it
@@ -2545,17 +2668,21 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp take_selection(state, _selection), do: state
 
-  defp restart_session(state, turn) do
+  defp restart_session(state, turn), do: state |> end_session() |> ensure_session(turn)
+
+  defp end_session(state) do
     state = end_work(state, "interrupted")
     GenServer.stop(state.session)
-    ensure_session(%{state | session: nil}, turn)
+    %{state | session: nil}
   end
 
   # Whether the running session takes `turn`, unless it refuses the change (`retune/2`).
   defp keeps_session?(%{session: nil}, _turn), do: false
 
   defp keeps_session?(state, turn),
-    do: not moved?(state, turn) and LiveSettings.change(state.launch, turn.launch) != :restart
+    do:
+      not moved?(state, turn) and not Handoff.bare_resume?(turn) and
+        LiveSettings.change(state.launch, turn.launch) != :restart
 
   # The running session takes what it can of `wanted` live: `{:ok, state}` once it has,
   # `{:failed, state}` when Claude refused or did not answer (the launch is then unsure,
@@ -2661,7 +2788,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       title: title(state.thread_id),
       permission_mode: permission_mode(turn),
       resume: fork_or(turn, :thread, turn.native_thread_id),
-      resume_at: fork_or(turn, :turn, Map.get(turn, :head)),
+      resume_at: fork_or(turn, :turn, resume_at(turn)),
       fork_session: Map.get(turn, :fork) != nil,
       partial_messages: true,
       stop_hook: true,
@@ -2870,8 +2997,19 @@ defmodule HalC2.Claude.ThreadRuntime do
         path -> [{"CLAUDE_CONFIG_DIR", HalC2.Claude.Provider.expand_home(path)}]
       end
 
+    # A resumed turn (`resume_at/1`) is the one Claude goes on with, as Upstream's
+    # ClaudeAdapterV2 asks.
+    resume =
+      if resumes_saved?(turn),
+        do: [
+          {"CLAUDE_CODE_RESUME_INTERRUPTED_TURN", "1"},
+          {"CLAUDE_CODE_RESUME_REASON", "user_resume"}
+        ],
+        else: []
+
     (Enum.to_list(HalC2.Settings.instance_env(instance)) ++
        home ++
+       resume ++
        if(turn.launch.mcp,
          do: [{"MCP_TOOL_TIMEOUT", to_string(HalC2.Mcp.tool_timeout_ms())}],
          else: []

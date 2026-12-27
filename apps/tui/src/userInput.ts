@@ -16,6 +16,8 @@ export type UserInputOption = UserInputQuestionOption;
 export type UserInputQuestion = ContractUserInputQuestion & {
   /** The text a free answer starts from (a Pi editor dialog's current value), kept exactly. */
   readonly initialAnswer?: string;
+  /** The answer is a secret: sent exactly as typed, and never put in a draft. */
+  readonly secret?: boolean;
 };
 
 export interface PendingUserInput {
@@ -66,6 +68,7 @@ function parseQuestions(payload: Record<string, unknown> | null): UserInputQuest
       // A Pi editor dialog's current text, kept whole (spaces and line breaks included).
       ...(typeof record.initialAnswer === "string" ? { initialAnswer: record.initialAnswer } : {}),
       ...(optionsOnly ? { allowCustomAnswer: false } : {}),
+      ...(record.secret === true ? { secret: true } : {}),
     });
   }
   return questions.length > 0 ? questions : null;

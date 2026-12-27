@@ -719,7 +719,7 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
   # As the Codex app-server reports it: the error naming the limit, then the failed turn.
   step "the provider stops {string} because its usage limit was reached",
        %{args: [thread]} = context do
-    reach_limit(context, thread)
+    World.reach_codex_limit(context, thread)
   end
 
   step "{string} has messages for Codex queued, held because Codex reached its usage limit",
@@ -729,7 +729,7 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
       |> provider_turn(thread, "codex")
       |> World.queue_message(thread, "one")
       |> World.queue_message(thread, "two")
-      |> reach_limit(thread)
+      |> World.reach_codex_limit(thread)
       |> World.log_claude_prompts()
 
     assert Enum.all?(context.queued, &(run(context, &1)["queueHeld"] == true))
@@ -762,32 +762,6 @@ defmodule HalC2.Steps.Orchestration.QueueAndSteering do
     # The way out: resuming the queue sends them, in order.
     context = queue_command(context, "queue.resume", %{})
     assert_started_in_order(context, context.queued)
-  end
-
-  defp reach_limit(context, thread) do
-    {_pid, state} = World.codex_runtime(context, thread)
-    turn = %{"threadId" => state.native_thread_id, "turnId" => state.turn.native_turn_id}
-    error = %{"message" => "You've hit your usage limit."}
-
-    context
-    |> World.codex_notify(
-      thread,
-      "error",
-      Map.merge(turn, %{
-        "willRetry" => false,
-        "error" => Map.put(error, "codexErrorInfo", "usageLimitExceeded")
-      })
-    )
-    |> World.codex_notify(thread, "turn/completed", %{
-      "turn" => %{"id" => state.turn.native_turn_id, "status" => "failed", "error" => error}
-    })
-    |> tap(fn context ->
-      World.await_state(
-        context,
-        thread,
-        &(&1.entities["run"][context.running]["status"] == "failed")
-      )
-    end)
   end
 
   step "{string} and {string} stay queued in their original order",

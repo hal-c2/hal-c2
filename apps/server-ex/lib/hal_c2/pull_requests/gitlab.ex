@@ -21,7 +21,7 @@ defmodule HalC2.PullRequests.GitLab do
   named, as one "Pipeline" check.
   """
 
-  alias HalC2.PullRequests.GitHub
+  alias HalC2.PullRequests.{GitHub, SeenCommit}
   alias HalC2.SourceControl.Cli
 
   @timeout 30_000
@@ -51,6 +51,21 @@ defmodule HalC2.PullRequests.GitLab do
             }
             pageInfo { hasNextPage }
           }
+        }
+      }
+    }
+  }
+  """
+
+  @fingerprint_query """
+  query($fullPath: ID!, $iid: String!) {
+    project(fullPath: $fullPath) {
+      mergeRequest(iid: $iid) {
+        state updatedAt diffHeadSha detailedMergeStatus conflicts
+        headPipeline {
+          id status updatedAt
+          jobs(first: 100, retried: false) { nodes { id status } pageInfo { hasNextPage } }
+          downstream(first: 100) { nodes { id status } }
         }
       }
     }
@@ -120,15 +135,15 @@ defmodule HalC2.PullRequests.GitLab do
   @doc """
   What GitLab can do here, as `PullRequestCapabilities`: the merge request is read,
   with its checks, conversation and diff, and its viewed marks kept in this
-  environment; it is reviewed with `verdicts`, the ones its server takes (`detail/2`
-  says which), and its threads are answered and resolved.
+  environment; it is merged; it is reviewed with `verdicts`, the ones its server takes
+  (`detail/2` says which), and its threads are answered and resolved.
   """
   def capabilities(verdicts \\ ["comment", "approve"]),
     do: %{
       "diff" => true,
       "comment" => false,
-      "actions" => [],
-      "mergeMethods" => [],
+      "actions" => ["merge"],
+      "mergeMethods" => ["merge", "squash"],
       "search" => true,
       "viewedFiles" => "environment",
       "review" => %{
@@ -199,6 +214,8 @@ defmodule HalC2.PullRequests.GitLab do
 
   defp read_detail(project, number) do
     with {:ok, mr} <- merge_request(project, number, "?with_labels_details=true") do
+      merge? = state(mr) == "open" and get_in(mr, ["user", "can_merge"]) == true
+
       detail =
         %{
           "number" => number,
@@ -226,9 +243,9 @@ defmodule HalC2.PullRequests.GitLab do
               do: %{"name" => name, "color" => trimmed(l["color"])}
             ),
           "checks" => pipeline_checks(project, number, mr),
-          "mergeCapabilities" => %{"merge" => false, "squash" => false, "rebase" => false},
+          "mergeCapabilities" => %{"merge" => merge?, "squash" => merge?, "rebase" => false},
           "viewerPermissions" => %{
-            "actions" => [],
+            "actions" => if(merge?, do: ["merge"], else: []),
             "comment" => false,
             "resolve" => true,
             "verdicts" => ["comment", "approve"],
@@ -252,7 +269,7 @@ defmodule HalC2.PullRequests.GitLab do
   """
   def summary(project, number) do
     case read_detail(project, number) do
-      {:ok, detail, _mr} ->
+      {:ok, detail, mr} ->
         statuses = Enum.map(detail["checks"], & &1["status"])
 
         failed =
@@ -277,12 +294,30 @@ defmodule HalC2.PullRequests.GitLab do
         |> then(
           &if(failed == [], do: &1, else: Map.put(&1, "failedChecks", Enum.take(failed, 10)))
         )
+        |> put_present("needsRebase", needs_rebase(mr))
         |> HalC2.Projection.PullRequests.with_running(statuses)
 
       {:error, {reason, said}} ->
         if refused?(reason, said),
           do: {:error, {:forbidden, "#{project.repository}!#{number}: #{said}"}},
           else: {:error, reason}
+    end
+  end
+
+  @doc """
+  What one query says of all `summary/2` reads: equal answers mean it would answer the
+  same again. nil when GitLab did not say it whole (an older server without a field, more
+  jobs than a page).
+  """
+  def fingerprint(project, number) do
+    with {:ok,
+          %{"data" => %{"project" => %{"mergeRequest" => %{"diffHeadSha" => head} = mr}}} = said}
+         when is_binary(head) <- graphql(project, @fingerprint_query, number),
+         true <- said["errors"] in [nil, []],
+         false <- get_in(mr, ["headPipeline", "jobs", "pageInfo", "hasNextPage"]) == true do
+      mr
+    else
+      _ -> nil
     end
   end
 
@@ -874,6 +909,11 @@ defmodule HalC2.PullRequests.GitLab do
     end
   end
 
+  # The head GitLab will merge only once it is rebased onto the target, or nil: a project
+  # that merges by fast-forward asks for it when the target moved on (upstream #30312).
+  defp needs_rebase(%{"detailed_merge_status" => "need_rebase"} = mr), do: trimmed(mr["sha"])
+  defp needs_rebase(_mr), do: nil
+
   # GitLab counts changes as text, "1000+" past its limit.
   defp count(value) when is_binary(value) do
     case Integer.parse(value) do
@@ -1066,6 +1106,47 @@ defmodule HalC2.PullRequests.GitLab do
   defp graphql(project, query, number, more \\ []) do
     asked = ["query=" <> query, "fullPath=" <> project.repository, "iid=#{number}"]
     glab(project, ["api", "graphql"] ++ Enum.flat_map(asked, &["-f", &1]) ++ more)
+  end
+
+  @doc """
+  Merges `project`'s merge request `number` now, by `method` (`"merge"` or `"squash"`, or
+  nil for what the merge request itself is set to). It is merged at the head just read,
+  which GitLab compares, so a push in between fails the merge. With `seen`, a full commit
+  id, that head is `seen` or nothing is merged. GitLab's own refusal is what a viewer who
+  may not merge is shown.
+  """
+  def merge(project, number, method, seen \\ nil) do
+    with {:ok, mr} <- merge_request(project, number),
+         {:ok, head} <- head_to_merge(mr, seen) do
+      body = if method, do: %{sha: head, squash: method == "squash"}, else: %{sha: head}
+
+      case send_json(project, "PUT", path(project, number) <> "/merge", body) do
+        {:ok, _} ->
+          :ok
+
+        # A merge whose answer was lost is a merge all the same.
+        error ->
+          SeenCommit.settle(error, "merge", String.downcase(head), fn ->
+            with {:ok, mr} <- merge_request(project, number),
+                 do: {:ok, state(mr) == "merged", trimmed(mr["sha"])}
+          end)
+      end
+    end
+  end
+
+  defp head_to_merge(mr, seen) do
+    head = trimmed(mr["sha"])
+
+    cond do
+      head == nil ->
+        {:error, {:failed, "GitLab did not say which commit the merge request is at."}}
+
+      seen != nil and not SeenCommit.head?(seen, head) ->
+        SeenCommit.refuse("merge")
+
+      true ->
+        {:ok, head}
+    end
   end
 
   @doc "Answers thread `thread_id` of the merge request."

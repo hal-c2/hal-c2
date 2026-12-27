@@ -37,7 +37,9 @@ defmodule HalC2.PullRequests.Wakes do
   news synced before it went off.
   Unlinking drops the link and what it heard.
   The user's Stop ends the watches until the thread's next run (`stopped?/2`): it hears
-  nothing meanwhile, as a settled one does.
+  nothing meanwhile, as a settled one does. So does a thread whose provider is at its
+  usage limit (`HalC2.Orchestration.LimitRecovery.spent?/2`), which is checked again at the
+  reset.
   A link's `notify` (`subscribed/1`) names the kinds of news that wake its thread;
   news of another kind is heard without telling, so subscribing again later does
   not bring it back.
@@ -73,6 +75,8 @@ defmodule HalC2.PullRequests.Wakes do
   alias HalC2.Projection.PullRequests, as: Links
 
   @busy ~w(preparing starting running waiting queued)
+  # A month: longer than any limit's window, within what a timer takes.
+  @longest_timer 30 * 24 * 60 * 60_000
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -182,6 +186,15 @@ defmodule HalC2.PullRequests.Wakes do
     end
   end
 
+  def handle_info({:usage_limit_reset, id}, state) do
+    rows =
+      for {{_mc, id}, entry} <- HalC2.Shell.query(mc: :local, id: id, kind: "thread"),
+          do: {id, entry}
+
+    state = Map.update(state, :resets, %{}, &Map.delete(&1, id))
+    handle_info({:hal_c2_shell, {:rows, node(), rows}}, state)
+  end
+
   def handle_info({:DOWN, ref, :process, pid, _reason}, state) do
     if state.holds[pid] == ref,
       do: {:noreply, unhold(state, pid), :hibernate},
@@ -288,8 +301,25 @@ defmodule HalC2.PullRequests.Wakes do
           held?
       end)
 
+    state = Enum.reduce(rows, state, &check_at_reset/2)
     if held?, do: Map.put(state, :wakes_enabled, nil), else: state
   end
+
+  # A usage limit's reset changes no row, so a thread with links stopped on one is checked
+  # again then. One timer per reset a row names.
+  defp check_at_reset({id, {"thread", %{"usageLimitResetAt" => reset} = row}}, state) do
+    wait = (JS.epoch_ms(reset) || 0) - System.system_time(:millisecond)
+    resets = Map.get(state, :resets, %{})
+
+    if wait > 0 and row["pullRequests"] not in [nil, []] and resets[id] != reset do
+      Process.send_after(self(), {:usage_limit_reset, id}, min(wait, @longest_timer))
+      Map.put(state, :resets, Map.put(resets, id, reset))
+    else
+      state
+    end
+  end
+
+  defp check_at_reset(_row, state), do: state
 
   defp safe_check(id, known) do
     elem(do_check(id, known), 1)
@@ -441,14 +471,15 @@ defmodule HalC2.PullRequests.Wakes do
     idle? = not Enum.any?(runs, &(&1["status"] in @busy))
     # Wakes off (or unknown) hears as a settled thread's check does:
     # baselines only, the news itself left unheard for when they come back on. So does a
-    # child waiting for its usage limit to reset: news would only start a run into it. And
-    # one waiting to continue again: the news would take the place of its task.
+    # thread whose provider is at its usage limit: news would only start a run into it
+    # (upstream #21314). And a child waiting to continue again: the news would take the
+    # place of its task.
     away? =
       away?(thread) or not enabled? or
         stopped?(thread, HalC2.Projection.Shell.latest_run(runs)) or
+        LimitRecovery.spent?(state, System.system_time(:millisecond)) or
         (delegated?(thread) and
-           (Delegation.quiet?(state) or LimitRecovery.resumes_at(state) != nil or
-              ContinuationRetry.waiting?(state)))
+           (Delegation.quiet?(state) or ContinuationRetry.waiting?(state)))
 
     {quiet, told, news} = hear_links(links, away?, idle?, runs, gates)
 
@@ -584,8 +615,9 @@ defmodule HalC2.PullRequests.Wakes do
   @doc """
   The kinds of news a link can wake its thread with, the `notify` a subscription
   keeps (`subscribed/1`): a review or a comment from someone the repository trusts,
-  checks that start failing (or pass again after failing), a conflict with the base
-  branch, leaving the merge queue, a merge and a close.
+  checks that start failing (or pass again after failing) or wait for a maintainer's
+  approval, a conflict with the base branch or a rebase onto it that is needed, leaving
+  the merge queue, a merge and a close.
   """
   def events, do: @events
 
@@ -628,8 +660,8 @@ defmodule HalC2.PullRequests.Wakes do
   @heard_fields %{
     "merged" => ~w(state),
     "closed" => ~w(state),
-    "checks" => ~w(checksState checksFailed noChecksHead checksPassed),
-    "conflicts" => ~w(mergeability conflictHead),
+    "checks" => ~w(checksState checksFailed noChecksHead checksPassed approvalHead),
+    "conflicts" => ~w(mergeability conflictHead rebaseHead),
     "merge_queue" => ~w(mergeQueueRemovalAt),
     "reviews" => ~w(reviewActivityAt),
     "comments" => ~w(commentActivityAt)
@@ -673,13 +705,13 @@ defmodule HalC2.PullRequests.Wakes do
         |> Map.new(&{&1, held(heard, &1)})
 
       # A conflict heard before heads were kept has no head to restore, and a thread never
-      # told that checks pass has none of those.
+      # told that checks pass, wait for approval or need a rebase has none of those.
       next =
         heard
         |> advance(snapshot, consumed)
         |> Map.merge(kept)
         |> Map.reject(fn {key, value} ->
-          key in ~w(conflictHead checksPassed) and value == nil
+          key in ~w(conflictHead checksPassed approvalHead rebaseHead) and value == nil
         end)
 
       # Restoring a pending comment's marker on a link heard before comment
@@ -721,7 +753,9 @@ defmodule HalC2.PullRequests.Wakes do
   def event(:checks_passing), do: "checks"
   def event(:checks_passed), do: "checks"
   def event(:no_checks), do: "checks"
+  def event(:awaiting_approval), do: "checks"
   def event(:conflicting), do: "conflicts"
+  def event(:needs_rebase), do: "conflicts"
   def event({:left_merge_queue, _reason}), do: "merge_queue"
   def event({:activity, %{"kind" => "review"}}), do: "reviews"
   def event({:activity, _comment}), do: "comments"
@@ -773,20 +807,40 @@ defmodule HalC2.PullRequests.Wakes do
     |> advance_conflict(heard, snapshot, mergeability)
     |> advance_no_checks(heard, snapshot)
     |> advance_passed(heard, snapshot, told)
+    |> advance_head(heard, "approvalHead", snapshot["checksAwaitingApproval"])
+    |> advance_head(heard, "rebaseHead", snapshot["needsRebase"])
     |> advance_refused(heard)
   end
 
-  # `checksPassed` is the head, and how many checks, the thread was last told pass. A
-  # snapshot naming no head tells of the one already known.
+  # `approvalHead` and `rebaseHead`: the last head the thread heard waits for approval of
+  # its checks, or needs a rebase. A snapshot that names none keeps it, so one head is
+  # told once.
+  defp advance_head(next, heard, key, head) do
+    case head || heard[key] do
+      nil -> next
+      head -> Map.put(next, key, head)
+    end
+  end
+
+  # `checksPassed` is the head, and how many checks, the thread was last told pass, with
+  # `rest` when they were only the required ones and others had not finished
+  # (`checksAllPassed` nil). A snapshot naming no head tells of the one already known.
   defp advance_passed(next, heard, snapshot, told) do
     before = heard["checksPassed"]
 
     passed =
       if Enum.any?(told, &(&1 in [:checks_passing, :checks_passed])),
-        do: %{
-          "head" => snapshot["headSha"] || (before || %{})["head"],
-          "count" => snapshot["checksPassed"]
-        },
+        do:
+          %{
+            "head" => snapshot["headSha"] || (before || %{})["head"],
+            "count" => snapshot["checksPassed"]
+          }
+          |> then(
+            &if(Map.has_key?(snapshot, "checksAllPassed") and snapshot["checksAllPassed"] == nil,
+              do: Map.put(&1, "rest", true),
+              else: &1
+            )
+          ),
         else: before
 
     if passed, do: Map.put(next, "checksPassed", passed), else: next
@@ -923,9 +977,11 @@ defmodule HalC2.PullRequests.Wakes do
   or a close; while open, checks that went to failing, checks that pass again after
   the thread heard they failed (`:checks_passing`), or with `passing?` checks that pass
   at all (`:checks_passed`), once for a head and again when more of its checks have
-  passed or they failed meanwhile, a conflict with the base branch, and leaving the
-  merge queue (`{:left_merge_queue, reason}`) later than any removal it heard, a head
-  with no checks 15 minutes on (`:no_checks`) once per head; and the
+  passed, when the ones not required have too, or when they failed meanwhile, a conflict
+  with the base branch, and leaving the
+  merge queue (`{:left_merge_queue, reason}`) later than any removal it heard; once per
+  head, no checks 15 minutes on (`:no_checks`), checks that wait for a maintainer's
+  approval (`:awaiting_approval`) and a rebase that is needed (`:needs_rebase`); and the
   newest review and the newest comment each newer than any of its kind it heard
   (`{:activity, activity}`). One by the signed-in account counts only when none of the
   thread's `runs` was going as it was posted: that one is the agent's own. A removal is open-only news, so one whose pull
@@ -950,11 +1006,16 @@ defmodule HalC2.PullRequests.Wakes do
         {:left_merge_queue, removal["reason"]},
       open? and Map.has_key?(heard, "noChecksHead") and is_binary(snapshot["noChecks"]) and
         snapshot["noChecks"] == snapshot["headSha"] and
-        heard["noChecksHead"] != snapshot["noChecks"] and :no_checks
+        heard["noChecksHead"] != snapshot["noChecks"] and :no_checks,
+      open? and news_of_head?(heard["approvalHead"], snapshot["checksAwaitingApproval"]) and
+        :awaiting_approval,
+      open? and news_of_head?(heard["rebaseHead"], snapshot["needsRebase"]) and :needs_rebase
     ]
     |> Enum.filter(& &1)
     |> Kernel.++(activity_changes(heard, snapshot, runs))
   end
+
+  defp news_of_head?(heard, head), do: is_binary(head) and head != heard
 
   defp passed(%{"checksFailed" => true}, _snapshot, passing?),
     do: if(passing?, do: :checks_passed, else: :checks_passing)
@@ -968,7 +1029,8 @@ defmodule HalC2.PullRequests.Wakes do
       is_map(told) and is_binary(head) and is_binary(told["head"]) and head != told["head"]
 
     passing? and
-      (told == nil or pushed? or (snapshot["checksPassed"] || 0) > (told["count"] || 0)) and
+      (told == nil or pushed? or (snapshot["checksPassed"] || 0) > (told["count"] || 0) or
+         (told["rest"] == true and is_integer(snapshot["checksAllPassed"]))) and
       :checks_passed
   end
 
@@ -1092,32 +1154,11 @@ defmodule HalC2.PullRequests.Wakes do
         :checks_failing ->
           "- Checks are failing. #{failing_checks(link)}See which with `gh pr checks #{url}`."
 
-        :checks_passing ->
-          "- Checks pass again."
-
-        :checks_passed ->
-          checks_passed(link)
-
-        :no_checks ->
-          no_checks(link)
-
-        :conflicting ->
-          "- It conflicts with its base branch."
-
-        :refused ->
-          refused_line()
-
-        :merged ->
-          "- It was merged."
-
-        :closed ->
-          "- It was closed without merging."
-
         {:left_merge_queue, reason} ->
           "- " <> left_merge_queue(link, repository, number, reason)
 
-        {:activity, activity} ->
-          "- " <> said(activity)
+        change ->
+          plain_change(link, change)
       end)
 
     """
@@ -1144,32 +1185,8 @@ defmodule HalC2.PullRequests.Wakes do
         :checks_failing ->
           "- Checks are failing. #{failing_checks(link)}Each failing status's `target_url` links its job's log."
 
-        :checks_passing ->
-          "- Checks pass again."
-
-        :checks_passed ->
-          checks_passed(link)
-
-        :no_checks ->
-          no_checks(link)
-
-        :conflicting ->
-          "- It conflicts with its base branch."
-
-        :refused ->
-          refused_line()
-
-        :merged ->
-          "- It was merged."
-
-        :closed ->
-          "- It was closed without merging."
-
-        {:left_merge_queue, _reason} ->
-          "- It left the merge queue."
-
-        {:activity, activity} ->
-          "- " <> said(activity)
+        change ->
+          plain_change(link, change)
       end)
 
     """
@@ -1243,6 +1260,15 @@ defmodule HalC2.PullRequests.Wakes do
   defp plain_change(link, :checks_passed), do: checks_passed(link)
   defp plain_change(link, :no_checks), do: no_checks(link)
   defp plain_change(_link, :conflicting), do: "- It conflicts with its base branch."
+
+  defp plain_change(_link, :needs_rebase),
+    do: "- It needs a rebase onto its base branch before it can merge."
+
+  defp plain_change(_link, :awaiting_approval),
+    do:
+      "- Its checks are held for approval: the workflows of its latest commit run only once a " <>
+        "maintainer gives it. Nothing says they passed."
+
   defp plain_change(_link, :refused), do: refused_line()
   defp plain_change(_link, :merged), do: "- It was merged."
   defp plain_change(_link, :closed), do: "- It was closed without merging."
@@ -1257,29 +1283,11 @@ defmodule HalC2.PullRequests.Wakes do
         :checks_failing ->
           "- Checks are failing. #{failing_checks(link)}Each failing build's link opens its log."
 
-        :checks_passing ->
-          "- Checks pass again."
-
-        :checks_passed ->
-          checks_passed(link)
-
-        :conflicting ->
-          "- It conflicts with its base branch."
-
-        :refused ->
-          refused_line()
-
-        :merged ->
-          "- It was merged."
-
         :closed ->
           "- It was abandoned."
 
-        {:left_merge_queue, _reason} ->
-          "- It left the merge queue."
-
-        {:activity, activity} ->
-          "- " <> said(activity)
+        change ->
+          plain_change(link, change)
       end)
 
     """
@@ -1340,9 +1348,12 @@ defmodule HalC2.PullRequests.Wakes do
       "None may be set to run for this change; nothing says they passed."
   end
 
-  # How many passed is said when the read counted them (the snapshot's `checksPassed`).
+  # How many passed is said when the read counted them (the snapshot's
+  # `checksPassed`, and `checksAllPassed` with the ones the branch does not require).
   defp checks_passed(link) do
-    case get_in(link, ["snapshot", "checksPassed"]) do
+    snapshot = link["snapshot"] || %{}
+
+    case snapshot["checksAllPassed"] || snapshot["checksPassed"] do
       count when is_integer(count) and count > 1 -> "- All #{count} checks passed."
       _ -> "- All checks passed."
     end
@@ -1520,7 +1531,9 @@ defmodule HalC2.PullRequests.Wakes do
   defp label(:no_checks), do: "no checks reported"
   defp label(:checks_passing), do: "checks pass"
   defp label(:checks_passed), do: "checks passed"
+  defp label(:awaiting_approval), do: "checks await approval"
   defp label(:conflicting), do: "merge conflict"
+  defp label(:needs_rebase), do: "needs a rebase"
   defp label(:merged), do: "merged"
   defp label(:closed), do: "closed"
   defp label(:refused), do: "stopped watching, access refused"
@@ -1532,7 +1545,8 @@ defmodule HalC2.PullRequests.Wakes do
     failed_queue? = {:left_merge_queue, "failed_checks"} in changes
 
     cond do
-      failed_queue? or Enum.any?(changes, &(&1 in [:checks_failing, :conflicting, :refused])) ->
+      failed_queue? or
+          Enum.any?(changes, &(&1 in [:checks_failing, :conflicting, :needs_rebase, :refused])) ->
         "failed"
 
       :closed in changes ->

@@ -132,7 +132,7 @@ Feature: Sharing GitHub access between environments
 
   # Upstream #17729: only the thread's own environment updates its link, and a settled
   # thread no longer polls, so a state seen through another environment never reached it.
-  @backlog @mc @desktop @mobile
+  @backlog-desktop @backlog-mobile @mc @desktop @mobile
   Scenario: A pull request state seen through another environment reaches the thread that links it
     Given the settled thread "t1" on the local environment links pull request 42, last seen open
     And pull request 42 has since been closed
@@ -141,13 +141,13 @@ Feature: Sharing GitHub access between environments
     And it reads pull request 42 from GitHub itself before changing "t1"'s link
     And "t1"'s tab, sidebar badge and tooltip show it closed
 
-  @backlog @mc
+  @mc
   Scenario: A state told by another environment is checked at most once in five minutes
     Given "build-box" told the local environment that pull request 42 is closed two minutes ago
     When "build-box" tells it the same again
     Then the local environment does not read pull request 42 from GitHub again
 
-  @backlog @mc
+  @mc
   Scenario: A wrong state told by another environment changes nothing on its own
     Given pull request 42 is open on GitHub
     When "build-box" tells the local environment that pull request 42 is merged
@@ -197,7 +197,7 @@ Feature: Sharing GitHub access between environments
     And saving a credential or turning a host on or off in Settings asks again
 
   # Upstream #19030: a repository on a host nothing recognises failed every pull request lookup.
-  @backlog @mc
+  @mc
   Scenario: A repository on a host nothing recognises has no pull requests
     Given the project "shop" has its remote on "git.example.internal", a host no hosting tool recognises
     When the status of "shop" is refreshed
@@ -210,7 +210,7 @@ Feature: Sharing GitHub access between environments
     When a client asks "build-box" who it is on "github.com"
     Then it is refused with "The signed-in account could not be verified."
 
-  @backlog @mc
+  @mc
   Scenario: An operation for another host than its project's is not run as the expected account
     Given the client expects "build-box" to act as the account of "octocat"
     When the client merges a pull request on "git.example.test" through "build-box"
@@ -235,7 +235,7 @@ Feature: Sharing GitHub access between environments
 
   # Legacy: apps/server/src/sourceControl/GitHubCli.ts (executeRaw env)
   # Legacy: apps/server/src/sourceControl/GitHubCli.test.ts (pins concurrent cached commands to their own verified credentials)
-  @backlog @mc
+  @mc
   Scenario: Commands for two verified accounts at once each run as their own account
     Given "build-box" verified one account on "github.com" and another on a self-hosted GitHub
     When both accounts' reads run at the same moment
@@ -243,9 +243,7 @@ Feature: Sharing GitHub access between environments
     And neither account's credential is overridden by one set in the environment
 
   # Upstream #23695: hostless GitLab CLI commands read and merged the merge request on another remote's host.
-  # Stays @backlog: every glab call now runs with GITLAB_HOST set to the project's host (the read is
-  # covered in pull_requests_test.exs), but the MC cannot merge a GitLab merge request yet, #3273.
-  @backlog @mc @priority-high
+  @mc @priority-high
   Scenario: A GitLab merge request is read and merged on the host it was found on
     Given the project "shop" has "origin" on "gitlab.acme.dev" and "gitlab" on "gitlab.com"
     And merge request 7 was found on "gitlab.acme.dev"

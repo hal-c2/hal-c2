@@ -1277,23 +1277,32 @@ defmodule HalC2.Plugins do
   @doc """
   Tells the running notification channels that a turn in `thread_id` ended with
   `status`, unless a client has the thread in the foreground
-  (`HalC2.BackgroundPolicy.watched?/1`).
+  (`HalC2.BackgroundPolicy.watched?/1`), and the extension that started the thread
+  (`tell_owner/3`).
   """
   def turn_finished(thread_id, status, failure \\ nil) do
     channels = running("notificationChannel")
-    thread = fn -> thread(thread_id) end
 
     if channels != [] and not HalC2.BackgroundPolicy.watched?(thread_id) do
       notify(channels, %{
         "type" => "turn.finished",
         "threadId" => thread_id,
-        "title" => thread.()["title"],
+        "title" => thread(thread_id)["title"],
         "status" => status
       })
     end
 
-    # The extension that started the thread hears of it too.
-    with %{"plugin" => %{"id" => owner} = mark} <- thread.(),
+    tell_owner(thread_id, status, failure: failure)
+  end
+
+  @doc """
+  Tells the extension that started `thread_id` alone that a turn there ended, with the
+  turn's `:failure`. `started: false` is a turn that ended before its agent started: its
+  worktree could not be set up, or the user stopped it, or archived or deleted the
+  thread, first. The plugin would otherwise wait for a turn that never comes.
+  """
+  def tell_owner(thread_id, status, opts \\ []) do
+    with %{"plugin" => %{"id" => owner} = mark} <- thread(thread_id),
          {^owner, module, settings, sup} <- List.keyfind(runs("extension"), owner, 0),
          true <- function_exported?(module, :handle_event, 2) do
       # The failure rides along so the owner can tell a usage limit (wait for its
@@ -1305,7 +1314,8 @@ defmodule HalC2.Plugins do
           "status" => status,
           "plugin" => mark
         }
-        |> Map.merge(failure_event(failure))
+        |> Map.merge(failure_event(opts[:failure]))
+        |> Map.merge(if opts[:started] == false, do: %{"started" => false}, else: %{})
 
       context = %{id: owner, settings: settings, thread_id: thread_id}
 

@@ -166,7 +166,7 @@ defmodule HalC2.AcpSessionOpenTest do
     File.write!(Path.join(Acp.dir(ctx), "acme.uncancelled"), "")
     ctx = Acp.launch(ctx, "Work", "acme", "wait")
     thread = ctx.threads["Work"]
-    Acp.await_stream(thread, fn _ -> prompts(ctx) != [] end)
+    Acp.await_request(ctx, "acme", "session/prompt")
 
     {:ok, _} =
       HalC2.Orchestration.dispatch(%{

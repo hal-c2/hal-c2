@@ -42,7 +42,7 @@ defmodule HalC2.ProviderUsageLimits do
   require Logger
 
   alias HalC2.Paths
-  alias HalC2.ProviderUsageLimits.{Acp, Claude, ClaudeResetCredits, Codex}
+  alias HalC2.ProviderUsageLimits.{Acp, Claude, ClaudeResetCredits, Codex, Muse}
 
   @instances ["codex", "claudeAgent"]
   @kind_order %{"session" => 0, "weekly" => 1, "monthly" => 2, "other" => 3}
@@ -192,9 +192,45 @@ defmodule HalC2.ProviderUsageLimits do
     :exit, _ -> :ok
   end
 
+  @doc """
+  A turn of `instance` on `model` failed at its usage limit, which `resets_at` lifts (nil
+  when the provider did not say). The instance's limits are read again at once, off the
+  calling process; turns that failed before a read began share it. Until the reset the
+  model counts as out of usage (`stopped/2`) whatever that read says.
+  """
+  def limit_reached(instance, model, resets_at) do
+    failed_at = System.monotonic_time()
+    GenServer.cast(__MODULE__, {:limit_reached, instance, model, resets_at, failed_at})
+  end
+
+  @doc "A turn of `instance` on `model` completed, so an earlier stop at its limit is over."
+  def turn_completed(instance, model) do
+    if lookup({:stopped, instance, model}),
+      do: GenServer.cast(__MODULE__, {:turn_completed, instance, model}),
+      else: :ok
+  end
+
+  @doc "The limit a turn of `instance` on `model` last stopped at, as a used-up window, or nil."
+  def stopped(instance, model), do: lookup({:stopped, instance, model})
+
+  @doc "Every published window, and every limit a turn stopped at (`stopped/2`)."
+  def windows do
+    Enum.flat_map(:ets.tab2list(__MODULE__), fn
+      {{:stopped, _instance, _model}, window} -> [window]
+      {instance, %{"windows" => windows}} when is_binary(instance) -> windows
+      _ -> []
+    end)
+  rescue
+    ArgumentError -> []
+  end
+
   @doc "Merges a turn's sparse window update (`[ServerProviderUsageWindow]`) into `instance`."
   def update(_instance, []), do: :ok
   def update(instance, windows), do: GenServer.cast(__MODULE__, {:update, instance, windows})
+
+  @doc "Records a `usage/changed` notification of Muse instance `instance` (`Muse`)."
+  def muse_event(instance, params),
+    do: GenServer.cast(__MODULE__, {:muse_event, instance, params})
 
   @doc "Merges a Claude `rate_limit_event`'s `rate_limit_info` into `instance`."
   def claude_event(instance, info),
@@ -478,7 +514,11 @@ defmodule HalC2.ProviderUsageLimits do
     with who when who != nil <- identity(account, key) do
       before = lookup({:signed_in, instance})
       :ets.insert(__MODULE__, {{:signed_in, instance}, who})
-      if before not in [nil, who], do: HalC2.Plugins.provider_account(instance)
+
+      if before not in [nil, who] do
+        forget_stops(instance)
+        HalC2.Plugins.provider_account(instance)
+      end
     end
   end
 
@@ -503,6 +543,7 @@ defmodule HalC2.ProviderUsageLimits do
        claude_names: %{},
        redeem_keys: load_attempts(),
        redeemed: %{},
+       probed_at: %{},
        providers: provider_settings(HalC2.Settings.settings())
      }, {:continue, :boot}}
   end
@@ -516,6 +557,7 @@ defmodule HalC2.ProviderUsageLimits do
     {:ok,
      state
      |> Map.put_new(:providers, nil)
+     |> Map.put_new(:probed_at, %{})
      |> Map.update(:claude_names, %{}, fn
        names when is_map(names) -> names
        nil -> %{}
@@ -648,6 +690,8 @@ defmodule HalC2.ProviderUsageLimits do
   # A reset is reported once the limits were read again. The windows shown until then are
   # known to be stale, so a read that fails is repeated, twice at most.
   defp confirm(state, instance, driver, outcome) do
+    if outcome == "reset", do: forget_stops(instance)
+
     waits =
       if outcome == "reset",
         do: Application.get_env(:hal_c2, :reset_confirm_waits_ms, [1_000, 2_000]),
@@ -771,6 +815,46 @@ defmodule HalC2.ProviderUsageLimits do
     {:noreply, state}
   end
 
+  # Each thread's CLI tells of the one account, so an older observation may come last. The
+  # tier is the plan, shown as the account's label.
+  def handle_cast({:muse_event, instance, params}, state) do
+    observed = params["observedAtMs"] || 0
+    windows = Muse.windows(params)
+
+    if windows != [] and instance in Muse.instances() and
+         observed >= (lookup({:observed, instance}) || 0) do
+      :ets.insert(__MODULE__, {{:observed, instance}, observed})
+      account = if is_binary(params["tier"]), do: %{"label" => params["tier"]}, else: %{}
+      {:noreply, state} = handle_cast({:account, instance, account, nil}, state)
+      handle_cast({:update, instance, windows}, state)
+    else
+      {:noreply, state}
+    end
+  end
+
+  def handle_cast({:limit_reached, instance, model, resets_at, failed_at}, state) do
+    if iso(resets_at) do
+      window = %{"id" => "stopped", "usedPercent" => 100, "resetsAt" => resets_at}
+
+      if stopped(instance, model) != window do
+        :ets.insert(__MODULE__, {{:stopped, instance, model}, window})
+        HalC2.Settings.notify_providers()
+      end
+    end
+
+    probed_at = state.probed_at[instance]
+
+    if instance in all() and (probed_at == nil or probed_at < failed_at),
+      do: {:noreply, probe(state, [instance])},
+      else: {:noreply, state}
+  end
+
+  def handle_cast({:turn_completed, instance, model}, state) do
+    :ets.delete(__MODULE__, {:stopped, instance, model})
+    HalC2.Settings.notify_providers()
+    {:noreply, state}
+  end
+
   # A cast queued across a hot upgrade, from when every event was the built-in's.
   def handle_cast({:claude_event, info}, state),
     do: handle_cast({:claude_event, "claudeAgent", info}, state)
@@ -846,6 +930,8 @@ defmodule HalC2.ProviderUsageLimits do
   def handle_info({:hal_c2_settings, _mc, settings}, state) do
     now = provider_settings(settings)
     changed = changed_ids(state.providers, now)
+    Enum.each(changed, &forget_stops/1)
+    forget_reported(changed)
     affected = for id <- all(), id in changed or HalC2.Acp.driver(id) in changed, do: id
     state = %{state | providers: now}
     {:noreply, if(changed == [], do: state, else: probe(state, affected))}
@@ -872,6 +958,25 @@ defmodule HalC2.ProviderUsageLimits do
         do: id
   end
 
+  # Turns that stopped on another account, or before a reset was redeemed, say nothing of
+  # the usage left now.
+  defp forget_stops(instance) do
+    if :ets.select_delete(__MODULE__, [{{{:stopped, instance, :_}, :_}, [], [true]}]) > 0,
+      do: HalC2.Settings.notify_providers()
+  end
+
+  # What Muse reported may be another account's under the new settings, and nothing can be
+  # asked: its limits show again once a thread reports them.
+  defp forget_reported(changed) do
+    for instance <- :ets.select(__MODULE__, [{{{:observed, :"$1"}, :_}, [], [:"$1"]}]),
+        instance in changed or "muse" in changed do
+      for key <- [{:observed, instance}, {:account, instance}, instance],
+          do: :ets.delete(__MODULE__, key)
+
+      HalC2.Settings.notify_providers()
+    end
+  end
+
   # The instances with published limits.
   defp published,
     do: :ets.select(__MODULE__, [{{:"$1", :_}, [{:is_binary, :"$1"}], [:"$1"]}])
@@ -884,9 +989,12 @@ defmodule HalC2.ProviderUsageLimits do
   defp probe(state, instances) do
     checked_at = HalC2.Orchestration.Entities.now()
     all = all()
+    reported = Muse.instances()
 
     # Limits of a provider that was disabled or went missing are not shown.
-    for instance <- published(), instance not in all or not probed?(instance) do
+    for instance <- published(),
+        instance not in reported,
+        instance not in all or not probed?(instance) do
       :ets.delete(__MODULE__, instance)
       HalC2.Settings.notify_providers()
     end
@@ -900,6 +1008,7 @@ defmodule HalC2.ProviderUsageLimits do
     state = %{
       state
       | claude_names: Map.take(claude_names(state), all),
+        probed_at: Map.merge(state.probed_at, Map.new(instances, &{&1, System.monotonic_time()})),
         redeem_keys: attempts,
         redeemed: kept.(state.redeemed)
     }

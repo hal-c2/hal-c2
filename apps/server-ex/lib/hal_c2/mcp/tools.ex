@@ -3,8 +3,8 @@ defmodule HalC2.Mcp.Tools do
   The tools of the `hal-c2` MCP server (`HalC2.Mcp`), each acting as the thread whose
   agent called it. Definitions come from `priv/mcp_tools.json` and, for moving threads
   between machines, `priv/mcp_mc_tools.json`; only the tools implemented here and in the
-  area modules (`HalC2.Mcp.Tools.Threads`, `Queue`, `Projects`, `PullRequests` and
-  `Pages`), which share the access helpers below, are advertised.
+  area modules (`HalC2.Mcp.Tools.Threads`, `Queue`, `Projects`, `PullRequests`, `Pages`
+  and `Secrets`), which share the access helpers below, are advertised.
 
   The access rules: a caller reaches the threads of every project of this MC, bar a
   few callers and threads kept to their project (`reach/3`); a list or search starts
@@ -26,7 +26,8 @@ defmodule HalC2.Mcp.Tools do
     HalC2.Mcp.Tools.Queue,
     HalC2.Mcp.Tools.Projects,
     HalC2.Mcp.Tools.PullRequests,
-    HalC2.Mcp.Tools.Pages
+    HalC2.Mcp.Tools.Pages,
+    HalC2.Mcp.Tools.Secrets
   ]
 
   @delegation ~w(delegate_task task_status task_cancel)
@@ -215,6 +216,16 @@ defmodule HalC2.Mcp.Tools do
     end
   end
 
+  def begin_call("request_secret", args, %{thread_id: id} = caller) when is_binary(id) do
+    case caller_row(caller) do
+      {:ok, me} ->
+        secret_wait(HalC2.Mcp.Tools.Secrets.begin_request(args, Map.put(caller, :row, me)))
+
+      error ->
+        {:done, error}
+    end
+  end
+
   def begin_call(name, args, caller), do: {:done, call(name, args, caller)}
 
   # `HalC2.Pump` matches messages by tag, so a local wait consumes `:hal_c2_stream`
@@ -237,6 +248,9 @@ defmodule HalC2.Mcp.Tools do
 
   def step({:clone_wait, clone}, event),
     do: clone_wait(HalC2.Mcp.Tools.Projects.step_clone(clone, event))
+
+  def step({:secret_wait, waiting}, _event),
+    do: secret_wait(HalC2.Mcp.Tools.Secrets.step_request(waiting))
 
   def step({:thread_wait, tw_state}, _event) do
     try do
@@ -275,6 +289,11 @@ defmodule HalC2.Mcp.Tools do
     do: {:receive, tags, timeout, {:clone_wait, clone}}
 
   defp clone_wait({:done, _answer} = done), do: done
+
+  defp secret_wait({:receive, tags, timeout, waiting}),
+    do: {:receive, tags, timeout, {:secret_wait, waiting}}
+
+  defp secret_wait({:done, _answer} = done), do: done
 
   @doc "Runs a tool: `{:ok, result}` or `{:error, code, message}` (`OrchestratorMcpFailure`)."
   # An agent outside any thread acts as no thread: it reaches the tools that name what

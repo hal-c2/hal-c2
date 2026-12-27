@@ -459,7 +459,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
 
   step "the registry cannot be reached", context do
     # A closed loopback port: nothing answers there.
-    Application.put_env(:hal_c2, :acp_registry_url, "http://127.0.0.1:1/registry.json")
+    World.put_app_env(:acp_registry_url, "http://127.0.0.1:1/registry.json")
     context
   end
 
@@ -918,11 +918,8 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     {entry, ctx} = await_acme(ctx, &(get_in(&1, ["auth", "action"]) == nil))
     refute entry["auth"]["action"]
     # The agent heard the answer.
-    Acp.await_stream(thread(ctx), fn _ ->
-      Enum.any?(
-        Acp.log(ctx, "acme"),
-        &(&1["id"] == "url-login-1" and &1["result"] == %{"action" => "accept"})
-      )
+    Acp.await_log(ctx, "acme", fn log ->
+      Enum.any?(log, &(&1["id"] == "url-login-1" and &1["result"] == %{"action" => "accept"}))
     end)
 
     ctx
@@ -1060,7 +1057,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
       Enum.any?(HalC2.StreamState.list(state, "run"), &(&1["status"] == "running"))
     end)
 
-    Acp.await_stream(thread(ctx), fn _ -> Acp.requests(ctx, "acme", "session/prompt") != [] end)
+    Acp.await_request(ctx, "acme", "session/prompt")
     ctx
   end
 
@@ -1160,7 +1157,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
         args: ["-c", "exec 3>#{sh(hold)}; echo holding; read line; echo go >&3"]
       ])
 
-    sending = Task.async(fn -> Acp.follow_up(ctx, ctx.thread, "wait") end)
+    sending = Task.async(fn -> Acp.follow_up(ctx, ctx.thread, "stop this") end)
     assert_receive {^port, {:data, "holding\n"}}, 30_000
     assert [_] = Acp.requests(ctx, "acme", "session/prompt")
 
@@ -1194,7 +1191,8 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     # The stop was recorded before the prompt was queued, so the runtime kept the
     # prompt back once the session opened (`TurnWriter.started/1`, #1737): the agent
     # never hears the stopped turn, so no cancel can overtake it, and the next prompt
-    # is the only one after the first turn's.
+    # is the only one after the first turn's. It brings the stopped message along, as one
+    # the agent never got.
     order =
       for %{"event" => "request", "method" => method} = entry <- Acp.log(context, "acme"),
           method in ["session/prompt", "session/cancel"],
@@ -1202,7 +1200,9 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
 
     assert [{"session/prompt", first}, {"session/prompt", next_text}] = order
     assert first =~ "hello"
-    assert next_text =~ "next"
+    assert String.ends_with?(next_text, "\n\nnext")
+    assert next_text =~ "its agent never got this message"
+    assert next_text =~ "User: stop this"
     assert [%{"text" => "Hello from acme"} | _] = Enum.reverse(assistant_items(context))
     context
   end
@@ -2887,7 +2887,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
 
   step "the MC could not reach the registry a minute ago and used its cached copy", context do
     ctx = seed_fetch(context, 0)
-    Application.put_env(:hal_c2, :acp_registry_url, "http://127.0.0.1:1/registry.json")
+    World.put_app_env(:acp_registry_url, "http://127.0.0.1:1/registry.json")
     # The forced fetch fails and the cached copy serves; that is on record now.
     {:ok, [_]} = HalC2.Acp.Catalog.index(true)
     {_, agents, fresh} = :persistent_term.get({HalC2.Acp.Catalog, :index})
@@ -2896,7 +2896,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     HalC2.PersistentTerm.put({HalC2.Acp.Catalog, :index}, {at, agents, false})
     # The failure itself is a minute old too, past the backoff a search honours.
     HalC2.PersistentTerm.put({HalC2.Acp.Catalog, :fetch_failed_at}, at)
-    Application.put_env(:hal_c2, :acp_registry_url, "#{ctx.acp.base}/registry.json")
+    World.put_app_env(:acp_registry_url, "#{ctx.acp.base}/registry.json")
     Map.put(ctx, :fetches_before, fetches(ctx))
   end
 
@@ -3180,7 +3180,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
       :gen_tcp.listen(0, [:binary, packet: :raw, active: false, ip: {127, 0, 0, 1}])
 
     {:ok, port} = :inet.port(listen)
-    Application.put_env(:hal_c2, :acp_registry_url, "http://127.0.0.1:#{port}/registry.json")
+    World.put_app_env(:acp_registry_url, "http://127.0.0.1:#{port}/registry.json")
 
     server =
       Task.async(fn ->
@@ -3260,7 +3260,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
       agent(ctx, "acme-uvx", "Acme Uvx", %{"uvx" => %{"package" => "acme==1.0.0"}})
     ])
 
-    Application.put_env(:hal_c2, :acp_platform, nil)
+    World.put_app_env(:acp_platform, nil)
     ctx
   end
 
@@ -3679,7 +3679,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
 
   step "the MC runs on Windows on ARM", context do
     ctx = Acp.ready(context)
-    Application.put_env(:hal_c2, :acp_platform, "windows-aarch64")
+    World.put_app_env(:acp_platform, "windows-aarch64")
     ctx
   end
 
@@ -4387,14 +4387,12 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
   end
 
   defp logged_event(ctx, event) do
-    Acp.await_stream(thread(ctx), fn _ ->
-      Enum.find(Acp.log(ctx, "acme"), &(&1["event"] == event))
-    end)
+    Acp.await_log(ctx, "acme", fn log -> Enum.find(log, &(&1["event"] == event)) end)
   end
 
   step "the MC is waiting on {string} for an answer", %{args: [_]} = context do
     ctx = context |> acme() |> run_on_acme("close output")
-    Acp.await_stream(thread(ctx), fn _ -> Acp.requests(ctx, "acme", "session/prompt") != [] end)
+    Acp.await_request(ctx, "acme", "session/prompt")
     ctx
   end
 
@@ -4766,7 +4764,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     ctx = Map.merge(ctx, %{thread: "Copilot", send_message: &send_auto/2})
     running?(thread(ctx))
 
-    Acp.await_stream(thread(ctx), fn _ -> Acp.requests(ctx, "copilot", "session/prompt") != [] end)
+    Acp.await_request(ctx, "copilot", "session/prompt")
 
     ctx
   end
@@ -5112,7 +5110,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     control =
       if how =~ "answers", do: %{"fail" => [method]}, else: %{"silent" => [method]}
 
-    Application.put_env(:hal_c2, :acp_session_timeout_ms, 300)
+    World.put_app_env(:acp_session_timeout_ms, 300)
     ctx = context |> acme(control) |> session_settings(action)
     # The agent was asked, and gave up on.
     assert [_] = Acp.requests(ctx, "acme", method)
@@ -5417,7 +5415,8 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
           do: {run, text}
 
     assert said[first] == "model: #{model}"
-    # The message the failed switch kept from the agent goes along with this one.
+    # The message of the refused turn never reached the agent, so it goes along with this
+    # one: one earlier turn, not the thread's two.
     assert said[last] == "model: #{model} with 1 earlier turns"
     context
   end
@@ -6409,7 +6408,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
        %{args: [_]} = context do
     ctx = context |> acme() |> run_on_acme("wait")
     id = thread(ctx)
-    Acp.await_stream(id, fn _ -> Acp.requests(ctx, "acme", "session/prompt") != [] end)
+    Acp.await_request(ctx, "acme", "session/prompt")
 
     [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, id)
     text = "ask elicitation/create #{JSON.encode!(@sign_in_page)}"
