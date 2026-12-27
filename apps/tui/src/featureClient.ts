@@ -69,7 +69,7 @@ export interface TuiFeatureClient {
     patch: ServerSettingsPatch,
     providerInstanceMutation?: ProviderInstanceMutation,
   ) => Promise<ServerSettings>;
-  /** Change a project's name, trust, workspace default or scripts (`project.update`). */
+  /** Change a project's name, trust, pin, archive, workspace default or scripts (`project.update`). */
   readonly updateProject: (
     projectId: ProjectId,
     change: {
@@ -78,6 +78,8 @@ export interface TuiFeatureClient {
       /** Where the project's new threads start; null follows the environment. */
       readonly defaultThreadEnvMode?: "local" | "worktree" | null;
       readonly trusted?: boolean;
+      readonly pinned?: boolean;
+      readonly archived?: boolean;
     },
   ) => Promise<void>;
   /** Forget a project and its threads; its folder is not touched (`project.delete`). */

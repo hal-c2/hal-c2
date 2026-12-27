@@ -307,7 +307,7 @@ Feature: Projects settings panel
   @mc @shared @priority-high
   Rule: Pinned projects come first and archived projects leave the pickers
 
-    @backlog
+    @backlog-mc @backlog-desktop @backlog-mobile
     Scenario: A pinned project comes first in every project picker
       Given the projects "api", "shop" and "web"
       When the user pins "web"
@@ -335,7 +335,7 @@ Feature: Projects settings panel
         | the sidebar's project filter                                         |
         | Settings > Projects                                                  |
 
-    @backlog-desktop @backlog-mobile @backlog-tui
+    @backlog-desktop @backlog-mobile
     Scenario: An archived project leaves the pickers and keeps its threads
       When the user archives "api" in Settings > Projects
       Then "api" is no longer offered in the project pickers
@@ -348,7 +348,7 @@ Feature: Projects settings panel
       When the user looks at the sidebar
       Then "api" has a folder below the open projects
 
-    @backlog-desktop @backlog-mobile @backlog-tui
+    @backlog-desktop @backlog-mobile
     Scenario: Adding an archived project's folder again unarchives it
       Given "api" is archived
       When the user adds the folder of "api" as a project from the command palette, the phone or the desktop
@@ -359,19 +359,19 @@ Feature: Projects settings panel
       When the user opens Settings > Projects > Organize
       Then each project can be pinned and archived there
 
-    @backlog
+    @backlog-mc @backlog-desktop @backlog-mobile
     Scenario: A project on several machines is pinned if any machine says so and archived only if every one does
       Given "shop" has checkouts on "laptop" and "server"
       And "laptop" has "shop" pinned and archived but "server" has neither
       When the user looks at the project pickers
       Then "shop" is listed, pinned
 
-    @backlog-desktop @backlog-mobile @backlog-tui
+    @backlog-desktop @backlog-mobile
     Scenario: An agent pins and archives a project with its project tool
       When an agent updates "api" through the HAL-C2 project tool with pinned and archived set
       Then "api" is pinned and archived
 
-    @backlog
+    @backlog-mc @backlog-desktop @backlog-mobile
     Scenario: An MC that cannot keep pins and archives offers neither
       Given an environment whose MC does not keep project pins and archives
       When the user looks at its projects

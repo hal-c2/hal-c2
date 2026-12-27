@@ -17,6 +17,8 @@ export interface EnvMachine {
   id: string;
   label: string;
   online: boolean;
+  /** Another machine's MC keeps project pins and archives, as the merged shell says. */
+  projectOrganization?: boolean;
 }
 
 /**
@@ -44,6 +46,9 @@ export interface EnvProject {
   defaultModelSelection: { instanceId: string; model: string };
   createdAt: string;
   updatedAt: string;
+  /** Absent unless pinned or archived, as the MC sends it. */
+  pinnedAt?: string;
+  archivedAt?: string;
 }
 
 export interface EnvThread {
@@ -103,6 +108,8 @@ export interface Environment {
   settleError: string | null;
   /** The server lets a thread opt out of auto-settle (`capabilities.threadAutoSettleOptOut`). */
   autoSettleOptOut: boolean;
+  /** The server keeps project pins and archives (`capabilities.projectOrganization`). */
+  projectOrganization: boolean;
   defaultThreadEnvMode: ThreadEnvMode | null;
   /** What `listRefs` answers for every project. */
   refs: VcsRef[];
@@ -146,6 +153,7 @@ export function env(ctx: World): Environment {
       settlement: true,
       settleError: null,
       autoSettleOptOut: true,
+      projectOrganization: true,
       defaultThreadEnvMode: null,
       refs: [{ name: "main", current: true, isDefault: true, worktreePath: null } as VcsRef],
       machines: [],
@@ -325,6 +333,7 @@ function installClient(ctx: World): void {
           capabilities: {
             threadSettlement: environment.settlement,
             threadAutoSettleOptOut: environment.autoSettleOptOut,
+            projectOrganization: environment.projectOrganization,
           },
         },
         keybindings: environment.keybindings,

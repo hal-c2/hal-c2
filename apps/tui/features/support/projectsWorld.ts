@@ -3,7 +3,7 @@
 // reaches the client as a fresh shell snapshot, as from the real MC.
 import type { ProjectScript } from "@hal-c2/contracts";
 
-import { change, env, projectNamed, type EnvProject } from "./environment.ts";
+import { addProject, change, env, projectNamed, type EnvProject } from "./environment.ts";
 import type { World } from "./world.ts";
 
 export type ScriptedProject = EnvProject & {
@@ -29,6 +29,24 @@ interface ProjectsWorld extends World {
 export const scriptsOf = (ctx: World, title: string): ProjectScript[] =>
   ((projectNamed(ctx, title) as ScriptedProject).scripts ??= []);
 
+/** Set or drop a project's `pinnedAt` or `archivedAt`, as the MC's rows carry them. */
+export function mark(project: EnvProject, key: "pinnedAt" | "archivedAt", on: boolean): void {
+  if (on) project[key] = "2026-07-15T12:00:00.000Z";
+  else delete project[key];
+}
+
+/** The projects as the user ordered them, one missing added on the first machine. */
+export function listProjects(ctx: World, ...titles: string[]): void {
+  change(ctx, ({ machines, projects }) => {
+    for (const title of titles) {
+      if (!projects.some((project) => project.title === title)) {
+        addProject(ctx, title, machines[0]?.label);
+      }
+    }
+    projects.sort((a, b) => titles.indexOf(a.title) - titles.indexOf(b.title));
+  });
+}
+
 function install(ctx: ProjectsWorld, mc: ProjectsMc): void {
   const fake = ctx.fake!;
   const projectOf = (id: unknown) => {
@@ -40,8 +58,22 @@ function install(ctx: ProjectsWorld, mc: ProjectsMc): void {
     mc.mutations.push({ type: "project.update", projectId, ...fields });
     if (mc.refusal !== null) throw new Error(mc.refusal);
     const project = projectOf(projectId);
-    change(ctx, () => Object.assign(project, fields));
+    const { pinned, archived, ...rest } = fields;
+    change(ctx, () => {
+      Object.assign(project, rest);
+      if (pinned !== undefined) mark(project, "pinnedAt", pinned);
+      if (archived !== undefined) mark(project, "archivedAt", archived);
+    });
   });
+  // The MC refuses a folder a project already has and names that project, unarchived.
+  fake.override("createProject", (async (workspaceRoot: string) => {
+    const owner = env(ctx).projects.find((entry) => entry.workspaceRoot === workspaceRoot);
+    if (!owner) return "p-new";
+    change(ctx, () => mark(owner, "archivedAt", false));
+    throw Object.assign(new Error("The folder is already a project."), {
+      cause: { detail: { _tag: "WorkspaceInUse", projectId: owner.id } },
+    });
+  }) as never);
   // The MC drops the project and its threads from the shell; nothing on disk changes.
   fake.override("deleteProject", async (projectId) => {
     mc.mutations.push({ type: "project.delete", projectId });

@@ -24,6 +24,7 @@ step(
       id: `env-${label}`,
       label,
       online: true,
+      projectOrganization: true,
     }));
     // One repository checked out on both machines is what makes them one project.
     for (const machine of [first, second]) {

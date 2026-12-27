@@ -21,6 +21,7 @@ import {
 import { focusPanel } from "../gitWorld.ts";
 import { deferred } from "../threadWorld.ts";
 import { hasMcPlugins, republish, turnedOff } from "../mcPluginWorld.ts";
+import { listProjects, mark } from "../projectsWorld.ts";
 import {
   ENVIRONMENT_ID,
   addProject,
@@ -1064,6 +1065,12 @@ step(
   /^(?:the user archived the open thread "([^"]*)" and it is still open|"([^"]*)" is archived)$/,
   async (ctx: World, a?: string, b?: string) => {
     const title = (a ?? b)!;
+    // Of a project (settings/projects.feature): no thread has the name.
+    if (!env(ctx).threads.some((thread) => thread.title === title)) {
+      listProjects(ctx, "shop", title);
+      change(ctx, () => mark(projectNamed(ctx, title), "archivedAt", true));
+      return;
+    }
     await selectThread(ctx, title);
     await fromMenu(ctx, title, "Archive thread");
     expect(listedRow(ctx, title)).toBeUndefined();

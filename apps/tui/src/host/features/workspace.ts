@@ -2,7 +2,13 @@ import type { PreviewSessionSnapshot, ProjectScript, ThreadId } from "@hal-c2/co
 import { normalizePreviewUrl } from "@hal-c2/shared/preview";
 import { createComputed, createRoot } from "opentui-qml";
 
-import { checkoutsOf, removeCheckouts, renameCheckouts } from "../projectCheckouts.ts";
+import {
+  checkoutsOf,
+  organizeActions,
+  organizeCheckouts,
+  removeCheckouts,
+  renameCheckouts,
+} from "../projectCheckouts.ts";
 import { plainText, type StyledText } from "../styledText.ts";
 import { previewAddressProblem } from "./previewAddress.ts";
 import { errorText, payloadField, type Feature, type FeatureKit } from "./kit.ts";
@@ -60,6 +66,17 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
         void kit.track(renameCheckouts(kit, checkouts, title, errorText));
       },
     });
+  };
+
+  /** Pin, archive or the way back for the current project, where its MCs keep them. */
+  const organizing = () => {
+    const current = project();
+    if (!current) return [];
+    const checkouts = checkoutsOf(store.getState().shell?.projects ?? [], current);
+    return organizeActions(checkouts, kit.keepsOrganization).map((action) => ({
+      action,
+      title: current.title,
+    }));
   };
 
   const projectById = (id: string) =>
@@ -453,6 +470,12 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
           keywords: "workspace repository security scripts environment",
           action: "project.trust",
         },
+        ...organizing().map(({ action, title }) => ({
+          id: `project.${action.id}`,
+          title: `${action.label} project ${title}`,
+          keywords: "organize favourite first hide pickers",
+          action: `project.${action.id}`,
+        })),
         {
           id: "project.rename",
           title: `Rename project ${current.title}…`,
@@ -472,6 +495,14 @@ export function createWorkspaceFeature(kit: FeatureKit): Feature {
         case "project.rename":
           rename();
           return true;
+        case "project.pin":
+        case "project.archive": {
+          const wanted = organizing().find((entry) => `project.${entry.action.id}` === action);
+          if (wanted) {
+            void kit.track(organizeCheckouts(kit, wanted.action, wanted.title, errorText));
+          }
+          return true;
+        }
         case "project.trust":
           changeTrust();
           return true;

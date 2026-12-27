@@ -16,6 +16,7 @@ import {
 import { clip } from "../format.ts";
 import type { Row } from "../sidebar.logic.ts";
 import { projectLabel, type TuiThreadShell } from "../orchestrationV2Adapter.ts";
+import { organizeProjects } from "./projectCheckouts.ts";
 import type { Store } from "../store.ts";
 import { THEME } from "../theme.ts";
 import { workspacePreparationFailed } from "../workspacePreparation.ts";
@@ -488,7 +489,7 @@ export function createThreadActions(ctx: ThreadActionsContext) {
     }
     // The thread list's project scope (the old sidebar's project picker).
     const scopeId = store.getState().projectScopeId;
-    for (const project of store.getState().shell?.projects ?? []) {
+    for (const project of organizeProjects(store.getState().shell?.projects ?? []).pickable) {
       if (project.id === scopeId) continue;
       list.push({
         id: `scope:${project.id}`,
