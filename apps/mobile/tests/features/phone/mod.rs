@@ -23,11 +23,13 @@ pub mod notifications;
 mod offline;
 pub mod pairing;
 mod project;
+mod project_settings;
 mod pull_requests;
 mod question;
 mod review;
 pub mod scan;
 mod scrolling;
+mod source_control;
 pub mod space;
 mod streaming;
 mod tablet;
@@ -41,6 +43,7 @@ mod thread_pin;
 mod thread_snooze;
 mod thread_titles;
 mod timeline;
+mod usage;
 mod worktree;
 
 use std::path::PathBuf;
@@ -73,6 +76,7 @@ pub fn register(steps: &mut Steps) {
     scan::register(steps);
     maintenance::register(steps);
     project::register(steps);
+    project_settings::register(steps);
     pull_requests::register(steps);
     review::register(steps);
     scrolling::register(steps);
@@ -87,6 +91,8 @@ pub fn register(steps: &mut Steps) {
     composer_drafts::register(steps);
     composer_models::register(steps);
     question::register(steps);
+    usage::register(steps);
+    source_control::register(steps);
     thread_archive::register(steps);
     thread_list_rows::register(steps);
     thread_menu_list::register(steps);

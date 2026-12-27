@@ -13,6 +13,7 @@
 #   docs/internals/connection-runtime.md (saved environments, registry)
 #   apps/server-ex/lib/hal_c2/environment.ex (descriptor, label, environmentIcon capability, platform.machine)
 #   apps/server-ex/lib/hal_c2/environment/machine.ex
+#   apps/tui/src/environments.ts, apps/tui/src/host/sections/environments.ts (the terminal client's list)
 #   apps/server/src/environment/ServerEnvironmentLabel.ts (friendly machine name)
 #   apps/server/src/environment/ServerEnvironmentMachine.ts (machine kind from hardware)
 #   apps/server/src/environment/RemoteOpenTargets.ts (SSH names the MC advertises)
@@ -137,9 +138,7 @@ Feature: Managing environments on a client
     Then the MC's settings name no icon
     And the descriptor still names the machine the MC detected
 
-  # The TUI reaches only the server that launched it: the host has no environment
-  # list, pairing or access management (`connection.environments` is that one server).
-  @backlog @tui @priority-high
+  @tui @priority-high
   Scenario: The user sees every saved environment and how it is reached
     When the user opens the list of environments
     Then each environment shows its label, its icon and whether it is this machine, a remote link or SSH
@@ -189,17 +188,13 @@ Feature: Managing environments on a client
     When the user switches "Build box" on
     Then "Fix checkout" is listed again and "Old docs" is back on the settled shelf
 
-  # The TUI reaches only the server that launched it: the host has no environment
-  # list, pairing or access management (`connection.environments` is that one server).
-  @backlog @tui @priority-high
+  @tui @priority-high
   Scenario: The user switches the terminal client to another environment
     Given the terminal client knows a local and a remote environment
     When the user activates the remote environment
     Then the terminal client shows that environment's projects and threads
 
-  # The TUI reaches only the server that launched it: the host has no environment
-  # list, pairing or access management (`connection.environments` is that one server).
-  @backlog @tui
+  @tui
   Scenario: An unreachable environment cannot be activated
     Given a known environment that is offline
     When the user tries to activate it
