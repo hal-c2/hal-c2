@@ -13,7 +13,10 @@ defmodule HalC2.WorktreeBasePropTest do
 
   And when a launch asked for now is refused (`HalC2.WorktreeSetup.check_remote_base/2`):
   only when it fetches first, nothing in the checkout but the remote's copy can start
-  it, and a remote that answers has no such branch.
+  it, and a remote that answers has no such branch. What a copy that is here was copied from
+  the remote's fetch rules say, whatever they are: git's own, one naming the branch, a pull
+  request checkout's, whose `*` stands for nothing in it, or one that copies it from another
+  name or from no branch at all (`refs/pull/*`).
   """
 
   use ExUnit.Case, async: false
@@ -138,13 +141,35 @@ defmodule HalC2.WorktreeBasePropTest do
   end
 
   defp launch do
-    {oneof([:bare, :tracking]), oneof([:none, :branch, :tag]), boolean(), boolean(),
-     oneof([:answers, :answers, :gone]), boolean(), boolean()}
+    {oneof([:bare, :tracking]), oneof([:none, :branch, :tag]), boolean(),
+     oneof([:nothing, :source, :branch]), oneof([:answers, :answers, :gone]), boolean(),
+     boolean(), rule()}
+  end
+
+  # A fetch rule and the ref of the remote it copies to `refs/remotes/origin/topic`. `*` may
+  # stand in the middle of a name, and for nothing.
+  defp rule do
+    let cut <- integer(0, 5) do
+      {before, rest} = String.split_at("topic", cut)
+      copy = "refs/remotes/origin/"
+
+      oneof([
+        {"+refs/heads/*:#{copy}*", "refs/heads/topic"},
+        {"+refs/heads/topic:#{copy}topic", "refs/heads/topic"},
+        {"+refs/heads/#{before}*#{rest}:#{copy}#{before}*#{rest}", "refs/heads/topic"},
+        # The one `HalC2.PullRequests.Checkout` adds.
+        {"+refs/h*eads/topic:#{copy}#{before}*#{rest}", "refs/heads/topic"},
+        {"+refs/heads/old-#{before}*:#{copy}#{before}*", "refs/heads/old-topic"},
+        {"+refs/pull/*/head:#{copy}*", "refs/pull/topic/head"},
+        {"+refs/pull/topic*/head:#{copy}#{before}*#{rest}", "refs/pull/topic/head"}
+      ])
+    end
   end
 
   property "a launch is refused only when the remote alone could start it and has not the branch",
-    numtests: HalC2.Prop.numtests(60) do
-    forall {form, local, copy, there, remote, fetch, saved} = generated <- launch() do
+    numtests: HalC2.Prop.numtests(120) do
+    forall {form, local, copy, there, remote, fetch, saved, {rule, source}} = generated <-
+             launch() do
       dir = HalC2.Prop.scratch_home("remote-base")
       [root, bare] = for name <- ~w(repo origin.git), do: Path.join(dir, name)
       File.mkdir_p!(root)
@@ -154,7 +179,11 @@ defmodule HalC2.WorktreeBasePropTest do
       git.(["init", "-q", "--bare", bare])
       git.(["remote", "add", "origin", bare])
       git.(~w(push -q origin main))
-      if there, do: git.(~w(push -q origin main:topic))
+      git.(["config", "remote.origin.fetch", rule])
+      # The rules say what a copy here came from; without one the launch asks for the branch.
+      wanted = if form == :tracking and copy, do: source, else: "refs/heads/topic"
+      held = %{nothing: nil, source: source, branch: "refs/heads/topic"}[there]
+      if held, do: git.(["push", "-q", "origin", "main:#{held}"])
 
       # A push leaves a copy too, which a prune or another clone's push would not.
       if copy,
@@ -176,7 +205,7 @@ defmodule HalC2.WorktreeBasePropTest do
       checked = WorktreeSetup.check_remote_base(root, strategy)
       File.rm_rf!(dir)
 
-      refused? = fetch and not saved and remote == :answers and not there
+      refused? = fetch and not saved and remote == :answers and held != wanted
       refused? = refused? and (form == :tracking or local == :none)
 
       right? =

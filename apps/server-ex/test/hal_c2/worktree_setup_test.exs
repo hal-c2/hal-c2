@@ -1229,7 +1229,7 @@ defmodule HalC2.WorktreeSetupTest do
       {_, 0} =
         git.(~w(config remote.origin.fetch +refs/heads/main:refs/remotes/origin/main), repo)
 
-      rule = "+refs/heads/featur*e/tax:r*efs/remotes/origin/feature/tax"
+      rule = "+refs/h*eads/feature/tax:refs/remotes/origin/featur*e/tax"
       {_, 0} = git.(["config", "--add", "remote.origin.fetch", rule], repo)
       {_, 0} = git.(~w(fetch -q origin), repo)
       {_, 0} = git.(~w(branch -q -D feature/tax), remote)

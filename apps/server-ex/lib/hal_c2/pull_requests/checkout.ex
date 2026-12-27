@@ -1064,13 +1064,14 @@ defmodule HalC2.PullRequests.Checkout do
   end
 
   # The fetch rule for `head` alone. As a pattern: once the branch is deleted on the host, a
-  # rule naming it outright fails every `git fetch` of the remote. `*` is in the middle of the
-  # name so that the host lists only the branches that begin like it. It stands for nothing in
-  # `head` itself; what it stands for in another branch (`fix-2-1` for `fix-1`) lands inside
-  # the `refs/` of the tracking ref, which is then no ref and which git passes over.
+  # rule naming it outright fails every `git fetch` of the remote. `*` stands for nothing in
+  # `head` itself, and inside `heads` for nothing another branch is likely to have: only one
+  # like `x/heads/feature` fits around it. Whoever may push there can name such a branch, so
+  # the target begins with the remote's own tracking refs, spelled out, which none can leave,
+  # and by which `git remote rename` knows the rule for the remote's.
   defp rule(remote, head) do
     {from, to} = String.split_at(head, div(String.length(head) + 1, 2))
-    "+refs/heads/#{from}*#{to}:r*efs/remotes/#{remote}/#{head}"
+    "+refs/h*eads/#{head}:refs/remotes/#{remote}/#{from}*#{to}"
   end
 
   # Whether a fetch rule is about the branch: it fetches it, or keeps it out (`^`), which no

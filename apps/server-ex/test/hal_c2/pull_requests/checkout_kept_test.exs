@@ -434,7 +434,7 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
              prepare(work, "5", "worktree")
 
     assert git!(path, ~w(rev-parse --abbrev-ref @{upstream})) == "origin/feature\n"
-    followed = "#{main}\n#{release}\n+refs/heads/feat*ure:r*efs/remotes/origin/feature\n"
+    followed = "#{main}\n#{release}\n+refs/h*eads/feature:refs/remotes/origin/feat*ure\n"
     assert git!(work, ~w(config --get-all remote.origin.fetch)) == followed
 
     assert {:ok, %{"worktreePath" => ^path}} = prepare(work, "5", "worktree")
@@ -448,7 +448,23 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
     assert remote == "refs/remotes/origin/HEAD\nrefs/remotes/origin/main\n"
   end
 
-  test "the rule added for a branch fetches no other branch spelled around it",
+  # CodeRabbit on #4256: git rewrites a rule on a rename only where its target is spelled
+  # `refs/remotes/<remote>/`.
+  test "the rule added for a branch goes along when the remote is renamed",
+       %{dir: dir, work: work, head: head} do
+    rules!(dir, [%{"args" => ["pr view 5"], "stdout" => gh_pr(head)}])
+    git!(work, ~w(config remote.origin.fetch +refs/heads/main:refs/remotes/origin/main))
+    assert {:ok, %{"worktreePath" => path}} = prepare(work, "5", "worktree")
+
+    git!(work, ~w(remote rename origin upstream))
+    git!(work, ~w(fetch -q --prune upstream))
+    assert git!(path, ~w(rev-parse --abbrev-ref @{upstream})) == "upstream/feature\n"
+    assert rev!(path, "@{upstream}") == head
+  end
+
+  # CodeRabbit on #4256: `*` stood inside the `refs/` of the target, so a branch named to
+  # fill it out moved any ref of the clone, the user's own branches among them.
+  test "the rule added for a branch fetches no other, and moves no ref of the user's",
        %{dir: dir, origin: origin, work: work, head: head} do
     git!(origin, ~w(branch fix-1 feature))
 
@@ -460,15 +476,21 @@ defmodule HalC2.PullRequests.CheckoutKeptTest do
     git!(work, ~w(update-ref -d refs/remotes/origin/feature))
     assert {:ok, %{"branch" => "fix-1"}} = prepare(work, "5", "worktree")
 
-    # Both begin and end as the rule does.
-    for other <- ~w(fix-2-1 fix/a-1), do: git!(origin, ["branch", other, "main"])
+    # Spelled around the branch, as the target `r*efs` took it for `refs/heads/x/refs/…`, and
+    # as the rule's own `h*eads` does.
+    others = ~w(fix-2-1 fix/a-1 fixefs/heads/x/r-1 x/heads/fix-1)
+    for other <- others, do: git!(origin, ["branch", other, "main"])
+    heads = git!(work, ~w(for-each-ref refs/heads))
     git!(origin, ~w(branch -f fix-1 main))
     git!(work, ~w(fetch -q origin))
 
-    assert git!(work, ["for-each-ref", "--format=%(refname)", "refs/remotes/origin"]) ==
-             "refs/remotes/origin/HEAD\nrefs/remotes/origin/fix-1\nrefs/remotes/origin/main\n"
+    fetched = git!(work, ["for-each-ref", "--format=%(refname)", "refs/remotes"])
+
+    assert String.split(fetched) -- ["refs/remotes/origin/fixeads/x/h-1"] ==
+             for(name <- ~w(HEAD fix-1 main), do: "refs/remotes/origin/#{name}")
 
     assert rev!(work, "refs/remotes/origin/fix-1") == rev!(work, "origin/main")
+    assert git!(work, ~w(for-each-ref refs/heads)) == heads
   end
 
   test "a branch the remote's fetch rules keep out is checked out without a rule for it",
