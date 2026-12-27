@@ -585,14 +585,14 @@ Feature: Usage
 
   # Per-turn totals of apps/server/src/provider/CodexTurnTokenUsage.ts and ClaudeTurnTokenUsage.ts,
   # recorded on each provider turn (they feed the usage analytics, not the Usage page).
-  @backlog @mc
+  @mc
   Scenario: A finished turn records how many tokens it used
     Given a Codex turn that read 12000 tokens, 9000 of them cached, and wrote 800
     When the turn completes
     Then the turn is recorded with complete usage of 12000 input and 800 output tokens
     And the cached tokens are not above the input tokens
 
-  @backlog @mc
+  @mc
   Scenario Outline: A turn that did not finish records its usage as partial
     Given a <provider> turn that used some tokens
     When the turn ends <ending>
@@ -605,7 +605,7 @@ Feature: Usage
       | Claude   | interrupted by user   |
       | Claude   | with an error         |
 
-  @backlog @mc
+  @mc
   Scenario Outline: A turn whose provider reported no usage records it as unavailable
     Given a <provider> turn for which the provider reported no token counts
     When the turn ends
@@ -616,19 +616,19 @@ Feature: Usage
       | Codex    |
       | Claude   |
 
-  @backlog @mc
+  @mc
   Scenario: Codex counts only what the turn used of a thread-wide total
     Given a Codex thread whose running total was 50000 tokens before a turn
     When the turn ends with a running total of 53000 tokens
     Then the turn is recorded as having used 3000 tokens
 
-  @backlog @mc
+  @mc
   Scenario: Usage that arrives after a turn ended is not added to the next turn
     Given a Codex turn has ended
     When Codex reports a late token count for it during the next turn
     Then the late count is not recorded against the next turn
 
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: A turn's usage says when subagents ran in it
     Given a Claude turn in which the agent started a subagent
     When the turn completes

@@ -2515,10 +2515,12 @@ defmodule HalC2.Steps.SourceControl.StatusAndChanges do
   end
 
   step "the turn ends", context do
-    # A Grok turn its scenario holds open ends with its answer.
-    if context[:grok_open],
-      do: HalC2.Steps.Providers.GrokWork.answered(context),
-      else: World.run_turn(context, context.thread_title, "write notes.md")
+    cond do
+      context[:counted_provider] -> HalC2.Steps.Providers.TurnUsage.end_turn(context)
+      # A Grok turn its scenario holds open ends with its answer.
+      context[:grok_open] -> HalC2.Steps.Providers.GrokWork.answered(context)
+      true -> World.run_turn(context, context.thread_title, "write notes.md")
+    end
   end
 
   step "the latest local ahead and behind counts appear immediately", context do
