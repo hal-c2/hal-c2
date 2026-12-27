@@ -103,7 +103,7 @@ Rectangle {
 
                         objectName: "tab:" + modelData.key
                         implicitWidth: row.implicitWidth + 2 * (strip.touch ? Theme.space.md : Theme.space.sm)
-                        implicitHeight: strip.touch ? 44 : Theme.control.md
+                        implicitHeight: strip.touch ? Math.max(44, Theme.control.md) : Theme.control.md
                         Layout.alignment: Qt.AlignVCenter
                         hoverEnabled: true
                         Accessible.role: Accessible.PageTab
