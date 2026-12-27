@@ -3,7 +3,8 @@ import OpenTUI
 // Adding a project, from `Shell.state.addProject`: a
 // rounded accent box above the prompt with the field and its action, the
 // step's title and keys, the repository being cloned, and the source or
-// folder rows. Tab moves the keys between the field and the list.
+// folder rows. Tab moves the keys between the field and the list; while browsing
+// folders it completes or enters one, and ↑/↓ move the keys.
 Rectangle {
     id: panel
     objectName: "addProject"

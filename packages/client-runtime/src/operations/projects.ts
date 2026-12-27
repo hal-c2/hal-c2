@@ -180,9 +180,10 @@ export function buildAddProjectRemoteSourceReadiness(
     if (provider.auth.status === "unauthenticated") {
       readiness[source] = {
         ready: false,
-        hint:
-          Option.getOrNull(provider.auth.detail) ??
+        hint: [
           `${provider.label} is not authenticated. Open Source Control settings for setup guidance.`,
+          ...Option.toArray(provider.auth.detail),
+        ].join(" "),
       };
       continue;
     }

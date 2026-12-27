@@ -379,6 +379,7 @@ export function createHost(options: HostOptions): Host {
   let autoSettleOptOutSupported = false;
   let projectOrganizationSupported = false;
   let environmentId: string | null = null;
+  let environmentOs: string | null = null;
   let scrollTop = 0;
   // PgUp / PgDn on a pane that scrolls itself (settings, the diff): the brick
   // named by `pane` scrolls by `by` rows each time `seq` changes.
@@ -1132,6 +1133,7 @@ export function createHost(options: HostOptions): Host {
     },
     // Pending the settings key: new paths start in the home folder.
     baseDirectory: () => null,
+    foldsCase: () => environmentOs === "windows" || environmentOs === "darwin",
     viewport: () => {
       const { width, maxRows } = popoverViewport();
       return { width, maxRows: Math.max(4, maxRows) };
@@ -2047,6 +2049,7 @@ export function createHost(options: HostOptions): Host {
     (config) => {
       mcClock.home(config, configAskedAt);
       environmentId = config.environment?.environmentId ?? null;
+      environmentOs = config.environment?.platform?.os ?? null;
       settlementSupported = config.environment?.capabilities?.threadSettlement === true;
       autoSettleOptOutSupported = config.environment?.capabilities?.threadAutoSettleOptOut === true;
       projectOrganizationSupported = config.environment?.capabilities?.projectOrganization === true;

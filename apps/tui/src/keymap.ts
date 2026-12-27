@@ -364,7 +364,7 @@ export const KEYBINDING_GROUPS: ReadonlyArray<KeyBindingGroup> = [
       },
       {
         keys: "Tab · ^Enter",
-        description: "Add project: browse ⇄ edit · run the action",
+        description: "Add project: browse ⇄ edit, or complete and open folders · run the action",
         chords: ["tab", "ctrl+return"],
       },
       {
