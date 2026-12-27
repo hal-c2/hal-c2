@@ -216,6 +216,8 @@ export interface HostOptions {
   readonly appVersion?: string | null;
   /** Where this device keeps the update notices it dismissed (default: this run only). */
   readonly dismissedUpdates?: MutedThreadsStore;
+  /** Where this device keeps the fallback model notices it dismissed (default: this run only). */
+  readonly dismissedFallbacks?: MutedThreadsStore;
   /** Sees every action dispatched, from QML, keymaps or the palette (tests, debugging). */
   readonly trace?: (action: string, payload: unknown) => void;
   /** Run `run` after `ms`, returning its cancel (default: setTimeout); tests fire it by hand. */
@@ -1329,6 +1331,9 @@ export function createHost(options: HostOptions): Host {
     onInterrupt: (turnId) => threadView.turnInterrupted(turnId),
     offline: () => offline(),
     nowMs: () => Date.parse(now()),
+    environmentId: () => environmentId,
+    timestampFormat: () => timestampFormat,
+    ...(options.dismissedFallbacks ? { dismissedFallbacks: options.dismissedFallbacks } : {}),
     onRowsChange: (rows) => {
       editorRows = rows;
       publishLayout();
@@ -1891,6 +1896,7 @@ export function createHost(options: HostOptions): Host {
         timestampFormat = format;
         timestampFormats.save(format);
         threadView.dispatch("timeline.tick", null);
+        composer?.sync();
         store.setStatus(`Times → ${TIMESTAMP_FORMAT_LABELS[format]}`, "success");
         return true;
       }

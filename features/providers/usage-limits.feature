@@ -810,28 +810,28 @@ Feature: Subscription limits
       Given the environment's default model is Codex "GPT-6.1 Sol"
       And the fallback model in Settings > Threads is Claude "Haiku"
 
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared @backlog-desktop @backlog-mobile
     Scenario: A new thread opens on the fallback while the default is out of usage
       Given Codex reports its session limit 100% used
       When the user starts a new thread without choosing a model
       Then the composer has Claude "Haiku" selected
       And a notice says the default is out of usage and the fallback is used instead
 
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: Using the default from the notice switches back and removes it
       Given a new thread fell back to Claude "Haiku"
       When the user chooses to use "GPT-6.1 Sol" from the notice
       Then the composer has Codex "GPT-6.1 Sol" selected
       And the notice is gone
 
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: A dismissed fallback notice stays hidden until the usage window resets
       Given the user dismissed the fallback notice
       When the user starts another new thread, or the client restarts
       Then the fallback model is still selected and the notice stays hidden
       And the notice returns once the window resets and the default is out of usage again
 
-    @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared @backlog-desktop @backlog-mobile
     Scenario Outline: The fallback applies only when nothing else chose the model
       Given Codex reports its session limit 100% used
       When <case>
@@ -843,7 +843,12 @@ Feature: Subscription limits
         | the new thread carries its model over from the thread it came from | the carried model   |
         | a thread is already running on Codex                        | Codex                     |
         | a scheduled task runs with its stored model                 | the stored model          |
-        | the user sends to several models at once                    | every chosen model        |
+
+      # The terminal sends to one model at a time.
+      @backlog-tui
+      Examples: Several models at once
+        | case                                     | model              |
+        | the user sends to several models at once | every chosen model |
 
     @mc
     Scenario Outline: A fallback that cannot run is not used
@@ -858,7 +863,7 @@ Feature: Subscription limits
         | is not signed in              |
         | reports its own limit 100% used |
 
-    @mc @shared @priority-low @backlog-desktop @backlog-mobile @backlog-tui
+    @mc @shared @priority-low @backlog-desktop @backlog-mobile
     Scenario: A fallback of none turns the fallback off
       Given the fallback model is set to none
       And Codex reports its session limit 100% used
@@ -866,7 +871,7 @@ Feature: Subscription limits
       Then the thread opens on Codex "GPT-6.1 Sol" and no fallback notice is shown
 
     # Upstream #27593: the fallback model row had a model picker but no way to choose its effort.
-    @backlog @shared
+    @shared @backlog-desktop @backlog-mobile
     Scenario: The fallback model's effort is set beside it
       When the user sets the fallback model's effort to high in Settings > Threads
       And Codex reports its session limit 100% used

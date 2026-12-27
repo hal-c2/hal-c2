@@ -263,6 +263,7 @@ async function main(): Promise<void> {
       // The HAL-C2 release this client is; servers behind it are offered an update.
       appVersion: resolveAppVersion(process.env, bundledAppVersion),
       dismissedUpdates: fileMutedThreads(NodePath.join(configDir, "dismissed-updates.json")),
+      dismissedFallbacks: fileMutedThreads(NodePath.join(configDir, "dismissed-fallbacks.json")),
       // Plugins turned off, and where downloaded ones came from, are this device's too.
       pluginStore: filePluginStore(NodePath.join(configDir, PLUGIN_RECORDS_FILE)),
       pluginDir: NodePath.join(configDir, PLUGINS_DIR),

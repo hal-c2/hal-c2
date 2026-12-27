@@ -73,6 +73,8 @@ export interface PaletteContext {
   readonly resumable: boolean;
   /** The host a sandbox refusal notice offers to allow, if one does. */
   readonly allowableHost?: string | false | undefined;
+  /** The default a fallback notice offers to use after all, by name, if one shows. */
+  readonly fallbackFor?: string | null | undefined;
   readonly attachmentCount: number;
   readonly referenceCount: number;
 }
@@ -268,6 +270,22 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
       keywords: "stopped turn continue run",
       action: "composer.run.resume",
     });
+  }
+  if (context.fallbackFor) {
+    list.push(
+      {
+        id: "fallback-use-default",
+        title: `Use ${context.fallbackFor}`,
+        keywords: "default model fallback out of usage notice",
+        action: "composer.fallback.useDefault",
+      },
+      {
+        id: "fallback-dismiss",
+        title: "Dismiss the fallback model notice",
+        keywords: "out of usage hide",
+        action: "composer.fallback.dismiss",
+      },
+    );
   }
   if (context.threadId !== null && context.allowableHost) {
     list.push({
