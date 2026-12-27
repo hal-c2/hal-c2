@@ -30,6 +30,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   require Logger
 
   import HalC2.Acp.ClientPolicy, only: [contained?: 1]
+  import HalC2.Acp.Elicitation, only: [is_request: 1, is_end: 1]
   import HalC2.Orchestration.TurnWriter
 
   alias HalC2.JsonRpc.Connection
@@ -39,7 +40,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, NativeSubagent}
   alias HalC2.Acp.Antigravity.{ClientFiles, EditDiff, Reads, Silence, TurnRecord}
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
-  alias HalC2.Acp.{ClientAccess, ClientDisplay, ClientPolicy}
+  alias HalC2.Acp.{ClientAccess, ClientDisplay, ClientPolicy, Elicitation, UpdateShape, UrlAuth}
   alias HalC2.Acp.Form
   alias HalC2.Acp.{GrokSkills, GrokWork}
   alias HalC2.Acp.Kimi
@@ -47,7 +48,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Acp.SessionSignIn
   alias HalC2.Projection.BackgroundWork
 
-  @state_version 27
+  @state_version 28
 
   # How many ended tasks of Grok's keep their turn item for a late result.
   @ended_tasks 128
@@ -333,6 +334,8 @@ defmodule HalC2.Acp.ThreadRuntime do
        # them; and what ended since the turn, `{description, status}`, still to be told.
        grok_work: GrokWork.new(),
        finished: [],
+       # What was wrong with the updates this agent process had dropped: each is logged once.
+       warned: [],
        # The turn items of the last of them that ended, `{task, item id}`, newest first:
        # Grok may send a task's result after its end.
        ended_tasks: [],
@@ -764,7 +767,8 @@ defmodule HalC2.Acp.ThreadRuntime do
   def handle_info(
         {:json_rpc, _conn, {:notification, "session/update", %{"update" => update} = params}},
         state
-      ) do
+      )
+      when is_map(update) do
     # Antigravity's tool data is bounded before anything of it is stored.
     {update, state} =
       if Antigravity.antigravity?(state.agent),
@@ -772,7 +776,12 @@ defmodule HalC2.Acp.ThreadRuntime do
           {HalC2.Acp.Antigravity.Protocol.normalize_update(update), Silence.heard(state, update)},
         else: {update, state}
 
+    flaw = UpdateShape.flaw(%{"update" => update})
+
     cond do
+      flaw != nil ->
+        {:noreply, dropped_update(state, flaw)}
+
       state.replaying and update["sessionUpdate"] in @replayed ->
         {:noreply, state}
 
@@ -825,6 +834,9 @@ defmodule HalC2.Acp.ThreadRuntime do
         {:noreply, updated(update, heard(state, update))}
     end
   end
+
+  def handle_info({:json_rpc, _conn, {:notification, "session/update", params}}, state),
+    do: {:noreply, dropped_update(state, UpdateShape.flaw(params))}
 
   # Grok's background tasks: one it moved to the background, one that ended.
   def handle_info({:json_rpc, _conn, {:notification, method, params}}, state)
@@ -893,41 +905,43 @@ defmodule HalC2.Acp.ThreadRuntime do
     {:noreply, permission(conn, id, params, state)}
   end
 
-  # The code under review could have its agent ask for a sign-in page, which would show
-  # on every client as the provider's own: a sandboxed review is advertised none
-  # (`launch/4`) and refused all.
-  def handle_info(
-        {:json_rpc, conn, {:request, id, "elicitation/create", params}},
-        %{review: true} = state
-      ) do
-    Connection.respond(conn, id, HalC2.Acp.UrlAuth.unadvertised(params))
-    {:noreply, state}
+  def handle_info({:json_rpc, conn, {:request, id, method, params}}, state)
+      when is_request(method) do
+    cond do
+      # The code under review could have its agent ask for a sign-in page, which would show
+      # on every client as the provider's own: a sandboxed review is advertised none
+      # (`launch/4`) and refused all.
+      state[:review] == true ->
+        Connection.respond(conn, id, Elicitation.unserved(method))
+        {:noreply, state}
+
+      not Elicitation.valid?(params) ->
+        Connection.respond(conn, id, Elicitation.invalid(method))
+        {:noreply, state}
+
+      # Answered off this process: the user may take minutes to open the page.
+      params["mode"] == "url" ->
+        instance = state.agent
+
+        Task.start(fn ->
+          Connection.respond(conn, id, {:ok, UrlAuth.request(instance, params)})
+        end)
+
+        {:noreply, state}
+
+      params["mode"] == "form" ->
+        {:noreply, ask_form(conn, id, params, state)}
+
+      # A mode `launch/4` did not advertise is invalid params.
+      true ->
+        Connection.respond(conn, id, UrlAuth.unadvertised(params))
+        {:noreply, state}
+    end
   end
 
-  # Answered off this process: the user may take minutes to open the page.
-  def handle_info(
-        {:json_rpc, conn, {:request, id, "elicitation/create", %{"mode" => "url"} = params}},
-        state
-      ) do
-    instance = state.agent
-
-    Task.start(fn ->
-      Connection.respond(conn, id, {:ok, HalC2.Acp.UrlAuth.request(instance, params)})
-    end)
-
-    {:noreply, state}
-  end
-
-  def handle_info(
-        {:json_rpc, conn, {:request, id, "elicitation/create", %{"mode" => "form"} = params}},
-        state
-      ) do
-    {:noreply, ask_form(conn, id, params, state)}
-  end
-
-  # A mode `launch/4` did not advertise is invalid params.
-  def handle_info({:json_rpc, conn, {:request, id, "elicitation/create", params}}, state) do
-    Connection.respond(conn, id, HalC2.Acp.UrlAuth.unadvertised(params))
+  def handle_info({:json_rpc, _conn, {:notification, method, params}}, state)
+      when is_end(method) do
+    if state[:review] != true, do: UrlAuth.complete(state.agent, params)
     {:noreply, state}
   end
 
@@ -1195,7 +1209,12 @@ defmodule HalC2.Acp.ThreadRuntime do
     if String.starts_with?(line, HalC2.Acp.Antigravity.auth_prefix()) do
       {:noreply, state}
     else
-      failure = "#{HalC2.Acp.label(state.agent)} sent output that is not a protocol message"
+      # A registry agent's calls fail so too (`exits/1`).
+      failure =
+        if HalC2.Acp.driver(state.agent) == "acpRegistry",
+          do: Connection.undecoded(HalC2.Acp.program(state.agent)),
+          else: "#{HalC2.Acp.label(state.agent)} sent output that is not a protocol message"
+
       Process.unlink(conn)
       Connection.stop(conn)
       state = let_go(state)
@@ -2152,6 +2171,10 @@ defmodule HalC2.Acp.ThreadRuntime do
     |> migrate()
   end
 
+  # A runtime from before has logged no dropped update.
+  defp migrate(%{v: 27} = state),
+    do: state |> Map.put_new(:warned, []) |> Map.put(:v, 28) |> migrate()
+
   defp agent_id(nil), do: nil
   defp agent_id(instance), do: HalC2.Acp.agent_id(instance)
 
@@ -2347,10 +2370,11 @@ defmodule HalC2.Acp.ThreadRuntime do
 
   # A registry agent's connection fails its calls with how the agent ended, in the ACP
   # client's words ("ACP process exited with code 1", "ACP input stream ended."), and
-  # keeps its error output for the failure. Built-in agents keep their own wording.
+  # keeps its error output for the failure. A line of it that is not JSON ends it too.
+  # Built-in agents keep their own wording.
   defp exits(instance) do
     if HalC2.Acp.driver(instance) == "acpRegistry",
-      do: [program: "ACP", stderr_tail: :whole, eof_grace: 100],
+      do: [program: "ACP", stderr_tail: :whole, eof_grace: 100, strict: true],
       else: []
   end
 
@@ -2435,6 +2459,8 @@ defmodule HalC2.Acp.ThreadRuntime do
                   # (`HalC2.Acp.UrlAuth`), a form as questions in the thread
                   # (`HalC2.Acp.Form`).
                   "elicitation" => %{"url" => %{}, "form" => %{}},
+                  # An agent sends its notices only to a client that takes them.
+                  "session" => %{"notices" => %{}},
                   # An agent in a sandbox reads files itself. A registry agent writes
                   # files and runs commands through HAL-C2; every other does both itself.
                   "fs" => %{
@@ -2459,6 +2485,7 @@ defmodule HalC2.Acp.ThreadRuntime do
        %{
          state
          | conn: conn,
+           warned: [],
            agent: instance,
            agent_id: agent_id(instance),
            kimi: Kimi.agent?(instance),
@@ -3858,6 +3885,27 @@ defmodule HalC2.Acp.ThreadRuntime do
 
       true ->
         state
+    end
+  end
+
+  # A session notice. It has no id, so each is an item of its own, and the message the
+  # agent is writing goes on past it.
+  defp update(%{"sessionUpdate" => "notice", "title" => title} = notice, state)
+       when is_binary(title) do
+    title = title |> String.trim() |> String.slice(0, 1_024)
+    description = if is_binary(notice["description"]), do: notice["description"], else: ""
+    description = description |> String.trim() |> String.slice(0, 4_096)
+
+    if title == "" do
+      state
+    else
+      message = if description == "", do: title, else: "#{title}\n\n#{description}"
+      native = "session-notice:#{state.turn.ids.run}:#{map_size(state.items)}"
+
+      state
+      |> flush()
+      |> ensure_item(native, :notice, %{"title" => title, "message" => message})
+      |> finish_item(native, "completed", & &1)
     end
   end
 
@@ -6124,6 +6172,21 @@ defmodule HalC2.Acp.ThreadRuntime do
        do: commands
 
   defp available_commands(_update), do: nil
+
+  # An update HAL-C2 cannot use is left out of the turn, which goes on. The log says what
+  # was wrong with it, once for each agent process, and never what the agent sent.
+  defp dropped_update(state, flaw) do
+    if flaw in state.warned do
+      state
+    else
+      Logger.warning(
+        ~s(#{state.agent} sent an update that was dropped: #{flaw} for ) <>
+          ~s(method "session/update")
+      )
+
+      %{state | warned: [flaw | state.warned]}
+    end
+  end
 
   defp offer(state, commands) do
     HalC2.Acp.put_commands(state.agent, commands)

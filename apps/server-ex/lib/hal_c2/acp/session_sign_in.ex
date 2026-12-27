@@ -8,6 +8,8 @@ defmodule HalC2.Acp.SessionSignIn do
   user signs in from the provider's settings instead, where they are shown one.
   """
 
+  import HalC2.Acp.Elicitation, only: [is_request: 1]
+
   alias HalC2.JsonRpc.Connection
 
   require Logger
@@ -92,7 +94,7 @@ defmodule HalC2.Acp.SessionSignIn do
       {:json_rpc, ^conn, {:reply, ^tag, reply}} ->
         reply
 
-      {:json_rpc, ^conn, {:request, id, "elicitation/create", _params}} ->
+      {:json_rpc, ^conn, {:request, id, method, _params}} when is_request(method) ->
         Connection.respond(conn, id, {:ok, %{"action" => "decline"}})
         await(conn, tag, deadline)
 

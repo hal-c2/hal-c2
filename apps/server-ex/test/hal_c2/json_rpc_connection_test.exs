@@ -65,6 +65,61 @@ defmodule HalC2.JsonRpc.ConnectionTest do
     assert_receive {:DOWN, ^ref, :process, ^conn, {:shutdown, {:ended, ^error}}}, 5_000
   end
 
+  test "a line that is not JSON ends a strict connection, failing every call left open" do
+    conn =
+      start_supervised!(
+        {Connection,
+         cmd: ["python3", "-u", @peer], handler: self(), program: "Peer", strict: true},
+        id: :strict,
+        restart: :temporary
+      )
+
+    ref = Process.monitor(conn)
+    waits = Task.async(fn -> Connection.call(conn, "hold", %{}) end)
+    # Answered, so the call before it is out too.
+    assert {:ok, _} = Connection.call(conn, "echo", %{})
+    Connection.notify(conn, "print", %{"raw" => "not json\n"})
+
+    error = %{
+      "message" => "Peer protocol operation 'decode-wire-message' failed.",
+      "ended" => true
+    }
+
+    assert {:error, ^error} = Task.await(waits)
+    assert_receive {:json_rpc, ^conn, {:invalid, "not json"}}, 2_000
+    assert_receive {:DOWN, ^ref, :process, ^conn, {:shutdown, {:ended, ^error}}}, 5_000
+    refute_received {:json_rpc, ^conn, _}
+  end
+
+  # Upstream #15374.
+  test "request ids start over after the largest 32-bit one, past those still out", %{
+    conn: conn
+  } do
+    max = 2_147_483_647
+    held = Task.async(fn -> Connection.call(conn, "hold", %{}) end)
+    # The first call may reach the connection after this one: both ids are taken, one by it.
+    assert {:ok, %{"id" => _}} = Connection.call(conn, "id", %{})
+    [out] = await_pending(conn)
+    :sys.replace_state(conn, &%{&1 | next_id: max})
+
+    ids =
+      for _ <- 1..3 do
+        assert {:ok, %{"id" => id}} = Connection.call(conn, "id", %{})
+        id
+      end
+
+    assert ids == [max | Enum.take([1, 2, 3] -- [out], 2)]
+    Task.shutdown(held, :brutal_kill)
+  end
+
+  # The ids of the calls that wait, once one does.
+  defp await_pending(conn) do
+    case Map.keys(:sys.get_state(conn).pending) do
+      [] -> await_pending(conn)
+      ids -> ids
+    end
+  end
+
   test "a program that dies halfway through a line fails with its exit alone" do
     conn =
       start_supervised!(
