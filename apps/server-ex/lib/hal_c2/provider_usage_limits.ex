@@ -73,7 +73,8 @@ defmodule HalC2.ProviderUsageLimits do
   A provider entry with its published `usageLimits`, the slash commands its CLI
   reported, and the signed-in account's
   email, type and label on its `auth` (clients merge one account seen on several
-  environments by its email).
+  environments by its email). A Claude whose last check failed says so, and what it
+  shows of its account is what the check before said.
   """
   def put(%{"instanceId" => instance} = entry) do
     entry =
@@ -83,6 +84,13 @@ defmodule HalC2.ProviderUsageLimits do
       end
 
     entry = put_commands(entry, lookup({:commands, instance}))
+
+    entry =
+      case lookup({:failed, instance}) do
+        nil -> entry
+        {:kept, checked_at} -> HalC2.Claude.Provider.check_failed(entry, checked_at)
+        {:lost, _setup} -> HalC2.Claude.Provider.check_failed(entry, nil)
+      end
 
     case {lookup({:account, instance}), entry} do
       {%{} = account, %{"auth" => %{} = auth}} when map_size(account) > 0 ->
@@ -118,6 +126,14 @@ defmodule HalC2.ProviderUsageLimits do
     do: GenServer.cast(__MODULE__, {:account, instance, account, key})
 
   @doc """
+  Records that Claude instance `instance` told a check begun at `checked_at` who is signed
+  in, under `setup` (`HalC2.Claude.Provider.setup/1`). The account and commands it told
+  are recorded next.
+  """
+  def remember_check(instance, setup, checked_at),
+    do: GenServer.cast(__MODULE__, {:checked, instance, setup, checked_at})
+
+  @doc """
   Records the workspace `instance`'s limits were just read for, nil when that is not
   known. Only a short hash of it is kept, and it is never published.
   """
@@ -136,6 +152,20 @@ defmodule HalC2.ProviderUsageLimits do
   def account_status(instance) do
     case lookup({:account, instance}) do
       %{"status" => status} -> status
+      _ -> nil
+    end
+  end
+
+  @doc """
+  When Claude instance `instance` last named an account under the setup it has now, nil if
+  it named none.
+  """
+  def account_checked_at(instance) do
+    with {setup, checked_at} <- lookup({:checked, instance}),
+         %{} = account when map_size(account) > 0 <- lookup({:account, instance}),
+         true <- setup == HalC2.Claude.Provider.setup(instance) do
+      checked_at
+    else
       _ -> nil
     end
   end
@@ -714,6 +744,14 @@ defmodule HalC2.ProviderUsageLimits do
   def handle_cast({:account, instance, account}, state),
     do: handle_cast({:account, instance, account, nil}, state)
 
+  # What the instance listed under another setup went with it.
+  def handle_cast({:checked, instance, setup, checked_at}, state) do
+    :ets.insert(__MODULE__, {{:checked, instance}, {setup, checked_at}})
+    HalC2.Claude.Provider.forget_other_setups(instance, setup)
+    failed(instance, nil)
+    {:noreply, state}
+  end
+
   def handle_cast({:workspace, instance, hash}, state) do
     :ets.insert(__MODULE__, {{:workspace, instance}, hash})
     {:noreply, state}
@@ -744,6 +782,49 @@ defmodule HalC2.ProviderUsageLimits do
     end
 
     {:noreply, state}
+  end
+
+  # A Claude check that could not say who is signed in. What the last one said stays, as
+  # last known, while the setup that decided it stands (#1372); under another setup it is
+  # someone else's, and only the failure is left to show. That is told once, so what turns
+  # report from then on stays. A version of the MC that kept no setup left an account to go
+  # on showing, and nothing to compare it by.
+  defp check_failed(instance, state) do
+    setup = HalC2.Claude.Provider.setup(instance)
+
+    case {lookup({:checked, instance}), lookup({:account, instance}), get(instance)} do
+      {{^setup, checked_at}, _account, _limits} ->
+        failed(instance, {:kept, checked_at})
+        state
+
+      {nil, %{}, %{"checkedAt" => checked_at}} ->
+        failed(instance, {:kept, checked_at})
+        state
+
+      _ ->
+        if lookup({:failed, instance}) == {:lost, setup},
+          do: state,
+          else: forget_account(instance, setup, state)
+    end
+  end
+
+  defp forget_account(instance, setup, state) do
+    for key <- [:checked, :account, :commands], do: :ets.delete(__MODULE__, {key, instance})
+    :ets.delete(__MODULE__, instance)
+    HalC2.Claude.Provider.forget_other_setups(instance, setup)
+    failed(instance, {:lost, setup})
+    %{state | claude_names: Map.delete(claude_names(state), instance)}
+  end
+
+  # How the last check of a Claude instance failed, nil when it did not.
+  defp failed(instance, how) do
+    if lookup({:failed, instance}) != how do
+      if how,
+        do: :ets.insert(__MODULE__, {{:failed, instance}, how}),
+        else: :ets.delete(__MODULE__, {:failed, instance})
+
+      HalC2.Settings.notify_providers()
+    end
   end
 
   # The model-scoped weekly name each probed Claude instance saw, for its turn's
@@ -834,10 +915,18 @@ defmodule HalC2.ProviderUsageLimits do
     |> Enum.reduce(state, fn {{instance, task}, {_, result}}, state ->
       if result == nil, do: Task.shutdown(task, :brutal_kill)
 
+      state =
+        if driver(instance) == "claudeAgent" and not answered?(result),
+          do: check_failed(instance, state),
+          else: state
+
       {probed, state} =
         case result do
           # A failed read keeps the bucket name the last good one saw.
           {:ok, {%{"unavailable" => %{"reason" => "probeFailed"}} = limits, _}} ->
+            {limits, state}
+
+          {:ok, {%{} = limits, :unanswered}} ->
             {limits, state}
 
           {:ok, {%{} = limits, names}} ->
@@ -854,6 +943,10 @@ defmodule HalC2.ProviderUsageLimits do
       state
     end)
   end
+
+  # Whether a Claude check ended with Claude saying who is signed in.
+  defp answered?({:ok, {_limits, names}}), do: names != :unanswered
+  defp answered?(_result), do: false
 
   # What a failed check may keep showing: nothing once the login moved to another
   # workspace, whose limits are its own. Told once, so what its turns report stays.

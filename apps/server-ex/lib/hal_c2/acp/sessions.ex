@@ -19,6 +19,7 @@ defmodule HalC2.Acp.Sessions do
   alias HalC2.{Patch, StreamState}
 
   @timeout 60_000
+  @timed_out "request timed out."
 
   @doc "`server.listAcpRegistrySessions`: the agent's sessions for a project."
   def list(%{"instanceId" => instance, "projectId" => project_id} = input) do
@@ -247,13 +248,25 @@ defmodule HalC2.Acp.Sessions do
   close; the threads keep their history, and their next message starts the agent again.
   """
   def logout(%{"instanceId" => instance}) do
-    with {:ok, _} <- call(instance, {nil, System.tmp_dir!()}, "logout", %{}, :logout) do
+    result = call(instance, {nil, System.tmp_dir!()}, "logout", %{}, :logout)
+
+    # One that failed on the way may have signed out all the same.
+    unless match?({:error, %{"reason" => "logout_unsupported"}}, result),
+      do: HalC2.Acp.SignIn.forget_login(instance)
+
+    with {:ok, _} <- result do
       HalC2.Acp.Antigravity.stop_sessions(instance)
       HalC2.Acp.forget(instance)
       HalC2.Settings.notify_providers()
       {:ok, %{"loggedOut" => true}}
     end
   end
+
+  @doc "Whether a failure of these calls (its `message`) is an agent that did not answer in time."
+  def timed_out?(%{"message" => message}) when is_binary(message),
+    do: String.ends_with?(message, @timed_out)
+
+  def timed_out?(_detail), do: false
 
   # --- helpers ---------------------------------------------------------------------
 
@@ -371,7 +384,7 @@ defmodule HalC2.Acp.Sessions do
         error(unsupported, message)
 
       :timeout ->
-        error(failed, "The ACP #{request} request timed out.")
+        error(failed, "The ACP #{request} " <> @timed_out)
 
       {:error, %{"_tag" => _} = detail} ->
         {:error, detail}
