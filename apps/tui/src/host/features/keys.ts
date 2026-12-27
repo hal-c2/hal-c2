@@ -1,7 +1,9 @@
 import {
   boundPairs,
+  builtInLayers,
   chordLabel,
   describeAction,
+  hasOverrides,
   KEYMAP_LAYERS,
   KEYMAP_PARITY,
   LEADER_ACTIONS,
@@ -11,13 +13,14 @@ import {
   normalizeChord,
   rebindFile,
   reboundLayers,
+  retiredKeys,
 } from "../../keymap.ts";
 import type { TuiMode } from "../layoutState.ts";
-import { payloadField, type Feature, type FeatureKit } from "./kit.ts";
+import { errorText, payloadField, type Feature, type FeatureKit } from "./kit.ts";
 
 /**
  * The keys themselves: help for what has focus (F1), the leader layer (the leader key)
- * and rebinding a chord from the client. Owns the published `keybindings`
+ * and rebinding a chord from the client, or resetting every one. Owns the published `keybindings`
  * layers, which ShellKeymap binds, so a rebind is live at once.
  */
 export function createKeysFeature(
@@ -25,25 +28,20 @@ export function createKeysFeature(
   options: {
     /** Persist a rebind to the user's keymap.json. */
     readonly saveKeymap?: ((action: string, chord: string) => void) | undefined;
+    /** Set the user's keymap.json aside; answers where it went. */
+    readonly resetKeymap?: (() => string | null) | undefined;
   },
 ): Feature {
   // What the engine was started with: it keeps these, whatever the file says later.
   const atStart = { ...kit.keymapOverrides };
   let layers = reboundLayers(kit.keymapOverrides);
-  /** The "chord action" pairs the engine still holds that have since been moved away. */
-  const retired = () => {
-    const kept = new Set([
-      ...boundPairs(kit.keymapOverrides),
-      ...Object.values(layers).flatMap((layer) => boundPairs(layer)),
-    ]);
-    return boundPairs(atStart).filter((pair) => !kept.has(pair));
-  };
   const publish = () =>
     kit.state.set("keybindings", {
       layers,
       groups: liveGroups(layers, kit.keymapOverrides),
       parity: KEYMAP_PARITY,
-      retired: retired(),
+      // Moved away or reset since the start.
+      retired: retiredKeys(atStart, layers, kit.keymapOverrides),
     });
 
   /** The chords live in `mode`: its layer, over the global one everywhere but the terminal. */
@@ -139,26 +137,75 @@ export function createKeysFeature(
     // An override the engine started with on this chord would drop or take a
     // binding spelled the same way; a repeated chord is one it does not know.
     const taken = chord in atStart && !boundPairs(atStart).includes(`${chord} ${action}`);
-    const file = rebindFile(kit.keymapOverrides, action, chord);
-    for (const key of Object.keys(kit.keymapOverrides)) delete kit.keymapOverrides[key];
-    Object.assign(kit.keymapOverrides, file);
+    replaceOverrides(rebindFile(kit.keymapOverrides, action, chord));
     layers = moveKey(layers, action, taken ? `${chord}, ${chord}` : chord);
     publish();
     options.saveKeymap?.(action, chord);
     kit.status(`${title} → ${chordLabel(chord)}`, "success");
   };
 
+  const replaceOverrides = (file: Record<string, unknown>) => {
+    for (const key of Object.keys(kit.keymapOverrides)) delete kit.keymapOverrides[key];
+    Object.assign(kit.keymapOverrides, file);
+  };
+
+  const askReset = () => {
+    if (!hasOverrides(kit.keymapOverrides)) {
+      kit.status("Every key is the default already.");
+      return;
+    }
+    kit.menu({
+      title: "reset every key?",
+      options: [
+        { label: "Keep my keys", value: "keep" },
+        { label: "Reset to the defaults", value: "reset" },
+      ],
+      onChoose: (choice) => {
+        if (choice === "reset") reset();
+      },
+      returnMode: kit.mode(),
+    });
+  };
+
+  const reset = () => {
+    let aside: string | null | undefined;
+    try {
+      aside = options.resetKeymap?.();
+    } catch (error) {
+      kit.status(`The keys were not reset: ${errorText(error)}`, "error");
+      return;
+    }
+    replaceOverrides({});
+    layers = builtInLayers(atStart);
+    publish();
+    kit.status(
+      `Every key is the default again.${aside ? ` Yours are kept in ${aside}.` : ""}`,
+      "success",
+    );
+  };
+
+  const RESET = "keymap.reset";
   const openRebind = () => {
     const returnMode = kit.mode();
     kit.menu({
       title: "rebind",
-      options: rebindable().map((entry) => ({
-        label: entry.title,
-        description: chordsOf(entry.action) || "unbound",
-        value: entry.action,
-      })),
+      options: [
+        ...rebindable().map((entry) => ({
+          label: entry.title,
+          description: chordsOf(entry.action) || "unbound",
+          value: entry.action,
+        })),
+        ...(hasOverrides(kit.keymapOverrides)
+          ? [{ label: "Reset every key…", description: "back to the defaults", value: RESET }]
+          : []),
+      ],
       onChoose: (action) =>
-        askChord(action, rebindable().find((entry) => entry.action === action)?.title ?? action),
+        action === RESET
+          ? askReset()
+          : askChord(
+              action,
+              rebindable().find((entry) => entry.action === action)?.title ?? action,
+            ),
       returnMode,
     });
   };
@@ -177,6 +224,12 @@ export function createKeysFeature(
         title: "Rebind a key…",
         keywords: "keybinding shortcut chord keymap",
         action: "keymap.rebind.open",
+      },
+      {
+        id: RESET,
+        title: "Reset every key to the defaults…",
+        keywords: "keybinding shortcut chord keymap",
+        action: RESET,
       },
     ],
     dispatch: (action, payload) => {
@@ -197,6 +250,9 @@ export function createKeysFeature(
           return true;
         case "keymap.rebind.open":
           openRebind();
+          return true;
+        case RESET:
+          askReset();
           return true;
         case "keymap.rebind": {
           const target = payloadField(payload, "action");

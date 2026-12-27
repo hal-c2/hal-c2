@@ -25,6 +25,7 @@ export interface FeatureOptions extends Partial<EditorOptions>, Partial<PlansOpt
   /** This device's theme choice; host passes its own. */
   readonly colourTheme?: ColourThemeStore | undefined;
   readonly saveKeymap?: ((action: string, chord: string) => void) | undefined;
+  readonly resetKeymap?: (() => string | null) | undefined;
 }
 
 /**

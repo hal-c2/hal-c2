@@ -22,12 +22,26 @@ export interface PaletteCommand {
   readonly keywords?: string;
   readonly action: string;
   readonly payload?: unknown;
+  /**
+   * What the command leads to a choice of. The search suggests them by name
+   * ("Change theme: Dracula"), and the action `palette.submenu` lists them here.
+   */
+  readonly options?: () => ReadonlyArray<PaletteOption>;
+}
+
+/** One choice of a command with `options`. */
+export interface PaletteOption {
+  readonly title: string;
+  readonly action: string;
+  readonly payload?: unknown;
 }
 
 /** Published under `palette`. */
 export interface TuiPaletteState {
   readonly open: boolean;
   readonly query: string;
+  /** The title of the submenu shown; empty at the root. */
+  readonly submenu: string;
   readonly commands: ReadonlyArray<{
     readonly id: string;
     readonly title: string;
@@ -75,6 +89,8 @@ export interface PaletteContext {
   readonly allowableHost?: string | false | undefined;
   /** The default a fallback notice offers to use after all, by name, if one shows. */
   readonly fallbackFor?: string | null | undefined;
+  /** Where a new thread can start, as the options of "New thread in...". */
+  readonly projects: ReadonlyArray<PaletteOption>;
   readonly attachmentCount: number;
   readonly referenceCount: number;
 }
@@ -87,6 +103,16 @@ export interface PaletteContext {
 export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] {
   const list: PaletteCommand[] = [
     { id: "new", title: "New thread", keyOf: "thread.new", action: "thread.new" },
+    ...(context.projects.length > 0
+      ? [
+          {
+            id: "new-in",
+            title: "New thread in...",
+            action: "palette.submenu",
+            options: () => context.projects,
+          },
+        ]
+      : []),
   ];
   const composing = context.newDraft || context.page || context.threadId !== null;
   if (composing) {
@@ -315,6 +341,57 @@ export function buildPaletteCommands(context: PaletteContext): PaletteCommand[] 
   return list;
 }
 
+/** Suggestions shown for a query, over every command's options together. */
+const SUGGESTION_LIMIT = 3;
+
+/** "New thread in..." and "shop" read "New thread in shop"; "Change theme" and "Dracula", "Change theme: Dracula". */
+const stemOf = (title: string) => title.replace(/\s*(?:\.\.\.|…)$/u, "");
+
+const asCommand = (parent: PaletteCommand, option: PaletteOption, title: string) => ({
+  id: `${parent.id}:${JSON.stringify(option.payload ?? option.action)}`,
+  title,
+  action: option.action,
+  payload: option.payload,
+});
+
+/**
+ * The options, inside every command that has some, that a query names: each word is
+ * the command's or in the option's own name, and one at least is the option's. A
+ * query that only names the command wants the command itself.
+ */
+export function suggestOptions(
+  commands: ReadonlyArray<PaletteCommand>,
+  query: string,
+): PaletteCommand[] {
+  const typed = query.trim().toLowerCase();
+  if (typed === "") return [];
+  const found = commands.flatMap((parent) => {
+    if (!parent.options) return [];
+    const stem = stemOf(parent.title);
+    const lead = stem.toLowerCase();
+    const words = lead.split(/\s+/);
+    const named = typed.startsWith(`${lead} `) || typed.startsWith(`${lead}:`);
+    const wanted = named
+      ? typed.slice(lead.length + 1).trim()
+      : typed
+          .split(/\s+/)
+          .filter((word) => !words.some((own) => own.startsWith(word)))
+          .join(" ");
+    if (wanted === "") return [];
+    return parent.options().flatMap((option) => {
+      const name = option.title.toLowerCase();
+      if (!wanted.split(/\s+/).every((word) => name.includes(word))) return [];
+      const title = `${stem}${stem === parent.title ? ":" : ""} ${option.title}`;
+      const rank = name === wanted ? 0 : name.startsWith(wanted) ? 1 : 2;
+      return [{ rank, command: asCommand(parent, option, title) }];
+    });
+  });
+  return found
+    .toSorted((a, b) => a.rank - b.rank)
+    .slice(0, SUGGESTION_LIMIT)
+    .map(({ command }) => command);
+}
+
 export interface PaletteOptions {
   readonly state: PropertyMap;
   readonly mode: () => TuiMode;
@@ -338,7 +415,14 @@ export interface Palette {
   readonly isOpen: () => boolean;
 }
 
-const CLOSED: TuiPaletteState = { open: false, query: "", commands: [], index: 0, rows: [] };
+const CLOSED: TuiPaletteState = {
+  open: false,
+  query: "",
+  submenu: "",
+  commands: [],
+  index: 0,
+  rows: [],
+};
 
 /** CommandPalette's rows: a window of `maxRows` around the highlighted command. */
 export function paletteRows(
@@ -374,15 +458,39 @@ export function createPalette(options: PaletteOptions): Palette {
   let index = 0;
   let listed: PaletteCommand[] = [];
 
-  const filtered = () => {
+  /** The command whose options are listed; null at the root. */
+  let submenu: { readonly id: string; readonly title: string } | null = null;
+
+  const search = (commands: ReadonlyArray<PaletteCommand>, wanted: string) => {
     // filterCommands ranks by title/keywords; `run` is unused here.
+    const byId = new Map(commands.map((command) => [command.id, command]));
+    const asCommands: Command[] = commands.map((command) => ({ ...command, run: () => {} }));
+    return filterCommands(asCommands, wanted).map((command) => byId.get(command.id)!);
+  };
+
+  const filtered = (): PaletteCommand[] => {
     const commands = [
       ...buildPaletteCommands(options.context()),
       ...(options.extraCommands?.() ?? []),
     ];
-    const byId = new Map(commands.map((command) => [command.id, command]));
-    const asCommands: Command[] = commands.map((command) => ({ ...command, run: () => {} }));
-    return filterCommands(asCommands, query).map((command) => byId.get(command.id)!);
+    const parent = commands.find((command) => command.id === submenu?.id);
+    if (submenu !== null && !parent?.options) submenu = null;
+    const typed = query.trim().toLowerCase();
+    if (parent?.options) {
+      const own = parent.options().map((option) => asCommand(parent, option, option.title));
+      const words = typed.split(/\s+/);
+      const matching = own.filter(({ title }) =>
+        words.every((word) => title.toLowerCase().includes(word)),
+      );
+      // Nothing here has that name: look everywhere.
+      if (matching.length > 0 || typed === "") return matching;
+    }
+    const found = search(commands, query);
+    const suggested = suggestOptions(commands, query);
+    if (suggested.length === 0) return found;
+    // Behind the commands named so, ahead of those matched by a keyword or loosely.
+    const weaker = found.findIndex(({ title }) => !title.toLowerCase().includes(typed));
+    return found.toSpliced(weaker < 0 ? found.length : weaker, 0, ...suggested);
   };
 
   const publish = () => {
@@ -399,6 +507,7 @@ export function createPalette(options: PaletteOptions): Palette {
     options.state.set("palette", {
       open: true,
       query,
+      submenu: submenu?.title ?? "",
       commands: listed.map((command) => ({
         id: command.id,
         title: command.title,
@@ -416,17 +525,28 @@ export function createPalette(options: PaletteOptions): Palette {
     } satisfies TuiPaletteState);
   };
 
+  /** List this command's options, or the root, afresh. */
+  const show = (next: typeof submenu) => {
+    submenu = next;
+    query = "";
+    index = 0;
+  };
+
   const close = () => {
     if (!open) return;
     open = false;
-    query = "";
-    index = 0;
+    show(null);
     if (options.mode() === "command") options.setMode("compose");
     publish();
   };
 
   const runAt = (at: number) => {
     const command = listed[at];
+    if (command?.action === "palette.submenu") {
+      show({ id: command.id, title: command.title });
+      publish();
+      return;
+    }
     close();
     if (command) options.run(command.action, command.payload);
   };
@@ -445,14 +565,27 @@ export function createPalette(options: PaletteOptions): Palette {
           if (open) close();
           else {
             open = true;
-            query = "";
-            index = 0;
+            show(null);
             options.setMode("command");
             publish();
           }
           return true;
         case "palette.close":
           close();
+          return true;
+        // Escape: out of a submenu first, then out of the palette.
+        case "palette.back":
+          if (submenu === null) close();
+          else {
+            show(null);
+            publish();
+          }
+          return true;
+        // Backspace: declined while there is text to delete, or nothing to leave.
+        case "palette.submenu.leave":
+          if (submenu === null || query !== "") return false;
+          show(null);
+          publish();
           return true;
         case "palette.query.set": {
           const next = (payload as { query?: unknown } | undefined)?.query;

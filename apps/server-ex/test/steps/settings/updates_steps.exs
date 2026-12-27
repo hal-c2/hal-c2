@@ -483,8 +483,49 @@ defmodule HalC2.Steps.Settings.Updates do
   end
 
   step "Codex is not installed", context do
-    context = setup_providers(context)
+    context = context |> setup_providers() |> watch_lookups()
     World.put_app_env(:codex_command, ["hal-c2-test-no-codex"])
+    context
+  end
+
+  step ~r/^Codex is (?<state>disabled|installed but reports no version)$/,
+       %{args: [state]} = context do
+    context = context |> install("Codex", "a global npm install") |> watch_lookups()
+
+    if state == "disabled" do
+      World.update_settings(context, %{"providers" => %{"codex" => %{"enabled" => false}}})
+    else
+      codex = Path.join(context.mc.home, "npm/lib/node_modules/@openai/codex/bin")
+      for file <- ["format", "version"], do: File.write!(Path.join(codex, file), "")
+      context
+    end
+  end
+
+  # Version checks run, nothing is known of Codex's latest release, and an npm on the PATH
+  # logs who asks it for one (`npm-lookups.log`).
+  defp watch_lookups(context) do
+    npm = Path.join(context.mc.home, "lookup-bin/npm")
+    File.mkdir_p!(Path.dirname(npm))
+    log = Path.join(context.mc.home, "npm-lookups.log")
+    File.write!(npm, "#!/bin/sh\necho \"$*\" >> #{sh(log)}\necho '\"9.9.9\"'\n")
+    File.chmod!(npm, 0o755)
+    World.put_os_env("PATH", Path.dirname(npm) <> ":" <> System.get_env("PATH"))
+    :persistent_term.erase({HalC2.ProviderUpdates, "codex"})
+    World.put_app_env(:provider_update_checks, true)
+    context
+  end
+
+  step "no latest version is looked up for Codex", context do
+    codex = Enum.find(context.providers, &(&1["instanceId"] == "codex"))
+    assert get_in(codex, ["versionAdvisory", "latestVersion"]) == nil
+    refute :persistent_term.get({HalC2.ProviderUpdates, "codex", :reading}, false)
+    assert :persistent_term.get({HalC2.ProviderUpdates, "codex"}, nil) == nil
+
+    log =
+      with {:error, :enoent} <- File.read(context.mc.home <> "/npm-lookups.log"), do: {:ok, ""}
+
+    assert {:ok, asked} = log
+    refute asked =~ "@openai/codex"
     context
   end
 
@@ -1005,6 +1046,16 @@ defmodule HalC2.Steps.Settings.Updates do
     {key, path} =
       case {provider, installer} do
         {"Codex", "Homebrew"} ->
+          # The `brew` of that Homebrew, whose latest is read already too.
+          brew = Path.join(context.mc.home, "bin/brew")
+          File.mkdir_p!(Path.dirname(brew))
+          File.write!(brew, "#!/bin/sh\nexit 1\n")
+          File.chmod!(brew, 0o755)
+          World.put_os_env("PATH", Path.dirname(brew) <> ":" <> System.get_env("PATH"))
+          key = {HalC2.ProviderUpdates, {:homebrew, brew, "--formula", "codex"}}
+          :persistent_term.put(key, {@latest, System.monotonic_time(:millisecond)})
+          ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase(key) end)
+
           {:codex_command,
            cli(context, "Cellar/codex/0.1.0/bin/codex", "bin/codex", "codex-cli %s")}
 

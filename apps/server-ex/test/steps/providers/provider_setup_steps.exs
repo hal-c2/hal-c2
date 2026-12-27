@@ -15,6 +15,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
 
   alias HalC2.Steps.Providers.Antigravity
   alias HalC2.Test.AcpFixtures, as: Acp
+  alias HalC2.Test.FakeAcp
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
 
@@ -96,11 +97,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
   defp homebrew_codex(ctx) do
     ctx = Acp.ready(ctx)
     homebrew(ctx, "codex", :codex_command, "fake_codex.py", "codex-cli %s", "0.1.0")
-
-    :persistent_term.put(
-      {HalC2.ProviderUpdates, "codex"},
-      {"0.2.0", System.monotonic_time(:millisecond)}
-    )
+    brew_said(ctx, "codex", "0.2.0")
 
     assert Acp.provider("codex")["versionAdvisory"]["status"] == "behind_latest"
     # The check an MC runs at boot, here against the Homebrew fake just installed.
@@ -111,9 +108,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
   # A Homebrew install of `name` at `version`, run through the `app_key` command. Its
   # executable lives in the Cellar, linked into Homebrew's bin, and reports the
   # version in `homebrew/<name>.version` (printed with `format`); anything else runs
-  # the fake. The fake `brew` logs each upgrade to `brew.log`, holds while
-  # `homebrew/<name>.hold` is a pipe nobody wrote to, and moves the version to
-  # `homebrew/<name>.upgrade` when that exists; `npm` logs it ran.
+  # the fake. Its `brew` is `fake_brew/1`.
   defp homebrew(ctx, name, app_key, fake, format, version) do
     home = ctx.mc.home
     # Its versions are made up: the bundled manifest's policies would call them
@@ -143,30 +138,83 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     File.ln_s!(cellar, linked)
     Application.put_env(:hal_c2, app_key, [linked])
 
-    bin = Path.join(home, "fake-bin")
-
-    unless File.exists?(bin) do
-      File.mkdir_p!(bin)
-      log = Path.join(home, "brew.log")
-
-      File.write!(Path.join(bin, "brew"), """
-      #!/bin/sh
-      echo "start $2" >> #{sh(log)}
-      if [ -p #{sh(brew)}/$2.hold ]; then read line < #{sh(brew)}/$2.hold; fi
-      if [ -f #{sh(brew)}/$2.upgrade ]; then cp #{sh(brew)}/$2.upgrade #{sh(brew)}/$2.version; fi
-      echo "end $2" >> #{sh(log)}
-      """)
-
-      File.write!(Path.join(bin, "npm"), "#!/bin/sh\necho \"npm $*\" >> #{sh(log)}\n")
-      for tool <- ["brew", "npm"], do: File.chmod!(Path.join(bin, tool), 0o755)
-      System.put_env("PATH", bin <> ":" <> System.get_env("PATH"))
-    end
-
+    fake_brew(ctx)
     ctx
   end
 
-  defp brew_log(ctx) do
-    case File.read(Path.join(ctx.mc.home, "brew.log")) do
+  # The Homebrew at `<home>/homebrew`, whose `brew` comes first on the PATH, and answers
+  # its path. It logs each upgrade to `brew.log`, holds while `homebrew/<name>.hold` is a
+  # pipe nobody wrote to, and moves the version to `homebrew/<name>.upgrade` when that
+  # exists. Asked what it knows of `<name>` (logged to `brew-info.log`), it says the
+  # release in `homebrew/<name>.stable`, fails without one, and never answers while
+  # `homebrew/<name>.silent` exists. The `npm` beside it says every package is at the
+  # version in `homebrew/npm.latest`, failing without one, and logs to `brew.log` when it
+  # is asked for anything else.
+  defp fake_brew(ctx) do
+    home = ctx.mc.home
+    brew = Path.join(home, "homebrew")
+    program = Path.join(brew, "bin/brew")
+    npm = Path.join(home, "fake-bin/npm")
+
+    unless File.exists?(program) do
+      log = Path.join(home, "brew.log")
+      for path <- [program, npm], do: File.mkdir_p!(Path.dirname(path))
+
+      File.write!(program, """
+      #!/bin/sh
+      cd #{sh(brew)} || exit 1
+      if [ "$1" = info ]; then
+        echo "$*" >> #{sh(Path.join(home, "brew-info.log"))}
+        if [ -f "$4.silent" ]; then exec sleep 600; fi
+        [ -f "$4.stable" ] || exit 1
+        case "$3" in
+          --cask) printf '{"casks":[{"version":"%s"}]}' "$(cat "$4.stable")" ;;
+          --formula) printf '{"formulae":[{"versions":{"stable":"%s"}}]}' "$(cat "$4.stable")" ;;
+        esac
+        exit 0
+      fi
+      echo "start $2" >> #{sh(log)}
+      if [ -p "$2.hold" ]; then read line < "$2.hold"; fi
+      if [ -f "$2.upgrade" ]; then cp "$2.upgrade" "$2.version"; fi
+      echo "end $2" >> #{sh(log)}
+      """)
+
+      File.write!(npm, """
+      #!/bin/sh
+      case "$1" in view | outdated)
+        echo "$*" >> #{sh(Path.join(home, "npm-lookups.log"))}
+        [ -f #{sh(brew)}/npm.latest ] || exit 1
+        printf '"%s"' "$(cat #{sh(brew)}/npm.latest)"
+        exit 0
+      esac
+      echo "npm $*" >> #{sh(log)}
+      """)
+
+      for path <- [program, npm], do: File.chmod!(path, 0o755)
+      path = Enum.map_join([program, npm], ":", &Path.dirname/1)
+      World.put_os_env("PATH", path <> ":" <> System.get_env("PATH"))
+    end
+
+    program
+  end
+
+  # Homebrew's newest release of the formula `name` is `version`, which the MC has read.
+  defp brew_said(ctx, name, version) do
+    brew_has(ctx, name, version)
+    key = {HalC2.ProviderUpdates, {:homebrew, fake_brew(ctx), "--formula", name}}
+    :persistent_term.put(key, {version, System.monotonic_time(:millisecond)})
+    ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase(key) end)
+  end
+
+  # The same, not read yet.
+  defp brew_has(ctx, name, version),
+    do: File.write!(Path.join(ctx.mc.home, "homebrew/#{name}.stable"), version)
+
+  defp brew_log(ctx), do: logged_lines(ctx, "brew.log")
+
+  # The lines of the scenario's log `name`.
+  defp logged_lines(ctx, name) do
+    case File.read(Path.join(ctx.mc.home, name)) do
       {:ok, text} -> String.split(text, "\n", trim: true)
       {:error, :enoent} -> []
     end
@@ -409,11 +457,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     File.write!(Path.join(home, "homebrew/codex.upgrade"), "0.2.0")
     homebrew(ctx, "claude-code", :claude_command, "fake_claude.py", "%s (Claude Code)", "1.0.0")
 
-    :persistent_term.put(
-      {HalC2.ProviderUpdates, "claudeAgent"},
-      {"1.1.0", System.monotonic_time(:millisecond)}
-    )
-
+    brew_said(ctx, "claude-code", "1.1.0")
     File.write!(Path.join(home, "homebrew/claude-code.upgrade"), "1.1.0")
     # Shown before it is updated: an update is refused when the installer is not the shown one.
     assert Acp.provider("claudeAgent")["versionAdvisory"]["status"] == "behind_latest"
@@ -1879,8 +1923,15 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
 
   step ~r/^(after four seconds )?Codex's update status is unknown(, with no message for the user)?$/,
        context do
-    read_ended()
-    assert [_] = public_reads(context)
+    # Which source was asked, once, and has not answered.
+    if context[:registry] do
+      read_ended()
+      assert [_] = public_reads(context)
+    else
+      assert ["info --json=v2 --formula codex"] = logged_lines(context, "brew-info.log")
+      refute Enum.any?(logged_lines(context, "npm-lookups.log"), &(&1 =~ "@openai/codex"))
+    end
+
     advisory = Acp.provider("codex")["versionAdvisory"]
     assert %{"status" => "unknown", "latestVersion" => nil, "message" => nil} = advisory
     context
@@ -1975,7 +2026,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
   # Claude 1.0.0 from Homebrew, reported behind 1.1.0; then, before the MC reads
   # its version again, it is at 1.1.0 already.
   # The user was offered 1.2.0, read within the hour. By the update, Claude is 1.1.0,
-  # and npm now says 1.1.0 is the latest (1.2.0 was pulled): only a reread of the
+  # and Homebrew now says 1.1.0 is the latest (1.2.0 was pulled): only a reread of the
   # latest finds Claude current.
   step "a fresh check finds Claude installed at its latest version", context do
     ctx = claude_cached_at(context, "1.2.0", "1.1.0")
@@ -1983,28 +2034,14 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     ctx
   end
 
-  # Claude 1.0.0 from Homebrew; the hour's cache says `cached` is the latest, while
-  # npm now says `fresh` is.
+  # Claude 1.0.0 from Homebrew; the hour's cache says `cached` is its latest, while
+  # brew now says `fresh` is.
   defp claude_cached_at(context, cached, fresh) do
     ctx = Acp.ready(context)
     homebrew(ctx, "claude-code", :claude_command, "fake_claude.py", "%s (Claude Code)", "1.0.0")
-    key = {HalC2.ProviderUpdates, "claudeAgent"}
-    :persistent_term.put(key, {cached, System.monotonic_time(:millisecond)})
-    ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase(key) end)
+    brew_said(ctx, "claude-code", cached)
     assert Acp.provider("claudeAgent")["versionAdvisory"]["status"] == "behind_latest"
-
-    npm = Path.join(ctx.mc.home, "fake-bin/npm")
-    script = File.read!(npm)
-
-    File.write!(
-      npm,
-      String.replace(
-        script,
-        "#!/bin/sh\n",
-        ~s(#!/bin/sh\nif [ "$1" = view ]; then echo '"#{fresh}"'; exit 0; fi\n)
-      )
-    )
-
+    brew_has(ctx, "claude-code", fresh)
     World.put_app_env(:provider_update_checks, true)
     ctx
   end
@@ -2420,6 +2457,393 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     context
   end
 
+  # --- what the installer itself would install -------------------------------------------
+
+  # Codex 0.1.0 from Homebrew, whose latest the MC has not asked for yet. The MC knows
+  # which version is installed, as it does once it has listed its providers.
+  defp unchecked_homebrew_codex(context) do
+    context = Acp.ready(context)
+    homebrew(context, "codex", :codex_command, "fake_codex.py", "codex-cli %s", "0.1.0")
+    World.reset_provider_caches()
+    key = {HalC2.ProviderUpdates, {:homebrew, fake_brew(context), "--formula", "codex"}}
+    ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase(key) end)
+    assert Acp.provider("codex")["version"] == "0.1.0"
+    World.put_app_env(:provider_update_checks, true)
+    context
+  end
+
+  step "Codex was installed with Homebrew", context do
+    context = unchecked_homebrew_codex(context)
+    brew_has(context, "codex", "0.1.0")
+    context
+  end
+
+  step "npm already has a release that Homebrew has not published yet", context do
+    File.write!(Path.join(context.mc.home, "homebrew/npm.latest"), "9.9.9")
+    context
+  end
+
+  # Homebrew has nothing newer than the installed 0.1.0, whatever npm has.
+  step "Codex is compared against the version Homebrew would install", context do
+    codex = Enum.find(context.providers, &(&1["instanceId"] == "codex"))
+
+    assert %{"status" => "current", "currentVersion" => "0.1.0", "latestVersion" => "0.1.0"} =
+             codex["versionAdvisory"]
+
+    assert logged_lines(context, "brew-info.log") == ["info --json=v2 --formula codex"]
+    refute Enum.any?(logged_lines(context, "npm-lookups.log"), &(&1 =~ "@openai/codex"))
+    context
+  end
+
+  # Half a second stands in for the ten.
+  step "Homebrew does not answer within ten seconds", context do
+    World.put_app_env(:installer_lookup_timeout, 500)
+    File.write!(Path.join(context.mc.home, "homebrew/codex.silent"), "")
+    context
+  end
+
+  # The MC read 0.1.0 with 0.2.0 to come; since then `brew upgrade` put 0.2.0 in a keg of
+  # its own, and Homebrew has published 0.3.0.
+  step "Codex was installed with Homebrew and upgraded outside HAL-C2", context do
+    context = unchecked_homebrew_codex(context)
+    brew_said(context, "codex", "0.2.0")
+    before = Acp.provider("codex")
+    assert before["version"] == "0.1.0"
+    assert before["versionAdvisory"]["latestVersion"] == "0.2.0"
+
+    brew = Path.join(context.mc.home, "homebrew")
+    File.rename!(Path.join(brew, "Cellar/codex/0.1.0"), Path.join(brew, "Cellar/codex/0.2.0"))
+    File.rm!(Path.join(brew, "bin/codex"))
+    File.ln_s!(Path.join(brew, "Cellar/codex/0.2.0/bin/codex"), Path.join(brew, "bin/codex"))
+    File.write!(Path.join(brew, "codex.version"), "0.2.0")
+    brew_has(context, "codex", "0.3.0")
+    context
+  end
+
+  step "the user refreshes Codex's status", context do
+    assert logged_lines(context, "brew-info.log") == []
+    HalC2.Steps.Settings.Updates.check(context)
+  end
+
+  step "the installed and latest versions are read anew from Homebrew", context do
+    codex = Enum.find(context.providers, &(&1["instanceId"] == "codex"))
+    assert codex["version"] == "0.2.0"
+
+    assert %{
+             "status" => "behind_latest",
+             "currentVersion" => "0.2.0",
+             "latestVersion" => "0.3.0"
+           } = codex["versionAdvisory"]
+
+    assert logged_lines(context, "brew-info.log") == ["info --json=v2 --formula codex"]
+    context
+  end
+
+  # A check nobody asked for (a client connecting, the MC's own), with a newer release out.
+  step "background checks keep using the cached answer", context do
+    brew_has(context, "codex", "0.4.0")
+
+    {{:ok, %{"providers" => providers}}, context} =
+      World.call_keeping(context, "server.refreshProviders", %{}, "default", 60_000)
+
+    {opened, context} = opened_providers(context, "opened after")
+
+    for providers <- [providers, opened] do
+      codex = Enum.find(providers, &(&1["instanceId"] == "codex"))
+      assert codex["versionAdvisory"]["latestVersion"] == "0.3.0"
+    end
+
+    assert logged_lines(context, "brew-info.log") == ["info --json=v2 --formula codex"]
+    context
+  end
+
+  # Homebrew's casks may name no version: `latest` is whatever is downloaded.
+  step "Pi was installed from a Homebrew cask whose version is {string}",
+       %{args: [version]} = context do
+    context = Acp.ready(context)
+    brew = fake_brew(context)
+    pi = Path.join(context.mc.home, "homebrew/Caskroom/pi/#{version}/pi")
+    context = FakeAcp.install_pi(context, %{}, enabled: true, path: pi)
+    brew_has(context, "pi", version)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      for key <- [{:homebrew, brew, "--cask", "pi"}, "pi"],
+          do: :persistent_term.erase({HalC2.ProviderUpdates, key})
+
+      :persistent_term.erase({HalC2.ProviderUpdates, "pi", :offered})
+    end)
+
+    assert is_binary(FakeAcp.probe("pi")["version"])
+    World.put_app_env(:provider_update_checks, true)
+    context
+  end
+
+  step "Pi's update status is unknown", context do
+    assert logged_lines(context, "brew-info.log") == ["info --json=v2 --cask pi"]
+    pi = FakeAcp.find(context.providers, "pi")
+    assert is_binary(pi["version"])
+    assert pi["versionAdvisory"]["currentVersion"] == pi["version"]
+    assert pi["versionAdvisory"]["status"] == "unknown"
+    context
+  end
+
+  step "no update to a version called {string} is offered", %{args: [version]} = context do
+    advisory = FakeAcp.find(context.providers, "pi")["versionAdvisory"]
+    assert advisory["latestVersion"] == nil
+    refute advisory["updateCommand"] =~ version
+    context
+  end
+
+  step "a provider is installed through Homebrew", context do
+    context = Acp.ready(context)
+
+    homebrew(
+      context,
+      "claude-code",
+      :claude_command,
+      "fake_claude.py",
+      "%s (Claude Code)",
+      "1.0.0"
+    )
+
+    brew_has(context, "claude-code", "1.1.0")
+    World.reset_provider_caches()
+    World.put_app_env(:provider_update_checks, true)
+    context
+  end
+
+  # As a client connecting has it listed, and as its user refreshes it.
+  step "the MC works out how that provider is installed and updated", context do
+    {_, context} = opened_providers(context)
+
+    HalC2.Steps.Settings.Updates.check(Map.put(context, :provider, "claudeAgent"))
+  end
+
+  step "Homebrew's registry is not asked about it", context do
+    claude = Enum.find(context.providers, &(&1["instanceId"] == "claudeAgent"))
+
+    assert %{
+             "currentVersion" => "1.0.0",
+             "latestVersion" => nil,
+             "status" => "unknown",
+             "updateCommand" => "brew upgrade claude-code"
+           } = claude["versionAdvisory"]
+
+    key = {:homebrew, fake_brew(context), "--formula", "claude-code"}
+    refute :persistent_term.get({HalC2.ProviderUpdates, key, :reading}, false)
+    assert logged_lines(context, "brew-info.log") == []
+    context
+  end
+
+  # A pnpm first on the PATH, at `version`, that would install release `latest` of
+  # `package` though the registry's newest is 9.9.9, and logs what it is asked. The
+  # installed release is in the file `installed`; `pnpm add` then runs the script `added`,
+  # if any, with that release and its own arguments.
+  defp fake_pnpm(context, version, package, latest, installed, added \\ "") do
+    pnpm = Path.join(context.mc.home, "pnpm-bin/pnpm")
+    File.mkdir_p!(Path.dirname(pnpm))
+
+    File.write!(pnpm, """
+    #!/bin/sh
+    echo "$*" >> #{sh(Path.join(context.mc.home, "pnpm.log"))}
+    package=#{sh(package)} latest=#{sh(latest)} installed=$(cat #{sh(installed)})
+    case "$1" in
+      --version) echo #{sh(version)} ;;
+      outdated)
+        if [ "$installed" = "$latest" ]; then echo '{}'; exit 0; fi
+        printf '{"%s":{"current":"%s","latest":"%s"}}' "$package" "$installed" "$latest"
+        exit 1 ;;
+      ls) printf '[{"dependencies":{"%s":{"version":"%s"}}}]' "$package" "$installed" ;;
+      add)
+        for spec; do :; done
+        release=${spec##*@}
+        [ "$release" = latest ] && release=9.9.9
+        echo "$release" > #{sh(installed)}
+        added=#{sh(added)}
+        [ -z "$added" ] || sh "$added" "$release" "$*" ;;
+    esac
+    """)
+
+    npm = Path.join(Path.dirname(pnpm), "npm")
+    log = Path.join(context.mc.home, "npm-lookups.log")
+    File.write!(npm, "#!/bin/sh\necho \"$*\" >> #{sh(log)}\necho '\"9.9.9\"'\n")
+    for path <- [pnpm, npm], do: File.chmod!(path, 0o755)
+    World.put_os_env("PATH", Path.dirname(pnpm) <> ":" <> System.get_env("PATH"))
+
+    ExUnit.Callbacks.on_exit(fn ->
+      for {{HalC2.ProviderUpdates, asked} = key, _} <- :persistent_term.get(),
+          is_tuple(asked) and pnpm in Tuple.to_list(asked),
+          do: :persistent_term.erase(key)
+    end)
+
+    World.put_app_env(:provider_update_checks, true)
+    context
+  end
+
+  # The pnpm of the global install Codex 0.1.0 is in, which would install `latest`, under
+  # no compatibility policy.
+  defp codex_pnpm(context, latest) do
+    World.put_app_env(:provider_compatibility, [])
+    installed = Path.join(Path.dirname(File.read_link!(context.codex_link)), "version")
+    File.write!(installed, "0.1.0")
+    assert Acp.provider("codex")["version"] == "0.1.0"
+    fake_pnpm(context, "9.15.0", "@openai/codex", latest, installed)
+  end
+
+  step "Codex was installed globally with pnpm", context do
+    {real, _} = Map.fetch!(@managers, "a pnpm global install")
+    context |> Acp.ready() |> codex_at(real, "bin-link/codex")
+  end
+
+  step "the registry's newest Codex is one pnpm will not install yet", context do
+    codex_pnpm(context, "0.2.0")
+  end
+
+  step "the MC checks Codex for updates", context do
+    HalC2.Steps.Settings.Updates.check(context)
+  end
+
+  step "only a version pnpm will install is offered", context do
+    assert %{
+             "status" => "behind_latest",
+             "latestVersion" => "0.2.0",
+             "canUpdate" => true,
+             "updateCommand" => "pnpm add -g @openai/codex@0.2.0"
+           } = HalC2.Steps.Settings.Updates.advisory(context, "Codex")
+
+    context
+  end
+
+  step "Codex {string} is advertised as the latest version", %{args: [version]} = context do
+    context = context |> codex_pnpm(version) |> HalC2.Steps.Settings.Updates.check()
+
+    assert %{"status" => "behind_latest", "latestVersion" => ^version} =
+             HalC2.Steps.Settings.Updates.advisory(context, "Codex")
+
+    context
+  end
+
+  step "pnpm is asked to install Codex {string} and not {string}",
+       %{args: [version, tag]} = context do
+    assert {:ok, %{"providers" => providers}} = context.reply
+    assert [install] = for("add " <> _ = line <- logged_lines(context, "pnpm.log"), do: line)
+    assert install == "add -g @openai/codex@#{version}"
+    refute install =~ tag
+
+    assert %{"version" => ^version, "updateState" => %{"status" => "succeeded"}} =
+             Enum.find(providers, &(&1["instanceId"] == "codex"))
+
+    context
+  end
+
+  # As it was offered; the entry after the update shows the same.
+  step "the copyable update command names {string} too", %{args: [version]} = context do
+    command = "pnpm add -g @openai/codex@#{version}"
+    offered = HalC2.Steps.Settings.Updates.advisory(context, "Codex")
+    assert %{"updateCommand" => ^command, "canUpdate" => true} = offered
+    assert Acp.provider("codex")["versionAdvisory"]["updateCommand"] == command
+    context
+  end
+
+  # OpenCode 1.14.19 as pnpm lays it out. What pnpm installs only says its install script
+  # has not run, as `opencode-ai` does, until that script puts the program in place.
+  step "OpenCode was installed as a pnpm global package with pnpm 10.4 or newer", context do
+    home = HalC2.Test.Mc.Host.home(context)
+    package = Path.join(home, ".local/share/pnpm/global/5/node_modules/opencode-ai")
+    bin = Path.join(package, "bin/opencode")
+    context = FakeAcp.install(context, "opencode", %{}, enabled: true, path: bin)
+    program = Path.join(package, "program")
+    installed = Path.join(package, "version")
+    File.cp!(bin, program)
+    File.write!(installed, "1.14.19")
+    config = Path.join(FakeAcp.fake(context).dir, "config.json")
+
+    File.write!(Path.join(package, "postinstall.sh"), """
+    echo ran >> #{sh(Path.join(context.mc.home, "postinstall.log"))}
+    cp #{sh(program)} #{sh(bin)}
+    python3 -c 'import json,sys; p=sys.argv[1]; c=json.load(open(p)); c["version"]=sys.argv[2]; json.dump(c,open(p,"w"))' #{sh(config)} "$1"
+    """)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      for key <- [:state, :offered],
+          do: :persistent_term.erase({HalC2.ProviderUpdates, "opencode", key})
+    end)
+
+    assert FakeAcp.probe("opencode")["version"] == "1.14.19"
+
+    added = Path.join(package, "added.sh")
+
+    File.write!(added, """
+    printf '#!/bin/sh\\necho "its install script has not run" >&2\\nexit 1\\n' > #{sh(bin)}
+    case " $2 " in
+      *" --allow-build=opencode-ai "*) sh #{sh(Path.join(package, "postinstall.sh"))} "$1" ;;
+    esac
+    """)
+
+    fake_pnpm(context, "10.4.0", "opencode-ai", "1.15.0", installed, added)
+  end
+
+  step "the user updates OpenCode", context do
+    input = %{"instanceId" => "opencode"}
+
+    {{:ok, %{"providers" => providers}}, context} =
+      World.call_keeping(context, "server.refreshProviders", input, "default", 60_000)
+
+    assert %{"status" => "behind_latest", "latestVersion" => "1.15.0"} =
+             FakeAcp.find(providers, "opencode")["versionAdvisory"]
+
+    {reply, context} =
+      World.call_keeping(
+        context,
+        "server.updateProvider",
+        %{"provider" => "opencode"},
+        "default",
+        60_000
+      )
+
+    Map.put(context, :reply, reply)
+  end
+
+  step "OpenCode's install script runs as part of the update", context do
+    assert {:ok, %{"providers" => providers}} = context.reply
+    assert logged_lines(context, "postinstall.log") == ["ran"]
+
+    assert %{"version" => "1.15.0", "updateState" => %{"status" => "succeeded"}} =
+             FakeAcp.find(providers, "opencode")
+
+    context
+  end
+
+  step "OpenCode is usable afterwards", context do
+    assert %{"status" => "ready", "version" => "1.15.0"} = FakeAcp.probe("opencode")
+    context = context |> FakeAcp.thread() |> FakeAcp.send_message("hello OpenCode")
+    FakeAcp.await_run(context, "completed")
+    context
+  end
+
+  # --- installs that only look like ones an updater here owns ------------------------------
+
+  # The project's folder is called `lib`, so the path reads like npm's global folder.
+  step "Codex's executable is a package inside a project's node_modules", context do
+    context =
+      codex_at(context, "shop/lib/node_modules/@openai/codex/bin/codex.js", "shop/bin/codex")
+
+    manifest = ~s({"name":"shop","dependencies":{"@openai/codex":"0.1.0"}})
+    File.write!(Path.join(context.mc.home, "shop/lib/package.json"), manifest)
+    context
+  end
+
+  step "Codex's executable sits in a Homebrew keg under a different prefix than the brew on the path",
+       context do
+    fake_brew(context)
+    codex_at(context, "other/Cellar/codex/0.1.0/bin/codex", "other/bin/codex")
+  end
+
+  step "Claude's executable on the path is a mise command wrapper for a pinned version",
+       context do
+    mise_claude(context, "2.1.0", "a mise command wrapper")
+  end
+
   # --- Volta on Windows ------------------------------------------------------------------
 
   # Volta writes a `.cmd` for cmd.exe and a Bash script for Git Bash beside it. The
@@ -2654,6 +3078,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
       "1.0.0"
     )
 
+    brew_said(context, "claude-code", "9.9.9")
     {_, context} = World.call_keeping(context, "server.refreshProviders", %{}, "default", 60_000)
 
     context =
@@ -2715,11 +3140,7 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
       "1.0.0"
     )
 
-    :persistent_term.put(
-      {HalC2.ProviderUpdates, "claudeAgent"},
-      {"1.1.0", System.monotonic_time(:millisecond)}
-    )
-
+    brew_said(context, "claude-code", "1.1.0")
     hold = held_install(context, "claude-code")
     {_, context} = opened_providers(context, "settings")
     update = Task.async(fn -> HalC2.ProviderUpdates.update(%{"provider" => "claudeAgent"}) end)

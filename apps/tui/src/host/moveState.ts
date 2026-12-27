@@ -85,8 +85,7 @@ export function createMoveController(ctx: {
           switch (result.status) {
             case "moved":
               told = result.message || `${thread.title} moved to ${machine.label}.`;
-              // The user follows the thread: a list scoped to the project it left would hide it.
-              if (store.getState().projectScopeId !== null) store.setProjectScope(result.projectId);
+              store.followProject(result.projectId);
               store.select({ kind: "thread", id: thread.id });
               store.setStatus(told, "success");
               return;

@@ -467,4 +467,4 @@ Feature: Composer controls and new-thread drafts in the terminal
     When the user chooses "Add project" from the command palette
     And the user chooses the "Local folder" source
     Then the add-project box's first row ends with "Add" in the accent colour
-    And the add-project box's second row reads "New project · Local folder ▸ Enter action · Tab browse · Esc back"
+    And the add-project box's second row reads "New project · Local folder ▸ Enter action · Tab complete · ↓ browse · Esc back"

@@ -111,6 +111,81 @@ defmodule HalC2.ModelManifestCheckTest do
     refute_received {:before, _}
   end
 
+  test "an MC that runs fetches at most once an hour, over a restart too", %{url: url} do
+    publish(url, "2030-01-02", "new")
+    assert ModelManifest.keep() == :changed
+
+    publish(url, "2030-01-03", "newer")
+    clock(3_599_999)
+    assert ModelManifest.keep() == :unchanged
+    ModelManifest.forget()
+    assert ModelManifest.keep() == :unchanged
+    assert used() == ["new"]
+
+    clock(3_600_000)
+    assert ModelManifest.keep() == :changed
+    assert used() == ["newer"]
+  end
+
+  test "one whose download failed tries again after five minutes", %{url: url} do
+    assert ModelManifest.keep() == :unchanged
+
+    publish(url, "2030-01-02", "new")
+    clock(299_999)
+    assert ModelManifest.keep() == :unchanged
+    assert used() == ["bundled"]
+
+    clock(300_000)
+    assert ModelManifest.keep() == :changed
+  end
+
+  test "a release newer than its cached copy fetches at once", %{url: url} do
+    publish(url, "2030-01-02", "new")
+    assert ModelManifest.keep() == :changed
+
+    Application.put_env(:hal_c2, :model_manifest_bundled, manifest("2030-01-03", "released"))
+    publish(url, "2030-01-04", "newest")
+    ModelManifest.forget()
+    assert ModelManifest.keep() == :changed
+    assert used() == ["newest"]
+  end
+
+  test "a download older than the release counts over a restart too", %{url: url} do
+    publish(url, "2029-12-31", "stale copy")
+    assert ModelManifest.keep() == :unchanged
+
+    publish(url, "2030-01-02", "new")
+    clock(3_599_999)
+    ModelManifest.forget()
+    assert ModelManifest.keep() == :unchanged
+    assert used() == ["bundled"]
+
+    clock(3_600_000)
+    assert ModelManifest.keep() == :changed
+  end
+
+  test "readers of a freshly started MC do not undo a fetch they overlap", %{url: url} do
+    # Long enough on disk that the readers are still at it when the fetch is done.
+    long = Map.put(manifest("2030-01-02", "kept"), "padding", Enum.to_list(1..300_000))
+    File.write!(url, JSON.encode!(long))
+    assert ModelManifest.refresh() == long
+    publish(url, "2030-01-03", "new")
+    ModelManifest.forget()
+
+    fetch = Task.async(fn -> ModelManifest.refresh() end)
+    readers = for _ <- 1..12, do: Task.async(fn -> ModelManifest.current() end)
+    Task.await_many([fetch | readers], HalC2.Test.Wait.ms())
+    assert used() == ["new"]
+  end
+
+  test "a manifest the MC fetches by itself reaches its clients", %{url: url} do
+    :ok = HalC2.Settings.watch(self())
+    publish(url, "2030-01-02", "new")
+    assert Environment.keep_manifest() == :ok
+    assert used() == ["new"]
+    assert_receive {:hal_c2_providers_changed, _}, 5_000
+  end
+
   test "a client opening its model picker brings the newer manifest", %{url: url} do
     :ok = HalC2.Settings.watch(self())
     publish(url, "2030-01-02", "new")

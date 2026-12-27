@@ -14,7 +14,12 @@ import { PING_INTERVAL_MS } from "../../../../../packages/client-runtime/src/v3/
 import { connectTui } from "../../../src/clusterClient.ts";
 import type { OrchestrationShellSnapshot, TuiClient } from "../../../src/connection.ts";
 import { step } from "../../steps.ts";
-import { startFakeClusterMc, type FakeClusterMc, type FakeMember } from "../fakeClusterMc.ts";
+import {
+  startFakeClusterMc,
+  type FakeClusterMc,
+  type FakeClusterOptions,
+  type FakeMember,
+} from "../fakeClusterMc.ts";
 import { runClient, runningMc, type LaunchWorld } from "../launchWorld.ts";
 import { connected } from "../settingsWorld.ts";
 import { openSavedThread } from "./fallback-accounts.steps.ts";
@@ -39,6 +44,8 @@ interface HealthWorld extends LaunchWorld {
   /** Subs the MC had been sent when the connection dropped. */
   subsBefore?: number;
   shellsBefore?: number;
+  /** The slow link's speed, in bytes a second. */
+  rate?: number;
 }
 
 const WAIT_MS = 10_000;
@@ -88,8 +95,12 @@ const member = (name: string, threads: FakeMember["threads"]): FakeMember => ({
 });
 
 /** The terminal's client on `members` (the first is the MC it connects to), with a fast keepalive. */
-function follow(ctx: HealthWorld, members: ReadonlyArray<FakeMember>): Following {
-  const mc = startFakeClusterMc(members);
+function follow(
+  ctx: HealthWorld,
+  members: ReadonlyArray<FakeMember>,
+  options?: FakeClusterOptions,
+): Following {
+  const mc = startFakeClusterMc(members, options);
   const client = connectTui({
     origin: mc.origin,
     bearerToken: "fake-bearer",
@@ -395,4 +406,63 @@ step("the MC answers in time to keep the client connected", async (ctx: SavingWo
   await ctx.saving!.result;
   expect(state.mc.sockets()).toBe(1);
   expect(state.mc.writes).toHaveLength(1);
+});
+
+// --- A large answer on a slow link ----------------------------------------------
+//
+// features/mc/platform/websocket-protocol.feature. The link's speed is reckoned, not
+// waited out: a frame arrives once all its bytes have. The terminal's part is to take
+// the answer in parts, answer each part's ping, which is what lets the MC send the next,
+// and read it as one message. The MC's part is proven by its own steps.
+
+const LARGE_INSTRUCTIONS = "þ".repeat(60_000);
+const LARGE = { settings: { threadTitleInstructions: LARGE_INSTRUCTIONS } };
+
+const readInstructions = async (state: Following) =>
+  (await state.client.getServerConfig()).settings.threadTitleInstructions;
+
+step(
+  /^a client is connected over a link of ([\d,]+) bytes a second$/,
+  (ctx: HealthWorld, rate: string) => {
+    ctx.rate = Number(rate.replaceAll(",", ""));
+    follow(ctx, SLOW, LARGE);
+  },
+);
+
+step("the MC answers it with a server config larger than one frame", async (ctx: HealthWorld) => {
+  const { mc } = ctx.following!;
+  await ctx.following!.until(
+    () => mc.configs.some((sent) => sent.answered === sent.frames.length),
+    "the client to take the whole config",
+  );
+});
+
+step("the answer arrives in parts and each part keeps the connection alive", (ctx: HealthWorld) => {
+  const { mc } = ctx.following!;
+  const [sent] = mc.configs;
+  expect(sent!.inParts).toBe(true);
+  const seconds = sent!.frames.map((bytes) => bytes / ctx.rate!);
+  const patience = HELLO_TIMEOUT_MS / 1_000;
+  expect(Math.max(...seconds)).toBeLessThan(patience);
+  // In one frame it would have outlasted the client's patience.
+  expect(seconds.reduce((sum, each) => sum + each, 0)).toBeGreaterThan(patience);
+  // The client answered every part, on the one connection it opened.
+  expect(sent!.answered).toBe(sent!.frames.length);
+  expect([mc.sockets(), mc.open()]).toEqual([1, 1]);
+});
+
+step("the client puts the answer together once the last part arrives", async (ctx: HealthWorld) => {
+  expect(await readInstructions(ctx.following!)).toBe(LARGE_INSTRUCTIONS);
+  expect(ctx.following!.mc.configs).toHaveLength(1);
+});
+
+step("a client that cannot take parts is answered in one frame", async (ctx: HealthWorld) => {
+  // The terminal takes parts, so here it is the MC that has none to give (an older one):
+  // the same config in one frame reads the same.
+  const older = follow(ctx, SLOW, { ...LARGE, parts: false });
+  await listsAll(older, SLOW);
+  expect(await readInstructions(older)).toBe(LARGE_INSTRUCTIONS);
+  expect(older.mc.configs.map(({ inParts, frames }) => [inParts, frames.length])).toEqual([
+    [false, 1],
+  ]);
 });

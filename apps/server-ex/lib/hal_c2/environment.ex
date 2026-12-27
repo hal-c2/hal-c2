@@ -133,16 +133,7 @@ defmodule HalC2.Environment do
   every client as any other change does.
   """
   def refresh_providers(%{"modelCatalogOnly" => true}) do
-    if HalC2.ModelManifest.check(&HalC2.ProviderUpdates.reread_latest/0) == :changed do
-      HalC2.ProviderUpdates.reread_versions(
-        HalC2.Claude.Provider.instances() ++
-          ["codex" | HalC2.Settings.instances_of("codex")]
-      )
-
-      HalC2.ModelRefresh.read_all()
-      HalC2.Settings.notify_providers()
-    end
-
+    read_changed(HalC2.ModelManifest.check(&HalC2.ProviderUpdates.reread_latest/0))
     {:ok, %{"providers" => []}}
   end
 
@@ -160,6 +151,26 @@ defmodule HalC2.Environment do
       :ok -> {:ok, %{"providers" => providers()}}
       {:error, _} = error -> error
     end
+  end
+
+  @doc """
+  Keeps the model manifest up to date as the MC runs (`HalC2.ModelManifest.keep/1`): what
+  a client opening its model picker does, on the manifest's own schedule.
+  """
+  @spec keep_manifest() :: :ok
+  def keep_manifest,
+    do: read_changed(HalC2.ModelManifest.keep(&HalC2.ProviderUpdates.reread_latest/0))
+
+  # The providers' lists are built from the manifest, so another one has them read again.
+  defp read_changed(:unchanged), do: :ok
+
+  defp read_changed(:changed) do
+    HalC2.ProviderUpdates.reread_versions(
+      HalC2.Claude.Provider.instances() ++ ["codex" | HalC2.Settings.instances_of("codex")]
+    )
+
+    HalC2.ModelRefresh.read_all()
+    HalC2.Settings.notify_providers()
   end
 
   @doc """
@@ -324,11 +335,15 @@ defmodule HalC2.Environment do
                }}
           end
         else
+          # Its installer may have a newer release than the hour's answer says.
+          HalC2.ProviderUpdates.reread_installers([id])
           probe([id], input["refreshModels"] == true)
           :ok
         end
 
       _ ->
+        # A client asks for the models too when its user refreshes.
+        if input["refreshModels"] == true, do: HalC2.ProviderUpdates.reread_installers(:all)
         # Newer models, defaults and compatibility policies, when there are any.
         HalC2.ModelManifest.refresh(&HalC2.ProviderUpdates.reread_latest/0)
         HalC2.ProviderUsageLimits.refresh()
@@ -821,7 +836,7 @@ defmodule HalC2.Environment do
 
   # The model ids the user added in settings (`customModels`: bare slugs or
   # `{slug, name, capabilities}`) follow the provider's own models; one it already
-  # lists is skipped. Codex's and Claude's are their instance's `config`, else the
+  # lists only gives that model its name. Codex's and Claude's are their instance's `config`, else the
   # driver's `providers` entry, as for an ACP agent. One without options of its own
   # takes Codex's first model's, as Codex reads them for any model, Muse's usual
   # efforts, as Muse describes each model apart, or Claude's manifest capabilities
@@ -859,10 +874,24 @@ defmodule HalC2.Environment do
       end
 
     models = if driver == "claudeAgent", do: renamed_aliases(models, custom, id), else: models
+    models = Enum.map(models, &renamed(&1, List.wrap(custom)))
     if models ++ added == [], do: entry, else: Map.put(entry, "models", models ++ added)
   end
 
   defp with_custom_models(entry), do: entry
+
+  # `model` under the name the user saved its id with, if any. The short name was the old one's.
+  defp renamed(model, custom) do
+    Enum.find_value(custom, model, fn setting ->
+      with %{"slug" => slug, "name" => name} when name != slug <-
+             custom_model(setting, nil, nil),
+           true <- slug == model["slug"] do
+        model |> Map.put("name", name) |> Map.delete("shortName")
+      else
+        _ -> nil
+      end
+    end)
+  end
 
   # A row Claude Code lists for an alias the user gave a model of their own
   # (`HalC2.Claude.Provider.custom_alias?/2`) shows that model, which is what it runs.

@@ -2405,10 +2405,14 @@ defmodule HalC2.Steps.Threads do
   # Two failed attempts are retried quietly: the thread is titled and not left
   # marked as titling, and its first turn still ran.
   step "no error is shown to the user", context do
-    assert length(World.title_calls(context)) == 3
-    assert settled_title(context)["titleRegeneration"] == nil
-    World.await_runs(context, World.current(context), ["completed"])
-    context
+    if context[:manifest_file] do
+      HalC2.Steps.Providers.ModelsManifest.no_error(context)
+    else
+      assert length(World.title_calls(context)) == 3
+      assert settled_title(context)["titleRegeneration"] == nil
+      World.await_runs(context, World.current(context), ["completed"])
+      context
+    end
   end
 
   step "the thread keeps its previous title", context do

@@ -123,6 +123,33 @@ defmodule HalC2.ModelRefreshTest do
     assert_receive {:checking, _}, 5_000
   end
 
+  test "the model manifest is asked for as it comes round, apart from the process" do
+    test = self()
+
+    keep = fn ->
+      send(test, {:keeping, self()})
+      assert_receive :end_keep, 5_000
+    end
+
+    pid = start_supervised!({ModelRefresh, interval: 900_000, retry: 60_000, manifest: keep})
+    send(pid, :manifest)
+    assert_receive {:keeping, task}, 5_000
+    # Free for an upgrade meanwhile.
+    assert %{manifest: ^keep} = :sys.get_state(pid)
+    send(task, :end_keep)
+  end
+
+  test "a process from before the manifest was kept starts keeping it, once" do
+    keep = &HalC2.Environment.keep_manifest/0
+    old = %{task: nil, sign_ins: %{task: nil}, retry: 1}
+    assert {:ok, %{manifest: ^keep} = state} = ModelRefresh.code_change("0", old, nil)
+    assert Map.delete(state, :manifest) == old
+    assert_received :manifest
+    refute_received :watch_settings
+    assert {:ok, ^state} = ModelRefresh.code_change("0", state, nil)
+    refute_received :manifest
+  end
+
   test "a process from before settings were watched runs on after an upgrade" do
     old = %{interval: 900, retry: 1, full_at: 900, backoff: 60, tasks: self(), task: nil}
 

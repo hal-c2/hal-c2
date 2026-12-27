@@ -22,6 +22,36 @@ const connection = (id: string, name: string): AwsConnection => ({
 });
 
 describe("AWS connections page", () => {
+  it("does not show a sign-in address that is not a web address", async () => {
+    const fake = fakeClient();
+    fake.settings.aws = {
+      connections: [connection("work", "work")],
+      profiles: [],
+      signIn: {
+        connection: "work",
+        profile: "work",
+        status: "waiting",
+        url: "javascript:alert(1)",
+        code: "WXYZ-ABCD",
+        error: null,
+      },
+    };
+    const host = createHost({
+      client: fake.client,
+      size: { columns: 120, rows: 40 },
+      log: () => {},
+    });
+    fake.connect();
+    host.dispatch("section.open", { id: "aws" });
+    await host.settled();
+    host.dispatch("section.activate", { id: "conn:work" });
+    await host.settled();
+    const page = (host.state.get("settingsSection") as TuiSettingsSectionState).lines.join("\n");
+    expect(page).toContain("not a web address");
+    expect(page).not.toContain("javascript:");
+    host.destroy();
+  });
+
   it("shows a device code only on the connection its sign-in belongs to", async () => {
     const fake = fakeClient();
     fake.settings.aws = {

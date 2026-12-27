@@ -71,6 +71,27 @@ defmodule HalC2.EnvironmentProvidersTest do
     assert %{"displayName" => "Work Codex", "accentColor" => "#ff8800"} = codex()
   end
 
+  test "a custom model with a built-in's id gives it its name, unless it has none" do
+    HalC2.Codex.Provider.load()
+    assert [%{"slug" => slug, "name" => own} = built_in | _] = codex()["models"]
+
+    named = fn custom ->
+      {:ok, _} =
+        HalC2.Settings.update(
+          &Map.put(&1, "providers", %{"codex" => %{"customModels" => custom}})
+        )
+
+      assert [model] = Enum.filter(codex()["models"], &(&1["slug"] == slug))
+      assert Map.delete(model, "name") == Map.delete(built_in, "name")
+      model["name"]
+    end
+
+    assert named.([%{"slug" => " #{slug} ", "name" => " Team GPT "}]) == "Team GPT"
+    assert named.([slug, %{"slug" => slug, "name" => " "}]) == own
+    assert named.([%{"slug" => slug, "name" => slug}]) == own
+    assert named.([]) == own
+  end
+
   test "without the plugin host, the bundled plugins' providers are offered", %{tmp_dir: dir} do
     with_grok_installed(dir)
     drivers = Enum.map(HalC2.Environment.providers(), & &1["driver"])
