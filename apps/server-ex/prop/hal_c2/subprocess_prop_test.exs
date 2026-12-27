@@ -54,6 +54,46 @@ defmodule HalC2.SubprocessPropTest do
     end
   end
 
+  # A read can end inside a character: the messages are the same wherever it does.
+  property "protocol messages are read whole, cut at every one of their positions",
+    numtests: HalC2.Prop.numtests(100),
+    max_size: 20 do
+    forall messages <- non_empty(list(message())) do
+      text = Enum.map_join(messages, &(JSON.encode!(&1) <> "\n"))
+      size = byte_size(text)
+
+      cuts =
+        for at <- 0..size,
+            do: [binary_part(text, 0, at), binary_part(text, at, size - at)]
+
+      wrong =
+        for reads <- [for(<<byte <- text>>, do: <<byte>>) | cuts],
+            limit <- [nil, size],
+            read = Enum.map(whole_lines(reads, limit), &JSON.decode!/1),
+            read != messages,
+            do: {reads, limit, read}
+
+      (wrong == [])
+      |> when_fail(IO.puts("read otherwise: #{inspect(Enum.take(wrong, 2))}"))
+    end
+  end
+
+  defp message do
+    let parts <- list(elements(["a", " ", "\n", "\"", "é", "漢", "👩‍🚀", "\u2028"])) do
+      %{"method" => "session/update", "params" => %{"text" => Enum.join(parts)}}
+    end
+  end
+
+  defp whole_lines(reads, limit) do
+    {lines, ""} =
+      Enum.reduce(reads, {[], ""}, fn read, {got, partial} ->
+        {lines, rest} = Subprocess.split_capped(partial, read, limit)
+        {got ++ lines, rest}
+      end)
+
+    lines
+  end
+
   # An owner that cannot do without a line is told of the first that does not fit, once
   # it has those before it.
   property "an owner's own limit ends the reading at the first longer line, however cut",

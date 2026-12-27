@@ -1050,13 +1050,25 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
   end
 
   step "a turn is running on {string}", %{args: [_]} = context do
-    ctx = context |> acme() |> run_on_acme("wait")
+    # What directs the turn from here on (`cue/2`).
+    ctx = Acp.ready(context)
+    cues = Path.join(Acp.dir(ctx), "acme.cues")
+    {_, 0} = System.cmd("mkfifo", [cues])
+    ctx = ctx |> acme(%{"cues" => cues}) |> Map.put(:cues, cues) |> run_on_acme("wait")
 
     Acp.await_stream(thread(ctx), fn state ->
       Enum.any?(HalC2.StreamState.list(state, "run"), &(&1["status"] == "running"))
     end)
 
     Acp.await_stream(thread(ctx), fn _ -> Acp.requests(ctx, "acme", "session/prompt") != [] end)
+    ctx
+  end
+
+  # Has "acme" send session updates in the turn that runs, or `"end"` it, each cue in turn.
+  defp cue(ctx, cues) do
+    lines = Enum.map_join(cues, &(JSON.encode!(&1) <> "\n"))
+    write = ~S(printf %s "$2" > "$1")
+    {_, 0} = System.cmd("timeout", ["20", "sh", "-c", write, "sh", ctx.cues, lines])
     ctx
   end
 
@@ -1108,7 +1120,7 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     assert [_, _, %{"status" => "failed", "failure" => failure}] =
              Acp.await_runs(thread(context), 3)
 
-    assert failure =~ "sent output that is not a protocol message"
+    assert failure =~ "ACP protocol operation 'decode-wire-message' failed."
 
     # The next message runs on a new process.
     Acp.follow_up(context, context.thread, "hello again")
@@ -1859,6 +1871,13 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     context
   end
 
+  step ~r/^"([^"]+)" is answered with the error (-\d+) "(.+)"$/,
+       %{args: [_, code, message]} = context do
+    assert %{"code" => got, "message" => ^message} = context.answer["error"]
+    assert got == String.to_integer(code)
+    context
+  end
+
   # --- what an agent's updates become in the thread ----------------------------------
 
   # Runs one turn in which "acme" sends `updates`, as given.
@@ -1983,6 +2002,63 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
            |> Enum.any?(&(&1["type"] == "system_notice" and &1["title"] == text))
 
     context
+  end
+
+  step "{string} sends the notice {string} between two parts of its reply",
+       %{args: [_, title]} = context do
+    send_updates(context, [
+      message_chunk(%{"type" => "text", "text" => "The answer "}),
+      %{"sessionUpdate" => "notice", "severity" => "warning", "title" => title},
+      message_chunk(%{"type" => "text", "text" => "is 42."})
+    ])
+  end
+
+  step "the thread shows {string} as a notice", %{args: [title]} = context do
+    assert [%{"title" => ^title, "message" => ^title, "status" => "completed"}] =
+             notices(context, title)
+
+    context
+  end
+
+  step "the reply reads as one message without it", context do
+    assert [%{"text" => "The answer is 42."}] = assistant_items(context)
+    context
+  end
+
+  step "the MC starts {string}", %{args: ["acme"]} = context do
+    ctx = context |> acme() |> run_on_acme("hello")
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(ctx), 1)
+    ctx
+  end
+
+  step "the initialization says the client takes session notices", context do
+    # The process that ran the turn: one only checked is told nothing of the kind.
+    [%{"pid" => pid}] = Acp.requests(context, "acme", "session/prompt") |> Enum.take(1)
+
+    assert [%{"params" => %{"clientCapabilities" => capabilities}}] =
+             context
+             |> Acp.requests("acme", "initialize")
+             |> Enum.filter(&(&1["pid"] == pid))
+
+    assert capabilities["session"] == %{"notices" => %{}}
+    context
+  end
+
+  step "{string} sends a notice without a title", %{args: [_]} = context do
+    send_updates(context, [
+      %{"sessionUpdate" => "notice", "severity" => "warning", "description" => "No name."}
+    ])
+  end
+
+  step "the work log shows it as an unsupported ACP update", context do
+    assert [_] = notices(context, "Unsupported ACP update: notice")
+    context
+  end
+
+  defp notices(context, title) do
+    Acp.stream(thread(context))
+    |> HalC2.StreamState.list("turn-item")
+    |> Enum.filter(&(&1["type"] == "system_notice" and &1["title"] == title))
   end
 
   defp turn_items(context) do
@@ -5905,6 +5981,445 @@ defmodule HalC2.Steps.Providers.AcpRegistry do
     refute Enum.any?(context.replies, fn {_, reply} -> match?({:error, _}, reply) end)
     context
   end
+
+  # Runs `source` as an agent on a connection made as a registry thread's is
+  # (`HalC2.Acp.ThreadRuntime`), linked to the scenario, which traps its end. The agent
+  # writes every line it is sent to its first argument.
+  defp wire(context, source, opts \\ []) do
+    Process.flag(:trap_exit, true)
+    id = System.unique_integer([:positive])
+    script = Path.join(context.mc.home, "wire_agent_#{id}.py")
+    sent = Path.join(context.mc.home, "wire_sent_#{id}")
+    File.write!(script, source)
+    File.write!(sent, "")
+
+    {:ok, conn} =
+      HalC2.JsonRpc.Connection.start_link(
+        [
+          cmd: ["python3", script, sent],
+          handler: self(),
+          dialect: :v2,
+          program: "ACP",
+          strict: true
+        ] ++ opts
+      )
+
+    ExUnit.Callbacks.on_exit(fn -> HalC2.JsonRpc.Connection.stop(conn) end)
+    Map.merge(context, %{wire: conn, wire_sent: sent})
+  end
+
+  # What the wire agent was sent, in order.
+  defp wire_sent(context),
+    do: context.wire_sent |> File.stream!() |> Enum.map(&JSON.decode!/1)
+
+  # The start of every wire agent: `receive()` is the next message it is sent.
+  @wire_agent """
+  import json, os, sys, time
+  def receive():
+      line = sys.stdin.readline()
+      if not line:
+          sys.exit(0)
+      with open(sys.argv[1], "a") as f:
+          f.write(line)
+      return json.loads(line)
+  def send(message):
+      sys.stdout.write(json.dumps(dict(message, jsonrpc="2.0")) + "\\n")
+      sys.stdout.flush()
+  """
+
+  # Answers its first request only once it is told "late", saying so after it, and then
+  # answers each request by its method.
+  @late_agent @wire_agent <>
+                """
+                first = receive()
+                receive()
+                send({"id": first["id"], "result": {"for": first["method"]}})
+                send({"method": "answered", "params": {}})
+                while True:
+                    asked = receive()
+                    send({"id": asked["id"], "result": {"for": asked["method"]}})
+                """
+
+  step "the MC is waiting for {string} to answer a request", %{args: [_]} = context do
+    context = wire(context, @late_agent)
+
+    waiting =
+      spawn(fn ->
+        HalC2.JsonRpc.Connection.call(context.wire, "session/set_config_option", %{}, 500)
+      end)
+
+    Map.put(context, :waited, Process.monitor(waiting))
+  end
+
+  step "the MC stops waiting for it", context do
+    ref = context.waited
+    assert_receive {:DOWN, ^ref, :process, _, {:timeout, _}}, 10_000
+    context
+  end
+
+  step "{string} is sent nothing about the abandoned request", %{args: [_]} = context do
+    :ok = HalC2.JsonRpc.Connection.deliver(context.wire, "late", %{})
+    conn = context.wire
+    # It has read all it was sent up to here.
+    assert_receive {:json_rpc, ^conn, {:notification, "answered", _}}, 10_000
+
+    assert [%{"method" => "session/set_config_option", "id" => _}, %{"method" => "late"}] =
+             wire_sent(context)
+
+    context
+  end
+
+  step "an answer that arrives afterwards is ignored", context do
+    conn = context.wire
+    # The late answer came before "answered". The connection goes on, each call with its own.
+    assert {:ok, %{"for" => "session/set_mode"}} =
+             HalC2.JsonRpc.Connection.call(conn, "session/set_mode", %{})
+
+    refute_received {:json_rpc, ^conn, _}
+    refute_received {:EXIT, ^conn, _}
+    assert Process.alive?(conn)
+    context
+  end
+
+  # Writes one message in pieces, the next only once the MC has read the one before: the
+  # pipe is empty again.
+  @pieces_agent @wire_agent <>
+                  """
+                  import fcntl, struct, termios
+                  receive()
+                  text = "an é and a 😀 whole"
+                  message = {"jsonrpc": "2.0", "method": "said", "params": {"text": text}}
+                  line = (json.dumps(message, ensure_ascii=False) + "\\n").encode()
+                  inside = line.index("😀".encode()) + 2
+                  cuts = [0, 1, 20, inside, len(line) - 1, len(line)]
+                  for start, end in zip(cuts, cuts[1:]):
+                      os.write(1, line[start:end])
+                      while struct.unpack("i", fcntl.ioctl(1, termios.FIONREAD, b"0000"))[0]:
+                          time.sleep(0.001)
+                  send({"method": "sent", "params": {"pieces": len(cuts) - 1}})
+                  receive()
+                  """
+
+  step "one message from {string} arrives split across several reads, one split inside a character",
+       %{args: [_]} = context do
+    context = wire(context, @pieces_agent)
+    HalC2.JsonRpc.Connection.notify(context.wire, "go", %{})
+    context
+  end
+
+  step "the MC reads it as one message with the character intact", context do
+    conn = context.wire
+    assert_receive {:json_rpc, ^conn, {:notification, "sent", %{"pieces" => 5}}}, 10_000
+    assert_received {:json_rpc, ^conn, {:notification, "said", %{"text" => text}}}
+    assert text == "an é and a 😀 whole"
+    # Nothing else was made of the pieces.
+    refute_received {:json_rpc, ^conn, _}
+    context
+  end
+
+  # Answers its first request, and exits once told to.
+  @exiting_agent @wire_agent <>
+                   """
+                   asked = receive()
+                   send({"id": asked["id"], "result": {"stopReason": "end_turn"}})
+                   receive()
+                   os._exit(7)
+                   """
+
+  # Both ways the MC runs an agent, as above.
+  step "{string} exited with code 7 between turns", %{args: [_]} = context do
+    World.put_app_env(:durable_programs, true)
+
+    exited =
+      for opts <- [[], [durable: "exited"]] do
+        context = wire(context, @exiting_agent, opts)
+        conn = context.wire
+
+        assert {:ok, %{"stopReason" => "end_turn"}} =
+                 HalC2.JsonRpc.Connection.call(conn, "session/prompt", %{})
+
+        ref = Process.monitor(conn)
+        HalC2.JsonRpc.Connection.notify(conn, "exit", %{})
+        assert_receive {:DOWN, ^ref, :process, ^conn, _}, 10_000
+        context
+      end
+
+    Map.put(context, :exited, exited)
+  end
+
+  step "the MC sends {string} a request", %{args: [_]} = context do
+    [failed, failed] =
+      for %{wire: conn} <- context.exited do
+        try do
+          HalC2.JsonRpc.Connection.call(conn, "session/prompt", %{})
+        catch
+          :exit, exit -> HalC2.JsonRpc.Connection.gone(conn, exit)
+        end
+      end
+
+    # Read by "the request fails with {string}" (preview/remote_steps.exs).
+    {:error, %{"message" => message}} = failed
+    Map.put(context, :reply, {:error, message, nil})
+  end
+
+  step "nothing is written to the agent", context do
+    for agent <- context.exited do
+      assert [%{"method" => "session/prompt"}, %{"method" => "exit"}] = wire_sent(agent)
+    end
+
+    context
+  end
+
+  # Leaves its first two requests unanswered and writes a line that is not JSON.
+  @garbling_agent @wire_agent <>
+                    """
+                    receive()
+                    receive()
+                    print("{not json", flush=True)
+                    receive()
+                    """
+
+  # In a turn, and on a connection where two requests wait.
+  step "{string} writes a line to its output that is not valid JSON", %{args: [_]} = context do
+    ctx = context |> acme() |> run_on_acme(~s(print ["{not json"] then hold))
+    ctx = wire(ctx, @garbling_agent)
+
+    waiting =
+      for method <- ["session/prompt", "session/set_mode"],
+          reduce: :gen_server.reqids_new(),
+          do: (ids -> HalC2.JsonRpc.Connection.request(ctx.wire, method, %{}, method, ids))
+
+    Map.put(ctx, :reqids, waiting)
+  end
+
+  step "requests waiting on {string} fail with {string}", %{args: [_, message]} = context do
+    assert [%{"status" => "failed", "failure" => failure}] = Acp.await_runs(thread(context), 1)
+    assert failure =~ message
+
+    Enum.reduce(1..2, context.reqids, fn _, reqids ->
+      assert {{:reply, {:error, %{"message" => ^message}}}, _method, reqids} =
+               :gen_server.receive_response(reqids, 10_000, true)
+
+      reqids
+    end)
+
+    context
+  end
+
+  step "the agent's exit afterwards is not reported as a second failure", context do
+    conn = context.wire
+    assert_receive {:json_rpc, ^conn, {:invalid, "{not json"}}, 10_000
+    assert_receive {:EXIT, ^conn, {:shutdown, {:ended, %{"message" => message}}}}, 10_000
+    assert message =~ "decode-wire-message"
+    refute_received {:json_rpc, ^conn, _}
+
+    # The next message runs on a new process, so the end of the one before has been heard.
+    Acp.follow_up(context, context.thread, "hello again")
+    assert [failed, %{"status" => "completed"}] = Acp.await_runs(thread(context), 2)
+    assert failed["failure"] =~ "decode-wire-message"
+    assert [_, _] = Acp.launches(context, "acme")
+    # It is told once, as the turn's own failure.
+    assert failures(context) == []
+    refute inspect(Acp.stream(thread(context)), limit: :infinity) =~ "exited"
+    context
+  end
+
+  step "a registry agent built on the Kotlin ACP SDK, such as Junie", context do
+    ctx = context |> acme(%{"maxId" => 2_147_483_647}) |> run_on_acme("hello")
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(ctx), 1)
+    ctx
+  end
+
+  step "the agent has been asked more requests than a 32-bit id can count", context do
+    [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, thread(context))
+    :sys.replace_state(:sys.get_state(runtime).conn, &%{&1 | next_id: 2_147_483_647})
+
+    for turn <- 2..4 do
+      Acp.follow_up(context, context.thread, "hello #{turn}")
+      Acp.await_runs(thread(context), turn)
+    end
+
+    context
+  end
+
+  step "it still answers every request", context do
+    assert Enum.map(Acp.runs(thread(context)), & &1["status"]) ==
+             List.duplicate("completed", 4)
+
+    assert [%{"pid" => pid} | _] = prompts = Acp.requests(context, "acme", "session/prompt")
+    assert Enum.all?(prompts, &(&1["pid"] == pid))
+    assert 2_147_483_647 in Enum.map(prompts, & &1["id"])
+    context
+  end
+
+  step "{string} receives {string} without an id", %{args: [_, method]} = context do
+    [%{"status" => "interrupted"}] = Acp.await_runs(thread(context), 1)
+    Acp.follow_up(context, context.thread, "hello after the stop")
+    assert [_, %{"status" => "completed"}] = Acp.await_runs(thread(context), 2)
+    assert [%{"hasId" => false}] = Acp.requests(context, "acme", method)
+    context
+  end
+
+  step "a prompt sent right after the stop reaches {string} after it, not before",
+       %{args: [_]} = context do
+    assert [{"session/prompt", _}, {"session/cancel", _}, {"session/prompt", after_stop}] =
+             for(
+               %{"event" => "request", "method" => method} = entry <- Acp.log(context, "acme"),
+               method in ["session/prompt", "session/cancel"],
+               do: {method, prompt_text(entry)}
+             )
+
+    assert after_stop =~ "hello after the stop"
+    context
+  end
+
+  # What it sends beside the missing fields is never to be repeated.
+  @malformed_usage %{
+    "sessionUpdate" => "usage_update",
+    "cost" => %{"amount" => 0.4711, "currency" => "untold-currency"}
+  }
+
+  step "{string} sends a usage update without its {string} and {string} fields",
+       %{args: [_, "used", "size"]} = context do
+    context
+    |> World.capture_log()
+    |> cue([
+      [message_chunk(%{"type" => "text", "text" => "The answer "})],
+      [@malformed_usage]
+    ])
+  end
+
+  step "{string} then streams the rest of its answer", %{args: [_]} = context do
+    cue(context, [[message_chunk(%{"type" => "text", "text" => "is 42."})], "end"])
+  end
+
+  step "the turn completes with the whole answer and no error", context do
+    assert [%{"status" => "completed"} = run] = Acp.await_runs(thread(context), 1)
+    assert run["failure"] == nil
+    assert [%{"text" => "The answer is 42."}] = assistant_items(context)
+    assert failures(context) == []
+    context
+  end
+
+  step "the MC's log warns that {string} is missing for method {string}",
+       %{args: [field, method]} = context do
+    assert World.logged(context) =~ ~s("#{field}" is missing for method "#{method}")
+    context
+  end
+
+  step "the warning does not repeat the values the agent sent", context do
+    refute World.logged(context) =~ "untold-currency"
+    refute World.logged(context) =~ "4711"
+    context
+  end
+
+  step "{string} sends the same malformed usage update ten times", %{args: [_]} = context do
+    World.put_app_env(:provider_event_log, true)
+    context = World.capture_log(context)
+    cue(context, List.duplicate([@malformed_usage], 10) ++ ["end"])
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(context), 1)
+    context
+  end
+
+  step "the MC's log holds one warning for it", context do
+    assert [_] = Regex.scan(~r/"update\.used" is missing/, World.logged(context))
+    context
+  end
+
+  step "the agent protocol log records each of the ten dropped updates", context do
+    records =
+      context
+      |> thread()
+      |> HalC2.ProviderLog.path()
+      |> File.stream!()
+      |> Enum.filter(&(&1 =~ "NTIVE" and &1 =~ "usage_update"))
+
+    assert length(records) == 10
+    context
+  end
+
+  # --- requests for input ----------------------------------------------------------------
+
+  @sign_in_page %{
+    "mode" => "url",
+    "url" => "https://acme.test/named",
+    "elicitationId" => "named",
+    "message" => "Sign in to Acme"
+  }
+
+  step "{string} sends {string}", %{args: ["acme", method]} = context do
+    context |> acme() |> watch_providers() |> Map.put(:method, method)
+  end
+
+  step "it is handled as a request for input", context do
+    ctx = run_on_acme(context, "ask #{context.method} #{JSON.encode!(@sign_in_page)}")
+    {entry, ctx} = await_acme(ctx, url_action("named"))
+    assert entry["auth"]["action"]["url"] == "https://acme.test/named"
+
+    {%{"accepted" => true}, ctx} =
+      World.call!(ctx, "server.acceptAcpRegistryUrlAuth", %{
+        "instanceId" => "acme",
+        "elicitationId" => "named"
+      })
+
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(ctx), 1)
+    assert %{"result" => %{"action" => "accept"}} = asked_answer(ctx)
+    ctx
+  end
+
+  step "it is handled as the end of a request for input", context do
+    ctx = run_on_acme(context, "open url named")
+    {_, ctx} = await_acme(ctx, url_action("named"))
+    Acp.await_runs(thread(ctx), 1)
+
+    ended = [%{"notify" => ctx.method, "params" => %{"elicitationId" => "named"}}]
+    ctx = Acp.follow_up(ctx, ctx.thread, "script #{JSON.encode!(ended)}")
+    {_, ctx} = await_acme(ctx, &(get_in(&1, ["auth", "action"]) == nil))
+    Acp.await_runs(thread(ctx), 2)
+
+    # A later turn makes the agent read the answer before it answers again.
+    ctx = Acp.follow_up(ctx, ctx.thread, "hello")
+    Acp.await_runs(thread(ctx), 3)
+
+    assert [%{"result" => %{"action" => "cancel"}}] =
+             Enum.filter(Acp.log(ctx, "acme"), &(&1["id"] == "url-named"))
+
+    ctx
+  end
+
+  defp asked_answer(ctx),
+    do: Enum.find(Acp.log(ctx, "acme"), &(&1["event"] == "response" and &1["id"] =~ "ask-"))
+
+  step "{string} sends a request for input that is malformed", %{args: [_]} = context do
+    ask_answer(context, "elicitation/create", Map.delete(@sign_in_page, "url"))
+  end
+
+  # A sandboxed review: the code under review may be what has the agent ask.
+  step "{string} sends a request for input while nothing can ask the user",
+       %{args: [_]} = context do
+    ctx = context |> acme() |> run_on_acme("wait")
+    id = thread(ctx)
+    Acp.await_stream(id, fn _ -> Acp.requests(ctx, "acme", "session/prompt") != [] end)
+
+    [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, id)
+    text = "ask elicitation/create #{JSON.encode!(@sign_in_page)}"
+
+    review =
+      Map.merge(:sys.get_state(runtime).turn, %{review_sandbox: true, text: text, message: text})
+
+    GenServer.stop(runtime)
+    HalC2.Acp.ThreadRuntime.start_turn(id, review)
+    Acp.await_runs(id, 1)
+    Map.put(ctx, :answer, asked_answer(ctx))
+  end
+
+  step "the user is asked nothing", context do
+    assert HalC2.StreamState.list(Acp.stream(thread(context)), "runtime-request") == []
+    assert HalC2.Acp.UrlAuth.action("acme") == nil
+    context
+  end
+
+  # --- the wire, as text -----------------------------------------------------------------
 
   step "the MC sent {string} a request with the id 1", %{args: [_]} = context do
     script = Path.join(context.mc.home, "text_id_agent.py")

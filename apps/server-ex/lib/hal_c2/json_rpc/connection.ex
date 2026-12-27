@@ -22,6 +22,10 @@ defmodule HalC2.JsonRpc.Connection do
   and the stop that follows ends it. With `:max_message` (bytes) and `:program`, a longer
   message ends the connection too, its calls failing with `"<program> sent a message too
   large to read"`; without it, a line longer than `HalC2.Subprocess` takes is dropped.
+  With `:strict` and `:program`, a line that is not JSON ends the connection too: the
+  handler still gets it as `{:invalid, line}`, and the calls fail with `"<program>
+  protocol operation 'decode-wire-message' failed."` rather than wait on an answer that
+  may have been that line.
 
   A call that certainly never reached a `:program` that ended fails with the exit marked
   `"unsent" => true` too, and may be made again on another connection: no part of the
@@ -55,6 +59,8 @@ defmodule HalC2.JsonRpc.Connection do
   # How long a program's exit has to arrive once its output ended or a write to it
   # failed, before its calls fail without it.
   @grace_ms 250
+  # The largest request id: some agents read an id as a signed 32-bit number.
+  @max_id 2_147_483_647
 
   @typedoc "A call's method, or `{method, tag}` (see above)."
   @type method :: String.t() | {String.t(), term}
@@ -71,6 +77,7 @@ defmodule HalC2.JsonRpc.Connection do
           | {:stderr_tail, boolean | :whole}
           | {:eof_grace, non_neg_integer | nil}
           | {:max_message, pos_integer | nil}
+          | {:strict, boolean}
           | {:program, String.t() | nil}
           | {:durable, String.t() | nil}
           | {:adopt, %{dir: String.t(), offset: non_neg_integer, channel: map}}
@@ -226,6 +233,10 @@ defmodule HalC2.JsonRpc.Connection do
     :exit, _ -> :ok
   end
 
+  @doc "What the calls of a `:strict` connection to `program` fail with after a line that is not JSON."
+  @spec undecoded(String.t()) :: String.t()
+  def undecoded(program), do: "#{program} protocol operation 'decode-wire-message' failed."
+
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
@@ -251,6 +262,7 @@ defmodule HalC2.JsonRpc.Connection do
            program: Keyword.get(opts, :program),
            stderr_tail: Keyword.get(opts, :stderr_tail, false),
            eof_grace: Keyword.get(opts, :eof_grace),
+           strict: Keyword.get(opts, :strict, false),
            input_ended: false,
            exit_status: nil,
            oom: false,
@@ -289,7 +301,7 @@ defmodule HalC2.JsonRpc.Connection do
       do: {:reply, {:error, error}, state}
 
   def handle_call({:call, method, params}, from, state) do
-    id = state.next_id
+    id = free_id(state.next_id, state)
 
     line = JsonRpc.request(state.dialect, id, method_name(method), params)
 
@@ -377,6 +389,15 @@ defmodule HalC2.JsonRpc.Connection do
     %{state | broken: error}
   end
 
+  # Ids start over after the largest one, past those a call still waits on.
+  defp free_id(id, state) when id > @max_id, do: free_id(1, state)
+
+  defp free_id(id, state) do
+    if is_map_key(state.pending, id) or is_map_key(state.earlier, id),
+      do: free_id(id + 1, state),
+      else: id
+  end
+
   defp durable?(%{sub: %Subprocess{durable: %{}}}), do: true
   defp durable?(_state), do: false
 
@@ -438,7 +459,13 @@ defmodule HalC2.JsonRpc.Connection do
 
   def handle_info({:invalid_line, line}, state) do
     send(state.handler, {:json_rpc, self(), {:invalid, line}})
-    {:noreply, state}
+
+    if state.strict and state.program != nil do
+      error = %{"message" => undecoded(state.program), "ended" => true}
+      {:stop, {:shutdown, {:ended, error}}, %{state | broken: error}}
+    else
+      {:noreply, state}
+    end
   end
 
   def handle_info({:EXIT, _pid, reason}, state), do: {:stop, reason, state}
@@ -585,6 +612,7 @@ defmodule HalC2.JsonRpc.Connection do
       |> Map.put_new(:stderr_tail, false)
       |> Map.put_new(:stderr, "")
       |> Map.put_new(:eof_grace, nil)
+      |> Map.put_new(:strict, false)
       |> Map.put_new(:input_ended, false)
       |> Map.put_new(:methods, %{})
       |> Map.put_new(:earlier, %{})

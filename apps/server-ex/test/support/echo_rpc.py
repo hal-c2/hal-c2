@@ -4,7 +4,8 @@
 # params["lines"] to stderr before replying; the "exit" notification writes params["said"]
 # to stderr and exits with params["code"]; the "die" request does the same, but closes its
 # stdin and answers first, exiting a moment later, as a dying program does: what is
-# written to it meanwhile fails.
+# written to it meanwhile fails. "print" writes as "stdout" does, without an answer; "hold"
+# is never answered; "id" answers with the id it came with.
 import json, os, sys, time
 
 def send(msg):
@@ -24,7 +25,13 @@ for line in sys.stdin:
         sys.stderr.write(params["said"] + "\n")
         sys.stderr.flush()
         sys.exit(params["code"])
-    if "id" not in msg:
+    if method == "print":
+        sys.stdout.write(params["raw"])
+        sys.stdout.flush()
+    if "id" not in msg or method in ("hold", "print"):
+        continue
+    if method == "id":
+        send({"id": msg["id"], "result": {"id": msg["id"]}})
         continue
     if method == "notify_me":
         send({"method": "progress", "params": params})

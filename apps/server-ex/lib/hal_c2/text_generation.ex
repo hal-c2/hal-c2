@@ -29,6 +29,8 @@ defmodule HalC2.TextGeneration do
 
   require Logger
 
+  import HalC2.Acp.Elicitation, only: [is_request: 1]
+
   alias HalC2.Acp.Antigravity
   alias HalC2.Acp.Antigravity.Session, as: AntigravitySession
   alias HalC2.JsonRpc.Connection
@@ -1312,17 +1314,20 @@ defmodule HalC2.TextGeneration do
           else: acp_collect(conn, ref, text, antigravity, caller)
 
       {:json_rpc, ^conn, {:request, id, method, _params}} ->
-        Connection.respond(
-          conn,
-          id,
-          {:error, %{"code" => -32601, "message" => "#{method} is disabled for text generation"}}
-        )
+        disabled = "#{method} is disabled for text generation"
+
+        refusal =
+          if is_request(method),
+            do: HalC2.Acp.Elicitation.unserved(method),
+            else: {:error, %{"code" => -32601, "message" => disabled}}
+
+        Connection.respond(conn, id, refusal)
 
         cond do
           not antigravity ->
             acp_collect(conn, ref, text, antigravity, caller)
 
-          method == "elicitation/create" ->
+          is_request(method) ->
             {:error, "Antigravity text generation requested user input."}
 
           true ->
