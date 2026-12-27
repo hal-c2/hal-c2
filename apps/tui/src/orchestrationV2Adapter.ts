@@ -778,6 +778,8 @@ export interface TuiThreadExtras {
    * (`message.dispatch` with `manualContinuationOfRunId`).
    */
   readonly resumableRunId?: string;
+  /** The provider instance that had taken that run's request; absent while none had. */
+  readonly resumableTakenBy?: string;
   /** The latest refused host a sandbox notice still offers to allow (`^X w`). */
   readonly allowableHost?: { readonly itemId: string; readonly host: string };
   /** The thread's workers (delegated tasks and provider subagents), for the agents panel. */
@@ -1016,6 +1018,17 @@ export function compactsRun(
     (message.attachments?.length ?? 0) === 0 &&
     message.text.trim().toLowerCase() === "/compact"
   );
+}
+
+/** The provider instance that took a run's request, once it had started on it. */
+function takenBy(
+  projection: OrchestrationV2ThreadProjection,
+  runId: string,
+): Pick<TuiThreadExtras, "resumableTakenBy"> {
+  const run = projection.runs.find((candidate) => candidate.id === runId);
+  return run === undefined || run.startedAt === null
+    ? {}
+    : { resumableTakenBy: run.providerInstanceId };
 }
 
 export function presentTuiThread(projection: OrchestrationV2ThreadProjection): OrchestrationThread {
@@ -1298,7 +1311,10 @@ export function presentTuiThread(projection: OrchestrationV2ThreadProjection): O
     ...(startingAs === null ? {} : { startingAs }),
     ...(runtime?.lastErrorClass === "usage_limit" ? { usageLimited: true } : {}),
     ...(latestRun?.status === "interrupted" && !projection.runs.some(isActiveRun)
-      ? { resumableRunId: latestRun.runId as string }
+      ? {
+          resumableRunId: latestRun.runId as string,
+          ...takenBy(projection, latestRun.runId),
+        }
       : {}),
     ...allowableHostExtras(projection),
     checkpoints: deriveThreadCheckpointSummaries(projection).flatMap((checkpoint) =>

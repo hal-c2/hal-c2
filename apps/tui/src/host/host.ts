@@ -555,6 +555,7 @@ export function createHost(options: HostOptions): Host {
     composerWidth: () => composerSurfaceWidth(layout.chatWidth),
     paneReplacedChanged: () => publishLayout(),
     onQuestionChange: () => composer?.sync(),
+    cannotResume: (instanceId) => composer?.cannotResume(instanceId) ?? false,
     rewind: () => composer?.rewind,
     giveBack: (threadId, text, records) => composer?.giveBack(threadId, text, records),
     ownChangesSettled: (threadId) => composer?.ownChangesSettled(threadId) ?? Promise.resolve(),

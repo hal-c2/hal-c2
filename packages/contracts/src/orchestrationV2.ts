@@ -997,7 +997,8 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   steer: Schema.optional(Schema.Literal("pending")),
   /** Sent as a fresh session: the run it starts opens a new provider conversation. */
   freshSession: Schema.optional(Schema.Boolean),
-  // A Resume: the stopped run whose unsent request this message sends again.
+  // A Resume: the stopped run whose unsent request this message sends again, or, with
+  // no text of its own, whose turn the provider goes on with.
   resumedRunId: Schema.optional(RunId),
   createdAt: Schema.DateTimeUtc,
   updatedAt: Schema.DateTimeUtc,

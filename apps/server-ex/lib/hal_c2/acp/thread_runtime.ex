@@ -37,7 +37,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.ProviderEnding
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
-  alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, NativeSubagent}
+  alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, Handoff, NativeSubagent}
   alias HalC2.Acp.Antigravity.{ClientFiles, EditDiff, Reads, Silence, TurnRecord}
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
   alias HalC2.Acp.{ClientAccess, ClientDisplay, ClientPolicy, Elicitation, UpdateShape, UrlAuth}
@@ -2194,6 +2194,7 @@ defmodule HalC2.Acp.ThreadRuntime do
          :ok <- OpenCode.check_turn(turn),
          :ok <- check_signed_in(state, driver),
          {:ok, state} <- ensure_session(state, turn),
+         :ok <- goes_on(state, turn),
          {state, turn} = settle_carried(state, turn),
          state = %{state | turn: turn},
          {:ok, state} <- check_model(state, driver, turn.model),
@@ -2203,6 +2204,18 @@ defmodule HalC2.Acp.ThreadRuntime do
          state = set_parameters(state, turn),
          :ok <- applied(state),
          do: {:ok, state, turn}
+  end
+
+  # A resume (`Handoff.bare_resume?/1`) is a prompt with nothing in it, which OpenCode 1
+  # runs its session on for. Nothing shows another version, or agent, takes one. A session
+  # opened in place of a lost one is handed the thread instead (`handed/2`).
+  defp goes_on(state, turn) do
+    if (opencode?(state) and state[:opencode] == 1) or Map.get(state, :fresh_start, false) or
+         not Handoff.bare_resume?(turn),
+       do: :ok,
+       else:
+         {:refused,
+          "This provider cannot resume without a new message. Send a message to continue.", state}
   end
 
   # The agent the turn was to go on with can turn out to have ended at any call that leads
@@ -6979,7 +6992,9 @@ defmodule HalC2.Acp.ThreadRuntime do
     # ACP prompts carry HAL-C2's instructions only when they change: first
     # with the tools, then again when the mode or the tools do — and never
     # in front of a slash command, which stays at the start.
-    announce? = current.has_mcp and current != state.announced and not slash?
+    # A resume says nothing (`goes_on/2`), so they wait for the next message.
+    resume? = Handoff.bare_resume?(turn)
+    announce? = current.has_mcp and current != state.announced and not slash? and not resume?
     text = if announce?, do: HalC2.Mcp.Instructions.acp_instructions(current)
 
     text =
@@ -6987,7 +7002,12 @@ defmodule HalC2.Acp.ThreadRuntime do
         do: text <> HalC2.Mcp.workers_only_note(),
         else: text
 
-    case acp_prompt(turn, prompt_capabilities(state), text, state.trusted) do
+    prompt =
+      if resume?,
+        do: {:ok, []},
+        else: acp_prompt(turn, prompt_capabilities(state), text, state.trusted)
+
+    case prompt do
       {:ok, prompt} ->
         # Grok's prompt carries an id of its own, which its completion notice
         # names when the prompt request itself is never answered. The

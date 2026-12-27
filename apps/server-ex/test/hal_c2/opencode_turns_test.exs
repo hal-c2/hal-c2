@@ -261,6 +261,104 @@ defmodule HalC2.Acp.OpencodeTurnsTest do
     assert [true, true, false] == Enum.map(usage, & &1["hasSubagents"])
   end
 
+  # Resume, with nothing new to say, on a turn OpenCode had taken.
+  describe "resuming a turn the user stopped" do
+    test "sends OpenCode 1 an empty prompt, once however often it is asked", %{fake: fake} do
+      stopped_turn(fake, "1.18.0")
+      stopped = List.first(runs())["id"]
+
+      asked =
+        ["r1", "r2", "r3"]
+        |> Enum.map(&Task.async(fn -> resume(&1, stopped) end))
+        |> Task.await_many()
+
+      # The one taken has yet to end (`waitFile`).
+      assert [{:ok, _}] = Enum.filter(asked, &match?({:ok, _}, &1))
+      gone = {:error, "This thread can no longer be resumed from that run."}
+      assert Enum.count(asked, &(&1 == gone)) == 2
+      assert {:error, "Run " <> _} = resume("r4", List.last(runs())["id"])
+      File.write!(Path.join(fake, "go-on"), "")
+      await(fn -> ended?(2) end)
+
+      assert ["interrupted", "completed"] = Enum.map(runs(), & &1["status"])
+      assert [[_ | _], []] = prompts(fake)
+      assert Enum.any?(items(), &(&1["text"] == "Carried on."))
+    end
+
+    test "is refused once the thread went on without it", %{fake: fake} do
+      stopped_turn(fake, "1.18.0")
+      File.write!(Path.join(fake, "go-on"), "")
+      send_message("m2", "something else")
+      await(fn -> ended?(2) end)
+
+      assert {:error, "This thread can no longer be resumed from that run."} = resume("r1")
+      assert length(runs()) == 2
+    end
+
+    test "is refused while OpenCode waits for an answer", %{fake: fake} do
+      stopped_turn(fake, "1.18.0")
+      {pid, %{conn: conn}} = runtime()
+      send(pid, {:json_rpc, conn, {:request, 71, "elicitation/create", form()}})
+      :sys.get_state(pid)
+      assert request()["status"] == "pending"
+
+      assert {:error, "This thread can no longer be resumed from that run."} = resume("r1")
+      assert request()["status"] == "pending"
+    end
+
+    # The MC learns an instance's version from its own look at it, which can still be to come.
+    test "sends an OpenCode 2 the MC had not looked at yet nothing", %{fake: fake} do
+      stopped_turn(fake, "2.2.0")
+      HalC2.Acp.forget("opencode")
+      assert HalC2.Acp.version("opencode") == nil
+      assert {:ok, _} = resume("r1")
+      await(fn -> ended?(2) end)
+
+      assert ["interrupted", "failed"] = Enum.map(runs(), & &1["status"])
+      assert [[_ | _]] = prompts(fake)
+
+      assert Enum.any?(
+               items(),
+               &(get_in(&1, ["failure", "message"]) ==
+                   "This provider cannot resume without a new message. Send a message to continue.")
+             )
+    end
+  end
+
+  defp stopped_turn(fake, version) do
+    turns = [
+      %{"match" => "go", "steps" => [%{"update" => retrying(1)}, %{"waitCancel" => true}]},
+      %{"match" => "", "steps" => [%{"waitFile" => "go-on"}, %{"text" => "Carried on."}]}
+    ]
+
+    File.write!(
+      Path.join(fake, "config.json"),
+      JSON.encode!(%{"version" => version, "turns" => turns})
+    )
+
+    send_message("m1")
+    await(fn -> entry()["retry"]["attempt"] == 1 end)
+    {pid, _} = runtime()
+    :ok = GenServer.call(pid, :interrupt)
+    await(fn -> ended?(1) end)
+  end
+
+  defp resume(id, run \\ List.first(runs())["id"]) do
+    Orchestration.dispatch(%{
+      "type" => "message.dispatch",
+      "threadId" => @tid,
+      "messageId" => id,
+      "text" => "",
+      "attachments" => [],
+      "manualContinuationOfRunId" => run
+    })
+  end
+
+  defp prompts(fake) do
+    for %{"recv" => %{"method" => "session/prompt", "params" => params}} <- log(fake, "recv"),
+        do: params["prompt"]
+  end
+
   # --- what OpenCode sends --------------------------------------------------------
 
   defp retrying(attempt),
@@ -390,13 +488,13 @@ defmodule HalC2.Acp.OpencodeTurnsTest do
     File.write!(Path.join(fake, "config.json"), JSON.encode!(config))
   end
 
-  defp send_message(id) do
+  defp send_message(id, text \\ "go") do
     {:ok, _} =
       Orchestration.dispatch(%{
         "type" => "message.dispatch",
         "threadId" => @tid,
         "messageId" => id,
-        "text" => "go",
+        "text" => text,
         "attachments" => [],
         "modelSelection" => @model,
         "dispatchMode" => %{"type" => "start_immediately"}

@@ -108,6 +108,8 @@ export interface ThreadViewOptions {
     text: string,
     records: ReadonlyArray<KnownComposerContextRecord>,
   ) => void;
+  /** As the composer's `cannotResume`: a stopped turn of this provider needs a message. */
+  readonly cannotResume?: (instanceId: string) => boolean;
   /** What "Edit from a message" asks of the composer (its draft, images and provider list). */
   readonly rewind?: () => Composer["rewind"] | undefined;
   /** The composer's width (the question panel inside it clips to it). */
@@ -502,6 +504,7 @@ export function createThreadView(options: ThreadViewOptions): ThreadView {
       },
       cited,
       threadEffort,
+      ...(options.cannotResume ? { cannotResume: options.cannotResume } : {}),
       parent: parentThread(),
       paneWidth,
       nowMs: (options.mcNowMs ?? options.nowMs)(),

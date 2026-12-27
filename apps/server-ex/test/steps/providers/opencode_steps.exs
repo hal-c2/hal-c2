@@ -6135,6 +6135,104 @@ defmodule HalC2.Steps.Providers.Opencode do
     context
   end
 
+  # --- resuming a stopped turn ----------------------------------------------------
+
+  # The user stops a turn OpenCode had taken up, then resumes the thread with nothing
+  # new to say.
+  step "the user resumes a stopped OpenCode turn whose input was accepted", context do
+    context = context |> World.agents() |> World.launch_on("Resumed", "opencode", "wait for it")
+
+    context = stop_accepted(context, "Resumed")
+    [stopped] = World.runs(context, "Resumed")
+
+    context =
+      World.dispatch_message(context, "Resumed", "", %{
+        "manualContinuationOfRunId" => stopped["id"]
+      })
+
+    assert {:ok, _} = context.reply
+    Map.put(context, :stopped_run, stopped["id"])
+  end
+
+  # Stops the thread's only turn once OpenCode has taken it up.
+  defp stop_accepted(context, title) do
+    World.await_thread(context, title, fn state ->
+      Enum.any?(StreamState.list(state, "run"), &(&1["startedAt"] != nil))
+    end)
+
+    [running] = World.runs(context, title)
+
+    {:ok, _} =
+      HalC2.Orchestration.dispatch(%{
+        "type" => "run.interrupt",
+        "threadId" => World.thread_id(context, title),
+        "runId" => running["id"]
+      })
+
+    World.await_runs(context, title, ["interrupted"])
+    context
+  end
+
+  # OpenCode's ACP prompt with no content blocks runs its loop on the session's history
+  # without adding a user message.
+  step "OpenCode continues its saved session with an empty prompt", context do
+    World.await_runs(context, "Resumed", ["interrupted", "completed"])
+    [_, resumed] = World.runs(context, "Resumed")
+    assert resumed["id"] != context.stopped_run
+    [first, again] = World.acp_requests(context, "session/prompt")
+    assert again["sessionId"] == first["sessionId"]
+    assert again["prompt"] == []
+
+    messages = context |> World.stream("Resumed") |> StreamState.list("message")
+    shown = for m <- messages, m["role"] == "user", m["text"] != "", do: m["text"]
+    assert shown == ["wait for it"]
+
+    assert Enum.any?(
+             messages,
+             &(&1["role"] == "assistant" and &1["text"] =~ "continued the stopped turn")
+           )
+
+    assert Enum.any?(
+             context |> World.stream("Resumed") |> StreamState.list("turn-item"),
+             &(&1["type"] == "notification" and &1["summary"] == "Resumed thread")
+           )
+
+    context
+  end
+
+  step "a stopped OpenCode 2 thread whose input was accepted", context do
+    held = %{"match" => "a held task", "steps" => [%{"waitCancel" => true}]}
+
+    context =
+      context
+      |> opencode_2([held])
+      |> FakeAcp.thread("Resumed")
+      |> World.dispatch_message("Resumed", "a held task")
+
+    # The MC knows the version from its check of the provider.
+    assert FakeAcp.probe("opencode")["version"] == "2.2.0"
+
+    stop_accepted(context, "Resumed")
+  end
+
+  step "the user resumes the stopped OpenCode thread", context do
+    [stopped] = runs = World.runs(context, "Resumed")
+
+    context
+    |> Map.put(:runs_before_resume, runs)
+    |> World.dispatch_message("Resumed", "", %{"manualContinuationOfRunId" => stopped["id"]})
+  end
+
+  step "the resume is refused, asking for a message to continue", context do
+    assert {:error,
+            "This provider cannot resume without a new message. Send a message to continue.", _} =
+             context.reply
+
+    assert World.runs(context, "Resumed") == context.runs_before_resume
+    assert [_] = prompts(context)
+    context
+  end
+
   step "the thread no longer shows an agent working in the background", context do
     await_no_background(context)
   end
