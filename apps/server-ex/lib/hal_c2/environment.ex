@@ -585,6 +585,7 @@ defmodule HalC2.Environment do
       "providers" => providers(),
       "availableEditors" => found["availableEditors"],
       "remoteOpenTargets" => found["remoteOpenTargets"],
+      "directEndpoints" => HalC2.Web.direct_endpoints(),
       # Export is a plugin's job: what the running trace exporters say of
       # themselves (`HalC2.Plugins.trace_export_status/0`), or no export at all.
       "observability" =>

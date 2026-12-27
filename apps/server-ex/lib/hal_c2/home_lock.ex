@@ -72,6 +72,16 @@ defmodule HalC2.HomeLock do
     end
   end
 
+  @doc """
+  Whether an MC has the lock at `path`, for a command that only asks: a home without a
+  lock file is left without one, and a file that is no lock is nobody's.
+  """
+  def taken?(path) do
+    File.exists?(path) and with_lock(path, fn -> :free end) == {:error, :held}
+  rescue
+    _ -> false
+  end
+
   @doc "Whether this node holds the lock at `path`."
   def held?(path \\ path()), do: :persistent_term.get({__MODULE__, path}, nil) != nil
 

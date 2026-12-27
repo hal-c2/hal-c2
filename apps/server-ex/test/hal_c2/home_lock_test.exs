@@ -50,6 +50,22 @@ defmodule HalC2.HomeLockTest do
     Sqlite3.close(holder)
   end
 
+  test "asking whether a home is taken leaves it as it was", %{tmp_dir: dir} do
+    path = Path.join(dir, "mc.lock")
+    refute HomeLock.taken?(path)
+    refute File.exists?(path)
+
+    holder = hold(path)
+    assert HomeLock.taken?(path)
+    Sqlite3.close(holder)
+    refute HomeLock.taken?(path)
+    assert HomeLock.acquire(path: path) == :ok
+
+    other = Path.join(dir, "notes.txt")
+    File.write!(other, String.duplicate("not a lock ", 200))
+    refute HomeLock.taken?(other)
+  end
+
   test "a waiting MC takes the home once its holder lets go", %{tmp_dir: dir} do
     path = Path.join(dir, "mc.lock")
     holder = hold(path)

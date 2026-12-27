@@ -126,7 +126,8 @@ defmodule HalC2.Steps.Settings.Updates do
 
   # A client asks with a `serverUpdate` subscription; the desktop app answers the
   # request with its plays.
-  defp ask(context) do
+  @doc false
+  def ask(context) do
     {client, id} = start_update(World.client(context), "latest")
     context = World.put_client(context, client) |> Map.put(:update_id, id)
     {request, context} = control(context, "requestDesktopUpdate")

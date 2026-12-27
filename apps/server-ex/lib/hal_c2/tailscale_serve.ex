@@ -434,13 +434,24 @@ defmodule HalC2.TailscaleServe do
         {:ok, :made}
 
       {:ok, %{stdout: out, stderr: err}} ->
-        {:error, failed <> out <> err}
+        {:error, loopback_only(target, out <> err) || failed <> out <> err}
 
       {:error, {reason, message}} ->
         if reason == :timed_out and mapping(name, port) == target,
           do: {:ok, :made},
           else: {:error, failed <> message}
     end
+  end
+
+  # Tailscale's macOS apps, and a tailscaled that cannot mark its own traffic, proxy to
+  # loopback alone, and say so without naming what to do.
+  defp loopback_only(target, said) do
+    host = URI.parse(target).host
+
+    if said =~ ~r/support connecting to remote destinations/i and not loopback_host?(host),
+      do:
+        "Tailscale on this machine can only publish an MC that listens on loopback, and this one is bound to #{host}. " <>
+          "Start it with HAL_C2_MC_HOST=127.0.0.1 (this machine and Tailscale only) or HAL_C2_MC_HOST=0.0.0.0 (every network too), then try again."
   end
 
   defp serve_timeout,

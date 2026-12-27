@@ -129,7 +129,7 @@ Feature: How clients reach an environment
       | unknown                | offers it without a promise                               |
 
   # Upstream #24474: after moving to another network, the LAN address and pairing links stayed on the old address.
-  @backlog @mc
+  @mc
   Scenario: The advertised LAN address follows the machine to a new network
     Given network access is on
     And the MC's machine moves to another network and gets a new LAN address
@@ -710,7 +710,7 @@ Feature: How clients reach an environment
     Then the browser blocks the connection
 
   # Upstream #15468: clients learn an environment's LAN and tailnet addresses
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A client learns an environment's other addresses once connected
     Given an MC bound to a LAN address and a tailnet address
     And a client paired over only one of them
@@ -773,7 +773,7 @@ Feature: How clients reach an environment
 
   # Upstream #15753: a Proton VPN address in 100.64/10 is no longer advertised as Tailscale in pairing links
   # Upstream #17158: Cloudflare and other VPN addresses no longer show as Tailscale
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario Outline: An address in the shared 100.64/10 range is a tailnet address only on Tailscale's own interface
     Given the MC's machine has the address "100.96.0.1" on <interface>
     When the MC reports the addresses it is bound to
@@ -892,7 +892,7 @@ Feature: How clients reach an environment
 
   # Upstream #35538: Tailscale Serve setup trusted `tailscale serve --bg`'s exit code even when
   # the tailnet lacked the HTTPS capability, falsely logging success with nothing served.
-  @backlog @mc
+  @mc
   Scenario: Tailscale Serve setup fails explicitly when the tailnet has not enabled HTTPS
     Given the tailnet reports HTTPS certificates are disabled in Tailscale status
     When the MC attempts to configure Tailscale Serve
@@ -901,7 +901,7 @@ Feature: How clients reach an environment
 
   # Upstream #35547: `pair --tailscale` only checked the Serve port by fetching MagicDNS, so a
   # DNS or connection error let it overwrite another live app's Tailscale Serve route.
-  @backlog @mc
+  @mc
   Scenario: Tailscale pairing refuses to replace another live app's Serve route
     Given another live local app already holds the Tailscale Serve root on the target HTTPS port
     And the host's MagicDNS name cannot be reached or resolved from the machine
@@ -911,7 +911,7 @@ Feature: How clients reach an environment
 
   # Upstream #35545: when Tailscale Serve refused a non-loopback bind address (such as on macOS
   # where Serve rejects non-default-route destinations), callers showed only a generic error.
-  @backlog @mc
+  @mc
   Scenario: A bind address refused by Tailscale Serve tells the user to bind 127.0.0.1 or 0.0.0.0
     Given the MC is bound to a specific non-loopback address that Tailscale Serve refuses to proxy
     When Tailscale Serve is configured at startup or through Tailscale pairing
@@ -920,7 +920,7 @@ Feature: How clients reach an environment
   # Upstream #35544: probing the Tailscale HTTPS endpoint accepted any valid environment
   # descriptor, so a Serve route pointing at a different MC made this desktop advertise HTTPS
   # as available and create pairing links to the wrong server.
-  @backlog @desktop @mc
+  @desktop @mc @backlog-desktop
   Scenario: Tailscale HTTPS counts as available only when Serve reaches this MC
     Given Tailscale Serve on port 8443 proxies to a different MC's environment
     When this desktop or MC checks whether its Tailscale HTTPS endpoint is available
@@ -937,7 +937,7 @@ Feature: How clients reach an environment
     And choosing "[100.64.0.1]:2222" connects using port 2222 rather than defaulting to port 22
 
   # Upstream #26191: an SSH reconnect during a desktop update no longer locks the updated app out of its T3 home.
-  @backlog @mc @desktop @priority-high
+  @mc @desktop @backlog-desktop @priority-high
   Scenario: SSH reconnect waits out a desktop update
     Given a remote desktop has stopped its MC to install an update
     When the SSH client reconnects during the restart
@@ -972,7 +972,7 @@ Feature: How clients reach an environment
     Then it keeps the existing forward
 
   # Upstream #36672: wait for a boot service's server instead of starting a second one.
-  @backlog @mc @desktop @priority-high
+  @mc @desktop @backlog-desktop @priority-high
   Scenario: SSH waits for a service that is still starting
     Given the remote boot service is starting the MC but it cannot accept connections yet
     When the user connects over SSH
@@ -992,7 +992,7 @@ Feature: How clients reach an environment
     Then the desktop still recognizes the running MC as its own to update or stop
 
   # Upstream #32140: NixOS container and systemd-nspawn veths are no longer advertised as LAN routes.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Container interfaces stay out of automatic LAN routes
     Given a Linux host has a LAN bridge and systemd container interfaces named "ve-app", "vb-app" and "vz-app"
     When the MC advertises its LAN addresses
