@@ -73,7 +73,7 @@ defmodule HalC2.Steps.Settings.ManagedPolicy do
     context
   end
 
-  step "{string} is off", %{args: ["Agent browser access"]} = context do
+  step "\"Agent browser access\" is off", context do
     {settings, context} = read(context)
     assert settings[@browser_access] == false
     assert HalC2.Settings.settings()[@browser_access] == false
@@ -115,16 +115,22 @@ defmodule HalC2.Steps.Settings.ManagedPolicy do
     Map.put(context, :refused, managed(reply))
   end
 
-  # No tool of the MC takes the approval mode, so an agent that asks its settings tool for it
-  # is refused before the lock is; a lock on a setting the tool has is refused by the lock.
+  # The settings tool does not take the approval mode today, so it refuses an agent that may
+  # change other settings before the lock would; either refusal names the setting.
   step "an agent through MCP sets it to something else", context do
-    context = World.create_thread(context, "agent", nil, %{"runtimeMode" => "full-access"})
-    arguments = %{"defaultRuntimeMode" => "full-access"}
+    tool = "hal_c2_environment_preferences_update"
 
-    assert {:error, "invalid_request", refusal} =
-             World.mcp_tool(context, "agent", "hal_c2_environment_preferences_update", arguments)
+    context =
+      context
+      |> World.create_thread("agent", nil, %{"runtimeMode" => "full-access"})
+      |> World.running_turn("agent")
 
-    Map.put(context, :refused, refusal =~ "defaultRuntimeMode is not an argument")
+    unlocked = %{"newWorktreesStartFromOrigin" => false}
+    assert {:ok, _} = World.mcp_tool(context, "agent", tool, unlocked)
+
+    locked = %{"defaultRuntimeMode" => "full-access"}
+    assert {:error, _, refusal} = World.mcp_tool(context, "agent", tool, locked)
+    Map.put(context, :refused, refusal =~ "defaultRuntimeMode")
   end
 
   step "the change is refused", context do
