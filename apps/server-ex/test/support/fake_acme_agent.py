@@ -27,6 +27,8 @@ try:
 except FileNotFoundError:
     CONTROL = {}
 AUTH_FILE = os.path.join(DIR, NAME + ".auth")
+# The page a browser sign-in opens; "loginUrl" gives another.
+LOGIN_URL = CONTROL.get("loginUrl", "https://acme.test/login")
 PROVIDERS_FILE = os.path.join(DIR, NAME + ".providers.json")
 LOG_ENV = ["XAI_API_KEY", "ACME_MODE", "ACME_API_KEY", "OPENCODE_TOKEN"] + CONTROL.get("logEnv", [])
 
@@ -667,7 +669,7 @@ for line in sys.stdin:
             if held_method == "authenticate":
                 authenticating = held_mid
                 send({"id": "auth-url", "method": "elicitation/create", "params": {"mode": "url",
-                      "url": "https://acme.test/login", "elicitationId": "login-1", "message": "Sign in to Acme"}})
+                      "url": LOGIN_URL, "elicitationId": "login-1", "message": "Sign in to Acme"}})
             else:
                 sessions += 1
                 sid = "%s-%d-%d" % (NAME, os.getpid(), sessions)
@@ -761,7 +763,7 @@ for line in sys.stdin:
         else:
             authenticating = mid
             send({"id": "auth-url", "method": "elicitation/create", "params": {"mode": "url",
-                  "url": "https://acme.test/login", "elicitationId": "login-1", "message": "Sign in to Acme"}})
+                  "url": LOGIN_URL, "elicitationId": "login-1", "message": "Sign in to Acme"}})
     elif method in ("session/new", "session/resume", "session/load") and not signed_in():
         send({"id": mid, "error": {"code": -32000, "message": "Authentication required"}})
     elif method == "session/new" and CONTROL.get("sessionError"):

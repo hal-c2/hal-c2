@@ -15,7 +15,8 @@ defmodule HalC2.ProviderUpdatesPropTest do
   not that of an update that ran while it read the providers. A provider start (`await/1`) waits exactly for
   the running updates of its driver, one instance after the other, never for a queued one
   or another driver's, and is let go as each ends. An installer whose update dies ends
-  with it, and so do the programs it started.
+  with it, and so do the programs it started. An MC that restarts shows each update that was
+  queued or running as `failed`, knows of no other, and lets a new one of any instance start.
   """
 
   use ExUnit.Case, async: false
@@ -261,7 +262,8 @@ defmodule HalC2.ProviderUpdatesPropTest do
         {4, {:call, __MODULE__, :await, [state.next, elements(["codex", "claudeAgent"])]}},
         {2, {:call, __MODULE__, :outside, [elements(@instances), boolean()]}},
         {1, {:call, __MODULE__, :mute, [elements(["codex", "work"]), boolean()]}},
-        {2, {:call, __MODULE__, :refresh, []}}
+        {2, {:call, __MODULE__, :refresh, []}},
+        {if(asked == [], do: 1, else: 2), {:call, __MODULE__, :restart, []}}
       ] ++
         if(state.running == [],
           do: [],
@@ -357,6 +359,12 @@ defmodule HalC2.ProviderUpdatesPropTest do
   def next_state(state, _, {:call, _, :refresh, []}) do
     stale? = fn {instance, status} -> status != "succeeded" and state.current[instance] end
     %{state | ended: Map.reject(state.ended, stale?)}
+  end
+
+  # What waited for an update was a process of the MC that stopped.
+  def next_state(state, _, {:call, _, :restart, []}) do
+    ended = Map.new(asked(state), &{&1, "failed"})
+    %{state | running: [], queued: nil, left: [], waiters: %{}, ended: ended}
   end
 
   # The refresh drops what it would have, except how the update that overtook it ended.
@@ -516,10 +524,7 @@ defmodule HalC2.ProviderUpdatesPropTest do
 
   # The client that asked goes away.
   def leave(instance) do
-    pid = Process.get(:requesters)[instance]
-    ref = Process.monitor(pid)
-    Process.exit(pid, :kill)
-    down(ref)
+    stop(Process.get(:requesters)[instance])
     {:ok, shown()}
   end
 
@@ -539,6 +544,31 @@ defmodule HalC2.ProviderUpdatesPropTest do
     ProviderUpdates.reread_versions(@instances)
     ProviderUpdates.retire_ended(@instances)
     {:ok, shown()}
+  end
+
+  # The MC stops where it is, so nothing of it records an end, and starts again.
+  def restart do
+    under_way =
+      for status <- ["queued", "running"], {instance, ^status} <- shown() do
+        pid = owner(instance)
+        {:parent, observer} = Process.info(pid, :parent)
+        for stopped <- [observer, pid], do: stop(stopped)
+        true = gone?(Process.delete({:npm, instance}) || [])
+        instance
+      end
+
+    for {_, pid} <- Process.get(:waiters), do: stop(pid)
+    Process.put(:waiters, %{})
+    for i <- @instances, do: :persistent_term.erase({ProviderUpdates, i, :state})
+    :ignore = ProviderUpdates.start_cut_off()
+    for instance <- under_way, do: assert_received({:state, ^instance, "failed"})
+    {:ok, shown()}
+  end
+
+  defp stop(pid) do
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    down(ref)
   end
 
   # A refresh that has looked at how `instance`'s last update ended still reads the

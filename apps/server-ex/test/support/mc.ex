@@ -4079,7 +4079,8 @@ defmodule HalC2.Test.Mc.World do
           Path.join([dir, "local", "share", "claude", "versions", name])
 
         :npm ->
-          Path.join([dir, "npm", "lib", "node_modules", "@openai", "codex", "bin", "codex.js"])
+          package = %{"claude" => "@anthropic-ai/claude-code", "codex" => "@openai/codex"}[name]
+          Path.join([dir, "npm", "lib", "node_modules", package, "bin", "#{name}.js"])
 
         :standalone ->
           Path.join([dir, "codex-home", "packages", "standalone", "current", "bin", name])

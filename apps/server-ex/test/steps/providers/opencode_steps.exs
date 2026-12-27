@@ -2972,8 +2972,15 @@ defmodule HalC2.Steps.Providers.Opencode do
     external_with(context, [entry])
   end
 
-  # Another provider's Given names its instance in `context.picker_instance`.
+  # Another provider's Given names its instance in `context.picker_instance`. One about the
+  # model manifest published it where the MC looks, which an opened picker has it do.
   step "the user opens the model picker", context do
+    if context[:manifest_file],
+      do: HalC2.Steps.Providers.ModelsManifest.open_picker(context),
+      else: await_picker_models(context)
+  end
+
+  defp await_picker_models(context) do
     instance = context[:picker_instance] || "opencode"
 
     {providers, context} =

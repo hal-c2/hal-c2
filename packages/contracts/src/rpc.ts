@@ -864,6 +864,10 @@ const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProviders, 
     /** Explicit user request: bypass HAL-C2-owned caches and rediscover models.
      * Background status refreshes must not open agent sessions. */
     refreshModels: Schema.optional(Schema.Boolean),
+    /** The user opened a model picker: check the model manifest for new models, and read
+     * providers again only when it changed. Answers no providers (a changed list arrives
+     * as any other change does), so send it only to servers with `modelCatalogRefresh`. */
+    modelCatalogOnly: Schema.optional(Schema.Boolean),
     /** Read secret references again; unlocking a vault can prompt on the host, so only
      * explicit user refreshes ask. */
     reloadSecrets: Schema.optional(Schema.Boolean),

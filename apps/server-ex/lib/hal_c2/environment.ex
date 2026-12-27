@@ -95,7 +95,9 @@ defmodule HalC2.Environment do
         "secretReferences" => true,
         # Tokens of source control hosts are kept out of `settings.json`
         # (`HalC2.SourceControl.HostTokens`).
-        "sourceControlHostTokens" => true
+        "sourceControlHostTokens" => true,
+        # `server.refreshProviders` knows `modelCatalogOnly`.
+        "modelCatalogRefresh" => true
       }
     }
 
@@ -124,7 +126,26 @@ defmodule HalC2.Environment do
   refresh re-reads the usage-limit sources,
   and a refresh of one ACP instance reads its agent again; a workspace refresh
   (with a `cwd`) leaves quota and probes alone.
+
+  `modelCatalogOnly` is a client opening its model picker: only the model manifest is
+  checked (`HalC2.ModelManifest.check/1`), and providers are read again only when it
+  changed, as they are on a schedule. It answers no providers: a changed list reaches
+  every client as any other change does.
   """
+  def refresh_providers(%{"modelCatalogOnly" => true}) do
+    if HalC2.ModelManifest.check(&HalC2.ProviderUpdates.reread_latest/0) == :changed do
+      HalC2.ProviderUpdates.reread_versions(
+        HalC2.Claude.Provider.instances() ++
+          ["codex" | HalC2.Settings.instances_of("codex")]
+      )
+
+      HalC2.ModelRefresh.read_all()
+      HalC2.Settings.notify_providers()
+    end
+
+    {:ok, %{"providers" => []}}
+  end
+
   def refresh_providers(input) do
     # A user's refresh reads the instance's secrets again first, so what is probed
     # runs with them.
@@ -309,7 +330,7 @@ defmodule HalC2.Environment do
 
       _ ->
         # Newer models, defaults and compatibility policies, when there are any.
-        HalC2.ModelManifest.refresh()
+        HalC2.ModelManifest.refresh(&HalC2.ProviderUpdates.reread_latest/0)
         HalC2.ProviderUsageLimits.refresh()
         HalC2.UsageLimitSources.refresh()
 

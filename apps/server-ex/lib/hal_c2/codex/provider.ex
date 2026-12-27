@@ -62,11 +62,24 @@ defmodule HalC2.Codex.Provider do
           |> :persistent_term.get(%{})
           |> Map.values()
       }
+      |> with_update_required()
       |> with_health(id, checked?)
     else
       _ -> not_installed_or_checked(id, enabled, checked?)
     end
     |> with_continuation(id)
+  end
+
+  # Codex lists only the models its own build knows. The manifest names those a newer
+  # one brings (upstream `codexUpdateRequiredModels`).
+  defp with_update_required(entry) do
+    listed = Enum.map(entry["models"], &family(&1["slug"]))
+
+    case HalC2.ModelManifest.update_required("codex", "codex", entry["version"])
+         |> Enum.reject(&(family(&1["slug"]) in listed)) do
+      [] -> entry
+      models -> Map.put(entry, "updateRequiredModels", models)
+    end
   end
 
   # What the last check (`load/0`) found, in the entry's own terms: a Codex nobody
@@ -235,10 +248,25 @@ defmodule HalC2.Codex.Provider do
   The periodic check of `ids` (`HalC2.ModelRefresh`): `load/1`, but one failure does not
   make a ready Codex unavailable. It is held back and its id returned, to be checked
   again soon: a second failure is recorded, unless a check of any kind recorded something
-  in between.
+  in between. One turned off here and in every project is not started, and is checked as
+  soon as it is turned on (`outdated/0`).
   """
   @spec periodic_check([String.t()]) :: [String.t()]
-  def periodic_check(ids), do: check_apart(ids, true)
+  def periodic_check(ids) do
+    {on, off} = Enum.split_with(ids, &on?/1)
+
+    if off != [] do
+      checked_with = :persistent_term.get(@checked_with, %{})
+      HalC2.PersistentTerm.put(@checked_with, Map.drop(checked_with, off))
+    end
+
+    if on == [], do: [], else: check_apart(on, true)
+  end
+
+  defp on?(id) do
+    HalC2.Settings.instance_enabled?(id, "codex") or
+      HalC2.Settings.provider_on_in_a_project?(id)
+  end
 
   # Probes `ids` in a process of their own and answers those whose failure it held back.
   defp check_apart(ids, hold?) do
@@ -267,8 +295,7 @@ defmodule HalC2.Codex.Provider do
   @spec outdated() :: [String.t()]
   def outdated do
     for id <- ["codex" | HalC2.Settings.instances_of("codex")],
-        HalC2.Settings.instance_enabled?(id, "codex") or
-          HalC2.Settings.provider_on_in_a_project?(id),
+        on?(id),
         :persistent_term.get(@checked_with, %{})[id] != runs_with(id),
         do: id
   end

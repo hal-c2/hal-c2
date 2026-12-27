@@ -25,11 +25,17 @@ defmodule HalC2.ProviderUpdates do
   `succeeded` state. The installer's input is closed, so one that asks a question fails
   at once instead of waiting for an answer; it is killed after 30 minutes; and an update
   whose process dies ends as failed, by a second process that watches it. A provider process that is about to start waits for
-  a running update of its driver (`await/1`). All of this is in memory: an MC that
-  restarts knows of no update, while an installer the one before it ran goes on by itself.
+  a running update of its driver (`await/1`).
+
+  How an update went is in memory, but that one is under way is also on disk
+  (`HalC2.ProviderUpdates.UnderWay`): an MC that stopped before it ended shows it as failed
+  when it starts again, and does not run it again. An installer it had started goes on by
+  itself; once that brought the provider up to date, a refresh drops the failure.
   """
 
   require Logger
+
+  alias HalC2.ProviderUpdates.UnderWay
 
   @packages %{
     "codex" => "@openai/codex",
@@ -148,6 +154,43 @@ defmodule HalC2.ProviderUpdates do
 
   defp latest_for(driver, _path, update, _instance), do: latest(driver, update)
 
+  @doc """
+  Reads the newest release of every enabled provider again now, whatever is remembered:
+  a new model often comes with the release that runs it, and the two are to be offered
+  together. A source that does not answer leaves what was known.
+  """
+  @spec reread_latest() :: :ok
+  def reread_latest do
+    if HalC2.Settings.settings()["enableProviderUpdateChecks"] != false and
+         Application.get_env(:hal_c2, :provider_update_checks, true) do
+      installs =
+        for driver <- Map.keys(@packages),
+            instance <- [driver | HalC2.Settings.instances_of(driver)],
+            HalC2.Settings.instance_enabled?(instance, driver) or
+              HalC2.Settings.provider_on_in_a_project?(instance),
+            path = executable(driver, instance),
+            do: {driver, path, instance}
+
+      installs
+      # Instances of one executable share its release, but for Claude's channel, which
+      # each instance's own settings choose.
+      |> Enum.uniq_by(fn {driver, path, instance} ->
+        {driver, path, driver == "claudeAgent" && claude_channel(instance)}
+      end)
+      |> Task.async_stream(
+        fn {driver, path, instance} ->
+          read_mise(driver, path, instance)
+          reread_latest(driver, path, update_command(driver, path), instance)
+        end,
+        timeout: 30_000,
+        on_timeout: :kill_task
+      )
+      |> Stream.run()
+    end
+
+    :ok
+  end
+
   # The release `latest_for/4` names, read now rather than from the hour's cache; nil
   # when its source does not answer.
   defp reread_latest(driver, path, ["mise", "upgrade", _] = update, _instance),
@@ -155,6 +198,10 @@ defmodule HalC2.ProviderUpdates do
 
   defp reread_latest("claudeAgent", _path, [_executable, "update"], instance),
     do: read_channel({:claude_channel, claude_channel(instance)})
+
+  defp reread_latest("claudeAgent", path, nil, _instance) when is_binary(path) do
+    if chocolatey?(path), do: read_choco(), else: read_latest("claudeAgent", nil)
+  end
 
   defp reread_latest("grok", path, update, _instance) when is_binary(path) do
     real = real_path(path)
@@ -503,6 +550,19 @@ defmodule HalC2.ProviderUpdates do
       _ ->
         error(driver, @cut_off)
     end
+  end
+
+  @doc """
+  Ends the updates the MC before this one left unfinished as failed, before it takes
+  requests: nothing in this one runs them. One this MC knows of is left alone.
+  """
+  @spec start_cut_off() :: :ignore
+  def start_cut_off do
+    for {instance, started} <- UnderWay.all(),
+        :persistent_term.get({__MODULE__, instance, :state}, nil) == nil,
+        do: put_state(instance, "failed", started, @cut_off)
+
+    :ignore
   end
 
   @doc """
@@ -1083,7 +1143,11 @@ defmodule HalC2.ProviderUpdates do
     }
 
     key = {__MODULE__, instance, :state}
-    writing(instance, fn -> HalC2.PersistentTerm.put(key, state) end)
+
+    writing(instance, fn ->
+      if finished, do: UnderWay.forget(instance), else: UnderWay.keep(instance, started)
+      HalC2.PersistentTerm.put(key, state)
+    end)
 
     receipt = %{instance: instance, status: status}
     :telemetry.execute([:hal_c2, :provider_updates, :state], %{}, receipt)
