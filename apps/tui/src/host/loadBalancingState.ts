@@ -13,9 +13,9 @@ import type { Composer } from "./composerState.ts";
 import type { PaletteCommand } from "./paletteState.ts";
 
 /**
- * Load balancing as settings list it: null while one machine is switched on (it has
- * nothing to balance against), else the cluster's machines that are, with what the
- * MC's settings say (`settings` null until read).
+ * Load balancing as settings list it: null while only one machine is switched on (it
+ * has nothing to balance against), else the machines that are switched on, with what
+ * the MC's settings say (`settings` null until read).
  */
 export interface TuiLoadBalancingState {
   readonly machines: ReadonlyArray<TuiMachine>;

@@ -2483,7 +2483,7 @@ export function createComposer(options: ComposerOptions): Composer {
         label,
         description: `${pinned.has(ids[0]!) ? "Pinned · " : ""}${
           checkouts.length > 1
-            ? `On ${checkouts.map(({ machine }) => machine).join(", ")}`
+            ? `On ${[...new Set(checkouts.map(({ machine }) => machine))].join(", ")}`
             : checkouts[0]!.workspaceRoot
         }`,
         value: ids.join(SCOPE_IDS),
