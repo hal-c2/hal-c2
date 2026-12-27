@@ -163,7 +163,8 @@ pub fn selection(engine: &Engine) -> Vec<String> {
 }
 
 /// Runs `f` once no controller is running whenever the logical projects are
-/// grouped differently: one came, went, or took other folders.
+/// grouped or named differently: one came, went, was renamed, or took other
+/// folders.
 pub fn on_grouped(engine: &Engine, f: impl Fn(&Engine) + 'static) {
     shared(engine).grouped.borrow_mut().push(Rc::new(f));
 }
@@ -569,7 +570,10 @@ impl Sidebar {
         let shape = |groups: &[ProjectGroup]| -> Vec<String> {
             groups
                 .iter()
-                .map(|g| format!("{}={}", g.key, g.member_keys.join(",")))
+                .map(|g| {
+                    let name = g.summary.get("displayName");
+                    format!("{}={} {name:?}", g.key, g.member_keys.join(","))
+                })
                 .collect()
         };
         let before = shape(&shared.groups.borrow());

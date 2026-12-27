@@ -186,7 +186,7 @@ fn provider(instance: &str, name: &str, model: &str, enabled: bool) -> Value {
 }
 
 /// What the MC has saved of the settings.
-fn saved(world: &World) -> Value {
+pub(crate) fn saved(world: &World) -> Value {
     held_all(world)
 }
 
@@ -194,7 +194,7 @@ fn style(settings: &Value) -> &Value {
     &settings["sourceControlWritingStyle"]
 }
 
-fn wait_saved(world: &mut World, what: &str, done: impl Fn(&Value) -> bool) -> Outcome {
+pub(crate) fn wait_saved(world: &mut World, what: &str, done: impl Fn(&Value) -> bool) -> Outcome {
     world.wait_for_with(
         |w| done(&saved(w)),
         |w| format!("{what}; the settings are {}", show(&saved(w))),
@@ -230,6 +230,24 @@ fn set_interval(world: &mut World, seconds: i64) -> Outcome {
     )
 }
 
+/// The style a scenario picked, for the steps that check what follows it.
+pub(crate) fn picked_mode(world: &mut World, label: &str) -> String {
+    let mode = mode_of(label);
+    fake(world).mode = mode.clone();
+    mode
+}
+
+/// Two providers, each with a model that can write source control text.
+pub(crate) fn writer_providers(world: &mut World) {
+    fake_config(&mut world.mc).config.insert(
+        "providers".into(),
+        json!([
+            provider("codex", "Codex", "codex-model", true),
+            provider("claude", "Claude", "claude-model", true)
+        ]),
+    );
+}
+
 fn mode_of(label: &str) -> String {
     match label {
         "Repository conventions" => "repo_conventions".into(),
@@ -239,7 +257,7 @@ fn mode_of(label: &str) -> String {
     }
 }
 
-fn writer_key(settings: &Value) -> String {
+pub(crate) fn writer_key(settings: &Value) -> String {
     let selection = &settings["sourceControlWriterModelSelection"];
     if selection.as_object().is_none_or(|o| o.is_empty()) {
         return String::new();
@@ -251,21 +269,20 @@ fn writer_key(settings: &Value) -> String {
     )
 }
 
-const INSTRUCTIONS: &str = "Keep titles under 50 characters.";
+pub(crate) const INSTRUCTIONS: &str = "Keep titles under 50 characters.";
 
 fn open(world: &mut World) -> Outcome {
-    fake_config(&mut world.mc).config.insert(
-        "providers".into(),
-        json!([
-            provider("codex", "Codex", "codex-model", true),
-            provider("claude", "Claude", "claude-model", true)
-        ]),
-    );
+    writer_providers(world);
     world.connect()?;
     world.sync()?;
     world.with::<Navigation, _>(|n, engine| {
         n.open(engine, Route::Settings("/settings/source-control".into()))
     })?;
+    await_open(world)
+}
+
+/// The section open, scanned and editable.
+pub(crate) fn await_open(world: &mut World) -> Outcome {
     world.wait_for_with(
         |w| {
             let section = section(w);

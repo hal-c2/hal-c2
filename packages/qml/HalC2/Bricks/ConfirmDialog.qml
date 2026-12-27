@@ -32,11 +32,20 @@ Dialog {
     width: Math.min(440, (parent?.width ?? 472) / scale - 32)
     padding: Theme.space.lg
     closePolicy: Popup.CloseOnEscape
+
+    // A popup closes itself on Escape only; a phone's Back says no to this one.
+    Shortcut {
+        sequences: ["Back"]
+        enabled: dialog.opened
+        onActivated: dialog.reject()
+    }
     title: question?.title ?? ""
     onQuestionChanged: question !== null ? open() : close()
     onRejected: answer(false)
 
-    Overlay.modal: ShellScrim {}
+    Overlay.modal: ShellScrim {
+        answersBack: true
+    }
     background: ShellPopoverSurface {}
     header: Label {
         text: dialog.title
