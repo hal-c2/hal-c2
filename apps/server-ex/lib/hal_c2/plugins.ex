@@ -2162,6 +2162,8 @@ defmodule HalC2.Plugins do
   def handle_info(:release_instances, state),
     do: {:noreply, release_instances(%{state | release_retry: nil})}
 
+  def handle_info(:resync_after_code_change, state), do: {:noreply, sync(state)}
+
   def handle_info(_other, state), do: {:noreply, state}
 
   defp sandbox(state, id, fields, then) do
@@ -2187,8 +2189,12 @@ defmodule HalC2.Plugins do
   # A host updated in place by a release upgrade from before crashes were charged to the
   # supervisor that reported them: its workers are the running supervisors'. One from
   # before `threadsStay` has no table of declarations (`init/1` does not run again), and
-  # `sync/1` would crash on it: it is made and filled from the versions loaded. One from
-  # before its tables had an heir hands them to it now.
+  # `sync/1` would crash on it: it is made here and filled from the versions loaded once
+  # the host resumes. One from before its tables had an heir hands them to it now.
+  #
+  # `sync/1` cannot run in here: it asks the provider plugins' supervisors and the
+  # flows' streams, which the release handler may hold suspended until every server has
+  # taken its new code, so the upgrade would wait on them until it timed out.
   @impl true
   def code_change(_old, state, _extra) do
     if :ets.whereis(@calls) == :undefined, do: new_calls()
@@ -2223,7 +2229,8 @@ defmodule HalC2.Plugins do
     # One from before instances were released has no retry of a refused release, and one
     # from before updates compiled apart is compiling none.
     state = state |> Map.put_new(:release_retry, nil) |> Map.put_new(:compiling, nil)
-    {:ok, sync(%{state | plugins: plugins, refs: refs})}
+    send(self(), :resync_after_code_change)
+    {:ok, %{state | plugins: plugins, refs: refs}}
   end
 
   # One `HalC2.Watchers` entry per watched list or topic, so dropping one leaves the others.

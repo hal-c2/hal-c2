@@ -12,6 +12,7 @@ defmodule HalC2.Acp.UpdateShapeTest do
           %{"sessionUpdate" => "tool_call", "toolCallId" => 7},
           %{"sessionUpdate" => "tool_call_update", "toolCallId" => "t1"},
           %{"sessionUpdate" => "plan", "entries" => []},
+          %{"sessionUpdate" => "state_update", "state" => "idle"},
           %{"sessionUpdate" => "hologram"}
         ],
         do: assert(flaw(update) == nil)
@@ -26,6 +27,9 @@ defmodule HalC2.Acp.UpdateShapeTest do
 
     assert flaw(%{"sessionUpdate" => "plan", "entries" => ["secret"]}) ==
              ~s("update.entries" is not valid)
+
+    assert flaw(%{"sessionUpdate" => "state_update", "state" => %{}}) ==
+             ~s("update.state" is not valid)
 
     assert flaw(%{"kind" => "secret"}) == ~s("update.sessionUpdate" is missing)
     assert flaw(["secret"]) == ~s("update" is not valid)
