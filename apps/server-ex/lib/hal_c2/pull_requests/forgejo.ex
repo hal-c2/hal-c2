@@ -1619,6 +1619,19 @@ defmodule HalC2.PullRequests.Forgejo do
     end
   end
 
+  @doc "The lines each changed file adds and removes, as `HalC2.PullRequests.GitHub.file_lines/1`."
+  def file_lines(ctx) do
+    path = "#{base(ctx)}/pulls/#{ctx.number}/files"
+
+    with {:ok, files, _more?} <- first_pages(ctx.cwd, target(ctx), path) do
+      {:ok,
+       for(
+         %{"filename" => name} = f <- files,
+         do: {name, f["additions"] || 0, f["deletions"] || 0}
+       ), stats(ctx)}
+    end
+  end
+
   @doc """
   Posts a review (`verdict` `approve`, `request-changes` or `comment`) with `body` and
   inline `comments` (`%{"path", "body", "position"}`, a position as

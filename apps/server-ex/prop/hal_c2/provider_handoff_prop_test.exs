@@ -66,7 +66,9 @@ defmodule HalC2.ProviderHandoffPropTest do
           into: %{},
           do: {instance, %{"driver" => if(driver == @registry, do: "acpRegistry", else: driver)}}
 
-    {:ok, _} = HalC2.Settings.put(%{"providerInstances" => instances}, 0)
+    {:ok, _} =
+      HalC2.Settings.put(%{"providerInstances" => instances}, elem(HalC2.Settings.get(), 1))
+
     :ok
   end
 

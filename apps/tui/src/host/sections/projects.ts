@@ -1,6 +1,6 @@
 import type { HalC2ProjectFile, ProjectScript, ProjectScriptIcon } from "@hal-c2/contracts";
 
-import { projectLabel } from "../../orchestrationV2Adapter.ts";
+import { projectLabel, type TuiProjectShell } from "../../orchestrationV2Adapter.ts";
 import {
   importableProjectActions,
   nextProjectActionId,
@@ -9,7 +9,13 @@ import {
   readProjectFile,
   validateProjectAction,
 } from "../../projectActions.ts";
-import { checkoutsOf, renameCheckouts } from "../projectCheckouts.ts";
+import {
+  checkoutsOf,
+  organizeActions,
+  organizeCheckouts,
+  organizeProjects,
+  renameCheckouts,
+} from "../projectCheckouts.ts";
 import type { PaletteCommand } from "../paletteState.ts";
 import type {
   SectionHost,
@@ -114,6 +120,8 @@ export function projectsSection(
     readonly runAction: (projectId: string, script: ProjectScript) => boolean;
     /** Ask before removing the project, and remove it (the workspace feature's flow). */
     readonly removeProject: (projectId: string) => void;
+    /** The MC that has the project keeps its pin and archive: only then are they offered. */
+    readonly keepsOrganization: (project: TuiProjectShell) => boolean;
   },
 ): SettingsSection {
   const { client, store } = host;
@@ -458,12 +466,18 @@ export function projectsSection(
     if (projects().length === 0) {
       items.push({ kind: "note", text: "No projects yet. Add one from the command palette." });
     }
-    for (const entry of projects()) {
+    const { pickable, pinned, archived } = organizeProjects(projects());
+    for (const entry of [...pickable, ...archived]) {
       items.push({
         kind: "row",
         id: `project-${entry.id}`,
         label: projectLabel(entry),
-        value: entry.trusted === false ? `Untrusted · ${entry.workspaceRoot}` : entry.workspaceRoot,
+        value: [
+          ...(pinned.has(entry.id) ? ["Pinned"] : []),
+          ...(archived.includes(entry) ? ["Archived"] : []),
+          ...(entry.trusted === false ? ["Untrusted"] : []),
+          entry.workspaceRoot,
+        ].join(" · "),
         clip: true,
         run: () => {
           view = { kind: "project", projectId: entry.id };
@@ -503,6 +517,20 @@ export function projectsSection(
     };
   };
 
+  const organizeRows = (target: ShellProject): SectionItem[] =>
+    organizeActions(checkoutsOf(projects(), target), options.keepsOrganization).map((action) => ({
+      kind: "row",
+      id: action.id,
+      label: action.label,
+      value: {
+        Pin: "Lists it before the other projects",
+        Unpin: "Pinned · listed before the other projects",
+        Archive: "Leaves the project pickers; keeps its threads, settings and files",
+        Unarchive: "Archived · not offered in the project pickers",
+      }[action.label],
+      run: () => void host.track(organizeCheckouts(host, action, target.title, errorText)),
+    }));
+
   const projectPage = (target: ShellProject): SectionPage => {
     const items: SectionItem[] = [
       {
@@ -530,6 +558,7 @@ export function projectsSection(
         tone: target.trusted === false ? "warning" : "text",
         run: () => (target.trusted === false ? askToTrust(target) : changeTrust(target, false)),
       },
+      ...organizeRows(target),
       workspaceRow(target),
       ...environmentRows(target),
       ...sandboxRows(target),
@@ -764,7 +793,8 @@ export function projectsSection(
       {
         id: "section.projects",
         title: "Projects",
-        keywords: "project settings actions scripts remove folder environment dotenv mise direnv",
+        keywords:
+          "project settings actions scripts remove folder pin archive unarchive environment dotenv mise direnv",
         action: "section.open",
         payload: { id: "projects" },
       },

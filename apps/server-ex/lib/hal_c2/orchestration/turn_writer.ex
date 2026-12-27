@@ -17,6 +17,7 @@ defmodule HalC2.Orchestration.TurnWriter do
     ContinuationRetry,
     Entities,
     NativeSubagent,
+    Recovery,
     TurnWatch,
     Unrecorded,
     UserFacingErrors
@@ -1744,6 +1745,11 @@ defmodule HalC2.Orchestration.TurnWriter do
   `unsent: true` says that the run's prompt never reached its provider, where the run
   alone does not show it (`HalC2.Orchestration.ContinuationRetry`).
 
+  `unstarted: true` ends the run only if it has not started (`Recovery.unstarted?/2`), for
+  a start lost before a runtime took it (`TurnWatch.starting/2`): the runtime may have
+  started it meanwhile, and the turn then goes on untouched. A run the user had asked to
+  stop ends interrupted, as that stop would have ended it.
+
   `item:`, `{native, type, fields}`, is a completed turn item the run ends with: what
   the MC did in its provider's place (a bare `/logout`, `HalC2.Orchestration`).
   """
@@ -1758,12 +1764,26 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     try do
       at = opts[:at] || Entities.now()
-      {status, failure, at} = TurnWatch.ending(run_id, {status, failure, at})
-      :ok = abandon_now(thread_id, run_id, status, failure, Keyword.put(opts, :at, at))
-      TurnWatch.ended(run_id)
+      ending = {status, failure, at}
+
+      # An end that may change nothing must not stand for the run's own.
+      if opts[:unstarted] == true do
+        {status, failure, at} = lost_start(thread_id, run_id, ending)
+        abandon_now(thread_id, run_id, status, failure, Keyword.put(opts, :at, at))
+      else
+        {status, failure, at} = TurnWatch.ending(run_id, ending)
+        :ok = abandon_now(thread_id, run_id, status, failure, Keyword.put(opts, :at, at))
+        TurnWatch.ended(run_id)
+      end
     after
       :global.del_lock(lock, nodes)
     end
+  end
+
+  defp lost_start(thread_id, run_id, {_status, _failure, at} = ending) do
+    if stop_requested?(%{thread_id: thread_id, turn: %{ids: %{run: run_id}}}),
+      do: {"interrupted", nil, at},
+      else: ending
   end
 
   # Tests see an ending wait for another of the same run: `{module, function, args}`,
@@ -1788,15 +1808,22 @@ defmodule HalC2.Orchestration.TurnWriter do
 
     ended = unless_later(ended, stream, run_id)
 
-    # First, so a child thread the store refuses leaves the run to be tried again.
-    if active?(stream, run_id) or not keep?,
+    # First, so a child thread the store refuses leaves the run to be tried again. A run
+    # that has not started has none.
+    if opts[:unstarted] != true and (active?(stream, run_id) or not keep?),
       do: NativeSubagent.settle_run_children(thread_id, run_id, status, at, ended, keep?)
 
     {scope_id, checkpoint, cwd} = stopped_checkpoint(thread_id, run_id, status, at)
 
     abandoned =
       HalC2.Streams.transact(thread_id, :thread, fn stream ->
-        case StreamState.get(stream, "run")[run_id] do
+        run = StreamState.get(stream, "run")[run_id]
+        begun? = opts[:unstarted] == true and not Recovery.unstarted?(stream, run)
+
+        case run do
+          _ when begun? ->
+            {[], {:already, recorded?(stream, checkpoint)}}
+
           %{"status" => active} = run when active in @active_runs ->
             state = abandoned_turn(stream, thread_id, run)
             turn = Map.put(state.turn, :scope_id, scope_id)
@@ -1861,6 +1888,7 @@ defmodule HalC2.Orchestration.TurnWriter do
         # A start still in flight for the run (its runtime stopped answering)
         # must not hold the thread's work behind it.
         HalC2.Orchestration.Effects.cancel_pending(thread_id, "provider-turn.start", run_id)
+        TurnWatch.start_answered(run_id)
         observe_closed(state, closed, status)
         finished(state, status, failure, queue?, armed: armed, finished_at: at)
     end
@@ -2347,6 +2375,12 @@ defmodule HalC2.Orchestration.TurnWriter do
   defp stopped_by(nil, reason) when is_binary(reason), do: reason
   defp stopped_by(nil, _reason), do: "Stopped by the provider"
   defp stopped_by(%{"forcedAt" => at}, _reason) when is_binary(at), do: "Force stopped by user"
+
+  # The agent never confirmed the stop, so the MC stopped its process.
+  defp stopped_by(request, :unacknowledged),
+    do:
+      stopped_by(request, nil) <>
+        "; the agent did not acknowledge cancellation before the interrupt timeout"
 
   defp stopped_by(%{"stoppedBy" => "agent", "message" => reason}, _reason)
        when is_binary(reason) and reason != "Interrupt requested",

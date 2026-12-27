@@ -2715,6 +2715,28 @@
               "type": "null"
             }
           ]
+        },
+        "pinned": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Pinned projects come first in the project pickers."
+        },
+        "archived": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Archived projects leave the project pickers. Threads and files are kept."
         }
       },
       "required": ["projectId"],

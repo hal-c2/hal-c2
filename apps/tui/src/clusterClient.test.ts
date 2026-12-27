@@ -31,6 +31,7 @@ function machine(name: string, status?: () => ClusterStatus) {
   const onTerminals = new Set<(event: unknown) => void>();
   // Whether paths are hosted here, and what its pull request answers wait for.
   const local = { here: true, answers: Promise.resolve() };
+  const capabilities = { projectOrganization: false };
   const client = {
     subscribeShell: (callback: typeof onShell) => {
       onShell = callback;
@@ -68,7 +69,7 @@ function machine(name: string, status?: () => ClusterStatus) {
     },
     getServerConfig: () => {
       calls.push("getServerConfig");
-      return Promise.resolve({ availableEditors: [] });
+      return Promise.resolve({ availableEditors: [], environment: { capabilities } });
     },
     listRefs: (cwd: string) => {
       calls.push(`listRefs ${cwd}`);
@@ -162,6 +163,7 @@ function machine(name: string, status?: () => ClusterStatus) {
     calls,
     threadSubs,
     local,
+    capabilities,
     pushShell: (snapshot: OrchestrationShellSnapshot) => onShell?.(snapshot),
     pushThread: (thread: Row) => onThreads.get(thread.id)?.(thread),
     onTerminals,
@@ -204,6 +206,8 @@ async function clustered() {
   const shells: OrchestrationShellSnapshot[] = [];
   client.subscribeShell((snapshot) => shells.push(snapshot));
   await client.clusterStatus();
+  // Connecting asked the member what its MC keeps; a test reads what comes after.
+  expect(desktop.calls.splice(0)).toEqual(["getServerConfig"]);
   return {
     laptop,
     desktop,
@@ -310,6 +314,26 @@ describe("makeClusterClient", () => {
       { id: "env-desktop", label: "desktop", online: true },
       { id: "env-server", label: "server", online: false },
     ]);
+  });
+
+  it("Given a member whose MC learns to keep project pins, when it comes back, then its machine says so", async () => {
+    const { laptop, desktop, client, last, setStatus } = await clustered();
+    const offline = member("env-server", "server", false);
+    laptop.pushShell(shell([], []));
+    desktop.pushShell(shell([], []));
+    const said = () => last().machines?.map((entry) => entry.projectOrganization);
+    expect(said()).toEqual([undefined, undefined, undefined]);
+
+    desktop.capabilities.projectOrganization = true;
+    await client.clusterStatus();
+    expect(desktop.calls).toEqual([]);
+    setStatus(cluster([member("env-desktop", "desktop", false), offline]));
+    await client.clusterStatus();
+    setStatus(cluster([member("env-desktop", "desktop", true), offline]));
+    await client.clusterStatus();
+
+    expect(desktop.calls).toEqual(["getServerConfig"]);
+    expect(said()).toEqual([undefined, true, undefined]);
   });
 
   it("Given a thread on its way to another machine, when only the one it is leaving lists it, then it is shown there as moving", async () => {

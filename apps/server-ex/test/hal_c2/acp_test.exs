@@ -71,7 +71,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     assert {:ok, ["/opt/oc", "acp"], []} = HalC2.Acp.command("opencode")
@@ -197,7 +197,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     assert HalC2.Acp.agent?("pi")
@@ -241,7 +241,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     assert %{"enabled" => false, "status" => "disabled", "message" => message} =
@@ -266,7 +266,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     assert %{"version" => nil} = HalC2.Acp.entry("grok")
@@ -287,13 +287,47 @@ defmodule HalC2.AcpTest do
               }
             }
           },
-          0
+          elem(HalC2.Settings.get(), 1)
         )
     end
 
     put.(Path.join(dir, "missing"))
 
     assert %{"status" => "disabled", "installed" => false, "version" => nil} =
+             HalC2.Acp.entry("antigravity")
+  end
+
+  # Upstream #16772: nothing checks it, so its saved sign-in may be long gone.
+  test "a disabled Antigravity shows no account or models, unless a project turned it on" do
+    alias HalC2.Acp.Antigravity
+
+    put = fn settings ->
+      {:ok, _} = HalC2.Settings.put(settings, elem(HalC2.Settings.get(), 1))
+    end
+
+    off = %{"providers" => %{"antigravity" => %{"enabled" => false}}}
+    put.(off)
+
+    token = Antigravity.token_path("antigravity")
+    File.mkdir_p!(Path.dirname(token))
+    File.write!(token, "{}")
+    models = [%{"slug" => "gemini", "name" => "Gemini"}]
+    Antigravity.put_account("antigravity", models)
+    on_exit(fn -> HalC2.Acp.drop("antigravity") end)
+
+    assert %{"status" => "disabled", "models" => [], "auth" => auth} =
+             HalC2.Acp.entry("antigravity")
+
+    assert auth["status"] == "unknown"
+    assert auth["type"] == nil and auth["label"] == nil
+
+    put.(
+      Map.put(off, "projectSettingsOverrides", %{
+        "p1" => %{"providerInstances" => %{"antigravity" => %{"enabled" => true}}}
+      })
+    )
+
+    assert %{"enabled" => false, "models" => [%{"slug" => "gemini"}]} =
              HalC2.Acp.entry("antigravity")
   end
 
@@ -321,7 +355,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     assert %{"status" => "disabled", "installed" => true, "version" => nil} =
@@ -368,7 +402,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     on_exit(fn -> HalC2.Acp.forget("grok") end)
@@ -411,7 +445,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     on_exit(fn -> HalC2.Acp.forget("grok") end)
@@ -455,7 +489,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     on_exit(fn -> HalC2.Acp.forget("grok") end)
@@ -555,7 +589,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     on_exit(fn -> HalC2.Acp.forget("grok") end)
@@ -621,7 +655,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     on_exit(fn -> HalC2.Acp.forget("grok") end)
@@ -702,7 +736,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     modes = %{
@@ -1004,7 +1038,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     reload = Task.async(fn -> HalC2.Acp.reload(instance) end)
@@ -1087,7 +1121,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     select = fn id, values, current ->
@@ -1205,7 +1239,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     on_exit(fn -> HalC2.Acp.forget("grok") end)
@@ -1277,7 +1311,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     mode = fn ->
@@ -1342,7 +1376,7 @@ defmodule HalC2.AcpTest do
             }
           }
         },
-        1
+        elem(HalC2.Settings.get(), 1)
       )
 
     HalC2.Acp.load()

@@ -34,6 +34,7 @@ defmodule HalC2.PullRequests do
     Held,
     Hosts,
     Identities,
+    LinesByKind,
     Reads,
     Refreshes,
     SeenCommit,
@@ -191,6 +192,7 @@ defmodule HalC2.PullRequests do
     "checks" => :checks,
     "activity" => :activity,
     "threadComments" => :thread_comments,
+    "changeBreakdown" => :change_breakdown,
     "diffFileContents" => :diff_file_contents,
     "filesViewed" => :files_viewed,
     "setFilesViewed" => :set_files_viewed,
@@ -206,6 +208,7 @@ defmodule HalC2.PullRequests do
     "reviewerCandidates" => :reviewer_candidates,
     "requestReviewers" => :request_reviewers,
     "labelCandidates" => :label_candidates,
+    "referenceCandidates" => :reference_candidates,
     "setLabels" => :set_labels
   }
 
@@ -1188,7 +1191,11 @@ defmodule HalC2.PullRequests do
     with {:ok, %{"headSha" => old}, _} <- before,
          {:ok, %{"headSha" => new}, _} when new != old <- answer,
          do:
-           Reads.forget_kinds(project.host, project.repository, ctx.number, [:diff, :files_viewed])
+           Reads.forget_kinds(project.host, project.repository, ctx.number, [
+             :diff,
+             :files_viewed,
+             :breakdown
+           ])
 
     answer
   end
@@ -1404,6 +1411,33 @@ defmodule HalC2.PullRequests do
 
   def diff_file_contents(input),
     do: read(input, "diffFileContents", fn _project, ctx -> GitHub.file_contents(ctx, input) end)
+
+  @doc """
+  `pullRequests.changeBreakdown`: the pull request's line counts split by kind of file
+  (`HalC2.PullRequests.LinesByKind`), the files themselves left out. Nil when the host
+  gives no counts per file, or not all of them.
+  """
+  def change_breakdown(ref) do
+    read(
+      ref,
+      "changeBreakdown",
+      fn project, ctx ->
+        answer(
+          remembered(project, ctx.number, :breakdown, @diff_ttl, ref, fn ->
+            with {:ok, files, total} <- file_lines(project, ctx),
+                 do: {:ok, LinesByKind.split(files, total)}
+          end)
+        )
+      end,
+      ["github", "gitlab", "forgejo", "azure-devops"]
+    )
+  end
+
+  defp file_lines(%{kind: "gitlab"} = project, ctx), do: GitLab.file_lines(project, ctx.number)
+  defp file_lines(%{kind: "forgejo"}, ctx), do: Forgejo.file_lines(ctx)
+  # Azure DevOps counts no lines.
+  defp file_lines(%{kind: "azure-devops"}, _ctx), do: {:ok, [], nil}
+  defp file_lines(_project, ctx), do: GitHub.file_lines(ctx)
 
   # GitHub keeps a reader's viewed marks; for GitLab, which keeps none, this environment
   # does (`HalC2.PullRequests.ViewedMarks`).
@@ -2176,6 +2210,13 @@ defmodule HalC2.PullRequests do
       end,
       ["github", "forgejo", "azure-devops"]
     )
+  end
+
+  @doc "`pullRequests.referenceCandidates`: what a `#` in a comment may name (`GitHub.reference_candidates/2`)."
+  def reference_candidates(ref) do
+    read(ref, "referenceCandidates", fn _project, ctx ->
+      GitHub.reference_candidates(ctx, ref["query"])
+    end)
   end
 
   def label_candidates(ref) do

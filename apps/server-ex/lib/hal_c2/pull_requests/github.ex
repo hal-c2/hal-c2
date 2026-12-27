@@ -17,6 +17,7 @@ defmodule HalC2.PullRequests.GitHub do
   @page 100
   @thread_pages 10
   @files_viewed_pages 5
+  @file_lines_pages 10
   @approval_limit 1_000
 
   @list_fields "number,title,url,author,headRefName,headRefOid,baseRefName,state,isDraft,mergeable,reviewDecision,additions,deletions,createdAt,updatedAt,mergedAt,reviewRequests,latestReviews,labels,statusCheckRollup"
@@ -60,7 +61,8 @@ defmodule HalC2.PullRequests.GitHub do
       "edit" => %{"changeRequest" => true, "comment" => true},
       "stacks" => true,
       "stackActions" => true,
-      "labels" => true
+      "labels" => true,
+      "referenceSigils" => ["#"]
     }
 
   # --- queries ----------------------------------------------------------------------
@@ -92,7 +94,7 @@ defmodule HalC2.PullRequests.GitHub do
         reviewRequests(first: 100) {
           nodes { requestedReviewer { ... on User { login name avatarUrl } ... on Bot { login avatarUrl } ... on Team { slug name avatarUrl organization { login } } } }
         }
-        latestReviews(first: 50) { nodes { state author { login } } }
+        latestReviews(first: 50) { nodes { isMinimized state author { login } } }
         labels(first: 100) { nodes { name color } }
         commits(last: 1) {
           nodes { commit { statusCheckRollup { contexts(first: 100) {
@@ -119,9 +121,17 @@ defmodule HalC2.PullRequests.GitHub do
   reviewRequests(first: 50) {
     nodes { requestedReviewer { __typename ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { slug name } } }
   }
-  latestReviews(first: 50) { nodes { state author { login } } }
+  latestReviews(first: 50) { nodes { isMinimized state author { login } } }
   labels(first: 100) { nodes { name color } }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+  """
+
+  @latest_reviews_query """
+  query PullRequestLatestReviews($owner: String!, $name: String!, $number: Int!) {
+    repository(owner: $owner, name: $name) {
+      pullRequest(number: $number) { latestReviews(first: 50) { nodes { isMinimized state } } }
+    }
+  }
   """
 
   @list_search_query """
@@ -187,19 +197,19 @@ defmodule HalC2.PullRequests.GitHub do
             comments(first: 10) {
               totalCount
               pageInfo { hasNextPage endCursor }
-              nodes { id author { __typename login avatarUrl ... on Node { id } } authorAssociation body createdAt url #{@reaction_groups} }
+              nodes { id isMinimized author { __typename login avatarUrl ... on Node { id } } authorAssociation body createdAt url #{@reaction_groups} }
             }
           }
         }
         viewerCanUpdate viewerDidAuthor
         author { __typename login avatarUrl }
         #{@reaction_groups}
-        comments(first: #{@page}) { nodes { id author { __typename login avatarUrl } #{@reaction_groups} } }
-        reviews(first: #{@page}) { nodes { id author { __typename login avatarUrl } #{@reaction_groups} } }
+        comments(first: #{@page}) { nodes { id isMinimized author { __typename login avatarUrl } #{@reaction_groups} } }
+        reviews(first: #{@page}) { nodes { id isMinimized author { __typename login avatarUrl } #{@reaction_groups} } }
         reviewRequests(first: 50) {
           nodes { requestedReviewer { ... on User { login name avatarUrl } ... on Bot { __typename login avatarUrl } } }
         }
-        latestReviews(first: 50) { nodes { state author { __typename login avatarUrl } } }
+        latestReviews(first: 50) { nodes { isMinimized state author { __typename login avatarUrl } } }
         reviewDismissals: timelineItems(itemTypes: [REVIEW_DISMISSED_EVENT], first: #{@page}) {
           nodes { ... on ReviewDismissedEvent { dismissalMessage review { id } } }
         }
@@ -224,7 +234,7 @@ defmodule HalC2.PullRequests.GitHub do
         pullRequest { id }
         comments(first: #{@page}, after: $cursor) {
           pageInfo { hasNextPage endCursor }
-          nodes { id author { __typename login avatarUrl ... on Node { id } } authorAssociation body createdAt url #{@reaction_groups} }
+          nodes { id isMinimized author { __typename login avatarUrl ... on Node { id } } authorAssociation body createdAt url #{@reaction_groups} }
         }
       }
     }
@@ -295,6 +305,28 @@ defmodule HalC2.PullRequests.GitHub do
   }
   """
 
+  # `search` covers issues and pull requests alike, though not by number: one named exactly
+  # is read beside it.
+  @reference_fields """
+  __typename
+  ... on Issue { number title state }
+  ... on PullRequest { number title state }
+  """
+  @references_query """
+  query PullRequestReferences(
+    $owner: String!, $name: String!, $number: Int!, $exact: Boolean!,
+    $recent: String!, $titled: String!, $typed: Boolean!
+  ) {
+    repository(owner: $owner, name: $name) @include(if: $exact) {
+      issueOrPullRequest(number: $number) { #{@reference_fields} }
+    }
+    titled: search(query: $titled, type: ISSUE, first: 20) @include(if: $typed) {
+      nodes { #{@reference_fields} }
+    }
+    recent: search(query: $recent, type: ISSUE, first: 20) { nodes { #{@reference_fields} } }
+  }
+  """
+
   # Who opened a pull request, who supplied its head and who asked for its review,
   # with the standing GitHub gives each in the repository (`trust/2`). Every actor
   # carries its account's node `id` and kind, which a rename does not change, beside
@@ -349,6 +381,20 @@ defmodule HalC2.PullRequests.GitHub do
         files(first: 100, after: $after) {
           pageInfo { hasNextPage endCursor }
           nodes { path viewerViewedState }
+        }
+      }
+    }
+  }
+  """
+
+  @file_lines_query """
+  query($owner: String!, $name: String!, $number: Int!, $after: String) {
+    repository(owner: $owner, name: $name) {
+      pullRequest(number: $number) {
+        additions deletions
+        files(first: 100, after: $after) {
+          pageInfo { hasNextPage endCursor }
+          nodes { path additions deletions }
         }
       }
     }
@@ -452,7 +498,7 @@ defmodule HalC2.PullRequests.GitHub do
 
     case gh_json(ctx.cwd, ["api", "graphql", "--hostname", ctx.host, "--input", "-"],
            input: input,
-           partial: &hidden_reviewers?/1
+           partial: &beside_the_answer?/1
          ) do
       {:ok, %{"data" => %{} = data}} -> {:ok, data}
       {:ok, _} -> decoded(:error)
@@ -475,10 +521,17 @@ defmodule HalC2.PullRequests.GitHub do
     end
   end
 
-  # Whether every error is GitHub refusing to show the app a requested reviewer (a team
-  # or user its token may not see): the reviewer comes back null and the rest of the
-  # answer stands.
-  defp hidden_reviewers?(errors), do: Enum.all?(errors, &hidden_reviewer?/1)
+  # Whether the rest of the answer stands beside every error: GitHub refuses to show the
+  # app a requested reviewer (a team or user its token may not see), has no head ref to
+  # compare the base with, or no issue of the number typed. What the error names comes
+  # back null.
+  defp beside_the_answer?(errors),
+    do: Enum.all?(errors, &(hidden_reviewer?(&1) or missing_part?(&1)))
+
+  defp missing_part?(%{"type" => "NOT_FOUND", "path" => ["repository" | path]}),
+    do: path in [["pullRequest", "baseRef", "compare"], ["issueOrPullRequest"]]
+
+  defp missing_part?(_), do: false
 
   defp hidden_reviewer?(%{"type" => "FORBIDDEN", "path" => [_ | _] = path}),
     do: List.last(path) == "requestedReviewer"
@@ -1121,7 +1174,7 @@ defmodule HalC2.PullRequests.GitHub do
   # the last few of each, enough to find the newest from a trusted author (`activity/2`).
   # The rollup's contexts ride the same read so a wake can name the checks
   # that failed (`failed_checks/1`); no extra host call is made for them.
-  @summary_selection "number title url state isDraft mergeable reviewDecision additions deletions changedFiles updatedAt mergedAt closedAt headRefName headRefOid baseRefName author { __typename login avatarUrl ... on User { name } } latestReviews(first: 20) { nodes { state author { login } } } commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes { __typename ... on StatusContext { context state targetUrl createdAt description } ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } } } } } } } } comments(last: 10, orderBy: { field: UPDATED_AT, direction: ASC }) { nodes { id createdAt lastEditedAt authorAssociation author { __typename login } } } reviews(last: 10, states: [APPROVED, CHANGES_REQUESTED, COMMENTED]) { nodes { id state submittedAt authorAssociation author { __typename login } } }"
+  @summary_selection "number title url state isDraft mergeable reviewDecision additions deletions changedFiles updatedAt mergedAt closedAt headRefName headRefOid baseRefName author { __typename login avatarUrl ... on User { name } } latestReviews(first: 20) { nodes { isMinimized state author { login } } } commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes { __typename ... on StatusContext { context state targetUrl createdAt description } ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } } } } } } } } comments(last: 10, orderBy: { field: UPDATED_AT, direction: ASC }) { nodes { id isMinimized createdAt lastEditedAt authorAssociation author { __typename login } } } reviews(last: 10, states: [APPROVED, CHANGES_REQUESTED, COMMENTED]) { nodes { id isMinimized state submittedAt authorAssociation author { __typename login } } }"
   # Kept apart: an Enterprise host whose schema has no merge queue rejects the whole
   # document over these, so a chunk that fails for them is read again without them
   # (`summaries_chunk/2`).
@@ -1300,12 +1353,12 @@ defmodule HalC2.PullRequests.GitHub do
     # new comment is (upstream #18120). `lastEditedAt`, not `updatedAt`,
     # which other changes (a minimize) also bump.
     comments =
-      for node <- get_in(pr, ["comments", "nodes"]) || [],
+      for node <- shown(get_in(pr, ["comments", "nodes"])),
           is_map(node),
           do: {node, latest(node["createdAt"], node["lastEditedAt"]), "comment", nil}
 
     reviews =
-      for node <- get_in(pr, ["reviews", "nodes"]) || [],
+      for node <- shown(get_in(pr, ["reviews", "nodes"])),
           is_map(node) and up(node["state"]) not in [nil, "PENDING"],
           do: {node, node["submittedAt"], "review", String.downcase(up(node["state"]))}
 
@@ -1575,7 +1628,8 @@ defmodule HalC2.PullRequests.GitHub do
 
   @doc "`PullRequestSummary`'s host fields, from `gh pr view`."
   def summary(ctx) do
-    with {:ok, %{} = raw} <- view(ctx, @detail_fields), [item] <- list_item(raw) do
+    with {:ok, %{} = raw} <- view(ctx, @detail_fields),
+         [item] <- list_item(visible_reviews(ctx, raw)) do
       {:ok,
        item
        |> Map.take(summary_fields())
@@ -1588,6 +1642,19 @@ defmodule HalC2.PullRequests.GitHub do
     else
       {:error, _} = error -> error
       _ -> decoded(:error)
+    end
+  end
+
+  # `gh pr view` does not say which reviews were hidden, so a request for changes that
+  # would decide the verdict by itself is read again with that.
+  defp visible_reviews(ctx, raw) do
+    with true <- trimmed(raw["reviewDecision"]) == nil,
+         "changes-requested" <- review_decision(nil, raw["latestReviews"]),
+         {:ok, data} <- graphql(ctx, @latest_reviews_query, vars(ctx)),
+         %{} = latest <- get_in(data, ["repository", "pullRequest", "latestReviews"]) do
+      Map.put(raw, "latestReviews", latest)
+    else
+      _ -> raw
     end
   end
 
@@ -1633,7 +1700,11 @@ defmodule HalC2.PullRequests.GitHub do
       access =
         ctx
         |> access(repo, pr["viewerCanUpdate"], pr["viewerDidAuthor"])
-        |> Map.put(:can_update_branch, comparison != nil and pr["viewerCanUpdateBranch"] == true)
+        |> Map.put(
+          :can_update_branch,
+          # A base GitHub could not compare (`missing_head_ref?/1`) may still be updated from.
+          pr["state"] == "OPEN" and is_map(pr["baseRef"]) and pr["viewerCanUpdateBranch"] == true
+        )
         |> Map.put(:auto_merge_waits, auto_merge_waits?(repo, pr))
         |> Map.put(:maintainer_edits, maintainer_edits(pr))
 
@@ -2017,9 +2088,11 @@ defmodule HalC2.PullRequests.GitHub do
         end
 
       avatar = &with_avatar(&1, ctx.host, t.avatars, t.bots)
+      # `gh pr view` marks a hidden comment, but not a hidden review.
+      said = Enum.reject(view_comments(raw), &(&1["id"] in t.hidden))
 
       comments =
-        (view_comments(raw) ++ conversation(t.threads))
+        (said ++ conversation(t.threads))
         |> Enum.map(fn comment ->
           body =
             if comment["kind"] == "review" and up(comment["reviewState"]) == "DISMISSED" and
@@ -2056,7 +2129,7 @@ defmodule HalC2.PullRequests.GitHub do
          "reactions" => t.reactions,
          "commits" => commits,
          "comments" => comments,
-         "commentCount" => length(view_comments(raw)) + t.count,
+         "commentCount" => length(said) + t.count,
          "commentsTruncated" => t.truncated,
          "reviewThreads" =>
            for thread <- t.threads do
@@ -2075,7 +2148,7 @@ defmodule HalC2.PullRequests.GitHub do
   # also opens an empty COMMENTED review around line comments, read from the threads.
   defp view_comments(raw) do
     issue =
-      for c <- raw["comments"] || [] do
+      for c <- shown(raw["comments"]) do
         %{
           "id" => c["id"],
           "kind" => "issue-comment",
@@ -2124,6 +2197,10 @@ defmodule HalC2.PullRequests.GitHub do
     end
   end
 
+  # Without the comments and reviews a maintainer hid on GitHub.
+  defp shown(nodes), do: Enum.reject(nodes || [], &hidden?/1)
+  defp hidden?(node), do: is_map(node) and node["isMinimized"] == true
+
   defp renders_empty?(body),
     do: body |> String.replace(~r/<!--[\s\S]*?-->/, "") |> String.trim() == ""
 
@@ -2155,7 +2232,8 @@ defmodule HalC2.PullRequests.GitHub do
       bots: MapSet.new(),
       stats: %{},
       commits: [],
-      dismissals: %{}
+      dismissals: %{},
+      hidden: []
     }
 
   # Review threads, up to ten pages of them; everything else rides on the first page.
@@ -2185,7 +2263,8 @@ defmodule HalC2.PullRequests.GitHub do
       for t <- get_in(pr, ["reviewThreads", "nodes"]) || [],
           path = trimmed(t["path"]),
           id = trimmed(t["id"]),
-          comments = get_in(t, ["comments", "nodes"]) || [],
+          loaded = get_in(t, ["comments", "nodes"]) || [],
+          comments = shown(loaded),
           comments != [] do
         %{
           "id" => id,
@@ -2195,7 +2274,9 @@ defmodule HalC2.PullRequests.GitHub do
           "isResolved" => t["isResolved"] == true,
           "isOutdated" => t["isOutdated"] == true,
           "comments" => Enum.map(comments, &thread_comment(&1, viewer)),
-          "commentCount" => get_in(t, ["comments", "totalCount"]) || length(comments)
+          "commentCount" =>
+            (get_in(t, ["comments", "totalCount"]) || length(loaded)) -
+              Enum.count(loaded, &hidden?/1)
         }
         |> put_present("nextCommentsCursor", next_cursor(get_in(t, ["comments", "pageInfo"])))
       end
@@ -2253,7 +2334,7 @@ defmodule HalC2.PullRequests.GitHub do
   defp first_page(pr, viewer) do
     reviewers =
       (nodes(pr, ["reviewRequests", "nodes"], "requestedReviewer") ++
-         nodes(pr, ["latestReviews", "nodes"], "author"))
+         Enum.map(shown(get_in(pr, ["latestReviews", "nodes"])), &(&1 && &1["author"])))
       |> Enum.flat_map(&List.wrap(actor(&1)))
       |> Enum.uniq_by(& &1["login"])
 
@@ -2284,6 +2365,13 @@ defmodule HalC2.PullRequests.GitHub do
              %{"additions" => max(c["additions"], 0), "deletions" => max(c["deletions"], 0)}}
         ),
       commits: Enum.flat_map(commit_nodes, &graphql_commit/1),
+      hidden:
+        for(
+          key <- ["comments", "reviews"],
+          n <- get_in(pr, [key, "nodes"]) || [],
+          hidden?(n),
+          do: n["id"]
+        ),
       dismissals:
         for(
           n <- get_in(pr, ["reviewDismissals", "nodes"]) || [],
@@ -2359,7 +2447,7 @@ defmodule HalC2.PullRequests.GitHub do
         {:ok,
          %{
            "comments" =>
-             for(c <- get_in(node, ["comments", "nodes"]) || [], do: thread_comment(c, viewer)),
+             for(c <- shown(get_in(node, ["comments", "nodes"])), do: thread_comment(c, viewer)),
            "nextCursor" => next_cursor(get_in(node, ["comments", "pageInfo"]))
          }}
       else
@@ -2767,6 +2855,30 @@ defmodule HalC2.PullRequests.GitHub do
   defp encode(text), do: URI.encode(text, &URI.char_unreserved?/1)
 
   defp sha?(value), do: is_binary(value) and Regex.match?(~r/^[0-9a-f]{7,64}$/i, value)
+
+  @doc """
+  The lines each changed file adds and removes and the pull request's own totals:
+  `{:ok, [{path, additions, deletions}], {additions, deletions}}`. A thousand files are
+  read at most; past that the files add up to less than the totals.
+  """
+  def file_lines(ctx, cursor \\ nil, page \\ 1, read \\ []) do
+    with {:ok, data} <- graphql(ctx, @file_lines_query, Map.put(vars(ctx), "after", cursor)) do
+      pr = get_in(data, ["repository", "pullRequest"]) || %{}
+
+      read =
+        read ++
+          for %{"path" => path} = file <- get_in(pr, ["files", "nodes"]) || [],
+              do: {path, file["additions"] || 0, file["deletions"] || 0}
+
+      case next_cursor(get_in(pr, ["files", "pageInfo"])) do
+        next when next != nil and page < @file_lines_pages ->
+          file_lines(ctx, next, page + 1, read)
+
+        _ ->
+          {:ok, read, {pr["additions"], pr["deletions"]}}
+      end
+    end
+  end
 
   @doc "Which files the signed-in account has marked viewed, five pages at most."
   def files_viewed(ctx) do
@@ -3571,6 +3683,64 @@ defmodule HalC2.PullRequests.GitHub do
     )
   end
 
+  @doc """
+  The issues and pull requests a comment may name for the `query` typed after `#`: the one
+  of exactly that number, then numbers that start with it, then titles, the last updated
+  first within each. No query answers the last updated.
+  """
+  def reference_candidates(ctx, query) do
+    query = trimmed(query) || ""
+
+    number =
+      case Integer.parse(query) do
+        {number, ""} when number in 1..2_147_483_647 -> number
+        _ -> nil
+      end
+
+    # Quoted, so what was typed adds no qualifier of its own to the search.
+    phrase = String.replace(query, ["\"", "\\"], " ")
+
+    variables =
+      Map.merge(vars(ctx), %{
+        "number" => number || 1,
+        "exact" => number != nil,
+        "typed" => trimmed(phrase) != nil,
+        "titled" => ~s(repo:#{ctx.repository} in:title "#{phrase}" sort:updated-desc),
+        "recent" => "repo:#{ctx.repository} sort:updated-desc"
+      })
+
+    with {:ok, data} <- graphql(ctx, @references_query, variables) do
+      found = &(get_in(data, [&1, "nodes"]) || [])
+
+      by_number =
+        [get_in(data, ["repository", "issueOrPullRequest"]) | found.("recent")]
+        |> Enum.filter(&(is_map(&1) and String.starts_with?("#{&1["number"]}", query)))
+
+      {:ok,
+       %{
+         "candidates" =>
+           for(
+             %{"number" => n} = item when is_integer(n) <- by_number ++ found.("titled"),
+             do: reference(item)
+           )
+           |> Enum.uniq_by(& &1["number"])
+           |> Enum.sort_by(&reference_rank(Integer.to_string(&1["number"]), query))
+       }}
+    end
+  end
+
+  defp reference(item),
+    do: %{
+      "reference" => "##{item["number"]}",
+      "kind" => if(item["__typename"] == "PullRequest", do: "change-request", else: "issue"),
+      "number" => item["number"],
+      "title" => item["title"] || "",
+      "state" => String.downcase(item["state"] || "open")
+    }
+
+  defp reference_rank(number, number), do: 0
+  defp reference_rank(number, query), do: if(String.starts_with?(number, query), do: 1, else: 2)
+
   @doc "The repository's labels, with the applied ones marked; an applied one it no longer defines leads."
   def label_candidates(ctx) do
     with {:ok, data} <- graphql(ctx, @label_candidates_query, vars(ctx)),
@@ -3817,7 +3987,7 @@ defmodule HalC2.PullRequests.GitHub do
       end
 
     reviews = if is_map(latest), do: latest["nodes"] || [], else: latest || []
-    states = MapSet.new(reviews, &up(&1 && &1["state"]))
+    states = MapSet.new(shown(reviews), &up(&1 && &1["state"]))
 
     cond do
       summarized != nil -> summarized

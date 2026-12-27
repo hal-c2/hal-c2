@@ -30,21 +30,28 @@ defmodule HalC2.Mcp.Tools.Projects do
   def run("hal_c2_project_create", args, caller) do
     root = HalC2.Projects.typed_folder(args["workspaceRoot"] || "")
 
-    with :ok <- mutation(caller),
-         :ok <-
-           if(Enum.any?(projects(), &(&1["workspaceRoot"] == root)),
-             do: {:error, "invalid_request", "The workspace is already registered to a project."},
-             else: :ok
-           ) do
-      args
-      |> Map.take(~w(title createWorkspaceRootIfMissing defaultModelSelection scripts))
-      |> Map.merge(%{
-        "type" => "project.create",
-        "projectId" => command_id(),
-        "workspaceRoot" => root
-      })
-      |> HalC2.Projects.mutate()
-      |> project_result()
+    with :ok <- mutation(caller) do
+      case Enum.find(projects(), &(&1["workspaceRoot"] == root)) do
+        nil ->
+          args
+          |> Map.take(~w(title createWorkspaceRootIfMissing defaultModelSelection scripts))
+          |> Map.merge(%{
+            "type" => "project.create",
+            "projectId" => command_id(),
+            "workspaceRoot" => root
+          })
+          |> HalC2.Projects.mutate()
+          |> project_result()
+
+        # An archived project comes back as the user left it.
+        %{"archivedAt" => _, "id" => id} ->
+          %{"type" => "project.update", "projectId" => id, "archived" => false}
+          |> HalC2.Projects.mutate()
+          |> project_result()
+
+        _ ->
+          {:error, "invalid_request", "The workspace is already registered to a project."}
+      end
     end
   end
 
@@ -52,9 +59,8 @@ defmodule HalC2.Mcp.Tools.Projects do
     with :ok <- mutation(caller),
          %{} <- project_row(id) || not_found() do
       args
-      |> Map.take(
-        ~w(title workspaceRoot defaultModelSelection autoPull projectIcon faviconPath defaultThreadEnvMode scripts)
-      )
+      |> Map.take(~w(title workspaceRoot defaultModelSelection autoPull projectIcon faviconPath
+           defaultThreadEnvMode scripts pinned archived))
       |> Map.reject(fn {key, value} ->
         value == nil and key in ~w(title workspaceRoot scripts)
       end)

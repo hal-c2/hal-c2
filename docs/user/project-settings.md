@@ -135,6 +135,21 @@ itself, or **Skip** to leave them for a setup script. It resolves in the same or
 workspace default: a `"worktreeSubmodules"` value in the `hal-c2.json` of the branch being checked out
 applies when the project and environment are both on **Inherit**.
 
+## Pin and archive projects
+
+Pin the projects you use most to list them first wherever you choose a project. Archive one you
+are done with to take it out of those lists. Its threads, settings, files and scheduled tasks
+stay as they are.
+
+In the terminal, open the project in **Settings › Projects**, or run **Pin project** or
+**Archive project** from the command palette. An archived project stays listed in
+**Settings › Projects**, where you can unarchive it. Adding its folder again also brings it back.
+You can ask an agent to pin or archive a project too.
+
+A project on several machines counts as pinned when any of them has it pinned, and as archived
+only when all of them do. A machine on an older HAL-C2 cannot keep either: update it first if
+the choice is missing.
+
 ## Storage cleanup
 
 Open **Settings › Storage** to enable automatic cleanup on one machine or all connected

@@ -93,12 +93,8 @@ defmodule HalC2.Steps.Plugins.Observability do
     context
   end
 
-  step "the MC records the spans in its trace file", context do
-    assert {204, _, _} = context.response
-    {traces, context} = rpc!(context, "server.getTraceDiagnostics")
-    assert "composer.submit" in Enum.map(traces["topSpansByCount"], & &1["name"])
-    context
-  end
+  step("the MC records the spans in its trace file", context, do: recorded(context))
+  step("the spans are still written to the MC's trace file", context, do: recorded(context))
 
   step "the collector receives nothing", context do
     refute_received {:collected, _, _}
@@ -138,6 +134,20 @@ defmodule HalC2.Steps.Plugins.Observability do
     })
   end
 
+  # Written by hand, as an older version left it: a save would not take the value.
+  step "settings.json still sets the response streaming mode to the retired {string}",
+       %{args: [mode]} = context do
+    path = Path.join(HalC2.Paths.config_dir(), "settings.json")
+    saved = path |> File.read!() |> JSON.decode!()
+    assert saved["observability"]["otlpTracesUrl"] == traces_url(context)
+    File.write!(path, JSON.encode!(Map.put(saved, "responseStreamingMode", mode)))
+
+    # The file check, run now and waited for.
+    send(HalC2.Settings, :check)
+    :sys.get_state(HalC2.Settings)
+    context
+  end
+
   step "the settings the core kept name no collector", context do
     seed_legacy(context, %{"otlpTracesUrl" => "", "otlpMetricsUrl" => "", "otlpLogsUrl" => ""})
   end
@@ -164,14 +174,8 @@ defmodule HalC2.Steps.Plugins.Observability do
     context
   end
 
-  step "client spans are exported to the collector", context do
-    context = post_spans(context, "composer.submit")
-    assert {204, _, _} = context.response
-    assert_receive {:collected, body, _headers}, 5_000
-    assert %{"resourceSpans" => [%{"scopeSpans" => [%{"spans" => [span]}]}]} = JSON.decode!(body)
-    assert span["name"] == "composer.submit"
-    context
-  end
+  step("client spans are exported to the collector", context, do: exported(context))
+  step("client spans are still exported to the collector", context, do: exported(context))
 
   step "the plugin keeps its own endpoint", context do
     assert Fixtures.entry(@id)["settings"]["otlpTracesUrl"] == "http://127.0.0.1:9/own"
@@ -392,6 +396,22 @@ defmodule HalC2.Steps.Plugins.Observability do
   end
 
   # --- helpers -----------------------------------------------------------------------------------------------
+
+  defp recorded(context) do
+    assert {204, _, _} = context.response
+    {traces, context} = rpc!(context, "server.getTraceDiagnostics")
+    assert "composer.submit" in Enum.map(traces["topSpansByCount"], & &1["name"])
+    context
+  end
+
+  defp exported(context) do
+    context = post_spans(context, "composer.submit")
+    assert {204, _, _} = context.response
+    assert_receive {:collected, body, _headers}, 5_000
+    assert %{"resourceSpans" => [%{"scopeSpans" => [%{"spans" => [span]}]}]} = JSON.decode!(body)
+    assert span["name"] == "composer.submit"
+    context
+  end
 
   defp collector(context, status) do
     {:ok, server} = Bandit.start_link(plug: Collector, port: 0, ip: :loopback, startup_log: false)

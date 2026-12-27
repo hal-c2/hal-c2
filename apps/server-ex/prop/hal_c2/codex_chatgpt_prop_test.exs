@@ -70,7 +70,7 @@ defmodule HalC2.CodexChatGptPropTest do
             "codex-work" => %{"driver" => "codex", "enabled" => true, "displayName" => "Work"}
           }
         },
-        0
+        elem(Settings.get(), 1)
       )
 
     drain()

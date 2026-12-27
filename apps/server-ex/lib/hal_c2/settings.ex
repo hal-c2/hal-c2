@@ -713,7 +713,11 @@ defmodule HalC2.Settings do
     ArgumentError -> false
   end
 
-  @doc "`{settings, version}`."
+  @doc """
+  `{settings, version}`, the version being what `put/2` must name. It goes up by one with
+  each change, from a number of each run's own, so it says nothing by itself; it is 0 only
+  without a settings server, and no server takes a write naming that.
+  """
   def get do
     :ets.lookup_element(__MODULE__, :settings, 2)
   rescue
@@ -900,7 +904,8 @@ defmodule HalC2.Settings do
     if __MODULE__ not in claimed,
       do: :ets.new(__MODULE__, settings_table_options())
 
-    publish(settings, 0, held)
+    version = first_version()
+    publish(settings, version, held)
 
     # A missing document may be an editor's save half done: the secrets it names stay.
     missing = stamp == {:error, :enoent}
@@ -909,7 +914,7 @@ defmodule HalC2.Settings do
     state = %{
       path: path,
       settings: settings,
-      version: 0,
+      version: version,
       watchers: claim_watchers(claimed),
       stamp: stamp,
       gone: false,
@@ -928,6 +933,17 @@ defmodule HalC2.Settings do
         else: retry_secrets(state)
 
     {:ok, start_shared(state), {:continue, :watchers}}
+  end
+
+  # Where this run's versions start: anywhere, so a write that read an earlier run's
+  # document names none of this run's (but by a chance of about one in a billion) and is
+  # refused as stale. Random rather than the time, which can be set back, or a count kept on
+  # disk, which can be lost or put back; and from `:crypto`, as `:rand` seeds itself by
+  # the time. Never 0, which `get/0` answers when there is no server to ask. At most 2^30, so that
+  # a client holding it as a 32-bit integer (the desktop's `Settings.version`) can count on.
+  defp first_version do
+    <<below_2_30::30, _::2>> = :crypto.strong_rand_bytes(4)
+    below_2_30 + 1
   end
 
   # The document this MC starts with, cleaned up and written over what was read of it. One
@@ -1021,8 +1037,8 @@ defmodule HalC2.Settings do
 
   # Watchers that outlived a crash of this server are told the settings and keybinding
   # rules this run read: either file may have changed while it was down (a hand edit, or
-  # a merge that moved the rules into place and crashed before it told anyone), and the
-  # version starts again.
+  # a merge that moved the rules into place and crashed before it told anyone), and a
+  # write naming a version of the last run's is refused.
   @impl true
   def handle_continue(:watchers, state) do
     if state.watchers != %{} do

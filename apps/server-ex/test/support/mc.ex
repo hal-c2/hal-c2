@@ -4079,7 +4079,8 @@ defmodule HalC2.Test.Mc.World do
           Path.join([dir, "local", "share", "claude", "versions", name])
 
         :npm ->
-          Path.join([dir, "npm", "lib", "node_modules", "@openai", "codex", "bin", "codex.js"])
+          package = %{"claude" => "@anthropic-ai/claude-code", "codex" => "@openai/codex"}[name]
+          Path.join([dir, "npm", "lib", "node_modules", package, "bin", "#{name}.js"])
 
         :standalone ->
           Path.join([dir, "codex-home", "packages", "standalone", "current", "bin", name])
@@ -5255,11 +5256,14 @@ defmodule HalC2.Test.Mc.Host do
     end
   end
 
-  @doc "The scenario's `$HOME` (`/home/sam`), set for the MC on first call."
-  def home(context) do
+  @doc """
+  The scenario's `$HOME`, set for the MC on first call: `/home/sam`, or the folder that
+  first call names.
+  """
+  def home(context, folder \\ "/home/sam") do
     case Process.get({__MODULE__, :home}) do
       nil ->
-        real = path(context, "/home/sam")
+        real = path(context, folder)
         File.mkdir_p!(real)
         previous = System.get_env("HOME")
         keep_mise(previous)
@@ -5276,13 +5280,15 @@ defmodule HalC2.Test.Mc.Host do
 
   @doc """
   Points the homes the MC reads a provider's or gh's sign-in from (`CODEX_HOME`,
-  `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR`, `GH_CONFIG_DIR`) at the scenario's `~`,
-  so a scenario never reads or writes the machine's real `~/.codex`, `~/.claude`,
-  `~/.pi/agent` or `~/.config/gh`. `$HOME` itself stays until `home/1`.
+  `CLAUDE_CONFIG_DIR`, `GROK_HOME`, `PI_CODING_AGENT_DIR`, `GH_CONFIG_DIR`) at the
+  scenario's `~`, so a scenario never reads or writes the machine's real `~/.codex`,
+  `~/.claude`, `~/.grok`, `~/.pi/agent` or `~/.config/gh`. `$HOME` itself stays until
+  `home/1`.
   """
   def provider_homes(context) do
     put_test_env("CODEX_HOME", path(context, "/home/sam/.codex"))
     put_test_env("CLAUDE_CONFIG_DIR", path(context, "/home/sam/.claude"))
+    put_test_env("GROK_HOME", path(context, "/home/sam/.grok"))
     put_test_env("PI_CODING_AGENT_DIR", path(context, "/home/sam/.pi/agent"))
     put_test_env("GH_CONFIG_DIR", path(context, "/home/sam/.config/gh"))
   end

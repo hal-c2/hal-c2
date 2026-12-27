@@ -23,6 +23,16 @@ defmodule HalC2Plugins.Observability.Exporter do
     {"logs", "otlpLogsUrl", "OTLP logs endpoint"}
   ]
 
+  # An export of nothing, which a collector takes as any other.
+  @empty_exports %{
+    "traces" => %{"resourceSpans" => []},
+    "metrics" => %{"resourceMetrics" => []},
+    "logs" => %{"resourceLogs" => []}
+  }
+
+  # How long a test of an endpoint waits, connecting included.
+  @test_ms 5_000
+
   @groups [
     {"server", "Server"},
     {"provider", "Providers"},
@@ -163,6 +173,76 @@ defmodule HalC2Plugins.Observability.Exporter do
     end)
   end
 
+  @doc """
+  What a value of `OTEL_SDK_DISABLED`, OpenTelemetry's own switch, asks for: `:off`
+  is no export, and `:unknown` is a value that is neither true nor false, which
+  leaves export on.
+  """
+  def switch(value) when value in [nil, ""], do: :on
+
+  def switch(value) when is_binary(value) do
+    case String.downcase(value) do
+      "true" -> :off
+      "false" -> :on
+      _ -> :unknown
+    end
+  end
+
+  # --- testing an endpoint ------------------------------------------------------------
+
+  @doc """
+  Posts an empty export to `signal`'s endpoint, or to `address` when the user typed
+  one, and says how it answered: `connected` with its `latencyMs`, `rejected` with its
+  `status` (a redirect too: it is not followed), `unreachable` or `timedOut`.
+  """
+  def test(settings, signal, address) do
+    with {:ok, url, headers} <- test_request(settings, signal, address) do
+      started = System.monotonic_time(:millisecond)
+      options = [timeout: @test_ms, connect_timeout: @test_ms]
+      task = Task.async(fn -> request(url, headers, @empty_exports[signal], options) end)
+
+      # The two limits of the request add up; the test has one.
+      answer = Task.yield(task, @test_ms) || Task.shutdown(task, :brutal_kill)
+      tested(answer, System.monotonic_time(:millisecond) - started)
+    end
+  end
+
+  @doc """
+  Where a test of `signal` goes and the headers it carries: `{:ok, url, headers}` or
+  `{:error, message}`. The export headers go to the signal's own saved endpoint alone,
+  so another `address` learns none of them.
+  """
+  def test_request(settings, signal, address) do
+    own = endpoint_for(settings, signal)
+
+    with {^signal, _key, label} <- List.keyfind(@signals, signal, 0),
+         {_label, {:ok, url}} when url != nil <- {label, endpoint(address || own)},
+         {:ok, headers} <- if(url == own, do: headers(settings), else: {:ok, %{}}) do
+      {:ok, url, headers}
+    else
+      nil -> {:error, "The signals to test are traces, metrics and logs."}
+      {label, _none} -> {:error, "#{label}: give an http:// or https:// address to test."}
+      :error -> {:error, "The export headers do not read as name=value pairs."}
+    end
+  end
+
+  # Neither the address nor what the collector wrote is in the answer.
+  defp tested({:ok, {:ok, {{_, status, _}, _, _}}}, latency) when status in 200..299,
+    do: {:ok, %{"result" => "connected", "latencyMs" => latency}}
+
+  defp tested({:ok, {:ok, {{_, status, _}, _, _}}}, _latency),
+    do: {:ok, %{"result" => "rejected", "status" => status}}
+
+  defp tested(nil, _latency), do: {:ok, %{"result" => "timedOut"}}
+  defp tested({:ok, {:error, :timeout}}, _latency), do: {:ok, %{"result" => "timedOut"}}
+
+  defp tested({:ok, {:error, {:failed_connect, tried}}}, _latency) do
+    timed_out? = Enum.any?(tried, &(is_tuple(&1) and elem(&1, tuple_size(&1) - 1) == :timeout))
+    {:ok, %{"result" => if(timed_out?, do: "timedOut", else: "unreachable")}}
+  end
+
+  defp tested({:ok, {:error, _reason}}, _latency), do: {:ok, %{"result" => "unreachable"}}
+
   # --- export -----------------------------------------------------------------------
 
   @doc """
@@ -170,14 +250,7 @@ defmodule HalC2Plugins.Observability.Exporter do
   took it (any 2xx), `{:error, message}` naming the redacted address otherwise.
   """
   def post(url, headers, payload) do
-    request_headers =
-      for {key, value} <- headers,
-          do: {String.to_charlist(key), String.to_charlist(value)}
-
-    request =
-      {String.to_charlist(url), request_headers, ~c"application/json", JSON.encode!(payload)}
-
-    case :httpc.request(:post, request, [timeout: 10_000], body_format: :binary) do
+    case request(url, headers, payload, timeout: 10_000) do
       {:ok, {{_, status, _}, _, _}} when status in 200..299 ->
         :ok
 
@@ -187,6 +260,19 @@ defmodule HalC2Plugins.Observability.Exporter do
       {:error, reason} ->
         {:error, "The collector at #{redacted(url)} could not be reached: #{inspect(reason)}."}
     end
+  end
+
+  # A redirect is an answer, not followed: the payload and the headers are for the
+  # address the user gave and no other.
+  defp request(url, headers, payload, options) do
+    request_headers =
+      for {key, value} <- headers,
+          do: {String.to_charlist(key), String.to_charlist(value)}
+
+    request =
+      {String.to_charlist(url), request_headers, ~c"application/json", JSON.encode!(payload)}
+
+    :httpc.request(:post, request, [autoredirect: false] ++ options, body_format: :binary)
   end
 
   # --- the resource monitor -----------------------------------------------------------

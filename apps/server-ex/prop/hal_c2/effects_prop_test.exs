@@ -9,12 +9,17 @@ defmodule HalC2.EffectsPropTest do
   What an effect notes of how far it got (`Effects.note/2`) is its own: its later
   tries find it, the last note winning, over restarts too, and an effect that gave up
   with one is unfinished until it is finished, cancelled or run again by a boot.
+
+  A worker that crashes alone, the runtimes going on, ends the turns whose start went
+  with it (`HalC2.Orchestration.TurnWatch.starting/2`), each once, and no other.
   """
 
   use ExUnit.Case, async: false
   use PropCheck
 
-  alias HalC2.Orchestration.{Effects, Entities}
+  alias HalC2.Orchestration
+  alias HalC2.Orchestration.{Effects, Entities, TurnWatch, TurnWriter}
+  alias HalC2.StreamState
 
   @moduletag timeout: :infinity
 
@@ -784,6 +789,261 @@ defmodule HalC2.EffectsPropTest do
     end
   end
 
+  # The worker crashes and is started again while the runtimes go on (hal-c2#4225), with
+  # turns whose start has not reached it yet (`:unsent`), waits behind other work of the
+  # thread, or runs, a runtime having taken the turn or not. A turn nobody had taken fails,
+  # with one error in its thread; one a runtime took goes on until that ends it, and so
+  # does each later turn, however often the worker crashes. `lane` is what the worker has of
+  # the thread, first to run first; `run` its turn in progress and who has that.
+  property "a worker that crashes fails the turns it had yet to start, and no other",
+    numtests: HalC2.Prop.numtests(60) do
+    forall ops <- list(start_op()) do
+      trap_exit do
+        HalC2.Prop.explain(
+          fn ->
+            _home = services(crashable: true)
+            HalC2.Prop.put_env(:effects_hook, {__MODULE__, :play, [self()]})
+            HalC2.Prop.put_env(:unrecorded_retry_ms, 1)
+            :erlang.trace(Process.whereis(TurnWatch), true, [:receive])
+            {:ok, runtime} = Agent.start_link(fn -> nil end)
+            for thread <- @threads, do: create_thread(thread)
+
+            idle = %{runs: %{}, run: nil, lane: [], swept: []}
+            model = Map.new(@threads, &{&1, idle})
+
+            Enum.reduce(ops, model, fn op, model ->
+              op |> starting(model, runtime) |> starts_agreed!(op)
+            end)
+
+            HalC2.Prop.stop_services()
+            Agent.stop(runtime)
+            flush_traces()
+            aggregate(true, Enum.map(ops, &if(is_tuple(&1), do: elem(&1, 0), else: &1)))
+          end,
+          fn -> %{ops: ops} end
+        )
+      end
+    end
+  end
+
+  defp start_op do
+    thread = oneof(Enum.map(@threads, &exactly/1))
+
+    frequency([
+      {5, {:hand, thread, oneof([exactly(:sent), exactly(:behind), exactly(:unsent)])}},
+      {4, {:take, thread}},
+      {3, {:go, thread}},
+      {2, {:finish, thread}},
+      {4, exactly(:crash)}
+    ])
+  end
+
+  # A turn is accepted, and its start handed to the worker as `Orchestration.dispatch/1`
+  # does, or about to be.
+  defp starting({:hand, thread, how}, model, _runtime) do
+    case model[thread] do
+      %{run: nil} = lane ->
+        lane =
+          if how == :behind and lane.lane == [],
+            do: sent(lane, thread, "terminal.cleanup"),
+            else: lane
+
+        ordinal = map_size(lane.runs) + 1
+        run = "#{thread}-run-#{ordinal}"
+
+        change(thread, fn _stream ->
+          [
+            Orchestration.create("run", run, %{
+              "id" => run,
+              "threadId" => thread,
+              "status" => "starting",
+              "ordinal" => ordinal,
+              "providerInstanceId" => "codex",
+              "rootNodeId" => "node-#{run}"
+            })
+          ]
+        end)
+
+        :ok = TurnWatch.starting(thread, run)
+        lane = %{lane | runs: Map.put(lane.runs, run, {"starting", 0}), run: {run, :unsent}}
+        Map.put(model, thread, if(how == :unsent, do: lane, else: send_start(lane, thread)))
+
+      _ ->
+        model
+    end
+  end
+
+  # A runtime takes the turn from its running start, which goes on.
+  defp starting({:take, thread}, model, runtime) do
+    case model[thread] do
+      %{run: {run, :worker}, lane: [%{type: "provider-turn.start"}]} = lane ->
+        :ok =
+          Agent.get(runtime, fn _ ->
+            :ok = TurnWatch.claim(thread, run)
+
+            TurnWriter.commit_active(%{thread_id: thread}, run, fn stream ->
+              started = %{"status" => "running", "startedAt" => Entities.now()}
+              [Orchestration.upsert(stream, "run", run, &Map.merge(&1, started))]
+            end)
+          end)
+
+        runs = Map.put(lane.runs, run, {"running", 0})
+        Map.put(model, thread, %{lane | run: {run, :runtime}, runs: runs})
+
+      _ ->
+        model
+    end
+  end
+
+  # The start reaches the worker, or what runs there ends: a start only once a runtime
+  # has its turn.
+  defp starting({:go, thread}, model, _runtime) do
+    case model[thread] do
+      %{run: {_run, :unsent}} = lane ->
+        Map.put(model, thread, send_start(lane, thread))
+
+      %{run: {_run, :worker}, lane: [%{type: "provider-turn.start"}]} ->
+        model
+
+      %{lane: [%{pid: pid, type: type} | rest]} = lane ->
+        # Gone, it has answered the worker: one a crash finds unanswered would run again.
+        ref = Process.monitor(pid)
+        send(pid, :end)
+
+        receive do
+          {:DOWN, ^ref, :process, _, _} -> :ok
+        after
+          10_000 -> raise "the #{type} of #{thread} never ended"
+        end
+
+        rest = plays(rest, thread)
+        if type == "provider-turn.start", do: TurnWatch.start_answered(elem(lane.run, 0))
+        Map.put(model, thread, %{lane | lane: rest})
+
+      _ ->
+        model
+    end
+  end
+
+  # The runtime ends the turn it took, once its start answered.
+  defp starting({:finish, thread}, model, _runtime) do
+    case model[thread] do
+      %{run: {run, :runtime}, lane: []} = lane ->
+        change(thread, fn stream ->
+          [Orchestration.upsert(stream, "run", run, &Map.put(&1, "status", "completed"))]
+        end)
+
+        TurnWatch.release(run)
+
+        Map.put(model, thread, %{lane | run: nil, runs: Map.put(lane.runs, run, {"completed", 0})})
+
+      _ ->
+        model
+    end
+  end
+
+  defp starting(:crash, model, _runtime) do
+    :ok = HalC2.Prop.crash_service(Effects)
+
+    Map.new(model, fn {thread, lane} ->
+      {starts, rest} = Enum.split_with(lane.lane, &(&1.type == "provider-turn.start"))
+      lane = %{lane | lane: plays(rest, thread), swept: lane.swept ++ Enum.map(starts, & &1.id)}
+
+      case lane.run do
+        {run, who} when who in [:unsent, :worker] ->
+          await_ended(run)
+          {thread, %{lane | run: nil, runs: Map.put(lane.runs, run, {"failed", 1})}}
+
+        _ ->
+          {thread, lane}
+      end
+    end)
+  end
+
+  defp send_start(%{run: {run, :unsent}} = lane, thread),
+    do: %{sent(lane, thread, "provider-turn.start", run) | run: {run, :worker}}
+
+  # The worker takes an effect, which runs at once if nothing is before it.
+  defp sent(lane, thread, type, run \\ nil) do
+    {:ok, id} = Effects.enqueue(thread, type, %{"runId" => run})
+    %{lane | lane: plays(lane.lane ++ [%{id: id, type: type, pid: nil}], thread)}
+  end
+
+  # The first effect of the lane runs, held by the hook (`play/3`).
+  defp plays([%{id: id} = effect | rest], thread) do
+    if effect.pid && Process.alive?(effect.pid) do
+      [effect | rest]
+    else
+      receive do
+        {:playing, ^thread, %{"id" => ^id}, pid} -> [%{effect | pid: pid} | rest]
+      after
+        10_000 -> raise "#{inspect(effect)} never ran"
+      end
+    end
+  end
+
+  defp plays([], _thread), do: []
+
+  defp create_thread(thread) do
+    change(thread, fn _stream ->
+      [Orchestration.create("thread", thread, %{"id" => thread, "title" => "Watched"})]
+    end)
+  end
+
+  defp change(thread, fun),
+    do: :ok = HalC2.Streams.transact(thread, :thread, fn stream -> {fun.(stream), :ok} end)
+
+  # TurnWatch heard that its try at ending `run` ended it.
+  defp await_ended(run) do
+    receive do
+      {:trace, _watch, :receive, {:attempted, ^run, :ok}} -> :ok
+    after
+      10_000 -> raise "#{run} never ended"
+    end
+  end
+
+  defp starts_agreed!(model, op) do
+    # Through the worker and the watch, so both have handled what came before.
+    _ = :sys.get_state(Effects)
+    watch = :sys.get_state(TurnWatch)
+
+    for {thread, lane} <- model do
+      stream = HalC2.Streams.state(thread)
+      items = StreamState.list(stream, "turn-item")
+
+      runs =
+        Map.new(StreamState.list(stream, "run"), fn %{"id" => run, "status" => status} ->
+          {run, {status, Enum.count(items, &(&1["type"] == "error" and &1["runId"] == run))}}
+        end)
+
+      same!("the runs of #{thread} after #{inspect(op)}", runs, lane.runs)
+
+      swept =
+        for %{"status" => "cancelled", "error" => @process_ended} = row <- Effects.effects(thread),
+            do: row["id"]
+
+      same!("the starts of #{thread} swept by #{inspect(op)}", swept, lane.swept)
+    end
+
+    claims = Map.new(watch.claims, fn {run, claim} -> {run, tuple_size(claim) == 4} end)
+    want = for {_, %{run: {run, who}}} <- model, into: %{}, do: {run, who != :runtime}
+    same!("what TurnWatch holds a start for after #{inspect(op)}", claims, want)
+    same!("the ends still to record after #{inspect(op)}", watch.pending, %{})
+    nothing_else_runs!(op)
+    model
+  end
+
+  defp nothing_else_runs!(op),
+    do: not_running?() || raise("an effect ran after #{inspect(op)} that should not have")
+
+  defp flush_traces do
+    receive do
+      {:trace, _, _, _} -> flush_traces()
+    after
+      0 -> :ok
+    end
+  end
+
   # Archive closes the thread's terminals, and a thread unarchived may open them
   # again under the same ids. Provider work held on the thread for the whole case
   # puts anything queued behind it last: a terminal is running exactly while the
@@ -1019,7 +1279,7 @@ defmodule HalC2.EffectsPropTest do
       HalC2.Streams,
       HalC2.Shell,
       HalC2.Settings,
-      HalC2.Orchestration.TurnWatch,
+      TurnWatch,
       {Registry, keys: :unique, name: HalC2.Codex.Registry},
       Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Claude.Registry},
         id: :claude_registry
@@ -1030,7 +1290,7 @@ defmodule HalC2.EffectsPropTest do
       Supervisor.child_spec({Registry, keys: :unique, name: HalC2.Pi.Registry},
         id: :pi_registry
       ),
-      HalC2.Orchestration.Effects
+      if(opts[:crashable], do: HalC2.Prop.crashable(Effects), else: Effects)
       | terminals
     ])
 

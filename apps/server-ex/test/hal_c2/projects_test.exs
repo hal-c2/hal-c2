@@ -333,6 +333,60 @@ defmodule HalC2.ProjectsTest do
              Projects.mutate(%{create | "projectId" => "p3", "workspaceRoot" => typed})
   end
 
+  # Upstream #26154.
+  test "a project is pinned and archived, and only the updates that say so change it", %{
+    tmp_dir: dir
+  } do
+    create = %{"type" => "project.create", "projectId" => "p1", "workspaceRoot" => dir}
+    {:ok, created} = Projects.mutate_for_client(create)
+    refute Map.has_key?(created, "pinnedAt") or Map.has_key?(created, "archivedAt")
+
+    update = fn fields ->
+      {:ok, project} =
+        Projects.mutate(Map.merge(%{"type" => "project.update", "projectId" => "p1"}, fields))
+
+      HalC2.Streams.flush_shell("p1")
+      {"project", row} = HalC2.Shell.row(node(), "p1")
+      times = ~w(pinnedAt archivedAt)
+      assert Map.take(project, times) == Map.take(row, times)
+      {project["pinnedAt"], project["archivedAt"], project["updatedAt"]}
+    end
+
+    assert {pinned, nil, _} = update.(%{"pinned" => true})
+    assert is_binary(pinned)
+    assert {^pinned, archived, _} = update.(%{"archived" => true})
+    assert is_binary(archived)
+
+    # An older client's update names neither, and a repeat keeps when it was first asked for
+    # (times are to the millisecond, so a later one differs).
+    Process.sleep(2)
+    assert {^pinned, ^archived, at} = update.(%{"title" => "Renamed"})
+    assert {^pinned, ^archived, ^at} = update.(%{"pinned" => true, "archived" => true})
+    assert {^pinned, ^archived, ^at} = update.(%{"pinned" => nil})
+
+    assert {nil, ^archived, _} = update.(%{"pinned" => false})
+    assert {nil, nil, _} = update.(%{"archived" => false})
+  end
+
+  test "adding an archived project's folder unarchives it, an import does not", %{tmp_dir: dir} do
+    create = %{"type" => "project.create", "projectId" => "p1", "workspaceRoot" => dir}
+    {:ok, _} = Projects.mutate(create)
+
+    archive = %{"type" => "project.update", "projectId" => "p1", "archived" => true}
+    {:ok, %{"archivedAt" => archived}} = Projects.mutate(Map.put(archive, "pinned", true))
+
+    again = %{create | "projectId" => "p2"}
+    assert {:error, _} = Projects.mutate(again, imported: true)
+    assert [%{"id" => "p1", "archivedAt" => ^archived}] = Projects.stored()
+
+    # The client is told whose folder it is, and opens that project.
+    assert {:error, %{"_tag" => "WorkspaceInUse", "projectId" => "p1"}} =
+             Projects.mutate_for_client(again)
+
+    assert [%{"id" => "p1", "pinnedAt" => _} = project] = Projects.stored()
+    refute Map.has_key?(project, "archivedAt")
+  end
+
   test "a project folder is expanded and canonical, and a relative one is refused", %{
     tmp_dir: dir
   } do

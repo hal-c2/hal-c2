@@ -26,7 +26,7 @@ defmodule HalC2.Codex.HomeTest do
             }
           }
         },
-        0
+        elem(Settings.get(), 1)
       )
   end
 
@@ -103,7 +103,7 @@ defmodule HalC2.Codex.HomeTest do
             }
           }
         },
-        0
+        elem(Settings.get(), 1)
       )
 
     homes = for id <- ["codex-work", "codex-shadow", "codex"], do: Home.own_home(id)
@@ -127,7 +127,7 @@ defmodule HalC2.Codex.HomeTest do
             "codex-work" => %{"driver" => "codex", "config" => %{"homePath" => work}}
           }
         },
-        0
+        elem(Settings.get(), 1)
       )
 
     assert Home.sessions_home("codex-work", user) == work

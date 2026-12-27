@@ -11,7 +11,7 @@
   "permissions": [
     {
       "id": "observability:export",
-      "reason": "To receive the trace spans clients send this MC and export them to the OTLP collector addresses in this plugin's settings, and no other address. Left empty, nothing is exported."
+      "reason": "To receive the trace spans clients send this MC and export them to the OTLP collector addresses in this plugin's settings, or to one you give a flow's export node. A test you ask for sends an empty export to the address you test. Left empty, nothing is exported."
     },
     {
       "id": "diagnostics:read",
