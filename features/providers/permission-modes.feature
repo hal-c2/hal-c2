@@ -80,7 +80,7 @@ Feature: Permission modes
     When the user sends a message
     Then Cursor starts in auto-accept edits
 
-  @backlog @priority-low
+  @priority-low
   Scenario Outline: Each mode reaches Antigravity as its own approval mode
     Given an Antigravity thread in <mode>
     When the user sends a message
@@ -185,11 +185,6 @@ Feature: Permission modes
       | Claude      | the provider's automatic reviewer approves it   |
       | OpenCode    | the user is asked, as in supervised             |
       | Antigravity | the user is asked, as in supervised             |
-
-    # The Cursor row is split out: its sidecar turns Cursor's review on in supervised only.
-    @backlog
-    Examples: Not yet on the MC
-      | provider    | outcome                                         |
       | Cursor      | the provider's automatic reviewer approves it   |
 
   Scenario: Grok remembers an always-allowed command for the session
@@ -204,7 +199,7 @@ Feature: Permission modes
     Then the user is asked to approve it
 
   # Upstream #19635: "Always allow this session" stops Codex asking for every command
-  @backlog @plugin-codex @priority-high
+  @plugin-codex @priority-high
   Scenario: Codex stops asking for a kind of request the user always allowed this session
     Given a supervised Codex thread
     When the user chooses "Always allow this session" for a command
@@ -212,7 +207,7 @@ Feature: Permission modes
     But a file change still asks until the user always allows file changes too
 
   # Upstream #19635: "Always allow this session" stops Codex asking for every command
-  @backlog @plugin-codex @priority-high
+  @plugin-codex @priority-high
   Scenario: A Codex session allowance ends with the mode it was given in
     Given the user always allowed commands in a supervised Codex thread
     When a turn runs in another access mode and the thread returns to supervised

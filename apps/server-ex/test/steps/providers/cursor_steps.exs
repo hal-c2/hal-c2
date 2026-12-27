@@ -59,6 +59,13 @@ defmodule HalC2.Steps.Providers.Cursor do
     {entry, ctx}
   end
 
+  @doc "Cursor's agent program over the fake SDK, enabled and signed in, for another feature's steps."
+  def signed_in(ctx) do
+    sign_in("cursor")
+    {_, ctx} = enabled(ctx)
+    ctx
+  end
+
   defp signed_out(ctx, id \\ "cursor") do
     {entry, ctx} = enabled(ctx, id)
     assert entry["auth"]["status"] == "unauthenticated"

@@ -29,6 +29,10 @@ including OpenCode and Antigravity, fall back to asking.
 For Grok, **Always allow this session** remembers the matching command or tool input. Other
 actions still require approval.
 
+For Codex, **Always allow this session** covers every later command, or every later file change if
+that is what you allowed. Requests for network access or extra permissions still ask. It ends when
+you change the permission mode or the Codex session ends.
+
 Antigravity can still send native approval requests in **Full access**. It only offers remembered
 approvals for actions that support them.
 

@@ -25,7 +25,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   import HalC2.Orchestration.TurnWriter
 
-  alias HalC2.Codex.{GeneratedImages, Goals, TurnUsage}
+  alias HalC2.Codex.{Allowances, GeneratedImages, Goals, TurnUsage}
   alias HalC2.Orchestration
 
   alias HalC2.Orchestration.{
@@ -378,6 +378,8 @@ defmodule HalC2.Codex.ThreadRuntime do
        failure: nil,
        # Open approval prompts: request id -> the app-server request to answer.
        requests: %{},
+       # The kinds of request the user always allowed this session (`HalC2.Codex.Allowances`).
+       allowances: Allowances.new(),
        # The turn's commands still running: native item id -> Codex's process id (nil
        # outside unified exec).
        running: %{},
@@ -530,7 +532,8 @@ defmodule HalC2.Codex.ThreadRuntime do
         items: %{},
         failure: nil,
         running: %{},
-        last_run: turn[:ids][:run]
+        last_run: turn[:ids][:run],
+        allowances: Allowances.turn(state.allowances, turn[:runtime_mode])
     }
 
     # The threads this turn's subagents run in (`spawnAgent`): native thread id ->
@@ -829,7 +832,7 @@ defmodule HalC2.Codex.ThreadRuntime do
       })
 
     case open_native(state, "thread/resume", params) do
-      {:ok, _} -> {:reply, :ok, state}
+      {:ok, _} -> {:reply, :ok, %{state | allowances: opened_allowances(state)}}
       {:error, reason} -> {:reply, {:error, reason}, state}
     end
   end
@@ -897,7 +900,8 @@ defmodule HalC2.Codex.ThreadRuntime do
           end
 
         Connection.respond(state.conn, rpc_id, {:ok, %{"decision" => legacy}})
-        state = resolve_request(%{state | requests: requests}, request_id, decision)
+        state = %{state | requests: requests} |> answered(request_id, decision)
+        state = resolve_request(state, request_id, decision)
         {:reply, :ok, state}
 
       {rpc_id, requests} ->
@@ -905,7 +909,8 @@ defmodule HalC2.Codex.ThreadRuntime do
         # Codex has no "always"; the closest is for the rest of the session.
         codex_decision = if decision == "acceptAlways", do: "acceptForSession", else: decision
         Connection.respond(state.conn, rpc_id, {:ok, %{"decision" => codex_decision}})
-        state = resolve_request(%{state | requests: requests}, request_id, decision)
+        state = %{state | requests: requests} |> answered(request_id, decision)
+        state = resolve_request(state, request_id, decision)
         {:reply, :ok, state}
     end
   end
@@ -953,8 +958,9 @@ defmodule HalC2.Codex.ThreadRuntime do
   end
 
   # Codex may not pile up requests on the user: with 32 already waiting, another
-  # is refused at once and the waiting ones are unaffected.
-  def handle_info({:json_rpc, conn, {:request, id, method, _params}}, state)
+  # is refused at once and the waiting ones are unaffected. One of a kind the user always
+  # allowed this session waits on nobody.
+  def handle_info({:json_rpc, conn, {:request, id, method, params}}, state)
       when method in [
              "item/commandExecution/requestApproval",
              "item/fileChange/requestApproval",
@@ -964,11 +970,15 @@ defmodule HalC2.Codex.ThreadRuntime do
              "item/tool/requestUserInput",
              "mcpServer/elicitation/request"
            ] and map_size(state.requests) >= 32 do
-    Connection.respond(
-      conn,
-      id,
-      {:error, %{"code" => -32001, "message" => "Too many Codex requests are already active."}}
-    )
+    if allowed?(state, method, params) do
+      accept_allowed(state, id, method)
+    else
+      Connection.respond(
+        conn,
+        id,
+        {:error, %{"code" => -32001, "message" => "Too many Codex requests are already active."}}
+      )
+    end
 
     {:noreply, state}
   end
@@ -982,41 +992,12 @@ defmodule HalC2.Codex.ThreadRuntime do
                "execCommandApproval",
                "applyPatchApproval"
              ] do
-    {kind, prompt} =
-      case method do
-        "item/commandExecution/requestApproval" ->
-          {"command", reason_or(params, params["command"])}
-
-        "item/fileChange/requestApproval" ->
-          {"file-change", file_change_prompt(state, params)}
-
-        # An older Codex's approvals: its command is a list of words, and its patch
-        # lists the files the way `file_change_prompt/1` reads them.
-        "execCommandApproval" ->
-          command =
-            case params["command"] do
-              words when is_list(words) -> Enum.join(words, " ")
-              command -> command
-            end
-
-          {"command", reason_or(params, command)}
-
-        "applyPatchApproval" ->
-          {"file-change", file_change_prompt(state, params)}
-
-        _ ->
-          {permissions_kind(params["permissions"]), params["reason"]}
-      end
-
-    native =
-      params["approvalId"] || params["itemId"] || params["callId"] || "request-#{id}"
-
-    {state, request_id} = open_request(flush(state), native, kind, prompt)
-
-    answer =
-      if method in ["execCommandApproval", "applyPatchApproval"], do: {:legacy, id}, else: id
-
-    {:noreply, %{state | requests: Map.put(state.requests, request_id, answer)}}
+    if allowed?(state, method, params) do
+      accept_allowed(state, id, method)
+      {:noreply, state}
+    else
+      {:noreply, ask_approval(state, id, method, params)}
+    end
   end
 
   def handle_info(
@@ -1368,6 +1349,7 @@ defmodule HalC2.Codex.ThreadRuntime do
 
     {:ok,
      state
+     |> Map.put_new(:allowances, Allowances.new())
      |> Map.put_new(:running, %{})
      |> Map.put_new(:background, %{})
      |> Map.put_new(:stopped_commands, %{})
@@ -2095,6 +2077,68 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp rpc_message(reason), do: ProviderEnding.words(reason)
 
+  # Whether the user always allowed this kind of request for the session
+  # (`HalC2.Codex.Allowances`). A turn being stopped starts nothing more unasked.
+  defp allowed?(%{turn: %{}, interrupting: nil} = state, method, params),
+    do: Allowances.allowed?(state.allowances, Allowances.kind(method, params))
+
+  defp allowed?(_state, _method, _params), do: false
+
+  # A plain accept: a session one would have Codex remember the command past the mode the
+  # user allowed it in.
+  defp accept_allowed(state, rpc_id, method) do
+    accept =
+      if method in ["execCommandApproval", "applyPatchApproval"], do: "approved", else: "accept"
+
+    Connection.respond(state.conn, rpc_id, {:ok, %{"decision" => accept}})
+  end
+
+  defp answered(state, request_id, decision) do
+    thread = HalC2.Streams.get(state.thread_id, "thread", state.thread_id) || %{}
+    mode = thread["runtimeMode"] || "full-access"
+    %{state | allowances: Allowances.answered(state.allowances, request_id, decision, mode)}
+  end
+
+  defp ask_approval(state, id, method, params) do
+    {kind, prompt} =
+      case method do
+        "item/commandExecution/requestApproval" ->
+          {"command", reason_or(params, params["command"])}
+
+        "item/fileChange/requestApproval" ->
+          {"file-change", file_change_prompt(state, params)}
+
+        # An older Codex's approvals: its command is a list of words, and its patch
+        # lists the files the way `file_change_prompt/1` reads them.
+        "execCommandApproval" ->
+          command =
+            case params["command"] do
+              words when is_list(words) -> Enum.join(words, " ")
+              command -> command
+            end
+
+          {"command", reason_or(params, command)}
+
+        "applyPatchApproval" ->
+          {"file-change", file_change_prompt(state, params)}
+
+        _ ->
+          {permissions_kind(params["permissions"]), params["reason"]}
+      end
+
+    native =
+      params["approvalId"] || params["itemId"] || params["callId"] || "request-#{id}"
+
+    {state, request_id} = open_request(flush(state), native, kind, prompt)
+
+    answer =
+      if method in ["execCommandApproval", "applyPatchApproval"], do: {:legacy, id}, else: id
+
+    allowances = Allowances.asked(state.allowances, request_id, Allowances.kind(method, params))
+
+    %{state | requests: Map.put(state.requests, request_id, answer), allowances: allowances}
+  end
+
   # The app-server request id a pending request is waiting to answer.
   defp request_rpc_id({:question, id, _question_ids}), do: id
   defp request_rpc_id({:elicitation, id, _params}), do: id
@@ -2754,8 +2798,14 @@ defmodule HalC2.Codex.ThreadRuntime do
 
   defp took(provider_thread, _turn), do: provider_thread
 
-  defp opened_with({:ok, state}, params), do: {:ok, Map.put(state, :resume_params, params)}
+  # Codex has none of its session approvals left in a thread it just opened, nor has the MC.
+  defp opened_with({:ok, state}, params),
+    do: {:ok, Map.merge(state, %{resume_params: params, allowances: opened_allowances(state)})}
+
   defp opened_with(failed, _params), do: failed
+
+  defp opened_allowances(%{turn: %{runtime_mode: mode}}), do: Allowances.new(mode)
+  defp opened_allowances(_state), do: Allowances.new()
 
   # The native thread Codex opened, and the model it says the thread runs on, which
   # the turn records once it starts (`native_turn_started/3`). A thread of another id

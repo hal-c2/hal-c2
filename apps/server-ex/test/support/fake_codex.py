@@ -121,6 +121,15 @@ PROCESS_TOKEN = uuid.uuid4().hex[:8]
 # The command and question item ids get the same suffix, for the same reason; tests match them by prefix.
 CMD_ID = f"cmd-1-{PROCESS_TOKEN}"
 ASK_ID = f"ask-1-{PROCESS_TOKEN}"
+# The item the latest approval asks about, and the command it runs (`own_item`).
+asked_item, asked_command = CMD_ID, "touch x"
+
+
+# "approve running `CMD`" and "approve file again" ask under an item id of their own, as Codex
+# does each time; the others share one, which tests match by its prefix.
+def own_item(text):
+    return f"cmd-{uuid.uuid4().hex}" if "approve running `" in text or "approve file again" in text else CMD_ID
+
 
 def trace(entry):
     if TRACE:
@@ -508,12 +517,12 @@ for line in sys.stdin:
         ctx = pending_ctx
         status = "completed" if decision in ("accept", "acceptForSession") else "declined"
         if decision == "cancel":
-            send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": CMD_ID, "command": "touch x", "status": "declined", "aggregatedOutput": "", "exitCode": None}}})
+            send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": asked_item, "command": asked_command, "status": "declined", "aggregatedOutput": "", "exitCode": None}}})
             send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "interrupted"}}})
             continue
         if status == "completed":
             open("x", "w").write("approved\n")
-        send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": CMD_ID, "command": "touch x", "status": status, "aggregatedOutput": "", "exitCode": 0}}})
+        send({"method": "item/completed", "params": {**ctx, "item": {"type": "commandExecution", "id": asked_item, "command": asked_command, "status": status, "aggregatedOutput": "", "exitCode": 0}}})
         send({"method": "turn/completed", "params": {**ctx, "turn": {"id": ctx["turnId"], "status": "completed"}}})
         continue
     # An answer to a request a test delivered to the MC as if from Codex: while a turn
@@ -1043,8 +1052,9 @@ for line in sys.stdin:
         # "approve file" asks to change a file, "approve permissions" to widen the sandbox.
         if "approve file" in text:
             pending_ctx = ctx
-            send({"method": "item/started", "params": {**ctx, "item": {"type": "fileChange", "id": CMD_ID, "changes": [{"path": "x", "kind": {"type": "add"}, "diff": "approved"}], "status": "inProgress"}}})
-            send({"id": "approval-1", "method": "item/fileChange/requestApproval", "params": {**ctx, "itemId": CMD_ID, "reason": "write x"}})
+            asked_item, asked_command = own_item(text), "touch x"
+            send({"method": "item/started", "params": {**ctx, "item": {"type": "fileChange", "id": asked_item, "changes": [{"path": "x", "kind": {"type": "add"}, "diff": "approved"}], "status": "inProgress"}}})
+            send({"id": "approval-1", "method": "item/fileChange/requestApproval", "params": {**ctx, "itemId": asked_item, "reason": "write x"}})
             continue
         if "approve permissions" in text:
             pending_ctx = ctx
@@ -1062,8 +1072,9 @@ for line in sys.stdin:
             continue
         if "approve" in text:
             pending_ctx = ctx
-            send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": CMD_ID, "command": "touch x", "status": "inProgress"}}})
-            send({"id": "approval-1", "method": "item/commandExecution/requestApproval", "params": {**ctx, "itemId": CMD_ID, "command": "touch x"}})
+            asked_item, asked_command = own_item(text), (re.findall(r"approve running `([^`]+)`", text) or ["touch x"])[-1]
+            send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": asked_item, "command": asked_command, "status": "inProgress"}}})
+            send({"id": "approval-1", "method": "item/commandExecution/requestApproval", "params": {**ctx, "itemId": asked_item, "command": asked_command}})
             continue
         send({"method": "item/started", "params": {**ctx, "item": {"type": "commandExecution", "id": CMD_ID, "command": "ls", "status": "inProgress"}}})
         send({"method": "item/commandExecution/outputDelta", "params": {**ctx, "itemId": CMD_ID, "delta": "a.txt\n"}})
