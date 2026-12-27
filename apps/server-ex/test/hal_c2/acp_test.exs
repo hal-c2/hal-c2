@@ -297,6 +297,40 @@ defmodule HalC2.AcpTest do
              HalC2.Acp.entry("antigravity")
   end
 
+  # Upstream #16772: nothing checks it, so its saved sign-in may be long gone.
+  test "a disabled Antigravity shows no account or models, unless a project turned it on" do
+    alias HalC2.Acp.Antigravity
+
+    put = fn settings ->
+      {:ok, _} = HalC2.Settings.put(settings, elem(HalC2.Settings.get(), 1))
+    end
+
+    off = %{"providers" => %{"antigravity" => %{"enabled" => false}}}
+    put.(off)
+
+    token = Antigravity.token_path("antigravity")
+    File.mkdir_p!(Path.dirname(token))
+    File.write!(token, "{}")
+    models = [%{"slug" => "gemini", "name" => "Gemini"}]
+    Antigravity.put_account("antigravity", models)
+    on_exit(fn -> HalC2.Acp.drop("antigravity") end)
+
+    assert %{"status" => "disabled", "models" => [], "auth" => auth} =
+             HalC2.Acp.entry("antigravity")
+
+    assert auth["status"] == "unknown"
+    assert auth["type"] == nil and auth["label"] == nil
+
+    put.(
+      Map.put(off, "projectSettingsOverrides", %{
+        "p1" => %{"providerInstances" => %{"antigravity" => %{"enabled" => true}}}
+      })
+    )
+
+    assert %{"enabled" => false, "models" => [%{"slug" => "gemini"}]} =
+             HalC2.Acp.entry("antigravity")
+  end
+
   test "a disabled Antigravity with its runtime on this machine is installed but not launched", %{
     tmp_dir: dir
   } do

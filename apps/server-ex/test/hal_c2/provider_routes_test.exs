@@ -540,6 +540,27 @@ defmodule HalC2.ProviderRoutesTest do
       assert Map.new(Acp.instance_env("opencode-work"))["OPENAI_API_KEY"] == "sk-open-orig"
     end
 
+    test "a route's launch arguments stay options beside the user's plain words" do
+      {:ok, _} =
+        Settings.update(
+          &Map.put(&1, "providers", %{"claudeAgent" => %{"launchArgs" => "--max-turns 5 -- hi"}})
+        )
+
+      sync_plugins()
+      assert :ok = ProviderRoutes.mark_active("cliproxyapi")
+
+      assert {:ok, _, _} =
+               ProviderRoutes.put("cliproxyapi", %{
+                 "claudeAgent" => %{
+                   "prependLaunchArgs" => ["--first"],
+                   "appendLaunchArgs" => ["--last"]
+                 }
+               })
+
+      assert {:ok, ["--first", "--max-turns", "5", "--last", "--", "hi"]} =
+               ClaudeProvider.launch_args("claudeAgent")
+    end
+
     test "a route's GROK_HOME in the user's home reaches Grok as a folder" do
       assert :ok = ProviderRoutes.mark_active("cliproxyapi")
       route = %{"env" => %{"GROK_HOME" => "~/.grok-work"}}
