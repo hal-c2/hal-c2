@@ -813,6 +813,56 @@ defmodule HalC2.Steps.Providers.ProviderSetup do
     context
   end
 
+  # Codex as its own installer leaves it, in no package manager's folder. Its updater says
+  # it worked and leaves the version it found.
+  step "a provider whose package manager cannot be proven", context do
+    real = "codex-home/packages/standalone/releases/0.1.0/bin/codex"
+    context = codex_at(context, real, "bin-link/codex")
+    runs = Path.join(context.mc.home, "codex-runs.log")
+    real = Path.join(context.mc.home, real)
+
+    File.write!(real, """
+    #!/bin/sh
+    if [ "$1" = --version ]; then echo "codex-cli 0.1.0"; exit 0; fi
+    if [ "$1" = update ]; then echo "$0 $*" >> #{sh(runs)}; echo "Already up to date"; exit 0; fi
+    exec python3 -u #{sh(@fake_codex)} "$@"
+    """)
+
+    key = {HalC2.ProviderUpdates, :codex_channel, "latest"}
+    HalC2.PersistentTerm.put(key, {"9.9.9", System.monotonic_time(:millisecond)})
+    ExUnit.Callbacks.on_exit(fn -> :persistent_term.erase(key) end)
+    Map.put(context, :own_updater_runs, runs)
+  end
+
+  step "the user updates it", context do
+    {reply, context} =
+      World.call_keeping(
+        context,
+        "server.updateProvider",
+        %{"provider" => "codex"},
+        "default",
+        60_000
+      )
+
+    Map.put(context, :reply, reply)
+  end
+
+  step "the MC runs the provider's own update command", context do
+    assert File.read!(context.own_updater_runs) == context.codex_link <> " update\n"
+    context
+  end
+
+  step "a version check afterwards reports an updater that exited without updating", context do
+    message =
+      "Update command completed, but HAL-C2 still detects an outdated provider version."
+
+    assert {:ok, %{"providers" => providers}} = context.reply
+    codex = Enum.find(providers, &(&1["instanceId"] == "codex"))
+    assert %{"status" => "unchanged", "message" => ^message} = codex["updateState"]
+    assert %{"version" => "0.1.0", "versionAdvisory" => %{"latestVersion" => "9.9.9"}} = codex
+    context
+  end
+
   step ~r/^OpenCode's executable is (?<location>.+)$/, %{args: [location]} = context do
     ctx = Acp.ready(context)
     root = Mc.tmp_dir(ctx.mc, "opencode-install")

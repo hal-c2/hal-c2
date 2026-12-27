@@ -649,7 +649,6 @@ Feature: Provider setup, updates and sign-in
     Then "me@example.com" is shown
 
   # Upstream #15416: a provider no package manager is proven for falls back to its own updater
-  @backlog
   Scenario: A provider installed by its own installer is updated by its own updater
     Given a provider whose package manager cannot be proven
     When the user updates it

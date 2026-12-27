@@ -25,11 +25,17 @@ defmodule HalC2.ProviderUpdates do
   `succeeded` state. The installer's input is closed, so one that asks a question fails
   at once instead of waiting for an answer; it is killed after 30 minutes; and an update
   whose process dies ends as failed, by a second process that watches it. A provider process that is about to start waits for
-  a running update of its driver (`await/1`). All of this is in memory: an MC that
-  restarts knows of no update, while an installer the one before it ran goes on by itself.
+  a running update of its driver (`await/1`).
+
+  How an update went is in memory, but that one is under way is also on disk
+  (`HalC2.ProviderUpdates.UnderWay`): an MC that stopped before it ended shows it as failed
+  when it starts again, and does not run it again. An installer it had started goes on by
+  itself; once that brought the provider up to date, a refresh drops the failure.
   """
 
   require Logger
+
+  alias HalC2.ProviderUpdates.UnderWay
 
   @packages %{
     "codex" => "@openai/codex",
@@ -503,6 +509,19 @@ defmodule HalC2.ProviderUpdates do
       _ ->
         error(driver, @cut_off)
     end
+  end
+
+  @doc """
+  Ends the updates the MC before this one left unfinished as failed, before it takes
+  requests: nothing in this one runs them. One this MC knows of is left alone.
+  """
+  @spec start_cut_off() :: :ignore
+  def start_cut_off do
+    for {instance, started} <- UnderWay.all(),
+        :persistent_term.get({__MODULE__, instance, :state}, nil) == nil,
+        do: put_state(instance, "failed", started, @cut_off)
+
+    :ignore
   end
 
   @doc """
@@ -1083,7 +1102,11 @@ defmodule HalC2.ProviderUpdates do
     }
 
     key = {__MODULE__, instance, :state}
-    writing(instance, fn -> HalC2.PersistentTerm.put(key, state) end)
+
+    writing(instance, fn ->
+      if finished, do: UnderWay.forget(instance), else: UnderWay.keep(instance, started)
+      HalC2.PersistentTerm.put(key, state)
+    end)
 
     receipt = %{instance: instance, status: status}
     :telemetry.execute([:hal_c2, :provider_updates, :state], %{}, receipt)
