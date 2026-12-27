@@ -140,11 +140,14 @@ defmodule HalC2.WorktreeBasePropTest do
     end
   end
 
+  # Mostly launches the remote's answer decides, from a copy its rules say the source of.
   defp launch do
-    {oneof([:bare, :tracking]), oneof([:none, :branch, :tag]), boolean(),
-     oneof([:nothing, :source, :branch]), oneof([:answers, :answers, :gone]), boolean(),
-     boolean(), rule()}
+    {frequency([{1, :bare}, {2, :tracking}]), oneof([:none, :branch, :tag]), mostly(true),
+     oneof([:nothing, :source, :branch]), frequency([{4, :answers}, {1, :gone}]), mostly(true),
+     mostly(false), rule()}
   end
+
+  defp mostly(value), do: frequency([{4, value}, {1, not value}])
 
   # A fetch rule and the ref of the remote it copies to `refs/remotes/origin/topic`. `*` may
   # stand in the middle of a name, and for nothing.
