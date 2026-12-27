@@ -1058,8 +1058,14 @@ defmodule HalC2.Steps.Providers.PermissionModes do
     ]
   }
 
-  step ~r/^an? Antigravity thread in (?<mode>supervised|auto-accept edits|auto|full access)$/,
+  step ~r/^an Antigravity thread in (?<mode>auto-accept edits|auto|full access)$/,
        %{args: [mode]} = context do
+    antigravity_thread(context, mode)
+  end
+
+  # `HalC2.Steps.Providers.AntigravityShows` has the supervised step.
+  @doc false
+  def antigravity_thread(context, mode) do
     context
     |> HalC2.Steps.Providers.AntigravityFixture.install([@antigravity_approve | FakeAcp.turns()])
     |> Map.put(:pending_launch, %{
