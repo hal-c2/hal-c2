@@ -19,6 +19,8 @@ defmodule HalC2.WakePropTest do
   - a follow-up wake (`follow_up`, Muse's) of a subagent whose tasks have all ended is a
     new task of its caller's, open once the wake is sent and failed when every try was
     refused; one of a subagent still at work, or put away, is no task;
+  - deleting a subagent at work ends its task, failed for want of the run its wake asked
+    for (`Delegation.child_gone/1`); deleting any other thread, or archiving, ends none;
   - `drain/0` returns only once every wake on its way has been sent or dropped.
 
   `begin_work/3`, whose work may end as its wait does, answers with how the work ended or
@@ -280,7 +282,8 @@ defmodule HalC2.WakePropTest do
     do: %{
       state
       | away: MapSet.put(state.away, thread),
-        deleted: MapSet.put(state.deleted, thread)
+        deleted: MapSet.put(state.deleted, thread),
+        at_work: state.at_work and thread != @child
     }
 
   def postcondition(
@@ -300,6 +303,16 @@ defmodule HalC2.WakePropTest do
 
     length(outcomes) == length(expected) and
       Enum.all?(Enum.zip(expected, outcomes), fn {w, o} -> kept?(state, w, o) end)
+  end
+
+  # The tasks open before the delete, as they stand after it.
+  def postcondition(%{at_work: at_work}, {:call, _, :delete, [thread]}, ended) do
+    ended ==
+      cond do
+        not at_work -> []
+        thread == @child -> ["failed"]
+        true -> ["running"]
+      end
   end
 
   def postcondition(_state, _call, result), do: result == :ok
@@ -521,7 +534,23 @@ defmodule HalC2.WakePropTest do
 
   def archive(thread), do: put_away(thread, "thread.archive")
   def unarchive(thread), do: put_away(thread, "thread.unarchive")
-  def delete(thread), do: put_away(thread, "thread.delete")
+
+  # A deleted subagent's task ends behind the reply.
+  def delete(thread) do
+    open = for {id, "running"} <- tasks(), do: id
+    :ok = put_away(thread, "thread.delete")
+    :ok = settled()
+    Enum.map(open, &tasks()[&1])
+  end
+
+  # Returns once the work the streams' commands left behind their replies is done.
+  defp settled do
+    for pid <- Task.Supervisor.children(HalC2.Streams.Tasks), ref = Process.monitor(pid) do
+      receive do: ({:DOWN, ^ref, _, _, _} -> :ok)
+    end
+
+    :ok
+  end
 
   defp put_away(thread, type) do
     {:ok, _} = HalC2.Orchestration.dispatch(%{"type" => type, "threadId" => thread})
