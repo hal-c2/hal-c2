@@ -499,7 +499,7 @@ Feature: ACP registry agents
     Then the task list and the context meter follow the agent's reports
 
   # Upstream #23440: an agent replacing its plan with an empty one left the old steps showing.
-  @backlog @priority-low
+  @priority-low
   Scenario: An agent that empties its plan clears the task list
     Given "acme" reported a plan of three steps during a turn
     When "acme" replaces its plan with an empty one
@@ -1337,12 +1337,11 @@ Feature: ACP registry agents
 
   # Upstream #24024: every output chunk of a long agent command re-saved its whole output; the
   # command now keeps a bounded tail, past what the thread shows.
-  @backlog
+  # A command keeps more: its last 256 KiB (`HalC2.Orchestration.CommandTail`).
   Scenario: Long tool output keeps only its newest part
     When a tool of "acme" has produced more than 8,000 characters of output
     Then the thread keeps the last 8,000 characters under the line "[Earlier output truncated]"
 
-  @backlog
   Scenario: A tool that reports progress very often does not flood the thread
     Given a tool of "acme" reports its output many times a second
     When the updates arrive
@@ -1373,7 +1372,6 @@ Feature: ACP registry agents
     Then the thread shows "Done."
     And the thread does not show "[Unsupported ACP content: text]"
 
-  @backlog
   Scenario Outline: Context compaction by an agent is shown as a work item
     When "acme" reports that compacting the conversation <state>
     Then the thread shows the work item "Compact context" as <shown>
@@ -1386,7 +1384,6 @@ Feature: ACP registry agents
       | was cancelled | failed      |
 
   # Upstream #21053: a compaction's summary dropped HAL-C2's instructions and they were not re-sent.
-  @backlog
   Scenario Outline: HAL-C2's instructions are sent again after a compaction
     Given "acme" was given HAL-C2's browser and orchestration instructions
     When compacting the conversation in "acme" <result>
@@ -1398,7 +1395,6 @@ Feature: ACP registry agents
       | finishes from "/compact" with no report  | carries         |
       | fails                                    | does not carry  |
 
-  @backlog
   Scenario Outline: Every form of plan an agent sends is shown
     When "acme" <sends>
     Then the thread's plan <shows>
@@ -1413,7 +1409,7 @@ Feature: ACP registry agents
       | removes its plan                          | is emptied                                            |
 
   # Upstream #25564: a cancelled plan entry read as pending, so the plan never completed.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Steps an agent cancelled are left out of its plan
     Given "acme" shares a plan of three steps
     When "acme" completes the first and last steps and cancels the second
@@ -1427,7 +1423,6 @@ Feature: ACP registry agents
     Then the newest 16 MiB are kept
     And a malformed piece of terminal output is skipped without failing the turn
 
-  @backlog
   Scenario: HAL-C2's own tools are recognised however the agent names them
     Given "acme" names tools of the HAL-C2 MCP server in its own style
     When "acme" calls a HAL-C2 tool
@@ -1445,7 +1440,6 @@ Feature: ACP registry agents
     But another server's "@<server>/<tool>" call is still shown as that server's
 
   # Upstream #20376: an agent's own tool named like a HAL-C2 tool is not taken for one.
-  @backlog
   Scenario: An agent's own tool that shares a HAL-C2 tool's name is shown as the agent's
     Given the registry agent Hermes has its own tool "delegate_task"
     When Hermes calls it with the title "delegate_task: summarise the logs"
@@ -1804,12 +1798,10 @@ Feature: ACP registry agents
     Then the preview shows that text, not the raw reply
 
   # Upstream #24908: ACP v2 echoed the prompt, with the instructions HAL-C2 sent, as a second user message.
-  @backlog
   Scenario: An agent repeating the user's message does not show it twice
     When "acme" echoes the user's message back as part of the turn
     Then the thread shows the message once
 
-  @backlog
   Scenario Outline: A tool the agent does not title gets a plain title
     When "acme" runs a tool of the kind <kind> without a title
     Then the thread shows it as "<title>"
@@ -1821,7 +1813,6 @@ Feature: ACP registry agents
       | background monitor          | Monitor     |
       | terminal                    | Terminal    |
 
-  @backlog
   Scenario Outline: A command's exit code is shown only once it has ended
     When a command "acme" runs <state>
     Then its exit code is <shown>
@@ -2490,14 +2481,13 @@ Feature: ACP registry agents
   # Upstream #22608: a turn's idle total counts every model request it made, and saved as the
   # context size it dropped the window size and shrank the provider handoff budget to nothing.
   # Upstream #27927: carried the same fix onto current main.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A turn's token spend is not taken for its context usage
     Given "acme" reported 37,347 tokens used of a 1,000,000 token window during a turn
     When the turn ends with a total of 94,740 tokens spent across its model requests
     Then the context meter still shows 37,347 of 1,000,000 tokens
     And switching the thread to another provider is not refused for lack of context allowance
 
-  @backlog
   Scenario: A character split across two pieces of terminal output is kept whole
     Given an ACP v2 agent runs a command in its own terminal
     When a character of more than one byte arrives half in one piece of output and half in the next
@@ -2812,7 +2802,7 @@ Feature: ACP registry agents
     And a tool it finds that way can be called
   # Upstream #33604: when an agent's message was interrupted by its thinking and then went on, only
   # the text after the interruption was kept.
-  @backlog @mc @plugin-acp-registry @priority-low
+  @mc @plugin-acp-registry @priority-low
   Scenario: A message an ACP agent goes on with after thinking keeps its earlier text
     Given an ACP agent streams "First. " in a message, then a thought, then " Second." in the same message
     When the user looks at the reply
