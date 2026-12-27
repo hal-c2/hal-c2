@@ -1763,7 +1763,11 @@ defmodule HalC2.Steps.Providers.Antigravity do
 
   step ~r/^"(?<name>[a-z0-9_-]+)" is offered$/, %{args: [name]} = context do
     listed =
-      if cursor_feature?(context), do: cursor_listed_skills(context), else: listed_skills(context)
+      cond do
+        cursor_feature?(context) -> cursor_listed_skills(context)
+        context[:provider] == "grok" -> HalC2.Steps.Providers.Grok.listed_skills(context)
+        true -> listed_skills(context)
+      end
 
     assert Enum.any?(listed, &(&1["name"] == name)),
            "#{name} not in #{inspect(Enum.map(listed, & &1["name"]))}"
@@ -2198,6 +2202,9 @@ defmodule HalC2.Steps.Providers.Antigravity do
     cond do
       context[:self_settle] ->
         HalC2.Steps.Orchestration.McpThreadTools.self_settle_ending(context, "completes")
+
+      context[:counted_provider] ->
+        HalC2.Steps.Providers.TurnUsage.end_turn(context)
 
       # A Codex turn held by its scenario (`:codex_held` names its thread): Codex
       # reports it completed.

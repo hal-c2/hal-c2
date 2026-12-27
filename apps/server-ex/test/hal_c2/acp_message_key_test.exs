@@ -92,6 +92,30 @@ defmodule HalC2.Acp.MessageKeyTest do
     assert {_work, []} = GrokWork.handle(upgraded.grok_work, :answered)
   end
 
+  # A v26 runtime kept no word of what Grok may still say of a task that ended, and its
+  # waits did not say what they were for.
+  test "a v26 state's ended tasks and waits go on as they were" do
+    {work, _} = GrokWork.handle(GrokWork.new(), :turn)
+    {work, _} = GrokWork.handle(work, {:told_ended, "task-1", "completed", %{}})
+    {work, _} = GrokWork.handle(work, {:told_ended, "task-2", "completed", %{}})
+    {work, []} = GrokWork.handle(work, :answered)
+    work = %{work | ended: [{"task-2", "completed"}, {"task-1", "completed"}]}
+
+    before = %{v: 26, turn: nil, tasks: %{}, grok_work: work, finished: []}
+    {:ok, upgraded} = ThreadRuntime.code_change(nil, before, nil)
+
+    assert upgraded.v == 28
+    assert upgraded.ended_tasks == []
+    assert [_, _] = waits = GrokWork.waits(upgraded.grok_work)
+    assert {_work, []} = GrokWork.handle(upgraded.grok_work, {:ended, "task-1", "failed", %{}})
+
+    assert {:noreply, upgraded} = waited(upgraded, "task-3")
+    assert GrokWork.waits(upgraded.grok_work) == waits
+
+    assert {:noreply, upgraded} = waited(upgraded, "task-1")
+    assert [{:wait, "task-2", :result, _}] = GrokWork.waits(upgraded.grok_work)
+  end
+
   # The v25 states of an MC from before the agent's open MCP connections were kept have no
   # list of them. They are read as they are, and what this MC writes the older one can read.
   test "a v25 state without the agent's open connections keeps those it opens from here" do
@@ -113,14 +137,18 @@ defmodule HalC2.Acp.MessageKeyTest do
     assert state.mcp_connections == []
   end
 
-  # A runtime from before v28 has logged no update it dropped. v27 is hal-c2#4226's.
+  # A runtime from before v28 has logged no update it dropped.
   test "a v26 or v27 state has warned of nothing yet" do
     for v <- [26, 27] do
-      {:ok, upgraded} = ThreadRuntime.code_change(nil, %{v: v, turn: nil, tasks: %{}}, nil)
+      before = %{v: v, turn: nil, tasks: %{}, grok_work: GrokWork.new()}
+      {:ok, upgraded} = ThreadRuntime.code_change(nil, before, nil)
       assert upgraded.v == 28
       assert upgraded.warned == []
     end
   end
+
+  defp waited(state, task),
+    do: ThreadRuntime.handle_info({:grok_wait, {:waited, task}}, state)
 
   defp bridge do
     start_supervised!(
