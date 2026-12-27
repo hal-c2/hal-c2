@@ -500,7 +500,8 @@ defmodule HalC2.Orchestration.Handoff do
   The token budget of a run sending `message` to `provider_thread`'s conversation:
   `%{window, reported, reserve, held, message, text}`, where `window` is the context
   window the provider last reported. When it never did, `reported` is false and `window`
-  is the one its session gave for the message's `model` (`modelWindows`), or 128,000.
+  is the one its session gave for the message's `model` (`modelWindows`), or 128,000;
+  an earlier run's answer then keeps the reserve of that run's own model's window.
   `reserve` what stays free for
   the agent's own work (a quarter of the window, at least 16,000 tokens or half of it),
   `held` how full the conversation is, `message` what the message and its
@@ -521,30 +522,43 @@ defmodule HalC2.Orchestration.Handoff do
   def room(state, provider_thread, message) do
     turns = own_turns(state, provider_thread)
     {from, used, reported, later} = newest_report(provider_thread, turns)
-    window = reported || model_window(provider_thread, message[:model]) || @assumed_window
-    reserve = max(div(window, 4), min(16_000, div(window, 2)))
+    window_of = &(reported || model_window(provider_thread, &1) || @assumed_window)
+    window = window_of.(message[:model])
+    answer = &reserve(window_of.(get_in(&1, ["modelSelection", "model"])))
 
-    unreported =
+    runs =
       for run <- StreamState.list(state, "run"),
           provider_thread != nil,
           run["providerThreadId"] == provider_thread["id"],
+          do: run
+
+    # The run that reported last may have answered again since, and may be gone.
+    since_report =
+      if later > 0,
+        do: later * answer.(Enum.find(runs, %{}, &((&1["ordinal"] || 0) == from))),
+        else: 0
+
+    unreported =
+      for run <- runs,
           is_integer(run["sentTokens"]),
           # A run that ended before its turn began sent nothing, taken back since or not.
           run["startedAt"] != nil or run["status"] not in ["rolled_back" | @finished],
           not unread?(state, run),
           (ordinal = run["ordinal"] || 0) > from,
           reduce: 0,
-          do: (sum -> sum + run["sentTokens"] + reserve * unanswered(run, turns[ordinal]))
+          do: (sum -> sum + run["sentTokens"] + answer.(run) * unanswered(run, turns[ordinal]))
 
     %{
       window: window,
-      reserve: reserve,
-      held: used + later * reserve + unreported,
+      reserve: reserve(window),
+      held: used + since_report + unreported,
       message: tokens(message.text) + Enum.sum_by(List.wrap(message.attachments), &attached/1),
       text: tokens(message.text),
       reported: reported != nil
     }
   end
+
+  defp reserve(window), do: max(div(window, 4), min(16_000, div(window, 2)))
 
   defp model_window(%{"modelWindows" => %{} = windows}, model), do: window(windows[model])
   defp model_window(_provider_thread, _model), do: nil

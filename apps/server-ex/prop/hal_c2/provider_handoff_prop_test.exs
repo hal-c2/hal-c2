@@ -24,7 +24,9 @@ defmodule HalC2.ProviderHandoffPropTest do
   text is the message's own (`text`): what the attachments take is an estimate.
   Not every report names the window (Claude's count after compacting does not): the
   window is the one the provider thread's reports named, whichever conversation they
-  came from, and the assumed one only when none did (`reported` says which).
+  came from, and the assumed one only when none did (`reported` says which). Then each
+  run is answered with up to the reserve of its own model's window, whatever model the
+  next message is for.
 
   And a law of the work a provider runs on in the background (`Handoff.left_busy/2`,
   `restart_busy/3`, `settings_busy/4`): a thread has worked on some providers, each of
@@ -70,18 +72,18 @@ defmodule HalC2.ProviderHandoffPropTest do
 
   property "the room never takes a conversation to be emptier than it is",
     numtests: HalC2.Prop.numtests(300) do
-    forall {window, model_window, old, current, since_set?, message} <-
-             {integer(8_000, 300_000), oneof([nil, integer(8_000, 1_000_000)]), list(old_run()),
-              list(current_run()), boolean(), message()} do
-      # Answers stay within the smallest reserve the room can use: the window's, or the
-      # model's or the assumed window's when no report names one.
-      unreported_window = model_window || 128_000
-      answer_cap = reserve(min(window, unreported_window))
+    forall {window, windows, old, current, since_set?, message} <-
+             {integer(8_000, 300_000), windows(), list(old_run()), list(current_run()), boolean(),
+              message()} do
+      unreported_window = windows["picked"] || 128_000
+
+      # A run's answers stay within the smallest reserve the room can use for it: the
+      # reported window's, or its model's when no report names one.
+      answer_cap = &reserve(min(window, windows[&1] || 128_000))
 
       {state, provider_thread, occupancy, newest, named?} =
         thread(window, old, current, since_set?, answer_cap)
 
-      windows = if model_window, do: %{"picked" => model_window}, else: %{"other" => 1}
       provider_thread = Map.put(provider_thread, "modelWindows", windows)
       room = Handoff.room(state, provider_thread, Map.put(message, :model, "picked"))
 
@@ -540,7 +542,17 @@ defmodule HalC2.ProviderHandoffPropTest do
   # and whether the report named the window.
   defp old_run, do: {integer(0, 50_000), oneof([nil, integer(0, 300_000)]), boolean()}
 
-  # A run of the new conversation's own provider thread with its turns (what each
+  # The windows the session gave its models: the next message's, another one's, or neither.
+  defp windows do
+    let {picked, other} <-
+          {oneof([nil, integer(8_000, 1_000_000)]), oneof([nil, integer(8_000, 1_000_000)])} do
+      for {model, window} <- [{"picked", picked}, {"other", other}], window, into: %{} do
+        {model, window}
+      end
+    end
+  end
+
+  # A run of the new conversation's own provider thread with its model, its turns (what each
   # answered as a share of the reserve, whether it reported and whether its report
   # named the window) and whether their ids sort against the order they started in, one
   # of it that ended before its turn began (it sent nothing), one the provider never
@@ -548,8 +560,8 @@ defmodule HalC2.ProviderHandoffPropTest do
   # provider thread.
   defp current_run do
     oneof([
-      {:own, integer(0, 40_000), non_empty(list({integer(0, 100), boolean(), boolean()})),
-       boolean()},
+      {:own, integer(0, 40_000), oneof(["picked", "other"]),
+       non_empty(list({integer(0, 100), boolean(), boolean()})), boolean()},
       {:unsent, integer(0, 40_000), oneof(["failed", "interrupted"])},
       {:never_started, integer(0, 40_000)},
       {:other, integer(0, 40_000)}
@@ -609,13 +621,13 @@ defmodule HalC2.ProviderHandoffPropTest do
           {entities ++ [run(ordinal, @other, sent), turn(ordinal, @other, 999_999, 1_000_000)],
            occupancy, newest, ordinal + 1, named?}
 
-        {:own, sent, turns, reversed?}, {entities, occupancy, _newest, ordinal, named?} ->
+        {:own, sent, model, turns, reversed?}, {entities, occupancy, _newest, ordinal, named?} ->
           {reports, {occupancy, newest, named?}} =
             turns
             |> Enum.with_index(1)
             |> Enum.map_reduce({occupancy + sent, :unreported, named?}, fn
               {{percent, reported?, names?}, step}, {occupancy, _newest, named?} ->
-                occupancy = occupancy + div(answer_cap * percent, 100)
+                occupancy = occupancy + div(answer_cap.(model) * percent, 100)
                 id = if reversed?, do: length(turns) + 1 - step, else: step
                 used = if reported?, do: occupancy
                 newest = if reported?, do: {:reported, occupancy}, else: :unreported
@@ -624,8 +636,9 @@ defmodule HalC2.ProviderHandoffPropTest do
                  {occupancy, newest, named? or (reported? and names?)}}
             end)
 
-          {entities ++ [run(ordinal, @own, sent) | reports], occupancy, newest, ordinal + 1,
-           named?}
+          {"run", run} = run(ordinal, @own, sent)
+          run = {"run", Map.put(run, "modelSelection", %{"model" => model})}
+          {entities ++ [run | reports], occupancy, newest, ordinal + 1, named?}
       end)
 
     # A provider thread whose first conversation is its only one may not say where it

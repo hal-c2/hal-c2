@@ -725,7 +725,9 @@ defmodule HalC2.Steps.Providers.GrokWork do
       |> open_turn(monitor("mon-1", @watch) ++ monitor("mon-2", @other_watch), "mon-2")
       |> reminds(~s(Monitor "#{@watch}" ended cleanly.))
       |> answered()
-      |> reminds(~s(Monitor "#{@other_watch}" ended cleanly.))
+      |> notify("x.ai/task_completed", %{
+        "update" => %{"task_snapshot" => %{"task_id" => @other_watch, "status" => "completed"}}
+      })
       |> says(result(@watch))
       |> held()
 

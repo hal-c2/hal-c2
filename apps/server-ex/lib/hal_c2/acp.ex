@@ -333,28 +333,27 @@ defmodule HalC2.Acp do
   one starting with `~` is given as the folder in the user's home.
   """
   def instance_env(id, settings \\ HalC2.Settings.settings()) when is_binary(id) do
+    instance = instance(id, settings)
+
     base =
-      case instance(id, settings) do
-        {"grok", entry} ->
-          id |> HalC2.ProviderSecrets.environment(entry) |> Enum.map(&grok_home/1)
-
-        {_driver, entry} ->
-          HalC2.ProviderSecrets.environment(id, entry)
-
-        nil ->
-          []
+      case instance do
+        {_driver, entry} -> HalC2.ProviderSecrets.environment(id, entry)
+        nil -> []
       end
 
-    case HalC2.Plugins.ProviderRoutes.get(id) do
-      %{route: %{"env" => %{} = env}} when map_size(env) > 0 ->
-        base
-        |> Map.new()
-        |> Map.merge(env)
-        |> Enum.to_list()
+    env =
+      case HalC2.Plugins.ProviderRoutes.get(id) do
+        %{route: %{"env" => %{} = env}} when map_size(env) > 0 ->
+          base
+          |> Map.new()
+          |> Map.merge(env)
+          |> Enum.to_list()
 
-      _ ->
-        base
-    end
+        _ ->
+          base
+      end
+
+    if match?({"grok", _entry}, instance), do: Enum.map(env, &grok_home/1), else: env
   end
 
   defp grok_home({"GROK_HOME", dir}),

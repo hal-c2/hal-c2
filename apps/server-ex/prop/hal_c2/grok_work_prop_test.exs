@@ -61,12 +61,12 @@ defmodule HalC2.GrokWorkPropTest do
 
   # runs: every turn's status, in order; turn: nil, :running, or :held once its answer is
   # complete; work: the status of each task a call or a check listed, by task; ended: how
-  # each task Grok said ended did, listed or not; owed: the tasks an open turn
-  # waits to hear of; quiet: whether it ends if Grok says no more; calls: the calls so
+  # each task Grok said ended did, listed or not; owed: the tasks an open turn waits to
+  # hear of, and whether for their `:result` or a `:report` on them; quiet: whether it ends if Grok says no more; calls: the calls so
   # far; mode: the thread's permissions, which a running Grok cannot change; grok: the
   # mode the last one was started with.
   def initial_state do
-    %{runs: [], turn: nil, work: %{}, ended: %{}, owed: [], quiet: false, calls: 0}
+    %{runs: [], turn: nil, work: %{}, ended: %{}, owed: %{}, quiet: false, calls: 0}
     |> Map.merge(%{mode: "full-access", grok: "full-access"})
   end
 
@@ -133,32 +133,36 @@ defmodule HalC2.GrokWorkPropTest do
     state = %{state | calls: state.calls + 1}
 
     if state.turn,
-      do: state |> sign() |> owing(task, [:held]) |> finish(task, "cancelled"),
+      do: state |> sign() |> owing(task, :report, [:held]) |> finish(task, "cancelled"),
       else: state
   end
 
   def next_state(state, _result, {:call, _, :notice, [task, status]}),
-    do: state |> owing(task, [:held]) |> finish(task, status)
+    do: state |> owing(task, :report, [:held]) |> finish(task, status)
 
   def next_state(state, _result, {:call, _, :told_ended, [task, status]}),
-    do: state |> owing(task, [:running, :held]) |> finish(task, status)
+    do: state |> owing(task, :result, [:running, :held]) |> finish(task, status)
 
   def next_state(state, _result, {:call, _, name, _}) when name in [:printed, :think],
     do: sign(state)
 
-  def next_state(state, _result, {:call, _, :say, []}), do: sign(%{state | owed: []})
+  # Text is a report on every task that is owed one, and the result of none.
+  def next_state(state, _result, {:call, _, :say, []}) do
+    results = for {task, :result} <- state.owed, into: %{}, do: {task, :result}
+    sign(%{state | owed: results})
+  end
 
   def next_state(state, _result, {:call, _, :answer, []}),
-    do: if(state.owed == [], do: over(state, "completed"), else: %{state | turn: :held})
+    do: if(state.owed == %{}, do: over(state, "completed"), else: %{state | turn: :held})
 
   def next_state(state, _result, {:call, _, :quiet, []}),
     do: if(state.quiet, do: over(state, "completed"), else: state)
 
   def next_state(state, _result, {:call, _, :waited, [task]}) do
-    waiting? = task in state.owed
+    waiting? = is_map_key(state.owed, task)
     state = paid(state, task)
 
-    if waiting? and state.turn == :held and state.owed == [],
+    if waiting? and state.turn == :held and state.owed == %{},
       do: over(state, "completed"),
       else: state
   end
@@ -172,7 +176,7 @@ defmodule HalC2.GrokWorkPropTest do
   defp turn(state) do
     state = if state.mode == state.grok, do: state, else: cut_off(state)
     runs = state.runs ++ ["running"]
-    %{state | runs: runs, turn: :running, owed: [], quiet: false, grok: state.mode}
+    %{state | runs: runs, turn: :running, owed: %{}, quiet: false, grok: state.mode}
   end
 
   defp cut_off(state) do
@@ -185,20 +189,20 @@ defmodule HalC2.GrokWorkPropTest do
       state
       | runs: List.replace_at(state.runs, -1, status),
         turn: nil,
-        owed: [],
+        owed: %{},
         quiet: false
     }
 
   # Anything Grok does while nothing is owed: the held turn may end once it is quiet.
-  defp sign(%{turn: :held, owed: []} = state), do: %{state | quiet: true}
+  defp sign(%{turn: :held, owed: owed} = state) when owed == %{}, do: %{state | quiet: true}
   defp sign(state), do: state
 
-  defp paid(state, task), do: %{state | owed: List.delete(state.owed, task)}
+  defp paid(state, task), do: %{state | owed: Map.delete(state.owed, task)}
 
   # The first word of an end is one Grok has more to say of.
-  defp owing(state, task, turns) do
+  defp owing(state, task, what, turns) do
     if state.turn in turns and state.ended[task] == nil,
-      do: %{state | owed: [task | state.owed], quiet: false},
+      do: %{state | owed: Map.put(state.owed, task, what), quiet: false},
       else: state
   end
 

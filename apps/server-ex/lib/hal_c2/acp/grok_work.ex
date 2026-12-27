@@ -78,7 +78,7 @@ defmodule HalC2.Acp.GrokWork do
   @doc "The waits to ask for again when the runtime that asked for them is gone."
   def waits(work) do
     quiet = if work.quiet, do: [{:quiet, work.quiet, work.ms.quiet}], else: []
-    for({task, ms} <- work.owed, do: {:wait, task, ms}) ++ quiet
+    for({task, what} <- work.owed, do: {:wait, task, work.ms[what]}) ++ quiet
   end
 
   @doc "Takes an event: the work after it, and the changes it makes, in order."
@@ -86,8 +86,11 @@ defmodule HalC2.Acp.GrokWork do
   def handle(work, :turn), do: {%{work | turn: :running, owed: %{}, quiet: nil}, []}
   def handle(work, :over), do: {%{work | turn: nil, owed: %{}, quiet: nil}, []}
 
-  # What Grok says after a task's end is its report on it.
-  def handle(work, :said), do: rest(%{work | owed: %{}})
+  # What Grok says after a task's end is its report on it, and on any other it owes one:
+  # nothing tells them apart. It is no task's result.
+  def handle(work, :said),
+    do: rest(%{work | owed: Map.reject(work.owed, &match?({_task, :report}, &1))})
+
   def handle(work, :heard), do: rest(work)
 
   def handle(%{turn: :running} = work, :answered) do
@@ -145,7 +148,7 @@ defmodule HalC2.Acp.GrokWork do
     {work, changes} = finish(work, task, status, info)
 
     if work.turn == :answered and not known?,
-      do: owe(work, task, work.ms.report, changes),
+      do: owe(work, task, :report, changes),
       else: {work, changes}
   end
 
@@ -153,12 +156,9 @@ defmodule HalC2.Acp.GrokWork do
     known? = known?(work, task)
     {work, changes} = finish(work, task, status, info)
 
-    case work.turn do
-      _ when known? -> {work, changes}
-      :running -> owe(work, task, work.ms.result, changes)
-      :answered -> owe(work, task, work.ms.report, changes)
-      nil -> {work, changes}
-    end
+    if work.turn == nil or known?,
+      do: {work, changes},
+      else: owe(work, task, :result, changes)
   end
 
   def handle(work, {:waited, task}) when is_map_key(work.owed, task) do
@@ -188,8 +188,9 @@ defmodule HalC2.Acp.GrokWork do
   defp output(task, %{output: text}) when is_binary(text), do: [{:output, task, text}]
   defp output(_task, _info), do: []
 
-  defp owe(work, task, ms, changes) do
-    {%{work | owed: Map.put(work.owed, task, ms), quiet: nil}, changes ++ [{:wait, task, ms}]}
+  defp owe(work, task, what, changes) do
+    {%{work | owed: Map.put(work.owed, task, what), quiet: nil},
+     changes ++ [{:wait, task, work.ms[what]}]}
   end
 
   defp settle(work), do: {%{work | turn: nil, owed: %{}, quiet: nil}, [:settle]}

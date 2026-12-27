@@ -3196,6 +3196,44 @@ defmodule HalC2.Orchestration.HandoffTest do
       assert %{window: 64_000, reported: true} = room.([window(64_000)], "big")
     end
 
+    test "keeps an earlier run's answer the room its own model could have filled" do
+      windows = %{"wide" => 128_000, "narrow" => 100_000}
+      thread = %{"id" => "pt", "modelWindows" => windows}
+
+      run = fn ordinal ->
+        {"run",
+         %{
+           "id" => "run-#{ordinal}",
+           "ordinal" => ordinal,
+           "providerThreadId" => "pt",
+           "status" => "completed",
+           "startedAt" => "2026-10-01T10:0#{ordinal}:00Z",
+           "sentTokens" => 1_000,
+           "modelSelection" => %{"model" => "wide"}
+         }}
+      end
+
+      turn = fn ordinal, id, usage ->
+        {"provider-turn",
+         %{
+           "id" => id,
+           "ordinal" => ordinal,
+           "providerThreadId" => "pt",
+           "startedAt" => "2026-10-01T10:0#{ordinal}:00.#{id}Z",
+           "tokenUsage" => usage
+         }}
+      end
+
+      message = %{text: "", attachments: [], model: "narrow"}
+      room = &Handoff.room(state(&1), thread, message)
+
+      assert %{window: 100_000, reserve: 25_000, held: 66_000} = room.([run.(1), run.(2)])
+
+      # So does a turn after its run's last report, when no report named the window.
+      reported = [run.(1), turn.(1, "1", %{"usedTokens" => 5_000}), turn.(1, "2", nil)]
+      assert %{reserve: 25_000, held: 37_000} = room.(reported)
+    end
+
     # A file goes to the provider as its path; the agent reads what it needs of it.
     test "is not made of what its attachments are estimated to take" do
       files = for n <- 1..100, do: %{type: "file", name: "f#{n}.txt", size_bytes: 400}

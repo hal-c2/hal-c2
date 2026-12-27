@@ -82,6 +82,25 @@ defmodule HalC2.Acp.GrokWorkTest do
       assert Enum.drop(changes, 3) == [[{:wait, "b", 25_000}], [], [], [:settle]]
     end
 
+    test "what Grok says is its report on every task it owes one, and no task's result" do
+      {_changes, work} =
+        run([
+          :turn,
+          {:told_ended, "a", "completed", %{}},
+          :said,
+          :answered,
+          {:ended, "b", "completed", %{}},
+          {:told_ended, "c", "completed", %{}},
+          {:ended, "d", "completed", %{}}
+        ])
+
+      {changes, work} = run([:said, {:checked, "a", "completed", %{}}], work)
+      assert changes == [[], []]
+      assert GrokWork.waits(work) == [{:wait, "c", 60_000}]
+
+      assert {[[{:quiet, 1, 3_000}]], _work} = run([{:checked, "c", "completed", %{}}], work)
+    end
+
     test "a Stop ends what runs, and later word of it changes nothing" do
       {_changes, work} = run([:turn, {:started, "a", @command}, :over, :stopped])
       refute GrokWork.held?(work)
@@ -99,7 +118,7 @@ defmodule HalC2.Acp.GrokWorkTest do
       ended = {:told_ended, "a", "completed", %{}}
       {_changes, work} = run([:turn, ended, :answered])
       assert GrokWork.waits(work) == [{:wait, "a", 60_000}]
-      {_changes, work} = run([:said], work)
+      {_changes, work} = run([{:checked, "a", "completed", %{}}], work)
       assert GrokWork.waits(work) == [{:quiet, 1, 3_000}]
     end
   end
