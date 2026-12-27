@@ -3869,6 +3869,36 @@ defmodule HalC2.Test.Mc.World do
   end
 
   @doc """
+  Ends the thread's running Codex turn (`running_turn/2`) at the account's usage limit, no
+  reset named, as the (fake) app-server does; returns the context once the run failed.
+  """
+  def reach_codex_limit(context, thread) do
+    {_pid, state} = codex_runtime(context, thread)
+    turn = %{"threadId" => state.native_thread_id, "turnId" => state.turn.native_turn_id}
+    error = %{"message" => "You've hit your usage limit."}
+
+    context
+    |> codex_notify(
+      thread,
+      "error",
+      Map.merge(turn, %{
+        "willRetry" => false,
+        "error" => Map.put(error, "codexErrorInfo", "usageLimitExceeded")
+      })
+    )
+    |> codex_notify(thread, "turn/completed", %{
+      "turn" => %{"id" => state.turn.native_turn_id, "status" => "failed", "error" => error}
+    })
+    |> tap(fn context ->
+      await_state(
+        context,
+        thread,
+        &(&1.entities["run"][context.running]["status"] == "failed")
+      )
+    end)
+  end
+
+  @doc """
   Makes the fake Claude (`test/support/fake_claude.py`) log the text of every user
   message it receives from now on, for `claude_prompts/1`; returns the context.
   """

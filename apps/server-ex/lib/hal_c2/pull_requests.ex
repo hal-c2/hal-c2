@@ -4,7 +4,7 @@ defmodule HalC2.PullRequests do
   its checkout's primary remote; GitHub repositories are read and changed through `gh`
   (`HalC2.PullRequests.GitHub`). The listing also reads GitLab, Forgejo, Azure DevOps
   and Bitbucket projects (`HalC2.PullRequests.Hosts`), and a GitLab merge request's
-  preview, detail, checks, conversation and diff are read through `glab`
+  preview, detail, checks, conversation and diff are read, and it is merged, through `glab`
   (`HalC2.PullRequests.GitLab`); other operations on those hosts are answered with
   `PullRequestUnavailableError` (`provider-unsupported`).
 
@@ -203,6 +203,7 @@ defmodule HalC2.PullRequests do
     "setThreadResolution" => :set_thread_resolution,
     "setReaction" => :set_reaction,
     "invalidate" => :invalidate,
+    "reportState" => :report_state,
     "reviewerCandidates" => :reviewer_candidates,
     "requestReviewers" => :request_reviewers,
     "labelCandidates" => :label_candidates,
@@ -1645,9 +1646,38 @@ defmodule HalC2.PullRequests do
               do: project,
               else: %{project | repository: repository}
 
-          {ref, GitLab.summary(project, number)}
+          {ref, watched_gitlab(project, number)}
       end
     end)
+  end
+
+  @watched_for 600_000
+
+  # `GitLab.summary/2`, which costs several reads, or its last answer while one query
+  # (`GitLab.fingerprint/2`) says nothing it reads has changed, for ten minutes at most
+  # (upstream #34638). A server that does not answer the query is not asked it again
+  # for as long.
+  defp watched_gitlab(project, number) do
+    key = reads_key(project, number, :watched)
+    at = now()
+    kept = key && Reads.last_good(key, at, @watched_for)
+
+    if key == nil or match?({:ok, {nil, _}, _}, kept) do
+      GitLab.summary(project, number)
+    else
+      token = Reads.token()
+      print = GitLab.fingerprint(project, number)
+
+      case kept do
+        {:ok, {^print, summary}, _at} ->
+          summary
+
+        _ ->
+          summary = GitLab.summary(project, number)
+          if is_map(summary), do: Reads.put(key, at, {print, summary}, token)
+          summary
+      end
+    end
   end
 
   defp bare_host(ref), do: RepositoryKey.host_name(ref["host"] || "")
@@ -1868,16 +1898,33 @@ defmodule HalC2.PullRequests do
       "runAction",
       fn
         %{kind: "azure-devops"} = project, ctx -> azure_action(project, ctx, input, seen)
+        %{kind: "gitlab"} = project, ctx -> gitlab_action(project, ctx, input, seen)
         _project, ctx -> github_action(ctx, input, seen)
       end,
-      ["github", "azure-devops"]
+      # The rest of what GitLab can do (`@host_capabilities`) is not served here yet.
+      ["github", "azure-devops" | if(input["action"] == "merge", do: ["gitlab"], else: [])]
     )
   end
 
   # Azure says nothing of what the user may do, so an action it has is asked of it.
   defp azure_action(project, ctx, input, seen) do
     action = input["action"]
-    capabilities = Azure.capabilities()
+
+    unless_lacking(input, Azure.capabilities(), fn ->
+      Azure.action(project, ctx.number, action, input["mergeMethod"], seen)
+    end)
+  end
+
+  # GitLab says no to who may not merge, and to a method its project does not allow.
+  defp gitlab_action(project, ctx, input, seen) do
+    unless_lacking(input, GitLab.capabilities(), fn ->
+      GitLab.merge(project, ctx.number, input["mergeMethod"], seen)
+    end)
+  end
+
+  # `fun` for an action the host has with the method it is asked by, on one pull request.
+  defp unless_lacking(input, capabilities, fun) do
+    action = input["action"]
 
     cond do
       input["stackNumber"] != nil ->
@@ -1893,7 +1940,7 @@ defmodule HalC2.PullRequests do
         refuse("runAction", "This host cannot merge with the #{input["mergeMethod"]} strategy.")
 
       true ->
-        Azure.action(project, ctx.number, action, input["mergeMethod"], seen)
+        fun.()
     end
   end
 
@@ -2254,6 +2301,25 @@ defmodule HalC2.PullRequests do
     Refreshes.bump()
     {:ok, nil}
   end
+
+  @doc """
+  `pullRequests.reportState`: a client read a pull request through another environment and
+  says which state it was in, as this MC's links may not show it. Only a hint: this MC asks
+  the host itself before anything changes (`HalC2.PullRequests.Sync.told/1`).
+  """
+  def report_state(%{"host" => host, "repository" => repository, "number" => number} = said)
+      when is_binary(host) and host != "" and is_binary(repository) and repository != "" and
+             is_integer(number) and number > 0 do
+    if said["state"] in ~w(open closed merged) do
+      HalC2.PullRequests.Sync.told(Map.take(said, ~w(host repository number state)))
+      {:ok, nil}
+    else
+      report_state(nil)
+    end
+  end
+
+  def report_state(_said),
+    do: {:error, "A pull request's host, repository, number and state are needed."}
 
   # A hand refresh also lets a repository GitHub kept giving up on be read at once.
   # Which account reads a reference does not matter to forgetting it, nor is worth a
@@ -2884,8 +2950,14 @@ defmodule HalC2.PullRequests do
           on_host = Enum.filter(all, &on_host?(&1, host))
 
           case Enum.find(on_host, &same?(&1.repository, repository)) || List.first(on_host) do
-            nil -> unavailable("provider-unsupported", nil)
-            route -> {:ok, %{on_server(route, host) | repository: repository}}
+            route when route != nil ->
+              {:ok, %{on_server(route, host) | repository: repository}}
+
+            # With no checkout there, nothing says which account this would act as.
+            nil ->
+              if ref["expectedAccountId"],
+                do: unverified(nil),
+                else: unavailable("provider-unsupported", nil)
           end
       end
 
@@ -2935,14 +3007,18 @@ defmodule HalC2.PullRequests do
         refuse("routeIdentity", unreadable)
 
       _ ->
-        refuse(
-          "routeIdentity",
-          "The #{if project.kind == "forgejo", do: "Forgejo", else: "GitHub"} account could not be verified before starting the operation."
-        )
+        unverified(project.kind)
     end
   end
 
   defp verified(project, _ref), do: {:ok, project}
+
+  defp unverified(kind) do
+    refuse(
+      "routeIdentity",
+      "The #{if kind == "forgejo", do: "Forgejo", else: "GitHub"} account could not be verified before starting the operation."
+    )
+  end
 
   # Why the token saved for a GitHub host cannot be used, or nil.
   defp unreadable(host) do

@@ -12,7 +12,7 @@ defmodule HalC2.PullRequests.SeenCommitTest do
 
   @moduletag :tmp_dir
   @files %{"lib/tax.ex" => "t1", "docs/tax.md" => "d1", "README.md" => "r1", "vendor/sdk" => "s1"}
-  @merging ["github", "forgejo", "azure-devops"]
+  @merging ["github", "gitlab", "forgejo", "azure-devops"]
   @moved ~r/^There are new commits since you read this, so .+\. Refresh it before trying again\.$/
 
   setup %{tmp_dir: dir} = tags do
@@ -155,8 +155,8 @@ defmodule HalC2.PullRequests.SeenCommitTest do
     end
   end
 
-  # gh asks for the merge a moment after the pull request was read, and Forgejo likewise.
-  for {host, nth} <- [{"github", 2}, {"forgejo", 4}] do
+  # gh asks for the merge a moment after the pull request was read, and the others likewise.
+  for {host, nth} <- [{"github", 2}, {"gitlab", 2}, {"forgejo", 4}] do
     test "a commit pushed between #{host}'s read and its merge is not merged" do
       host = unquote(host)
       Pull.push_before(unquote(nth), %{})

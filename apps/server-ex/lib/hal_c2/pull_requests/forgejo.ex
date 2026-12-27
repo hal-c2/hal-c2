@@ -102,7 +102,7 @@ defmodule HalC2.PullRequests.Forgejo do
           end
         end)
 
-      {checks_state, failed_checks, passed} =
+      {checks_state, failed_checks, counts} =
         check_summary(
           cwd,
           target,
@@ -146,7 +146,7 @@ defmodule HalC2.PullRequests.Forgejo do
           do: summary,
           else: Map.put(summary, "failedChecks", failed_checks)
       end)
-      |> then(&if(passed == nil, do: &1, else: Map.put(&1, "checksPassed", passed)))
+      |> Map.merge(counts)
     else
       :missing ->
         nil
@@ -218,8 +218,10 @@ defmodule HalC2.PullRequests.Forgejo do
   # read — a page of successes says nothing of the next) and the ones that
   # failed, named with their links, for a wake to name. When the base branch
   # requires checks (`required/2`), only the statuses they match count, and
-  # one with no status yet keeps them pending (upstream #18775). Last, how many
-  # passed once they all do.
+  # one with no status yet keeps them pending (upstream #18775). Last, the snapshot's
+  # counts once those pass: how many did (`checksPassed`) and, where only the required
+  # ones count, how many of all the statuses did (`checksAllPassed`), nil until every
+  # one has finished without failing (upstream #23904).
   defp check_summary(cwd, target, base, pull, required) do
     with {:ok, statuses} <- commit_statuses(cwd, target, base, get_in(pull, ["head", "sha"])) do
       counted = Enum.filter(statuses, &required?(required, &1["context"]))
@@ -250,11 +252,25 @@ defmodule HalC2.PullRequests.Forgejo do
           true -> nil
         end
 
-      {state, failed, if(state == "passing", do: Enum.count(states, &(&1 == "success")))}
+      {state, failed, if(state == "passing", do: counts(states, statuses, required), else: %{})}
     else
-      _ -> {nil, [], nil}
+      _ -> {nil, [], %{}}
     end
   end
+
+  defp counts(states, _statuses, []), do: %{"checksPassed" => successes(states)}
+
+  defp counts(states, statuses, _required) do
+    all = Enum.map(statuses, &check_status/1)
+    finished? = not Enum.any?(all, &(&1 in ~w(pending failure)))
+
+    %{
+      "checksPassed" => successes(states),
+      "checksAllPassed" => if(finished?, do: successes(all))
+    }
+  end
+
+  defp successes(states), do: Enum.count(states, &(&1 == "success"))
 
   # A status's state as a `PullRequestCheckStatus`. A job that did not run is
   # `skipped` and a `warning` is `neutral`: neither is still running, so neither keeps

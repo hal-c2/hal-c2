@@ -14,7 +14,9 @@ defmodule HalC2.PullRequests.Sync do
   is said of each project's reads apart: one whose read fails is read again while the
   other goes on (upstream #18854). The stack is read only when the snapshot changed. A
   newly linked pull request, `request/1` (after an action or a refresh) and a read
-  anywhere that saw a state the link does not show (`seen/1`) sync at once. `sweep/0`
+  anywhere that saw a state the link does not show (`seen/1`) sync at once. A state another
+  environment says it saw (`told/1`) is only a reason to look: it has the host asked, once
+  in five minutes however often it is said, and is never written itself. `sweep/0`
   runs a sweep now and returns when it is done. A sidebar row leaves out a busy thread's
   older finished links (`HalC2.Projection.PullRequests.for_row/1`); those are read from
   the thread only when a request, a read or a retry is after a pull request no row
@@ -59,8 +61,10 @@ defmodule HalC2.PullRequests.Sync do
   @slow_interval 15 * 60_000
   # How long a request that found no link waits for a row to show one.
   @missed_for 60_000
+  # How long a state told of a pull request asks its host nothing more.
+  @told_for 5 * 60_000
   @snapshot_fields ~w(state title headBranch baseBranch isDraft updatedAt closedAt mergedAt)
-  @optional_fields ~w(author headSha additions deletions changedFiles reviewDecision checksState checksPassed failedChecks mergeability activity ownActivity activities ownActivities commentStamp mergeQueue mergeQueueRemoval checksMissingSince noChecks checksSeenHead checksRunning checksDue)
+  @optional_fields ~w(author headSha additions deletions changedFiles reviewDecision checksState checksPassed checksAllPassed checksAwaitingApproval failedChecks mergeability needsRebase activity ownActivity activities ownActivities commentStamp mergeQueue mergeQueueRemoval checksMissingSince noChecks checksSeenHead checksRunning checksDue)
 
   @doc "Options: `interval`, the sweep period in ms, or nil for no timer and no first sweep."
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -97,6 +101,12 @@ defmodule HalC2.PullRequests.Sync do
   def seen([]), do: :ok
   def seen(pulls), do: GenServer.cast(__MODULE__, {:seen, pulls})
 
+  @doc """
+  As `seen/1` for one pull request, of a read this MC did not make: the same state said of
+  it again within five minutes of having it read asks nothing.
+  """
+  def told(pull), do: GenServer.cast(__MODULE__, {:told, pull})
+
   @impl true
   def init(opts) do
     :ok = HalC2.Shell.subscribe(self())
@@ -114,7 +124,8 @@ defmodule HalC2.PullRequests.Sync do
        omitted: %{},
        missed: %{},
        absent: MapSet.new(),
-       refusals: %{}
+       refusals: %{},
+       told: %{}
      }}
   end
 
@@ -125,7 +136,7 @@ defmodule HalC2.PullRequests.Sync do
   # forgotten there, as at a restart.
   @impl true
   def code_change(_old_vsn, state, _extra),
-    do: {:ok, Map.merge(%{refusals: %{}, missed: %{}, absent: MapSet.new()}, state)}
+    do: {:ok, Map.merge(%{refusals: %{}, missed: %{}, absent: MapSet.new(), told: %{}}, state)}
 
   @impl true
   def handle_call(:sweep, _from, state), do: {:reply, :ok, sweep(state, nil), :hibernate}
@@ -144,43 +155,16 @@ defmodule HalC2.PullRequests.Sync do
   end
 
   def handle_cast({:seen, pulls}, state) do
-    seen =
-      Map.new(pulls, fn pull ->
-        %{"host" => host, "repository" => repository, "number" => number} = named(pull)
-        {{repository, number}, {host, pull["state"]}}
-      end)
+    {state, keys} = seen_keys(state, pulls)
+    {:noreply, request_keys(state, keys), :hibernate}
+  end
 
-    # The pull request a link is to, when the read saw it, and whether the link shows
-    # another state: `{pull, differs?}`, else nil.
-    about = fn link ->
-      %{"host" => link_host} = normalized = Links.normalize(link)
-      pull = {normalized["repository"], normalized["number"]}
-
-      case seen[pull] do
-        {host, read} when host in [nil, link_host] ->
-          {pull, match?(%{"state" => known} when known != read, link["snapshot"])}
-
-        _ ->
-          nil
-      end
-    end
-
-    differs? = &match?({_, true}, about.(&1))
-    rows = threads()
-    shown = for row <- rows, link <- Links.visible(row["pullRequests"] || []), do: {row, link}
-    keys = for {_, link} = entry <- shown, differs?.(link), uniq: true, do: group(entry)
-    found = for {_, link} <- shown, {pull, _} <- [about.(link)], into: MapSet.new(), do: pull
-
-    # A pull request no row shows may be a thread's older finished link, left out of it. A
-    # sweep looks through those anyway.
-    {state, keys} =
-      if keys != [] or MapSet.size(found) < map_size(seen) do
-        {state, more} = omitted_keys(state, rows, differs?)
-        {state, Enum.uniq(keys ++ more)}
-      else
-        {state, keys}
-      end
-
+  def handle_cast({:told, pull}, state) do
+    now = System.system_time(:millisecond)
+    state = %{state | told: Map.reject(state.told, fn {_said, at} -> now - at >= @told_for end)}
+    said = {named(pull), pull["state"]}
+    {state, keys} = if state.told[said], do: {state, []}, else: seen_keys(state, [pull])
+    state = if keys == [], do: state, else: put_in(state.told[said], now)
     {:noreply, request_keys(state, keys), :hibernate}
   end
 
@@ -212,6 +196,46 @@ defmodule HalC2.PullRequests.Sync do
   end
 
   def handle_info(_other, state), do: {:noreply, state}
+
+  # The groups of the links that show another state than a read saw of their pull request
+  # (`seen/1`).
+  defp seen_keys(state, pulls) do
+    seen =
+      Map.new(pulls, fn pull ->
+        %{"host" => host, "repository" => repository, "number" => number} = named(pull)
+        {{repository, number}, {host, pull["state"]}}
+      end)
+
+    # The pull request a link is to, when the read saw it, and whether the link shows
+    # another state: `{pull, differs?}`, else nil.
+    about = fn link ->
+      %{"host" => link_host} = normalized = Links.normalize(link)
+      pull = {normalized["repository"], normalized["number"]}
+
+      case seen[pull] do
+        {host, read} when host in [nil, link_host] ->
+          {pull, match?(%{"state" => known} when known != read, link["snapshot"])}
+
+        _ ->
+          nil
+      end
+    end
+
+    differs? = &match?({_, true}, about.(&1))
+    rows = threads()
+    shown = for row <- rows, link <- Links.visible(row["pullRequests"] || []), do: {row, link}
+    keys = for {_, link} = entry <- shown, differs?.(link), uniq: true, do: group(entry)
+    found = for {_, link} <- shown, {pull, _} <- [about.(link)], into: MapSet.new(), do: pull
+
+    # A pull request no row shows may be a thread's older finished link, left out of it. A
+    # sweep looks through those anyway.
+    if keys != [] or MapSet.size(found) < map_size(seen) do
+      {state, more} = omitted_keys(state, rows, differs?)
+      {state, Enum.uniq(keys ++ more)}
+    else
+      {state, keys}
+    end
+  end
 
   # `ref`, however its repository is written, as a link's key names it
   # (`Links.normalize/1`), so the two compare; its host is nil when not known.
@@ -798,7 +822,8 @@ defmodule HalC2.PullRequests.Sync do
 
     seen? =
       is_binary(head) and
-        (fields["checksState"] != nil or previous["checksSeenHead"] == head or
+        (fields["checksState"] != nil or fields["checksSeenHead"] == head or
+           previous["checksSeenHead"] == head or
            (previous["headSha"] == head and previous["checksState"] != nil))
 
     fields = Map.put(fields, "checksSeenHead", if(seen?, do: head))

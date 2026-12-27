@@ -238,6 +238,22 @@ defmodule HalC2.PullRequests.SubscriptionsTest do
       assert {_, []} = told(link, passes("b", 2))
     end
 
+    # Upstream #23904: `checksAllPassed` is nil while a check the branch does not
+    # require has not finished.
+    test "wake it once more when the ones the branch does not require finish" do
+      early = Map.put(passes("a", 1), "checksAllPassed", nil)
+      assert {link, [:checks_passed]} = told(asked(), early)
+      assert {link, []} = told(link, early)
+
+      rest = %{early | "checksAllPassed" => 2}
+      assert {done, [:checks_passed]} = told(link, rest)
+      assert Wakes.wake("t1", [{done, [:checks_passed]}])["text"] =~ "- All 2 checks passed."
+
+      # An optional job that comes later is none of what was waited for.
+      assert {done, []} = told(done, %{early | "checksAllPassed" => nil})
+      assert {_, []} = told(done, %{early | "checksAllPassed" => 3})
+    end
+
     test "wait for a busy thread" do
       waiting = asked()
       assert {[^waiting], _, []} = Wakes.hear([waiting], false, false)
@@ -287,6 +303,33 @@ defmodule HalC2.PullRequests.SubscriptionsTest do
 
       assert %{"outcome" => "completed", "summary" => "acme/shop#7: checks passed"} =
                wake.(passes("a", 2))["notification"]
+    end
+  end
+
+  # `checksAwaitingApproval` (upstream #24599) and `needsRebase` (#30312) name the head.
+  for {field, change, kind, line} <- [
+        {"checksAwaitingApproval", :awaiting_approval, "checks",
+         "Its checks are held for approval"},
+        {"needsRebase", :needs_rebase, "conflicts", "It needs a rebase onto its base branch"}
+      ] do
+    test "#{field} is told once for a head" do
+      told = fn link, head ->
+        link = put_in(link, ["snapshot", unquote(field)], head)
+        {_, [link], news} = Wakes.hear([link], false, true)
+        {link, Enum.flat_map(news, &elem(&1, 1))}
+      end
+
+      {link, _} = told.(link(:all, %{}), nil)
+      assert {link, [unquote(change)]} = told.(link, "a")
+      assert Wakes.wake("t1", [{link, [unquote(change)]}])["text"] =~ unquote(line)
+
+      # A read that says nothing of it does not have it told again.
+      assert {link, []} = told.(link, nil)
+      assert {link, []} = told.(link, "a")
+      assert {link, [unquote(change)]} = told.(link, "b")
+
+      others = Wakes.events() -- [unquote(kind)]
+      assert {_, []} = told.(Wakes.resubscribe(link, others), "c")
     end
   end
 

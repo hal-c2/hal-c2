@@ -277,6 +277,7 @@ const PULL_REQUEST_METHODS = [
   WS_METHODS.pullRequestsSetThreadResolution,
   WS_METHODS.pullRequestsSetReaction,
   WS_METHODS.pullRequestsInvalidate,
+  WS_METHODS.pullRequestsReportState,
   WS_METHODS.pullRequestsReviewerCandidates,
   WS_METHODS.pullRequestsRequestReviewers,
   WS_METHODS.pullRequestsLabelCandidates,

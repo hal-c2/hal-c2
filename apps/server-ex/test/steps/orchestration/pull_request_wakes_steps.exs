@@ -4,6 +4,9 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
   of `features/source-control/pull-request-threads.feature`, whose thread "t1" watches
   pull request 42 of its background's "acme/shop" (`watching/2`).
 
+  The one step of `features/source-control/agent-code-review.feature` about what a watch
+  reads is here too.
+
   The project is a GitHub checkout and `gh` is a fake whose batched summary read
   (`summaries` in `test/support/fake_gh.py`) answers from the pull requests the
   scenario keeps in `context.prs`, signed in as "monalisa". "The MC reads" is a sync
@@ -1318,6 +1321,383 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     }
   end
 
+  # --- a provider at its usage limit --------------------------------------------------
+
+  step "{string} is on Codex and Codex has reached its usage limit",
+       %{args: [thread]} = context do
+    context
+    |> World.providers()
+    |> World.patch_thread(thread, %{
+      "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"},
+      "providerInstanceId" => "codex"
+    })
+    |> World.running_turn(thread)
+    |> World.reach_codex_limit(thread)
+  end
+
+  # The news waits on the link, unheard, rather than as a message in the queue.
+  step "a wake about {string} is queued for {string}", %{args: [pr, thread]} = context do
+    context = context |> change(pr, "its checks start failing") |> read()
+    assert wakes(context, thread) == []
+    assert untold?(context, thread, pr)
+    Map.merge(context, %{waiting: {thread, pr}})
+  end
+
+  step "the queue resumes", context do
+    {thread, _pr} = context.waiting
+
+    World.command(context, %{
+      "type" => "queue.resume",
+      "threadId" => World.thread_id(context, thread)
+    })
+    |> check()
+  end
+
+  # Codex named no reset, so nothing says it is usable. Then it does, and the wake goes at
+  # the reset with no sweep and no other news.
+  step "the wake stays queued until Codex is usable again", context do
+    {thread, pr} = context.waiting
+    assert wakes(context, thread) == []
+    assert untold?(context, thread, pr)
+
+    [item] =
+      for %{"failure" => %{"class" => "usage_limit"}} = item <-
+            World.entities(context, thread, "turn-item"),
+          do: item
+
+    resets = fn context, ms ->
+      failure = Map.put(item["failure"], "resetAt", World.iso_from_now(ms))
+
+      World.put_entity(context, thread, "turn-item", item["id"], %{"s" => %{"failure" => failure}})
+    end
+
+    context = context |> resets.(:timer.hours(1)) |> check()
+    assert wakes(context, thread) == []
+
+    context = resets.(context, 1_000)
+    World.await_state(context, thread, fn _ -> wakes(context, thread) != [] end)
+    context = woken_once(context, thread, pr)
+    assert context.wake["text"] =~ "Checks are failing."
+    run = Enum.find(World.entities(context, thread, "run"), &(&1["id"] == context.wake["runId"]))
+    assert run["providerInstanceId"] == "codex"
+    context
+  end
+
+  # --- the checks a branch does not require -------------------------------------------
+
+  step "a thread watches the checks of a pull request whose branch requires {string}",
+       %{args: [required]} = context do
+    context
+    |> forge(required)
+    |> World.named_thread("fj", "forge")
+    |> subscribe("fj", @forge_url, true)
+    |> read()
+    |> tap(&assert(wakes(&1, "fj") == []))
+  end
+
+  step "the thread heard that {string} passed while {string} was still running",
+       %{args: [required, other]} = context do
+    context
+    |> report([{required, "success"}, {other, "pending"}])
+    |> forge_passed("All checks passed.")
+    |> Map.put(:required, required)
+  end
+
+  step "{string} passes on the same commit", %{args: [other]} = context do
+    report(context, [{context.required, "success"}, {other, "success"}])
+  end
+
+  step "the thread is woken once with {string}", %{args: [text]} = context do
+    context = context |> forge_passed(text) |> read()
+    assert wakes(context, "fj") == []
+    context
+  end
+
+  step "a later optional job on that commit does not wake it again", context do
+    done = [{context.required, "success"}, {"ci/e2e", "success"}]
+
+    for state <- ~w(pending success), reduce: context do
+      context ->
+        context = report(context, done ++ [{"docs", state}])
+        assert wakes(context, "fj") == []
+        context
+    end
+  end
+
+  # --- GitHub's workflow runs the rollup leaves out -----------------------------------
+
+  step "the agent watches pull request {int}", %{args: [number]} = context do
+    pr = "acme/app##{number}"
+
+    context
+    |> open(pr)
+    |> subscribe("t1", url(pr), true)
+    |> read()
+    |> tap(&assert(wakes(&1, "t1") == []))
+    |> Map.put(:watched, pr)
+  end
+
+  step "the workflows of its head commit are waiting for a maintainer to approve them",
+       context do
+    head_checks(context, nil, [{"COMPLETED", "ACTION_REQUIRED"}])
+  end
+
+  step "the MC checks the pull request", context do
+    read(context)
+  end
+
+  step "the agent is woken once for that head, told the checks await approval", context do
+    context = woken_once(context, "t1", context.watched)
+    assert context.wake["text"] =~ "Its checks are held for approval"
+    refute context.wake["text"] =~ "checks passed."
+    context = read(context)
+    assert wakes(context, "t1") == []
+    context
+  end
+
+  step "the hold stays through a failed read or an MC restart", context do
+    held = fn context ->
+      assert wakes(context, "t1") == []
+      link = Enum.find(links(context, "t1"), &(name(&1) == context.watched))
+      assert link["snapshot"]["checksAwaitingApproval"] == "head-0"
+      assert link["snapshot"]["checksState"] == "pending"
+      context
+    end
+
+    context
+    |> World.cli_rules(%{
+      "args" => ["api graphql"],
+      "stdin" => ["PullRequestSummaries"],
+      "stderr" => "error connecting to api.github.com\n",
+      "exit" => 1,
+      "pr-wakes" => true
+    })
+    |> read()
+    |> held.()
+    |> then(&%{&1 | mc: Mc.restart(&1.mc), clients: %{}})
+    |> serve()
+    |> read()
+    |> held.()
+  end
+
+  # The jobs the rollup lists have passed, and whether a run is still to come was not said.
+  step "checks that could not be read never count as passing", context do
+    context = context |> head_checks("SUCCESS", nil) |> read()
+    assert wakes(context, "t1") == []
+
+    context =
+      context
+      |> head_checks("SUCCESS", [{"COMPLETED", "SUCCESS"}])
+      |> read()
+      |> woken_once("t1", context.watched)
+
+    assert context.wake["text"] =~ "All checks passed."
+    context
+  end
+
+  step "a pull request watch is waiting for checks to finish on a GitHub pull request",
+       context do
+    pr = "acme/app#42"
+
+    context
+    |> open(pr)
+    |> subscribe("t1", url(pr), true)
+    |> Map.put(:watched, pr)
+    |> head_checks("PENDING", [{"IN_PROGRESS", nil}])
+    |> read()
+    |> tap(&assert(wakes(&1, "t1") == []))
+  end
+
+  step "a GitHub Actions workflow run for the pull request head is queued with no check runs created yet",
+       context do
+    head_checks(context, "SUCCESS", [{"COMPLETED", "SUCCESS"}, {"QUEUED", nil}])
+  end
+
+  step "the MC polls the pull request", context do
+    read(context)
+  end
+
+  step "the watch keeps waiting until the queued workflow run completes instead of waking as all checks passed",
+       context do
+    assert wakes(context, "t1") == []
+    link = Enum.find(links(context, "t1"), &(name(&1) == context.watched))
+    assert link["snapshot"]["checksState"] == "pending"
+
+    context =
+      context
+      |> head_checks("SUCCESS", [{"COMPLETED", "SUCCESS"}, {"COMPLETED", "SUCCESS"}])
+      |> read()
+      |> woken_once("t1", context.watched)
+
+    assert context.wake["text"] =~ "All checks passed."
+    context
+  end
+
+  # The head commit of `context.watched` as GitHub gives it: its rollup's state (nil for
+  # none) and the check suites of its workflow runs, or nil for suites it could not read.
+  defp head_checks(context, rollup, suites) do
+    {context, at} = tick(context)
+
+    nodes =
+      for {status, conclusion} <- suites || [],
+          do: %{
+            "app" => %{"slug" => "github-actions"},
+            "status" => status,
+            "conclusion" => conclusion
+          }
+
+    contexts =
+      for {state, name} <- [{rollup, "lint"}],
+          state != nil,
+          do: %{"__typename" => "StatusContext", "context" => name, "state" => state}
+
+    commit = %{
+      "statusCheckRollup" => rollup && %{"state" => rollup, "contexts" => %{"nodes" => contexts}},
+      "checkSuites" => suites && %{"nodes" => nodes}
+    }
+
+    context
+    |> update_in(
+      [:prs, context.watched],
+      &Map.merge(&1, %{"updatedAt" => at, "commits" => %{"nodes" => [%{"commit" => commit}]}})
+    )
+    |> serve()
+  end
+
+  # --- a GitLab merge request ----------------------------------------------------------
+
+  step "a thread is watching an open GitLab merge request whose state and checks have not changed",
+       context do
+    watch_gitlab(context)
+  end
+
+  step "a thread is watching an open GitLab merge request whose head SHA and CI checks stay unchanged",
+       context do
+    watch_gitlab(context)
+  end
+
+  step "the watcher polls the merge request", context do
+    asked = length(gitlab_reads(context))
+    context = read(context)
+    Map.put(context, :polled, Enum.drop(gitlab_reads(context), asked))
+  end
+
+  # The way back: what the fingerprint covers changes, and the merge request is read whole.
+  step "it checks a single-query GraphQL fingerprint first and skips the full multi-call read when nothing changed",
+       context do
+    assert [_ | _] = context.polled
+    assert Enum.all?(context.polled, &(&1 =~ "diffHeadSha"))
+
+    asked = length(gitlab_reads(context))
+    context = context |> gitlab_answers("Retitled") |> read()
+    [first | rest] = Enum.drop(gitlab_reads(context), asked)
+    assert first =~ "diffHeadSha"
+    assert Enum.any?(rest, &(&1 =~ @gitlab_mr))
+    assert [%{"title" => "Retitled"}] = gitlab_snapshots(context)
+    context
+  end
+
+  step "GitLab begins reporting that the merge request requires a rebase", context do
+    [before] = gitlab_snapshots(context)
+
+    context
+    |> gitlab_answers("MR 12", "opened", "need_rebase")
+    |> read()
+    |> Map.put(:before, before)
+  end
+
+  step "the watch detects the change and wakes the thread with the rebase-required update",
+       context do
+    [now] = gitlab_snapshots(context)
+    same = &Map.take(&1, ~w(headSha checksState))
+    assert same.(now) == same.(context.before)
+
+    context = woken_once(context, "t1", "acme/app!12")
+    assert context.wake["text"] =~ "It needs a rebase onto its base branch"
+    context = read(context)
+    assert wakes(context, "t1") == []
+    context
+  end
+
+  defp watch_gitlab(context) do
+    pr = "acme/app!12"
+
+    context
+    |> away(pr)
+    |> Map.update(:away, [pr], &[pr | &1])
+    |> link("t1", pr)
+    |> read()
+    |> tap(&assert(wakes(&1, "t1") == []))
+  end
+
+  defp gitlab_snapshots(context),
+    do: for(%{"host" => "gitlab.com"} = link <- links(context, "t1"), do: link["snapshot"])
+
+  # What GitLab was asked so far, oldest first; `glab config` is answered on this machine.
+  defp gitlab_reads(context) do
+    for %{"cmd" => "glab", "args" => ["api" | _] = args} <- World.cli_calls(context),
+        do: Enum.join(args, " ")
+  end
+
+  # --- every reply of a review thread --------------------------------------------------
+
+  # GitHub makes each reply a review of its own, so the newest few of a pull request's
+  # reviews hold the newest reply however long its thread is.
+  step "an inline review thread has more than ten replies", context do
+    context =
+      if context[:threads]["t1"],
+        do: context,
+        else: World.named_thread(hosted(context), "t1", "api")
+
+    pr = "acme/api#7"
+    context = context |> open(pr) |> link("t1", pr) |> read()
+
+    context =
+      Enum.reduce(1..12, context, fn _, context -> review_reply(context, pr) end)
+      |> read()
+      |> woken_once("t1", pr)
+
+    Map.put(context, :watched, pr)
+  end
+
+  step "the watch looks for new remarks", context do
+    context |> review_reply(context.watched) |> read()
+  end
+
+  step "replies on later pages count too, and a failed page holds the watermark", context do
+    pr = context.watched
+    context = woken_once(context, "t1", pr)
+    assert context.wake["text"] =~ "New review from member-1"
+    [%{"heard" => heard}] = links(context, "t1")
+
+    unread =
+      context |> review_reply(pr) |> put_in([:prs, pr, "commentsUnreadable"], true) |> serve()
+
+    unread = read(unread)
+    assert wakes(unread, "t1") == []
+    assert [%{"heard" => ^heard}] = links(unread, "t1")
+
+    unread
+    |> update_in([:prs, pr], &Map.delete(&1, "commentsUnreadable"))
+    |> serve()
+    |> read()
+    |> woken_once("t1", pr)
+  end
+
+  # A member's reply in an inline thread, on the page of the last ten reviews GitHub gives.
+  defp review_reply(context, pr) do
+    {context, at} = tick(context)
+
+    context
+    |> update_in([:prs, pr], fn state ->
+      state
+      |> Map.put("updatedAt", at)
+      |> review(at, "COMMENTED", "member-1", "User", "MEMBER")
+      |> update_in(["reviews", "nodes"], &Enum.take(&1, -10))
+    end)
+    |> serve()
+  end
+
   # --- a wake that went stale while the thread worked ---------------------------------
 
   # HAL-C2 composes a wake when the thread is free, from what the links say then: the
@@ -2274,8 +2654,9 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
     context |> open(pr) |> link(thread, pr) |> read()
   end
 
-  # The services a watch needs run, and the fake host has no pull request yet.
-  defp hosted(%{prs: _} = context), do: context
+  # The services a watch needs run, and the fake host has no pull request yet. `clock` is
+  # this file's own: another file's background may hold pull requests of its own (`prs`).
+  defp hosted(%{clock: _} = context), do: context
 
   defp hosted(context) do
     Mc.ensure(HalC2.Settings)
@@ -2438,7 +2819,9 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
   defp gitlab_answers(context, :merged), do: gitlab_answers(context, "MR 12", "merged")
   defp gitlab_answers(context, title), do: gitlab_answers(context, title, "opened")
 
-  defp gitlab_answers(context, title, state) do
+  defp gitlab_answers(context, title, state, merge_status \\ "mergeable") do
+    at = World.iso_from_now(0)
+
     mr = %{
       "iid" => 12,
       "title" => title,
@@ -2448,13 +2831,30 @@ defmodule HalC2.Steps.Orchestration.PullRequestWakes do
       "source_branch" => "feature/12",
       "target_branch" => "main",
       "sha" => "head-12",
-      "updated_at" => World.iso_from_now(0),
+      "detailed_merge_status" => merge_status,
+      "updated_at" => at,
       "web_url" => "https://gitlab.com/acme/app/-/merge_requests/12",
       "author" => %{"username" => "ann"},
       "head_pipeline" => nil
     }
 
-    put_watch_rules(context, "glab", [%{"args" => ["api", @gitlab_mr], "stdout" => mr}])
+    print = %{
+      "state" => state,
+      "updatedAt" => at,
+      "diffHeadSha" => "head-12",
+      "detailedMergeStatus" => String.upcase(merge_status),
+      "conflicts" => false,
+      "headPipeline" => nil
+    }
+
+    put_watch_rules(context, "glab", [
+      %{"args" => ["config get token"], "stdout" => "glpat-fake\n"},
+      %{
+        "args" => ["api graphql", "diffHeadSha"],
+        "stdout" => %{"data" => %{"project" => %{"mergeRequest" => print}}}
+      },
+      %{"args" => ["api", @gitlab_mr], "stdout" => mr}
+    ])
   end
 
   defp bitbucket_answers(answer),

@@ -86,7 +86,7 @@ defmodule HalC2.PullRequestSeenCommitPropTest do
   defp run_call(state) do
     let {host, action} <-
           oneof([
-            {oneof(["github", "forgejo", "azure-devops"]), "merge"},
+            {oneof(["github", "gitlab", "forgejo", "azure-devops"]), "merge"},
             {oneof(["github", "azure-devops"]), "enable-auto-merge"}
           ]) do
       fault = frequency([{4, nil}, {1, :refused}, {1, :lost}])

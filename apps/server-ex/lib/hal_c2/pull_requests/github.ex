@@ -486,20 +486,24 @@ defmodule HalC2.PullRequests.GitHub do
   defp hidden_reviewer?(_), do: false
 
   # The answer's errors that are not a pull request GitHub no longer has, a reviewer it
-  # hides, a failed read of one's comments or reviews (`activity_unread/1`), nor one it
-  # refuses this account (`refused/1`): none means the rest is an answer.
+  # hides, a failed read of one's comments or reviews (`activity_unread/1`) or check
+  # suites (`unlisted_runs/1`), nor one it refuses this account (`refused/1`): none means
+  # the rest is an answer.
   defp other_errors(errors) do
     case Enum.reject(
            errors,
            &(is_map(&1) and
                (&1["type"] == "NOT_FOUND" or hidden_reviewer?(&1) or activity_alias(&1) != nil or
-                  refused_alias(&1) != nil))
+                  suites?(&1) or refused_alias(&1) != nil))
          ) do
       [] -> nil
       [%{"message" => message} | _] when is_binary(message) -> {:failed, message}
       _ -> {:failed, "GitHub answered the summaries with an error."}
     end
   end
+
+  defp suites?(%{"path" => [_ | _] = path}), do: "checkSuites" in path
+  defp suites?(_error), do: false
 
   # The aliases whose comments or reviews GitHub could not read (upstream #33452): their
   # summaries carry no activity, and keep their checks, state and merge queue news.
@@ -1120,8 +1124,9 @@ defmodule HalC2.PullRequests.GitHub do
   # `comments` and `reviews` are the marker `HalC2.PullRequests.Wakes` reads news from:
   # the last few of each, enough to find the newest from a trusted author (`activity/2`).
   # The rollup's contexts ride the same read so a wake can name the checks
-  # that failed (`failed_checks/1`); no extra host call is made for them.
-  @summary_selection "number title url state isDraft mergeable reviewDecision additions deletions changedFiles updatedAt mergedAt closedAt headRefName headRefOid baseRefName author { __typename login avatarUrl ... on User { name } } latestReviews(first: 20) { nodes { state author { login } } } commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes { __typename ... on StatusContext { context state targetUrl createdAt description } ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } } } } } } } } comments(last: 10, orderBy: { field: UPDATED_AT, direction: ASC }) { nodes { id createdAt lastEditedAt authorAssociation author { __typename login } } } reviews(last: 10, states: [APPROVED, CHANGES_REQUESTED, COMMENTED]) { nodes { id state submittedAt authorAssociation author { __typename login } } }"
+  # that failed (`failed_checks/1`); no extra host call is made for them. So do the check
+  # suites, for the workflow runs the rollup leaves out (`unlisted_runs/1`).
+  @summary_selection "number title url state isDraft mergeable reviewDecision additions deletions changedFiles updatedAt mergedAt closedAt headRefName headRefOid baseRefName author { __typename login avatarUrl ... on User { name } } latestReviews(first: 20) { nodes { state author { login } } } commits(last: 1) { nodes { commit { statusCheckRollup { state contexts(first: 100) { nodes { __typename ... on StatusContext { context state targetUrl createdAt description } ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } } } } } checkSuites(first: 100) { nodes { status conclusion app { slug } } } } } } comments(last: 10, orderBy: { field: UPDATED_AT, direction: ASC }) { nodes { id createdAt lastEditedAt authorAssociation author { __typename login } } } reviews(last: 10, states: [APPROVED, CHANGES_REQUESTED, COMMENTED]) { nodes { id state submittedAt authorAssociation author { __typename login } } }"
   # Kept apart: an Enterprise host whose schema has no merge queue rejects the whole
   # document over these, so a chunk that fails for them is read again without them
   # (`summaries_chunk/2`).
@@ -1206,6 +1211,8 @@ defmodule HalC2.PullRequests.GitHub do
                do: %{"state" => state}
 
          head_checks = head_checks(pr)
+         runs = unlisted_runs(pr)
+         head = trimmed(pr["headRefOid"])
 
          {{String.downcase(repository), number},
           %{
@@ -1213,7 +1220,7 @@ defmodule HalC2.PullRequests.GitHub do
             "title" => title,
             "url" => url,
             "headBranch" => pr["headRefName"],
-            "headSha" => trimmed(pr["headRefOid"]),
+            "headSha" => head,
             "baseBranch" => pr["baseRefName"],
             "state" => state(pr),
             "isDraft" => pr["isDraft"] == true,
@@ -1225,7 +1232,7 @@ defmodule HalC2.PullRequests.GitHub do
             "deletions" => pr["deletions"] || 0,
             "changedFiles" => pr["changedFiles"] || 0,
             "reviewDecision" => review_decision(pr["reviewDecision"], pr["latestReviews"]),
-            "checksState" => rollup(head_rollup),
+            "checksState" => checks_state(rollup(head_rollup), runs),
             "mergeability" => mergeability(pr["mergeable"]),
             "mergeQueue" => merge_queue(pr["mergeQueueEntry"]),
             "mergeQueueRemoval" => merge_queue_removal(pr["mergeQueueRemoval"])
@@ -1236,7 +1243,21 @@ defmodule HalC2.PullRequests.GitHub do
               failed -> Map.put(summary, "failedChecks", failed)
             end
           end)
-          |> HalC2.Projection.PullRequests.with_running(Enum.map(head_checks, & &1["status"]))
+          |> HalC2.Projection.PullRequests.with_running(
+            Enum.map(head_checks, & &1["status"]) ++ if(is_list(runs), do: runs, else: [])
+          )
+          |> then(fn summary ->
+            cond do
+              runs == :unread and head_checks != [] ->
+                Map.put(summary, "checksSeenHead", head)
+
+              head != nil and is_list(runs) and "action-required" in runs ->
+                Map.put(summary, "checksAwaitingApproval", head)
+
+              true ->
+                summary
+            end
+          end)
           |> then(fn summary ->
             kind = Map.get(unread, "s#{index}")
             note_unread(ctx, repository, number, kind)
@@ -1285,6 +1306,36 @@ defmodule HalC2.PullRequests.GitHub do
     end)
     |> checks()
   end
+
+  # The head's GitHub Actions runs that have no result yet, as check statuses, by their
+  # check suites: the rollup lists a run's jobs, so it says nothing of one still queued
+  # with none (upstream #34624) or held until a maintainer approves it (upstream #24599).
+  # Other apps are left out: GitHub makes each a suite that stays queued when the app has
+  # nothing to say. `:unread` when GitHub answered no suites, `[]` when they were not
+  # asked for.
+  defp unlisted_runs(pr) do
+    commits =
+      for %{"commit" => %{"checkSuites" => s}} <- get_in(pr, ["commits", "nodes"]) || [], do: s
+
+    if Enum.all?(commits, &is_list(&1["nodes"])) do
+      for %{"nodes" => suites} <- commits,
+          %{"app" => %{"slug" => "github-actions"}} = suite <- suites,
+          status = unfinished(up(suite["status"]), up(suite["conclusion"])),
+          do: status
+    else
+      :unread
+    end
+  end
+
+  defp unfinished("COMPLETED", "ACTION_REQUIRED"), do: "action-required"
+  defp unfinished("COMPLETED", _conclusion), do: nil
+  defp unfinished(_status, _conclusion), do: "pending"
+
+  # A rollup that passes while a run is still to come is pending, and one whose runs could
+  # not be read is not known to pass.
+  defp checks_state("passing", :unread), do: nil
+  defp checks_state(state, runs) when runs in [[], :unread] or state == "failing", do: state
+  defp checks_state(_state, _runs), do: "pending"
 
   # The newest published review or comment by the repository's owner, a member or a
   # collaborator, or a trusted review bot (`activity`), and the newest by the signed-in
