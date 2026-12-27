@@ -2291,14 +2291,14 @@ defmodule HalC2.Acp do
     case :exec.run([path, "--version"], options) do
       {:ok, _pid, os_pid} ->
         deadline = System.monotonic_time(:millisecond) + timeout
-        ask_version_output(os_pid, deadline, "")
+        grok_version_output(os_pid, deadline, "")
 
       _ ->
         :failed
     end
   end
 
-  defp ask_version_output(os_pid, deadline, out) do
+  defp grok_version_output(os_pid, deadline, out) do
     left = deadline - System.monotonic_time(:millisecond)
 
     if left <= 0 do
@@ -2306,7 +2306,7 @@ defmodule HalC2.Acp do
     else
       receive do
         {:stdout, ^os_pid, data} ->
-          ask_version_output(os_pid, deadline, out <> IO.iodata_to_binary(data))
+          grok_version_output(os_pid, deadline, out <> IO.iodata_to_binary(data))
 
         {:DOWN, ^os_pid, :process, _pid, :normal} ->
           {:ok, out}

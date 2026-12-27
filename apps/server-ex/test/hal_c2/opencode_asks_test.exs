@@ -382,7 +382,10 @@ defmodule HalC2.Acp.OpencodeAsksTest do
       assert reason == "OpenCode could not follow its events (HTTP 404)"
       assert_receive {:opencode_asks, ^conn, {:failed, _}}, 5_000
 
-      ref = Process.monitor(Process.get(:watcher))
+      watcher = Process.get(:watcher)
+      ref = Process.monitor(watcher)
+      # Its answer says the monitor is in place, which the agent's end could overtake.
+      assert Process.info(watcher, :status)
       Process.exit(conn, :kill)
       assert_receive {:DOWN, ^ref, _, _, :normal}, 5_000
     end
