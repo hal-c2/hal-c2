@@ -56,7 +56,7 @@ defmodule HalC2.PiSteerPropTest do
   Pi goes on with after an abort, and have the store refuse one of its writes (a full
   disk, hal-c2#1285): the MC aborts the turn, Pi goes on, and once the time Pi has to
   end it runs out the turn ends, Pi with it, and its run fails. Have an extension set,
-  replace or clear a status, between turns and in them.
+  replace or clear a status, between turns and in them, and let an idle Pi go.
 
   Turns run on the fake `pi --mode rpc` in `test/support/fake_pi_rpc.py`. The model
   checks that each turn ends once, with the status it should, that every steer's
@@ -466,6 +466,7 @@ defmodule HalC2.PiSteerPropTest do
   def command(%{turn: nil, next: next}) do
     frequency([
       {4, show_status()},
+      {2, {:call, __MODULE__, :let_go, []}},
       {5,
        {:call, __MODULE__, :send,
         [id(next), oneof([:joins, :ends, :pair, :aborts, :shows, :delegates])]}},
@@ -568,6 +569,9 @@ defmodule HalC2.PiSteerPropTest do
   def precondition(state, {:call, _, :show_status, _}),
     do: state.how in [nil, :joins, :ends] and state.abandoned == :none
 
+  def precondition(state, {:call, _, :let_go, _}),
+    do: state.turn == nil and state.abandoned == :none
+
   # Pi's compaction events are dropped while an abandoned one is out, so a
   # prompt it rejects would wait on that one's (never sent) answer.
   def precondition(state, {:call, _, :send, [_, how]})
@@ -656,7 +660,8 @@ defmodule HalC2.PiSteerPropTest do
   defp taken?(_call), do: false
 
   # No turn comes of a status, and none ends by one: `statuses?/0` knows what shows.
-  def next_state(state, _result, {:call, _, :show_status, _}), do: state
+  def next_state(state, _result, {:call, _, call, _}) when call in [:show_status, :let_go],
+    do: state
 
   # Pi aborts this turn itself: it ends interrupted at once.
   def next_state(state, _result, {:call, _, :send, [msg, :aborts]}) do
@@ -2560,6 +2565,12 @@ defmodule HalC2.PiSteerPropTest do
       await_statuses(kept, System.monotonic_time(:millisecond) + @wait_ms)
     end
 
+    reply({:ok, %{}}, [])
+  end
+
+  # The idle release takes a Pi with nothing left to do; the next turn starts another.
+  def let_go do
+    with {_conn, runtime} <- serving(), do: call_release(runtime)
     reply({:ok, %{}}, [])
   end
 
