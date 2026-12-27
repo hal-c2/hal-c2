@@ -4,7 +4,9 @@ defmodule HalC2.Acp.PromptErrorsTest do
   use ExUnit.Case, async: false
 
   alias HalC2.Acp.PromptErrors
+  alias HalC2.Orchestration
   alias HalC2.Orchestration.Recovery
+  alias HalC2.StreamState
   alias HalC2.Test.AcpFixtures, as: Acp
   alias HalC2.Test.{Env, Mc}
   alias HalC2.Test.Mc.World
@@ -93,6 +95,63 @@ defmodule HalC2.Acp.PromptErrorsTest do
     test "with an error of xAI's rate limit code is not told as Grok's", %{ctx: ctx} do
       run = failed(ctx, ~s(refuse {"code": -32003, "message": "The door is shut"}))
       assert run["failure"] == "The door is shut"
+
+      items = StreamState.list(Acp.stream(run["threadId"]), "turn-item")
+
+      assert [%{"class" => "provider_error", "message" => "The door is shut", "code" => "-32003"}] =
+               for(%{"failure" => %{} = failure} <- items, do: failure)
+    end
+
+    test "that goes idle on an error before the next prompt went out does not fail it",
+         %{ctx: ctx} do
+      idle = %{"sessionUpdate" => "state_update", "state" => "idle", "stopReason" => "error"}
+      Acp.control(ctx, "acme", %{"beforeSet" => [idle]})
+      ctx = Acp.launch(ctx, "Acme", "acme", "Hello", model: "acme/fast")
+      thread = ctx.threads["Acme"]
+      assert [%{"status" => "completed"}] = Acp.await_runs(thread, 1)
+
+      # The error of the turn before comes as the session is switched for this one.
+      selection = %{"instanceId" => "acme", "model" => "acme/smart"}
+      Acp.follow_up(ctx, "Acme", "Next", %{"modelSelection" => selection})
+      assert [_, %{"status" => "completed"}] = Acp.await_runs(thread, 2)
+    end
+
+    test "that refuses a prompt as busy after Stop never had it", %{ctx: ctx} do
+      {ctx, thread, runtime} = busy(ctx)
+      %{conn: conn, turn: %{ids: %{run: run}}} = :sys.get_state(runtime)
+
+      # The prompt goes out again, and its refusal is held back until Stop was heard.
+      :sys.suspend(conn)
+      :sys.get_state(runtime)
+      send(runtime, {:acp_busy_retry, run})
+      refute is_map_key(:sys.get_state(runtime), :busy)
+      {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => thread})
+      assert %{interrupted: true, turn: %{}} = :sys.get_state(runtime)
+      :sys.resume(conn)
+
+      assert [%{"status" => "interrupted", "unsent" => true}] = Acp.await_runs(thread, 1)
+      assert next_prompt(ctx, thread) =~ "Hello"
+    end
+
+    test "that is closed while it is busy never had the prompt", %{ctx: ctx} do
+      # So long between tries that it closes before the second.
+      Env.put_app(:acp_busy_retry_ms, 600_000)
+      {ctx, thread, runtime} = busy(ctx, 1)
+      test = self()
+
+      tell = fn _, event, _ ->
+        if inspect(event) =~ "already processing", do: send(test, :refused)
+        :told
+      end
+
+      # The refusal was heard before this, or is told of.
+      :sys.install(runtime, {tell, :told})
+      unless is_map_key(:sys.get_state(runtime), :busy), do: assert_receive(:refused, 5_000)
+      assert %{busy: true} = :sys.get_state(runtime)
+      :ok = GenServer.call(runtime, :close)
+
+      assert [%{"status" => "interrupted", "unsent" => true}] = Acp.await_runs(thread, 1)
+      assert next_prompt(ctx, thread) =~ "Hello"
     end
 
     # The timer that sends the prompt again goes with the MC, the agent does not.
@@ -128,6 +187,23 @@ defmodule HalC2.Acp.PromptErrorsTest do
       GenServer.stop(runtime, :shutdown)
       assert_receive {:DOWN, ^ref, _, _, _}, 5_000
     end
+  end
+
+  # A thread whose busy agent was sent its first message `times` times.
+  defp busy(ctx, times \\ 2) do
+    File.write!(Path.join(Acp.dir(ctx), "acme.busy"), "")
+    ctx = Acp.launch(ctx, "Acme", "acme", "Hello")
+    Acp.await_log(ctx, "acme", fn _ -> length(prompts(ctx)) >= times end)
+    [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, ctx.threads["Acme"])
+    {ctx, ctx.threads["Acme"], runtime}
+  end
+
+  # What the agent, ready again, is sent with the thread's next message.
+  defp next_prompt(ctx, thread) do
+    File.rm!(Path.join(Acp.dir(ctx), "acme.busy"))
+    Acp.follow_up(ctx, "Acme", "Next")
+    assert [_, %{"status" => "completed"}] = Acp.await_runs(thread, 2)
+    Enum.map_join(List.last(prompts(ctx))["params"]["prompt"], "\n", &(&1["text"] || ""))
   end
 
   defp prompts(ctx), do: Acp.requests(ctx, "acme", "session/prompt")

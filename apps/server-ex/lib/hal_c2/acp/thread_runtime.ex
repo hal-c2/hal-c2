@@ -613,6 +613,9 @@ defmodule HalC2.Acp.ThreadRuntime do
     # agent confirm it ended; its process stops with the session.
     state =
       cond do
+        state.turn && busy?(state) ->
+          end_turn(never_got(%{state | prompt: nil}), "interrupted", nil)
+
         state.turn && state.prompt && Antigravity.antigravity?(state.agent) ->
           end_turn(
             %{state | prompt: nil},
@@ -1597,19 +1600,24 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   # The answer to the turn's prompt. An agent still busy with its last turn did not take
-  # it, and gets it again.
+  # it, and gets it again unless the turn was stopped.
   defp prompt_answered(state, result) do
-    if PromptErrors.busy?(result) and not state.interrupted and
-         :gen_server.reqids_size(state.prompts) == 0,
-       do: {:noreply, busy_retry(state)},
-       else: answer(state, :prompt, result)
+    if PromptErrors.busy?(result) and :gen_server.reqids_size(state.prompts) == 0 do
+      # What the agent was told with the prompt it did not take goes with the next.
+      state = %{state | announced: Map.get(state, :told_before)}
+
+      if state.interrupted,
+        do: answer(never_got(state), :prompt, result),
+        else: {:noreply, busy_retry(state)}
+    else
+      answer(state, :prompt, result)
+    end
   end
 
-  # What the agent was told with the prompt it did not take goes with it again.
   defp busy_retry(state) do
     Logger.info("#{state.agent} is still busy; run #{state.turn.ids.run} waits for it")
     retry_later(state)
-    Map.merge(state, %{busy: true, announced: Map.get(state, :told_before)})
+    Map.put(state, :busy, true)
   end
 
   defp retry_later(state),
@@ -1638,6 +1646,26 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   defp went_idle(state, _error), do: {:noreply, state}
+
+  # An idle error that came before the prompt goes out is of an earlier turn. One still on
+  # its way then reads the same as this prompt's own, so it does fail the turn.
+  defp drop_idle_errors(conn, session) do
+    receive do
+      {:json_rpc, ^conn,
+       {:notification, "session/update",
+        %{
+          "sessionId" => ^session,
+          "update" => %{
+            "sessionUpdate" => "state_update",
+            "state" => "idle",
+            "stopReason" => "error"
+          }
+        }}} ->
+        drop_idle_errors(conn, session)
+    after
+      0 -> :ok
+    end
+  end
 
   # A Grok completion notice settles the turn's prompt when it names that
   # prompt (or names none while exactly one prompt waits) on this session,
@@ -2327,9 +2355,11 @@ defmodule HalC2.Acp.ThreadRuntime do
          {:ok, state} <- ensure_session(state, turn),
          :ok <- goes_on(state, turn),
          {state, turn} = settle_carried(state, turn),
-         state = %{state | turn: turn},
+         state = shown_for(%{state | turn: turn}, turn),
          {:ok, state} <- check_model(state, driver, turn.model),
          {:ok, state} <- select_model(state, turn.model),
+         # The options are the model's: none is set on the one the session is still on.
+         :ok <- applied(state),
          state = set_options(state, turn),
          {:ok, state} <- set_session_options(state, turn),
          state = set_parameters(state, turn),
@@ -3098,7 +3128,7 @@ defmodule HalC2.Acp.ThreadRuntime do
          ) do
       {:ok, %{"sessionId" => id} = result} ->
         result = reported_early(state.conn, id, result)
-        {:ok, id, state |> opened(result, turn, true, servers) |> hold_shown(shown)}
+        {:ok, id, state |> opened(result, turn, true, servers) |> hold_shown(turn.model, shown)}
 
       {:ok, other} ->
         # `session/new` is OpenCode's own `session.create`.
@@ -3125,8 +3155,17 @@ defmodule HalC2.Acp.ThreadRuntime do
     end
   end
 
-  defp hold_shown(state, nil), do: state
-  defp hold_shown(state, shown), do: state |> unsure_model() |> Map.put(:shown, shown)
+  defp hold_shown(state, _model, nil), do: state
+
+  defp hold_shown(state, model, shown),
+    do: state |> unsure_model() |> untold() |> Map.put(:shown, {model, shown})
+
+  # What was shown with the model of a turn that never went out is not what is shown with
+  # the one picked next.
+  defp shown_for(%{shown: {held, _shown}} = state, %{model: model} = turn) when held != model,
+    do: hold_shown(state, model, shown_options(state, turn))
+
+  defp shown_for(state, _turn), do: state
 
   # HAL-C2's own MCP server, in the form this agent takes servers
   # (`HalC2.Mcp.AcpServers`): by address over HTTP, as a local stdio
@@ -3580,7 +3619,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   # the model's, as `HalC2.Acp.taken/2` offers it.
   defp set_session_options(%{agent: agent} = state, turn) when agent != nil do
     options = Map.get(turn, :options) || %{}
-    shown = Map.get(state, :shown, %{})
+    {_model, shown} = Map.get(state, :shown, {nil, %{}})
 
     if (options == %{} and shown == %{}) or HalC2.Acp.driver(agent) != "acpRegistry" do
       {:ok, state}
@@ -3751,7 +3790,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   defp set_config(state, _id, _value), do: state
 
   defp write_option(state, id, value) do
-    if state.config[id] == value do
+    if state.config[id] == value and not doubted?(state, id) do
       HalC2.Acp.put_option(state.agent, id, value, state.agent_id, state.model)
       {:ok, state}
     else
@@ -3764,7 +3803,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         {:ok, result} ->
           state = remember_config(state, result || %{})
           HalC2.Acp.put_option(state.agent, id, value, state.agent_id, state.model)
-          {:ok, %{state | config: Map.put(state.config, id, value)}}
+          {:ok, told(%{state | config: Map.put(state.config, id, value)}, id)}
 
         {:error, reason} ->
           Logger.warning("could not set #{id} to #{value}: #{redacted(state.agent, reason)}")
@@ -3772,6 +3811,25 @@ defmodule HalC2.Acp.ThreadRuntime do
       end
     end
   end
+
+  # Copilot can say a model runs at the effort picked while it runs another, so what it
+  # says of a model's own options counts only once the session was told them on that model:
+  # `:told` has the ids of those. Other agents are taken at their word.
+  defp doubted?(%{told: told} = state, id) do
+    id not in told and
+      Enum.any?(
+        Map.get(state, :session_options) || [],
+        &(&1["id"] == id and ModelOptions.own?(&1))
+      )
+  end
+
+  defp doubted?(_state, _id), do: false
+
+  defp told(%{told: told} = state, id), do: %{state | told: Enum.uniq([id | told])}
+  defp told(state, _id), do: state
+
+  defp untold(state),
+    do: if(HalC2.Acp.copilot?(state.agent), do: Map.put(state, :told, []), else: state)
 
   # A model OpenCode no longer offers fails the turn, as OpenCode's own prompt does, so
   # the user can pick another; other agents keep their session's model.
@@ -3987,9 +4045,10 @@ defmodule HalC2.Acp.ThreadRuntime do
   # The session on its new model. A registry agent that does not say what it offers there
   # is taken to offer what it did before on that model, at values nobody knows.
   defp switched(state, model, %{"configOptions" => [_ | _]} = result),
-    do: remember_config(on_model(state, model), result)
+    do: state |> on_model(model) |> untold() |> remember_config(result)
 
   defp switched(state, model, _result) do
+    state = untold(state)
     from = Map.get(state, :options_model)
 
     if from == model or HalC2.Acp.driver(state.agent) != "acpRegistry" do
@@ -7758,6 +7817,7 @@ defmodule HalC2.Acp.ThreadRuntime do
           end
 
         state = recorded_from(state)
+        drop_idle_errors(state.conn, state.session_id)
         prompts = Connection.request(state.conn, "session/prompt", params, :prompt, state.prompts)
         state = state |> Map.delete(:busy) |> Map.put(:told_before, state.announced)
         state = Map.put(state, :copilot_started, false)

@@ -81,7 +81,9 @@ defmodule HalC2.Acp.ModelOptionsTest do
       assert [%{"currentValue" => "high"}] = held.learned["model-1"]
 
       many = for n <- 1..300, do: {"model-#{n}", %{"supportsReasoningEffort" => false}}
-      assert map_size(advertised(many).advertised) == 256
+      # The first it lists, which are the ones offered.
+      first = for n <- 1..256, do: "model-#{n}"
+      assert Enum.sort(Map.keys(advertised(many).advertised)) == Enum.sort(first)
     end
   end
 
@@ -237,6 +239,90 @@ defmodule HalC2.Acp.ModelOptionsTest do
       assert "completed" = say(ctx, "One", "opus", %{}, "copilot")
       assert length(sets(ctx, "copilot")) == 2
     end
+
+    test "Copilot is told the effort of a model it says it already runs at", %{ctx: ctx} do
+      ctx = Acp.run_as(ctx, "copilot", "copilot")
+      # It runs Opus at max and GPT at medium.
+      claims = %{"claims" => "opus", "claimsEffort" => %{"opus" => "high", "gpt" => "low"}}
+      Acp.control(ctx, "copilot", Map.merge(by_model(), claims))
+      Acp.add_registry_instance("copilot", "github-copilot-cli")
+      Acp.check("copilot")
+
+      ctx = Acp.launch(ctx, "One", "copilot", "which model", opts("opus", %{"effort" => "high"}))
+      assert [%{"status" => "completed"}] = Acp.await_runs(ctx.threads["One"], 1)
+      assert said(ctx, "One") == "model: opus at high"
+
+      # The next turn, on another model of the same session.
+      assert "completed" = say(ctx, "One", "gpt", %{"effort" => "low"}, "copilot")
+      assert said(ctx, "One") =~ "gpt at low"
+      assert efforts(ctx, "copilot") == ["high", "low"]
+
+      # Told once, it is not told again.
+      assert "completed" = say(ctx, "One", "gpt", %{"effort" => "low"}, "copilot")
+      assert efforts(ctx, "copilot") == ["high", "low"]
+    end
+
+    test "Copilot that answers a switch with another effort than the one picked is told it",
+         %{ctx: ctx} do
+      ctx = Acp.run_as(ctx, "copilot", "copilot")
+      claims = %{"claims" => "opus", "claimsEffort" => %{"opus" => "max", "gpt" => "medium"}}
+      Acp.control(ctx, "copilot", Map.merge(by_model(), claims))
+      Acp.add_registry_instance("copilot", "github-copilot-cli")
+      Acp.check("copilot")
+
+      ctx = Acp.launch(ctx, "One", "copilot", "which model", opts("opus", %{"effort" => "high"}))
+      assert [%{"status" => "completed"}] = Acp.await_runs(ctx.threads["One"], 1)
+      assert "completed" = say(ctx, "One", "gpt", %{"effort" => "low"}, "copilot")
+      assert said(ctx, "One") =~ ~r/opus at high.*gpt at low/s
+      assert efforts(ctx, "copilot") == ["high", "low"]
+    end
+  end
+
+  describe "an effort shown for a model the agent refused" do
+    setup %{tmp_dir: dir} do
+      ctx =
+        %{mc: Mc.start(dir), clients: %{}, projects: %{}, threads: %{}}
+        |> World.create_project("shop")
+        |> Acp.ready()
+        |> Acp.serve_registry()
+
+      ctx =
+        ctx
+        |> Acp.publish([Acp.acme_agent(ctx, id: "github-copilot-cli")])
+        |> Acp.run_as("copilot", "copilot")
+
+      # Both models offer every level, so none is left out for not being offered.
+      levels = ["low", "medium", "high"]
+      own = %{"gpt" => [effort(levels, "medium")], "opus" => [effort(levels, "high")]}
+      meta = Map.new(own, fn {model, [option]} -> {model, advertises(option)} end)
+
+      Acp.control(ctx, "copilot", %{
+        "models" => @models ++ [["pro", "Pro"]],
+        "modelOptions" => Map.put(own, "pro", [effort(levels, "low")]),
+        "modelMeta" => Map.put(meta, "pro", advertises(effort(levels, "low"))),
+        "refuseModels" => ["opus", "pro"],
+        "refuseCode" => -32602
+      })
+
+      Acp.add_registry_instance("copilot", "github-copilot-cli")
+      Acp.check("copilot")
+      %{ctx: ctx}
+    end
+
+    test "is not the one the next model runs at", %{ctx: ctx} do
+      assert shown("copilot", "gpt") == "medium"
+      ctx = Acp.launch(ctx, "One", "copilot", "which model", opts("opus", %{}))
+      assert [%{"status" => "failed"}] = Acp.await_runs(ctx.threads["One"], 1)
+      # Nothing is written for a model the session is not on.
+      assert sets(ctx, "copilot") == [{"model", "opus"}]
+
+      # Nor is the second one's, also refused, by way of the first.
+      assert "failed" = say(ctx, "One", "pro", %{}, "copilot")
+      assert shown("copilot", "gpt") == "medium"
+      assert "completed" = say(ctx, "One", "gpt", %{}, "copilot")
+      assert said(ctx, "One") =~ "gpt at medium"
+      assert for({"effort", level} <- sets(ctx, "copilot"), do: level) in [[], ["medium"]]
+    end
   end
 
   test "a mode is for planning by its name or the end of its address" do
@@ -287,9 +373,14 @@ defmodule HalC2.Acp.ModelOptionsTest do
 
   defp efforts(ctx, agent), do: for({"effort", value} <- sets(ctx, agent), do: value)
 
+  defp advertises(option),
+    do: %{"reasoningEfforts" => option["options"], "reasoningEffort" => option["currentValue"]}
+
   # The level the composer shows for a model.
-  defp current(model) do
-    option = Enum.find(HalC2.Acp.session_options("acme", model), &(&1["id"] == "effort"))
+  defp current(model), do: shown("acme", model)
+
+  defp shown(agent, model) do
+    option = Enum.find(HalC2.Acp.session_options(agent, model), &(&1["id"] == "effort"))
     option["currentValue"]
   end
 

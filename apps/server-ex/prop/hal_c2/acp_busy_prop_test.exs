@@ -8,6 +8,8 @@ defmodule HalC2.AcpBusyPropTest do
     ready;
   - a stopped turn ends interrupted, and one whose agent or runtime ended fails, and the
     agent is never sent that turn's prompt again;
+  - a stopped turn is recorded as one the agent never got, also when the stop came
+    with the prompt on its way again;
   - the next turn is answered, on one prompt when the agent is ready.
   """
 
@@ -58,6 +60,7 @@ defmodule HalC2.AcpBusyPropTest do
     frequency([
       {3, {:call, __MODULE__, :ready, [state.turns - 1]}},
       {3, {:call, __MODULE__, :stop, [state.turns - 1]}},
+      {2, {:call, __MODULE__, :stop_resent, [state.turns - 1]}},
       {2, {:call, __MODULE__, :end_agent, [state.turns - 1]}},
       {2, {:call, __MODULE__, :crash_runtime, [state.turns - 1]}}
     ])
@@ -91,7 +94,10 @@ defmodule HalC2.AcpBusyPropTest do
   def postcondition(_state, {:call, _, :ready, _}, result),
     do: result == {"completed", "Hello from acme"}
 
-  def postcondition(_state, {:call, _, :stop, _}, result), do: result == "interrupted"
+  def postcondition(_state, {:call, _, stop, _}, result)
+      when stop in [:stop, :stop_resent],
+      do: result == {"interrupted", true}
+
   def postcondition(_state, {:call, _, _ended, _}, result), do: result == "failed"
 
   # --- commands
@@ -117,8 +123,28 @@ defmodule HalC2.AcpBusyPropTest do
 
   def stop(n) do
     {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
-    over(n)
+    never_got(n)
   end
+
+  # The stop comes while the prompt is out again, before the agent refuses it.
+  def stop_resent(n) do
+    conn = resent()
+    {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
+    :sys.resume(conn)
+    never_got(n)
+  end
+
+  # The turn's prompt is out again on a connection that is held up.
+  defp resent do
+    [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, @tid)
+    %{conn: conn, turn: %{ids: %{run: run}}} = :sys.get_state(runtime)
+    :sys.suspend(conn)
+    send(runtime, {:acp_busy_retry, run})
+    :sys.get_state(runtime)
+    conn
+  end
+
+  defp never_got(n), do: {over(n), run(stream(), n)["unsent"] == true}
 
   def end_agent(n) do
     [{runtime, _}] = Registry.lookup(HalC2.Acp.Registry, @tid)
