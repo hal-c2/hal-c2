@@ -1352,6 +1352,8 @@ export const OrchestrationV2TurnItem = Schema.Union([
     options: Schema.optional(Schema.Array(ProviderApprovalOption)),
     /** The provider's own reason for asking, when it says more than the prompt. */
     reason: Schema.optional(Schema.String),
+    /** The unified diff of the edit being asked about, when it is known and short. */
+    diff: Schema.optional(Schema.String),
     /**
      * Why a Full access thread still asked: one of the provider's own safety checks
      * no setting skips, or an ask rule in the user's provider permissions.
@@ -1753,7 +1755,10 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   latestRunCompletedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   /** True when the latest run was an automatic wake (the agent resuming on its own); omitted otherwise. */
   latestRunAutomatic: Schema.optional(Schema.Boolean),
-  /** True while a task the thread delegated has not ended or its result has not reached it; omitted otherwise. */
+  /**
+   * True while a task the thread delegated has not ended, its result has not reached the thread,
+   * or the thread's goal waits for one (`goalWaits`); omitted otherwise.
+   */
   owedResults: Schema.optional(Schema.Boolean),
   /** True while the thread's goal, held for a delegated task that ended without a result, is still to go on; omitted otherwise. */
   goalWaits: Schema.optional(Schema.Boolean),
@@ -2164,6 +2169,8 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     options: Schema.optional(Schema.Array(ProviderApprovalOption)),
     /** The provider's own reason for asking, when it says more than the prompt. */
     reason: Schema.optional(Schema.String),
+    /** The unified diff of the edit being asked about, when it is known and short. */
+    diff: Schema.optional(Schema.String),
     /**
      * Why a Full access thread still asked: one of the provider's own safety checks
      * no setting skips, or an ask rule in the user's provider permissions.

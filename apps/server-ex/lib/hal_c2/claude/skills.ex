@@ -388,26 +388,33 @@ defmodule HalC2.Claude.Skills do
   defp parse_frontmatter(body) do
     body
     |> String.split(~r/\r?\n/)
-    |> Enum.reduce_while({:ok, %{}}, fn line, {:ok, acc} ->
-      cond do
-        String.trim(line) == "" or String.starts_with?(String.trim_leading(line), "#") ->
-          {:cont, {:ok, acc}}
-
-        String.starts_with?(line, [" ", "\t"]) ->
-          {:cont, {:ok, acc}}
-
-        true ->
-          case Regex.run(~r/^([A-Za-z0-9_-]+):\s*(.*)$/, line) do
-            [_, key, value] ->
-              if unreadable?(value),
-                do: {:halt, :error},
-                else: {:cont, {:ok, Map.put(acc, key, scalar(value))}}
-
-            _ ->
-              {:halt, :error}
-          end
-      end
+    |> HalC2.YamlBlocks.collect()
+    |> Enum.reduce_while({:ok, %{}}, fn
+      {0, key, text}, {:ok, acc} -> {:cont, {:ok, Map.put(acc, key, text)}}
+      {_nested, _key, _text}, read -> {:cont, read}
+      line, {:ok, acc} -> header_line(line, acc)
     end)
+  end
+
+  defp header_line(line, acc) do
+    cond do
+      String.trim(line) == "" or String.starts_with?(String.trim_leading(line), "#") ->
+        {:cont, {:ok, acc}}
+
+      String.starts_with?(line, [" ", "\t"]) ->
+        {:cont, {:ok, acc}}
+
+      true ->
+        case Regex.run(~r/^([A-Za-z0-9_-]+):\s*(.*)$/, line) do
+          [_, key, value] ->
+            if unreadable?(value),
+              do: {:halt, :error},
+              else: {:cont, {:ok, Map.put(acc, key, scalar(value))}}
+
+          _ ->
+            {:halt, :error}
+        end
+    end
   end
 
   defp unreadable?(value) do

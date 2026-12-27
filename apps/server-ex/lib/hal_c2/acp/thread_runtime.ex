@@ -37,7 +37,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, NativeSubagent}
-  alias HalC2.Acp.Antigravity.{ClientFiles, Reads, Silence, TurnRecord}
+  alias HalC2.Acp.Antigravity.{ClientFiles, EditDiff, Reads, Silence, TurnRecord}
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
   alias HalC2.Acp.{ClientAccess, ClientDisplay, ClientPolicy}
   alias HalC2.Acp.Form
@@ -720,14 +720,16 @@ defmodule HalC2.Acp.ThreadRuntime do
       {{:permission, rpc_id, options, tool}, requests} ->
         decision = response["decision"] || "decline"
 
-        Connection.respond(state.conn, rpc_id, {:ok, decided(state, options, decision)})
+        answer = decided(state, options, decision)
+        Connection.respond(state.conn, rpc_id, {:ok, answer})
 
         state =
           %{state | requests: requests}
           |> remember_allowed(tool, decision)
           |> ClientAccess.answered(request_id, decision)
+          |> resolve_request(request_id, decision)
 
-        {:reply, :ok, resolve_request(state, request_id, decision)}
+        {:reply, :ok, refuse_edit(state, rpc_id, decision, answer)}
 
       {{rpc_id, options}, requests} ->
         decision = response["decision"] || "decline"
@@ -2411,14 +2413,11 @@ defmodule HalC2.Acp.ThreadRuntime do
                   # (`HalC2.Acp.UrlAuth`), a form as questions in the thread
                   # (`HalC2.Acp.Form`).
                   "elicitation" => %{"url" => %{}, "form" => %{}},
-                  # Antigravity edits workspace files through HAL-C2 in chat
-                  # sessions, a registry agent also runs commands through it, and an
-                  # agent in a sandbox does both itself.
+                  # An agent in a sandbox reads files itself. A registry agent writes
+                  # files and runs commands through HAL-C2; every other does both itself.
                   "fs" => %{
                     "readTextFile" => not contained?(context),
-                    "writeTextFile" =>
-                      client != nil or
-                        (Antigravity.antigravity?(instance) and not contained?(context))
+                    "writeTextFile" => client != nil
                   },
                   "terminal" => client != nil
                 }
@@ -2455,6 +2454,8 @@ defmodule HalC2.Acp.ThreadRuntime do
        |> Map.put(:review, review?)
        |> Map.put(:client, client)
        |> Map.put(:auth_methods, init["authMethods"])
+       # What release this is, nil for a runtime an upgrade carried (`prompt_capabilities/1`).
+       |> Map.put(:release, get_in(init, ["agentInfo", "version"]))
        # OpenCode's major version, nil until known (a runtime an upgrade carried has none).
        |> Map.put(:opencode, OpenCode.major(get_in(init, ["agentInfo", "version"])))}
     else
@@ -4168,6 +4169,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       |> next_segment(id)
       |> flush()
       |> ensure_item(id, kind, fields)
+      |> place_edit(call)
       |> note_asks(id, call)
       |> note_read(id, call)
 
@@ -4246,6 +4248,63 @@ defmodule HalC2.Acp.ThreadRuntime do
       end)
 
     %{state | items: items}
+  end
+
+  # An edit Antigravity asks about before it announces it shows from the asking on, under
+  # the request it asked with: `refuse_edit/4` ends one that is not allowed.
+  defp announce_edit(state, rpc_id, %{"toolCallId" => id} = call) do
+    with true <- antigravity_turn?(state) and not Map.has_key?(state.items, id),
+         {:file, fields} <- tool_shape(call, state) do
+      state = state |> next_segment(id) |> flush() |> ensure_item(id, :file, fields)
+      %{state | items: Map.update!(state.items, id, &Map.put(&1, :asked, rpc_id))}
+    else
+      _ -> state
+    end
+  end
+
+  defp announce_edit(state, _rpc_id, _call), do: state
+
+  # Antigravity may never name an edit it did not announce and was not allowed: it does not
+  # stay running. One the user accepted is not allowed either when Antigravity offered no
+  # option that says so, and is told "cancelled".
+  defp refuse_edit(state, rpc_id, decision, answer) do
+    refused? =
+      decision not in ~w(accept acceptForSession acceptAlways) or
+        match?(%{"outcome" => %{"outcome" => "cancelled"}}, answer)
+
+    case refused? && Enum.find(state.items, &match?({_, %{asked: ^rpc_id}}, &1)) do
+      {id, _} -> finish_item(state, id, "cancelled", & &1)
+      _ -> state
+    end
+  end
+
+  # An edit Antigravity makes itself shows as a diff from before it runs, while the file
+  # still says where the edit goes (`EditDiff`). The first one placed stands.
+  defp place_edit(state, %{"toolCallId" => id} = call) do
+    with true <- antigravity_turn?(state) and not contained?(state.turn),
+         true <- call["status"] in [nil, "pending"],
+         %{kind: :file, id: item_id} = item when not is_map_key(item, :diff) <- state.items[id],
+         %{} = fields <- EditDiff.fields(call, state.turn.cwd) do
+      commit(state, fn stream ->
+        [Orchestration.upsert(stream, "turn-item", item_id, &Map.merge(&1, fields))]
+      end)
+
+      %{state | items: Map.put(state.items, id, Map.put(item, :diff, fields["diffStr"]))}
+    else
+      _ -> state
+    end
+  end
+
+  defp place_edit(state, _call), do: state
+
+  # The diff an edit's approval carries. The change itself keeps one that is longer.
+  @max_asked_diff 8_000
+
+  defp asked_diff(state, call) do
+    case state.items[call["toolCallId"]] do
+      %{diff: diff} when byte_size(diff) <= @max_asked_diff -> %{"diff" => diff}
+      _ -> %{}
+    end
   end
 
   defp note_read(state, id, call),
@@ -4355,7 +4414,7 @@ defmodule HalC2.Acp.ThreadRuntime do
             tool_shape(call, state)
           )
 
-    state = state |> note_asks(id, call) |> note_read(id, call)
+    state = state |> place_edit(call) |> note_asks(id, call) |> note_read(id, call)
 
     cond do
       Reads.served?(state, id) ->
@@ -6145,7 +6204,7 @@ defmodule HalC2.Acp.ThreadRuntime do
 
         :file ->
           entity
-          |> Map.put("diffStr", output || entity["diffStr"] || "")
+          |> Map.put("diffStr", state.items[id][:diff] || output || entity["diffStr"] || "")
           # A file named only once the call completes (a generated image's path).
           |> then(fn entity ->
             case call do
@@ -6387,6 +6446,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   end
 
   defp permission_ask(conn, id, params, state, options, call) do
+    state = state |> announce_edit(id, call) |> place_edit(call)
     announced = announced_ask(state, call)
 
     {kind, prompt} =
@@ -6404,7 +6464,7 @@ defmodule HalC2.Acp.ThreadRuntime do
       {conn, id, options},
       call,
       {kind, prompt},
-      &open_request(&1, "#{id}", kind, prompt, choices),
+      &open_request(&1, "#{id}", kind, prompt, choices, asked_diff(state, call)),
       ClientPolicy.covers(announced || call)
     )
   end
@@ -6414,8 +6474,9 @@ defmodule HalC2.Acp.ThreadRuntime do
   # client (`HalC2.Acp.ClientAccess`).
   defp approval(state, {conn, id, options}, call, tool, open, covers \\ nil) do
     if goes_ahead?(state, call, tool, covers) do
-      Connection.respond(conn, id, {:ok, decided(state, options, "accept")})
-      state
+      answer = decided(state, options, "accept")
+      Connection.respond(conn, id, {:ok, answer})
+      refuse_edit(state, id, "accept", answer)
     else
       {state, request_id} = state |> flush() |> open.()
       request = {:permission, id, options, tool}
@@ -6902,7 +6963,9 @@ defmodule HalC2.Acp.ThreadRuntime do
 
     cond do
       Antigravity.antigravity?(turn.ids.driver) ->
-        case HalC2.Acp.Antigravity.attachment_blocks(attachments) do
+        video? = get_in(capabilities || %{}, ["promptCapabilities", "video"]) == true
+
+        case HalC2.Acp.Antigravity.attachment_blocks(attachments, video?) do
           {:ok, blocks} -> {:ok, text ++ blocks}
           {:error, _} = error -> error
         end
@@ -6961,15 +7024,26 @@ defmodule HalC2.Acp.ThreadRuntime do
   # An OpenCode instance of any id: its driver, never the id, says it is OpenCode.
   defp opencode?(state), do: HalC2.Acp.driver(state.agent) == "opencode"
 
-  # Grok reports at start-up that it takes no images, but it does.
+  # Grok reports at start-up that it takes no images, but it does. ACP has no word for
+  # video: whether Antigravity takes one is known from its release and model.
   defp prompt_capabilities(state) do
-    if grok?(state) do
-      capabilities = state.capabilities || %{}
-      prompt = Map.put(capabilities["promptCapabilities"] || %{}, "image", true)
-      Map.put(capabilities, "promptCapabilities", prompt)
-    else
-      state.capabilities
+    cond do
+      grok?(state) ->
+        prompt_capability(state.capabilities, "image", true)
+
+      antigravity_turn?(state) ->
+        video? = HalC2.Acp.Antigravity.takes_video?(state[:release], state.model, state.options)
+        prompt_capability(state.capabilities, "video", video?)
+
+      true ->
+        state.capabilities
     end
+  end
+
+  defp prompt_capability(capabilities, name, value) do
+    capabilities = capabilities || %{}
+    prompt = Map.put(capabilities["promptCapabilities"] || %{}, name, value)
+    Map.put(capabilities, "promptCapabilities", prompt)
   end
 
   # Sends the turn's prompt; its answer ends the turn (`answer/3`). It is in the
