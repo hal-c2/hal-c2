@@ -29,6 +29,9 @@ defmodule HalC2.ModelRefresh do
   telemetry event `[:hal_c2, :model_refresh, :sign_ins]` with `%{again: boolean}`,
   whether one follows.
 
+  Every minute it also asks for the model manifest, which mostly is not due
+  (`HalC2.ModelManifest.keep/1`).
+
   The reads run in an unlinked task, so this process stays free for an upgrade to
   suspend, and a read that crashes is retried rather than taking it down. Each
   tick's receipt is the telemetry event `[:hal_c2, :model_refresh, :read]`, with
@@ -43,12 +46,14 @@ defmodule HalC2.ModelRefresh do
   @interval_ms :timer.minutes(15)
   @retry_ms :timer.minutes(1)
   @recheck_ms :timer.seconds(30)
+  @manifest_ms :timer.minutes(1)
 
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
   # Options (for tests): `:interval` and `:retry` in place of the app env's
   # `:model_refresh_ms` and `:model_refresh_retry_ms`, `:read`, the function each
-  # tick's reads run (`run/2`), and `:sign_ins`, the one applied settings run.
+  # tick's reads run (`run/2`), `:sign_ins`, the one applied settings run, and
+  # `:manifest`, the one that keeps the model manifest.
   @impl true
   def init(opts) do
     case Keyword.get_lazy(opts, :interval, fn ->
@@ -72,8 +77,19 @@ defmodule HalC2.ModelRefresh do
         :ok = HalC2.Settings.watch(self())
         sign_ins = %{check: Keyword.get(opts, :sign_ins, &check_applied/0), task: nil}
 
+        manifest = Keyword.get(opts, :manifest, &HalC2.Environment.keep_manifest/0)
+        # Boot asks for it itself.
+        Process.send_after(self(), :manifest, @manifest_ms)
+
         {:ok,
-         Map.merge(state, %{task: nil, tasks: tasks, read: read, held: [], sign_ins: sign_ins})}
+         Map.merge(state, %{
+           task: nil,
+           tasks: tasks,
+           read: read,
+           held: [],
+           sign_ins: sign_ins,
+           manifest: manifest
+         })}
 
       _off ->
         :ignore
@@ -125,6 +141,12 @@ defmodule HalC2.ModelRefresh do
     {:noreply, sign_ins_checked(state, again)}
   end
 
+  def handle_info(:manifest, state) do
+    Process.send_after(self(), :manifest, @manifest_ms)
+    {:ok, _} = Task.Supervisor.start_child(state.tasks, state.manifest)
+    {:noreply, state}
+  end
+
   # Settings may be suspended for the same upgrade, so it is asked only now.
   def handle_info(:watch_settings, state) do
     :ok = HalC2.Settings.watch(self())
@@ -133,16 +155,26 @@ defmodule HalC2.ModelRefresh do
 
   def handle_info(_other, state), do: {:noreply, state}
 
+  @impl true
+  def code_change(_old, state, _extra), do: {:ok, state |> watching() |> keeping()}
+
   # A process from before failures were held back and settings watched. A read it has
   # running answers in the old shape, so it is let go and the next tick reads again.
-  @impl true
-  def code_change(_old, state, _extra) when is_map_key(state, :sign_ins), do: {:ok, state}
+  defp watching(state) when is_map_key(state, :sign_ins), do: state
 
-  def code_change(_old, state, _extra) do
+  defp watching(state) do
     send(self(), :watch_settings)
     if state.task, do: Process.send_after(self(), :tick, state.retry)
     sign_ins = %{check: &check_applied/0, task: nil}
-    {:ok, Map.merge(state, %{task: nil, read: &run/2, held: [], sign_ins: sign_ins})}
+    Map.merge(state, %{task: nil, read: &run/2, held: [], sign_ins: sign_ins})
+  end
+
+  # A process from before it kept the model manifest.
+  defp keeping(state) when is_map_key(state, :manifest), do: state
+
+  defp keeping(state) do
+    send(self(), :manifest)
+    Map.put(state, :manifest, &HalC2.Environment.keep_manifest/0)
   end
 
   defp check_sign_ins(%{sign_ins: %{check: check}} = state) do

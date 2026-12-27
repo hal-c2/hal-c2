@@ -10,13 +10,15 @@ defmodule HalC2.ModelManifest do
   edited before the bundle (`updatedAt`) is not used, since the release then carries
   data that copy never saw. A download that is not a usable manifest changes nothing.
 
-  A refresh runs at boot and when the user refreshes every provider
-  (`server.refreshProviders`), never on a provider check, so an offline MC pays no
-  timeout there. A user who opens the model picker is looking for new models, so that
-  asks too (`check/1`), at most every five minutes. `enableProviderUpdateChecks` off
-  stops the fetch, not the use of a copy already on disk. The URL is
-  `config :hal_c2, :model_manifest_url`; a value that is not an http(s) URL is read as
-  a file.
+  An MC that runs keeps it up to date by itself (`keep/1`, at boot and as
+  `HalC2.ModelRefresh` comes round): at most once an hour, counted from the last
+  download over a restart too, and five minutes after one that failed. A refresh of
+  every provider by hand (`server.refreshProviders`) always fetches. A provider check
+  never does, so an offline MC pays no timeout there. A user who opens the model picker
+  is looking for new models, so that asks too (`check/1`), at most every five minutes.
+  A download is given ten seconds. `enableProviderUpdateChecks` off stops the fetch, not
+  the use of a copy already on disk. The URL is `config :hal_c2, :model_manifest_url`; a
+  value that is not an http(s) URL is read as a file.
   """
 
   @bundled_path Path.expand("../../priv/model-manifest.json", __DIR__)
@@ -27,7 +29,10 @@ defmodule HalC2.ModelManifest do
   @key {__MODULE__, :manifest}
   # When a fetch was last tried, whatever came of it: epoch milliseconds.
   @tried_at {__MODULE__, :tried_at}
+  # When one last brought a manifest, kept on disk beside it: epoch milliseconds.
+  @fetched_at {__MODULE__, :fetched_at}
   @check_ms :timer.minutes(5)
+  @keep_ms :timer.hours(1)
 
   @doc "The manifest this release carries."
   def bundled, do: Application.get_env(:hal_c2, :model_manifest_bundled, @bundled)
@@ -134,6 +139,7 @@ defmodule HalC2.ModelManifest do
   """
   def forget do
     :persistent_term.erase(@tried_at)
+    :persistent_term.erase(@fetched_at)
     :persistent_term.erase(@key)
   end
 
@@ -155,14 +161,35 @@ defmodule HalC2.ModelManifest do
   @spec check((-> term)) :: :changed | :unchanged
   def check(before_change) do
     one_at_a_time(fn ->
-      tried = :persistent_term.get(@tried_at, nil)
-      now = now_ms()
-
-      # A clock set back leaves a try in the future, which holds nothing up.
-      if tried != nil and now >= tried and now - tried < @check_ms,
-        do: :unchanged,
-        else: update(before_change)
+      if within?(@tried_at, @check_ms), do: :unchanged, else: update(before_change)
     end)
+  end
+
+  @doc """
+  `refresh/1` for an MC that keeps its manifest up to date: fetches unless a download came
+  within the hour, or one was tried within five minutes. Answers whether the manifest
+  changed.
+  """
+  @spec keep((-> term)) :: :changed | :unchanged
+  def keep(before_change \\ fn -> :ok end) do
+    # Loads the copy on disk, which says when it was fetched.
+    _ = current()
+
+    # Asked without the lock first, as it mostly is not due.
+    if kept?(),
+      do: :unchanged,
+      else: one_at_a_time(fn -> if kept?(), do: :unchanged, else: update(before_change) end)
+  end
+
+  defp kept?, do: within?(@fetched_at, @keep_ms) or within?(@tried_at, @check_ms)
+
+  # Whether what `key` holds the time of was less than `ms` ago. A clock set back leaves
+  # one in the future, which holds nothing up.
+  defp within?(key, ms) do
+    case :persistent_term.get(key, nil) do
+      nil -> false
+      at -> now_ms() >= at and now_ms() - at < ms
+    end
   end
 
   # Two fetches at once could put an older copy over a newer one.
@@ -174,6 +201,7 @@ defmodule HalC2.ModelManifest do
     with true <- HalC2.Settings.settings()["enableProviderUpdateChecks"] != false,
          :ok <- HalC2.PersistentTerm.put(@tried_at, now_ms()),
          {:ok, manifest} <- fetch(),
+         :ok <- HalC2.PersistentTerm.put(@fetched_at, now_ms()),
          # `main` can trail a release that is still being cut, and a CDN what it served last.
          false <- max(updated_ms(bundled()), updated_ms(current)) > updated_ms(manifest) do
       write_cache(manifest)
@@ -201,9 +229,13 @@ defmodule HalC2.ModelManifest do
     bundled = bundled()
 
     with {:ok, text} <- File.read(cache_path()),
-         {:ok, %{"manifest" => manifest}} <- JSON.decode(text),
+         {:ok, %{"manifest" => manifest} = cache} <- JSON.decode(text),
          true <- valid?(manifest),
          false <- updated_ms(bundled) > updated_ms(manifest) do
+      # Only the copy in use counts as fetched: a release newer than it asks again.
+      with at when is_integer(at) <- cache["fetchedAtMs"],
+           do: HalC2.PersistentTerm.put(@fetched_at, at)
+
       manifest
     else
       _ -> bundled
@@ -230,11 +262,14 @@ defmodule HalC2.ModelManifest do
     _ -> :error
   end
 
+  # The whole answer must arrive in time, not just its headers.
   defp read("http" <> _ = url) do
+    timeout = Application.get_env(:hal_c2, :model_manifest_timeout, 10_000)
+
     case :httpc.request(
            :get,
            {String.to_charlist(url), []},
-           [timeout: 10_000, ssl: :httpc.ssl_verify_host_options(true)],
+           [timeout: timeout, ssl: :httpc.ssl_verify_host_options(true)],
            body_format: :binary
          ) do
       {:ok, {{_, 200, _}, _, body}} -> {:ok, body}

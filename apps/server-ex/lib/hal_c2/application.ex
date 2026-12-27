@@ -238,7 +238,7 @@ defmodule HalC2.Application do
       HalC2.Codex.Installation,
       Supervisor.child_spec({Task, &HalC2.Codex.Provider.boot/0}, id: :codex_models),
       Supervisor.child_spec({Task, &HalC2.Claude.Provider.load/0}, id: :claude_models),
-      Supervisor.child_spec({Task, &HalC2.ModelManifest.refresh/0}, id: :model_manifest),
+      Supervisor.child_spec({Task, &HalC2.ModelManifest.keep/0}, id: :model_manifest),
       {Registry, keys: :unique, name: HalC2.Acp.Registry},
       {Registry, keys: :unique, name: HalC2.Pi.Registry},
       {Registry, keys: :unique, name: HalC2.Muse.Registry},
