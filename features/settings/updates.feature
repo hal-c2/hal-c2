@@ -147,7 +147,7 @@ Feature: Updating the server, the desktop app and providers
       And the update ends as complete
 
     # Upstream #18980: a server update keeps running when the client that asked disconnects.
-    @backlog @mc
+    @mc
     Scenario: A server update keeps going when the client that started it disconnects
       Given the user started updating a remote server
       When the client disconnects while the update downloads
@@ -419,7 +419,7 @@ Feature: Updating the server, the desktop app and providers
       Then "server" settles as up to date without sending another update command to it
 
     # Upstream #33896: a transient HTTP 504 while downloading server checksums or the runtime archive aborted the update immediately.
-    @backlog @mc
+    @mc
     Scenario: Server self-updates retry transient download failures
       Given the release host returns a transient gateway timeout once while fetching checksums or the runtime archive
       When a server self-update runs

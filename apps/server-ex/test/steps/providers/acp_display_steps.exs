@@ -626,6 +626,50 @@ defmodule HalC2.Steps.Providers.AcpDisplay do
     context
   end
 
+  # --- a turn's tokens ----------------------------------------------------------------------
+
+  @used %{"totalTokens" => 2_612, "inputTokens" => 2_432, "outputTokens" => 180}
+
+  step "the GLM agent from the registry reports the tokens each prompt used", context do
+    ctx = context |> Acp.ready() |> Acp.publish()
+    Acp.publish(ctx, [Acp.acme_agent(ctx, id: "glm-acp-agent")])
+    Acp.run_as(ctx, "glm", "glm")
+    Acp.control(ctx, "glm", %{"promptUsage" => @used})
+    Acp.add_registry_instance("glm", "glm-acp-agent")
+    ctx
+  end
+
+  step "a turn on it completes having used 2432 input and 180 output tokens", context do
+    ctx = Acp.launch(context, "Acme", "glm", "hello")
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(ctx), 1)
+    ctx
+  end
+
+  step "the turn's token usage is 2432 input and 180 output tokens", context do
+    assert [%{"turnTokenUsage" => usage}] = entities(context, "provider-turn")
+
+    assert %{"usageStatus" => "complete", "inputTokens" => 2_432, "outputTokens" => 180} = usage
+    context
+  end
+
+  # It does report a usage, so recording that would be the guess.
+  step "{string} is not known to report the tokens each prompt used", context do
+    context |> acme() |> Acp.control("acme", %{"promptUsage" => @used})
+  end
+
+  step "a turn on {string} completes", context do
+    ctx = run(context, [])
+    assert [%{"status" => "completed"}] = Acp.await_runs(thread(ctx), 1)
+    ctx
+  end
+
+  step "the turn's token usage is unavailable", context do
+    assert [%{"turnTokenUsage" => usage}] = entities(context, "provider-turn")
+    assert usage["usageStatus"] == "unavailable"
+    refute Map.has_key?(usage, "inputTokens")
+    context
+  end
+
   step "switching the thread to another provider is not refused for lack of context allowance",
        context do
     Acp.run_as(context, "other", "other")

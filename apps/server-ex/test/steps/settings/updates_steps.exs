@@ -23,6 +23,8 @@ defmodule HalC2.Steps.Settings.Updates do
   alias HalC2.Steps.Settings.HotCodeUpgrade
   alias HalC2.Test.Mc
   alias HalC2.Test.Mc.World
+  alias HalC2.Test.ReleaseHost
+  alias HalC2.Upgrade.Source
 
   @latest "9.9.9"
   @drivers %{"Codex" => "codex", "Claude" => "claudeAgent"}
@@ -107,6 +109,87 @@ defmodule HalC2.Steps.Settings.Updates do
     assert reason =~ "already in progress"
     assert HalC2.Upgrade.version() == "1.3.0"
     context
+  end
+
+  # --- the release location ----------------------------------------------------------------
+
+  # The bundle is at the release location alone, so an update downloads it.
+  defp released(context, answer) do
+    {context, archive} = HotCodeUpgrade.bundle(context, "1.4.0", :hot)
+    System.delete_env("HAL_C2_UPGRADE_URL")
+    ReleaseHost.start(archive, bundle_name(), answer)
+    context
+  end
+
+  defp bundle_name, do: Source.file_name("1.4.0", HalC2.Upgrade.platform())
+
+  step "the release host returns a transient gateway timeout once while fetching checksums or the runtime archive",
+       context do
+    ReleaseHost.put(:upgrade_retry_ms, [1, 1])
+
+    released(context, fn name, count ->
+      if count == 1 and not String.ends_with?(name, ".minisig"), do: 504, else: :ok
+    end)
+  end
+
+  step "a server self-update runs", context do
+    {client, id} = start_update(World.client(context), "1.4.0")
+    {frames, client} = collect(client, id, [])
+    context |> World.put_client(client) |> Map.put(:update_frames, frames)
+  end
+
+  step "the updater retries the transient download failure and completes the update", context do
+    for file <- [bundle_name() <> ".sha256", bundle_name()] do
+      assert_received {:release_host, ^file, 1}
+      assert_received {:release_host, ^file, 2}
+    end
+
+    assert %{"event" => %{"type" => "complete"}} = Enum.at(context.update_frames, -2)
+    assert HalC2.Upgrade.version() == "1.4.0"
+    context
+  end
+
+  step "the user started updating a remote server", context do
+    test = self()
+    name = bundle_name()
+
+    context =
+      released(context, fn asked, _count ->
+        if asked == name do
+          send(test, {:download_held, self()})
+          receive(do: (:send_the_bundle -> :ok))
+        else
+          :ok
+        end
+      end)
+
+    # Another client hears of the update's end once the first is gone.
+    context = World.put_client(context, Mc.config(World.client(context)))
+    {client, _id} = start_update(Mc.connect(context.mc), "1.4.0")
+    World.put_client(context, "remote", client)
+  end
+
+  step "the client disconnects while the update downloads", context do
+    assert_receive {:download_held, download}, HalC2.Test.Wait.ms()
+    context = World.disconnect(context, "remote")
+    assert HalC2.Upgrade.version() == "1.3.0"
+    send(download, :send_the_bundle)
+    context
+  end
+
+  step "the update carries on to the end", context do
+    {ready, client} = Mc.await(World.client(context), &(&1["t"] == "config.ready"))
+    assert ready["updateOutcome"]["status"] == "committed"
+    World.put_client(context, client)
+  end
+
+  step "the client sees the server's new version when it reconnects", context do
+    client = Mc.connect(context.mc)
+    client = Mc.sub(client, 1, %{"type" => "config", "mc" => Atom.to_string(node())})
+    {frame, client} = Mc.await_config(client, 1)
+    assert frame["config"]["environment"]["serverVersion"] == "1.4.0"
+    assert frame["updateOutcome"]["status"] == "committed"
+    World.put_client(context, "remote", client)
   end
 
   # --- desktop app updates -------------------------------------------------------------------

@@ -506,14 +506,14 @@ Feature: ACP registry agents
     Then the task list shows no steps
 
   # Upstream #19958: ACP turns recorded no token usage; only agents proven to report it per turn do.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: Token usage an ACP agent reports for its turn is recorded with the turn
     Given the GLM agent from the registry reports the tokens each prompt used
     When a turn on it completes having used 2432 input and 180 output tokens
     Then the turn's token usage is 2432 input and 180 output tokens
 
   # Upstream #19958: an agent not known to report per-turn usage is not guessed at.
-  @backlog @mc @priority-low
+  @mc @priority-low
   Scenario: An ACP agent not known to report per-turn usage records none
     Given "acme" is not known to report the tokens each prompt used
     When a turn on "acme" completes
