@@ -941,6 +941,19 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
   // A question answered by message that the user's next message closed (`cancelled`):
   // the agent read that message instead of answers.
   closedBy: Schema.optional(Schema.Literal("message")),
+  // A card for a secret: what the agent asked for and, once the user saved it, where its
+  // file is and until when. The value itself is in no field; `answers` stays unset.
+  secret: Schema.optional(
+    Schema.Struct({
+      delivery: Schema.Literal("file"),
+      label: Schema.String,
+      reason: Schema.String,
+      signInUrl: Schema.optional(Schema.String),
+      runId: RunId,
+      path: Schema.optional(Schema.String),
+      expiresAt: Schema.optional(Schema.DateTimeUtc),
+    }),
+  ),
 });
 export type OrchestrationV2RuntimeRequest = typeof OrchestrationV2RuntimeRequest.Type;
 
@@ -1040,6 +1053,10 @@ export const OrchestrationV2UserInputQuestion = Schema.Struct({
   required: Schema.optional(Schema.Boolean),
   /** The text a free answer starts from (a Pi editor dialog's current value), kept exactly. */
   initialAnswer: Schema.optional(Schema.String),
+  /** The answer is a secret: hide it as it is typed, and keep it in no draft. */
+  secret: Schema.optional(Schema.Boolean),
+  /** The http or https address the user gets the answer from. */
+  signInUrl: Schema.optional(Schema.String),
 });
 export type OrchestrationV2UserInputQuestion = typeof OrchestrationV2UserInputQuestion.Type;
 

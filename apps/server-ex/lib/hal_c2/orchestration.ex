@@ -17,7 +17,7 @@ defmodule HalC2.Orchestration do
   """
 
   alias HalC2.Orchestration.{ContinuationRetry, Entities, Handoff, IdleSessions, LiveSession}
-  alias HalC2.Orchestration.{Recovery, Selection}
+  alias HalC2.Orchestration.{Recovery, SecretRequests, Selection}
   alias HalC2.{Patch, StreamState}
   alias HalC2.Projection.{JS, PullRequests}
 
@@ -1290,7 +1290,8 @@ defmodule HalC2.Orchestration do
   def dispatch(%{"type" => "runtime-request.respond", "threadId" => thread_id} = command) do
     request = HalC2.Streams.get(thread_id, "runtime-request", command["requestId"])
 
-    with :ok <- HalC2.ComposerContext.check(command["context"]),
+    with :not_secret <- answer_secret(thread_id, request, command),
+         :ok <- HalC2.ComposerContext.check(command["context"]),
          :ok <- answerable(thread_id, request, command) do
       command = plain_answers(command)
 
@@ -1310,13 +1311,10 @@ defmodule HalC2.Orchestration do
 
               refused
 
-            # The user is back in the thread: answering ends its snooze, as a message
-            # does (`woken/3`). A token refresh is a client's answer, not the user's,
-            # and leaves a snoozed thread parked (`Settlement.snoozed?/2`).
+            # A token refresh is a client's answer, not the user's, and leaves a snoozed
+            # thread parked (`Settlement.snoozed?/2`).
             sent ->
-              if request["kind"] != "auth_refresh" and
-                   HalC2.Streams.get(thread_id, "thread", thread_id)["snoozedUntil"] != nil,
-                 do: dispatch(%{"type" => "thread.unsnooze", "threadId" => thread_id})
+              if request["kind"] != "auth_refresh", do: end_snooze(thread_id)
 
               sent
           end
@@ -1330,14 +1328,20 @@ defmodule HalC2.Orchestration do
   def dispatch(%{"type" => "thread.user-input.dismiss", "threadId" => thread_id} = command) do
     case HalC2.Streams.get(thread_id, "runtime-request", command["requestId"]) do
       %{"status" => "pending"} = request ->
-        if HalC2.Orchestration.TurnWriter.message_request?(request) do
-          HalC2.Streams.transact(thread_id, :thread, fn state ->
-            {resolve_message_request(state, request, "cancelled", nil), :ok}
-          end)
+        cond do
+          SecretRequests.secret?(request) ->
+            with :ok <- SecretRequests.dismiss(thread_id, request),
+                 do: {:ok, %{"sequence" => sequence(thread_id)}}
 
-          {:ok, %{"sequence" => sequence(thread_id)}}
-        else
-          respond(thread_id, command["requestId"], %{"dismissed" => true})
+          HalC2.Orchestration.TurnWriter.message_request?(request) ->
+            HalC2.Streams.transact(thread_id, :thread, fn state ->
+              {resolve_message_request(state, request, "cancelled", nil), :ok}
+            end)
+
+            {:ok, %{"sequence" => sequence(thread_id)}}
+
+          true ->
+            respond(thread_id, command["requestId"], %{"dismissed" => true})
         end
 
       # One the thread has no record of is the runtimes' to refuse.
@@ -1576,6 +1580,26 @@ defmodule HalC2.Orchestration do
     do: {:waits, "#{thread["title"]} is moving to #{to}. Try again once it has arrived."}
 
   defp queue_waits(_thread), do: :queued
+
+  # A card's secret goes to its file and nowhere else, so none of what follows for an
+  # answer (its record, its links, the provider) sees it.
+  defp answer_secret(thread_id, request, command) do
+    if SecretRequests.secret?(request) do
+      with :ok <- SecretRequests.answer(thread_id, request, command) do
+        end_snooze(thread_id)
+        {:ok, %{"sequence" => sequence(thread_id)}}
+      end
+    else
+      :not_secret
+    end
+  end
+
+  # The user is back in the thread: answering ends its snooze, as a message does
+  # (`woken/3`).
+  defp end_snooze(thread_id) do
+    if HalC2.Streams.get(thread_id, "thread", thread_id)["snoozedUntil"] != nil,
+      do: dispatch(%{"type" => "thread.unsnooze", "threadId" => thread_id})
+  end
 
   # Whether `command` can answer `request` (nil when the thread has none by its id;
   # the runtimes refuse that one). Files go only to a question still pending that
@@ -9608,7 +9632,7 @@ defmodule HalC2.Orchestration do
   defp checkpoint_ref?(_ref, _status), do: false
 
   @doc "A change creating `entity`."
-  def create(kind, id, entity), do: {kind, id, Patch.diff(nil, entity)}
+  def create(kind, id, entity), do: {kind, id, Patch.diff(nil, recorded(kind, entity, nil))}
 
   @doc "A change updating an existing entity with `fun`, or `nil` when nothing changes."
   def upsert(state, kind, id, fun) do
@@ -9616,12 +9640,16 @@ defmodule HalC2.Orchestration do
 
     # `fun` returning nil leaves the entity as it is, a missing one included.
     with %{} = next <- fun.(current),
-         %{} = patch <- Patch.diff(current, next) do
+         %{} = patch <- Patch.diff(current, recorded(kind, next, current)) do
       {kind, id, patch}
     else
       _ -> nil
     end
   end
+
+  # No turn item holds a secret the agent handed a tool.
+  defp recorded("turn-item", item, current), do: HalC2.SecretInput.hide(item, current)
+  defp recorded(_kind, entity, _current), do: entity
 
   defp project_root(nil), do: nil
 
