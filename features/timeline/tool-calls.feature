@@ -1671,13 +1671,15 @@ Feature: Tool calls and file changes
 
   # Upstream #33829: the name of an image opened from an HTML page the agent rendered could end
   # in half an emoji.
-  @backlog @shared @priority-low
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @shared @priority-low
   Scenario: An image opened from a rendered HTML page keeps a whole name
     Given the agent rendered an HTML page with an image whose description is longer than the limit
     When the user opens the image
     Then the image's name is cut on a whole character
   # Upstream #34344: a ">" inside a quoted attribute on <head> or <body> broke html_render bootstrap injection.
-  @backlog @shared
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @shared
   Scenario: Inline HTML pages with ">" inside quoted head or body attributes render properly
     Given an agent publishes an HTML page whose <head> or <body> tag contains ">" inside a quoted attribute
     When HAL-C2 prepares the page for display
@@ -1691,7 +1693,8 @@ Feature: Tool calls and file changes
     Then the request reaches the MC cleanly instead of failing client-side validation
   # Upstream #34883: clicking an image inside an inline HTML page did nothing; it now opens the
   # full-screen image viewer across all eligible images on that page starting at the clicked one.
-  @backlog @desktop @priority-low
+  # Waits on the inline HTML page decision above.
+  @backlog @blocked @desktop @priority-low
   Scenario: Clicking an image in an inline HTML page opens the image viewer
     Given an inline HTML page in the timeline contains multiple standalone images and an image inside a link
     When the user clicks the second standalone image
