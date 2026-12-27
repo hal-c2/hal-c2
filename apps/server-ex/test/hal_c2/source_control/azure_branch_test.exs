@@ -52,9 +52,9 @@ defmodule HalC2.SourceControl.AzureBranchTest do
     }
   end
 
-  defp number(dir, head) do
-    remote = %{kind: "azure-devops", host: "dev.azure.com", repository: "acme/shop/_git/web"}
+  @shop %{kind: "azure-devops", host: "dev.azure.com", repository: "acme/shop/_git/web"}
 
+  defp number(dir, head, remote \\ @shop) do
     with %{"number" => number} <- ChangeRequests.for_branch(dir, remote, "tax", head: head),
          do: number
   end
@@ -64,6 +64,28 @@ defmodule HalC2.SourceControl.AzureBranchTest do
     assert number(dir, %{cross?: false, repository: "acme/shop/_git/web"}) == 5
     # The same repository over SSH, which reads as another path.
     assert number(dir, %{cross?: true, repository: "v3/acme/shop/web"}) == 5
+  end
+
+  # CodeRabbit on #4256: the branch's path was read by the listed remote's host, where
+  # `acme` is no organization but the project.
+  test "the repository's own branch on Azure's other host has the one from no fork",
+       %{tmp_dir: dir} do
+    git = &HalC2.Test.Mc.World.git!(dir, &1)
+    legacy = "https://acme.visualstudio.com/web/_git/web"
+    git.(~w(init -q -b main))
+    git.(~w(-c user.email=t@t -c user.name=t commit -q --allow-empty -m init))
+    git.(["remote", "add", "origin", legacy])
+    git.(["remote", "add", "modern", "https://dev.azure.com/acme/_git/web"])
+    git.(~w(update-ref refs/remotes/modern/tax HEAD))
+    git.(~w(branch -q --track tax modern/tax))
+
+    remote = HalC2.PullRequests.parse_remote(legacy)
+    head = HalC2.PullRequests.Head.context(dir, "tax")
+    assert %{cross?: true, host: "dev.azure.com", repository: "acme/_git/web"} = head
+    assert number(dir, head, remote) == 5
+
+    assert number(dir, %{head | repository: "acme/web/_git/web"}, remote) == 5
+    assert number(dir, %{head | repository: "acme/shop/_git/web"}, remote) == nil
   end
 
   test "a fork's branch has the one that names the fork", %{tmp_dir: dir} do

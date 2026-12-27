@@ -1761,6 +1761,13 @@ defmodule HalC2.PullRequestSyncTest do
     assert %{"state" => "open"} = HalC2.PullRequests.summaries([ref(1)])[ref(1)]
     assert {:ok, %{"layers" => [_ | _]}} = HalC2.PullRequests.stack(ref(1), false)
 
+    # CodeRabbit on #4256: nor is a server on another port of that name github.com.
+    ported = %{ref(1) | "host" => "github.com:8443"}
+    asked = length(graphql_calls(dir, "PullRequestSummaries"))
+    assert HalC2.PullRequests.summaries([ported]) == %{ported => {:error, :no_checkout}}
+    assert length(graphql_calls(dir, "PullRequestSummaries")) == asked
+    assert {:error, _} = HalC2.PullRequests.stack(ported, false)
+
     # Which account an action there would act as, nothing says.
     assert {:error, _} = HalC2.PullRequests.detail(ref(1))
 

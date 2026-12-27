@@ -395,13 +395,15 @@ defmodule HalC2.SourceControl.ChangeRequests do
   end
 
   # Whether an Azure pull request comes from the repository the branch is in: the listed
-  # one, whose own have no `forkSource`, or the fork its `forkSource` names.
+  # one, whose own have no `forkSource`, or the fork its `forkSource` names. The branch's
+  # remote may be on another of Azure's hosts than the listed one, which spell paths apart.
   defp azure_own?(pr, remote, opts) do
-    {project, name} = own = azure_repository(remote, source_repository(remote, opts))
+    host = (opts[:head] || %{})[:host] || remote[:host]
+    {project, name} = own = azure_repository(host, source_repository(remote, opts))
 
     case pr["forkSource"] do
       nil ->
-        own == azure_repository(remote, remote.repository)
+        own == azure_repository(remote[:host], remote.repository)
 
       %{"repository" => %{"name" => fork} = source} when is_binary(fork) ->
         String.downcase(fork) == name and
@@ -415,8 +417,8 @@ defmodule HalC2.SourceControl.ChangeRequests do
   # The project and name in an Azure path, whose HTTPS and SSH spellings differ
   # (`acme/shop/_git/web`, `v3/acme/shop/web`). One named as its project may leave the
   # project out: `acme/_git/web`, or `_git/web` on a host of the organization's own.
-  defp azure_repository(remote, path) do
-    organization = if remote[:host] == "dev.azure.com", do: 1, else: 0
+  defp azure_repository(host, path) do
+    organization = if host == "dev.azure.com", do: 1, else: 0
 
     case path |> URI.decode() |> String.downcase() |> String.split("/") |> Enum.reverse() do
       [name, "_git" | rest] when length(rest) <= organization -> {name, name}

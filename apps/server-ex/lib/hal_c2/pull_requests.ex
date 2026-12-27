@@ -2778,7 +2778,8 @@ defmodule HalC2.PullRequests do
 
   # Hosts `gh` and `fj` are signed in to by name, so a pull request there is read with no
   # checkout to run them in (upstream #17167). A self-hosted server is known, and its kind
-  # told, by a checkout alone.
+  # told, by a checkout alone. The `remote_url` says which server of that name it is
+  # (`on_host?/2`): one on another port is not it.
   @public_hosts [
     %{
       id: :public,
@@ -2787,7 +2788,7 @@ defmodule HalC2.PullRequests do
       host: "github.com",
       repository: "",
       kind: "github",
-      remote_url: nil
+      remote_url: "https://github.com"
     },
     %{
       id: :public,
