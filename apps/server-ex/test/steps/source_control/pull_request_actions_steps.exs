@@ -497,6 +497,35 @@ defmodule HalC2.Steps.SourceControl.PullRequestActions do
     Shared.reshape_pr(context, %{"viewerCanUpdateBranch" => false})
   end
 
+  # GitHub cannot compare a head ref that is gone, and says so beside the pull request.
+  step "GitHub has no head ref for open pull request {int} but still returns its details",
+       %{args: [number]} = context do
+    assert number == context.pr_number
+
+    context
+    |> Map.put(:pr_errors, [
+      %{
+        "type" => "NOT_FOUND",
+        "path" => ["repository", "pullRequest", "baseRef", "compare"],
+        "message" => "Could not resolve to a Ref with the name 'feature/tax'."
+      }
+    ])
+    |> Shared.reshape_pr(%{"baseRef" => %{"compare" => nil}, "viewerCanUpdateBranch" => true})
+  end
+
+  step "pull request {int} is shown with its comparison to the base unknown",
+       %{args: [number]} = context do
+    assert %{"number" => ^number, "baseComparison" => "unknown"} = context.detail
+    context
+  end
+
+  step "merging and updating its branch are still offered", context do
+    actions = context.detail["viewerPermissions"]["actions"]
+    assert "merge" in actions
+    assert "update-branch" in actions
+    context
+  end
+
   step "updating the branch is offered to nobody", context do
     # Each read is made once the one before is too old to answer.
     for {permission, i} <- Enum.with_index(~w(WRITE READ), 1) do

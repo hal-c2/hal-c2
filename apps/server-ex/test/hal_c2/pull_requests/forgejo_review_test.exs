@@ -205,6 +205,19 @@ defmodule HalC2.PullRequests.ForgejoReviewTest do
            ] = threads
   end
 
+  test "the lines per file come with the pull request's own totals", %{tmp_dir: tmp} do
+    files = [
+      %{"filename" => "lib/cart.ex", "additions" => 2, "deletions" => 1},
+      %{"filename" => "logo.png"}
+    ]
+
+    {base, _} =
+      serve(tmp, routes("reviewer", %{"/api/v1/repos/acme/shop/pulls/7/files" => {200, files}}))
+
+    assert Forgejo.file_lines(ctx(base)) ==
+             {:ok, [{"lib/cart.ex", 2, 1}, {"logo.png", 0, 0}], {3, 1}}
+  end
+
   test "activity names each author's standing in the repository, as trust does",
        %{tmp_dir: tmp} do
     inline = fn login ->

@@ -68,7 +68,7 @@ defmodule HalC2.Attachments.GitHubMediaTest do
   defp serve(dir, path, headers \\ %{}) do
     GitHubMedia.serve(
       %{
-        "url" => "https://github.com" <> path,
+        "url" => "https://github.com" |> URI.merge(path) |> to_string(),
         "cwd" => dir,
         "expiresAt" => System.system_time(:millisecond) + 60_000
       },
@@ -198,6 +198,43 @@ defmodule HalC2.Attachments.GitHubMediaTest do
   end
 
   # Each address is asked for by the redirect of the one before it.
+  # Upstream #35466: a repository's file kept in Git LFS is answered with its pointer.
+  test "a file kept in Git LFS is read from the LFS address", %{dir: dir} do
+    start_upstream(fn
+      %{request_path: "/media/acme/widgets/HEAD/notes.png"} = conn ->
+        send_resp(conn, 404, "Not Found")
+
+      %{request_path: "/media/acme/widgets/HEAD/logo.png"} = conn ->
+        conn |> put_resp_content_type("image/png", nil) |> send_resp(200, "the image")
+
+      %{request_path: "/acme/widgets/HEAD/" <> name} = conn ->
+        status = if get_req_header(conn, "range") == [], do: 200, else: 416
+
+        if name == "gone.png",
+          do: send_resp(conn, 404, "Not Found"),
+          else:
+            conn
+            |> put_resp_content_type("text/plain")
+            |> send_resp(status, "version https://git-lfs.github.com/spec/v1\n")
+    end)
+
+    raw = &"https://raw.githubusercontent.com/acme/widgets/HEAD/#{&1}"
+
+    for headers <- [%{}, %{"range" => "bytes=1000-"}] do
+      assert {:ok, 200, answered, stream} = serve(dir, raw.("logo.png?token=1"), headers)
+      assert {"content-type", "image/png"} in answered
+      assert {:ok, "the image", _} = collect_stream(stream)
+      assert_received {:upstream_request, "/acme/widgets/HEAD/logo.png", _}
+      assert_received {:upstream_request, "/media/acme/widgets/HEAD/logo.png", sent}
+      assert {"authorization", "Bearer test-token"} in sent
+    end
+
+    # Text under an image's name is still no image, and what is missing is asked for once.
+    assert {:ok, 404, _, ""} = serve(dir, raw.("notes.png"))
+    assert {:ok, 404, _, ""} = serve(dir, raw.("gone.png"))
+    refute_received {:upstream_request, "/media/acme/widgets/HEAD/gone.png", _}
+  end
+
   test "the sign-in goes to GitHub's own addresses over https on its port alone", %{dir: dir} do
     for {address, signed_in?} <- [
           {"https://github.com/there", true},

@@ -1880,7 +1880,7 @@ Feature: Acting on a pull request
 
   # Upstream #25947: GitHub answers a pull request without its head ref with the pull request and
   # one "not found" for the comparison, and the whole pull request read as not found.
-  @backlog @mc @plugin-github
+  @mc @plugin-github
   Scenario: A GitHub pull request missing its head ref still opens
     Given GitHub has no head ref for open pull request 42 but still returns its details
     When the user opens pull request 42
@@ -1895,7 +1895,7 @@ Feature: Acting on a pull request
     Then the handoff stops without repointing the draft, attaching pull request checkout context or writing the task prompt into the composer
   # Upstream #35055: creating a pull request from a fork whose gh default repository is the
   # upstream repo failed because the head branch was not owner-qualified.
-  @backlog @mc @plugin-github
+  @mc @plugin-github
   Scenario: Creating a pull request from a fork targeting an upstream base qualifies the head branch
     Given a project checkout is a fork whose GitHub base repository is the upstream repository
     When the user creates a pull request from a branch pushed to the fork

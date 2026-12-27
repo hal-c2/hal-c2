@@ -5255,11 +5255,14 @@ defmodule HalC2.Test.Mc.Host do
     end
   end
 
-  @doc "The scenario's `$HOME` (`/home/sam`), set for the MC on first call."
-  def home(context) do
+  @doc """
+  The scenario's `$HOME`, set for the MC on first call: `/home/sam`, or the folder that
+  first call names.
+  """
+  def home(context, folder \\ "/home/sam") do
     case Process.get({__MODULE__, :home}) do
       nil ->
-        real = path(context, "/home/sam")
+        real = path(context, folder)
         File.mkdir_p!(real)
         previous = System.get_env("HOME")
         keep_mise(previous)
