@@ -2189,7 +2189,18 @@ defmodule HalC2.Steps.Providers.Claude do
     context
   end
 
+  # A subagent a scenario left running (`:open_subagent`) is only looked at.
   step "the user opens the subagent's thread", context do
+    case context[:open_subagent] do
+      nil ->
+        resumed_subagent(context)
+
+      child ->
+        Map.put(context, :child, HalC2.Streams.Server.state(HalC2.Streams.ensure(child)))
+    end
+  end
+
+  defp resumed_subagent(context) do
     state = World.stream(context, @thread)
     # Still the one subagent, and its one thread.
     assert [%{"status" => "completed", "result" => "The tests pass"} = subagent] =

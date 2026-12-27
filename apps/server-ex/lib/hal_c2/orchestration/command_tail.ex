@@ -63,9 +63,17 @@ defmodule HalC2.Orchestration.CommandTail do
     :ok
   end
 
-  @doc "Forgets every command's output on a thread: its run ended, so none is running."
-  def drop_thread(thread_id) do
-    if running?(), do: :ets.match_delete(@table, {{thread_id, :_}, :_, :_})
+  @doc """
+  Forgets the output of a thread's commands: its run ended, so none is running but those
+  the agent left in the background, the items `kept`.
+  """
+  def drop_thread(thread_id, kept \\ []) do
+    if running?() do
+      for [item_id] <- :ets.match(@table, {{thread_id, :"$1"}, :_, :_}),
+          item_id not in kept,
+          do: :ets.delete(@table, {thread_id, item_id})
+    end
+
     :ok
   end
 

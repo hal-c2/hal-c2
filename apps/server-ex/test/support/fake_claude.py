@@ -393,8 +393,11 @@ if os.environ.get("FAKE_CLAUDE_MANAGED_MCP"):
     import fake_managed_mcp  # only here: a sandboxed test has this file alone
     fake_managed_mcp.start(os.environ["FAKE_CLAUDE_MANAGED_MCP"])
 # FAKE_CLAUDE_AS_ROOT: the CLI runs as root, and refuses to bypass permissions there on
-# stderr before it says anything, as Claude Code does (Upstream #34621).
+# stderr before it says anything, as Claude Code does (Upstream #34621). A value other than
+# "1" is what else it prints there first.
 if os.environ.get("FAKE_CLAUDE_AS_ROOT") and ("--dangerously-skip-permissions" in sys.argv or "bypassPermissions" in sys.argv):
+    if os.environ["FAKE_CLAUDE_AS_ROOT"] != "1":
+        sys.stderr.write(os.environ["FAKE_CLAUDE_AS_ROOT"] + "\n")
     sys.stderr.write("--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons\n")
     sys.exit(1)
 # FAKE_CLAUDE_EXIT_AT_START: the CLI gives that reason on stderr and exits before it says
@@ -1268,6 +1271,29 @@ for line in sys.stdin:
                   "content": f"Command running in background with ID: task-{tool}", "is_error": False}]}})
         send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}i", "role": "assistant", "content": [{"type": "text", "text": "They are running"}]}})
         send({"type": "result", "subtype": "success", "is_error": False, "result": "They are running", "session_id": session})
+        continue
+    # "print as it goes": a foreground Bash command (print-N, task task-print-N) that printed
+    # "Compiling\n" to its output file and still runs, holding the turn; "print in the
+    # background" runs it in the background and ends the turn. The file is where Claude Code
+    # keeps it, and its path is appended to the file FAKE_CLAUDE_OUTPUTS names.
+    if text in ("print as it goes", "print in the background"):
+        tool, background = f"print-{turn}", text == "print in the background"
+        temp = os.environ.get("CLAUDE_CODE_TMPDIR") or ("/tmp" if sys.platform == "darwin" else
+            os.environ.get("TMPDIR") or os.environ.get("TMP") or os.environ.get("TEMP") or "/tmp")
+        tasks = os.path.join(temp, f"claude-{os.getuid()}", re.sub(r"[^A-Za-z0-9]", "-", os.getcwd())[-80:], session, "tasks")
+        os.makedirs(tasks, exist_ok=True)
+        with open(os.path.join(tasks, f"task-{tool}.output"), "w") as f:
+            f.write("Compiling\n")
+        with open(os.environ["FAKE_CLAUDE_OUTPUTS"], "a") as f:
+            f.write(os.path.join(tasks, f"task-{tool}.output") + "\n")
+        send({"type": "assistant", "session_id": session, "message": {"id": f"m{turn}{tool}", "role": "assistant", "content": [{"type": "tool_use", "id": tool, "name": "Bash", "input": {
+            "command": "make", "description": "Build", **({"run_in_background": True} if background else {})}}]}})
+        send({"type": "system", "subtype": "task_started", "session_id": session, "task_id": f"task-{tool}", "tool_use_id": tool,
+              "description": "Build", "task_type": "local_bash", "is_backgrounded": background})
+        if background:
+            send({"type": "user", "session_id": session, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": tool,
+                  "content": f"Command running in background with ID: task-{tool}", "is_error": False}]}})
+            send({"type": "result", "subtype": "success", "is_error": False, "result": "It is running", "session_id": session})
         continue
     # "leave a job in its own group": a background command that moved to a process group of
     # its own, as a shell with job control moves one; the answer is its pid.

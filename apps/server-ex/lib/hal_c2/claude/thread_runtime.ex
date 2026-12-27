@@ -35,6 +35,7 @@ defmodule HalC2.Claude.ThreadRuntime do
   alias HalC2.Claude.Provider
   alias HalC2.Subprocess.Durable
   alias HalC2.Claude.Session
+  alias HalC2.Claude.{SubagentTranscript, TaskOutput}
   alias HalC2.Claude.TurnUsage
   alias HalC2.Orchestration
 
@@ -500,7 +501,10 @@ defmodule HalC2.Claude.ThreadRuntime do
       # And a wake waiting for its run, whose delivery went with the old MC (#3108).
       owned_wake(restored)
 
-      state = Durable.restored(restored, :session, session, snapshot)
+      # What followed its commands' output went with the old MC too.
+      state =
+        restored |> Map.delete(:outputs) |> Durable.restored(:session, session, snapshot)
+
       {:reply, :ok, resend_stop(state)}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
@@ -1130,6 +1134,11 @@ defmodule HalC2.Claude.ThreadRuntime do
   # A refusal of a wake this runtime no longer holds is nobody's.
   def handle_info({:wake_refused, _id}, state), do: {:noreply, state}
 
+  def handle_info({:subagent_transcript, report}, state) do
+    read_transcript(report)
+    {:noreply, state}
+  end
+
   def handle_info({:release_notices, task_id}, state) do
     cond do
       not Enum.any?(state.notices, &(&1["task_id"] == task_id)) ->
@@ -1377,7 +1386,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         state.turn && prompt_unstarted?(state) ->
           HalC2.ProviderCli.failover(Map.get(state, :started), reason)
           unsent(state, state.turn)
-          finish(state, "failed", ProviderEnding.failure("Claude", reason))
+          finish(state, "failed", unstarted_failure(reason))
           %{state | turn: nil, items: %{}, blocks: %{}, requests: %{}}
 
         state.turn ->
@@ -2883,7 +2892,9 @@ defmodule HalC2.Claude.ThreadRuntime do
        # an upgrade has none.
        |> Map.put(:started, started)
        # Where it reads the project's agent files (`subagent_model/2`).
-       |> Map.put(:cwd, Map.get(turn, :cwd))}
+       |> Map.put(:cwd, Map.get(turn, :cwd))
+       # Where it writes what its commands print (`follow_output/3`).
+       |> Map.put(:output_root, output_root(turn, opts))}
     else
       {:started, {:error, reason}, started} ->
         {:ended, reason, Map.put(state, :started, started)}
@@ -2891,6 +2902,12 @@ defmodule HalC2.Claude.ThreadRuntime do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  # A review's sandbox keeps its files to itself.
+  defp output_root(turn, opts) do
+    if Map.get(turn, :sandbox) != true and Map.get(turn, :review_sandbox) != true,
+      do: TaskOutput.root(opts[:env], opts[:cd])
   end
 
   # A review in its own sandbox sees none of this machine's managed settings.
@@ -5540,14 +5557,17 @@ defmodule HalC2.Claude.ThreadRuntime do
       NativeSubagent.start(work_ids(state), tool_id, %{
         "prompt" => input["prompt"],
         "title" => input["description"],
-        "model" => subagent_model(state, input) || block[:owner_model]
+        "model" => subagent_model(state, input) || block[:owner_model],
+        "effort" => input["effort"]
       })
 
     put_in(state.work[tool_id], %{
       sub: sub,
       item: nil,
       background: input["run_in_background"] == true,
-      origin_run_id: work_origin_run_id(state)
+      origin_run_id: work_origin_run_id(state),
+      # What only its transcript says of it (`report_subagent/4`).
+      unreported: if(input["effort"] == nil, do: :effort)
     })
   end
 
@@ -6181,6 +6201,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   end
 
   defp item_result(state, tool_id, result) do
+    state = unfollow_output(state, tool_id)
+
     case state.items[tool_id] do
       nil ->
         state
@@ -6330,8 +6352,24 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # The run's failure when its session could not start: how its program ended, or why
   # none was started, without the terms such a reason may hold (`ProviderEnding.words/1`).
-  defp start_refused({:shutdown, _} = reason), do: ProviderEnding.failure("Claude", reason)
+  defp start_refused({:shutdown, _} = reason), do: unstarted_failure(reason)
   defp start_refused(reason), do: start_failure("Claude", ProviderEnding.words(reason))
+
+  # Claude Code's refusal to bypass permissions as root, which it explains only on stderr.
+  @root_refusal "--dangerously-skip-permissions cannot be used with root/sudo privileges " <>
+                  "for security reasons"
+
+  # The failure of a Claude that ended before it answered. A refusal of full access is said
+  # alone: the rest of what it printed is in the MC's log (upstream #23804).
+  defp unstarted_failure({:shutdown, {:exited, _status, stderr}} = reason)
+       when is_binary(stderr) do
+    if String.contains?(stderr, @root_refusal),
+      do:
+        "Full access cannot be used with root or sudo privileges. Claude said: #{@root_refusal}",
+      else: ProviderEnding.failure("Claude", reason)
+  end
+
+  defp unstarted_failure(reason), do: ProviderEnding.failure("Claude", reason)
 
   # Where a Claude that cannot be started is fixed.
   defp binary_hint, do: HalC2.Subprocess.Priority.binary_hint("Claude")
@@ -6516,6 +6554,7 @@ defmodule HalC2.Claude.ThreadRuntime do
 
     tool = task["tool_use_id"] || task_id
     background? = task["is_backgrounded"] == true
+    state = follow_output(state, tool, task)
 
     cond do
       task["ambient"] == true or task["skip_transcript"] == true ->
@@ -6564,6 +6603,37 @@ defmodule HalC2.Claude.ThreadRuntime do
     end
   end
 
+  # A command's output while it runs, which Claude writes to a file of the task's.
+  defp follow_output(state, tool, %{"task_type" => "local_bash", "task_id" => task_id} = task) do
+    session = task["session_id"] || state.session_id
+
+    outputs =
+      state |> Map.get(:outputs, %{}) |> Map.filter(fn {_, pid} -> Process.alive?(pid) end)
+
+    with %{kind: :command, id: item_id} <- state.items[tool],
+         false <- is_map_key(outputs, tool),
+         {:ok, pid} <-
+           TaskOutput.start(state[:output_root], session, task_id, {state.thread_id, item_id}) do
+      Map.put(state, :outputs, Map.put(outputs, tool, pid))
+    else
+      _ -> state
+    end
+  end
+
+  defp follow_output(state, _tool, _task), do: state
+
+  # The command ends: what it printed last is read before its item closes.
+  defp unfollow_output(state, tool) do
+    case state do
+      %{outputs: %{^tool => pid} = outputs} ->
+        TaskOutput.stop(pid)
+        %{state | outputs: Map.delete(outputs, tool)}
+
+      _ ->
+        state
+    end
+  end
+
   defp name_subagent(state, sub, task_id) do
     commit(state, fn stream ->
       [
@@ -6606,7 +6676,8 @@ defmodule HalC2.Claude.ThreadRuntime do
     sub =
       NativeSubagent.start(work_ids(state), tool, %{
         "prompt" => task["prompt"] || task["description"],
-        "title" => task["description"]
+        "title" => task["description"],
+        "effort" => nil
       })
 
     name_subagent(state, sub, task_id)
@@ -6615,7 +6686,8 @@ defmodule HalC2.Claude.ThreadRuntime do
       sub: sub,
       item: nil,
       background: task["is_backgrounded"] != false,
-      origin_run_id: work_origin_run_id(state)
+      origin_run_id: work_origin_run_id(state),
+      unreported: if(forked_skill?(task), do: :model)
     }
 
     %{
@@ -6623,6 +6695,66 @@ defmodule HalC2.Claude.ThreadRuntime do
       | work: Map.put(state.work, tool, work),
         tasks: Map.put(state.tasks, task_id, tool)
     }
+  end
+
+  # A skill Claude runs in a subagent of its own (`context: fork`) starts with no call, under
+  # the skill's command as its description. Nothing says what model it runs on.
+  defp forked_skill?(%{"task_type" => "local_agent", "description" => "/" <> skill} = task),
+    do: task["tool_use_id"] == nil and skill != ""
+
+  defp forked_skill?(_task), do: false
+
+  # A subagent ended: what Claude left out of its launch is in its transcript.
+  defp report_subagent(state, tool, %{sub: sub, unreported: what}, status) when what != nil do
+    reviewing? =
+      match?(%{turn: %{sandbox: true}}, state) or match?(%{turn: %{review_sandbox: true}}, state)
+
+    with false <- reviewing?,
+         {task_id, ^tool} <- Enum.find(state.tasks, &(elem(&1, 1) == tool)) do
+      instance = Entities.instance(work_ids(state))
+
+      read_transcript(%{
+        sub: Map.take(sub, [:id, :thread, :child]),
+        what: what,
+        dir: Provider.config_dir(instance, state[:cwd]),
+        session: state.session_id,
+        task: task_id,
+        instance: instance,
+        # A subagent may end before its reply is on disk.
+        again: status == "completed"
+      })
+    end
+
+    :ok
+  end
+
+  defp report_subagent(_state, _tool, _work, _status), do: :ok
+
+  # Upstream's `WORKFLOW_MEMBER_TRANSCRIPT_FLUSH_MS`.
+  @transcript_flush_ms 500
+
+  defp read_transcript(%{sub: sub, instance: instance} = report) do
+    case SubagentTranscript.read(report.dir, report.session, report.task) do
+      {:ok, %{model: model}} when report.what == :model and model != nil ->
+        NativeSubagent.reported(sub, %{"model" => Provider.slug(model, instance)})
+
+      {:ok, %{effort: effort}} when report.what == :effort ->
+        if effort,
+          do:
+            NativeSubagent.reported(sub, %{"effort" => effort}, fn model ->
+              Provider.offers_option?(model, "effort", instance)
+            end)
+
+      _ when report.again ->
+        wait = Application.get_env(:hal_c2, :claude_transcript_flush_ms, @transcript_flush_ms)
+        Process.send_after(self(), {:subagent_transcript, %{report | again: false}}, wait)
+
+      _ when report.what == :model ->
+        Logger.warning("claude #{sub.thread}: no model in the transcript of skill #{report.task}")
+
+      _ ->
+        :ok
+    end
   end
 
   # Ends all work with `status`, cut off with the process or the turn that ran it, and
@@ -6647,16 +6779,25 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # Ends one piece of work: its subagent with the task's `result`, or its command item.
   defp end_work(state, tool, status, result, opts \\ []) do
+    state = unfollow_output(state, tool)
+
     case state.work[tool] do
       %{sub: %{} = sub} ->
         sub = if stopped?(state, status), do: cut_short(sub), else: sub
         NativeSubagent.finish(sub, status, without_tools_note(result), opts)
+        report_subagent(state, tool, state.work[tool], status)
 
       %{item: %{id: item_id, node: node_id}} ->
+        # What it printed, when that was followed, says more than Claude's summary.
+        printed = Orchestration.CommandTail.get(state.thread_id, item_id)
+        output = if printed in [nil, ""], do: result, else: printed
+
         end_item(state, item_id, node_id, status, fn item ->
           item = if opts[:cut_off], do: Orchestration.Recovery.cut_off(item), else: item
-          if result, do: Map.put(item, "output", result), else: item
+          if output, do: Map.put(item, "output", output), else: item
         end)
+
+        Orchestration.CommandTail.delete(state.thread_id, item_id)
 
       _ ->
         :ok

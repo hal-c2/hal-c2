@@ -107,6 +107,12 @@ defmodule HalC2.ClaudeProviderTest do
 
   defp models, do: Provider.entry()["models"]
 
+  test "slug/2 is the name a model Claude reports by its full id is listed under" do
+    assert Provider.slug("claude-haiku-4-5-20251001") == "claude-haiku-4-5"
+    assert Provider.slug("claude-opus-4-6") == "claude-opus-4-6"
+    assert Provider.slug("claude-unlisted-1") == "claude-unlisted-1"
+  end
+
   defp model(slug), do: Enum.find(models(), &(&1["slug"] == slug))
 
   defp option_ids(model, id) do

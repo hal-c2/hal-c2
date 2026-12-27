@@ -7,7 +7,7 @@ defmodule HalC2.CommandTailPropTest do
   refetch returns the whole tail. A command that ends keeps the provider's output cut
   to the last 256 KiB (or, when it gave none, what was printed, cut to the tail); one
   the turn stopped keeps what it printed. Every ended command, and every command of a
-  run that ended, has no tail left.
+  run that ended, has no tail left, but for those it left in the background, which go on.
   """
 
   use ExUnit.Case, async: false
@@ -71,7 +71,7 @@ defmodule HalC2.CommandTailPropTest do
             {8, {:call, __MODULE__, :print, [oneof(running), text()]}},
             {2, {:call, __MODULE__, :finish, [oneof(running), provider_output()]}},
             {1, {:call, __MODULE__, :interrupt, []}},
-            {1, {:call, __MODULE__, :run_ends, []}}
+            {2, {:call, __MODULE__, :run_ends, [list(oneof(@ids))]}}
           ]
         ) ++
         if(created == [], do: [], else: [{3, {:call, __MODULE__, :refetch, [oneof(created)]}}])
@@ -111,13 +111,14 @@ defmodule HalC2.CommandTailPropTest do
     %{state | items: items}
   end
 
-  def next_state(state, _res, {:call, _, :run_ends, []}) do
-    # Whatever was running is gone from memory; the thread learns of it elsewhere
+  def next_state(state, _res, {:call, _, :run_ends, [background]}) do
+    # Whatever else was running is gone from memory; the thread learns of it elsewhere
     # (the run's end closes its items), so the model only demands the tail is freed.
     items =
-      Map.new(state.items, fn
-        {id, %{state: :running} = item} -> {id, %{item | state: :dropped}}
-        other -> other
+      Map.new(state.items, fn {id, item} ->
+        if item.state == :running and id not in background,
+          do: {id, %{item | state: :dropped}},
+          else: {id, item}
       end)
 
     %{state | items: items}
@@ -205,7 +206,9 @@ defmodule HalC2.CommandTailPropTest do
     :ok
   end
 
-  def run_ends, do: CommandTail.drop_thread(@thread)
+  def run_ends(background),
+    do: CommandTail.drop_thread(@thread, Enum.map(background, &"item-#{&1}"))
+
   def refetch(id), do: CommandTail.get(@thread, "item-#{id}")
 
   defp state do

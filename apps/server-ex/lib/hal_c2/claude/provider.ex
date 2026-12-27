@@ -2087,6 +2087,13 @@ defmodule HalC2.Claude.Provider do
       else: %{}
   end
 
+  @doc """
+  The name instance `instance` lists `model` under, for one Claude reports by its full id;
+  `model` itself when nothing lists it.
+  """
+  @spec slug(String.t(), String.t()) :: String.t()
+  def slug(model, instance \\ "claudeAgent"), do: (spec(model, instance) || %{})["slug"] || model
+
   # The slug, capabilities and adapter settings `model` runs with on `instance`: the
   # row Claude Code listed for it, else the manifest's model. A custom model named like
   # one of Claude Code's own has neither.
