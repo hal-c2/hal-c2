@@ -228,10 +228,11 @@ export function makeClusterClient(
       movedAway: movedAway(new Map(parts.map(({ id, shell }) => [id, shell]))),
       machines: [
         { id: status.id, label: status.label, online: true },
-        ...status.members.map(({ id, label, connected }) => ({
+        ...status.members.map(({ id, label, connected, off }) => ({
           id,
           label,
           online: connected,
+          ...(off ? { off } : {}),
           ...(members.get(id)?.projectOrganization ? { projectOrganization: true } : {}),
         })),
       ],

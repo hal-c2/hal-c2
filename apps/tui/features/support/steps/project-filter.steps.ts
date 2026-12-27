@@ -18,6 +18,7 @@ import {
 } from "../environment.ts";
 import { step } from "../../steps.ts";
 import {
+  chooseCommand,
   click,
   filterBy,
   fromMenu,
@@ -115,6 +116,48 @@ step(
   "threads from {string}, {string} and {string} are listed",
   (ctx: World, a: string, b: string, c: string) => expectFrom(ctx, [a, b, c]),
 );
+
+// --- One project on several machines (tui/files.feature) --------------------
+
+step("the project {string} exists on two environments", (ctx: World, title: string) => {
+  for (const machine of ["laptop", "server"]) {
+    const project = addProject(ctx, title, machine);
+    project.repositoryIdentity = { canonicalKey: `github.com/acme/${title}` };
+    addThread(ctx, `Fix on ${machine}`, { projectId: project.id });
+  }
+  addProject(ctx, "docs", "laptop");
+  addThread(ctx, "Write docs", { projectId: projectNamed(ctx, "docs").id });
+});
+
+step("the thread list groups both under one {string}", async (ctx: World, title: string) => {
+  await openFilter(ctx);
+  expect(select(ctx).options.map(({ label, description }) => [label, description])).toEqual([
+    ["All projects", "Show threads from every project."],
+    [title, "On laptop, server"],
+    [`${title} · laptop`, `/work/laptop/${title}`],
+    [`${title} · server`, `/work/server/${title}`],
+    ["docs · laptop", "/work/laptop/docs"],
+  ]);
+  await chooseInPicker(ctx, title);
+  await flush(ctx);
+  // Both machines' threads, and no other project's.
+  expect(listedTitles(ctx).toSorted()).toEqual(["Fix on laptop", "Fix on server"]);
+  const screen = await snapshot(ctx);
+  expect(screen).toMatch(new RegExp(`Project ${title} +▾`));
+  expect(screen).toContain(`Project → ${title}`);
+  expect(screen).not.toContain("Write docs");
+  // One machine's checkout can still be listed alone, and taken out of the two.
+  await openFilter(ctx);
+  expect(select(ctx).options.filter(({ checked }) => checked)).toHaveLength(3);
+  await add(ctx, `${title} · server`);
+  expect(listedTitles(ctx)).toEqual(["Fix on laptop"]);
+  await pressKey(ctx, "Esc");
+  expect(await snapshot(ctx)).toContain(`Project ${title} · laptop`);
+  // The palette offers the two as one as well.
+  await chooseCommand(ctx, `Show project ${title}`);
+  await flush(ctx);
+  expect(listedTitles(ctx).toSorted()).toEqual(["Fix on laptop", "Fix on server"]);
+});
 
 // --- Several projects: search, shelves, drafts, restart ---------------------
 

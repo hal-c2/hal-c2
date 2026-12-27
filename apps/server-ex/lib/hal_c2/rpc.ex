@@ -37,12 +37,16 @@ defmodule HalC2.Rpc do
   def handle("hal-c2.readSettings", _input) do
     {settings, version} = HalC2.Settings.get()
 
-    {:ok,
-     %{
-       "settings" => settings |> client_settings() |> HalC2.Settings.KnownKeys.client_view(),
-       "version" => version,
-       "shared" => HalC2.Settings.Shared.units()
-     }}
+    document = %{
+      "settings" => settings |> client_settings() |> HalC2.Settings.KnownKeys.client_view(),
+      "version" => version,
+      "shared" => HalC2.Settings.Shared.units()
+    }
+
+    case HalC2.ManagedPolicy.summary() do
+      nil -> {:ok, document}
+      policy -> {:ok, Map.put(document, "managedPolicy", policy)}
+    end
   end
 
   def handle("hal-c2.writeSettings", %{"settings" => %{} = settings, "version" => version}) do

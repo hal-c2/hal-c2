@@ -66,15 +66,15 @@ from `threadView.ts` (below).
 
 Actions, by area (payloads use `key` / `projectKey` from `sidebarState.ts`):
 
-| Area        | Actions                                                                                                                                                                                                                                                                                                                                                       |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Thread list | `thread.open`, `thread.next`, `thread.previous`, `thread.jump {index}`, `sidebar.toggle`, `sidebar.filter.focus/set/commit/cancel`, `sidebar.list.focus/blur`, `sidebar.section.toggle {section}`, `sidebar.more`, `sidebar.scope {projectKey}` (one project, or all), `sidebar.scopePicker.toggle` (`select.toggle` adds or removes the highlighted project) |
-| Thread rows | `thread.menu {key, x, y}`, `thread.rename {key, title?}`, `thread.archive`, `thread.unarchive`, `thread.delete` (asks), `thread.delete.confirm`, `thread.settle`, `thread.unsettle`, `thread.auto-settle.set {key, enabled}`, `thread.snooze` (asks until when), `thread.unsnooze`, `thread.copy {key, what: path \| branch \| link \| id}`, `thread.stop`    |
-| Menus       | `contextMenu.move {delta}`, `contextMenu.select {index?}`, `overlay.cancel`, `palette.open/close/back/submenu.leave/query.set/next/previous/run {index? id?}`                                                                                                                                                                                                 |
-| Composer    | `composer.text.set {text}`, `composer.submit`, `composer.escape`, `composer.paste`, `composer.history.previous/next`, `composer.grow/shrink`, `composer.*Picker.toggle`, `composer.editor.open`, `select.*`, `composer.focus`                                                                                                                                 |
-| New thread  | `thread.new {projectKey?}`, `newThread.workspaceMode {mode}`, `newThread.branch {name}`, `newThread.submit {message?}`, `newThread.cancel`                                                                                                                                                                                                                    |
-| Layout      | `rightPanel.toggle/open {kind?}`, `rightPanel.focus/blur/close`, `terminal.*` (below), `layout.popover {rows}`, `clock.tick`, `app.quit` (or `quit`)                                                                                                                                                                                                          |
-| Plugins     | `plugins.refresh`, `plugin.remove {id}`, `plugin.load {file}`, `pluginTabs.select {key}` (`""` is the threads), `pluginTabs.leave`, `tabs.next/previous`                                                                                                                                                                                                      |
+| Area        | Actions                                                                                                                                                                                                                                                                                                                                                                                    |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Thread list | `thread.open`, `thread.next`, `thread.previous`, `thread.jump {index}`, `sidebar.toggle`, `sidebar.filter.focus/set/commit/cancel`, `sidebar.list.focus/blur`, `sidebar.section.toggle {section}`, `sidebar.more`, `sidebar.scope {projectKey}` (one project, or all; `{projectKeys}` for several), `sidebar.scopePicker.toggle` (`select.toggle` adds or removes the highlighted project) |
+| Thread rows | `thread.menu {key, x, y}`, `thread.rename {key, title?}`, `thread.archive`, `thread.unarchive`, `thread.delete` (asks), `thread.delete.confirm`, `thread.settle`, `thread.unsettle`, `thread.auto-settle.set {key, enabled}`, `thread.snooze` (asks until when), `thread.unsnooze`, `thread.copy {key, what: path \| branch \| link \| id}`, `thread.stop`                                 |
+| Menus       | `contextMenu.move {delta}`, `contextMenu.select {index?}`, `overlay.cancel`, `palette.open/close/back/submenu.leave/query.set/next/previous/run {index? id?}`                                                                                                                                                                                                                              |
+| Composer    | `composer.text.set {text}`, `composer.submit`, `composer.escape`, `composer.paste`, `composer.history.previous/next`, `composer.grow/shrink`, `composer.*Picker.toggle`, `composer.editor.open`, `select.*`, `composer.focus`                                                                                                                                                              |
+| New thread  | `thread.new {projectKey?}`, `newThread.workspaceMode {mode}`, `newThread.branch {name}`, `newThread.submit {message?}`, `newThread.cancel`                                                                                                                                                                                                                                                 |
+| Layout      | `rightPanel.toggle/open {kind?}`, `rightPanel.focus/blur/close`, `terminal.*` (below), `layout.popover {rows}`, `clock.tick`, `app.quit` (or `quit`)                                                                                                                                                                                                                                       |
+| Plugins     | `plugins.refresh`, `plugin.remove {id}`, `plugin.load {file}`, `pluginTabs.select {key}` (`""` is the threads), `pluginTabs.leave`, `tabs.next/previous`                                                                                                                                                                                                                                   |
 
 The palette (`paletteState.ts`) lists the composer's commands (new thread,
 plan mode, workspace, model, effort, access, editor, "Implement plan"), then
@@ -172,12 +172,13 @@ turn first, what stays behind, which project) in the composer's picker
 (`Composer.pick`); the MC's message is the status.
 
 Load balancing (`loadBalancingState.ts`) is offered once the shell spans more
-than one machine: settings list whether it is on and each machine's
-preference, and the palette runs `loadBalancing.set {enabled}` and
-`loadBalancing.preference {id}` (a picker). Both write the home MC's settings
-document. A new thread's first message asks that MC where to start
-(`placeNewThread` in `../loadBalancing.ts`) unless the draft's branch or
-workspace was chosen by hand.
+than one machine that is switched on (`TuiMachine.off`): settings say whether it
+is on and which machines are not at Normal. `settings.loadBalancing` (`b` in
+settings) opens its page, `sections/loadBalancing.ts`, and the palette runs
+`loadBalancing.set {enabled}` and, while it is on, `loadBalancing.preference
+{id}` (a picker). Both write the home MC's settings document. A new thread's
+first message asks that MC where to start (`placeNewThread` in
+`../loadBalancing.ts`) unless the draft's branch or workspace was chosen by hand.
 
 `threadView.ts` publishes the open thread's keys and handles their actions
 (the timeline wraps at `layout.contentWidth`):

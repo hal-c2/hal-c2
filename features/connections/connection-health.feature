@@ -374,7 +374,7 @@ Feature: Connection health
 
   # Upstream #18469: losing a live session reads as reconnecting, not as a failed connection.
   # The desktop and the phone pass the scenario above; this is the terminal client's half.
-  @backlog @tui
+  @tui
   Scenario: The terminal client shows a session lost after connecting as reconnecting
     Given the client was connected to the environment
     When the connection drops
