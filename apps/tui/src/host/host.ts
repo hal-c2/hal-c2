@@ -1628,7 +1628,12 @@ export function createHost(options: HostOptions): Host {
         return true;
       case "sidebar.scope": {
         const key = payloadField(payload, "projectKey");
-        store.setProjectScope(typeof key === "string" ? [idFromKey(key)] : []);
+        const keys = payloadField(payload, "projectKeys");
+        store.setProjectScope(
+          (Array.isArray(keys) ? keys : [key])
+            .filter((entry) => typeof entry === "string")
+            .map(idFromKey),
+        );
         return true;
       }
       case "sidebar.section.toggle": {

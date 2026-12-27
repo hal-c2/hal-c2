@@ -6,8 +6,10 @@ import {
   organizeActions,
   organizeCheckouts,
   organizeProjects,
+  projectScopes,
   removeCheckouts,
   renameCheckouts,
+  scopeNames,
   type CheckoutRow,
 } from "./projectCheckouts.ts";
 
@@ -166,4 +168,36 @@ test("a pin every machine takes says so", async () => {
   await organizeCheckouts(s, pin!, "shop", () => "refused");
   expect(changes).toEqual([{ pinned: true }, { pinned: true }]);
   expect(said).toEqual([["Project shop pinned.", "success"]]);
+});
+
+test("the filter offers a project on several machines as one, before its checkouts", () => {
+  const rows = [
+    row("a", "github.com/acme/shop", "shop", "laptop"),
+    row("docs", undefined, "docs", "laptop"),
+    row("b", "github.com/acme/shop", "Shop", "server"),
+  ];
+  expect(projectScopes(rows).map(({ label, ids: of }) => [label, of])).toEqual([
+    ["shop", ["a", "b"]],
+    ["shop · laptop", ["a"]],
+    ["Shop · server", ["b"]],
+    ["docs · laptop", ["docs"]],
+  ]);
+});
+
+test("two folders of one repository on one machine are offered apart only", () => {
+  const rows = [row("a", "github.com/acme/shop", "shop"), row("b", "github.com/acme/shop", "two")];
+  expect(projectScopes(rows).map(({ label }) => label)).toEqual(["shop · laptop", "two · laptop"]);
+  expect(scopeNames(rows, ["a", "b"])).toEqual(["shop · laptop", "two · laptop"]);
+});
+
+test("a filter names a project once when it holds every checkout, else by machine", () => {
+  const rows = [
+    row("a", "github.com/acme/shop", "shop", "laptop"),
+    row("b", "github.com/acme/shop", "shop", "server"),
+    row("docs", undefined, "docs", "laptop"),
+  ];
+  expect(scopeNames(rows, ["b", "docs", "a"])).toEqual(["shop", "docs · laptop"]);
+  expect(scopeNames(rows, ["b"])).toEqual(["shop · server"]);
+  // One its machine no longer lists goes by its id.
+  expect(scopeNames(rows, ["gone"])).toEqual(["gone"]);
 });

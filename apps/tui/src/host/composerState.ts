@@ -58,12 +58,8 @@ import type { TuiClient } from "../connection.ts";
 import { formatAssistantCitationLink } from "../citation.ts";
 import { printable } from "../controlCharacters.ts";
 import { clip, wrapCells } from "../format.ts";
-import {
-  projectLabel,
-  type TuiQueuedMessage,
-  type TuiThreadExtras,
-} from "../orchestrationV2Adapter.ts";
-import { organizeProjects } from "./projectCheckouts.ts";
+import { type TuiQueuedMessage, type TuiThreadExtras } from "../orchestrationV2Adapter.ts";
+import { organizeProjects, projectScopes, scopeNames } from "./projectCheckouts.ts";
 import {
   interactionModeLabel,
   RUNTIME_MODE_META,
@@ -605,6 +601,8 @@ const barGlyphs = (count: number) =>
   ).join("");
 // The project-scope picker's "All projects" value.
 const ALL_PROJECTS = "__all__";
+/** Between the projects of one line of the filter; no id holds a line break. */
+const SCOPE_IDS = "\n";
 const NEW_TARGET = "new";
 // The new thread's project picker's last option.
 const ADD_PROJECT = "__add-project__";
@@ -2481,26 +2479,29 @@ export function createComposer(options: ComposerOptions): Composer {
         value: ALL_PROJECTS,
         checked: scope.length === 0,
       },
-      ...pickable.map((project) => ({
-        label: projectLabel(project),
-        description: `${pinned.has(project.id) ? "Pinned · " : ""}${project.workspaceRoot}`,
-        value: project.id as string,
-        checked: scope.includes(project.id),
+      ...projectScopes(pickable).map(({ label, ids, checkouts }) => ({
+        label,
+        description: `${pinned.has(ids[0]!) ? "Pinned · " : ""}${
+          checkouts.length > 1
+            ? `On ${checkouts.map(({ machine }) => machine).join(", ")}`
+            : checkouts[0]!.workspaceRoot
+        }`,
+        value: ids.join(SCOPE_IDS),
+        checked: ids.every((id) => scope.includes(id)),
       })),
     ];
   };
+  /** The projects a line of the filter stands for: every checkout of one on several machines. */
+  const scopeOf = (value: string) => (value === ALL_PROJECTS ? [] : value.split(SCOPE_IDS));
   /** Adds the highlighted project to the filter, or takes it out; the picker stays open. */
   const toggleProjectScope = (): boolean => {
     const value = picker?.kind === "project-scope" && picker.options[picker.index]?.value;
     if (!picker || !value) return false;
     const scope = store.getState().projectScopeIds;
-    setProjectScope(
-      value === ALL_PROJECTS
-        ? []
-        : scope.includes(value)
-          ? scope.filter((id) => id !== value)
-          : [...scope, value],
-    );
+    const ids = scopeOf(value);
+    const others = scope.filter((id) => !ids.includes(id));
+    const chosen = ids.every((id) => scope.includes(id));
+    setProjectScope(value === ALL_PROJECTS ? [] : chosen ? others : [...others, ...ids]);
     picker = { ...picker, options: projectScopeOptions() };
     publish();
     return true;
@@ -2547,9 +2548,7 @@ export function createComposer(options: ComposerOptions): Composer {
 
   const setProjectScope = (projectIds: ReadonlyArray<string>) => {
     store.setProjectScope(projectIds);
-    const titles = projectIds.map(
-      (id) => projects().find((project) => project.id === id)?.title ?? id,
-    );
+    const titles = scopeNames(projects(), projectIds);
     store.setStatus(
       titles.length === 0 ? "Showing all projects." : `Project → ${titles.join(", ")}`,
       "success",
@@ -4257,7 +4256,7 @@ export function createComposer(options: ComposerOptions): Composer {
         setWorkspaceMode(value as NewThreadWorkspaceMode);
         return;
       case "project-scope":
-        setProjectScope(value === ALL_PROJECTS ? [] : [value]);
+        setProjectScope(scopeOf(value));
         return;
       case "choice":
         current.request?.onChoose(value);

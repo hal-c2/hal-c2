@@ -1,4 +1,5 @@
 import type { TuiClient } from "../connection.ts";
+import { projectLabel } from "../orchestrationV2Adapter.ts";
 import type { StatusKind } from "../store.ts";
 
 /** What a project's checkouts need to be told apart: the shell's project rows. */
@@ -18,7 +19,8 @@ export interface CheckoutRow {
  * in `logical_key`, apps/desktop/shell/src/sidebar_model.rs); the terminal has
  * no grouping setting. A row with no repository identity (or an empty key) is a
  * project of its own, never matched by title. The terminal lists one row per
- * machine; renaming and removing act on all of them.
+ * machine (its project filter also one for them all, `projectScopes`); renaming and
+ * removing act on all of them.
  */
 export function checkoutsOf<T extends CheckoutRow>(projects: ReadonlyArray<T>, target: T): T[] {
   const key = target.repositoryIdentity?.canonicalKey;
@@ -54,6 +56,56 @@ export function organizeProjects<T extends CheckoutRow>(
     pinned,
     archived: projects.filter((row) => archived.has(row)),
   };
+}
+
+/** One line of the thread list's project filter, and the projects it lists threads of. */
+export interface ProjectScope {
+  readonly label: string;
+  readonly ids: ReadonlyArray<string>;
+  readonly checkouts: ReadonlyArray<CheckoutRow>;
+}
+
+/** The checkouts of each project that has several, by its first one's place in `projects`. */
+const severalCheckouts = <T extends CheckoutRow>(projects: ReadonlyArray<T>): T[][] =>
+  [...Map.groupBy(projects, (row) => row.repositoryIdentity?.canonicalKey || row.id).values()]
+    // Folders of one machine are told apart by their titles.
+    .filter((rows) => new Set(rows.map((row) => row.machine)).size > 1);
+
+/**
+ * What the thread list can be filtered to, in the order of `projects`: a project on several
+ * machines is offered as one, under its first checkout's title, with each checkout after it.
+ */
+export function projectScopes(projects: ReadonlyArray<CheckoutRow>): ProjectScope[] {
+  const several = new Map(
+    severalCheckouts(projects).flatMap((rows) => rows.map((row) => [row, rows] as const)),
+  );
+  const one = (row: CheckoutRow): ProjectScope => ({
+    label: projectLabel(row),
+    ids: [row.id],
+    checkouts: [row],
+  });
+  return projects.flatMap((row) => {
+    const rows = several.get(row);
+    if (!rows) return [one(row)];
+    if (rows[0] !== row) return [];
+    return [{ label: row.title, ids: rows.map(({ id }) => id), checkouts: rows }, ...rows.map(one)];
+  });
+}
+
+/** What a filter of `ids` is called: a project once when every checkout of it is chosen. */
+export function scopeNames(
+  projects: ReadonlyArray<CheckoutRow>,
+  ids: ReadonlyArray<string>,
+): string[] {
+  const several = severalCheckouts(projects);
+  const names = new Map<string, string>();
+  for (const id of ids) {
+    const row = projects.find((project) => project.id === id);
+    const rows = several.find((group) => group.some((one) => one.id === id));
+    if (rows?.every((one) => ids.includes(one.id))) names.set(rows[0]!.id, rows[0]!.title);
+    else names.set(id, projectLabel(row ?? { title: id }));
+  }
+  return [...names.values()];
 }
 
 /** Pin, archive or the way back, as a project's page and the palette offer it. */

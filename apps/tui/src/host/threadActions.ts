@@ -15,9 +15,9 @@ import {
 } from "../contextMenu.logic.ts";
 import { clip } from "../format.ts";
 import type { Row } from "../sidebar.logic.ts";
-import { projectLabel, type TuiThreadShell } from "../orchestrationV2Adapter.ts";
-import { organizeProjects } from "./projectCheckouts.ts";
-import { soleProjectScope, type Store } from "../store.ts";
+import { type TuiThreadShell } from "../orchestrationV2Adapter.ts";
+import { organizeProjects, projectScopes } from "./projectCheckouts.ts";
+import { type Store } from "../store.ts";
 import { THEME } from "../theme.ts";
 import { workspacePreparationFailed } from "../workspacePreparation.ts";
 import { buildThreadContextMenuItems, type ThreadContextMenuAction } from "../threadMenu.logic.ts";
@@ -507,15 +507,20 @@ export function createThreadActions(ctx: ThreadActionsContext) {
     }
     // The thread list's project scope (the old sidebar's project picker).
     const { projectScopeIds } = store.getState();
-    const scopeId = soleProjectScope(store.getState());
-    for (const project of organizeProjects(store.getState().shell?.projects ?? []).pickable) {
-      if (project.id === scopeId) continue;
+    const { pickable } = organizeProjects(store.getState().shell?.projects ?? []);
+    for (const { label, ids } of projectScopes(pickable)) {
+      // Not the one the list is filtered to already.
+      if (ids.length === projectScopeIds.length && ids.every((id) => projectScopeIds.includes(id)))
+        continue;
       list.push({
-        id: `scope:${project.id}`,
-        title: `Show project ${projectLabel(project)}`,
+        id: `scope:${ids.join()}`,
+        title: `Show project ${label}`,
         keywords: "scope filter projects",
         action: "sidebar.scope",
-        payload: { projectKey: projectKey(project.id) },
+        payload:
+          ids.length === 1
+            ? { projectKey: projectKey(ids[0]!) }
+            : { projectKeys: ids.map(projectKey) },
       });
     }
     if (projectScopeIds.length > 0) {
