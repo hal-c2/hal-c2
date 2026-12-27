@@ -1386,14 +1386,57 @@ defmodule HalC2.GitActions do
     end
   end
 
-  # The repository pull requests are opened in, as the primary remote names it
-  # (`PullRequests.parse_remote/1`, with the remote's `:url`), or nil.
+  # The repository pull requests are opened in (`PullRequests.parse_remote/1`, with the
+  # remote's `:url`), or nil: on Forgejo the primary remote's, anywhere else the one `gh`
+  # picks. In a fork's own checkout, `origin` is the fork and `gh` picks `upstream`
+  # (upstream #35055).
   defp pr_target(cwd) do
-    with remote when is_binary(remote) <- Git.primary_remote(cwd),
+    case target_at(cwd, Git.primary_remote(cwd)) do
+      %{kind: "forgejo"} = target -> target
+      %{} = target -> gh_base_repository(cwd, target)
+      nil -> nil
+    end
+  end
+
+  defp target_at(cwd, remote) do
+    with true <- is_binary(remote),
          url when is_binary(url) <- Git.remote_url(cwd, remote),
          %{} = target <- PullRequests.parse_remote(url),
          do: Map.put(target, :url, url),
          else: (_ -> nil)
+  end
+
+  # `gh`'s base repository when it cannot ask: the one `gh repo set-default` marked, else
+  # the first remote with `upstream`, `github` and `origin` ahead of the others.
+  defp gh_base_repository(cwd, primary) do
+    remotes =
+      for name <- Enum.sort_by(Git.remotes(cwd), &gh_remote_rank/1),
+          %{} = target <- [target_at(cwd, name)],
+          target.host == primary.host,
+          do: {name, target}
+
+    Enum.find_value(remotes, &gh_default(cwd, &1)) ||
+      case remotes do
+        [{_name, target} | _] -> target
+        [] -> primary
+      end
+  end
+
+  defp gh_remote_rank(name),
+    do: Enum.find_index(~w(upstream github origin), &(&1 == String.downcase(name))) || 3
+
+  defp gh_default(cwd, {name, target}) do
+    case Git.ok(cwd, ["config", "--get", "remote.#{name}.gh-resolved"]) do
+      {:ok, mark} -> gh_marked(String.trim(mark), target)
+      _ -> nil
+    end
+  end
+
+  # The mark is `base` for the remote's own repository, or names another on its host.
+  defp gh_marked("base", target), do: target
+
+  defp gh_marked(mark, target) do
+    if mark =~ ~r{^[^/\s]+/[^/\s]+$}, do: %{target | repository: mark}
   end
 
   # Whether the branch has commits the base of its pull request lacks.

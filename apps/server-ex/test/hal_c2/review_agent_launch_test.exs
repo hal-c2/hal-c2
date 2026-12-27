@@ -50,7 +50,12 @@ defmodule HalC2.ReviewAgentLaunchTest do
       antigravity: antigravity
     } do
       driver = unquote(driver)
-      {:ok, _} = HalC2.Settings.put(%{"providerInstances" => instances(antigravity)}, 0)
+
+      {:ok, _} =
+        HalC2.Settings.put(
+          %{"providerInstances" => instances(antigravity)},
+          elem(HalC2.Settings.get(), 1)
+        )
 
       # An ordinary turn has them, so this really is where they would come from.
       assert {:ok, command, env} = launch(driver, [])
@@ -68,7 +73,11 @@ defmodule HalC2.ReviewAgentLaunchTest do
   # The sandbox's own key for Antigravity is set outside the command, so a command that
   # began with `env -u GEMINI_API_KEY` would take it away again.
   test "Antigravity in a review keeps the key its sandbox sets", %{antigravity: antigravity} do
-    {:ok, _} = HalC2.Settings.put(%{"providerInstances" => instances(antigravity)}, 0)
+    {:ok, _} =
+      HalC2.Settings.put(
+        %{"providerInstances" => instances(antigravity)},
+        elem(HalC2.Settings.get(), 1)
+      )
 
     assert {:ok, [_env, "-u" | _], _} = launch("antigravity", [])
     assert {:ok, [^antigravity | rest], _} = launch("antigravity", review: true)

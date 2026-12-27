@@ -20,6 +20,9 @@ defmodule HalC2.Acp.Auth do
   listing its methods or signing in says how it ended and what it printed (`last_words/2`).
   """
 
+  import HalC2.Acp.Elicitation, only: [is_request: 1]
+
+  alias HalC2.Acp.Elicitation
   alias HalC2.JsonRpc.Connection
 
   require Logger
@@ -326,6 +329,7 @@ defmodule HalC2.Acp.Auth do
       env: env,
       dialect: :v2,
       program: HalC2.Acp.program(instance),
+      strict: HalC2.Acp.strict?(instance),
       stderr_tail: true
     )
   end
@@ -362,12 +366,15 @@ defmodule HalC2.Acp.Auth do
             refused(instance, "The ACP agent could not complete sign-in.", reason)
         end
 
-      {:json_rpc, ^conn, {:request, id, "elicitation/create", %{"mode" => "url"} = params}} ->
-        Connection.respond(conn, id, {:ok, elicit(params, conn, server, flow_id)})
-        await_authenticate(conn, task, server, flow_id, instance)
+      {:json_rpc, ^conn, {:request, id, method, params}} when is_request(method) ->
+        answer =
+          cond do
+            not Elicitation.valid?(params) -> Elicitation.invalid(method)
+            params["mode"] == "url" -> {:ok, elicit(params, conn, server, flow_id)}
+            true -> HalC2.Acp.UrlAuth.unadvertised(params)
+          end
 
-      {:json_rpc, ^conn, {:request, id, "elicitation/create", params}} ->
-        Connection.respond(conn, id, HalC2.Acp.UrlAuth.unadvertised(params))
+        Connection.respond(conn, id, answer)
         await_authenticate(conn, task, server, flow_id, instance)
 
       {:json_rpc, ^conn, {:request, id, method, _params}} ->

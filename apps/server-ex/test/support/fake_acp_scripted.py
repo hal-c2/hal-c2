@@ -48,6 +48,9 @@
 #   googleAuth         Antigravity's Google sign-in (see fake_google_auth.py)
 #   versionDelayMs / versionHang / versionExit
 #                      how a `--version` invocation answers (Grok's health probe)
+#   skills / inspectOut / inspectHang / inspectExit
+#                      how an `inspect --json` invocation answers (Grok's skill list): with
+#                      these skills, or this text instead
 #   updatedVersion     an `update` invocation installs this version; with
 #                      updateRequiresAllowScripts it does so only when
 #                      npm_config_allow_scripts names the Grok package
@@ -144,6 +147,13 @@ if len(sys.argv) > 1 and sys.argv[1] == "--version":
     time.sleep((cfg.get("versionDelayMs") or 0) / 1000.0)
     print("grok %s" % cfg.get("version", "1.0.0"))
     sys.exit(cfg.get("versionExit") or 0)
+
+if sys.argv[1:] == ["inspect", "--json"]:
+    cfg = config()
+    if cfg.get("inspectHang"):
+        time.sleep(3600)
+    print(cfg.get("inspectOut") or json.dumps({"cwd": os.getcwd(), "skills": cfg.get("skills", [])}))
+    sys.exit(cfg.get("inspectExit") or 0)
 
 if len(sys.argv) > 1 and sys.argv[1] == "update":
     cfg = config()

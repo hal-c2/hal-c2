@@ -11,6 +11,7 @@ import {
 
 import { RUNTIME_MODE_META } from "../../controls.ts";
 import type { ModelOption } from "../../models.ts";
+import { organizeProjects } from "../projectCheckouts.ts";
 import type { SectionHost, SectionItem, SettingsSection } from "../settingsSections.ts";
 import { changeSettings, errorText, type Machine, readSettings } from "./shared.ts";
 
@@ -515,6 +516,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
   const target = (id: string) =>
     machines.find((m) => m.id === id)?.local === false ? id : undefined;
   const projects = () => host.store.getState().shell?.projects ?? [];
+  const pickable = () => organizeProjects(projects()).pickable;
   /**
    * The merged shell names a project on this machine by its own id and one on another machine
    * `${machineId}:${projectId}`; a task carries its own MC's id.
@@ -847,7 +849,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
 
   const create = () => {
     const detail = host.store.getState().detail;
-    const projectId = String(projectScope ?? detail?.projectId ?? projects()[0]?.id ?? "");
+    const projectId = String(projectScope ?? detail?.projectId ?? pickable()[0]?.id ?? "");
     openEditor(newTaskDraft({ projectId, modelSelection: defaultModel(projectId) }), false);
   };
 
@@ -1163,7 +1165,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
                 title: "Project",
                 filter: null,
                 loading: false,
-                options: projects().map((project) => ({
+                options: pickable().map((project) => ({
                   label: project.title,
                   run: () => {
                     change({
@@ -1495,7 +1497,7 @@ export function scheduledTasksSection(host: SectionHost): SettingsSection {
       run: () => {
         const ids: Array<string | null> = [
           null,
-          ...projects().map((project) => String(project.id)),
+          ...pickable().map((project) => String(project.id)),
         ];
         projectScope = ids[(ids.indexOf(projectScope) + 1) % ids.length] ?? null;
         host.refresh();

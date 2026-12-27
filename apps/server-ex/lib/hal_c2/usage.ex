@@ -33,7 +33,9 @@ defmodule HalC2.Usage do
   # 3: Claude advisor calls are records of their own, which no older Claude entry holds.
   # 4: records carry the speed that served them, which no older entry read.
   # 5: a Codex request whose counter went back counts, which older parses dropped.
-  @cache_version 5
+  # 6: records carry the hour-long part of their cache writes, Claude's hold the fullest
+  #    copy, Codex's identified requests count by their id, and Grok's keys name the time.
+  @cache_version 6
   # The tier HAL-C2 asked Codex for, by Codex turn id (`asked_codex_tier/2`).
   @asked_tier "usage.codexTier:"
   # A price table not fetched by the time transcripts are read counts as failed.
@@ -121,9 +123,25 @@ defmodule HalC2.Usage do
        }}
 
   @impl true
-  def init(nil) do
-    {:ok, %{files: %{}, sources: %{}, loaded: false, dirty: false, rates: Pricing.empty()},
-     :hibernate}
+  def init(nil), do: {:ok, fresh(), :hibernate}
+
+  # Records and rates of another version have another shape. The saved scan names its
+  # version, and the price table is parsed again from its snapshot, so either version
+  # starts over from those.
+  @impl true
+  def code_change({:down, _}, _state, _extra), do: {:ok, Map.delete(fresh(), :checked)}
+  def code_change(_old, _state, _extra), do: {:ok, fresh()}
+
+  defp fresh do
+    %{
+      files: %{},
+      sources: %{},
+      loaded: false,
+      dirty: false,
+      rates: Pricing.empty(),
+      # The models a new price table was fetched for and still had no price for.
+      checked: MapSet.new()
+    }
   end
 
   @impl true
@@ -173,29 +191,16 @@ defmodule HalC2.Usage do
     # Rates load while transcripts stream, so a slow fetch does not add to the scan.
     previous = state.rates
 
-    rates =
-      Task.async(fn ->
-        try do
-          Pricing.load(previous, false)
-        rescue
-          _ -> Pricing.failed(previous)
-        end
-      end)
+    rates = load_rates(previous, false)
 
     {dirs, state} = resolve_dirs(settings, state, cutoff)
     {dirs, state} = Enum.map_reduce(dirs, state, &parse_dir(&1, &2, window.files_since))
-    # A table still not fetched by now counts as a failed fetch.
-    rates =
-      case Task.yield(
-             rates,
-             Application.get_env(:hal_c2, :usage_rates_timeout_ms, @rates_timeout_ms)
-           ) ||
-             Task.shutdown(rates, :brutal_kill) do
-        {:ok, rates} -> rates
-        _ -> Pricing.failed(previous)
-      end
+    plugins = HalC2.Plugins.usage_sources()
+    overrides = Pricing.overrides(settings)
 
-    state = %{state | rates: rates}
+    state =
+      %{state | rates: loaded_rates(rates, previous)}
+      |> check_unlisted(models(dirs, plugins, state.files, cutoff), overrides)
 
     aggregator =
       Aggregator.new(
@@ -204,7 +209,7 @@ defmodule HalC2.Usage do
         until_day: window.until,
         window: window.hours,
         rates: state.rates.table,
-        overrides: Pricing.overrides(settings),
+        overrides: overrides,
         asked_tiers: asked_tiers(cutoff)
       )
 
@@ -214,7 +219,7 @@ defmodule HalC2.Usage do
       Enum.map_reduce(dirs, aggregator, &aggregate(&1, &2, state.files, cutoff, host))
 
     {plugin_sources, aggregator} =
-      Enum.map_reduce(HalC2.Plugins.usage_sources(), aggregator, &aggregate_plugin(&1, &2, host))
+      Enum.map_reduce(plugins, aggregator, &aggregate_plugin(&1, &2, host))
 
     state = state |> prune(cutoff) |> persist()
     finished = System.system_time(:millisecond)
@@ -234,8 +239,69 @@ defmodule HalC2.Usage do
     {{:ok, summary}, state}
   end
 
+  defp load_rates(previous, force) do
+    Task.async(fn ->
+      try do
+        Pricing.load(previous, force)
+      rescue
+        _ -> Pricing.failed(previous)
+      end
+    end)
+  end
+
+  # A table still not fetched by now counts as a failed fetch.
+  defp loaded_rates(task, previous) do
+    timeout = Application.get_env(:hal_c2, :usage_rates_timeout_ms, @rates_timeout_ms)
+
+    case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
+      {:ok, rates} -> rates
+      _ -> Pricing.failed(previous)
+    end
+  end
+
+  # Fetches prices ahead of the daily refresh for a model the table does not list, which
+  # may have come out since. Once for each model: one a new table does not list either
+  # waits for the daily refresh.
+  defp check_unlisted(state, models, overrides) do
+    unlisted =
+      for model <- models,
+          not is_map_key(overrides, String.trim(model)),
+          Pricing.unlisted?(state.rates.table, model),
+          model not in state.checked,
+          do: model
+
+    if unlisted == [] do
+      state
+    else
+      rates = state.rates |> load_rates(true) |> loaded_rates(state.rates)
+
+      checked =
+        if Pricing.just_fetched?(rates),
+          do: MapSet.union(state.checked, MapSet.new(unlisted)),
+          else: state.checked
+
+      %{state | rates: rates, checked: checked}
+    end
+  end
+
+  defp models(dirs, plugins, files, cutoff) do
+    used =
+      for dir <- dirs,
+          entry <- entries(dir, files, cutoff),
+          records <- [entry.records, entry.tail],
+          record <- records,
+          into: MapSet.new(),
+          do: elem(record, 1)
+
+    for {_plugin, source} <- plugins,
+        %{"model" => model} when is_binary(model) <- source["records"],
+        into: used,
+        do: String.trim(model)
+  end
+
   # One transcript directory per provider home, however many accounts share it.
-  # Disabled accounts count: they still have history.
+  # Disabled accounts count: they still have history. So does the provider's default home
+  # when no account uses it any more, while there is history in it.
   defp resolve_dirs(settings, state, cutoff) do
     instances = map(settings["providerInstances"])
 
@@ -245,12 +311,17 @@ defmodule HalC2.Usage do
             if(Map.has_key?(instances, driver),
               do: [],
               else: [%{"config" => get_in(settings, ["providers", driver])}]
-            ),
+            ) ++ [:default],
         reduce: {[], state} do
       {dirs, state} ->
         provider = if driver == "claudeAgent", do: "claude", else: driver
         subdir = if provider == "claude", do: "projects", else: "sessions"
-        home = home(driver, map(instance["config"]), instance["environment"])
+
+        home =
+          if instance == :default,
+            do: home(driver, %{}, []),
+            else: home(driver, map(instance["config"]), instance["environment"])
+
         directory = Path.expand(subdir, home)
         previous = state.sources[{provider, directory}]
 
@@ -284,7 +355,12 @@ defmodule HalC2.Usage do
                 dirty: true
             }
 
-        if Enum.any?(dirs, &(&1.provider == provider and &1.dir == dir)),
+        # Nor does a default home fail the scan when it cannot be read and nobody uses it.
+        unused? =
+          instance == :default and match?({:error, _}, File.ls(dir)) and
+            not retained?(state.files, provider, dir, cutoff)
+
+        if unused? or Enum.any?(dirs, &(&1.provider == provider and &1.dir == dir)),
           do: {dirs, state},
           else: {dirs ++ [%{provider: provider, dir: dir, volume: volume}], state}
     end
@@ -336,9 +412,11 @@ defmodule HalC2.Usage do
   defp retained?(files, provider, dir, cutoff) do
     Enum.any?(files, fn {path, entry} ->
       entry.provider == provider and entry.mtime_ms >= cutoff and
-        (entry.records != [] or entry.tail != []) and within?(path, dir)
+        (entry.records != [] or entry.tail != []) and of_source?(path, provider, dir)
     end)
   end
+
+  defp of_source?(path, provider, dir), do: Enum.any?(roots(provider, dir), &within?(path, &1))
 
   defp within?(path, dir), do: String.starts_with?(path, dir <> "/")
 
@@ -354,17 +432,8 @@ defmodule HalC2.Usage do
          do: raise("cannot list #{dir}: #{reason}")
 
     if listing != {:error, :enoent} do
-      # Codex moves the sessions it archives to a folder beside the others'.
-      roots = [
-        dir
-        | if(provider == "codex",
-            do: [Path.join(Path.dirname(dir), "archived_sessions")],
-            else: []
-          )
-      ]
-
       name = if provider == "grok", do: "updates.jsonl"
-      files = Enum.flat_map(roots, &Transcripts.list(&1, files_since, name))
+      files = Enum.flat_map(roots(provider, dir), &Transcripts.list(&1, files_since, name))
 
       changed =
         Enum.flat_map(files, fn file ->
@@ -394,11 +463,36 @@ defmodule HalC2.Usage do
         end)
 
       {state, unreadable} = state
+      state = if provider == "codex", do: drop_archived(state, dir, files), else: state
       {Map.merge(source, %{paths: Enum.map(files, & &1.path), unreadable: unreadable}), state}
     else
       {Map.merge(source, %{paths: nil, unreadable: 0}), state}
     end
   end
+
+  # Codex moves the sessions it archives to a folder beside the others'.
+  defp roots("codex", dir), do: [dir, Path.join(Path.dirname(dir), "archived_sessions")]
+  defp roots(_provider, dir), do: [dir]
+
+  # A rollout keeps its name when Codex archives or compresses it. Once the new file is
+  # read, what was saved of the old one is a second count of the same requests, made by
+  # older rules perhaps, and its warnings are out of date.
+  defp drop_archived(state, dir, files) do
+    live = MapSet.new(files, & &1.path)
+    read = for file <- files, state.files[file.path], into: MapSet.new(), do: rollout(file.path)
+
+    stale =
+      for {path, %{provider: "codex"}} <- state.files,
+          path not in live and rollout(path) in read,
+          of_source?(path, "codex", dir) and not File.exists?(path),
+          do: path
+
+    if stale == [],
+      do: state,
+      else: %{state | files: Map.drop(state.files, stale), dirty: true}
+  end
+
+  defp rollout(path), do: path |> Path.basename() |> String.replace_suffix(".zst", "")
 
   # A read failure is not an empty transcript; the cached parse (if any) stays.
   defp cache(state, _file, _provider, nil), do: state
@@ -410,15 +504,13 @@ defmodule HalC2.Usage do
         _ -> {[], 0}
       end
 
-    {records, seen} = dedupe(base ++ parsed.records, MapSet.new())
-    {tail, _} = dedupe(parsed.tail, seen)
-
     entry = %{
       size: file.size,
       mtime_ms: file.mtime_ms,
       provider: provider,
-      records: records,
-      tail: tail,
+      records: merge_copies(base ++ parsed.records),
+      # Read again next time, so it is not merged into the records it may repeat.
+      tail: parsed.tail,
       malformed: malformed + parsed.malformed,
       position: parsed.position
     }
@@ -426,20 +518,45 @@ defmodule HalC2.Usage do
     %{state | files: Map.put(state.files, file.path, entry), dirty: true}
   end
 
-  # Most duplicates repeat within one file, so entries are cached without them.
-  defp dedupe(records, seen) do
-    {kept, seen} =
-      Enum.reduce(records, {[], seen}, fn
-        {_, _, _, _, _, nil, _} = record, {kept, seen} ->
-          {[record | kept], seen}
+  # Most copies repeat within one file, so entries are cached with each request once, where
+  # its first copy was.
+  defp merge_copies(records) do
+    merged =
+      for record <- records, key = elem(record, 5), reduce: %{} do
+        merged -> Map.update(merged, key, record, &Aggregator.merge(&1, record))
+      end
 
-        {_, _, _, _, _, key, _} = record, {kept, seen} ->
-          if MapSet.member?(seen, key),
-            do: {kept, seen},
-            else: {[record | kept], MapSet.put(seen, key)}
+    {kept, _} =
+      Enum.flat_map_reduce(records, merged, fn record, merged ->
+        case elem(record, 5) do
+          nil ->
+            {[record], merged}
+
+          key ->
+            case Map.pop(merged, key) do
+              {nil, merged} -> {[], merged}
+              {record, merged} -> {[record], merged}
+            end
+        end
       end)
 
-    {Enum.reverse(kept), seen}
+    kept
+  end
+
+  # The parsed transcripts that count for a source: the ones there now, and the ones the
+  # CLI has cleaned up while their parse is retained. A transcript unreadable on its first
+  # read has no entry; `source.unreadable` reports it.
+  defp entries(%{provider: provider, dir: dir, paths: paths}, files, cutoff) do
+    live = paths || []
+    live_set = MapSet.new(live)
+
+    retained =
+      for {path, entry} <- files,
+          entry.provider == provider and entry.mtime_ms >= cutoff,
+          not MapSet.member?(live_set, path) and of_source?(path, provider, dir),
+          do: path
+
+    for path <- live ++ retained, entry = files[path], entry != nil, do: entry
   end
 
   defp aggregate(
@@ -449,19 +566,7 @@ defmodule HalC2.Usage do
          cutoff,
          host
        ) do
-    live = paths || []
-    live_set = MapSet.new(live)
-
-    # Transcripts the CLI has cleaned up still count while their parse is retained.
-    retained =
-      for {path, entry} <- files,
-          entry.provider == provider and entry.mtime_ms >= cutoff,
-          not MapSet.member?(live_set, path) and within?(path, dir),
-          do: path
-
-    # A transcript unreadable on its first read has no entry; `source.unreadable`
-    # reports it.
-    entries = for path <- live ++ retained, entry = files[path], entry != nil, do: entry
+    entries = entries(source, files, cutoff)
 
     {scanned, skipped, sessions, aggregator} =
       Enum.reduce(entries, {0, 0, MapSet.new(), aggregator}, &add_file(&1, provider, &2))
@@ -604,7 +709,8 @@ defmodule HalC2.Usage do
           {record, count, account} ->
             case Aggregator.add(aggregator, plugin, record, count) do
               {true, aggregator} ->
-                {aggregator, malformed, add_account(accounts, account, record, count, aggregator)}
+                cost = Aggregator.cost(aggregator, plugin, record, count)
+                {aggregator, malformed, add_account(accounts, account, record, count, cost)}
 
               {false, aggregator} ->
                 {aggregator, malformed, accounts}
@@ -657,12 +763,11 @@ defmodule HalC2.Usage do
      }, aggregator}
   end
 
-  defp add_account(accounts, nil, _record, _count, _aggregator), do: accounts
+  defp add_account(accounts, nil, _record, _count, _cost), do: accounts
 
-  defp add_account(accounts, account, record, count, aggregator) do
+  defp add_account(accounts, account, record, count, cost) do
     {uncached, cached, creation, output, _reasoning} = elem(record, 3)
     tokens = uncached + cached + creation + output
-    cost = Aggregator.cost(aggregator, record)
 
     Map.update(accounts, account, {count, tokens, cost}, fn {r, t, c} ->
       {r + count, t + tokens, c + cost}
@@ -683,7 +788,7 @@ defmodule HalC2.Usage do
 
       account = if is_binary(record["account"]), do: String.trim(record["account"])
 
-      {{DateTime.to_unix(time, :millisecond), model, "", totals, cost, nil, nil},
+      {{DateTime.to_unix(time, :millisecond), model, "", totals, cost, nil, nil, 0},
        if(is_integer(record["requests"]), do: max(record["requests"], 0), else: 1),
        if(account != "", do: account)}
     else
@@ -723,11 +828,11 @@ defmodule HalC2.Usage do
 
   # A moved or copied rollout repeats its events; the nth equal event of a session
   # is the same event in every copy, while repeats within one rollout stay distinct.
-  defp codex_key("codex", {ts, model, session, totals, cost, nil, speed}, occurrences)
+  defp codex_key("codex", {ts, model, session, totals, _, nil, _, _} = record, occurrences)
        when session != "" do
     event = {session, ts, model, totals}
     n = Map.get(occurrences, event, 0) + 1
-    {{ts, model, session, totals, cost, {event, n}, speed}, Map.put(occurrences, event, n)}
+    {put_elem(record, 5, {event, n}), Map.put(occurrences, event, n)}
   end
 
   defp codex_key(_provider, record, occurrences), do: {record, occurrences}
@@ -842,30 +947,36 @@ defmodule HalC2.Usage do
        when is_binary(path) and is_integer(size) and is_integer(mtime) and is_binary(provider) and
               is_list(records) and is_list(tail) and is_integer(malformed) and
               (is_nil(position) or is_tuple(position)),
-       do: Enum.all?(records ++ tail, &(is_tuple(&1) and tuple_size(&1) in [6, 7]))
+       do: Enum.all?(records ++ tail, &(is_tuple(&1) and tuple_size(&1) in 6..8))
 
   defp valid_entry?(_path, _entry), do: false
 
-  # An entry from before a record it lacks (advisor calls, speeds, a Codex request whose
-  # counter went back) is read again from the start while its transcript is there; one
-  # the CLI deleted keeps counting what it held, at the standard speed.
+  # An entry counted by older rules is read again from the start while its transcript is
+  # there; one the CLI deleted keeps counting what it held, what older entries lacked at
+  # the standard speed and the 5-minute cache rate.
   defp upgrade_entry(entry, @cache_version), do: entry
-  defp upgrade_entry(%{provider: provider} = entry, 4) when provider != "codex", do: entry
 
-  defp upgrade_entry(%{provider: provider} = entry, _version) do
-    entry = %{
+  defp upgrade_entry(entry, _version) do
+    upgrade = &(&1 |> widen() |> timed_key(entry.provider))
+
+    %{
       entry
-      | records: Enum.map(entry.records, &widen/1),
-        tail: Enum.map(entry.tail, &widen/1)
+      | records: Enum.map(entry.records, upgrade),
+        tail: Enum.map(entry.tail, upgrade),
+        size: -1,
+        position: nil
     }
-
-    if provider in ["claude", "codex"],
-      do: %{entry | size: -1, position: nil},
-      else: entry
   end
 
-  defp widen(record) when tuple_size(record) == 6, do: Tuple.insert_at(record, 6, nil)
+  defp widen(record) when tuple_size(record) == 6, do: Tuple.insert_at(record, 6, nil) |> widen()
+  defp widen(record) when tuple_size(record) == 7, do: Tuple.insert_at(record, 7, 0)
   defp widen(record), do: record
+
+  # Grok's keys had no time, so a copy of the same turn read now would not match.
+  defp timed_key({ts, model, _, _, _, key, _, _} = record, "grok") when is_binary(key),
+    do: put_elem(record, 5, String.replace_suffix(key, ":#{model}", ":#{ts}:#{model}"))
+
+  defp timed_key(record, _provider), do: record
 
   @doc """
   Remembers that HAL-C2 asked Codex to run `turn` (Codex's turn id) at `tier`, which

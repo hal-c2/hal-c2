@@ -1564,8 +1564,8 @@ defmodule HalC2.DelegationPropTest do
 
   def provider_starts(id), do: start(id)
 
-  # The start's handoff to the effects worker exits before the provider got the turn:
-  # the MC fails the run (`Orchestration.start_in_background/3`), and its end reports.
+  # The effects worker dies before the provider got the turn: the MC fails the run
+  # (`TurnWatch.starting/2`), and its end reports.
   def start_lost(id) do
     observe(fn ->
       commit(@child, [{"run", id, ended(id, "failed")}])

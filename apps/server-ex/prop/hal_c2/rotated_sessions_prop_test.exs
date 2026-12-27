@@ -105,7 +105,7 @@ defmodule HalC2.RotatedSessionsPropTest do
     {:ok, _} =
       HalC2.Settings.put(
         %{"providerInstances" => %{"codex-work" => %{"driver" => "codex", "enabled" => true}}},
-        0
+        elem(HalC2.Settings.get(), 1)
       )
 
     for {tid, instance} <- @threads do

@@ -246,6 +246,50 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     context
   end
 
+  step "the description of pull request {int} has the unchecked task {string}",
+       %{args: [number, task]} = context do
+    assert number == context.pr_number
+    body = "Adds the tax.\n\n- [x] write the tests\n- [ ] #{task}\n"
+    context |> Map.put(:description, body) |> Shared.reshape_pr(%{"body" => body})
+  end
+
+  @doc """
+  Ticks `task` in the open pull request's description, for the step the Space's pages
+  share. The client sends the description back whole, with that one box checked.
+  """
+  def tick(context, task) do
+    %{"body" => body} = Shared.pr_detail!(context)
+    ticked = String.replace(body, "- [ ] #{task}", "- [x] #{task}")
+    assert ticked != body
+    context |> Map.put(:ticked, ticked) |> call("pullRequests.update", %{"body" => ticked})
+  end
+
+  step "the description of pull request {int} on the host has it checked",
+       %{args: [number]} = context do
+    assert number == context.pr_number
+    assert {:ok, _} = context.reply
+
+    assert mutation(context, "updatePullRequest") ==
+             %{"pullRequestId" => Shared.pr_node_id(), "body" => context.ticked}
+
+    context
+  end
+
+  # Whoever may not update the pull request is given none of the actions that do.
+  step "a user who may not edit the description sees the task without a way to tick it",
+       context do
+    context =
+      context
+      |> Map.put(:permission, "READ")
+      |> Shared.reshape_pr(%{"viewerCanUpdate" => false})
+
+    {:ok, _} = HalC2.PullRequests.invalidate(%{})
+    detail = Shared.pr_detail!(context)
+    assert detail["body"] == context.description
+    refute "draft" in detail["viewerPermissions"]["actions"]
+    context
+  end
+
   step "the user saves the title and description of pull request {int} unchanged",
        %{args: [number]} = context do
     assert number == context.pr_number
@@ -2284,6 +2328,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
 
     context
     |> Map.put(:changed_files, files)
+    |> file_lines(files)
     |> World.cli_rules(
       [
         %{
@@ -2583,6 +2628,85 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
     {reply, context} = World.call(context, "pullRequests.summary", Shared.pr_ref(context))
     assert {:ok, %{"reviewDecision" => ^expected}} = reply
     assert [_] = World.cli_calls(context, "pr view")
+    context
+  end
+
+  # --- what a maintainer hid ------------------------------------------------------------------
+
+  step "a GitHub pull request where a maintainer hid a review requesting changes by {string} and one of its comments",
+       %{args: [login]} = context do
+    by = %{"author" => %{"login" => login}, "isMinimized" => true, "body" => "Buy my tax app."}
+
+    review =
+      Map.merge(by, %{
+        "id" => "R_S",
+        "state" => "CHANGES_REQUESTED",
+        "submittedAt" => "2026-09-06T00:00:00Z"
+      })
+
+    comment = Map.merge(by, %{"id" => "IC_S", "createdAt" => "2026-09-06T00:00:00Z"})
+    line = Map.merge(comment, %{"id" => "RC_S", "reactionGroups" => []})
+
+    context
+    |> put_in([:review, :spam], %{reviews: [review], comments: [comment]})
+    |> update_in([:review, :threads], fn [thread | rest] ->
+      [
+        update_in(thread, ["comments"], fn comments ->
+          %{comments | "totalCount" => 2, "nodes" => comments["nodes"] ++ [line]}
+        end)
+        | rest
+      ]
+    end)
+    |> answer_review()
+    |> answer_summary([Map.delete(review, "isMinimized")])
+    |> Shared.reshape_pr(%{"latestReviews" => %{"nodes" => [review]}})
+    |> World.cli_rules([
+      %{
+        "args" => ["api graphql"],
+        "stdin" => ["PullRequestLatestReviews"],
+        "stdout" => %{
+          "data" => %{
+            "repository" => %{"pullRequest" => %{"latestReviews" => %{"nodes" => [review]}}}
+          }
+        }
+      }
+    ])
+    |> Map.put(:spammer, login)
+  end
+
+  step "the user reads the pull request's reviews and comments", context do
+    context |> read_activity() |> Map.put(:detail, Shared.pr_detail!(context))
+  end
+
+  step "the hidden review and comment are not listed", context do
+    activity = context.activity
+    ids = Enum.map(activity["comments"], & &1["id"])
+    assert "IC_1" in ids and "R_1" in ids
+    assert Enum.filter(ids, &(&1 in ~w(R_S IC_S RC_S))) == []
+
+    assert %{"commentCount" => 1, "comments" => [%{"id" => "RC_T1"}]} =
+             Enum.find(activity["reviewThreads"], &(&1["id"] == "T1"))
+
+    assert activity["commentCount"] == length(ids)
+    context
+  end
+
+  step "{string} is not listed as a reviewer", %{args: [login]} = context do
+    assert login == context.spammer
+    refute login in Enum.map(context.activity["reviewers"], & &1["login"])
+    context
+  end
+
+  step "the hidden review does not make the pull request {string}",
+       %{args: ["changes requested"]} = context do
+    assert context.detail["reviewDecision"] == nil
+
+    # Read by itself, once what opening it read is too old to answer.
+    context = context |> Shared.clock_at(0) |> Shared.clock_at(16_000)
+    {reply, context} = World.call(context, "pullRequests.summary", Shared.pr_ref(context))
+    assert {:ok, summary} = reply
+    assert [_] = World.cli_calls(context, "latestReviews,labels,statusCheckRollup,body")
+    assert summary["reviewDecision"] == nil
     context
   end
 
@@ -3910,6 +4034,71 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
 
   defp ok, do: %{"data" => %{}}
 
+  # --- the split by kind of file ----------------------------------------------------------
+
+  step "pull request {int} changes {string}", %{args: [number, path]} = context do
+    assert number == context.pr_number
+    files = [%{"filename" => path, "additions" => 7, "deletions" => 3}]
+    context |> file_lines(files) |> Map.put(:changed_files, files)
+  end
+
+  step "the host lists only some of the files pull request {int} changes",
+       %{args: [number]} = context do
+    assert number == context.pr_number
+
+    file_lines(context, [%{"filename" => "src/cart.ts", "additions" => 7, "deletions" => 3}], {
+      4_000,
+      90
+    })
+  end
+
+  step "the MC splits pull request {int}'s lines by kind", %{args: [_number]} = context do
+    call(context, "pullRequests.changeBreakdown", %{})
+  end
+
+  step "a client asks how pull request {int}'s lines split by kind",
+       %{args: [_number]} = context do
+    call(context, "pullRequests.changeBreakdown", %{})
+  end
+
+  step "the lines of {string} count as {word}", %{args: [path, kind]} = context do
+    assert [%{"filename" => ^path}] = context.changed_files
+    kind = String.downcase(kind)
+    assert {:ok, split} = context.reply
+    assert split[kind] == %{"additions" => 7, "deletions" => 3}
+
+    for {other, lines} <- split,
+        other != kind,
+        do: assert(lines == %{"additions" => 0, "deletions" => 0})
+
+    context
+  end
+
+  step "no split is given and the plain total stands", context do
+    assert context.reply == {:ok, nil}
+    assert %{"additions" => 10, "deletions" => 2} = Shared.pr_detail!(context)
+    context
+  end
+
+  step "the answer holds one added and removed count per kind and no file list", context do
+    assert {:ok, split} = context.reply
+    assert split |> Map.keys() |> Enum.sort() == ~w(code docs generated mocks tests)
+
+    assert Enum.all?(
+             Map.values(split),
+             &(&1 |> Map.keys() |> Enum.sort() == ~w(additions deletions))
+           )
+
+    for key <- ~w(additions deletions),
+        do:
+          assert(
+            Enum.sum_by(Map.values(split), & &1[key]) ==
+              Enum.sum_by(context.changed_files, & &1[key])
+          )
+
+    context
+  end
+
   defp call(context, method, payload) do
     {reply, context} = World.call(context, method, Map.merge(Shared.pr_ref(context), payload))
     Map.put(context, :reply, reply)
@@ -4016,6 +4205,7 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
   defp answer_review(context) do
     number = context.pr_number
     review = context.review
+    spam = review[:spam] || %{comments: [], reviews: []}
 
     mine =
       if review[:comment],
@@ -4057,7 +4247,8 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
           }
         ] ++
           mine ++
-          extra,
+          extra ++
+          for(node <- spam.comments, do: Map.delete(node, "reactionGroups")),
       "reviews" => [
         # GitHub's empty review around a line comment is read from its thread instead.
         %{
@@ -4081,6 +4272,8 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
           "state" => "DISMISSED",
           "submittedAt" => "2026-09-05T00:00:00Z"
         }
+        # `gh pr view` marks a hidden comment, but not a hidden review.
+        | Enum.map(spam.reviews, &Map.delete(&1, "isMinimized"))
       ],
       "commits" => []
     }
@@ -4096,10 +4289,10 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
             },
             "author" => %{"login" => "octocat", "avatarUrl" => nil},
             "reactionGroups" => review.reactions,
-            "comments" => %{"nodes" => []},
-            "reviews" => %{"nodes" => []},
+            "comments" => %{"nodes" => spam.comments},
+            "reviews" => %{"nodes" => spam.reviews},
             "reviewRequests" => %{"nodes" => []},
-            "latestReviews" => %{"nodes" => []},
+            "latestReviews" => %{"nodes" => spam.reviews},
             "reviewDismissals" => %{
               "nodes" => [
                 %{
@@ -4155,6 +4348,47 @@ defmodule HalC2.Steps.SourceControl.PullRequestReview do
       %{"args" => ["api graphql"], "stdin" => ["reviewThreads(first"], "stdout" => threads},
       %{"args" => ["api graphql"], "stdin" => ["viewerViewedState"], "stdout" => viewed}
     ])
+  end
+
+  # `files` (as GitHub's REST lists them) with the lines each changes, a GraphQL page of
+  # a hundred at a time, and the pull request's own totals beside them.
+  defp file_lines(context, files, total \\ nil) do
+    sum = fn key -> Enum.sum_by(files, & &1[key]) end
+    {additions, deletions} = total || {sum.("additions"), sum.("deletions")}
+    pages = files |> Enum.chunk_every(100) |> Enum.with_index(1)
+
+    World.cli_rules(
+      context,
+      for {files, page} <- pages do
+        after_page = if page == 1, do: "\"after\":null", else: "\"after\":\"fl#{page - 1}\""
+
+        nodes =
+          for f <- files,
+              do: f |> Map.take(["additions", "deletions"]) |> Map.put("path", f["filename"])
+
+        %{
+          "args" => ["api graphql"],
+          "stdin" => ["nodes { path additions deletions }", after_page],
+          "stdout" => %{
+            "data" => %{
+              "repository" => %{
+                "pullRequest" => %{
+                  "additions" => additions,
+                  "deletions" => deletions,
+                  "files" => %{
+                    "pageInfo" => %{
+                      "hasNextPage" => page < length(pages),
+                      "endCursor" => "fl#{page}"
+                    },
+                    "nodes" => nodes
+                  }
+                }
+              }
+            }
+          }
+        }
+      end
+    )
   end
 
   # Most files carry their hunks; every 25th is too large for GitHub to inline and

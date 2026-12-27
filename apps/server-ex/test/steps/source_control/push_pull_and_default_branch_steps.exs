@@ -248,6 +248,30 @@ defmodule HalC2.Steps.SourceControl.PushPullAndDefaultBranch do
     Map.put(context, :pushed, head(context.cwd))
   end
 
+  # The fork's own checkout: `origin` is the fork, and `gh`, which cannot ask here, opens
+  # pull requests in `upstream`.
+  step "a project checkout is a fork whose GitHub base repository is the upstream repository",
+       context do
+    context =
+      context |> Shared.thread_in_git_project("shop") |> github_fork("acme/shop", "forker/shop")
+
+    git(context, ~w(remote rename origin upstream))
+    git(context, ["remote", "add", "origin", context.fork_url])
+    git(context, ~w(fetch -q origin))
+    context
+  end
+
+  step "the user creates a pull request from a branch pushed to the fork", context do
+    context = branch(context, "feature/tax")
+    change(context, "tax")
+    context |> track() |> create_pull_request()
+  end
+
+  step "the pull request head is sent owner-qualified with the fork owner and branch name so creation succeeds",
+       context do
+    pr_created_from(context, "forker:feature/tax")
+  end
+
   step "the user creates a pull request", context do
     create_pull_request(context)
   end

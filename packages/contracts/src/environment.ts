@@ -198,6 +198,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
       Absent on older servers, where clients must clone with the blocking
       `sourceControl.cloneRepository` call instead. */
   projectCloneTracking: Schema.optionalKey(Schema.Boolean),
+  /** Server keeps `pinned` and `archived` from project.update. Older servers drop them. */
+  projectOrganization: Schema.optionalKey(Schema.Boolean),
   /** Server lists a checkout's gitignored files (`projects.listIgnoredFiles`), and
       `ignoredFileSearch` that it takes a `query`, which finds the files past the
       list's limit. Absent on older servers, where clients offer no files to copy. */
@@ -213,6 +215,9 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
       servers, which would write one into settings.json and show it to every client: a
       client must not send the setting to them. */
   sourceControlHostTokens: Schema.optionalKey(Schema.Boolean),
+  /** Server honors `modelCatalogOnly` of `server.refreshProviders`. Older servers drop the
+      field and probe every provider. */
+  modelCatalogRefresh: Schema.optionalKey(Schema.Boolean),
   /** Server detects `platform.machine` and persists the `environmentIcon`
       setting. Older servers drop the key on write, so clients show the
       picker inert rather than offering a choice that would never stick. */

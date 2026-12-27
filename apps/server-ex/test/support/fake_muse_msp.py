@@ -8,6 +8,7 @@
 # config.json:
 #   version   `muse --version` (default "1.4.7")
 #   versionExit  `muse --version`'s exit status (default 0)
+#   versionError  what `muse --version` says on stderr, instead of a version
 #   models    model/list's models (default one Meta model, fake/one)
 #   modelListExit  exit instead of answering model/list
 #   modelListHeld  model/list is answered once this is gone again
@@ -126,7 +127,10 @@ def save_session(sid, session):
 
 
 if "--version" in sys.argv:
-    print("muse " + config().get("version", "1.4.7"))
+    if "versionError" in config():
+        print(config()["versionError"], file=sys.stderr)
+    else:
+        print("muse " + config().get("version", "1.4.7"))
     sys.exit(config().get("versionExit", 0))
 
 log({"start": {

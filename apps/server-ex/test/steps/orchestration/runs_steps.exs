@@ -217,8 +217,12 @@ defmodule HalC2.Steps.Orchestration.Runs do
     |> Map.update(:worktrees, %{path => dir}, &Map.put(&1, path, dir))
   end
 
+  # Another provider's scenario brings its own check of the folder (`:assert_ran_in`).
   step "the turn runs in {string}", %{args: [path]} = context do
-    assert turn_cwd(context) == context.worktrees[path]
+    if check = context[:assert_ran_in],
+      do: check.(context, path),
+      else: assert(turn_cwd(context) == context.worktrees[path])
+
     context
   end
 

@@ -1592,7 +1592,7 @@ defmodule HalC2.ProviderUsageLimitsTest do
               }
             }
           },
-          0
+          elem(HalC2.Settings.get(), 1)
         )
 
       HalC2.ProviderUsageLimits.Acp.probe("cursor", "2026-11-08T00:00:00Z")
@@ -1666,7 +1666,7 @@ defmodule HalC2.ProviderUsageLimitsTest do
               }
             }
           },
-          0
+          elem(HalC2.Settings.get(), 1)
         )
 
       :ok

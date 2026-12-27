@@ -162,6 +162,7 @@ import {
   PullRequestDiffFileContentsResult,
   PullRequestFilesViewedResult,
   PullRequestInvalidateInput,
+  PullRequestChangeBreakdown,
   PullRequestListInput,
   PullRequestListResult,
   PullRequestListStatsInput,
@@ -180,6 +181,8 @@ import {
   PullRequestReviewerCandidatesInput,
   PullRequestReviewerRequestInput,
   PullRequestLabelCandidateList,
+  PullRequestReferenceCandidateList,
+  PullRequestReferenceCandidatesInput,
   PullRequestLabelChangeInput,
   PullRequestSetFilesViewedInput,
   PullRequestSubmitReviewInput,
@@ -777,6 +780,7 @@ export const WS_METHODS = {
   pullRequestsChecks: "pullRequests.checks",
   pullRequestsActivity: "pullRequests.activity",
   pullRequestsThreadComments: "pullRequests.threadComments",
+  pullRequestsChangeBreakdown: "pullRequests.changeBreakdown",
   pullRequestsDiffFileContents: "pullRequests.diffFileContents",
   pullRequestsFilesViewed: "pullRequests.filesViewed",
   pullRequestsSetFilesViewed: "pullRequests.setFilesViewed",
@@ -794,6 +798,7 @@ export const WS_METHODS = {
   pullRequestsReviewerCandidates: "pullRequests.reviewerCandidates",
   pullRequestsRequestReviewers: "pullRequests.requestReviewers",
   pullRequestsLabelCandidates: "pullRequests.labelCandidates",
+  pullRequestsReferenceCandidates: "pullRequests.referenceCandidates",
   pullRequestsSetLabels: "pullRequests.setLabels",
 
   // Source control methods
@@ -861,6 +866,10 @@ const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProviders, 
     /** Explicit user request: bypass HAL-C2-owned caches and rediscover models.
      * Background status refreshes must not open agent sessions. */
     refreshModels: Schema.optional(Schema.Boolean),
+    /** The user opened a model picker: check the model manifest for new models, and read
+     * providers again only when it changed. Answers no providers (a changed list arrives
+     * as any other change does), so send it only to servers with `modelCatalogRefresh`. */
+    modelCatalogOnly: Schema.optional(Schema.Boolean),
     /** Read secret references again; unlocking a vault can prompt on the host, so only
      * explicit user refreshes ask. */
     reloadSecrets: Schema.optional(Schema.Boolean),
@@ -1351,6 +1360,12 @@ const WsPullRequestsThreadCommentsRpc = Rpc.make(WS_METHODS.pullRequestsThreadCo
   error: PullRequestRpcError,
 });
 
+const WsPullRequestsChangeBreakdownRpc = Rpc.make(WS_METHODS.pullRequestsChangeBreakdown, {
+  payload: PullRequestRef,
+  success: PullRequestChangeBreakdown,
+  error: PullRequestRpcError,
+});
+
 const WsPullRequestsDiffFileContentsRpc = Rpc.make(WS_METHODS.pullRequestsDiffFileContents, {
   payload: PullRequestDiffFileContentsInput,
   success: PullRequestDiffFileContentsResult,
@@ -1450,6 +1465,12 @@ const WsPullRequestsReviewerCandidatesRpc = Rpc.make(WS_METHODS.pullRequestsRevi
 const WsPullRequestsRequestReviewersRpc = Rpc.make(WS_METHODS.pullRequestsRequestReviewers, {
   payload: PullRequestReviewerRequestInput,
   success: Schema.Void,
+  error: PullRequestRpcError,
+});
+
+const WsPullRequestsReferenceCandidatesRpc = Rpc.make(WS_METHODS.pullRequestsReferenceCandidates, {
+  payload: PullRequestReferenceCandidatesInput,
+  success: PullRequestReferenceCandidateList,
   error: PullRequestRpcError,
 });
 
@@ -2860,6 +2881,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsPullRequestsChecksRpc,
   WsPullRequestsActivityRpc,
   WsPullRequestsThreadCommentsRpc,
+  WsPullRequestsChangeBreakdownRpc,
   WsPullRequestsDiffFileContentsRpc,
   WsPullRequestsFilesViewedRpc,
   WsPullRequestsSetFilesViewedRpc,
@@ -2877,6 +2899,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsPullRequestsReviewerCandidatesRpc,
   WsPullRequestsRequestReviewersRpc,
   WsPullRequestsLabelCandidatesRpc,
+  WsPullRequestsReferenceCandidatesRpc,
   WsPullRequestsSetLabelsRpc,
   WsSourceControlLookupRepositoryRpc,
   WsSourceControlCloneRepositoryRpc,

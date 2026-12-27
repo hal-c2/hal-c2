@@ -466,7 +466,7 @@ defmodule HalC2.Plugins.UsageSource do
       required, every count defaults to 0 and `requests` to 1; `inputTokens`
       excludes the cached ones and `reasoningTokens` is part of `outputTokens`. A
       `costUsd` is used as the provider's reported cost, otherwise the MC prices the
-      tokens. `account` is optional: the name of the account that used it (an
+      tokens, a summed record's by the average prompt of its `requests`. `account` is optional: the name of the account that used it (an
       email, say), shown as it is.
     * `error`: why the source is incomplete, shown beside it.
 

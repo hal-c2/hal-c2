@@ -289,7 +289,12 @@ defmodule HalC2.Acp.OpencodeVersionTest do
   # before asks for it (`check/1`).
   defp settings(opencode) do
     HalC2.PersistentTerm.put({HalC2.Acp, "opencode", :loading}, true)
-    {:ok, _} = HalC2.Settings.put(%{"providers" => %{"opencode" => opencode}}, 0)
+
+    {:ok, _} =
+      HalC2.Settings.put(
+        %{"providers" => %{"opencode" => opencode}},
+        elem(HalC2.Settings.get(), 1)
+      )
   end
 
   # How the fake was started each time, in order: asked for a server or not.

@@ -807,11 +807,11 @@ defmodule HalC2.Muse.ThreadRuntime do
   # --- session -------------------------------------------------------------------
 
   # Muse refuses a workspace root that is not canonical (macOS's /tmp, a symlinked
-  # checkout) and names canonical paths in its approvals.
+  # checkout, another case than the disk's) and names canonical paths in its approvals.
   defp canonical(cwd) when is_binary(cwd) do
     case HalC2.Paths.real(cwd) do
-      {:ok, real} -> real
-      {:error, _} -> cwd
+      {:ok, real} -> HalC2.Paths.on_disk(real)
+      {:error, _} -> HalC2.Paths.on_disk(cwd)
     end
   end
 
@@ -1791,10 +1791,13 @@ defmodule HalC2.Muse.ThreadRuntime do
     case JSON.decode(text) do
       {:ok, %{"results" => results}} when is_list(results) ->
         for result <- results, is_map(result) do
-          result
-          |> Map.take(["url", "title", "snippet"])
-          |> Map.reject(fn {_k, v} -> not is_binary(v) or String.trim(v) == "" end)
+          for key <- ["url", "title", "snippet"],
+              text = is_binary(result[key]) && String.trim(result[key]),
+              text not in [false, ""],
+              into: %{},
+              do: {key, text}
         end
+        |> Enum.reject(&(&1 == %{}))
 
       _ ->
         web_results(nil, nil, text, nil, text)

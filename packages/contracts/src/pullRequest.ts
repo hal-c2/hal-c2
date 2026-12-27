@@ -334,6 +334,22 @@ export const PullRequestLabelCandidateList = Schema.Struct({
 });
 export type PullRequestLabelCandidateList = typeof PullRequestLabelCandidateList.Type;
 
+/** An issue or change request a comment can name, with the text the host turns into a link. */
+export const PullRequestReferenceCandidate = Schema.Struct({
+  reference: TrimmedNonEmptyString,
+  kind: Schema.Literals(["issue", "change-request"]),
+  number: PositiveInt,
+  title: Schema.String,
+  state: Schema.Literals(["open", "closed", "merged"]),
+});
+export type PullRequestReferenceCandidate = typeof PullRequestReferenceCandidate.Type;
+
+export const PullRequestReferenceCandidateList = Schema.Struct({
+  /** Best match first: the exact number, numbers that start with it, then titles. */
+  candidates: Schema.Array(PullRequestReferenceCandidate),
+});
+export type PullRequestReferenceCandidateList = typeof PullRequestReferenceCandidateList.Type;
+
 export const PullRequestCommit = Schema.Struct({
   oid: TrimmedNonEmptyString,
   messageHeadline: Schema.String,
@@ -470,6 +486,11 @@ export const PullRequestCapabilities = Schema.Struct({
    * to change them, which is what every server before this field was.
    */
   labels: Schema.optional(Schema.Boolean),
+  /**
+   * The signs after which a comment can name an issue or change request by searching for it.
+   * Absent where the host cannot search them.
+   */
+  referenceSigils: Schema.optional(Schema.Array(Schema.String)),
 });
 export type PullRequestCapabilities = typeof PullRequestCapabilities.Type;
 
@@ -1131,6 +1152,27 @@ export const PullRequestSetFilesViewedInput = Schema.Struct({
 });
 export type PullRequestSetFilesViewedInput = typeof PullRequestSetFilesViewedInput.Type;
 
+const PullRequestLineCount = Schema.Struct({
+  additions: NonNegativeInt,
+  deletions: NonNegativeInt,
+});
+
+/**
+ * A change's line counts split by what the changed files are, judged from their paths. Null when
+ * the host gives no per-file counts, or not for every file: a split of part of the change would
+ * not add up to the totals shown beside it.
+ */
+export const PullRequestChangeBreakdown = Schema.NullOr(
+  Schema.Struct({
+    code: PullRequestLineCount,
+    tests: PullRequestLineCount,
+    mocks: PullRequestLineCount,
+    generated: PullRequestLineCount,
+    docs: PullRequestLineCount,
+  }),
+);
+export type PullRequestChangeBreakdown = typeof PullRequestChangeBreakdown.Type;
+
 export const PullRequestStackHead = Schema.Struct({
   number: PositiveInt,
   headSha: TrimmedNonEmptyString,
@@ -1315,6 +1357,13 @@ export const PullRequestReviewerCandidatesInput = Schema.Struct({
   query: Schema.optional(Schema.String.check(Schema.isMaxLength(200))),
 });
 export type PullRequestReviewerCandidatesInput = typeof PullRequestReviewerCandidatesInput.Type;
+
+export const PullRequestReferenceCandidatesInput = Schema.Struct({
+  ...PullRequestRef.fields,
+  /** What was typed after the sign. Absent answers what was updated last. */
+  query: Schema.optional(Schema.String.check(Schema.isMaxLength(100))),
+});
+export type PullRequestReferenceCandidatesInput = typeof PullRequestReferenceCandidatesInput.Type;
 
 /**
  * Asking for a review and taking the request back are one operation with `requested` turned

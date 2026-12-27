@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -56,6 +57,7 @@ type McpTool = {
   readonly name: string;
   readonly description?: string;
   readonly inputSchema?: Record<string, unknown>;
+  readonly annotations?: { readonly readOnlyHint?: boolean };
 };
 
 function env(name: string): string | undefined {
@@ -73,12 +75,23 @@ function runtimeMode(): RuntimeMode {
     : "full-access";
 }
 
+/**
+ * What the user reads before a tool runs, under 4,000 characters. HAL-C2 remembers an
+ * "always allow" by this text, so it names one call: a long one is cut with a digest
+ * of the whole, and one that has no JSON never reads the same twice.
+ */
 function toolInputSummary(input: unknown): string {
+  let text: string;
   try {
-    return JSON.stringify(input, null, 2).slice(0, 4_000);
+    text = JSON.stringify(input, null, 2) ?? String(input);
   } catch {
-    return String(input).slice(0, 4_000);
+    return `This call's input cannot be shown (${randomUUID()}).`;
   }
+  if (text.length < 4_000) return text;
+  // Never half of a surrogate pair at the cut.
+  const shown = text.slice(0, 3_800).replace(/[\uD800-\uDBFF]$/, "");
+  const digest = createHash("sha256").update(text).digest("hex");
+  return `${shown}\n\n${text.length - shown.length} more characters are not shown. SHA-256 of the whole input: ${digest}`;
 }
 
 function parseSseOrJson(body: string, contentType: string): JsonRpcResponse {
@@ -98,10 +111,19 @@ function parseSseOrJson(body: string, contentType: string): JsonRpcResponse {
 
 function jsonSchemaToTypebox(schema: Record<string, unknown> | undefined) {
   const unsafe = (Type as { Unsafe?: (value: unknown) => unknown }).Unsafe;
-  if (typeof unsafe === "function" && schema !== undefined) {
-    return unsafe(schema);
+  if (typeof unsafe === "function") {
+    // Some models refuse a tool whose schema lists no properties at all.
+    return unsafe({ type: "object", ...schema, properties: schema?.properties ?? {} });
   }
   return Type.Object({}, { additionalProperties: true });
+}
+
+function compactJson(text: string): string | undefined {
+  try {
+    return JSON.stringify(JSON.parse(text));
+  } catch {
+    return undefined;
+  }
 }
 
 function formatMcpContent(result: unknown): string {
@@ -118,8 +140,10 @@ function formatMcpContent(result: unknown): string {
       if (part?.type === "text" && typeof part.text === "string") texts.push(part.text);
     }
   }
+  // HAL-C2's tools give the same answer as text and structured: the model reads it once.
   if (record.structuredContent !== undefined) {
-    texts.push(JSON.stringify(record.structuredContent));
+    const structured = JSON.stringify(record.structuredContent);
+    if (!texts.some((text) => compactJson(text) === structured)) texts.push(structured);
   }
   if (texts.length > 0) return texts.join("\n");
   return JSON.stringify(result);
@@ -249,12 +273,17 @@ export default async function halC2McpExtension(pi: ExtensionAPI) {
     if (changed) return replacement;
   });
 
+  // HAL-C2's own tools its server marks read-only, by the name registered below. Another
+  // server's word for its tools is not taken.
+  const readOnlyTools = new Set<string>();
+
   // Pi deliberately leaves permission policy to extensions. HAL-C2's injected
   // bridge uses Pi's public blocking tool hook so the shared runtime modes
   // keep their normal meaning without replacing or shadowing Pi's runtime.
   pi.on("tool_call", async (event, ctx) => {
     const mode = runtimeMode();
     if (mode === "full-access" || READ_ONLY_TOOLS.has(event.toolName)) return;
+    if (readOnlyTools.has(event.toolName)) return;
     if (mode === "auto-accept-edits" && FILE_CHANGE_TOOLS.has(event.toolName)) {
       return;
     }
@@ -292,6 +321,7 @@ export default async function halC2McpExtension(pi: ExtensionAPI) {
         const name = tool.name;
         const registeredName = `mcp__hal-c2__${name}`;
         const description = tool.description ?? name;
+        if (tool.annotations?.readOnlyHint === true) readOnlyTools.add(registeredName);
         pi.registerTool({
           name: registeredName,
           label: name,
@@ -308,10 +338,11 @@ export default async function halC2McpExtension(pi: ExtensionAPI) {
               signal,
             );
             const text = formatMcpContent(result);
+            // Pi marks a call failed only when its tool throws, never by what it returns.
+            if (isMcpToolError(result)) throw new Error(text);
             return {
               content: [{ type: "text", text }],
               details: { server: "hal-c2", tool: name },
-              ...(isMcpToolError(result) ? { isError: true } : {}),
             };
           },
         });

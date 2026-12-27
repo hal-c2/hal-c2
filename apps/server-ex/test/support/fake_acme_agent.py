@@ -7,7 +7,7 @@
 # a test reads it once the call it made has returned. A prompt's text picks what
 # the turn does (see `prompt` below).
 import subprocess
-import base64, json, os, re, signal, sys, time
+import base64, json, os, re, signal, sys, threading, time
 
 argv = sys.argv[1:]
 def opt(flag, default=None):
@@ -27,6 +27,8 @@ try:
 except FileNotFoundError:
     CONTROL = {}
 AUTH_FILE = os.path.join(DIR, NAME + ".auth")
+# The page a browser sign-in opens; "loginUrl" gives another.
+LOGIN_URL = CONTROL.get("loginUrl", "https://acme.test/login")
 PROVIDERS_FILE = os.path.join(DIR, NAME + ".providers.json")
 LOG_ENV = ["XAI_API_KEY", "ACME_MODE", "ACME_API_KEY", "OPENCODE_TOKEN"] + CONTROL.get("logEnv", [])
 
@@ -96,13 +98,62 @@ def background_done(*_):
         finish(pid, sid, "background done")
 signal.signal(signal.SIGUSR2, background_done)
 
+# "deaf": runs on when its input ends and when a SIGTERM comes, which it logs, so a stop has
+# to kill it. A pipe's path in place of true gets a line at each SIGTERM.
+def unheard(*_):
+    log({"event": "signalled", "at": time.time()})
+    if isinstance(CONTROL["deaf"], str):
+        with open(CONTROL["deaf"], "w") as pipe:
+            pipe.write("signalled\n")
+if CONTROL.get("deaf"):
+    signal.signal(signal.SIGTERM, unheard)
+
+# What "start detached helpers" runs, in a session of its own: it logs a SIGTERM and ends,
+# or with "stay" runs on, logging every 50 ms that it is still there.
+HELPER = """
+import json, signal, sys, time
+def log(event):
+    entry = {"event": event, "helper": sys.argv[2], "at": time.time()}
+    with open(sys.argv[1], "a") as f:
+        f.write(json.dumps(entry) + "\\n")
+asked = []
+signal.signal(signal.SIGTERM, lambda *_: asked.append(True))
+print("up", flush=True)
+while not asked:
+    time.sleep(0.05)
+log("asked")
+while sys.argv[2] == "stay":
+    time.sleep(0.05)
+    log("alive")
+"""
+
+writing = threading.RLock()  # `keep_replaying` writes beside the main loop; a signal handler in it
+
 def send(msg):
     msg["jsonrpc"] = "2.0"
-    sys.stdout.write(json.dumps(msg) + "\n")
-    sys.stdout.flush()
+    with writing:
+        sys.stdout.write(json.dumps(msg) + "\n")
+        sys.stdout.flush()
 
 def update(sid, u):
     send({"method": "session/update", "params": {"sessionId": sid, "update": u}})
+
+# Updates given in the control, for the session `sid`; "_session" names another one, and
+# "_meta" goes beside the update, where an agent marks a replay.
+def updates(sid, given):
+    for u in given:
+        u = dict(u)
+        params = {"sessionId": u.pop("_session", sid)}
+        if "_meta" in u:
+            params["_meta"] = u.pop("_meta")
+        send({"method": "session/update", "params": dict(params, update=u)})
+
+# "loadKeeps": updates a session/load goes on sending, every 20 ms, until a prompt comes.
+prompted = threading.Event()
+
+def keep_replaying(sid):
+    while not prompted.wait(0.02):
+        updates(sid, CONTROL["loadKeeps"])
 
 def say(sid, text, mid="msg-1"):
     update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": mid, "content": {"type": "text", "text": text}})
@@ -180,6 +231,8 @@ LOST_FILE = os.path.join(DIR, NAME + ".lost")
 MADE_FILE = os.path.join(DIR, NAME + ".sessions")
 GONE_FILE = os.path.join(DIR, NAME + ".gone")
 CRASH_FILE = os.path.join(DIR, NAME + ".crash")
+# While DIR/NAME.uncancelled is present, session/cancel goes unheard.
+UNCANCELLED_FILE = os.path.join(DIR, NAME + ".uncancelled")
 lost = bool(CONTROL.get("loseSessions")) and os.path.exists(LOST_FILE)
 
 def read_ids(path):
@@ -238,6 +291,7 @@ def filled(value):
 #   {"permit": {...}, "options": [...], "bare": bool, "as": NAME}  announces the tool call and
 #                        asks permission for it, "bare" by its id alone
 #   {"update": {...}}    a session update
+#   {"notify": METHOD, "params": {...}}  a notification by any other method
 #   {"hear": PIPE}       waits until a command writes a line to the pipe
 #   {"tell": PIPE}       writes a line to the pipe
 #   {"exit": CODE}       the agent's process ends
@@ -265,6 +319,8 @@ def run_script():
                              "toolCall": {"toolCallId": call["toolCallId"]} if step.get("bare") else call}})
         elif "update" in step:
             update(sid, filled(step["update"]))
+        elif "notify" in step:
+            send({"method": step["notify"], "params": step.get("params", {})})
         elif "hear" in step:
             open(step["hear"]).readline()
         elif "tell" in step:
@@ -340,6 +396,15 @@ def prompt(pid, sid, text):
         log({"event": "helper", "pid": helper.pid, "pgid": os.getpgrp()})
         finish(pid, sid, "helper left")
         return
+    # "start detached helpers": one that ends when asked to, and one that does not (`HELPER`).
+    if "start detached helpers" in text and "<conversation_history>" not in text:
+        for kind in ("go", "stay"):
+            helper = subprocess.Popen(
+                [sys.executable, "-c", HELPER, os.path.join(DIR, NAME + ".log"), kind],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, start_new_session=True)
+            helper.stdout.readline()
+            log({"event": "helper", "helper": kind, "pid": helper.pid, "pgid": os.getpgid(helper.pid)})
+        return finish(pid, sid, "helpers started")
     # "start a helper": runs a helper that exits at once, so its pid is free for reuse.
     if "start a helper" in text and "<conversation_history>" not in text:
         helper = subprocess.Popen(["true"])
@@ -422,12 +487,14 @@ def prompt(pid, sid, text):
             held = (pid, sid)
             return
         return finish(pid, sid, "printed")
-    # "updates [...]": sends each session update as given, then ends the turn.
+    # "updates [...]": sends each session update as given, then ends the turn, or holds it as
+    # "print" does.
     m = re.search(r"updates (\[.*\])", text)
     if m and "<conversation_history>" not in text:
-        for u in json.loads(m.group(1)):
-            # "_session" sends the update for another session of the agent's.
-            update(u.pop("_session", sid), u)
+        updates(sid, json.loads(m.group(1)))
+        if "then hold" in text:
+            held = (pid, sid)
+            return
         return finish(pid, sid, "")
     # "permit {toolCall, options, then}": one permission request as given; once it is
     # answered, the client request "then" names (if any), and the turn ends saying both.
@@ -522,12 +589,15 @@ def prompt(pid, sid, text):
         return finish(pid, sid, "")
     finish(pid, sid, "Hello from %s" % NAME)
 
-# "reopen": false, an agent that can neither resume nor load a session it made.
+# "reopen": false, an agent that can neither resume nor load a session it made; "resume":
+# false, one that can only load it.
 def initialize_result():
     if CONTROL.get("reopen", True):
         caps = {"loadSession": True, "sessionCapabilities": {"resume": {}, "list": {}, "delete": {}}}
     else:
         caps = {"sessionCapabilities": {"list": {}, "delete": {}}}
+    if not CONTROL.get("resume", True):
+        caps["sessionCapabilities"].pop("resume", None)
     if CONTROL.get("providerConfig", True):
         caps["providers"] = {}
     if CONTROL.get("logout", True):
@@ -537,12 +607,34 @@ def initialize_result():
     return {"protocolVersion": CONTROL.get("protocolVersion", 1), "agentInfo": {"name": NAME, "version": CONTROL.get("version", "1.2.3")},
             "authMethods": CONTROL.get("methods", []), "agentCapabilities": caps}
 
+# "cues": a pipe that directs a "wait" turn while it runs. Each line is a list of session
+# updates, sent as given, or the string "end", which ends the turn.
+def take_cues():
+    global held
+    while True:
+        with open(CONTROL["cues"]) as pipe:
+            for cue in map(json.loads, pipe):
+                pid, sid = held
+                if cue == "end":
+                    held = None
+                    finish(pid, sid, "")
+                else:
+                    for u in cue:
+                        update(sid, u)
+
+if "cues" in CONTROL:
+    threading.Thread(target=take_cues, daemon=True).start()
+
 formed = {}
 for line in sys.stdin:
     msg = json.loads(line)
     method, params, mid = msg.get("method"), msg.get("params") or {}, msg.get("id")
     log({"event": "request" if method else "response", "method": method, "id": mid, "pid": os.getpid(),
-         "params": params, "result": msg.get("result"), "error": msg.get("error")})
+         "params": params, "result": msg.get("result"), "error": msg.get("error"), "hasId": "id" in msg})
+
+    # "maxId": the largest request id it can read; a request with a larger one is lost on it.
+    if isinstance(mid, int) and mid > CONTROL.get("maxId", mid):
+        continue
 
     # "tells": {method: pipe}, a line written to the pipe as the request comes; the pipe is
     # held open, so who reads it also learns when this agent ends.
@@ -560,10 +652,13 @@ for line in sys.stdin:
     if method in CONTROL.get("fail", []):
         send({"id": mid, "error": {"code": -32603, "message": "acme could not do " + method}})
         continue
-    # "die": writes control's "stderr" to its error output and exits with "exitCode".
+    # "die": writes control's "stderr" to its error output and exits with "exitCode", or
+    # ends by the signal "dieBy" names.
     if method in CONTROL.get("die", []):
         sys.stderr.write(CONTROL.get("stderr", ""))
         sys.stderr.flush()
+        if CONTROL.get("dieBy"):
+            os.kill(os.getpid(), signal.Signals[CONTROL["dieBy"]])
         os._exit(CONTROL.get("exitCode", 1))
 
     if method is None:
@@ -574,7 +669,7 @@ for line in sys.stdin:
             if held_method == "authenticate":
                 authenticating = held_mid
                 send({"id": "auth-url", "method": "elicitation/create", "params": {"mode": "url",
-                      "url": "https://acme.test/login", "elicitationId": "login-1", "message": "Sign in to Acme"}})
+                      "url": LOGIN_URL, "elicitationId": "login-1", "message": "Sign in to Acme"}})
             else:
                 sessions += 1
                 sid = "%s-%d-%d" % (NAME, os.getpid(), sessions)
@@ -668,7 +763,7 @@ for line in sys.stdin:
         else:
             authenticating = mid
             send({"id": "auth-url", "method": "elicitation/create", "params": {"mode": "url",
-                  "url": "https://acme.test/login", "elicitationId": "login-1", "message": "Sign in to Acme"}})
+                  "url": LOGIN_URL, "elicitationId": "login-1", "message": "Sign in to Acme"}})
     elif method in ("session/new", "session/resume", "session/load") and not signed_in():
         send({"id": mid, "error": {"code": -32000, "message": "Authentication required"}})
     elif method == "session/new" and CONTROL.get("sessionError"):
@@ -685,6 +780,19 @@ for line in sys.stdin:
         sessions += 1
         sid = params.get("sessionId") or "%s-%d-%d" % (NAME, os.getpid(), sessions)
         mine.add(sid)
+        # "early": updates a session's opening sends ahead of its answer, which still says the
+        # mode before them. "loadReplay": what session/load replays, unanswered when
+        # "loadAnswers" is false.
+        answered_mode = legacy_mode
+        updates(sid, CONTROL.get("early", []))
+        for u in CONTROL.get("early", []):
+            legacy_mode = u.get("currentModeId", legacy_mode)
+        if method == "session/load":
+            updates(sid, CONTROL.get("loadReplay", []))
+            if CONTROL.get("loadKeeps"):
+                threading.Thread(target=keep_replaying, args=(sid,), daemon=True).start()
+            if not CONTROL.get("loadAnswers", True):
+                continue
         if CONTROL.get("loseSessions"):
             with open(MADE_FILE, "a") as f:
                 f.write(sid + "\n")
@@ -698,7 +806,7 @@ for line in sys.stdin:
                 {"modelId": v, "name": n, "_meta": {"reasoningEffort": REASONING[v]} if v in REASONING else {}}
                 for v, n in models]}
         if legacy_modes:
-            result["modes"] = {"currentModeId": legacy_mode,
+            result["modes"] = {"currentModeId": answered_mode,
                                "availableModes": [mode_entry(m) for m in legacy_modes]}
         if method == "session/new":
             result["sessionId"] = sid
@@ -748,14 +856,17 @@ for line in sys.stdin:
         else:
             send({"id": mid, "result": {}})
     elif method == "session/prompt":
+        prompted.set()
         text = "\n".join(b.get("text", "") for b in params["prompt"])
         # HAL-C2's instructions ride a session's first prompts in a wrapper; only the
         # user's own request picks the script, never words like "approve" in them.
         wrapped = re.search(r"<user_request>\n(.*)\n</user_request>\Z", text, flags=re.S)
         prompt(mid, params["sessionId"], wrapped.group(1) if wrapped else text)
     elif method == "session/cancel":
-        if held:
+        if held and not os.path.exists(UNCANCELLED_FILE):
             send({"id": held[0], "result": {"stopReason": "cancelled"}})
+            # "late": updates that still come for the cancelled turn.
+            updates(held[1], CONTROL.get("late", []))
             held = None
     elif method == "session/list":
         # `sessions`, `pageSize` at a time; the cursor is where the next page starts.
@@ -795,3 +906,6 @@ for line in sys.stdin:
         send({"id": mid, "result": {}})
     elif mid is not None:
         send({"id": mid, "error": {"code": -32601, "message": method}})
+
+while CONTROL.get("deaf"):
+    signal.pause()

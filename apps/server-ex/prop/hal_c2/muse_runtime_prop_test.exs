@@ -27,7 +27,8 @@ defmodule HalC2.MuseRuntimePropTest do
   turn Muse goes on by itself (hal-c2#1684), and ends that turn or runs until stopped,
   steered, failed, crashed or killed as any turn; or which another message of the user's
   gets to before its run does, so that message's run shows it; or which the thread
-  refuses, so Muse is stopped at it.
+  refuses, so Muse is stopped at it; or send a message whose turn Muse refuses to start,
+  which goes along with the next one it takes, and with no other after that.
 
   Turns run on the fake `muse serve` in `test/support/fake_muse_msp.py`, which keeps
   its sessions on disk. A turn that replies names every message Muse's session has
@@ -229,7 +230,7 @@ defmodule HalC2.MuseRuntimePropTest do
             {:ok, _} =
               HalC2.Settings.put(
                 %{"providers" => %{"muse" => %{"enabled" => true, "binaryPath" => bin}}},
-                0
+                elem(HalC2.Settings.get(), 1)
               )
 
             create()
@@ -277,6 +278,8 @@ defmodule HalC2.MuseRuntimePropTest do
   # said: [{id, msg}] the approvals that host's subagents asked for; asks: those open;
   # decided: [{id, choice}] the answers Muse got to them, ever;
   # late: the messages whose turns Muse reports usage for as the next turn starts;
+  # refused: the messages whose turns Muse refused to start; owed: those its session has
+  # not been told of since;
   # the turn's held: the steers Muse accepted and keeps queued, never taken in; retried:
   # whether Muse said it retries the turn's model request;
   # notices: [{msg, texts}] the steers each stopped or failed run quoted as never read;
@@ -293,6 +296,8 @@ defmodule HalC2.MuseRuntimePropTest do
       mode: "approval-required",
       quota: false,
       late: [],
+      refused: [],
+      owed: [],
       trusted: false,
       host_trusted: nil,
       notices: [],
@@ -332,6 +337,7 @@ defmodule HalC2.MuseRuntimePropTest do
         ]}},
       {1, {:call, __MODULE__, :send_crossing, [msg, "m#{next + 1}"]}},
       {1, {:call, __MODULE__, :send_refused, [msg]}},
+      {2, {:call, __MODULE__, :send_unstarted, [msg]}},
       {1, {:call, __MODULE__, :set_mode, [oneof(~w(approval-required full-access)), false]}},
       {1, {:call, __MODULE__, :release, []}},
       {1, {:call, __MODULE__, :set_trust, [boolean()]}},
@@ -428,7 +434,7 @@ defmodule HalC2.MuseRuntimePropTest do
   defp live(state), do: for({msg, "running"} <- state.subs, msg in state.known, do: msg)
 
   def precondition(%{turn: turn}, {:call, _, fun, _})
-      when fun in [:send, :send_crossing, :send_refused, :release, :set_trust],
+      when fun in [:send, :send_crossing, :send_refused, :send_unstarted, :release, :set_trust],
       do: turn == nil
 
   # A running turn takes a new mode at once; `ends?` says full access answered its prompt.
@@ -479,18 +485,14 @@ defmodule HalC2.MuseRuntimePropTest do
 
   def next_state(state, _result, {:call, _, :send, [msg, kind]}) do
     text = "#{kind} #{msg}"
-    host = {state.mode, state.trusted}
-    # Another access or trust takes another `muse serve`.
-    state = if state.host in [nil, host], do: state, else: lose(state, "interrupted")
+    state = on_host(state)
     known = if kind in [:delegate, :hold, :finish], do: [msg], else: []
 
     state = %{
       state
       | next: state.next + 1,
         history: state.history ++ [text],
-        quota: false,
-        host_trusted: state.trusted,
-        host: host,
+        owed: [],
         known: state.known ++ known,
         unsure: if(kind == :hold, do: [msg | state.unsure], else: state.unsure)
     }
@@ -541,6 +543,16 @@ defmodule HalC2.MuseRuntimePropTest do
       _ ->
         %{state | runs: state.runs ++ [{msg, "running"}], turn: %{msg: msg, kind: kind}}
     end
+  end
+
+  # Muse answered the turn's start with a refusal. A session it has read nothing in yet is
+  # handed the whole thread, with every message it refused before.
+  def next_state(state, _result, {:call, _, :send_unstarted, [msg]}) do
+    state = on_host(state)
+    refused = state.refused ++ [msg]
+    owed = if state.history == [], do: refused, else: state.owed ++ [msg]
+    runs = state.runs ++ [{msg, "failed"}]
+    %{state | next: state.next + 1, runs: runs, refused: refused, owed: owed}
   end
 
   # `b` took over the turn Muse went on with after `a`, and replied once that failed; the
@@ -678,6 +690,13 @@ defmodule HalC2.MuseRuntimePropTest do
     %{state | subs: subs, asks: Enum.reject(state.asks, &(elem(&1, 1) in msgs))}
   end
 
+  # The `muse serve` a message's turn runs on: another access or trust takes another one.
+  defp on_host(state) do
+    host = {state.mode, state.trusted}
+    state = if state.host in [nil, host], do: state, else: lose(state, "interrupted")
+    %{state | quota: false, host_trusted: state.trusted, host: host}
+  end
+
   # The host is gone.
   defp lose(state, status),
     do: %{end_subs(state, state.known, status) | host: nil, known: [], said: []}
@@ -724,6 +743,7 @@ defmodule HalC2.MuseRuntimePropTest do
       host_trusted: model.host_trusted,
       notices: model.notices,
       died: model.died,
+      told: for(msg <- model.refused, do: {msg, if(msg in model.owed, do: 0, else: 1)}),
       retrying: for(%{msg: msg, retried: true} <- [model.turn], do: msg)
     }
 
@@ -987,6 +1007,16 @@ defmodule HalC2.MuseRuntimePropTest do
     [{runtime, _}] = Registry.lookup(HalC2.Muse.Registry, @tid)
     %{turn: nil, wakes: []} = :sys.get_state(runtime)
     reply(result, [run_of(msg)])
+  end
+
+  # Muse refuses the turn's start, so it has not read the message.
+  def send_unstarted(msg) do
+    refusal = %{"message" => "The session is busy."}
+    configure(fn _config -> Map.put(@config, "refuseStart", refusal) end)
+    result = Orchestration.dispatch(message(msg, "refused #{msg}", "queue_after_active"))
+    reply = reply(result, [run_of(msg)])
+    configure(fn _config -> @config end)
+    reply
   end
 
   # Every try sends one: those after the first would pass for the next wake's.
@@ -1388,6 +1418,26 @@ defmodule HalC2.MuseRuntimePropTest do
     end
   end
 
+  # Each message Muse refused to start a turn with, and how many of the turns it did start
+  # in the session it was last asked for told it that message.
+  defp told do
+    asked =
+      for %{"recv" => %{"method" => "turn/start", "params" => params}} <- fake_log(),
+          text = Enum.map_join(params["input"], &(&1["text"] || "")),
+          do: {params["sessionId"], text, refusal(text)}
+
+    session = with({id, _, _} <- List.last(asked), do: id)
+    taken = for {^session, text, nil} <- asked, do: text
+
+    for {_, _, msg} when msg != nil <- asked,
+        do: {msg, Enum.count(taken, &(&1 =~ ~r/refused #{msg}\b/))}
+  end
+
+  # The message a turn/start that Muse refused was for.
+  defp refusal(text) do
+    with [_, msg] <- Regex.run(~r/refused (m\d+)\z/, text), do: msg
+  end
+
   defp projection(state) do
     runs = labelled(state, runs(state))
 
@@ -1424,6 +1474,7 @@ defmodule HalC2.MuseRuntimePropTest do
           {msg, %{"failure" => "Muse Code was terminated by SIGKILL. " <> _}} <- runs,
           do: msg
         ),
+      told: told(),
       # The runs whose entry reads that Muse is retrying.
       retrying:
         for(

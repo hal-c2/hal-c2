@@ -24,6 +24,10 @@ defmodule HalC2.UnrecordedTurnsProofTest do
 
   @partway "keeps the end a run's first abandon chose, which the store refused after a subagent's thread took it, for the ends after it; abandon/5 is one step here, so no end is ever partway"
 
+  @start_watch "watches the effects worker for a start no runtime has taken, before this model's " <>
+                 "take; its loss is turns.maude's [lose-start], and its end waits for the store " <>
+                 "as every end does here (turn_watch_prop_test.exs)"
+
   @stop_watch "marks a stop's request unanswered once its time is up, for the Force stop offer; changes no run"
 
   use HalC2.Proof,
@@ -131,6 +135,10 @@ defmodule HalC2.UnrecordedTurnsProofTest do
       "HalC2.Codex.ThreadRuntime handle_call _" => ~w(take hold refuse-start interrupt-driven)
     },
     abstracts: %{
+      "HalC2.Orchestration.TurnWatch.starting/2" => @start_watch,
+      "HalC2.Orchestration.TurnWatch.start_answered/1" => @start_watch,
+      "HalC2.Orchestration.TurnWatch handle_call {:starting, _, _, _}" => @start_watch,
+      "HalC2.Orchestration.TurnWatch handle_cast {:start_answered, _}" => @start_watch,
       "HalC2.Orchestration.TurnWatch.watch_stop/3" => @stop_watch,
       "HalC2.Orchestration.TurnWatch handle_call {:watch_stop, _, _, _}" => @stop_watch,
       "HalC2.Orchestration.TurnWatch handle_info {:stop_due, _, _, _}" => @stop_watch,

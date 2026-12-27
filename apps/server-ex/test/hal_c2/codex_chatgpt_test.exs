@@ -732,7 +732,7 @@ defmodule HalC2.Codex.ChatGptTest do
               }
             }
           },
-          0
+          elem(Settings.get(), 1)
         )
 
       assert ChatGpt.managed?("codex")

@@ -143,6 +143,9 @@ export const Project = Schema.Struct({
   // Optional so cached snapshots from older MCs still decode; absent means trusted.
   trusted: Schema.optional(Schema.Boolean),
   scripts: Schema.Array(ProjectScript),
+  // Null or absent, also from an older MC: not pinned, not archived.
+  pinnedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  archivedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   deletedAt: Schema.NullOr(IsoDateTime),
@@ -184,6 +187,9 @@ export const ProjectUpdatePayload = Schema.Struct({
   defaultThreadEnvMode: Schema.optional(Schema.NullOr(ThreadEnvMode)),
   trusted: Schema.optional(Schema.Boolean),
   scripts: Schema.optional(Schema.Array(ProjectScript)),
+  // Absent leaves each as it is. Archiving keeps the project's threads and files.
+  pinned: Schema.optional(Schema.Boolean),
+  archived: Schema.optional(Schema.Boolean),
 });
 export type ProjectUpdatePayload = typeof ProjectUpdatePayload.Type;
 

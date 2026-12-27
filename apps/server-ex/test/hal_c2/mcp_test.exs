@@ -962,6 +962,27 @@ defmodule HalC2.McpTest do
                "autoPull" => true
              })
 
+    organize = &tool.("hal_c2_project_update", Map.put(&1, "projectId", project["id"]))
+
+    assert {:ok, %{"pinnedAt" => at, "archivedAt" => _}} =
+             organize.(%{"pinned" => true, "archived" => true})
+
+    # Null is an argument left out.
+    assert {:ok, %{"pinnedAt" => ^at, "archivedAt" => _}} =
+             organize.(%{"pinned" => nil, "archived" => nil})
+
+    HalC2.Streams.flush_shell(project["id"])
+
+    assert {:ok, %{"project" => %{"pinnedAt" => ^at, "archivedAt" => _}}} =
+             tool.("hal_c2_project_read", %{"projectId" => project["id"]})
+
+    # Registering an archived project's folder brings that project back.
+    assert {:ok, %{"id" => id, "pinnedAt" => ^at} = back} =
+             tool.("hal_c2_project_create", %{"workspaceRoot" => root})
+
+    assert id == project["id"]
+    refute Map.has_key?(back, "archivedAt")
+
     assert {:ok, %{"isRepo" => true, "refs" => refs}} = tool.("hal_c2_worktree_list", %{})
     assert Enum.any?(refs, &(&1["name"] == "main"))
 

@@ -1,6 +1,9 @@
 defmodule HalC2.SubprocessScopesTest do
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog, only: [capture_log: 1]
+  import HalC2.Test.Shell, only: [sh: 1]
+
   alias HalC2.Diagnostics
   alias HalC2.Orchestration.Recovery
   alias HalC2.Subprocess
@@ -270,6 +273,59 @@ defmodule HalC2.SubprocessScopesTest do
       end
     end
 
+    # As a scope's stop does (`TimeoutStopSec=1s`): the job hears SIGTERM first, and what
+    # ignores it is killed.
+    @tag skip: not File.dir?("/proc/self")
+    test "without a user manager, a job that left the agent's group is asked before it is killed",
+         %{home: home} do
+      FakeSystemd.install!(probe: {:error, "no bus"})
+      start_orphans!()
+
+      for {opts, name} <- [{[], "owned"}, {[durable: "t1"], "durable"}] do
+        asked = Path.join(home, name)
+        {sub, job} = start_moved(opts, asking_job(asked, "exit"))
+        Subprocess.stop(sub)
+        assert File.exists?(asked)
+        assert Orphans.gone?(job)
+
+        deaf = Path.join(home, name <> "-deaf")
+        {sub, job} = start_moved(opts, asking_job(deaf, ":"))
+        Subprocess.stop(sub)
+        assert File.exists?(deaf)
+        assert Orphans.gone?(job)
+      end
+    end
+
+    # A process nothing can kill cannot be made here, so the kill is one that only says it
+    # was delivered.
+    @tag skip: not File.dir?("/proc/self")
+    test "without a user manager, what survives a stop is named in the log", %{home: home} do
+      FakeSystemd.install!(probe: {:error, "no bus"})
+      start_orphans!()
+      kill = Path.join(home, "kill")
+      File.write!(kill, "#!/bin/sh\nexit 0\n")
+      File.chmod!(kill, 0o755)
+      Application.put_env(:hal_c2, :pid_kill_helper, kill)
+      on_exit(fn -> Application.delete_env(:hal_c2, :pid_kill_helper) end)
+
+      for {opts, name} <- [{[], "owned-alive"}, {[durable: "t1"], "durable-alive"}] do
+        {sub, job} = start_moved(opts, asking_job(Path.join(home, name), ":"))
+        log = capture_log(fn -> Subprocess.stop(sub) end)
+
+        assert log =~ "processes of a stopped program are still running after a kill:"
+        assert log =~ "#{job} (sh)"
+        # By name only: an argument may be a secret.
+        refute log =~ name
+        refute Orphans.gone?(job)
+      end
+    end
+
+    # As `@moved_job`, a job that notes a SIGTERM in `file`, then runs `on_term`.
+    defp asking_job(file, on_term) do
+      trap = ~s(trap 'touch "$0"; #{on_term}' TERM; echo $$; exec >/dev/null 2>&1 </dev/null; )
+      "setsid sh -c #{sh(trap <> "while :; do sleep 0.05; done")} #{sh(file)} & read _"
+    end
+
     # Such a program may detach something on purpose (a browser, the update's script).
     @tag skip: not File.dir?("/proc/self")
     test "without a user manager, a job of a program that is no agent stays once it leaves its group" do
@@ -280,8 +336,8 @@ defmodule HalC2.SubprocessScopesTest do
       refute Orphans.gone?(job)
     end
 
-    defp start_moved(opts) do
-      {:ok, %{reader: reader} = sub} = Subprocess.start(["sh", "-c", @moved_job], opts)
+    defp start_moved(opts, job \\ @moved_job) do
+      {:ok, %{reader: reader} = sub} = Subprocess.start(["sh", "-c", job], opts)
       assert_receive {:subprocess_lines, ^reader, [line]}, 5_000
       Subprocess.ack(sub)
       job = String.to_integer(line)

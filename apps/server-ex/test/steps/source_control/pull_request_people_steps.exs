@@ -1,7 +1,8 @@
 defmodule HalC2.Steps.SourceControl.PullRequestPeople do
   @moduledoc """
   The reviewer and label suggestion steps of
-  `features/source-control/pull-request-actions.feature`. A Given names who the host
+  `features/source-control/pull-request-actions.feature`, and the reference suggestion
+  steps of `pull-request-review.feature`. A Given names who the host
   lets be asked (`people`), who has been asked (`asked`) or which labels it answers
   (`labels_read`); a When reads the suggestions (`suggested`, with the whole reply as
   `suggestions`). GitHub is the fake `gh`; Forgejo's Givens are in
@@ -225,6 +226,54 @@ defmodule HalC2.Steps.SourceControl.PullRequestPeople do
 
   step "the labels read so far are suggested", context do
     assert Enum.map(context.suggested, & &1["name"]) == context.labels_read
+    context
+  end
+
+  # --- references -----------------------------------------------------------------------
+
+  # GitHub finds titles by their words and answers the last updated first, so neither
+  # search puts them in the order suggested.
+  step "{string} has issue {int}, pull request {int} and issue {int} titled {string}",
+       %{args: ["acme/shop", exact, prefixed, titled, title]} = context do
+    item =
+      &%{"__typename" => &1, "number" => &2, "title" => &3, "state" => "OPEN"}
+
+    titled = item.("Issue", titled, title)
+
+    World.cli_rules(context, %{
+      "args" => ["api graphql"],
+      "stdin" => ["query PullRequestReferences", ~s("number":#{exact}), ~s("exact":true)],
+      "stdout" => %{
+        "data" => %{
+          "repository" => %{"issueOrPullRequest" => item.("Issue", exact, "Tax rounding")},
+          "titled" => %{"nodes" => [titled]},
+          "recent" => %{
+            "nodes" => [
+              item.("Issue", 7, "Unrelated"),
+              titled,
+              item.("PullRequest", prefixed, "Tax fix"),
+              item.("Issue", exact, "Tax rounding")
+            ]
+          }
+        }
+      }
+    })
+  end
+
+  step "the user types {string} in a comment on pull request {int}",
+       %{args: ["#" <> typed, @number]} = context do
+    read(context, "pullRequests.referenceCandidates", %{"query" => typed})
+  end
+
+  step "issue {int} is suggested first, then pull request {int}, then issue {int}",
+       %{args: [first, second, third]} = context do
+    assert for(c <- context.suggested, do: {c["kind"], c["reference"]}) ==
+             [
+               {"issue", "##{first}"},
+               {"change-request", "##{second}"},
+               {"issue", "##{third}"}
+             ]
+
     context
   end
 

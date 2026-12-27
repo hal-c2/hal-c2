@@ -689,8 +689,11 @@ defmodule HalC2.Orchestration.Recovery do
   # For tests of a stop in one VM, where `:init` is not stopping.
   def leaving(leaving?), do: HalC2.PersistentTerm.put({__MODULE__, :leaving}, leaving?)
 
-  # Accepted, but the provider never got the turn: no attempt reached it.
-  defp unstarted?(state, run) do
+  @doc """
+  Whether `run` was accepted but never started, as its thread's stream `state` has them:
+  no attempt of it reached the provider.
+  """
+  def unstarted?(state, run) do
     attempt = StreamState.get(state, "run-attempt")[run["activeAttemptId"]]
 
     run["status"] == "starting" and run["startedAt"] == nil and

@@ -763,7 +763,7 @@ defmodule HalC2.Steps.Providers.Grok do
     :persistent_term.erase({HalC2.ProviderUpdates, "grok", :offered})
     :persistent_term.erase({HalC2.ProviderUpdates, "grok", :state})
 
-    :persistent_term.put(
+    HalC2.PersistentTerm.put(
       {HalC2.ProviderUpdates, "grok"},
       {@latest, System.monotonic_time(:millisecond)}
     )
@@ -1104,6 +1104,107 @@ defmodule HalC2.Steps.Providers.Grok do
     context
   end
 
+  # --- skills ----------------------------------------------------------------------
+
+  step "the grok command reports the skill {string} for the project",
+       %{args: [name]} = context do
+    skill = fn name, more ->
+      path = "/skills/#{name}/SKILL.md"
+      Map.merge(%{"name" => name, "source" => %{"type" => "project", "path" => path}}, more)
+    end
+
+    skills = [skill.(name, %{}), skill.("only-grok", %{"userInvocable" => false})]
+    config = Map.put(signed_in_config(), "skills", skills)
+    FakeAcp.install(context, "grok", config, enabled: true)
+  end
+
+  step "the user sends {string} to Grok", %{args: [text]} = context do
+    # A client asks for the folder's skills as its composer opens.
+    context = FakeAcp.thread(context)
+    assert {{:ok, _}, context} = read_skills(context)
+    FakeAcp.send_message(context, text)
+    FakeAcp.await_run(context, "completed")
+    context
+  end
+
+  step "Grok receives {string}", %{args: [expected]} = context do
+    assert [%{"params" => %{"prompt" => [%{"text" => text} | _]}}] =
+             FakeAcp.received(context, "session/prompt")
+
+    # Grok reads a command only where the prompt starts; anything else may follow
+    # HAL-C2's instructions.
+    if not String.starts_with?(expected, "/") and text != expected,
+      do: assert(String.ends_with?(text, "<user_request>\n#{expected}\n</user_request>")),
+      else: assert(text == expected)
+
+    context
+  end
+
+  step "the user opens the skill list in a Grok thread", context do
+    assert {{:ok, result}, context} = context |> FakeAcp.thread() |> read_skills()
+    Map.put(context, :providers, result["providers"])
+  end
+
+  step "a skill Grok says the user cannot start is listed as unavailable", context do
+    assert [%{"enabled" => false}] =
+             Enum.filter(listed_skills(context), &(&1["name"] == "only-grok"))
+
+    context
+  end
+
+  step "the grok command fails or does not answer in four seconds when asked for its skills",
+       context do
+    context
+    |> FakeAcp.install("grok", signed_in_config(), enabled: true)
+    |> Map.put(:failures, [
+      {%{"inspectExit" => 3}, "exited with code 3"},
+      {%{"inspectHang" => true}, "did not answer within 4 seconds"}
+    ])
+  end
+
+  step "the MC reads the Grok skills", context do
+    {replies, context} =
+      Enum.map_reduce(context.failures, context, fn {config, _step}, context ->
+        context |> FakeAcp.configure(&Map.merge(&1, config)) |> read_skills()
+      end)
+
+    Map.put(context, :replies, replies)
+  end
+
+  step "reading fails naming the step that failed and the project folder", context do
+    for {reply, {_config, step}} <- Enum.zip(context.replies, context.failures) do
+      assert {:error, _, %{"_tag" => "ProviderSetupError", "detail" => message}} = reply
+      assert message =~ step
+      assert message =~ World.project(context).root
+    end
+
+    context
+  end
+
+  step "the failure is not remembered as an empty skill list", context do
+    assert FakeAcp.entry("grok")["workspaceSnapshots"] == []
+    context
+  end
+
+  @doc "The skills listed for the scenario's project in the provider list a client got."
+  def listed_skills(context) do
+    root = World.project(context).root
+
+    assert [%{"skills" => skills}] =
+             Enum.filter(
+               FakeAcp.find(context.providers, "grok")["workspaceSnapshots"],
+               &(&1["cwd"] == root)
+             )
+
+    skills
+  end
+
+  # A client asking for the skills of the project's folder: `{reply, context}`.
+  defp read_skills(context) do
+    root = World.project(context).root
+    World.call(context, "server.refreshProviders", %{"instanceId" => "grok", "cwd" => root})
+  end
+
   # --- probe environment ---------------------------------------------------------------
 
   step "the MC's environment lets Grok update itself", context do
@@ -1130,10 +1231,9 @@ defmodule HalC2.Steps.Providers.Grok do
     Map.put(context, :probe_kind, :connection)
   end
 
-  # The MC has no separate Grok skills probe: what a project offers arrives on the
-  # same ACP agent start the probe makes, so this row drives that start.
   step "the MC checks Grok's health by listing a project's skills", context do
     FakeAcp.probe("grok")
+    assert {{:ok, _}, context} = read_skills(context)
     Map.put(context, :probe_kind, :skills)
   end
 
@@ -1144,6 +1244,7 @@ defmodule HalC2.Steps.Providers.Grok do
     relevant =
       case context.probe_kind do
         :version -> Enum.filter(starts, &(Enum.at(&1["argv"], 1) == "--version"))
+        :skills -> Enum.filter(starts, &(Enum.at(&1["argv"], 1) == "inspect"))
         _ -> Enum.reject(starts, &(Enum.at(&1["argv"], 1) == "--version"))
       end
 
@@ -1835,10 +1936,9 @@ defmodule HalC2.Steps.Providers.Grok do
   step "the command is still listed as background work", context do
     assert %{"sh-1" => "running"} = background_items(World.state(context, context.thread))
 
-    assert Enum.any?(
-             World.row(context, context.thread)["runningBackgroundTasks"] || [],
-             &(&1["taskType"] == "command_execution")
-           )
+    World.await_row(World.thread_id(context, context.thread), fn row ->
+      Enum.any?(row["runningBackgroundTasks"] || [], &(&1["taskType"] == "command_execution"))
+    end)
 
     context
   end
@@ -2152,10 +2252,10 @@ defmodule HalC2.Steps.Providers.Grok do
 
   step "{string} lists the command and the subagent as background work",
        %{args: [thread]} = context do
-    assert ["command_execution", "subagent"] =
-             World.row(context, thread)["runningBackgroundTasks"]
-             |> Enum.map(& &1["taskType"])
-             |> Enum.sort()
+    World.await_row(World.thread_id(context, thread), fn row ->
+      types = Enum.map(row["runningBackgroundTasks"] || [], & &1["taskType"])
+      Enum.sort(types) == ["command_execution", "subagent"]
+    end)
 
     context
   end
@@ -2203,7 +2303,16 @@ defmodule HalC2.Steps.Providers.Grok do
 
   step "the MC can release Grok's session of {string}", %{args: [thread]} = context do
     id = World.thread_id(context, thread)
-    World.await_row(id, &(&1["runningBackgroundTasks"] == []))
+    # What ended wakes the thread for a turn, which keeps the session too. The row can
+    # still be the one from before that turn, so it has to name the turn as ended.
+    runs = context |> FakeAcp.await_runs(2) |> HalC2.StreamState.list("run")
+    woken = Enum.max_by(runs, & &1["ordinal"])["id"]
+
+    World.await_row(id, fn row ->
+      row["latestRunId"] == woken and row["activeRunId"] == nil and
+        row["runningBackgroundTasks"] == []
+    end)
+
     idle_now()
     assert id in HalC2.Orchestration.IdleSessions.check()
     context

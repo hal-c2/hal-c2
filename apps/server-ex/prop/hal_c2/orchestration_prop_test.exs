@@ -231,7 +231,7 @@ defmodule HalC2.OrchestrationPropTest do
                     @disabled => %{"driver" => "codex", "enabled" => false}
                   }
                 },
-                0
+                elem(HalC2.Settings.get(), 1)
               )
 
             subscribe()

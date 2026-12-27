@@ -51,6 +51,39 @@ defmodule HalC2.Steps.Files.NewProjects do
     create_new(context, name)
   end
 
+  step "the user chooses New project and types {string}", %{args: [name]} = context do
+    context |> git_config(@identity) |> create_new(name)
+  end
+
+  step "the MC creates a folder {string} under its projects directory with a README, an icon and a first commit",
+       %{args: [folder]} = context do
+    root = created_root(context)
+    assert root == Path.join([HalC2.Paths.data_dir(), "projects", folder])
+    {:ok, reply} = context.reply
+    refute reply["commitError"]
+    assert World.git!(root, ~w(ls-tree -r --name-only HEAD)) == @starter_files
+    assert World.git!(root, ~w(rev-list --count HEAD)) == "1"
+    assert World.git!(root, ~w(status --porcelain)) == ""
+    listed(context, root)
+  end
+
+  step "a new thread opens in it", context do
+    {:ok, %{"projectId" => id}} = context.reply
+
+    {{:ok, _}, context} =
+      World.dispatch(context, %{
+        "type" => "thread.create",
+        "threadId" => "th-first",
+        "projectId" => id,
+        "title" => "New thread",
+        "modelSelection" => %{"instanceId" => "codex", "model" => "gpt-5.4"}
+      })
+
+    row = World.await_row("th-first", & &1)
+    assert row["projectId"] == id
+    context
+  end
+
   step "its folder is {string}", %{args: [folder]} = context do
     root = created_root(context)
     assert Path.basename(root) == folder
