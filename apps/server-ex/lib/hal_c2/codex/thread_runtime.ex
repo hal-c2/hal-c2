@@ -6044,7 +6044,10 @@ defmodule HalC2.Codex.ThreadRuntime do
     fields =
       item
       |> tool_fields()
-      |> HalC2.Codex.ToolImages.store(state.thread_id, item)
+      |> HalC2.Orchestration.ToolImages.store(
+        item["contentItems"] || get_in(item, ["result", "content"]),
+        state.thread_id
+      )
 
     status = if item["status"] == "failed", do: "failed", else: "completed"
 

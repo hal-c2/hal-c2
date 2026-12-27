@@ -519,7 +519,7 @@ Feature: Tool calls and file changes
     Then it is sent the whole kept output instead of the missed parts, at most every 500 ms
     And what it shows afterwards matches what a client that kept up shows
 
-  @mc @shared @backlog @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
   Scenario: Progress bars in command output show only their latest frame
     Given the agent's command draws a progress bar that redraws its line
     When the user opens the command's details
@@ -552,7 +552,7 @@ Feature: Tool calls and file changes
 
   # Upstream #29736: a control code with a fractional or unsupported parameter threw or dropped
   # earlier output.
-  @mc @shared @backlog @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
   Scenario Outline: A control code with parameters the output does not support leaves the text alone
     Given the agent's command prints "a", "b" and "c" on three lines, then <code>, then "X"
     When the user opens the command's details
@@ -565,7 +565,7 @@ Feature: Tool calls and file changes
       | a cursor move with a colon parameter          |
 
   # Upstream #30479: a title sequence left open before the next escape swallowed the rest of the line.
-  @mc @shared @backlog @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
   Scenario: Text after a title sequence left open still shows
     Given the agent's command sets a title without ending it, then prints "red" in red
     When the user opens the command's details
@@ -574,7 +574,7 @@ Feature: Tool calls and file changes
 
   # Upstream #30724: only four character-set sequences were read whole; any other escape with
   # intermediate bytes printed its last byte, so "before ESC#8 after" read "before8after".
-  @mc @shared @backlog @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
   Scenario Outline: An escape sequence with intermediate bytes is hidden whole
     Given the agent's command prints "before", then <sequence>, then "after"
     When the user opens the command's details
@@ -588,7 +588,7 @@ Feature: Tool calls and file changes
       | the multi-byte designation "ESC ( % 5"  |
 
   # Upstream #29737: unsupported erase modes were read as erasing the whole line or display.
-  @mc @shared @backlog @priority-low
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
   Scenario Outline: An erase mode the output does not support leaves the text alone
     Given the agent's command prints "a", "b" and "c" on three lines, then <code>, then "X"
     When the user opens the command's details
@@ -1239,7 +1239,7 @@ Feature: Tool calls and file changes
     And an input that is not JSON shows as plain text
 
   # Upstream #30389: images that MCP and OpenCode tools returned, such as the preview's screenshot, were not shown.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario Outline: An image a tool returned is shown in the call's details
     Given <provider> called a tool that returned text and an image
     When the user inspects the call
@@ -1688,7 +1688,7 @@ Feature: Tool calls and file changes
     Then the user can go back to the first or forward to the third
 
   # Upstream #34332: preserve Unicode during command output overwrites.
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Command output overwrites respect wide and combining characters
     Given a command printed "界éa"
     When the command replaces the fourth terminal column with "Z"

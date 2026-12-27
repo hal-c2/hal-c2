@@ -320,6 +320,19 @@ def print_output(ctx, turn_id, size):
     send({"method": "item/completed", "params": {**ctx, "item": {**item, "status": "completed", "aggregatedOutput": "kept output\n", "exitCode": 0}}})
     send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
 
+# Runs a command that prints each of `writes`, waiting at the gate "write-N" before the
+# Nth (from 1) of the later ones and at "written" before it ends with all it printed.
+def print_writes(ctx, turn_id, writes):
+    item = {"type": "commandExecution", "id": "cmd-writes", "command": "make", "status": "inProgress"}
+    send({"method": "item/started", "params": {**ctx, "item": item}})
+    for n, write in enumerate(writes):
+        if n > 0:
+            gate(f"write-{n}")
+        send({"method": "item/commandExecution/outputDelta", "params": {**ctx, "itemId": item["id"], "delta": write}})
+    gate("written")
+    send({"method": "item/completed", "params": {**ctx, "item": {**item, "status": "completed", "aggregatedOutput": "".join(writes), "exitCode": 0}}})
+    send({"method": "turn/completed", "params": {**ctx, "turn": {"id": turn_id, "status": "completed"}}})
+
 # "say A | B" answers with one assistant message per part and ends the turn.
 def say(ctx, text):
     for i, part in enumerate(text[4:].split(" | ")):
@@ -738,6 +751,10 @@ for line in sys.stdin:
         # and ends with the short output Codex reports for it.
         if text.startswith("print output "):
             print_output(ctx, turn_id, int(text.split()[2]))
+            continue
+        # 'print writes ["A", "B"]' runs a command that prints A, then B when its gate opens.
+        if text.startswith("print writes "):
+            print_writes(ctx, turn_id, json.loads(text[len("print writes "):]))
             continue
         if "answer from gate" in text:
             named = re.search(r"answer from gate file (\S+)", text)

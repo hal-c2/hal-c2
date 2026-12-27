@@ -38,6 +38,7 @@ defmodule HalC2.Acp.ThreadRuntime do
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, ContinuationRetry, Entities, Handoff, NativeSubagent}
+  alias HalC2.Orchestration.ToolImages
   alias HalC2.Acp.Antigravity.{ClientFiles, EditDiff, Reads, Silence, TurnRecord}
   alias HalC2.Acp.Antigravity.Session, as: Antigravity
   alias HalC2.Acp.{ClientAccess, ClientDisplay, ClientPolicy, Elicitation, UpdateShape, UrlAuth}
@@ -6414,6 +6415,12 @@ defmodule HalC2.Acp.ThreadRuntime do
         do: HalC2.Acp.Antigravity.Protocol.native_fields(call),
         else: %{}
 
+    # Saved here, before the thread's stream takes the item.
+    images =
+      if kind == :tool,
+        do: ToolImages.store(%{}, ClientDisplay.images(call["content"]), state.thread_id),
+        else: %{}
+
     finish_item(state, id, status, fn entity ->
       case kind do
         :command ->
@@ -6467,6 +6474,7 @@ defmodule HalC2.Acp.ThreadRuntime do
         :tool ->
           entity
           |> Map.put("output", native[:output] || output || entity["output"] || "")
+          |> Map.merge(images)
           |> then(&if(call["rawInput"], do: Map.put(&1, "input", call["rawInput"]), else: &1))
           |> then(
             &if(native[:image_path], do: Map.put(&1, "imagePath", native.image_path), else: &1)

@@ -3357,6 +3357,14 @@ export type OrchestrationV2RpcError = typeof OrchestrationV2RpcError.Type;
  * it has printed (`outputSize`) and a client that shows the output asks for it. While
  * the command runs that is its last 64K bytes; once it ends, what the thread kept,
  * at most the last 256 KiB.
+ *
+ * The MC has applied the output's terminal control codes: a progress bar is there once,
+ * at its latest state, and the only escape sequences left are colours and styles
+ * (`ESC[0;…m`, reset at the end of each line).
+ *
+ * A `dynamic_tool` item is asked for the same way: its thread item carries only the ids
+ * its result named, and this answers with the text the tool returned (a structured result
+ * as JSON), as it was. Images are the item's `attachments`.
  */
 export const OrchestrationV2GetCommandOutputInput = Schema.Struct({
   threadId: ThreadId,
