@@ -1934,15 +1934,19 @@ defmodule HalC2.PluginsPropTest do
   # The host updated in place by a release upgrade from a version without the table of
   # `threadsStay` declarations: `init/1` does not run again, so the table is not there
   # until `code_change/3` makes it. Every later step then needs the host to have kept
-  # working; the reply says whether the table is there.
+  # working; the reply says whether the table is there. The plugins' own supervisors are
+  # suspended meanwhile, as an upgrade that changes them holds them.
   def update_in_place do
     :sys.replace_state(Plugins, fn state ->
       :ets.delete(HalC2.Plugins.Stays)
       state
     end)
 
+    held = for {_, %{sup: sup}} <- :sys.get_state(Plugins).plugins, sup != nil, do: sup
+    Enum.each(held, &:sys.suspend/1)
     :ok = :sys.suspend(Plugins)
-    :ok = :sys.change_code(Plugins, Plugins, "before", [])
+    :ok = :sys.change_code(Plugins, Plugins, "before", [], 2_000)
+    Enum.each(held, &:sys.resume/1)
     :ok = :sys.resume(Plugins)
     reply = if :ets.whereis(HalC2.Plugins.Stays) == :undefined, do: :no_table, else: :ok
     {reply, observe()}

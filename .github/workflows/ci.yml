@@ -222,6 +222,13 @@ jobs:
         timeout-minutes: 8
         run: mix compile --warnings-as-errors
 
+      # What a dev MC runs: code behind a `compile_env` the tests set is compiled only here.
+      - name: Compile as a dev MC does
+        timeout-minutes: 8
+        run: mix compile --warnings-as-errors
+        env:
+          MIX_ENV: dev
+
       # What `mise run features:check` runs for the MC: no MC, no database, seconds.
       - name: No step line matches two step definitions
         timeout-minutes: 5
