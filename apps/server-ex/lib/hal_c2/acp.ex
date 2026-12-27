@@ -2201,9 +2201,6 @@ defmodule HalC2.Acp do
     end
   end
 
-  # Runs `grok --version` under erlexec so a hang past the timeout kills the
-  # OS process too, not only the Elixir task waiting on it. erlexec sets a blank
-  # variable instead of unsetting it, so the program gets a whole environment.
   @doc """
   The `grok` program of instance `id` and the variables it is asked things with, its own
   updater off, or nil when a test's `:acp_commands` stands in for the agent.
@@ -2226,6 +2223,9 @@ defmodule HalC2.Acp do
     {HalC2.ProviderCli.target(id, binary(id, "grok", entry, "grok")), env}
   end
 
+  # Runs `grok --version` under erlexec so a hang past the timeout kills the
+  # OS process too, not only the Elixir task waiting on it. erlexec sets a blank
+  # variable instead of unsetting it, so the program gets a whole environment.
   defp grok_version(path, env, timeout) do
     env = Map.new(Enum.to_list(env) ++ HalC2.Subprocess.Env.probe_vars())
     env = [:clear | Map.to_list(Map.merge(HalC2.Subprocess.Env.clean(), env))]

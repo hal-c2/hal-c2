@@ -33,12 +33,12 @@ defmodule HalC2.WorkspaceSkillsPropTest do
         fn ->
           ctx = start_case()
 
+          none = Map.new(@agents, fn {agent, _} -> {agent, nil} end)
+
           {_kept, wrong} =
             reads
             |> Enum.with_index()
-            |> Enum.reduce({Map.new(@agents, fn {agent, _} -> {agent, nil} end), []}, fn read,
-                                                                                         {kept,
-                                                                                          wrong} ->
+            |> Enum.reduce({none, []}, fn read, {kept, wrong} ->
               {kept, faults} = read(ctx, read, kept)
               {kept, wrong ++ faults}
             end)
