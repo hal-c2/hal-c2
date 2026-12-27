@@ -2523,15 +2523,28 @@ settings/providers-panel.feature: A custom option that repeats an id is named in
 settings/providers-panel.feature: A custom option that repeats an id is named in the message ["effort" with the choices "low" and "low", Option 1: choice "low" is used twice.]
 settings/providers-panel.feature: A disconnected environment cannot be configured
 settings/providers-panel.feature: A downloaded runtime is removed after asking
+settings/providers-panel.feature: A failed provider update says why where the user started it
+settings/providers-panel.feature: A limited-support warning on the latest release offers no update
 settings/providers-panel.feature: A login terminal that has gone says so
+settings/providers-panel.feature: A long label still gets a usable instance id
 settings/providers-panel.feature: A long models list can be filtered and counted
 settings/providers-panel.feature: A model lists what it can do
+settings/providers-panel.feature: A newer provider version that does not work with this release is not offered [known to be broken]
+settings/providers-panel.feature: A newer provider version that does not work with this release is not offered [unsupported]
 settings/providers-panel.feature: A provider behind its latest release offers to update now
+settings/providers-panel.feature: A provider still in early access is marked in the choices and on its instances [ACP Registry, Early Access]
+settings/providers-panel.feature: A provider still in early access is marked in the choices and on its instances [Pi, Early Access]
+settings/providers-panel.feature: A provider that is up to date shows no version warning
 settings/providers-panel.feature: A provider update shows as running until it finishes
 settings/providers-panel.feature: A provider version outside the supported range is flagged in the panel [known to be broken, Known broken version]
 settings/providers-panel.feature: A provider version outside the supported range is flagged in the panel [of limited support, Limited support]
 settings/providers-panel.feature: A provider version outside the supported range is flagged in the panel [unsupported, Unsupported version]
 settings/providers-panel.feature: A provider's own API key can be cleared for browser sign-in
+settings/providers-panel.feature: A provider's version is shown in one readable form [1.2.3, v1.2.3]
+settings/providers-panel.feature: A provider's version is shown in one readable form [agy_acp_server_20260818_01, 2026-08-18]
+settings/providers-panel.feature: A provider's version is shown in one readable form [agy_acp_server_20260818_01_RC01, 2026-08-18 RC01]
+settings/providers-panel.feature: A provider's version is shown in one readable form [nightly-build, nightly-build]
+settings/providers-panel.feature: A provider's version is shown in one readable form [v1.2.3, v1.2.3]
 settings/providers-panel.feature: A recommended version is installed instead of the latest
 settings/providers-panel.feature: A registry agent in the results shows its details
 settings/providers-panel.feature: A runtime download can be cancelled from the card
@@ -2542,7 +2555,14 @@ settings/providers-panel.feature: A sign-in in progress can be cancelled and tri
 settings/providers-panel.feature: A sign-in page an agent waits on is continued from the panel
 settings/providers-panel.feature: A sign-in that fails says why
 settings/providers-panel.feature: A taken instance id gets a number
+settings/providers-panel.feature: A version warning without a message from the MC still says what to do ["1.14.19" is the recommended version, Use v1.14.19 for full support.]
+settings/providers-panel.feature: A version warning without a message from the MC still says what to do [no version or range is recommended, Update for full support.]
+settings/providers-panel.feature: A version warning without a message from the MC still says what to do [the supported range is "1.14 to 1.16", Use 1.14 to 1.16 for full support.]
+settings/providers-panel.feature: ACP Registry agents exist only as instances the user adds
 settings/providers-panel.feature: Adding a custom model with its own options
+settings/providers-panel.feature: Adding a provider leads with HAL-C2's own providers
+settings/providers-panel.feature: Adding a second account of a provider warns first [Claude]
+settings/providers-panel.feature: Adding a second account of a provider warns first [Codex]
 settings/providers-panel.feature: Adding a second instance of a provider
 settings/providers-panel.feature: An agent already added is marked instead of offered again
 settings/providers-panel.feature: An agent prepared after its wizard was closed does not fill a new one
@@ -2550,6 +2570,7 @@ settings/providers-panel.feature: An empty models list says why [the provider ha
 settings/providers-panel.feature: An empty models list says why [the user filtered the models by "zzz", No models match.]
 settings/providers-panel.feature: An environment that reconnects can be configured again
 settings/providers-panel.feature: An imported session cannot be deleted before its thread
+settings/providers-panel.feature: An instance id may not be longer than 64 characters
 settings/providers-panel.feature: An instance that cannot be saved is reported
 settings/providers-panel.feature: An update that cannot run offers the command to copy
 settings/providers-panel.feature: An update that fails is reported
@@ -2564,6 +2585,7 @@ settings/providers-panel.feature: Declining to sign out keeps the account signed
 settings/providers-panel.feature: Deleting a native session that was not imported
 settings/providers-panel.feature: Deleting an instance
 settings/providers-panel.feature: Deleting an instance whose managed files remain is reported
+settings/providers-panel.feature: Each provider keeps its own label and accent while choosing
 settings/providers-panel.feature: Emptying a setting field removes it so the default applies
 settings/providers-panel.feature: Every built-in model can be disabled or enabled at once
 settings/providers-panel.feature: Favourites come first and hidden models sink to the end
@@ -2571,6 +2593,7 @@ settings/providers-panel.feature: Going back in the wizard is always allowed
 settings/providers-panel.feature: Importing a native session continues it as a thread
 settings/providers-panel.feature: Installing the managed runtime shows its download
 settings/providers-panel.feature: Installing the recommended version
+settings/providers-panel.feature: Jumping ahead past an invalid id stops at the identity step
 settings/providers-panel.feature: Leaving the Providers settings stops following providers
 settings/providers-panel.feature: Logging out of an ACP agent
 settings/providers-panel.feature: Model provider headers must be a JSON object of strings [{"Authorization": 1}, Headers must be a JSON object with string values.]
@@ -2596,7 +2619,9 @@ settings/providers-panel.feature: The instance id must be valid before the user 
 settings/providers-panel.feature: The panel says when providers were last checked
 settings/providers-panel.feature: The registry step needs an agent or a manual setup
 settings/providers-panel.feature: The signed-in account email stays hidden until asked
+settings/providers-panel.feature: The wizard cannot be moved while an instance is being saved
 settings/providers-panel.feature: This machine is listed first among environments
+settings/providers-panel.feature: Toggling a provider or saving its settings does not wait for another provider's update
 settings/providers-panel.feature: Turning an instance off and on
 settings/providers-panel.feature: With nothing to show the panel says what is missing [no environment is connected, Connect an execution environment before configuring providers.]
 settings/resource-telemetry.feature: Processes are grouped by what they are for

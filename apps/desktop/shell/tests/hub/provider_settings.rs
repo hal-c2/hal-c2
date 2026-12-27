@@ -1413,6 +1413,162 @@ fn an_update_runs_on_the_environment() {
     );
     assert_eq!(card(&hub, "codex")["updating"], false);
     assert!(toasts(&hub).contains(&("Could not update codex".into(), "npm missing".into())));
+    // It stays where the user started the update, until the next one starts.
+    assert_eq!(card(&hub, "codex")["updateError"], "npm missing");
+    hub.dispatch("providerSettings.update", json!({"instanceId": "codex"}));
+    assert_eq!(card(&hub, "codex")["updateError"], "");
+}
+
+#[test]
+fn a_provider_says_why_the_environments_own_update_failed() {
+    let mut codex = provider("codex", "codex");
+    codex["updateState"] = json!({"status": "failed", "message": "npm exited with status 1"});
+    let (hub, _dir) = opened(json!({}), vec![codex], true);
+    assert_eq!(
+        card(&hub, "codex")["updateError"],
+        "npm exited with status 1"
+    );
+}
+
+/// Codex and Claude, each with an update to take.
+fn behind() -> Vec<Json> {
+    ["codex", "claudeAgent"]
+        .map(|id| {
+            let mut entry = provider(id, id);
+            entry["versionAdvisory"] = json!({"status": "behind_latest", "canUpdate": true,
+                "latestVersion": "1.3.0", "updateCommand": "npm install"});
+            entry
+        })
+        .into()
+}
+
+/// The user shows another environment and comes back.
+fn away_and_back(hub: &Hub) {
+    hub.dispatch("providerSettings.environment", json!({"id": "env-2"}));
+    hub.dispatch("providerSettings.environment", json!({"id": "env-1"}));
+    send_config(hub, json!({"settings": {}, "providers": behind()}), 1);
+}
+
+#[test]
+fn an_update_refused_after_the_user_moved_on_is_not_shown_on_the_next_one() {
+    let (hub, _dir) = opened(json!({}), behind(), true);
+    hub.dispatch("providerSettings.update", json!({"instanceId": "codex"}));
+    away_and_back(&hub);
+    hub.dispatch("providerSettings.update", json!({"instanceId": "codex"}));
+    answer(
+        &hub,
+        "env-1",
+        "server.updateProvider",
+        Err(failure("npm missing")),
+    );
+    // The first answer belongs to the earlier visit: the second still runs.
+    let codex = card(&hub, "codex");
+    assert_eq!(codex["updating"], true);
+    assert_eq!(codex["updateError"], "");
+}
+
+#[test]
+fn a_second_account_is_noted_only_for_a_provider_signed_in_here() {
+    let mut claude = provider("claudeAgent", "claudeAgent");
+    claude["auth"] = json!({"status": "authenticated"});
+    let mut cursor = provider("cursor", "cursor");
+    cursor["auth"] = json!({"status": "authenticated"});
+    let (hub, _dir) = opened(
+        json!({}),
+        vec![provider("codex", "codex"), claude, cursor],
+        true,
+    );
+    hub.dispatch("providerSettings.wizardOpen", json!({}));
+    for (driver, note) in [
+        ("codex", ""),
+        (
+            "claudeAgent",
+            "Laptop already has a Claude account signed in. You can still add another.",
+        ),
+        ("cursor", ""),
+    ] {
+        hub.dispatch("providerSettings.wizardDriver", json!({"driver": driver}));
+        assert_eq!(page(&hub)["wizard"]["accountNote"], note, "{driver}");
+    }
+}
+
+#[derive(Clone, Debug)]
+enum UpdateStep {
+    Update(usize),
+    /// The oldest update sent is answered: done, or refused.
+    Answer(bool),
+    AwayAndBack,
+}
+
+fn update_step() -> impl Strategy<Value = UpdateStep> {
+    prop_oneof![
+        3 => (0..2usize).prop_map(UpdateStep::Update),
+        3 => any::<bool>().prop_map(UpdateStep::Answer),
+        1 => Just(UpdateStep::AwayAndBack),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// Updates of two instances, answered in turn while the user moves
+    /// between environments: an instance is updating from the user's press to
+    /// its own answer, and says why the last one failed until the next.
+    #[test]
+    fn updates_answer_only_for_the_visit_they_started_in(
+        steps in proptest::collection::vec(update_step(), 1..24)
+    ) {
+        const IDS: [&str; 2] = ["codex", "claudeAgent"];
+        let (hub, _dir) = opened(json!({}), behind(), true);
+        let mut visit = 0;
+        let mut sent = std::collections::VecDeque::new();
+        let mut updating = [false; 2];
+        let mut errors = [String::new(), String::new()];
+        for (at, step) in steps.iter().enumerate() {
+            match step {
+                UpdateStep::Update(i) => {
+                    hub.dispatch("providerSettings.update", json!({"instanceId": IDS[*i]}));
+                    if !updating[*i] {
+                        updating[*i] = true;
+                        errors[*i].clear();
+                        sent.push_back((*i, visit));
+                    }
+                }
+                UpdateStep::Answer(done) => {
+                    let Some((i, started)) = sent.pop_front() else {
+                        continue;
+                    };
+                    let index = hub.mc.pending_on("env-1", "server.updateProvider").unwrap();
+                    let reason = format!("refused at {at}");
+                    let answer = if *done { Ok(json!({})) } else { Err(failure(&reason)) };
+                    hub.mc.reply(&hub.engine, index, answer);
+                    if started == visit {
+                        updating[i] = false;
+                        if !done {
+                            errors[i] = reason;
+                        }
+                    }
+                }
+                UpdateStep::AwayAndBack => {
+                    away_and_back(&hub);
+                    visit += 1;
+                    updating = [false; 2];
+                    errors = Default::default();
+                }
+            }
+            prop_assert_eq!(count(&hub, "server.updateProvider") - sent.len(), {
+                let calls = hub.mc.calls.borrow().len();
+                (0..calls)
+                    .filter(|&c| hub.mc.calls.borrow()[c].1 == "server.updateProvider" && !hub.mc.is_pending(c))
+                    .count()
+            });
+            for (i, id) in IDS.iter().enumerate() {
+                let card = card(&hub, id);
+                prop_assert_eq!(&card["updating"], &json!(updating[i]), "{} after {:?}", id, step);
+                prop_assert_eq!(&card["updateError"], &json!(errors[i]), "{} after {:?}", id, step);
+            }
+        }
+    }
 }
 
 #[test]

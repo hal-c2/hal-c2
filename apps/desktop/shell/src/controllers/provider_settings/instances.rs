@@ -36,8 +36,8 @@
 //! reference}. Setting one (null to hold a value again) is the secret source
 //! picker; a variable that has one is always sensitive.
 //!
-//! `wizard`: {step, steps, drivers [{id, label, badge}], driver,
-//! driverLabel, label, accentColor, instanceId, instanceIdError ("" until
+//! `wizard`: {step, steps, drivers [{id, label, badge}], registryBadge,
+//! driver, driverLabel, accountNote ("" unless one is signed in), label, accentColor, instanceId, instanceIdError ("" until
 //! moving on was tried), fields, saving, registry (see [`super::registry`])}.
 
 use std::cell::Cell;
@@ -1251,7 +1251,7 @@ impl ProviderSettings {
         result
     }
 
-    pub(super) fn wizard_entry(&self) -> Json {
+    pub(super) fn wizard_entry(&self, engine: &Engine) -> Json {
         let Some(wizard) = self.wizard.as_ref().filter(|_| self.open) else {
             return Json::Null;
         };
@@ -1281,13 +1281,31 @@ impl ProviderSettings {
             None => drivers::derive_id(driver.id, &label, &taken),
         };
         let config = wizard.config.get(driver.id).cloned().unwrap_or_default();
+        // Claude and Codex keep one account per home folder, so a second
+        // instance is often a second sign-in to the same account.
+        let signed_in = matches!(driver.id, "codex" | "claudeAgent")
+            && self.providers.iter().flatten().any(|provider| {
+                str_at(provider, "driver") == driver.id
+                    && str_at(at(provider, "auth"), "status") == "authenticated"
+            });
+        let account_note = if signed_in {
+            format!(
+                "{} already has a {} account signed in. You can still add another.",
+                self.label(engine, &self.followed),
+                driver.label
+            )
+        } else {
+            String::new()
+        };
         json!({
             "step": wizard.step,
             "steps": steps(driver.id, wizard.manual),
             "registry": self.registry_entry(),
+            "registryBadge": drivers::find(REGISTRY).map(|d| d.badge).unwrap_or_default(),
             "drivers": choices,
             "driver": driver.id,
             "driverLabel": driver.label,
+            "accountNote": account_note,
             "label": label,
             "accentColor": str_at(&identity, "accentColor"),
             "instanceId": id,

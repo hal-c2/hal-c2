@@ -313,6 +313,9 @@ Rectangle {
             Shell.dispatch("providerSettings.wizard" + action, payload || {});
         }
 
+        // The registry's search waits under "Show more".
+        property bool more: false
+
         // The label and id being typed stay on the page, not republished per
         // keystroke; leaving a field or the step hands them over.
         function typed(payload) {
@@ -345,13 +348,18 @@ Rectangle {
                 Repeater {
                     model: wizardCard.wizard.steps
 
-                    delegate: Label {
+                    // Pressing one goes there, as far as what is entered allows.
+                    delegate: ShellButton {
                         required property string modelData
                         required property int index
+                        objectName: "step_" + index
+                        subtle: true
+                        enabled: !wizardCard.wizard.saving
                         text: (index + 1) + ". " + modelData
-                        color: index === wizardCard.wizard.step ? page.foreground : page.muted
-                        font.pixelSize: Theme.type.caption.size
+                        tint: index === wizardCard.wizard.step ? page.foreground : page.muted
+                        fontPixelSize: Theme.type.caption.size
                         font.weight: index === wizardCard.wizard.step ? Font.DemiBold : Font.Normal
+                        onClicked: wizardCard.send("Step", wizardCard.typed({ step: index }))
                     }
                 }
             }
@@ -360,6 +368,7 @@ Rectangle {
                 objectName: "drivers"
                 Layout.fillWidth: true
                 visible: wizardCard.wizard.step === 0
+                enabled: !wizardCard.wizard.saving
                 spacing: Theme.space.sm
 
                 Repeater {
@@ -381,6 +390,9 @@ Rectangle {
                 id: registryPane
 
                 readonly property var registry: wizardCard.wizard.registry
+                // An agent being chosen, or a reason to choose one, is never folded away.
+                readonly property bool inUse: registry.manual || registry.busy || registry.selected !== null || registry.error.length > 0 || registry.selectionError.length > 0
+                readonly property bool shown: wizardCard.more || inUse
 
                 function send(action, payload) {
                     Shell.dispatch("providerSettings.registry" + action, payload || {});
@@ -389,6 +401,7 @@ Rectangle {
                 objectName: "registry"
                 Layout.fillWidth: true
                 visible: wizardCard.wizard.step === 0
+                enabled: !wizardCard.wizard.saving
                 spacing: Theme.space.sm
 
                 RowLayout {
@@ -397,14 +410,24 @@ Rectangle {
 
                     Label {
                         Layout.fillWidth: true
-                        text: qsTr("Or choose from ACP Registry")
+                        objectName: "registryHeading"
+                        text: wizardCard.wizard.registryBadge ? qsTr("Or choose from ACP Registry (%1)").arg(wizardCard.wizard.registryBadge) : qsTr("Or choose from ACP Registry")
                         color: page.foreground
                         font.pixelSize: Theme.type.meta.size
                         font.weight: Font.Medium
                     }
 
                     ShellButton {
+                        objectName: "registryMore"
+                        visible: !registryPane.inUse
+                        subtle: true
+                        text: wizardCard.more ? qsTr("Show less") : qsTr("Show more")
+                        onClicked: wizardCard.more = !wizardCard.more
+                    }
+
+                    ShellButton {
                         objectName: "registryManual"
+                        visible: registryPane.shown
                         primary: registryPane.registry.manual
                         subtle: !primary
                         enabled: !registryPane.registry.busy
@@ -418,7 +441,7 @@ Rectangle {
 
                     objectName: "registryQuery"
                     Layout.fillWidth: true
-                    visible: !registryPane.registry.manual
+                    visible: registryPane.shown && !registryPane.registry.manual
                     placeholderText: qsTr("Search ACP agents")
                     Accessible.name: qsTr("Search the ACP Registry")
                     onTextEdited: registryDebounce.restart()
@@ -436,13 +459,13 @@ Rectangle {
                 }
 
                 Note {
-                    visible: !registryPane.registry.manual && registryPane.registry.agents === null && registryPane.registry.searching
+                    visible: registryPane.shown && !registryPane.registry.manual && registryPane.registry.agents === null && registryPane.registry.searching
                     text: qsTr("Searching…")
                 }
 
                 ColumnLayout {
                     objectName: "registryEmpty"
-                    visible: !registryPane.registry.manual && registryPane.registry.agents !== null && registryPane.registry.agents.length === 0
+                    visible: registryPane.shown && !registryPane.registry.manual && registryPane.registry.agents !== null && registryPane.registry.agents.length === 0
                     spacing: Theme.space.xxs
 
                     Label {
@@ -457,7 +480,7 @@ Rectangle {
                 }
 
                 Repeater {
-                    model: registryPane.registry.manual ? [] : (registryPane.registry.agents ?? [])
+                    model: !registryPane.shown || registryPane.registry.manual ? [] : (registryPane.registry.agents ?? [])
 
                     delegate: RowLayout {
                         id: agentRow
@@ -622,6 +645,12 @@ Rectangle {
                 }
             }
 
+            Note {
+                objectName: "accountNote"
+                visible: text.length > 0
+                text: wizardCard.wizard.accountNote
+            }
+
             RowLayout {
                 Layout.fillWidth: true
                 spacing: Theme.space.sm
@@ -649,6 +678,7 @@ Rectangle {
                     objectName: "next"
                     visible: wizardCard.wizard.step < wizardCard.wizard.steps.length - 1
                     primary: true
+                    enabled: !wizardCard.wizard.saving
                     text: qsTr("Next")
                     onClicked: wizardCard.send("Step", wizardCard.typed({ step: wizardCard.wizard.step + 1 }))
                 }
@@ -725,6 +755,15 @@ Rectangle {
                 }
 
                 Label {
+                    objectName: "badge"
+                    visible: text.length > 0
+                    text: card.provider.badge
+                    color: page.muted
+                    font.pixelSize: Theme.type.caption.size
+                }
+
+                Label {
+                    objectName: "version"
                     visible: card.provider.version.length > 0
                     text: card.provider.version
                     color: page.muted
@@ -894,6 +933,7 @@ Rectangle {
                                 spacing: Theme.space.sm
 
                                 Label {
+                                    objectName: "advisoryTitle"
                                     Layout.fillWidth: true
                                     text: card.advisory ? card.advisory.title : ""
                                     color: card.advisory && card.advisory.strong ? page.warning : page.foreground
@@ -903,7 +943,15 @@ Rectangle {
                                 }
 
                                 Note {
+                                    objectName: "advisoryDetail"
                                     text: card.advisory ? card.advisory.detail : ""
+                                }
+
+                                Note {
+                                    objectName: "updateError"
+                                    visible: text.length > 0
+                                    text: card.provider.updateError
+                                    color: page.danger
                                 }
 
                                 RowLayout {

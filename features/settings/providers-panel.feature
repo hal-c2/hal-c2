@@ -23,7 +23,7 @@
 #   apps/web/src/components/settings/customModelEditor.logic.ts
 #   apps/web/src/components/settings/RedactedSensitiveText.tsx
 #   apps/web/src/components/settings/ProviderSetupSection.tsx (the managed Antigravity runtime)
-#   upstream pingdotgg/t3code packages/provider-muse/src/client.ts (Muse Code's "Beta" badge)
+#   upstream pingdotgg/t3code packages/provider-muse/src/client.ts (Muse Code; #25753 dropped its "Beta" badge)
 #   apps/server-ex/lib/hal_c2/acp/antigravity/installation.ex (provider.install.start, provider.install.cancel, provider.install.remove)
 #   apps/server-ex/lib/hal_c2/acp/url_auth.ex (Continue authentication, server.acceptAcpRegistryUrlAuth)
 #   apps/web/src/components/settings/providerStatus.ts (version advisory titles, Update now, Install <version>)
@@ -262,12 +262,12 @@ Feature: Providers settings panel
       When the user goes back to choosing a driver
       Then the choices already made are kept
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: An instance id may not be longer than 64 characters
       When the user enters an instance id of 65 letters and continues
       Then the user stays on the identity step and is told "Instance ID must be 64 characters or fewer."
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: A long label still gets a usable instance id
       Given an instance with the id suggested for a 100 character label exists
       When the user adds a "Claude" provider with that label
@@ -279,20 +279,20 @@ Feature: Providers settings panel
       Then an instance with the id "claudeAgent" is listed
       And it is shown with the provider's own name
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: Jumping ahead past an invalid id stops at the identity step
       Given the instance id is invalid
       When the user jumps straight to the configuration step
       Then the user lands on the identity step
       And the problem with the id is shown
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: Each provider keeps its own label and accent while choosing
       Given the user typed the label "Work" for "Claude" and picked a green accent
       When the user chooses "Codex" and then "Claude" again
       Then "Claude" still has the label "Work" and the green accent
 
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: The wizard cannot be moved while an instance is being saved
       Given the user is adding a provider instance and saving has started
       When the user tries to move to another step or add it again
@@ -306,7 +306,7 @@ Feature: Providers settings panel
       Then the user is told the provider instance could not be added
 
     # Legacy: apps/web/src/components/settings/providerDriverMeta.ts (badgeLabel, hasDefaultInstance)
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario Outline: A provider still in early access is marked in the choices and on its instances
       When the user opens the choice of providers to add
       Then "<provider>" is marked "<mark>"
@@ -319,7 +319,7 @@ Feature: Providers settings panel
         | ACP Registry | Early Access |
 
     # Upstream #25753: the providers HAL-C2 carries lead; the ACP Registry waits under Show more.
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: Adding a provider leads with HAL-C2's own providers
       When the user opens the choice of providers to add
       Then Codex, Claude and HAL-C2's other own providers are offered first
@@ -345,7 +345,7 @@ Feature: Providers settings panel
         | gemini   | antigravity-acp |
 
     # Upstream #25475: a non-blocking note before a second account of the same Claude or Codex.
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario Outline: Adding a second account of a provider warns first
       Given "Laptop" already has a signed-in <provider> account
       When the user adds another "<provider>" provider on "Laptop"
@@ -358,7 +358,7 @@ Feature: Providers settings panel
         | Codex    |
 
     # Legacy: apps/web/src/components/settings/providerDriverMeta.ts (hasDefaultInstance: false)
-    @backlog @desktop @priority-low
+    @desktop @priority-low
     Scenario: ACP Registry agents exist only as instances the user adds
       Given no ACP Registry agent has been added
       When the user opens the provider settings
@@ -1287,7 +1287,7 @@ Feature: Providers settings panel
       When the user updates that provider
       Then the update shows only the latest frame, such as "Updating · Upgrading ⠋"
 
-    @backlog @desktop @mobile
+    @desktop @mobile @backlog-mobile
     Scenario: A failed provider update says why where the user started it
       Given updating "Claude" fails with "npm exited with status 1"
       When the user updates "Claude" from its version details
@@ -1320,7 +1320,7 @@ Feature: Providers settings panel
       Then the environment installs "1.14.19" of "OpenCode"
 
     # Legacy: apps/web/src/components/settings/providerStatus.ts (getProviderVersionLabel)
-    @backlog @desktop
+    @desktop
     Scenario Outline: A provider's version is shown in one readable form
       Given a provider reports the version "<reported>"
       When the user looks at the provider
@@ -1335,7 +1335,7 @@ Feature: Providers settings panel
         | agy_acp_server_20260818_01      | 2026-08-18 |
 
     # Legacy: apps/web/src/components/settings/providerStatus.ts (getProviderVersionAdvisoryPresentation)
-    @backlog @desktop
+    @desktop
     Scenario Outline: A version warning without a message from the MC still says what to do
       Given the installed "OpenCode" is of limited support and the MC gave no message
       And <recommendation>
@@ -1349,7 +1349,7 @@ Feature: Providers settings panel
         | no version or range is recommended              | Update for full support.       |
 
     # Upstream #17676: no update is offered that cannot clear a limited-support warning.
-    @backlog @desktop
+    @desktop
     Scenario: A limited-support warning on the latest release offers no update
       Given "Codex" is on its latest release
       And the installed "Codex" is of limited support for this HAL-C2 release
@@ -1358,7 +1358,7 @@ Feature: Providers settings panel
       And no update is offered
 
     # Legacy: apps/web/src/components/settings/providerStatus.ts (getProviderVersionAdvisoryPresentation)
-    @backlog @desktop
+    @desktop
     Scenario Outline: A newer provider version that does not work with this release is not offered
       Given "Codex" is behind its latest release
       And the latest release is <status> for this HAL-C2 release
@@ -1371,7 +1371,7 @@ Feature: Providers settings panel
         | unsupported         |
 
     # Legacy: apps/web/src/components/settings/providerStatus.ts (getProviderVersionAdvisoryPresentation)
-    @backlog @desktop
+    @desktop
     Scenario: A provider that is up to date shows no version warning
       Given "Codex" is on its latest release
       When the user opens the version details of "Codex"
@@ -1379,7 +1379,7 @@ Feature: Providers settings panel
 
     # Upstream #34858: toggling a provider or saving provider settings waited behind an in-flight
     # update of another provider.
-    @backlog @mc @desktop
+    @mc @desktop @backlog-mc
     Scenario: Toggling a provider or saving its settings does not wait for another provider's update
       Given "Codex" is currently running a provider update
       When the user disables "Claude" or saves a setting on "Claude"

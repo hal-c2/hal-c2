@@ -39,13 +39,13 @@ pub(super) struct FakeProviders {
     terminal_gone: bool,
     /// The credential the agent last asked for.
     credential: String,
-    updates: Vec<Rpc>,
+    pub(super) updates: Vec<Rpc>,
     update_refusal: String,
     followed_before: usize,
     /// The instance the scenario last acted on.
     instance_id: String,
     /// The id the add-provider wizard last suggested.
-    suggested_id: String,
+    pub(super) suggested_id: String,
     /// What the wizard held before the user went back.
     choices: String,
     /// Agents whose managed binary was cleaned up.
@@ -54,7 +54,7 @@ pub(super) struct FakeProviders {
     /// The settings writes made before a custom model's save.
     pub(super) writes_before: usize,
     /// ACP Registry queries and agents prepared.
-    searches: Vec<String>,
+    pub(super) searches: Vec<String>,
     prepares: Vec<String>,
     /// The ACP agent's own sessions and model providers (HalC2.Acp.Sessions).
     acp_sessions: Vec<Value>,
@@ -108,7 +108,7 @@ pub(super) fn fake(world: &mut World) -> &mut FakeProviders {
 }
 
 /// What the scenario has recorded so far, for a wait that only reads.
-fn recorded(world: &World) -> &FakeProviders {
+pub(super) fn recorded(world: &World) -> &FakeProviders {
     static NONE: std::sync::OnceLock<FakeProviders> = std::sync::OnceLock::new();
     world
         .mc
@@ -746,11 +746,11 @@ pub(super) fn picker_instance(world: &World, instance_id: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-fn wizard(world: &World) -> Value {
+pub(super) fn wizard(world: &World) -> Value {
     panel(world)["wizard"].clone()
 }
 
-fn wizard_closed(world: &World) -> bool {
+pub(super) fn wizard_closed(world: &World) -> bool {
     let shown = wizard(world);
     shown.is_null() || shown.as_object().is_some_and(|o| o.is_empty())
 }
@@ -759,7 +759,7 @@ pub(super) fn act(world: &mut World, action: &str, payload: Value) -> Outcome {
     world.dispatch(&format!("providerSettings.{action}"), payload)
 }
 
-fn open_wizard(world: &mut World) -> Outcome {
+pub(super) fn open_wizard(world: &mut World) -> Outcome {
     open_panel(world)?;
     world.wait_for_with(
         |w| panel(w)["status"] == json!("ready"),
@@ -778,7 +778,7 @@ fn open_wizard(world: &mut World) -> Outcome {
 }
 
 /// Chooses the driver shown as `driver_label` and names the instance.
-fn start_adding(world: &mut World, driver_label: &str, label: Option<&str>) -> Outcome {
+pub(super) fn start_adding(world: &mut World, driver_label: &str, label: Option<&str>) -> Outcome {
     open_wizard(world)?;
     let driver = wizard(world)["drivers"]
         .as_array()
@@ -2675,6 +2675,14 @@ pub fn register(steps: &mut Steps) {
                 "unsupported" => "unsupported",
                 _ => "broken",
             };
+            // One the scenario already described keeps its version.
+            if c[0] == "Codex" {
+                return amend(
+                    world,
+                    "codex",
+                    json!({"compatibilityAdvisory": {"status": status}}),
+                );
+            }
             offer(
                 world,
                 provider(
@@ -2696,12 +2704,10 @@ pub fn register(steps: &mut Steps) {
     steps.step(
         &format!("the user opens the version details of {Q}"),
         |world, c, _| {
-            wait_for_entry(
-                world,
-                &c[0],
-                |_, found| found["advisory"].is_object(),
-                "to have version details",
-            )?;
+            // What the MC last said of it has arrived; there may be nothing to open.
+            open_panel(world)?;
+            world.sync()?;
+            wait_for_entry(world, &c[0], |_, _| true, "to be listed")?;
             Ok(())
         },
     );
@@ -2745,6 +2751,19 @@ pub fn register(steps: &mut Steps) {
         },
     );
     steps.step(&format!("{Q} is the recommended version"), |world, c, _| {
+        // Limited support the MC gave no message for.
+        if config_providers(world)
+            .iter()
+            .any(|found| found["compatibilityAdvisory"] == json!({"status": "graceful"}))
+        {
+            return amend(
+                world,
+                "opencode",
+                json!({"compatibilityAdvisory": {
+                    "status": "graceful", "recommendedVersion": c[0],
+                }}),
+            );
+        }
         offer(
             world,
             provider(
@@ -3651,7 +3670,7 @@ pub fn register(steps: &mut Steps) {
                 "the registry is {}",
                 show(&registry(world))
             );
-            let brick = pane(world, 1200.0)?;
+            let brick = registry_pane(world)?;
             for agent in &agents {
                 let id = text(&agent["id"]);
                 let row = brick.item(world, &format!("registryAgent_{id}"))?;
@@ -3684,7 +3703,7 @@ pub fn register(steps: &mut Steps) {
                     "Gemini Lite",
                 ),
             ];
-            let brick = pane(world, 1200.0)?;
+            let brick = registry_pane(world)?;
             for (id, url, name) in links {
                 let row = brick.item(world, &format!("registryAgent_{id}"))?;
                 let about = brick.find_in(world, row, "registryAbout")?;
@@ -3703,7 +3722,7 @@ pub fn register(steps: &mut Steps) {
             }
             // One with neither offers no link.
             search_registry(world, "goose")?;
-            let brick = pane(world, 1200.0)?;
+            let brick = registry_pane(world)?;
             let row = brick.item(world, "registryAgent_goose")?;
             let about = brick.find_in(world, row, "registryAbout")?;
             expect!(
@@ -4255,6 +4274,16 @@ pub(super) fn pane(world: &mut World, height: f64) -> Outcome<Brick> {
     shown(world)
 }
 
+/// The page with the wizard's registry agents unfolded.
+fn registry_pane(world: &mut World) -> Outcome<Brick> {
+    let brick = pane(world, 1200.0)?;
+    if brick.find_visible(world, "registryQuery")?.is_none() {
+        brick.click(world, "registryMore")?;
+        world.pump()?;
+    }
+    Ok(brick)
+}
+
 /// The account email a provider's card shows.
 fn email(world: &mut World) -> Outcome<String> {
     let brick = pane(world, 900.0)?;
@@ -4365,7 +4394,7 @@ fn stream_now_iso(world: &World) -> String {
 }
 
 /// This machine's provider `instance_id`, changed as `fields` say.
-fn amend(world: &mut World, instance_id: &str, fields: Value) -> Outcome {
+pub(super) fn amend(world: &mut World, instance_id: &str, fields: Value) -> Outcome {
     for value in config_providers(world) {
         if value["instanceId"] != instance_id {
             continue;

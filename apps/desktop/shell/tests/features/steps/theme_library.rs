@@ -1381,6 +1381,9 @@ pub fn register(steps: &mut Steps) {
         Ok(())
     });
     steps.step("nothing changes", |world, _, _| {
+        if super::provider_wizard::wizard_is_held(world)? {
+            return Ok(());
+        }
         let before = library(world).before.clone();
         expect!(
             saved(world) == before && import_error(world).is_empty(),

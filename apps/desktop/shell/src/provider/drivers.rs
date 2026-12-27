@@ -371,7 +371,7 @@ static DRIVERS: [Driver; 9] = [
     driver(
         "muse",
         "Muse Code",
-        "Beta",
+        "",
         true,
         &[binary_path(
             "Path to the Muse Code binary on this environment. Sign in with `muse login` on that host.",

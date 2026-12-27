@@ -38,7 +38,7 @@ struct Models {
 
 const TALL: f64 = 2400.0;
 
-fn page(world: &mut World) -> Outcome<Brick> {
+pub(super) fn page(world: &mut World) -> Outcome<Brick> {
     let height = match world.part::<Models>().height {
         0.0 => TALL,
         height => height,
@@ -47,7 +47,12 @@ fn page(world: &mut World) -> Outcome<Brick> {
 }
 
 /// The item `name` the instance's card shows.
-fn on_card(world: &World, brick: &Brick, id: &str, name: &str) -> Outcome<Option<ObjectId>> {
+pub(super) fn on_card(
+    world: &World,
+    brick: &Brick,
+    id: &str,
+    name: &str,
+) -> Outcome<Option<ObjectId>> {
     let card = brick.item(world, &format!("provider_{id}"))?;
     brick.visible_in(world, card, name)
 }
@@ -80,7 +85,7 @@ fn reveal(world: &mut World, brick: &Brick, item: ObjectId) -> Outcome {
 }
 
 /// The user clicks `name` on the instance's card.
-fn click_on(world: &mut World, id: &str, name: &str) -> Outcome {
+pub(super) fn click_on(world: &mut World, id: &str, name: &str) -> Outcome {
     let brick = page(world)?;
     let Some(item) = on_card(world, &brick, id, name)? else {
         fail!("{id}'s card has no {name}");
@@ -95,7 +100,7 @@ fn click_on(world: &mut World, id: &str, name: &str) -> Outcome {
 }
 
 /// The user types `typed` in the card's field `name`, over what it held.
-fn type_in(world: &mut World, id: &str, name: &str, typed: &str) -> Outcome {
+pub(super) fn type_in(world: &mut World, id: &str, name: &str, typed: &str) -> Outcome {
     click_on(world, id, name)?;
     let brick = page(world)?;
     brick.press(world, "mod+a")?;
@@ -107,7 +112,7 @@ fn type_in(world: &mut World, id: &str, name: &str, typed: &str) -> Outcome {
 }
 
 /// Opens the instance's settings on its card, unless they are open.
-fn open_card(world: &mut World, id: &str) -> Outcome {
+pub(super) fn open_card(world: &mut World, id: &str) -> Outcome {
     let brick = page(world)?;
     if on_card(world, &brick, id, "editor")?.is_none() {
         click_on(world, id, "configure")?;
@@ -1351,7 +1356,7 @@ fn save_options(world: &mut World) -> Outcome {
     )
 }
 
-fn instances(world: &mut World) -> Map<String, Value> {
+pub(super) fn instances(world: &mut World) -> Map<String, Value> {
     fake_config(&mut world.mc)
         .settings
         .get("providerInstances")

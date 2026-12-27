@@ -14,11 +14,11 @@
 //! [`instances`]), secretProviders [{id, label}] (what a sensitive field can
 //! read from, see [`instances`])}.
 //!
-//! An entry: {instanceId, driver, name, version, enabled, installed, status,
+//! An entry: {instanceId, driver, name, badge, version, enabled, installed, status,
 //! headline, detail, email, models [{slug, name, labels, favorite, hidden}],
 //! modelCount, modelSummary, modelFilter, advisory (null | {title, detail,
 //! updateCommand, targetVersion, strong}), canUpdate, installLabel, updating,
-//! account (null | {description, canSignIn, signInLabel, canCancel,
+//! updateError ("" unless the last update failed), account (null | {description, canSignIn, signInLabel, canCancel,
 //! canSignOut, url, userCode, error, methods [{id, name}], terminal (null |
 //! {key, output, offset}), credentials [{name, label, secret}],
 //! acceptsCallback, docsUrl}), urlAuth (null | {message, url}), acp, runtime,
@@ -439,7 +439,16 @@ fn advisory(provider: &Json) -> Json {
         return json!({
             "title": title,
             "detail": detail,
-            "updateCommand": if !target.is_empty() || latest_incompatible { Json::Null } else { update_command },
+            // The latest release cannot clear the warning when it is the one
+            // installed, or does not work here either.
+            "updateCommand": if !target.is_empty()
+                || latest_incompatible
+                || str_at(version, "status") == "current"
+            {
+                Json::Null
+            } else {
+                update_command
+            },
             "targetVersion": if target.is_empty() { Json::Null } else { Json::String(target) },
             "strong": status != "graceful",
         });
@@ -694,6 +703,8 @@ pub struct ProviderSettings {
     terminal_queue: HashMap<String, VecDeque<Json>>,
     terminal_sending: HashSet<String>,
     updating: HashSet<String>,
+    /// Why the environment refused an instance's last update.
+    update_errors: HashMap<String, String>,
     acp: HashMap<String, Acp>,
     wizard: Option<Wizard>,
     wizards: u64,
@@ -760,6 +771,7 @@ impl Controller for ProviderSettings {
             terminal_queue: HashMap::new(),
             terminal_sending: HashSet::new(),
             updating: HashSet::new(),
+            update_errors: HashMap::new(),
             acp: HashMap::new(),
             wizard: None,
             wizards: 0,
@@ -1179,6 +1191,8 @@ impl ProviderSettings {
         self.auth_state.clear();
         self.auth_error.clear();
         self.busy.clear();
+        self.updating.clear();
+        self.update_errors.clear();
         self.terminal_queue.clear();
         self.wizard = None;
         self.variables.clear();
@@ -1622,25 +1636,30 @@ impl ProviderSettings {
             request["targetVersion"] = Json::String(target);
         }
         self.updating.insert(instance_id.to_owned());
+        self.update_errors.remove(instance_id);
         self.publish(engine);
         let me = self.me.clone();
         let id = instance_id.to_owned();
+        let following = self.following;
         self.mc.call(
             &self.followed,
             "server.updateProvider",
             request,
             Box::new(move |engine, result| {
                 me.run(engine, move |c, engine| {
-                    c.updating.remove(&id);
+                    // Another environment may be shown by now, with an
+                    // instance of the same id.
+                    let shown = c.following == following;
+                    if shown {
+                        c.updating.remove(&id);
+                    }
                     if let Err(error) = result {
-                        toast_error(
-                            engine,
-                            &format!("Could not update {name}"),
-                            &error_text(
-                                &error,
-                                "The provider update command could not be started.",
-                            ),
-                        );
+                        let reason =
+                            error_text(&error, "The provider update command could not be started.");
+                        toast_error(engine, &format!("Could not update {name}"), &reason);
+                        if shown {
+                            c.update_errors.insert(id, reason);
+                        }
                     }
                     c.publish(engine);
                 });
@@ -1884,6 +1903,13 @@ impl ProviderSettings {
         let updating = self.updating.contains(instance_id)
             || update_status == "queued"
             || update_status == "running";
+        // Why the last update did not happen, until the next one starts.
+        let update_error = match self.update_errors.get(instance_id) {
+            _ if updating => String::new(),
+            Some(refused) => refused.clone(),
+            None if update_status == "failed" => text(at(provider, "updateState"), "message"),
+            None => String::new(),
+        };
         let name = match text(provider, "displayName") {
             name if !name.is_empty() => name,
             _ => drivers::find(driver)
@@ -1895,6 +1921,7 @@ impl ProviderSettings {
             "instanceId": instance_id,
             "driver": driver,
             "name": name,
+            "badge": drivers::find(driver).map(|d| d.badge).unwrap_or_default(),
             "version": version_label(&text(provider, "version")),
             "enabled": bool_at(provider, "enabled"),
             "installed": bool_at(provider, "installed"),
@@ -1920,6 +1947,7 @@ impl ProviderSettings {
             "canUpdate": updatable(provider),
             "installLabel": if installable.is_empty() { String::new() } else { format!("Install {}", version_label(&installable)) },
             "updating": updating,
+            "updateError": update_error,
             "account": Json::Null,
         });
         let Json::Object(result) = &mut result else {
@@ -2191,7 +2219,7 @@ impl ProviderSettings {
                 "checkedAt": checked_at,
                 "providers": providers,
                 "health": self.health(),
-                "wizard": self.wizard_entry(),
+                "wizard": self.wizard_entry(engine),
                 "secretProviders": self.secret_providers(engine, &environment),
             }),
         );
