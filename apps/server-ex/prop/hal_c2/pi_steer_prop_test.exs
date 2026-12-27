@@ -55,7 +55,8 @@ defmodule HalC2.PiSteerPropTest do
   their place in Pi's session past the branch it abandoned. Send a message whose turn
   Pi goes on with after an abort, and have the store refuse one of its writes (a full
   disk, hal-c2#1285): the MC aborts the turn, Pi goes on, and once the time Pi has to
-  end it runs out the turn ends, Pi with it, and its run fails.
+  end it runs out the turn ends, Pi with it, and its run fails. Have an extension set,
+  replace or clear a status, between turns and in them.
 
   Turns run on the fake `pi --mode rpc` in `test/support/fake_pi_rpc.py`. The model
   checks that each turn ends once, with the status it should, that every steer's
@@ -67,7 +68,9 @@ defmodule HalC2.PiSteerPropTest do
   with the thread and listed on that turn's tool item, and that each task a turn
   handed Pi's own subagents shows the way it ended, or, still working, ends with
   its turn, and that a wake the runtime keeps work for waits only on deliveries still
-  pending (none once a command has run; the wake commands also check as they go).
+  pending (none once a command has run; the wake commands also check as they go), and
+  that the statuses shown are those set in the Pi that still serves the thread, whatever
+  its turns came to and also once a new MC adopted it, and none once that Pi is gone.
   Messages resent on their own
   at once may run in either order, so runs and replies compare as sets. After each command the test
   waits on the thread's stream until the runs it ended have ended and a running turn
@@ -386,6 +389,7 @@ defmodule HalC2.PiSteerPropTest do
                 elem(HalC2.Settings.get(), 1)
               )
 
+            Process.delete(:statuses)
             create(work)
             Application.put_env(:hal_c2, :pi_prop_fake_dir, Path.join(home, "fake-pi"))
             :ok = HalC2.Streams.subscribe(@tid, self(), nil)
@@ -461,6 +465,7 @@ defmodule HalC2.PiSteerPropTest do
 
   def command(%{turn: nil, next: next}) do
     frequency([
+      {4, show_status()},
       {5,
        {:call, __MODULE__, :send,
         [id(next), oneof([:joins, :ends, :pair, :aborts, :shows, :delegates])]}},
@@ -534,6 +539,7 @@ defmodule HalC2.PiSteerPropTest do
 
   def command(%{next: next}) do
     frequency([
+      {3, show_status()},
       {3, {:call, __MODULE__, :steer, [id(next), :taken]}},
       {1, {:call, __MODULE__, :steer, [id(next), :refused]}},
       {1, {:call, __MODULE__, :steer, [id(next), :declined]}},
@@ -551,8 +557,16 @@ defmodule HalC2.PiSteerPropTest do
     ])
   end
 
+  defp show_status do
+    {:call, __MODULE__, :show_status,
+     [oneof(["plan", "lint"]), oneof(["step 1", "step 2", "step 2 of 3", nil])]}
+  end
+
   # Padded, so the fake takes two steers sent at once in the order they were made.
   defp id(n), do: "m" <> String.pad_leading(Integer.to_string(n), 3, "0")
+
+  def precondition(state, {:call, _, :show_status, _}),
+    do: state.how in [nil, :joins, :ends] and state.abandoned == :none
 
   # Pi's compaction events are dropped while an abandoned one is out, so a
   # prompt it rejects would wait on that one's (never sent) answer.
@@ -640,6 +654,9 @@ defmodule HalC2.PiSteerPropTest do
 
   defp taken?({:steer, [_, :taken]}), do: true
   defp taken?(_call), do: false
+
+  # No turn comes of a status, and none ends by one: `statuses?/0` knows what shows.
+  def next_state(state, _result, {:call, _, :show_status, _}), do: state
 
   # Pi aborts this turn itself: it ends interrupted at once.
   def next_state(state, _result, {:call, _, :send, [msg, :aborts]}) do
@@ -1006,7 +1023,7 @@ defmodule HalC2.PiSteerPropTest do
         _ -> reply == :ok
       end
 
-    replied? and wakes_ok?(model.pending) and
+    replied? and wakes_ok?(model.pending) and statuses?() and
       Enum.sort(projection.runs) == Enum.sort(model.runs) and
       Enum.sort(projection.replies) == Enum.sort(model.replies) and
       projection.compactions == model.compactions and
@@ -2528,6 +2545,69 @@ defmodule HalC2.PiSteerPropTest do
           20 -> await_held(deadline)
         end
     end
+  end
+
+  # Pi's extension sets a status, or clears it. Without a Pi there is none to do so.
+  def show_status(key, text) do
+    with {conn, runtime} <- serving() do
+      event = %{"method" => "setStatus", "statusKey" => key}
+      event = if text, do: Map.put(event, "statusText", text), else: event
+      Kernel.send(runtime, {:json_rpc, conn, {:notification, "extension_ui_request", event}})
+
+      kept = for {pi, kept} <- [Process.get(:statuses)], pi == pi_starts(), do: kept
+      kept = kept |> List.first([]) |> set(key, text)
+      Process.put(:statuses, {pi_starts(), kept})
+      await_statuses(kept, System.monotonic_time(:millisecond) + @wait_ms)
+    end
+
+    reply({:ok, %{}}, [])
+  end
+
+  defp set(kept, key, nil), do: List.keydelete(kept, key, 0)
+  defp set(kept, key, text), do: List.keystore(kept, key, 0, {key, text})
+
+  # Written at once or with the next write, whichever it is (`postcondition/3` judges).
+  defp await_statuses(kept, deadline) do
+    if shown_statuses() != kept do
+      receive do
+        {:hal_c2_stream, @tid, _} -> await_statuses(kept, deadline)
+      after
+        max(deadline - System.monotonic_time(:millisecond), 0) -> :timeout
+      end
+    end
+  end
+
+  # The live Pi's statuses and no other's. Read again if the Pi ended in between.
+  defp statuses? do
+    before = serving()
+    shown = shown_statuses()
+
+    if serving() != before do
+      statuses?()
+    else
+      case Process.get(:statuses) do
+        {pi, kept} when before != nil -> shown == if(pi == pi_starts(), do: kept, else: [])
+        _ -> shown == []
+      end
+    end
+  end
+
+  defp serving do
+    with [{runtime, _}] <- Registry.lookup(HalC2.Pi.Registry, @tid),
+         %{conn: conn} when conn != nil <- :sys.get_state(runtime) do
+      {conn, runtime}
+    else
+      _ -> nil
+    end
+  end
+
+  # How many Pis have started, which tells the one serving from those before it.
+  defp pi_starts, do: Enum.count(fake_log(), &match?({%{"start" => _}, _}, &1))
+
+  defp shown_statuses do
+    for session <- StreamState.list(current(), "provider-session"),
+        %{"key" => key, "text" => text} <- session["extensionStatuses"] || [],
+        do: {key, text}
   end
 
   # The fake's log, each entry with its position. The fake appends while the

@@ -227,8 +227,8 @@ defmodule HalC2.Orchestration.Recovery do
         do: thread_id
   end
 
-  # This MC's threads (of `rows`) whose sidebar row shows an active run, background work or
-  # a question or approval still open, but those in `except`. OpenCode asks between turns
+  # This MC's threads (of `rows`) whose sidebar row shows an active run, background work,
+  # a question or approval still open or a Pi extension's status, but those in `except`. OpenCode asks between turns
   # too, when its background work wakes it, and waits for the answer with no run active.
   defp active_threads(rows, except) do
     for {thread_id, row} <- rows,
@@ -237,7 +237,7 @@ defmodule HalC2.Orchestration.Recovery do
         # one behind it; `activityRunStatus` is the latest active run's. A row stored
         # before `runningBackgroundTasks` listed all background work as pending.
         row["status"] in @active_runs or row["activityRunStatus"] != nil or
-          is_map(row["pendingRuntimeRequest"]) or
+          is_map(row["pendingRuntimeRequest"]) or row["extensionStatuses"] == true or
           (row["runningBackgroundTasks"] || row["pendingBackgroundTasks"] || []) != [],
         do: thread_id
   end
@@ -443,7 +443,8 @@ defmodule HalC2.Orchestration.Recovery do
       HalC2.Streams.transact(thread_id, :thread, fn state ->
         changes =
           changes(state, Entities.now(), trigger, capturing) ++
-            unsent(state) ++ note(state, thread_id, "The server")
+            unsent(state) ++
+            note(state, thread_id, "The server") ++ HalC2.Pi.ExtensionStatus.ended(state)
 
         requeued? =
           going_on(state) != [] or

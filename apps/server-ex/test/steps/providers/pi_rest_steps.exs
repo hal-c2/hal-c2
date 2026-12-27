@@ -638,4 +638,135 @@ defmodule HalC2.Steps.Providers.PiRest do
   end
 
   defp real(path), do: HalC2.AgentSessions.real_path(path)
+
+  # --- what an extension's status reads ---
+
+  @failed_reply %{
+    "type" => "message_end",
+    "message" => %{
+      "role" => "assistant",
+      "stopReason" => "error",
+      "errorMessage" => "model overloaded"
+    }
+  }
+
+  defp set_status(key, text),
+    do: %{"uiEmit" => %{"method" => "setStatus", "statusKey" => key, "statusText" => text}}
+
+  # The turn works on through all three, each as its Then has been seen.
+  step ~r/^a Pi extension sets its status "(?<key>[^"]+)" to "(?<text>[^"]+)"$/,
+       %{args: [key, text]} = context do
+    steps = [
+      set_status(key, text),
+      %{"until" => "again"},
+      set_status(key, "Planning step 3 of 4"),
+      %{"until" => "clear"},
+      %{"uiEmit" => %{"method" => "setStatus", "statusKey" => key}},
+      %{"text" => "Planned."}
+    ]
+
+    context
+    |> with_turns([%{"match" => "plan it", "steps" => steps}])
+    |> FakeAcp.thread()
+    |> FakeAcp.send_message("plan it")
+    |> Map.put(:status_key, key)
+  end
+
+  step(
+    ~r/^the thread shows "(?<text>[^"]+)" above the composer, on the phone in its floating control$/,
+    %{args: [text]} = context,
+    do: await_statuses(context, [%{"key" => context.status_key, "text" => text}])
+  )
+
+  # The fake says the text as it is told to go on.
+  step ~r/^the extension sets "(?<key>[^"]+)" to "(?<text>Planning step 3 of 4)"$/,
+       %{args: [key, _text]} = context do
+    assert key == context.status_key
+    allow(context, "again")
+    context
+  end
+
+  step(
+    ~r/^that status reads "(?<text>[^"]+)" in place of the old one$/,
+    %{args: [text]} = context,
+    do: await_statuses(context, [%{"key" => context.status_key, "text" => text}])
+  )
+
+  step "the extension clears {string}", %{args: [key]} = context do
+    assert key == context.status_key
+    allow(context, "clear")
+    context
+  end
+
+  step("the status is gone", context, do: await_statuses(context, nil))
+
+  step "a Pi extension set a status in the thread", context do
+    turns = [
+      %{"match" => "plan it", "steps" => [set_status("plan", "Planning"), %{"text" => "Ok."}]},
+      %{"match" => "fail it", "steps" => [%{"event" => @failed_reply}]}
+    ]
+
+    context |> with_turns(turns) |> FakeAcp.thread() |> turn("plan it") |> await_planning()
+  end
+
+  step "a turn fails and Pi's session can still be used", context do
+    context = turn(context, "fail it", "failed")
+    # The next turn runs on the same Pi.
+    context = turn(context, "hello")
+    assert [_only] = served(context)
+    turn(context, "fail it", "failed")
+  end
+
+  step "the status is still shown, and an idle thread does not read {string}",
+       %{args: ["Working"]} = context do
+    assert statuses(context) == [[%{"key" => "plan", "text" => "Planning"}]]
+
+    :ok = HalC2.Streams.flush_shell(World.thread_id(context, context.thread))
+    row = World.row(context, context.thread)
+    assert row["activeRunId"] == nil
+    refute row["status"] in ~w(preparing starting running waiting)
+    context
+  end
+
+  # Let go while idle, ended by itself in a turn, and dead with the MC that ran it.
+  step "once Pi's session ends, or the MC restarts with that session dead, the status is gone",
+       context do
+    assert :ok = release(context)
+    context = context |> await_statuses(nil) |> turn("plan it") |> await_planning()
+
+    FakeAcp.configure(
+      context,
+      &Map.update!(&1, "turns", fn turns ->
+        [%{"match" => "die", "steps" => [%{"exit" => 3}]} | turns]
+      end)
+    )
+
+    context = context |> turn("die", "failed") |> await_statuses(nil)
+    context = context |> turn("plan it") |> await_planning()
+
+    # The MC leaves as one going down does, so nothing it still runs drops the status.
+    HalC2.Orchestration.Recovery.leaving(true)
+    ExUnit.Callbacks.on_exit(fn -> HalC2.Orchestration.Recovery.leaving(false) end)
+    context |> restart() |> await_statuses(nil)
+  end
+
+  defp await_planning(context),
+    do: await_statuses(context, [%{"key" => "plan", "text" => "Planning"}])
+
+  # What each of the thread's sessions shows, as its clients read it.
+  defp statuses(context),
+    do: shown_statuses(stream(context))
+
+  defp shown_statuses(state) do
+    for %{"extensionStatuses" => shown} <- StreamState.list(state, "provider-session"), do: shown
+  end
+
+  defp await_statuses(context, expected) do
+    World.await_stream(
+      World.thread_id(context, context.thread),
+      &(shown_statuses(&1) == List.wrap(expected && [expected]))
+    )
+
+    context
+  end
 end

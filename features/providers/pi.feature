@@ -1147,7 +1147,7 @@ Feature: Pi
     And the turn carries on
 
   # Upstream #23901: Pi extensions publish keyed status text, which was thrown away.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @shared
   Scenario: A Pi extension's status shows above the composer
     When a Pi extension sets its status "plan" to "Planning step 2 of 4"
     Then the thread shows "Planning step 2 of 4" above the composer, on the phone in its floating control
@@ -1157,7 +1157,7 @@ Feature: Pi
     Then the status is gone
 
   # Upstream #23901: statuses outlive a failed turn the session can reuse, and go with the session.
-  @backlog @priority-low
+  @priority-low
   Scenario: A Pi extension's status lasts as long as its session
     Given a Pi extension set a status in the thread
     When a turn fails and Pi's session can still be used

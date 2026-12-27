@@ -2182,11 +2182,13 @@ defmodule HalC2.Orchestration do
                     state,
                     "provider-session",
                     session["id"],
-                    &Map.merge(&1, %{
-                      "status" => "stopped",
-                      "updatedAt" => at,
-                      "stopReason" => reason
-                    })
+                    &(&1
+                      |> HalC2.Pi.ExtensionStatus.dropped()
+                      |> Map.merge(%{
+                        "status" => "stopped",
+                        "updatedAt" => at,
+                        "stopReason" => reason
+                      }))
                   )
 
           worked? =
@@ -7583,7 +7585,9 @@ defmodule HalC2.Orchestration do
             state,
             "provider-session",
             session["id"],
-            &Map.merge(&1, %{"status" => "stopped", "updatedAt" => at})
+            &(&1
+              |> HalC2.Pi.ExtensionStatus.dropped()
+              |> Map.merge(%{"status" => "stopped", "updatedAt" => at}))
           )
   end
 

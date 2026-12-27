@@ -61,8 +61,9 @@ defmodule HalC2.Pi.ThreadRuntime do
   alias HalC2.Subprocess.Durable
   alias HalC2.Orchestration
   alias HalC2.Orchestration.{AppliedModel, Entities, UnreadSteers}
+  alias HalC2.Pi.ExtensionStatus
 
-  @state_version 14
+  @state_version 15
   # Extension failures queued between turns: only the newest are kept, so an
   # extension failing on a timer while idle cannot grow state without bound.
   @queued_extension_errors 20
@@ -72,6 +73,9 @@ defmodule HalC2.Pi.ThreadRuntime do
   # settles, wait less, so a slow Pi does not hold the turn's end.
   @call_ms 60_000
   @stats_ms 2_000
+  # An extension may redraw its status many times a second (a spinner): what it sets within
+  # this long of a write is written once, as it then stands.
+  @status_ms 500
   # Pi does not bound its answer to a steer, so the runtime gives it this long and
   # then answers it held (`steer_timeout/2`): a little over the 30s Codex gives a
   # steer, so one Pi is merely slow to answer is not cut off sooner than another
@@ -322,7 +326,11 @@ defmodule HalC2.Pi.ThreadRuntime do
        # Pi at work by itself between turns: `%{open, buffer, ids}` (see Wakes above).
        wake: nil,
        # The last run this runtime took on, so background wakes keep its origin.
-       last_run_id: nil
+       last_run_id: nil,
+       # The statuses Pi's extensions set since the last write of them, oldest first, and
+       # whether a write is due (`@status_ms`): `ExtensionStatus`.
+       statuses: [],
+       status_due: false
      }}
   end
 
@@ -349,6 +357,8 @@ defmodule HalC2.Pi.ThreadRuntime do
 
       state = Durable.restored(restored, :conn, conn, snapshot)
       for {request_id, at} <- state.expiries, do: expire_at(request_id, at)
+      # The timer a due status waited on went with the old MC.
+      if state.status_due, do: send(self(), :extension_statuses)
       {:reply, :ok, resend_stop(state)}
     else
       {:error, reason} -> {:reply, {:error, reason}, state}
@@ -715,6 +725,23 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   def handle_info({:stop_deadline, _run}, state), do: {:noreply, state}
 
+  # The live session's, whether or not a turn runs: a status starts no work.
+  def handle_info(
+        {:json_rpc, conn,
+         {:notification, "extension_ui_request", %{"method" => "setStatus"} = event}},
+        %{conn: conn} = state
+      ) do
+    case ExtensionStatus.read(event) do
+      :ignore -> {:noreply, state}
+      change -> {:noreply, set_status(state, change)}
+    end
+  end
+
+  def handle_info(:extension_statuses, state) do
+    due = state.statuses
+    {:noreply, write_statuses(%{state | statuses: [], status_due: false}, due)}
+  end
+
   def handle_info({:json_rpc, conn, {:notification, type, event}}, %{conn: conn} = state) do
     event = if type == "extension_ui_request", do: put_expiry(event), else: event
 
@@ -839,6 +866,7 @@ defmodule HalC2.Pi.ThreadRuntime do
         else: %{state | steers: unanswered(state.steers, "failed")}
 
     if state.compact_steer, do: GenServer.reply(state.compact_steer, {:error, "Pi exited"})
+    state = drop_statuses(state)
 
     {:noreply,
      %{
@@ -1045,7 +1073,11 @@ defmodule HalC2.Pi.ThreadRuntime do
   def terminate(_reason, state) do
     Durable.leaving(state, &flush(&1, :timer))
     if state.conn, do: Connection.stop(state.conn)
+    if state.conn, do: drop_statuses(state)
     :ok
+  catch
+    # The thread's stream can be gone already; a new Pi drops them as it starts.
+    :exit, _ -> :ok
   end
 
   @impl true
@@ -1081,6 +1113,9 @@ defmodule HalC2.Pi.ThreadRuntime do
   # A wake's deliveries were refs, which name nothing once the runtime is gone.
   defp migrate(%{v: 12} = state), do: state |> Map.merge(%{v: 13, wake: nil}) |> migrate()
   # A Pi launched before workspace trust was launched trusted.
+  defp migrate(%{v: 14} = state),
+    do: state |> Map.merge(%{v: 15, statuses: [], status_due: false}) |> migrate()
+
   defp migrate(%{v: 13} = state), do: state |> Map.merge(%{v: 14, trusted: true}) |> migrate()
 
   # Steers out at the upgrade are labelled with no steer: one Pi rejects is not resent.
@@ -1151,6 +1186,7 @@ defmodule HalC2.Pi.ThreadRuntime do
   # Stops the session's Pi process, leaving the runtime to open a fresh one.
   defp stop_session(state) do
     if state.conn, do: Connection.stop(state.conn)
+    state = drop_statuses(state)
 
     %{
       forget_late(state)
@@ -1166,6 +1202,31 @@ defmodule HalC2.Pi.ThreadRuntime do
         abandoned_compacts: MapSet.new(),
         compacting: false
     }
+  end
+
+  # The first status is written at once, those within `@status_ms` of a write with the next.
+  defp set_status(%{status_due: true} = state, change),
+    do: %{state | statuses: Enum.reject(state.statuses, &same_key?(&1, change)) ++ [change]}
+
+  defp set_status(state, change), do: write_statuses(state, [change])
+
+  defp same_key?({key, _}, {other, _}), do: key == other
+
+  defp write_statuses(state, []), do: state
+
+  defp write_statuses(state, changes) do
+    :ok = ExtensionStatus.record(state.thread_id, state.instance, changes)
+    Process.send_after(self(), :extension_statuses, @status_ms)
+    %{state | status_due: true}
+  end
+
+  # The session that showed them ended. An MC on its way down leaves them to the next
+  # one, whose Pi may still be the one that set them (`Recovery.settle/2` otherwise).
+  defp drop_statuses(state) do
+    if not HalC2.Orchestration.Recovery.stopping?(),
+      do: :ok = ExtensionStatus.clear(state.thread_id)
+
+    %{state | statuses: []}
   end
 
   # The thread's title becomes the Pi session's name, so Pi's own session list
@@ -1192,8 +1253,11 @@ defmodule HalC2.Pi.ThreadRuntime do
   defp ensure_session(state, turn) do
     turn = Map.merge(turn, %{instance: Entities.instance(turn.ids), thread_id: state.thread_id})
 
-    with {:ok, forked} <- fork_first(state, turn),
-         {:ok, state} <- open(state, forked, moved?(turn)) do
+    # Read once: it opens the session's file.
+    moved = moved?(turn)
+
+    with {:ok, forked} <- fork_first(state, turn, moved),
+         {:ok, state} <- open(state, forked, moved) do
       if state.session != turn.native_thread_id, do: record_session(state, state.session)
       {:ok, state}
     end
@@ -1201,17 +1265,14 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   # A forked thread's first turn starts from a copy of the source's session, cut
   # before the turn after the fork point, made by a short-lived Pi of its own.
-  defp fork_first(state, %{fork: %{thread: source} = fork} = turn) when is_binary(source),
+  defp fork_first(state, %{fork: %{thread: source} = fork} = turn, _moved) when is_binary(source),
     do: copy_session(state, turn, source, fork)
 
   # Pi works in the folder its session was started in, wherever Pi is launched. A thread
   # that has moved since (into a worktree) goes on in a copy of the session that belongs
   # to its folder now, which is what Pi's `--fork` makes; the original stays as it is.
-  defp fork_first(state, turn) do
-    if moved?(turn),
-      do: copy_session(state, turn, turn.native_thread_id, %{}),
-      else: {:ok, turn}
-  end
+  defp fork_first(state, turn, true), do: copy_session(state, turn, turn.native_thread_id, %{})
+  defp fork_first(_state, turn, false), do: {:ok, turn}
 
   # Reads only the first line of the session file this thread's own record names.
   # sobelow_skip ["Traversal.FileModule"]
@@ -1329,6 +1390,8 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   defp launch(state, turn, trusted, attached) do
     if state.conn, do: Connection.stop(state.conn)
+    # Those of a Pi an MC that crashed left are here too.
+    state = drop_statuses(state)
 
     state = %{
       state
@@ -1441,8 +1504,11 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   defp switch(state, file, attached) do
     new? = file == nil and state.session == nil
+    before = state.session
 
     with {:ok, pi} <- opened(state, file, attached),
+         # What the session switched to sets is still on its way here.
+         state = if(before, do: drop_statuses(state), else: state),
          :ok <- persisted(pi),
          {:ok, entries} <- open_call(state, "get_entries", %{}),
          :ok <- if(new?, do: distinct(entries), else: :ok) do
