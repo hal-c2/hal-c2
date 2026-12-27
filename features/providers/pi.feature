@@ -1028,7 +1028,6 @@ Feature: Pi
     And no child thread is created for them
 
   # Upstream #27521: a tool Pi ran through another tool, such as a script's calls, showed as unrelated work.
-  @backlog
   Scenario: A tool Pi calls through another tool shows under its caller
     Given Pi runs a script that calls two tools
     When the tools start, update and finish
@@ -1238,7 +1237,7 @@ Feature: Pi
     And nothing from the discarded conversation appears in the thread afterwards
 
   # Upstream #17220: Pi discovers the optional tools on demand
-  @backlog @mc @plugin-pi
+  @mc @plugin-pi
   Scenario Outline: Pi is offered the HAL-C2 tools the way its version can find them
     Given Pi <version> is installed
     When a Pi thread starts
@@ -1408,7 +1407,7 @@ Feature: Pi
     Then the request uses "Question" for any missing heading or prompt text and stays answerable without failing the turn
 
   # Upstream #36586: resumed threads run in the worktree after a handoff.
-  @backlog @shared
+  @backlog-desktop @backlog-mobile @backlog-tui @shared
   Scenario: Pi resumes in the worktree after a handoff
     Given a thread has moved from its original checkout to a worktree
     When the user resumes the thread with Pi
@@ -1448,7 +1447,6 @@ Feature: Pi
     Then each command inherits its own thread identifier in the environment
 
   # Upstream #32321: recognize OmO's builtin tool search.
-  @backlog
   Scenario: OmO can find optional tools through its built-in search
     Given OmO identifies its built-in search as "<builtin:tool-search>"
     When a Pi agent searches for browser tools

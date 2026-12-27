@@ -61,7 +61,8 @@ defmodule HalC2.PiSteerPropTest do
   checks that each turn ends once, with the status it should, that every steer's
   answer is recorded in the thread, whichever way Pi ran it, that a steer Pi refused
   is an error for its sender that leaves the turn running, that a stopped turn names
-  in a notice each steer Pi never read (held, or in Pi's own queue), that no compaction
+  in a notice each steer Pi never read (held, or in Pi's own queue), that a steer in Pi's
+  queue is marked as waiting and none is once no turn runs, that no compaction
   shows in a turn except that turn's own, that an image a tool returned is stored
   with the thread and listed on that turn's tool item, and that each task a turn
   handed Pi's own subagents shows the way it ended, or, still working, ends with
@@ -1010,6 +1011,7 @@ defmodule HalC2.PiSteerPropTest do
       Enum.sort(projection.replies) == Enum.sort(model.replies) and
       projection.compactions == model.compactions and
       Enum.sort(projection.unread) == Enum.sort(model.unread) and
+      (model.turn != nil or projection.waiting == []) and
       Enum.sort(projection.images) == Enum.sort(model.images) and
       Enum.sort(projection.subagents) == Enum.sort(subagents(model)) and
       Enum.sort(projection.died) == Enum.sort(model.died)
@@ -2316,13 +2318,16 @@ defmodule HalC2.PiSteerPropTest do
     ending = active_runs()
     text = "steer #{msg}, queue it"
     steered = answer(Orchestration.dispatch(message(msg, text, "start_immediately", "steer")))
+    waiting = projection(current()).waiting
     {:ok, _} = Orchestration.dispatch(%{"type" => "run.interrupt", "threadId" => @tid})
     projection = settled(ending, System.monotonic_time(:millisecond) + @wait_ms)
 
     reply =
-      if Enum.any?(fake_log(), &match?({%{"delivered" => ^text}, _}, &1)),
-        do: {:error, "Pi ran it"},
-        else: steered
+      cond do
+        waiting != [msg] -> {:error, "not marked as waiting: #{inspect(waiting)}"}
+        Enum.any?(fake_log(), &match?({%{"delivered" => ^text}, _}, &1)) -> {:error, "Pi ran it"}
+        true -> steered
+      end
 
     {reply, projection}
   end
@@ -2792,6 +2797,12 @@ defmodule HalC2.PiSteerPropTest do
           item["type"] == "system_notice",
           [_, msg] <- Regex.scan(~r/"steer (m\d+)/, item["message"] || ""),
           do: msg
+        ),
+      # The steers marked as waiting for Pi to read them.
+      waiting:
+        for(
+          %{"steer" => "waiting"} = m <- StreamState.list(state, "message"),
+          do: m["id"]
         ),
       # Pi answers a steer it took in "steered: <text>", and one it ran on its own
       # "Reply to <text> after [...]".

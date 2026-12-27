@@ -55,6 +55,7 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   import HalC2.Orchestration.TurnWriter
 
+  alias HalC2.AgentSessions
   alias HalC2.JsonRpc.Connection
   alias HalC2.ProviderEnding
   alias HalC2.Subprocess.Durable
@@ -553,7 +554,7 @@ defmodule HalC2.Pi.ThreadRuntime do
     }
 
     with true <- is_binary(entry) || {:error, "Pi has no native turn to rewind to.", state},
-         {:ok, state} <- open(state, session),
+         {:ok, state} <- open(state, session, false),
          {:ok, forked} <- call(state, "fork", %{"entryId" => entry}),
          :ok <-
            if(is_map(forked) and forked["cancelled"] == true,
@@ -1192,7 +1193,7 @@ defmodule HalC2.Pi.ThreadRuntime do
     turn = Map.merge(turn, %{instance: Entities.instance(turn.ids), thread_id: state.thread_id})
 
     with {:ok, forked} <- fork_first(state, turn),
-         {:ok, state} <- open(state, forked) do
+         {:ok, state} <- open(state, forked, moved?(turn)) do
       if state.session != turn.native_thread_id, do: record_session(state, state.session)
       {:ok, state}
     end
@@ -1200,7 +1201,33 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   # A forked thread's first turn starts from a copy of the source's session, cut
   # before the turn after the fork point, made by a short-lived Pi of its own.
-  defp fork_first(state, %{fork: %{thread: source} = fork} = turn) when is_binary(source) do
+  defp fork_first(state, %{fork: %{thread: source} = fork} = turn) when is_binary(source),
+    do: copy_session(state, turn, source, fork)
+
+  # Pi works in the folder its session was started in, wherever Pi is launched. A thread
+  # that has moved since (into a worktree) goes on in a copy of the session that belongs
+  # to its folder now, which is what Pi's `--fork` makes; the original stays as it is.
+  defp fork_first(state, turn) do
+    if moved?(turn),
+      do: copy_session(state, turn, turn.native_thread_id, %{}),
+      else: {:ok, turn}
+  end
+
+  defp moved?(%{native_thread_id: file, cwd: cwd}) when is_binary(file) and is_binary(cwd) do
+    with {:ok, header} <- File.open(file, [:read], &IO.binread(&1, :line)),
+         true <- is_binary(header),
+         {:ok, %{"type" => "session", "cwd" => started}} when is_binary(started) <-
+           JSON.decode(header) do
+      AgentSessions.real_path(started) != AgentSessions.real_path(cwd)
+    else
+      _ -> false
+    end
+  end
+
+  defp moved?(_turn), do: false
+
+  # A copy of the session `source`, made in the turn's folder and cut where `fork` says.
+  defp copy_session(state, turn, source, fork) do
     with {:ok, argv, env} <-
            HalC2.Pi.launch(turn.instance,
              bare: true,
@@ -1224,8 +1251,6 @@ defmodule HalC2.Pi.ThreadRuntime do
       end
     end
   end
-
-  defp fork_first(_state, turn), do: {:ok, turn}
 
   # The turn after the fork point, where the copy is cut. A turn still running in the
   # source has no recorded entry yet, so it is found in the copy: the first message the
@@ -1258,8 +1283,9 @@ defmodule HalC2.Pi.ThreadRuntime do
   # So is a change of the project's trust, which sets what Pi discovers and loads.
   # A live Pi keeps its trust when the project's cannot be read; a new one fails
   # closed (`HalC2.Projects.trusted?/2`).
-  defp open(state, turn) do
-    if keeps_pi?(state, turn, turn.instance),
+  # A Pi still up in the folder a thread has moved from (`moved`) is replaced as well.
+  defp open(state, turn, moved) do
+    if not moved and keeps_pi?(state, turn, turn.instance),
       do: switch(state, turn.native_thread_id),
       else:
         launch(
@@ -2478,6 +2504,18 @@ defmodule HalC2.Pi.ThreadRuntime do
 
   defp event("tool_execution_start", %{"toolCallId" => id} = event, state) do
     {kind, fields} = tool_shape(event["toolName"], event["args"] || %{})
+
+    # A tool run through another, as a script's calls are, sits inside the caller's entry.
+    fields =
+      case event["parentToolCallId"] do
+        caller when is_binary(caller) ->
+          caller = item_id(state.turn.ids, tool_native(state, caller))
+          Map.put(fields, "parentItemId", caller)
+
+        _ ->
+          fields
+      end
+
     state |> flush() |> ensure_item(tool_native(state, id), kind, fields)
   end
 

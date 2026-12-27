@@ -9,7 +9,7 @@ defmodule HalC2.Steps.Providers.PiRest do
   import ExUnit.Assertions
 
   alias HalC2.StreamState
-  alias HalC2.Test.{FakeAcp, Mc}
+  alias HalC2.Test.{AcpFixtures, FakeAcp, Mc}
   alias HalC2.Test.Mc.World
 
   defp install(context, config), do: FakeAcp.install_pi(context, config, enabled: true)
@@ -549,4 +549,107 @@ defmodule HalC2.Steps.Providers.PiRest do
     assert FakeAcp.received_type(context, "prompt") == []
     context
   end
+
+  # --- a tool run through another ---
+
+  @script "call_script"
+
+  defp tool_event(type, id, caller, fields) do
+    event = Map.merge(%{"type" => "tool_execution_" <> type, "toolCallId" => id}, fields)
+    %{"event" => if(caller, do: Map.put(event, "parentToolCallId", caller), else: event)}
+  end
+
+  defp tool_call(id, caller, name, args, output) do
+    tool = %{"toolName" => name, "args" => args}
+    result = %{"content" => [%{"type" => "text", "text" => output}]}
+
+    [
+      tool_event("start", id, caller, tool),
+      tool_event("update", id, caller, Map.put(tool, "partialResult", result)),
+      tool_event("end", id, caller, %{"toolName" => name, "result" => result, "isError" => false})
+    ]
+  end
+
+  step "Pi runs a script that calls two tools", context do
+    script = %{"toolName" => "script", "args" => %{"code" => "await both()"}}
+    result = %{"content" => [%{"type" => "text", "text" => "both ran"}]}
+    ended = %{"toolName" => "script", "result" => result, "isError" => false}
+
+    steps =
+      [tool_event("start", @script, nil, script)] ++
+        tool_call("call_a", @script, "bash", %{"command" => "make a"}, "made a") ++
+        tool_call("call_b", @script, "lookup", %{"name" => "b"}, "found b") ++
+        [tool_event("end", @script, nil, ended)] ++
+        tool_call("call_own", nil, "bash", %{"command" => "make own"}, "made own")
+
+    with_turns(context, [%{"match" => "run it", "steps" => steps ++ [%{"text" => "Ran."}]}])
+  end
+
+  step("the tools start, update and finish", context,
+    do: context |> FakeAcp.thread() |> turn("run it")
+  )
+
+  defp work(context) do
+    for item <- context |> stream() |> StreamState.list("turn-item"),
+        item["type"] in ~w(command_execution dynamic_tool),
+        do: item
+  end
+
+  step "both tools show inside the script's entry in the work log", context do
+    assert [script] = Enum.filter(work(context), &(&1["toolName"] == "script"))
+    inside = Enum.filter(work(context), &(&1["parentItemId"] == script["id"]))
+    assert Enum.sort(Enum.map(inside, & &1["output"])) == ["found b", "made a"]
+    assert Enum.all?([script | inside], &(&1["status"] == "completed"))
+    context
+  end
+
+  step "a tool Pi calls on its own shows at the top of the turn", context do
+    assert [own] = Enum.filter(work(context), &(&1["output"] == "made own"))
+    assert own["parentItemId"] == nil
+    assert [_, _] = Enum.filter(work(context), &(&1["parentItemId"] == nil))
+    context
+  end
+
+  # --- a thread that has moved ---
+
+  # With sessions kept as Pi keeps them: Pi works in the folder a session names, wherever
+  # it is started.
+  step "a thread has moved from its original checkout to a worktree", context do
+    World.put_os_env("FAKE_SESSIONS", "1")
+    World.put_os_env("PI_CODING_AGENT_DIR", Mc.tmp_dir(context.mc, "pi-agent"))
+    where = %{"match" => "where", "steps" => [%{"shell" => "pwd"}]}
+    context = context |> with_turns([where]) |> FakeAcp.thread() |> turn("first") |> turn("where")
+    root = World.project(context).root
+    assert String.trim(List.last(replies(context))) == real(root)
+
+    context = Map.put(context, :pi_session, session_file(context))
+
+    Map.put(
+      context,
+      :moved,
+      AcpFixtures.move_to_worktree(context, context.thread, "hal-c2/pi-moved")
+    )
+  end
+
+  step "the user resumes the thread with Pi", context do
+    kept = File.read!(context.pi_session)
+    # Once with the Pi of the old checkout still up, and once from nothing.
+    context = context |> turn("where now") |> turn("second") |> restart() |> turn("where then")
+    assert File.read!(context.pi_session) == kept
+    context
+  end
+
+  step "Pi works in that worktree", context do
+    assert [_first, _root, now, second, later] = replies(context)
+    assert String.trim(now) == real(context.moved.worktree)
+    assert String.trim(later) == real(context.moved.worktree)
+    # The conversation came along, and moves no more than once.
+    assert second == "Reply to second after [first | where | where now]"
+    copies = Enum.filter(FakeAcp.starts(context), &("--fork" in &1["argv"]))
+    assert [%{"cwd" => cwd}] = copies
+    assert real(cwd) == real(context.moved.worktree)
+    context
+  end
+
+  defp real(path), do: HalC2.AgentSessions.real_path(path)
 end
