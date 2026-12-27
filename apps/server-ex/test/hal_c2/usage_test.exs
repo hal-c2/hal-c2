@@ -1,7 +1,7 @@
 defmodule HalC2.UsageTest do
   use ExUnit.Case, async: false
 
-  alias HalC2.Test.FakePriceHosts
+  alias HalC2.Test.{Env, FakePriceHosts}
   alias HalC2.Usage.Pricing
 
   @moduletag :tmp_dir
@@ -14,6 +14,14 @@ defmodule HalC2.UsageTest do
     File.mkdir_p!(home)
     Application.put_env(:hal_c2, :home, home)
     on_exit(fn -> Application.put_env(:hal_c2, :home, previous) end)
+
+    # Each provider's default home counts too, and must not be this machine's.
+    for {name, default} <- [
+          {"CLAUDE_CONFIG_DIR", ".claude"},
+          {"CODEX_HOME", ".codex"},
+          {"GROK_HOME", ".grok"}
+        ],
+        do: Env.put_system(name, Path.join([dir, "default", default]))
 
     claude = Path.join([dir, "claude", "projects", "proj"])
     codex = Path.join([dir, "codex", "sessions", "2026", "08", "01"])
@@ -59,12 +67,16 @@ defmodule HalC2.UsageTest do
         "id" => "msg_#{id}",
         "model" => opts[:model] || "claude-fable-5",
         "content" => [%{"type" => opts[:block] || "text"}],
-        "usage" => %{
-          "input_tokens" => 10,
-          "cache_read_input_tokens" => opts[:cached] || 0,
-          "output_tokens" => output,
-          "iterations" => opts[:iterations] || []
-        }
+        "usage" =>
+          Map.merge(
+            %{
+              "input_tokens" => 10,
+              "cache_read_input_tokens" => opts[:cached] || 0,
+              "output_tokens" => output,
+              "iterations" => opts[:iterations] || []
+            },
+            opts[:usage] || %{}
+          )
       }
     }) <> "\n"
   end
@@ -148,6 +160,12 @@ defmodule HalC2.UsageTest do
     # One archived before HAL-C2 first counted it does too.
     File.write!(Path.join(archived, "rollout-b.jsonl"), codex_lines("codex-2", [13]))
     assert output_tokens(summary()) == 36
+
+    # Read already, an archived one counts when Codex has deleted it, as any other does.
+    File.rm!(Path.join(archived, "rollout-a.jsonl"))
+    assert output_tokens(summary()) == 36
+    restart_usage()
+    assert output_tokens(summary()) == 36
   end
 
   test "a history folder that is gone when listed counts as empty", ctx do
@@ -208,6 +226,186 @@ defmodule HalC2.UsageTest do
     {:ok, stat} = File.stat(path)
     assert volume == "#{stat.major_device}:#{stat.inode}"
     assert path == ctx.claude |> Path.dirname() |> real()
+  end
+
+  # Upstream #20276: Claude Code writes a request's usage as it stood at each content
+  # block, and a subagent's transcript can hold only the early copy.
+  test "copies of one Claude request count its fullest usage, once", ctx do
+    early = [usage: %{"cache_creation_input_tokens" => 1097, "cache_read_input_tokens" => 67_934}]
+    full = [usage: %{"cache_creation_input_tokens" => 1097, "cache_read_input_tokens" => 67_900}]
+
+    File.write!(Path.join(ctx.claude, "a.jsonl"), claude_line(1, 3, early) <> claude_line(2, 7))
+    start(ctx.home, ctx.settings)
+    assert output_tokens(summary()) == 10
+
+    # The fuller copy arrives later in the same transcript, or in another one.
+    File.write!(Path.join(ctx.claude, "a.jsonl"), claude_line(1, 200, full), [:append])
+    assert output_tokens(summary()) == 207
+    File.write!(Path.join(ctx.claude, "b.jsonl"), claude_line(1, 264, full))
+
+    [bucket] = for b <- summary()["buckets"], b["provider"] == "claude", do: b
+    assert bucket["records"] == 2
+    assert bucket["totals"]["outputTokens"] == 264 + 7
+    assert bucket["totals"]["cachedInputTokens"] == 67_934
+    assert bucket["totals"]["cacheCreationTokens"] == 1097
+  end
+
+  test "a copy whose request began before the window is not counted in it", ctx do
+    File.write!(
+      Path.join(ctx.claude, "a.jsonl"),
+      claude_line(1, 3, at: "2026-07-30T23:59:59Z") <> claude_line(1, 9) <> claude_line(2, 7)
+    )
+
+    start(ctx.home, ctx.settings)
+    assert output_tokens(summary()) == 7
+  end
+
+  # An entry saved before copies were merged holds a request's first copy.
+  test "a cache from before the fullest copy counted reads its transcripts again", ctx do
+    path = Path.join(ctx.claude, "a.jsonl")
+    File.write!(path, claude_line(1, 3) <> claude_line(1, 264))
+    gone = Path.join(ctx.claude, "gone.jsonl")
+    File.write!(gone, claude_line(2, 7))
+    grok = Path.join([Path.dirname(ctx.home), "grok", "sessions", "grok-1"])
+    File.mkdir_p!(grok)
+    File.write!(Path.join(grok, "updates.jsonl"), grok_line("p1", 0, 70))
+    start(ctx.home, ctx.settings)
+    assert output_tokens(summary()) == 264 + 7 + 70
+
+    save_as_v5(fn
+      {ts, model, session, _totals, cost, "msg_1:" <> _ = key, speed} ->
+        {ts, model, session, {10, 0, 0, 3, 0}, cost, key, speed}
+
+      {ts, model, session, totals, cost, "grok-1:" <> _, speed} ->
+        {ts, model, session, totals, cost, "grok-1:p1:#{model}", speed}
+
+      record ->
+        record
+    end)
+
+    File.rm!(gone)
+    # A copy of the turn the old entry holds, read by this release from another folder.
+    copy = Path.join([Path.dirname(ctx.home), "grok", "sessions", "copy"])
+    File.rename!(grok, copy)
+    start_supervised!(HalC2.Usage)
+    assert output_tokens(summary()) == 264 + 7 + 70
+  end
+
+  # Upstream #30694: a resumed process counts its prompts from the start again.
+  test "Grok turns of a resumed session count beside those with the same prompt", ctx do
+    dir = Path.join([Path.dirname(ctx.home), "grok", "sessions", "grok-1"])
+    File.mkdir_p!(dir)
+    first = grok_line("p1", 0, 10) <> grok_line("p2", 1, 20)
+    resumed = grok_line("p1", 5, 40) <> grok_line("p2", 6, 80)
+    File.write!(Path.join(dir, "updates.jsonl"), first <> resumed <> resumed)
+    start(ctx.home, ctx.settings)
+    assert output_tokens(summary()) == 150
+  end
+
+  # The release before kept no `:checked`, records of seven and rates of four.
+  test "an MC upgraded in place, or taken back, goes on counting", ctx do
+    price = %{"input_cost_per_token" => 0.001, "output_cost_per_token" => 0.01}
+    known = %{"anthropic/claude-fable-5" => price}
+    Env.put_app(:usage_rates_fetch, fn -> {:ok, known} end)
+    path = Path.join(ctx.claude, "a.jsonl")
+    File.write!(path, claude_line(1, 3) <> claude_line(2, 7, model: "claude-new"))
+    start(ctx.home, ctx.settings)
+    before = summary()["buckets"]
+    assert output_tokens(summary()) == 10
+
+    older = fn state ->
+      record = &Tuple.delete_at(&1, 7)
+      entry = &%{&1 | records: Enum.map(&1.records, record), tail: Enum.map(&1.tail, record)}
+
+      table =
+        Map.new(state.rates.table, fn {model, %{standard: rate}} ->
+          {model, %{standard: Tuple.delete_at(rate, 4)}}
+        end)
+
+      %{state | files: Map.new(state.files, fn {path, saved} -> {path, entry.(saved)} end)}
+      |> put_in([:rates, :table], table)
+      |> Map.delete(:checked)
+    end
+
+    :sys.suspend(HalC2.Usage)
+    :sys.replace_state(HalC2.Usage, older)
+    :ok = :sys.change_code(HalC2.Usage, HalC2.Usage, "1", [])
+    :sys.resume(HalC2.Usage)
+    assert summary()["buckets"] == before
+
+    # The older version reads its own saved scan and price table again.
+    :sys.suspend(HalC2.Usage)
+    :ok = :sys.change_code(HalC2.Usage, HalC2.Usage, {:down, "1"}, [])
+
+    assert :sys.get_state(HalC2.Usage) == %{
+             files: %{},
+             sources: %{},
+             loaded: false,
+             dirty: false,
+             rates: Pricing.empty()
+           }
+  end
+
+  # Rewrites the saved scan as the release before this one kept it, each record a tuple of
+  # seven as `change` gives it.
+  defp save_as_v5(change) do
+    :ok = stop_supervised(HalC2.Usage)
+    cache = HalC2.Usage.cache_path() |> File.read!() |> :erlang.binary_to_term()
+    old = &Enum.map(&1, fn record -> record |> Tuple.delete_at(7) |> change.() end)
+    # What it kept to read a transcript on from says nothing this release reads.
+    entry = &%{&1 | records: old.(&1.records), tail: old.(&1.tail)}
+    files = Map.new(cache.files, fn {path, saved} -> {path, entry.(saved)} end)
+    older = Path.join(Path.dirname(HalC2.Usage.cache_path()), "usage-scan-cache.v5.bin")
+    File.write!(older, :erlang.term_to_binary(%{cache | version: 5, files: files}))
+    File.rm!(HalC2.Usage.cache_path())
+  end
+
+  defp grok_line(prompt, second, output) do
+    JSON.encode!(%{
+      "timestamp" => 1_785_578_400_000 + second * 1000,
+      "params" => %{
+        "sessionId" => "grok-1",
+        "update" => %{
+          "sessionUpdate" => "turn_completed",
+          "prompt_id" => prompt,
+          "usage" => %{"inputTokens" => 30, "outputTokens" => output, "modelUsage" => %{}}
+        }
+      }
+    }) <> "\n"
+  end
+
+  # Upstream #36727: the provider's default home keeps its history after every account
+  # moved to another one.
+  test "a default home no account uses any more still counts its history", ctx do
+    default = Path.join(System.get_env("CODEX_HOME"), "sessions")
+    start(ctx.home, ctx.settings)
+
+    # Without history there is no such source.
+    sources = fn ->
+      Enum.count(summary()["sources"], &(&1["fingerprint"]["provider"] == "codex"))
+    end
+
+    assert sources.() == 1
+
+    File.mkdir_p!(default)
+    File.write!(Path.join(default, "rollout-old.jsonl"), codex_lines("old", [9]))
+    File.write!(Path.join(ctx.codex, "rollout-new.jsonl"), codex_lines("new", [5]))
+    assert sources.() == 2
+    assert output_tokens(summary()) == 14
+
+    # Read already, it counts when the folder is gone too.
+    File.rm_rf!(default)
+    assert output_tokens(summary()) == 14
+  end
+
+  test "a default home that cannot be listed and no account uses stops no scan", ctx do
+    default = Path.join(System.get_env("CODEX_HOME"), "sessions")
+    File.mkdir_p!(default)
+    File.write!(Path.join(ctx.codex, "rollout-new.jsonl"), codex_lines("new", [5]))
+    File.chmod!(default, 0o000)
+    on_exit(fn -> File.chmod(default, 0o755) end)
+    start(ctx.home, ctx.settings)
+    assert output_tokens(summary()) == 5
   end
 
   test "Claude's local error replies are not counted as a model", ctx do
@@ -300,7 +498,7 @@ defmodule HalC2.UsageTest do
         records =
           for record <- entry.records,
               elem(record, 1) != "claude-opus-5",
-              do: Tuple.delete_at(record, 6)
+              do: record |> Tuple.delete_at(7) |> Tuple.delete_at(6)
 
         {path, %{entry | records: records}}
       end)
@@ -369,11 +567,269 @@ defmodule HalC2.UsageTest do
                     1.0e-12
 
     # A custom price applies as entered at every speed.
-    overrides = %{"gpt-5.5" => {1.0e-6, 1.0e-6, 1.0e-6, 1.0e-6}}
+    overrides = %{"gpt-5.5" => {1.0e-6, 1.0e-6, 1.0e-6, 1.0e-6, 1.0e-6}}
 
     assert_in_delta elem(Pricing.price(table, overrides, "gpt-5.5", totals, nil, "fast"), 0),
                     2200 * 1.0e-6,
                     1.0e-12
+  end
+
+  @opus %{
+    "input_cost_per_token" => 5.0e-6,
+    "output_cost_per_token" => 2.5e-5,
+    "cache_read_input_token_cost" => 5.0e-7,
+    "cache_creation_input_token_cost" => 6.25e-6
+  }
+
+  # Upstream #35423: a cache kept an hour is written at a rate of its own.
+  test "Claude's hour-long cache writes cost their own rate" do
+    line = fn usage ->
+      %{
+        "type" => "assistant",
+        "timestamp" => "2026-08-01T10:00:00Z",
+        "message" => %{"id" => "m", "model" => "claude-opus-4-5", "usage" => usage}
+      }
+    end
+
+    split = %{"ephemeral_5m_input_tokens" => 400_000, "ephemeral_1h_input_tokens" => 600_000}
+    writes = %{"cache_creation_input_tokens" => 1_000_000, "cache_creation" => split}
+    advisor = Map.merge(advisor("claude-opus-4-5", 0), writes)
+
+    # An advisor's call says its own.
+    [executor, called] =
+      HalC2.Usage.Transcripts.claude(line.(Map.put(writes, "iterations", [advisor])))
+
+    assert elem(executor, 7) == 600_000
+    assert elem(called, 7) == 600_000
+    # Never more than was written at all.
+    [short] =
+      HalC2.Usage.Transcripts.claude(line.(%{writes | "cache_creation_input_tokens" => 5}))
+
+    assert elem(short, 7) == 5
+
+    cost = fn entry ->
+      table = Pricing.parse(%{"claude-opus-4-5" => entry})
+      totals = elem(executor, 3)
+
+      {cost, "modelPriced", _} =
+        Pricing.price(table, %{}, "claude-opus-4-5", totals, nil, nil, elem(executor, 7))
+
+      cost
+    end
+
+    listed = Map.put(@opus, "cache_creation_input_token_cost_above_1hr", 1.0e-5)
+    assert_in_delta cost.(listed), 400_000 * 6.25e-6 + 600_000 * 1.0e-5, 1.0e-9
+    # A model without that rate writes at the 5-minute one.
+    assert_in_delta cost.(@opus), 1_000_000 * 6.25e-6, 1.0e-9
+  end
+
+  # Upstream #25430: above the size, the whole request costs the higher rates.
+  test "a request above a model's context size costs that size's rates" do
+    entry = %{
+      "input_cost_per_token" => 2.0e-6,
+      "output_cost_per_token" => 1.0e-5,
+      "cache_read_input_token_cost" => 2.0e-7,
+      "input_cost_per_token_above_272k_tokens" => 4.0e-6,
+      "output_cost_per_token_above_272k_tokens" => 1.5e-5,
+      "input_cost_per_token_priority" => 5.0e-6,
+      "output_cost_per_token_priority" => 2.0e-5
+    }
+
+    cost = fn entry, totals, speed ->
+      table = Pricing.parse(%{"openai/gpt-6-sol" => entry})
+      Pricing.price(table, %{}, "gpt-6-sol", totals, nil, speed)
+    end
+
+    assert {at, "modelPriced", _} = cost.(entry, {272_000, 0, 0, 10, 0}, nil)
+    assert_in_delta at, 272_000 * 2.0e-6 + 10 * 1.0e-5, 1.0e-9
+
+    # Cached and written tokens are part of the prompt; the cache keeps its ratio to input.
+    assert {above, _, savings} = cost.(entry, {200_000, 72_000, 1, 10, 0}, nil)
+    expected = 200_000 * 4.0e-6 + 72_000 * 4.0e-7 + 4.0e-6 + 10 * 1.5e-5
+    assert_in_delta above, expected, 1.0e-9
+    assert_in_delta savings, 72_000 * (4.0e-6 - 4.0e-7), 1.0e-9
+
+    # A speed the size does not list keeps its own rate, and lists one of its own if any.
+    assert {fast, _, _} = cost.(entry, {300_000, 0, 0, 0, 0}, "fast")
+    assert_in_delta fast, 300_000 * 5.0e-6, 1.0e-9
+
+    priority =
+      Map.merge(entry, %{
+        "input_cost_per_token_above_272k_tokens_priority" => 9.0e-6,
+        "output_cost_per_token_above_272k_tokens_priority" => 3.0e-5
+      })
+
+    assert {fast, _, _} = cost.(priority, {300_000, 0, 0, 0, 0}, "fast")
+    assert_in_delta fast, 300_000 * 9.0e-6, 1.0e-9
+
+    # The largest size below the prompt counts, and an output rate left out stays.
+    sizes =
+      entry
+      |> Map.delete("output_cost_per_token_above_272k_tokens")
+      |> Map.put("input_cost_per_token_above_1000k_tokens", 8.0e-6)
+
+    assert {most, _, _} = cost.(sizes, {1_000_001, 0, 0, 10, 0}, nil)
+    assert_in_delta most, 1_000_001 * 8.0e-6 + 10 * 1.0e-5, 1.0e-9
+  end
+
+  test "a record that sums several requests is not one long prompt" do
+    model = %{
+      "input_cost_per_token" => 2.0e-6,
+      "output_cost_per_token" => 1.0e-5,
+      "input_cost_per_token_above_272k_tokens" => 4.0e-6
+    }
+
+    new = fn ->
+      HalC2.Usage.Aggregator.new(
+        time_zone: "Etc/UTC",
+        since_day: "2026-08-01",
+        until_day: "2026-08-01",
+        rates: Pricing.parse(%{"openai/gpt-6-sol" => model})
+      )
+    end
+
+    # A plugin's hour, whose cost the bucket and the account agree on.
+    hour = fn requests, input ->
+      record = %{
+        "at" => "2026-08-01T10:00:00Z",
+        "account" => "a@x",
+        "model" => "gpt-6-sol",
+        "requests" => requests,
+        "inputTokens" => input
+      }
+
+      {source, acc} =
+        HalC2.Usage.aggregate_plugin({"proxy", %{"records" => [record]}}, new.(), "h")
+
+      assert [%{"costUsd" => cost}] = source["accounts"]
+      assert [%{"costUsd" => ^cost}] = HalC2.Usage.Aggregator.finish(acc)
+      cost
+    end
+
+    assert_in_delta hour.(10, 1_000_000), 1_000_000 * 2.0e-6, 1.0e-9
+    assert_in_delta hour.(2, 1_000_000), 1_000_000 * 4.0e-6, 1.0e-9
+    assert_in_delta hour.(1, 300_000), 300_000 * 4.0e-6, 1.0e-9
+    # The average is not rounded: just above the size is above it.
+    assert_in_delta hour.(2, 544_000), 544_000 * 2.0e-6, 1.0e-9
+    assert_in_delta hour.(2, 544_001), 544_001 * 4.0e-6, 1.0e-9
+
+    # Grok reports a turn's requests as one sum.
+    turn = {1_785_578_400_000, "gpt-6-sol", "s", {1_000_000, 0, 0, 0, 0}, nil, nil, nil, 0}
+    {true, acc} = HalC2.Usage.Aggregator.add(new.(), "grok", turn)
+    assert [%{"costUsd" => cost}] = HalC2.Usage.Aggregator.finish(acc)
+    assert_in_delta cost, 1_000_000 * 2.0e-6, 1.0e-9
+  end
+
+  test "resellers that disagree on a context size leave the bare name without a price" do
+    entry = fn above ->
+      Map.merge(
+        @opus,
+        Map.new(above, fn {k, v} -> {"input_cost_per_token_above_#{k}k_tokens", v} end)
+      )
+    end
+
+    priced? = fn a, b ->
+      table = Pricing.parse(%{"azure/m" => entry.(a), "openrouter/m" => entry.(b)})
+      table["m"] && table["m"].above != []
+    end
+
+    # One that leaves the sizes out takes them from the other.
+    assert priced?.([{200, 1.0e-5}], [])
+    assert priced?.([{200, 1.0e-5}], [{200, 1.0e-5}])
+    refute priced?.([{200, 1.0e-5}], [{200, 2.0e-5}])
+    refute priced?.([{200, 1.0e-5}], [{272, 1.0e-5}])
+    refute priced?.([{200, 1.0e-5}], [{200, 1.0e-5}, {400, 2.0e-5}])
+  end
+
+  # Upstream #33721: the table lists Mythos 5.2 only by its Bedrock ids.
+  test "a Claude model listed only on Bedrock costs its base id's rate" do
+    regional = Map.put(@opus, "input_cost_per_token", 5.5e-6)
+
+    table =
+      Pricing.parse(%{
+        "anthropic.claude-mythos-5-2" => @opus,
+        "us.anthropic.claude-mythos-5-2" => regional,
+        "bedrock/us-gov-west-1/anthropic.claude-mythos-5-2" => regional
+      })
+
+    price = &Pricing.price(table, %{}, &1, {1_000_000, 0, 0, 0, 0}, nil, nil)
+    assert {cost, "modelPriced", _} = price.("claude-mythos-5-2")
+    assert_in_delta cost, 5.0, 1.0e-9
+    # Regional ids alone, which cost more, give the bare name no price.
+    only = Pricing.parse(%{"us.anthropic.claude-mythos-5-2" => regional})
+    refute Map.has_key?(only, "claude-mythos-5-2")
+
+    # Nor does a region's folder give one to the base id.
+    gov = Pricing.parse(%{"bedrock/us-gov-west-1/anthropic.claude-mythos-5-2" => regional})
+    assert Map.keys(gov) == ["bedrock/us-gov-west-1/anthropic.claude-mythos-5-2"]
+  end
+
+  test "a model the table does not list asks for a new table once, and only a real one", ctx do
+    asked = :counters.new(1, [])
+    test = self()
+
+    HalC2.Test.Env.put_app(:usage_rates_fetch, fn ->
+      :counters.add(asked, 1, 1)
+      send(test, {:asked, self()})
+      receive do: ({:answer, answer} -> answer)
+    end)
+
+    scan = fn answers ->
+      before = :counters.get(asked, 1)
+      task = Task.async(&summary/0)
+
+      for answer <- answers do
+        assert_receive {:asked, from}
+        send(from, {:answer, answer})
+      end
+
+      usage = Task.await(task)
+      assert :counters.get(asked, 1) - before == length(answers)
+      Map.new(usage["buckets"], &{&1["model"], &1})
+    end
+
+    # The minute between fetches, and after a failed one, has passed.
+    later = fn ->
+      :sys.replace_state(HalC2.Usage, fn state ->
+        aged = &(&1 && &1 - 61_000)
+
+        rates =
+          state.rates |> Map.update!(:fetched_at_ms, aged) |> Map.update!(:failed_at_ms, aged)
+
+        %{state | rates: rates}
+      end)
+    end
+
+    price = %{"input_cost_per_token" => 0.001, "output_cost_per_token" => 0.01}
+    known = %{"anthropic/claude-fable-5" => price}
+    path = Path.join(ctx.claude, "a.jsonl")
+    # A reply that says its cost, a bare family name and a priced model need no table.
+    File.write!(path, claude_line(1, 1) <> claude_line(2, 1, model: "opus"))
+    start(ctx.home, ctx.settings)
+    scan.([{:ok, known}])
+    later.()
+    scan.([])
+
+    File.write!(path, claude_line(3, 100, model: "claude-new"), [:append])
+    # A failed fetch is no check: it is tried again, after its minute.
+    assert scan.([:error])["claude-new"]["costSource"] == "unpriced"
+    scan.([])
+    later.()
+    buckets = scan.([{:ok, known}])
+    assert buckets["claude-new"]["unpricedTokens"] == 110
+    assert buckets["claude-fable-5"]["unpricedTokens"] == 0
+    # The new table does not list it either: no more until the daily refresh.
+    later.()
+    scan.([])
+
+    # Another model is checked for itself, and the same scan prices it.
+    File.write!(path, claude_line(4, 100, model: "claude-newer"), [:append])
+    newer = Map.put(known, "anthropic/claude-newer", price)
+
+    assert %{"costSource" => "modelPriced", "costUsd" => cost} =
+             scan.([{:ok, newer}])["claude-newer"]
+
+    assert_in_delta cost, 10 * 0.001 + 100 * 0.01, 1.0e-9
   end
 
   @priced %{"openai/gpt-x" => %{"input_cost_per_token" => 1.0, "output_cost_per_token" => 2.0}}
@@ -407,7 +863,7 @@ defmodule HalC2.UsageTest do
       assert %{status: "fresh", failed_at_ms: nil, table: table} =
                Pricing.load(Pricing.empty(), true)
 
-      assert %{"gpt-x" => %{standard: {1.0, 2.0, 1.0, 1.0}}} = table
+      assert %{"gpt-x" => %{standard: {1.0, 2.0, 1.0, 1.0, 1.0}}} = table
       assert [{"/raw", raw}, {"/api", api}] = Enum.drop(FakePriceHosts.asked(), before)
 
       # Nothing of the user's goes with either request.
@@ -559,8 +1015,8 @@ defmodule HalC2.UsageTest do
       })
 
     table = Pricing.parse(%{"a/m" => base, "b/m" => fast, "c/m" => ultrafast})
-    assert %{standard: {1.0, 2.0, _, _}, fast: {3.0, 6.0, _, _}} = table["m"]
-    assert {5.0, 10.0, _, _} = table["m"].ultrafast
+    assert %{standard: {1.0, 2.0, _, _, _}, fast: {3.0, 6.0, _, _, _}} = table["m"]
+    assert {5.0, 10.0, _, _, _} = table["m"].ultrafast
 
     # A real difference in any tier leaves the bare name without a price.
     dearer = Map.put(fast, "input_cost_per_token_priority", 4.0)
@@ -736,7 +1192,7 @@ defmodule HalC2.UsageTest do
       }
     }
 
-    assert [{_, "grok", "grok-1", _, nil, _, nil}] = Transcripts.grok(line)
+    assert [{_, "grok", "grok-1", _, nil, _, nil, 0}] = Transcripts.grok(line)
 
     # A whole scan holding one still answers, counted, rather than failing.
     dir = Path.join([Path.dirname(ctx.home), "grok", "sessions", "grok-1"])
@@ -1019,6 +1475,156 @@ defmodule HalC2.UsageTest do
     assert codex_requests(ctx, [first, waiting, whole, marker.(3, 20)]) == [10, 10]
   end
 
+  defp identified(second, usage, id),
+    do: put_in(codex_record(second, usage), ["payload", "response_id"], id)
+
+  # Upstream #35497's own sequence.
+  test "Codex requests with a response id count from their records, not the totals", ctx do
+    turn = %{"type" => "turn_context", "payload" => %{"model" => "gpt-5.6-sol"}}
+
+    count = fn second, {input, output}, {total, out} ->
+      codex_count(second, {input, 0, output}, {total, 0, out})
+    end
+
+    record = fn second, {input, output}, id -> identified(second, {input, 0, output}, id) end
+
+    events = [
+      count.(0, {100, 20}, {1000, 200}),
+      record.(1, {80, 10}, "response-1"),
+      # The resumed process's totals went back, and leave out what compacting used.
+      count.(2, {80, 10}, {580, 110}),
+      count.(2, {80, 10}, {580, 110}),
+      record.(3, {90, 15}, "compaction"),
+      turn,
+      count.(4, {0, 0}, {580, 110}),
+      record.(5, {30, 5}, "response-2"),
+      count.(6, {30, 5}, {610, 115}),
+      turn,
+      # A turn of an older Codex, without records.
+      count.(7, {20, 2}, {630, 117}),
+      record.(8, {40, 4}, "interrupted"),
+      turn,
+      count.(9, {10, 1}, {680, 122}),
+      record.(10, {15, 3}, ""),
+      turn,
+      record.(11, {25, 5}, "upgraded"),
+      count.(12, {25, 5}, {720, 130}),
+      record.(13, {10, 1}, ""),
+      count.(14, {10, 1}, {730, 131}),
+      count.(14, {10, 1}, {730, 131})
+    ]
+
+    assert codex_requests(ctx, events) == [20, 10, 15, 5, 2, 4, 1, 3, 5, 1]
+  end
+
+  test "a Codex response written again moves the total by what it adds alone", ctx do
+    turn = %{"type" => "turn_context", "payload" => %{"model" => "gpt-5.6-sol"}}
+    # Cut off before a total was written; the next request is as large.
+    next = [turn, codex_count(3, {0, 0, 10}, {0, 0, 20})]
+    record = &identified(&1, {0, 0, &2}, "r1")
+
+    assert codex_requests(ctx, [record.(1, 10), record.(2, 10) | next]) == [10, 10, 10]
+    # A copy with less of it, and one with the rest.
+    assert codex_requests(ctx, [record.(1, 4), record.(2, 10) | next]) == [4, 10, 10]
+    assert codex_requests(ctx, [record.(1, 10), record.(2, 4) | next]) == [10, 4, 10]
+  end
+
+  test "a Codex response counts once in every rollout that holds it", ctx do
+    first = [identified(0, {100, 0, 10}, "r1"), identified(1, {100, 0, 20}, "r2")]
+    # Resumed into a rollout of its own, written again at another time.
+    resumed = [identified(7, {100, 0, 20}, "r2"), identified(8, {100, 0, 40}, "r3")]
+    File.write!(Path.join(ctx.codex, "rollout-a.jsonl"), codex_rollout(first))
+    File.write!(Path.join(ctx.codex, "rollout-b.jsonl"), codex_rollout(resumed))
+    start(ctx.home, ctx.settings)
+    assert output_tokens(summary()) == 70
+  end
+
+  # Upstream #35497: compressed or moved, a rollout is the one it was, and what an older
+  # release saved of it counted by the totals.
+  test "an archived Codex rollout replaces what was saved of it", ctx do
+    path = Path.join(ctx.codex, "rollout-a.jsonl")
+    text = codex_rollout([identified(0, {100, 0, 10}, "r1"), identified(1, {100, 0, 20}, "r2")])
+    sessions = ctx.codex |> Path.split() |> Enum.drop(-3) |> Path.join()
+    archived = Path.join(Path.dirname(sessions), "archived_sessions")
+    File.mkdir_p!(archived)
+
+    for {move, to} <- [
+          {&File.write!(&1, IO.iodata_to_binary(:zstd.compress(text))), path <> ".zst"},
+          {&File.write!(&1, text), Path.join(archived, "rollout-a.jsonl")}
+        ] do
+      # The bad line leaves a warning with it.
+      File.write!(path, text <> ~s({"type":"token_count"\n))
+
+      if Process.whereis(HalC2.Settings),
+        do: start_supervised!(HalC2.Usage),
+        else: start(ctx.home, ctx.settings)
+
+      assert output_tokens(summary()) == 30
+      assert codex_source(summary())["status"] == "partial"
+
+      # By the totals it counted one more, under no id.
+      save_as_v5(fn {ts, model, session, {input, 0, 0, output, 0}, nil, _key, speed} ->
+        {ts, model, session, {input, 0, 0, output + 1, 0}, nil, nil, speed}
+      end)
+
+      File.rm!(path)
+      move.(to)
+      start_supervised!(HalC2.Usage)
+      usage = summary()
+      assert output_tokens(usage) == 30
+      assert %{"status" => "ok", "malformedRecords" => 0} = codex_source(usage)
+
+      :ok = stop_supervised(HalC2.Usage)
+      File.rm!(to)
+      File.rm!(HalC2.Usage.cache_path())
+    end
+  end
+
+  defp codex_source(summary),
+    do: Enum.find(summary["sources"], &(&1["fingerprint"]["provider"] == "codex"))
+
+  # Upstream #36367: Codex writes an old total again after newer requests.
+  test "a Codex total from before the last request counts nothing when written again", ctx do
+    alone = fn second, last ->
+      {_, event} =
+        pop_in(codex_count(second, last, last), ["payload", "info", "total_token_usage"])
+
+      event
+    end
+
+    first = codex_count(0, {100, 0, 20}, {100, 0, 20})
+    second = codex_count(5, {20, 0, 4}, {120, 0, 24})
+    third = codex_count(10, {30, 0, 6}, {150, 0, 30})
+    next = codex_count(11, {10, 0, 2}, {160, 0, 32})
+
+    # Requests that came without a total count into it.
+    totalless = [first, alone.(5, {20, 0, 4}), alone.(10, {30, 0, 6})]
+    assert codex_requests(ctx, totalless ++ [second]) == [20, 4, 6]
+    assert codex_requests(ctx, totalless ++ [second, next]) == [20, 4, 6, 2]
+
+    assert codex_requests(ctx, [first, second, third, second, third, first, next]) == [
+             20,
+             4,
+             6,
+             2
+           ]
+
+    # The same total with another time is no request either.
+    assert codex_requests(ctx, [first, second, third, codex_count(6, {20, 0, 4}, {120, 0, 24})]) ==
+             [20, 4, 6]
+
+    # The first total counts its own request, not the ones it was added to.
+    assert codex_requests(ctx, [alone.(0, {100, 0, 20}), codex_count(10, {20, 0, 4}, {60, 0, 12})]) ==
+             [20, 4]
+  end
+
+  # The first total says what came before it, not that all of it is new.
+  test "a Codex total inherited by a session is not counted after its first record", ctx do
+    turn = %{"type" => "turn_context", "payload" => %{"model" => "gpt-5.6-sol"}}
+    events = [identified(0, {50, 0, 5}, "r1"), turn, codex_count(1, {20, 0, 2}, {9070, 0, 907})]
+    assert codex_requests(ctx, events) == [5, 2]
+  end
+
   # Upstream #22558: the new process's totals start again from zero.
   test "a Codex session resumed in a new process counts its first request", ctx do
     first = codex_count(0, {100, 40, 10}, {100, 40, 10})
@@ -1249,7 +1855,8 @@ defmodule HalC2.UsageTest do
     rollout.("user/.codex", "default", 7)
     rollout.("mc-codex", "mc", 50)
     HalC2.Test.Env.put_system("HOME", Path.join(dir, "user"))
-    # The MC's own `CODEX_HOME` is no home of an instance's (`HalC2.Codex.Home.env/1`).
+    # The MC's own `CODEX_HOME` is no home of an instance's (`HalC2.Codex.Home.env/1`),
+    # but the default account's, whose history counts beside theirs.
     HalC2.Test.Env.put_system("CODEX_HOME", Path.join(dir, "mc-codex"))
 
     codex = fn shadow, environment ->
@@ -1273,8 +1880,8 @@ defmodule HalC2.UsageTest do
 
     start(ctx.home, settings)
 
-    # `codex-work`'s own home and `codex-other`'s `~/.codex`, never the MC's `CODEX_HOME`.
-    assert output_tokens(summary()) == 444 + 7
+    # `codex-work`'s own home, `codex-other`'s `~/.codex` and the default account's.
+    assert output_tokens(summary()) == 444 + 7 + 50
   end
 
   # An older WSL's `wslpath -w` writes a distro's files under `\\wsl$\`, Windows reads
