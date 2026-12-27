@@ -417,6 +417,58 @@ defmodule HalC2.ClaudeProviderTest do
     assert ttl.(cwd) == nil
   end
 
+  # Upstream #29220, #36417.
+  test "the meter's compaction point follows Claude's own settings, highest first", %{
+    tmp_dir: dir
+  } do
+    home = Path.join(dir, "claude-config")
+    cwd = Path.join(dir, "shop")
+    for path <- [home, Path.join(cwd, ".claude")], do: File.mkdir_p!(path)
+    with_env("CLAUDE_CONFIG_DIR", home)
+    for name <- ["DISABLE_COMPACT", "DISABLE_AUTO_COMPACT"], do: with_env(name, nil)
+
+    user = &File.write!(Path.join(home, "settings.json"), JSON.encode!(&1))
+    project = &File.write!(Path.join(cwd, ".claude/settings.json"), JSON.encode!(&1))
+    launch = &%{model: "claude-opus-5-5", effort: nil, settings: &1}
+    own = &Provider.own_compaction(launch.(&2), "claudeAgent", &1)
+
+    at = fn settings ->
+      Provider.compacts_at(launch.(settings), 1_000_000, own.(cwd, settings))
+    end
+
+    assert own.(cwd, %{}) == nil
+    assert at.(%{}) == nil
+
+    user.(%{"autoCompactWindow" => 400_000})
+    assert at.(%{}) == 367_000
+    project.(%{"autoCompactWindow" => 500_000})
+    assert at.(%{}) == 467_000
+    # A project whose settings Claude does not read.
+    assert own.(nil, %{}) == 400_000
+    # One Claude does not take leaves the next.
+    project.(%{"autoCompactWindow" => 50_000})
+    assert at.(%{}) == 367_000
+    # What it is launched with counts above the files, and a variable above every setting.
+    assert at.(%{"autoCompactWindow" => 600_000}) == 567_000
+    variable = %{"env" => %{"CLAUDE_CODE_AUTO_COMPACT_WINDOW" => "700000"}}
+    assert at.(Map.put(variable, "autoCompactWindow", 600_000)) == 667_000
+
+    # Turned off, there is no point to mark, whatever the window.
+    user.(%{"autoCompactEnabled" => false, "autoCompactWindow" => 400_000})
+    assert own.(cwd, %{}) == :off
+    assert at.(variable) == nil
+    project.(%{"autoCompactEnabled" => true})
+    assert at.(%{}) == 367_000
+
+    user.(%{"env" => %{"DISABLE_AUTO_COMPACT" => "1"}, "autoCompactWindow" => 400_000})
+    assert own.(cwd, %{}) == :off
+    project.(%{"env" => %{"DISABLE_AUTO_COMPACT" => "0"}})
+    assert at.(%{}) == 367_000
+
+    with_env("DISABLE_COMPACT", "true")
+    assert own.(cwd, %{}) == :off
+  end
+
   # A checkout's links could otherwise have the MC read any file of the user's.
   test "a project's settings count only from inside the project", %{tmp_dir: dir} do
     home = Path.join(dir, "claude-config")

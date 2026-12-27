@@ -563,6 +563,7 @@ defmodule HalC2.Claude.ThreadRuntime do
       turn
       |> Map.put(:ids, ids)
       |> Map.put(:launch, launch)
+      |> Map.put(:own_compaction, own_compaction(launch, turn))
       |> Map.put(:resumed_at, Map.get(turn, :head))
       |> bypass_policy()
 
@@ -3119,8 +3120,8 @@ defmodule HalC2.Claude.ThreadRuntime do
   # turn, so a thread with an answer still to give is never seen idle between the two.
   # A turn that failed or was cut short ends its run whatever is due: that is how the
   # work ended, and a turn Claude still gives the notice is a wake of its own.
-  defp owing(%{"type" => "result"} = result, %{activity: %{notice_due: true}}) do
-    if failed_result?(result) or aborted_result?(result),
+  defp owing(%{"type" => "result"} = result, %{activity: %{notice_due: true}} = state) do
+    if failed_result?(result) or aborted_result?(result) or limited_compact?(result, state.turn),
       do: result,
       else: Map.put(result, "turnOwed", true)
   end
@@ -3137,6 +3138,14 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   defp aborted_result?(result),
     do: result["terminal_reason"] in ["aborted_streaming", "aborted_tools"]
+
+  # Whether the turn is the user's "/compact" that a usage limit stopped: Claude ends it
+  # as a success, and says the compaction failed only as it happened. Failed for any
+  # other reason, the command itself still ran (Upstream #19583).
+  defp limited_compact?(%{"local_command" => "compact"}, %{compact_error: _} = turn),
+    do: Map.get(turn, :limits, %{}) != %{} or turn[:rate_limited] == true
+
+  defp limited_compact?(_result, _turn), do: false
 
   # A result keeps when it reached the MC (`"arrivedAt"`, epoch seconds): a wake's waits
   # for its run, and a cooldown it names counts from its arrival, not its replay (#1849).
@@ -3754,7 +3763,15 @@ defmodule HalC2.Claude.ThreadRuntime do
       if is_binary(reason) and reason != "", do: Map.put(item, "summary", reason), else: item
     end)
     |> end_compaction()
+    |> then(&if(status == "failed", do: compact_error(&1, message), else: &1))
   end
+
+  # A compaction refused before Claude showed itself compacting has no marker to end.
+  defp claude_message(
+         %{"type" => "system", "subtype" => "status", "compact_result" => "failed"} = message,
+         %{turn: %{}} = state
+       ),
+       do: compact_error(state, message)
 
   # Claude compacted the conversation: the timeline says so, on the marker it showed
   # while compacting, and the context meter takes the size Claude reports for what
@@ -3902,7 +3919,14 @@ defmodule HalC2.Claude.ThreadRuntime do
     state = %{state | steered: 0}
     reason = result["terminal_reason"]
     failed? = failed_result?(result)
-    limit = if failed?, do: failure(result, state.turn, state[:claude_code_version])
+    compact? = not failed? and limited_compact?(result, state.turn)
+
+    limit =
+      cond do
+        failed? -> failure(result, state.turn, state[:claude_code_version])
+        compact? -> compact_failure(result, state.turn, state[:claude_code_version])
+        true -> nil
+      end
 
     status =
       cond do
@@ -3911,7 +3935,7 @@ defmodule HalC2.Claude.ThreadRuntime do
         # that cut the run short is only a stop, whatever limit came before it.
         state.interrupted and limit["class"] == "usage_limit" -> "failed"
         state.interrupted or aborted_result?(result) -> "interrupted"
-        failed? -> "failed"
+        failed? or compact? -> "failed"
         true -> "completed"
       end
 
@@ -3940,7 +3964,23 @@ defmodule HalC2.Claude.ThreadRuntime do
 
   # The compaction Claude was at has ended, compacted or not.
   defp end_compaction(state),
-    do: update_in(state.turn, &Map.drop(&1, [:compacting, :compaction_cut]))
+    do: update_in(state.turn, &Map.drop(&1, [:compacting, :compaction_cut, :compact_error]))
+
+  # The turn's compaction failed, in Claude's words, for the result of a "/compact"
+  # (`limited_compact?/2`).
+  defp compact_error(state, message),
+    do: put_in(state.turn[:compact_error], non_empty(message["compact_error"], nil))
+
+  # The result calls the turn completed: only the limit says how it ended.
+  defp compact_failure(result, turn, version) do
+    failure = failure(Map.delete(result, "terminal_reason"), turn, version)
+
+    %{
+      failure
+      | "message" => turn.compact_error || failure["message"],
+        "code" => "compaction_failed"
+    }
+  end
 
   # A foreground command that outlived its timeout goes on in the background: its result
   # names the task it became (`tool_use_result.backgroundTaskId`), and the command is
@@ -4554,7 +4594,8 @@ defmodule HalC2.Claude.ThreadRuntime do
       %{
         "usedTokens" => input + count.("output_tokens"),
         "maxTokens" => max,
-        "autoCompactThreshold" => Provider.compacts_at(state.turn.launch, max),
+        "autoCompactThreshold" =>
+          Provider.compacts_at(state.turn.launch, max, state.turn[:own_compaction]),
         "inputTokens" => input,
         "cachedInputTokens" => count.("cache_read_input_tokens"),
         "outputTokens" => count.("output_tokens"),
@@ -5231,7 +5272,25 @@ defmodule HalC2.Claude.ThreadRuntime do
   defp assistant_block(%{"type" => "tool_use"} = block, _id, _index, state),
     do: tool_block(block, state)
 
+  # A tool Anthropic runs for Claude (the advisor): its call and its result both come in
+  # assistant messages (Upstream #24254).
+  defp assistant_block(%{"type" => "server_tool_use"} = block, _id, _index, state),
+    do: tool_block(block, state)
+
+  defp assistant_block(%{"tool_use_id" => tool_id} = block, _id, _index, state),
+    do: item_result(state, tool_id, server_result(block))
+
   defp assistant_block(_block, _id, _index, state), do: state
+
+  # The result of a tool Anthropic ran, as a tool result: its content says by its type
+  # whether the call failed ("advisor_tool_result_error"), and why (`error_code`).
+  defp server_result(%{"content" => %{"type" => type} = content} = block) when is_binary(type) do
+    if String.ends_with?(type, "_tool_result_error"),
+      do: Map.merge(block, %{"content" => content["error_code"], "is_error" => true}),
+      else: Map.put(block, "content", [content])
+  end
+
+  defp server_result(block), do: block
 
   # The SendMessage call to an agent this thread had no record of, if it waits on `tool`.
   defp pending_send(%{turn: %{sends: %{} = sends} = turn} = state, tool)
@@ -5468,7 +5527,8 @@ defmodule HalC2.Claude.ThreadRuntime do
        when name in ["AskUserQuestion", "ExitPlanMode"],
        do: sub
 
-  defp subagent_block(sub, %{"type" => "tool_use", "id" => tool_id, "name" => name} = block, _key) do
+  defp subagent_block(sub, %{"type" => type, "id" => tool_id, "name" => name} = block, _key)
+       when type in ["tool_use", "server_tool_use"] do
     {kind, fields} = tool_kind(name, block["input"] || %{}, block["presentation"])
     # Its own name for the tool, for plugins that hear turns, as on the turn's own calls.
     fields = Map.put(fields, "providerToolName", name)
@@ -5476,9 +5536,12 @@ defmodule HalC2.Claude.ThreadRuntime do
     Map.put(sub, :tools, Map.put(Map.get(sub, :tools, %{}), tool_id, kind))
   end
 
+  defp subagent_block(sub, %{"tool_use_id" => _} = block, _key),
+    do: subagent_result(server_result(block), sub)
+
   defp subagent_block(sub, _block, _key), do: sub
 
-  defp subagent_result(%{"type" => "tool_result", "tool_use_id" => tool_id} = result, sub) do
+  defp subagent_result(%{"tool_use_id" => tool_id} = result, sub) do
     case Map.pop(Map.get(sub, :tools, %{}), tool_id) do
       {nil, _} ->
         sub
@@ -6305,6 +6368,19 @@ defmodule HalC2.Claude.ThreadRuntime do
       HalC2.Settings.instance_setting(instance, "autoCompactWindow"),
       Provider.env_value(instance, "CLAUDE_CODE_AUTO_COMPACT_WINDOW")
     )
+  end
+
+  # What Claude's own settings say of compacting, for the turn's meter. It is no part of
+  # the launch: a settings file edited between turns needs no new process. A sandbox's
+  # Claude has settings of its own, and an untrusted project's are not read.
+  defp own_compaction(launch, turn) do
+    if Map.get(turn, :sandbox) != true and Map.get(turn, :review_sandbox) != true,
+      do:
+        Provider.own_compaction(
+          launch,
+          launch.instance,
+          if(launch.trusted, do: Map.get(turn, :cwd))
+        )
   end
 
   # The ids work joins: the running turn's, or between turns the latest one's.

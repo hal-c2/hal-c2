@@ -19,6 +19,11 @@ defmodule HalC2.ClaudeCompactionPropTest do
   for a compaction that already ended changes nothing. A stop never leaves a steer
   Claude had not taken in both undelivered and unmentioned (Upstream #23807): the
   thread's notice quotes each steer the fake still held, and none it took in.
+
+  The turn may also be the user's "/compact", which Claude ends as a success whatever
+  came of it (`ends`): it ends failed only when a usage limit refused the turn and the
+  last compaction Claude reported failed, uncut, and completed otherwise (Upstream
+  #19583).
   """
 
   use ExUnit.Case, async: false
@@ -153,7 +158,9 @@ defmodule HalC2.ClaudeCompactionPropTest do
   # markers: each compaction marker's status, oldest first; running: whether the last
   # marker is a compaction still running; ended: whether the turn has ended; held: the
   # `next` steers the fake holds; taken: those Claude took in; cut: whether one taken in
-  # cut the running compaction short; texts: the held steers' and the taken ones' texts.
+  # cut the running compaction short; texts: the held steers' and the taken ones' texts;
+  # limited: whether a usage limit refused the turn; failed: whether the last compaction
+  # that ended had failed.
   def initial_state,
     do: %{
       markers: ["running"],
@@ -162,7 +169,9 @@ defmodule HalC2.ClaudeCompactionPropTest do
       held: 0,
       taken: 0,
       cut: false,
-      texts: %{held: [], taken: []}
+      texts: %{held: [], taken: []},
+      limited: false,
+      failed: false
     }
 
   def command(%{ended: true}), do: {:call, __MODULE__, :check, []}
@@ -179,13 +188,20 @@ defmodule HalC2.ClaudeCompactionPropTest do
         {2, {:call, __MODULE__, :check, []}},
         {1, {:call, __MODULE__, :steer, []}},
         {1, {:call, __MODULE__, :stop, []}},
+        {1, {:call, __MODULE__, :limit, []}},
         {2, {:call, __MODULE__, :steer_next, [sent + 1]}}
-      ] ++ if(state.held > 0, do: [{2, boundary}], else: [])
+      ] ++
+        if(state.held > 0, do: [{2, boundary}], else: []) ++
+        if(ends?(state), do: [{2, {:call, __MODULE__, :ends, []}}], else: [])
     )
   end
 
   def precondition(%{held: 0}, {:call, _, :boundary, _}), do: false
+  def precondition(state, {:call, _, :ends, _}), do: ends?(state)
   def precondition(%{ended: ended}, {:call, _, name, _}), do: name == :check or not ended
+
+  # Claude ends its turn once it is at no compaction and holds no message.
+  defp ends?(state), do: not (state.ended or state.running or state.held > 0)
 
   def next_state(state, _result, {:call, _, :steer_next, [n]}),
     do: update_in(step(state, :steer_next).texts.held, &(&1 ++ [steer_text(n)]))
@@ -204,14 +220,33 @@ defmodule HalC2.ClaudeCompactionPropTest do
     do: %{state | markers: state.markers ++ ["running"], running: true}
 
   defp step(%{running: true} = state, :compacts),
-    do: %{state | markers: set_last(state.markers, "completed"), running: false, cut: false}
+    do: %{
+      state
+      | markers: set_last(state.markers, "completed"),
+        running: false,
+        cut: false,
+        failed: false
+    }
 
-  defp step(state, :compacts), do: %{state | markers: state.markers ++ ["completed"]}
+  defp step(state, :compacts),
+    do: %{state | markers: state.markers ++ ["completed"], failed: false}
 
   defp step(%{running: true} = state, :gives_up) do
     status = if state.cut, do: "cancelled", else: "failed"
-    %{state | markers: set_last(state.markers, status), running: false, cut: false}
+
+    %{
+      state
+      | markers: set_last(state.markers, status),
+        running: false,
+        cut: false,
+        failed: not state.cut
+    }
   end
+
+  # Refused before Claude showed itself compacting: no marker, and still a failure.
+  defp step(state, :gives_up), do: %{state | failed: true}
+  defp step(state, :limit), do: %{state | limited: true}
+  defp step(state, :ends), do: %{state | ended: true}
 
   defp step(state, :steer_next), do: %{state | held: state.held + 1}
 
@@ -247,6 +282,11 @@ defmodule HalC2.ClaudeCompactionPropTest do
     seen == Enum.map(markers, &{&1, @titles[&1]}) and quoted?
   end
 
+  def postcondition(state, {:call, _, :ends, _}, {seen, status}) do
+    seen == Enum.map(state.markers, &{&1, @titles[&1]}) and
+      status == if(state.limited and state.failed, do: "failed", else: "completed")
+  end
+
   def postcondition(state, {:call, _, name, _}, seen)
       when name in [:steer, :check, :steer_next, :boundary] do
     %{markers: markers} = step(state, name)
@@ -278,6 +318,33 @@ defmodule HalC2.ClaudeCompactionPropTest do
       "compact_result" => "failed",
       "compact_error" => "Prompt is too long"
     })
+  end
+
+  def limit do
+    says(%{
+      "type" => "rate_limit_event",
+      "rate_limit_info" => %{
+        "status" => "rejected",
+        "rateLimitType" => "five_hour",
+        "resetsAt" => System.system_time(:second) + 3600
+      }
+    })
+  end
+
+  # Claude ends the "/compact", and the status its run ends with.
+  def ends do
+    says(%{
+      "type" => "result",
+      "subtype" => "success",
+      "is_error" => false,
+      "num_turns" => 0,
+      "result" => "",
+      "local_command" => "compact"
+    })
+
+    seen = await_end()
+    [%{"status" => status}] = StreamState.list(current(), "run")
+    {seen, status}
   end
 
   # The user's steer goes in at once, and the turn ends with Claude's answer to it.

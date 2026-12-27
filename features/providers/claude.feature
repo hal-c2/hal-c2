@@ -854,7 +854,7 @@ Feature: Claude
     Then "t1" is unread on every device
 
   # Upstream #25122
-  @backlog @mc @shared
+  @mc @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A "/compact" the user types is an ordinary turn
     When the user sends "/compact" to the idle Claude thread "t1"
     Then "t1" shows as Working until the compaction ends
@@ -1120,7 +1120,7 @@ Feature: Claude
     And a model in the catalog keeps the catalog's window
 
   # Upstream #36417: Claude hides the automatic compaction threshold when disabled.
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: Claude hides the automatic compaction threshold when disabled
     Given Claude has automatic compaction turned off
     When the user checks context usage
@@ -1143,7 +1143,7 @@ Feature: Claude
 
   # Upstream #29220: a compaction size set in Claude's own settings, not in HAL-C2, was not read,
   # so a 500,000-token setting looked like the model's whole window.
-  @backlog @shared @priority-low
+  @shared @backlog-desktop @backlog-mobile @backlog-tui @priority-low
   Scenario Outline: The Claude context meter uses a compaction size set in Claude's <settings>
     Given HAL-C2 sets no compaction size for Claude
     And Claude's <settings> set it to compact at 500,000 tokens on a model with a larger window
@@ -1382,7 +1382,7 @@ Feature: Claude
     And it lists the titles and addresses of the pages found
 
   # Upstream #24254: a failed advisor consult settled as completed.
-  @backlog @priority-low
+  @priority-low
   Scenario: A failed Claude advisor call shows as failed
     Given Claude is set up with an advisor model
     When Claude consults the advisor and the advisor answers that it is overloaded
@@ -2222,7 +2222,7 @@ Feature: Claude
     And the thread does not stay busy afterwards
 
   # Upstream #19583: a /compact stopped by the usage limit fails on the limit
-  @backlog @shared
+  @shared @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A /compact stopped by the usage limit ends on the limit
     Given the user sent "/compact" to a Claude thread with a queued message after it
     When Claude stops the compaction because the usage limit was reached
@@ -2238,7 +2238,7 @@ Feature: Claude
 
   # Upstream #17097: Claude's own "<synthetic>" notice frames are not a model, so they no
   # longer overwrite a subagent's model.
-  @backlog @priority-low
+  @priority-low
   Scenario: A Claude subagent keeps its model after a usage limit notice
     Given a Claude subagent is running on "haiku"
     When Claude reports a usage limit while the subagent runs
@@ -2373,7 +2373,7 @@ Feature: Claude
 
   # T3 Code's #18887 took back showing the last block as text: under summarized thinking
   # Claude's progress updates cannot be told apart from its reasoning.
-  @backlog @priority-low
+  @priority-low
   Scenario: Claude's reasoning before a tool call stays a thought
     Given Claude writes a block of reasoning and then a second block before calling a tool
     Then both blocks show as collapsed thoughts with the tool calls
@@ -2616,7 +2616,7 @@ Feature: Claude
     Then that message fails and the running background work is untouched
 
   # Upstream #16486: a background subagent keeps working after its parent's turn ended.
-  @backlog @mc @shared @plugin-claude
+  @mc @shared @plugin-claude @backlog-desktop @backlog-mobile @backlog-tui
   Scenario: A background Claude subagent's work shows while its parent is idle
     Given a Claude turn started a background subagent and ended
     When the subagent runs tools and writes its answer

@@ -459,21 +459,70 @@ defmodule HalC2.Claude.Provider do
   end
 
   @doc """
-  Where Claude launched as `launch` compacts on its own, for the meter: 33,000 tokens
-  before its window (`auto_compact/3`) when that is smaller than the model's `max`
-  (Upstream #22654), else nil: Claude compacts where it would for the model.
+  What Claude's own settings say of compacting by itself, for instance `instance` at
+  `cwd` (nil for a project whose settings are not read) launched as `launch`: `:off`
+  when a variable or the setting `autoCompactEnabled` turns it off (Upstream #36417),
+  else the window of the highest layer that sets one Claude takes (Upstream #29220).
   """
-  @spec compacts_at(map, term) :: pos_integer | nil
-  def compacts_at(launch, max) do
+  @spec own_compaction(map, String.t(), String.t() | nil) :: :off | pos_integer | nil
+  def own_compaction(launch, instance, cwd) do
+    layers = HalC2.Claude.Skills.layers(config_dir(instance, cwd), cwd, launch.settings)
+
+    enabled =
+      Enum.find_value(layers, fn settings ->
+        case settings["autoCompactEnabled"] do
+          enabled when is_boolean(enabled) -> {:ok, enabled}
+          _ -> nil
+        end
+      end)
+
+    if enabled == {:ok, false} or
+         Enum.any?(["DISABLE_COMPACT", "DISABLE_AUTO_COMPACT"], &set?(layers, instance, &1)),
+       do: :off,
+       else: Enum.find_value(layers, &compact_window(&1["autoCompactWindow"]))
+  end
+
+  # Whether the variable `key` is on, as Claude Code reads one: from the highest layer
+  # whose `env` holds it, else its environment.
+  defp set?(layers, instance, key) do
+    held =
+      Enum.find_value(layers, fn settings ->
+        case settings["env"] do
+          %{^key => value} when is_binary(value) or is_number(value) or is_boolean(value) ->
+            to_string(value)
+
+          _ ->
+            nil
+        end
+      end)
+
+    value = held || env_value(instance, key) || ""
+    String.downcase(String.trim(value)) in ["1", "true", "yes", "on"]
+  end
+
+  @doc """
+  Where Claude launched as `launch` compacts on its own, for the meter: 33,000 tokens
+  before its window (`auto_compact/3`, else `own_compaction/3`'s `own`) when that is
+  smaller than the model's `max` (Upstream #22654), else nil: Claude compacts where it
+  would for the model, or never.
+  """
+  @spec compacts_at(map, term, :off | pos_integer | nil) :: pos_integer | nil
+  def compacts_at(launch, max, own \\ nil)
+  def compacts_at(_launch, _max, :off), do: nil
+
+  def compacts_at(launch, max, own) do
     variables = launch.settings["env"]
 
     window =
       (is_map(variables) && compact_window(variables[@compact_env])) || launch[:compact_env] ||
-        launch.settings["autoCompactWindow"]
+        own || compact_window(launch.settings["autoCompactWindow"])
 
     if is_integer(window) and is_integer(max) and window < max,
       do: window - @compact_buffer
   end
+
+  defp compact_window(window) when is_integer(window) and window in 100_000..1_000_000,
+    do: window
 
   defp compact_window(window) when is_binary(window) do
     case Integer.parse(String.trim(window)) do

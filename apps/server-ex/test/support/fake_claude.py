@@ -794,6 +794,12 @@ for line in sys.stdin:
         continue
     # "/compact": Claude summarises the conversation (compact_boundary) and answers with
     # a result that echoes the message's uuid, as Claude Code 2.1.285 does.
+    # With FAKE_CLAUDE_HOLD_COMPACT it starts compacting and stays at it: the test plays
+    # the rest.
+    if command == "/compact" and os.environ.get("FAKE_CLAUDE_HOLD_COMPACT"):
+        lifecycle("started")
+        send({"type": "system", "subtype": "status", "status": "compacting", "session_id": session, "uuid": f"compacting-{turn}"})
+        continue
     if command == "/compact":
         lifecycle("started")
         send({"type": "system", "subtype": "compact_boundary", "session_id": session, "uuid": f"compact-{turn}",
