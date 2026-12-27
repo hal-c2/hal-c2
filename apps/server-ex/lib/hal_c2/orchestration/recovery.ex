@@ -1278,9 +1278,10 @@ defmodule HalC2.Orchestration.Recovery do
   defp unread(_run), do: %{}
 
   # A question its provider was waiting on live: the provider is gone, but the user can
-  # still answer it.
+  # still answer it. A secret has no such answer: a message would put it in the chat.
   defp question?(request) do
     request["status"] == "pending" and request["kind"] == "user_input" and
+      not HalC2.Orchestration.SecretRequests.secret?(request) and
       not HalC2.Orchestration.TurnWriter.message_request?(request)
   end
 

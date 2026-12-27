@@ -576,6 +576,7 @@ defmodule HalC2.Orchestration.TurnWriter do
   (`finish_item/5`), and not kept for history.
   """
   def observed_item(item) do
+    item = HalC2.SecretInput.hide(item)
     {input, input_cut} = observed_input(item["input"] || nonempty(item["patterns"]))
 
     %{
@@ -821,11 +822,14 @@ defmodule HalC2.Orchestration.TurnWriter do
     {state, request_id}
   end
 
-  # A request waits on the user, so it never stays hidden in a settled thread: the
-  # thread comes back as a message brings it back, free to settle again. A snooze is
-  # left alone: snoozing never pauses the agent, so its asking is not the user's return.
-  # A question nobody could answer is dismissed unseen, so it wakes nothing.
-  defp woken_by_request(stream, thread_id, at) do
+  @doc """
+  The change that brings a settled thread back for a request, or nil. A request waits on
+  the user, so it never stays hidden in a settled thread: the thread comes back as a
+  message brings it back, free to settle again. A snooze is left alone: snoozing never
+  pauses the agent, so its asking is not the user's return. A question nobody could answer
+  is dismissed unseen, so it wakes nothing.
+  """
+  def woken_by_request(stream, thread_id, at) do
     if match?(%{"settledOverride" => "settled"}, StreamState.get(stream, "thread")[thread_id]),
       do:
         Orchestration.upsert(
